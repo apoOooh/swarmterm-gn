@@ -24,8 +24,8 @@
 //! file's key order and indent (`json_style`), like the other writers here.
 //!
 //! Hook groups are also compared by what they run (`same_hook_group`: matcher
-//! plus each hook's type and argv, ignoring `shell`, `timeout` and other
-//! options, string and exec form alike). Other writers put the same guard into
+//! plus each hook's type, argv and options, ignoring only `shell`, `timeout`
+//! and `statusMessage`, string and exec form alike). Other writers put the same guard into
 //! a profile in their own shape (the agent-base installer writes into account
 //! profiles directly; a user adds `"shell": "powershell"` by hand). Exact
 //! equality alone would add the default's shape next to theirs, so the guard
@@ -187,13 +187,28 @@ fn is_swarmterm_group(group: &Value) -> bool {
     group_is_ours(group, is_ours_hook)
 }
 
-/// Matcher, then per hook its type, `onFailure` and normalised argv.
-type HookIdentity = (String, Vec<(String, String, Vec<String>)>);
+/// Matcher and other group keys, then per hook its type, its remaining
+/// options and normalised argv.
+type HookIdentity = (String, Options, Vec<(String, Options, Vec<String>)>);
+type Options = BTreeMap<String, String>;
+
+/// Hook keys that change how a hook is launched, not what it decides.
+const SHAPE_ONLY: [&str; 3] = ["shell", "timeout", "statusMessage"];
+
+/// Every key of `obj` except `skip`, values as JSON text, key order ignored.
+fn options(obj: &Map<String, Value>, skip: &[&str]) -> Options {
+    obj.iter()
+        .filter(|(k, _)| !skip.contains(&k.as_str()))
+        .map(|(k, v)| (k.clone(), v.to_string()))
+        .collect()
+}
 
 /// What a hook group runs, independent of its shape: the matcher plus, per
-/// hook, its type, `onFailure` and argv. `onFailure` counts because a copy
-/// without `"block"` would let a profile fail open where the default fails
-/// closed; `shell`, `timeout` and other options do not. String form is split
+/// hook, its type, argv and every option except `SHAPE_ONLY`. Options such as
+/// `onFailure`, `async` or `if` count: a copy without `"block"`, running
+/// async or only for some commands would let a profile fail open where the
+/// default fails closed, so it never stands in for the default's hook. Only
+/// `shell`, `timeout` and `statusMessage` are shape. String form is split
 /// like a command line, exec form is `command` as one token followed by
 /// `args`. Only the program and path-like tokens are normalised (`/` for `\`,
 /// repeated separators collapsed, case-folded: Windows paths); other
@@ -206,6 +221,7 @@ fn hook_identity(group: &Value) -> Option<HookIdentity> {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned();
+    let group_options = options(group.as_object()?, &["matcher", "hooks"]);
     let hooks = group.get("hooks")?.as_array()?;
     let mut out = Vec::with_capacity(hooks.len());
     for hook in hooks {
@@ -237,14 +253,11 @@ fn hook_identity(group: &Value) -> Option<HookIdentity> {
                 }
             })
             .collect();
-        let on_failure = hook
-            .get("onFailure")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        out.push((kind, on_failure, argv));
+        let mut skip = vec!["type", "command", "args"];
+        skip.extend(SHAPE_ONLY);
+        out.push((kind, options(hook.as_object()?, &skip), argv));
     }
-    Some((matcher, out))
+    Some((matcher, group_options, out))
 }
 
 fn is_path_like(token: &str) -> bool {
@@ -670,6 +683,13 @@ mod tests {
         let (s, m) = run(Some(&pre(&[&open])), &pre(&[AB_GUARD]), &Adopted::default());
         assert_eq!(guard_count(&s), 2);
         assert_eq!(m.adopted.hooks["PreToolUse"], vec![v(AB_GUARD)]);
+        for extra in [r#","async":true"#, r#","if":"Bash(git *)""#] {
+            let narrowed =
+                AB_GUARD.replace(r#","timeout":15"#, &format!(r#","timeout":15{extra}"#));
+            assert!(!same_hook_group(&v(AB_GUARD), &v(&narrowed)), "{extra}");
+        }
+        let quiet = AB_GUARD.replace(r#","timeout":15"#, r#","timeout":5,"statusMessage":"x""#);
+        assert!(same_hook_group(&v(AB_GUARD), &v(&quiet)));
     }
 
     #[test]
