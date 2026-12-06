@@ -216,11 +216,11 @@ fn options(obj: &Map<String, Value>, skip: &[&str]) -> Options {
 /// when a hook has no string `command` or an `args` entry is not a string —
 /// such groups only ever compare exactly.
 fn hook_identity(group: &Value) -> Option<HookIdentity> {
-    let matcher = group
-        .get("matcher")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
+    // Claude Code treats a missing, empty and `*` matcher alike: every tool.
+    let matcher = match group.get("matcher").and_then(Value::as_str) {
+        None | Some("") | Some("*") => "*".to_owned(),
+        Some(m) => m.to_owned(),
+    };
     let group_options = options(group.as_object()?, &["matcher", "hooks"]);
     let hooks = group.get("hooks")?.as_array()?;
     let mut out = Vec::with_capacity(hooks.len());
@@ -232,7 +232,7 @@ fn hook_identity(group: &Value) -> Option<HookIdentity> {
             .to_owned();
         let command = hook.get("command")?.as_str()?;
         let argv = match hook.get("args") {
-            None => split_command_line(command),
+            None => split_command_line(command)?,
             Some(Value::Array(args)) => {
                 let mut argv = vec![command.to_owned()];
                 for a in args {
@@ -269,6 +269,8 @@ fn is_path_like(token: &str) -> bool {
         || token.starts_with('\\')
         || token.starts_with("./")
         || token.starts_with("../")
+        || token.starts_with(".\\")
+        || token.starts_with("..\\")
         || token.starts_with("~/")
 }
 
@@ -285,9 +287,11 @@ fn normalise_path(token: &str) -> String {
 }
 
 /// Quote-aware split for comparing only, never for running: double and single
-/// quotes group, whitespace separates, no escapes (Windows paths keep their
-/// backslashes).
-fn split_command_line(line: &str) -> Vec<String> {
+/// quotes group, whitespace separates. An unquoted backslash gives `None`:
+/// Claude Code runs string-form hooks through Git Bash on Windows, which eats
+/// it, so `node C:\x\g.mjs` may not run what its exec-form twin runs — and a
+/// broken copy must never stand in for a working guard.
+fn split_command_line(line: &str) -> Option<Vec<String>> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut quote: Option<char> = None;
@@ -300,6 +304,7 @@ fn split_command_line(line: &str) -> Vec<String> {
                 quote = Some(c);
                 in_token = true;
             }
+            None if c == '\\' => return None,
             None if c.is_whitespace() => {
                 if in_token {
                     out.push(std::mem::take(&mut cur));
@@ -315,7 +320,7 @@ fn split_command_line(line: &str) -> Vec<String> {
     if in_token {
         out.push(cur);
     }
-    out
+    Some(out)
 }
 
 fn same_hook_group(a: &Value, b: &Value) -> bool {
@@ -612,9 +617,17 @@ mod tests {
         let other_arg = AB_GUARD.replace(" claude", " codex");
         assert!(!same_hook_group(&v(AB_GUARD), &v(&other_arg)));
         assert_eq!(
-            split_command_line(r#"node "C:/a b/g.mjs" 'x y' z"#),
+            split_command_line(r#"node "C:/a b/g.mjs" 'x y' z"#).unwrap(),
             ["node", "C:/a b/g.mjs", "x y", "z"]
         );
+        assert_eq!(
+            split_command_line(r#"node "C:\a\g.mjs""#).unwrap(),
+            ["node", r"C:\a\g.mjs"]
+        );
+        assert!(split_command_line(r"node C:\a\g.mjs").is_none());
+        let any = r#"{"hooks":[{"type":"command","command":"x"}]}"#;
+        let star = r#"{"matcher":"*","hooks":[{"type":"command","command":"x"}]}"#;
+        assert!(same_hook_group(&v(any), &v(star)));
     }
 
     #[test]
@@ -715,7 +728,12 @@ mod tests {
         let escaped =
             r#"{"hooks":[{"type":"command","command":"node C:\\\\Users\\\\u\\\\g.mjs claude"}]}"#;
         let exec = r#"{"hooks":[{"type":"command","command":"NODE","args":["c:/users/U/g.mjs","claude"]}]}"#;
-        assert!(same_hook_group(&v(escaped), &v(exec)));
+        // Unquoted backslashes in string form: Git Bash may not run the same
+        // path, so it never counts as the exec form's twin.
+        assert!(!same_hook_group(&v(escaped), &v(exec)));
+        let quoted =
+            r#"{"hooks":[{"type":"command","command":"node \"C:\\Users\\u\\\\g.mjs\" claude"}]}"#;
+        assert!(same_hook_group(&v(quoted), &v(exec)));
     }
 
     #[test]
