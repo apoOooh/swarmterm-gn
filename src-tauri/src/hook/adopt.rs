@@ -22,6 +22,16 @@
 //!
 //! Steady state is zero writes (`Value` equality), and a real write keeps the
 //! file's key order and indent (`json_style`), like the other writers here.
+//!
+//! Hook groups are also compared by what they run (`same_hook_group`: matcher
+//! plus each hook's type, argv and options, ignoring only `shell`, `timeout`
+//! and `statusMessage`, string and exec form alike). Other writers put the same guard into
+//! a profile in their own shape (the agent-base installer writes into account
+//! profiles directly; a user adds `"shell": "powershell"` by hand). Exact
+//! equality alone would add the default's shape next to theirs, so the guard
+//! ran twice. A foreign group of the same hook therefore counts as present and
+//! is left as written; a group we added earlier in an older shape is replaced
+//! where it stands.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -95,7 +105,15 @@ pub fn merge(profile: Option<&str>, default: &str, previously: &Adopted) -> Resu
             .map(Vec::as_slice)
             .unwrap_or(&[]);
         let hooks = child_object(obj, "hooks")?;
-        let ours = sync_list(hooks, &event, &want, had, "hooks", is_swarmterm_group)?;
+        let ours = sync_list(
+            hooks,
+            &event,
+            &want,
+            had,
+            "hooks",
+            is_swarmterm_group,
+            same_hook_group,
+        )?;
         if hooks.is_empty() {
             obj.shift_remove("hooks");
         }
@@ -116,7 +134,15 @@ pub fn merge(profile: Option<&str>, default: &str, previously: &Adopted) -> Resu
             .map(|rules| rules.iter().map(|r| json!(r)).collect())
             .unwrap_or_default();
         let permissions = child_object(obj, "permissions")?;
-        let ours = sync_list(permissions, list, &want, &had, "permissions", |_| false)?;
+        let ours = sync_list(
+            permissions,
+            list,
+            &want,
+            &had,
+            "permissions",
+            |_| false,
+            |_, _| false,
+        )?;
         if permissions.is_empty() {
             obj.shift_remove("permissions");
         }
@@ -161,6 +187,149 @@ fn is_swarmterm_group(group: &Value) -> bool {
     group_is_ours(group, is_ours_hook)
 }
 
+/// Matcher and other group keys, then per hook its type, its remaining
+/// options and normalised argv.
+type HookIdentity = (String, Options, Vec<(String, Options, Vec<String>)>);
+type Options = BTreeMap<String, String>;
+
+/// Hook keys that change how a hook is launched, not what it decides.
+const SHAPE_ONLY: [&str; 3] = ["shell", "timeout", "statusMessage"];
+
+/// Every key of `obj` except `skip`, values as JSON text, key order ignored.
+fn options(obj: &Map<String, Value>, skip: &[&str]) -> Options {
+    obj.iter()
+        .filter(|(k, _)| !skip.contains(&k.as_str()))
+        .map(|(k, v)| (k.clone(), v.to_string()))
+        .collect()
+}
+
+/// What a hook group runs, independent of its shape: the matcher plus, per
+/// hook, its type, argv and every option except `SHAPE_ONLY`. Options such as
+/// `onFailure`, `async` or `if` count: a copy without `"block"`, running
+/// async or only for some commands would let a profile fail open where the
+/// default fails closed, so it never stands in for the default's hook. Only
+/// `shell`, `timeout` and `statusMessage` are shape. String form is split
+/// like a command line, exec form is `command` as one token followed by
+/// `args`. Only the program and path-like tokens are normalised (`/` for `\`,
+/// repeated separators collapsed, case-folded: Windows paths); other
+/// arguments compare exactly, so `-v` and `-V` stay different hooks. `None`
+/// when a hook has no string `command` or an `args` entry is not a string —
+/// such groups only ever compare exactly.
+fn hook_identity(group: &Value) -> Option<HookIdentity> {
+    // Claude Code treats a missing, empty and `*` matcher alike: every tool.
+    let matcher = match group.get("matcher").and_then(Value::as_str) {
+        None | Some("") | Some("*") => "*".to_owned(),
+        Some(m) => m.to_owned(),
+    };
+    let group_options = options(group.as_object()?, &["matcher", "hooks"]);
+    let hooks = group.get("hooks")?.as_array()?;
+    let mut out = Vec::with_capacity(hooks.len());
+    for hook in hooks {
+        let kind = hook
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let command = hook.get("command")?.as_str()?;
+        let argv = match hook.get("args") {
+            None => split_command_line(command)?,
+            Some(Value::Array(args)) => {
+                let mut argv = vec![command.to_owned()];
+                for a in args {
+                    argv.push(a.as_str()?.to_owned());
+                }
+                argv
+            }
+            Some(_) => return None,
+        };
+        let argv = argv
+            .into_iter()
+            .enumerate()
+            .map(|(i, t)| {
+                if i == 0 || is_path_like(&t) {
+                    normalise_path(&t)
+                } else {
+                    t
+                }
+            })
+            .collect();
+        let mut skip = vec!["type", "command", "args"];
+        skip.extend(SHAPE_ONLY);
+        out.push((kind, options(hook.as_object()?, &skip), argv));
+    }
+    Some((matcher, group_options, out))
+}
+
+fn is_path_like(token: &str) -> bool {
+    let b = token.as_bytes();
+    let drive =
+        b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\');
+    drive
+        || token.starts_with('/')
+        || token.starts_with('\\')
+        || token.starts_with("./")
+        || token.starts_with("../")
+        || token.starts_with(".\\")
+        || token.starts_with("..\\")
+        || token.starts_with("~/")
+}
+
+fn normalise_path(token: &str) -> String {
+    let mut out = String::with_capacity(token.len());
+    for c in token.chars() {
+        let c = if c == '\\' { '/' } else { c };
+        if c == '/' && out.ends_with('/') {
+            continue;
+        }
+        out.push(c);
+    }
+    out.to_lowercase()
+}
+
+/// Quote-aware split for comparing only, never for running: double and single
+/// quotes group, whitespace separates. An unquoted backslash gives `None`:
+/// Claude Code runs string-form hooks through Git Bash on Windows, which eats
+/// it, so `node C:\x\g.mjs` may not run what its exec-form twin runs — and a
+/// broken copy must never stand in for a working guard.
+fn split_command_line(line: &str) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut in_token = false;
+    for c in line.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => cur.push(c),
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                in_token = true;
+            }
+            None if c == '\\' => return None,
+            None if c.is_whitespace() => {
+                if in_token {
+                    out.push(std::mem::take(&mut cur));
+                    in_token = false;
+                }
+            }
+            None => {
+                cur.push(c);
+                in_token = true;
+            }
+        }
+    }
+    if in_token {
+        out.push(cur);
+    }
+    Some(out)
+}
+
+fn same_hook_group(a: &Value, b: &Value) -> bool {
+    match (hook_identity(a), hook_identity(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => false,
+    }
+}
+
 /// Bring `parent[key]` in line with `want`: retire what we added earlier that
 /// is no longer wanted, add what is missing. New entries go in front of the
 /// first `keep_last` entry: `install::merge_hooks` always moves Swarmterm's
@@ -168,6 +337,13 @@ fn is_swarmterm_group(group: &Value) -> bool {
 /// swap places once on the next pane start. Returns the entries that are
 /// ours after this run — the ones added now plus the ones we added before and
 /// still want.
+///
+/// `same` says two entries are one thing in different shapes (see
+/// `same_hook_group`). A foreign entry of the same thing makes ours
+/// unnecessary: the wanted shape is neither added nor recorded, and a copy we
+/// added earlier next to it is retired (that heals profiles doubled before
+/// this rule existed). An entry of ours in an outdated shape is replaced in
+/// place.
 fn sync_list(
     parent: &mut Map<String, Value>,
     key: &str,
@@ -175,6 +351,7 @@ fn sync_list(
     had: &[Value],
     path: &str,
     keep_last: fn(&Value) -> bool,
+    same: fn(&Value, &Value) -> bool,
 ) -> Result<Vec<Value>, String> {
     let mut ours = Vec::new();
     if want.is_empty() && !parent.contains_key(key) {
@@ -185,15 +362,48 @@ fn sync_list(
         Value::Array(a) => a,
         _ => return Err(format!("`{path}.{key}` is not a JSON array")),
     };
-    let before = list.len();
-    list.retain(|item| !had.contains(item) || want.contains(item));
-    let retired = list.len() != before;
+    let original = list.clone();
+    let mut reshaped: Vec<Value> = Vec::new();
+    let mut retired = false;
+    let mut kept = Vec::with_capacity(list.len());
+    let foreign_twin = |item: &Value| {
+        original
+            .iter()
+            .any(|x| !had.contains(x) && x != item && same(x, item))
+    };
+    for item in list.drain(..) {
+        if !had.contains(&item) {
+            kept.push(item);
+            continue;
+        }
+        if foreign_twin(&item) {
+            retired = true;
+            continue;
+        }
+        if want.contains(&item) {
+            kept.push(item);
+            continue;
+        }
+        retired = true;
+        let successor = want
+            .iter()
+            .find(|w| same(w, &item) && !original.contains(w) && !reshaped.contains(w));
+        if let Some(next) = successor {
+            kept.push(next.clone());
+            reshaped.push(next.clone());
+        }
+    }
+    *list = kept;
     for item in want {
-        if !list.contains(item) {
+        if list.contains(item) {
+            if had.contains(item) || reshaped.contains(item) {
+                ours.push(item.clone());
+            }
+        } else if !list.iter().any(|x| {
+            !had.contains(x) && !reshaped.contains(x) && !ours.contains(x) && same(x, item)
+        }) {
             let at = list.iter().position(keep_last).unwrap_or(list.len());
             list.insert(at, item.clone());
-            ours.push(item.clone());
-        } else if had.contains(item) {
             ours.push(item.clone());
         }
     }
@@ -377,6 +587,167 @@ mod tests {
             json!([v(GUARD_OLD), v(GUARD_NEW)])
         );
         assert_eq!(m.adopted.hooks["PreToolUse"], vec![v(GUARD_NEW)]);
+    }
+
+    const AB_GUARD: &str = r#"{"matcher":"Bash|PowerShell","hooks":[{"type":"command","command":"node \"C:/Users/u/.agent-base/guard.mjs\" claude","timeout":15,"onFailure":"block"}]}"#;
+    const AB_GUARD_PS: &str = r#"{"matcher":"Bash|PowerShell","hooks":[{"type":"command","shell":"powershell","command":"node \"C:/Users/u/.agent-base/guard.mjs\" claude","timeout":15,"onFailure":"block"}]}"#;
+    const AB_GUARD_EXEC: &str = r#"{"matcher":"Bash|PowerShell","hooks":[{"type":"command","command":"node","args":["C:\\Users\\u\\.agent-base\\guard.mjs","claude"],"timeout":15,"onFailure":"block"}]}"#;
+
+    fn pre(groups: &[&str]) -> String {
+        let groups: Vec<Value> = groups.iter().map(|g| v(g)).collect();
+        json!({ "hooks": { "PreToolUse": groups } }).to_string()
+    }
+
+    fn guard_count(s: &Value) -> usize {
+        s["hooks"]["PreToolUse"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|g| g.to_string().contains("agent-base"))
+            .count()
+    }
+
+    #[test]
+    fn identity_ignores_shell_options_and_form() {
+        assert!(same_hook_group(&v(AB_GUARD), &v(AB_GUARD_PS)));
+        assert!(same_hook_group(&v(AB_GUARD), &v(AB_GUARD_EXEC)));
+        assert!(!same_hook_group(&v(GUARD_OLD), &v(GUARD_NEW)));
+        let other_matcher = AB_GUARD.replace("Bash|PowerShell", "Bash");
+        assert!(!same_hook_group(&v(AB_GUARD), &v(&other_matcher)));
+        let other_arg = AB_GUARD.replace(" claude", " codex");
+        assert!(!same_hook_group(&v(AB_GUARD), &v(&other_arg)));
+        assert_eq!(
+            split_command_line(r#"node "C:/a b/g.mjs" 'x y' z"#).unwrap(),
+            ["node", "C:/a b/g.mjs", "x y", "z"]
+        );
+        assert_eq!(
+            split_command_line(r#"node "C:\a\g.mjs""#).unwrap(),
+            ["node", r"C:\a\g.mjs"]
+        );
+        assert!(split_command_line(r"node C:\a\g.mjs").is_none());
+        let any = r#"{"hooks":[{"type":"command","command":"x"}]}"#;
+        let star = r#"{"matcher":"*","hooks":[{"type":"command","command":"x"}]}"#;
+        assert!(same_hook_group(&v(any), &v(star)));
+    }
+
+    #[test]
+    fn foreign_shape_of_the_same_hook_is_not_doubled() {
+        // The 2026-12-06 case: the profile's guard carries `shell`, the
+        // default's does not.
+        for (profile, default) in [
+            (AB_GUARD_PS, AB_GUARD),
+            (AB_GUARD, AB_GUARD_EXEC),
+            (AB_GUARD_EXEC, AB_GUARD),
+        ] {
+            let profile = pre(&[profile]);
+            let (s, m) = run(Some(&profile), &pre(&[default]), &Adopted::default());
+            assert!(m.settings.is_none(), "{s}");
+            assert_eq!(guard_count(&s), 1);
+            assert!(m.adopted.hooks.is_empty());
+            // Steady state: still no write.
+            assert!(merge(Some(&profile), &pre(&[default]), &m.adopted)
+                .unwrap()
+                .settings
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn our_entry_in_an_old_shape_is_replaced_in_place() {
+        let own = r#"{"matcher":"*","hooks":[{"type":"command","command":"lint"}]}"#;
+        let first = merge(Some(&pre(&[own])), &pre(&[AB_GUARD]), &Adopted::default()).unwrap();
+        let text = first.settings.unwrap();
+        // Our guard now sits in front of a later user entry.
+        let mut s = v(&text);
+        let tail = v(r#"{"matcher":"Edit","hooks":[{"type":"command","command":"fmt"}]}"#);
+        s["hooks"]["PreToolUse"]
+            .as_array_mut()
+            .unwrap()
+            .push(tail.clone());
+        let (s, m) = run(Some(&s.to_string()), &pre(&[AB_GUARD_EXEC]), &first.adopted);
+        assert_eq!(
+            s["hooks"]["PreToolUse"],
+            json!([v(own), v(AB_GUARD_EXEC), tail])
+        );
+        assert_eq!(m.adopted.hooks["PreToolUse"], vec![v(AB_GUARD_EXEC)]);
+    }
+
+    #[test]
+    fn different_matcher_or_args_are_still_adopted() {
+        let narrow = AB_GUARD.replace("Bash|PowerShell", "Bash");
+        let (s, _) = run(
+            Some(&pre(&[&narrow])),
+            &pre(&[AB_GUARD]),
+            &Adopted::default(),
+        );
+        assert_eq!(guard_count(&s), 2);
+        let codex = AB_GUARD.replace(" claude", " codex");
+        let (s, _) = run(
+            Some(&pre(&[&codex])),
+            &pre(&[AB_GUARD]),
+            &Adopted::default(),
+        );
+        assert_eq!(guard_count(&s), 2);
+    }
+
+    #[test]
+    fn a_twin_without_on_failure_block_does_not_cover_the_default() {
+        let open = AB_GUARD.replace(r#","onFailure":"block""#, "");
+        let (s, m) = run(Some(&pre(&[&open])), &pre(&[AB_GUARD]), &Adopted::default());
+        assert_eq!(guard_count(&s), 2);
+        assert_eq!(m.adopted.hooks["PreToolUse"], vec![v(AB_GUARD)]);
+        for extra in [r#","async":true"#, r#","if":"Bash(git *)""#] {
+            let narrowed =
+                AB_GUARD.replace(r#","timeout":15"#, &format!(r#","timeout":15{extra}"#));
+            assert!(!same_hook_group(&v(AB_GUARD), &v(&narrowed)), "{extra}");
+        }
+        let quiet = AB_GUARD.replace(r#","timeout":15"#, r#","timeout":5,"statusMessage":"x""#);
+        assert!(same_hook_group(&v(AB_GUARD), &v(&quiet)));
+    }
+
+    #[test]
+    fn a_profile_doubled_earlier_is_healed() {
+        // The 2026-12-06 file: a hand-made shape plus our recorded copy.
+        let had = Adopted {
+            hooks: BTreeMap::from([("PreToolUse".into(), vec![v(AB_GUARD)])]),
+            ..Adopted::default()
+        };
+        let profile = pre(&[AB_GUARD_PS, AB_GUARD]);
+        let (s, m) = run(Some(&profile), &pre(&[AB_GUARD]), &had);
+        assert_eq!(s["hooks"]["PreToolUse"], json!([v(AB_GUARD_PS)]));
+        assert!(m.adopted.hooks.is_empty());
+        let again = merge(m.settings.as_deref(), &pre(&[AB_GUARD]), &m.adopted).unwrap();
+        assert!(again.settings.is_none());
+    }
+
+    #[test]
+    fn only_paths_are_case_folded() {
+        let lower = r#"{"hooks":[{"type":"command","command":"tool check -v"}]}"#;
+        let upper = r#"{"hooks":[{"type":"command","command":"Tool check -V"}]}"#;
+        assert!(!same_hook_group(&v(lower), &v(upper)));
+        let escaped =
+            r#"{"hooks":[{"type":"command","command":"node C:\\\\Users\\\\u\\\\g.mjs claude"}]}"#;
+        let exec = r#"{"hooks":[{"type":"command","command":"NODE","args":["c:/users/U/g.mjs","claude"]}]}"#;
+        // Unquoted backslashes in string form: Git Bash may not run the same
+        // path, so it never counts as the exec form's twin.
+        assert!(!same_hook_group(&v(escaped), &v(exec)));
+        let quoted =
+            r#"{"hooks":[{"type":"command","command":"node \"C:\\Users\\u\\\\g.mjs\" claude"}]}"#;
+        assert!(same_hook_group(&v(quoted), &v(exec)));
+    }
+
+    #[test]
+    fn two_shapes_in_the_default_settle_in_one_run() {
+        let first = merge(None, &pre(&[AB_GUARD, AB_GUARD_PS]), &Adopted::default()).unwrap();
+        let s = v(first.settings.as_deref().unwrap());
+        assert_eq!(guard_count(&s), 2);
+        let again = merge(
+            first.settings.as_deref(),
+            &pre(&[AB_GUARD, AB_GUARD_PS]),
+            &first.adopted,
+        )
+        .unwrap();
+        assert!(again.settings.is_none());
     }
 
     #[test]
