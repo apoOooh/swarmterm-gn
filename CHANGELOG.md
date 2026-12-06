@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Account profiles: carrying the default profile's hooks into an account no
+  longer adds a second copy of a hook the account already has in another
+  shape (with `"shell"`, other options, or command line versus
+  `command` + `args`). A guard that already blocked a command ran twice, and
+  each copy could time out on its own. A copy Swarmterm added earlier in an
+  old shape is now replaced where it stands.
+
 ## [1.30.0] - 2026-11-21
 
 ### Added
