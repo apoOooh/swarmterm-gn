@@ -187,16 +187,19 @@ fn is_swarmterm_group(group: &Value) -> bool {
     group_is_ours(group, is_ours_hook)
 }
 
-/// Matcher, then per hook its type and normalised argv.
-type HookIdentity = (String, Vec<(String, Vec<String>)>);
+/// Matcher, then per hook its type, `onFailure` and normalised argv.
+type HookIdentity = (String, Vec<(String, String, Vec<String>)>);
 
 /// What a hook group runs, independent of its shape: the matcher plus, per
-/// hook, its type and argv. `shell`, `timeout`, `onFailure` and other options
-/// do not count. String form is split like a command line, exec form is
-/// `command` as one token followed by `args`; tokens compare with `/` for `\`
-/// and case-folded (Windows paths). `None` when a hook has no string
-/// `command` or an `args` entry is not a string — such groups only ever
-/// compare exactly.
+/// hook, its type, `onFailure` and argv. `onFailure` counts because a copy
+/// without `"block"` would let a profile fail open where the default fails
+/// closed; `shell`, `timeout` and other options do not. String form is split
+/// like a command line, exec form is `command` as one token followed by
+/// `args`. Only the program and path-like tokens are normalised (`/` for `\`,
+/// repeated separators collapsed, case-folded: Windows paths); other
+/// arguments compare exactly, so `-v` and `-V` stay different hooks. `None`
+/// when a hook has no string `command` or an `args` entry is not a string —
+/// such groups only ever compare exactly.
 fn hook_identity(group: &Value) -> Option<HookIdentity> {
     let matcher = group
         .get("matcher")
@@ -225,11 +228,47 @@ fn hook_identity(group: &Value) -> Option<HookIdentity> {
         };
         let argv = argv
             .into_iter()
-            .map(|t| t.replace('\\', "/").to_lowercase())
+            .enumerate()
+            .map(|(i, t)| {
+                if i == 0 || is_path_like(&t) {
+                    normalise_path(&t)
+                } else {
+                    t
+                }
+            })
             .collect();
-        out.push((kind, argv));
+        let on_failure = hook
+            .get("onFailure")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        out.push((kind, on_failure, argv));
     }
     Some((matcher, out))
+}
+
+fn is_path_like(token: &str) -> bool {
+    let b = token.as_bytes();
+    let drive =
+        b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\');
+    drive
+        || token.starts_with('/')
+        || token.starts_with('\\')
+        || token.starts_with("./")
+        || token.starts_with("../")
+        || token.starts_with("~/")
+}
+
+fn normalise_path(token: &str) -> String {
+    let mut out = String::with_capacity(token.len());
+    for c in token.chars() {
+        let c = if c == '\\' { '/' } else { c };
+        if c == '/' && out.ends_with('/') {
+            continue;
+        }
+        out.push(c);
+    }
+    out.to_lowercase()
 }
 
 /// Quote-aware split for comparing only, never for running: double and single
@@ -282,9 +321,11 @@ fn same_hook_group(a: &Value, b: &Value) -> bool {
 /// still want.
 ///
 /// `same` says two entries are one thing in different shapes (see
-/// `same_hook_group`). An entry of ours in an outdated shape is replaced in
-/// place; a foreign entry of the same thing makes ours unnecessary, so the
-/// wanted shape is neither added nor recorded.
+/// `same_hook_group`). A foreign entry of the same thing makes ours
+/// unnecessary: the wanted shape is neither added nor recorded, and a copy we
+/// added earlier next to it is retired (that heals profiles doubled before
+/// this rule existed). An entry of ours in an outdated shape is replaced in
+/// place.
 fn sync_list(
     parent: &mut Map<String, Value>,
     key: &str,
@@ -307,8 +348,21 @@ fn sync_list(
     let mut reshaped: Vec<Value> = Vec::new();
     let mut retired = false;
     let mut kept = Vec::with_capacity(list.len());
+    let foreign_twin = |item: &Value| {
+        original
+            .iter()
+            .any(|x| !had.contains(x) && x != item && same(x, item))
+    };
     for item in list.drain(..) {
-        if !had.contains(&item) || want.contains(&item) {
+        if !had.contains(&item) {
+            kept.push(item);
+            continue;
+        }
+        if foreign_twin(&item) {
+            retired = true;
+            continue;
+        }
+        if want.contains(&item) {
             kept.push(item);
             continue;
         }
@@ -327,7 +381,9 @@ fn sync_list(
             if had.contains(item) || reshaped.contains(item) {
                 ours.push(item.clone());
             }
-        } else if !list.iter().any(|x| !had.contains(x) && same(x, item)) {
+        } else if !list.iter().any(|x| {
+            !had.contains(x) && !reshaped.contains(x) && !ours.contains(x) && same(x, item)
+        }) {
             let at = list.iter().position(keep_last).unwrap_or(list.len());
             list.insert(at, item.clone());
             ours.push(item.clone());
@@ -606,6 +662,54 @@ mod tests {
             &Adopted::default(),
         );
         assert_eq!(guard_count(&s), 2);
+    }
+
+    #[test]
+    fn a_twin_without_on_failure_block_does_not_cover_the_default() {
+        let open = AB_GUARD.replace(r#","onFailure":"block""#, "");
+        let (s, m) = run(Some(&pre(&[&open])), &pre(&[AB_GUARD]), &Adopted::default());
+        assert_eq!(guard_count(&s), 2);
+        assert_eq!(m.adopted.hooks["PreToolUse"], vec![v(AB_GUARD)]);
+    }
+
+    #[test]
+    fn a_profile_doubled_earlier_is_healed() {
+        // The 2026-12-06 file: a hand-made shape plus our recorded copy.
+        let had = Adopted {
+            hooks: BTreeMap::from([("PreToolUse".into(), vec![v(AB_GUARD)])]),
+            ..Adopted::default()
+        };
+        let profile = pre(&[AB_GUARD_PS, AB_GUARD]);
+        let (s, m) = run(Some(&profile), &pre(&[AB_GUARD]), &had);
+        assert_eq!(s["hooks"]["PreToolUse"], json!([v(AB_GUARD_PS)]));
+        assert!(m.adopted.hooks.is_empty());
+        let again = merge(m.settings.as_deref(), &pre(&[AB_GUARD]), &m.adopted).unwrap();
+        assert!(again.settings.is_none());
+    }
+
+    #[test]
+    fn only_paths_are_case_folded() {
+        let lower = r#"{"hooks":[{"type":"command","command":"tool check -v"}]}"#;
+        let upper = r#"{"hooks":[{"type":"command","command":"Tool check -V"}]}"#;
+        assert!(!same_hook_group(&v(lower), &v(upper)));
+        let escaped =
+            r#"{"hooks":[{"type":"command","command":"node C:\\\\Users\\\\u\\\\g.mjs claude"}]}"#;
+        let exec = r#"{"hooks":[{"type":"command","command":"NODE","args":["c:/users/U/g.mjs","claude"]}]}"#;
+        assert!(same_hook_group(&v(escaped), &v(exec)));
+    }
+
+    #[test]
+    fn two_shapes_in_the_default_settle_in_one_run() {
+        let first = merge(None, &pre(&[AB_GUARD, AB_GUARD_PS]), &Adopted::default()).unwrap();
+        let s = v(first.settings.as_deref().unwrap());
+        assert_eq!(guard_count(&s), 2);
+        let again = merge(
+            first.settings.as_deref(),
+            &pre(&[AB_GUARD, AB_GUARD_PS]),
+            &first.adopted,
+        )
+        .unwrap();
+        assert!(again.settings.is_none());
     }
 
     #[test]
