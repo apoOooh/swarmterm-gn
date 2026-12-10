@@ -3,6 +3,18 @@
 Decisions made by the maintainer that every contributor follows. Newest
 first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
+## 2026-12-10
+
+- **Queued subscription switch (SWA-110).** A switch on a busy pane is
+  queued and shown on the pane, never refused, and runs only once the pane
+  is truly done: no turn, no open question, no running subagent, no unsent
+  text, no typing. Never forced on a running turn. After a switch the
+  conversation resumes in full without Claude Code's summary question by
+  default; the setting can bring the question back, and no summary option is
+  offered. Background shells started by the agent are not detected and end
+  with the switch (documented limit). The pending switch is not persisted
+  across app restarts. The account pool (SWA-111) builds on this path.
+
 ## 2026-11-15
 
 - **Team package (SWA-98).** Swarmterm ships no team rules and no source; the

@@ -546,6 +546,22 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   refreshes on either path and an unchanged one stays silent.
   `files::media::MEDIA_EXTENSIONS` mirrors `media-detect.ts` (test). Subagent
   tool calls fire the same hook in the same pane, so they need nothing extra.
+- **Subscription switch (SWA-64/110).** Every pick in a pane's account
+  menu goes through `requestAccountSwitch` (`TerminalPane/account-switch-runtime.ts`):
+  queued in `pending-switch-store` (memory only), run by the scheduler in
+  `App.tsx` every `HOLD_RECHECK_MS` and on agent-state changes, through ONE
+  path (`lib/account-switch-runner.ts`: gate → `transferAgentSession` →
+  gate again → `setPaneAccount`, which reaches any workspace). Ready =
+  `switchHold` null: not working/blocked, no running subagent
+  (`SubagentStart`/`SubagentStop` hooks → `agent:subagent`, count per pty
+  generation, NOT reset by the main Stop because background subagents
+  outlive the turn, stale after 30 min), no draft, no typing, idle settled
+  1.5 s. Background shells are not detected (user guide). The respawn takes
+  a one-shot `extraEnv` (resume thresholds, so no "summary or full" menu);
+  Rust keeps only `pty::EXTRA_ENV_ALLOWED`, digits, Claude Code panes —
+  never widen it into a general env channel. `respawnTerminal` never
+  carries `extraEnv` into the next respawn. SWA-111 (account pool) must
+  reuse this path (`source: 'pool'`), not build a second one.
 - **Command routines (SWA-67).** `kind: 'command'` routines skip the pane:
   `run_routine_command` (main webview only) runs ONE line via
   `cmd.exe /d /s /c` (`raw_arg`, CREATE_NO_WINDOW) in a kill-on-close job

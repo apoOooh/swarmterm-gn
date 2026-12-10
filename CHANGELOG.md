@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Added
+
+- Subscription switch (SWA-110): picking another subscription on a busy pane
+  no longer gets refused. The switch is queued, shown on the pane's account
+  label with what it waits for (turn, your answer, subagents, unsent text),
+  and runs by itself once the pane is done, also in a background workspace.
+  Cancel or change it from the same menu. A failed switch shows on the pane.
+- After a switch, Claude Code resumes the full conversation without asking
+  "summary or full session". Settings → Terminal → Subscription switch brings
+  the question back.
+
 ### Fixed
 
 - Account profiles: carrying the default profile's hooks into an account no

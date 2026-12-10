@@ -37,6 +37,7 @@ Real split terminals, one git worktree per agent, and an app your agents can dri
 - Agent catalogue: Claude Code, Codex, OpenCode, Copilot, Qwen Code, Gemini, Amp, Cursor and more, each with launch modes (from confirming to bypass) and session resume.
 - Worktree isolation: each agent pane works in its own git worktree and branch.
 - Account profiles: several Claude Code or Codex logins side by side, with plan and remaining budget.
+- Subscription switch per pane: the conversation moves along; on a busy pane the switch is queued and runs once the agent is done.
 - Prompt library and routines: send saved prompts to agents, or run agents and shell commands on a schedule.
 - Notifications and a bell for agents that finish or wait for input.
 

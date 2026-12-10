@@ -243,6 +243,12 @@ lockdown set by that variable), `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`,
 `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`. An allow list passes named variables
 (`src-tauri/src/terminal_env.rs`, Settings → Terminal → Environment).
 
+The renderer can add environment variables to one spawn only through an
+allowlist in the backend (`pty::extra_env`, SWA-110): Claude Code's two resume
+thresholds, digit values of at most 12 characters, Claude Code panes only.
+Anything else is dropped and its name logged. A compromised renderer therefore
+cannot set `PATH`, `NODE_OPTIONS`, a proxy or similar for an agent.
+
 The same filter applies to every child process Swarmterm starts, through one
 helper (`terminal_env::command`, environment cleared, then the filtered copy):
 
