@@ -1860,6 +1860,18 @@ export function promptCellsForTest(id: string, lines = 12): { row: string; cells
   return out
 }
 
+/** The whole visible screen, top to bottom. Unlike `readTerminalText` it
+ *  does not stop at the cursor row: a full-screen TUI (Claude Code's menus)
+ *  parks the cursor mid-screen, and the rows below it still matter. */
+export function readScreenText(id: string): string {
+  const entry = entries.get(id)
+  if (!entry) return ''
+  const buffer = entry.term.buffer.active
+  const out: string[] = []
+  for (let y = buffer.viewportY; y < buffer.viewportY + entry.term.rows; y++) out.push(buffer.getLine(y)?.translateToString(true) ?? '')
+  return out.join('\n').replace(/\s+$/, '')
+}
+
 export function readTerminalText(id: string, lines = 40): string {
   const buffer = entries.get(id)?.term.buffer.active
   if (!buffer) return ''
