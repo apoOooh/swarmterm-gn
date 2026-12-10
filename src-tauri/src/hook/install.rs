@@ -548,7 +548,7 @@ mod tests {
                     "{event}: matcher must be omitted"
                 );
             }
-            assert_eq!(v["hooks"].as_object().unwrap().len(), 8);
+            assert_eq!(v["hooks"].as_object().unwrap().len(), HOOK_EVENTS.len());
         }
     }
 
