@@ -19,7 +19,7 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   resuming it under another login. After a switch Swarmterm answers that
   dialog once with "Copy to … and continue" (user decision): only in the
   generation the switch started, only for the exact three-option dialog,
-  stopped by any keystroke of the user, and not at all with "Let Claude Code
+  stopped by a keystroke of the user while the dialog is open, and not at all with "Let Claude Code
   ask". The transcript's account record is never rewritten.
 
 ## 2026-11-15

@@ -253,8 +253,9 @@ After a subscription switch the renderer may answer one Claude Code dialog,
 "This session belongs to another account", with arrow keys and one Enter
 (`lib/account-ownership-answer.ts`). The keys go through
 `write_terminal_checked` pinned to the generation the switch started, only
-while the screen shows exactly that three-option dialog, and the watch ends at
-the user's first keystroke or after 45 s. A pane process could draw a fake
+while the screen shows exactly that three-option dialog; the watch ends with
+that generation (at most an hour), or when the user presses a key while the
+dialog is open. A pane process could draw a fake
 dialog to receive those keys; they are arrow keys and Enter in its own pane,
 which it can already read from the user anyway.
 

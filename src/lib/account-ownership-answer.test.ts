@@ -15,7 +15,7 @@ const dialog = (cursor: number) =>
 
 /** A fake pane: generation 1 until `respawnAt` polls, then 2; the dialog's
  *  cursor moves down on every KEY_DOWN written. */
-function pane(opts: { respawnAt?: number; showDialog?: boolean; typeAt?: number; regenAt?: number } = {}) {
+function pane(opts: { respawnAt?: number; showDialog?: boolean; dialogAt?: number; typeAt?: number; regenAt?: number } = {}) {
   let t = 0
   let polls = 0
   let cursor = 0
@@ -29,7 +29,7 @@ function pane(opts: { respawnAt?: number; showDialog?: boolean; typeAt?: number;
     generation: () => (opts.regenAt !== undefined && polls >= opts.regenAt ? 3 : polls >= (opts.respawnAt ?? 2) ? 2 : 1),
     spawnId: () => 'spawn-2',
     inputRev: () => (opts.typeAt !== undefined && polls >= opts.typeAt ? 8 : 7),
-    screen: () => (opts.showDialog === false ? '❯ ' : dialog(cursor)),
+    screen: () => (opts.showDialog === false || polls < (opts.dialogAt ?? 0) ? '❯ ' : dialog(cursor)),
     write: vi.fn(async (_s: string, data: string) => {
       writes.push(data)
       if (data === KEY_DOWN) cursor++
@@ -52,7 +52,13 @@ describe('answerOwnershipDialog', () => {
     expect(writes).toEqual([])
   })
 
-  it('stops when the user types or the pane respawns again', async () => {
+  it('waits for a dialog that only comes with the first message, typed by the user', async () => {
+    const { deps, writes } = pane({ dialogAt: 50, typeAt: 10 })
+    expect(await answerOwnershipDialog(1, deps)).toBe('answered')
+    expect(writes).toEqual([KEY_DOWN, KEY_DOWN, KEY_ENTER])
+  })
+
+  it('stops when the user presses a key in the open dialog or the pane respawns again', async () => {
     const typed = pane({ typeAt: 3 })
     expect(await answerOwnershipDialog(1, typed.deps)).toBe('stopped')
     expect(typed.writes).not.toContain(KEY_ENTER)
