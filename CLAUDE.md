@@ -556,7 +556,8 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   (`SubagentStart`/`SubagentStop` hooks → `agent:subagent`, count per pty
   generation, NOT reset by the main Stop because background subagents
   outlive the turn; cleared on Forget, stale after 30 min; "Switch now"
-  waives only this wait), no draft, no typing, idle settled 1.5 s. The two
+  waives this wait and draft/typing, never working/blocked — a non-DIM hint in
+  Claude's box reads as a draft), no draft, no typing, idle settled 1.5 s. The two
   subagent hook events are installed only with the exec-form entry
   (Claude Code >= 2.1.139, `install::events_for`): an older CLI might reject
   the whole hooks block for an event it does not know. Every attempt

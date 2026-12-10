@@ -46,8 +46,8 @@ function gate(p: PendingSwitch, deps: SwitchDeps): SwitchOutcome | null {
   const reason = invalidates(p, deps.pane(p.terminalId))
   if (reason !== null) return { kind: 'dropped', reason }
   const snap = deps.snapshot(p.terminalId)
-  // "Switch now" waives only the subagent wait, never a turn or a question.
-  const hold = switchHold(p.ignoreSubagents === true ? { ...snap, subagents: 0 } : snap, deps.now())
+  // "Switch now" waives the subagent, draft and typing waits, never a turn or a question.
+  const hold = switchHold(p.force === true ? { ...snap, subagents: 0, draft: false, dirty: false, lastKeyAt: undefined } : snap, deps.now())
   return hold === null ? null : { kind: 'held', hold }
 }
 

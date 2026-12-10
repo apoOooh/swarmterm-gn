@@ -35,9 +35,11 @@ export interface PendingSwitch {
   /** SWA-111: sent once the resumed session is up. */
   continuePrompt?: string
   queuedAt: number
-  /** The user chose "Switch now" on a subagent hold: a lost SubagentStop
-   *  (or subagents they accept to end) must not hold the switch for 30 min. */
-  ignoreSubagents?: boolean
+  /** The user chose "Switch now" on a subagent or draft hold: a lost
+   *  SubagentStop must not hold the switch for 30 min, and a hint Claude
+   *  draws in the box without DIM reads as a draft that never goes away.
+   *  Never waives a turn or a question. */
+  force?: boolean
 }
 
 /** Why a switch cannot run yet. `settling` = idle, but too fresh to trust. */

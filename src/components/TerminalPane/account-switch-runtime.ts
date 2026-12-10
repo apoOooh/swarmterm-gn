@@ -183,13 +183,14 @@ export function cancelAccountSwitch(terminalId: string): void {
   usePendingSwitchStore.getState().drop(terminalId)
 }
 
-/** "Switch now" on a subagent hold: the user accepts that running subagents
- *  end, or knows the count is stale (a SubagentStop that never came). */
-export function switchNowIgnoringSubagents(terminalId: string): void {
+/** "Switch now" on a subagent or draft hold: the user accepts that running
+ *  subagents end and unsent text is lost, or knows the hold is stale (a
+ *  SubagentStop that never came, a hint read as a draft). */
+export function switchNowForced(terminalId: string): void {
   const store = usePendingSwitchStore.getState()
   const p = store.byId[terminalId]
   if (p === undefined) return
-  store.queue({ ...p, ignoreSubagents: true }, store.hold[terminalId] ?? null)
+  store.queue({ ...p, force: true }, store.hold[terminalId] ?? null)
   tickAccountSwitches()
 }
 

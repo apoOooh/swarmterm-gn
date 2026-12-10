@@ -92,12 +92,15 @@ describe('runSwitch', () => {
     expect(d.apply).not.toHaveBeenCalled()
   })
 
-  it('runs over running subagents only when the user said "switch now"', async () => {
+  it('runs over subagents and a draft only when the user said "switch now"', async () => {
+    const drafted = deps({ snapshot: () => ({ ...idle, draft: true }) })
+    expect(await runSwitch(pending, drafted)).toEqual({ kind: 'held', hold: 'draft' })
+    expect(await runSwitch({ ...pending, force: true }, deps({ snapshot: () => ({ ...idle, draft: true }) }))).toEqual({ kind: 'switched' })
     const busy = deps({ snapshot: () => ({ ...idle, subagents: 1 }) })
     expect(await runSwitch(pending, busy)).toEqual({ kind: 'held', hold: 'subagents' })
     const forced = deps({ snapshot: () => ({ ...idle, subagents: 1 }) })
-    expect(await runSwitch({ ...pending, ignoreSubagents: true }, forced)).toEqual({ kind: 'switched' })
+    expect(await runSwitch({ ...pending, force: true }, forced)).toEqual({ kind: 'switched' })
     const working = deps({ snapshot: () => ({ ...idle, subagents: 1, agentState: 'working' }) })
-    expect(await runSwitch({ ...pending, ignoreSubagents: true }, working)).toEqual({ kind: 'held', hold: 'agent-working' })
+    expect(await runSwitch({ ...pending, force: true }, working)).toEqual({ kind: 'held', hold: 'agent-working' })
   })
 })
