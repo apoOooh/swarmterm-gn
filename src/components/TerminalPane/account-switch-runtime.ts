@@ -5,7 +5,7 @@ import { readResumeAfterSwitch, resumeEnv } from '@/lib/account-switch-prefs'
 import { collectLeaves } from '@/lib/layout-tree'
 import { runningSubagents } from '@/lib/subagent-count'
 import { DEFAULT_TEMPLATE_ID } from '@/lib/templates'
-import { getTerminalGeneration, getTerminalSpawnId, paneHasPromptDraft, readScreenText } from '@/lib/terminal-registry'
+import { getKeyEventCount, getTerminalGeneration, getTerminalSpawnId, paneHasPromptDraft, readScreenText } from '@/lib/terminal-registry'
 import { answerOwnershipDialog } from '@/lib/account-ownership-answer'
 import { devLog } from '@/lib/dev-log'
 import { HOLD_RECHECK_MS } from '@/lib/war-room-delivery'
@@ -90,7 +90,7 @@ function answerOwnership(terminalId: string, fromGeneration: number | undefined)
   return answerOwnershipDialog(fromGeneration, {
     generation: () => getTerminalGeneration(terminalId),
     spawnId: () => getTerminalSpawnId(terminalId),
-    inputRev: () => useTerminalTypingStore.getState().inputRev[terminalId],
+    inputRev: () => getKeyEventCount(terminalId),
     screen: () => readScreenText(terminalId),
     write: (spawnId, data) => writeTerminalChecked(terminalId, spawnId, data),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),

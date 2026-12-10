@@ -1151,6 +1151,7 @@ function getOrCreate(id: string): Entry {
   // Wrapped so every verdict reaches `submitIntent` (SWA-88): only a plain
   // Enter that xterm goes on to handle may arm it.
   term.attachCustomKeyEventHandler((event) => {
+    if (event.type === 'keydown') lastKeyEventAt.set(id, (lastKeyEventAt.get(id) ?? 0) + 1)
     const passed = decideKey(event)
     submitIntent.key(event, passed)
     return passed
@@ -1448,6 +1449,7 @@ export function disposeTerminal(id: string): void {
   entry.term.dispose()
   entry.host.remove()
   entries.delete(id)
+  lastKeyEventAt.delete(id)
   // Drop the pending idle timer WITHOUT firing its callback, then remove the
   // store entry — order matters so the timer can't re-add a cleared id.
   activityTracker.cancel(id)
@@ -1807,6 +1809,16 @@ export function awaitTerminalRelocated(id: string, timeoutMs = 4000): Promise<vo
  */
 export function getTerminalGeneration(id: string): number | undefined {
   return entries.get(id)?.session.getGeneration()
+}
+
+/** Counts real keydown events in a pane. Unlike the typing store's
+ *  `inputRev` it ignores xterm's own replies to terminal queries (cursor
+ *  position, device attributes), which flow through `onData` too — a TUI
+ *  redraw would otherwise look like the user typing. */
+const lastKeyEventAt = new Map<string, number>()
+
+export function getKeyEventCount(id: string): number {
+  return lastKeyEventAt.get(id) ?? 0
 }
 
 /** Spawn id of the pane's running pty, for `write_terminal_checked`. */

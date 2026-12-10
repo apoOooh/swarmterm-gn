@@ -14,6 +14,7 @@ import { KEY_ENTER, ownershipKey, readOwnershipDialog } from '@/lib/account-owne
 export interface OwnershipAnswerDeps {
   generation: () => number | undefined
   spawnId: () => string | undefined
+  /** Moves on every real keystroke in the pane (not on xterm's replies). */
   inputRev: () => number | undefined
   screen: () => string
   write: (spawnId: string, data: string) => Promise<void>
