@@ -566,7 +566,11 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   a one-shot `extraEnv` (resume thresholds, so no "summary or full" menu);
   Rust keeps only `pty::EXTRA_ENV_ALLOWED`, digits, Claude Code panes —
   never widen it into a general env channel. `respawnTerminal` never
-  carries `extraEnv` into the next respawn. SWA-111 (account pool) must
+  carries `extraEnv` into the next respawn. Claude Code's "This session
+  belongs to another account" dialog (account recorded in the transcript)
+  is answered "Copy to … and continue" once by `lib/account-ownership-answer.ts`
+  — pinned generation + spawn id, exact dialog only, stops on user input,
+  off with "ask"; never rewrite the transcript's account record instead. SWA-111 (account pool) must
   reuse this path (`source: 'pool'`), not build a second one.
 - **Command routines (SWA-67).** `kind: 'command'` routines skip the pane:
   `run_routine_command` (main webview only) runs ONE line via

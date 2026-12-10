@@ -1809,6 +1809,11 @@ export function getTerminalGeneration(id: string): number | undefined {
   return entries.get(id)?.session.getGeneration()
 }
 
+/** Spawn id of the pane's running pty, for `write_terminal_checked`. */
+export function getTerminalSpawnId(id: string): string | undefined {
+  return entries.get(id)?.session.getSpawnId() ?? undefined
+}
+
 export function getTerminalStatus(id: string): TerminalStatus {
   return entries.get(id)?.session.getStatus() ?? NO_STATUS
 }
@@ -1830,6 +1835,31 @@ export function perfRendererStats(): { webgl: number; domVisible: number; visibl
 }
 
 /** Last `lines` rows of a terminal's buffer as text — for the dev test hook (testlab) only. */
+/** Testlab probe (dev builds only, via `__swarmtermDev`): the bottom rows
+ *  with each cell's attributes, so a scenario can see why the draft check
+ *  reads a row as text. Read-only. */
+export function promptCellsForTest(id: string, lines = 12): { row: string; cells: string }[] {
+  const entry = entries.get(id)
+  if (!entry || !entry.opened) return []
+  const buffer = entry.term.buffer.active
+  const end = buffer.length
+  const cell = buffer.getNullCell()
+  const out: { row: string; cells: string }[] = []
+  for (let y = Math.max(0, end - lines); y < end; y++) {
+    const line = buffer.getLine(y)
+    if (!line) continue
+    let cells = ''
+    for (let x = 0; x < Math.min(line.length, 60); x++) {
+      line.getCell(x, cell)
+      const ch = cell.getChars() || ' '
+      const flags = `${cell.isDim() ? 'd' : ''}${cell.isInverse() ? 'i' : ''}${cell.isItalic() ? 't' : ''}${cell.isFgRGB() ? 'r' + cell.getFgColor().toString(16) : cell.isFgPalette() ? 'p' + cell.getFgColor() : ''}`
+      cells += flags ? `[${ch}:${flags}]` : ch
+    }
+    out.push({ row: line.translateToString(true), cells })
+  }
+  return out
+}
+
 export function readTerminalText(id: string, lines = 40): string {
   const buffer = entries.get(id)?.term.buffer.active
   if (!buffer) return ''

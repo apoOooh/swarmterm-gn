@@ -69,6 +69,11 @@ export class TerminalSession {
     return this.status
   }
 
+  /** Spawn id of the running pty (null until it answered, and after exit). */
+  getSpawnId(): string | null {
+    return this.spawnId
+  }
+
   /** Current pty generation; changes on every retry/respawn/dispose. */
   getGeneration(): number {
     return this.generation

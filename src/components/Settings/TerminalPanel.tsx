@@ -359,13 +359,14 @@ function AccountSwitchSettings(): ReactElement {
           }}
           className="w-full rounded-md border border-pane-border bg-card px-2.5 py-1.5 text-sm text-foreground"
         >
-          <option value="full">Resume the full conversation</option>
-          <option value="ask">Let Claude Code ask (summary or full)</option>
+          <option value="full">Continue the full conversation</option>
+          <option value="ask">Let Claude Code ask</option>
         </select>
         <span className="mt-1 block text-[11px] leading-snug text-muted-foreground/70">
-          Claude Code asks how to resume large or older sessions. After you switched a pane to another
-          subscription, Swarmterm resumes the full conversation without that question. A summary uses less of
-          the new subscription&apos;s limit. Applies only to the restart a switch causes.
+          Claude Code asks how to resume large or older sessions, and newer versions ask before continuing a
+          conversation another account started. After you switched a pane to another subscription, Swarmterm
+          resumes the full conversation and answers &quot;Copy to … and continue&quot; for you. A summary uses
+          less of the new subscription&apos;s limit. Applies only to the restart a switch causes.
         </span>
       </label>
     </section>

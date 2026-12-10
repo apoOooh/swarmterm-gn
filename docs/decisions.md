@@ -14,6 +14,13 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   offered. Background shells started by the agent are not detected and end
   with the switch (documented limit). The pending switch is not persisted
   across app restarts. The account pool (SWA-111) builds on this path.
+- **Answering "This session belongs to another account" (SWA-110).** Claude
+  Code 2.1.3xx records the account a session started with and asks before
+  resuming it under another login. After a switch Swarmterm answers that
+  dialog once with "Copy to … and continue" (user decision): only in the
+  generation the switch started, only for the exact three-option dialog,
+  stopped by any keystroke of the user, and not at all with "Let Claude Code
+  ask". The transcript's account record is never rewritten.
 
 ## 2026-11-15
 

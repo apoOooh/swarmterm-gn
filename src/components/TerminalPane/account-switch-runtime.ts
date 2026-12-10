@@ -5,9 +5,12 @@ import { readResumeAfterSwitch, resumeEnv } from '@/lib/account-switch-prefs'
 import { collectLeaves } from '@/lib/layout-tree'
 import { runningSubagents } from '@/lib/subagent-count'
 import { DEFAULT_TEMPLATE_ID } from '@/lib/templates'
-import { getTerminalGeneration, paneHasPromptDraft } from '@/lib/terminal-registry'
+import { getTerminalGeneration, getTerminalSpawnId, paneHasPromptDraft, readTerminalText } from '@/lib/terminal-registry'
+import { answerOwnershipDialog } from '@/lib/account-ownership-answer'
+import { devLog } from '@/lib/dev-log'
 import { HOLD_RECHECK_MS } from '@/lib/war-room-delivery'
 import { transferAgentSession } from '@/tauri/sessions'
+import { writeTerminalChecked } from '@/tauri/terminal'
 import { onAgentHook, onAgentSubagent } from '@/tauri/agent-state'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import { selectFocusedTerminalId, useAppStore } from '@/store/app-store'
@@ -76,8 +79,23 @@ export const accountSwitchDeps: SwitchDeps = {
     // effect runs on that change and takes it.
     const env = resumeEnv(readResumeAfterSwitch(window.localStorage), p.agentId, carried)
     usePendingSwitchStore.getState().setRespawnEnv(p.terminalId, env)
+    const fromGeneration = getTerminalGeneration(p.terminalId)
     useAppStore.getState().setPaneAccount(p.leafId, p.to, carried)
+    // Same opt-out as the resume thresholds: "ask" leaves every question to the user.
+    if (env !== undefined) void answerOwnership(p.terminalId, fromGeneration)
   }
+}
+
+function answerOwnership(terminalId: string, fromGeneration: number | undefined): Promise<void> {
+  return answerOwnershipDialog(fromGeneration, {
+    generation: () => getTerminalGeneration(terminalId),
+    spawnId: () => getTerminalSpawnId(terminalId),
+    inputRev: () => useTerminalTypingStore.getState().inputRev[terminalId],
+    screen: () => readTerminalText(terminalId, 60),
+    write: (spawnId, data) => writeTerminalChecked(terminalId, spawnId, data),
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    now: Date.now
+  }).then((outcome) => devLog('account-switch.ownership', { terminalId, outcome }))
 }
 
 /** Drops nobody needs to hear about: the pane is gone or already there. */
