@@ -741,11 +741,15 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
   // resume session id is meaningless under another agent too — clear it.
   // Without `keepSession` the other profile's store has no copy of the
   // conversation, so the pane starts fresh there.
-  setPaneAccount: (leafId, accountId, keepSession) => set(s => mapActive(s, w => {
-    const leaf = findLeaf(w.layout, leafId)
-    if (!leaf || leaf.accountId === accountId) return w
-    const resumeSessionId = keepSession ? leaf.sessionId ?? leaf.resumeSessionId : undefined
-    return { ...w, layout: updateLeaf(w.layout, leafId, { accountId, resumeSessionId, sessionId: undefined, continueSession: undefined, initialPrompt: undefined, startupCommand: undefined }) }
+  // Any workspace, not just the active one (SWA-110): a queued switch fires
+  // when the agent goes idle, which may be while another workspace is shown.
+  setPaneAccount: (leafId, accountId, keepSession) => set(s => ({
+    workspaces: s.workspaces.map(w => {
+      const leaf = findLeaf(w.layout, leafId)
+      if (!leaf || leaf.accountId === accountId) return w
+      const resumeSessionId = keepSession ? leaf.sessionId ?? leaf.resumeSessionId : undefined
+      return { ...w, layout: updateLeaf(w.layout, leafId, { accountId, resumeSessionId, sessionId: undefined, continueSession: undefined, initialPrompt: undefined, startupCommand: undefined }) }
+    })
   })),
 
   // Agent changes also clear profile-specific login commands and conversations.

@@ -1376,6 +1376,22 @@ describe('account session coupling', () => {
     expect(switched.resumeSessionId).toBe(sessionId)
     expect(switched.continueSession).toBeUndefined()
   })
+
+  // SWA-110: a queued switch fires once the agent is idle, which may be while
+  // the user looks at another workspace — it must not be silently skipped.
+  it('switches a pane in a background workspace', () => {
+    const sessionId = '018f3b2a-7c1d-4e0a-9b2f-1a2b3c4d5e6f'
+    const store = storeWithWorkspace({ cwd: 'C:/work', terminalCount: 0, agentIds: [], resumePanes: [{ agentId: 'claude-code', sessionId, cwd: 'C:/work', accountId: 'profile-a' }] })
+    const background = activeWorkspace(store)
+    const leaf = collectLeaves(background.layout)[0]
+    store.getState().createWorkspace(SINGLE_TERMINAL)
+    expect(store.getState().activeWorkspaceId).not.toBe(background.id)
+    store.getState().setPaneAccount(leaf.id, 'profile-b', true)
+    const ws = store.getState().workspaces.find((w) => w.id === background.id)
+    const switched = ws && findLeaf(ws.layout, leaf.id)
+    expect(switched?.accountId).toBe('profile-b')
+    expect(switched?.resumeSessionId).toBe(sessionId)
+  })
 })
 
 it('changing agent drops its account and one-shot profile login command', () => {
