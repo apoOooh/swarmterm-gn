@@ -31,6 +31,7 @@ function deps(over: Partial<SwitchDeps> = {}): SwitchDeps {
     now: () => NOW,
     pane: () => ({ leafId: 'l1', agentId: 'claude-code', sessionId: 's1', accountId: 'work', generation: 2 }),
     snapshot: () => idle,
+    current: () => true,
     transfer: vi.fn(async () => true),
     apply: vi.fn(),
     ...over
@@ -82,5 +83,21 @@ describe('runSwitch', () => {
     const d = deps({ transfer: vi.fn(async () => false) })
     expect(await runSwitch(pending, d)).toEqual({ kind: 'switched' })
     expect(d.apply).toHaveBeenCalledWith(pending, false)
+  })
+
+  it('does not apply a switch that was cancelled or replaced during the copy', async () => {
+    let calls = 0
+    const d = deps({ current: () => calls++ === 0 })
+    expect(await runSwitch(pending, d)).toEqual({ kind: 'stale' })
+    expect(d.apply).not.toHaveBeenCalled()
+  })
+
+  it('runs over running subagents only when the user said "switch now"', async () => {
+    const busy = deps({ snapshot: () => ({ ...idle, subagents: 1 }) })
+    expect(await runSwitch(pending, busy)).toEqual({ kind: 'held', hold: 'subagents' })
+    const forced = deps({ snapshot: () => ({ ...idle, subagents: 1 }) })
+    expect(await runSwitch({ ...pending, ignoreSubagents: true }, forced)).toEqual({ kind: 'switched' })
+    const working = deps({ snapshot: () => ({ ...idle, subagents: 1, agentState: 'working' }) })
+    expect(await runSwitch({ ...pending, ignoreSubagents: true }, working)).toEqual({ kind: 'held', hold: 'agent-working' })
   })
 })

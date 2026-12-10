@@ -44,7 +44,8 @@ export const usePendingSwitchStore = create<PendingSwitchStore>((set, get) => ({
     set((s) => ({
       byId: { ...s.byId, [p.terminalId]: p },
       hold: { ...s.hold, [p.terminalId]: hold },
-      error: without(s.error, p.terminalId)
+      error: without(s.error, p.terminalId),
+      respawnEnv: without(s.respawnEnv, p.terminalId)
     })),
 
   setHold: (terminalId, hold) =>
@@ -53,11 +54,13 @@ export const usePendingSwitchStore = create<PendingSwitchStore>((set, get) => ({
   drop: (terminalId) =>
     set((s) => ({ byId: without(s.byId, terminalId), hold: without(s.hold, terminalId) })),
 
+
   fail: (terminalId, error) =>
     set((s) => ({
       byId: without(s.byId, terminalId),
       hold: without(s.hold, terminalId),
-      error: { ...s.error, [terminalId]: error }
+      error: { ...s.error, [terminalId]: error },
+      respawnEnv: without(s.respawnEnv, terminalId)
     })),
 
   dismissError: (terminalId) => set((s) => ({ error: without(s.error, terminalId) })),

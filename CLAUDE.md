@@ -555,8 +555,13 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   `switchHold` null: not working/blocked, no running subagent
   (`SubagentStart`/`SubagentStop` hooks → `agent:subagent`, count per pty
   generation, NOT reset by the main Stop because background subagents
-  outlive the turn, stale after 30 min), no draft, no typing, idle settled
-  1.5 s. Background shells are not detected (user guide). The respawn takes
+  outlive the turn; cleared on Forget, stale after 30 min; "Switch now"
+  waives only this wait), no draft, no typing, idle settled 1.5 s. The two
+  subagent hook events are installed only with the exec-form entry
+  (Claude Code >= 2.1.139, `install::events_for`): an older CLI might reject
+  the whole hooks block for an event it does not know. Every attempt
+  re-checks that it is still the queued switch (`current`) before it
+  applies. Background shells are not detected (user guide). The respawn takes
   a one-shot `extraEnv` (resume thresholds, so no "summary or full" menu);
   Rust keeps only `pty::EXTRA_ENV_ALLOWED`, digits, Claude Code panes —
   never widen it into a general env channel. `respawnTerminal` never

@@ -37,6 +37,8 @@ interface PaneHeaderProps {
   /** SWA-110: a queued subscription switch — "Work → Private" and why it waits. */
   pendingSwitch?: { label: string; reason: string }
   onCancelSwitch?: () => void
+  /** Offered only while the switch waits for subagents (a lost SubagentStop would hold it 30 min). */
+  onSwitchNow?: () => void
   /** SWA-110: the last switch of this pane failed; shown until dismissed or the next pick. */
   switchError?: string
   onDismissSwitchError?: () => void
@@ -389,6 +391,7 @@ export function PaneHeader(props: PaneHeaderProps): React.ReactElement {
           <DropdownMenuContent>
             <DropdownMenuItem onSelect={() => props.onAccountChange?.(undefined)}>Default</DropdownMenuItem>
             {accounts.filter(account => account.agentId === agentId).map(account => <DropdownMenuItem key={account.id} onSelect={() => props.onAccountChange?.(account.id)}>{account.name}</DropdownMenuItem>)}
+            {pending && props.onSwitchNow && <DropdownMenuItem onSelect={() => props.onSwitchNow?.()}>Switch now (ends running subagents)</DropdownMenuItem>}
             {pending && <DropdownMenuItem onSelect={() => props.onCancelSwitch?.()}>Cancel pending switch</DropdownMenuItem>}
             {error && !pending && <DropdownMenuItem onSelect={() => props.onDismissSwitchError?.()}>Dismiss error</DropdownMenuItem>}
           </DropdownMenuContent>

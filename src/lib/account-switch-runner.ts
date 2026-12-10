@@ -25,6 +25,9 @@ export interface SwitchDeps {
   now: () => number
   pane: (terminalId: string) => (PaneFacts & { leafId: string }) | undefined
   snapshot: (terminalId: string) => SwitchSnapshot
+  /** Is `p` still the switch queued for its pane? A pick during the copy
+   *  cancels or replaces it, and then this attempt must not apply. */
+  current: (p: PendingSwitch) => boolean
   transfer: (agentId: string, sessionId: string, from: string | undefined, to: string | undefined) => Promise<boolean>
   /** Rebind the pane to `p.to`; `carried` = the session exists there now. */
   apply: (p: PendingSwitch, carried: boolean) => void
@@ -35,11 +38,16 @@ export type SwitchOutcome =
   | { kind: 'held'; hold: SwitchHold }
   | { kind: 'dropped'; reason: DropReason }
   | { kind: 'failed'; error: string }
+  /** Cancelled or replaced while this attempt ran; nothing was applied. */
+  | { kind: 'stale' }
 
 function gate(p: PendingSwitch, deps: SwitchDeps): SwitchOutcome | null {
+  if (!deps.current(p)) return { kind: 'stale' }
   const reason = invalidates(p, deps.pane(p.terminalId))
   if (reason !== null) return { kind: 'dropped', reason }
-  const hold = switchHold(deps.snapshot(p.terminalId), deps.now())
+  const snap = deps.snapshot(p.terminalId)
+  // "Switch now" waives only the subagent wait, never a turn or a question.
+  const hold = switchHold(p.ignoreSubagents === true ? { ...snap, subagents: 0 } : snap, deps.now())
   return hold === null ? null : { kind: 'held', hold }
 }
 

@@ -38,7 +38,7 @@ import { ClearWorktreeDialog, type DialogTarget } from '@/components/Workspace/C
 import { getChangedFiles, branchUnmergedCount } from '@/tauri/git'
 import { usePendingSwitchStore } from '@/store/pending-switch-store'
 import { switchLabel } from '@/lib/account-switch'
-import { cancelAccountSwitch, requestAccountSwitch } from '@/components/TerminalPane/account-switch-runtime'
+import { cancelAccountSwitch, requestAccountSwitch, switchNowIgnoringSubagents } from '@/components/TerminalPane/account-switch-runtime'
 import { classifyWorktree, clearWorktreeMenuLabel } from '@/lib/worktree-cleanup'
 import { agentCommand, DEFAULT_TEMPLATE_ID, templateById, withLaunchMode } from '@/lib/templates'
 import { buildAgentSpawnCommand, shellFlavor } from '@/lib/agent-spawn-command'
@@ -458,6 +458,7 @@ export function TerminalPane({
         onAccountChange={accountId => requestAccountSwitch(terminalId, accountId)}
         pendingSwitch={pendingSwitchView}
         onCancelSwitch={() => cancelAccountSwitch(terminalId)}
+        onSwitchNow={switchHoldNow === 'subagents' ? () => switchNowIgnoringSubagents(terminalId) : undefined}
         switchError={switchError}
         onDismissSwitchError={() => usePendingSwitchStore.getState().dismissError(terminalId)}
         shellId={resolvedShellId}

@@ -8,7 +8,7 @@ import { DEFAULT_TEMPLATE_ID } from '@/lib/templates'
 import { getTerminalGeneration, paneHasPromptDraft } from '@/lib/terminal-registry'
 import { HOLD_RECHECK_MS } from '@/lib/war-room-delivery'
 import { transferAgentSession } from '@/tauri/sessions'
-import { onAgentSubagent } from '@/tauri/agent-state'
+import { onAgentHook, onAgentSubagent } from '@/tauri/agent-state'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import { selectFocusedTerminalId, useAppStore } from '@/store/app-store'
 import { useNotificationCenterStore } from '@/store/notification-center-store'
@@ -69,6 +69,7 @@ export const accountSwitchDeps: SwitchDeps = {
     }
   },
   snapshot,
+  current: (p) => usePendingSwitchStore.getState().byId[p.terminalId] === p,
   transfer: transferAgentSession,
   apply: (p, carried) => {
     // The env must be in place before the leaf changes: the pane's respawn
@@ -112,6 +113,8 @@ function settle(p: PendingSwitch, outcome: SwitchOutcome): void {
       store.fail(p.terminalId, outcome.error)
       notify(p.terminalId, `Could not move the session to the other subscription: ${outcome.error}`)
       return
+    case 'stale':
+      return
   }
 }
 
@@ -123,6 +126,10 @@ async function attempt(p: PendingSwitch): Promise<void> {
   } finally {
     running.delete(p.terminalId)
   }
+  // A pick during this attempt queued a new switch; it was skipped while we
+  // held the pane, so try it now rather than a recheck interval later.
+  const next = usePendingSwitchStore.getState().byId[p.terminalId]
+  if (next !== undefined && next !== p) void attempt(next)
 }
 
 export function tickAccountSwitches(): void {
@@ -144,6 +151,7 @@ export function requestAccountSwitch(terminalId: string, to: string | undefined)
   if (!sessionId || (agentId !== 'claude-code' && agentId !== 'codex')) {
     if (pending) store.drop(terminalId)
     store.dismissError(terminalId)
+    store.setRespawnEnv(terminalId, undefined)
     useAppStore.getState().setPaneAccount(leaf.id, to)
     return
   }
@@ -175,6 +183,16 @@ export function cancelAccountSwitch(terminalId: string): void {
   usePendingSwitchStore.getState().drop(terminalId)
 }
 
+/** "Switch now" on a subagent hold: the user accepts that running subagents
+ *  end, or knows the count is stale (a SubagentStop that never came). */
+export function switchNowIgnoringSubagents(terminalId: string): void {
+  const store = usePendingSwitchStore.getState()
+  const p = store.byId[terminalId]
+  if (p === undefined) return
+  store.queue({ ...p, ignoreSubagents: true }, store.hold[terminalId] ?? null)
+  tickAccountSwitches()
+}
+
 /** Mount once in App: subagent edges in, and a re-check of every queued
  *  switch on a short timer and whenever an agent changes state. */
 export function useAccountSwitchScheduler(): void {
@@ -184,14 +202,24 @@ export function useAccountSwitchScheduler(): void {
       if (generation === undefined) return
       useSubagentStore.getState().note(e.terminalId, { generation, edge: e.edge }, Date.now())
     })
+    // A session that started or ended has no subagents of the old one left;
+    // this also clears a count a lost SubagentStop left behind.
+    const unlistenHook = onAgentHook((e) => {
+      if (e.signal === 'forget') useSubagentStore.getState().clear(e.terminalId)
+    })
     const timer = window.setInterval(tickAccountSwitches, HOLD_RECHECK_MS)
-    const unsubscribe = useAgentStateStore.subscribe(() => {
-      if (Object.keys(usePendingSwitchStore.getState().byId).length > 0) tickAccountSwitches()
+    // Only state changes of panes with a queued switch re-run the gate (it
+    // reads the screen for a draft); everything else waits for the timer.
+    const unsubscribe = useAgentStateStore.subscribe((cur, prev) => {
+      for (const p of Object.values(usePendingSwitchStore.getState().byId)) {
+        if (cur.byId[p.terminalId] !== prev.byId[p.terminalId]) void attempt(p)
+      }
     })
     return () => {
       window.clearInterval(timer)
       unsubscribe()
       void unlisten.then((fn) => fn())
+      void unlistenHook.then((fn) => fn())
     }
   }, [])
 }
