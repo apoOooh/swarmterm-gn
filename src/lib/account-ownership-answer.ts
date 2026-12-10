@@ -25,7 +25,11 @@ export interface OwnershipAnswerDeps {
   now: () => number
 }
 
-export type OwnershipAnswer = 'answered' | 'not-shown' | 'stopped'
+export type OwnershipAnswer =
+  | { kind: 'answered'; keys: number }
+  | { kind: 'not-shown' }
+  /** Why it gave up, for the dev log: no reason ever writes a key. */
+  | { kind: 'stopped'; reason: 'pane-gone' | 'respawned' | 'user-key' | 'cursor-below' | 'too-many-keys' | 'write-failed'; keys: number; seen: boolean }
 
 export const OWNERSHIP_WATCH_MS = 60 * 60_000
 const POLL_MS = 400
@@ -39,32 +43,33 @@ export async function answerOwnershipDialog(fromGeneration: number | undefined, 
   let keys = 0
   while (deps.now() - start < OWNERSHIP_WATCH_MS) {
     const generation = deps.generation()
-    if (generation === undefined) return 'stopped'
+    if (generation === undefined) return { kind: 'stopped', reason: 'pane-gone', keys, seen: shownRev !== undefined }
     if (generation !== fromGeneration) {
       if (pinned === undefined) {
         const spawnId = deps.spawnId()
         if (spawnId !== undefined) pinned = { generation, spawnId }
       } else if (generation !== pinned.generation) {
-        return 'stopped'
+        return { kind: 'stopped', reason: 'respawned', keys, seen: shownRev !== undefined }
       }
     }
     if (pinned !== undefined) {
       const dialog = readOwnershipDialog(deps.screen())
       if (dialog !== null) {
         if (shownRev === undefined) shownRev = deps.inputRev()
-        else if (deps.inputRev() !== shownRev) return 'stopped'
+        else if (deps.inputRev() !== shownRev) return { kind: 'stopped', reason: 'user-key', keys, seen: true }
         const key = ownershipKey(dialog)
-        if (key === null || keys >= MAX_KEYS) return 'stopped'
+        if (key === null) return { kind: 'stopped', reason: 'cursor-below', keys, seen: true }
+        if (keys >= MAX_KEYS) return { kind: 'stopped', reason: 'too-many-keys', keys, seen: true }
         try {
           await deps.write(pinned.spawnId, key)
         } catch {
-          return 'stopped'
+          return { kind: 'stopped', reason: 'write-failed', keys, seen: true }
         }
         keys++
-        if (key === KEY_ENTER) return 'answered'
+        if (key === KEY_ENTER) return { kind: 'answered', keys }
       }
     }
     await deps.sleep(POLL_MS)
   }
-  return 'not-shown'
+  return { kind: 'not-shown' }
 }

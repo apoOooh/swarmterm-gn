@@ -41,35 +41,35 @@ function pane(opts: { respawnAt?: number; showDialog?: boolean; dialogAt?: numbe
 describe('answerOwnershipDialog', () => {
   it('waits for the new generation, moves to "Copy to … and continue" and confirms once', async () => {
     const { deps, writes } = pane()
-    expect(await answerOwnershipDialog(1, deps)).toBe('answered')
+    expect(await answerOwnershipDialog(1, deps)).toMatchObject({ kind: 'answered' })
     expect(writes).toEqual([KEY_DOWN, KEY_DOWN, KEY_ENTER])
     expect(deps.write).toHaveBeenCalledWith('spawn-2', KEY_ENTER)
   })
 
   it('never answers in the old generation', async () => {
     const { deps, writes } = pane({ respawnAt: 1_000_000 })
-    expect(await answerOwnershipDialog(1, deps)).toBe('not-shown')
+    expect(await answerOwnershipDialog(1, deps)).toEqual({ kind: 'not-shown' })
     expect(writes).toEqual([])
   })
 
   it('waits for a dialog that only comes with the first message, typed by the user', async () => {
     const { deps, writes } = pane({ dialogAt: 50, typeAt: 10 })
-    expect(await answerOwnershipDialog(1, deps)).toBe('answered')
+    expect(await answerOwnershipDialog(1, deps)).toMatchObject({ kind: 'answered' })
     expect(writes).toEqual([KEY_DOWN, KEY_DOWN, KEY_ENTER])
   })
 
   it('stops when the user presses a key in the open dialog or the pane respawns again', async () => {
     const typed = pane({ typeAt: 3 })
-    expect(await answerOwnershipDialog(1, typed.deps)).toBe('stopped')
+    expect(await answerOwnershipDialog(1, typed.deps)).toMatchObject({ kind: 'stopped', reason: 'user-key' })
     expect(typed.writes).not.toContain(KEY_ENTER)
     const regen = pane({ regenAt: 3 })
-    expect(await answerOwnershipDialog(1, regen.deps)).toBe('stopped')
+    expect(await answerOwnershipDialog(1, regen.deps)).toMatchObject({ kind: 'stopped', reason: 'respawned' })
     expect(regen.writes).not.toContain(KEY_ENTER)
   })
 
   it('gives up quietly when the dialog never shows', async () => {
     const { deps, writes } = pane({ showDialog: false })
-    expect(await answerOwnershipDialog(1, deps)).toBe('not-shown')
+    expect(await answerOwnershipDialog(1, deps)).toEqual({ kind: 'not-shown' })
     expect(writes).toEqual([])
   })
 })

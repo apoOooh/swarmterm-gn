@@ -95,7 +95,7 @@ function answerOwnership(terminalId: string, fromGeneration: number | undefined)
     write: (spawnId, data) => writeTerminalChecked(terminalId, spawnId, data),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     now: Date.now
-  }).then((outcome) => devLog('account-switch.ownership', { terminalId, outcome }))
+  }).then((outcome) => devLog('account-switch.ownership', { terminalId, fromGeneration, ...outcome }))
 }
 
 /** Drops nobody needs to hear about: the pane is gone or already there. */
