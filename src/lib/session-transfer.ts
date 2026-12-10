@@ -1,5 +1,3 @@
-import type { AgentEngineState } from '@/lib/agent-state/types'
-
 /** Chosen subscription per resume row (SWA-64), keyed like the tick set.
  *  `null` = the default profile; a missing key = where the session already is. */
 export type SessionTargets = Readonly<Record<string, string | null>>
@@ -19,15 +17,6 @@ export function retargetResumePanes<T extends ResumePane>(
     const accountId = targets[key] ?? undefined
     return accountId === pane.accountId ? pane : { ...pane, accountId, fromAccountId: pane.accountId }
   })
-}
-
-/** Why a live pane's session can't be carried to another subscription yet,
- *  or undefined when it can. The copy is taken while the old agent still
- *  runs, so mid-turn it would miss the turn being written; idle is safe. */
-export function carryBlockedReason(state: AgentEngineState | undefined): string | undefined {
-  if (state === 'working') return 'The agent is still working. Switch once it has finished its turn.'
-  if (state === 'blocked') return 'The agent is waiting for your answer. Answer or cancel it, then switch.'
-  return undefined
 }
 
 export interface MovablePane extends ResumePane { moved: boolean; fromAccountId?: string }

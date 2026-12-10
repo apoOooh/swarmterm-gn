@@ -137,8 +137,47 @@ pub struct CreateTerminalOptions {
     /// The workspace's repo folder, recorded so worktree tools can resolve the
     /// main root even when this pane's own cwd is a linked worktree.
     pub repo_root: Option<String>,
+    /// SWA-110: env for the respawn that resumes a session after a
+    /// subscription switch. Filtered by `extra_env`; anything else is dropped.
+    #[serde(default)]
+    pub extra_env: Option<std::collections::BTreeMap<String, String>>,
     pub cols: u16,
     pub rows: u16,
+}
+
+/// The only names a renderer may add to a spawn's env (SWA-110): Claude
+/// Code's resume thresholds, raised so a switched session resumes in full
+/// without its "summary or full session" question. Not a general channel —
+/// a compromised renderer must not be able to set PATH, NODE_OPTIONS or a
+/// proxy for the agent — so names are fixed, values are short digit strings
+/// and only a Claude Code pane gets them.
+const EXTRA_ENV_ALLOWED: [&str; 2] = [
+    "CLAUDE_CODE_RESUME_TOKEN_THRESHOLD",
+    "CLAUDE_CODE_RESUME_THRESHOLD_MINUTES",
+];
+
+/// The allowed part of `CreateTerminalOptions::extra_env`; the names of
+/// dropped entries are logged (never values).
+pub(crate) fn extra_env(
+    agent_id: Option<&str>,
+    requested: Option<&std::collections::BTreeMap<String, String>>,
+) -> Vec<(&'static str, String)> {
+    let Some(requested) = requested else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (name, value) in requested {
+        let allowed = EXTRA_ENV_ALLOWED.iter().find(|a| **a == name.as_str());
+        let valid_value =
+            !value.is_empty() && value.len() <= 12 && value.bytes().all(|b| b.is_ascii_digit());
+        match allowed {
+            Some(a) if agent_id == Some("claude-code") && valid_value => {
+                out.push((*a, value.clone()))
+            }
+            _ => eprintln!("[pty] dropped extra env {name:?}"),
+        }
+    }
+    out
 }
 
 /// Flat result mirroring the original TS discriminated union (`ok` / `error`).
@@ -1042,6 +1081,9 @@ fn plan_spawn(
     }
     env.set("COLORTERM", "truecolor");
     env.set("TERM", "xterm-256color");
+    for (name, value) in extra_env(options.agent_id.as_deref(), options.extra_env.as_ref()) {
+        env.set(name, value);
+    }
     // GUI launches arrive with no locale vars; fill in a UTF-8 LANG so CLIs
     // don't degrade to ASCII-only output (see utf8_lang_fallback for the why).
     #[cfg(not(windows))]
@@ -1710,6 +1752,51 @@ pub fn finish_generation(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn extra_env_keeps_only_the_resume_thresholds_for_claude_code() {
+        let mut req = std::collections::BTreeMap::new();
+        req.insert(
+            "CLAUDE_CODE_RESUME_TOKEN_THRESHOLD".to_owned(),
+            "1000000000".to_owned(),
+        );
+        req.insert(
+            "CLAUDE_CODE_RESUME_THRESHOLD_MINUTES".to_owned(),
+            "1000000000".to_owned(),
+        );
+        req.insert("PATH".to_owned(), "C:/evil".to_owned());
+        req.insert("NODE_OPTIONS".to_owned(), "--require x".to_owned());
+        let got = super::extra_env(Some("claude-code"), Some(&req));
+        assert_eq!(
+            got,
+            vec![
+                ("CLAUDE_CODE_RESUME_THRESHOLD_MINUTES", "1000000000".to_owned()),
+                ("CLAUDE_CODE_RESUME_TOKEN_THRESHOLD", "1000000000".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn extra_env_refuses_other_agents_and_non_numeric_values() {
+        let mut req = std::collections::BTreeMap::new();
+        req.insert(
+            "CLAUDE_CODE_RESUME_TOKEN_THRESHOLD".to_owned(),
+            "1000".to_owned(),
+        );
+        assert!(super::extra_env(Some("codex"), Some(&req)).is_empty());
+        assert!(super::extra_env(None, Some(&req)).is_empty());
+        assert!(super::extra_env(Some("claude-code"), None).is_empty());
+        for bad in ["", "1e9", "-1", "12345678901234", "10 ; x"] {
+            req.insert(
+                "CLAUDE_CODE_RESUME_TOKEN_THRESHOLD".to_owned(),
+                bad.to_owned(),
+            );
+            assert!(
+                super::extra_env(Some("claude-code"), Some(&req)).is_empty(),
+                "{bad:?} accepted"
+            );
+        }
+    }
+
     #[test]
     fn persisted_env_policy_applies_before_the_renderer_push() {
         let dir = tempfile::tempdir().unwrap();

@@ -1,0 +1,197 @@
+import { useEffect } from 'react'
+import { requestSwitch, switchHold, type DropReason, type PendingSwitch, type SwitchSnapshot } from '@/lib/account-switch'
+import { runSwitch, type SwitchDeps, type SwitchOutcome } from '@/lib/account-switch-runner'
+import { readResumeAfterSwitch, resumeEnv } from '@/lib/account-switch-prefs'
+import { collectLeaves } from '@/lib/layout-tree'
+import { runningSubagents } from '@/lib/subagent-count'
+import { DEFAULT_TEMPLATE_ID } from '@/lib/templates'
+import { getTerminalGeneration, paneHasPromptDraft } from '@/lib/terminal-registry'
+import { HOLD_RECHECK_MS } from '@/lib/war-room-delivery'
+import { transferAgentSession } from '@/tauri/sessions'
+import { onAgentSubagent } from '@/tauri/agent-state'
+import { useAgentStateStore } from '@/store/agent-state-store'
+import { selectFocusedTerminalId, useAppStore } from '@/store/app-store'
+import { useNotificationCenterStore } from '@/store/notification-center-store'
+import { usePendingSwitchStore } from '@/store/pending-switch-store'
+import { useSubagentStore } from '@/store/subagent-store'
+import { useTerminalTitleStore } from '@/store/terminal-title-store'
+import { useTerminalTypingStore } from '@/store/terminal-typing-store'
+
+/**
+ * App side of subscription switches (SWA-110): the stores, the session copy
+ * and the bell behind `lib/account-switch-runner`. A pick in the pane menu
+ * always goes through the queue; an idle pane is simply switched on the
+ * immediate tick, so the direct and the queued switch are one path.
+ */
+
+function findPane(terminalId: string) {
+  for (const w of useAppStore.getState().workspaces) {
+    const leaf = collectLeaves(w.layout).find((l) => l.terminalId === terminalId)
+    if (leaf) return leaf
+  }
+  return undefined
+}
+
+function snapshot(terminalId: string): SwitchSnapshot {
+  const typing = useTerminalTypingStore.getState()
+  const agent = useAgentStateStore.getState().byId[terminalId]
+  return {
+    agentState: agent?.state,
+    agentSinceMs: agent?.sinceMs,
+    focused: selectFocusedTerminalId(useAppStore.getState()) === terminalId,
+    lastKeyAt: typing.lastKeyAt[terminalId],
+    dirty: typing.dirty[terminalId] ?? false,
+    draft: paneHasPromptDraft(terminalId),
+    subagents: runningSubagents(useSubagentStore.getState().byId[terminalId], getTerminalGeneration(terminalId), Date.now())
+  }
+}
+
+const notify = (terminalId: string, title: string): void =>
+  useNotificationCenterStore.getState().add({
+    kind: 'backend',
+    terminalId,
+    title,
+    detail: useTerminalTitleStore.getState().titles[terminalId] ?? '',
+    at: Date.now()
+  })
+
+export const accountSwitchDeps: SwitchDeps = {
+  now: () => Date.now(),
+  pane: (terminalId) => {
+    const leaf = findPane(terminalId)
+    if (!leaf) return undefined
+    return {
+      leafId: leaf.id,
+      agentId: leaf.agentId ?? DEFAULT_TEMPLATE_ID,
+      sessionId: leaf.sessionId ?? leaf.resumeSessionId,
+      accountId: leaf.accountId,
+      generation: getTerminalGeneration(terminalId)
+    }
+  },
+  snapshot,
+  transfer: transferAgentSession,
+  apply: (p, carried) => {
+    // The env must be in place before the leaf changes: the pane's respawn
+    // effect runs on that change and takes it.
+    const env = resumeEnv(readResumeAfterSwitch(window.localStorage), p.agentId, carried)
+    usePendingSwitchStore.getState().setRespawnEnv(p.terminalId, env)
+    useAppStore.getState().setPaneAccount(p.leafId, p.to, carried)
+  }
+}
+
+/** Drops nobody needs to hear about: the pane is gone or already there. */
+const QUIET_DROPS: ReadonlySet<DropReason> = new Set(['closed', 'done'])
+
+const DROP_COPY: Record<DropReason, string> = {
+  closed: '',
+  done: '',
+  'agent-changed': 'the pane now runs another agent',
+  'session-changed': 'the pane now runs another conversation',
+  restarted: 'the pane was restarted',
+  'account-changed': 'the subscription was changed meanwhile'
+}
+
+const running = new Set<string>()
+
+function settle(p: PendingSwitch, outcome: SwitchOutcome): void {
+  const store = usePendingSwitchStore.getState()
+  // A pick during the copy replaced or cancelled this switch: its outcome is stale.
+  if (store.byId[p.terminalId] !== p) return
+  switch (outcome.kind) {
+    case 'switched':
+      store.drop(p.terminalId)
+      return
+    case 'held':
+      store.setHold(p.terminalId, outcome.hold)
+      return
+    case 'dropped':
+      store.drop(p.terminalId)
+      if (!QUIET_DROPS.has(outcome.reason)) notify(p.terminalId, `Queued subscription switch cancelled: ${DROP_COPY[outcome.reason]}.`)
+      return
+    case 'failed':
+      store.fail(p.terminalId, outcome.error)
+      notify(p.terminalId, `Could not move the session to the other subscription: ${outcome.error}`)
+      return
+  }
+}
+
+async function attempt(p: PendingSwitch): Promise<void> {
+  if (running.has(p.terminalId)) return
+  running.add(p.terminalId)
+  try {
+    settle(p, await runSwitch(p, accountSwitchDeps))
+  } finally {
+    running.delete(p.terminalId)
+  }
+}
+
+export function tickAccountSwitches(): void {
+  for (const p of Object.values(usePendingSwitchStore.getState().byId)) void attempt(p)
+}
+
+/**
+ * A pick in a pane's subscription menu. Panes without a conversation to carry
+ * (plain shells, agents without resumable sessions, a fresh pane) just
+ * restart on the new subscription, as before.
+ */
+export function requestAccountSwitch(terminalId: string, to: string | undefined): void {
+  const leaf = findPane(terminalId)
+  if (!leaf) return
+  const store = usePendingSwitchStore.getState()
+  const agentId = leaf.agentId ?? DEFAULT_TEMPLATE_ID
+  const sessionId = leaf.sessionId ?? leaf.resumeSessionId
+  const pending = store.byId[terminalId]
+  if (!sessionId || (agentId !== 'claude-code' && agentId !== 'codex')) {
+    if (pending) store.drop(terminalId)
+    store.dismissError(terminalId)
+    useAppStore.getState().setPaneAccount(leaf.id, to)
+    return
+  }
+  const hold = switchHold(snapshot(terminalId), Date.now())
+  const request = requestSwitch({ current: leaf.accountId, to, pending, hold })
+  if (request.kind === 'noop') return
+  if (request.kind === 'cancel') {
+    store.drop(terminalId)
+    return
+  }
+  store.queue(
+    {
+      terminalId,
+      leafId: leaf.id,
+      agentId,
+      sessionId,
+      generation: getTerminalGeneration(terminalId),
+      from: leaf.accountId,
+      to,
+      source: 'user',
+      queuedAt: Date.now()
+    },
+    hold
+  )
+  tickAccountSwitches()
+}
+
+export function cancelAccountSwitch(terminalId: string): void {
+  usePendingSwitchStore.getState().drop(terminalId)
+}
+
+/** Mount once in App: subagent edges in, and a re-check of every queued
+ *  switch on a short timer and whenever an agent changes state. */
+export function useAccountSwitchScheduler(): void {
+  useEffect(() => {
+    const unlisten = onAgentSubagent((e) => {
+      const generation = getTerminalGeneration(e.terminalId)
+      if (generation === undefined) return
+      useSubagentStore.getState().note(e.terminalId, { generation, edge: e.edge }, Date.now())
+    })
+    const timer = window.setInterval(tickAccountSwitches, HOLD_RECHECK_MS)
+    const unsubscribe = useAgentStateStore.subscribe(() => {
+      if (Object.keys(usePendingSwitchStore.getState().byId).length > 0) tickAccountSwitches()
+    })
+    return () => {
+      window.clearInterval(timer)
+      unsubscribe()
+      void unlisten.then((fn) => fn())
+    }
+  }, [])
+}

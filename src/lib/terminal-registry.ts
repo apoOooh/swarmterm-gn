@@ -136,6 +136,10 @@ export interface AttachConfig {
   repoRoot?: string
   agentId?: string
   accountId?: string
+  /** SWA-110: env for the respawn that resumes a switched session. Never
+   *  carried into the next respawn (see respawnTerminal); Rust accepts only
+   *  an allowlist (`pty::extra_env`). */
+  extraEnv?: Record<string, string>
 }
 
 interface Entry {
@@ -1722,7 +1726,8 @@ export function retryTerminal(id: string): void {
 export function respawnTerminal(id: string, config: AttachConfig): void {
   const entry = entries.get(id)
   if (!entry) return
-  entry.config = { ...entry.config, ...config }
+  // `extraEnv` belongs to this one respawn: a later one without it must not inherit it.
+  entry.config = { ...entry.config, ...config, extraEnv: config.extraEnv }
   // Agent id may have just changed (agent switch) — rebuild the detector for
   // the new manifest before resetting it below, so reset() acts on the loop
   // that's actually about to watch the new pty, not a stale one for the

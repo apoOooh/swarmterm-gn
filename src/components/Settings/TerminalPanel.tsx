@@ -32,6 +32,7 @@ import { AgentIcon } from '@/components/AgentIcon'
 import { DangerousModeDialog, type PendingDangerousMode } from '@/components/DangerousModeDialog'
 import { isDangerousLaunchMode } from '@/lib/launch-mode-safety'
 import { useAgentPolicyStore } from '@/store/agent-policy-store'
+import { RESUME_AFTER_SWITCH_KEY, readResumeAfterSwitch, type ResumeAfterSwitch } from '@/lib/account-switch-prefs'
 import { effectiveResubmitMode, parseResubmitMode } from '@/lib/prompt-resubmit'
 import { listAvailableShells, type AvailableShell } from '@/tauri/shell'
 import {
@@ -141,6 +142,7 @@ export function TerminalPanel(): ReactElement {
       <DefaultLaunchModeSettings />
 
       <AgentSafetySettings />
+      <AccountSwitchSettings />
       {features.teamPackage && <TeamPackageSection />}
 
       <BuildPrioritySettings />
@@ -333,6 +335,39 @@ function DefaultLaunchModeSettings(): ReactElement {
           close()
         }}
       />
+    </section>
+  )
+}
+
+/**
+ * SWA-110: how a pane resumes after its subscription was switched. Read by
+ * the switch runtime at the moment of the switch, so no store is needed.
+ */
+function AccountSwitchSettings(): ReactElement {
+  const [mode, setMode] = useState<ResumeAfterSwitch>(() => readResumeAfterSwitch(window.localStorage))
+  return (
+    <section className="rounded-xl border border-border bg-card/40 p-5 sm:p-6">
+      <h2 className="text-sm font-semibold text-foreground">Subscription switch</h2>
+      <label className="mt-4 block">
+        <span className="mb-1.5 block text-xs font-medium text-foreground">After a subscription switch</span>
+        <select
+          value={mode}
+          onChange={(e) => {
+            const next: ResumeAfterSwitch = e.target.value === 'ask' ? 'ask' : 'full'
+            window.localStorage.setItem(RESUME_AFTER_SWITCH_KEY, next)
+            setMode(next)
+          }}
+          className="w-full rounded-md border border-pane-border bg-card px-2.5 py-1.5 text-sm text-foreground"
+        >
+          <option value="full">Resume the full conversation</option>
+          <option value="ask">Let Claude Code ask (summary or full)</option>
+        </select>
+        <span className="mt-1 block text-[11px] leading-snug text-muted-foreground/70">
+          Claude Code asks how to resume large or older sessions. After you switched a pane to another
+          subscription, Swarmterm resumes the full conversation without that question. A summary uses less of
+          the new subscription&apos;s limit. Applies only to the restart a switch causes.
+        </span>
+      </label>
     </section>
   )
 }

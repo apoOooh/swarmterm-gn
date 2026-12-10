@@ -27,7 +27,7 @@ use tauri::{AppHandle, Manager};
 /// `super::signal_for` — the lockstep test enforces both directions, because a
 /// registered event with no signal spawns a process for nothing and a signal
 /// with no registration is a state the renderer never hears about.
-pub const HOOK_EVENTS: [&str; 8] = [
+pub const HOOK_EVENTS: [&str; 10] = [
     "UserPromptSubmit",
     "PermissionRequest",
     "Notification",
@@ -37,6 +37,9 @@ pub const HOOK_EVENTS: [&str; 8] = [
     "StopFailure",
     "SessionStart",
     "SessionEnd",
+    // SWA-110: a queued subscription switch waits for running subagents.
+    "SubagentStart",
+    "SubagentStop",
 ];
 
 /// Wedge backstop, in SECONDS (Claude Code's unit). The CLI's own POST times
@@ -169,7 +172,7 @@ pub enum HooksWrite {
 /// Compute the new `settings.json` contents. `entry: Some(_)` installs,
 /// `None` removes.
 ///
-/// Only the eight `HOOK_EVENTS` keys are ever rewritten; every other key under
+/// Only the `HOOK_EVENTS` keys are ever rewritten; every other key under
 /// `hooks` (and every other top-level key) passes through untouched. An event
 /// array or the `hooks` object that ends up empty is dropped, so removal
 /// restores the file to "we were never here". A pre-existing empty
@@ -507,7 +510,7 @@ mod tests {
         // spawned for nothing), and every signal-bearing event must be
         // registered (else the renderer never hears it). PreToolUse is the
         // canary: it fires on every tool call and must stay out.
-        assert_eq!(HOOK_EVENTS.len(), 8);
+        assert_eq!(HOOK_EVENTS.len(), 10);
         for event in HOOK_EVENTS {
             let nt = (event == "Notification").then_some("permission_prompt");
             assert!(signal_for(event, nt).is_some(), "{event} has no signal");
@@ -521,6 +524,8 @@ mod tests {
             "StopFailure",
             "SessionStart",
             "SessionEnd",
+            "SubagentStart",
+            "SubagentStop",
         ] {
             assert!(HOOK_EVENTS.contains(&must), "{must} missing");
         }

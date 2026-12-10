@@ -34,6 +34,12 @@ interface PaneHeaderProps {
   agentId: string
   accountId?: string
   onAccountChange?: (accountId?: string) => void
+  /** SWA-110: a queued subscription switch — "Work → Private" and why it waits. */
+  pendingSwitch?: { label: string; reason: string }
+  onCancelSwitch?: () => void
+  /** SWA-110: the last switch of this pane failed; shown until dismissed or the next pick. */
+  switchError?: string
+  onDismissSwitchError?: () => void
   /** Resolved shell id (leaf override already applied). */
   shellId: ShellId
   /** Resolved cwd, shown in the folder tooltip + collapsed label. */
@@ -349,15 +355,43 @@ export function PaneHeader(props: PaneHeaderProps): React.ReactElement {
   })
 
   if (agentId === 'claude-code' || agentId === 'codex') {
-    const label = accountLabel(props.accountId, accounts)
+    const current = accountLabel(props.accountId, accounts)
+    const pending = props.pendingSwitch
+    const error = props.switchError
+    // A queued switch shows on the button itself (SWA-110), so a pick on a
+    // busy pane is visibly accepted instead of silently doing nothing.
+    const label = pending ? pending.label : current
+    const title = pending
+      ? `Subscription switch queued: ${pending.label}. ${pending.reason} Background shells the agent started end with the switch. Click to change or cancel.`
+      : error
+        ? `Subscription not switched: ${error}`
+        : `Subscription: ${current} — click to switch; the conversation moves with the pane`
     items.push({
       id: 'account',
       priority: 5,
-      width: Math.min(label.length * CHAR_PX, 96) + 12,
+      width: Math.min(label.length * CHAR_PX, 160) + 12,
       render: () => (
         <DropdownMenu key="account" onOpenChange={trackMenu}>
-          <DropdownMenuTrigger asChild><button data-no-dnd className="max-w-24 shrink-0 truncate rounded border border-border px-1 text-[10px] text-muted-foreground" title={`Subscription: ${label} — click to switch; the conversation moves with the pane`} aria-label={`Account: ${label}`}>{label}</button></DropdownMenuTrigger>
-          <DropdownMenuContent><DropdownMenuItem onSelect={() => props.onAccountChange?.(undefined)}>Default</DropdownMenuItem>{accounts.filter(account => account.agentId === agentId).map(account => <DropdownMenuItem key={account.id} onSelect={() => props.onAccountChange?.(account.id)}>{account.name}</DropdownMenuItem>)}</DropdownMenuContent>
+          <DropdownMenuTrigger asChild>
+            <button
+              data-no-dnd
+              className={cn(
+                'shrink-0 truncate rounded border px-1 text-[10px]',
+                pending ? 'max-w-40 border-primary text-foreground' : 'max-w-24 border-border text-muted-foreground',
+                error && !pending && 'border-destructive text-destructive'
+              )}
+              title={title}
+              aria-label={pending ? `Account: switch queued, ${pending.label}` : `Account: ${current}`}
+            >
+              {label}
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <DropdownMenuItem onSelect={() => props.onAccountChange?.(undefined)}>Default</DropdownMenuItem>
+            {accounts.filter(account => account.agentId === agentId).map(account => <DropdownMenuItem key={account.id} onSelect={() => props.onAccountChange?.(account.id)}>{account.name}</DropdownMenuItem>)}
+            {pending && <DropdownMenuItem onSelect={() => props.onCancelSwitch?.()}>Cancel pending switch</DropdownMenuItem>}
+            {error && !pending && <DropdownMenuItem onSelect={() => props.onDismissSwitchError?.()}>Dismiss error</DropdownMenuItem>}
+          </DropdownMenuContent>
         </DropdownMenu>
       )
     })
