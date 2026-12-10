@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { KEY_DOWN, KEY_ENTER, ownershipKey, readOwnershipDialog } from './account-ownership-dialog'
+import { KEY_DOWN, KEY_ENTER, KEY_UP, ownershipKey, readOwnershipDialog, readShareConsent, shareConsentKey } from './account-ownership-dialog'
 
 // As Claude Code 2.1.341 drew it after a switch (account names replaced).
 const screen = (cursor: number, copy = ['Copy to work@example.test (Example Org) and', 'continue']) =>
@@ -40,5 +40,34 @@ describe('ownershipKey', () => {
     expect(ownershipKey({ selected: 0 })).toBe(KEY_DOWN)
     expect(ownershipKey({ selected: 1 })).toBe(KEY_DOWN)
     expect(ownershipKey({ selected: 2 })).toBe(KEY_ENTER)
+  })
+})
+
+// As Claude Code 2.1.341 drew it after "Copy to … and continue" (names replaced).
+const consent = (cursor: number) =>
+  [
+    '▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔',
+    '  Copy this session to work@example.test (Example',
+    '  Org)?',
+    '  Continuing this conversation in a new account shares its',
+    '  history, including the files that Claude read, with that',
+    "  account. Its organization's admins may be able to read it.",
+    `  ${cursor === 0 ? '❯' : ' '} Continue`,
+    `  ${cursor === 1 ? '❯' : ' '} Go Back`,
+    '  enter to confirm · esc to cancel'
+  ].join('\n')
+
+describe('readShareConsent', () => {
+  it('finds the cursor and moves up to Continue', () => {
+    expect(readShareConsent(consent(1))).toEqual({ selected: 1 })
+    expect(shareConsentKey({ selected: 1 })).toBe(KEY_UP)
+    expect(readShareConsent(consent(0))).toEqual({ selected: 0 })
+    expect(shareConsentKey({ selected: 0 })).toBe(KEY_ENTER)
+  })
+
+  it('answers null for anything else', () => {
+    expect(readShareConsent(consent(1).replace('Go Back', 'Cancel'))).toBeNull()
+    expect(readShareConsent(consent(1).replace('shares its', 'moves its'))).toBeNull()
+    expect(readShareConsent(consent(1).replace('enter to confirm · esc to cancel', ''))).toBeNull()
   })
 })

@@ -1,4 +1,11 @@
-import { KEY_ENTER, ownershipKey, readOwnershipDialog } from '@/lib/account-ownership-dialog'
+import {
+  KEY_ENTER,
+  ownershipKey,
+  readOwnershipDialog,
+  readShareConsent,
+  shareConsentKey,
+  type OwnershipDialog
+} from '@/lib/account-ownership-dialog'
 
 /**
  * Answers Claude Code's "This session belongs to another account" dialog
@@ -11,8 +18,10 @@ import { KEY_ENTER, ownershipKey, readOwnershipDialog } from '@/lib/account-owne
  * (every key goes through `write_terminal_checked`, so a later respawn never
  * gets one), and stops for good when the generation changes again, the
  * dialog shows anything but the exact three options, or the user presses a
- * key WHILE the dialog is open (they answer it themselves). Typing before the
- * dialog — the message that brings it up — does not count. One Enter at most.
+ * key WHILE a dialog is open (they answer it themselves). Typing before the
+ * dialog — the message that brings it up — does not count. One Enter per
+ * dialog: "Copy to … and continue", then, for another organization only,
+ * "Continue" on the share confirmation (user decision 2026-12-10).
  */
 export interface OwnershipAnswerDeps {
   generation: () => number | undefined
@@ -25,23 +34,37 @@ export interface OwnershipAnswerDeps {
   now: () => number
 }
 
+/** How long to look for the share confirmation after the first Enter; it
+ *  comes only for another organization, so its absence is normal. */
+export const CONSENT_WAIT_MS = 15_000
+
+/** The dialogs in the order they come: "belongs to another account", then
+ *  (other organization only) "Copy this session to …?". */
+const STEPS: readonly { read: (screen: string) => OwnershipDialog | null; key: (d: OwnershipDialog) => string | null }[] = [
+  { read: readOwnershipDialog, key: ownershipKey },
+  { read: readShareConsent, key: shareConsentKey }
+]
+
 export type OwnershipAnswer =
-  | { kind: 'answered'; keys: number }
+  | { kind: 'answered'; keys: number; consent: boolean }
   | { kind: 'not-shown' }
   /** Why it gave up, for the dev log: no reason ever writes a key. */
   | { kind: 'stopped'; reason: 'pane-gone' | 'respawned' | 'user-key' | 'cursor-below' | 'too-many-keys' | 'write-failed'; keys: number; seen: boolean }
 
 export const OWNERSHIP_WATCH_MS = 60 * 60_000
 const POLL_MS = 400
-const MAX_KEYS = 4
+const MAX_KEYS = 6
 
 export async function answerOwnershipDialog(fromGeneration: number | undefined, deps: OwnershipAnswerDeps): Promise<OwnershipAnswer> {
   const start = deps.now()
   let pinned: { generation: number; spawnId: string } | undefined
-  // Keystroke count when the dialog was first seen; set once.
+  let step = 0
+  // Keystroke count when the current step's dialog was first seen.
   let shownRev: number | undefined
+  let firstDoneAt: number | undefined
   let keys = 0
   while (deps.now() - start < OWNERSHIP_WATCH_MS) {
+    if (firstDoneAt !== undefined && deps.now() - firstDoneAt > CONSENT_WAIT_MS) return { kind: 'answered', keys, consent: false }
     const generation = deps.generation()
     if (generation === undefined) return { kind: 'stopped', reason: 'pane-gone', keys, seen: shownRev !== undefined }
     if (generation !== fromGeneration) {
@@ -53,11 +76,11 @@ export async function answerOwnershipDialog(fromGeneration: number | undefined, 
       }
     }
     if (pinned !== undefined) {
-      const dialog = readOwnershipDialog(deps.screen())
+      const dialog = STEPS[step].read(deps.screen())
       if (dialog !== null) {
         if (shownRev === undefined) shownRev = deps.inputRev()
         else if (deps.inputRev() !== shownRev) return { kind: 'stopped', reason: 'user-key', keys, seen: true }
-        const key = ownershipKey(dialog)
+        const key = STEPS[step].key(dialog)
         if (key === null) return { kind: 'stopped', reason: 'cursor-below', keys, seen: true }
         if (keys >= MAX_KEYS) return { kind: 'stopped', reason: 'too-many-keys', keys, seen: true }
         try {
@@ -66,7 +89,12 @@ export async function answerOwnershipDialog(fromGeneration: number | undefined, 
           return { kind: 'stopped', reason: 'write-failed', keys, seen: true }
         }
         keys++
-        if (key === KEY_ENTER) return { kind: 'answered', keys }
+        if (key === KEY_ENTER) {
+          if (step === STEPS.length - 1) return { kind: 'answered', keys, consent: true }
+          step++
+          shownRev = undefined
+          firstDoneAt = deps.now()
+        }
       }
     }
     await deps.sleep(POLL_MS)

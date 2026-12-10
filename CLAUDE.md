@@ -568,7 +568,8 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   never widen it into a general env channel. `respawnTerminal` never
   carries `extraEnv` into the next respawn. Claude Code's "This session
   belongs to another account" dialog (account recorded in the transcript)
-  is answered "Copy to … and continue" once by `lib/account-ownership-answer.ts`
+  is answered "Copy to … and continue", then the cross-organization share
+  confirmation "Continue" (user decision), once each by `lib/account-ownership-answer.ts`
   — pinned generation + spawn id, exact dialog only (it may come only with the first message), stops on a key
   pressed while it is open,
   off with "ask"; never rewrite the transcript's account record instead. SWA-111 (account pool) must

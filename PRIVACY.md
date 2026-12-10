@@ -60,6 +60,14 @@ session lists for resuming conversations and, for the Accounts panel, login
 state and plan from the CLI credential files. Tokens are parsed in memory and
 never shown or stored (`src-tauri/src/account_status.rs`).
 
+When you switch a pane to another subscription, the conversation is copied to
+that subscription's profile folder on your computer. If the new account belongs
+to another organization, Claude Code asks whether to share the conversation,
+including the files it read, with that account, whose organization's admins may
+be able to read it. Swarmterm confirms that question for a switch you made,
+unless **Settings > Terminal > Subscription switch** is set to **Let Claude Code
+ask**. Swarmterm itself sends nothing; Claude Code does the sharing.
+
 To connect agents to the app, Swarmterm GN adds its own entries to the agent
 CLIs' configuration in your user profile: the Swarmterm MCP server, the status
 line and lifecycle hooks (for example `~/.claude.json`,

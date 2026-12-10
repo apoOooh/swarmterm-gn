@@ -62,3 +62,44 @@ export function ownershipKey(d: OwnershipDialog): string | null {
   if (d.selected === TARGET) return KEY_ENTER
   return d.selected < TARGET ? KEY_DOWN : null
 }
+
+/**
+ * The second step after "Copy to … and continue" when the new account is in
+ * another organization:
+ *
+ *   Copy this session to <account> (<org>)?
+ *   Continuing this conversation in a new account shares its history, …
+ *     Continue
+ *   ❯ Go Back
+ *   enter to confirm · esc to cancel
+ *
+ * Swarmterm confirms it too (user decision 2026-12-10, docs/decisions.md):
+ * the history and the files Claude read go to that organization, whose
+ * admins may read them. Same exactness rule: anything else answers null.
+ */
+const CONSENT_OPTIONS = [/^Continue$/, /^Go Back$/] as const
+
+export function readShareConsent(screen: string): OwnershipDialog | null {
+  const rows = screen.split('\n').map((r) => r.trim())
+  let title = -1
+  for (let i = rows.length - 1; i >= 0 && title === -1; i--) if (rows[i].startsWith('Copy this session to ')) title = i
+  if (title === -1) return null
+  const footer = rows.findIndex((r, i) => i > title && r.startsWith('enter to confirm'))
+  if (footer === -1) return null
+  const body = rows.slice(title, footer).join(' ')
+  if (!body.includes('Continuing this conversation in a new account shares its')) return null
+  const options = rows
+    .slice(title + 1, footer)
+    .map((r) => ({ selected: SELECTED.test(r), text: r.replace(SELECTED, '') }))
+    .filter((o) => CONSENT_OPTIONS.some((re) => re.test(o.text)))
+  if (options.length !== 2 || !options.every((o, n) => CONSENT_OPTIONS[n].test(o.text))) return null
+  if (options.filter((o) => o.selected).length !== 1) return null
+  return { selected: options.findIndex((o) => o.selected) }
+}
+
+export const KEY_UP = '\x1b[A'
+
+/** Up to "Continue" (the first option), then Enter. */
+export function shareConsentKey(d: OwnershipDialog): string {
+  return d.selected === 0 ? KEY_ENTER : KEY_UP
+}

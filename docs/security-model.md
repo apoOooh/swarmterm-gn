@@ -249,11 +249,13 @@ thresholds, digit values of at most 12 characters, Claude Code panes only.
 Anything else is dropped and its name logged. A compromised renderer therefore
 cannot set `PATH`, `NODE_OPTIONS`, a proxy or similar for an agent.
 
-After a subscription switch the renderer may answer one Claude Code dialog,
-"This session belongs to another account", with arrow keys and one Enter
+After a subscription switch the renderer may answer Claude Code's dialog
+"This session belongs to another account" and, for another organization, the
+share confirmation that follows ("Continue"; a user decision that lets the
+conversation reach that organization), with arrow keys and one Enter each
 (`lib/account-ownership-answer.ts`). The keys go through
 `write_terminal_checked` pinned to the generation the switch started, only
-while the screen shows exactly that three-option dialog; the watch ends with
+while the screen shows exactly one of these dialogs; the watch ends with
 that generation (at most an hour), or when the user presses a key while the
 dialog is open. A pane process could draw a fake
 dialog to receive those keys; they are arrow keys and Enter in its own pane,

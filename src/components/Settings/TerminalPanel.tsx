@@ -365,7 +365,7 @@ function AccountSwitchSettings(): ReactElement {
         <span className="mt-1 block text-[11px] leading-snug text-muted-foreground/70">
           Claude Code asks how to resume large or older sessions, and newer versions ask before continuing a
           conversation another account started. After you switched a pane to another subscription, Swarmterm
-          resumes the full conversation and answers &quot;Copy to … and continue&quot; for you. A summary uses
+          resumes the full conversation and answers answers &quot;Copy to … and continue&quot; for you. A summary usesquot;Copy to … and continueanswers &quot;Copy to … and continue&quot; for you. A summary usesquot; for you, for another organization also its share question (its admins may read the conversation). A summary uses
           less of the new subscription&apos;s limit. Applies only to the restart a switch causes.
         </span>
       </label>

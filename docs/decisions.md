@@ -21,6 +21,15 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   generation the switch started, only for the exact three-option dialog,
   stopped by a keystroke of the user while the dialog is open, and not at all with "Let Claude Code
   ask". The transcript's account record is never rewritten.
+- **Confirming the share question (SWA-110, user decision).** When the new
+  account belongs to another organization, Claude Code then asks "Copy this
+  session to …? … Its organization's admins may be able to read it." with
+  "Go Back" preselected. Swarmterm confirms "Continue" as well, under the
+  same rules (exact dialog, switched generation, a key from the user stops
+  it). The user chose this over leaving the confirmation to them or blocking
+  cross-organization switches, accepting that the history and the files
+  Claude read go to that organization without a further question. "Let
+  Claude Code ask" turns it off together with the first answer.
 
 ## 2026-11-15
 
