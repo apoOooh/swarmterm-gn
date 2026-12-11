@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { allocateAccounts, allocatePanes, splitAccountFor, splitPaneAccount, workspaceAccountSelections } from './agent-accounts'
+import { allocateAccounts, allocatePanes, selectionFromValue, selectionValue, splitAccountFor, splitPaneAccount, workspaceAccountSelections } from './agent-accounts'
 import { sessionKey, mergeSessions } from './agent-sessions'
 import type { AgentAccount } from '@/tauri/accounts'
 
@@ -42,6 +42,12 @@ it('splits into the workspace pool, or inherit the source pane\'s pool', () => {
   expect(splitPaneAccount('claude-code', undefined, accounts, [], claude(undefined, 'q'))).toEqual({ poolId: 'q' })
   expect(splitPaneAccount('codex', undefined, accounts, [], claude('claude-b', 'q'))).toEqual({})
   expect(splitPaneAccount('claude-code', { mode: 'pool', poolId: 'gone' }, accounts, [], claude('claude-b'), () => undefined)).toEqual({ accountId: 'claude-b' })
+})
+it('maps composer select values to selections and back, pools included', () => {
+  for (const selection of [{ mode: 'round-robin' as const }, { mode: 'pool' as const, poolId: 'p' }, { mode: 'fixed' as const, accountId: 'claude-a' }, { mode: 'fixed' as const }]) {
+    expect(selectionFromValue(selectionValue(selection))).toEqual(selection)
+  }
+  expect(selectionValue(undefined)).toBe('')
 })
 it('keeps only non-default workspace account choices', () => {
   expect(workspaceAccountSelections({ 'claude-code': { mode: 'fixed' }, codex: { mode: 'round-robin' } })).toEqual({ codex: { mode: 'round-robin' } })

@@ -8,7 +8,7 @@ import {
   type CreateWorkspaceConfig,
   type Workspace
 } from './app-store'
-import { collectLeaves, findLeaf, type SplitNode } from '@/lib/layout-tree'
+import { collectLeaves, findLeaf, updateLeaf, type SplitNode } from '@/lib/layout-tree'
 import { useAgentAccountsStore } from './agent-accounts-store'
 import { toSaved } from '@/lib/saved-workspaces'
 
@@ -676,6 +676,16 @@ describe('setPaneAgent', () => {
     store.getState().setPaneAgent(leafId, 'codex')
     const leaf = collectLeaves(activeWorkspace(store).layout).find((l) => l.id === leafId)
     expect(leaf?.agentId).toBe('codex')
+  })
+
+  it('drops the account and the pool of the previous agent (SWA-112)', () => {
+    const store = storeWithWorkspace()
+    const leafId = activeWorkspace(store).focusedLeafId
+    store.getState().setPaneAgent(leafId, 'claude-code')
+    store.setState((s) => ({ workspaces: s.workspaces.map((w) => ({ ...w, layout: updateLeaf(w.layout, leafId, { accountId: 'a', poolId: 'p' }) })) }))
+    store.getState().setPaneAgent(leafId, 'codex')
+    const leaf = collectLeaves(activeWorkspace(store).layout).find((l) => l.id === leafId)
+    expect(leaf).toMatchObject({ agentId: 'codex', accountId: undefined, poolId: undefined })
   })
 })
 

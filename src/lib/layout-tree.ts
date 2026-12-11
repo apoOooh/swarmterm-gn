@@ -96,6 +96,7 @@ export function updateLeaf(
       | 'startupCommand'
       | 'agentId'
       | 'accountId'
+      | 'poolId'
       | 'cwd'
       | 'shellId'
       | 'worktreeBranch'

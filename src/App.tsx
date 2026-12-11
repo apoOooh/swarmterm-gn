@@ -33,6 +33,7 @@ import { matchConfiguredShortcut, useShortcutStore } from '@/store/shortcut-stor
 import { ACTION_EVENT } from '@/lib/app-actions'
 import { runWorkspaceMacro } from '@/lib/run-workspace-macro'
 import { allocateAccounts } from '@/lib/agent-accounts'
+import { useAccountPoolStore } from '@/store/account-pool-store'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { inspectSavedWorkspace } from '@/tauri/sessions'
 import { jumpToAttention } from '@/lib/attention-jump'
@@ -412,6 +413,7 @@ export default function App(): ReactElement {
     useRecentsStore.getState().hydrate()
     useShortcutStore.getState().hydrate()
     void useAgentAccountsStore.getState().refresh()
+    void useAccountPoolStore.getState().refresh()
     void useAgentAvailabilityStore.getState().refresh()
     void useShellAvailabilityStore.getState().refresh()
     void useStatuslineStore.getState().sync()

@@ -10,7 +10,8 @@ import { TERMINAL_COUNTS, layoutSummary } from '@/lib/layout-tree'
 import { allocateAgents } from '@/lib/agent-allocation'
 import { useAgentAvailabilityStore } from '@/store/agent-availability-store'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
-import { allocateAccounts, workspaceAccountSelections, type AccountSelection } from '@/lib/agent-accounts'
+import { allocatePanes, workspaceAccountSelections, type AccountSelection } from '@/lib/agent-accounts'
+import { pickPoolStart } from '@/store/account-pool-store'
 import { useAppStore } from '@/store/app-store'
 import { useAgentPrefStore } from '@/store/agent-pref-store'
 import { AgentIcon } from '@/components/AgentIcon'
@@ -348,7 +349,10 @@ export function Welcome(): ReactElement {
         cwd: trimmedFolder,
         terminalCount,
         agentIds,
-        accountIds: allocateAccounts(agentIds, accounts, accountSelections),
+        ...(() => {
+          const panes = allocatePanes(agentIds, accounts, accountSelections, poolId => pickPoolStart(poolId))
+          return { accountIds: panes.map(p => p.accountId), poolIds: panes.map(p => p.poolId) }
+        })(),
         accountSelections: workspaceAccountSelections(accountSelections),
         worktreeMode: isolate,
         paneWorktrees,

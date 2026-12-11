@@ -128,6 +128,9 @@ it('keeps a pane\'s pool and a Claude pool choice across storage (SWA-112)', () 
   const reloaded = fromSaved(readSaved(storage(JSON.stringify({ version: 1, workspaces: [bad] })))[0], () => crypto.randomUUID())
   expect(collectLeaves(reloaded.layout)[0].poolId).toBeUndefined()
   expect(reloaded.accountSelections).toBeUndefined()
+  // A pane the host now runs with another agent leaves the Claude pool.
+  const live = fromSaved(loaded, () => crypto.randomUUID(), () => ({ terminalId: 'ta', agentId: 'codex' }))
+  expect(collectLeaves(live.layout)[0].poolId).toBeUndefined()
 })
 
 it('keeps the build-priority opt-out across storage', () => {

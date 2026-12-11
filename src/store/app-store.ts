@@ -765,6 +765,8 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
         layout: updateLeaf(w.layout, leafId, {
           agentId,
           accountId: undefined,
+          // A pool belongs to the agent it was chosen for (Claude only).
+          poolId: undefined,
           startupCommand: undefined,
           initialPrompt: undefined,
           resumeSessionId: undefined,

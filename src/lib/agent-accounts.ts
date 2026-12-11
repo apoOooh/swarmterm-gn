@@ -75,6 +75,17 @@ export function splitAccountFor(
 ): string | undefined {
   return splitPaneAccount(agentId, selection, accounts, existing, source).accountId
 }
+/** `<select>` value of a selection in the composer: `''` = default profile. */
+export function selectionValue(selection: AccountSelection | undefined): string {
+  if (selection?.mode === 'round-robin') return '__round-robin__'
+  if (selection?.mode === 'pool') return `__pool__:${selection.poolId}`
+  return selection?.accountId ?? ''
+}
+export function selectionFromValue(value: string): AccountSelection {
+  if (value === '__round-robin__') return { mode: 'round-robin' }
+  if (value.startsWith('__pool__:')) return { mode: 'pool', poolId: value.slice('__pool__:'.length) }
+  return { mode: 'fixed', accountId: value || undefined }
+}
 /** The per-agent selections worth keeping on a workspace (non-default ones). */
 export function workspaceAccountSelections(selections: Record<string, AccountSelection>): Record<string, AccountSelection> | undefined {
   const kept = Object.fromEntries(Object.entries(selections).filter(([, selection]) =>
