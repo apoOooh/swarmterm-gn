@@ -1769,8 +1769,14 @@ mod tests {
         assert_eq!(
             got,
             vec![
-                ("CLAUDE_CODE_RESUME_THRESHOLD_MINUTES", "1000000000".to_owned()),
-                ("CLAUDE_CODE_RESUME_TOKEN_THRESHOLD", "1000000000".to_owned()),
+                (
+                    "CLAUDE_CODE_RESUME_THRESHOLD_MINUTES",
+                    "1000000000".to_owned()
+                ),
+                (
+                    "CLAUDE_CODE_RESUME_TOKEN_THRESHOLD",
+                    "1000000000".to_owned()
+                ),
             ]
         );
     }

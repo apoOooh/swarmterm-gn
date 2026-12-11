@@ -976,10 +976,7 @@ mod tests {
             signal_for("SubagentStart", None),
             Some(Signal::SubagentStart)
         );
-        assert_eq!(
-            signal_for("SubagentStop", None),
-            Some(Signal::SubagentStop)
-        );
+        assert_eq!(signal_for("SubagentStop", None), Some(Signal::SubagentStop));
     }
 
     #[test]

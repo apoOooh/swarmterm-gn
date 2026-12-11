@@ -571,7 +571,11 @@ mod tests {
         let exec = hook_entry("C:/Apps/swarmterm.exe", true);
         let v = merged(None, Some(&exec));
         for event in SUBAGENT_EVENTS {
-            assert_eq!(v["hooks"][event].as_array().map(Vec::len), Some(1), "{event}");
+            assert_eq!(
+                v["hooks"][event].as_array().map(Vec::len),
+                Some(1),
+                "{event}"
+            );
         }
         // Downgrade to the shell form: our subagent entries go, a foreign
         // SubagentStop hook of the user's stays.
@@ -585,7 +589,10 @@ mod tests {
             Some(&shell("\"C:/Apps/swarmterm.exe\" --hook")),
         );
         assert!(back["hooks"].get("SubagentStart").is_none());
-        assert_eq!(back["hooks"]["SubagentStop"], json!([foreign_group(FOREIGN)]));
+        assert_eq!(
+            back["hooks"]["SubagentStop"],
+            json!([foreign_group(FOREIGN)])
+        );
         assert_eq!(back["hooks"]["Stop"].as_array().map(Vec::len), Some(1));
         assert!(matches!(
             merge_hooks(
