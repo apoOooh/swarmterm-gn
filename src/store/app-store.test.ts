@@ -11,6 +11,7 @@ import {
 import { collectLeaves, findLeaf, updateLeaf, type SplitNode } from '@/lib/layout-tree'
 import { useAgentAccountsStore } from './agent-accounts-store'
 import { useAccountPoolStore } from './account-pool-store'
+import { usePendingSwitchStore } from './pending-switch-store'
 import { toSaved } from '@/lib/saved-workspaces'
 
 function freshStore(): StoreApi<AppStore> {
@@ -730,6 +731,29 @@ describe('setPanePool (SWA-116)', () => {
     store.getState().setPaneAgent(leafId, 'codex')
     expect(store.getState().setPanePool(leafId, 'p1')).toEqual({ joined: false })
     expect(leaf()?.poolId).toBeUndefined()
+  })
+
+  it('drops a queued POOL switch at once when the pane leaves or changes its pool, never a user pick', () => {
+    useAccountPoolStore.setState({ pools: [pool([null, B]), { ...pool([null, B]), id: 'p2' }] })
+    const { store, leafId, leaf } = claudePane()
+    const terminalId = leaf()!.terminalId
+    const queued = (source: 'pool' | 'user') =>
+      usePendingSwitchStore.getState().queue({ terminalId, leafId, agentId: 'claude-code', sessionId: 's', generation: 1, from: undefined, to: B, source, queuedAt: 0 }, null)
+    try {
+      store.getState().setPanePool(leafId, 'p1')
+      queued('pool')
+      store.getState().setPanePool(leafId, undefined)
+      expect(usePendingSwitchStore.getState().byId[terminalId]).toBeUndefined()
+      store.getState().setPanePool(leafId, 'p1')
+      queued('pool')
+      store.getState().setPanePool(leafId, 'p2')
+      expect(usePendingSwitchStore.getState().byId[terminalId]).toBeUndefined()
+      queued('user')
+      store.getState().setPanePool(leafId, undefined)
+      expect(usePendingSwitchStore.getState().byId[terminalId]?.source).toBe('user')
+    } finally {
+      usePendingSwitchStore.getState().drop(terminalId)
+    }
   })
 })
 

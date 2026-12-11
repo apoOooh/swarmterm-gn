@@ -56,6 +56,11 @@ export interface PoolRotation {
   /** After a failed switch: no new automatic attempt for this account until
    *  its window resets or the user picks. Survives `reset`. */
   suppressedFor?: MemberId
+  /** Set by "Cancel wait" only: the wait's `resumeAt`. Past it, with no
+   *  block live on the account, the suppression lifts even while the account
+   *  reads `unknown` (no usage samples). A failed switch leaves it unset.
+   *  Survives `reset` like `suppressedFor`. */
+  suppressedUntil?: number
   /** SWA-115: epoch ms the wait ends (earliest reset + grace). */
   resumeAt?: number
   waitingSince?: number
@@ -105,6 +110,7 @@ export function resetRotation(r: PoolRotation, now: number, fromAccount: MemberI
     lastNoticeCycle: r.lastNoticeCycle,
     leftAccounts: r.leftAccounts,
     suppressedFor: r.suppressedFor,
+    suppressedUntil: r.suppressedUntil,
     lastRotationCycle: r.lastRotationCycle,
     lastSwitchedAt: r.lastSwitchedAt,
     sessionId: r.sessionId,

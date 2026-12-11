@@ -32,12 +32,13 @@ describe('pool rotation contract', () => {
       lastNoticeCycle: 'c',
       leftAccounts: ['a'],
       suppressedFor: 'b',
+      suppressedUntil: 9,
       target: 'b',
       handoffDir: 'x',
       skipped: [null]
     }
     const reset = resetRotation(r, 5, 'b')
-    expect(reset).toMatchObject({ phase: 'idle', phaseAt: 5, fromAccount: 'b', paused: true, lastNoticeCycle: 'c', leftAccounts: ['a'], suppressedFor: 'b', skipped: [] })
+    expect(reset).toMatchObject({ phase: 'idle', phaseAt: 5, fromAccount: 'b', paused: true, lastNoticeCycle: 'c', leftAccounts: ['a'], suppressedFor: 'b', suppressedUntil: 9, skipped: [] })
     expect(reset.target).toBeUndefined()
     expect(reset.handoffDir).toBeUndefined()
   })

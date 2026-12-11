@@ -4,6 +4,7 @@ import {
   MAX_BLOCK_MS,
   NOTICE_FALLBACK_MS,
   SESSION_WAIT_MS,
+  afterSkippedTarget,
   afterTargetUnavailable,
   decideHardLimit,
   decideRotation,
@@ -12,6 +13,7 @@ import {
   pruneLeftAccounts,
   resolveLimitReset,
   sessionResumed,
+  suppressionLifts,
   type RotationSnapshot
 } from './pool-switch'
 
@@ -138,6 +140,16 @@ describe('decideRotation', () => {
     expect(decideRotation(snap({ phase: 'waiting-idle' }, { pendingPool: true, pendingPoolTo: 'c' }))).toEqual({ kind: 'none' })
   })
 
+  it('re-enters the reset wait afresh: no old resumeAt from the earlier wait', () => {
+    // waiting-reset -> waiting-idle (SWA-115) kept its resumeAt; the wait it
+    // falls back into must compute a new one, not fire at once.
+    const action = decideRotation(snap({ phase: 'waiting-idle', resumeAt: NOW - 60_000, waitingSince: NOW - 3_600_000 }, { next: { account: undefined } }))
+    expect(action.kind).toBe('wait-reset')
+    if (action.kind !== 'wait-reset') return
+    expect('resumeAt' in action.patch && action.patch.resumeAt === undefined).toBe(true)
+    expect(action.patch.waitingSince).toBe(NOW)
+  })
+
   it('drops a queued pool switch to a member skipped since and picks the next one', () => {
     const skipped = { phase: 'waiting-idle' as const, skipped: ['c'] }
     expect(decideRotation(snap(skipped, { pendingPool: true, pendingPoolTo: 'c', next: { account: 'd' } }))).toEqual({
@@ -199,6 +211,26 @@ describe('suppression after a failed switch', () => {
   })
 })
 
+describe('suppressionLifts', () => {
+  const base = { current: 'a' as const, state: 'unknown' as const, blockedUntil: undefined, now: NOW }
+  it('keeps the old lifts: the pane is elsewhere, or the account is free again', () => {
+    expect(suppressionLifts({ suppressedFor: 'a' }, { ...base, current: 'b' })).toBe(true)
+    expect(suppressionLifts({ suppressedFor: 'a' }, { ...base, state: 'available' })).toBe(true)
+    // A failed switch (no time stored) waits for one of those.
+    expect(suppressionLifts({ suppressedFor: 'a' }, base)).toBe(false)
+    expect(suppressionLifts({ suppressedFor: undefined }, base)).toBe(false)
+  })
+
+  it('lifts a cancelled wait once its reset time passed and no block is live, also without usage samples', () => {
+    // An account without usage samples stays `unknown` forever.
+    expect(suppressionLifts({ suppressedFor: 'a', suppressedUntil: NOW + 1 }, base)).toBe(false)
+    expect(suppressionLifts({ suppressedFor: 'a', suppressedUntil: NOW }, base)).toBe(true)
+    // A block still live on the account keeps it.
+    expect(suppressionLifts({ suppressedFor: 'a', suppressedUntil: NOW - 1 }, { ...base, blockedUntil: NOW + 60_000 })).toBe(false)
+    expect(suppressionLifts({ suppressedFor: 'a', suppressedUntil: NOW - 1 }, { ...base, blockedUntil: NOW - 1 })).toBe(true)
+  })
+})
+
 describe('decideSwitchNow', () => {
   it('moves an idle pane at once, without a prompt, and keeps the rotated-cycle record', () => {
     const action = decideSwitchNow(snap({ lastRotationCycle: 'old', paused: true }))
@@ -229,6 +261,35 @@ describe('afterTargetUnavailable', () => {
     expect(afterTargetUnavailable(again, 'c')).toMatchObject({ kind: 'wait-reset', patch: { waitingSince: NOW } })
     // The lookup still offering the failed member is no re-pick.
     expect(afterTargetUnavailable(snap({ phase: 'waiting-idle' }, { next: { account: 'b' } }), 'b').kind).toBe('wait-reset')
+  })
+
+  it('starts a re-entered wait afresh: the old resumeAt goes, waitingSince is now', () => {
+    const old = { phase: 'waiting-idle' as const, target: 'c', repicked: true, resumeAt: NOW - 60_000, waitingSince: NOW - 3_600_000 }
+    const action = afterTargetUnavailable(snap(old, { next: { account: undefined } }), 'c')
+    expect(action.kind).toBe('wait-reset')
+    if (action.kind !== 'wait-reset') return
+    expect('resumeAt' in action.patch && action.patch.resumeAt === undefined).toBe(true)
+    expect(action.patch.waitingSince).toBe(NOW)
+  })
+})
+
+describe('afterSkippedTarget', () => {
+  it('re-picks another free member without spending the one re-pick', () => {
+    // The user skipped 'b' while its switch was queued; the runner dropped it.
+    const s = snap({ phase: 'waiting-idle', target: undefined, skipped: ['b'] }, { next: { account: 'c', state: 'available' } })
+    expect(afterSkippedTarget(s)).toEqual({ kind: 'queue', target: 'c', patch: { target: 'c' } })
+    // Even after a target-unavailable re-pick was spent.
+    const spent = snap({ phase: 'waiting-idle', target: 'b', skipped: ['b'], repicked: true }, { next: { account: 'c' } })
+    expect(afterSkippedTarget(spent)).toEqual({ kind: 'queue', target: 'c', patch: { target: 'c' } })
+  })
+
+  it('waits for a reset only when nobody else is free, and never moves a paused pane', () => {
+    const none = afterSkippedTarget(snap({ phase: 'waiting-idle', skipped: ['b'], resumeAt: NOW - 1 }, { next: { account: undefined } }))
+    expect(none).toMatchObject({ kind: 'wait-reset', patch: { target: undefined, waitingSince: NOW } })
+    if (none.kind === 'wait-reset') expect('resumeAt' in none.patch && none.patch.resumeAt === undefined).toBe(true)
+    expect(afterSkippedTarget(snap({ phase: 'waiting-idle', skipped: ['b'], paused: true }, { next: { account: 'c' } }))).toEqual({ kind: 'none' })
+    // A user's own queued pick keeps the pool out.
+    expect(afterSkippedTarget(snap({ phase: 'waiting-idle', skipped: ['b'] }, { next: { account: 'c' }, pendingUser: true }))).toEqual({ kind: 'none' })
   })
 })
 

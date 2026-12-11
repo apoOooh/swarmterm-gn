@@ -596,7 +596,9 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   applies the pure deciders in `lib/pool-switch.ts` to the rotation store
   (SWA-111 contract) and moves panes ONLY via `requestPoolSwitch`; the
   runner's `targetOk` re-checks a pool target in both gates
-  (`target-unavailable` → one re-pick, then the reset wait). `preparing`
+  and requires the leaf's `poolId` (`target-unavailable` → one re-pick,
+  then the reset wait; a target the user skipped while queued re-picks
+  without spending it, `afterSkippedTarget`). `preparing`
   moves on only after the notice went out AND an idle newer than `noticeAt`
   settled. The continue prompt (`lib/pool-continue.ts`, fixed English) goes
   through `deliverHandoffBrief` once the resumed session's `agent:session`
@@ -611,8 +613,10 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   per account + reset (`limitCycleKey`, no window name). A user cancel of a
   pool switch reaches the observer as `dropped: cancelled` (ends the cycle);
   a pane leaving its pool or a deleted pool drops a queued POOL switch
-  (`dropPoolPending`, never a user pick); `waiting-idle` re-picks after a
-  Skip or without a target. Cancel wait sets `suppressedFor`; pause ends a
+  (`dropPoolPending`, never a user pick; `setPanePool` drops it at once on
+  leave); `waiting-idle` re-picks after a Skip or without a target. Cancel
+  wait sets `suppressedFor` plus the wait's `resumeAt` as `suppressedUntil`
+  (lifts past it with no live block, `suppressionLifts`); pause ends a
   `preparing` cycle.
 - **Account pool wrap-up (SWA-113).** `pool_wrapup.rs` holds ONE armed
   slot per pane (`AppState.wrap_up`, bound to spawn id, session and cycle

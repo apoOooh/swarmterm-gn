@@ -11,6 +11,7 @@ import { continuePromptFor } from '@/lib/pool-continue'
 import { rotationAlerts, rotationEntry, rotationTitle, type RotationEvent } from '@/lib/pool-notify'
 import { isSkipped, type MemberId, type PoolRotation } from '@/lib/pool-rotation'
 import {
+  afterSkippedTarget,
   afterTargetUnavailable,
   decideHardLimit,
   decideRotation,
@@ -18,6 +19,7 @@ import {
   pruneLeftAccounts,
   resolveLimitReset,
   sessionResumed,
+  suppressionLifts,
   type RotationAction,
   type RotationSnapshot
 } from '@/lib/pool-switch'
@@ -112,7 +114,7 @@ function queue(terminalId: string, target: MemberId): void {
     return
   }
   store.reset(terminalId)
-  store.patch(terminalId, { suppressedFor: r.fromAccount, lastError: 'not-queued' })
+  store.patch(terminalId, { suppressedFor: r.fromAccount, suppressedUntil: undefined, lastError: 'not-queued' })
   notifyPool(terminalId, { kind: 'failed', error: 'the pane cannot be moved (no resumable Claude Code session)' })
 }
 
@@ -178,8 +180,9 @@ function apply(terminalId: string, action: RotationAction, current: MemberId): v
 }
 
 /** Cross-cycle memory upkeep: left accounts whose window reset are fair
- *  targets again; a suppression ends when the account is free again or
- *  the pane is elsewhere. */
+ *  targets again; a suppression ends when the account is free again, the
+ *  pane is elsewhere, or a cancelled wait's reset time passed with no live
+ *  block (`suppressionLifts`). */
 function upkeep(terminalId: string, r: PoolRotation, now: number): void {
   const pool = poolById(r.poolId)
   const leaf = findLeaf(terminalId)
@@ -195,7 +198,11 @@ function upkeep(terminalId: string, r: PoolRotation, now: number): void {
     if (left.length !== r.leftAccounts.length) patch.leftAccounts = left
   }
   const current: MemberId = leaf.accountId ?? null
-  if (r.suppressedFor !== undefined && (r.suppressedFor !== current || stateOf(current) === 'available')) patch.suppressedFor = undefined
+  const blockedUntil = useAccountPoolStore.getState().blocks[blockKey(current)]
+  if (suppressionLifts(r, { current, state: stateOf(current), blockedUntil, now })) {
+    patch.suppressedFor = undefined
+    patch.suppressedUntil = undefined
+  }
   if (Object.keys(patch).length > 0) usePoolRotationStore.getState().patch(terminalId, patch)
 }
 
@@ -246,6 +253,14 @@ function onSwitchOutcome(p: PendingSwitch, outcome: SwitchOutcome): void {
         store.reset(p.terminalId, p.to ?? null)
         return
       }
+      if (outcome.reason === 'target-unavailable' && r.skipped.includes(p.to ?? null)) {
+        // Skipped by the user while queued (`targetOk` refuses skipped
+        // members): a choice, not a failed target, so the one re-pick stays
+        // unspent and a free member is still reached.
+        const s = snapshotFor(p.terminalId, r, now)
+        if (s !== undefined) apply(p.terminalId, afterSkippedTarget(s), s.current)
+        return
+      }
       if (outcome.reason === 'target-unavailable') {
         const s = snapshotFor(p.terminalId, r, now, p.to ?? null)
         if (s !== undefined) {
@@ -260,7 +275,7 @@ function onSwitchOutcome(p: PendingSwitch, outcome: SwitchOutcome): void {
   // Failure keeps the old account; no automatic retry for it this window.
   const error = outcome.kind === 'failed' ? outcome.error : outcome.kind === 'dropped' ? outcome.reason : 'unknown'
   store.reset(p.terminalId)
-  store.patch(p.terminalId, { suppressedFor: from, lastError: error })
+  store.patch(p.terminalId, { suppressedFor: from, suppressedUntil: undefined, lastError: error })
   notifyPool(p.terminalId, { kind: 'failed', error })
 }
 
@@ -308,11 +323,14 @@ function switchNow(terminalId: string): void {
 /** Usable target of a queued pool switch, checked right before the copy
  *  and again before the rebind. `unknown` counts (user decision). No pool or
  *  no rotation entry (pane left the pool, pool deleted, locked) = no pool
- *  move at all; a member the user skipped since is not a target either. */
+ *  move at all; a member the user skipped since is not a target either. The
+ *  leaf's own `poolId` is the live truth: the rotation entry outlives a
+ *  "Leave pool" until the next wrap-up tick drops it. */
 function targetOk(p: PendingSwitch): boolean {
   const r = usePoolRotationStore.getState().get(p.terminalId)
   const pool = r && poolById(r.poolId)
   if (r === undefined || pool === undefined) return false
+  if (findLeaf(p.terminalId)?.poolId !== r.poolId) return false
   const to: MemberId = p.to ?? null
   if (r.skipped.includes(to)) return false
   const input = currentMemberLookup(pool)(to)
