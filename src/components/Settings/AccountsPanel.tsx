@@ -11,12 +11,13 @@ import { templateById } from '@/lib/templates'
 import type { AgentAccount } from '@/tauri/accounts'
 import { AccountCard } from './AccountCard'
 import { AddAccountWizard } from './AddAccountWizard'
+import { AccountPoolsSection } from './AccountPoolsSection'
 import { getSessionShare, setSessionShare, type SessionShareSettings } from '@/tauri/sessions'
 
 const AGENTS = ['claude-code', 'codex'] as const
 const USAGE_POLL_MS = 60_000
 
-export function AccountsPanel({ onLogin }: { onLogin: () => void }): React.ReactElement {
+export function AccountsPanel({ onLogin, onShowNotifications }: { onLogin: () => void; onShowNotifications?: () => void }): React.ReactElement {
   const { accounts, error, statuses, refresh, refreshStatus, watchLogin, save, remove } = useAgentAccountsStore()
   const usage = useAccountUsageStore(s => s.byAccount)
   const [adding, setAdding] = useState(false)
@@ -96,6 +97,7 @@ export function AccountsPanel({ onLogin }: { onLogin: () => void }): React.React
       <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{templateById(agent).name}</h3>
       {card(agent)}
       {accounts.filter(a => a.agentId === agent).map(a => card(agent, a))}
+      {agent === 'claude-code' && <AccountPoolsSection onShowNotifications={onShowNotifications} />}
     </div>)}
     {share && <div className="space-y-1.5 rounded border border-border p-3">
       <label className="flex items-center gap-2 text-sm">

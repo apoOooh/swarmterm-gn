@@ -808,3 +808,34 @@ Each subscription keeps its own session history, so by default a conversation st
 - **Share everything (Claude Code).** Turn on **Settings > Accounts > Share Claude Code sessions between all subscriptions**, and optionally include the Default subscription. Every subscription then sees and can resume every session, including in Claude Code's own `/resume` list. Swarmterm merges each profile's session folders into one shared store and keeps each original next to it, renamed `projects.pre-share-…` / `file-history.pre-share-…`. Close that subscription's panes before switching the setting, because Windows won't move a folder that's in use. Turning it off gives every subscription a full copy of the shared store.
 
 Codex sessions can only be copied one at a time. Codex may refuse a session from another OpenAI account; if it does, it reports the error in the pane.
+
+### Account pools
+
+An account pool is an ordered list of your Claude Code accounts. A pane in a pool moves on to the next account by itself when its current one nears a usage limit, and continues the same conversation there. Pools are opt-in: nothing rotates until you create a pool and put a pane into it.
+
+**Terms risk.** Anthropic's usage policy may treat using several accounts to get around usage limits as a violation, and accounts involved may be suspended. Swarmterm only switches between accounts you added yourself, and you take that risk knowingly; the reasoning is recorded in `docs/decisions.md` (2026-12-11). Before the first pool Swarmterm shows this once and asks you to confirm.
+
+**Create a pool.** In **Settings > Accounts**, under the Claude Code group, choose **Create pool**. Give it a name, add accounts (Default and your Claude Code profiles) and put them in order with the up and down buttons; a pane moves to the account after its current one, wrapping round. Codex accounts cannot be added to a pool. Set the threshold (50 to 99 %, default 90 %): when either the 5-hour or the weekly window of the current account reaches it, the pane prepares to move. Choose what happens when every account is used up: **Wait for the reset and continue**, or **Notify me only**. Each pool card shows a dot per account (green available, grey not known yet, red at its limit, logged out or gone; hover for the reason and when it is free again), plus **Edit** and **Delete**. An account may be in several pools; its usage and limit state are shared by every pool and pane.
+
+**Use a pool.** Pick **Pool:** and the pool's name in the workspace composer's account selector, or open a Claude Code pane's account menu and pick a pool under **Pools**. If the pane's account is not in the pool, it switches to the pool's first free account the usual way (see Sessions across subscriptions). **Leave pool** keeps the current account. Picking a fixed account in the same menu also leaves the pool; to move to another account inside the pool, use **Switch now**.
+
+**What happens near the limit.**
+
+1. **Preparing** (amber): Swarmterm asks the agent once to wrap up and write a short handoff note for the next session into the handoffs folder named in that notice. Nothing is interrupted; the agent finishes its turn.
+2. **Waiting for idle** (amber): the switch is queued. It only runs once the agent is idle: no running turn, no open question, no subagents, no unsent text.
+3. **Switching** (blue): the conversation is copied to the next account, the agent restarts there and receives one prompt to continue.
+
+If no other account is free when the threshold is reached, the pane keeps working on its account. When it then hits the hard limit, it waits: the header shows **Resumes HH:MM** (with the weekday for a weekly reset), and at that time the pane continues on the first account that is free again, also after the computer slept or Swarmterm restarted. With **Notify me only** you get a notification instead. A failed switch keeps the old account and is not retried in a loop; each limit window gets at most one rotation.
+
+**Header.** A pooled pane's account label reads `Pool › Account`, and a chip beside it shows the phase (Preparing, Waiting for idle, Switching, Resumes HH:MM, Paused). The **Subscription usage** item (`5h 72% · 7d 40%`) shows the current account's numbers in any Claude Code or Codex pane that has a sample; hide or move it in the header layout settings.
+
+**Menu.** While pooled, the account menu also offers **Switch now** (skip the wrap-up and the threshold; still waits for idle, never interrupts a turn), **Skip** and the account's name (pass over the next account this cycle), **Pause rotation** / **Resume rotation** (for this pane), and **Cancel wait** while it waits for a reset.
+
+**Notifications.** **Settings > Notifications > Account pool** has a switch each for a switched account, all accounts used up, and resumed after reset. The notification center always records them.
+
+**Limits.**
+
+- Only the 5-hour and weekly limits rotate. Model-specific limits (Opus, Sonnet), API rate limits ("Request rejected (429)", "Server is temporarily limiting requests"), login, billing and server errors never trigger a switch.
+- Usage comes from Claude Code's status line in Swarmterm panes. Usage outside Swarmterm (claude.ai, other machines, other terminals) is not seen, so an account may be fuller than shown.
+- Codex is not supported yet.
+- An administrator can turn pools off (`DisableAccountPool`); the Corp edition does not offer them. Existing pools are then hidden and no pane rotates; they come back unchanged when the lock is lifted.

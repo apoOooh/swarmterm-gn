@@ -624,6 +624,16 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   (`deliverHandoffBrief` with `beforePaste` → `pool_wrapup_claim`, `null`
   = the hook won, write nothing). Folders older than 14 days go in
   `setup::boot` (worker) and on each arm; links and armed sessions stay.
+- **Account pool UI and lock (SWA-116).** The pane UI never moves rotation
+  phases itself: the menu (`PanePoolMenu.tsx`, rules in `lib/pool-ui.ts`
+  `poolMenuModel`) only calls the rotation store's actions (`switchNow`,
+  `skipTarget`, `setPaused`, `cancelWait`; the first two and the last are
+  registered by the SWA-114/115 runtimes). A fixed account from the menu
+  clears `poolId` (`setPanePool`). `DisableAccountPool` (`Lock::AccountPool`,
+  built into Corp) is enforced in `save/delete_account_pool` and
+  `set_account_block`; `list_account_pools` returns an empty store while
+  locked (`account_pools::visible`), so every runtime finds no pool and the
+  file stays untouched.
 - **Command routines (SWA-67).** `kind: 'command'` routines skip the pane:
   `run_routine_command` (main webview only) runs ONE line via
   `cmd.exe /d /s /c` (`raw_arg`, CREATE_NO_WINDOW) in a kill-on-close job

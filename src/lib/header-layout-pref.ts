@@ -9,6 +9,7 @@
 export const HEADER_ITEMS = [
   { id: 'agent', label: 'Agent & mode' },
   { id: 'account', label: 'Account' },
+  { id: 'usage', label: 'Subscription usage' },
   { id: 'title', label: 'Title' },
   { id: 'folder', label: 'Folder' },
   { id: 'shell', label: 'Shell' },
@@ -70,6 +71,8 @@ export function headerItemVisibility(pref: HeaderLayoutPref, id: HeaderItemId): 
 const DEFAULT_HIDE_RANK: Record<HeaderItemId, number> = {
   agent: 0, title: 0, folder: 0,
   shell: 1, worktree: 2, ctx: 3, 'war-room': 4, account: 5,
+  // Right after the account it belongs to (SWA-116).
+  usage: 5.5,
   broadcast: 6, thread: 7, handoff: 8, 'split-right': 9, 'split-down': 10, float: 11, drawer: 12,
   // Collapses first: the shortcut (Ctrl+Shift+Space) is the primary way.
   dictate: 13

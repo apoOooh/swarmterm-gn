@@ -5,6 +5,8 @@ import { TERMINAL_COUNTS } from '@/lib/layout-tree'
 import { clampCounts } from '@/lib/agent-allocation'
 import { selectionFromValue, selectionValue, type AccountSelection } from '@/lib/agent-accounts'
 import { useAccountPoolStore } from '@/store/account-pool-store'
+import { usePolicyStore } from '@/store/policy-store'
+import { MANAGED_LABEL } from '@/lib/policy'
 import { useAgentAvailabilityStore } from '@/store/agent-availability-store'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { AgentIcon } from '@/components/AgentIcon'
@@ -41,6 +43,8 @@ export function AgentCountEditor({
   const availability = useAgentAvailabilityStore((s) => s.availability)
   const accounts = useAgentAccountsStore((s) => s.accounts)
   const pools = useAccountPoolStore((s) => s.pools)
+  // Rust lists no pools while locked; greyed out in case the mirror is stale.
+  const poolsLocked = usePolicyStore((s) => s.policy.disableAccountPool)
   // Uninstalled agents have no row, so their counts must not take slots,
   // block the stepper cap, or survive the next edit invisibly.
   const visibleOnly = (c: Record<string, number>): Record<string, number> =>
@@ -121,7 +125,7 @@ export function AgentCountEditor({
                   <option value="">Default account</option>
                   {accounts.filter(account => account.agentId === t.id).map(account => <option key={account.id} value={account.id}>{account.name}</option>)}
                   <option value="__round-robin__">Round robin</option>
-                  {t.id === 'claude-code' && pools.map(pool => <option key={pool.id} value={selectionValue({ mode: 'pool', poolId: pool.id })}>Pool: {pool.name}</option>)}
+                  {t.id === 'claude-code' && pools.map(pool => <option key={pool.id} disabled={poolsLocked} title={poolsLocked ? MANAGED_LABEL : undefined} value={selectionValue({ mode: 'pool', poolId: pool.id })}>Pool: {pool.name}</option>)}
                 </select>}
 
                   <div className="flex items-center gap-1">

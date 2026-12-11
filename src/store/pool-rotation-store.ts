@@ -32,8 +32,9 @@ export interface PoolRotationStore {
   drop: (terminalId: string) => void
   setHandlers: (h: RotationHandlers) => void
   switchNow: (terminalId: string) => void
-  /** Skips the cycle's target (or the next member when none is chosen yet). */
-  skipTarget: (terminalId: string) => void
+  /** Skips the cycle's target, or `next` (the member the menu showed, SWA-116)
+   *  when none is chosen yet. Never the pane's current account. */
+  skipTarget: (terminalId: string, next?: MemberId) => void
   setPaused: (terminalId: string, paused: boolean) => void
   cancelWait: (terminalId: string) => void
 }
@@ -73,10 +74,11 @@ export const usePoolRotationStore = create<PoolRotationStore>((set, get) => ({
     }),
   setHandlers: (h) => set((s) => ({ handlers: { ...s.handlers, ...h } })),
   switchNow: (terminalId) => get().handlers.switchNow?.(terminalId),
-  skipTarget: (terminalId) => {
+  skipTarget: (terminalId, next) => {
     const cur = get().byId[terminalId]
-    if (cur === undefined || cur.target === undefined) return
-    get().patch(terminalId, { skipped: [...cur.skipped, cur.target], target: undefined })
+    const member = cur?.target !== undefined ? cur.target : next
+    if (cur === undefined || member === undefined || cur.skipped.includes(member)) return
+    get().patch(terminalId, { skipped: [...cur.skipped, member], target: undefined })
   },
   setPaused: (terminalId, paused) => get().patch(terminalId, { paused }),
   cancelWait: (terminalId) => get().handlers.cancelWait?.(terminalId)

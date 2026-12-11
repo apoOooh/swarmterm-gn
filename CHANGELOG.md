@@ -12,6 +12,17 @@
 - After a switch, Claude Code resumes the full conversation without asking
   "summary or full session". Settings → Terminal → Subscription switch brings
   the question back.
+- Account pools (SWA-111, opt-in, Claude Code only): an ordered list of your
+  accounts in Settings → Accounts → Pools. A pooled pane is asked to wrap up
+  near the 5-hour or weekly limit (threshold 50–99 %), then continues the
+  same conversation on the next free account once it is idle; with no free
+  account it waits for the reset (also after sleep or restart) or only
+  notifies. The pane header shows `Pool › Account` and the phase, a new
+  "Subscription usage" header item shows `5h · 7d`, and the account menu has
+  pool picks, Switch now, Skip, Pause and Cancel wait. Three notification
+  switches in Settings → Notifications. A one-time confirmation explains the
+  provider-terms risk before the first pool. New administrator policy
+  `DisableAccountPool`; built into the Corp edition.
 
 ### Fixed
 

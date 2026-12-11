@@ -286,6 +286,18 @@ pub fn remove_account_at(path: &Path, id: &str, now: u64) -> Result<(), String> 
     Ok(())
 }
 
+/// What the renderer may see: nothing while the admin lock
+/// `DisableAccountPool` (or the Corp edition) is on, so no pane starts or
+/// keeps rotating. The file itself stays untouched, and the pools come back
+/// unchanged once the lock is lifted.
+pub fn visible(store: PoolStore, locked: bool) -> PoolStore {
+    if locked {
+        PoolStore::default()
+    } else {
+        store
+    }
+}
+
 pub fn list(app: &AppHandle) -> Result<PoolStore, String> {
     let _lock = accounts::STORE_LOCK.lock().map_err(|e| e.to_string())?;
     read(&store_path(app)?, now_ms())
@@ -336,6 +348,20 @@ mod tests {
             threshold: None,
             when_exhausted: None,
         }
+    }
+
+    #[test]
+    fn account_pools_visible_hides_everything_while_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let profiles = vec![profile("claude-code")];
+        save_at(&path, &profiles, input(vec![None]), NOW).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let store = read(&path, NOW).unwrap();
+        assert_eq!(visible(store.clone(), false), store);
+        assert_eq!(visible(store, true), PoolStore::default());
+        // The lock hides the pools; it never rewrites the file.
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     #[test]

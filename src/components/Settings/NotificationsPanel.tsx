@@ -66,7 +66,7 @@ const TERMINAL_TEMPLATE = templateById('terminal')
 
 export function NotificationsPanel(): ReactElement {
   const prefs = useNotificationPrefStore((s) => s.prefs)
-  const { setSound, setSystem, setAgentEnabled } = useNotificationPrefStore.getState()
+  const { setSound, setSystem, setAgentEnabled, setPoolEnabled } = useNotificationPrefStore.getState()
 
   return (
     <div className="space-y-8">
@@ -104,6 +104,14 @@ export function NotificationsPanel(): ReactElement {
           onChange={(on) => setAgentEnabled(TERMINAL_TEMPLATE.id, on)}
           icon={<AgentIcon template={TERMINAL_TEMPLATE} className="h-4 w-4" />}
         />
+      </section>
+
+      <section id="account-pool-notifications">
+        <h2 className="mb-1 text-sm font-semibold text-foreground">Account pool</h2>
+        <p className="mb-2 text-xs text-muted-foreground">Chime and system notification for panes that rotate through a pool (Settings → Accounts). The notification center always records these events.</p>
+        <ToggleRow label="Switched account" description="A pane moved to the next account of its pool." checked={prefs.pool.switched} onChange={(on) => setPoolEnabled('switched', on)} />
+        <ToggleRow label="All accounts used up" description="No account of the pool is free; the pane waits for a reset or only notifies." checked={prefs.pool.exhausted} onChange={(on) => setPoolEnabled('exhausted', on)} />
+        <ToggleRow label="Resumed after reset" description="A waiting pane continued once an account was free again." checked={prefs.pool.resumed} onChange={(on) => setPoolEnabled('resumed', on)} />
       </section>
     </div>
   )
