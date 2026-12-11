@@ -1,0 +1,223 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { initialRotation, type PoolRotation } from './pool-rotation'
+import {
+  MAX_BLOCK_MS,
+  NOTICE_FALLBACK_MS,
+  SESSION_WAIT_MS,
+  afterTargetUnavailable,
+  decideHardLimit,
+  decideRotation,
+  decideSwitchNow,
+  limitCycleKey,
+  pruneLeftAccounts,
+  resolveLimitReset,
+  sessionResumed,
+  type RotationSnapshot
+} from './pool-switch'
+
+const local = (y: number, mo: number, d: number, h = 0, mi = 0): number => new Date(y, mo - 1, d, h, mi).getTime()
+
+describe('resolveLimitReset', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  it('takes the next local occurrence of a clock time, across midnight', () => {
+    const now = local(2026, 12, 11, 14, 0)
+    expect(resolveLimitReset({ hour: 15, minute: 10 }, 'five-hour', undefined, now)).toBe(local(2026, 12, 11, 15, 10))
+    const late = local(2026, 12, 11, 23, 30)
+    expect(resolveLimitReset({ hour: 2, minute: 0 }, 'five-hour', undefined, late)).toBe(local(2026, 12, 12, 2, 0))
+    // Across a month end too.
+    expect(resolveLimitReset({ hour: 1, minute: 0 }, 'five-hour', undefined, local(2026, 11, 30, 22))).toBe(local(2026, 12, 1, 1, 0))
+  })
+
+  it('takes a dated hint in this year, or next year once it passed', () => {
+    const now = local(2026, 12, 3, 10)
+    expect(resolveLimitReset({ month: 12, day: 9, hour: 12, minute: 0 }, 'weekly', undefined, now)).toBe(local(2026, 12, 9, 12))
+    const nye = local(2026, 12, 30, 10)
+    expect(resolveLimitReset({ month: 1, day: 2, hour: 9, minute: 0 }, 'weekly', undefined, nye)).toBe(local(2027, 1, 2, 9))
+  })
+
+  it('falls back to the usage reset, then a whole window, capped at 8 days', () => {
+    const now = local(2026, 12, 11, 10)
+    expect(resolveLimitReset(undefined, 'five-hour', now / 1000 + 600, now)).toBe(now + 600_000)
+    // A past usage reset is no answer.
+    expect(resolveLimitReset(undefined, 'five-hour', now / 1000 - 600, now)).toBe(now + 5 * 3_600_000)
+    expect(resolveLimitReset(undefined, 'weekly', null, now)).toBe(now + 7 * 86_400_000)
+    // A hint a year away (a wrong date) is capped.
+    expect(resolveLimitReset({ month: 12, day: 10, hour: 9, minute: 0 }, 'weekly', undefined, now)).toBe(now + MAX_BLOCK_MS)
+  })
+})
+
+const NOW = 1_000_000_000
+
+function snap(r: Partial<PoolRotation>, over: Partial<RotationSnapshot> = {}): RotationSnapshot {
+  return {
+    r: { ...initialRotation('p', 'a', NOW - 10 * 60_000), ...r },
+    now: NOW,
+    agentState: 'idle',
+    agentSinceMs: NOW - 5000,
+    pendingPool: false,
+    pendingUser: false,
+    current: 'a',
+    next: { account: 'b', state: 'available' },
+    whenExhausted: 'resume',
+    ...over
+  }
+}
+
+describe('decideRotation', () => {
+  it('waits in preparing until the turn after the notice ended', () => {
+    const preparing: Partial<PoolRotation> = { phase: 'preparing', noticeAt: NOW - 3000, cycleKey: 'a|5h|1', handoffDir: 'D:/h' }
+    // Idle since before the notice: that turn has not run yet.
+    expect(decideRotation(snap(preparing, { agentSinceMs: NOW - 4000 }))).toEqual({ kind: 'none' })
+    expect(decideRotation(snap(preparing, { agentState: 'working', agentSinceMs: NOW - 2000 }))).toEqual({ kind: 'none' })
+    // Idle after the notice but not settled yet.
+    expect(decideRotation(snap(preparing, { agentSinceMs: NOW - 500 }))).toEqual({ kind: 'none' })
+    expect(decideRotation(snap(preparing, { agentSinceMs: NOW - 2000 }))).toEqual({
+      kind: 'queue',
+      target: 'b',
+      patch: { trigger: 'threshold', handoffs: 'written', cycleKey: 'a|5h|1', lastRotationCycle: 'a|5h|1', target: 'b' }
+    })
+  })
+
+  it('goes on without handoffs when no notice went out within 3 minutes of idling', () => {
+    const fresh = { phase: 'preparing' as const, phaseAt: NOW - 60_000, cycleKey: 'k' }
+    expect(decideRotation(snap(fresh))).toEqual({ kind: 'none' })
+    const stale = { ...fresh, phaseAt: NOW - NOTICE_FALLBACK_MS - 1 }
+    expect(decideRotation(snap(stale))).toMatchObject({ kind: 'queue', patch: { handoffs: 'none' } })
+    expect(decideRotation(snap(stale, { agentState: 'working' }))).toEqual({ kind: 'none' })
+  })
+
+  it('waits for a reset when no member is free', () => {
+    const r = { phase: 'preparing' as const, noticeAt: NOW - 9000, cycleKey: 'k' }
+    expect(decideRotation(snap(r, { next: { account: undefined, earliestFree: NOW + 1 }, whenExhausted: 'notify' }))).toEqual({
+      kind: 'wait-reset',
+      patch: { trigger: 'threshold', handoffs: 'none', cycleKey: 'k', lastRotationCycle: 'k', target: undefined, waitingSince: NOW, waitMode: 'notify' }
+    })
+  })
+
+  it('rotates once per cycle and never while paused or after a user pick', () => {
+    const r = { phase: 'preparing' as const, noticeAt: NOW - 9000, cycleKey: 'k' }
+    expect(decideRotation(snap({ ...r, lastRotationCycle: 'k' }))).toEqual({ kind: 'reset' })
+    expect(decideRotation(snap({ ...r, paused: true }))).toEqual({ kind: 'none' })
+    expect(decideRotation(snap(r, { pendingUser: true }))).toEqual({ kind: 'none' })
+  })
+
+  it('moves a pane off a blocked account without a notice and without a prompt', () => {
+    const until = NOW + 3_600_000
+    const action = decideRotation(snap({}, { currentBlockedUntil: until }))
+    expect(action).toMatchObject({ kind: 'queue', target: 'b', patch: { trigger: 'blocked', handoffs: 'not-needed' } })
+    // Same block again (wait cancelled, back to idle): no second rotation.
+    const key = limitCycleKey('a', 'blocked', until)
+    expect(decideRotation(snap({ lastRotationCycle: key }, { currentBlockedUntil: until }))).toEqual({ kind: 'none' })
+    // An expired block is no trigger.
+    expect(decideRotation(snap({}, { currentBlockedUntil: NOW - 1 }))).toEqual({ kind: 'none' })
+    // A notice already out keeps its handoffs.
+    expect(decideRotation(snap({ phase: 'preparing', noticeAt: NOW - 1, handoffDir: 'D:/h' }, { currentBlockedUntil: until, agentState: 'working' }))).toMatchObject({
+      patch: { trigger: 'blocked', handoffs: 'written' }
+    })
+  })
+
+  it('requeues a waiting-idle target that has no queued switch (after SWA-115 reset)', () => {
+    expect(decideRotation(snap({ phase: 'waiting-idle', target: 'c' }))).toEqual({ kind: 'requeue', target: 'c' })
+    expect(decideRotation(snap({ phase: 'waiting-idle', target: 'c' }, { pendingPool: true }))).toEqual({ kind: 'none' })
+    expect(decideRotation(snap({ phase: 'waiting-idle', target: 'c' }, { pendingUser: true }))).toEqual({ kind: 'none' })
+    expect(decideRotation(snap({ phase: 'waiting-idle' }))).toEqual({ kind: 'none' })
+  })
+
+  it('delivers in switching once the resumed session is up, else times out', () => {
+    const switching = { phase: 'switching' as const, switchedAt: NOW - 1000, fromGeneration: 3 }
+    expect(decideRotation(snap(switching))).toEqual({ kind: 'none' })
+    expect(decideRotation(snap({ ...switching, resumedAt: NOW - 10 }, { agentState: 'unknown' }))).toEqual({ kind: 'none' })
+    expect(decideRotation(snap({ ...switching, resumedAt: NOW - 10, paused: true }))).toEqual({ kind: 'deliver' })
+    expect(decideRotation(snap({ ...switching, switchedAt: NOW - SESSION_WAIT_MS - 1 }))).toEqual({ kind: 'timeout', resumed: false })
+    expect(decideRotation(snap({ ...switching, resumedAt: NOW - SESSION_WAIT_MS - 1 }, { agentState: 'working' }))).toEqual({ kind: 'timeout', resumed: true })
+  })
+
+  it('leaves waiting-reset to SWA-115', () => {
+    expect(decideRotation(snap({ phase: 'waiting-reset' }, { currentBlockedUntil: NOW + 5 }))).toEqual({ kind: 'none' })
+  })
+})
+
+describe('decideHardLimit', () => {
+  const until = NOW + 3_600_000
+  it('starts a hard-limit cycle from idle or preparing', () => {
+    expect(decideHardLimit(snap({}), 'five-hour', until)).toEqual({
+      kind: 'queue',
+      target: 'b',
+      patch: { trigger: 'hard-limit', handoffs: 'none', cycleKey: limitCycleKey('a', 'five-hour', until), lastRotationCycle: limitCycleKey('a', 'five-hour', until), target: 'b' }
+    })
+    expect(decideHardLimit(snap({ phase: 'preparing', noticeAt: NOW - 5, handoffDir: 'D:/h' }), 'weekly', until)).toMatchObject({
+      patch: { trigger: 'hard-limit', handoffs: 'written' }
+    })
+  })
+
+  it('waits when nothing is free, and does nothing for a cycle already moving or rotated', () => {
+    expect(decideHardLimit(snap({}, { next: { account: undefined } }), 'weekly', until)).toMatchObject({ kind: 'wait-reset', patch: { trigger: 'hard-limit', waitingSince: NOW } })
+    expect(decideHardLimit(snap({ phase: 'waiting-idle', target: 'b' }), 'weekly', until)).toEqual({ kind: 'none' })
+    expect(decideHardLimit(snap({ phase: 'switching' }), 'weekly', until)).toEqual({ kind: 'none' })
+    expect(decideHardLimit(snap({ lastRotationCycle: limitCycleKey('a', 'weekly', until) }), 'weekly', until)).toEqual({ kind: 'none' })
+    expect(decideHardLimit(snap({ paused: true }), 'weekly', until)).toEqual({ kind: 'none' })
+  })
+})
+
+describe('suppression after a failed switch', () => {
+  it('blocks automatic triggers on the suppressed account only', () => {
+    expect(decideRotation(snap({ suppressedFor: 'a' }, { currentBlockedUntil: NOW + 5 }))).toEqual({ kind: 'none' })
+    expect(decideRotation(snap({ phase: 'preparing', noticeAt: NOW - 9000, suppressedFor: 'a' }))).toEqual({ kind: 'reset' })
+    expect(decideHardLimit(snap({ suppressedFor: 'a' }), 'weekly', NOW + 5)).toEqual({ kind: 'none' })
+    expect(decideRotation(snap({ suppressedFor: 'z' }, { currentBlockedUntil: NOW + 5 })).kind).toBe('queue')
+  })
+})
+
+describe('decideSwitchNow', () => {
+  it('moves an idle pane at once, without a prompt, and keeps the rotated-cycle record', () => {
+    const action = decideSwitchNow(snap({ lastRotationCycle: 'old', paused: true }))
+    expect(action).toEqual({ kind: 'queue', target: 'b', patch: { trigger: 'manual', handoffs: 'not-needed', target: 'b' } })
+  })
+
+  it('skips the notice wait in preparing but keeps its handoffs', () => {
+    expect(decideSwitchNow(snap({ phase: 'preparing', noticeAt: NOW - 1, cycleKey: 'k', handoffDir: 'D:/h' }))).toMatchObject({
+      kind: 'queue',
+      patch: { trigger: 'manual', handoffs: 'written', cycleKey: 'k', lastRotationCycle: 'k' }
+    })
+  })
+
+  it('never interrupts a turn and needs a free member', () => {
+    expect(decideSwitchNow(snap({}, { agentState: 'working' }))).toEqual({ kind: 'none' })
+    expect(decideSwitchNow(snap({}, { agentState: 'blocked' }))).toEqual({ kind: 'none' })
+    expect(decideSwitchNow(snap({}, { next: { account: undefined } }))).toEqual({ kind: 'none' })
+    expect(decideSwitchNow(snap({ phase: 'waiting-idle', target: 'b' }))).toEqual({ kind: 'none' })
+    expect(decideSwitchNow(snap({ phase: 'waiting-reset' }))).toMatchObject({ kind: 'queue', target: 'b' })
+  })
+})
+
+describe('afterTargetUnavailable', () => {
+  it('re-picks once, then waits', () => {
+    const s = snap({ phase: 'waiting-idle', target: 'b' }, { next: { account: 'c', state: 'unknown' } })
+    expect(afterTargetUnavailable(s, 'b')).toEqual({ kind: 'queue', target: 'c', patch: { target: 'c', repicked: true } })
+    const again = snap({ phase: 'waiting-idle', target: 'c', repicked: true }, { next: { account: 'd', state: 'available' } })
+    expect(afterTargetUnavailable(again, 'c')).toMatchObject({ kind: 'wait-reset', patch: { waitingSince: NOW } })
+    // The lookup still offering the failed member is no re-pick.
+    expect(afterTargetUnavailable(snap({ phase: 'waiting-idle' }, { next: { account: 'b' } }), 'b').kind).toBe('wait-reset')
+  })
+})
+
+describe('sessionResumed', () => {
+  const switching = { ...initialRotation('p', 'a', 0), phase: 'switching' as const, fromGeneration: 4 }
+  it('counts only a newer pty generation, once', () => {
+    expect(sessionResumed(switching, 4)).toBe(false)
+    expect(sessionResumed(switching, 5)).toBe(true)
+    expect(sessionResumed({ ...switching, resumedAt: 1 }, 6)).toBe(false)
+    expect(sessionResumed(switching, undefined)).toBe(false)
+    expect(sessionResumed({ ...switching, phase: 'idle' }, 5)).toBe(false)
+    expect(sessionResumed(undefined, 5)).toBe(false)
+  })
+})
+
+describe('pruneLeftAccounts', () => {
+  it('forgets members that are available again, keeps the rest', () => {
+    const states: Record<string, 'available' | 'unknown' | 'unavailable'> = { a: 'available', b: 'unavailable', '': 'unknown' }
+    expect(pruneLeftAccounts(['a', 'b', null], (m) => states[m ?? ''])).toEqual(['b', null])
+  })
+})

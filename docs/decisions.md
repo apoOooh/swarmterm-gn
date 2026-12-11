@@ -35,6 +35,31 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   (Settings → Notifications). The Corp edition locks pools
   (`DisableAccountPool` built in, `docs/editions.md`); while locked the pool
   list reads as empty and the file stays untouched.
+- **Which limits rotate (SWA-114).** Only the 5-hour (also printed as
+  "session") and the weekly subscription limit rotate a pooled pane and block
+  the account. The Opus/Sonnet model limits are ignored: no rotation, no
+  block. API throttles (`Request rejected (429)`, `Server is temporarily
+  limiting requests`), auth, billing and server errors never rotate. Claude
+  Code reports all of them as `StopFailure` with `error: "rate_limit"` or
+  other classes, so the hook CLI classifies the message text by its exact
+  prefix and sends only the window and the reset time; a text it does not
+  recognise (for example after a CLI update rewords it) fails safe: no
+  rotation, the pane idles as before. Never interrupt a running turn, one
+  rotation per limit cycle, a failed switch keeps the old account with no
+  retry, and the one continue prompt after a switch is fixed English.
+- **Wrap-up notice before a pool switch (SWA-113).** When either usage
+  window of a pooled Claude pane's account reaches the pool's threshold and
+  another member is usable (an `unknown` one counts), the agent gets ONE
+  fixed English notice per cycle: start no new large work, let subagents
+  finish or stop them at a safe point, write one handoff file per unfinished
+  task or subagent into a Swarmterm folder, then end the turn. No next
+  account = no notice; the pane keeps working. The notice goes in on the
+  agent's next main-session tool call (hook `additionalContext`, so it reads
+  it while still working; subagent tool calls never take it) or, if the
+  agent is idle first, as a pasted prompt — never both. The handoff folder is
+  `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\handoffs\<session id>`, built
+  by the app (never inside a git checkout, never a link); folders are
+  removed 14 days after their newest file.
 
 ## 2026-12-10
 

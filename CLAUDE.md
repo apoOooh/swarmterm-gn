@@ -579,6 +579,61 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   different session id before the first answer (only the carried session's dialog),
   off with "ask"; never rewrite the transcript's account record instead. SWA-111 (account pool) must
   reuse this path (`source: 'pool'`), not build a second one.
+- **Account pool reset wait (SWA-115).** `TerminalPane/pool-wait-runtime.ts`
+  owns the rotation phase `waiting-reset` (rules pure in `lib/pool-wait.ts`).
+  `resumeAt` = earliest member reset + 60 s grace (none known = re-check every
+  30 min); due is wall clock vs `resumeAt` on a 30 s tick plus
+  visibility/focus — never one long timer (sleep). Persisted by SESSION id in
+  `swarmterm.poolWaits` (`lib/pool-wait-storage.ts`, 8 days, deleted whenever
+  the pane leaves the phase) and re-adopted at start (`adoptWaits`; an
+  adopted pane acts only after its `agent:session` and idle, or 2 min idle
+  for a reattached one). Due: a free other member → `waiting-idle` + `target`
+  (SWA-114 switches); own account free → ONE fixed continue prompt via
+  `deliverHandoffBrief` (entry deleted first, so a restart cannot repeat it);
+  the pane worked since `waitingSince` (Claude's own auto-continue) → no
+  prompt; `whenExhausted: 'notify'` → notify only.
+- **Account pool switch (SWA-114).** `TerminalPane/pool-rotation-runtime.ts`
+  applies the pure deciders in `lib/pool-switch.ts` to the rotation store
+  (SWA-111 contract) and moves panes ONLY via `requestPoolSwitch`; the
+  runner's `targetOk` re-checks a pool target in both gates
+  (`target-unavailable` → one re-pick, then the reset wait). `preparing`
+  moves on only after the notice went out AND an idle newer than `noticeAt`
+  settled. The continue prompt (`lib/pool-continue.ts`, fixed English) goes
+  through `deliverHandoffBrief` once the resumed session's `agent:session`
+  came from a NEWER pty generation and the agent is idle. Hard limits come
+  from `StopFailure` (`hook/limit.rs`: `rate_limit` + exact 5-hour/session/
+  weekly text prefix; only window + reset numbers cross the port, Opus/Sonnet
+  limits ignored) as `agent:limit`, emitted only inside `/hook`'s
+  session-matched branch for Claude Code; the renderer blocks the account
+  (`resolveLimitReset`, cap 8 days), which moves other panes on it once
+  (trigger `blocked`, no notice). One rotation per cycle
+  (`lastRotationCycle`), never `force`.
+- **Account pool wrap-up (SWA-113).** `pool_wrapup.rs` holds ONE armed
+  slot per pane (`AppState.wrap_up`, bound to spawn id, session and cycle
+  key; never locked together with `terminals`, dropped in `kill_terminal`
+  AND `read_loop`). The renderer (`pool-wrapup-runtime.ts`, rules in
+  `lib/pool-wrapup.ts`) arms it at the threshold via `pool_wrapup_arm`;
+  Rust builds `<local data>\handoffs\<session>` itself (no reparse point,
+  no `.git` ancestor, canonical check) and the fixed text. Two paths take the
+  slot, first wins: the `--hook` CLI sends `tool_session` on a main-session
+  Claude `PostToolUse` (no `agent_id`; `session` stays None there because
+  `agent:session`, SWA-88 `tool_ran` and the Codex nested check depend on
+  it), `/hook` answers `{"wrapUp":{"dir"}}` and emits `pool:wrapup`, and
+  the CLI prints the notice as `additionalContext` only after re-validating
+  the dir (`valid_wrap_up_dir`); or the idle pane gets it pasted
+  (`deliverHandoffBrief` with `beforePaste` → `pool_wrapup_claim`, `null`
+  = the hook won, write nothing). Folders older than 14 days go in
+  `setup::boot` (worker) and on each arm; links and armed sessions stay.
+- **Account pool UI and lock (SWA-116).** The pane UI never moves rotation
+  phases itself: the menu (`PanePoolMenu.tsx`, rules in `lib/pool-ui.ts`
+  `poolMenuModel`) only calls the rotation store's actions (`switchNow`,
+  `skipTarget`, `setPaused`, `cancelWait`; the first two and the last are
+  registered by the SWA-114/115 runtimes). A fixed account from the menu
+  clears `poolId` (`setPanePool`). `DisableAccountPool` (`Lock::AccountPool`,
+  built into Corp) is enforced in `save/delete_account_pool` and
+  `set_account_block`; `list_account_pools` returns an empty store while
+  locked (`account_pools::visible`), so every runtime finds no pool and the
+  file stays untouched.
 - **Command routines (SWA-67).** `kind: 'command'` routines skip the pane:
   `run_routine_command` (main webview only) runs ONE line via
   `cmd.exe /d /s /c` (`raw_arg`, CREATE_NO_WINDOW) in a kill-on-close job

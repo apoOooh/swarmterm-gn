@@ -84,7 +84,16 @@ export const accountSwitchDeps: SwitchDeps = {
     useAppStore.getState().setPaneAccount(p.leafId, p.to, carried)
     // Same opt-out as the resume thresholds: "ask" leaves every question to the user.
     if (env !== undefined) void answerOwnership(p.terminalId, fromGeneration, p.sessionId)
-  }
+  },
+  targetOk: (p) => poolTargetCheck?.(p) ?? true
+}
+
+/** SWA-114: the pool rotation runtime decides whether a pool target is
+ *  still usable (it owns the pool lookup); unset = always. */
+let poolTargetCheck: ((p: PendingSwitch) => boolean) | undefined
+
+export function setPoolTargetCheck(fn: ((p: PendingSwitch) => boolean) | undefined): void {
+  poolTargetCheck = fn
 }
 
 function answerOwnership(terminalId: string, fromGeneration: number | undefined, sessionId: string): Promise<void> {
@@ -116,7 +125,8 @@ const DROP_COPY: Record<DropReason, string> = {
   'agent-changed': 'the pane now runs another agent',
   'session-changed': 'the pane now runs another conversation',
   restarted: 'the pane was restarted',
-  'account-changed': 'the subscription was changed meanwhile'
+  'account-changed': 'the subscription was changed meanwhile',
+  'target-unavailable': 'the target account is no longer available'
 }
 
 const running = new Set<string>()

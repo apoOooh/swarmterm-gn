@@ -12,11 +12,18 @@ export type RotationEvent =
   | { kind: 'exhausted'; resumeAt?: number }
   | { kind: 'resumed' }
   | { kind: 'failed'; error: string }
+  /** SWA-115, `whenExhausted: 'notify'`: free again, nothing was sent. */
+  | { kind: 'available' }
+  /** SWA-115: the continue prompt after a reset did not go out. */
+  | { kind: 'resume-failed'; error: string }
+  /** SWA-114: the switch applied, but the continue prompt did not go out. */
+  | { kind: 'continue-not-sent'; error: string }
 
 const PREF: Partial<Record<RotationEvent['kind'], PoolNotificationEvent>> = {
   switched: 'switched',
   exhausted: 'exhausted',
-  resumed: 'resumed'
+  resumed: 'resumed',
+  available: 'resumed'
 }
 
 const clock = (ms: number): string => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -31,6 +38,12 @@ export function rotationTitle(e: RotationEvent): string {
       return 'Account pool: resumed after the reset'
     case 'failed':
       return `Account pool: switch failed, staying on the current account (${e.error})`
+    case 'available':
+      return 'Account pool: an account is free again'
+    case 'resume-failed':
+      return `Account pool: the limit has reset, but the continue prompt was not sent (${e.error})`
+    case 'continue-not-sent':
+      return `Account pool: switched, but the continue prompt was not sent (${e.error})`
   }
 }
 

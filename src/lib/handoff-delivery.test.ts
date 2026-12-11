@@ -86,3 +86,40 @@ describe('deliverHandoffBrief liveness proof', () => {
     expect(reg.deliverPromptToTerminal).not.toHaveBeenCalled()
   })
 })
+
+describe('deliverHandoffBrief beforePaste (SWA-113)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    Object.values(reg).forEach((f) => f.mockClear())
+    useAgentStateStore.setState({ byId: { [ID]: { state: 'idle' } as never } })
+  })
+  afterEach(() => vi.useRealTimers())
+
+  it('writes nothing when the claim returns null (the hook delivered)', async () => {
+    const cb = { ...callbacks(), skipped: vi.fn() }
+    const beforePaste = vi.fn(async () => null)
+    deliverHandoffBrief(ID, 1, '', cb, async () => true, { beforePaste })
+    await run(10_000)
+    expect(beforePaste).toHaveBeenCalledOnce()
+    expect(reg.deliverPromptToTerminal).not.toHaveBeenCalled()
+    expect(reg.submitTerminalPrompt).not.toHaveBeenCalled()
+    expect(cb.skipped).toHaveBeenCalledOnce()
+    expect(cb.delivered).not.toHaveBeenCalled()
+  })
+
+  it('pastes the claimed text instead of the placeholder', async () => {
+    const cb = callbacks()
+    deliverHandoffBrief(ID, 1, '', cb, async () => true, { beforePaste: async () => 'notice' })
+    await run(10_000)
+    expect(reg.deliverPromptToTerminal).toHaveBeenCalledWith(ID, 'notice')
+    expect(cb.delivered).toHaveBeenCalledOnce()
+  })
+
+  it('a failed claim writes nothing', async () => {
+    const cb = callbacks()
+    deliverHandoffBrief(ID, 1, '', cb, async () => true, { beforePaste: () => Promise.reject(new Error('ipc')) })
+    await run(10_000)
+    expect(reg.deliverPromptToTerminal).not.toHaveBeenCalled()
+    expect(cb.failed).toHaveBeenCalledOnce()
+  })
+})

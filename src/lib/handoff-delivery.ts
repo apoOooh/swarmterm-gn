@@ -28,6 +28,17 @@ export interface HandoffDeliveryCallbacks {
   /** Body is in the prompt but Enter was withheld (see submitBlocker). */
   pasted: (reason: string) => void
   failed: (error: string) => void
+  /** `beforePaste` returned null: nothing was written on purpose. */
+  skipped?: () => void
+}
+
+export interface HandoffDeliveryOptions {
+  /**
+   * SWA-113: asked once, right before the paste, for the text to write
+   * (the wrap-up notice is claimed from Rust at that moment, so the hook
+   * path and this one never both deliver). `null` = write nothing.
+   */
+  beforePaste?: () => Promise<string | null>
 }
 
 function sameProcess(terminalId: string, generation: number | undefined): boolean {
@@ -72,7 +83,8 @@ export function deliverHandoffBrief(
   generation: number | undefined,
   text: string,
   cb: HandoffDeliveryCallbacks,
-  probe: AgentLivenessProbe = isTerminalAgentAlive
+  probe: AgentLivenessProbe = isTerminalAgentAlive,
+  opts: HandoffDeliveryOptions = {}
 ): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined
   let done = false
@@ -155,7 +167,27 @@ export function deliverHandoffBrief(
     }
     // From here on there is no going back: the body is written exactly once.
     done = true
-    deliverPromptToTerminal(terminalId, text)
+    let body = text
+    if (opts.beforePaste !== undefined) {
+      let claimed: string | null
+      try {
+        claimed = await opts.beforePaste()
+      } catch (e) {
+        cb.failed(String(e))
+        return
+      }
+      if (claimed === null) {
+        cb.skipped?.()
+        return
+      }
+      // The claim round-trip may have outlived the pane's generation.
+      if (!sameProcess(terminalId, generation)) {
+        cb.failed('The pane stopped or restarted; nothing was sent.')
+        return
+      }
+      body = claimed
+    }
+    deliverPromptToTerminal(terminalId, body)
     timer = setTimeout(() => void submit(), SUBMIT_DELAY_MS)
   }
 

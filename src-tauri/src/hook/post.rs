@@ -47,6 +47,8 @@ pub fn post_signal(mcp_url: &str, token: &str, signal: Signal, timeout: Duration
             media: None,
             cwd: None,
             choice: None,
+            limit: None,
+            tool_session: None,
         },
         timeout,
     )
@@ -279,7 +281,15 @@ mod tests {
             assert!(!wire.contains("SECRET"), "{wire}");
             assert_eq!(
                 serde_json::from_str::<serde_json::Value>(wire).unwrap(),
-                serde_json::json!({"signal": "working", "media": file, "cwd": cwd})
+                serde_json::json!({
+                    "signal": "working", "media": file, "cwd": cwd,
+                    // SWA-113: ids only, for the account pool wrap-up notice.
+                    "tool_session": {
+                        "agentId": "claude-code",
+                        "sessionId": "11111111-2222-4333-8444-555555555555",
+                        "spawnId": "7"
+                    }
+                })
             );
             // What the server's `Json<HookBody>` extractor accepts (closed body).
             let got: crate::hook::HookBody = serde_json::from_str(wire).unwrap();

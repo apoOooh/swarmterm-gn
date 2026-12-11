@@ -619,6 +619,9 @@ pub struct AppState {
     /// Statement-scoped like `context_usage`: never held with `terminals`
     /// or any voice lock.
     pub resubmit: Mutex<crate::resubmit::Gate>,
+    /// SWA-113: armed wrap-up notices per pane (`pool_wrapup.rs`). Never
+    /// held with `terminals`: copy the spawn id out first, then lock this.
+    pub wrap_up: Mutex<crate::pool_wrapup::WrapUps>,
 }
 
 impl AppState {
@@ -716,6 +719,7 @@ impl Default for AppState {
             agent_policy: Default::default(),
             admin_policy: Default::default(),
             resubmit: Mutex::new(Default::default()),
+            wrap_up: Mutex::new(Default::default()),
         }
     }
 }
@@ -1729,6 +1733,8 @@ pub fn finish_generation(
         }
         crate::voice::drop_terminal(app, id);
         state.resubmit.lock().unwrap().forget(id);
+        // SWA-113: a notice armed for this generation dies with it.
+        state.wrap_up.lock().unwrap().forget(id);
         // Same preview cleanup as kill_terminal: this is the path a shell
         // takes when it exits on its own (typed `exit`, crashed), where no one
         // called kill_terminal. preview:closed tells the renderer too — the

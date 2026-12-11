@@ -588,6 +588,9 @@ pub fn boot(app: &AppHandle) {
     });
     let codex = app.clone();
     tauri::async_runtime::spawn_blocking(move || ensure_codex(&codex));
+    // SWA-113: handoff folders older than 14 days (disk work, off the UI thread).
+    let handoffs = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::pool_wrapup::cleanup_at_boot(&handoffs));
 }
 
 /// Pane spawn: make sure the agent about to start finds its entries.
