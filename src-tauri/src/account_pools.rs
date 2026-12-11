@@ -192,8 +192,15 @@ pub fn save_at(
         name: input.name.trim().into(),
         provider: input.provider,
         members: input.members,
-        threshold: input.threshold.unwrap_or(DEFAULT_THRESHOLD),
-        when_exhausted: input.when_exhausted.unwrap_or_else(|| "resume".into()),
+        // Omitted settings keep the stored ones; defaults are for new pools.
+        threshold: input
+            .threshold
+            .or(existing.map(|i| store.pools[i].threshold))
+            .unwrap_or(DEFAULT_THRESHOLD),
+        when_exhausted: input
+            .when_exhausted
+            .or_else(|| existing.map(|i| store.pools[i].when_exhausted.clone()))
+            .unwrap_or_else(|| "resume".into()),
     };
     if !valid_structure(&pool) {
         return Err("Invalid account pool".into());
@@ -391,6 +398,17 @@ mod tests {
         let store = read(&path, NOW).unwrap();
         assert_eq!(store.pools.len(), 1);
         assert_eq!(store.pools[0].threshold, 80);
+        // A save without the settings (rename) keeps them.
+        let mut rename = input(vec![None]);
+        rename.id = Some(pool.id.clone());
+        rename.name = "Renamed".into();
+        rename.when_exhausted = None;
+        save_at(&path, &[], rename, NOW).unwrap();
+        let store = read(&path, NOW).unwrap();
+        assert_eq!(
+            (store.pools[0].threshold, store.pools[0].name.as_str()),
+            (80, "Renamed")
+        );
         for _ in 1..MAX_POOLS {
             save_at(&path, &[], input(vec![None]), NOW).unwrap();
         }

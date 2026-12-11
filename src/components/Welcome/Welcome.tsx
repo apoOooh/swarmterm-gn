@@ -11,7 +11,7 @@ import { allocateAgents } from '@/lib/agent-allocation'
 import { useAgentAvailabilityStore } from '@/store/agent-availability-store'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { allocatePanes, workspaceAccountSelections, type AccountSelection } from '@/lib/agent-accounts'
-import { pickPoolStart } from '@/store/account-pool-store'
+import { pickPoolStart, useAccountPoolStore } from '@/store/account-pool-store'
 import { useAppStore } from '@/store/app-store'
 import { useAgentPrefStore } from '@/store/agent-pref-store'
 import { AgentIcon } from '@/components/AgentIcon'
@@ -340,6 +340,10 @@ export function Welcome(): ReactElement {
       // resumes it there. A failed copy keeps that pane on its original
       // subscription (the conversation is never dropped) and says so.
       const { panes: panesToResume, failed } = await carryResumePanes(resumePanes, transferAgentSession)
+      // Login state is read on demand; check the chosen pool's members so a
+      // logged-out one is not picked as "unknown" ahead of a connected one.
+      const chosenPools = Object.values(accountSelections).flatMap(s => s.mode === 'pool' ? [s.poolId] : [])
+      await Promise.all(chosenPools.map(id => useAccountPoolStore.getState().refreshPoolStatuses(id)))
       // Welcome closes once the workspace exists, so report in the bell.
       if (failed.length > 0) {
         useNotificationCenterStore.getState().add({ kind: 'backend', terminalId: '', title: `Some sessions stayed on their original subscription: ${failed.join('; ')}`, detail: '', at: Date.now() })

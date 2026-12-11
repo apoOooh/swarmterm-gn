@@ -38,6 +38,9 @@ export const useAccountPoolStore = create<AccountPoolState>((set, get) => {
       if (inFlight) return inFlight
       const request = listAccountPools().then(file => {
         set({ pools: file.pools, blocks: file.blocks, error: null })
+        // Splits pick synchronously, so read the members' login state now
+        // (local files only) rather than rank them `unknown` later.
+        for (const pool of file.pools) void get().refreshPoolStatuses(pool.id)
       }).catch(error => {
         set({ error: String(error) })
       }).finally(() => {
