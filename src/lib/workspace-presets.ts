@@ -58,6 +58,7 @@ function normalizeAccountSelection(v: unknown): AccountSelection | null {
       ? { mode: 'fixed', accountId: v.accountId }
       : { mode: 'fixed' }
   }
+  if (v.mode === 'pool' && typeof v.poolId === 'string' && v.poolId !== '') return { mode: 'pool', poolId: v.poolId }
   return null
 }
 

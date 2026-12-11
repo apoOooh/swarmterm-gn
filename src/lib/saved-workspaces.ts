@@ -14,6 +14,7 @@ export interface SavedLeaf {
   type: 'leaf'
   agentId: string
   accountId?: string
+  poolId?: string
   shellId: ShellId
   cwd: string
   launchMode?: string
@@ -57,6 +58,7 @@ export function toSaved(ws: Workspace, shell: ShellId, now: number, paneIds = fa
     return {
       type: 'leaf', agentId, shellId: node.shellId ?? shell, cwd: node.cwd ?? ws.cwd,
       ...(node.accountId ? { accountId: node.accountId } : {}),
+      ...(node.poolId ? { poolId: node.poolId } : {}),
       ...(node.launchMode ? { launchMode: node.launchMode } : {}),
       ...(node.worktreeBranch ? { worktreeBranch: node.worktreeBranch } : {}),
       ...(node.name ? { name: node.name } : {}),
@@ -83,7 +85,7 @@ export function fromSaved(saved: SavedWorkspace, uid: () => string, reattach?: (
     const agentId = live?.agentId ? templateById(live.agentId).id : savedAgent
     // A session belongs to the agent it was recorded for.
     const sessionId = agentId === savedAgent ? validSession(agentId, node.sessionId) : undefined
-    return { type: 'leaf', id: uid(), terminalId: live?.terminalId ?? uid(), agentId, accountId: node.accountId, shellId: node.shellId, cwd: live?.cwd || node.cwd, launchMode: agentId === savedAgent ? node.launchMode : undefined, worktreeBranch: node.worktreeBranch, ...(node.name ? { name: node.name } : {}), ...(node.icon ? { icon: node.icon } : {}), ...(node.color ? { color: node.color } : {}), ...(node.headerTint && node.color ? { headerTint: true } : {}), ...(sessionId ? { resumeSessionId: sessionId, sessionId } : {}) }
+    return { type: 'leaf', id: uid(), terminalId: live?.terminalId ?? uid(), agentId, accountId: node.accountId, ...(node.poolId ? { poolId: node.poolId } : {}), shellId: node.shellId, cwd: live?.cwd || node.cwd, launchMode: agentId === savedAgent ? node.launchMode : undefined, worktreeBranch: node.worktreeBranch, ...(node.name ? { name: node.name } : {}), ...(node.icon ? { icon: node.icon } : {}), ...(node.color ? { color: node.color } : {}), ...(node.headerTint && node.color ? { headerTint: true } : {}), ...(sessionId ? { resumeSessionId: sessionId, sessionId } : {}) }
   }
   const layout = convert(saved.layout)
   return { id: uid(), savedId: saved.id, name: saved.name, cwd: saved.cwd, layout, focusedLeafId: collectLeaves(layout)[0].id, broadcastActive: false, broadcastLeafIds: [], worktreeMode: saved.worktreeMode, ...(saved.accountSelections ? { accountSelections: saved.accountSelections } : {}), ...(saved.normalBuildPriority ? { normalBuildPriority: true } : {}) }
@@ -100,6 +102,8 @@ function parseSelections(value: unknown): Record<string, AccountSelection> | und
     if (agentId !== 'claude-code' && agentId !== 'codex' || !object(selection)) continue
     if (selection.mode === 'round-robin') kept[agentId] = { mode: 'round-robin' }
     else if (selection.mode === 'fixed' && text(selection.accountId)) kept[agentId] = { mode: 'fixed', accountId: selection.accountId }
+    // Pools are Claude only (SWA-111 phase 1).
+    else if (selection.mode === 'pool' && agentId === 'claude-code' && text(selection.poolId)) kept[agentId] = { mode: 'pool', poolId: selection.poolId }
   }
   return Object.keys(kept).length > 0 ? kept : undefined
 }
@@ -109,6 +113,7 @@ function parseNode(value: unknown, depth = 0): SavedNode | undefined {
     if (!text(value.agentId) || !text(value.cwd) || !KNOWN_SHELLS.some(s => s.id === value.shellId)) return undefined
     return { type: 'leaf', agentId: value.agentId, cwd: value.cwd, shellId: value.shellId as ShellId,
       ...(text(value.accountId) ? { accountId: value.accountId } : {}),
+      ...(text(value.poolId) ? { poolId: value.poolId } : {}),
       ...(text(value.launchMode) ? { launchMode: value.launchMode } : {}),
       ...(text(value.worktreeBranch) ? { worktreeBranch: value.worktreeBranch } : {}),
       ...(typeof value.name === 'string' && sanitizePaneName(value.name) ? { name: sanitizePaneName(value.name) } : {}),

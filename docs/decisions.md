@@ -3,6 +3,31 @@
 Decisions made by the maintainer that every contributor follows. Newest
 first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
+## 2026-12-11
+
+- **Account pools despite the provider terms (SWA-111/112).** Rotating a
+  pane across several Claude subscriptions to continue past a usage limit is
+  wanted. Reviewed beforehand: Anthropic's Usage Policy (effective
+  2026-12-08, "Do Not Abuse Our Platform": intentionally bypassing
+  restrictions within the products; creating multiple accounts to circumvent
+  product guardrails) and the Consumer Terms §3/§4 (usage limits are
+  technical restrictions). Read literally, the rotation falls under this, and
+  accounts could be suspended. The maintainer accepts this risk knowingly
+  (decision 2026-12-10). Pools stay opt-in; the user guide will say so when
+  the feature becomes visible (SWA-116). OpenAI's terms are checked before
+  Codex pools (SWA-117).
+- **Pool rules (SWA-112).** Phase 1 is Claude only; the provider is stored
+  with the pool. An account is available when it is logged in and BOTH the
+  5-hour and the weekly window are below the pool's threshold (default 90 %).
+  A usage sample stays valid until its reset, however old (an unused account
+  does not grow; the target is checked again right before a switch). An
+  expired window counts as free. Anything only partly known (one window,
+  unchecked login) ranks after the known-available members. An account may
+  sit in several pools; its state (usage, login, block) is shared by every
+  pool and pane. Pools and blocks live in `account-pools.json` beside the
+  profiles, under the same lock: deleting a profile removes it from every
+  pool. Usage outside Swarmterm (for example claude.ai) is not seen.
+
 ## 2026-12-10
 
 - **Queued subscription switch (SWA-110).** A switch on a busy pane is

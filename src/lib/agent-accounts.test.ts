@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { allocateAccounts, splitAccountFor, workspaceAccountSelections } from './agent-accounts'
+import { allocateAccounts, allocatePanes, splitAccountFor, splitPaneAccount, workspaceAccountSelections } from './agent-accounts'
 import { sessionKey, mergeSessions } from './agent-sessions'
 import type { AgentAccount } from '@/tauri/accounts'
 
@@ -23,9 +23,30 @@ it('picks a split pane account from the workspace choice, else the source pane',
   expect(splitAccountFor('claude-code', undefined, accounts, [], { agentId: 'codex', accountId: 'codex-c' })).toBeUndefined()
   expect(splitAccountFor('terminal', { mode: 'round-robin' }, accounts, [], claude('claude-a'))).toBeUndefined()
 })
+it('starts pooled Claude panes on the picked member and carries the pool id (SWA-112)', () => {
+  const pick = (poolId: string) => poolId === 'p' ? { accountId: 'claude-b' } : poolId === 'd' ? {} : undefined
+  expect(allocatePanes(['claude-code', 'codex', 'claude-code'], accounts, { 'claude-code': { mode: 'pool', poolId: 'p' } }, pick))
+    .toEqual([{ accountId: 'claude-b', poolId: 'p' }, {}, { accountId: 'claude-b', poolId: 'p' }])
+  expect(allocatePanes(['claude-code'], accounts, { 'claude-code': { mode: 'pool', poolId: 'd' } }, pick)).toEqual([{ poolId: 'd' }])
+  // Unknown pool or no picker: an unpooled pane on the default profile.
+  expect(allocatePanes(['claude-code'], accounts, { 'claude-code': { mode: 'pool', poolId: 'gone' } }, pick)).toEqual([{}])
+  expect(allocateAccounts(['claude-code'], accounts, { 'claude-code': { mode: 'pool', poolId: 'p' } })).toEqual([undefined])
+  // Pools are Claude only.
+  expect(allocatePanes(['codex'], accounts, { codex: { mode: 'pool', poolId: 'p' } }, pick)).toEqual([{}])
+})
+it('splits into the workspace pool, or inherit the source pane\'s pool', () => {
+  const pick = () => ({ accountId: 'claude-a' })
+  const claude = (accountId?: string, poolId?: string) => ({ agentId: 'claude-code', accountId, poolId })
+  expect(splitPaneAccount('claude-code', { mode: 'pool', poolId: 'p' }, accounts, [], claude('claude-b'), pick)).toEqual({ accountId: 'claude-a', poolId: 'p' })
+  expect(splitPaneAccount('claude-code', undefined, accounts, [], claude('claude-b', 'q'), pick)).toEqual({ accountId: 'claude-b', poolId: 'q' })
+  expect(splitPaneAccount('claude-code', undefined, accounts, [], claude(undefined, 'q'))).toEqual({ poolId: 'q' })
+  expect(splitPaneAccount('codex', undefined, accounts, [], claude('claude-b', 'q'))).toEqual({})
+  expect(splitPaneAccount('claude-code', { mode: 'pool', poolId: 'gone' }, accounts, [], claude('claude-b'), () => undefined)).toEqual({ accountId: 'claude-b' })
+})
 it('keeps only non-default workspace account choices', () => {
   expect(workspaceAccountSelections({ 'claude-code': { mode: 'fixed' }, codex: { mode: 'round-robin' } })).toEqual({ codex: { mode: 'round-robin' } })
   expect(workspaceAccountSelections({ 'claude-code': { mode: 'fixed' } })).toBeUndefined()
+  expect(workspaceAccountSelections({ 'claude-code': { mode: 'pool', poolId: 'p' } })).toEqual({ 'claude-code': { mode: 'pool', poolId: 'p' } })
 })
 it('keeps identical session ids in different account stores separate', () => {
   const entry = { agentId: 'codex', sessionId: '018f3b2a-7c1d-4e0a-9b2f-1a2b3c4d5e6f', title: 'Conversation', cwd: 'C:/repo', updatedAtMs: 10 }

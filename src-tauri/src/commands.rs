@@ -1399,6 +1399,56 @@ pub async fn delete_agent_account(
         .map_err(|_| "Account profile deletion interrupted")?
 }
 
+/// Account pools (SWA-112): ordered Claude profiles plus per-account blocks.
+/// Same file lock as the profiles, off the UI thread.
+#[tauri::command]
+pub async fn list_account_pools(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<crate::account_pools::PoolStore, String> {
+    files_main_only(&window)?;
+    tauri::async_runtime::spawn_blocking(move || crate::account_pools::list(&app))
+        .await
+        .map_err(|_| "Account pool listing interrupted")?
+}
+#[tauri::command]
+pub async fn save_account_pool(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    pool: crate::account_pools::PoolInput,
+) -> Result<crate::account_pools::AccountPool, String> {
+    files_main_only(&window)?;
+    tauri::async_runtime::spawn_blocking(move || crate::account_pools::save(&app, pool))
+        .await
+        .map_err(|_| "Account pool save interrupted")?
+}
+#[tauri::command]
+pub async fn delete_account_pool(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    id: String,
+) -> Result<(), String> {
+    files_main_only(&window)?;
+    tauri::async_runtime::spawn_blocking(move || crate::account_pools::delete(&app, &id))
+        .await
+        .map_err(|_| "Account pool deletion interrupted")?
+}
+/// `accountId` absent = the default profile; `until` absent clears the block.
+#[tauri::command]
+pub async fn set_account_block(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    account_id: Option<String>,
+    until: Option<u64>,
+) -> Result<(), String> {
+    files_main_only(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::account_pools::set_block(&app, account_id.as_deref(), until)
+    })
+    .await
+    .map_err(|_| "Account block update interrupted")?
+}
+
 /// Login state, plan and rate limits for one profile (`accountId` absent =
 /// the agent's default login). Metadata only — see `account_status.rs`.
 #[tauri::command]

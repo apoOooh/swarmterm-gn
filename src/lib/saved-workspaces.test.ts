@@ -115,6 +115,21 @@ it('keeps the workspace account choice across storage and drops malformed entrie
   expect(fromSaved(loaded, () => crypto.randomUUID()).accountSelections).toEqual(choice)
 })
 
+it('keeps a pane\'s pool and a Claude pool choice across storage (SWA-112)', () => {
+  const choice = { 'claude-code': { mode: 'pool' as const, poolId: 'pool-1' } }
+  const ws = { ...workspace, accountSelections: choice, layout: { type: 'leaf' as const, id: 'a', terminalId: 'ta', agentId: 'claude-code', accountId: 'profile-a', poolId: 'pool-1' } }
+  const snapshot = { ...toSaved(ws, 'default', 20)!, accountSelections: { ...choice, codex: { mode: 'pool', poolId: 'pool-1' } } }
+  expect((snapshot.layout as { poolId?: string }).poolId).toBe('pool-1')
+  const loaded = readSaved(storage(JSON.stringify({ version: 1, workspaces: [snapshot] })))[0]
+  const restored = fromSaved(loaded, () => crypto.randomUUID())
+  expect(restored.accountSelections).toEqual(choice)
+  expect(collectLeaves(restored.layout)[0]).toMatchObject({ accountId: 'profile-a', poolId: 'pool-1' })
+  const bad = { ...snapshot, layout: { ...(snapshot.layout as object), poolId: 7 }, accountSelections: { 'claude-code': { mode: 'pool' } } }
+  const reloaded = fromSaved(readSaved(storage(JSON.stringify({ version: 1, workspaces: [bad] })))[0], () => crypto.randomUUID())
+  expect(collectLeaves(reloaded.layout)[0].poolId).toBeUndefined()
+  expect(reloaded.accountSelections).toBeUndefined()
+})
+
 it('keeps the build-priority opt-out across storage', () => {
   const snapshot = toSaved({ ...workspace, normalBuildPriority: true }, 'default', 20)!
   const loaded = readSaved(storage(JSON.stringify({ version: 1, workspaces: [snapshot] })))[0]

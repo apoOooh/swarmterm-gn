@@ -15,3 +15,26 @@ export interface AccountStatus {
 }
 export const getAccountStatus = (agentId: AgentAccount['agentId'], accountId?: string): Promise<AccountStatus> =>
   invoke('get_account_status', { agentId, accountId: accountId ?? null })
+
+/** Account pools (SWA-112): ordered Claude profiles a pane rotates through.
+ *  `members`: profile ids in order, `null` = the default profile. */
+export interface AccountPool {
+  id: string
+  name: string
+  provider: 'claude-code'
+  members: (string | null)[]
+  /** Percent of either usage window at which a pane prepares to move. */
+  threshold: number
+  whenExhausted: 'resume' | 'notify'
+}
+export type SaveAccountPool = Omit<AccountPool, 'id' | 'threshold' | 'whenExhausted'> &
+  { id?: string; threshold?: number; whenExhausted?: AccountPool['whenExhausted'] }
+/** `blocks`: account key (`''` = default profile) → blocked until (epoch ms). */
+export interface AccountPoolFile { pools: AccountPool[]; blocks: Record<string, number> }
+export const listAccountPools = (): Promise<AccountPoolFile> => invoke('list_account_pools')
+export const saveAccountPool = (pool: SaveAccountPool): Promise<AccountPool> =>
+  invoke('save_account_pool', { pool: { ...pool, id: pool.id ?? null, threshold: pool.threshold ?? null, whenExhausted: pool.whenExhausted ?? null } })
+export const deleteAccountPool = (id: string): Promise<void> => invoke('delete_account_pool', { id })
+/** `until` absent clears the block. */
+export const setAccountBlock = (accountId: string | undefined, until?: number): Promise<void> =>
+  invoke('set_account_block', { accountId: accountId ?? null, until: until ?? null })
