@@ -592,6 +592,38 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   `deliverHandoffBrief` (entry deleted first, so a restart cannot repeat it);
   the pane worked since `waitingSince` (Claude's own auto-continue) → no
   prompt; `whenExhausted: 'notify'` → notify only.
+- **Account pool switch (SWA-114).** `TerminalPane/pool-rotation-runtime.ts`
+  applies the pure deciders in `lib/pool-switch.ts` to the rotation store
+  (SWA-111 contract) and moves panes ONLY via `requestPoolSwitch`; the
+  runner's `targetOk` re-checks a pool target in both gates
+  (`target-unavailable` → one re-pick, then the reset wait). `preparing`
+  moves on only after the notice went out AND an idle newer than `noticeAt`
+  settled. The continue prompt (`lib/pool-continue.ts`, fixed English) goes
+  through `deliverHandoffBrief` once the resumed session's `agent:session`
+  came from a NEWER pty generation and the agent is idle. Hard limits come
+  from `StopFailure` (`hook/limit.rs`: `rate_limit` + exact 5-hour/session/
+  weekly text prefix; only window + reset numbers cross the port, Opus/Sonnet
+  limits ignored) as `agent:limit`, emitted only inside `/hook`'s
+  session-matched branch for Claude Code; the renderer blocks the account
+  (`resolveLimitReset`, cap 8 days), which moves other panes on it once
+  (trigger `blocked`, no notice). One rotation per cycle
+  (`lastRotationCycle`), never `force`.
+- **Account pool wrap-up (SWA-113).** `pool_wrapup.rs` holds ONE armed
+  slot per pane (`AppState.wrap_up`, bound to spawn id, session and cycle
+  key; never locked together with `terminals`, dropped in `kill_terminal`
+  AND `read_loop`). The renderer (`pool-wrapup-runtime.ts`, rules in
+  `lib/pool-wrapup.ts`) arms it at the threshold via `pool_wrapup_arm`;
+  Rust builds `<local data>\handoffs\<session>` itself (no reparse point,
+  no `.git` ancestor, canonical check) and the fixed text. Two paths take the
+  slot, first wins: the `--hook` CLI sends `tool_session` on a main-session
+  Claude `PostToolUse` (no `agent_id`; `session` stays None there because
+  `agent:session`, SWA-88 `tool_ran` and the Codex nested check depend on
+  it), `/hook` answers `{"wrapUp":{"dir"}}` and emits `pool:wrapup`, and
+  the CLI prints the notice as `additionalContext` only after re-validating
+  the dir (`valid_wrap_up_dir`); or the idle pane gets it pasted
+  (`deliverHandoffBrief` with `beforePaste` → `pool_wrapup_claim`, `null`
+  = the hook won, write nothing). Folders older than 14 days go in
+  `setup::boot` (worker) and on each arm; links and armed sessions stay.
 - **Command routines (SWA-67).** `kind: 'command'` routines skip the pane:
   `run_routine_command` (main webview only) runs ONE line via
   `cmd.exe /d /s /c` (`raw_arg`, CREATE_NO_WINDOW) in a kill-on-close job

@@ -13,6 +13,8 @@ describe('pool notifications', () => {
     const off = { ...DEFAULT_NOTIFICATION_PREFS, pool: { switched: false, exhausted: false, resumed: false } }
     expect(rotationAlerts(off, { kind: 'switched', from: 'a', to: 'b' })).toBe(false)
     expect(rotationAlerts(off, { kind: 'failed', error: 'x' })).toBe(true)
+    expect(rotationAlerts(off, { kind: 'continue-not-sent', error: 'x' })).toBe(true)
+    expect(rotationTitle({ kind: 'continue-not-sent', error: 'gone' })).toBe('Account pool: switched, but the continue prompt was not sent (gone)')
     expect(rotationAlerts(DEFAULT_NOTIFICATION_PREFS, { kind: 'exhausted' })).toBe(true)
     expect(rotationAlerts(off, { kind: 'available' })).toBe(false)
     expect(rotationAlerts(off, { kind: 'resume-failed', error: 'x' })).toBe(true)

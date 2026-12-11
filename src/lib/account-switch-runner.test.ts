@@ -104,4 +104,17 @@ describe('runSwitch', () => {
     const working = deps({ snapshot: () => ({ ...idle, subagents: 1, agentState: 'working' }) })
     expect(await runSwitch({ ...pending, force: true }, working)).toEqual({ kind: 'held', hold: 'agent-working' })
   })
+
+  it('SWA-114: drops a pool switch whose target turned unavailable, before or after the copy', async () => {
+    const pool: PendingSwitch = { ...pending, source: 'pool' }
+    const before = deps({ targetOk: () => false })
+    expect(await runSwitch(pool, before)).toEqual({ kind: 'dropped', reason: 'target-unavailable' })
+    expect(before.transfer).not.toHaveBeenCalled()
+    let calls = 0
+    const after = deps({ targetOk: () => calls++ === 0 })
+    expect(await runSwitch(pool, after)).toEqual({ kind: 'dropped', reason: 'target-unavailable' })
+    expect(after.apply).not.toHaveBeenCalled()
+    // A user pick is never second-guessed.
+    expect(await runSwitch(pending, deps({ targetOk: () => false }))).toEqual({ kind: 'switched' })
+  })
 })

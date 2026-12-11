@@ -26,6 +26,7 @@ mod first_run;
 pub mod mcp_stdio;
 mod paste_image;
 mod policy;
+mod pool_wrapup;
 mod prerequisites;
 mod preview;
 mod prof;
@@ -323,6 +324,9 @@ pub fn run() {
             commands::save_account_pool,
             commands::delete_account_pool,
             commands::set_account_block,
+            commands::pool_wrapup_arm,
+            commands::pool_wrapup_claim,
+            commands::pool_wrapup_disarm,
             commands::get_account_status,
             commands::configure_account_mcp,
             commands::swarmterm_mcp_profiles,

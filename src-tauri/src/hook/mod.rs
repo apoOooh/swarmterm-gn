@@ -16,13 +16,19 @@
 //! - **Always exit 0.** Exit 2 on `Stop` blocks Claude from stopping; any
 //!   non-zero exit is a visible warning in the Claude Code UI. A failed POST is
 //!   *our* problem, never Claude's.
-//! - **Never print to stdout** — with one exception. On `PermissionRequest`
+//! - **Never print to stdout** — with two exceptions. On `PermissionRequest`
 //!   stdout is parsed as a permission *decision*; on other events it is shown
-//!   to the user or fed back as context. The exception (SWA-58) is
+//!   to the user or fed back as context. The first exception (SWA-58) is
 //!   `UserPromptSubmit` while the app answers `{"voice":true}` (Settings →
 //!   Voice "Allow excerpts"): then exactly one JSON object with
 //!   `additionalContext` = `speech_text::VOICE_INSTRUCTION` is printed, a
 //!   fixed string, never anything from the payload or the network.
+//!   The second (SWA-113) is a main-session `PostToolUse` while the app
+//!   answers `{"wrapUp":{"dir":…}}` for an armed account-pool notice: then
+//!   exactly one JSON object with `additionalContext` =
+//!   `pool_wrapup::WRAP_UP_INSTRUCTION` is printed, with only the handoff
+//!   folder filled in — and only after `valid_wrap_up_dir` proved it is the
+//!   local `…\handoffs\<this session>` folder; anything else prints nothing.
 //!
 //! `--codex-session-hook` (SWA-71) is the same CLI for Codex: its
 //! `UserPromptSubmit`/`Stop`/`Interrupt` hooks carry `turn_id`, which plays
@@ -60,6 +66,7 @@ pub mod claude_version;
 pub mod codex;
 pub mod codex_statusline;
 pub mod install;
+pub mod limit;
 pub mod post;
 
 /// What a hook event means for the pane's agent state. `Forget` = drop hook
@@ -117,6 +124,18 @@ pub struct HookInput {
     /// `last_assistant_message`: never sent, never logged.
     #[serde(default)]
     pub prompt: Option<String>,
+    /// SWA-114: StopFailure's error class (`rate_limit`, `server_error`, …).
+    #[serde(default, deserialize_with = "lenient_string")]
+    pub error: Option<String>,
+    /// SWA-114: StopFailure's detail text. Like `last_assistant_message`
+    /// only classified (`limit::limit_from_input`), never sent or logged.
+    #[serde(default, deserialize_with = "lenient_string")]
+    pub error_details: Option<String>,
+    /// SWA-113: set on tool calls of a subagent (Claude Code 2.1+). Only its
+    /// presence is used — a subagent's PostToolUse must not take the
+    /// wrap-up notice meant for the main session. Never stored or forwarded.
+    #[serde(default)]
+    pub agent_id: Option<serde::de::IgnoredAny>,
 }
 
 /// The one tool-input field we look at. Deserialised by hand so every other
@@ -703,6 +722,15 @@ pub struct HookBody {
     /// SWA-107: shape of an open AskUserQuestion dialog (`choice_from_input`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choice: Option<Vec<ChoiceQuestion>>,
+    /// SWA-114: a subscription window ran out (`limit::limit_from_input`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<limit::LimitHit>,
+    /// SWA-113: identity of a main-session Claude `PostToolUse`, used ONLY
+    /// to hand out an armed wrap-up notice. Kept apart from `session`, which
+    /// stays `None` on PostToolUse: `agent:session`, the SWA-88 `tool_ran`
+    /// and the Codex nested-agent check all depend on that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_session: Option<SessionMetadata>,
 }
 
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
@@ -819,12 +847,22 @@ pub fn run_agent_cli(agent_id: &str) {
         .turn
         .as_ref()
         .is_some_and(|t| t.edge == TurnEdge::Prompt);
+    let is_tool = body.tool_session.is_some();
     let answer = post::post_body_answer(url.trim(), token.trim(), &body, POST_TIMEOUT);
-    if is_prompt && answer.as_deref().is_some_and(wants_voice) {
+    let out = if is_prompt && answer.as_deref().is_some_and(wants_voice) {
+        Some(voice_context())
+    } else if is_tool {
+        answer
+            .as_deref()
+            .and_then(|a| wrap_up_output(a, input.session_id.as_deref()))
+    } else {
+        None
+    };
+    if let Some(out) = out {
         use std::io::Write;
-        let mut out = std::io::stdout().lock();
-        let _ = out.write_all(voice_context().as_bytes());
-        let _ = out.flush();
+        let mut stdout = std::io::stdout().lock();
+        let _ = stdout.write_all(out.as_bytes());
+        let _ = stdout.flush();
     }
 }
 
@@ -835,6 +873,7 @@ pub fn hook_body(
     input: &HookInput,
     generation: Option<String>,
 ) -> Option<HookBody> {
+    let generation_for_tool = generation.clone();
     // Stop carries the session too (SWA-58): the app closes a turn only for
     // the generation and session it was opened in.
     let session = if matches!(
@@ -879,6 +918,16 @@ pub fn hook_body(
     } else {
         None
     };
+    let limit = if agent_id == "claude-code" {
+        limit::limit_from_input(input)
+    } else {
+        None
+    };
+    let tool_session = if agent_id == "claude-code" {
+        tool_session_from_input(input, generation_for_tool)
+    } else {
+        None
+    };
     Some(HookBody {
         signal,
         session,
@@ -886,7 +935,73 @@ pub fn hook_body(
         media,
         cwd,
         choice,
+        limit,
+        tool_session,
     })
+}
+
+/// SWA-113: the main session's identity on a Claude `PostToolUse` (no
+/// `agent_id` = not a subagent; `agent_type` alone also marks an `--agent`
+/// main session, so it is not looked at).
+pub fn tool_session_from_input(
+    input: &HookInput,
+    generation: Option<String>,
+) -> Option<SessionMetadata> {
+    if input.hook_event_name != "PostToolUse" || input.agent_id.is_some() {
+        return None;
+    }
+    let session_id = input
+        .session_id
+        .clone()
+        .filter(|id| crate::sessions::is_uuid(id))?;
+    Some(SessionMetadata {
+        agent_id: "claude-code".into(),
+        session_id,
+        spawn_id: generation?,
+    })
+}
+
+/// SWA-113: the folder of a `{"wrapUp":{"dir":…}}` answer, if any.
+pub fn wrap_up_dir(body: &[u8]) -> Option<String> {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .ok()?
+        .get("wrapUp")?
+        .get("dir")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// SWA-113: whether `dir` may be printed into the agent's context: an
+/// absolute local path (no UNC), no `..`, no quote, backtick or control
+/// character, ending in exactly `\handoffs\<session_id>` of this event.
+pub fn valid_wrap_up_dir(dir: &str, session_id: &str) -> bool {
+    crate::sessions::is_uuid(session_id)
+        && absolute_bounded(dir)
+        && !dir
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '"' | '\'' | '`'))
+        && !std::path::Path::new(dir)
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        && dir.ends_with(&format!("\\{}\\{session_id}", crate::pool_wrapup::HANDOFFS))
+}
+
+/// SWA-113: the one stdout object for a wrap-up answer, or `None` when the
+/// answer asks for nothing or its folder fails `valid_wrap_up_dir`.
+pub fn wrap_up_output(answer: &[u8], session_id: Option<&str>) -> Option<String> {
+    let dir = wrap_up_dir(answer)?;
+    valid_wrap_up_dir(&dir, session_id?).then(|| wrap_up_context(&dir))
+}
+
+/// The stdout object handing the agent the wrap-up notice (PostToolUse).
+pub fn wrap_up_context(dir: &str) -> String {
+    serde_json::json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": crate::pool_wrapup::instruction(dir),
+        }
+    })
+    .to_string()
 }
 
 /// The app's answer to a prompt edge: `{"voice":true}` and nothing else
@@ -1120,6 +1235,8 @@ mod tests {
             media: None,
             cwd: None,
             choice: None,
+            limit: None,
+            tool_session: None,
         };
         let wire = serde_json::to_string(&body).unwrap();
         assert!(!wire.contains("Geheimer"));
@@ -1197,6 +1314,8 @@ mod tests {
                 media: media_from_input(&i),
                 cwd: cwd_from_input(&i),
                 choice: None,
+                limit: None,
+                tool_session: None,
             };
             let wire = serde_json::to_string(&body).unwrap();
             assert!(!wire.contains("SECRET"), "{wire}");
@@ -1296,6 +1415,8 @@ mod tests {
             media: None,
             cwd: None,
             choice: None,
+            limit: None,
+            tool_session: None,
         })
         .unwrap();
         assert!(!wire.contains("Geheim"));
@@ -1439,5 +1560,185 @@ mod tests {
             serde_json::to_string(&ev).unwrap(),
             "{\"terminalId\":\"t1\",\"signal\":\"blocked\",\"atMs\":1,\"choice\":[{\"options\":2,\"multiSelect\":false}]}"
         );
+    }
+
+    #[test]
+    fn limit_rides_the_hook_body_of_claude_stop_failures_only() {
+        let raw = serde_json::json!({"hook_event_name":"StopFailure","session_id":"0b6f3b4e-3f0a-4c55-9a0e-2a5d7c1e9f10",
+            "error":"rate_limit",
+            "last_assistant_message":"You've hit your weekly limit · resets Dec 9, 12pm (Europe/Berlin) · out of usage credits"});
+        let input: HookInput = serde_json::from_value(raw).unwrap();
+        let body = hook_body("claude-code", &input, Some("7".into())).unwrap();
+        assert_eq!(body.signal, Signal::Idle);
+        let wire = serde_json::to_string(&body).unwrap();
+        assert!(wire.contains(r#""limit":{"window":"weekly""#), "{wire}");
+        assert!(
+            !wire.contains("credits") && !wire.contains("Berlin"),
+            "{wire}"
+        );
+        assert!(hook_body("codex", &input, Some("7".into())).is_none_or(|b| b.limit.is_none()));
+        // The app refuses an unknown key inside `limit`, like everywhere in the body.
+        assert!(serde_json::from_str::<HookBody>(
+            r#"{"signal":"idle","limit":{"window":"weekly","text":"x"}}"#
+        )
+        .is_err());
+        assert!(serde_json::from_str::<HookBody>(
+            r#"{"signal":"idle","limit":{"window":"five-hour"}}"#
+        )
+        .unwrap()
+        .limit
+        .is_some());
+    }
+
+    const WRAP_SESSION: &str = "11111111-2222-4333-8444-555555555555";
+
+    fn tool_call(extra: serde_json::Value) -> HookInput {
+        let mut v = serde_json::json!({
+            "hook_event_name": "PostToolUse", "session_id": WRAP_SESSION,
+            "tool_name": "Bash", "tool_input": {"command": "ls"}
+        });
+        for (k, val) in extra.as_object().unwrap() {
+            v[k] = val.clone();
+        }
+        input(v)
+    }
+
+    #[test]
+    fn pool_wrapup_tool_session_only_for_main_session_tool_calls() {
+        let body = hook_body(
+            "claude-code",
+            &tool_call(serde_json::json!({})),
+            Some("g1".into()),
+        )
+        .unwrap();
+        let ts = body.tool_session.as_ref().unwrap();
+        assert_eq!(
+            (
+                ts.agent_id.as_str(),
+                ts.session_id.as_str(),
+                ts.spawn_id.as_str()
+            ),
+            ("claude-code", WRAP_SESSION, "g1")
+        );
+        // `session` stays None: agent:session, tool_ran and the Codex
+        // nested-agent check depend on it.
+        assert!(body.session.is_none());
+        // A subagent's tool call (any agent_id value) takes nothing.
+        let sub = tool_call(serde_json::json!({"agent_id": "a1", "agent_type": "Explore"}));
+        assert!(hook_body("claude-code", &sub, Some("g1".into()))
+            .unwrap()
+            .tool_session
+            .is_none());
+        // `agent_type` alone marks an `--agent` main session: still the main one.
+        let main = tool_call(serde_json::json!({"agent_type": "reviewer"}));
+        assert!(hook_body("claude-code", &main, Some("g1".into()))
+            .unwrap()
+            .tool_session
+            .is_some());
+        // Other events, no generation, a bad session id, Codex: none.
+        let stop =
+            input(serde_json::json!({"hook_event_name": "Stop", "session_id": WRAP_SESSION}));
+        assert!(hook_body("claude-code", &stop, Some("g1".into()))
+            .unwrap()
+            .tool_session
+            .is_none());
+        assert!(
+            hook_body("claude-code", &tool_call(serde_json::json!({})), None)
+                .unwrap()
+                .tool_session
+                .is_none()
+        );
+        let bad = tool_call(serde_json::json!({"session_id": "x"}));
+        assert!(hook_body("claude-code", &bad, Some("g1".into()))
+            .unwrap()
+            .tool_session
+            .is_none());
+        assert!(tool_session_from_input(&stop, Some("g1".into())).is_none());
+    }
+
+    #[test]
+    fn pool_wrapup_tool_session_body_round_trips_and_drives_no_session_edge() {
+        let body = hook_body(
+            "claude-code",
+            &tool_call(serde_json::json!({})),
+            Some("g1".into()),
+        )
+        .unwrap();
+        let wire = serde_json::to_string(&body).unwrap();
+        assert!(wire.contains("\"tool_session\""));
+        assert!(!wire.contains("\"session\":"));
+        let back: HookBody = serde_json::from_str(&wire).unwrap();
+        // `/hook`: no agent:session from a tool_session, and the SWA-88
+        // tool_ran edge still lands.
+        assert!(!crate::mcp::server::emits_agent_session(&back));
+        assert!(crate::mcp::server::notes_tool_ran(&back));
+        // Unchanged for a real session edge.
+        let prompt = input(serde_json::json!({
+            "hook_event_name": "UserPromptSubmit", "session_id": WRAP_SESSION, "prompt_id": PROMPT
+        }));
+        let p = hook_body("claude-code", &prompt, Some("g1".into())).unwrap();
+        assert!(p.tool_session.is_none());
+        assert!(crate::mcp::server::emits_agent_session(&p));
+        assert!(!crate::mcp::server::notes_tool_ran(&p));
+    }
+
+    fn wrap_dir() -> String {
+        format!(r"C:\Users\u\AppData\Local\app\handoffs\{WRAP_SESSION}")
+    }
+
+    #[test]
+    fn pool_wrapup_answer_parsing() {
+        let answer = serde_json::json!({"wrapUp": {"dir": wrap_dir()}}).to_string();
+        assert_eq!(wrap_up_dir(answer.as_bytes()), Some(wrap_dir()));
+        assert_eq!(wrap_up_dir(b""), None);
+        assert_eq!(wrap_up_dir(br#"{"voice":true}"#), None);
+        assert_eq!(wrap_up_dir(br#"{"wrapUp":{"dir":5}}"#), None);
+        assert_eq!(wrap_up_dir(br#"{"wrapUp":true}"#), None);
+    }
+
+    #[test]
+    fn pool_wrapup_dir_validation() {
+        assert!(valid_wrap_up_dir(&wrap_dir(), WRAP_SESSION));
+        let other = "22222222-2222-4333-8444-555555555555";
+        for bad in [
+            format!(r"\\server\share\handoffs\{WRAP_SESSION}"),
+            format!(r"\\?\UNC\server\share\handoffs\{WRAP_SESSION}"),
+            format!(r"handoffs\{WRAP_SESSION}"),
+            format!(r"C:\data\..\x\handoffs\{WRAP_SESSION}"),
+            format!(r"C:\data\handoffs\{other}"),
+            format!(r"C:\data\other\{WRAP_SESSION}"),
+            format!(r"C:\da`ta\handoffs\{WRAP_SESSION}"),
+            format!("C:\\da\"ta\\handoffs\\{WRAP_SESSION}"),
+            format!(r"C:\da'ta\handoffs\{WRAP_SESSION}"),
+            format!("C:\\da\nta\\handoffs\\{WRAP_SESSION}"),
+            format!(r"C:\data\handoffs\{WRAP_SESSION}\"),
+            format!(r" C:\data\handoffs\{WRAP_SESSION}"),
+        ] {
+            assert!(!valid_wrap_up_dir(&bad, WRAP_SESSION), "{bad}");
+        }
+        assert!(!valid_wrap_up_dir(&wrap_dir(), "not-a-uuid"));
+    }
+
+    #[test]
+    fn pool_wrapup_output_shape() {
+        let answer = serde_json::json!({"wrapUp": {"dir": wrap_dir()}}).to_string();
+        let out = wrap_up_output(answer.as_bytes(), Some(WRAP_SESSION)).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let hso = &v["hookSpecificOutput"];
+        assert_eq!(hso["hookEventName"], "PostToolUse");
+        let ctx = hso["additionalContext"].as_str().unwrap();
+        assert_eq!(ctx, crate::pool_wrapup::instruction(&wrap_dir()));
+        assert!(ctx.len() <= 10_000);
+        assert_eq!(v.as_object().unwrap().len(), 1);
+        // Wrong session, missing session, no answer: nothing is printed.
+        assert_eq!(
+            wrap_up_output(
+                answer.as_bytes(),
+                Some("22222222-2222-4333-8444-555555555555")
+            ),
+            None
+        );
+        assert_eq!(wrap_up_output(answer.as_bytes(), None), None);
+        assert_eq!(wrap_up_output(b"", Some(WRAP_SESSION)), None);
     }
 }
