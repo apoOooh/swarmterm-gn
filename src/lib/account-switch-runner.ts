@@ -31,6 +31,10 @@ export interface SwitchDeps {
   transfer: (agentId: string, sessionId: string, from: string | undefined, to: string | undefined) => Promise<boolean>
   /** Rebind the pane to `p.to`; `carried` = the session exists there now. */
   apply: (p: PendingSwitch, carried: boolean) => void
+  /** SWA-114: is a pool switch's target still usable? Asked in both gates,
+   *  so a target that hit its limit during the copy is never applied.
+   *  Absent = always (user picks are never second-guessed). */
+  targetOk?: (p: PendingSwitch) => boolean
 }
 
 export type SwitchOutcome =
@@ -45,6 +49,7 @@ function gate(p: PendingSwitch, deps: SwitchDeps): SwitchOutcome | null {
   if (!deps.current(p)) return { kind: 'stale' }
   const reason = invalidates(p, deps.pane(p.terminalId))
   if (reason !== null) return { kind: 'dropped', reason }
+  if (p.source === 'pool' && deps.targetOk !== undefined && !deps.targetOk(p)) return { kind: 'dropped', reason: 'target-unavailable' }
   const snap = deps.snapshot(p.terminalId)
   // "Switch now" waives the subagent, draft and typing waits, never a turn or a question.
   const hold = switchHold(p.force === true ? { ...snap, subagents: 0, draft: false, dirty: false, lastKeyAt: undefined } : snap, deps.now())

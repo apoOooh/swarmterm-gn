@@ -65,6 +65,18 @@ export interface PoolRotation {
   paused: boolean
   /** SWA-116: members skipped for this cycle only ("Skip this account"). */
   skipped: MemberId[]
+  /** SWA-114: cycleKey of the last rotation started (threshold, hard limit
+   *  or block). Survives `reset`: one rotation per cycle, also after a
+   *  failed switch or a cancelled wait. */
+  lastRotationCycle?: string
+  /** SWA-114: when the last switch applied. Survives `reset`; a new
+   *  threshold notice needs a usage sample newer than this
+   *  (`thresholdSampleFresh`), or the old account's number would arm it. */
+  lastSwitchedAt?: number
+  /** SWA-114: the resumed session reported in (phase `switching`). */
+  resumedAt?: number
+  /** SWA-114: the target was re-picked once after `target-unavailable`. */
+  repicked?: boolean
 }
 
 /** Allowed phase moves. `idle` is always reachable (cancel/failure). */
@@ -93,6 +105,8 @@ export function resetRotation(r: PoolRotation, now: number, fromAccount: MemberI
     lastNoticeCycle: r.lastNoticeCycle,
     leftAccounts: r.leftAccounts,
     suppressedFor: r.suppressedFor,
+    lastRotationCycle: r.lastRotationCycle,
+    lastSwitchedAt: r.lastSwitchedAt,
     sessionId: r.sessionId,
     spawnId: r.spawnId
   }
@@ -113,4 +127,12 @@ export function cycleKeyFor(account: MemberId, window: string, resetsAt: number 
 export function isSkipped(r: Pick<PoolRotation, 'skipped' | 'leftAccounts'> | undefined, member: MemberId): boolean {
   if (r === undefined) return false
   return r.skipped.includes(member) || r.leftAccounts.includes(member)
+}
+
+/** SWA-114 ping-pong guard for the threshold trigger (SWA-113): right after
+ *  a switch the usage store may still hold the new account's old sample,
+ *  so only a sample taken after the switch may arm a notice. */
+export function thresholdSampleFresh(r: Pick<PoolRotation, 'lastSwitchedAt'> | undefined, sampleAtMs: number | undefined): boolean {
+  if (r?.lastSwitchedAt === undefined) return true
+  return sampleAtMs !== undefined && sampleAtMs > r.lastSwitchedAt
 }

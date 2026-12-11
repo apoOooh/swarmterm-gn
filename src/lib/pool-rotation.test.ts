@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { canTransition, cycleKeyFor, initialRotation, isSkipped, resetRotation, withPhase } from './pool-rotation'
+import { canTransition, cycleKeyFor, initialRotation, isSkipped, resetRotation, thresholdSampleFresh, withPhase } from './pool-rotation'
 
 describe('pool rotation contract', () => {
   it('allows the forward path and idle from everywhere', () => {
@@ -50,5 +50,21 @@ describe('pool rotation contract', () => {
     expect(isSkipped(r, 'c')).toBe(true)
     expect(isSkipped(r, 'b')).toBe(false)
     expect(isSkipped(undefined, 'b')).toBe(false)
+  })
+
+  it('SWA-114: reset keeps the rotation cycle and switch time, drops the per-switch marks', () => {
+    const r = { ...initialRotation('p', 'a', 1), phase: 'switching' as const, lastRotationCycle: 'k', lastSwitchedAt: 7, resumedAt: 8, repicked: true }
+    const next = resetRotation(r, 9)
+    expect(next).toMatchObject({ phase: 'idle', lastRotationCycle: 'k', lastSwitchedAt: 7 })
+    expect(next.resumedAt).toBeUndefined()
+    expect(next.repicked).toBeUndefined()
+  })
+
+  it('SWA-114: a threshold notice after a switch needs a newer usage sample', () => {
+    expect(thresholdSampleFresh(undefined, undefined)).toBe(true)
+    expect(thresholdSampleFresh({}, 5)).toBe(true)
+    expect(thresholdSampleFresh({ lastSwitchedAt: 10 }, 9)).toBe(false)
+    expect(thresholdSampleFresh({ lastSwitchedAt: 10 }, undefined)).toBe(false)
+    expect(thresholdSampleFresh({ lastSwitchedAt: 10 }, 11)).toBe(true)
   })
 })

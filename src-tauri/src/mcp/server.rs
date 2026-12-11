@@ -682,6 +682,25 @@ async fn hook_handler(
         let Some((spawn_id, config_dir)) = matched else {
             return StatusCode::NO_CONTENT.into_response();
         };
+        // SWA-114: a subscription limit of THIS pane's session (matched
+        // above, so never a nested agent), Claude Code only. Emitted before
+        // the turn checks: a stale Stop drop below must not swallow it. An
+        // invalid hint or a non-idle signal is dropped, the signal lands.
+        if let Some(limit) = body.limit.filter(|l| {
+            l.is_valid()
+                && session.agent_id == "claude-code"
+                && matches!(body.signal, crate::hook::Signal::Idle)
+        }) {
+            let _ = app.emit(
+                "agent:limit",
+                &crate::hook::limit::AgentLimitEvent {
+                    terminal_id: terminal_id.clone(),
+                    window: limit.window,
+                    reset: limit.reset,
+                    at_ms: crate::warroom::now_ms(),
+                },
+            );
+        }
         // A Stop names the session it belongs to but changes nothing about
         // which one the pane runs; only start and prompt capture it.
         if body

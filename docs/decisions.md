@@ -27,6 +27,18 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   pool and pane. Pools and blocks live in `account-pools.json` beside the
   profiles, under the same lock: deleting a profile removes it from every
   pool. Usage outside Swarmterm (for example claude.ai) is not seen.
+- **Which limits rotate (SWA-114).** Only the 5-hour (also printed as
+  "session") and the weekly subscription limit rotate a pooled pane and block
+  the account. The Opus/Sonnet model limits are ignored: no rotation, no
+  block. API throttles (`Request rejected (429)`, `Server is temporarily
+  limiting requests`), auth, billing and server errors never rotate. Claude
+  Code reports all of them as `StopFailure` with `error: "rate_limit"` or
+  other classes, so the hook CLI classifies the message text by its exact
+  prefix and sends only the window and the reset time; a text it does not
+  recognise (for example after a CLI update rewords it) fails safe: no
+  rotation, the pane idles as before. Never interrupt a running turn, one
+  rotation per limit cycle, a failed switch keeps the old account with no
+  retry, and the one continue prompt after a switch is fixed English.
 
 ## 2026-12-10
 
