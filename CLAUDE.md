@@ -579,6 +579,22 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   different session id before the first answer (only the carried session's dialog),
   off with "ask"; never rewrite the transcript's account record instead. SWA-111 (account pool) must
   reuse this path (`source: 'pool'`), not build a second one.
+- **Account pool wrap-up (SWA-113).** `pool_wrapup.rs` holds ONE armed
+  slot per pane (`AppState.wrap_up`, bound to spawn id, session and cycle
+  key; never locked together with `terminals`, dropped in `kill_terminal`
+  AND `read_loop`). The renderer (`pool-wrapup-runtime.ts`, rules in
+  `lib/pool-wrapup.ts`) arms it at the threshold via `pool_wrapup_arm`;
+  Rust builds `<local data>\handoffs\<session>` itself (no reparse point,
+  no `.git` ancestor, canonical check) and the fixed text. Two paths take the
+  slot, first wins: the `--hook` CLI sends `tool_session` on a main-session
+  Claude `PostToolUse` (no `agent_id`; `session` stays None there because
+  `agent:session`, SWA-88 `tool_ran` and the Codex nested check depend on
+  it), `/hook` answers `{"wrapUp":{"dir"}}` and emits `pool:wrapup`, and
+  the CLI prints the notice as `additionalContext` only after re-validating
+  the dir (`valid_wrap_up_dir`); or the idle pane gets it pasted
+  (`deliverHandoffBrief` with `beforePaste` → `pool_wrapup_claim`, `null`
+  = the hook won, write nothing). Folders older than 14 days go in
+  `setup::boot` (worker) and on each arm; links and armed sessions stay.
 - **Command routines (SWA-67).** `kind: 'command'` routines skip the pane:
   `run_routine_command` (main webview only) runs ONE line via
   `cmd.exe /d /s /c` (`raw_arg`, CREATE_NO_WINDOW) in a kill-on-close job
