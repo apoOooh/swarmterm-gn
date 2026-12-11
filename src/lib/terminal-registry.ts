@@ -1431,6 +1431,12 @@ export function detachTerminal(id: string): void {
   entry.host.remove()
 }
 
+/** A TerminalPane currently holds this terminal (attached, not detached).
+ *  True for hidden background workspaces too: they stay mounted. */
+export function isTerminalMounted(id: string): boolean {
+  return entries.get(id)?.host.isConnected ?? false
+}
+
 /** Permanently destroy a terminal: kill the pty, dispose xterm, drop the entry. */
 export function disposeTerminal(id: string): void {
   terminalInitializers.cancel(id)

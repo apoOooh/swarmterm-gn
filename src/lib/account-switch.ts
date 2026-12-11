@@ -42,8 +42,12 @@ export interface PendingSwitch {
   force?: boolean
 }
 
-/** Why a switch cannot run yet. `settling` = idle, but too fresh to trust. */
-export type SwitchHold = Exclude<HoldReason, 'pane-busy'> | 'subagents' | 'settling'
+/** Why a switch cannot run yet. `settling` = idle, but too fresh to trust.
+ *  `hidden` = ready, but the pane is not mounted (drawer, zoomed sibling,
+ *  floating in a background workspace): only TerminalPane's effect respawns
+ *  on the account change, and a remount starts from the new account, so
+ *  applying now would relabel the pane while the old CLI keeps running. */
+export type SwitchHold = Exclude<HoldReason, 'pane-busy'> | 'subagents' | 'settling' | 'hidden'
 
 /** A fresh idle must hold this long before the CLI is ended under it: an
  *  idle mark between two tool calls of the same turn must not count. Same
@@ -61,9 +65,16 @@ export interface SwitchSnapshot {
   draft: boolean
   /** Subagents started and not yet stopped in this pane generation. */
   subagents: number
+  /** The pane's TerminalPane is mounted, so an account change respawns it. */
+  mounted: boolean
 }
 
 export function switchHold(s: SwitchSnapshot, now: number): SwitchHold | null {
+  const hold = agentHold(s, now)
+  return hold === null && !s.mounted ? 'hidden' : hold
+}
+
+function agentHold(s: SwitchSnapshot, now: number): SwitchHold | null {
   const hold = deliveryHoldReason(s, now)
   if (hold === 'agent-blocked' || hold === 'agent-working') return hold
   // Before draft/typing: subagents keep running whatever the user does.
@@ -130,7 +141,8 @@ const HOLD_COPY: Record<SwitchHold, string> = {
   subagents: 'Switches once the running subagents have finished.',
   draft: 'Switches once the unsent text in the input box is sent or cleared.',
   typing: 'Switches once you stop typing in this pane.',
-  settling: 'Switching…'
+  settling: 'Switching…',
+  hidden: 'Switches once the pane is shown again.'
 }
 
 /** Header text for a queued switch: label on the account button plus tooltip. */

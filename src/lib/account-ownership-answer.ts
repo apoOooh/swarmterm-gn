@@ -22,10 +22,22 @@ import {
  * dialog — the message that brings it up — does not count. One Enter per
  * dialog: "Copy to … and continue", then, for another organization only,
  * "Continue" on the share confirmation (user decision 2026-12-10).
+ *
+ * Only the carried session's dialog is answered: the CLI asks at start or
+ * with the first message, so the watch ends with the first finished turn
+ * (busy, then not), and before the first answer it ends when the pane moves
+ * to another session (`/resume` of a conversation a third account started
+ * would otherwise be copied and shared without the user choosing it). After
+ * the first answer the copy itself gives the pane a new session id, so the
+ * share question is still answered then.
  */
 export interface OwnershipAnswerDeps {
   generation: () => number | undefined
   spawnId: () => string | undefined
+  /** The pane's current session id, as the hooks report it. */
+  sessionId: () => string | undefined
+  /** The agent works on a turn or waits for an answer. */
+  busy: () => boolean
   /** Moves on every real keystroke in the pane (not on xterm's replies). */
   inputRev: () => number | undefined
   screen: () => string
@@ -49,16 +61,26 @@ export type OwnershipAnswer =
   | { kind: 'answered'; keys: number; consent: boolean }
   | { kind: 'not-shown' }
   /** Why it gave up, for the dev log: no reason ever writes a key. */
-  | { kind: 'stopped'; reason: 'pane-gone' | 'respawned' | 'user-key' | 'cursor-below' | 'too-many-keys' | 'write-failed'; keys: number; seen: boolean }
+  | {
+      kind: 'stopped'
+      reason: 'pane-gone' | 'respawned' | 'user-key' | 'cursor-below' | 'too-many-keys' | 'write-failed' | 'turn-ended' | 'session-changed'
+      keys: number
+      seen: boolean
+    }
 
 export const OWNERSHIP_WATCH_MS = 60 * 60_000
 const POLL_MS = 400
 const MAX_KEYS = 6
 
-export async function answerOwnershipDialog(fromGeneration: number | undefined, deps: OwnershipAnswerDeps): Promise<OwnershipAnswer> {
+export async function answerOwnershipDialog(
+  fromGeneration: number | undefined,
+  carriedSessionId: string,
+  deps: OwnershipAnswerDeps
+): Promise<OwnershipAnswer> {
   const start = deps.now()
   let pinned: { generation: number; spawnId: string } | undefined
   let step = 0
+  let sawBusy = false
   // Keystroke count when the current step's dialog was first seen.
   let shownRev: number | undefined
   let firstDoneAt: number | undefined
@@ -77,7 +99,18 @@ export async function answerOwnershipDialog(fromGeneration: number | undefined, 
     }
     if (pinned !== undefined) {
       const dialog = STEPS[step].read(deps.screen())
-      if (dialog !== null) {
+      if (dialog === null) {
+        const seen = shownRev !== undefined
+        if (step === 0) {
+          const session = deps.sessionId()
+          if (session !== undefined && session !== carriedSessionId) return { kind: 'stopped', reason: 'session-changed', keys, seen }
+        }
+        // A turn ran to its end without the dialog: the CLI never asks later.
+        if (deps.busy()) sawBusy = true
+        else if (sawBusy) {
+          return step === 0 ? { kind: 'stopped', reason: 'turn-ended', keys, seen } : { kind: 'answered', keys, consent: false }
+        }
+      } else {
         if (shownRev === undefined) shownRev = deps.inputRev()
         else if (deps.inputRev() !== shownRev) return { kind: 'stopped', reason: 'user-key', keys, seen: true }
         const key = STEPS[step].key(dialog)

@@ -23,7 +23,8 @@ const idle: SwitchSnapshot = {
   lastKeyAt: undefined,
   dirty: false,
   draft: false,
-  subagents: 0
+  subagents: 0,
+  mounted: true
 }
 
 function deps(over: Partial<SwitchDeps> = {}): SwitchDeps {

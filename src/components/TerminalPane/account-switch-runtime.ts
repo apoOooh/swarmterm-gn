@@ -5,13 +5,13 @@ import { readResumeAfterSwitch, resumeEnv } from '@/lib/account-switch-prefs'
 import { collectLeaves } from '@/lib/layout-tree'
 import { runningSubagents } from '@/lib/subagent-count'
 import { DEFAULT_TEMPLATE_ID } from '@/lib/templates'
-import { getKeyEventCount, getTerminalGeneration, getTerminalSpawnId, paneHasPromptDraft, readScreenText } from '@/lib/terminal-registry'
+import { getKeyEventCount, getTerminalGeneration, getTerminalSpawnId, isTerminalMounted, paneHasPromptDraft, readScreenText } from '@/lib/terminal-registry'
 import { answerOwnershipDialog } from '@/lib/account-ownership-answer'
 import { devLog } from '@/lib/dev-log'
 import { HOLD_RECHECK_MS } from '@/lib/war-room-delivery'
-import { transferAgentSession } from '@/tauri/sessions'
+import { onAgentSession, transferAgentSession } from '@/tauri/sessions'
 import { writeTerminalChecked } from '@/tauri/terminal'
-import { onAgentHook, onAgentSubagent } from '@/tauri/agent-state'
+import { onAgentSubagent } from '@/tauri/agent-state'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import { selectFocusedTerminalId, useAppStore } from '@/store/app-store'
 import { useNotificationCenterStore } from '@/store/notification-center-store'
@@ -45,7 +45,8 @@ function snapshot(terminalId: string): SwitchSnapshot {
     lastKeyAt: typing.lastKeyAt[terminalId],
     dirty: typing.dirty[terminalId] ?? false,
     draft: paneHasPromptDraft(terminalId),
-    subagents: runningSubagents(useSubagentStore.getState().byId[terminalId], getTerminalGeneration(terminalId), Date.now())
+    subagents: runningSubagents(useSubagentStore.getState().byId[terminalId], getTerminalGeneration(terminalId), Date.now()),
+    mounted: isTerminalMounted(terminalId)
   }
 }
 
@@ -82,14 +83,22 @@ export const accountSwitchDeps: SwitchDeps = {
     const fromGeneration = getTerminalGeneration(p.terminalId)
     useAppStore.getState().setPaneAccount(p.leafId, p.to, carried)
     // Same opt-out as the resume thresholds: "ask" leaves every question to the user.
-    if (env !== undefined) void answerOwnership(p.terminalId, fromGeneration)
+    if (env !== undefined) void answerOwnership(p.terminalId, fromGeneration, p.sessionId)
   }
 }
 
-function answerOwnership(terminalId: string, fromGeneration: number | undefined): Promise<void> {
-  return answerOwnershipDialog(fromGeneration, {
+function answerOwnership(terminalId: string, fromGeneration: number | undefined, sessionId: string): Promise<void> {
+  return answerOwnershipDialog(fromGeneration, sessionId, {
     generation: () => getTerminalGeneration(terminalId),
     spawnId: () => getTerminalSpawnId(terminalId),
+    sessionId: () => {
+      const leaf = findPane(terminalId)
+      return leaf?.sessionId ?? leaf?.resumeSessionId
+    },
+    busy: () => {
+      const state = useAgentStateStore.getState().byId[terminalId]?.state
+      return state === 'working' || state === 'blocked'
+    },
     inputRev: () => getKeyEventCount(terminalId),
     screen: () => readScreenText(terminalId),
     write: (spawnId, data) => writeTerminalChecked(terminalId, spawnId, data),
@@ -221,11 +230,8 @@ export function useAccountSwitchScheduler(): void {
       if (generation === undefined) return
       useSubagentStore.getState().note(e.terminalId, { generation, edge: e.edge }, Date.now())
     })
-    // A session that started or ended has no subagents of the old one left;
-    // this also clears a count a lost SubagentStop left behind.
-    const unlistenHook = onAgentHook((e) => {
-      if (e.signal === 'forget') useSubagentStore.getState().clear(e.terminalId)
-    })
+    // Only a different session ends the old one's subagents (subagent-store).
+    const unlistenSession = onAgentSession((e) => useSubagentStore.getState().noteSession(e.terminalId, e.sessionId))
     const timer = window.setInterval(tickAccountSwitches, HOLD_RECHECK_MS)
     // Only state changes of panes with a queued switch re-run the gate (it
     // reads the screen for a draft); everything else waits for the timer.
@@ -238,7 +244,7 @@ export function useAccountSwitchScheduler(): void {
       window.clearInterval(timer)
       unsubscribe()
       void unlisten.then((fn) => fn())
-      void unlistenHook.then((fn) => fn())
+      void unlistenSession.then((fn) => fn())
     }
   }, [])
 }

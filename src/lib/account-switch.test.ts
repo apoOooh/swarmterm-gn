@@ -32,6 +32,7 @@ const idle = (over: Partial<SwitchSnapshot> = {}): SwitchSnapshot => ({
   dirty: false,
   draft: false,
   subagents: 0,
+  mounted: true,
   ...over
 })
 
@@ -99,6 +100,12 @@ describe('switchHold', () => {
   it('does not hold a pane without an engine verdict, like the direct switch today', () => {
     expect(switchHold(idle({ agentState: undefined, agentSinceMs: undefined }), NOW)).toBeNull()
     expect(switchHold(idle({ agentState: 'unknown', agentSinceMs: NOW }), NOW)).toBeNull()
+  })
+
+  it('holds a ready switch while the pane is not mounted: only a mounted pane respawns on the account change', () => {
+    expect(switchHold(idle({ mounted: false }), NOW)).toBe('hidden')
+    expect(switchHold(idle({ mounted: false, agentState: undefined, agentSinceMs: undefined }), NOW)).toBe('hidden')
+    expect(switchHold(idle({ mounted: false, agentState: 'working' }), NOW)).toBe('agent-working')
   })
 })
 

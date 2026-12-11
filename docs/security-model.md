@@ -255,9 +255,12 @@ share confirmation that follows ("Continue"; a user decision that lets the
 conversation reach that organization), with arrow keys and one Enter each
 (`lib/account-ownership-answer.ts`). The keys go through
 `write_terminal_checked` pinned to the generation the switch started, only
-while the screen shows exactly one of these dialogs; the watch ends with
-that generation (at most an hour), or when the user presses a key while the
-dialog is open. A pane process could draw a fake
+while the screen shows exactly one of these dialogs. Only the carried
+session's dialog is answered: the watch ends with that generation (at most
+an hour), with the first turn that finishes without the dialog, when the
+pane moves to another session before the first answer (an in-pane `/resume`
+of a conversation a third account started is left to the user), or when the
+user presses a key while the dialog is open. A pane process could draw a fake
 dialog to receive those keys; they are arrow keys and Enter in its own pane,
 which it can already read from the user anyway.
 
