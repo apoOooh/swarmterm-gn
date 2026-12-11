@@ -115,6 +115,9 @@ const off: MenuAction = { visible: false, enabled: false }
  *   removes rotation) and the rotation items disappear.
  * - "Switch now" and "Skip" only make sense before the switch runs:
  *   `switching` is already doing it and `waiting-reset` has nobody to go to.
+ *   In `waiting-idle` the switch is already queued, so "Switch now" is
+ *   hidden: the pending-switch pill's own "Switch now" waives its holds
+ *   (subagents/draft, never a running turn). "Skip" stays: it re-picks.
  *   A user's own queued pick wins over the pool, so both are disabled then.
  * - "Cancel wait" only exists while waiting for a reset.
  */
@@ -135,7 +138,7 @@ export function poolMenuModel(
   return {
     pick,
     leave,
-    switchNow: { visible: before && !rotation.paused, enabled: hasNext && !userPick },
+    switchNow: { visible: before && rotation.phase !== 'waiting-idle' && !rotation.paused, enabled: hasNext && !userPick },
     skip: { visible: before, enabled: hasNext && !userPick },
     pause: { visible: true, enabled: true, mode: rotation.paused ? 'resume' : 'pause' },
     cancelWait: { visible: rotation.phase === 'waiting-reset', enabled: true }

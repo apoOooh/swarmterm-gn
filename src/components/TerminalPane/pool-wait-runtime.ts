@@ -4,7 +4,8 @@ import { collectLeaves, type LeafNode } from '@/lib/layout-tree'
 import { playChime } from '@/lib/notification-sound'
 import { rotationAlerts, rotationEntry, rotationTitle, type RotationEvent } from '@/lib/pool-notify'
 import type { MemberId, PoolRotation } from '@/lib/pool-rotation'
-import { UNKNOWN_RECHECK_MS, adoptWaits, continuePrompt, decideOnDue, dueGate, isDue, waitEnd } from '@/lib/pool-wait'
+import { continuePromptFor } from '@/lib/pool-continue'
+import { UNKNOWN_RECHECK_MS, adoptWaits, decideOnDue, dueGate, isDue, waitEnd } from '@/lib/pool-wait'
 import { deletePoolWait, readPoolWaits, savePoolWait, type PoolWaitEntry } from '@/lib/pool-wait-storage'
 import { getTerminalGeneration } from '@/lib/terminal-registry'
 import { onAgentSession } from '@/tauri/sessions'
@@ -98,7 +99,8 @@ export function startPoolWaitRuntime(): () => void {
       waitingSince: r.waitingSince ?? now,
       hardLimit: r.trigger === 'hard-limit',
       mode: r.waitMode ?? 'resume',
-      ...(handoffDir !== undefined ? { handoffDir } : {})
+      ...(handoffDir !== undefined ? { handoffDir } : {}),
+      ...(r.handoffs !== undefined ? { handoffs: r.handoffs } : {})
     }, now)
     persistedAs.set(terminalId, sessionId)
   }
@@ -194,7 +196,14 @@ export function startPoolWaitRuntime(): () => void {
       // continue-same: the persisted entry goes first so a restart during
       // the delivery cannot send the prompt a second time.
       unpersist(terminalId)
-      const cancel = deliverHandoffBrief(terminalId, getTerminalGeneration(terminalId), continuePrompt(usableHandoff(r)), {
+      // Same rules as after a switch: a pane parked without open work (moved
+      // off a block while idle) just runs on until the user types.
+      const prompt = continuePromptFor({ trigger: r.trigger, handoffs: r.handoffs, handoffDir: usableHandoff(r) }, 'reset')
+      if (prompt === undefined) {
+        finishResume(terminalId, { kind: 'resumed' }, false)
+        return
+      }
+      const cancel = deliverHandoffBrief(terminalId, getTerminalGeneration(terminalId), prompt, {
         held: () => {},
         delivered: () => finishResume(terminalId, { kind: 'resumed' }),
         pasted: (reason) => finishResume(terminalId, { kind: 'resume-failed', error: `the prompt is in the input box, Enter was withheld: ${reason}` }),
@@ -233,7 +242,9 @@ export function startPoolWaitRuntime(): () => void {
         resumeAt: entry.resumeAt,
         waitingSince: entry.waitingSince,
         waitMode: entry.mode,
-        ...(entry.handoffDir !== undefined ? { handoffDir: entry.handoffDir, handoffs: 'written' as const } : {})
+        ...(entry.handoffDir !== undefined ? { handoffDir: entry.handoffDir } : {}),
+        // An entry from before `handoffs` was stored: a dir means written.
+        handoffs: entry.handoffs ?? (entry.handoffDir !== undefined ? ('written' as const) : undefined)
       }, now)
       quiet.delete(terminalId)
     }
@@ -303,8 +314,15 @@ export function startPoolWaitRuntime(): () => void {
 
   store.getState().setHandlers({
     cancelWait: (terminalId) => {
+      const r = store.getState().get(terminalId)
+      if (r?.phase !== 'waiting-reset') return
       // Leaving the phase removes the stored entry and any pending prompt (onLeave).
-      if (store.getState().get(terminalId)?.phase === 'waiting-reset') store.getState().reset(terminalId)
+      store.getState().reset(terminalId)
+      // The block or full window that started the wait is still there: without
+      // this the next tick would start the same wait again (and say "used up"
+      // twice). SWA-114's upkeep lifts it once the account is free again or
+      // the pane runs elsewhere.
+      store.getState().patch(terminalId, { suppressedFor: accountOf(findPane(terminalId), r) })
     }
   })
 

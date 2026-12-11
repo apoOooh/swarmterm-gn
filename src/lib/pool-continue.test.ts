@@ -27,4 +27,15 @@ describe('continuePromptFor', () => {
     expect(continuePromptFor({ trigger: 'threshold', handoffs: 'not-needed' })).toBeUndefined()
     expect(continuePromptFor({ trigger: 'blocked', handoffs: 'not-needed' })).toBeUndefined()
   })
+
+  it('builds the reset-wait prompt (same account) from the same rules', () => {
+    expect(continuePromptFor({ trigger: 'threshold', handoffs: 'written', handoffDir: 'C:/h' }, 'reset')).toBe(
+      'The usage limit of this account has reset. Read the handoff files in `C:/h`, then continue the work.'
+    )
+    expect(continuePromptFor({ trigger: 'hard-limit', handoffs: 'none' }, 'reset')).toBe(
+      'The usage limit of this account has reset. Your previous turn was cut off by the limit. Check the state of your last step first, then continue.'
+    )
+    // A pane parked without open work (blocked while idle) gets no prompt.
+    expect(continuePromptFor({ trigger: 'blocked', handoffs: 'not-needed' }, 'reset')).toBeUndefined()
+  })
 })

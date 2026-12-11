@@ -108,8 +108,12 @@ describe('decideRotation', () => {
     const action = decideRotation(snap({}, { currentBlockedUntil: until }))
     expect(action).toMatchObject({ kind: 'queue', target: 'b', patch: { trigger: 'blocked', handoffs: 'not-needed' } })
     // Same block again (wait cancelled, back to idle): no second rotation.
-    const key = limitCycleKey('a', 'blocked', until)
+    const key = limitCycleKey('a', until)
     expect(decideRotation(snap({ lastRotationCycle: key }, { currentBlockedUntil: until }))).toEqual({ kind: 'none' })
+    // The pane that hit the limit itself recorded the same cycle: its
+    // cancelled wait must not come back as a "blocked" cycle.
+    const hard = decideHardLimit(snap({}, { next: { account: undefined } }), until)
+    expect(hard.kind === 'wait-reset' && hard.patch.lastRotationCycle).toBe(key)
     // An expired block is no trigger.
     expect(decideRotation(snap({}, { currentBlockedUntil: NOW - 1 }))).toEqual({ kind: 'none' })
     // A notice already out keeps its handoffs.
@@ -122,7 +126,32 @@ describe('decideRotation', () => {
     expect(decideRotation(snap({ phase: 'waiting-idle', target: 'c' }))).toEqual({ kind: 'requeue', target: 'c' })
     expect(decideRotation(snap({ phase: 'waiting-idle', target: 'c' }, { pendingPool: true }))).toEqual({ kind: 'none' })
     expect(decideRotation(snap({ phase: 'waiting-idle', target: 'c' }, { pendingUser: true }))).toEqual({ kind: 'none' })
-    expect(decideRotation(snap({ phase: 'waiting-idle' }))).toEqual({ kind: 'none' })
+  })
+
+  it('re-picks a waiting-idle pane left without a target instead of sitting there', () => {
+    expect(decideRotation(snap({ phase: 'waiting-idle' }))).toEqual({ kind: 'queue', target: 'b', patch: { target: 'b' } })
+    expect(decideRotation(snap({ phase: 'waiting-idle' }, { next: { account: undefined } }))).toMatchObject({
+      kind: 'wait-reset',
+      patch: { target: undefined, waitingSince: NOW }
+    })
+    // A queued pool switch (to a member not skipped) still runs.
+    expect(decideRotation(snap({ phase: 'waiting-idle' }, { pendingPool: true, pendingPoolTo: 'c' }))).toEqual({ kind: 'none' })
+  })
+
+  it('drops a queued pool switch to a member skipped since and picks the next one', () => {
+    const skipped = { phase: 'waiting-idle' as const, skipped: ['c'] }
+    expect(decideRotation(snap(skipped, { pendingPool: true, pendingPoolTo: 'c', next: { account: 'd' } }))).toEqual({
+      kind: 'queue',
+      target: 'd',
+      patch: { target: 'd' },
+      dropPending: true
+    })
+    expect(decideRotation(snap(skipped, { pendingPool: true, pendingPoolTo: 'c', next: { account: undefined } }))).toMatchObject({
+      kind: 'wait-reset',
+      dropPending: true
+    })
+    // The user's own pick still wins.
+    expect(decideRotation(snap(skipped, { pendingUser: true, next: { account: 'd' } }))).toEqual({ kind: 'none' })
   })
 
   it('delivers in switching once the resumed session is up, else times out', () => {
@@ -142,22 +171,22 @@ describe('decideRotation', () => {
 describe('decideHardLimit', () => {
   const until = NOW + 3_600_000
   it('starts a hard-limit cycle from idle or preparing', () => {
-    expect(decideHardLimit(snap({}), 'five-hour', until)).toEqual({
+    expect(decideHardLimit(snap({}), until)).toEqual({
       kind: 'queue',
       target: 'b',
-      patch: { trigger: 'hard-limit', handoffs: 'none', cycleKey: limitCycleKey('a', 'five-hour', until), lastRotationCycle: limitCycleKey('a', 'five-hour', until), target: 'b' }
+      patch: { trigger: 'hard-limit', handoffs: 'none', cycleKey: limitCycleKey('a', until), lastRotationCycle: limitCycleKey('a', until), target: 'b' }
     })
-    expect(decideHardLimit(snap({ phase: 'preparing', noticeAt: NOW - 5, handoffDir: 'D:/h' }), 'weekly', until)).toMatchObject({
+    expect(decideHardLimit(snap({ phase: 'preparing', noticeAt: NOW - 5, handoffDir: 'D:/h' }), until)).toMatchObject({
       patch: { trigger: 'hard-limit', handoffs: 'written' }
     })
   })
 
   it('waits when nothing is free, and does nothing for a cycle already moving or rotated', () => {
-    expect(decideHardLimit(snap({}, { next: { account: undefined } }), 'weekly', until)).toMatchObject({ kind: 'wait-reset', patch: { trigger: 'hard-limit', waitingSince: NOW } })
-    expect(decideHardLimit(snap({ phase: 'waiting-idle', target: 'b' }), 'weekly', until)).toEqual({ kind: 'none' })
-    expect(decideHardLimit(snap({ phase: 'switching' }), 'weekly', until)).toEqual({ kind: 'none' })
-    expect(decideHardLimit(snap({ lastRotationCycle: limitCycleKey('a', 'weekly', until) }), 'weekly', until)).toEqual({ kind: 'none' })
-    expect(decideHardLimit(snap({ paused: true }), 'weekly', until)).toEqual({ kind: 'none' })
+    expect(decideHardLimit(snap({}, { next: { account: undefined } }), until)).toMatchObject({ kind: 'wait-reset', patch: { trigger: 'hard-limit', waitingSince: NOW } })
+    expect(decideHardLimit(snap({ phase: 'waiting-idle', target: 'b' }), until)).toEqual({ kind: 'none' })
+    expect(decideHardLimit(snap({ phase: 'switching' }), until)).toEqual({ kind: 'none' })
+    expect(decideHardLimit(snap({ lastRotationCycle: limitCycleKey('a', until) }), until)).toEqual({ kind: 'none' })
+    expect(decideHardLimit(snap({ paused: true }), until)).toEqual({ kind: 'none' })
   })
 })
 
@@ -165,7 +194,7 @@ describe('suppression after a failed switch', () => {
   it('blocks automatic triggers on the suppressed account only', () => {
     expect(decideRotation(snap({ suppressedFor: 'a' }, { currentBlockedUntil: NOW + 5 }))).toEqual({ kind: 'none' })
     expect(decideRotation(snap({ phase: 'preparing', noticeAt: NOW - 9000, suppressedFor: 'a' }))).toEqual({ kind: 'reset' })
-    expect(decideHardLimit(snap({ suppressedFor: 'a' }), 'weekly', NOW + 5)).toEqual({ kind: 'none' })
+    expect(decideHardLimit(snap({ suppressedFor: 'a' }), NOW + 5)).toEqual({ kind: 'none' })
     expect(decideRotation(snap({ suppressedFor: 'z' }, { currentBlockedUntil: NOW + 5 })).kind).toBe('queue')
   })
 })

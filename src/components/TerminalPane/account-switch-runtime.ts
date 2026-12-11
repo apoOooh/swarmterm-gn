@@ -117,7 +117,7 @@ function answerOwnership(terminalId: string, fromGeneration: number | undefined,
 }
 
 /** Drops nobody needs to hear about: the pane is gone or already there. */
-const QUIET_DROPS: ReadonlySet<DropReason> = new Set(['closed', 'done'])
+const QUIET_DROPS: ReadonlySet<DropReason> = new Set(['closed', 'done', 'cancelled'])
 
 const DROP_COPY: Record<DropReason, string> = {
   closed: '',
@@ -126,7 +126,8 @@ const DROP_COPY: Record<DropReason, string> = {
   'session-changed': 'the pane now runs another conversation',
   restarted: 'the pane was restarted',
   'account-changed': 'the subscription was changed meanwhile',
-  'target-unavailable': 'the target account is no longer available'
+  'target-unavailable': 'the target account is no longer available',
+  cancelled: ''
 }
 
 const running = new Set<string>()
@@ -212,7 +213,7 @@ export function requestAccountSwitch(terminalId: string, to: string | undefined)
   const request = requestSwitch({ current: leaf.accountId, to, pending, hold })
   if (request.kind === 'noop') return
   if (request.kind === 'cancel') {
-    store.drop(terminalId)
+    cancelAccountSwitch(terminalId)
     return
   }
   store.queue(
@@ -267,8 +268,15 @@ export function requestPoolSwitch(terminalId: string, to: string | undefined, co
   return true
 }
 
+/** The user cancels the queued switch. A pool switch must also end its
+ *  rotation cycle, or the pool would queue the same move again on its next
+ *  tick: the observer hears it like any other outcome (one path). An attempt
+ *  in flight settles as stale (`settle` sees the switch gone). */
 export function cancelAccountSwitch(terminalId: string): void {
-  usePendingSwitchStore.getState().drop(terminalId)
+  const store = usePendingSwitchStore.getState()
+  const p = store.byId[terminalId]
+  store.drop(terminalId)
+  if (p?.source === 'pool') poolObserver?.(p, { kind: 'dropped', reason: 'cancelled' })
 }
 
 /** "Switch now" on a subagent or draft hold: the user accepts that running

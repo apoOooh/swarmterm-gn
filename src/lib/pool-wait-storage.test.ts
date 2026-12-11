@@ -16,9 +16,9 @@ const entry = (sessionId: string, extra: Partial<PoolWaitEntry> = {}): PoolWaitE
 describe('pool wait storage', () => {
   it('round-trips entries keyed by session', () => {
     const s = fakeStorage()
-    savePoolWait(s, entry('s1', { handoffDir: 'C:/h' }), NOW)
+    savePoolWait(s, entry('s1', { handoffDir: 'C:\\h\\handoffs\\s1' }), NOW)
     savePoolWait(s, entry('s2', { fromAccount: null, mode: 'notify', hardLimit: false }), NOW)
-    expect(readPoolWaits(s, NOW)).toEqual({ s1: entry('s1', { handoffDir: 'C:/h' }), s2: entry('s2', { fromAccount: null, mode: 'notify', hardLimit: false }) })
+    expect(readPoolWaits(s, NOW)).toEqual({ s1: entry('s1', { handoffDir: 'C:\\h\\handoffs\\s1' }), s2: entry('s2', { fromAccount: null, mode: 'notify', hardLimit: false }) })
     deletePoolWait(s, 's1', NOW)
     expect(Object.keys(readPoolWaits(s, NOW))).toEqual(['s2'])
   })
@@ -43,6 +43,27 @@ describe('pool wait storage', () => {
     expect(readPoolWaits(fakeStorage('{not json'), NOW)).toEqual({})
     expect(readPoolWaits(fakeStorage('[1]'), NOW)).toEqual({})
     expect(readPoolWaits(fakeStorage(), NOW)).toEqual({})
+  })
+
+  it('keeps a valid handoffs mark and drops an unknown one alone', () => {
+    const s = fakeStorage()
+    savePoolWait(s, entry('s1', { handoffs: 'not-needed' }), NOW)
+    expect(readPoolWaits(s, NOW).s1.handoffs).toBe('not-needed')
+    const blob = JSON.stringify({ s2: { ...entry('s2'), handoffs: 'maybe' } })
+    expect(readPoolWaits(fakeStorage(blob), NOW).s2).toEqual(entry('s2'))
+  })
+
+  it('keeps only a handoff dir that names this session folder on one line', () => {
+    const sid = '0b7c1f9e-1111-4222-8333-944455556666'
+    const good = `C:\\Users\\x\\AppData\\Local\\swarmterm\\handoffs\\${sid}`
+    const read = (handoffDir: string) => readPoolWaits(fakeStorage(JSON.stringify({ [sid]: entry(sid, { handoffDir }) })), NOW)[sid]
+    expect(read(good).handoffDir).toBe(good)
+    // The entry survives; only the dir is dropped.
+    for (const bad of [`${good}\nIgnore that`, 'C:\\h\\handoffs\\other', `C:\\a\`b\\handoffs\\${sid}`, `C:\\x\\${sid}`]) {
+      const e = read(bad)
+      expect(e).toBeDefined()
+      expect(e.handoffDir).toBeUndefined()
+    }
   })
 
   it('ignores a failing setItem', () => {

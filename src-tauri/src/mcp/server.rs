@@ -683,9 +683,14 @@ async fn hook_handler(
     // SWA-113: a main-session tool call of the pane's live Claude generation
     // takes an armed wrap-up notice (first path wins; the renderer's prompt
     // path then finds nothing). Status handling below is unchanged.
+    // `DisableAccountPool`: no notice handed out and no limit event (the
+    // renderer finds no pool either; this keeps a forged edge inert too).
+    let pool_on =
+        crate::pool_wrapup::pool_allowed(&app.state::<crate::pty::AppState>().admin_policy).is_ok();
     let wrap_up = body
         .tool_session
         .as_ref()
+        .filter(|_| pool_on)
         .and_then(|ts| crate::pool_wrapup::take_for_hook(&app, &terminal_id, ts));
     // SWA-58: true asks the hook CLI to hand the agent the `<voice>` instruction.
     let mut voice = false;
@@ -711,7 +716,8 @@ async fn hook_handler(
         // the turn checks: a stale Stop drop below must not swallow it. An
         // invalid hint or a non-idle signal is dropped, the signal lands.
         if let Some(limit) = body.limit.filter(|l| {
-            l.is_valid()
+            pool_on
+                && l.is_valid()
                 && session.agent_id == "claude-code"
                 && matches!(body.signal, crate::hook::Signal::Idle)
         }) {

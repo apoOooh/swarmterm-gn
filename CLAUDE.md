@@ -607,7 +607,13 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   session-matched branch for Claude Code; the renderer blocks the account
   (`resolveLimitReset`, cap 8 days), which moves other panes on it once
   (trigger `blocked`, no notice). One rotation per cycle
-  (`lastRotationCycle`), never `force`.
+  (`lastRotationCycle`), never `force`. Hard limit and block share ONE key
+  per account + reset (`limitCycleKey`, no window name). A user cancel of a
+  pool switch reaches the observer as `dropped: cancelled` (ends the cycle);
+  a pane leaving its pool or a deleted pool drops a queued POOL switch
+  (`dropPoolPending`, never a user pick); `waiting-idle` re-picks after a
+  Skip or without a target. Cancel wait sets `suppressedFor`; pause ends a
+  `preparing` cycle.
 - **Account pool wrap-up (SWA-113).** `pool_wrapup.rs` holds ONE armed
   slot per pane (`AppState.wrap_up`, bound to spawn id, session and cycle
   key; never locked together with `terminals`, dropped in `kill_terminal`
@@ -620,7 +626,8 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   `agent:session`, SWA-88 `tool_ran` and the Codex nested check depend on
   it), `/hook` answers `{"wrapUp":{"dir"}}` and emits `pool:wrapup`, and
   the CLI prints the notice as `additionalContext` only after re-validating
-  the dir (`valid_wrap_up_dir`); or the idle pane gets it pasted
+  the dir (`valid_wrap_up_dir`, which `pool_wrapup_arm` also runs before it
+  arms, so an armed slot is always printable); or the idle pane gets it pasted
   (`deliverHandoffBrief` with `beforePaste` → `pool_wrapup_claim`, `null`
   = the hook won, write nothing). Folders older than 14 days go in
   `setup::boot` (worker) and on each arm; links and armed sessions stay.
@@ -631,7 +638,8 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   registered by the SWA-114/115 runtimes). A fixed account from the menu
   clears `poolId` (`setPanePool`). `DisableAccountPool` (`Lock::AccountPool`,
   built into Corp) is enforced in `save/delete_account_pool` and
-  `set_account_block`; `list_account_pools` returns an empty store while
+  `set_account_block`, `pool_wrapup_arm/claim`, and `/hook` skips the
+  wrap-up take and `agent:limit` while it is set; `list_account_pools` returns an empty store while
   locked (`account_pools::visible`), so every runtime finds no pool and the
   file stays untouched.
 - **Command routines (SWA-67).** `kind: 'command'` routines skip the pane:

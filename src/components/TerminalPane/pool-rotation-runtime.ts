@@ -78,6 +78,7 @@ function snapshotFor(terminalId: string, r: PoolRotation, now: number, also?: Me
     agentState: agent?.state,
     agentSinceMs: agent?.sinceMs,
     pendingPool: pending?.source === 'pool',
+    pendingPoolTo: pending?.source === 'pool' ? pending.to ?? null : undefined,
     pendingUser: pending?.source === 'user',
     current,
     currentBlockedUntil: blocked !== undefined && blocked > now ? blocked : undefined,
@@ -115,6 +116,12 @@ function queue(terminalId: string, target: MemberId): void {
   notifyPool(terminalId, { kind: 'failed', error: 'the pane cannot be moved (no resumable Claude Code session)' })
 }
 
+/** Drops a queued POOL switch of the pane; a user's own pick is never touched. */
+export function dropPoolPending(terminalId: string): void {
+  const pending = usePendingSwitchStore.getState()
+  if (pending.byId[terminalId]?.source === 'pool') pending.drop(terminalId)
+}
+
 function apply(terminalId: string, action: RotationAction, current: MemberId): void {
   const store = usePoolRotationStore.getState()
   const r = store.get(terminalId)
@@ -123,6 +130,9 @@ function apply(terminalId: string, action: RotationAction, current: MemberId): v
     case 'none':
       return
     case 'queue': {
+      // The pool's own stale switch (target skipped since): no observer, the
+      // cycle goes on with the new pick.
+      if (action.dropPending) dropPoolPending(terminalId)
       // The cycle's own account is where the pane stands NOW (a block or
       // hard limit may start a cycle SWA-113 never armed).
       const patch = { ...action.patch, fromAccount: current }
@@ -135,6 +145,7 @@ function apply(terminalId: string, action: RotationAction, current: MemberId): v
       queue(terminalId, action.target)
       return
     case 'wait-reset':
+      if (action.dropPending) dropPoolPending(terminalId)
       store.setPhase(terminalId, 'waiting-reset', { ...action.patch, fromAccount: current })
       return
     case 'deliver': {
@@ -223,6 +234,14 @@ function onSwitchOutcome(p: PendingSwitch, outcome: SwitchOutcome): void {
       return
     case 'dropped':
       if (outcome.reason === 'closed') return
+      if (outcome.reason === 'cancelled') {
+        // The user cancelled the pool's move: end the cycle and record it as
+        // rotated, so neither the requeue nor the same trigger brings it back
+        // this cycle (`lastRotationCycle` survives the reset).
+        store.reset(p.terminalId)
+        store.patch(p.terminalId, { lastRotationCycle: r.cycleKey ?? r.lastRotationCycle })
+        return
+      }
       if (outcome.reason === 'done') {
         store.reset(p.terminalId, p.to ?? null)
         return
@@ -261,6 +280,9 @@ function onLimit(e: AgentLimitEvent): void {
   if (pooled && (existing === undefined || existing < until)) {
     void pools.setBlock(account, until).catch((err) => console.warn('account pool block failed', err))
   }
+  // The block that stays is the later one; this pane's cycle must carry the
+  // same reset as the "blocked" cycle other ticks derive from it (one key).
+  const blockedUntil = pooled && existing !== undefined && existing > until ? existing : until
   const r = usePoolRotationStore.getState().get(e.terminalId)
   if (r === undefined) return
   // Queued off a block while this pane still worked: its turn has now been
@@ -270,7 +292,7 @@ function onLimit(e: AgentLimitEvent): void {
     return
   }
   const s = snapshotFor(e.terminalId, r, now)
-  if (s !== undefined) apply(e.terminalId, decideHardLimit({ ...s, currentBlockedUntil: until }, e.window, until), s.current)
+  if (s !== undefined) apply(e.terminalId, decideHardLimit({ ...s, currentBlockedUntil: blockedUntil }, blockedUntil), s.current)
 }
 
 function switchNow(terminalId: string): void {
@@ -284,12 +306,16 @@ function switchNow(terminalId: string): void {
 }
 
 /** Usable target of a queued pool switch, checked right before the copy
- *  and again before the rebind. `unknown` counts (user decision). */
+ *  and again before the rebind. `unknown` counts (user decision). No pool or
+ *  no rotation entry (pane left the pool, pool deleted, locked) = no pool
+ *  move at all; a member the user skipped since is not a target either. */
 function targetOk(p: PendingSwitch): boolean {
   const r = usePoolRotationStore.getState().get(p.terminalId)
   const pool = r && poolById(r.poolId)
-  if (pool === undefined) return true
-  const input = currentMemberLookup(pool)(p.to ?? null)
+  if (r === undefined || pool === undefined) return false
+  const to: MemberId = p.to ?? null
+  if (r.skipped.includes(to)) return false
+  const input = currentMemberLookup(pool)(to)
   return input !== undefined && memberAvailability(input, pool.threshold, Date.now()).state !== 'unavailable'
 }
 

@@ -81,6 +81,13 @@ describe('poolMenuModel', () => {
     expect(waiting.cancelWait).toEqual({ visible: true, enabled: true })
     expect(waiting.switchNow.visible).toBe(false)
   })
+  it('hides switch now once the switch is queued; skip stays', () => {
+    // waiting-idle: the switch is already queued; the pending-switch pill's
+    // own "Switch now" waives its holds, a second item here would do nothing.
+    const m = poolMenuModel(rot({ phase: 'waiting-idle', target: 'b' }), { source: 'pool' }, false)
+    expect(m.switchNow.visible).toBe(false)
+    expect(m.skip).toEqual({ visible: true, enabled: true })
+  })
   it('hides switch now while paused and offers resume', () => {
     const m = poolMenuModel(rot({ paused: true }), undefined, false)
     expect(m.switchNow.visible).toBe(false)
@@ -90,6 +97,7 @@ describe('poolMenuModel', () => {
   it('disables switch/skip without a next account or with a user pick queued', () => {
     expect(poolMenuModel(rot(), undefined, false, false).switchNow.enabled).toBe(false)
     const m = poolMenuModel(rot({ phase: 'waiting-idle' }), { source: 'user' }, false)
-    expect(m.switchNow.enabled || m.skip.enabled).toBe(false)
+    expect(m.skip.enabled).toBe(false)
+    expect(poolMenuModel(rot({ phase: 'preparing' }), { source: 'user' }, false).switchNow.enabled).toBe(false)
   })
 })
