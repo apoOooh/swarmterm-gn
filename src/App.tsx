@@ -28,6 +28,7 @@ import { PromptLibraryDialog } from '@/components/Prompts/PromptLibraryDialog'
 import { RoutinesDialog } from '@/components/Routines/RoutinesDialog'
 import { useRoutineScheduler } from '@/components/Routines/routine-runtime'
 import { useAccountSwitchScheduler } from '@/components/TerminalPane/account-switch-runtime'
+import { usePoolRotationRuntime } from '@/components/TerminalPane/pool-rotation-runtime'
 import { usePoolWrapupScheduler } from '@/components/TerminalPane/pool-wrapup-runtime'
 import { useRoutineStore } from '@/store/routine-store'
 import { matchConfiguredShortcut, useShortcutStore } from '@/store/shortcut-store'
@@ -1111,6 +1112,7 @@ export default function App(): ReactElement {
   useRoutineScheduler()
   // SWA-110: queued subscription switches and the subagent count they wait on.
   useAccountSwitchScheduler()
+  usePoolRotationRuntime()
   // SWA-113: account pool wrap-up notice near the limit.
   usePoolWrapupScheduler()
 

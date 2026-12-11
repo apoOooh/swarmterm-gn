@@ -66,6 +66,7 @@ pub mod claude_version;
 pub mod codex;
 pub mod codex_statusline;
 pub mod install;
+pub mod limit;
 pub mod post;
 
 /// What a hook event means for the pane's agent state. `Forget` = drop hook
@@ -123,6 +124,13 @@ pub struct HookInput {
     /// `last_assistant_message`: never sent, never logged.
     #[serde(default)]
     pub prompt: Option<String>,
+    /// SWA-114: StopFailure's error class (`rate_limit`, `server_error`, …).
+    #[serde(default, deserialize_with = "lenient_string")]
+    pub error: Option<String>,
+    /// SWA-114: StopFailure's detail text. Like `last_assistant_message`
+    /// only classified (`limit::limit_from_input`), never sent or logged.
+    #[serde(default, deserialize_with = "lenient_string")]
+    pub error_details: Option<String>,
     /// SWA-113: set on tool calls of a subagent (Claude Code 2.1+). Only its
     /// presence is used — a subagent's PostToolUse must not take the
     /// wrap-up notice meant for the main session. Never stored or forwarded.
@@ -714,6 +722,9 @@ pub struct HookBody {
     /// SWA-107: shape of an open AskUserQuestion dialog (`choice_from_input`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choice: Option<Vec<ChoiceQuestion>>,
+    /// SWA-114: a subscription window ran out (`limit::limit_from_input`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<limit::LimitHit>,
     /// SWA-113: identity of a main-session Claude `PostToolUse`, used ONLY
     /// to hand out an armed wrap-up notice. Kept apart from `session`, which
     /// stays `None` on PostToolUse: `agent:session`, the SWA-88 `tool_ran`
@@ -907,6 +918,11 @@ pub fn hook_body(
     } else {
         None
     };
+    let limit = if agent_id == "claude-code" {
+        limit::limit_from_input(input)
+    } else {
+        None
+    };
     let tool_session = if agent_id == "claude-code" {
         tool_session_from_input(input, generation_for_tool)
     } else {
@@ -919,6 +935,7 @@ pub fn hook_body(
         media,
         cwd,
         choice,
+        limit,
         tool_session,
     })
 }
@@ -1218,6 +1235,7 @@ mod tests {
             media: None,
             cwd: None,
             choice: None,
+            limit: None,
             tool_session: None,
         };
         let wire = serde_json::to_string(&body).unwrap();
@@ -1296,6 +1314,7 @@ mod tests {
                 media: media_from_input(&i),
                 cwd: cwd_from_input(&i),
                 choice: None,
+                limit: None,
                 tool_session: None,
             };
             let wire = serde_json::to_string(&body).unwrap();
@@ -1396,6 +1415,7 @@ mod tests {
             media: None,
             cwd: None,
             choice: None,
+            limit: None,
             tool_session: None,
         })
         .unwrap();
@@ -1540,6 +1560,34 @@ mod tests {
             serde_json::to_string(&ev).unwrap(),
             "{\"terminalId\":\"t1\",\"signal\":\"blocked\",\"atMs\":1,\"choice\":[{\"options\":2,\"multiSelect\":false}]}"
         );
+    }
+
+    #[test]
+    fn limit_rides_the_hook_body_of_claude_stop_failures_only() {
+        let raw = serde_json::json!({"hook_event_name":"StopFailure","session_id":"0b6f3b4e-3f0a-4c55-9a0e-2a5d7c1e9f10",
+            "error":"rate_limit",
+            "last_assistant_message":"You've hit your weekly limit · resets Dec 9, 12pm (Europe/Berlin) · out of usage credits"});
+        let input: HookInput = serde_json::from_value(raw).unwrap();
+        let body = hook_body("claude-code", &input, Some("7".into())).unwrap();
+        assert_eq!(body.signal, Signal::Idle);
+        let wire = serde_json::to_string(&body).unwrap();
+        assert!(wire.contains(r#""limit":{"window":"weekly""#), "{wire}");
+        assert!(
+            !wire.contains("credits") && !wire.contains("Berlin"),
+            "{wire}"
+        );
+        assert!(hook_body("codex", &input, Some("7".into())).is_none_or(|b| b.limit.is_none()));
+        // The app refuses an unknown key inside `limit`, like everywhere in the body.
+        assert!(serde_json::from_str::<HookBody>(
+            r#"{"signal":"idle","limit":{"window":"weekly","text":"x"}}"#
+        )
+        .is_err());
+        assert!(serde_json::from_str::<HookBody>(
+            r#"{"signal":"idle","limit":{"window":"five-hour"}}"#
+        )
+        .unwrap()
+        .limit
+        .is_some());
     }
 
     const WRAP_SESSION: &str = "11111111-2222-4333-8444-555555555555";

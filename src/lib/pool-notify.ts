@@ -12,6 +12,8 @@ export type RotationEvent =
   | { kind: 'exhausted'; resumeAt?: number }
   | { kind: 'resumed' }
   | { kind: 'failed'; error: string }
+  /** SWA-114: the switch applied, but the continue prompt did not go out. */
+  | { kind: 'continue-not-sent'; error: string }
 
 const PREF: Partial<Record<RotationEvent['kind'], PoolNotificationEvent>> = {
   switched: 'switched',
@@ -31,6 +33,8 @@ export function rotationTitle(e: RotationEvent): string {
       return 'Account pool: resumed after the reset'
     case 'failed':
       return `Account pool: switch failed, staying on the current account (${e.error})`
+    case 'continue-not-sent':
+      return `Account pool: switched, but the continue prompt was not sent (${e.error})`
   }
 }
 
