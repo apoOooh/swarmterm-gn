@@ -27,6 +27,7 @@ import { usePromptLibraryStore } from '@/store/prompt-library-store'
 import { PromptLibraryDialog } from '@/components/Prompts/PromptLibraryDialog'
 import { RoutinesDialog } from '@/components/Routines/RoutinesDialog'
 import { useRoutineScheduler } from '@/components/Routines/routine-runtime'
+import { useAccountSwitchScheduler } from '@/components/TerminalPane/account-switch-runtime'
 import { useRoutineStore } from '@/store/routine-store'
 import { matchConfiguredShortcut, useShortcutStore } from '@/store/shortcut-store'
 import { ACTION_EVENT } from '@/lib/app-actions'
@@ -1105,6 +1106,8 @@ export default function App(): ReactElement {
 
   useEffect(() => usePromptLibraryStore.getState().hydrate(), [])
   useRoutineScheduler()
+  // SWA-110: queued subscription switches and the subagent count they wait on.
+  useAccountSwitchScheduler()
 
   // Account rate limits (`swarmterm --statusline` → GET /status?rl5 → `agent:usage`)
   // belong to the pane's account profile, so the pane is resolved to its

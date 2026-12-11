@@ -73,6 +73,11 @@ pub enum Signal {
     Blocked,
     Idle,
     Forget,
+    /// SWA-110: a subagent started / stopped in this pane. No agent state of
+    /// its own: `/hook` turns these into `agent:subagent`, never `agent:hook`,
+    /// so a queued subscription switch can wait for running subagents.
+    SubagentStart,
+    SubagentStop,
 }
 
 /// Lifecycle names and identifiers. Everything else (prompt, tool_input,
@@ -667,6 +672,17 @@ pub struct AgentHookEvent {
     pub choice: Option<Vec<ChoiceQuestion>>,
 }
 
+/// Payload of the `agent:subagent` Tauri event (SWA-110, camelCase, lockstep
+/// with `src/tauri/agent-state.ts::AgentSubagentEvent`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSubagentEvent {
+    pub terminal_id: String,
+    /// `start` | `stop`.
+    pub edge: &'static str,
+    pub at_ms: u64,
+}
+
 /// Body of `POST /hook`: a state enum, optional session identity and turn
 /// mark, never conversation content — unknown fields are a 4xx. Session
 /// metadata is validated against the live PTY.
@@ -734,6 +750,8 @@ pub fn signal_for(event: &str, notification_type: Option<&str>) -> Option<Signal
         ("PostToolUse", _) => Some(Signal::Working),
         ("Stop" | "StopFailure", _) => Some(Signal::Idle),
         ("SessionStart" | "SessionEnd", _) => Some(Signal::Forget),
+        ("SubagentStart", _) => Some(Signal::SubagentStart),
+        ("SubagentStop", _) => Some(Signal::SubagentStop),
         _ => None,
     }
 }
@@ -954,6 +972,11 @@ mod tests {
         assert_eq!(signal_for("StopFailure", None), Some(Signal::Idle));
         assert_eq!(signal_for("SessionStart", None), Some(Signal::Forget));
         assert_eq!(signal_for("SessionEnd", None), Some(Signal::Forget));
+        assert_eq!(
+            signal_for("SubagentStart", None),
+            Some(Signal::SubagentStart)
+        );
+        assert_eq!(signal_for("SubagentStop", None), Some(Signal::SubagentStop));
     }
 
     #[test]
@@ -961,7 +984,7 @@ mod tests {
         // Unregistered events must map to None so the CLI makes no POST for
         // them: PreToolUse fires on every tool call and would be pure noise.
         assert_eq!(signal_for("PreToolUse", None), None);
-        assert_eq!(signal_for("SubagentStop", None), None);
+        assert_eq!(signal_for("TaskCompleted", None), None);
         assert_eq!(signal_for("", None), None);
         // Case-sensitive: Claude Code spells events in PascalCase.
         assert_eq!(signal_for("stop", None), None);

@@ -27,7 +27,7 @@ use tauri::{AppHandle, Manager};
 /// `super::signal_for` — the lockstep test enforces both directions, because a
 /// registered event with no signal spawns a process for nothing and a signal
 /// with no registration is a state the renderer never hears about.
-pub const HOOK_EVENTS: [&str; 8] = [
+pub const HOOK_EVENTS: [&str; 10] = [
     "UserPromptSubmit",
     "PermissionRequest",
     "Notification",
@@ -37,6 +37,9 @@ pub const HOOK_EVENTS: [&str; 8] = [
     "StopFailure",
     "SessionStart",
     "SessionEnd",
+    // SWA-110: a queued subscription switch waits for running subagents.
+    "SubagentStart",
+    "SubagentStop",
 ];
 
 /// Wedge backstop, in SECONDS (Claude Code's unit). The CLI's own POST times
@@ -169,13 +172,46 @@ pub enum HooksWrite {
 /// Compute the new `settings.json` contents. `entry: Some(_)` installs,
 /// `None` removes.
 ///
-/// Only the eight `HOOK_EVENTS` keys are ever rewritten; every other key under
+/// Only the `HOOK_EVENTS` keys are ever rewritten; every other key under
 /// `hooks` (and every other top-level key) passes through untouched. An event
 /// array or the `hooks` object that ends up empty is dropped, so removal
 /// restores the file to "we were never here". A pre-existing empty
 /// `"hooks": {}` gets tidied once by the same rule — a harmless one-time write.
 pub fn merge_hooks(existing: Option<&str>, entry: Option<&Value>) -> Result<HooksWrite, String> {
-    merge_events(existing, entry, &HOOK_EVENTS, is_ours_hook)
+    let events = events_for(entry);
+    let installed = merge_events(existing, entry, &events, is_ours_hook)?;
+    if events.len() == HOOK_EVENTS.len() {
+        return Ok(installed);
+    }
+    // A shell-form entry: also take our entries off the events this CLI is
+    // not trusted to know, so a downgrade leaves none of them behind.
+    let text = match &installed {
+        HooksWrite::Write(s) => Some(s.as_str()),
+        HooksWrite::Unchanged => existing,
+    };
+    match merge_events(text, None, &SUBAGENT_EVENTS, is_ours_hook)? {
+        HooksWrite::Unchanged => Ok(installed),
+        write => Ok(write),
+    }
+}
+
+/// SWA-110: added for queued subscription switches. Claude Code validates
+/// the hook keys of `settings.json`, and a version that does not know an
+/// event may reject the whole hooks block, which would silently cost every
+/// other hook. They are therefore written only with the exec-form entry, i.e.
+/// for Claude Code >= 2.1.139 (`claude_version`), which has both.
+pub const SUBAGENT_EVENTS: [&str; 2] = ["SubagentStart", "SubagentStop"];
+
+/// The events an entry is installed for: all of them for the exec form (or a
+/// removal), all but the subagent events for the shell form an older or
+/// unknown Claude Code gets.
+pub fn events_for(entry: Option<&Value>) -> Vec<&'static str> {
+    let shell_form = entry.is_some_and(|e| e.get("args").is_none());
+    HOOK_EVENTS
+        .iter()
+        .copied()
+        .filter(|e| !(shell_form && SUBAGENT_EVENTS.contains(e)))
+        .collect()
 }
 
 pub fn merge_events(
@@ -507,7 +543,7 @@ mod tests {
         // spawned for nothing), and every signal-bearing event must be
         // registered (else the renderer never hears it). PreToolUse is the
         // canary: it fires on every tool call and must stay out.
-        assert_eq!(HOOK_EVENTS.len(), 8);
+        assert_eq!(HOOK_EVENTS.len(), 10);
         for event in HOOK_EVENTS {
             let nt = (event == "Notification").then_some("permission_prompt");
             assert!(signal_for(event, nt).is_some(), "{event} has no signal");
@@ -521,6 +557,8 @@ mod tests {
             "StopFailure",
             "SessionStart",
             "SessionEnd",
+            "SubagentStart",
+            "SubagentStop",
         ] {
             assert!(HOOK_EVENTS.contains(&must), "{must} missing");
         }
@@ -529,10 +567,48 @@ mod tests {
     }
 
     #[test]
+    fn subagent_events_only_with_the_exec_form() {
+        let exec = hook_entry("C:/Apps/swarmterm.exe", true);
+        let v = merged(None, Some(&exec));
+        for event in SUBAGENT_EVENTS {
+            assert_eq!(
+                v["hooks"][event].as_array().map(Vec::len),
+                Some(1),
+                "{event}"
+            );
+        }
+        // Downgrade to the shell form: our subagent entries go, a foreign
+        // SubagentStop hook of the user's stays.
+        let mut with_foreign = v.clone();
+        with_foreign["hooks"]["SubagentStop"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, foreign_group(FOREIGN));
+        let back = merged(
+            Some(&with_foreign.to_string()),
+            Some(&shell("\"C:/Apps/swarmterm.exe\" --hook")),
+        );
+        assert!(back["hooks"].get("SubagentStart").is_none());
+        assert_eq!(
+            back["hooks"]["SubagentStop"],
+            json!([foreign_group(FOREIGN)])
+        );
+        assert_eq!(back["hooks"]["Stop"].as_array().map(Vec::len), Some(1));
+        assert!(matches!(
+            merge_hooks(
+                Some(&back.to_string()),
+                Some(&shell("\"C:/Apps/swarmterm.exe\" --hook"))
+            )
+            .unwrap(),
+            HooksWrite::Unchanged
+        ));
+    }
+
+    #[test]
     fn installs_into_an_empty_file() {
         for existing in [None, Some(""), Some("   \n"), Some("{}")] {
             let v = merged(existing, Some(&shell(OURS)));
-            for event in HOOK_EVENTS {
+            for event in events_for(Some(&shell(OURS))) {
                 let groups = v["hooks"][event]
                     .as_array()
                     .unwrap_or_else(|| panic!("{event}"));
@@ -543,7 +619,7 @@ mod tests {
                     "{event}: matcher must be omitted"
                 );
             }
-            assert_eq!(v["hooks"].as_object().unwrap().len(), 8);
+            assert_eq!(v["hooks"].as_object().unwrap().len(), HOOK_EVENTS.len() - 2);
         }
     }
 
@@ -564,7 +640,7 @@ mod tests {
         // the path, not add a second group beside it.
         let existing = merged(None, Some(&shell(STALE))).to_string();
         let v = merged(Some(&existing), Some(&shell(OURS)));
-        for event in HOOK_EVENTS {
+        for event in events_for(Some(&shell(OURS))) {
             let groups = v["hooks"][event].as_array().unwrap();
             assert_eq!(groups.len(), 1, "{event}");
             assert_eq!(groups[0]["hooks"][0]["command"], OURS, "{event}");

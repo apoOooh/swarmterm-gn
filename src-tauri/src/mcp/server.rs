@@ -737,6 +737,39 @@ async fn hook_handler(
             );
         }
     }
+    // SWA-110: subagent edges carry no agent state; they only feed the
+    // renderer's per-pane count, which a queued subscription switch waits on.
+    // Only Claude Code panes count: a `claude` nested in a Codex pane inherits
+    // SWARMTERM_SESSION, and its edges must not hold that pane's switch.
+    if let Some(edge) = match body.signal {
+        crate::hook::Signal::SubagentStart => Some("start"),
+        crate::hook::Signal::SubagentStop => Some("stop"),
+        _ => None,
+    } {
+        let claude_pane = app
+            .state::<crate::pty::AppState>()
+            .terminals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&terminal_id)
+            .is_some_and(|t| t.agent_id.as_deref() == Some("claude-code"));
+        if !claude_pane {
+            return StatusCode::NO_CONTENT.into_response();
+        }
+        let _ = app.emit(
+            "agent:subagent",
+            &crate::hook::AgentSubagentEvent {
+                terminal_id: terminal_id.clone(),
+                edge,
+                at_ms: crate::warroom::now_ms(),
+            },
+        );
+        return (
+            StatusCode::NO_CONTENT,
+            [(axum::http::header::CONNECTION, "close")],
+        )
+            .into_response();
+    }
     // SWA-71: Codex edges drive the pane like Claude's do, but every one of
     // them names its session and was matched above. A body without one in a
     // Codex pane comes from something nested — a `claude` started inside it

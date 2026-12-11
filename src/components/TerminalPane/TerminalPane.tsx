@@ -36,10 +36,9 @@ import {
 } from '@/components/ui/context-menu'
 import { ClearWorktreeDialog, type DialogTarget } from '@/components/Workspace/ClearWorktreeDialog'
 import { getChangedFiles, branchUnmergedCount } from '@/tauri/git'
-import { transferAgentSession } from '@/tauri/sessions'
-import { carryBlockedReason } from '@/lib/session-transfer'
-import { useAgentStateStore } from '@/store/agent-state-store'
-import { useNotificationCenterStore } from '@/store/notification-center-store'
+import { usePendingSwitchStore } from '@/store/pending-switch-store'
+import { switchLabel } from '@/lib/account-switch'
+import { cancelAccountSwitch, requestAccountSwitch, switchNowForced } from '@/components/TerminalPane/account-switch-runtime'
 import { classifyWorktree, clearWorktreeMenuLabel } from '@/lib/worktree-cleanup'
 import { agentCommand, DEFAULT_TEMPLATE_ID, templateById, withLaunchMode } from '@/lib/templates'
 import { buildAgentSpawnCommand, shellFlavor } from '@/lib/agent-spawn-command'
@@ -111,7 +110,6 @@ export function TerminalPane({
   const closePane = useAppStore((s) => s.closePane)
   const setFocusedLeaf = useAppStore((s) => s.setFocusedLeaf)
   const toggleBroadcastMember = useAppStore((s) => s.toggleBroadcastMember)
-  const setPaneAccount = useAppStore(s => s.setPaneAccount)
   const setPaneAgent = useAppStore((s) => s.setPaneAgent)
   const setPaneLaunchMode = useAppStore((s) => s.setPaneLaunchMode)
   const seedPaneLaunchMode = useAppStore((s) => s.seedPaneLaunchMode)
@@ -139,38 +137,16 @@ export function TerminalPane({
 
   // Switching subscription carries the conversation along (SWA-64): the
   // session is copied into the target profile's store, then the pane resumes
-  // it there. If the copy fails the pane stays as it is — silently starting
-  // a fresh conversation would look like lost history. The copy is taken
-  // while the old agent still runs, so a mid-turn switch is refused.
-  const reportSwitch = (title: string): void =>
-    useNotificationCenterStore.getState().add({
-      kind: 'backend',
-      terminalId,
-      title,
-      detail: useTerminalTitleStore.getState().titles[terminalId] ?? '',
-      at: Date.now()
-    })
-  const switchAccount = async (accountId?: string): Promise<void> => {
-    const sessionId = leaf.sessionId ?? leaf.resumeSessionId
-    const agentId = leaf.agentId ?? DEFAULT_TEMPLATE_ID
-    if (!sessionId || (agentId !== 'claude-code' && agentId !== 'codex')) {
-      setPaneAccount(leafId, accountId)
-      return
-    }
-    const blocked = carryBlockedReason(useAgentStateStore.getState().byId[terminalId]?.state)
-    if (blocked) {
-      reportSwitch(`Subscription not switched. ${blocked}`)
-      return
-    }
-    try {
-      // No transcript yet (e.g. a fresh split pane): no history to lose, so
-      // the pane simply restarts on the new subscription.
-      const carried = await transferAgentSession(agentId, sessionId, leaf.accountId, accountId)
-      setPaneAccount(leafId, accountId, carried)
-    } catch (error) {
-      reportSwitch(`Could not move the session to the other subscription: ${String(error)}`)
-    }
-  }
+  // it there. A busy pane queues the switch (SWA-110,
+  // `account-switch-runtime`); the header shows it until it has run.
+  const pendingSwitch = usePendingSwitchStore((s) => s.byId[terminalId])
+  const switchHoldNow = usePendingSwitchStore((s) => s.hold[terminalId] ?? null)
+  const switchError = usePendingSwitchStore((s) => s.error[terminalId])
+  const switchAccounts = useAgentAccountsStore((s) => s.accounts)
+  const pendingSwitchView =
+    pendingSwitch === undefined
+      ? undefined
+      : switchLabel(pendingSwitch, (id) => accountLabel(id, switchAccounts), switchHoldNow)
 
   const agentTitle = useTerminalTitleStore((s) => s.titles[terminalId])
   // Same numbering as the navbar list: open panes of this pane's workspace.
@@ -320,6 +296,10 @@ export function TerminalPane({
       agentId: resolvedAgentId,
       accountId: leaf.accountId
     }
+    // A subscription switch leaves env for exactly this respawn (SWA-110):
+    // resume the carried session without the CLI's summary question.
+    const extraEnv =
+      prev.accountId !== leaf.accountId ? usePendingSwitchStore.getState().takeRespawnEnv(terminalId) : undefined
     respawnTerminal(terminalId, {
       cwd: resolvedCwd,
       shellId: resolvedShellId,
@@ -328,7 +308,8 @@ export function TerminalPane({
       worktreeMode: worktreeMode || undefined,
       repoRoot: worktreeMode ? cwd : undefined,
       agentId: resolvedAgentId,
-      accountId: leaf.accountId
+      accountId: leaf.accountId,
+      extraEnv
     })
     // A same-id respawn (agent/cwd/shell switch) starts a new session; the old
     // agent's title no longer describes it. Clear it — the new agent re-titles.
@@ -474,7 +455,13 @@ export function TerminalPane({
       <PaneHeader
         agentId={resolvedAgentId}
         accountId={leaf.accountId}
-        onAccountChange={accountId => void switchAccount(accountId)}
+        onAccountChange={accountId => requestAccountSwitch(terminalId, accountId)}
+        pendingSwitch={pendingSwitchView}
+        onCancelSwitch={() => cancelAccountSwitch(terminalId)}
+        onSwitchNow={switchHoldNow === 'subagents' || switchHoldNow === 'draft' || switchHoldNow === 'typing' ? () => switchNowForced(terminalId) : undefined}
+        switchNowLabel={switchHoldNow === 'subagents' ? 'Switch now (ends running subagents)' : 'Switch now (discards unsent text)'}
+        switchError={switchError}
+        onDismissSwitchError={() => usePendingSwitchStore.getState().dismissError(terminalId)}
         shellId={resolvedShellId}
         resolvedCwd={resolvedCwd}
         hasCwdOverride={leaf.cwd !== undefined}

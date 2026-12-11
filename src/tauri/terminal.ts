@@ -38,6 +38,9 @@ export interface CreateTerminalOptions {
   launchLine?: string
   worktreeMode?: boolean
   repoRoot?: string
+  /** SWA-110: extra env for this spawn; Rust keeps only allowlisted names
+   *  (`pty::extra_env`). Lockstep with `CreateTerminalOptions` in pty.rs. */
+  extraEnv?: Record<string, string>
   cols: number
   rows: number
 }

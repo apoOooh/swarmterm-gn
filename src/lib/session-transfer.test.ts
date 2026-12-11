@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { carryBlockedReason, carryResumePanes, retargetResumePanes } from './session-transfer'
+import { carryResumePanes, retargetResumePanes } from './session-transfer'
 
 const pane = (sessionId: string, accountId?: string) => ({ agentId: 'claude-code', sessionId, cwd: 'C:/w', accountId })
 
@@ -16,16 +16,6 @@ describe('retargetResumePanes', () => {
   it('null targets the default profile and missing entries keep the session where it is', () => {
     const out = retargetResumePanes([pane('a', 'p1'), pane('b', 'p1')], { a: null }, p => p.sessionId)
     expect(out).toEqual([{ ...pane('a', undefined), fromAccountId: 'p1' }, pane('b', 'p1')])
-  })
-})
-
-describe('carryBlockedReason', () => {
-  it('blocks only while the agent is mid-turn or waiting on the user', () => {
-    expect(carryBlockedReason('working')).toMatch(/working/)
-    expect(carryBlockedReason('blocked')).toMatch(/answer/)
-    expect(carryBlockedReason('idle')).toBeUndefined()
-    expect(carryBlockedReason('unknown')).toBeUndefined()
-    expect(carryBlockedReason(undefined)).toBeUndefined()
   })
 })
 

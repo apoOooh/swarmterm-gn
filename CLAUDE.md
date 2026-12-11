@@ -546,6 +546,39 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   refreshes on either path and an unchanged one stays silent.
   `files::media::MEDIA_EXTENSIONS` mirrors `media-detect.ts` (test). Subagent
   tool calls fire the same hook in the same pane, so they need nothing extra.
+- **Subscription switch (SWA-64/110).** Every pick in a pane's account
+  menu goes through `requestAccountSwitch` (`TerminalPane/account-switch-runtime.ts`):
+  queued in `pending-switch-store` (memory only), run by the scheduler in
+  `App.tsx` every `HOLD_RECHECK_MS` and on agent-state changes, through ONE
+  path (`lib/account-switch-runner.ts`: gate → `transferAgentSession` →
+  gate again → `setPaneAccount`, which reaches any workspace). Ready =
+  `switchHold` null: not working/blocked, no running subagent
+  (`SubagentStart`/`SubagentStop` hooks → `agent:subagent`, count per pty
+  generation, NOT reset by the main Stop because background subagents
+  outlive the turn; cleared when `agent:session` names a different session,
+  NOT on Forget — SessionStart also fires on auto-compaction while background
+  subagents run; Claude Code panes only; stale after 30 min; "Switch now"
+  waives this wait and draft/typing, never working/blocked — a non-DIM hint in
+  Claude's box reads as a draft), no draft, no typing, idle settled 1.5 s, and
+  the pane mounted (`hidden` otherwise: only TerminalPane's effect respawns on
+  the account change, and a remount starts from the new account). The two
+  subagent hook events are installed only with the exec-form entry
+  (Claude Code >= 2.1.139, `install::events_for`): an older CLI might reject
+  the whole hooks block for an event it does not know. Every attempt
+  re-checks that it is still the queued switch (`current`) before it
+  applies. Background shells are not detected (user guide). The respawn takes
+  a one-shot `extraEnv` (resume thresholds, so no "summary or full" menu);
+  Rust keeps only `pty::EXTRA_ENV_ALLOWED`, digits, Claude Code panes —
+  never widen it into a general env channel. `respawnTerminal` never
+  carries `extraEnv` into the next respawn. Claude Code's "This session
+  belongs to another account" dialog (account recorded in the transcript)
+  is answered "Copy to … and continue", then the cross-organization share
+  confirmation "Continue" (user decision), once each by `lib/account-ownership-answer.ts`
+  — pinned generation + spawn id, exact dialog only (it may come only with the first message), stops on a key
+  pressed while it is open, with the first turn that ends without it, and on a
+  different session id before the first answer (only the carried session's dialog),
+  off with "ask"; never rewrite the transcript's account record instead. SWA-111 (account pool) must
+  reuse this path (`source: 'pool'`), not build a second one.
 - **Command routines (SWA-67).** `kind: 'command'` routines skip the pane:
   `run_routine_command` (main webview only) runs ONE line via
   `cmd.exe /d /s /c` (`raw_arg`, CREATE_NO_WINDOW) in a kill-on-close job

@@ -243,6 +243,27 @@ lockdown set by that variable), `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`,
 `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`. An allow list passes named variables
 (`src-tauri/src/terminal_env.rs`, Settings → Terminal → Environment).
 
+The renderer can add environment variables to one spawn only through an
+allowlist in the backend (`pty::extra_env`, SWA-110): Claude Code's two resume
+thresholds, digit values of at most 12 characters, Claude Code panes only.
+Anything else is dropped and its name logged. A compromised renderer therefore
+cannot set `PATH`, `NODE_OPTIONS`, a proxy or similar for an agent.
+
+After a subscription switch the renderer may answer Claude Code's dialog
+"This session belongs to another account" and, for another organization, the
+share confirmation that follows ("Continue"; a user decision that lets the
+conversation reach that organization), with arrow keys and one Enter each
+(`lib/account-ownership-answer.ts`). The keys go through
+`write_terminal_checked` pinned to the generation the switch started, only
+while the screen shows exactly one of these dialogs. Only the carried
+session's dialog is answered: the watch ends with that generation (at most
+an hour), with the first turn that finishes without the dialog, when the
+pane moves to another session before the first answer (an in-pane `/resume`
+of a conversation a third account started is left to the user), or when the
+user presses a key while the dialog is open. A pane process could draw a fake
+dialog to receive those keys; they are arrow keys and Enter in its own pane,
+which it can already read from the user anyway.
+
 The same filter applies to every child process Swarmterm starts, through one
 helper (`terminal_env::command`, environment cleared, then the filtered copy):
 
