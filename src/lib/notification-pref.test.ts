@@ -24,7 +24,7 @@ describe('readStoredNotificationPrefs', () => {
 
   it('round-trips through store', () => {
     const storage = fakeStorage()
-    const prefs = { sound: false, system: true, perAgent: { codex: false } }
+    const prefs = { sound: false, system: true, perAgent: { codex: false }, pool: { switched: false, exhausted: true, resumed: true } }
     storeNotificationPrefs(storage, prefs)
     expect(readStoredNotificationPrefs(storage)).toEqual(prefs)
   })
@@ -46,13 +46,19 @@ describe('readStoredNotificationPrefs', () => {
     expect(readStoredNotificationPrefs(storage)).toEqual({
       sound: true,
       system: true,
-      perAgent: { codex: false }
+      perAgent: { codex: false },
+      pool: { switched: true, exhausted: true, resumed: true }
     })
+  })
+
+  it('reads pool switches per field (SWA-111)', () => {
+    const storage = fakeStorage({ [NOTIFICATION_PREF_STORAGE_KEY]: JSON.stringify({ pool: { exhausted: false, resumed: 'no' } }) })
+    expect(readStoredNotificationPrefs(storage).pool).toEqual({ switched: true, exhausted: false, resumed: true })
   })
 })
 
 describe('agentNotificationsEnabled', () => {
-  const prefs = { sound: true, system: true, perAgent: { codex: false, opencode: true } }
+  const prefs = { sound: true, system: true, perAgent: { codex: false, opencode: true }, pool: { switched: true, exhausted: true, resumed: true } }
   it('treats a missing key as enabled (fail-open for future agents)', () => {
     expect(agentNotificationsEnabled(prefs, 'claude-code')).toBe(true)
   })

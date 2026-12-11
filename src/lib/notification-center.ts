@@ -23,6 +23,8 @@ export type CenterKind =
   /** SWA-58: a Claude turn ended in an API error / was stopped with Esc. */
   | 'error'
   | 'interrupted'
+  /** SWA-111: account pool rotation (switched, all used up, resumed, failed). */
+  | 'pool'
 
 export interface NewCenterEntry {
   kind: CenterKind

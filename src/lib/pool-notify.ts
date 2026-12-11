@@ -1,0 +1,45 @@
+/**
+ * Account pool notifications (SWA-111): one place for the wording of every
+ * rotation event. Pure: returns the center entry and whether the event may
+ * also chime / raise a system notification (per the pool switches in
+ * Settings → Notifications). The center always records it.
+ */
+import type { NewCenterEntry } from '@/lib/notification-center'
+import { poolNotificationEnabled, type NotificationPrefs, type PoolNotificationEvent } from '@/lib/notification-pref'
+
+export type RotationEvent =
+  | { kind: 'switched'; from: string; to: string }
+  | { kind: 'exhausted'; resumeAt?: number }
+  | { kind: 'resumed' }
+  | { kind: 'failed'; error: string }
+
+const PREF: Partial<Record<RotationEvent['kind'], PoolNotificationEvent>> = {
+  switched: 'switched',
+  exhausted: 'exhausted',
+  resumed: 'resumed'
+}
+
+const clock = (ms: number): string => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+
+export function rotationTitle(e: RotationEvent): string {
+  switch (e.kind) {
+    case 'switched':
+      return `Account pool: moved from ${e.from} to ${e.to}`
+    case 'exhausted':
+      return e.resumeAt === undefined ? 'Account pool: all accounts used up' : `Account pool: all accounts used up, resumes at ${clock(e.resumeAt)}`
+    case 'resumed':
+      return 'Account pool: resumed after the reset'
+    case 'failed':
+      return `Account pool: switch failed, staying on the current account (${e.error})`
+  }
+}
+
+export function rotationEntry(terminalId: string, detail: string, e: RotationEvent, at: number): NewCenterEntry {
+  return { kind: 'pool', terminalId, title: rotationTitle(e), detail, at }
+}
+
+/** Failures always alert; the three routine events follow the user's switches. */
+export function rotationAlerts(prefs: NotificationPrefs, e: RotationEvent): boolean {
+  const pref = PREF[e.kind]
+  return pref === undefined ? true : poolNotificationEnabled(prefs, pref)
+}

@@ -121,10 +121,26 @@ const DROP_COPY: Record<DropReason, string> = {
 
 const running = new Set<string>()
 
+/** SWA-111: the pool rotation runtime hears every outcome of a pool switch
+ *  (and owns its wording); the generic bell copy below is for user picks. */
+type PoolSwitchObserver = (p: PendingSwitch, outcome: SwitchOutcome) => void
+let poolObserver: PoolSwitchObserver | undefined
+
+export function setPoolSwitchObserver(fn: PoolSwitchObserver | undefined): void {
+  poolObserver = fn
+}
+
 function settle(p: PendingSwitch, outcome: SwitchOutcome): void {
   const store = usePendingSwitchStore.getState()
   // A pick during the copy replaced or cancelled this switch: its outcome is stale.
   if (store.byId[p.terminalId] !== p) return
+  if (p.source === 'pool' && poolObserver !== undefined) {
+    if (outcome.kind === 'held') store.setHold(p.terminalId, outcome.hold)
+    else if (outcome.kind === 'failed') store.fail(p.terminalId, outcome.error)
+    else if (outcome.kind !== 'stale') store.drop(p.terminalId)
+    poolObserver(p, outcome)
+    return
+  }
   switch (outcome.kind) {
     case 'switched':
       store.drop(p.terminalId)
@@ -204,6 +220,41 @@ export function requestAccountSwitch(terminalId: string, to: string | undefined)
     hold
   )
   tickAccountSwitches()
+}
+
+/**
+ * SWA-111: a rotation queued by the account pool. Same queue and runner as
+ * a pick (never a second path), but never forced and never replacing a
+ * switch the user queued; a later user pick replaces it as usual. Returns
+ * whether it was queued.
+ */
+export function requestPoolSwitch(terminalId: string, to: string | undefined, continuePrompt?: string): boolean {
+  const leaf = findPane(terminalId)
+  if (!leaf) return false
+  const agentId = leaf.agentId ?? DEFAULT_TEMPLATE_ID
+  const sessionId = leaf.sessionId ?? leaf.resumeSessionId
+  if (agentId !== 'claude-code' || !sessionId) return false
+  const store = usePendingSwitchStore.getState()
+  const pending = store.byId[terminalId]
+  if (pending !== undefined && pending.source === 'user') return false
+  if (leaf.accountId === to) return false
+  store.queue(
+    {
+      terminalId,
+      leafId: leaf.id,
+      agentId,
+      sessionId,
+      generation: getTerminalGeneration(terminalId),
+      from: leaf.accountId,
+      to,
+      source: 'pool',
+      continuePrompt,
+      queuedAt: Date.now()
+    },
+    switchHold(snapshot(terminalId), Date.now())
+  )
+  tickAccountSwitches()
+  return true
 }
 
 export function cancelAccountSwitch(terminalId: string): void {
