@@ -27,6 +27,19 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   pool and pane. Pools and blocks live in `account-pools.json` beside the
   profiles, under the same lock: deleting a profile removes it from every
   pool. Usage outside Swarmterm (for example claude.ai) is not seen.
+- **Wrap-up notice before a pool switch (SWA-113).** When either usage
+  window of a pooled Claude pane's account reaches the pool's threshold and
+  another member is usable (an `unknown` one counts), the agent gets ONE
+  fixed English notice per cycle: start no new large work, let subagents
+  finish or stop them at a safe point, write one handoff file per unfinished
+  task or subagent into a Swarmterm folder, then end the turn. No next
+  account = no notice; the pane keeps working. The notice goes in on the
+  agent's next main-session tool call (hook `additionalContext`, so it reads
+  it while still working; subagent tool calls never take it) or, if the
+  agent is idle first, as a pasted prompt — never both. The handoff folder is
+  `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\handoffs\<session id>`, built
+  by the app (never inside a git checkout, never a link); folders are
+  removed 14 days after their newest file.
 
 ## 2026-12-10
 

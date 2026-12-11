@@ -1,0 +1,109 @@
+import { describe, expect, it } from 'vitest'
+import type { AccountPool } from '@/tauri/accounts'
+import type { MemberInput, MemberLookup } from './account-pool'
+import { initialRotation, type PoolRotation } from './pool-rotation'
+import { crossedWindow, lookupWithout, shouldArm, type ArmCheck } from './pool-wrapup'
+
+const NOW = 1_765_400_000_000
+const RESET = NOW / 1000 + 3600
+const SESSION = '11111111-2222-4333-8444-555555555555'
+
+const pool: AccountPool = { id: 'p', name: 'Pool', provider: 'claude-code', members: [null, 'b', 'c'], threshold: 80, whenExhausted: 'resume' }
+
+const free: MemberInput = { status: 'connected', usage: { fiveHour: { pct: 10, resetsAt: RESET }, sevenDay: { pct: 10, resetsAt: RESET + 86400 }, at: NOW } }
+const full: MemberInput = { status: 'connected', usage: { fiveHour: { pct: 95, resetsAt: RESET }, at: NOW } }
+
+function lookupOf(map: Record<string, MemberInput | undefined>): MemberLookup {
+  return (m) => map[m ?? '']
+}
+
+function check(over: Partial<ArmCheck> = {}): ArmCheck {
+  return {
+    pool,
+    account: null,
+    agentId: 'claude-code',
+    sessionId: SESSION,
+    spawnId: 'g1',
+    rotation: initialRotation('p', null, NOW),
+    usage: { fiveHour: { pct: 85, resetsAt: RESET }, sevenDay: { pct: 20, resetsAt: RESET + 86400 }, at: NOW },
+    lookup: lookupOf({ '': full, b: free, c: free }),
+    nowMs: NOW,
+    ...over
+  }
+}
+
+describe('crossedWindow', () => {
+  it('reports the five-hour window first, then the weekly one', () => {
+    expect(crossedWindow({ fiveHour: { pct: 80, resetsAt: RESET }, at: NOW }, 80, NOW)).toEqual({ window: 'five-hour', resetsAt: RESET })
+    expect(crossedWindow({ fiveHour: { pct: 10 }, sevenDay: { pct: 90, resetsAt: RESET }, at: NOW }, 80, NOW)).toEqual({ window: 'seven-day', resetsAt: RESET })
+  })
+  it('ignores windows below the threshold, expired or invalid', () => {
+    expect(crossedWindow({ fiveHour: { pct: 79, resetsAt: RESET }, at: NOW }, 80, NOW)).toBeUndefined()
+    expect(crossedWindow({ fiveHour: { pct: 99, resetsAt: NOW / 1000 - 1 }, at: NOW }, 80, NOW)).toBeUndefined()
+    expect(crossedWindow({ fiveHour: { pct: 120 }, at: NOW }, 80, NOW)).toBeUndefined()
+    expect(crossedWindow(undefined, 80, NOW)).toBeUndefined()
+  })
+  it('counts a full window without a reported reset', () => {
+    expect(crossedWindow({ fiveHour: { pct: 90, resetsAt: null }, at: NOW }, 80, NOW)).toEqual({ window: 'five-hour', resetsAt: undefined })
+  })
+})
+
+describe('lookupWithout', () => {
+  it('hides skipped and left members', () => {
+    const r: PoolRotation = { ...initialRotation('p', null, NOW), skipped: ['b'], leftAccounts: ['c'] }
+    const l = lookupWithout(lookupOf({ '': free, b: free, c: free }), r)
+    expect(l('b')).toBeUndefined()
+    expect(l('c')).toBeUndefined()
+    expect(l(null)).toBe(free)
+  })
+})
+
+describe('shouldArm', () => {
+  it('arms once a window crosses the threshold and another member is usable', () => {
+    expect(shouldArm(check())).toEqual({ cycleKey: `|five-hour|${RESET}` })
+  })
+  it('counts an unknown member as a next account', () => {
+    expect(shouldArm(check({ lookup: lookupOf({ '': full, b: {} }) }))).not.toBeNull()
+  })
+  it('stays quiet without a next account (keep working)', () => {
+    expect(shouldArm(check({ lookup: lookupOf({ '': full, b: full, c: full }) }))).toBeNull()
+    // Every other member skipped or left this cycle.
+    const r: PoolRotation = { ...initialRotation('p', null, NOW), skipped: ['b'], leftAccounts: ['c'] }
+    expect(shouldArm(check({ rotation: r }))).toBeNull()
+  })
+  it('needs a Claude pane with a session and a generation', () => {
+    expect(shouldArm(check({ agentId: 'codex' }))).toBeNull()
+    expect(shouldArm(check({ sessionId: undefined }))).toBeNull()
+    expect(shouldArm(check({ sessionId: 'nope' }))).toBeNull()
+    expect(shouldArm(check({ spawnId: undefined }))).toBeNull()
+  })
+  it('needs the idle phase, no pause, and a new cycle', () => {
+    expect(shouldArm(check({ rotation: undefined }))).toBeNull()
+    expect(shouldArm(check({ rotation: { ...initialRotation('p', null, NOW), phase: 'preparing' } }))).toBeNull()
+    expect(shouldArm(check({ rotation: { ...initialRotation('p', null, NOW), paused: true } }))).toBeNull()
+    expect(shouldArm(check({ rotation: { ...initialRotation('p', null, NOW), lastNoticeCycle: `|five-hour|${RESET}` } }))).toBeNull()
+    // The next cycle (later reset) gets its notice again.
+    expect(shouldArm(check({ rotation: { ...initialRotation('p', null, NOW), lastNoticeCycle: `|five-hour|${RESET - 18000}` } }))).not.toBeNull()
+  })
+  it('stays quiet below the threshold or with an expired sample', () => {
+    expect(shouldArm(check({ usage: { fiveHour: { pct: 50, resetsAt: RESET }, at: NOW } }))).toBeNull()
+    expect(shouldArm(check({ usage: { fiveHour: { pct: 95, resetsAt: NOW / 1000 - 5 }, at: NOW } }))).toBeNull()
+    expect(shouldArm(check({ usage: undefined }))).toBeNull()
+  })
+  it('respects the SWA-114 guards (suppression, rotated cycle, fresh sample)', () => {
+    const base = initialRotation('p', null, NOW)
+    expect(shouldArm(check({ rotation: { ...base, suppressedFor: null } }))).toBeNull()
+    // Suppression of another account does not block this one.
+    expect(shouldArm(check({ rotation: { ...base, suppressedFor: 'b' } }))).not.toBeNull()
+    const rotated = { ...base, lastRotationCycle: `|five-hour|${RESET}` } as PoolRotation
+    expect(shouldArm(check({ rotation: rotated }))).toBeNull()
+    // A sample from before the last switch is the old account's: no arm.
+    const switched = { ...base, lastSwitchedAt: NOW } as PoolRotation
+    expect(shouldArm(check({ rotation: switched }))).toBeNull()
+    expect(shouldArm(check({ rotation: switched, usage: { fiveHour: { pct: 85, resetsAt: RESET }, at: NOW + 1 } }))).not.toBeNull()
+    expect(shouldArm(check({ rotation: switched, usage: undefined }))).toBeNull()
+  })
+  it('uses the account in the cycle key', () => {
+    expect(shouldArm(check({ account: 'b', lookup: lookupOf({ '': free, b: full, c: free }) }))).toEqual({ cycleKey: `b|five-hour|${RESET}` })
+  })
+})
