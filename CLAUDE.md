@@ -579,6 +579,19 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   different session id before the first answer (only the carried session's dialog),
   off with "ask"; never rewrite the transcript's account record instead. SWA-111 (account pool) must
   reuse this path (`source: 'pool'`), not build a second one.
+- **Account pool reset wait (SWA-115).** `TerminalPane/pool-wait-runtime.ts`
+  owns the rotation phase `waiting-reset` (rules pure in `lib/pool-wait.ts`).
+  `resumeAt` = earliest member reset + 60 s grace (none known = re-check every
+  30 min); due is wall clock vs `resumeAt` on a 30 s tick plus
+  visibility/focus — never one long timer (sleep). Persisted by SESSION id in
+  `swarmterm.poolWaits` (`lib/pool-wait-storage.ts`, 8 days, deleted whenever
+  the pane leaves the phase) and re-adopted at start (`adoptWaits`; an
+  adopted pane acts only after its `agent:session` and idle, or 2 min idle
+  for a reattached one). Due: a free other member → `waiting-idle` + `target`
+  (SWA-114 switches); own account free → ONE fixed continue prompt via
+  `deliverHandoffBrief` (entry deleted first, so a restart cannot repeat it);
+  the pane worked since `waitingSince` (Claude's own auto-continue) → no
+  prompt; `whenExhausted: 'notify'` → notify only.
 - **Command routines (SWA-67).** `kind: 'command'` routines skip the pane:
   `run_routine_command` (main webview only) runs ONE line via
   `cmd.exe /d /s /c` (`raw_arg`, CREATE_NO_WINDOW) in a kill-on-close job
