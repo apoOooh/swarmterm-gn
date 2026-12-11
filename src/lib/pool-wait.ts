@@ -109,12 +109,6 @@ export function waitEnd(
   return at !== null ? { resumeAt: at, known: true } : { resumeAt: now + UNKNOWN_RECHECK_MS, known: false }
 }
 
-/** The fixed continue prompt for a pane resuming on its own account. */
-export function continuePrompt(handoffDir: string | undefined): string {
-  const step = handoffDir ? `Read the handoff files in \`${handoffDir}\`, then continue.` : 'Check the state of your last step first, then continue.'
-  return `The usage limit of this account has reset. ${step}`
-}
-
 export interface WaitLeaf {
   terminalId: string
   agentId?: string

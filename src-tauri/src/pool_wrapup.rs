@@ -301,6 +301,26 @@ pub fn take_for_hook(
     Some(slot.dir)
 }
 
+/// `DisableAccountPool` (built into Corp): the wrap-up notice and the
+/// hard-limit event are pool features, refused at every point of action —
+/// arm, claim and `/hook` — not only greyed out in the renderer.
+pub fn pool_allowed(policy: &crate::policy::AdminPolicy) -> Result<(), String> {
+    policy.check(crate::policy::Lock::AccountPool)
+}
+
+/// The dir `pool_wrapup_arm` built must pass the very check the hook CLI
+/// runs before it prints the notice (`hook::valid_wrap_up_dir`). Otherwise
+/// the hook path would take the slot and then print nothing — the notice
+/// lost although it was "delivered". Refusing to arm leaves the renderer on
+/// its no-notice fallback instead.
+pub fn deliverable_dir(dir: &str, session_id: &str) -> Result<(), String> {
+    if crate::hook::valid_wrap_up_dir(dir, session_id) {
+        Ok(())
+    } else {
+        Err("the handoff folder path cannot be handed to the agent".into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,6 +335,28 @@ mod tests {
             cycle_key: cycle.into(),
             dir: format!(r"C:\data\handoffs\{session}"),
         }
+    }
+
+    #[test]
+    fn pool_wrapup_respects_the_account_pool_lock() {
+        assert!(pool_allowed(&crate::policy::AdminPolicy::default()).is_ok());
+        let locked = crate::policy::AdminPolicy {
+            disable_account_pool: true,
+            ..Default::default()
+        };
+        assert!(pool_allowed(&locked).is_err());
+    }
+
+    #[test]
+    fn pool_wrapup_arms_only_what_the_hook_would_print() {
+        assert!(deliverable_dir(
+            &format!(r"C:\Users\O'Neil\AppData\Local\app\handoffs\{S1}"),
+            S1
+        )
+        .is_ok());
+        assert!(deliverable_dir(&format!(r"C:\Users\a`b\handoffs\{S1}"), S1).is_err());
+        assert!(deliverable_dir(&format!(r"\\?\C:\data\handoffs\{S1}"), S1).is_err());
+        assert!(deliverable_dir(&format!(r"C:\data\handoffs\{S2}"), S1).is_err());
     }
 
     #[test]

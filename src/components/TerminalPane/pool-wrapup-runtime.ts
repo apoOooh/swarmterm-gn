@@ -13,6 +13,7 @@ import { useAccountUsageStore } from '@/store/account-usage-store'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import { useAppStore } from '@/store/app-store'
 import { usePoolRotationStore } from '@/store/pool-rotation-store'
+import { dropPoolPending } from './pool-rotation-runtime'
 
 /**
  * SWA-113: the wrap-up notice of the account pool. Owns the rotation
@@ -83,6 +84,9 @@ function dropPane(terminalId: string): void {
   stopDelivery(terminalId)
   early.delete(terminalId)
   store.drop(terminalId)
+  // A pool move queued for it goes too (never a user's pick): the pane is
+  // no longer the pool's to move.
+  dropPoolPending(terminalId)
   // An armed notice must not reach a pane that left its pool.
   if (armed.delete(terminalId) || (r?.phase === 'preparing' && r.noticeAt === undefined)) void poolWrapupDisarm(terminalId).catch(() => {})
 }
@@ -99,8 +103,8 @@ async function arm(pane: PooledPane, cycleKey: string, spawnId: string, sessionI
       error = String(e)
     }
     const r = store.get(pane.terminalId)
-    // The pane respawned, left the pool or started a cycle meanwhile.
-    if (r === undefined || r.phase !== 'idle' || getTerminalSpawnId(pane.terminalId) !== spawnId) {
+    // The pane respawned, left the pool, was paused or started a cycle meanwhile.
+    if (r === undefined || r.phase !== 'idle' || r.paused || getTerminalSpawnId(pane.terminalId) !== spawnId) {
       if (handoffDir !== undefined) void poolWrapupDisarm(pane.terminalId).catch(() => {})
       return
     }
@@ -159,7 +163,16 @@ function deliverByPrompt(terminalId: string): void {
       skipped: settle
     },
     undefined,
-    { beforePaste: () => poolWrapupClaim(terminalId, spawnId, cycleKey) }
+    {
+      // Checked right before the paste: the user may have paused (or the
+      // cycle ended) while the delivery waited for the box. `null` = write
+      // nothing; the tick disarms the slot once the phase left `preparing`.
+      beforePaste: () => {
+        const cur = usePoolRotationStore.getState().get(terminalId)
+        if (cur?.phase !== 'preparing' || cur.paused || cur.cycleKey !== cycleKey || cur.noticeAt !== undefined) return Promise.resolve(null)
+        return poolWrapupClaim(terminalId, spawnId, cycleKey)
+      }
+    }
   )
   delivering.set(terminalId, cancel)
 }
@@ -174,8 +187,17 @@ export function tickPoolWrapup(now = Date.now()): void {
   const pools = useAccountPoolStore.getState().pools
   for (const pane of panes.values()) {
     const pool = pools.find((p) => p.id === pane.poolId)
-    if (pool === undefined) continue
+    if (pool === undefined) {
+      // Pool deleted (or locked): its queued move must not run. The entry
+      // itself stays — the pool list is empty until the first read at start,
+      // and a persisted reset wait (SWA-115) ends on its own at due time.
+      dropPoolPending(pane.terminalId)
+      if (store.get(pane.terminalId)?.phase === 'waiting-idle') store.reset(pane.terminalId)
+      continue
+    }
     const r = store.ensure(pane.terminalId, pane.poolId, pane.account, now)
+    // A prompt delivery for a cycle that ended (pause, cancel) stops here.
+    if (delivering.has(pane.terminalId) && (r.phase !== 'preparing' || r.paused)) stopDelivery(pane.terminalId)
     // Delivered (either path took the slot) or given up: release it once.
     if (armed.has(pane.terminalId) && (r.phase !== 'preparing' || r.noticeAt !== undefined)) {
       armed.delete(pane.terminalId)
@@ -205,6 +227,7 @@ export function tickPoolWrapup(now = Date.now()): void {
       r.trigger === 'threshold' &&
       r.handoffDir !== undefined &&
       r.noticeAt === undefined &&
+      !r.paused &&
       !delivering.has(pane.terminalId) &&
       useAgentStateStore.getState().byId[pane.terminalId]?.state === 'idle'
     ) {

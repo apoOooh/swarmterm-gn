@@ -971,19 +971,64 @@ pub fn wrap_up_dir(body: &[u8]) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// SWA-113: whether `dir` may be printed into the agent's context: an
-/// absolute local path (no UNC), no `..`, no quote, backtick or control
-/// character, ending in exactly `\handoffs\<session_id>` of this event.
+/// SWA-113: whether `dir` may be printed into the agent's context: a local
+/// drive path in `X:\` form (no UNC, `\\?\` or device prefix, no forward
+/// slash), no `..` segment, no double quote, backtick, control character or
+/// invisible format character (Unicode Cf, e.g. U+202E, which could reorder
+/// what the agent reads), ending in exactly `\handoffs\<session_id>` of this
+/// event. A single quote is allowed (`C:\Users\O'Neil`): the text puts the
+/// dir in backticks. `pool_wrapup_arm` runs this same check on the dir it
+/// built, so the hook path never refuses a notice that was armed.
 pub fn valid_wrap_up_dir(dir: &str, session_id: &str) -> bool {
     crate::sessions::is_uuid(session_id)
         && absolute_bounded(dir)
+        && drive_form(dir)
         && !dir
             .chars()
-            .any(|c| c.is_control() || matches!(c, '"' | '\'' | '`'))
+            .any(|c| c.is_control() || is_format_char(c) || matches!(c, '"' | '`' | '/'))
+        && !dir.split('\\').any(|seg| seg == "..")
         && !std::path::Path::new(dir)
             .components()
             .any(|c| matches!(c, std::path::Component::ParentDir))
         && dir.ends_with(&format!("\\{}\\{session_id}", crate::pool_wrapup::HANDOFFS))
+}
+
+/// `X:\...` with an ASCII drive letter: rules out UNC (`\\server`), the
+/// verbatim and device namespaces (`\\?\`, `\\.\`) and relative forms.
+fn drive_form(dir: &str) -> bool {
+    let b = dir.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\'
+}
+
+/// Unicode general category Cf (format characters) plus the line and
+/// paragraph separators: invisible, and some reorder the text around them
+/// (bidi overrides). std has no category lookup, so the Cf ranges are
+/// listed (Unicode 15).
+fn is_format_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x00AD
+            | 0x0600..=0x0605
+            | 0x061C
+            | 0x06DD
+            | 0x070F
+            | 0x0890..=0x0891
+            | 0x08E2
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x2028..=0x202E
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0001
+            | 0xE0020..=0xE007F
+    )
 }
 
 /// SWA-113: the one stdout object for a wrap-up answer, or `None` when the
@@ -1709,7 +1754,17 @@ mod tests {
             format!(r"C:\data\other\{WRAP_SESSION}"),
             format!(r"C:\da`ta\handoffs\{WRAP_SESSION}"),
             format!("C:\\da\"ta\\handoffs\\{WRAP_SESSION}"),
-            format!(r"C:\da'ta\handoffs\{WRAP_SESSION}"),
+            format!(r"C:/data/handoffs/{WRAP_SESSION}"),
+            format!(r"C:\data/x\handoffs\{WRAP_SESSION}"),
+            format!(r"\\?\C:\data\handoffs\{WRAP_SESSION}"),
+            format!(r"\\.\C:\data\handoffs\{WRAP_SESSION}"),
+            format!(r"C:data\handoffs\{WRAP_SESSION}"),
+            format!(r"C:\data\..\handoffs\{WRAP_SESSION}"),
+            format!("C:\\da\u{202E}ta\\handoffs\\{WRAP_SESSION}"),
+            format!("C:\\da\u{200B}ta\\handoffs\\{WRAP_SESSION}"),
+            format!("C:\\da\u{FEFF}ta\\handoffs\\{WRAP_SESSION}"),
+            format!("C:\\da\u{2028}ta\\handoffs\\{WRAP_SESSION}"),
+            format!("C:\\da\u{0085}ta\\handoffs\\{WRAP_SESSION}"),
             format!("C:\\da\nta\\handoffs\\{WRAP_SESSION}"),
             format!(r"C:\data\handoffs\{WRAP_SESSION}\"),
             format!(r" C:\data\handoffs\{WRAP_SESSION}"),
@@ -1717,6 +1772,15 @@ mod tests {
             assert!(!valid_wrap_up_dir(&bad, WRAP_SESSION), "{bad}");
         }
         assert!(!valid_wrap_up_dir(&wrap_dir(), "not-a-uuid"));
+        // A quote in a user name is fine: the notice puts the dir in backticks.
+        assert!(valid_wrap_up_dir(
+            &format!(r"C:\Users\O'Neil\AppData\Local\app\handoffs\{WRAP_SESSION}"),
+            WRAP_SESSION
+        ));
+        assert!(valid_wrap_up_dir(
+            &format!(r"D:\Daten\Übergabe Ä ö\handoffs\{WRAP_SESSION}"),
+            WRAP_SESSION
+        ));
     }
 
     #[test]

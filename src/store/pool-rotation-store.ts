@@ -80,6 +80,13 @@ export const usePoolRotationStore = create<PoolRotationStore>((set, get) => ({
     if (cur === undefined || member === undefined || cur.skipped.includes(member)) return
     get().patch(terminalId, { skipped: [...cur.skipped, member], target: undefined })
   },
-  setPaused: (terminalId, paused) => get().patch(terminalId, { paused }),
+  // Pausing while the wrap-up notice is armed or out ends that cycle: a
+  // paused pane must not be moved, so the notice would only make the agent
+  // write handoffs for nothing (SWA-113 disarms the slot once the phase
+  // leaves `preparing`). Later phases already moved and finish.
+  setPaused: (terminalId, paused) => {
+    get().patch(terminalId, { paused })
+    if (paused && get().byId[terminalId]?.phase === 'preparing') get().reset(terminalId)
+  },
   cancelWait: (terminalId) => get().handlers.cancelWait?.(terminalId)
 }))

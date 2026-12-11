@@ -20,7 +20,22 @@ export interface PoolWaitEntry {
   waitingSince: number
   hardLimit: boolean
   handoffDir?: string
+  /** The rotation's handoffs mark: `not-needed` = the pane had no open work,
+   *  so resuming on the same account sends no prompt. */
+  handoffs?: 'written' | 'none' | 'not-needed'
   mode: 'resume' | 'notify'
+}
+
+const HANDOFFS = new Set(['written', 'none', 'not-needed'])
+
+/**
+ * The dir ends up in a prompt typed into the agent, and localStorage is not
+ * ours alone to trust: keep only what Rust could have built for THIS session
+ * (`...\handoffs\<sessionId>`, one line, no backtick that could close the
+ * prompt's code span). Anything else drops the dir, not the wait.
+ */
+function validHandoffDir(dir: string, sessionId: string): boolean {
+  return !/[\u0000-\u001f\u007f-\u009f\u2028\u2029`]/.test(dir) && dir.endsWith(`\\handoffs\\${sessionId}`)
 }
 
 export interface PoolWaitStorage {
@@ -46,7 +61,8 @@ function validEntry(v: unknown): PoolWaitEntry | undefined {
     hardLimit: o.hardLimit,
     mode: o.mode
   }
-  if (typeof o.handoffDir === 'string') entry.handoffDir = o.handoffDir
+  if (typeof o.handoffDir === 'string' && validHandoffDir(o.handoffDir, o.sessionId)) entry.handoffDir = o.handoffDir
+  if (typeof o.handoffs === 'string' && HANDOFFS.has(o.handoffs)) entry.handoffs = o.handoffs as PoolWaitEntry['handoffs']
   return entry
 }
 

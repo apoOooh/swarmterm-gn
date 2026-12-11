@@ -60,10 +60,13 @@ export function resolveLimitReset(reset: LimitReset | undefined, window: LimitWi
   return Math.min(until ?? now + WINDOW_MS[window], cap)
 }
 
-/** cycleKey of a hard limit / block: same shape as the threshold key, so one
- *  window's reset is one cycle whichever way it was noticed. */
-export const limitCycleKey = (account: MemberId, window: string, untilMs: number): string =>
-  cycleKeyFor(account, window, Math.round(untilMs / 1000))
+/** cycleKey of a hard limit / block: same shape as the threshold key. The
+ *  window is left out on purpose: a block (another pane's hard limit) does
+ *  not know it, and the pane that hit the limit and every pane moved off the
+ *  block must agree on ONE cycle per account and reset — or cancelling the
+ *  wait would start the "same" cycle again under the other name. */
+export const limitCycleKey = (account: MemberId, untilMs: number): string =>
+  cycleKeyFor(account, 'limit', Math.round(untilMs / 1000))
 
 export interface RotationSnapshot {
   r: PoolRotation
@@ -72,6 +75,8 @@ export interface RotationSnapshot {
   agentSinceMs?: number
   /** A pool switch is queued for the pane (any hold). */
   pendingPool: boolean
+  /** Target of that queued pool switch (`null` = default profile). */
+  pendingPoolTo?: MemberId
   /** The user queued a switch: theirs wins, the pool stays out. */
   pendingUser: boolean
   /** The pane's account, `null` = default profile. */
@@ -85,18 +90,38 @@ export interface RotationSnapshot {
 
 export type RotationAction =
   | { kind: 'none' }
-  /** setPhase('waiting-idle', patch) and queue the switch to `target`. */
-  | { kind: 'queue'; target: MemberId; patch: Partial<PoolRotation> }
+  /** setPhase('waiting-idle', patch) and queue the switch to `target`.
+   *  `dropPending`: the queued pool switch goes to a member the user skipped
+   *  since; drop it first (the queue call replaces it anyway, a wait does not). */
+  | { kind: 'queue'; target: MemberId; patch: Partial<PoolRotation>; dropPending?: boolean }
   /** Phase is already waiting-idle with a target; only the queue is missing. */
   | { kind: 'requeue'; target: MemberId }
   /** No member free: setPhase('waiting-reset', patch); SWA-115 takes over. */
-  | { kind: 'wait-reset'; patch: Partial<PoolRotation> }
+  | { kind: 'wait-reset'; patch: Partial<PoolRotation>; dropPending?: boolean }
   /** switching: the resumed session is up, send the continue prompt, reset. */
   | { kind: 'deliver' }
   /** switching: no session hook in time, reset without a prompt. */
   | { kind: 'timeout'; resumed: boolean }
   /** The cycle already rotated once: end it without a second rotation. */
   | { kind: 'reset' }
+
+/**
+ * `waiting-idle`: the switch is queued, or must be. A target the user
+ * skipped since ("Skip" in the pane menu) is dropped and the next member
+ * picked (the skipped one is hidden from `next`); a phase left without a
+ * target (skip, or a target cleared elsewhere) never sits there forever: it
+ * re-picks too, and with nobody free it waits for a reset.
+ */
+function decideWaitingIdle(s: RotationSnapshot): RotationAction {
+  const { r } = s
+  if (s.pendingUser) return { kind: 'none' }
+  const stale = s.pendingPool && s.pendingPoolTo !== undefined && r.skipped.includes(s.pendingPoolTo)
+  if (s.pendingPool && !stale) return { kind: 'none' }
+  if (r.target !== undefined && !r.skipped.includes(r.target)) return stale ? { kind: 'queue', target: r.target, patch: {}, dropPending: true } : { kind: 'requeue', target: r.target }
+  const drop = stale ? { dropPending: true } : {}
+  if (s.next.account !== undefined) return { kind: 'queue', target: s.next.account, patch: { target: s.next.account }, ...drop }
+  return { kind: 'wait-reset', patch: { target: undefined, waitingSince: s.now, waitMode: s.whenExhausted }, ...drop }
+}
 
 const settledIdle = (s: RotationSnapshot): boolean =>
   s.agentState === 'idle' && s.agentSinceMs !== undefined && s.now - s.agentSinceMs >= SWITCH_IDLE_DWELL_MS
@@ -126,16 +151,14 @@ export function decideRotation(s: RotationSnapshot): RotationAction {
     return now - since > SESSION_WAIT_MS ? { kind: 'timeout', resumed: r.resumedAt !== undefined } : { kind: 'none' }
   }
   if (r.paused) return { kind: 'none' }
-  if (r.phase === 'waiting-idle') {
-    return r.target !== undefined && !s.pendingPool && !s.pendingUser ? { kind: 'requeue', target: r.target } : { kind: 'none' }
-  }
+  if (r.phase === 'waiting-idle') return decideWaitingIdle(s)
   if (r.phase !== 'idle' && r.phase !== 'preparing') return { kind: 'none' }
   if (s.pendingUser) return { kind: 'none' }
   // A failed switch off this account: no automatic attempt until its window
   // resets (the runtime clears the mark) or the user picks another account.
   if (r.suppressedFor !== undefined && r.suppressedFor === s.current) return r.phase === 'preparing' ? { kind: 'reset' } : { kind: 'none' }
   if (s.currentBlockedUntil !== undefined && s.currentBlockedUntil > now) {
-    const key = limitCycleKey(s.current, 'blocked', s.currentBlockedUntil)
+    const key = limitCycleKey(s.current, s.currentBlockedUntil)
     if (key !== r.lastRotationCycle) {
       // A notice already out may have left work half done; otherwise the
       // pane just runs on elsewhere until the user types.
@@ -159,12 +182,12 @@ export function decideRotation(s: RotationSnapshot): RotationAction {
  * decides the pane's own move. A cycle already moving keeps going; a
  * `preparing` one is replaced (its notice can no longer run).
  */
-export function decideHardLimit(s: RotationSnapshot, window: LimitWindow, untilMs: number): RotationAction {
+export function decideHardLimit(s: RotationSnapshot, untilMs: number): RotationAction {
   const { r } = s
   if (r.paused || s.pendingUser) return { kind: 'none' }
   if (r.phase !== 'idle' && r.phase !== 'preparing') return { kind: 'none' }
   if (r.suppressedFor !== undefined && r.suppressedFor === s.current) return { kind: 'none' }
-  const key = limitCycleKey(s.current, window, untilMs)
+  const key = limitCycleKey(s.current, untilMs)
   if (key === r.lastRotationCycle) return { kind: 'none' }
   const handoffs = r.phase === 'preparing' && r.noticeAt !== undefined ? noticeHandoffs(r) : 'none'
   return startCycle(s, 'hard-limit', key, handoffs)

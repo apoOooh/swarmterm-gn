@@ -7,7 +7,6 @@ import {
   RESET_GRACE_MS,
   UNKNOWN_RECHECK_MS,
   adoptWaits,
-  continuePrompt,
   decideOnDue,
   dueGate,
   isDue,
@@ -134,13 +133,6 @@ describe('waitEnd', () => {
   })
   it('re-checks on the interval without any time', () => {
     expect(waitEnd(pool(['a', 'b']), 'a', lookupOf({ a: full(), b: full() }), NOW)).toEqual({ resumeAt: NOW + UNKNOWN_RECHECK_MS, known: false })
-  })
-})
-
-describe('continuePrompt', () => {
-  it('names the handoff dir when there is one', () => {
-    expect(continuePrompt('C:/h')).toBe('The usage limit of this account has reset. Read the handoff files in `C:/h`, then continue.')
-    expect(continuePrompt(undefined)).toBe('The usage limit of this account has reset. Check the state of your last step first, then continue.')
   })
 })
 

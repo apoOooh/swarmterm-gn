@@ -89,6 +89,32 @@ unknown or invalid shape ends the recorded dialog, the screen veto for
 permission phrasing always applies, and unknown keys inside a choice entry
 are ignored rather than refused, so a newer hook cannot cost the pane its
 blocked signal.
+Account pool (SWA-111..116): a `StopFailure` body may carry `limit` — only
+the window enum (`five-hour` / `weekly`) and the reset numbers of the printed
+hint (hour, minute, optionally month and day), never the error text; it is
+emitted as `agent:limit` only for the pane's own matched Claude Code session.
+A main-session `PostToolUse` body may carry `tool_session` (agent id, session id and
+spawn id only). With an armed wrap-up notice for exactly that session
+and generation, `/hook` answers `{"wrapUp":{"dir"}}`: the second stdout
+channel of the CLI next to SWA-58's `{"voice":true}`. The CLI prints the
+fixed English notice as `additionalContext` with only the dir filled in, and
+only after `valid_wrap_up_dir` accepts it (`X:\` drive form, no UNC or
+`\\?\`/device prefix, no forward slash, no `..`, no double quote, backtick,
+control or Unicode format character, ending in `\handoffs\<this session>`);
+`pool_wrapup_arm` runs the same check on the dir it built and refuses to arm
+otherwise. The handoffs folder is built by Rust
+(`<local data>\handoffs\<session>`; the renderer never sends a path), is
+refused if it or a parent is a reparse point or has a `.git` ancestor, is
+checked canonically against the root, and folders older than 14 days are
+removed at start and on each arm (armed sessions and links are kept).
+`DisableAccountPool` (built into Corp) refuses arm and claim and makes
+`/hook` skip both the notice and the `agent:limit` event.
+Known limit: a process in the pane holds the bearer and can forge a
+`StopFailure` with a limit. That blocks the pane's account for the pool for
+at most 8 days (every pane on it moves or waits). The block is the user's
+to clear (`set_account_block` without a time; there is no Settings control
+for it yet). The pane process is not a trust boundary (same as the SWA-88
+edge above).
 Exception: a pane that survived in the terminal host from a build before
 per-pane secrets keeps its id as bearer until it is respawned (logged as
 `no session secret in meta`).

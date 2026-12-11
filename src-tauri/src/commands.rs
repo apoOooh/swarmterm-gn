@@ -1489,13 +1489,14 @@ pub async fn pool_wrapup_arm(
     cycle_key: String,
 ) -> Result<crate::pool_wrapup::ArmResult, String> {
     files_main_only(&window)?;
+    let state = app.state::<AppState>();
+    crate::pool_wrapup::pool_allowed(&state.admin_policy)?;
     if !crate::sessions::is_uuid(&session_id) {
         return Err("invalid session id".into());
     }
     if !crate::pool_wrapup::valid_cycle_key(&cycle_key) {
         return Err("invalid cycle key".into());
     }
-    let state = app.state::<AppState>();
     if !live_claude_generation(&state, &terminal_id, &spawn_id) {
         return Err("the pane no longer runs that Claude Code session".into());
     }
@@ -1515,6 +1516,9 @@ pub async fn pool_wrapup_arm(
     .await
     .map_err(|_| "Handoff folder setup interrupted")??;
     let dir = crate::files::path::display(&dir);
+    // Same check as the hook CLI before it prints: never arm a slot whose
+    // hook delivery would be dropped there.
+    crate::pool_wrapup::deliverable_dir(&dir, &session_id)?;
     // The pane may have respawned while the folder was prepared: a slot for
     // a dead generation could never be taken, so refuse instead.
     if !live_claude_generation(&state, &terminal_id, &spawn_id) {
@@ -1548,6 +1552,7 @@ pub async fn pool_wrapup_claim(
     cycle_key: String,
 ) -> Result<Option<String>, String> {
     files_main_only(&window)?;
+    crate::pool_wrapup::pool_allowed(&state.admin_policy)?;
     Ok(state
         .wrap_up
         .lock()

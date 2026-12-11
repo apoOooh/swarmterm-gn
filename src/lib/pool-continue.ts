@@ -8,12 +8,16 @@
 import type { PoolRotation } from '@/lib/pool-rotation'
 
 const MOVED = 'Swarmterm moved this session to another account because the previous one reached its usage limit.'
+const RESET = 'The usage limit of this account has reset.'
 const CUT_OFF = 'Your previous turn was cut off by the limit.'
 
-export function continuePromptFor(r: Pick<PoolRotation, 'trigger' | 'handoffs' | 'handoffDir'>): string | undefined {
+/** `after`: `moved` = the pool switched the pane (SWA-114); `reset` = the
+ *  pane waited and resumes on its own account (SWA-115). One builder, so both
+ *  paths agree on when to send nothing and on the handoff wording. */
+export function continuePromptFor(r: Pick<PoolRotation, 'trigger' | 'handoffs' | 'handoffDir'>, after: 'moved' | 'reset' = 'moved'): string | undefined {
   const hard = r.trigger === 'hard-limit'
   if (!hard && r.handoffs === 'not-needed') return undefined
-  const parts = [MOVED]
+  const parts = [after === 'moved' ? MOVED : RESET]
   if (hard) parts.push(CUT_OFF)
   parts.push(
     r.handoffs === 'written' && r.handoffDir
