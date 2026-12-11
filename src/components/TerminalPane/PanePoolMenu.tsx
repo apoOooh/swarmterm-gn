@@ -1,0 +1,90 @@
+import { Check } from 'lucide-react'
+import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
+import { accountLabel } from '@/lib/agent-accounts'
+import { accountUsageKey } from '@/lib/account-usage'
+import { MANAGED_LABEL } from '@/lib/policy'
+import { menuNextTarget, phaseChip, poolMenuModel, usageCompact, type PhaseChip } from '@/lib/pool-ui'
+import type { PoolRotation } from '@/lib/pool-rotation'
+import type { AccountPool } from '@/tauri/accounts'
+import { currentMemberLookup, useAccountPoolStore } from '@/store/account-pool-store'
+import { useAccountUsageStore } from '@/store/account-usage-store'
+import { useAgentAccountsStore } from '@/store/agent-accounts-store'
+import { usePendingSwitchStore } from '@/store/pending-switch-store'
+import { usePolicyStore } from '@/store/policy-store'
+import { usePoolRotationStore } from '@/store/pool-rotation-store'
+
+/**
+ * Pool part of the pane header (SWA-116). Reads the pool, the rotation entry
+ * the runtimes (SWA-113/114/115) keep, and the usage sample; never moves a
+ * phase itself — the menu only calls the rotation store's actions.
+ */
+export interface PanePoolView {
+  pool?: AccountPool
+  rotation?: PoolRotation
+  chip?: PhaseChip
+  /** `5h 72% · 7d 40%`, absent without a live sample. */
+  usage?: string
+}
+
+export function usePanePoolView(terminalId: string, poolId: string | undefined, agentId: string, accountId: string | undefined): PanePoolView {
+  const pool = useAccountPoolStore(s => (poolId === undefined ? undefined : s.pools.find(p => p.id === poolId)))
+  const rotation = usePoolRotationStore(s => s.byId[terminalId])
+  const sample = useAccountUsageStore(s => s.byAccount[accountUsageKey(agentId, accountId)])
+  const now = Date.now()
+  const pooled = pool !== undefined && agentId === 'claude-code'
+  return {
+    pool: pooled ? pool : undefined,
+    rotation: pooled ? rotation : undefined,
+    chip: pooled ? phaseChip(rotation, now) : undefined,
+    usage: agentId === 'claude-code' || agentId === 'codex' ? usageCompact(sample, now) : undefined
+  }
+}
+
+export const PHASE_TONE_CLASS: Record<PhaseChip['tone'], string> = {
+  // VS Code `editorWarning.foreground`, as the context chip uses.
+  amber: 'border-[#CCA700] text-[#CCA700]',
+  primary: 'border-primary text-primary',
+  muted: 'border-border text-muted-foreground'
+}
+
+interface PoolMenuItemsProps {
+  terminalId: string
+  accountId?: string
+  view: PanePoolView
+  onPoolChange?: (poolId?: string) => void
+}
+
+/** The "Pools" group of a Claude Code pane's account menu. */
+export function PoolMenuItems({ terminalId, accountId, view, onPoolChange }: PoolMenuItemsProps): React.ReactElement | null {
+  const pools = useAccountPoolStore(s => s.pools)
+  const accounts = useAgentAccountsStore(s => s.accounts)
+  const pending = usePendingSwitchStore(s => s.byId[terminalId])
+  const locked = usePolicyStore(s => s.policy.disableAccountPool)
+  const { pool, rotation } = view
+  if (pools.length === 0 && pool === undefined) return null
+  const next = pool && menuNextTarget(pool, accountId ?? null, rotation, currentMemberLookup(pool), Date.now())
+  const model = poolMenuModel(rotation, pending, locked, next !== undefined)
+  // A pooled pane whose runtime has not created the entry yet still gets
+  // "Leave pool"; the rotation items wait for the entry.
+  const leaveVisible = pool !== undefined
+  const rotationStore = usePoolRotationStore.getState()
+  const nextName = next === undefined ? undefined : accountLabel(next ?? undefined, accounts)
+  return <>
+    <DropdownMenuSeparator />
+    <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Pools{locked && ` — ${MANAGED_LABEL}`}</div>
+    {pools.map(p => <DropdownMenuItem key={p.id} disabled={!model.pick.enabled} onSelect={() => { if (p.id !== pool?.id) onPoolChange?.(p.id) }}>
+      <Check className={pool?.id === p.id ? 'h-3.5 w-3.5' : 'h-3.5 w-3.5 opacity-0'} />{p.name}
+    </DropdownMenuItem>)}
+    {leaveVisible && <DropdownMenuItem onSelect={() => onPoolChange?.(undefined)}>Leave pool</DropdownMenuItem>}
+    {model.switchNow.visible && <DropdownMenuItem disabled={!model.switchNow.enabled} onSelect={() => rotationStore.switchNow(terminalId)}>
+      {nextName ? `Switch now to ${nextName}` : 'Switch now'}
+    </DropdownMenuItem>}
+    {model.skip.visible && <DropdownMenuItem disabled={!model.skip.enabled} onSelect={() => rotationStore.skipTarget(terminalId, next)}>
+      {nextName ? `Skip ${nextName}` : 'Skip next account'}
+    </DropdownMenuItem>}
+    {model.pause.visible && <DropdownMenuItem onSelect={() => rotationStore.setPaused(terminalId, model.pause.mode === 'pause')}>
+      {model.pause.mode === 'pause' ? 'Pause rotation' : 'Resume rotation'}
+    </DropdownMenuItem>}
+    {model.cancelWait.visible && <DropdownMenuItem onSelect={() => rotationStore.cancelWait(terminalId)}>Cancel wait</DropdownMenuItem>}
+  </>
+}

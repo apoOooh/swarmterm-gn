@@ -40,6 +40,18 @@ describe('pool rotation store', () => {
     expect(s().get('t1')?.paused).toBe(true)
   })
 
+  it('skipTarget without a chosen target skips the member the menu named (SWA-116)', () => {
+    s().ensure('t2', 'p1', 'a', 1)
+    s().skipTarget('t2')
+    expect(s().get('t2')?.skipped).toEqual([])
+    s().skipTarget('t2', 'b')
+    s().skipTarget('t2', 'b')
+    expect(s().get('t2')?.skipped).toEqual(['b'])
+    s().patch('t2', { target: 'c' })
+    s().skipTarget('t2', 'b')
+    expect(s().get('t2')).toMatchObject({ skipped: ['b', 'c'], target: undefined })
+  })
+
   it('switchNow and cancelWait call registered handlers only', () => {
     s().switchNow('t1')
     const switchNow = vi.fn()

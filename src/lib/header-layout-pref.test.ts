@@ -42,6 +42,15 @@ describe('normalizeHeaderLayout', () => {
     expect(p.order).toHaveLength(DEFAULT_HEADER_LAYOUT.order.length)
   })
 
+  it('gives a saved order from before SWA-116 the usage item right after the account', () => {
+    const old = DEFAULT_HEADER_LAYOUT.order.filter(i => i !== 'usage')
+    const p = normalizeHeaderLayout({ order: [...old].reverse(), core: ['title'], overflow: ['ctx'], off: [] })
+    expect(p.order.indexOf('usage')).toBe(p.order.indexOf('account') + 1)
+    expect(headerItemVisibility(p, 'usage')).toBe('auto')
+    // An untouched old default still counts as the default order.
+    expect(normalizeHeaderLayout({ order: old, core: DEFAULT_HEADER_LAYOUT.core }).order).toEqual(DEFAULT_HEADER_LAYOUT.order)
+  })
+
   it('always keeps the title core', () => {
     expect(normalizeHeaderLayout({ order: [], core: [] }).core).toEqual(['title'])
   })

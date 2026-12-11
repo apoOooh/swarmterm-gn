@@ -27,6 +27,14 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   pool and pane. Pools and blocks live in `account-pools.json` beside the
   profiles, under the same lock: deleting a profile removes it from every
   pool. Usage outside Swarmterm (for example claude.ai) is not seen.
+- **Pool UI (SWA-116).** Picking a fixed account in a pooled pane's account
+  menu leaves the pool; moving to another member is "Switch now". "Skip"
+  passes over the next target this cycle, never the current account. The
+  first pool needs a one-time confirmation of the terms risk, stored locally
+  (`localStorage`). Notification switches for pool events are global
+  (Settings → Notifications). The Corp edition locks pools
+  (`DisableAccountPool` built in, `docs/editions.md`); while locked the pool
+  list reads as empty and the file stays untouched.
 
 ## 2026-12-10
 

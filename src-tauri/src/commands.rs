@@ -1405,19 +1405,28 @@ pub async fn delete_agent_account(
 pub async fn list_account_pools(
     window: tauri::WebviewWindow,
     app: AppHandle,
+    state: State<'_, AppState>,
 ) -> Result<crate::account_pools::PoolStore, String> {
     files_main_only(&window)?;
-    tauri::async_runtime::spawn_blocking(move || crate::account_pools::list(&app))
+    // SWA-116: a locked build lists no pools (empty, not an error, so the
+    // boot read and Settings simply show none).
+    let locked = state
+        .admin_policy
+        .is_locked(crate::policy::Lock::AccountPool);
+    let store = tauri::async_runtime::spawn_blocking(move || crate::account_pools::list(&app))
         .await
-        .map_err(|_| "Account pool listing interrupted")?
+        .map_err(|_| "Account pool listing interrupted")??;
+    Ok(crate::account_pools::visible(store, locked))
 }
 #[tauri::command]
 pub async fn save_account_pool(
     window: tauri::WebviewWindow,
     app: AppHandle,
+    state: State<'_, AppState>,
     pool: crate::account_pools::PoolInput,
 ) -> Result<crate::account_pools::AccountPool, String> {
     files_main_only(&window)?;
+    state.admin_policy.check(crate::policy::Lock::AccountPool)?;
     tauri::async_runtime::spawn_blocking(move || crate::account_pools::save(&app, pool))
         .await
         .map_err(|_| "Account pool save interrupted")?
@@ -1426,9 +1435,11 @@ pub async fn save_account_pool(
 pub async fn delete_account_pool(
     window: tauri::WebviewWindow,
     app: AppHandle,
+    state: State<'_, AppState>,
     id: String,
 ) -> Result<(), String> {
     files_main_only(&window)?;
+    state.admin_policy.check(crate::policy::Lock::AccountPool)?;
     tauri::async_runtime::spawn_blocking(move || crate::account_pools::delete(&app, &id))
         .await
         .map_err(|_| "Account pool deletion interrupted")?
@@ -1438,10 +1449,12 @@ pub async fn delete_account_pool(
 pub async fn set_account_block(
     window: tauri::WebviewWindow,
     app: AppHandle,
+    state: State<'_, AppState>,
     account_id: Option<String>,
     until: Option<u64>,
 ) -> Result<(), String> {
     files_main_only(&window)?;
+    state.admin_policy.check(crate::policy::Lock::AccountPool)?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::account_pools::set_block(&app, account_id.as_deref(), until)
     })

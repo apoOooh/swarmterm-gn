@@ -1,0 +1,95 @@
+import { describe, expect, it } from 'vitest'
+import type { AccountPool } from '@/tauri/accounts'
+import type { MemberInput } from './account-pool'
+import { initialRotation, type PoolRotation } from './pool-rotation'
+import { menuNextTarget, phaseChip, phaseLabel, poolAccountLabel, poolMenuModel, resumeTime, usageCompact } from './pool-ui'
+
+const NOW = new Date(2026, 11, 11, 10, 0).getTime()
+const rot = (patch: Partial<PoolRotation> = {}): PoolRotation => ({ ...initialRotation('p1', null, NOW), ...patch })
+
+describe('phase texts', () => {
+  it('labels every phase, none for idle', () => {
+    expect(phaseLabel('idle', undefined, NOW)).toBeUndefined()
+    expect(phaseLabel('preparing', undefined, NOW)).toBe('Preparing')
+    expect(phaseLabel('waiting-idle', undefined, NOW)).toBe('Waiting for idle')
+    expect(phaseLabel('switching', undefined, NOW)).toBe('Switching')
+    expect(phaseLabel('waiting-reset', undefined, NOW)).toBe('Waiting for reset')
+    expect(phaseLabel('waiting-reset', new Date(2026, 11, 11, 14, 5).getTime(), NOW)).toBe('Resumes 14:05')
+  })
+  it('adds the weekday for a reset on another day', () => {
+    expect(resumeTime(new Date(2026, 11, 14, 9, 0).getTime(), NOW)).toBe('Mon 09:00')
+  })
+  it('gives tones and shows Paused only between cycles', () => {
+    expect(phaseChip(undefined, NOW)).toBeUndefined()
+    expect(phaseChip(rot(), NOW)).toBeUndefined()
+    expect(phaseChip(rot({ paused: true }), NOW)?.label).toBe('Paused')
+    expect(phaseChip(rot({ phase: 'preparing' }), NOW)?.tone).toBe('amber')
+    expect(phaseChip(rot({ phase: 'waiting-idle', paused: true }), NOW)).toMatchObject({ label: 'Waiting for idle', tone: 'amber' })
+    expect(phaseChip(rot({ phase: 'switching' }), NOW)?.tone).toBe('primary')
+    expect(phaseChip(rot({ phase: 'waiting-reset', waitMode: 'notify' }), NOW)).toMatchObject({ tone: 'muted' })
+  })
+  it('joins pool and account', () => {
+    expect(poolAccountLabel('Work', 'Private')).toBe('Work › Private')
+    expect(poolAccountLabel(undefined, 'Private')).toBe('Private')
+  })
+})
+
+describe('usageCompact', () => {
+  it('shows live windows only', () => {
+    const later = NOW / 1000 + 3600
+    expect(usageCompact(undefined, NOW)).toBeUndefined()
+    expect(usageCompact({ fiveHour: { pct: 71.6, resetsAt: later }, sevenDay: { pct: 40, resetsAt: later }, at: NOW }, NOW)).toBe('5h 72% · 7d 40%')
+    expect(usageCompact({ fiveHour: { pct: 90, resetsAt: NOW / 1000 - 1 }, sevenDay: { pct: 40 }, at: NOW }, NOW)).toBe('7d 40%')
+    expect(usageCompact({ fiveHour: { pct: 90, resetsAt: NOW / 1000 - 1 }, at: NOW }, NOW)).toBeUndefined()
+  })
+})
+
+describe('menuNextTarget', () => {
+  const A = 'a', B = 'b'
+  const pool: AccountPool = { id: 'p1', name: 'Work', provider: 'claude-code', members: [null, A, B], threshold: 90, whenExhausted: 'resume' }
+  const free: MemberInput = { status: 'connected', usage: { fiveHour: { pct: 10 }, sevenDay: { pct: 10 }, at: NOW } }
+  const lookup = (): MemberInput => free
+  it('prefers the chosen target, else the next member not skipped', () => {
+    expect(menuNextTarget(pool, null, rot({ target: B }), lookup, NOW)).toBe(B)
+    expect(menuNextTarget(pool, null, rot(), lookup, NOW)).toBe(A)
+    expect(menuNextTarget(pool, null, rot({ skipped: [A] }), lookup, NOW)).toBe(B)
+    expect(menuNextTarget(pool, null, rot({ skipped: [A], leftAccounts: [B] }), lookup, NOW)).toBeUndefined()
+  })
+})
+
+describe('poolMenuModel', () => {
+  it('offers only pool picks to an unpooled pane', () => {
+    const m = poolMenuModel(undefined, undefined, false)
+    expect(m.pick).toEqual({ visible: true, enabled: true })
+    expect([m.leave, m.switchNow, m.skip, m.pause, m.cancelWait].some(a => a.visible)).toBe(false)
+  })
+  it('locks picks and rotation items but still lets the pane leave', () => {
+    const m = poolMenuModel(rot(), undefined, true)
+    expect(m.pick.enabled).toBe(false)
+    expect(m.leave).toEqual({ visible: true, enabled: true })
+    expect(m.switchNow.visible || m.skip.visible || m.pause.visible).toBe(false)
+  })
+  it('shows switch/skip before the switch, cancel wait while waiting', () => {
+    const idle = poolMenuModel(rot(), undefined, false)
+    expect(idle.switchNow).toEqual({ visible: true, enabled: true })
+    expect(idle.skip).toEqual({ visible: true, enabled: true })
+    expect(idle.pause.mode).toBe('pause')
+    expect(idle.cancelWait.visible).toBe(false)
+    const switching = poolMenuModel(rot({ phase: 'switching' }), { source: 'pool' }, false)
+    expect(switching.switchNow.visible || switching.skip.visible).toBe(false)
+    const waiting = poolMenuModel(rot({ phase: 'waiting-reset' }), undefined, false)
+    expect(waiting.cancelWait).toEqual({ visible: true, enabled: true })
+    expect(waiting.switchNow.visible).toBe(false)
+  })
+  it('hides switch now while paused and offers resume', () => {
+    const m = poolMenuModel(rot({ paused: true }), undefined, false)
+    expect(m.switchNow.visible).toBe(false)
+    expect(m.pause.mode).toBe('resume')
+    expect(m.skip.visible).toBe(true)
+  })
+  it('disables switch/skip without a next account or with a user pick queued', () => {
+    expect(poolMenuModel(rot(), undefined, false, false).switchNow.enabled).toBe(false)
+    const m = poolMenuModel(rot({ phase: 'waiting-idle' }), { source: 'user' }, false)
+    expect(m.switchNow.enabled || m.skip.enabled).toBe(false)
+  })
+})

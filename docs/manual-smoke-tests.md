@@ -721,6 +721,20 @@ area or a CSP violation in DevTools:
 - Remove a profile, then restore its saved workspace. Verify a warning appears and its pane starts a fresh conversation using Default. Configuration files and already running panes must remain intact.
 - Change a pane's account. Verify the agent restarts and no old conversation is resumed under the new profile.
 
+## Account pools (SWA-111)
+
+Use two dedicated test accounts; never real work accounts.
+
+- Settings > Accounts > **Create pool** on a fresh profile: the terms-risk confirmation appears once; after confirming, a second pool needs no confirmation (also after a restart).
+- Create a pool with Default and one profile, reorder with the arrows, set threshold 50 and **Notify me only**, save. The card shows both accounts with a dot each; a Codex profile is not offered in "Add account".
+- Put a Claude Code pane on an account outside the pool into it from the account menu: it switches to the pool's first free account; the label reads `Pool › Account`. **Leave pool** keeps the account; picking a fixed account leaves the pool.
+- With usage above the threshold on the current account: the header shows Preparing, the agent gets the wrap-up notice once, then Waiting for idle and Switching; the conversation continues on the next account with one continue prompt. The bell and a notification report the switch.
+- **Skip** names the next account and passes it over; **Pause rotation** shows Paused and stops a new cycle; **Resume rotation** brings it back.
+- With every account at its limit: the header shows "Resumes HH:MM"; **Cancel wait** ends it. With "Wait for the reset and continue", sleep the PC past that time: the pane continues without asking.
+- Settings > Notifications > Account pool: switching a switch off silences chime and system notification for that event; the notification center still lists it.
+- The **Subscription usage** header item shows `5h … · 7d …` for Claude Code and Codex panes with a sample; it can be hidden in the header layout.
+- Set `HKCU\Software\Policies\SwarmtermGN\DisableAccountPool` = 1 and restart: no pools are listed, Create/Edit/Delete and the pool menu items are greyed out, `account-pools.json` is unchanged; removing the value brings the pools back. Corp build: same without any registry value.
+
 ## Account and agent handoff (SWA-22)
 
 - Open a Claude pane's Handoff brief, click **Hand off…**, pick a Codex

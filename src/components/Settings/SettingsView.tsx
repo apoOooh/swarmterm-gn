@@ -119,7 +119,7 @@ export function SettingsView({ onClose, initialCategory }: SettingsViewProps): R
           <div className="flex-1 overflow-y-auto">
             <div className="mx-auto max-w-3xl px-8 py-8">
               <AdminPolicySection />
-              {activeCategory === 'accounts' && <AccountsPanel onLogin={onClose} />}
+              {activeCategory === 'accounts' && <AccountsPanel onLogin={onClose} onShowNotifications={() => setActiveCategory('notifications')} />}
               {activeCategory === 'appearance' && <AppearancePanel />}
               {activeCategory === 'setup' && <SetupPanel />}
               {activeCategory === 'terminal' && <TerminalPanel />}

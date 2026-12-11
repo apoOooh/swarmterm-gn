@@ -26,6 +26,8 @@ export interface AdminPolicy {
   disableHangDumps: boolean
   /** SWA-98: no team package fetch or install script run. */
   disableTeamPackage: boolean
+  /** SWA-116: no account pools (Corp built-in). */
+  disableAccountPool: boolean
   /** Set = the environment filter is forced on with at least this mode. */
   envPolicy: EnvPolicyMode | null
   envAllow: string[]
@@ -55,6 +57,7 @@ export const UNMANAGED_POLICY: AdminPolicy = {
   disablePromptResubmitSend: false,
   disableHangDumps: false,
   disableTeamPackage: false,
+  disableAccountPool: false,
   envPolicy: null,
   envAllow: [],
   locked: false,
@@ -76,7 +79,8 @@ const FLAGS = [
   'disablePromptResubmit',
   'disablePromptResubmitSend',
   'disableHangDumps',
-  'disableTeamPackage'
+  'disableTeamPackage',
+  'disableAccountPool'
 ] as const
 
 /** Field-wise validation of the IPC answer: only a literal `true` locks. A
@@ -108,6 +112,7 @@ export const POLICY_DESCRIPTIONS: Record<string, string> = {
   DisablePreviewBrowser: 'The web preview is off',
   DisableHangDumps: 'Hang dumps are blocked',
   DisableTeamPackage: 'The team package is blocked',
+  DisableAccountPool: 'Account pools are blocked',
   EnvPolicy: 'The environment filter is forced on',
   EnvAllow: 'Extra environment names are allowed by the administrator'
 }

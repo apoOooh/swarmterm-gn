@@ -455,7 +455,18 @@ export function TerminalPane({
       <PaneHeader
         agentId={resolvedAgentId}
         accountId={leaf.accountId}
-        onAccountChange={accountId => requestAccountSwitch(terminalId, accountId)}
+        onAccountChange={accountId => {
+          // A fixed account leaves the pool (user decision 2026-12-11);
+          // moving inside the pool is the menu's "Switch now".
+          if (leaf.poolId !== undefined) useAppStore.getState().setPanePool(leafId, undefined)
+          requestAccountSwitch(terminalId, accountId)
+        }}
+        terminalId={terminalId}
+        poolId={leaf.poolId}
+        onPoolChange={poolId => {
+          const joined = useAppStore.getState().setPanePool(leafId, poolId)
+          if (joined.joined && joined.switchTo) requestAccountSwitch(terminalId, joined.switchTo.accountId)
+        }}
         pendingSwitch={pendingSwitchView}
         onCancelSwitch={() => cancelAccountSwitch(terminalId)}
         onSwitchNow={switchHoldNow === 'subagents' || switchHoldNow === 'draft' || switchHoldNow === 'typing' ? () => switchNowForced(terminalId) : undefined}

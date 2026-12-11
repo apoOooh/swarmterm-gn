@@ -388,7 +388,7 @@ locked controls. Details: [admin-policy.md](admin-policy.md).
 The Swarmterm GN Corp build (Cargo feature `corp`, own identifier
 `com.apooooh.swarmterm.gn.corp`) compiles the locks `DisableBypassModes`,
 `DisableWarRoomExecute`, `DisableCompanion`, `DisableModelDownload`,
-`DisableHangDumps`, `DisableTeamPackage` and `EnvPolicy=default` into the binary (`policy::Edition::locks`). They are
+`DisableHangDumps`, `DisableTeamPackage`, `DisableAccountPool` and `EnvPolicy=default` into the binary (`policy::Edition::locks`). They are
 combined with the registry policy, which can add locks but not lift these. The
 buzzkey download/installer and the speech-model download are compiled out, not
 only locked; the release workflow fails if their endpoints appear in the Corp

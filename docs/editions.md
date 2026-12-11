@@ -53,6 +53,7 @@ Legend:
 | Web preview (embedded browser) | Policy-lockable (`DisablePreviewBrowser`) | Policy-lockable (`DisablePreviewBrowser`) |
 | Hang dumps (opt-in minidump when the window stops responding) | Off by default, user can turn on; lockable (`DisableHangDumps`) | **Locked (built in)**. The always-on stall log (time and duration, no content) still works. |
 | Team package (fetch a team's rules, skills and command guards and run its install script) | Off until you set a source; policy-lockable (`DisableTeamPackage`) | **Locked (built in)**, section hidden (decision 2026-11-15) |
+| Account pools (a pane rotates through several Claude Code subscriptions) | Opt-in, terms-risk confirmation before the first pool; policy-lockable (`DisableAccountPool`) | **Locked (built in)** (decision 2026-12-11): rotating through several subscriptions may breach the provider's usage policy |
 | Local MCP server (`127.0.0.1`, per-pane token) | Policy-lockable (`DisableMcp`) | Policy-lockable (`DisableMcp`) |
 | Terminals, workspaces, Git panel, files and editor, notifications, War Room probes, status line, built-in speech with local models, spoken announcements, terminal host, process priority | Same | Same |
 | Telemetry, self-update | None | None |

@@ -10,6 +10,7 @@ import {
 } from './app-store'
 import { collectLeaves, findLeaf, updateLeaf, type SplitNode } from '@/lib/layout-tree'
 import { useAgentAccountsStore } from './agent-accounts-store'
+import { useAccountPoolStore } from './account-pool-store'
 import { toSaved } from '@/lib/saved-workspaces'
 
 function freshStore(): StoreApi<AppStore> {
@@ -686,6 +687,49 @@ describe('setPaneAgent', () => {
     store.getState().setPaneAgent(leafId, 'codex')
     const leaf = collectLeaves(activeWorkspace(store).layout).find((l) => l.id === leafId)
     expect(leaf).toMatchObject({ agentId: 'codex', accountId: undefined, poolId: undefined })
+  })
+})
+
+describe('setPanePool (SWA-116)', () => {
+  const B = '22222222-2222-4222-8222-222222222222'
+  const pool = (members: (string | null)[]) => ({ id: 'p1', name: 'Work', provider: 'claude-code' as const, members, threshold: 90, whenExhausted: 'resume' as const })
+  beforeEach(() => useAgentAccountsStore.setState({ accounts: [{ id: B, agentId: 'claude-code', name: 'B', configDir: 'C:/b' }] }))
+  afterEach(() => {
+    useAgentAccountsStore.setState({ accounts: [] })
+    useAccountPoolStore.setState({ pools: [] })
+  })
+  const claudePane = () => {
+    const store = storeWithWorkspace()
+    const leafId = activeWorkspace(store).focusedLeafId
+    store.getState().setPaneAgent(leafId, 'claude-code')
+    return { store, leafId, leaf: () => collectLeaves(activeWorkspace(store).layout).find((l) => l.id === leafId) }
+  }
+
+  it('only sets the pool when the current account is a member', () => {
+    useAccountPoolStore.setState({ pools: [pool([B, null])] })
+    const { store, leafId, leaf } = claudePane()
+    expect(store.getState().setPanePool(leafId, 'p1')).toEqual({ joined: true })
+    expect(leaf()).toMatchObject({ poolId: 'p1', accountId: undefined })
+  })
+
+  it('names the start account when the current one is outside the pool', () => {
+    useAccountPoolStore.setState({ pools: [pool([B])] })
+    const { store, leafId, leaf } = claudePane()
+    expect(store.getState().setPanePool(leafId, 'p1')).toEqual({ joined: true, switchTo: { accountId: B } })
+    // The account itself only changes through the queued switch.
+    expect(leaf()).toMatchObject({ poolId: 'p1', accountId: undefined })
+  })
+
+  it('leaves the pool, refuses unknown pools and other agents', () => {
+    useAccountPoolStore.setState({ pools: [pool([null])] })
+    const { store, leafId, leaf } = claudePane()
+    store.getState().setPanePool(leafId, 'p1')
+    expect(store.getState().setPanePool(leafId, undefined)).toEqual({ joined: true })
+    expect(leaf()?.poolId).toBeUndefined()
+    expect(store.getState().setPanePool(leafId, 'gone')).toEqual({ joined: false })
+    store.getState().setPaneAgent(leafId, 'codex')
+    expect(store.getState().setPanePool(leafId, 'p1')).toEqual({ joined: false })
+    expect(leaf()?.poolId).toBeUndefined()
   })
 })
 
