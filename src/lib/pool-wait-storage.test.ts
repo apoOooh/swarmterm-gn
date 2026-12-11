@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { POOL_WAITS_STORAGE_KEY, POOL_WAIT_MAX_AGE_MS, deletePoolWait, readPoolWaits, savePoolWait, type PoolWaitEntry, type PoolWaitStorage } from './pool-wait-storage'
+import { POOL_WAITS_STORAGE_KEY, POOL_WAIT_MAX_AGE_MS, deletePoolWait, readPoolWaits, savePoolWait, validHandoffDir, type PoolWaitEntry, type PoolWaitStorage } from './pool-wait-storage'
 
 const NOW = 1_800_000_000_000
 
@@ -16,10 +16,11 @@ const entry = (sessionId: string, extra: Partial<PoolWaitEntry> = {}): PoolWaitE
 describe('pool wait storage', () => {
   it('round-trips entries keyed by session', () => {
     const s = fakeStorage()
-    savePoolWait(s, entry('s1', { handoffDir: 'C:\\h\\handoffs\\s1' }), NOW)
+    const s1 = '11111111-1111-4111-8111-111111111111'
+    savePoolWait(s, entry(s1, { handoffDir: `C:\\h\\handoffs\\${s1}` }), NOW)
     savePoolWait(s, entry('s2', { fromAccount: null, mode: 'notify', hardLimit: false }), NOW)
-    expect(readPoolWaits(s, NOW)).toEqual({ s1: entry('s1', { handoffDir: 'C:\\h\\handoffs\\s1' }), s2: entry('s2', { fromAccount: null, mode: 'notify', hardLimit: false }) })
-    deletePoolWait(s, 's1', NOW)
+    expect(readPoolWaits(s, NOW)).toEqual({ [s1]: entry(s1, { handoffDir: `C:\\h\\handoffs\\${s1}` }), s2: entry('s2', { fromAccount: null, mode: 'notify', hardLimit: false }) })
+    deletePoolWait(s, s1, NOW)
     expect(Object.keys(readPoolWaits(s, NOW))).toEqual(['s2'])
   })
 
@@ -64,6 +65,48 @@ describe('pool wait storage', () => {
       expect(e).toBeDefined()
       expect(e.handoffDir).toBeUndefined()
     }
+  })
+
+  it('mirrors the Rust valid_wrap_up_dir rule (hook/mod.rs)', () => {
+    const sid = '11111111-2222-4333-8444-555555555555'
+    const other = '22222222-2222-4333-8444-555555555555'
+    const good = `C:\\Users\\x\\AppData\\Local\\app\\handoffs\\${sid}`
+    expect(validHandoffDir(good, sid)).toBe(true)
+    // Same cases as the Rust test `pool_wrapup_dir_validation`.
+    for (const bad of [
+      `\\\\server\\share\\handoffs\\${sid}`,
+      `\\\\?\\UNC\\server\\share\\handoffs\\${sid}`,
+      `handoffs\\${sid}`,
+      `C:\\data\\..\\x\\handoffs\\${sid}`,
+      `C:\\data\\handoffs\\${other}`,
+      `C:\\data\\other\\${sid}`,
+      `C:\\da\`ta\\handoffs\\${sid}`,
+      `C:\\da"ta\\handoffs\\${sid}`,
+      `C:/data/handoffs/${sid}`,
+      `C:\\data/x\\handoffs\\${sid}`,
+      `\\\\?\\C:\\data\\handoffs\\${sid}`,
+      `\\\\.\\C:\\data\\handoffs\\${sid}`,
+      `C:data\\handoffs\\${sid}`,
+      `C:\\data\\..\\handoffs\\${sid}`,
+      `C:\\da\u202Eta\\handoffs\\${sid}`,
+      `C:\\da\u200Bta\\handoffs\\${sid}`,
+      `C:\\da\uFEFFta\\handoffs\\${sid}`,
+      `C:\\da\u2028ta\\handoffs\\${sid}`,
+      `C:\\da\u2029ta\\handoffs\\${sid}`,
+      `C:\\da\u0085ta\\handoffs\\${sid}`,
+      `C:\\da\nta\\handoffs\\${sid}`,
+      `C:\\da\u{E0041}ta\\handoffs\\${sid}`,
+      `C:\\data\\handoffs\\${sid}\\`,
+      ` C:\\data\\handoffs\\${sid}`,
+      `C:\\${'x'.repeat(1024)}\\handoffs\\${sid}`
+    ]) {
+      expect(validHandoffDir(bad, sid), JSON.stringify(bad)).toBe(false)
+    }
+    // The session id itself must be a UUID, as in Rust.
+    expect(validHandoffDir('C:\\data\\handoffs\\not-a-uuid', 'not-a-uuid')).toBe(false)
+    // A quote in a user name and non-ASCII letters are fine.
+    expect(validHandoffDir(`C:\\Users\\O'Neil\\AppData\\Local\\app\\handoffs\\${sid}`, sid)).toBe(true)
+    expect(validHandoffDir(`D:\\Daten\\Übergabe Ä ö\\handoffs\\${sid}`, sid)).toBe(true)
   })
 
   it('ignores a failing setItem', () => {

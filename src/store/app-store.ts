@@ -39,6 +39,7 @@ import { sanitizePaneIdentity, type PaneIdentity } from '@/lib/pane-identity'
 import { splitPaneAccount, type AccountSelection } from '@/lib/agent-accounts'
 import { pickPoolStart, useAccountPoolStore } from '@/store/account-pool-store'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
+import { usePendingSwitchStore } from '@/store/pending-switch-store'
 
 /** A workspace: a named binary split-tree of terminal panes. */
 export interface Workspace {
@@ -786,6 +787,11 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
       }
     }
     if (leaf.poolId === poolId) return result
+    // A queued POOL move belongs to the pool the pane is leaving: drop it now,
+    // not at the next wrap-up tick, or the runner could still apply it in
+    // between. A user's own pick stays (theirs always wins).
+    const pending = usePendingSwitchStore.getState()
+    if (leaf.poolId !== undefined && pending.byId[leaf.terminalId]?.source === 'pool') pending.drop(leaf.terminalId)
     set(s => ({
       workspaces: s.workspaces.map(w =>
         findLeaf(w.layout, leafId) ? { ...w, layout: updateLeaf(w.layout, leafId, { poolId }) } : w)

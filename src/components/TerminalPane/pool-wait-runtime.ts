@@ -320,9 +320,10 @@ export function startPoolWaitRuntime(): () => void {
       store.getState().reset(terminalId)
       // The block or full window that started the wait is still there: without
       // this the next tick would start the same wait again (and say "used up"
-      // twice). SWA-114's upkeep lifts it once the account is free again or
-      // the pane runs elsewhere.
-      store.getState().patch(terminalId, { suppressedFor: accountOf(findPane(terminalId), r) })
+      // twice). SWA-114's upkeep lifts it once the account is free again, the
+      // pane runs elsewhere, or this wait's reset time passed with no live
+      // block (an account without usage samples never reads free).
+      store.getState().patch(terminalId, { suppressedFor: accountOf(findPane(terminalId), r), suppressedUntil: r.resumeAt })
     }
   })
 

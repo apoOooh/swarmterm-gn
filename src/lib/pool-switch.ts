@@ -120,7 +120,33 @@ function decideWaitingIdle(s: RotationSnapshot): RotationAction {
   if (r.target !== undefined && !r.skipped.includes(r.target)) return stale ? { kind: 'queue', target: r.target, patch: {}, dropPending: true } : { kind: 'requeue', target: r.target }
   const drop = stale ? { dropPending: true } : {}
   if (s.next.account !== undefined) return { kind: 'queue', target: s.next.account, patch: { target: s.next.account }, ...drop }
-  return { kind: 'wait-reset', patch: { target: undefined, waitingSince: s.now, waitMode: s.whenExhausted }, ...drop }
+  return { kind: 'wait-reset', patch: waitAfresh(s), ...drop }
+}
+
+/**
+ * A wait (re-)entered from `waiting-idle`: that phase may have come out of an
+ * earlier wait (SWA-115 sets a target when due) and still carry its
+ * `resumeAt`, which is past by now — SWA-115 would call the new wait due at
+ * once. Clearing it makes SWA-115 compute it again from the members.
+ */
+const waitAfresh = (s: Pick<RotationSnapshot, 'now' | 'whenExhausted'>): Partial<PoolRotation> => ({
+  target: undefined,
+  resumeAt: undefined,
+  waitingSince: s.now,
+  waitMode: s.whenExhausted
+})
+
+/**
+ * The runner dropped a pool switch as `target-unavailable` because the user
+ * skipped that target while it was queued ("Skip" in the pane menu). That is
+ * the user's choice, not a failed target: re-pick like `waiting-idle` does
+ * after a Skip, without spending `repicked` (the one re-pick after a target
+ * that really turned unavailable), so a free member is still reached.
+ */
+export function afterSkippedTarget(s: RotationSnapshot): RotationAction {
+  if (s.r.paused) return { kind: 'none' }
+  // The runner already took the queued switch off the queue.
+  return decideWaitingIdle({ ...s, pendingPool: false, pendingPoolTo: undefined })
 }
 
 const settledIdle = (s: RotationSnapshot): boolean =>
@@ -213,7 +239,7 @@ export function afterTargetUnavailable(s: Pick<RotationSnapshot, 'r' | 'now' | '
   if (!r.repicked && s.next.account !== undefined && s.next.account !== failed) {
     return { kind: 'queue', target: s.next.account, patch: { target: s.next.account, repicked: true } }
   }
-  return { kind: 'wait-reset', patch: { target: undefined, waitingSince: s.now, waitMode: s.whenExhausted } }
+  return { kind: 'wait-reset', patch: waitAfresh(s) }
 }
 
 /** Has the resumed session of a `switching` pane reported in? Only a hook
@@ -222,6 +248,23 @@ export function afterTargetUnavailable(s: Pick<RotationSnapshot, 'r' | 'now' | '
 export function sessionResumed(r: PoolRotation | undefined, generation: number | undefined): boolean {
   if (r === undefined || r.phase !== 'switching' || r.resumedAt !== undefined || generation === undefined) return false
   return r.fromGeneration === undefined || generation > r.fromGeneration
+}
+
+/**
+ * Does the pane's suppression end? The old lifts stay: the pane runs on
+ * another account, or the suppressed one reads `available` again. A
+ * suppression from "Cancel wait" also carries the wait's reset time: an
+ * account without usage samples stays `unknown` forever, so once that time
+ * passed and no block on it is live, it lifts too.
+ */
+export function suppressionLifts(
+  r: Pick<PoolRotation, 'suppressedFor' | 'suppressedUntil'>,
+  c: { current: MemberId; state: MemberState | undefined; blockedUntil: number | undefined; now: number }
+): boolean {
+  if (r.suppressedFor === undefined) return false
+  if (r.suppressedFor !== c.current || c.state === 'available') return true
+  const blockLive = c.blockedUntil !== undefined && c.blockedUntil > c.now
+  return r.suppressedUntil !== undefined && c.now >= r.suppressedUntil && !blockLive
 }
 
 /** Members to forget from `leftAccounts`: back to `available` means their
