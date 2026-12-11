@@ -4,9 +4,16 @@ export interface NotificationPrefs {
   system: boolean
   /** Keyed by workspace template id (claude-code/codex/opencode). Missing key = enabled. */
   perAgent: Record<string, boolean>
+  /** SWA-111: chime/system notification per pool event; the center always records. */
+  pool: PoolNotificationPrefs
 }
 
-export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = { sound: true, system: true, perAgent: {} }
+export type PoolNotificationEvent = 'switched' | 'exhausted' | 'resumed'
+export type PoolNotificationPrefs = Record<PoolNotificationEvent, boolean>
+
+const DEFAULT_POOL_PREFS: PoolNotificationPrefs = { switched: true, exhausted: true, resumed: true }
+
+export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = { sound: true, system: true, perAgent: {}, pool: DEFAULT_POOL_PREFS }
 
 /** localStorage key the notification preference is persisted under. */
 export const NOTIFICATION_PREF_STORAGE_KEY = 'cc-notification-prefs'
@@ -20,6 +27,10 @@ export interface NotificationPrefStorage {
 /** Missing key reads as enabled so a future agent id needs no migration. */
 export function agentNotificationsEnabled(prefs: NotificationPrefs, agentId: string): boolean {
   return prefs.perAgent[agentId] !== false
+}
+
+export function poolNotificationEnabled(prefs: NotificationPrefs, event: PoolNotificationEvent): boolean {
+  return prefs.pool[event]
 }
 
 /** Per-field tolerant parse: any invalid field falls back alone, never the whole blob. */
@@ -40,10 +51,16 @@ export function readStoredNotificationPrefs(storage: NotificationPrefStorage): N
       if (typeof v === 'boolean') perAgent[k] = v
     }
   }
+  const pool = { ...DEFAULT_POOL_PREFS }
+  if (typeof obj.pool === 'object' && obj.pool !== null) {
+    const raw = obj.pool as Record<string, unknown>
+    for (const k of Object.keys(pool) as PoolNotificationEvent[]) if (typeof raw[k] === 'boolean') pool[k] = raw[k] as boolean
+  }
   return {
     sound: typeof obj.sound === 'boolean' ? obj.sound : true,
     system: typeof obj.system === 'boolean' ? obj.system : true,
-    perAgent
+    perAgent,
+    pool
   }
 }
 

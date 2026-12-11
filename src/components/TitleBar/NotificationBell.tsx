@@ -1,5 +1,5 @@
 import { useState, type ReactElement } from 'react'
-import { AlertCircle, ArrowRightLeft, Bell, CalendarClock, CheckCircle2, CircleSlash, Hourglass, Mic, MessageSquareText, Power, TerminalSquare, XCircle } from 'lucide-react'
+import { AlertCircle, ArrowRightLeft, Bell, CalendarClock, Users, CheckCircle2, CircleSlash, Hourglass, Mic, MessageSquareText, Power, TerminalSquare, XCircle } from 'lucide-react'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { unreadCount, type CenterEntry, type CenterKind } from '@/lib/notification-center'
 import { formatStateAge } from '@/lib/state-age'
@@ -21,7 +21,8 @@ const KIND_ICON: Record<CenterKind, { icon: typeof Bell; className: string }> = 
   dictation: { icon: Mic, className: 'text-[#E5C07B]' },
   backend: { icon: AlertCircle, className: 'text-[#F14C4C]' },
   error: { icon: XCircle, className: 'text-[#F14C4C]' },
-  interrupted: { icon: CircleSlash, className: 'text-muted-foreground' }
+  interrupted: { icon: CircleSlash, className: 'text-muted-foreground' },
+  pool: { icon: Users, className: 'text-[#3794FF]' }
 }
 
 /**

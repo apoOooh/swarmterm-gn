@@ -1,0 +1,54 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { usePoolRotationStore } from './pool-rotation-store'
+
+const s = () => usePoolRotationStore.getState()
+
+describe('pool rotation store', () => {
+  beforeEach(() => usePoolRotationStore.setState({ byId: {}, handlers: {} }))
+
+  it('ensure creates once per pool and replaces on a pool change', () => {
+    const a = s().ensure('t1', 'p1', 'a', 1)
+    expect(s().ensure('t1', 'p1', 'b', 2)).toBe(a)
+    expect(s().ensure('t1', 'p2', 'b', 3)).toMatchObject({ poolId: 'p2', fromAccount: 'b' })
+  })
+
+  it('setPhase is guarded', () => {
+    s().ensure('t1', 'p1', 'a', 1)
+    expect(s().setPhase('t1', 'switching')).toBe(false)
+    expect(s().setPhase('t1', 'preparing', { cycleKey: 'k' }, 5)).toBe(true)
+    expect(s().get('t1')).toMatchObject({ phase: 'preparing', phaseAt: 5, cycleKey: 'k' })
+    expect(s().setPhase('nope', 'preparing')).toBe(false)
+  })
+
+  it('reset and drop', () => {
+    s().ensure('t1', 'p1', 'a', 1)
+    s().setPhase('t1', 'preparing', { lastNoticeCycle: 'c', handoffDir: 'd' })
+    s().reset('t1', 'b', 9)
+    expect(s().get('t1')).toMatchObject({ phase: 'idle', fromAccount: 'b', lastNoticeCycle: 'c' })
+    expect(s().get('t1')?.handoffDir).toBeUndefined()
+    s().drop('t1')
+    expect(s().get('t1')).toBeUndefined()
+  })
+
+  it('skipTarget moves the target into skipped; pause toggles', () => {
+    s().ensure('t1', 'p1', 'a', 1)
+    s().patch('t1', { target: null })
+    s().skipTarget('t1')
+    expect(s().get('t1')).toMatchObject({ skipped: [null] })
+    expect(s().get('t1')?.target).toBeUndefined()
+    s().setPaused('t1', true)
+    expect(s().get('t1')?.paused).toBe(true)
+  })
+
+  it('switchNow and cancelWait call registered handlers only', () => {
+    s().switchNow('t1')
+    const switchNow = vi.fn()
+    const cancelWait = vi.fn()
+    s().setHandlers({ switchNow })
+    s().setHandlers({ cancelWait })
+    s().switchNow('t1')
+    s().cancelWait('t1')
+    expect(switchNow).toHaveBeenCalledWith('t1')
+    expect(cancelWait).toHaveBeenCalledWith('t1')
+  })
+})

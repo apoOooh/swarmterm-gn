@@ -1,0 +1,116 @@
+/**
+ * Account pool rotation (SWA-111): the per-pane state machine shared by the
+ * wrap-up notice (SWA-113), the switch (SWA-114), the reset wait (SWA-115)
+ * and the pane UI (SWA-116). Pure: the store holds one `PoolRotation` per
+ * terminal id, the runtimes feed it events.
+ *
+ *   idle ──► preparing ──► waiting-idle ──► switching ──► idle
+ *     │          │              │               │
+ *     └──────────┴──────────────┴───────────────┴──► waiting-reset ──► idle | waiting-idle
+ *
+ * `preparing` = wrap-up notice armed or sent, the agent is finishing up.
+ * `waiting-idle` = a pool switch is queued on the SWA-110 path.
+ * `switching` = the switch applied, waiting for the resumed session's hook
+ * before the one continue prompt. `waiting-reset` = no member is free; the
+ * pane waits for `resumeAt`. Any phase may fall back to `idle` (cancel,
+ * failure, pause, pane left the pool).
+ */
+
+export type RotationPhase = 'idle' | 'preparing' | 'waiting-idle' | 'switching' | 'waiting-reset'
+
+/** Why the current cycle started. `blocked` = another pane hit the hard
+ *  limit of this pane's account (the block shows in `memberAvailability`). */
+export type RotationTrigger = 'threshold' | 'hard-limit' | 'blocked' | 'manual'
+
+/** Account ids as in the pool: `null` = the default profile. */
+export type MemberId = string | null
+
+export interface PoolRotation {
+  poolId: string
+  phase: RotationPhase
+  /** Date.now() of the last phase change. */
+  phaseAt: number
+  /** Account the cycle started on. */
+  fromAccount: MemberId
+  sessionId?: string
+  spawnId?: string
+  trigger?: RotationTrigger
+  /** `${account ?? ''}|${window}|${resetsAt ?? 'none'}`: one notice and one
+   *  rotation per cycle. */
+  cycleKey?: string
+  /** Survives `reset`, so a cycle never gets a second notice. */
+  lastNoticeCycle?: string
+  noticeAt?: number
+  noticeVia?: 'hook' | 'prompt'
+  /** Built by Rust (`pool_wrapup_arm`), never by the renderer. */
+  handoffDir?: string
+  handoffs?: 'written' | 'none' | 'not-needed'
+  /** Next member chosen for this cycle. */
+  target?: MemberId
+  /** pty generation before the switch; the resumed session must be newer. */
+  fromGeneration?: number
+  switchedAt?: number
+  /** Accounts this pane left in earlier cycles, skipped until their reset
+   *  (no ping-pong). Survives `reset`. */
+  leftAccounts: MemberId[]
+  /** After a failed switch: no new automatic attempt for this account until
+   *  its window resets or the user picks. Survives `reset`. */
+  suppressedFor?: MemberId
+  /** SWA-115: epoch ms the wait ends (earliest reset + grace). */
+  resumeAt?: number
+  waitingSince?: number
+  waitMode?: 'resume' | 'notify'
+  lastError?: string
+  /** SWA-116: user paused rotation for this pane. Survives `reset`. */
+  paused: boolean
+  /** SWA-116: members skipped for this cycle only ("Skip this account"). */
+  skipped: MemberId[]
+}
+
+/** Allowed phase moves. `idle` is always reachable (cancel/failure). */
+const NEXT: Record<RotationPhase, readonly RotationPhase[]> = {
+  idle: ['preparing', 'waiting-idle', 'waiting-reset'],
+  preparing: ['waiting-idle', 'waiting-reset', 'idle'],
+  'waiting-idle': ['switching', 'waiting-reset', 'idle'],
+  switching: ['idle', 'waiting-reset'],
+  'waiting-reset': ['waiting-idle', 'idle']
+}
+
+export function canTransition(from: RotationPhase, to: RotationPhase): boolean {
+  return from === to ? false : NEXT[from].includes(to)
+}
+
+export function initialRotation(poolId: string, fromAccount: MemberId, now: number): PoolRotation {
+  return { poolId, phase: 'idle', phaseAt: now, fromAccount, leftAccounts: [], paused: false, skipped: [] }
+}
+
+/** Back to idle after a cycle ends: keeps what must outlive a cycle
+ *  (pause, notice cycle, ping-pong memory, suppression), drops the rest. */
+export function resetRotation(r: PoolRotation, now: number, fromAccount: MemberId = r.fromAccount): PoolRotation {
+  return {
+    ...initialRotation(r.poolId, fromAccount, now),
+    paused: r.paused,
+    lastNoticeCycle: r.lastNoticeCycle,
+    leftAccounts: r.leftAccounts,
+    suppressedFor: r.suppressedFor,
+    sessionId: r.sessionId,
+    spawnId: r.spawnId
+  }
+}
+
+/** Moves the phase if allowed; otherwise returns the state unchanged (the
+ *  caller compares by identity). */
+export function withPhase(r: PoolRotation, to: RotationPhase, now: number, patch: Partial<PoolRotation> = {}): PoolRotation {
+  if (!canTransition(r.phase, to)) return r
+  return { ...r, ...patch, phase: to, phaseAt: now }
+}
+
+export function cycleKeyFor(account: MemberId, window: string, resetsAt: number | undefined): string {
+  return `${account ?? ''}|${window}|${resetsAt ?? 'none'}`
+}
+
+/** Members a lookup should hide this cycle, so `nextPoolAccount` passes them by. */
+export function isSkipped(r: Pick<PoolRotation, 'skipped' | 'leftAccounts'> | undefined, member: MemberId): boolean {
+  if (r === undefined) return false
+  return r.skipped.includes(member) || r.leftAccounts.includes(member)
+}
