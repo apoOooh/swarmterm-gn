@@ -1,0 +1,90 @@
+import { create } from 'zustand'
+import { deleteAccountPool, listAccountPools, saveAccountPool, setAccountBlock, type AccountPool, type SaveAccountPool } from '@/tauri/accounts'
+import { poolMemberLookup, poolStartAccount, type MemberLookup } from '@/lib/account-pool'
+import { accountUsageKey } from '@/lib/account-usage'
+import { useAgentAccountsStore } from '@/store/agent-accounts-store'
+import { useAccountUsageStore } from '@/store/account-usage-store'
+
+/**
+ * Account pools and the shared per-account blocks (SWA-112). Rust owns the
+ * file (`account_pools.rs`, same lock as the profiles); this store mirrors
+ * it and rereads after every write, like `agent-accounts-store`. Blocks are
+ * per ACCOUNT, so every pool and pane sees the same one.
+ */
+interface AccountPoolState {
+  pools: AccountPool[]
+  blocks: Record<string, number>
+  error: string | null
+  refresh: () => Promise<void>
+  save: (pool: SaveAccountPool) => Promise<AccountPool>
+  remove: (id: string) => Promise<void>
+  /** `accountId` null/undefined = default profile; no `until` clears it. */
+  setBlock: (accountId: string | null | undefined, until?: number) => Promise<void>
+  /** Login state is only read on demand; fetch the members never checked
+   *  before a pick, so they are not ranked `unknown` for no reason. */
+  refreshPoolStatuses: (poolId: string) => Promise<void>
+}
+
+export const useAccountPoolStore = create<AccountPoolState>((set, get) => {
+  let inFlight: Promise<void> | null = null
+  const reread = async (): Promise<void> => {
+    // A read started before the write may return the old file.
+    if (inFlight) await inFlight
+    await get().refresh()
+  }
+  return {
+    pools: [], blocks: {}, error: null,
+    refresh: () => {
+      if (inFlight) return inFlight
+      const request = listAccountPools().then(file => {
+        set({ pools: file.pools, blocks: file.blocks, error: null })
+        // Splits pick synchronously, so read the members' login state now
+        // (local files only) rather than rank them `unknown` later.
+        for (const pool of file.pools) void get().refreshPoolStatuses(pool.id)
+      }).catch(error => {
+        set({ error: String(error) })
+      }).finally(() => {
+        if (inFlight === request) inFlight = null
+      })
+      inFlight = request
+      return request
+    },
+    save: async pool => { const saved = await saveAccountPool(pool); await reread(); return saved },
+    remove: async id => { await deleteAccountPool(id); await reread() },
+    setBlock: async (accountId, until) => { await setAccountBlock(accountId ?? undefined, until); await reread() },
+    refreshPoolStatuses: async poolId => {
+      const pool = get().pools.find(p => p.id === poolId)
+      if (!pool) return
+      const accounts = useAgentAccountsStore.getState()
+      await Promise.all(pool.members.map(member => {
+        const id = member ?? undefined
+        if (accounts.statuses[accountUsageKey(pool.provider, id)]) return undefined
+        return accounts.refreshStatus(pool.provider, id)
+      }))
+    }
+  }
+})
+
+/** Member lookup over the current state of the three shared stores. */
+export function currentMemberLookup(pool: AccountPool): MemberLookup {
+  const { accounts, statuses } = useAgentAccountsStore.getState()
+  return poolMemberLookup(pool.provider, accounts, statuses, useAccountUsageStore.getState().byAccount, useAccountPoolStore.getState().blocks)
+}
+
+/**
+ * Account a new pane of `poolId` starts on (`accountId` undefined = default
+ * profile); `undefined` when the pool is unknown or has no existing member,
+ * so the caller falls back to a plain, unpooled pane.
+ */
+export function pickPoolStart(poolId: string, nowMs = Date.now()): { accountId?: string } | undefined {
+  const pool = useAccountPoolStore.getState().pools.find(p => p.id === poolId)
+  if (!pool) return undefined
+  const start = poolStartAccount(pool, currentMemberLookup(pool), nowMs)
+  return start && { accountId: start.account ?? undefined }
+}
+
+// A deleted profile also leaves every pool in Rust; reread so the mirror
+// does not keep showing it.
+useAgentAccountsStore.subscribe((state, prev) => {
+  if (prev.accounts.some(a => !state.accounts.some(b => b.id === a.id))) void useAccountPoolStore.getState().refresh()
+})

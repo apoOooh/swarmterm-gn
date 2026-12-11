@@ -1,3 +1,4 @@
+mod account_pools;
 mod account_status;
 mod accounts;
 mod agent_policy;
@@ -318,6 +319,10 @@ pub fn run() {
             commands::list_agent_accounts,
             commands::save_agent_account,
             commands::delete_agent_account,
+            commands::list_account_pools,
+            commands::save_account_pool,
+            commands::delete_account_pool,
+            commands::set_account_block,
             commands::get_account_status,
             commands::configure_account_mcp,
             commands::swarmterm_mcp_profiles,

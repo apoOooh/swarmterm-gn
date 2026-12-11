@@ -36,7 +36,8 @@ import { fromSaved, type ReattachLeaf, type SavedLeaf, type SavedWorkspace } fro
 import { isValidSessionId } from '@/lib/resume-command'
 import { sanitizePaneName } from '@/lib/pane-address'
 import { sanitizePaneIdentity, type PaneIdentity } from '@/lib/pane-identity'
-import { splitAccountFor, type AccountSelection } from '@/lib/agent-accounts'
+import { splitPaneAccount, type AccountSelection } from '@/lib/agent-accounts'
+import { pickPoolStart } from '@/store/account-pool-store'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 
 /** A workspace: a named binary split-tree of terminal panes. */
@@ -118,6 +119,8 @@ export interface CreateWorkspaceConfig {
    *  but the caller should keep them in sync. */
   agentIds: string[]
   accountIds?: (string | undefined)[]
+  /** Account pool per pane, index-aligned with `accountIds` (SWA-112). */
+  poolIds?: (string | undefined)[]
   /** Explicit shell commands for profile login; never saved in workspace snapshots. */
   startupCommands?: (string | undefined)[]
   /** Enable MCP worktree tools for every terminal in this workspace. */
@@ -366,6 +369,7 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
           terminalId: uid(),
           agentId: config.agentIds[i] ?? DEFAULT_TEMPLATE_ID,
           accountId: config.accountIds?.[i],
+          ...(config.poolIds?.[i] ? { poolId: config.poolIds[i] } : {}),
           startupCommand: config.startupCommands?.[i],
           ...(wt ? { cwd: wt.path, worktreeBranch: wt.branch } : {})
         }
@@ -490,9 +494,10 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
         // isolation mid-session use the worktree.spawn MCP tool instead.
         const newLeaf: LeafNode =
           agentId && agentId !== DEFAULT_TEMPLATE_ID ? { ...makeLeaf(), agentId } : makeLeaf()
-        const accountId = splitAccountFor(newLeaf.agentId, newLeaf.agentId ? w.accountSelections?.[newLeaf.agentId] : undefined,
-          useAgentAccountsStore.getState().accounts, collectLeaves(w.layout), source)
-        if (accountId) newLeaf.accountId = accountId
+        const pane = splitPaneAccount(newLeaf.agentId, newLeaf.agentId ? w.accountSelections?.[newLeaf.agentId] : undefined,
+          useAgentAccountsStore.getState().accounts, collectLeaves(w.layout), source, poolId => pickPoolStart(poolId))
+        if (pane.accountId) newLeaf.accountId = pane.accountId
+        if (pane.poolId) newLeaf.poolId = pane.poolId
         return {
           ...w,
           layout: splitLeaf(w.layout, leafId, direction, newLeaf, uid()),
@@ -760,6 +765,8 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
         layout: updateLeaf(w.layout, leafId, {
           agentId,
           accountId: undefined,
+          // A pool belongs to the agent it was chosen for (Claude only).
+          poolId: undefined,
           startupCommand: undefined,
           initialPrompt: undefined,
           resumeSessionId: undefined,

@@ -31,6 +31,7 @@ pub const STATE_FILE: &str = "setup-state.json";
 /// stored at once.
 pub const MARKERS: &[&str] = &[
     "agent-accounts.json",
+    "account-pools.json",
     "env-policy.json",
     "voice-settings.json",
     "swarmterm-mcp-disabled.json",
