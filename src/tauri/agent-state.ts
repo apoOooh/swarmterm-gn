@@ -32,6 +32,21 @@ export const onAgentHook = (handler: (e: AgentHookEvent) => void): Promise<Unlis
   listen<AgentHookEvent>('agent:hook', (event) => handler(event.payload))
 
 /**
+ * SWA-110: a subagent started or stopped in a pane (Claude Code's
+ * SubagentStart / SubagentStop hooks). Mirrors
+ * `src-tauri/src/hook/mod.rs::AgentSubagentEvent`. Feeds the per-pane count a
+ * queued subscription switch waits on; carries no agent state.
+ */
+export interface AgentSubagentEvent {
+  terminalId: string
+  edge: 'start' | 'stop'
+  atMs: number
+}
+
+export const onAgentSubagent = (handler: (e: AgentSubagentEvent) => void): Promise<UnlistenFn> =>
+  listen<AgentSubagentEvent>('agent:subagent', (event) => handler(event.payload))
+
+/**
  * One context-window usage sample for a Claude Code pane, relayed by Rust's
  * `GET /status?ctx=` route (the status line rides its own percentage on the
  * probe it already sends every render). Mirrors
@@ -65,3 +80,29 @@ export const onAgentUsage = (handler: (e: AgentUsageEvent) => void): Promise<Unl
 
 export const onAgentContext = (handler: (e: AgentContextEvent) => void): Promise<UnlistenFn> =>
   listen<AgentContextEvent>('agent:context', (event) => handler(event.payload))
+
+/**
+ * SWA-114: a Claude Code pane hit a subscription limit (StopFailure,
+ * `error: rate_limit`, 5-hour/session or weekly text). Mirrors
+ * `src-tauri/src/hook/limit.rs::AgentLimitEvent`. `reset` is the printed
+ * reset time in the local clock (month/day only when the text named a
+ * date); the error text itself never leaves the pane.
+ */
+export type LimitWindow = 'five-hour' | 'weekly'
+
+export interface LimitReset {
+  month?: number
+  day?: number
+  hour: number
+  minute: number
+}
+
+export interface AgentLimitEvent {
+  terminalId: string
+  window: LimitWindow
+  reset?: LimitReset
+  atMs: number
+}
+
+export const onAgentLimit = (handler: (e: AgentLimitEvent) => void): Promise<UnlistenFn> =>
+  listen<AgentLimitEvent>('agent:limit', (event) => handler(event.payload))

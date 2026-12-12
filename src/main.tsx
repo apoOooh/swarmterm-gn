@@ -27,6 +27,8 @@ if (import.meta.env.DEV) {
     Object.assign(window, { __swarmtermDev: {
       terminalText: (id: string, lines?: number) => reg.readTerminalText(id, lines),
       terminalGeometry: (id: string) => reg.terminalGeometry(id),
+      promptCells: (id: string, lines?: number) => reg.promptCellsForTest(id, lines),
+      hasPromptDraft: (id: string) => reg.paneHasPromptDraft(id),
       hoveredPathLink: (id: string) => reg.getHoveredPathLink(id) ?? null,
       workspaces: () => app.useAppStore.getState().workspaces.map((w) => ({ id: w.id, savedId: w.savedId, name: w.name, cwd: w.cwd, layout: w.layout, worktreeMode: w.worktreeMode, focusedLeafId: w.focusedLeafId, zoomedLeafId: w.zoomedLeafId, floating: w.floating })),
       activeWorkspaceId: () => app.useAppStore.getState().activeWorkspaceId,

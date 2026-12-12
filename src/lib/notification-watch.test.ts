@@ -38,7 +38,7 @@ function harness(): Harness {
   const sendSystem = vi.fn()
   const states = { current: {} as Record<string, AgentPaneState> }
   const commands = { current: {} as Record<string, CommandState> }
-  const prefs: NotificationPrefs = { sound: true, system: true, perAgent: {} }
+  const prefs: NotificationPrefs = { sound: true, system: true, perAgent: {}, pool: { switched: true, exhausted: true, resumed: true } }
   const focus = { window: true, watchedId: null as string | null }
   const clock = { now: 0 }
   const titles: Record<string, string> = {}

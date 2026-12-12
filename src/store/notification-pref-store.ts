@@ -3,7 +3,8 @@ import {
   DEFAULT_NOTIFICATION_PREFS,
   readStoredNotificationPrefs,
   storeNotificationPrefs,
-  type NotificationPrefs
+  type NotificationPrefs,
+  type PoolNotificationEvent
 } from '@/lib/notification-pref'
 
 export interface NotificationPrefStore {
@@ -11,6 +12,8 @@ export interface NotificationPrefStore {
   setSound: (on: boolean) => void
   setSystem: (on: boolean) => void
   setAgentEnabled: (agentId: string, on: boolean) => void
+  /** SWA-116: Settings → Notifications → Account pool. */
+  setPoolEnabled: (event: PoolNotificationEvent, on: boolean) => void
 }
 
 /**
@@ -31,6 +34,7 @@ export const useNotificationPrefStore = create<NotificationPrefStore>((set, get)
     setSound: (on) => apply({ ...get().prefs, sound: on }),
     setSystem: (on) => apply({ ...get().prefs, system: on }),
     setAgentEnabled: (agentId, on) =>
-      apply({ ...get().prefs, perAgent: { ...get().prefs.perAgent, [agentId]: on } })
+      apply({ ...get().prefs, perAgent: { ...get().prefs.perAgent, [agentId]: on } }),
+    setPoolEnabled: (event, on) => apply({ ...get().prefs, pool: { ...get().prefs.pool, [event]: on } })
   }
 })

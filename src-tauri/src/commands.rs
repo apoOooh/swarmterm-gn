@@ -490,6 +490,8 @@ pub fn kill_terminal(app: AppHandle, state: State<'_, AppState>, id: String) {
     crate::voice::drop_terminal(&app, &id);
     // SWA-88: a respawned pane answers no resubmit for its predecessor.
     state.resubmit.lock().unwrap().forget(&id);
+    // SWA-113: idempotent with read_loop, like the War Room leave.
+    state.wrap_up.lock().unwrap().forget(&id);
     // A dead pane's preview must not linger as an orphaned native webview
     // painting over nothing. Idempotent with the renderer's GC sweep and with
     // read_loop below — whoever runs second finds the label gone.
@@ -1397,6 +1399,181 @@ pub async fn delete_agent_account(
     tauri::async_runtime::spawn_blocking(move || crate::accounts::delete(&app, &id))
         .await
         .map_err(|_| "Account profile deletion interrupted")?
+}
+
+/// Account pools (SWA-112): ordered Claude profiles plus per-account blocks.
+/// Same file lock as the profiles, off the UI thread.
+#[tauri::command]
+pub async fn list_account_pools(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<crate::account_pools::PoolStore, String> {
+    files_main_only(&window)?;
+    // SWA-116: a locked build lists no pools (empty, not an error, so the
+    // boot read and Settings simply show none).
+    let locked = state
+        .admin_policy
+        .is_locked(crate::policy::Lock::AccountPool);
+    let store = tauri::async_runtime::spawn_blocking(move || crate::account_pools::list(&app))
+        .await
+        .map_err(|_| "Account pool listing interrupted")??;
+    Ok(crate::account_pools::visible(store, locked))
+}
+#[tauri::command]
+pub async fn save_account_pool(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pool: crate::account_pools::PoolInput,
+) -> Result<crate::account_pools::AccountPool, String> {
+    files_main_only(&window)?;
+    state.admin_policy.check(crate::policy::Lock::AccountPool)?;
+    tauri::async_runtime::spawn_blocking(move || crate::account_pools::save(&app, pool))
+        .await
+        .map_err(|_| "Account pool save interrupted")?
+}
+#[tauri::command]
+pub async fn delete_account_pool(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    files_main_only(&window)?;
+    state.admin_policy.check(crate::policy::Lock::AccountPool)?;
+    tauri::async_runtime::spawn_blocking(move || crate::account_pools::delete(&app, &id))
+        .await
+        .map_err(|_| "Account pool deletion interrupted")?
+}
+/// `accountId` absent = the default profile; `until` absent clears the block.
+#[tauri::command]
+pub async fn set_account_block(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: Option<String>,
+    until: Option<u64>,
+) -> Result<(), String> {
+    files_main_only(&window)?;
+    state.admin_policy.check(crate::policy::Lock::AccountPool)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::account_pools::set_block(&app, account_id.as_deref(), until)
+    })
+    .await
+    .map_err(|_| "Account block update interrupted")?
+}
+
+/// SWA-113: whether `terminal_id` is a live Claude Code pane of generation
+/// `spawn_id`. The `terminals` lock is released before the caller locks
+/// `wrap_up` (never both at once).
+fn live_claude_generation(state: &AppState, terminal_id: &str, spawn_id: &str) -> bool {
+    state
+        .terminals
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(terminal_id)
+        .is_some_and(|t| t.spawn_id == spawn_id && t.agent_id.as_deref() == Some("claude-code"))
+}
+
+/// SWA-113: arms the pane's wrap-up notice. Rust builds the handoff folder
+/// (`<local data>/handoffs/<session>`) itself — the renderer never sends a
+/// path — and runs the 14-day cleanup first (armed sessions are kept).
+#[tauri::command]
+pub async fn pool_wrapup_arm(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    terminal_id: String,
+    spawn_id: String,
+    session_id: String,
+    cycle_key: String,
+) -> Result<crate::pool_wrapup::ArmResult, String> {
+    files_main_only(&window)?;
+    let state = app.state::<AppState>();
+    crate::pool_wrapup::pool_allowed(&state.admin_policy)?;
+    if !crate::sessions::is_uuid(&session_id) {
+        return Err("invalid session id".into());
+    }
+    if !crate::pool_wrapup::valid_cycle_key(&cycle_key) {
+        return Err("invalid cycle key".into());
+    }
+    if !live_claude_generation(&state, &terminal_id, &spawn_id) {
+        return Err("the pane no longer runs that Claude Code session".into());
+    }
+    let root = crate::pool_wrapup::handoffs_root(&app)?;
+    let armed = state
+        .wrap_up
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .armed_sessions();
+    let session = session_id.clone();
+    let dir = tauri::async_runtime::spawn_blocking(move || {
+        let mut keep = armed;
+        keep.insert(session.clone());
+        crate::pool_wrapup::cleanup(&root, &keep, std::time::SystemTime::now());
+        crate::pool_wrapup::prepare_dir(&root, &session)
+    })
+    .await
+    .map_err(|_| "Handoff folder setup interrupted")??;
+    let dir = crate::files::path::display(&dir);
+    // Same check as the hook CLI before it prints: never arm a slot whose
+    // hook delivery would be dropped there.
+    crate::pool_wrapup::deliverable_dir(&dir, &session_id)?;
+    // The pane may have respawned while the folder was prepared: a slot for
+    // a dead generation could never be taken, so refuse instead.
+    if !live_claude_generation(&state, &terminal_id, &spawn_id) {
+        return Err("the pane no longer runs that Claude Code session".into());
+    }
+    state
+        .wrap_up
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .arm(
+            &terminal_id,
+            crate::pool_wrapup::Slot {
+                spawn_id,
+                session_id,
+                cycle_key,
+                dir: dir.clone(),
+            },
+        );
+    Ok(crate::pool_wrapup::ArmResult { handoff_dir: dir })
+}
+
+/// SWA-113: the prompt path takes the armed notice (full text, built in
+/// Rust). `None` = the hook already delivered it, or the slot is gone: the
+/// renderer then writes nothing.
+#[tauri::command]
+pub async fn pool_wrapup_claim(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    terminal_id: String,
+    spawn_id: String,
+    cycle_key: String,
+) -> Result<Option<String>, String> {
+    files_main_only(&window)?;
+    crate::pool_wrapup::pool_allowed(&state.admin_policy)?;
+    Ok(state
+        .wrap_up
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .claim(&terminal_id, &spawn_id, &cycle_key))
+}
+
+/// SWA-113: the renderer gave the notice up (pane left the pool, cycle over).
+#[tauri::command]
+pub async fn pool_wrapup_disarm(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    terminal_id: String,
+) -> Result<(), String> {
+    files_main_only(&window)?;
+    state
+        .wrap_up
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .forget(&terminal_id);
+    Ok(())
 }
 
 /// Login state, plan and rate limits for one profile (`accountId` absent =

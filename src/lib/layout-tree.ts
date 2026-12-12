@@ -27,6 +27,10 @@ export interface LeafNode {
   agentId?: string
   /** CLI configuration profile; absent uses its normal default configuration. */
   accountId?: string
+  /** Account pool the pane rotates in (SWA-111/112); `accountId` is the
+   *  member it runs on now. Absent = a fixed account. An unknown pool id is
+   *  harmless: the pane simply stays on its account. */
+  poolId?: string
   /** Per-pane working-directory override. Absent means use the workspace cwd. */
   cwd?: string
   /** Per-pane shell override. Absent means use the global default shell. */
@@ -92,6 +96,7 @@ export function updateLeaf(
       | 'startupCommand'
       | 'agentId'
       | 'accountId'
+      | 'poolId'
       | 'cwd'
       | 'shellId'
       | 'worktreeBranch'

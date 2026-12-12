@@ -60,6 +60,11 @@ describe('normalizePreset', () => {
     expect(n.accountSelections).toEqual({})
   })
 
+  it('keeps a pool selection with its id', () => {
+    const n = normalizePreset({ accountSelections: { 'claude-code': { mode: 'pool', poolId: 'p1' }, codex: { mode: 'pool' } } })
+    expect(n.accountSelections).toEqual({ 'claude-code': { mode: 'pool', poolId: 'p1' } })
+  })
+
   it('clears an unknown split agent', () => {
     expect(normalizePreset({ splitAgent: 'nope' }).splitAgent).toBe('')
   })

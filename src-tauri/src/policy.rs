@@ -52,6 +52,9 @@ pub struct AdminPolicy {
     pub disable_hang_dumps: bool,
     /// SWA-98: fetching and running a team package's install script.
     pub disable_team_package: bool,
+    /// SWA-116: account pools (rotating a pane through several Claude
+    /// subscriptions). Corp default: the terms risk is the company's.
+    pub disable_account_pool: bool,
     /// `Some` = the environment filter is forced on with at least this mode.
     pub env_policy: Option<FilterMode>,
     /// Extra names that always pass the filter (admin's allow list).
@@ -80,6 +83,7 @@ const FLAGS: &[(&str, FlagField)] = &[
     }),
     ("DisableHangDumps", |p| &mut p.disable_hang_dumps),
     ("DisableTeamPackage", |p| &mut p.disable_team_package),
+    ("DisableAccountPool", |p| &mut p.disable_account_pool),
 ];
 
 /// What `policy_get` returns: the policy plus the active value names, so the
@@ -153,6 +157,10 @@ impl Edition {
                 // SWA-98 (user decision 2026-11-15): no install scripts
                 // from a source chosen at runtime, like the companion.
                 disable_team_package: true,
+                // SWA-116 (user decision 2026-12-11): rotating through
+                // several subscriptions may breach the provider's usage
+                // policy; a company build does not offer it.
+                disable_account_pool: true,
                 env_policy: Some(FilterMode::Default),
                 ..Default::default()
             },
@@ -175,6 +183,7 @@ pub enum Lock {
     PreviewBrowser,
     HangDumps,
     TeamPackage,
+    AccountPool,
 }
 
 impl Lock {
@@ -191,6 +200,7 @@ impl Lock {
             Lock::PreviewBrowser => "DisablePreviewBrowser",
             Lock::HangDumps => "DisableHangDumps",
             Lock::TeamPackage => "DisableTeamPackage",
+            Lock::AccountPool => "DisableAccountPool",
         }
     }
 
@@ -207,6 +217,7 @@ impl Lock {
             Lock::PreviewBrowser => "The web preview is",
             Lock::HangDumps => "Hang dumps are",
             Lock::TeamPackage => "The team package is",
+            Lock::AccountPool => "Account pools are",
         }
     }
 }
@@ -365,6 +376,7 @@ impl AdminPolicy {
             Lock::PreviewBrowser => self.disable_preview_browser,
             Lock::HangDumps => self.disable_hang_dumps,
             Lock::TeamPackage => self.disable_team_package,
+            Lock::AccountPool => self.disable_account_pool,
         }
     }
 
@@ -1482,6 +1494,29 @@ mod tests {
     }
 
     #[test]
+    fn policy_disable_account_pool_parses_and_refuses_pools() {
+        let values: BTreeMap<String, RegValue> =
+            [("disableaccountpool".to_string(), RegValue::Dword(1))].into();
+        let (p, warnings) = parse(&values);
+        assert!(warnings.is_empty());
+        assert!(p.disable_account_pool);
+        assert_eq!(p.active(), vec!["DisableAccountPool"]);
+        let err = p
+            .check_for(Edition::Standard, Lock::AccountPool)
+            .unwrap_err();
+        assert_eq!(
+            err,
+            "Account pools are disabled by your administrator (policy DisableAccountPool)."
+        );
+        assert!(p.check(Lock::TeamPackage).is_ok());
+        let corp = Edition::Corp
+            .locks()
+            .check_for(Edition::Corp, Lock::AccountPool)
+            .unwrap_err();
+        assert!(corp.contains("Account pools are not available in Swarmterm GN Corp"));
+    }
+
+    #[test]
     fn disable_war_room_parses_and_locks_only_the_war_room() {
         let values: BTreeMap<String, RegValue> =
             [("DisableWarRoom".to_string(), RegValue::Dword(1))].into();
@@ -1502,6 +1537,7 @@ mod tests {
             Lock::Companion,
             Lock::ModelDownload,
             Lock::TeamPackage,
+            Lock::AccountPool,
         ] {
             assert!(corp.is_locked(lock), "{lock:?}");
         }
@@ -1568,6 +1604,7 @@ mod tests {
                 "DisablePromptResubmitSend",
                 "DisableHangDumps",
                 "DisableTeamPackage",
+                "DisableAccountPool",
                 "EnvPolicy"
             ]
         );

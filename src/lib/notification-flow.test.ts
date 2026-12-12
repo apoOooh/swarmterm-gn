@@ -104,7 +104,7 @@ describe('diffCommands', () => {
   })
 })
 
-const basePrefs = { sound: true, system: true, perAgent: {} }
+const basePrefs = { sound: true, system: true, perAgent: {}, pool: { switched: true, exhausted: true, resumed: true } }
 const pend = (kind: 'attention' | 'completion') => ({ terminalId: 't1', kind, agentId: 'claude-code' })
 const ctx = (over: Partial<Parameters<typeof resolveFire>[1]>) => ({
   current: s('blocked'),

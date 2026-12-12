@@ -28,12 +28,28 @@ import { cn } from '@/lib/utils'
 import type { ConnectionStatus } from '@/lib/war-room-connection'
 import { useFloatMove } from '@/components/Workspace/FloatingPane'
 import { PaneTitle } from '@/components/TerminalPane/PaneTitle'
+import { PHASE_TONE_CLASS, PoolMenuItems, usePanePoolView } from '@/components/TerminalPane/PanePoolMenu'
+import { poolAccountLabel } from '@/lib/pool-ui'
 
 interface PaneHeaderProps {
   /** Resolved agent id (leaf override already applied). */
   agentId: string
   accountId?: string
   onAccountChange?: (accountId?: string) => void
+  /** SWA-116: pty id (rotation state is keyed by it) and the pane's pool. */
+  terminalId: string
+  poolId?: string
+  /** Join another pool, `undefined` = leave the pool. */
+  onPoolChange?: (poolId?: string) => void
+  /** SWA-110: a queued subscription switch — "Work → Private" and why it waits. */
+  pendingSwitch?: { label: string; reason: string }
+  onCancelSwitch?: () => void
+  /** Offered only while the switch waits for subagents (a lost SubagentStop would hold it 30 min). */
+  onSwitchNow?: () => void
+  switchNowLabel?: string
+  /** SWA-110: the last switch of this pane failed; shown until dismissed or the next pick. */
+  switchError?: string
+  onDismissSwitchError?: () => void
   /** Resolved shell id (leaf override already applied). */
   shellId: ShellId
   /** Resolved cwd, shown in the folder tooltip + collapsed label. */
@@ -146,6 +162,7 @@ export function PaneHeader(props: PaneHeaderProps): React.ReactElement {
   const floatMove = useFloatMove()
   const { agentId, shellId, resolvedCwd, hasCwdOverride, worktreeBranch, ctxPct } = props
   const accounts = useAgentAccountsStore(s => s.accounts)
+  const poolView = usePanePoolView(props.terminalId, props.poolId, agentId, props.accountId)
   const admin = usePolicyStore((s) => s.policy)
   const hiddenCount = props.zoomHiddenCount ?? 0
   const layoutOrder = useHeaderLayoutStore(s => s.order)
@@ -349,16 +366,69 @@ export function PaneHeader(props: PaneHeaderProps): React.ReactElement {
   })
 
   if (agentId === 'claude-code' || agentId === 'codex') {
-    const label = accountLabel(props.accountId, accounts)
+    const current = accountLabel(props.accountId, accounts)
+    const pending = props.pendingSwitch
+    const error = props.switchError
+    const chip = poolView.chip
+    // A queued switch shows on the button itself (SWA-110), so a pick on a
+    // busy pane is visibly accepted instead of silently doing nothing.
+    const label = pending ? pending.label : poolAccountLabel(poolView.pool?.name, current)
+    const title = pending
+      ? `Subscription switch queued: ${pending.label}. ${pending.reason} Background shells the agent started end with the switch. Click to change or cancel.`
+      : error
+        ? `Subscription not switched: ${error}`
+        : `Subscription: ${current} — click to switch; the conversation moves with the pane`
     items.push({
       id: 'account',
       priority: 5,
-      width: Math.min(label.length * CHAR_PX, 96) + 12,
+      // `Pool › Account` (SWA-116) gets the wider max-w-40 and the phase chip
+      // its own room, so the estimate grows with both.
+      width: Math.min(label.length * CHAR_PX, 160) + 12 + (chip ? chip.label.length * CHAR_PX + 12 : 0),
       render: () => (
-        <DropdownMenu key="account" onOpenChange={trackMenu}>
-          <DropdownMenuTrigger asChild><button data-no-dnd className="max-w-24 shrink-0 truncate rounded border border-border px-1 text-[10px] text-muted-foreground" title={`Subscription: ${label} — click to switch; the conversation moves with the pane`} aria-label={`Account: ${label}`}>{label}</button></DropdownMenuTrigger>
-          <DropdownMenuContent><DropdownMenuItem onSelect={() => props.onAccountChange?.(undefined)}>Default</DropdownMenuItem>{accounts.filter(account => account.agentId === agentId).map(account => <DropdownMenuItem key={account.id} onSelect={() => props.onAccountChange?.(account.id)}>{account.name}</DropdownMenuItem>)}</DropdownMenuContent>
+        <span key="account" className="flex shrink-0 items-center gap-0.5">
+        <DropdownMenu onOpenChange={trackMenu}>
+          <DropdownMenuTrigger asChild>
+            <button
+              data-no-dnd
+              className={cn(
+                'shrink-0 truncate rounded border px-1 text-[10px]',
+                pending ? 'max-w-40 border-primary text-foreground' : cn(poolView.pool ? 'max-w-40' : 'max-w-24', 'border-border text-muted-foreground'),
+                error && !pending && 'border-destructive text-destructive'
+              )}
+              title={title}
+              aria-label={pending ? `Account: switch queued, ${pending.label}` : `Account: ${current}`}
+            >
+              {label}
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <DropdownMenuItem onSelect={() => props.onAccountChange?.(undefined)}>Default</DropdownMenuItem>
+            {accounts.filter(account => account.agentId === agentId).map(account => <DropdownMenuItem key={account.id} onSelect={() => props.onAccountChange?.(account.id)}>{account.name}</DropdownMenuItem>)}
+            {pending && props.onSwitchNow && <DropdownMenuItem onSelect={() => props.onSwitchNow?.()}>{props.switchNowLabel ?? 'Switch now'}</DropdownMenuItem>}
+            {pending && <DropdownMenuItem onSelect={() => props.onCancelSwitch?.()}>Cancel pending switch</DropdownMenuItem>}
+            {error && !pending && <DropdownMenuItem onSelect={() => props.onDismissSwitchError?.()}>Dismiss error</DropdownMenuItem>}
+            {agentId === 'claude-code' && <PoolMenuItems terminalId={props.terminalId} accountId={props.accountId} view={poolView} onPoolChange={props.onPoolChange} />}
+          </DropdownMenuContent>
         </DropdownMenu>
+        {chip && <span className={cn('shrink-0 rounded border px-1 text-[10px]', PHASE_TONE_CLASS[chip.tone])} title={chip.title}>{chip.label}</span>}
+        </span>
+      )
+    })
+  }
+
+  // Subscription usage (SWA-116): the same numbers as Settings → Accounts,
+  // for whichever account the pane runs on right now.
+  if (poolView.usage !== undefined) {
+    const usage = poolView.usage
+    items.push({
+      id: 'usage',
+      priority: 5,
+      width: usage.length * CHAR_PX + 12,
+      render: () => (
+        <span key="usage" className="shrink-0 rounded bg-accent px-1.5 py-0.5 text-[11px] tabular-nums text-muted-foreground"
+          title="Subscription usage of this pane's account: 5-hour and weekly windows">
+          {usage}
+        </span>
       )
     })
   }

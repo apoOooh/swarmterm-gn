@@ -1,0 +1,136 @@
+import {
+  KEY_ENTER,
+  ownershipKey,
+  readOwnershipDialog,
+  readShareConsent,
+  shareConsentKey,
+  type OwnershipDialog
+} from '@/lib/account-ownership-dialog'
+
+/**
+ * Answers Claude Code's "This session belongs to another account" dialog
+ * once, after a subscription switch (see account-ownership-dialog.ts).
+ *
+ * The CLI shows it at start or only when the first message is sent in the
+ * carried session, so the watch spans the generation the switch started
+ * (up to `OWNERSHIP_WATCH_MS`), not a few seconds. It waits for the pane to
+ * leave `fromGeneration`, pins the first new generation and its spawn id
+ * (every key goes through `write_terminal_checked`, so a later respawn never
+ * gets one), and stops for good when the generation changes again, the
+ * dialog shows anything but the exact three options, or the user presses a
+ * key WHILE a dialog is open (they answer it themselves). Typing before the
+ * dialog — the message that brings it up — does not count. One Enter per
+ * dialog: "Copy to … and continue", then, for another organization only,
+ * "Continue" on the share confirmation (user decision 2026-12-10).
+ *
+ * Only the carried session's dialog is answered: the CLI asks at start or
+ * with the first message, so the watch ends with the first finished turn
+ * (busy, then not), and before the first answer it ends when the pane moves
+ * to another session (`/resume` of a conversation a third account started
+ * would otherwise be copied and shared without the user choosing it). After
+ * the first answer the copy itself gives the pane a new session id, so the
+ * share question is still answered then.
+ */
+export interface OwnershipAnswerDeps {
+  generation: () => number | undefined
+  spawnId: () => string | undefined
+  /** The pane's current session id, as the hooks report it. */
+  sessionId: () => string | undefined
+  /** The agent works on a turn or waits for an answer. */
+  busy: () => boolean
+  /** Moves on every real keystroke in the pane (not on xterm's replies). */
+  inputRev: () => number | undefined
+  screen: () => string
+  write: (spawnId: string, data: string) => Promise<void>
+  sleep: (ms: number) => Promise<void>
+  now: () => number
+}
+
+/** How long to look for the share confirmation after the first Enter; it
+ *  comes only for another organization, so its absence is normal. */
+export const CONSENT_WAIT_MS = 15_000
+
+/** The dialogs in the order they come: "belongs to another account", then
+ *  (other organization only) "Copy this session to …?". */
+const STEPS: readonly { read: (screen: string) => OwnershipDialog | null; key: (d: OwnershipDialog) => string | null }[] = [
+  { read: readOwnershipDialog, key: ownershipKey },
+  { read: readShareConsent, key: shareConsentKey }
+]
+
+export type OwnershipAnswer =
+  | { kind: 'answered'; keys: number; consent: boolean }
+  | { kind: 'not-shown' }
+  /** Why it gave up, for the dev log: no reason ever writes a key. */
+  | {
+      kind: 'stopped'
+      reason: 'pane-gone' | 'respawned' | 'user-key' | 'cursor-below' | 'too-many-keys' | 'write-failed' | 'turn-ended' | 'session-changed'
+      keys: number
+      seen: boolean
+    }
+
+export const OWNERSHIP_WATCH_MS = 60 * 60_000
+const POLL_MS = 400
+const MAX_KEYS = 6
+
+export async function answerOwnershipDialog(
+  fromGeneration: number | undefined,
+  carriedSessionId: string,
+  deps: OwnershipAnswerDeps
+): Promise<OwnershipAnswer> {
+  const start = deps.now()
+  let pinned: { generation: number; spawnId: string } | undefined
+  let step = 0
+  let sawBusy = false
+  // Keystroke count when the current step's dialog was first seen.
+  let shownRev: number | undefined
+  let firstDoneAt: number | undefined
+  let keys = 0
+  while (deps.now() - start < OWNERSHIP_WATCH_MS) {
+    if (firstDoneAt !== undefined && deps.now() - firstDoneAt > CONSENT_WAIT_MS) return { kind: 'answered', keys, consent: false }
+    const generation = deps.generation()
+    if (generation === undefined) return { kind: 'stopped', reason: 'pane-gone', keys, seen: shownRev !== undefined }
+    if (generation !== fromGeneration) {
+      if (pinned === undefined) {
+        const spawnId = deps.spawnId()
+        if (spawnId !== undefined) pinned = { generation, spawnId }
+      } else if (generation !== pinned.generation) {
+        return { kind: 'stopped', reason: 'respawned', keys, seen: shownRev !== undefined }
+      }
+    }
+    if (pinned !== undefined) {
+      const dialog = STEPS[step].read(deps.screen())
+      if (dialog === null) {
+        const seen = shownRev !== undefined
+        if (step === 0) {
+          const session = deps.sessionId()
+          if (session !== undefined && session !== carriedSessionId) return { kind: 'stopped', reason: 'session-changed', keys, seen }
+        }
+        // A turn ran to its end without the dialog: the CLI never asks later.
+        if (deps.busy()) sawBusy = true
+        else if (sawBusy) {
+          return step === 0 ? { kind: 'stopped', reason: 'turn-ended', keys, seen } : { kind: 'answered', keys, consent: false }
+        }
+      } else {
+        if (shownRev === undefined) shownRev = deps.inputRev()
+        else if (deps.inputRev() !== shownRev) return { kind: 'stopped', reason: 'user-key', keys, seen: true }
+        const key = STEPS[step].key(dialog)
+        if (key === null) return { kind: 'stopped', reason: 'cursor-below', keys, seen: true }
+        if (keys >= MAX_KEYS) return { kind: 'stopped', reason: 'too-many-keys', keys, seen: true }
+        try {
+          await deps.write(pinned.spawnId, key)
+        } catch {
+          return { kind: 'stopped', reason: 'write-failed', keys, seen: true }
+        }
+        keys++
+        if (key === KEY_ENTER) {
+          if (step === STEPS.length - 1) return { kind: 'answered', keys, consent: true }
+          step++
+          shownRev = undefined
+          firstDoneAt = deps.now()
+        }
+      }
+    }
+    await deps.sleep(POLL_MS)
+  }
+  return { kind: 'not-shown' }
+}

@@ -546,6 +546,106 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   refreshes on either path and an unchanged one stays silent.
   `files::media::MEDIA_EXTENSIONS` mirrors `media-detect.ts` (test). Subagent
   tool calls fire the same hook in the same pane, so they need nothing extra.
+- **Subscription switch (SWA-64/110).** Every pick in a pane's account
+  menu goes through `requestAccountSwitch` (`TerminalPane/account-switch-runtime.ts`):
+  queued in `pending-switch-store` (memory only), run by the scheduler in
+  `App.tsx` every `HOLD_RECHECK_MS` and on agent-state changes, through ONE
+  path (`lib/account-switch-runner.ts`: gate → `transferAgentSession` →
+  gate again → `setPaneAccount`, which reaches any workspace). Ready =
+  `switchHold` null: not working/blocked, no running subagent
+  (`SubagentStart`/`SubagentStop` hooks → `agent:subagent`, count per pty
+  generation, NOT reset by the main Stop because background subagents
+  outlive the turn; cleared when `agent:session` names a different session,
+  NOT on Forget — SessionStart also fires on auto-compaction while background
+  subagents run; Claude Code panes only; stale after 30 min; "Switch now"
+  waives this wait and draft/typing, never working/blocked — a non-DIM hint in
+  Claude's box reads as a draft), no draft, no typing, idle settled 1.5 s, and
+  the pane mounted (`hidden` otherwise: only TerminalPane's effect respawns on
+  the account change, and a remount starts from the new account). The two
+  subagent hook events are installed only with the exec-form entry
+  (Claude Code >= 2.1.139, `install::events_for`): an older CLI might reject
+  the whole hooks block for an event it does not know. Every attempt
+  re-checks that it is still the queued switch (`current`) before it
+  applies. Background shells are not detected (user guide). The respawn takes
+  a one-shot `extraEnv` (resume thresholds, so no "summary or full" menu);
+  Rust keeps only `pty::EXTRA_ENV_ALLOWED`, digits, Claude Code panes —
+  never widen it into a general env channel. `respawnTerminal` never
+  carries `extraEnv` into the next respawn. Claude Code's "This session
+  belongs to another account" dialog (account recorded in the transcript)
+  is answered "Copy to … and continue", then the cross-organization share
+  confirmation "Continue" (user decision), once each by `lib/account-ownership-answer.ts`
+  — pinned generation + spawn id, exact dialog only (it may come only with the first message), stops on a key
+  pressed while it is open, with the first turn that ends without it, and on a
+  different session id before the first answer (only the carried session's dialog),
+  off with "ask"; never rewrite the transcript's account record instead. SWA-111 (account pool) must
+  reuse this path (`source: 'pool'`), not build a second one.
+- **Account pool reset wait (SWA-115).** `TerminalPane/pool-wait-runtime.ts`
+  owns the rotation phase `waiting-reset` (rules pure in `lib/pool-wait.ts`).
+  `resumeAt` = earliest member reset + 60 s grace (none known = re-check every
+  30 min); due is wall clock vs `resumeAt` on a 30 s tick plus
+  visibility/focus — never one long timer (sleep). Persisted by SESSION id in
+  `swarmterm.poolWaits` (`lib/pool-wait-storage.ts`, 8 days, deleted whenever
+  the pane leaves the phase) and re-adopted at start (`adoptWaits`; an
+  adopted pane acts only after its `agent:session` and idle, or 2 min idle
+  for a reattached one). Due: a free other member → `waiting-idle` + `target`
+  (SWA-114 switches); own account free → ONE fixed continue prompt via
+  `deliverHandoffBrief` (entry deleted first, so a restart cannot repeat it);
+  the pane worked since `waitingSince` (Claude's own auto-continue) → no
+  prompt; `whenExhausted: 'notify'` → notify only.
+- **Account pool switch (SWA-114).** `TerminalPane/pool-rotation-runtime.ts`
+  applies the pure deciders in `lib/pool-switch.ts` to the rotation store
+  (SWA-111 contract) and moves panes ONLY via `requestPoolSwitch`; the
+  runner's `targetOk` re-checks a pool target in both gates
+  and requires the leaf's `poolId` (`target-unavailable` → one re-pick,
+  then the reset wait; a target the user skipped while queued re-picks
+  without spending it, `afterSkippedTarget`). `preparing`
+  moves on only after the notice went out AND an idle newer than `noticeAt`
+  settled. The continue prompt (`lib/pool-continue.ts`, fixed English) goes
+  through `deliverHandoffBrief` once the resumed session's `agent:session`
+  came from a NEWER pty generation and the agent is idle. Hard limits come
+  from `StopFailure` (`hook/limit.rs`: `rate_limit` + exact 5-hour/session/
+  weekly text prefix; only window + reset numbers cross the port, Opus/Sonnet
+  limits ignored) as `agent:limit`, emitted only inside `/hook`'s
+  session-matched branch for Claude Code; the renderer blocks the account
+  (`resolveLimitReset`, cap 8 days), which moves other panes on it once
+  (trigger `blocked`, no notice). One rotation per cycle
+  (`lastRotationCycle`), never `force`. Hard limit and block share ONE key
+  per account + reset (`limitCycleKey`, no window name). A user cancel of a
+  pool switch reaches the observer as `dropped: cancelled` (ends the cycle);
+  a pane leaving its pool or a deleted pool drops a queued POOL switch
+  (`dropPoolPending`, never a user pick; `setPanePool` drops it at once on
+  leave); `waiting-idle` re-picks after a Skip or without a target. Cancel
+  wait sets `suppressedFor` plus the wait's `resumeAt` as `suppressedUntil`
+  (lifts past it with no live block, `suppressionLifts`); pause ends a
+  `preparing` cycle.
+- **Account pool wrap-up (SWA-113).** `pool_wrapup.rs` holds ONE armed
+  slot per pane (`AppState.wrap_up`, bound to spawn id, session and cycle
+  key; never locked together with `terminals`, dropped in `kill_terminal`
+  AND `read_loop`). The renderer (`pool-wrapup-runtime.ts`, rules in
+  `lib/pool-wrapup.ts`) arms it at the threshold via `pool_wrapup_arm`;
+  Rust builds `<local data>\handoffs\<session>` itself (no reparse point,
+  no `.git` ancestor, canonical check) and the fixed text. Two paths take the
+  slot, first wins: the `--hook` CLI sends `tool_session` on a main-session
+  Claude `PostToolUse` (no `agent_id`; `session` stays None there because
+  `agent:session`, SWA-88 `tool_ran` and the Codex nested check depend on
+  it), `/hook` answers `{"wrapUp":{"dir"}}` and emits `pool:wrapup`, and
+  the CLI prints the notice as `additionalContext` only after re-validating
+  the dir (`valid_wrap_up_dir`, which `pool_wrapup_arm` also runs before it
+  arms, so an armed slot is always printable); or the idle pane gets it pasted
+  (`deliverHandoffBrief` with `beforePaste` → `pool_wrapup_claim`, `null`
+  = the hook won, write nothing). Folders older than 14 days go in
+  `setup::boot` (worker) and on each arm; links and armed sessions stay.
+- **Account pool UI and lock (SWA-116).** The pane UI never moves rotation
+  phases itself: the menu (`PanePoolMenu.tsx`, rules in `lib/pool-ui.ts`
+  `poolMenuModel`) only calls the rotation store's actions (`switchNow`,
+  `skipTarget`, `setPaused`, `cancelWait`; the first two and the last are
+  registered by the SWA-114/115 runtimes). A fixed account from the menu
+  clears `poolId` (`setPanePool`). `DisableAccountPool` (`Lock::AccountPool`,
+  built into Corp) is enforced in `save/delete_account_pool` and
+  `set_account_block`, `pool_wrapup_arm/claim`, and `/hook` skips the
+  wrap-up take and `agent:limit` while it is set; `list_account_pools` returns an empty store while
+  locked (`account_pools::visible`), so every runtime finds no pool and the
+  file stays untouched.
 - **Command routines (SWA-67).** `kind: 'command'` routines skip the pane:
   `run_routine_command` (main webview only) runs ONE line via
   `cmd.exe /d /s /c` (`raw_arg`, CREATE_NO_WINDOW) in a kill-on-close job

@@ -621,6 +621,23 @@ pub(crate) fn hook_media_and_cwd(body: &crate::hook::HookBody) -> (Option<String
     (media, cwd)
 }
 
+/// Whether a `/hook` body re-emits `agent:session`: only a body with a
+/// `session` (start, prompt; a Stop names it but changes nothing). A
+/// SWA-113 `tool_session` never does — it only addresses a wrap-up notice.
+pub(crate) fn emits_agent_session(body: &crate::hook::HookBody) -> bool {
+    body.session.is_some()
+        && body
+            .turn
+            .as_ref()
+            .is_none_or(|t| t.edge == crate::hook::TurnEdge::Prompt)
+}
+
+/// Whether a `/hook` body proves a tool ran (SWA-88 `Gate::tool_ran`):
+/// Claude's session-less PostToolUse, with or without a `tool_session`.
+pub(crate) fn notes_tool_ran(body: &crate::hook::HookBody) -> bool {
+    body.session.is_none() && matches!(body.signal, crate::hook::Signal::Working)
+}
+
 /// `POST /hook` — the `swarmterm --hook` / `--codex-session-hook` CLI
 /// reporting one Claude Code or Codex hook event for its own pane. The body is a closed enum (`HookBody`), never the
 /// hook's stdin: prompt text and file content stay inside the pane. The
@@ -663,6 +680,18 @@ async fn hook_handler(
     if let Some(media) = media {
         spawn_media_detected(app.clone(), terminal_id.clone(), media);
     }
+    // SWA-113: a main-session tool call of the pane's live Claude generation
+    // takes an armed wrap-up notice (first path wins; the renderer's prompt
+    // path then finds nothing). Status handling below is unchanged.
+    // `DisableAccountPool`: no notice handed out and no limit event (the
+    // renderer finds no pool either; this keeps a forged edge inert too).
+    let pool_on =
+        crate::pool_wrapup::pool_allowed(&app.state::<crate::pty::AppState>().admin_policy).is_ok();
+    let wrap_up = body
+        .tool_session
+        .as_ref()
+        .filter(|_| pool_on)
+        .and_then(|ts| crate::pool_wrapup::take_for_hook(&app, &terminal_id, ts));
     // SWA-58: true asks the hook CLI to hand the agent the `<voice>` instruction.
     let mut voice = false;
     if let Some(session) = &body.session {
@@ -682,13 +711,29 @@ async fn hook_handler(
         let Some((spawn_id, config_dir)) = matched else {
             return StatusCode::NO_CONTENT.into_response();
         };
+        // SWA-114: a subscription limit of THIS pane's session (matched
+        // above, so never a nested agent), Claude Code only. Emitted before
+        // the turn checks: a stale Stop drop below must not swallow it. An
+        // invalid hint or a non-idle signal is dropped, the signal lands.
+        if let Some(limit) = body.limit.filter(|l| {
+            pool_on
+                && l.is_valid()
+                && session.agent_id == "claude-code"
+                && matches!(body.signal, crate::hook::Signal::Idle)
+        }) {
+            let _ = app.emit(
+                "agent:limit",
+                &crate::hook::limit::AgentLimitEvent {
+                    terminal_id: terminal_id.clone(),
+                    window: limit.window,
+                    reset: limit.reset,
+                    at_ms: crate::warroom::now_ms(),
+                },
+            );
+        }
         // A Stop names the session it belongs to but changes nothing about
         // which one the pane runs; only start and prompt capture it.
-        if body
-            .turn
-            .as_ref()
-            .is_none_or(|t| t.edge == crate::hook::TurnEdge::Prompt)
-        {
+        if emits_agent_session(&body) {
             let _ = app.emit(
                 "agent:session",
                 &crate::hook::AgentSessionEvent {
@@ -737,6 +782,39 @@ async fn hook_handler(
             );
         }
     }
+    // SWA-110: subagent edges carry no agent state; they only feed the
+    // renderer's per-pane count, which a queued subscription switch waits on.
+    // Only Claude Code panes count: a `claude` nested in a Codex pane inherits
+    // SWARMTERM_SESSION, and its edges must not hold that pane's switch.
+    if let Some(edge) = match body.signal {
+        crate::hook::Signal::SubagentStart => Some("start"),
+        crate::hook::Signal::SubagentStop => Some("stop"),
+        _ => None,
+    } {
+        let claude_pane = app
+            .state::<crate::pty::AppState>()
+            .terminals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&terminal_id)
+            .is_some_and(|t| t.agent_id.as_deref() == Some("claude-code"));
+        if !claude_pane {
+            return StatusCode::NO_CONTENT.into_response();
+        }
+        let _ = app.emit(
+            "agent:subagent",
+            &crate::hook::AgentSubagentEvent {
+                terminal_id: terminal_id.clone(),
+                edge,
+                at_ms: crate::warroom::now_ms(),
+            },
+        );
+        return (
+            StatusCode::NO_CONTENT,
+            [(axum::http::header::CONNECTION, "close")],
+        )
+            .into_response();
+    }
     // SWA-71: Codex edges drive the pane like Claude's do, but every one of
     // them names its session and was matched above. A body without one in a
     // Codex pane comes from something nested — a `claude` started inside it
@@ -746,7 +824,7 @@ async fn hook_handler(
         let state = app.state::<crate::pty::AppState>();
         // SWA-88: Claude sends PostToolUse without a session. A tool call
         // after a prompt edge proves that prompt ran, so no resubmit for it.
-        if matches!(body.signal, crate::hook::Signal::Working) {
+        if notes_tool_ran(&body) {
             state
                 .resubmit
                 .lock()
@@ -793,6 +871,14 @@ async fn hook_handler(
         publish_context(&app, &terminal_id, None);
     }
     // The CLI reads to EOF with a 300 ms budget; `close` ends it promptly.
+    if let Some(dir) = wrap_up {
+        return (
+            StatusCode::OK,
+            [(axum::http::header::CONNECTION, "close")],
+            Json(serde_json::json!({ "wrapUp": { "dir": dir } })),
+        )
+            .into_response();
+    }
     if voice {
         return (
             StatusCode::OK,

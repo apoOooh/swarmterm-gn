@@ -42,6 +42,13 @@ describe('parseAdminPolicy', () => {
     expect(UNMANAGED_POLICY.disableTeamPackage).toBe(false)
     expect(POLICY_DESCRIPTIONS.DisableTeamPackage).toBe('The team package is blocked')
   })
+
+  it('reads the account pool lock (SWA-116)', () => {
+    expect(parseAdminPolicy({ disableAccountPool: true }).disableAccountPool).toBe(true)
+    expect(parseAdminPolicy({ disableAccountPool: 'yes' }).disableAccountPool).toBe(false)
+    expect(UNMANAGED_POLICY.disableAccountPool).toBe(false)
+    expect(POLICY_DESCRIPTIONS.DisableAccountPool).toBe('Account pools are blocked')
+  })
 })
 
 describe('describeActivePolicies', () => {

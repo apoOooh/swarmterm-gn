@@ -1,0 +1,162 @@
+/**
+ * Subscription switch of a live agent pane (SWA-64 → SWA-110). Pure rules;
+ * `account-switch-runner` wires them to the stores, the transfer and the
+ * respawn.
+ *
+ * The session is copied into the target profile while the old agent still
+ * runs, so a copy taken mid-turn would miss the turn being written. A busy
+ * pane therefore QUEUES the switch (it used to refuse it) and the runner
+ * performs it once the pane is truly done. "Done" is stricter than the War
+ * Room's delivery gate: the respawn ends the CLI, so running subagents would
+ * be killed and an unsent draft in the input box would be lost. Background
+ * shells started by the agent are not visible to any hook and are a
+ * documented limit (user guide).
+ *
+ * The same path serves the account pool (SWA-111, `source: 'pool'`), which
+ * may add a prompt to send after the resumed session is up.
+ */
+import type { AgentEngineState } from '@/lib/agent-state/types'
+import { deliveryHoldReason, type HoldReason } from '@/lib/war-room-nudge'
+
+export type SwitchSource = 'user' | 'pool'
+
+export interface PendingSwitch {
+  terminalId: string
+  leafId: string
+  agentId: string
+  /** The conversation being carried. */
+  sessionId: string
+  /** pty generation the switch was queued against; a restart drops it. */
+  generation: number | undefined
+  /** `undefined` = the default profile, on both sides. */
+  from: string | undefined
+  to: string | undefined
+  source: SwitchSource
+  /** SWA-111: sent once the resumed session is up. */
+  continuePrompt?: string
+  queuedAt: number
+  /** The user chose "Switch now" on a subagent or draft hold: a lost
+   *  SubagentStop must not hold the switch for 30 min, and a hint Claude
+   *  draws in the box without DIM reads as a draft that never goes away.
+   *  Never waives a turn or a question. */
+  force?: boolean
+}
+
+/** Why a switch cannot run yet. `settling` = idle, but too fresh to trust.
+ *  `hidden` = ready, but the pane is not mounted (drawer, zoomed sibling,
+ *  floating in a background workspace): only TerminalPane's effect respawns
+ *  on the account change, and a remount starts from the new account, so
+ *  applying now would relabel the pane while the old CLI keeps running. */
+export type SwitchHold = Exclude<HoldReason, 'pane-busy'> | 'subagents' | 'settling' | 'hidden'
+
+/** A fresh idle must hold this long before the CLI is ended under it: an
+ *  idle mark between two tool calls of the same turn must not count. Same
+ *  dwell the War Room uses before trusting the detector. */
+export const SWITCH_IDLE_DWELL_MS = 1500
+
+export interface SwitchSnapshot {
+  /** Raw engine state; undefined when the pane has no engine entry. */
+  agentState?: AgentEngineState
+  /** ms epoch the engine entered `agentState`. */
+  agentSinceMs?: number
+  focused: boolean
+  lastKeyAt: number | undefined
+  dirty: boolean
+  draft: boolean
+  /** Subagents started and not yet stopped in this pane generation. */
+  subagents: number
+  /** The pane's TerminalPane is mounted, so an account change respawns it. */
+  mounted: boolean
+}
+
+export function switchHold(s: SwitchSnapshot, now: number): SwitchHold | null {
+  const hold = agentHold(s, now)
+  return hold === null && !s.mounted ? 'hidden' : hold
+}
+
+function agentHold(s: SwitchSnapshot, now: number): SwitchHold | null {
+  const hold = deliveryHoldReason(s, now)
+  if (hold === 'agent-blocked' || hold === 'agent-working') return hold
+  // Before draft/typing: subagents keep running whatever the user does.
+  if (s.subagents > 0) return 'subagents'
+  if (hold !== null) return hold === 'pane-busy' ? null : hold
+  // No engine verdict (plain detector-less pane): the direct switch never
+  // waited here either, so neither does the queue.
+  if (s.agentState !== 'idle') return null
+  if (s.agentSinceMs === undefined || now - s.agentSinceMs < SWITCH_IDLE_DWELL_MS) return 'settling'
+  return null
+}
+
+export type SwitchRequest =
+  | { kind: 'run-now' }
+  | { kind: 'queue' }
+  | { kind: 'replace' }
+  | { kind: 'cancel' }
+  | { kind: 'noop' }
+
+/**
+ * What a pick in the pane's subscription menu means. With a switch already
+ * queued, the current account cancels it and another one replaces the
+ * target — even if the pane went idle meanwhile, the runner then performs
+ * the replaced switch at once.
+ */
+export function requestSwitch(input: {
+  current: string | undefined
+  to: string | undefined
+  pending?: PendingSwitch
+  hold: SwitchHold | null
+}): SwitchRequest {
+  const { current, to, pending, hold } = input
+  if (pending !== undefined) {
+    if (to === current) return { kind: 'cancel' }
+    return to === pending.to ? { kind: 'noop' } : { kind: 'replace' }
+  }
+  if (to === current) return { kind: 'noop' }
+  return hold === null ? { kind: 'run-now' } : { kind: 'queue' }
+}
+
+export interface PaneFacts {
+  agentId: string
+  sessionId: string | undefined
+  accountId: string | undefined
+  generation: number | undefined
+}
+
+/** `target-unavailable` (SWA-114): a pool switch whose target turned
+ *  unavailable (limit, block, logged out) while it was queued. `cancelled`:
+ *  the user cancelled the queued switch (only reported to the pool observer;
+ *  the runner never returns it). */
+export type DropReason = 'closed' | 'agent-changed' | 'session-changed' | 'restarted' | 'done' | 'account-changed' | 'target-unavailable' | 'cancelled'
+
+/** Why a queued switch no longer applies to its pane, or null while it does. */
+export function invalidates(p: PendingSwitch, pane: PaneFacts | undefined): DropReason | null {
+  if (pane === undefined) return 'closed'
+  if (pane.agentId !== p.agentId) return 'agent-changed'
+  if (pane.accountId === p.to) return 'done'
+  if (pane.accountId !== p.from) return 'account-changed'
+  if (pane.sessionId !== p.sessionId) return 'session-changed'
+  if (pane.generation !== p.generation) return 'restarted'
+  return null
+}
+
+const HOLD_COPY: Record<SwitchHold, string> = {
+  'agent-working': 'Switches after this turn: the agent is still working.',
+  'agent-blocked': 'Switches once the agent is no longer waiting for your answer and the turn has ended.',
+  subagents: 'Switches once the running subagents have finished.',
+  draft: 'Switches once the unsent text in the input box is sent or cleared.',
+  typing: 'Switches once you stop typing in this pane.',
+  settling: 'Switching…',
+  hidden: 'Switches once the pane is shown again.'
+}
+
+/** Header text for a queued switch: label on the account button plus tooltip. */
+export function switchLabel(
+  p: PendingSwitch,
+  nameOf: (accountId: string | undefined) => string,
+  hold: SwitchHold | null
+): { label: string; reason: string } {
+  return {
+    label: `${nameOf(p.from)} → ${nameOf(p.to)}`,
+    reason: hold === null ? 'Switching…' : HOLD_COPY[hold]
+  }
+}

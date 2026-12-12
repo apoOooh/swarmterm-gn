@@ -36,8 +36,10 @@ import { fromSaved, type ReattachLeaf, type SavedLeaf, type SavedWorkspace } fro
 import { isValidSessionId } from '@/lib/resume-command'
 import { sanitizePaneName } from '@/lib/pane-address'
 import { sanitizePaneIdentity, type PaneIdentity } from '@/lib/pane-identity'
-import { splitAccountFor, type AccountSelection } from '@/lib/agent-accounts'
+import { splitPaneAccount, type AccountSelection } from '@/lib/agent-accounts'
+import { pickPoolStart, useAccountPoolStore } from '@/store/account-pool-store'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
+import { usePendingSwitchStore } from '@/store/pending-switch-store'
 
 /** A workspace: a named binary split-tree of terminal panes. */
 export interface Workspace {
@@ -118,6 +120,8 @@ export interface CreateWorkspaceConfig {
    *  but the caller should keep them in sync. */
   agentIds: string[]
   accountIds?: (string | undefined)[]
+  /** Account pool per pane, index-aligned with `accountIds` (SWA-112). */
+  poolIds?: (string | undefined)[]
   /** Explicit shell commands for profile login; never saved in workspace snapshots. */
   startupCommands?: (string | undefined)[]
   /** Enable MCP worktree tools for every terminal in this workspace. */
@@ -147,6 +151,9 @@ export interface ClearTarget {
   branch: string
   repoRoot: string
 }
+
+/** `switchTo.accountId` undefined = the default profile. */
+export type PanePoolResult = { joined: false } | { joined: true; switchTo?: { accountId?: string } }
 
 export interface AppState {
   workspaces: Workspace[]
@@ -228,6 +235,15 @@ export interface AppActions {
   /** Respawn the pane under another profile. `keepSession`: the session was
    *  copied into that profile's store first, so resume it there. */
   setPaneAccount: (leafId: string, accountId?: string, keepSession?: boolean) => void
+  /**
+   * SWA-116: put a Claude Code pane into a pool (`undefined` = leave it).
+   * Only the leaf's `poolId` changes; when the pane's account is not a
+   * member, `switchTo` names the pool's start account and the caller queues
+   * that switch on the SWA-110 path (this store cannot reach it). Refused
+   * (`joined: false`) for an unknown pool, one without an existing member,
+   * or a pane that is not Claude Code.
+   */
+  setPanePool: (leafId: string, poolId: string | undefined) => PanePoolResult
   setPaneCwd: (leafId: string, cwd: string | undefined) => void
   setPaneLaunchMode: (leafId: string, modeId: string) => void
   /** Pin the mode a pane spawned under without respawning it (no-op when set). */
@@ -366,6 +382,7 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
           terminalId: uid(),
           agentId: config.agentIds[i] ?? DEFAULT_TEMPLATE_ID,
           accountId: config.accountIds?.[i],
+          ...(config.poolIds?.[i] ? { poolId: config.poolIds[i] } : {}),
           startupCommand: config.startupCommands?.[i],
           ...(wt ? { cwd: wt.path, worktreeBranch: wt.branch } : {})
         }
@@ -490,9 +507,10 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
         // isolation mid-session use the worktree.spawn MCP tool instead.
         const newLeaf: LeafNode =
           agentId && agentId !== DEFAULT_TEMPLATE_ID ? { ...makeLeaf(), agentId } : makeLeaf()
-        const accountId = splitAccountFor(newLeaf.agentId, newLeaf.agentId ? w.accountSelections?.[newLeaf.agentId] : undefined,
-          useAgentAccountsStore.getState().accounts, collectLeaves(w.layout), source)
-        if (accountId) newLeaf.accountId = accountId
+        const pane = splitPaneAccount(newLeaf.agentId, newLeaf.agentId ? w.accountSelections?.[newLeaf.agentId] : undefined,
+          useAgentAccountsStore.getState().accounts, collectLeaves(w.layout), source, poolId => pickPoolStart(poolId))
+        if (pane.accountId) newLeaf.accountId = pane.accountId
+        if (pane.poolId) newLeaf.poolId = pane.poolId
         return {
           ...w,
           layout: splitLeaf(w.layout, leafId, direction, newLeaf, uid()),
@@ -741,12 +759,45 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
   // resume session id is meaningless under another agent too — clear it.
   // Without `keepSession` the other profile's store has no copy of the
   // conversation, so the pane starts fresh there.
-  setPaneAccount: (leafId, accountId, keepSession) => set(s => mapActive(s, w => {
-    const leaf = findLeaf(w.layout, leafId)
-    if (!leaf || leaf.accountId === accountId) return w
-    const resumeSessionId = keepSession ? leaf.sessionId ?? leaf.resumeSessionId : undefined
-    return { ...w, layout: updateLeaf(w.layout, leafId, { accountId, resumeSessionId, sessionId: undefined, continueSession: undefined, initialPrompt: undefined, startupCommand: undefined }) }
+  // Any workspace, not just the active one (SWA-110): a queued switch fires
+  // when the agent goes idle, which may be while another workspace is shown.
+  setPaneAccount: (leafId, accountId, keepSession) => set(s => ({
+    workspaces: s.workspaces.map(w => {
+      const leaf = findLeaf(w.layout, leafId)
+      if (!leaf || leaf.accountId === accountId) return w
+      const resumeSessionId = keepSession ? leaf.sessionId ?? leaf.resumeSessionId : undefined
+      return { ...w, layout: updateLeaf(w.layout, leafId, { accountId, resumeSessionId, sessionId: undefined, continueSession: undefined, initialPrompt: undefined, startupCommand: undefined }) }
+    })
   })),
+
+  // Reaches every workspace like setPaneAccount: a pool pick may come from
+  // a pane menu while another workspace is active only in theory, but the
+  // runtimes look panes up everywhere, so this must too.
+  setPanePool: (leafId, poolId) => {
+    const leaf = get().workspaces.map(w => findLeaf(w.layout, leafId)).find(l => l !== undefined)
+    if (!leaf) return { joined: false }
+    let result: PanePoolResult = { joined: true }
+    if (poolId !== undefined) {
+      const pool = useAccountPoolStore.getState().pools.find(p => p.id === poolId)
+      if (!pool || (leaf.agentId ?? DEFAULT_TEMPLATE_ID) !== pool.provider) return { joined: false }
+      if (!pool.members.includes(leaf.accountId ?? null)) {
+        const start = pickPoolStart(poolId)
+        if (!start) return { joined: false }
+        result = { joined: true, switchTo: start }
+      }
+    }
+    if (leaf.poolId === poolId) return result
+    // A queued POOL move belongs to the pool the pane is leaving: drop it now,
+    // not at the next wrap-up tick, or the runner could still apply it in
+    // between. A user's own pick stays (theirs always wins).
+    const pending = usePendingSwitchStore.getState()
+    if (leaf.poolId !== undefined && pending.byId[leaf.terminalId]?.source === 'pool') pending.drop(leaf.terminalId)
+    set(s => ({
+      workspaces: s.workspaces.map(w =>
+        findLeaf(w.layout, leafId) ? { ...w, layout: updateLeaf(w.layout, leafId, { poolId }) } : w)
+    }))
+    return result
+  },
 
   // Agent changes also clear profile-specific login commands and conversations.
   setPaneAgent: (leafId, agentId) =>
@@ -756,6 +807,8 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
         layout: updateLeaf(w.layout, leafId, {
           agentId,
           accountId: undefined,
+          // A pool belongs to the agent it was chosen for (Claude only).
+          poolId: undefined,
           startupCommand: undefined,
           initialPrompt: undefined,
           resumeSessionId: undefined,

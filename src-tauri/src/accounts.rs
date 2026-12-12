@@ -10,7 +10,9 @@ use std::{
 };
 use tauri::{AppHandle, Manager};
 
-static STORE_LOCK: Mutex<()> = Mutex::new(());
+/// Also guards `account-pools.json` (`account_pools.rs`): one lock, so a
+/// deleted profile leaves every pool in the same critical section.
+pub(crate) static STORE_LOCK: Mutex<()> = Mutex::new(());
 pub static CONFIG_WRITE: Mutex<()> = Mutex::new(());
 pub static STATUSLINE_ENABLED: AtomicBool = AtomicBool::new(false);
 
@@ -204,10 +206,27 @@ pub fn save(app: &AppHandle, input: AccountInput) -> Result<AgentAccount, String
     save_at_with(&store_path(app)?, input, enroll)
 }
 
+/// Profiles without taking `STORE_LOCK`, for callers that already hold it.
+pub(crate) fn read_unlocked(app: &AppHandle) -> Result<Vec<AgentAccount>, String> {
+    read(&store_path(app)?)
+}
+
 pub fn delete_at(path: &Path, id: &str) -> Result<(), String> {
     let mut accounts = read(path)?;
     accounts.retain(|a| a.id != id);
-    write(path, &accounts)
+    write(path, &accounts)?;
+    // The profile is gone either way; a pool file we cannot clean keeps a
+    // dangling member, which pool selection skips (it matches no profile).
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    if let Err(e) =
+        crate::account_pools::remove_account_at(&crate::account_pools::beside(path), id, now)
+    {
+        eprintln!("accounts: cannot remove deleted profile from account pools: {e}");
+    }
+    Ok(())
 }
 
 pub fn delete(app: &AppHandle, id: &str) -> Result<(), String> {

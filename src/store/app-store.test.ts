@@ -8,8 +8,10 @@ import {
   type CreateWorkspaceConfig,
   type Workspace
 } from './app-store'
-import { collectLeaves, findLeaf, type SplitNode } from '@/lib/layout-tree'
+import { collectLeaves, findLeaf, updateLeaf, type SplitNode } from '@/lib/layout-tree'
 import { useAgentAccountsStore } from './agent-accounts-store'
+import { useAccountPoolStore } from './account-pool-store'
+import { usePendingSwitchStore } from './pending-switch-store'
 import { toSaved } from '@/lib/saved-workspaces'
 
 function freshStore(): StoreApi<AppStore> {
@@ -676,6 +678,82 @@ describe('setPaneAgent', () => {
     store.getState().setPaneAgent(leafId, 'codex')
     const leaf = collectLeaves(activeWorkspace(store).layout).find((l) => l.id === leafId)
     expect(leaf?.agentId).toBe('codex')
+  })
+
+  it('drops the account and the pool of the previous agent (SWA-112)', () => {
+    const store = storeWithWorkspace()
+    const leafId = activeWorkspace(store).focusedLeafId
+    store.getState().setPaneAgent(leafId, 'claude-code')
+    store.setState((s) => ({ workspaces: s.workspaces.map((w) => ({ ...w, layout: updateLeaf(w.layout, leafId, { accountId: 'a', poolId: 'p' }) })) }))
+    store.getState().setPaneAgent(leafId, 'codex')
+    const leaf = collectLeaves(activeWorkspace(store).layout).find((l) => l.id === leafId)
+    expect(leaf).toMatchObject({ agentId: 'codex', accountId: undefined, poolId: undefined })
+  })
+})
+
+describe('setPanePool (SWA-116)', () => {
+  const B = '22222222-2222-4222-8222-222222222222'
+  const pool = (members: (string | null)[]) => ({ id: 'p1', name: 'Work', provider: 'claude-code' as const, members, threshold: 90, whenExhausted: 'resume' as const })
+  beforeEach(() => useAgentAccountsStore.setState({ accounts: [{ id: B, agentId: 'claude-code', name: 'B', configDir: 'C:/b' }] }))
+  afterEach(() => {
+    useAgentAccountsStore.setState({ accounts: [] })
+    useAccountPoolStore.setState({ pools: [] })
+  })
+  const claudePane = () => {
+    const store = storeWithWorkspace()
+    const leafId = activeWorkspace(store).focusedLeafId
+    store.getState().setPaneAgent(leafId, 'claude-code')
+    return { store, leafId, leaf: () => collectLeaves(activeWorkspace(store).layout).find((l) => l.id === leafId) }
+  }
+
+  it('only sets the pool when the current account is a member', () => {
+    useAccountPoolStore.setState({ pools: [pool([B, null])] })
+    const { store, leafId, leaf } = claudePane()
+    expect(store.getState().setPanePool(leafId, 'p1')).toEqual({ joined: true })
+    expect(leaf()).toMatchObject({ poolId: 'p1', accountId: undefined })
+  })
+
+  it('names the start account when the current one is outside the pool', () => {
+    useAccountPoolStore.setState({ pools: [pool([B])] })
+    const { store, leafId, leaf } = claudePane()
+    expect(store.getState().setPanePool(leafId, 'p1')).toEqual({ joined: true, switchTo: { accountId: B } })
+    // The account itself only changes through the queued switch.
+    expect(leaf()).toMatchObject({ poolId: 'p1', accountId: undefined })
+  })
+
+  it('leaves the pool, refuses unknown pools and other agents', () => {
+    useAccountPoolStore.setState({ pools: [pool([null])] })
+    const { store, leafId, leaf } = claudePane()
+    store.getState().setPanePool(leafId, 'p1')
+    expect(store.getState().setPanePool(leafId, undefined)).toEqual({ joined: true })
+    expect(leaf()?.poolId).toBeUndefined()
+    expect(store.getState().setPanePool(leafId, 'gone')).toEqual({ joined: false })
+    store.getState().setPaneAgent(leafId, 'codex')
+    expect(store.getState().setPanePool(leafId, 'p1')).toEqual({ joined: false })
+    expect(leaf()?.poolId).toBeUndefined()
+  })
+
+  it('drops a queued POOL switch at once when the pane leaves or changes its pool, never a user pick', () => {
+    useAccountPoolStore.setState({ pools: [pool([null, B]), { ...pool([null, B]), id: 'p2' }] })
+    const { store, leafId, leaf } = claudePane()
+    const terminalId = leaf()!.terminalId
+    const queued = (source: 'pool' | 'user') =>
+      usePendingSwitchStore.getState().queue({ terminalId, leafId, agentId: 'claude-code', sessionId: 's', generation: 1, from: undefined, to: B, source, queuedAt: 0 }, null)
+    try {
+      store.getState().setPanePool(leafId, 'p1')
+      queued('pool')
+      store.getState().setPanePool(leafId, undefined)
+      expect(usePendingSwitchStore.getState().byId[terminalId]).toBeUndefined()
+      store.getState().setPanePool(leafId, 'p1')
+      queued('pool')
+      store.getState().setPanePool(leafId, 'p2')
+      expect(usePendingSwitchStore.getState().byId[terminalId]).toBeUndefined()
+      queued('user')
+      store.getState().setPanePool(leafId, undefined)
+      expect(usePendingSwitchStore.getState().byId[terminalId]?.source).toBe('user')
+    } finally {
+      usePendingSwitchStore.getState().drop(terminalId)
+    }
   })
 })
 
@@ -1375,6 +1453,22 @@ describe('account session coupling', () => {
     expect(switched.accountId).toBe('profile-b')
     expect(switched.resumeSessionId).toBe(sessionId)
     expect(switched.continueSession).toBeUndefined()
+  })
+
+  // SWA-110: a queued switch fires once the agent is idle, which may be while
+  // the user looks at another workspace — it must not be silently skipped.
+  it('switches a pane in a background workspace', () => {
+    const sessionId = '018f3b2a-7c1d-4e0a-9b2f-1a2b3c4d5e6f'
+    const store = storeWithWorkspace({ cwd: 'C:/work', terminalCount: 0, agentIds: [], resumePanes: [{ agentId: 'claude-code', sessionId, cwd: 'C:/work', accountId: 'profile-a' }] })
+    const background = activeWorkspace(store)
+    const leaf = collectLeaves(background.layout)[0]
+    store.getState().createWorkspace(SINGLE_TERMINAL)
+    expect(store.getState().activeWorkspaceId).not.toBe(background.id)
+    store.getState().setPaneAccount(leaf.id, 'profile-b', true)
+    const ws = store.getState().workspaces.find((w) => w.id === background.id)
+    const switched = ws && findLeaf(ws.layout, leaf.id)
+    expect(switched?.accountId).toBe('profile-b')
+    expect(switched?.resumeSessionId).toBe(sessionId)
   })
 })
 

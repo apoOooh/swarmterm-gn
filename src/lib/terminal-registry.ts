@@ -136,6 +136,10 @@ export interface AttachConfig {
   repoRoot?: string
   agentId?: string
   accountId?: string
+  /** SWA-110: env for the respawn that resumes a switched session. Never
+   *  carried into the next respawn (see respawnTerminal); Rust accepts only
+   *  an allowlist (`pty::extra_env`). */
+  extraEnv?: Record<string, string>
 }
 
 interface Entry {
@@ -1147,6 +1151,7 @@ function getOrCreate(id: string): Entry {
   // Wrapped so every verdict reaches `submitIntent` (SWA-88): only a plain
   // Enter that xterm goes on to handle may arm it.
   term.attachCustomKeyEventHandler((event) => {
+    if (event.type === 'keydown') lastKeyEventAt.set(id, (lastKeyEventAt.get(id) ?? 0) + 1)
     const passed = decideKey(event)
     submitIntent.key(event, passed)
     return passed
@@ -1426,6 +1431,12 @@ export function detachTerminal(id: string): void {
   entry.host.remove()
 }
 
+/** A TerminalPane currently holds this terminal (attached, not detached).
+ *  True for hidden background workspaces too: they stay mounted. */
+export function isTerminalMounted(id: string): boolean {
+  return entries.get(id)?.host.isConnected ?? false
+}
+
 /** Permanently destroy a terminal: kill the pty, dispose xterm, drop the entry. */
 export function disposeTerminal(id: string): void {
   terminalInitializers.cancel(id)
@@ -1444,6 +1455,7 @@ export function disposeTerminal(id: string): void {
   entry.term.dispose()
   entry.host.remove()
   entries.delete(id)
+  lastKeyEventAt.delete(id)
   // Drop the pending idle timer WITHOUT firing its callback, then remove the
   // store entry — order matters so the timer can't re-add a cleared id.
   activityTracker.cancel(id)
@@ -1722,7 +1734,8 @@ export function retryTerminal(id: string): void {
 export function respawnTerminal(id: string, config: AttachConfig): void {
   const entry = entries.get(id)
   if (!entry) return
-  entry.config = { ...entry.config, ...config }
+  // `extraEnv` belongs to this one respawn: a later one without it must not inherit it.
+  entry.config = { ...entry.config, ...config, extraEnv: config.extraEnv }
   // Agent id may have just changed (agent switch) — rebuild the detector for
   // the new manifest before resetting it below, so reset() acts on the loop
   // that's actually about to watch the new pty, not a stale one for the
@@ -1804,6 +1817,21 @@ export function getTerminalGeneration(id: string): number | undefined {
   return entries.get(id)?.session.getGeneration()
 }
 
+/** Counts real keydown events in a pane. Unlike the typing store's
+ *  `inputRev` it ignores xterm's own replies to terminal queries (cursor
+ *  position, device attributes), which flow through `onData` too — a TUI
+ *  redraw would otherwise look like the user typing. */
+const lastKeyEventAt = new Map<string, number>()
+
+export function getKeyEventCount(id: string): number {
+  return lastKeyEventAt.get(id) ?? 0
+}
+
+/** Spawn id of the pane's running pty, for `write_terminal_checked`. */
+export function getTerminalSpawnId(id: string): string | undefined {
+  return entries.get(id)?.session.getSpawnId() ?? undefined
+}
+
 export function getTerminalStatus(id: string): TerminalStatus {
   return entries.get(id)?.session.getStatus() ?? NO_STATUS
 }
@@ -1825,6 +1853,43 @@ export function perfRendererStats(): { webgl: number; domVisible: number; visibl
 }
 
 /** Last `lines` rows of a terminal's buffer as text — for the dev test hook (testlab) only. */
+/** Testlab probe (dev builds only, via `__swarmtermDev`): the bottom rows
+ *  with each cell's attributes, so a scenario can see why the draft check
+ *  reads a row as text. Read-only. */
+export function promptCellsForTest(id: string, lines = 12): { row: string; cells: string }[] {
+  const entry = entries.get(id)
+  if (!entry || !entry.opened) return []
+  const buffer = entry.term.buffer.active
+  const end = buffer.length
+  const cell = buffer.getNullCell()
+  const out: { row: string; cells: string }[] = []
+  for (let y = Math.max(0, end - lines); y < end; y++) {
+    const line = buffer.getLine(y)
+    if (!line) continue
+    let cells = ''
+    for (let x = 0; x < Math.min(line.length, 60); x++) {
+      line.getCell(x, cell)
+      const ch = cell.getChars() || ' '
+      const flags = `${cell.isDim() ? 'd' : ''}${cell.isInverse() ? 'i' : ''}${cell.isItalic() ? 't' : ''}${cell.isFgRGB() ? 'r' + cell.getFgColor().toString(16) : cell.isFgPalette() ? 'p' + cell.getFgColor() : ''}`
+      cells += flags ? `[${ch}:${flags}]` : ch
+    }
+    out.push({ row: line.translateToString(true), cells })
+  }
+  return out
+}
+
+/** The whole visible screen, top to bottom. Unlike `readTerminalText` it
+ *  does not stop at the cursor row: a full-screen TUI (Claude Code's menus)
+ *  parks the cursor mid-screen, and the rows below it still matter. */
+export function readScreenText(id: string): string {
+  const entry = entries.get(id)
+  if (!entry) return ''
+  const buffer = entry.term.buffer.active
+  const out: string[] = []
+  for (let y = buffer.viewportY; y < buffer.viewportY + entry.term.rows; y++) out.push(buffer.getLine(y)?.translateToString(true) ?? '')
+  return out.join('\n').replace(/\s+$/, '')
+}
+
 export function readTerminalText(id: string, lines = 40): string {
   const buffer = entries.get(id)?.term.buffer.active
   if (!buffer) return ''
