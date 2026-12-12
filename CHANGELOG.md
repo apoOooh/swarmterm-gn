@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.31.0] - 2026-12-12
+
 ### Added
 
 - Subscription switch (SWA-110): picking another subscription on a busy pane
@@ -11,7 +13,9 @@
   Cancel or change it from the same menu. A failed switch shows on the pane.
 - After a switch, Claude Code resumes the full conversation without asking
   "summary or full session". Settings → Terminal → Subscription switch brings
-  the question back.
+  the question back. Claude Code's "This session belongs to another account"
+  dialog after a switch is answered for you ("Copy to … and continue", then
+  "Continue"); with "ask" it stays yours.
 - Account pools (SWA-111, opt-in, Claude Code only): an ordered list of your
   accounts in Settings → Accounts → Pools. A pooled pane is asked to wrap up
   near the 5-hour or weekly limit (threshold 50–99 %), then continues the
@@ -34,6 +38,11 @@
   old shape is now replaced where it stands, and a profile already doubled
   this way keeps only the account's own copy. A copy without
   `"onFailure": "block"` never stands in for a blocking one.
+
+### Security
+
+- Dependency updates for RustSec advisories: `serde_json` 1.0.157
+  (RUSTSEC-2026-0649, -0650, -0659), `cookie`, `url` and `pin-project-lite`.
 
 ## [1.30.0] - 2026-11-21
 
