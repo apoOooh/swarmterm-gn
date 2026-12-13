@@ -246,6 +246,79 @@ pub fn cleanup(root: &Path, armed: &HashSet<String>, now: SystemTime) -> usize {
     removed
 }
 
+/// SWA-119: sessions an arm is preparing right now, counted (two panes may
+/// arm the same session). Two `pool_wrapup_arm` calls used to race: one
+/// took its keep set (armed slots) before the other armed, so its cleanup
+/// could delete the other's old-but-reused folder between prepare and arm.
+/// Now every arm registers its session BEFORE the folder work and leaves
+/// only AFTER the slot is armed; cleanup reads this set first and the armed
+/// slots second, so a session is always in one of the two.
+#[derive(Debug, Default)]
+pub struct Preparing {
+    sessions: std::sync::Mutex<HashMap<String, usize>>,
+}
+
+impl Preparing {
+    pub fn begin(&self, session_id: &str) {
+        *self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(session_id.to_owned())
+            .or_default() += 1;
+    }
+
+    pub fn end(&self, session_id: &str) {
+        let mut map = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(n) = map.get_mut(session_id) {
+            *n -= 1;
+            if *n == 0 {
+                map.remove(session_id);
+            }
+        }
+    }
+
+    pub fn snapshot(&self) -> HashSet<String> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect()
+    }
+}
+
+/// The process-wide set, plus the lock that serialises cleanup with folder
+/// preparation (filesystem work only, never held with `wrap_up`/`terminals`).
+pub fn preparing() -> &'static Preparing {
+    static SET: std::sync::OnceLock<Preparing> = std::sync::OnceLock::new();
+    SET.get_or_init(Preparing::default)
+}
+
+pub fn folder_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Leaves `preparing()` on every exit path of an arm, also an early `?`.
+pub struct PrepareGuard(String);
+
+impl PrepareGuard {
+    pub fn new(session_id: &str) -> Self {
+        preparing().begin(session_id);
+        Self(session_id.to_owned())
+    }
+}
+
+impl Drop for PrepareGuard {
+    fn drop(&mut self) {
+        preparing().end(&self.0);
+    }
+}
+
 /// `app_local_data_dir()/handoffs`.
 pub fn handoffs_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     use tauri::Manager;
@@ -259,7 +332,10 @@ pub fn handoffs_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 /// yet at boot, so only the age rule applies.
 pub fn cleanup_at_boot(app: &tauri::AppHandle) {
     if let Ok(root) = handoffs_root(app) {
-        cleanup(&root, &HashSet::new(), SystemTime::now());
+        // An arm can only start after boot, but the worker may still run
+        // then: same lock and in-flight set as `pool_wrapup_arm`.
+        let _fs = folder_lock();
+        cleanup(&root, &preparing().snapshot(), SystemTime::now());
     }
 }
 
@@ -491,6 +567,21 @@ mod tests {
         junction(&root.join(S1), &elsewhere);
         assert!(prepare_dir(&root, S1).is_err());
         std::fs::remove_dir(root.join(S1)).unwrap();
+    }
+
+    #[test]
+    fn pool_wrapup_preparing_counts_each_arm_of_a_session() {
+        let p = Preparing::default();
+        p.begin(S1);
+        p.begin(S1);
+        p.begin(S2);
+        p.end(S1);
+        assert_eq!(p.snapshot(), [S1.to_owned(), S2.to_owned()].into());
+        p.end(S1);
+        p.end(S2);
+        // An unmatched end is harmless.
+        p.end(S2);
+        assert!(p.snapshot().is_empty());
     }
 
     #[test]
