@@ -54,12 +54,25 @@ export interface ArmCheck {
   nowMs: number
 }
 
-/** The cycle to arm the notice for, or `null` when the pane keeps working. */
-export function shouldArm(c: ArmCheck): { cycleKey: string } | null {
+/**
+ * What the threshold means for the pane right now:
+ * - `arm`: crossed, a next member exists → arm the wrap-up notice;
+ * - `stuck` (SWA-119): crossed, but no other member is usable (all full,
+ *   skipped or left this cycle). The pane keeps working (decision
+ *   2026-12-11); the runtime only shows it, so a full pool is never silent.
+ *   `earliestFree` = when any member, the current one included, frees up;
+ * - `null`: nothing to do or to show.
+ * Session and spawn id gate only `arm` (the notice needs them); showing a
+ * full pool does not.
+ */
+export type ArmVerdict =
+  | { kind: 'arm'; cycleKey: string }
+  | { kind: 'stuck'; cycleKey: string; earliestFree?: number }
+
+export function armVerdict(c: ArmCheck): ArmVerdict | null {
   const r = c.rotation
   if (r === undefined || r.phase !== 'idle' || r.paused) return null
-  if (c.agentId !== 'claude-code' || c.spawnId === undefined) return null
-  if (c.sessionId === undefined || !UUID.test(c.sessionId)) return null
+  if (c.agentId !== 'claude-code') return null
   const hit = crossedWindow(c.usage, c.pool.threshold, c.nowMs)
   if (hit === undefined) return null
   const cycleKey = cycleKeyFor(c.account, hit.window, hit.resetsAt)
@@ -74,5 +87,13 @@ export function shouldArm(c: ArmCheck): { cycleKey: string } | null {
   if (cycleKey === r114.lastRotationCycle) return null
   if (r114.lastSwitchedAt !== undefined && !(c.usage !== undefined && c.usage.at > r114.lastSwitchedAt)) return null
   const next = nextPoolAccount(c.pool, c.account, lookupWithout(c.lookup, r), c.nowMs)
-  return next.account === undefined ? null : { cycleKey }
+  if (next.account === undefined) return next.earliestFree === undefined ? { kind: 'stuck', cycleKey } : { kind: 'stuck', cycleKey, earliestFree: next.earliestFree }
+  if (c.spawnId === undefined || c.sessionId === undefined || !UUID.test(c.sessionId)) return null
+  return { kind: 'arm', cycleKey }
+}
+
+/** The cycle to arm the notice for, or `null` when the pane keeps working. */
+export function shouldArm(c: ArmCheck): { cycleKey: string } | null {
+  const v = armVerdict(c)
+  return v?.kind === 'arm' ? { cycleKey: v.cycleKey } : null
 }

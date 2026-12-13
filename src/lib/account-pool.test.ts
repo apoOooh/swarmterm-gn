@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { blockKey, memberAvailability, nextPoolAccount, poolMemberLookup, poolStartAccount, type MemberInput } from './account-pool'
+import { blockKey, liveBlocks, memberAvailability, nextPoolAccount, poolMemberLookup, poolStartAccount, type MemberInput } from './account-pool'
 import type { AccountPool } from '@/tauri/accounts'
 
 const NOW = 1_800_000_000_000
@@ -155,5 +155,14 @@ describe('poolMemberLookup', () => {
   it('drops deleted profiles and profiles of another agent', () => {
     expect(lookup('gone')).toBeUndefined()
     expect(lookup('x')).toBeUndefined()
+  })
+})
+
+describe('liveBlocks (SWA-119)', () => {
+  it('lists members with a block still in force, in pool order', () => {
+    const blocks = { '': 5_000, a: 1_000, b: 9_000, z: 9_000 }
+    expect(liveBlocks(['b', null, 'a'], blocks, 2_000)).toEqual([{ member: 'b', until: 9_000 }, { member: null, until: 5_000 }])
+    expect(liveBlocks(['a'], blocks, 2_000)).toEqual([])
+    expect(liveBlocks([null], {}, 0)).toEqual([])
   })
 })

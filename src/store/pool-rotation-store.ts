@@ -15,6 +15,9 @@ export interface RotationHandlers {
   switchNow?: (terminalId: string) => void
   /** End a reset wait without resuming. */
   cancelWait?: (terminalId: string) => void
+  /** SWA-119: a `preparing` cycle was ended by pause; the wrap-up runtime
+   *  disarms the Rust slot now instead of on its next tick. */
+  paused?: (terminalId: string) => void
 }
 
 export interface PoolRotationStore {
@@ -82,11 +85,20 @@ export const usePoolRotationStore = create<PoolRotationStore>((set, get) => ({
   },
   // Pausing while the wrap-up notice is armed or out ends that cycle: a
   // paused pane must not be moved, so the notice would only make the agent
-  // write handoffs for nothing (SWA-113 disarms the slot once the phase
-  // leaves `preparing`). Later phases already moved and finish.
+  // write handoffs for nothing. Later phases already moved and finish.
+  // SWA-119: the cycle's notice is forgotten (`lastNoticeCycle`), or a
+  // resume in the same window would never notify or rotate again, and the
+  // armed slot goes at once (`handlers.paused`) rather than up to one tick
+  // later, when the agent's next tool call could still take it.
   setPaused: (terminalId, paused) => {
     get().patch(terminalId, { paused })
-    if (paused && get().byId[terminalId]?.phase === 'preparing') get().reset(terminalId)
+    const cur = get().byId[terminalId]
+    if (!paused || cur?.phase !== 'preparing') return
+    get().reset(terminalId)
+    // Only this cycle's own notice: a hard-limit or Switch-now cycle never
+    // armed one, and an earlier threshold notice stays spent.
+    if (cur.cycleKey !== undefined && cur.lastNoticeCycle === cur.cycleKey) get().patch(terminalId, { lastNoticeCycle: undefined })
+    get().handlers.paused?.(terminalId)
   },
   cancelWait: (terminalId) => get().handlers.cancelWait?.(terminalId)
 }))

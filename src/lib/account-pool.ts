@@ -74,6 +74,22 @@ export function memberAvailability(input: MemberInput, threshold: number, nowMs:
   return { state: known ? 'available' : 'unknown', reasons }
 }
 
+/**
+ * SWA-119: the pool's members with a live hard-limit block, in pool order,
+ * for the "Clear limit" button. A block can be stale (the limit lifted
+ * early) or forged by a pane process; the user is the one who clears it.
+ */
+export function liveBlocks(
+  members: readonly (string | null)[],
+  blocks: Readonly<Record<string, number | undefined>>,
+  nowMs: number
+): { member: string | null; until: number }[] {
+  return members.flatMap(member => {
+    const until = blocks[blockKey(member)]
+    return until !== undefined && until > nowMs ? [{ member, until }] : []
+  })
+}
+
 /** `undefined` from the lookup = the member's profile no longer exists. */
 export type MemberLookup = (member: string | null) => MemberInput | undefined
 

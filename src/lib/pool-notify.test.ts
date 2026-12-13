@@ -20,4 +20,11 @@ describe('pool notifications', () => {
     expect(rotationAlerts(off, { kind: 'resume-failed', error: 'x' })).toBe(true)
     expect(rotationTitle({ kind: 'available' })).toBe('Account pool: an account is free again')
   })
+  it('reports a full pool on the "all accounts used up" switch (SWA-119)', () => {
+    const off = { ...DEFAULT_NOTIFICATION_PREFS, pool: { ...DEFAULT_NOTIFICATION_PREFS.pool, exhausted: false } }
+    expect(rotationAlerts(DEFAULT_NOTIFICATION_PREFS, { kind: 'no-target' })).toBe(true)
+    expect(rotationAlerts(off, { kind: 'no-target' })).toBe(false)
+    expect(rotationTitle({ kind: 'no-target' })).toBe('Account pool: above the threshold, but no other account is free; the pane keeps working')
+    expect(rotationTitle({ kind: 'no-target', earliestFree: new Date(2026, 11, 13, 18, 30).getTime() })).toContain('until 18:30')
+  })
 })

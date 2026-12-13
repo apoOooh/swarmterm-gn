@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { AccountPool } from '@/tauri/accounts'
 import type { MemberInput, MemberLookup } from './account-pool'
 import { initialRotation, type PoolRotation } from './pool-rotation'
-import { crossedWindow, lookupWithout, shouldArm, type ArmCheck } from './pool-wrapup'
+import { armVerdict, crossedWindow, lookupWithout, shouldArm, type ArmCheck } from './pool-wrapup'
 
 const NOW = 1_765_400_000_000
 const RESET = NOW / 1000 + 3600
@@ -105,5 +105,37 @@ describe('shouldArm', () => {
   })
   it('uses the account in the cycle key', () => {
     expect(shouldArm(check({ account: 'b', lookup: lookupOf({ '': free, b: full, c: free }) }))).toEqual({ cycleKey: `b|five-hour|${RESET}` })
+  })
+})
+
+describe('armVerdict (SWA-119)', () => {
+  const KEY = `|five-hour|${RESET}`
+  it('arms when a next member exists', () => {
+    expect(armVerdict(check())).toEqual({ kind: 'arm', cycleKey: KEY })
+  })
+  it('reports stuck when every other member is full, with the earliest reset', () => {
+    expect(armVerdict(check({ lookup: lookupOf({ '': full, b: full, c: full }) }))).toEqual({ kind: 'stuck', cycleKey: KEY, earliestFree: RESET * 1000 })
+  })
+  it('reports stuck when the only other members are skipped or left', () => {
+    const r: PoolRotation = { ...initialRotation('p', null, NOW), skipped: ['b'], leftAccounts: ['c'] }
+    expect(armVerdict(check({ rotation: r }))?.kind).toBe('stuck')
+  })
+  it('reports stuck for a one-member pool, without a known reset', () => {
+    const solo: AccountPool = { ...pool, members: [null] }
+    const noReset: MemberInput = { status: 'connected', usage: { fiveHour: { pct: 95, resetsAt: null }, at: NOW } }
+    expect(armVerdict(check({ pool: solo, lookup: lookupOf({ '': noReset }), usage: { fiveHour: { pct: 95, resetsAt: null }, at: NOW } }))).toEqual({ kind: 'stuck', cycleKey: '|five-hour|none' })
+  })
+  it('shows stuck without a session, but never arms without one', () => {
+    expect(armVerdict(check({ sessionId: undefined, lookup: lookupOf({ '': full, b: full, c: full }) }))?.kind).toBe('stuck')
+    expect(armVerdict(check({ sessionId: undefined }))).toBeNull()
+    expect(armVerdict(check({ spawnId: undefined }))).toBeNull()
+  })
+  it('says nothing below the threshold, paused, outside idle, for Codex or a rotated cycle', () => {
+    const allFull = lookupOf({ '': full, b: full, c: full })
+    expect(armVerdict(check({ lookup: allFull, usage: { fiveHour: { pct: 10, resetsAt: RESET }, at: NOW } }))).toBeNull()
+    expect(armVerdict(check({ lookup: allFull, rotation: { ...initialRotation('p', null, NOW), paused: true } }))).toBeNull()
+    expect(armVerdict(check({ lookup: allFull, rotation: { ...initialRotation('p', null, NOW), phase: 'waiting-reset' } }))).toBeNull()
+    expect(armVerdict(check({ lookup: allFull, agentId: 'codex' }))).toBeNull()
+    expect(armVerdict(check({ lookup: allFull, rotation: { ...initialRotation('p', null, NOW), lastRotationCycle: KEY } }))).toBeNull()
   })
 })

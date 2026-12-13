@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [1.32.0] - 2026-12-13
+
+### Added
+
+- Account pools (SWA-119): a pane above the threshold with no free account in
+  its pool shows "No free account" in the header (next free time on hover)
+  and notifies once per limit window on the "All accounts used up" switch;
+  the pane keeps working.
+- Switch now and Skip say why they are greyed out (account just left, skipped
+  this cycle, every other account full).
+- Pool cards list hard-limit blocks with a "Clear limit" button.
+
+### Fixed
+
+- Pausing a preparing pane no longer loses that window's wrap-up notice, and
+  the armed notice is withdrawn at once.
+- Concurrent wrap-up preparations no longer delete each other's handoff
+  folder; a reused folder is kept fresh.
+
 ## [1.31.0] - 2026-12-12
 
 ### Added

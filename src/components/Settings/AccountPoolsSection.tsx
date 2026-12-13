@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { memberAvailability, type MemberAvailability } from '@/lib/account-pool'
+import { liveBlocks, memberAvailability, type MemberAvailability } from '@/lib/account-pool'
 import { acknowledgePoolRisk, draftFromPool, newPoolDraft, poolRiskAcknowledged, type PoolDraft } from '@/lib/account-pool-edit'
 import { accountLabel } from '@/lib/agent-accounts'
 import { MANAGED_LABEL } from '@/lib/policy'
@@ -35,7 +35,7 @@ function memberTitle(name: string, v: MemberAvailability | undefined, now: numbe
  * terms-risk confirmation (user decision 2026-12-11, stored locally).
  */
 export function AccountPoolsSection({ onShowNotifications }: { onShowNotifications?: () => void }): React.ReactElement {
-  const { pools, error, refresh, save, remove } = useAccountPoolStore()
+  const { pools, blocks, error, refresh, save, remove, setBlock } = useAccountPoolStore()
   const accounts = useAgentAccountsStore(s => s.accounts)
   // Re-render the dots when a usage sample or login status lands.
   useAccountUsageStore(s => s.byAccount)
@@ -79,6 +79,16 @@ export function AccountPoolsSection({ onShowNotifications }: { onShowNotificatio
             </span>
           })}
         </div>
+        {/* SWA-119: a limit block may be stale (lifted early) or set by a
+            misbehaving pane process; only the user clears it. */}
+        {liveBlocks(pool.members.filter(m => lookup(m) !== undefined), blocks, now).map(({ member, until }) => {
+          const name = accountLabel(member ?? undefined, accounts)
+          return <div key={`block-${member ?? ''}`} className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
+            <span>{name}: limit reached, blocked until {resumeTime(until, now)}</span>
+            <Button size="sm" variant="ghost" className="h-6 px-2 text-xs" disabled={busy || locked} aria-label={`Clear limit of ${name}`}
+              onClick={() => run(() => setBlock(member, undefined))}>Clear limit</Button>
+          </div>
+        })}
       </div>
       {deleting === pool.id
         ? <>
