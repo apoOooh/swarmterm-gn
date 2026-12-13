@@ -113,7 +113,10 @@ Known limit: a process in the pane holds the bearer and can forge a
 `StopFailure` with a limit. That blocks the pane's account for the pool for
 at most 8 days (every pane on it moves or waits). The block is the user's
 to clear: Settings > Accounts shows it on the pool card with **Clear limit**
-(`set_account_block` without a time, refused under `DisableAccountPool`). The pane process is not a trust boundary (same as the SWA-88
+(`set_account_block` without a time, refused under `DisableAccountPool`).
+Binding the limit to the pane's open turn was considered and dropped
+(`docs/decisions.md`, 2026-12-13): auto-compaction forgets the open turn, so
+real limits would be lost, and a nested agent opens its own turn anyway. The pane process is not a trust boundary (same as the SWA-88
 edge above).
 Exception: a pane that survived in the terminal host from a build before
 per-pane secrets keeps its id as bearer until it is respawned (logged as
