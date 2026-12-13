@@ -721,6 +721,29 @@ describe('setPanePool (SWA-116)', () => {
     expect(leaf()).toMatchObject({ poolId: 'p1', accountId: undefined })
   })
 
+  it('reaches a pane in any of n workspaces, whichever one is active', () => {
+    useAccountPoolStore.setState({ pools: [pool([null])] })
+    const store = freshStore()
+    const leafIds: string[] = []
+    for (let i = 0; i < 3; i++) {
+      store.getState().createWorkspace(SINGLE_TERMINAL)
+      const leafId = activeWorkspace(store).focusedLeafId
+      store.getState().setPaneAgent(leafId, 'claude-code')
+      leafIds.push(leafId)
+    }
+    const poolOf = (leafId: string) =>
+      store.getState().workspaces.flatMap((w) => collectLeaves(w.layout)).find((l) => l.id === leafId)?.poolId
+    // The last workspace stays active, so the first two are reached from outside.
+    for (const leafId of leafIds) {
+      expect(store.getState().setPanePool(leafId, 'p1')).toEqual({ joined: true })
+      expect(poolOf(leafId)).toBe('p1')
+    }
+    for (const leafId of leafIds) {
+      expect(store.getState().setPanePool(leafId, undefined)).toEqual({ joined: true })
+      expect(poolOf(leafId)).toBeUndefined()
+    }
+  })
+
   it('leaves the pool, refuses unknown pools and other agents', () => {
     useAccountPoolStore.setState({ pools: [pool([null])] })
     const { store, leafId, leaf } = claudePane()

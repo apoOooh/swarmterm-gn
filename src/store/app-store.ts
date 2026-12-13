@@ -774,7 +774,9 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
   // a pane menu while another workspace is active only in theory, but the
   // runtimes look panes up everywhere, so this must too.
   setPanePool: (leafId, poolId) => {
-    const leaf = get().workspaces.map(w => findLeaf(w.layout, leafId)).find(l => l !== undefined)
+    // findLeaf answers null, not undefined: a `!== undefined` check here took
+    // the first workspace's miss and refused every pane outside it.
+    const leaf = get().workspaces.map(w => findLeaf(w.layout, leafId)).find(l => l !== null)
     if (!leaf) return { joined: false }
     let result: PanePoolResult = { joined: true }
     if (poolId !== undefined) {
