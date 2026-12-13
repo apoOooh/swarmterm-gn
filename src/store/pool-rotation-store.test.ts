@@ -55,13 +55,20 @@ describe('pool rotation store', () => {
   it('pausing a preparing pane ends its cycle; other phases keep going', () => {
     s().ensure('t3', 'p1', 'a', 1)
     s().setPhase('t3', 'preparing', { cycleKey: 'k', lastNoticeCycle: 'k', handoffDir: 'd' })
+    const paused = vi.fn()
+    s().setHandlers({ paused })
     s().setPaused('t3', true)
-    expect(s().get('t3')).toMatchObject({ phase: 'idle', paused: true, lastNoticeCycle: 'k' })
+    expect(s().get('t3')).toMatchObject({ phase: 'idle', paused: true })
     expect(s().get('t3')?.handoffDir).toBeUndefined()
+    // SWA-119: the cycle's notice is forgotten, so a resume in the same
+    // window arms it again; the wrap-up runtime disarms the slot at once.
+    expect(s().get('t3')?.lastNoticeCycle).toBeUndefined()
+    expect(paused).toHaveBeenCalledWith('t3')
     s().setPaused('t3', false)
     s().setPhase('t3', 'waiting-idle', { target: 'b' })
     s().setPaused('t3', true)
     expect(s().get('t3')).toMatchObject({ phase: 'waiting-idle', paused: true, target: 'b' })
+    expect(paused).toHaveBeenCalledTimes(1)
   })
 
   it('switchNow and cancelWait call registered handlers only', () => {

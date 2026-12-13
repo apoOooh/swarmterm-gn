@@ -109,6 +109,15 @@ function noteStuck(terminalId: string, r: PoolRotation, v: Extract<ArmVerdict, {
   if (announce) notifyPool(terminalId, { kind: 'no-target', earliestFree: v.earliestFree })
 }
 
+/** SWA-119: pause ended a `preparing` cycle. Stop a waiting prompt delivery
+ *  and disarm the slot now, so no tool call takes the notice meanwhile. */
+function onPaused(terminalId: string): void {
+  stopDelivery(terminalId)
+  early.delete(terminalId)
+  armed.delete(terminalId)
+  void poolWrapupDisarm(terminalId).catch(() => {})
+}
+
 async function arm(pane: PooledPane, cycleKey: string, spawnId: string, sessionId: string): Promise<void> {
   const store = usePoolRotationStore.getState()
   arming.add(pane.terminalId)
@@ -271,6 +280,7 @@ export function usePoolWrapupScheduler(): void {
         early.set(e.terminalId, { cycleKey: e.cycleKey, atMs: e.atMs })
       }
     })
+    usePoolRotationStore.getState().setHandlers({ paused: onPaused })
     const timer = window.setInterval(() => tickPoolWrapup(), HOLD_RECHECK_MS)
     const unsubscribe = useAgentStateStore.subscribe((cur, prev) => {
       for (const id of Object.keys(usePoolRotationStore.getState().byId)) {
@@ -283,6 +293,7 @@ export function usePoolWrapupScheduler(): void {
     return () => {
       window.clearInterval(timer)
       unsubscribe()
+      usePoolRotationStore.getState().setHandlers({ paused: undefined })
       void unlisten.then((fn) => fn())
     }
   }, [])
