@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { AccountPool } from '@/tauri/accounts'
 import type { MemberInput } from './account-pool'
 import { initialRotation, type PoolRotation } from './pool-rotation'
-import { menuNextTarget, phaseChip, phaseLabel, poolAccountLabel, poolMenuModel, resumeTime, usageCompact } from './pool-ui'
+import { menuNextTarget, noTargetReason, noTargetText, phaseChip, phaseLabel, poolAccountLabel, poolMenuModel, resumeTime, usageCompact } from './pool-ui'
 
 const NOW = new Date(2026, 11, 11, 10, 0).getTime()
 const rot = (patch: Partial<PoolRotation> = {}): PoolRotation => ({ ...initialRotation('p1', null, NOW), ...patch })
@@ -62,6 +62,37 @@ describe('menuNextTarget', () => {
     expect(menuNextTarget(pool, null, rot(), lookup, NOW)).toBe(A)
     expect(menuNextTarget(pool, null, rot({ skipped: [A] }), lookup, NOW)).toBe(B)
     expect(menuNextTarget(pool, null, rot({ skipped: [A], leftAccounts: [B] }), lookup, NOW)).toBeUndefined()
+  })
+})
+
+describe('noTargetReason (SWA-119)', () => {
+  const B = 'b'
+  const pool: AccountPool = { id: 'p1', name: 'Work', provider: 'claude-code', members: [null, B], threshold: 50, whenExhausted: 'resume' }
+  const resetAt = new Date(2026, 11, 11, 15, 0).getTime()
+  const free: MemberInput = { status: 'connected', usage: { fiveHour: { pct: 10 }, sevenDay: { pct: 10 }, at: NOW } }
+  const full: MemberInput = { status: 'connected', usage: { fiveHour: { pct: 80, resetsAt: resetAt / 1000 }, at: NOW } }
+  const name = (m: string | null) => m ?? 'Default'
+  it('is undefined while a target exists', () => {
+    expect(noTargetReason(pool, null, rot(), () => free, NOW)).toBeUndefined()
+  })
+  it('names a one-account pool', () => {
+    expect(noTargetReason({ ...pool, members: [null] }, null, rot(), () => free, NOW)).toEqual({ kind: 'alone' })
+  })
+  it('names the account the pane just left, with its reset', () => {
+    const r = noTargetReason(pool, null, rot({ leftAccounts: [B] }), (m) => (m === B ? full : free), NOW)
+    expect(r).toEqual({ kind: 'left', member: B, until: resetAt })
+    expect(noTargetText(r!, name, NOW)).toBe('b just left, skipped until 15:00')
+  })
+  it('names a member skipped this cycle', () => {
+    const r = noTargetReason(pool, null, rot({ skipped: [B] }), () => free, NOW)
+    expect(r).toEqual({ kind: 'skipped', member: B })
+    expect(noTargetText(r!, name, NOW)).toBe('b skipped this cycle')
+  })
+  it('says every other member is full, with the earliest free time', () => {
+    const r = noTargetReason(pool, null, rot(), () => full, NOW)
+    expect(r).toEqual({ kind: 'full', until: resetAt })
+    expect(noTargetText(r!, name, NOW)).toBe('no other account free until 15:00')
+    expect(noTargetText({ kind: 'full' }, name, NOW)).toBe('no other account free')
   })
 })
 

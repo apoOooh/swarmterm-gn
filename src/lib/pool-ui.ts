@@ -6,7 +6,7 @@
  */
 import type { AccountPool } from '@/tauri/accounts'
 import { dropExpiredWindows, type AccountUsage } from './account-usage'
-import { nextPoolAccount, type MemberLookup } from './account-pool'
+import { memberAvailability, nextPoolAccount, type MemberLookup } from './account-pool'
 import { isSkipped, type MemberId, type PoolRotation, type RotationPhase } from './pool-rotation'
 
 const pad = (n: number): string => String(n).padStart(2, '0')
@@ -100,6 +100,51 @@ export function menuNextTarget(
   if (rotation?.target !== undefined) return rotation.target
   const visible: MemberLookup = member => (isSkipped(rotation, member) ? undefined : lookup(member))
   return nextPoolAccount(pool, current, visible, now).account
+}
+
+/**
+ * SWA-119: why "Skip" / "Switch now" have no account to name, so a greyed
+ * item says so instead of looking broken. Order: a pool without another
+ * member, then members this pane just left (hidden until their reset, the
+ * usual case right after a switch in a two-account pool), then members the
+ * user skipped this cycle, else every other member is full.
+ */
+export type NoTargetReason =
+  | { kind: 'alone' }
+  | { kind: 'left'; member: MemberId; until?: number }
+  | { kind: 'skipped'; member: MemberId }
+  | { kind: 'full'; until?: number }
+
+export function noTargetReason(
+  pool: AccountPool,
+  current: MemberId,
+  rotation: PoolRotation | undefined,
+  lookup: MemberLookup,
+  now: number
+): NoTargetReason | undefined {
+  if (menuNextTarget(pool, current, rotation, lookup, now) !== undefined) return undefined
+  const others = pool.members.filter(m => m !== current && lookup(m) !== undefined)
+  if (others.length === 0) return { kind: 'alone' }
+  const left = others.find(m => rotation?.leftAccounts.includes(m))
+  if (left !== undefined) {
+    const input = lookup(left)
+    const until = input && memberAvailability(input, pool.threshold, now).until
+    return until === undefined ? { kind: 'left', member: left } : { kind: 'left', member: left, until }
+  }
+  const skipped = others.find(m => rotation?.skipped.includes(m))
+  if (skipped !== undefined) return { kind: 'skipped', member: skipped }
+  const free = nextPoolAccount(pool, current, lookup, now).earliestFree
+  return free === undefined ? { kind: 'full' } : { kind: 'full', until: free }
+}
+
+/** Short menu text for a `NoTargetReason`; `nameOf` turns a member into its label. */
+export function noTargetText(r: NoTargetReason, nameOf: (m: MemberId) => string, now: number): string {
+  switch (r.kind) {
+    case 'alone': return 'no other account in the pool'
+    case 'left': return r.until === undefined ? `${nameOf(r.member)} just left, skipped until its reset` : `${nameOf(r.member)} just left, skipped until ${resumeTime(r.until, now)}`
+    case 'skipped': return `${nameOf(r.member)} skipped this cycle`
+    case 'full': return r.until === undefined ? 'no other account free' : `no other account free until ${resumeTime(r.until, now)}`
+  }
 }
 
 export interface MenuAction { visible: boolean; enabled: boolean }
