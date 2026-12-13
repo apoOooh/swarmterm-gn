@@ -25,6 +25,8 @@ describe('pool notifications', () => {
     expect(rotationAlerts(DEFAULT_NOTIFICATION_PREFS, { kind: 'no-target' })).toBe(true)
     expect(rotationAlerts(off, { kind: 'no-target' })).toBe(false)
     expect(rotationTitle({ kind: 'no-target' })).toBe('Account pool: above the threshold, but no other account is free; the pane keeps working')
-    expect(rotationTitle({ kind: 'no-target', earliestFree: new Date(2026, 11, 13, 18, 30).getTime() })).toContain('until 18:30')
+    // The bell text uses the system clock format (18:30 or 06:30 PM; CI runs en-US).
+    const at = new Date(2026, 11, 13, 18, 30)
+    expect(rotationTitle({ kind: 'no-target', earliestFree: at.getTime() })).toContain(`until ${at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`)
   })
 })
