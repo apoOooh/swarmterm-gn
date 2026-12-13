@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [1.32.1] - 2026-12-13
+
+### Fixed
+
+- A unit test assumed a 24-hour clock and failed the release checks on
+  English (12-hour) systems. 1.32.0 was tagged but never published; 1.32.1
+  ships its changes.
+
 ## [1.32.0] - 2026-12-13
 
 ### Added
