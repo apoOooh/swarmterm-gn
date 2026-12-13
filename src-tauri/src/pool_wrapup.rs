@@ -300,7 +300,8 @@ pub fn preparing() -> &'static Preparing {
 
 pub fn folder_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Leaves `preparing()` on every exit path of an arm, also an early `?`.
