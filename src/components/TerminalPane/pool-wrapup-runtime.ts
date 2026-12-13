@@ -3,7 +3,7 @@ import { accountUsageKey } from '@/lib/account-usage'
 import { devLog } from '@/lib/dev-log'
 import { deliverHandoffBrief } from '@/lib/handoff-delivery'
 import { collectLeaves } from '@/lib/layout-tree'
-import { shouldArm } from '@/lib/pool-wrapup'
+import { armVerdict, type ArmVerdict } from '@/lib/pool-wrapup'
 import { DEFAULT_TEMPLATE_ID } from '@/lib/templates'
 import { getTerminalGeneration, getTerminalSpawnId } from '@/lib/terminal-registry'
 import { HOLD_RECHECK_MS } from '@/lib/war-room-delivery'
@@ -12,8 +12,9 @@ import { currentMemberLookup, useAccountPoolStore } from '@/store/account-pool-s
 import { useAccountUsageStore } from '@/store/account-usage-store'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import { useAppStore } from '@/store/app-store'
+import type { PoolRotation } from '@/lib/pool-rotation'
 import { usePoolRotationStore } from '@/store/pool-rotation-store'
-import { dropPoolPending } from './pool-rotation-runtime'
+import { dropPoolPending, notifyPool } from './pool-rotation-runtime'
 
 /**
  * SWA-113: the wrap-up notice of the account pool. Owns the rotation
@@ -91,6 +92,23 @@ function dropPane(terminalId: string): void {
   if (armed.delete(terminalId) || (r?.phase === 'preparing' && r.noticeAt === undefined)) void poolWrapupDisarm(terminalId).catch(() => {})
 }
 
+/**
+ * SWA-119: threshold crossed, nobody to move to. Keeps the header's
+ * `stuck` current and notifies once per cycle (`lastStuckCycle` outlives
+ * `reset`), so a full pool is visible without nagging on every tick.
+ */
+function noteStuck(terminalId: string, r: PoolRotation, v: Extract<ArmVerdict, { kind: 'stuck' }>): void {
+  const store = usePoolRotationStore.getState()
+  const patch: Partial<PoolRotation> = {}
+  if (r.stuck?.cycleKey !== v.cycleKey || r.stuck.earliestFree !== v.earliestFree) {
+    patch.stuck = v.earliestFree === undefined ? { cycleKey: v.cycleKey } : { cycleKey: v.cycleKey, earliestFree: v.earliestFree }
+  }
+  const announce = r.lastStuckCycle !== v.cycleKey
+  if (announce) patch.lastStuckCycle = v.cycleKey
+  if (Object.keys(patch).length > 0) store.patch(terminalId, patch)
+  if (announce) notifyPool(terminalId, { kind: 'no-target', earliestFree: v.earliestFree })
+}
+
 async function arm(pane: PooledPane, cycleKey: string, spawnId: string, sessionId: string): Promise<void> {
   const store = usePoolRotationStore.getState()
   arming.add(pane.terminalId)
@@ -120,7 +138,8 @@ async function arm(pane: PooledPane, cycleKey: string, spawnId: string, sessionI
       spawnId,
       fromAccount: pane.account,
       handoffDir,
-      handoffs: handoffDir === undefined ? 'none' : undefined
+      handoffs: handoffDir === undefined ? 'none' : undefined,
+      stuck: undefined
     })
     const hit = early.get(pane.terminalId)
     early.delete(pane.terminalId)
@@ -206,7 +225,7 @@ export function tickPoolWrapup(now = Date.now()): void {
     if (r.phase === 'idle') {
       if (arming.has(pane.terminalId)) continue
       const spawnId = getTerminalSpawnId(pane.terminalId)
-      const verdict = shouldArm({
+      const verdict = armVerdict({
         pool,
         account: pane.account,
         agentId: pane.agentId,
@@ -217,7 +236,13 @@ export function tickPoolWrapup(now = Date.now()): void {
         lookup: currentMemberLookup(pool),
         nowMs: now
       })
-      if (verdict !== null && spawnId !== undefined && pane.sessionId !== undefined) {
+      if (verdict?.kind === 'stuck') {
+        noteStuck(pane.terminalId, r, verdict)
+        continue
+      }
+      // Below the threshold again, a member freed up, paused: no chip.
+      if (r.stuck !== undefined) store.patch(pane.terminalId, { stuck: undefined })
+      if (verdict?.kind === 'arm' && spawnId !== undefined && pane.sessionId !== undefined) {
         void arm(pane, verdict.cycleKey, spawnId, pane.sessionId)
       }
       continue

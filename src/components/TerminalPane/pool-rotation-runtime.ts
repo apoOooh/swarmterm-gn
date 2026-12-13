@@ -91,7 +91,7 @@ function snapshotFor(terminalId: string, r: PoolRotation, now: number, also?: Me
 
 const nameOf = (member: MemberId | undefined): string => accountLabel(member ?? undefined, useAgentAccountsStore.getState().accounts)
 
-function notifyPool(terminalId: string, e: RotationEvent): void {
+export function notifyPool(terminalId: string, e: RotationEvent): void {
   const detail = useTerminalTitleStore.getState().titles[terminalId] ?? ''
   useNotificationCenterStore.getState().add(rotationEntry(terminalId, detail, e, Date.now()))
   const prefs = useNotificationPrefStore.getState().prefs

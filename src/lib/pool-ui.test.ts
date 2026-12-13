@@ -28,6 +28,14 @@ describe('phase texts', () => {
     expect(phaseChip(rot({ phase: 'switching' }), NOW)?.tone).toBe('primary')
     expect(phaseChip(rot({ phase: 'waiting-reset', waitMode: 'notify' }), NOW)).toMatchObject({ tone: 'muted' })
   })
+  it('shows a full pool between cycles, after Paused (SWA-119)', () => {
+    const stuck = { cycleKey: 'k', earliestFree: new Date(2026, 11, 11, 18, 30).getTime() }
+    expect(phaseChip(rot({ stuck }), NOW)).toMatchObject({ label: 'No free account', tone: 'amber' })
+    expect(phaseChip(rot({ stuck }), NOW)?.title).toContain('Next free: 18:30')
+    expect(phaseChip(rot({ stuck: { cycleKey: 'k' } }), NOW)?.title).not.toContain('Next free')
+    expect(phaseChip(rot({ stuck, paused: true }), NOW)?.label).toBe('Paused')
+    expect(phaseChip(rot({ stuck, phase: 'preparing' }), NOW)?.label).toBe('Preparing')
+  })
   it('joins pool and account', () => {
     expect(poolAccountLabel('Work', 'Private')).toBe('Work › Private')
     expect(poolAccountLabel(undefined, 'Private')).toBe('Private')

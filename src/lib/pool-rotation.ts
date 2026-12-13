@@ -82,6 +82,13 @@ export interface PoolRotation {
   resumedAt?: number
   /** SWA-114: the target was re-picked once after `target-unavailable`. */
   repicked?: boolean
+  /** SWA-119: phase `idle`, the threshold is crossed but no other member is
+   *  usable, so the pane keeps working. Shown in the header; cleared once
+   *  that no longer holds. Not kept by `reset`. */
+  stuck?: { cycleKey: string; earliestFree?: number }
+  /** SWA-119: cycleKey of the last "no free account" notification, one per
+   *  cycle. Survives `reset`. */
+  lastStuckCycle?: string
 }
 
 /** Allowed phase moves. `idle` is always reachable (cancel/failure). */
@@ -108,6 +115,7 @@ export function resetRotation(r: PoolRotation, now: number, fromAccount: MemberI
     ...initialRotation(r.poolId, fromAccount, now),
     paused: r.paused,
     lastNoticeCycle: r.lastNoticeCycle,
+    lastStuckCycle: r.lastStuckCycle,
     leftAccounts: r.leftAccounts,
     suppressedFor: r.suppressedFor,
     suppressedUntil: r.suppressedUntil,

@@ -44,7 +44,18 @@ export function phaseChip(rotation: PoolRotation | undefined, now: number): Phas
   // A cycle already under way keeps showing its phase; pause only stops the
   // next one from starting.
   if (label === undefined) {
-    return rotation.paused ? { label: 'Paused', tone: 'muted', title: 'Pool rotation paused for this pane' } : undefined
+    if (rotation.paused) return { label: 'Paused', tone: 'muted', title: 'Pool rotation paused for this pane' }
+    // SWA-119: a full pool must not look like a pool that does nothing.
+    if (rotation.phase === 'idle' && rotation.stuck !== undefined) {
+      const free = rotation.stuck.earliestFree
+      return {
+        label: 'No free account',
+        tone: 'amber',
+        title: 'Account pool: above the threshold, but every other pool account is used up; the pane keeps working on this account.' +
+          (free === undefined ? '' : ` Next free: ${resumeTime(free, now)}`)
+      }
+    }
+    return undefined
   }
   const tone: PhaseTone = rotation.phase === 'switching' ? 'primary' : rotation.phase === 'waiting-reset' ? 'muted' : 'amber'
   const title = {
