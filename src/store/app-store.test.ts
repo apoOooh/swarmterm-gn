@@ -721,6 +721,19 @@ describe('setPanePool (SWA-116)', () => {
     expect(leaf()).toMatchObject({ poolId: 'p1', accountId: undefined })
   })
 
+  it('finds a pane outside the first workspace', () => {
+    useAccountPoolStore.setState({ pools: [pool([null])] })
+    const store = storeWithWorkspace()
+    store.getState().createWorkspace(SINGLE_TERMINAL)
+    const leafId = activeWorkspace(store).focusedLeafId
+    store.getState().setPaneAgent(leafId, 'claude-code')
+    const leaf = () => collectLeaves(activeWorkspace(store).layout).find((l) => l.id === leafId)
+    expect(store.getState().setPanePool(leafId, 'p1')).toEqual({ joined: true })
+    expect(leaf()?.poolId).toBe('p1')
+    expect(store.getState().setPanePool(leafId, undefined)).toEqual({ joined: true })
+    expect(leaf()?.poolId).toBeUndefined()
+  })
+
   it('leaves the pool, refuses unknown pools and other agents', () => {
     useAccountPoolStore.setState({ pools: [pool([null])] })
     const { store, leafId, leaf } = claudePane()

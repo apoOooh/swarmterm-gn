@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Joining or leaving an account pool from a pane's account menu did nothing
+  in every workspace except the first one.
+
 ## [1.32.1] - 2026-12-13
 
 ### Fixed
