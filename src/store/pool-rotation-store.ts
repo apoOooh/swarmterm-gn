@@ -95,7 +95,9 @@ export const usePoolRotationStore = create<PoolRotationStore>((set, get) => ({
     const cur = get().byId[terminalId]
     if (!paused || cur?.phase !== 'preparing') return
     get().reset(terminalId)
-    get().patch(terminalId, { lastNoticeCycle: undefined })
+    // Only this cycle's own notice: a hard-limit or Switch-now cycle never
+    // armed one, and an earlier threshold notice stays spent.
+    if (cur.cycleKey !== undefined && cur.lastNoticeCycle === cur.cycleKey) get().patch(terminalId, { lastNoticeCycle: undefined })
     get().handlers.paused?.(terminalId)
   },
   cancelWait: (terminalId) => get().handlers.cancelWait?.(terminalId)

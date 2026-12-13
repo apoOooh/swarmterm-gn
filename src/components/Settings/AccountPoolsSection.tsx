@@ -81,7 +81,7 @@ export function AccountPoolsSection({ onShowNotifications }: { onShowNotificatio
         </div>
         {/* SWA-119: a limit block may be stale (lifted early) or set by a
             misbehaving pane process; only the user clears it. */}
-        {liveBlocks(pool.members, blocks, now).map(({ member, until }) => {
+        {liveBlocks(pool.members.filter(m => lookup(m) !== undefined), blocks, now).map(({ member, until }) => {
           const name = accountLabel(member ?? undefined, accounts)
           return <div key={`block-${member ?? ''}`} className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
             <span>{name}: limit reached, blocked until {resumeTime(until, now)}</span>

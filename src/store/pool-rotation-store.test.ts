@@ -69,6 +69,11 @@ describe('pool rotation store', () => {
     s().setPaused('t3', true)
     expect(s().get('t3')).toMatchObject({ phase: 'waiting-idle', paused: true, target: 'b' })
     expect(paused).toHaveBeenCalledTimes(1)
+    // A preparing cycle that never armed a notice keeps the earlier one spent.
+    s().ensure('t4', 'p1', 'a', 1)
+    s().setPhase('t4', 'preparing', { cycleKey: 'limit', lastNoticeCycle: 'old' })
+    s().setPaused('t4', true)
+    expect(s().get('t4')?.lastNoticeCycle).toBe('old')
   })
 
   it('switchNow and cancelWait call registered handlers only', () => {

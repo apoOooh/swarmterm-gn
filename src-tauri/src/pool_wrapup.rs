@@ -190,7 +190,34 @@ pub fn prepare_dir(root: &Path, session_id: &str) -> Result<PathBuf, String> {
     if canon_dir.parent() != Some(canon_root.as_path()) {
         return Err("handoff folder resolves outside its root".into());
     }
+    // SWA-119: a reused folder keeps its old time otherwise, and the age
+    // rule in `cleanup` (another pane's arm, boot) could remove it after its
+    // slot was delivered or before boot sees it armed. Best effort: a folder
+    // whose time cannot be set only loses that protection.
+    let _ = set_dir_mtime(&dir, SystemTime::now());
     Ok(dir)
+}
+
+/// Sets a folder's own modification time. Windows opens directories only
+/// with FILE_FLAG_BACKUP_SEMANTICS, and FILE_WRITE_ATTRIBUTES is all that
+/// `set_modified` needs; the handle never follows a reparse point (the
+/// caller already refused those).
+#[cfg(windows)]
+fn set_dir_mtime(dir: &Path, t: SystemTime) -> std::io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    std::fs::OpenOptions::new()
+        .access_mode(FILE_WRITE_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(dir)?
+        .set_modified(t)
+}
+
+#[cfg(not(windows))]
+fn set_dir_mtime(dir: &Path, t: SystemTime) -> std::io::Result<()> {
+    std::fs::File::open(dir)?.set_modified(t)
 }
 
 /// Newest modification time of a folder and its direct entries (links
@@ -252,7 +279,8 @@ pub fn cleanup(root: &Path, armed: &HashSet<String>, now: SystemTime) -> usize {
 /// could delete the other's old-but-reused folder between prepare and arm.
 /// Now every arm registers its session BEFORE the folder work and leaves
 /// only AFTER the slot is armed; cleanup reads this set first and the armed
-/// slots second, so a session is always in one of the two.
+/// slots second, so a session is always in one of the two until its notice
+/// is delivered. After that `prepare_dir`'s fresh folder time keeps it.
 #[derive(Debug, Default)]
 pub struct Preparing {
     sessions: std::sync::Mutex<HashMap<String, usize>>,
@@ -292,7 +320,9 @@ impl Preparing {
 }
 
 /// The process-wide set, plus the lock that serialises cleanup with folder
-/// preparation (filesystem work only, never held with `wrap_up`/`terminals`).
+/// preparation. Lock order: `folder_lock` → `wrap_up` (the keep set reads the
+/// armed slots under it); never `terminals`, and nothing takes `folder_lock`
+/// while holding `wrap_up`.
 pub fn preparing() -> &'static Preparing {
     static SET: std::sync::OnceLock<Preparing> = std::sync::OnceLock::new();
     SET.get_or_init(Preparing::default)
@@ -329,14 +359,22 @@ pub fn handoffs_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Boot cleanup, run on a blocking worker by `setup::boot`. Nothing is armed
-/// yet at boot, so only the age rule applies.
+/// Boot cleanup, run on a blocking worker by `setup::boot`. An arm may run
+/// while it is still going, so it keeps in-flight and armed sessions too.
 pub fn cleanup_at_boot(app: &tauri::AppHandle) {
     if let Ok(root) = handoffs_root(app) {
-        // An arm can only start after boot, but the worker may still run
-        // then: same lock and in-flight set as `pool_wrapup_arm`.
+        // Same lock and keep order as `pool_wrapup_arm`.
         let _fs = folder_lock();
-        cleanup(&root, &preparing().snapshot(), SystemTime::now());
+        let mut keep = preparing().snapshot();
+        use tauri::Manager;
+        keep.extend(
+            app.state::<crate::pty::AppState>()
+                .wrap_up
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .armed_sessions(),
+        );
+        cleanup(&root, &keep, SystemTime::now());
     }
 }
 
@@ -568,6 +606,27 @@ mod tests {
         junction(&root.join(S1), &elsewhere);
         assert!(prepare_dir(&root, S1).is_err());
         std::fs::remove_dir(root.join(S1)).unwrap();
+    }
+
+    #[test]
+    fn pool_wrapup_prepare_dir_refreshes_a_reused_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("handoffs");
+        let dir = prepare_dir(&root, S1).unwrap();
+        std::fs::write(dir.join("old.md"), "x").unwrap();
+        let old = SystemTime::now() - Duration::from_secs(30 * 24 * 3600);
+        std::fs::File::options()
+            .write(true)
+            .open(dir.join("old.md"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        set_dir_mtime(&dir, old).unwrap();
+        // Old and unarmed: the age rule would take it now.
+        // Reused by a new arm: its fresh time keeps it.
+        prepare_dir(&root, S1).unwrap();
+        assert_eq!(cleanup(&root, &HashSet::new(), SystemTime::now()), 0);
+        assert!(dir.exists());
     }
 
     #[test]
