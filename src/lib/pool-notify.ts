@@ -18,12 +18,17 @@ export type RotationEvent =
   | { kind: 'resume-failed'; error: string }
   /** SWA-114: the switch applied, but the continue prompt did not go out. */
   | { kind: 'continue-not-sent'; error: string }
+  /** SWA-119: threshold crossed, no other member usable; the pane keeps working. */
+  | { kind: 'no-target'; earliestFree?: number }
 
 const PREF: Partial<Record<RotationEvent['kind'], PoolNotificationEvent>> = {
   switched: 'switched',
   exhausted: 'exhausted',
   resumed: 'resumed',
-  available: 'resumed'
+  available: 'resumed',
+  // A full pool is the same situation as "all accounts used up", one step
+  // earlier: one switch for both (user decision 2026-12-13).
+  'no-target': 'exhausted'
 }
 
 const clock = (ms: number): string => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -44,6 +49,10 @@ export function rotationTitle(e: RotationEvent): string {
       return `Account pool: the limit has reset, but the continue prompt was not sent (${e.error})`
     case 'continue-not-sent':
       return `Account pool: switched, but the continue prompt was not sent (${e.error})`
+    case 'no-target':
+      return e.earliestFree === undefined
+        ? 'Account pool: above the threshold, but no other account is free; the pane keeps working'
+        : `Account pool: above the threshold, but no other account is free until ${clock(e.earliestFree)}; the pane keeps working`
   }
 }
 

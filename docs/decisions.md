@@ -3,6 +3,21 @@
 Decisions made by the maintainer that every contributor follows. Newest
 first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
+## 2026-12-13
+
+- **Full pool is shown, not silent (SWA-119).** After the v1.31.0 smoke test:
+  threshold crossed with no other account free still keeps the pane working
+  (2026-12-11), but the header shows "No free account" and the bell reports
+  it once per limit window, on the existing "all accounts used up" switch
+  (no separate switch).
+- **`agent:limit` stays bound to the pane's session only (SWA-119).** Binding
+  it to the open turn in the completion ledger was dropped: an auto-compaction
+  mid-turn sends `SessionStart`, which forgets the open turn, so a real limit
+  after it would no longer rotate; and a nested `claude` opens its own turn
+  anyway. The pane process is not a trust boundary; a forged block is
+  cleared with **Clear limit** on the pool card. Known limit in
+  `docs/security-model.md`.
+
 ## 2026-12-11
 
 - **Account pools despite the provider terms (SWA-111/112).** Rotating a

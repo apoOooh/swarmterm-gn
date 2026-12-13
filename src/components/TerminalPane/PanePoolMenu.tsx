@@ -3,7 +3,7 @@ import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdow
 import { accountLabel } from '@/lib/agent-accounts'
 import { accountUsageKey } from '@/lib/account-usage'
 import { MANAGED_LABEL } from '@/lib/policy'
-import { menuNextTarget, phaseChip, poolMenuModel, usageCompact, type PhaseChip } from '@/lib/pool-ui'
+import { menuNextTarget, noTargetReason, noTargetText, phaseChip, poolMenuModel, usageCompact, type PhaseChip } from '@/lib/pool-ui'
 import type { PoolRotation } from '@/lib/pool-rotation'
 import type { AccountPool } from '@/tauri/accounts'
 import { currentMemberLookup, useAccountPoolStore } from '@/store/account-pool-store'
@@ -62,13 +62,18 @@ export function PoolMenuItems({ terminalId, accountId, view, onPoolChange }: Poo
   const locked = usePolicyStore(s => s.policy.disableAccountPool)
   const { pool, rotation } = view
   if (pools.length === 0 && pool === undefined) return null
-  const next = pool && menuNextTarget(pool, accountId ?? null, rotation, currentMemberLookup(pool), Date.now())
+  const now = Date.now()
+  const lookup = pool && currentMemberLookup(pool)
+  const next = pool && lookup && menuNextTarget(pool, accountId ?? null, rotation, lookup, now)
   const model = poolMenuModel(rotation, pending, locked, next !== undefined)
   // A pooled pane whose runtime has not created the entry yet still gets
   // "Leave pool"; the rotation items wait for the entry.
   const leaveVisible = pool !== undefined
   const rotationStore = usePoolRotationStore.getState()
   const nextName = next === undefined ? undefined : accountLabel(next ?? undefined, accounts)
+  // SWA-119: a greyed item without a target says why (left account, skip, full pool).
+  const reason = pool && lookup && next === undefined ? noTargetReason(pool, accountId ?? null, rotation, lookup, now) : undefined
+  const why = reason && noTargetText(reason, m => accountLabel(m ?? undefined, accounts), now)
   return <>
     <DropdownMenuSeparator />
     <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Pools{locked && ` — ${MANAGED_LABEL}`}</div>
@@ -77,10 +82,10 @@ export function PoolMenuItems({ terminalId, accountId, view, onPoolChange }: Poo
     </DropdownMenuItem>)}
     {leaveVisible && <DropdownMenuItem onSelect={() => onPoolChange?.(undefined)}>Leave pool</DropdownMenuItem>}
     {model.switchNow.visible && <DropdownMenuItem disabled={!model.switchNow.enabled} onSelect={() => rotationStore.switchNow(terminalId)}>
-      {nextName ? `Switch now to ${nextName}` : 'Switch now'}
+      {nextName ? `Switch now to ${nextName}` : why ? `Switch now — ${why}` : 'Switch now'}
     </DropdownMenuItem>}
     {model.skip.visible && <DropdownMenuItem disabled={!model.skip.enabled} onSelect={() => rotationStore.skipTarget(terminalId, next)}>
-      {nextName ? `Skip ${nextName}` : 'Skip next account'}
+      {nextName ? `Skip ${nextName}` : why ? `Skip — ${why}` : 'Skip next account'}
     </DropdownMenuItem>}
     {model.pause.visible && <DropdownMenuItem onSelect={() => rotationStore.setPaused(terminalId, model.pause.mode === 'pause')}>
       {model.pause.mode === 'pause' ? 'Pause rotation' : 'Resume rotation'}

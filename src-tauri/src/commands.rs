@@ -1501,15 +1501,24 @@ pub async fn pool_wrapup_arm(
         return Err("the pane no longer runs that Claude Code session".into());
     }
     let root = crate::pool_wrapup::handoffs_root(&app)?;
-    let armed = state
-        .wrap_up
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .armed_sessions();
+    // SWA-119: registered until the slot is armed (or the call fails), so a
+    // concurrent arm's cleanup keeps this session's folder.
+    let _preparing = crate::pool_wrapup::PrepareGuard::new(&session_id);
     let session = session_id.clone();
+    let worker_app = app.clone();
     let dir = tauri::async_runtime::spawn_blocking(move || {
-        let mut keep = armed;
-        keep.insert(session.clone());
+        let _fs = crate::pool_wrapup::folder_lock();
+        // Order matters: in-flight first, armed second. A session leaves the
+        // in-flight set only after it is armed, so it is in one of them.
+        let mut keep = crate::pool_wrapup::preparing().snapshot();
+        keep.extend(
+            worker_app
+                .state::<AppState>()
+                .wrap_up
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .armed_sessions(),
+        );
         crate::pool_wrapup::cleanup(&root, &keep, std::time::SystemTime::now());
         crate::pool_wrapup::prepare_dir(&root, &session)
     })
