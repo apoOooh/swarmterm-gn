@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.32.2] - 2026-12-13
+
 ### Fixed
 
 - Joining or leaving an account pool from a pane's account menu did nothing
