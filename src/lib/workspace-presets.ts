@@ -52,7 +52,8 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 
 function normalizeAccountSelection(v: unknown): AccountSelection | null {
   if (!isRecord(v)) return null
-  if (v.mode === 'round-robin') return { mode: 'round-robin' }
+  // Legacy round-robin (removed 2026-12-16) loads as Default.
+  if (v.mode === 'round-robin') return { mode: 'fixed' }
   if (v.mode === 'fixed') {
     return typeof v.accountId === 'string' && v.accountId !== ''
       ? { mode: 'fixed', accountId: v.accountId }

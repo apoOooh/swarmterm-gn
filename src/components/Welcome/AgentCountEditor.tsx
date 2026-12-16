@@ -124,7 +124,6 @@ export function AgentCountEditor({
                 {(t.id === 'claude-code' || t.id === 'codex') && <select aria-label={`${t.name} account`} className="max-w-36 rounded border border-input bg-background px-1 text-xs" value={selectionValue(accountSelections[t.id])} onChange={event => setAccountSelections(previous => ({ ...previous, [t.id]: selectionFromValue(event.target.value) }))}>
                   <option value="">Default account</option>
                   {accounts.filter(account => account.agentId === t.id).map(account => <option key={account.id} value={account.id}>{account.name}</option>)}
-                  <option value="__round-robin__">Round robin</option>
                   {t.id === 'claude-code' && pools.map(pool => <option key={pool.id} disabled={poolsLocked} title={poolsLocked ? MANAGED_LABEL : undefined} value={selectionValue({ mode: 'pool', poolId: pool.id })}>Pool: {pool.name}</option>)}
                 </select>}
 

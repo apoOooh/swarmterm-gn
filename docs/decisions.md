@@ -3,6 +3,12 @@
 Decisions made by the maintainer that every contributor follows. Newest
 first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
+## 2026-12-16
+
+- **Round robin removed (SWA-121).** 2026-12-16 (user): Round robin account
+  selection removed; account pools replace it; stored round-robin values load
+  as Default.
+
 ## 2026-12-13
 
 - **Full pool is shown, not silent (SWA-119).** After the v1.31.0 smoke test:

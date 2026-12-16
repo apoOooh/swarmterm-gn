@@ -389,13 +389,6 @@ describe('splitPane', () => {
       expect(splitAccount(store)).toBe('claude-b')
     })
 
-    it('continues the workspace round-robin', () => {
-      const store = storeWithWorkspace({ cwd: 'C:/w', terminalCount: 1, agentIds: ['claude-code'], accountSelections: { 'claude-code': { mode: 'round-robin' } } })
-      expect(splitAccount(store)).toBe('claude-a')
-      expect(splitAccount(store)).toBe('claude-b')
-      expect(splitAccount(store)).toBeUndefined()
-    })
-
     it("inherits the source pane's account without a workspace choice", () => {
       const store = storeWithWorkspace({ cwd: 'C:/w', terminalCount: 1, agentIds: ['claude-code'], accountIds: ['claude-a'] })
       expect(splitAccount(store)).toBe('claude-a')

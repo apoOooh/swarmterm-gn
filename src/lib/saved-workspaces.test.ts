@@ -109,10 +109,17 @@ it('retains a session together with its profile across storage and restore while
 })
 
 it('keeps the workspace account choice across storage and drops malformed entries', () => {
-  const choice = { 'claude-code': { mode: 'fixed' as const, accountId: 'claude-b' }, codex: { mode: 'round-robin' as const } }
-  const snapshot = { ...toSaved({ ...workspace, accountSelections: choice }, 'default', 20)!, accountSelections: { ...choice, terminal: { mode: 'round-robin' }, gemini: 'x' } }
+  const choice = { 'claude-code': { mode: 'fixed' as const, accountId: 'claude-b' }, codex: { mode: 'fixed' as const, accountId: 'codex-c' } }
+  const snapshot = { ...toSaved({ ...workspace, accountSelections: choice }, 'default', 20)!, accountSelections: { ...choice, terminal: { mode: 'fixed', accountId: 'x' }, gemini: 'x' } }
   const loaded = readSaved(storage(JSON.stringify({ version: 1, workspaces: [snapshot] })))[0]
   expect(fromSaved(loaded, () => crypto.randomUUID()).accountSelections).toEqual(choice)
+})
+
+it('loads a stored legacy round-robin choice as Default', () => {
+  const snapshot = { ...toSaved(workspace, 'default', 20)!, accountSelections: { 'claude-code': { mode: 'round-robin' }, codex: { mode: 'round-robin' } } }
+  const loaded = readSaved(storage(JSON.stringify({ version: 1, workspaces: [snapshot] })))
+  expect(loaded).toHaveLength(1)
+  expect(fromSaved(loaded[0], () => crypto.randomUUID()).accountSelections).toBeUndefined()
 })
 
 it('keeps a pane\'s pool and a Claude pool choice across storage (SWA-112)', () => {
