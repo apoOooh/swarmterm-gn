@@ -23,7 +23,7 @@ import { applyHeaderLayout } from '@/lib/header-layout-pref'
 import { useHeaderLayoutStore } from '@/store/header-layout-store'
 import { contextBand, contextUsageTitle, formatContextUsage, type ContextBand } from '@/lib/context-usage'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
-import { accountLabel } from '@/lib/agent-accounts'
+import { accountLabel, defaultAccountLabel } from '@/lib/agent-accounts'
 import { cn } from '@/lib/utils'
 import type { ConnectionStatus } from '@/lib/war-room-connection'
 import { useFloatMove } from '@/components/Workspace/FloatingPane'
@@ -162,6 +162,7 @@ export function PaneHeader(props: PaneHeaderProps): React.ReactElement {
   const floatMove = useFloatMove()
   const { agentId, shellId, resolvedCwd, hasCwdOverride, worktreeBranch, ctxPct } = props
   const accounts = useAgentAccountsStore(s => s.accounts)
+  const defaultNames = useAgentAccountsStore(s => s.defaultNames)
   const poolView = usePanePoolView(props.terminalId, props.poolId, agentId, props.accountId)
   const admin = usePolicyStore((s) => s.policy)
   const hiddenCount = props.zoomHiddenCount ?? 0
@@ -366,7 +367,7 @@ export function PaneHeader(props: PaneHeaderProps): React.ReactElement {
   })
 
   if (agentId === 'claude-code' || agentId === 'codex') {
-    const current = accountLabel(props.accountId, accounts)
+    const current = accountLabel(props.accountId, accounts, defaultAccountLabel(agentId, defaultNames))
     const pending = props.pendingSwitch
     const error = props.switchError
     const chip = poolView.chip
@@ -402,7 +403,7 @@ export function PaneHeader(props: PaneHeaderProps): React.ReactElement {
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent>
-            <DropdownMenuItem onSelect={() => props.onAccountChange?.(undefined)}>Default</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => props.onAccountChange?.(undefined)}>{defaultAccountLabel(agentId, defaultNames)}</DropdownMenuItem>
             {accounts.filter(account => account.agentId === agentId).map(account => <DropdownMenuItem key={account.id} onSelect={() => props.onAccountChange?.(account.id)}>{account.name}</DropdownMenuItem>)}
             {pending && props.onSwitchNow && <DropdownMenuItem onSelect={() => props.onSwitchNow?.()}>{props.switchNowLabel ?? 'Switch now'}</DropdownMenuItem>}
             {pending && <DropdownMenuItem onSelect={() => props.onCancelSwitch?.()}>Cancel pending switch</DropdownMenuItem>}

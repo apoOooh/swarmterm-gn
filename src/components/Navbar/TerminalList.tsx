@@ -16,7 +16,7 @@ import { AgentIcon } from '@/components/AgentIcon'
 import { ActivityDot } from '@/components/ActivityDot'
 import { StateDot } from '@/components/StateDot'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
-import { accountLabel } from '@/lib/agent-accounts'
+import { accountLabel, defaultAccountLabel } from '@/lib/agent-accounts'
 import { cn } from '@/lib/utils'
 import { PaneTitle } from '@/components/TerminalPane/PaneTitle'
 
@@ -117,6 +117,7 @@ interface TerminalRowProps {
 const TerminalRow = memo(function TerminalRow({ leaf, inDrawer, number, focused, zoomed, behindZoom }: TerminalRowProps): ReactElement {
   const setFocusedLeaf = useAppStore((s) => s.setFocusedLeaf)
   const accounts = useAgentAccountsStore(s => s.accounts)
+  const defaultNames = useAgentAccountsStore(s => s.defaultNames)
   const rawTitle = useTerminalTitleStore((s) => s.titles[leaf.terminalId])
   const isActive = useTerminalActivityStore((s) => s.active[leaf.terminalId] === true)
   const agentState = useAgentStateStore((s) => s.byId[leaf.terminalId])
@@ -165,7 +166,7 @@ const TerminalRow = memo(function TerminalRow({ leaf, inDrawer, number, focused,
         />
         {zoomed && <Maximize2 aria-label="Maximized" className="h-3 w-3 shrink-0 text-zoom" />}
         {behindZoom && <EyeOff aria-label="Hidden behind maximized pane" className="h-3 w-3 shrink-0 opacity-60" />}
-        {(agentId === 'claude-code' || agentId === 'codex') && <span className="max-w-20 truncate text-[10px]" title={`Account: ${accountLabel(leaf.accountId, accounts)}`}>{accountLabel(leaf.accountId, accounts)}</span>}
+        {(agentId === 'claude-code' || agentId === 'codex') && <span className="max-w-20 truncate text-[10px]" title={`Account: ${accountLabel(leaf.accountId, accounts, defaultAccountLabel(agentId, defaultNames))}`}>{accountLabel(leaf.accountId, accounts, defaultAccountLabel(agentId, defaultNames))}</span>}
         {dot !== null && (dot === 'activity'
           ? <ActivityDot />
           : <StateDot state={dot} sinceMs={agentState?.sinceMs} />)}

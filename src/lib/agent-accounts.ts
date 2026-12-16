@@ -1,4 +1,4 @@
-import type { AgentAccount } from '@/tauri/accounts'
+import type { AgentAccount, DefaultAccountNames } from '@/tauri/accounts'
 
 /** `pool` (SWA-112, Claude only): panes start on the pool's first usable
  *  member and carry the pool id, so the rotation (SWA-114) can move them. */
@@ -92,6 +92,10 @@ export function workspaceAccountSelections(selections: Record<string, AccountSel
     selection.mode !== 'fixed' || selection.accountId !== undefined))
   return Object.keys(kept).length > 0 ? kept : undefined
 }
-export function accountLabel(accountId: string | undefined, accounts: AgentAccount[]): string {
-  return accountId ? accounts.find(account => account.id === accountId)?.name ?? 'Unavailable account' : 'Default'
+/** The label of an agent's default profile: the user's name for it, else "Default". */
+export function defaultAccountLabel(agentId: string | undefined, names: DefaultAccountNames): string {
+  return (agentId === 'claude-code' || agentId === 'codex' ? names[agentId]?.trim() : undefined) || 'Default'
+}
+export function accountLabel(accountId: string | undefined, accounts: AgentAccount[], defaultLabel = 'Default'): string {
+  return accountId ? accounts.find(account => account.id === accountId)?.name ?? 'Unavailable account' : defaultLabel
 }

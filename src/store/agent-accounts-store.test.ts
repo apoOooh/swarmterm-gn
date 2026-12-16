@@ -1,9 +1,10 @@
 import { beforeEach, expect, it, vi } from 'vitest'
-import { deleteAgentAccount, getAccountStatus, listAgentAccounts, saveAgentAccount, type AgentAccount } from '@/tauri/accounts'
+import { deleteAgentAccount, getAccountStatus, getDefaultAccountNames, listAgentAccounts, saveAgentAccount, setDefaultAccountName, type AgentAccount } from '@/tauri/accounts'
 import { useAgentAccountsStore } from './agent-accounts-store'
 
 vi.mock('@/tauri/accounts', () => ({
-  listAgentAccounts: vi.fn(), saveAgentAccount: vi.fn(), deleteAgentAccount: vi.fn(), getAccountStatus: vi.fn()
+  listAgentAccounts: vi.fn(), saveAgentAccount: vi.fn(), deleteAgentAccount: vi.fn(), getAccountStatus: vi.fn(),
+  getDefaultAccountNames: vi.fn(), setDefaultAccountName: vi.fn()
 }))
 
 const account: AgentAccount = { id: 'profile-1', agentId: 'codex', name: 'Work', configDir: '/profiles/work' }
@@ -15,7 +16,27 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
 
 beforeEach(() => {
   vi.resetAllMocks()
-  useAgentAccountsStore.setState({ accounts: [], error: null })
+  vi.mocked(getDefaultAccountNames).mockResolvedValue({})
+  useAgentAccountsStore.setState({ accounts: [], error: null, defaultNames: {} })
+})
+
+it('renames the default profile and rereads the stored labels', async () => {
+  vi.mocked(listAgentAccounts).mockResolvedValue([])
+  vi.mocked(setDefaultAccountName).mockResolvedValue({ codex: 'Personal' })
+  vi.mocked(getDefaultAccountNames).mockResolvedValue({ codex: 'Personal' })
+  await useAgentAccountsStore.getState().renameDefault('codex', 'Personal')
+  expect(setDefaultAccountName).toHaveBeenCalledWith('codex', 'Personal')
+  expect(useAgentAccountsStore.getState().defaultNames).toEqual({ codex: 'Personal' })
+})
+
+it('keeps profiles and the last default labels when the names file is unreadable', async () => {
+  useAgentAccountsStore.setState({ defaultNames: { codex: 'Personal' } })
+  vi.mocked(listAgentAccounts).mockResolvedValue([account])
+  vi.mocked(getDefaultAccountNames).mockRejectedValue(new Error('Invalid default account names file'))
+  await useAgentAccountsStore.getState().refresh()
+  expect(useAgentAccountsStore.getState().accounts).toEqual([account])
+  expect(useAgentAccountsStore.getState().defaultNames).toEqual({ codex: 'Personal' })
+  expect(useAgentAccountsStore.getState().error).toBeNull()
 })
 
 it('coalesces simultaneous refreshes but always rereads on a later explicit refresh', async () => {

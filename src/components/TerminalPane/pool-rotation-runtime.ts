@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import type { PendingSwitch } from '@/lib/account-switch'
 import type { SwitchOutcome } from '@/lib/account-switch-runner'
-import { accountLabel } from '@/lib/agent-accounts'
+import { accountLabel, defaultAccountLabel } from '@/lib/agent-accounts'
 import { blockKey, memberAvailability, nextPoolAccount, type MemberLookup } from '@/lib/account-pool'
 import { accountUsageKey } from '@/lib/account-usage'
 import { deliverHandoffBrief } from '@/lib/handoff-delivery'
@@ -89,7 +89,11 @@ function snapshotFor(terminalId: string, r: PoolRotation, now: number, also?: Me
   }
 }
 
-const nameOf = (member: MemberId | undefined): string => accountLabel(member ?? undefined, useAgentAccountsStore.getState().accounts)
+// Pools hold Claude Code profiles only, so the default member is Claude's.
+const nameOf = (member: MemberId | undefined): string => {
+  const { accounts, defaultNames } = useAgentAccountsStore.getState()
+  return accountLabel(member ?? undefined, accounts, defaultAccountLabel('claude-code', defaultNames))
+}
 
 export function notifyPool(terminalId: string, e: RotationEvent): void {
   const detail = useTerminalTitleStore.getState().titles[terminalId] ?? ''

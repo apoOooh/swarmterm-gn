@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The Default account of Claude Code and Codex can now be renamed in
+  Settings → Accounts; the name shows wherever the account is listed.
+
 ## [1.32.2] - 2026-12-13
 
 ### Fixed

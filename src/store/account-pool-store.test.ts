@@ -5,7 +5,7 @@ import { useAgentAccountsStore } from './agent-accounts-store'
 import { useAccountUsageStore } from './account-usage-store'
 
 vi.mock('@/tauri/accounts', () => ({
-  listAgentAccounts: vi.fn(), saveAgentAccount: vi.fn(), deleteAgentAccount: vi.fn(), getAccountStatus: vi.fn(),
+  listAgentAccounts: vi.fn(), saveAgentAccount: vi.fn(), deleteAgentAccount: vi.fn(), getAccountStatus: vi.fn(), getDefaultAccountNames: vi.fn(async () => ({})),
   listAccountPools: vi.fn(), saveAccountPool: vi.fn(), deleteAccountPool: vi.fn(), setAccountBlock: vi.fn()
 }))
 

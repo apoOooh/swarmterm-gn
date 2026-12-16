@@ -1390,6 +1390,30 @@ pub async fn save_agent_account(
         .map_err(|_| "Account profile save interrupted")?
 }
 #[tauri::command]
+pub async fn get_default_account_names(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<crate::accounts::DefaultNames, String> {
+    files_main_only(&window)?;
+    tauri::async_runtime::spawn_blocking(move || crate::accounts::default_names(&app))
+        .await
+        .map_err(|_| "Default account names read interrupted")?
+}
+#[tauri::command]
+pub async fn set_default_account_name(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    agent_id: String,
+    name: String,
+) -> Result<crate::accounts::DefaultNames, String> {
+    files_main_only(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::accounts::set_default_name(&app, &agent_id, &name)
+    })
+    .await
+    .map_err(|_| "Default account rename interrupted")?
+}
+#[tauri::command]
 pub async fn delete_agent_account(
     window: tauri::WebviewWindow,
     app: AppHandle,
