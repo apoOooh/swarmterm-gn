@@ -209,6 +209,14 @@ pub fn run() {
             // worker; a Codex pane spawned meanwhile waits for it
             // (`setup::ensure_for_agent`). Outcomes: Settings → Setup.
             crate::setup::boot(app.handle());
+            // SWA-123: Swarmterm's Claude Code usage mod, written off the UI
+            // thread; pane spawns only read the ready folder.
+            crate::claude_mod::start(
+                app.handle(),
+                app.state::<AppState>()
+                    .admin_policy
+                    .is_locked(crate::policy::Lock::AccountPool),
+            );
             // Voice dictation endpoint (SWA-12): named pipe + discovery file
             // for buzzkey; follows Settings → Voice. Failure is logged only.
             crate::voice::init(app.handle());

@@ -1624,11 +1624,13 @@ pub async fn get_account_status(
     live_usage: Option<bool>,
 ) -> Result<crate::account_status::AccountStatus, String> {
     files_main_only(&window)?;
-    let live = live_usage == Some(true)
-        && agent_id == "claude-code"
-        && !state
+    let live = crate::account_status::live_usage_allowed(
+        live_usage,
+        &agent_id,
+        state
             .admin_policy
-            .is_locked(crate::policy::Lock::AccountPool);
+            .is_locked(crate::policy::Lock::AccountPool),
+    );
     let (mut status, dir) = tauri::async_runtime::spawn_blocking(move || {
         let dir = account_config_dir(&app, &agent_id, account_id.as_deref())?;
         Ok::<_, String>((crate::account_status::read_status(&agent_id, &dir), dir))

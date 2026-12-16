@@ -93,21 +93,32 @@ useAgentAccountsStore.subscribe((state, prev) => {
 const POLL_TICK_MS = 30_000
 
 /**
- * Keeps the usage of pooled Claude profiles WITHOUT a running Claude pane
- * fresh (SWA-123); a running pane reports its own through Swarmterm's Claude
- * Code mod. `runningAccounts` names the accounts of the open Claude panes
- * (passed in: the app store imports this one). Each member polls every
- * `POLL_BASE_MS`; a failure leaves the usage as it was (fail-open) and backs
- * off. A locked build lists no pools, so it polls nothing. Returns the stop
+ * Keeps the usage of pooled Claude profiles fresh (SWA-123): members WITHOUT
+ * a running Claude pane, and members whose panes do not report (newest
+ * sample older than `STALE_SAMPLE_MS`, e.g. Claude Code < 2.1.350); a running
+ * pane otherwise reports its own through Swarmterm's Claude Code mod.
+ * `runningAccounts` names the accounts of the open Claude panes (passed in:
+ * the app store imports this one). Each member polls every `POLL_BASE_MS`.
+ * Connected without usage (expired token, endpoint gave nothing) is "no
+ * data", not a failure: usage stays as it was and the normal interval holds.
+ * Only a failed status call backs off. A locked build lists no pools, so it
+ * polls nothing (and the app does not start this then). Returns the stop
  * function.
  */
 export function startPoolUsagePoll(runningAccounts: () => ReadonlySet<string | null>): () => void {
   const due = new Map<string | null, { at: number; failures: number; busy: boolean }>()
   const tick = (): void => {
     const now = Date.now()
-    const members = new Set(membersToPoll(pooledClaudeMembers(useAccountPoolStore.getState().pools), runningAccounts()))
-    // A member that got a pane drops its schedule (once its fetch in flight
-    // settled); when the pane closes it polls at the next tick.
+    const usage = useAccountUsageStore.getState().byAccount
+    const members = new Set(membersToPoll(
+      pooledClaudeMembers(useAccountPoolStore.getState().pools),
+      runningAccounts(),
+      member => usage[accountUsageKey('claude-code', member ?? undefined)]?.at,
+      now
+    ))
+    // A member that got a reporting pane drops its schedule (once its fetch
+    // in flight settled); when the pane closes or stops reporting it polls
+    // at the next tick.
     for (const key of due.keys()) if (!members.has(key) && !due.get(key)?.busy) due.delete(key)
     for (const member of members) {
       const entry = due.get(member) ?? { at: 0, failures: 0, busy: false }
@@ -116,8 +127,8 @@ export function startPoolUsagePoll(runningAccounts: () => ReadonlySet<string | n
       entry.busy = true
       const id = member ?? undefined
       void useAgentAccountsStore.getState().refreshStatus('claude-code', id, true).then(status => {
-        // Logged out is no poll failure: a login can follow at any time.
-        entry.failures = !status || (status.state === 'connected' && !status.usage) ? entry.failures + 1 : 0
+        // Logged out or connected without usage is no poll failure.
+        entry.failures = status ? 0 : entry.failures + 1
       }).finally(() => {
         entry.at = Date.now() + nextPollDelay(entry.failures)
         entry.busy = false

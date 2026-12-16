@@ -350,6 +350,36 @@ pub fn parse_claude_oauth_usage(body: &[u8], at_ms: u64) -> Option<Usage> {
 
 const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 
+/// May `get_account_status` ask the usage endpoint? Only when asked
+/// (`liveUsage`), for Claude, and never while account pools are locked
+/// (Corp edition, `DisableAccountPool`).
+pub fn live_usage_allowed(live_usage: Option<bool>, agent_id: &str, pools_locked: bool) -> bool {
+    live_usage == Some(true) && agent_id == "claude-code" && !pools_locked
+}
+
+/// The client for the usage call: never follows a redirect (the bearer must
+/// not travel to another host), bounded timeouts.
+fn usage_client() -> Option<reqwest::Client> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .ok()
+}
+
+/// The usage request on `client`: fixed host and path, the token only as
+/// bearer.
+fn usage_request(client: &reqwest::Client, token: &str) -> Option<reqwest::Request> {
+    client
+        .get(CLAUDE_USAGE_URL)
+        .bearer_auth(token)
+        .header("anthropic-beta", "oauth-2025-04-20")
+        .header("user-agent", "swarmterm-gn")
+        .build()
+        .ok()
+}
+
 /// Live 5 h / 7 d usage of one Claude profile, or `None` on any failure
 /// (no fresh token, network, HTTP status, body). Errors are not logged:
 /// they could echo request details, and unknown is the honest result.
@@ -360,18 +390,9 @@ pub async fn fetch_claude_usage(config_dir: PathBuf) -> Option<Usage> {
     })
     .await
     .ok()??;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .ok()?;
+    let client = usage_client()?;
     let response = client
-        .get(CLAUDE_USAGE_URL)
-        .bearer_auth(&token)
-        .header("anthropic-beta", "oauth-2025-04-20")
-        .header("user-agent", "swarmterm-gn")
-        .send()
+        .execute(usage_request(&client, &token)?)
         .await
         .ok()?;
     drop(token);
@@ -475,6 +496,79 @@ pub fn read_status(agent_id: &str, config_dir: &Path) -> AccountStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SWA-123 finding 6: the gate in `get_account_status`.
+    #[test]
+    fn live_usage_needs_the_flag_claude_and_unlocked_pools() {
+        assert!(live_usage_allowed(Some(true), "claude-code", false));
+        assert!(!live_usage_allowed(Some(true), "claude-code", true));
+        assert!(!live_usage_allowed(Some(false), "claude-code", false));
+        assert!(!live_usage_allowed(None, "claude-code", false));
+        assert!(!live_usage_allowed(Some(true), "codex", false));
+    }
+
+    /// The usage request goes to the fixed host and path, token as bearer.
+    #[test]
+    fn usage_request_targets_the_fixed_endpoint() {
+        let r = usage_request(&usage_client().unwrap(), "tok").unwrap();
+        assert_eq!(r.method(), reqwest::Method::GET);
+        assert_eq!(r.url().scheme(), "https");
+        assert_eq!(r.url().host_str(), Some("api.anthropic.com"));
+        assert_eq!(r.url().path(), "/api/oauth/usage");
+        assert_eq!(r.headers()["authorization"], "Bearer tok");
+        assert_eq!(r.headers()["anthropic-beta"], "oauth-2025-04-20");
+    }
+
+    /// The usage client never follows a redirect (loopback only, no network).
+    #[tokio::test]
+    async fn usage_client_does_not_follow_redirects() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        // Non-blocking accept with a deadline: a client that never connects
+        // fails the test instead of hanging it.
+        listener.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let mut accepted = 0;
+            let mut answered_at = None;
+            while std::time::Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut c, _)) => {
+                        c.set_nonblocking(false).unwrap();
+                        let mut buf = [0u8; 2048];
+                        let _ = c.read(&mut buf);
+                        let _ = c.write_all(
+                            format!(
+                                "HTTP/1.1 302 Found\r\nLocation: http://{addr}/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            )
+                            .as_bytes(),
+                        );
+                        accepted += 1;
+                        answered_at = Some(std::time::Instant::now());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        // After the first answer, wait briefly for a follow-up
+                        // request that a redirect-following client would send.
+                        if answered_at.is_some_and(|t: std::time::Instant| t.elapsed() > std::time::Duration::from_secs(1)) {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    Err(_) => break,
+                }
+            }
+            accepted
+        });
+        let response = usage_client()
+            .unwrap()
+            .get(format!("http://{addr}/start"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::FOUND);
+        assert_eq!(server.join().unwrap(), 1);
+    }
 
     fn b64url(bytes: &[u8]) -> String {
         const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";

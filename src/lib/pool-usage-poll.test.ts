@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { POLL_BASE_MS, POLL_MAX_BACKOFF_MS, membersToPoll, nextPollDelay, pooledClaudeMembers, runningClaudeAccounts } from './pool-usage-poll'
+import { POLL_BASE_MS, POLL_MAX_BACKOFF_MS, STALE_SAMPLE_MS, membersToPoll, nextPollDelay, pooledClaudeMembers, runningClaudeAccounts } from './pool-usage-poll'
 
 describe('nextPollDelay', () => {
   it('polls at the base rate without failures', () => {
@@ -31,8 +31,13 @@ describe('member selection', () => {
     ])
     expect([...running]).toEqual(['a', null])
   })
-  it('polls only members without a running Claude pane', () => {
-    expect(membersToPoll([null, 'a', 'b'], new Set(['a', null]))).toEqual(['b'])
-    expect(membersToPoll([null, 'a'], new Set())).toEqual([null, 'a'])
+  it('polls members without a running Claude pane, and running ones whose sample is stale', () => {
+    const now = 1_000_000_000
+    const fresh = (): number => now - 60_000
+    expect(membersToPoll([null, 'a', 'b'], new Set(['a', null]), fresh, now)).toEqual(['b'])
+    expect(membersToPoll([null, 'a'], new Set(), fresh, now)).toEqual([null, 'a'])
+    // A pane that cannot report (old CLI, no mod): no or an old sample.
+    const at: Record<string, number> = { a: now - STALE_SAMPLE_MS - 1, b: now - STALE_SAMPLE_MS }
+    expect(membersToPoll(['a', 'b', 'c'], new Set(['a', 'b', 'c']), m => at[m ?? ''], now)).toEqual(['a', 'c'])
   })
 })
