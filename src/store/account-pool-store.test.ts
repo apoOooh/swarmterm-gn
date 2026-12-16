@@ -70,26 +70,31 @@ it('rereads the pools when a profile is deleted', async () => {
   expect(listAccountPools).toHaveBeenCalledTimes(1)
 })
 
-it('polls pooled Claude members live, feeds the usage store and backs off on failure', async () => {
+it('polls pooled Claude members without a running pane, feeds the usage store and backs off on failure', async () => {
   vi.useFakeTimers({ now: NOW })
   try {
-    useAccountPoolStore.setState({ pools: [{ ...pool, members: ['a', 'b'] }] })
+    useAccountPoolStore.setState({ pools: [{ ...pool, members: ['a', 'b', 'c'] }] })
     useAccountUsageStore.setState({ byAccount: {} })
     vi.mocked(getAccountStatus).mockImplementation(async (_agent, id) =>
       id === 'a' ? { state: 'connected', usage: sample(40) } : { state: 'connected' })
-    const stop = startPoolUsagePoll()
+    let running = new Set<string | null>(['c'])
+    const stop = startPoolUsagePoll(() => running)
     await vi.advanceTimersByTimeAsync(0)
+    // 'c' has a running pane: its mod reports, no poll.
     expect(vi.mocked(getAccountStatus).mock.calls).toEqual([['claude-code', 'a', true], ['claude-code', 'b', true]])
     expect(useAccountUsageStore.getState().byAccount['claude-code:a']?.fiveHour?.pct).toBe(40)
     expect(useAccountUsageStore.getState().byAccount['claude-code:b']).toBeUndefined()
     vi.mocked(getAccountStatus).mockClear()
-    // 'a' is due again after the base interval, 'b' (one failure) as well.
+    // 'a' is due again after the base interval, 'b' (one failure) as well;
+    // 'c' lost its pane and polls at the next 30 s tick.
+    running = new Set()
     await vi.advanceTimersByTimeAsync(5 * 60_000)
-    expect(vi.mocked(getAccountStatus).mock.calls.map(c => c[1])).toEqual(['a', 'b'])
+    expect(vi.mocked(getAccountStatus).mock.calls.map(c => c[1]).sort()).toEqual(['a', 'b', 'c'])
     vi.mocked(getAccountStatus).mockClear()
-    // Two failures: 'b' now waits 10 min, 'a' polls on.
+    // Two failures: 'b' now waits 10 min; 'a' got a pane and stops polling.
+    running = new Set(['a'])
     await vi.advanceTimersByTimeAsync(5 * 60_000)
-    expect(vi.mocked(getAccountStatus).mock.calls.map(c => c[1])).toEqual(['a'])
+    expect(vi.mocked(getAccountStatus).mock.calls.map(c => c[1])).toEqual(['c'])
     stop()
     vi.mocked(getAccountStatus).mockClear()
     await vi.advanceTimersByTimeAsync(60 * 60_000)

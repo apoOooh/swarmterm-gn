@@ -5,6 +5,7 @@ mod agent_policy;
 mod agent_process;
 mod agents;
 mod child_priority;
+mod claude_mod;
 mod clipboard_media;
 mod commands;
 mod dev_defer;

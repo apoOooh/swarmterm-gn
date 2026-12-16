@@ -1131,6 +1131,25 @@ fn plan_spawn(
     env.set("SWARMTERM_SESSION", &session_token);
     if let Some(url) = state.mcp_url.get() {
         env.set("SWARMTERM_MCP_URL", url.as_ref());
+        // SWA-123: Swarmterm's usage mod reports the pane's rate limits to
+        // `/status` on its own, independent of the status line. Gated in
+        // `claude_mod` (Claude >= 2.1.350, pools not locked); appended to a
+        // value the user set. Needs the URL, so it lives in this branch.
+        // Cheap checks first: the version probe may run `claude --version`.
+        if options.agent_id.as_deref() == Some("claude-code")
+            && !state
+                .admin_policy
+                .is_locked(crate::policy::Lock::AccountPool)
+            && crate::claude_mod::supported(crate::hook::claude_version::current().version)
+        {
+            if let Some(dir) = crate::claude_mod::folder(app) {
+                let value = crate::claude_mod::plugin_dirs_value(
+                    env.get(crate::claude_mod::ENV_NAME),
+                    &dir,
+                );
+                env.set(crate::claude_mod::ENV_NAME, value);
+            }
+        }
         // OpenCode gets the server per process via OPENCODE_CONFIG_CONTENT
         // (merged over its own config files), so the user's opencode.json is
         // never written. A value the user already exported wins.

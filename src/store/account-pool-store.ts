@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { deleteAccountPool, listAccountPools, saveAccountPool, setAccountBlock, type AccountPool, type SaveAccountPool } from '@/tauri/accounts'
 import { poolMemberLookup, poolStartAccount, type MemberLookup } from '@/lib/account-pool'
 import { accountUsageKey } from '@/lib/account-usage'
-import { nextPollDelay, pooledClaudeMembers } from '@/lib/pool-usage-poll'
+import { membersToPoll, nextPollDelay, pooledClaudeMembers } from '@/lib/pool-usage-poll'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { useAccountUsageStore } from '@/store/account-usage-store'
 
@@ -93,19 +93,23 @@ useAgentAccountsStore.subscribe((state, prev) => {
 const POLL_TICK_MS = 30_000
 
 /**
- * Keeps every pooled Claude profile's usage fresh (SWA-123), independent of
- * the status line and of whether a pane uses the profile. Each member polls
- * on its own schedule (`nextPollDelay`); a failure leaves the usage as it was
- * (fail-open) and backs off. A locked build lists no pools, so it polls
- * nothing. Returns the stop function.
+ * Keeps the usage of pooled Claude profiles WITHOUT a running Claude pane
+ * fresh (SWA-123); a running pane reports its own through Swarmterm's Claude
+ * Code mod. `runningAccounts` names the accounts of the open Claude panes
+ * (passed in: the app store imports this one). Each member polls every
+ * `POLL_BASE_MS`; a failure leaves the usage as it was (fail-open) and backs
+ * off. A locked build lists no pools, so it polls nothing. Returns the stop
+ * function.
  */
-export function startPoolUsagePoll(): () => void {
+export function startPoolUsagePoll(runningAccounts: () => ReadonlySet<string | null>): () => void {
   const due = new Map<string | null, { at: number; failures: number; busy: boolean }>()
   const tick = (): void => {
     const now = Date.now()
-    const members = pooledClaudeMembers(useAccountPoolStore.getState().pools)
-    for (const key of due.keys()) if (!members.has(key)) due.delete(key)
-    for (const [member, threshold] of members) {
+    const members = new Set(membersToPoll(pooledClaudeMembers(useAccountPoolStore.getState().pools), runningAccounts()))
+    // A member that got a pane drops its schedule (once its fetch in flight
+    // settled); when the pane closes it polls at the next tick.
+    for (const key of due.keys()) if (!members.has(key) && !due.get(key)?.busy) due.delete(key)
+    for (const member of members) {
       const entry = due.get(member) ?? { at: 0, failures: 0, busy: false }
       due.set(member, entry)
       if (entry.busy || entry.at > now) continue
@@ -115,8 +119,7 @@ export function startPoolUsagePoll(): () => void {
         // Logged out is no poll failure: a login can follow at any time.
         entry.failures = !status || (status.state === 'connected' && !status.usage) ? entry.failures + 1 : 0
       }).finally(() => {
-        const usage = useAccountUsageStore.getState().byAccount[accountUsageKey('claude-code', id)]
-        entry.at = Date.now() + nextPollDelay(usage, threshold, entry.failures)
+        entry.at = Date.now() + nextPollDelay(entry.failures)
         entry.busy = false
       })
     }
