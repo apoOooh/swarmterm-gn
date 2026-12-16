@@ -20,7 +20,8 @@ interface AccountsState {
   renameDefault: (agentId: AgentAccount['agentId'], name: string) => Promise<void>
   /** Keyed by `accountUsageKey`; absent = not checked yet. */
   statuses: Record<string, AccountStatus>
-  refreshStatus: (agentId: AgentAccount['agentId'], accountId?: string) => Promise<AccountStatus | undefined>
+  /** `liveUsage`: Claude usage from its endpoint as well (pool poller). */
+  refreshStatus: (agentId: AgentAccount['agentId'], accountId?: string, liveUsage?: boolean) => Promise<AccountStatus | undefined>
   watchLogin: (agentId: AgentAccount['agentId'], accountId?: string) => void
 }
 function sameNames(a: DefaultAccountNames, b: DefaultAccountNames): boolean {
@@ -45,12 +46,13 @@ export const useAgentAccountsStore = create<AccountsState>((set, get) => {
   const watches = new Map<string, ReturnType<typeof setTimeout>>()
   return {
     accounts: [], error: null, statuses: {}, defaultNames: {},
-    refreshStatus: async (agentId, accountId) => {
+    refreshStatus: async (agentId, accountId, liveUsage = false) => {
       try {
-        const status = await getAccountStatus(agentId, accountId)
+        const status = await getAccountStatus(agentId, accountId, liveUsage)
         set(s => ({ statuses: { ...s.statuses, [accountUsageKey(agentId, accountId)]: status } }))
-        // Codex usage comes from its rollout files; it joins the same store
-        // the Claude status line feeds, where the newer sample wins.
+        // Codex usage comes from its rollout files, pooled Claude usage from
+        // the live poll; both join the store the status line feeds, where
+        // the newer sample wins.
         if (status.usage) useAccountUsageStore.getState().apply(agentId, accountId, status.usage)
         return status
       } catch {

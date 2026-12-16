@@ -6,8 +6,9 @@
  * (`src-tauri/src/mcp/rate_limits.rs`). Usage belongs to the ACCOUNT, not to
  * the pane, so samples are keyed by the pane's account profile: any Claude pane
  * on that profile refreshes it, and the handoff can show the target account's
- * number even when no pane of it is open right now (with its age). Codex has
- * no structured source, so it never gets a sample — "unknown" is the truth.
+ * number even when no pane of it is open right now (with its age). Pooled
+ * Claude profiles are also polled live (SWA-123, `lib/pool-usage-poll.ts`);
+ * Codex samples come from its rollout files (`get_account_status`).
  */
 
 export interface UsageWindow {

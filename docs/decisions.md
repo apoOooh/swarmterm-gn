@@ -48,6 +48,32 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   pool and pane. Pools and blocks live in `account-pools.json` beside the
   profiles, under the same lock: deleting a profile removes it from every
   pool. Usage outside Swarmterm (for example claude.ai) is not seen.
+- **Pool usage is polled, not taken from the status line (user decision
+  2026-12-17, SWA-123).** Claude usage used to reach Swarmterm only through
+  its own status line, so with any other status line installed pools never
+  saw a number: no wrap-up notice, no switch at the threshold. Swarmterm now
+  fetches the 5-hour and weekly usage of every pooled Claude profile itself,
+  also of members no pane uses: Rust reads the profile's access token, asks
+  the usage endpoint Claude Code itself uses (`api.anthropic.com`), and drops
+  the token (never refreshed, logged or returned). Every 5 minutes, every
+  90 s within 15 points of the pool threshold, doubling backoff up to 30
+  minutes after failures; an expired token or failure leaves usage unknown
+  (fail-open): an idle profile whose token expired stays unknown until its
+  CLI runs again, as does a login kept outside `.credentials.json` (macOS
+  Keychain). Status-line samples still count; the newer sample wins. While
+  pools are locked (Corp edition, `DisableAccountPool`) no call is made.
+- **Running Claude panes report usage through a Swarmterm mod (user decision
+  2026-12-17, SWA-123).** Swarmterm ships a small Claude Code mod
+  (`resources/claude-mod`) and loads it into every Claude Code pane it starts
+  via `CLAUDE_CODE_PLUGIN_DIRS` (appended to a value the user set). On each
+  rate-limit movement it sends the 5-hour and weekly percentages and resets
+  to the pane's own loopback `/status` with the pane's bearer, the same query
+  the status line uses, so usage arrives with any status line. The endpoint
+  poll above stays only for pooled accounts without a running Claude pane,
+  every 5 minutes (the 90 s near-threshold mode is dropped). The mod is
+  written to the local app data once per app version and mod content and loaded only for
+  Claude Code >= 2.1.350, only while the MCP server runs (`DisableMcp` off)
+  and never while pools are locked (Corp edition, `DisableAccountPool`).
 - **Pool UI (SWA-116).** Picking a fixed account in a pooled pane's account
   menu leaves the pool; moving to another member is "Switch now". "Skip"
   passes over the next target this cycle, never the current account. The

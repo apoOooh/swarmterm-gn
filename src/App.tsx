@@ -36,11 +36,12 @@ import { matchConfiguredShortcut, useShortcutStore } from '@/store/shortcut-stor
 import { ACTION_EVENT } from '@/lib/app-actions'
 import { runWorkspaceMacro } from '@/lib/run-workspace-macro'
 import { allocateAccounts } from '@/lib/agent-accounts'
-import { useAccountPoolStore } from '@/store/account-pool-store'
+import { startPoolUsagePoll, useAccountPoolStore } from '@/store/account-pool-store'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { inspectSavedWorkspace } from '@/tauri/sessions'
 import { jumpToAttention } from '@/lib/attention-jump'
 import { collectLeaves, findLeaf } from '@/lib/layout-tree'
+import { runningClaudeAccounts } from '@/lib/pool-usage-poll'
 import { templateById } from '@/lib/templates'
 import { isMacPlatform, isWindowsPlatform } from '@/lib/platform'
 import { ClearGuard, clearInputSequence } from '@/lib/clear-input'
@@ -424,6 +425,11 @@ export default function App(): ReactElement {
     // renderer adds localStorage from an older one).
     void useSetupWizardStore.getState().boot()
   }, [])
+
+  // SWA-123: pooled Claude profiles without a running pane; panes report
+  // their own usage through Swarmterm's Claude Code mod.
+  useEffect(() => startPoolUsagePoll(() =>
+    runningClaudeAccounts(useAppStore.getState().workspaces.flatMap(ws => collectLeaves(ws.layout)))), [])
 
   // The assistant replaces Settings when opened from it ("Run again").
   const wizardOpen = useSetupWizardStore((s) => s.open)

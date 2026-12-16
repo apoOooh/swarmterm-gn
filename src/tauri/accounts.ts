@@ -19,8 +19,9 @@ export interface AccountStatus {
   email?: string | null
   usage?: { fiveHour?: { pct: number; resetsAt?: number | null } | null; sevenDay?: { pct: number; resetsAt?: number | null } | null; at: number } | null
 }
-export const getAccountStatus = (agentId: AgentAccount['agentId'], accountId?: string): Promise<AccountStatus> =>
-  invoke('get_account_status', { agentId, accountId: accountId ?? null })
+/** `liveUsage`: also ask Claude's usage endpoint (account pools, SWA-123). */
+export const getAccountStatus = (agentId: AgentAccount['agentId'], accountId?: string, liveUsage = false): Promise<AccountStatus> =>
+  invoke('get_account_status', { agentId, accountId: accountId ?? null, liveUsage })
 
 /** Account pools (SWA-112): ordered Claude profiles a pane rotates through.
  *  `members`: profile ids in order, `null` = the default profile. */

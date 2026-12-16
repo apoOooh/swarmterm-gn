@@ -1611,20 +1611,34 @@ pub async fn pool_wrapup_disarm(
 
 /// Login state, plan and rate limits for one profile (`accountId` absent =
 /// the agent's default login). Metadata only — see `account_status.rs`.
+/// `liveUsage` (account pools, SWA-123) also asks Claude's usage endpoint;
+/// refused silently (no usage) while account pools are locked, so the Corp
+/// edition makes no such call.
 #[tauri::command]
 pub async fn get_account_status(
     window: tauri::WebviewWindow,
     app: AppHandle,
+    state: State<'_, AppState>,
     agent_id: String,
     account_id: Option<String>,
+    live_usage: Option<bool>,
 ) -> Result<crate::account_status::AccountStatus, String> {
     files_main_only(&window)?;
-    tauri::async_runtime::spawn_blocking(move || {
+    let live = live_usage == Some(true)
+        && agent_id == "claude-code"
+        && !state
+            .admin_policy
+            .is_locked(crate::policy::Lock::AccountPool);
+    let (mut status, dir) = tauri::async_runtime::spawn_blocking(move || {
         let dir = account_config_dir(&app, &agent_id, account_id.as_deref())?;
-        Ok(crate::account_status::read_status(&agent_id, &dir))
+        Ok::<_, String>((crate::account_status::read_status(&agent_id, &dir), dir))
     })
     .await
-    .map_err(|_| "Account status check interrupted")?
+    .map_err(|_| "Account status check interrupted")??;
+    if live && status.state == crate::account_status::LoginState::Connected {
+        status.usage = crate::account_status::fetch_claude_usage(dir).await;
+    }
+    Ok(status)
 }
 
 /// The CLI's config folder for a profile, with the same env/home fallback the

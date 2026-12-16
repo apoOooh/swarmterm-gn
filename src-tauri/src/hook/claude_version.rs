@@ -83,11 +83,13 @@ fn current_stamp() -> Option<Option<Stamp>> {
 pub struct Verdict {
     stamp: Option<Stamp>,
     pub exec: bool,
+    /// The version `--version` reported; `None` when unknown.
+    pub version: Option<(u32, u32, u32)>,
     settled: bool,
 }
 
 enum Cached {
-    Known(Stamp, bool),
+    Known(Stamp, (u32, u32, u32)),
     Failed(Stamp, Instant),
 }
 
@@ -96,15 +98,17 @@ static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
 fn cached(current: &Stamp) -> Option<Verdict> {
     let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     match cache.as_ref() {
-        Some(Cached::Known(s, exec)) if s == current => Some(Verdict {
+        Some(Cached::Known(s, version)) if s == current => Some(Verdict {
             stamp: Some(s.clone()),
-            exec: *exec,
+            exec: supports_exec_hooks(*version),
+            version: Some(*version),
             settled: true,
         }),
         Some(Cached::Failed(s, at)) if s == current && at.elapsed() < RETRY_AFTER => {
             Some(Verdict {
                 stamp: Some(s.clone()),
                 exec: false,
+                version: None,
                 settled: false,
             })
         }
@@ -121,6 +125,7 @@ pub fn current() -> Verdict {
         return Verdict {
             stamp: None,
             exec: false,
+            version: None,
             settled: true,
         };
     };
@@ -128,20 +133,22 @@ pub fn current() -> Verdict {
         return Verdict {
             stamp: None,
             exec: false,
+            version: None,
             settled: false,
         };
     };
     if let Some(v) = cached(&now) {
         return v;
     }
-    let found = probe(Path::new(&binary)).map(supports_exec_hooks);
+    let found = probe(Path::new(&binary));
     *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(match found {
-        Some(exec) => Cached::Known(now.clone(), exec),
+        Some(version) => Cached::Known(now.clone(), version),
         None => Cached::Failed(now.clone(), Instant::now()),
     });
     Verdict {
         stamp: Some(now),
-        exec: found.unwrap_or(false),
+        exec: found.is_some_and(supports_exec_hooks),
+        version: found,
         settled: found.is_some(),
     }
 }
@@ -327,11 +334,26 @@ mod tests {
         assert!(!supports_exec_hooks((1, 9, 999)));
     }
 
+    /// SWA-123: a cached answer carries the version, not only the hook form.
+    #[test]
+    fn a_cached_verdict_keeps_the_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("claude.exe");
+        std::fs::write(&exe, b"v").unwrap();
+        let s = stamp(&exe).unwrap();
+        *CACHE.lock().unwrap() = Some(Cached::Known(s.clone(), (2, 1, 350)));
+        let v = cached(&s).unwrap();
+        *CACHE.lock().unwrap() = None;
+        assert_eq!(v.version, Some((2, 1, 350)));
+        assert!(v.exec);
+    }
+
     #[test]
     fn an_unsettled_verdict_is_never_current() {
         let v = Verdict {
             stamp: None,
             exec: false,
+            version: None,
             settled: false,
         };
         assert!(!still_current(&v));
@@ -350,6 +372,7 @@ mod tests {
         let done = Verdict {
             stamp: first.clone(),
             exec: true,
+            version: None,
             settled: true,
         };
         assert!(current_for(&done, Some(first.clone())));
@@ -363,6 +386,7 @@ mod tests {
         let failed = Verdict {
             stamp: first.clone(),
             exec: false,
+            version: None,
             settled: false,
         };
         assert!(!current_for(&failed, Some(first)));
