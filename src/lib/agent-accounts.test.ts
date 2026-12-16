@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
 import { allocateAccounts, allocatePanes, selectionFromValue, selectionValue, splitAccountFor, splitPaneAccount, workspaceAccountSelections } from './agent-accounts'
+import { accountLabel, defaultAccountLabel } from './agent-accounts'
 import { sessionKey, mergeSessions } from './agent-sessions'
 import type { AgentAccount } from '@/tauri/accounts'
 
@@ -59,4 +60,20 @@ it('keeps identical session ids in different account stores separate', () => {
   const rows = [entry, { ...entry, accountId: 'codex-c' }]
   expect(sessionKey(rows[0])).not.toBe(sessionKey(rows[1]))
   expect(mergeSessions(rows, {})).toHaveLength(2)
+})
+
+it('labels the default profile with its stored name, else "Default"', () => {
+  expect(defaultAccountLabel('codex', { codex: 'Personal' })).toBe('Personal')
+  expect(defaultAccountLabel('claude-code', { codex: 'Personal' })).toBe('Default')
+  expect(defaultAccountLabel('codex', { codex: '   ' })).toBe('Default')
+  expect(defaultAccountLabel('gemini', { codex: 'Personal' })).toBe('Default')
+  expect(defaultAccountLabel(undefined, {})).toBe('Default')
+})
+
+it('accountLabel uses the given default label only for the default profile', () => {
+  const accounts: AgentAccount[] = [{ id: 'a', agentId: 'codex', name: 'Work', configDir: '/w' }]
+  expect(accountLabel(undefined, accounts, 'Personal')).toBe('Personal')
+  expect(accountLabel(undefined, accounts)).toBe('Default')
+  expect(accountLabel('a', accounts, 'Personal')).toBe('Work')
+  expect(accountLabel('gone', accounts, 'Personal')).toBe('Unavailable account')
 })

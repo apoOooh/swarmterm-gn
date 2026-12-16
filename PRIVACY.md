@@ -32,6 +32,7 @@ same layout under that folder name.
 |---|---|---|
 | Settings, saved workspace layouts, recent folders, prompt library, routines, shortcuts, appearance | WebView2 local storage under `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\` | `src/lib/saved-workspaces.ts`, `src/store/routine-store.ts`, `src/store/prompt-library-store.ts` and other `localStorage` users in `src/lib/` |
 | Account profiles (name, agent, config folder path; no credentials) | `%APPDATA%\com.apooooh.swarmterm.gn\agent-accounts.json` | `src-tauri/src/accounts.rs` |
+| Names you give each agent's Default account (names only) | `%APPDATA%\com.apooooh.swarmterm.gn\default-account-names.json` | `src-tauri/src/accounts.rs` |
 | Account pools (SWA-112): pool name, ordered profile ids, threshold, and per-account "blocked until" times; no credentials or usage content | `%APPDATA%\com.apooooh.swarmterm.gn\account-pools.json` | `src-tauri/src/account_pools.rs` |
 | Account pool reset waits (SWA-115, `swarmterm.poolWaits`): per waiting pane the agent session id, pool and profile ids, the time the wait started and ends, and the handoff folder path if one was written; removed when the wait ends, dropped after 8 days; no prompts or output | WebView2 local storage under `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\` | `src/lib/pool-wait-storage.ts` |
 | Terminal host and voice settings, Swarmterm MCP opt-outs | `%APPDATA%\com.apooooh.swarmterm.gn\terminal-host.json`, `voice-settings.json`, `swarmterm-mcp-disabled.json` | `src-tauri/src/host_client/mod.rs`, `src-tauri/src/voice/mod.rs`, `src-tauri/src/lib.rs` |

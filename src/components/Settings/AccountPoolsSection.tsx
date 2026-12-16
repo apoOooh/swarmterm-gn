@@ -3,7 +3,7 @@ import { Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { liveBlocks, memberAvailability, type MemberAvailability } from '@/lib/account-pool'
 import { acknowledgePoolRisk, draftFromPool, newPoolDraft, poolRiskAcknowledged, type PoolDraft } from '@/lib/account-pool-edit'
-import { accountLabel } from '@/lib/agent-accounts'
+import { accountLabel, defaultAccountLabel } from '@/lib/agent-accounts'
 import { MANAGED_LABEL } from '@/lib/policy'
 import { resumeTime } from '@/lib/pool-ui'
 import type { AccountPool } from '@/tauri/accounts'
@@ -37,6 +37,8 @@ function memberTitle(name: string, v: MemberAvailability | undefined, now: numbe
 export function AccountPoolsSection({ onShowNotifications }: { onShowNotifications?: () => void }): React.ReactElement {
   const { pools, blocks, error, refresh, save, remove, setBlock } = useAccountPoolStore()
   const accounts = useAgentAccountsStore(s => s.accounts)
+  // Pools hold Claude Code profiles only, so the default member is Claude's.
+  const defaultName = defaultAccountLabel('claude-code', useAgentAccountsStore(s => s.defaultNames))
   // Re-render the dots when a usage sample or login status lands.
   useAccountUsageStore(s => s.byAccount)
   useAgentAccountsStore(s => s.statuses)
@@ -71,7 +73,7 @@ export function AccountPoolsSection({ onShowNotifications }: { onShowNotificatio
           {pool.members.map((m, i) => {
             const input = lookup(m)
             const verdict = input && memberAvailability(input, pool.threshold, now)
-            const name = accountLabel(m ?? undefined, accounts)
+            const name = accountLabel(m ?? undefined, accounts, defaultName)
             const title = memberTitle(name, verdict, now)
             return <span key={m ?? ''} className="flex items-center gap-1 text-xs" title={title}>
               <span role="img" aria-label={title} className={`h-2 w-2 rounded-full ${DOT[verdict?.state ?? 'missing']}`} />
@@ -82,7 +84,7 @@ export function AccountPoolsSection({ onShowNotifications }: { onShowNotificatio
         {/* SWA-119: a limit block may be stale (lifted early) or set by a
             misbehaving pane process; only the user clears it. */}
         {liveBlocks(pool.members.filter(m => lookup(m) !== undefined), blocks, now).map(({ member, until }) => {
-          const name = accountLabel(member ?? undefined, accounts)
+          const name = accountLabel(member ?? undefined, accounts, defaultName)
           return <div key={`block-${member ?? ''}`} className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
             <span>{name}: limit reached, blocked until {resumeTime(until, now)}</span>
             <Button size="sm" variant="ghost" className="h-6 px-2 text-xs" disabled={busy || locked} aria-label={`Clear limit of ${name}`}

@@ -320,6 +320,8 @@ pub fn run() {
             commands::list_agent_accounts,
             commands::save_agent_account,
             commands::delete_agent_account,
+            commands::get_default_account_names,
+            commands::set_default_account_name,
             commands::list_account_pools,
             commands::save_account_pool,
             commands::delete_account_pool,

@@ -1,6 +1,6 @@
 import { Check } from 'lucide-react'
 import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
-import { accountLabel } from '@/lib/agent-accounts'
+import { accountLabel, defaultAccountLabel } from '@/lib/agent-accounts'
 import { accountUsageKey } from '@/lib/account-usage'
 import { MANAGED_LABEL } from '@/lib/policy'
 import { menuNextTarget, noTargetReason, noTargetText, phaseChip, poolMenuModel, usageCompact, type PhaseChip } from '@/lib/pool-ui'
@@ -58,6 +58,8 @@ interface PoolMenuItemsProps {
 export function PoolMenuItems({ terminalId, accountId, view, onPoolChange }: PoolMenuItemsProps): React.ReactElement | null {
   const pools = useAccountPoolStore(s => s.pools)
   const accounts = useAgentAccountsStore(s => s.accounts)
+  // Pools hold Claude Code profiles only, so the default member is Claude's.
+  const defaultName = defaultAccountLabel('claude-code', useAgentAccountsStore(s => s.defaultNames))
   const pending = usePendingSwitchStore(s => s.byId[terminalId])
   const locked = usePolicyStore(s => s.policy.disableAccountPool)
   const { pool, rotation } = view
@@ -70,10 +72,10 @@ export function PoolMenuItems({ terminalId, accountId, view, onPoolChange }: Poo
   // "Leave pool"; the rotation items wait for the entry.
   const leaveVisible = pool !== undefined
   const rotationStore = usePoolRotationStore.getState()
-  const nextName = next === undefined ? undefined : accountLabel(next ?? undefined, accounts)
+  const nextName = next === undefined ? undefined : accountLabel(next ?? undefined, accounts, defaultName)
   // SWA-119: a greyed item without a target says why (left account, skip, full pool).
   const reason = pool && lookup && next === undefined ? noTargetReason(pool, accountId ?? null, rotation, lookup, now) : undefined
-  const why = reason && noTargetText(reason, m => accountLabel(m ?? undefined, accounts), now)
+  const why = reason && noTargetText(reason, m => accountLabel(m ?? undefined, accounts, defaultName), now)
   return <>
     <DropdownMenuSeparator />
     <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Pools{locked && ` — ${MANAGED_LABEL}`}</div>

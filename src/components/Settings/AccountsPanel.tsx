@@ -8,6 +8,7 @@ import { revealInFileManager } from '@/tauri/links'
 import { Button } from '@/components/ui/button'
 import { accountUsageKey } from '@/lib/account-usage'
 import { templateById } from '@/lib/templates'
+import { defaultAccountLabel } from '@/lib/agent-accounts'
 import type { AgentAccount } from '@/tauri/accounts'
 import { AccountCard } from './AccountCard'
 import { AddAccountWizard } from './AddAccountWizard'
@@ -18,10 +19,11 @@ const AGENTS = ['claude-code', 'codex'] as const
 const USAGE_POLL_MS = 60_000
 
 export function AccountsPanel({ onLogin, onShowNotifications }: { onLogin: () => void; onShowNotifications?: () => void }): React.ReactElement {
-  const { accounts, error, statuses, refresh, refreshStatus, watchLogin, save, remove } = useAgentAccountsStore()
+  const { accounts, defaultNames, error, statuses, refresh, refreshStatus, watchLogin, save, remove, renameDefault } = useAgentAccountsStore()
   const usage = useAccountUsageStore(s => s.byAccount)
   const [adding, setAdding] = useState(false)
-  const [renaming, setRenaming] = useState<{ id: string; name: string } | undefined>()
+  // A stored profile by id, or an agent's default profile (no record of its own).
+  const [renaming, setRenaming] = useState<({ id: string } | { defaultFor: AgentAccount['agentId'] }) & { name: string } | undefined>()
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
 
@@ -63,10 +65,10 @@ export function AccountsPanel({ onLogin, onShowNotifications }: { onLogin: () =>
   }
   const card = (agentId: AgentAccount['agentId'], account?: AgentAccount): React.ReactElement => {
     const key = accountUsageKey(agentId, account?.id)
-    return <AccountCard key={key} agentName={templateById(agentId).name} name={account?.name ?? 'Default'}
+    return <AccountCard key={key} agentName={templateById(agentId).name} name={account?.name ?? defaultAccountLabel(agentId, defaultNames)}
       status={statuses[key]} usage={usage[key]} configDir={account?.configDir}
       onLogin={() => void login(agentId, account?.id)}
-      onRename={account && (() => setRenaming({ id: account.id, name: account.name }))}
+      onRename={() => setRenaming(account ? { id: account.id, name: account.name } : { defaultFor: agentId, name: defaultNames[agentId] ?? '' })}
       onShowFolder={account && (() => void revealInFileManager(account.configDir).catch(e => setFailure(String(e))))}
       onRemove={account && (() => run(() => remove(account.id)))} />
   }
@@ -86,11 +88,13 @@ export function AccountsPanel({ onLogin, onShowNotifications }: { onLogin: () =>
     })} />}
     {renaming && <form className="flex gap-2" onSubmit={e => {
       e.preventDefault()
+      const name = renaming.name.trim()
+      if ('defaultFor' in renaming) { run(async () => { await renameDefault(renaming.defaultFor, name); setRenaming(undefined) }); return }
       const account = accounts.find(a => a.id === renaming.id)
-      if (account) run(async () => { await save({ id: account.id, agentId: account.agentId, name: renaming.name.trim(), configDir: account.configDir }); setRenaming(undefined) })
+      if (account) run(async () => { await save({ id: account.id, agentId: account.agentId, name, configDir: account.configDir }); setRenaming(undefined) })
     }}>
-      <input aria-label="Account name" autoFocus value={renaming.name} maxLength={80} onChange={e => setRenaming({ ...renaming, name: e.target.value })} className="min-w-0 flex-1 rounded border border-input bg-background p-2 text-sm" />
-      <Button type="submit" size="sm" disabled={busy || !renaming.name.trim()}>Save</Button>
+      <input aria-label="Account name" placeholder={'defaultFor' in renaming ? 'Default' : undefined} autoFocus value={renaming.name} maxLength={80} onChange={e => setRenaming({ ...renaming, name: e.target.value })} className="min-w-0 flex-1 rounded border border-input bg-background p-2 text-sm" />
+      <Button type="submit" size="sm" disabled={busy || (!('defaultFor' in renaming) && !renaming.name.trim())}>Save</Button>
       <Button type="button" size="sm" variant="ghost" onClick={() => setRenaming(undefined)}>Cancel</Button>
     </form>}
     {AGENTS.map(agent => <div key={agent} className="space-y-1.5">

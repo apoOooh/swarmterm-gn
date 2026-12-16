@@ -4,6 +4,12 @@ export interface AgentAccount { id: string; agentId: 'claude-code' | 'codex'; na
 export type SaveAgentAccount = Omit<AgentAccount, 'id' | 'configDir'> & { id?: string; configDir?: string }
 export const listAgentAccounts = (): Promise<AgentAccount[]> => invoke('list_agent_accounts')
 export const saveAgentAccount = (account: SaveAgentAccount): Promise<AgentAccount> => invoke('save_agent_account', { account })
+/** User labels for each agent's default profile; absent = "Default". */
+export type DefaultAccountNames = Partial<Record<AgentAccount['agentId'], string>>
+export const getDefaultAccountNames = (): Promise<DefaultAccountNames> => invoke('get_default_account_names')
+/** An empty name clears the label. Resolves with the stored map. */
+export const setDefaultAccountName = (agentId: AgentAccount['agentId'], name: string): Promise<DefaultAccountNames> =>
+  invoke('set_default_account_name', { agentId, name })
 export const deleteAgentAccount = (id: string): Promise<void> => invoke('delete_agent_account', { id })
 
 /** Metadata only — Rust reads the CLI's credential file and never returns tokens. */
