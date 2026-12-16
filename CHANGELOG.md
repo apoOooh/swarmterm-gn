@@ -7,6 +7,13 @@
 - The Default account of Claude Code and Codex can now be renamed in
   Settings → Accounts; the name shows wherever the account is listed.
 
+### Removed
+
+- The **Round robin** account choice in the workspace composer and the Auto
+  accounts option of custom-action workspace recipes; account pools replace
+  them. Saved workspaces, presets and recipes that used it still load, on the
+  Default account.
+
 ## [1.32.2] - 2026-12-13
 
 ### Fixed

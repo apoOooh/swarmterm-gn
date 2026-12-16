@@ -525,7 +525,7 @@ export default function App(): ReactElement {
             const cwd = step.cwd || st.workspaces.find(w => w.id === st.activeWorkspaceId)?.cwd || st.welcomeFolder
             if (!cwd) throw new Error('Choose an existing folder for this custom action.')
             if (step.agentIds.some(id => useAgentAvailabilityStore.getState().availability[id] === false)) throw new Error('A requested agent CLI is unavailable.')
-            const accountIds = allocateAccounts(step.agentIds, accounts.accounts, step.accounts === 'round-robin' ? { 'claude-code': { mode: 'round-robin' }, codex: { mode: 'round-robin' } } : {})
+            const accountIds = allocateAccounts(step.agentIds, accounts.accounts, {}) // recipes start on Default
             const inspection = await inspectSavedWorkspace(cwd, step.agentIds.map((agentId, i) => ({ cwd, agentId, accountId: accountIds[i] })))
             if (!inspection.rootAvailable) throw new Error('Choose an existing folder for this custom action.')
             if (inspection.panes.some(p => !p.directoryAvailable || p.accountAvailable === false)) throw new Error('A requested account profile or configuration folder is unavailable.')

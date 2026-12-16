@@ -100,8 +100,8 @@ function parseSelections(value: unknown): Record<string, AccountSelection> | und
   const kept: Record<string, AccountSelection> = {}
   for (const [agentId, selection] of Object.entries(value)) {
     if (agentId !== 'claude-code' && agentId !== 'codex' || !object(selection)) continue
-    if (selection.mode === 'round-robin') kept[agentId] = { mode: 'round-robin' }
-    else if (selection.mode === 'fixed' && text(selection.accountId)) kept[agentId] = { mode: 'fixed', accountId: selection.accountId }
+    // Legacy round-robin selections (removed 2026-12-16) are dropped: Default.
+    if (selection.mode === 'fixed' && text(selection.accountId)) kept[agentId] = { mode: 'fixed', accountId: selection.accountId }
     // Pools are Claude only (SWA-111 phase 1).
     else if (selection.mode === 'pool' && agentId === 'claude-code' && text(selection.poolId)) kept[agentId] = { mode: 'pool', poolId: selection.poolId }
   }

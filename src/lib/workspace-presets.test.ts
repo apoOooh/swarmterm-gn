@@ -39,7 +39,7 @@ describe('normalizePreset', () => {
       folder: 'C:/code',
       terminalCount: 4,
       agentCounts: { 'claude-code': 2, codex: 1 },
-      accountSelections: { codex: { mode: 'round-robin' } },
+      accountSelections: { codex: { mode: 'fixed', accountId: 'codex-c' } },
       isolateWorktrees: true,
       splitAgent: 'codex'
     })
@@ -56,8 +56,13 @@ describe('normalizePreset', () => {
   })
 
   it('drops account selections for agents without accounts and bad shapes', () => {
-    const n = normalizePreset({ accountSelections: { gemini: { mode: 'round-robin' }, codex: { mode: 'x' } } })
+    const n = normalizePreset({ accountSelections: { gemini: { mode: 'fixed', accountId: 'g' }, codex: { mode: 'x' } } })
     expect(n.accountSelections).toEqual({})
+  })
+
+  it('loads a stored legacy round-robin selection as Default', () => {
+    const n = normalizePreset({ accountSelections: { 'claude-code': { mode: 'round-robin' }, codex: { mode: 'round-robin' } } })
+    expect(n.accountSelections).toEqual({ 'claude-code': { mode: 'fixed' }, codex: { mode: 'fixed' } })
   })
 
   it('keeps a pool selection with its id', () => {
@@ -149,8 +154,8 @@ describe('helpers', () => {
   })
 
   it('drops fixed account choices for deleted accounts', () => {
-    const sel = { 'claude-code': { mode: 'fixed' as const, accountId: 'gone' }, codex: { mode: 'round-robin' as const } }
-    expect(withKnownAccounts(sel, new Set(['other']))).toEqual({ codex: { mode: 'round-robin' } })
+    const sel = { 'claude-code': { mode: 'fixed' as const, accountId: 'gone' }, codex: { mode: 'pool' as const, poolId: 'p' } }
+    expect(withKnownAccounts(sel, new Set(['other']))).toEqual({ codex: { mode: 'pool', poolId: 'p' } })
     expect(withKnownAccounts(sel, new Set(['gone']))).toEqual(sel)
   })
 

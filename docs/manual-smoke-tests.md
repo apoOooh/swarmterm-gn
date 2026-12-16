@@ -714,7 +714,7 @@ area or a CSP violation in DevTools:
 ## Account profiles (SWA-9)
 
 - Add one Claude Code and one Codex profile through Settings > Accounts; verify their names and configuration folders survive an app restart.
-- Create multiple panes using a fixed profile, then using Round robin. Verify each CLI rotates independently through Default and its own profiles, with matching header and terminal-list labels.
+- Create multiple panes using a fixed profile. Verify every pane of that CLI uses it, with matching header and terminal-list labels. The account selector offers no Round robin.
 - Use Log in only with a dedicated test profile. Verify the pane runs the normal CLI login command with that profile's configuration; never enter credentials in Swarmterm settings.
 - Resume a recorded conversation from each profile and confirm its history belongs to the selected profile. Filter the sessions dialog by account.
 - Save a workspace with an exact profile-bound session, quit, restart and restore. Verify both its account and conversation identity survive.
@@ -776,8 +776,8 @@ Automated native config/UI check against an already running Dev app: `node scrip
 - Record a chord already used by another action. Check the conflict error;
   Escape cancels recording while keeping Settings open. Unbind and Reset, then
   restart and verify the persisted choice. A conflicting Reset is rejected.
-- Create a four-pane mixed Claude/Codex recipe using Auto accounts. Verify
-  per-agent rotation and account badges; run from its shortcut and its Run button.
+- Create a four-pane mixed Claude/Codex recipe. Verify every pane starts on the
+  Default account; run from its shortcut and its Run button.
 - Save an action containing workspace and split steps. Verify step order. An
   unavailable recipe folder or CLI aborts before any workspace is created.
 - Leave a dirty file open, open the composer and type in its folder field.

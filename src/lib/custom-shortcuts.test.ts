@@ -50,12 +50,20 @@ describe('tidy-layout action',()=>{
   })
 })
 describe('workspace action recipes',()=>{
-  const macro={id:'macro:11111111-2222-4333-8444-555555555555',name:'Mixed squad',steps:[{type:'workspace',agentIds:['claude-code','codex','claude-code','codex'],accounts:'round-robin'}]}
-  it('accepts a mixed squad with automatic accounts but rejects shell code and unsafe app actions',()=>{
+  const macro={id:'macro:11111111-2222-4333-8444-555555555555',name:'Mixed squad',steps:[{type:'workspace',agentIds:['claude-code','codex','claude-code','codex'],accounts:'default'}]}
+  it('accepts a mixed squad but rejects shell code and unsafe app actions',()=>{
     expect(validateMacro(macro)).toBe(true)
     expect(validateMacro({...macro,steps:[{type:'shell',command:'anything'}]})).toBe(false)
     expect(validateMacro({...macro,steps:[{type:'action',actionId:'close-workspace'}]})).toBe(false)
     expect(validateMacro({...macro,steps:[{type:'workspace',agentIds:Array(13).fill('codex'),accounts:'default'}]})).toBe(false)
+  })
+  it('loads a stored legacy round-robin recipe with Default accounts',()=>{
+    const legacy={...macro,steps:[{...macro.steps[0],accounts:'round-robin'}]}
+    expect(validateMacro(legacy)).toBe(true)
+    const {macros}=readShortcutSettings(JSON.stringify({version:1,macros:[legacy]}))
+    expect(macros).toHaveLength(1)
+    expect(macros[0].steps).toEqual([{type:'workspace',agentIds:['claude-code','codex','claude-code','codex'],accounts:'default'}])
+    expect(validateMacro({...macro,steps:[{...macro.steps[0],accounts:'auto'}]})).toBe(false)
   })
   it('deduplicates persisted IDs and skips malformed steps',()=>{
     expect(readShortcutSettings(JSON.stringify({version:1,macros:[macro,macro,{...macro,id:'bad'}]})).macros).toHaveLength(1)

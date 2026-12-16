@@ -42,7 +42,7 @@ try{
   await page.evaluate(async({macroId,cwd})=>{
     const {useShortcutStore}=await import('/src/store/shortcut-store.ts')
     const {requestAppAction}=await import('/src/lib/app-actions.ts')
-    if(!useShortcutStore.getState().saveMacro({id:macroId,name:'SWA10 native squad',steps:[{type:'workspace',agentIds:['terminal','terminal','terminal','terminal'],cwd,accounts:'round-robin'}]}))throw new Error('Cannot save test recipe')
+    if(!useShortcutStore.getState().saveMacro({id:macroId,name:'SWA10 native squad',steps:[{type:'workspace',agentIds:['terminal','terminal','terminal','terminal'],cwd,accounts:'default'}]}))throw new Error('Cannot save test recipe')
     requestAppAction(macroId)
   },{macroId,cwd:cwd.replaceAll('\\','/')})
   await page.waitForFunction(n=>window.__swarmtermDev.workspaces().length===n,snapshot.ids.length+2)

@@ -699,8 +699,9 @@ and Windows close-window chords stay reserved. The table below shows defaults.
 Custom actions combine up to 16 app-action steps and workspace recipes. Give an
 action a name, add steps in order, save it, then run it or assign a shortcut.
 A recipe accepts 1–12 comma-separated agent IDs (`terminal`, `claude-code`,
-`codex`), an optional folder and Default or Auto accounts. Auto rotates each
-CLI's profiles independently, including its default. An empty folder uses the
+`codex`) and an optional folder. Recipe panes start on the Default account;
+recipes saved with the removed Auto accounts option load the same way. An
+empty folder uses the
 current workspace or composer folder. All recipe folders and agent availability
 are checked before any workspace is created. Recipes store structure, not shell
 commands, prompts, terminal output or credentials.
@@ -791,7 +792,7 @@ Your hooks and your `permissions.deny` and `permissions.ask` rules come along th
 
 Choose **Log in** to open a regular terminal pane running the CLI's own login command with that profile's configuration. Complete the normal login flow there. Swarmterm never asks for passwords or stores access tokens; credentials remain in the CLI's configuration files. CLI login flows may request that you visit a URL outside Swarmterm.
 
-In the workspace composer, each supported agent has an account selector. Pick a fixed profile for every new pane of that agent, or choose **Round robin** to rotate through its Default account and named profiles independently of the other agents. The workspace keeps this choice: a pane split off later uses the fixed profile, or continues the rotation after the workspace's panes of that agent. With the Default account selected, a split pane takes the account of the pane it was split from, when both run the same agent. Saved workspaces keep the choice too. Resumed conversations keep the account that owns them. The sessions dialog can filter conversations by account.
+In the workspace composer, each supported agent has an account selector. Pick a fixed profile for every new pane of that agent, or (Claude Code) an account pool. The workspace keeps this choice: a pane split off later uses the fixed profile or pool. With the Default account selected, a split pane takes the account of the pane it was split from, when both run the same agent. Saved workspaces keep the choice too. Resumed conversations keep the account that owns them. The sessions dialog can filter conversations by account.
 
 Pane headers and the terminal list show account names. Changing the account from a pane header restarts that agent under the selected profile and carries the current conversation along (see Sessions across subscriptions). It starts a fresh conversation only when there is nothing to carry yet (no known session, or one that has not had a turn, such as a pane just split off) or the pane runs another agent than Claude Code or Codex. Saved workspaces retain each pane's profile and exact session reference together.
 
