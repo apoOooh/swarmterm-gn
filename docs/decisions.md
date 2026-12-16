@@ -71,10 +71,14 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   the status line uses, so usage arrives with any status line. The endpoint
   poll above stays for pooled accounts without a running Claude pane and for
   members whose panes do not report (newest sample older than 10 minutes,
-  e.g. Claude Code < 2.1.350), every 5 minutes (the 90 s near-threshold mode
+  e.g. Claude Code < 2.1.350, or an idle pane: the mod reports only on
+  rate-limit movement, and refreshing an idle pane's stale sample is wanted,
+  lead decision 2026-12-17), every 5 minutes (the 90 s near-threshold mode
   is dropped). The mod is written to the local app data once per app version
-  and mod content, at app start in the background (bounded retry; a pane
-  never waits for it or for a version probe), and loaded only for Claude
+  and mod content, at app start in the background (bounded retry; a Claude
+  pane spawned during that install's first attempt waits at most 1.5 s for
+  it, lead decision 2026-12-17; its version comes from the boot-time setup
+  ensure the spawn already waits for), and loaded only for Claude
   Code >= 2.1.350, only while the MCP server runs (`DisableMcp` off) and
   never while pools are locked (Corp edition, `DisableAccountPool`). Other
   versions' mod folders are removed only after 14 days unused, so another

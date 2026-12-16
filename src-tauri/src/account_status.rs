@@ -360,12 +360,16 @@ pub fn live_usage_allowed(live_usage: Option<bool>, agent_id: &str, pools_locked
 /// The client for the usage call: never follows a redirect (the bearer must
 /// not travel to another host), bounded timeouts.
 fn usage_client() -> Option<reqwest::Client> {
+    usage_client_builder().build().ok()
+}
+
+/// `usage_client`'s settings; the loopback test adds `no_proxy()` so a
+/// `HTTP(S)_PROXY` in the environment cannot reroute it.
+fn usage_client_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(std::time::Duration::from_secs(5))
         .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .ok()
 }
 
 /// The usage request on `client`: fixed host and path, the token only as
@@ -560,7 +564,9 @@ mod tests {
             }
             accepted
         });
-        let response = usage_client()
+        let response = usage_client_builder()
+            .no_proxy()
+            .build()
             .unwrap()
             .get(format!("http://{addr}/start"))
             .send()
