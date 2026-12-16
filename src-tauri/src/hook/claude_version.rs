@@ -153,6 +153,21 @@ pub fn current() -> Verdict {
     }
 }
 
+/// The settled version for the `claude` panes would start now, from the
+/// cache only: never runs `claude --version` (SWA-123, pane spawn path).
+/// `None` while no probe has settled for the current binary (the setup path
+/// probes at startup and on `ensure_for_agent`): the first Claude pane after
+/// startup or a `claude` update may run without the usage mod; the pool
+/// poll's stale-sample rule covers its usage, at some latency.
+pub fn cached_version() -> Option<(u32, u32, u32)> {
+    let now = current_stamp()??;
+    cached_version_for(&now)
+}
+
+fn cached_version_for(now: &Stamp) -> Option<(u32, u32, u32)> {
+    cached(now).filter(|v| v.settled).and_then(|v| v.version)
+}
+
 /// Does the Claude Code on this machine take exec-form hooks? `false` when
 /// it is not found, too old, or its version could not be read.
 pub fn exec_hooks() -> bool {
@@ -334,9 +349,13 @@ mod tests {
         assert!(!supports_exec_hooks((1, 9, 999)));
     }
 
+    /// Tests that set the global `CACHE` run one at a time.
+    static CACHE_TESTS: Mutex<()> = Mutex::new(());
+
     /// SWA-123: a cached answer carries the version, not only the hook form.
     #[test]
     fn a_cached_verdict_keeps_the_version() {
+        let _g = CACHE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("claude.exe");
         std::fs::write(&exe, b"v").unwrap();
@@ -346,6 +365,32 @@ mod tests {
         *CACHE.lock().unwrap() = None;
         assert_eq!(v.version, Some((2, 1, 350)));
         assert!(v.exec);
+    }
+
+    /// SWA-123: the spawn path reads only a settled cache entry and never
+    /// probes; a failed probe or another binary's entry gives `None`.
+    #[test]
+    fn cached_version_never_probes_and_needs_a_settled_entry() {
+        let _g = CACHE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("claude.exe");
+        std::fs::write(&exe, b"v").unwrap();
+        let s = stamp(&exe).unwrap();
+        let other = dir.path().join("other.exe");
+        std::fs::write(&other, b"vv").unwrap();
+        let o = stamp(&other).unwrap();
+        *CACHE.lock().unwrap() = None;
+        let empty = cached_version_for(&s);
+        *CACHE.lock().unwrap() = Some(Cached::Failed(s.clone(), Instant::now()));
+        let failed = cached_version_for(&s);
+        *CACHE.lock().unwrap() = Some(Cached::Known(s.clone(), (2, 1, 350)));
+        let known = cached_version_for(&s);
+        let stale = cached_version_for(&o);
+        *CACHE.lock().unwrap() = None;
+        assert_eq!(empty, None);
+        assert_eq!(failed, None);
+        assert_eq!(known, Some((2, 1, 350)));
+        assert_eq!(stale, None);
     }
 
     #[test]

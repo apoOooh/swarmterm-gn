@@ -426,10 +426,23 @@ export default function App(): ReactElement {
     void useSetupWizardStore.getState().boot()
   }, [])
 
-  // SWA-123: pooled Claude profiles without a running pane; panes report
-  // their own usage through Swarmterm's Claude Code mod.
-  useEffect(() => startPoolUsagePoll(() =>
-    runningClaudeAccounts(useAppStore.getState().workspaces.flatMap(ws => collectLeaves(ws.layout)))), [])
+  // SWA-123: pooled Claude profiles without a running pane (or whose panes
+  // stopped reporting); panes report their own usage through Swarmterm's
+  // Claude Code mod. Only once the policy says pools are not locked (the
+  // backend refuses the call then as well).
+  useEffect(() => {
+    let stop: (() => void) | undefined
+    let cancelled = false
+    void usePolicyStore.getState().load().then((policy) => {
+      if (cancelled || policy.disableAccountPool) return
+      stop = startPoolUsagePoll(() =>
+        runningClaudeAccounts(useAppStore.getState().workspaces.flatMap(ws => collectLeaves(ws.layout))))
+    }).catch((err) => console.warn('[pool-usage] not started:', err))
+    return () => {
+      cancelled = true
+      stop?.()
+    }
+  }, [])
 
   // The assistant replaces Settings when opened from it ("Run again").
   const wizardOpen = useSetupWizardStore((s) => s.open)

@@ -55,10 +55,10 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   fetches the 5-hour and weekly usage of every pooled Claude profile itself,
   also of members no pane uses: Rust reads the profile's access token, asks
   the usage endpoint Claude Code itself uses (`api.anthropic.com`), and drops
-  the token (never refreshed, logged or returned). Every 5 minutes, every
-  90 s within 15 points of the pool threshold, doubling backoff up to 30
-  minutes after failures; an expired token or failure leaves usage unknown
-  (fail-open): an idle profile whose token expired stays unknown until its
+  the token (never refreshed, logged or returned). Every 5 minutes; only a
+  failed status call backs off (doubling, up to 30 minutes). The original
+  90 s near-threshold mode is superseded by the mod entry below. An expired
+  token or an empty answer leaves usage unknown (fail-open, no backoff): an idle profile whose token expired stays unknown until its
   CLI runs again, as does a login kept outside `.credentials.json` (macOS
   Keychain). Status-line samples still count; the newer sample wins. While
   pools are locked (Corp edition, `DisableAccountPool`) no call is made.
@@ -69,11 +69,16 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   rate-limit movement it sends the 5-hour and weekly percentages and resets
   to the pane's own loopback `/status` with the pane's bearer, the same query
   the status line uses, so usage arrives with any status line. The endpoint
-  poll above stays only for pooled accounts without a running Claude pane,
-  every 5 minutes (the 90 s near-threshold mode is dropped). The mod is
-  written to the local app data once per app version and mod content and loaded only for
-  Claude Code >= 2.1.350, only while the MCP server runs (`DisableMcp` off)
-  and never while pools are locked (Corp edition, `DisableAccountPool`).
+  poll above stays for pooled accounts without a running Claude pane and for
+  members whose panes do not report (newest sample older than 10 minutes,
+  e.g. Claude Code < 2.1.350), every 5 minutes (the 90 s near-threshold mode
+  is dropped). The mod is written to the local app data once per app version
+  and mod content, at app start in the background (bounded retry; a pane
+  never waits for it or for a version probe), and loaded only for Claude
+  Code >= 2.1.350, only while the MCP server runs (`DisableMcp` off) and
+  never while pools are locked (Corp edition, `DisableAccountPool`). Other
+  versions' mod folders are removed only after 14 days unused, so another
+  running Swarmterm version keeps its mod.
 - **Pool UI (SWA-116).** Picking a fixed account in a pooled pane's account
   menu leaves the pool; moving to another member is "Switch now". "Skip"
   passes over the next target this cycle, never the current account. The
