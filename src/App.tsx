@@ -36,7 +36,7 @@ import { matchConfiguredShortcut, useShortcutStore } from '@/store/shortcut-stor
 import { ACTION_EVENT } from '@/lib/app-actions'
 import { runWorkspaceMacro } from '@/lib/run-workspace-macro'
 import { allocateAccounts } from '@/lib/agent-accounts'
-import { useAccountPoolStore } from '@/store/account-pool-store'
+import { startPoolUsagePoll, useAccountPoolStore } from '@/store/account-pool-store'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { inspectSavedWorkspace } from '@/tauri/sessions'
 import { jumpToAttention } from '@/lib/attention-jump'
@@ -424,6 +424,9 @@ export default function App(): ReactElement {
     // renderer adds localStorage from an older one).
     void useSetupWizardStore.getState().boot()
   }, [])
+
+  // SWA-123: pooled Claude profiles' usage, independent of the status line.
+  useEffect(() => startPoolUsagePoll(), [])
 
   // The assistant replaces Settings when opened from it ("Run again").
   const wizardOpen = useSetupWizardStore((s) => s.open)

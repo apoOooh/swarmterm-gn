@@ -48,6 +48,20 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   pool and pane. Pools and blocks live in `account-pools.json` beside the
   profiles, under the same lock: deleting a profile removes it from every
   pool. Usage outside Swarmterm (for example claude.ai) is not seen.
+- **Pool usage is polled, not taken from the status line (user decision
+  2026-12-17, SWA-123).** Claude usage used to reach Swarmterm only through
+  its own status line, so with any other status line installed pools never
+  saw a number: no wrap-up notice, no switch at the threshold. Swarmterm now
+  fetches the 5-hour and weekly usage of every pooled Claude profile itself,
+  also of members no pane uses: Rust reads the profile's access token, asks
+  the usage endpoint Claude Code itself uses (`api.anthropic.com`), and drops
+  the token (never refreshed, logged or returned). Every 5 minutes, every
+  90 s within 15 points of the pool threshold, doubling backoff up to 30
+  minutes after failures; an expired token or failure leaves usage unknown
+  (fail-open): an idle profile whose token expired stays unknown until its
+  CLI runs again, as does a login kept outside `.credentials.json` (macOS
+  Keychain). Status-line samples still count; the newer sample wins. While
+  pools are locked (Corp edition, `DisableAccountPool`) no call is made.
 - **Pool UI (SWA-116).** Picking a fixed account in a pooled pane's account
   menu leaves the pool; moving to another member is "Switch now". "Skip"
   passes over the next target this cycle, never the current account. The

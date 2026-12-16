@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { deleteAccountPool, getAccountStatus, listAccountPools, saveAccountPool, setAccountBlock, type AccountPool } from '@/tauri/accounts'
-import { pickPoolStart, useAccountPoolStore } from './account-pool-store'
+import { pickPoolStart, startPoolUsagePoll, useAccountPoolStore } from './account-pool-store'
 import { useAgentAccountsStore } from './agent-accounts-store'
 import { useAccountUsageStore } from './account-usage-store'
 
@@ -60,7 +60,7 @@ it('fetches only the login states never checked', async () => {
   useAgentAccountsStore.setState({ statuses: { 'claude-code:a': { state: 'connected' } } })
   vi.mocked(getAccountStatus).mockResolvedValue({ state: 'connected' })
   await useAccountPoolStore.getState().refreshPoolStatuses('p')
-  expect(vi.mocked(getAccountStatus).mock.calls).toEqual([['claude-code', undefined], ['claude-code', 'b']])
+  expect(vi.mocked(getAccountStatus).mock.calls).toEqual([['claude-code', undefined, false], ['claude-code', 'b', false]])
 })
 
 it('rereads the pools when a profile is deleted', async () => {
@@ -68,4 +68,33 @@ it('rereads the pools when a profile is deleted', async () => {
   useAgentAccountsStore.setState({ accounts: [{ id: 'b', agentId: 'claude-code', name: 'B', configDir: 'C:/b' }] })
   await Promise.resolve()
   expect(listAccountPools).toHaveBeenCalledTimes(1)
+})
+
+it('polls pooled Claude members live, feeds the usage store and backs off on failure', async () => {
+  vi.useFakeTimers({ now: NOW })
+  try {
+    useAccountPoolStore.setState({ pools: [{ ...pool, members: ['a', 'b'] }] })
+    useAccountUsageStore.setState({ byAccount: {} })
+    vi.mocked(getAccountStatus).mockImplementation(async (_agent, id) =>
+      id === 'a' ? { state: 'connected', usage: sample(40) } : { state: 'connected' })
+    const stop = startPoolUsagePoll()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.mocked(getAccountStatus).mock.calls).toEqual([['claude-code', 'a', true], ['claude-code', 'b', true]])
+    expect(useAccountUsageStore.getState().byAccount['claude-code:a']?.fiveHour?.pct).toBe(40)
+    expect(useAccountUsageStore.getState().byAccount['claude-code:b']).toBeUndefined()
+    vi.mocked(getAccountStatus).mockClear()
+    // 'a' is due again after the base interval, 'b' (one failure) as well.
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(vi.mocked(getAccountStatus).mock.calls.map(c => c[1])).toEqual(['a', 'b'])
+    vi.mocked(getAccountStatus).mockClear()
+    // Two failures: 'b' now waits 10 min, 'a' polls on.
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(vi.mocked(getAccountStatus).mock.calls.map(c => c[1])).toEqual(['a'])
+    stop()
+    vi.mocked(getAccountStatus).mockClear()
+    await vi.advanceTimersByTimeAsync(60 * 60_000)
+    expect(getAccountStatus).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
 })

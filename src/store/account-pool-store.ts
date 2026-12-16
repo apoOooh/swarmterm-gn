@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { deleteAccountPool, listAccountPools, saveAccountPool, setAccountBlock, type AccountPool, type SaveAccountPool } from '@/tauri/accounts'
 import { poolMemberLookup, poolStartAccount, type MemberLookup } from '@/lib/account-pool'
 import { accountUsageKey } from '@/lib/account-usage'
+import { nextPollDelay, pooledClaudeMembers } from '@/lib/pool-usage-poll'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { useAccountUsageStore } from '@/store/account-usage-store'
 
@@ -88,3 +89,40 @@ export function pickPoolStart(poolId: string, nowMs = Date.now()): { accountId?:
 useAgentAccountsStore.subscribe((state, prev) => {
   if (prev.accounts.some(a => !state.accounts.some(b => b.id === a.id))) void useAccountPoolStore.getState().refresh()
 })
+
+const POLL_TICK_MS = 30_000
+
+/**
+ * Keeps every pooled Claude profile's usage fresh (SWA-123), independent of
+ * the status line and of whether a pane uses the profile. Each member polls
+ * on its own schedule (`nextPollDelay`); a failure leaves the usage as it was
+ * (fail-open) and backs off. A locked build lists no pools, so it polls
+ * nothing. Returns the stop function.
+ */
+export function startPoolUsagePoll(): () => void {
+  const due = new Map<string | null, { at: number; failures: number; busy: boolean }>()
+  const tick = (): void => {
+    const now = Date.now()
+    const members = pooledClaudeMembers(useAccountPoolStore.getState().pools)
+    for (const key of due.keys()) if (!members.has(key)) due.delete(key)
+    for (const [member, threshold] of members) {
+      const entry = due.get(member) ?? { at: 0, failures: 0, busy: false }
+      due.set(member, entry)
+      if (entry.busy || entry.at > now) continue
+      entry.busy = true
+      const id = member ?? undefined
+      void useAgentAccountsStore.getState().refreshStatus('claude-code', id, true).then(status => {
+        // Logged out is no poll failure: a login can follow at any time.
+        entry.failures = !status || (status.state === 'connected' && !status.usage) ? entry.failures + 1 : 0
+      }).finally(() => {
+        const usage = useAccountUsageStore.getState().byAccount[accountUsageKey('claude-code', id)]
+        entry.at = Date.now() + nextPollDelay(usage, threshold, entry.failures)
+        entry.busy = false
+      })
+    }
+  }
+  tick()
+  const timer = setInterval(tick, POLL_TICK_MS)
+  const unsubscribe = useAccountPoolStore.subscribe((state, prev) => { if (state.pools !== prev.pools) tick() })
+  return () => { clearInterval(timer); unsubscribe() }
+}

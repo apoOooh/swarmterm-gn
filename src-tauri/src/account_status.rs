@@ -10,6 +10,13 @@
 //! `token_count` event. Calling the providers ourselves would mean handling
 //! their tokens — exactly what the profile design avoids.
 //!
+//! Exception (user decision 2026-12-17, SWA-123): Claude Code keeps no usage
+//! on disk, and the status line is the user's choice, so pooled Claude
+//! profiles are polled through the endpoint Claude Code itself uses
+//! (`fetch_claude_usage`). The access token is read here, sent only to that
+//! endpoint and dropped; it is never refreshed (the CLI owns its file), logged
+//! or returned.
+//!
 //! Everything is fail-open: an unreadable or unexpected file yields
 //! `LoggedOut`/no usage, never an error that would block the panel.
 
@@ -203,22 +210,40 @@ fn window(v: Option<&Value>) -> Option<UsageWindow> {
     })
 }
 
-/// `YYYY-MM-DDTHH:MM:SS[.fff]Z` as Codex writes it (always UTC). Anything
-/// else yields `None`; the sample then just has no age.
+/// `YYYY-MM-DDTHH:MM:SS[.fff…](Z|±HH:MM)`: Codex writes `Z`, Anthropic's
+/// usage endpoint `+00:00` with microseconds. Anything else yields `None`.
 fn parse_rfc3339_ms(s: &str) -> Option<u64> {
     let b = s.as_bytes();
-    if b.len() < 20 || !s.ends_with('Z') || b[4] != b'-' || b[10] != b'T' {
+    if b.len() < 20 || b[4] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' {
         return None;
     }
-    let num = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
+    let digits = |t: &str| {
+        (!t.is_empty() && t.bytes().all(|c| c.is_ascii_digit())).then(|| t.parse::<i64>().ok())?
+    };
+    let num = |r: std::ops::Range<usize>| digits(s.get(r)?);
     let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
     let (hh, mm, ss) = (num(11..13)?, num(14..16)?, num(17..19)?);
-    let frac = s.get(19..s.len() - 1).unwrap_or("");
+    let rest = s.get(19..)?;
+    let (frac, offset_s) = if let Some(frac) = rest.strip_suffix('Z') {
+        (frac, 0)
+    } else {
+        let at = rest.len().checked_sub(6)?;
+        let (frac, tz) = (rest.get(..at)?, rest.get(at..)?.as_bytes());
+        if tz[3] != b':' || !matches!(tz[0], b'+' | b'-') {
+            return None;
+        }
+        let part = |r: std::ops::Range<usize>| digits(std::str::from_utf8(&tz[r]).ok()?);
+        let secs = part(1..3)? * 3600 + part(4..6)? * 60;
+        (frac, if tz[0] == b'-' { -secs } else { secs })
+    };
     let ms = match frac.strip_prefix('.') {
-        Some(f) if !f.is_empty() => format!("{:0<3}", &f[..f.len().min(3)])
-            .parse::<i64>()
-            .ok()?,
-        _ => 0,
+        Some(f) if !f.is_empty() && f.bytes().all(|c| c.is_ascii_digit()) => {
+            format!("{:0<3}", &f[..f.len().min(3)])
+                .parse::<i64>()
+                .ok()?
+        }
+        None if frac.is_empty() => 0,
+        _ => return None,
     };
     // Howard Hinnant's days_from_civil.
     let y2 = if m <= 2 { y - 1 } else { y };
@@ -227,7 +252,7 @@ fn parse_rfc3339_ms(s: &str) -> Option<u64> {
     let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146097 + doe - 719468;
-    u64::try_from(((days * 86400 + hh * 3600 + mm * 60 + ss) * 1000) + ms).ok()
+    u64::try_from(((days * 86400 + hh * 3600 + mm * 60 + ss - offset_s) * 1000) + ms).ok()
 }
 
 /// Last `rate_limits` in a rollout's JSONL tail, plus the plan Codex reported.
@@ -278,6 +303,86 @@ pub fn parse_codex_rollout_tail(text: &str) -> Option<(Usage, Option<String>)> {
         ));
     }
     None
+}
+
+/// Access token from `<config>/.credentials.json`, only while it is still
+/// valid for at least a minute: an expired one is left for the CLI to
+/// refresh (it owns the file), and the sample simply stays unknown.
+fn claude_access_token(raw: &[u8], now_ms: u64) -> Option<String> {
+    let json = serde_json::from_slice::<Value>(raw).ok()?;
+    let oauth = json.get("claudeAiOauth")?;
+    let token = oauth.get("accessToken")?.as_str()?.trim();
+    let fresh = oauth
+        .get("expiresAt")
+        .and_then(Value::as_u64)
+        .is_none_or(|t| t > now_ms + 60_000);
+    // Header-safe characters only; anything else is not a token we send.
+    (fresh && !token.is_empty() && token.bytes().all(|c| c.is_ascii_graphic()))
+        .then(|| token.to_owned())
+}
+
+/// Body of Claude's OAuth usage endpoint → `Usage` stamped `at_ms`.
+/// `utilization` is a percentage, `resets_at` an RFC 3339 time.
+pub fn parse_claude_oauth_usage(body: &[u8], at_ms: u64) -> Option<Usage> {
+    let json = serde_json::from_slice::<Value>(body).ok()?;
+    let window = |key: &str| -> Option<UsageWindow> {
+        let w = json.get(key)?;
+        let pct = w.get("utilization")?.as_f64()?;
+        if !pct.is_finite() || !(0.0..=100.0).contains(&pct) {
+            return None;
+        }
+        Some(UsageWindow {
+            pct: pct.round() as u8,
+            resets_at: w
+                .get("resets_at")
+                .and_then(Value::as_str)
+                .and_then(parse_rfc3339_ms)
+                .map(|ms| ms / 1000),
+        })
+    };
+    let (five_hour, seven_day) = (window("five_hour"), window("seven_day"));
+    (five_hour.is_some() || seven_day.is_some()).then_some(Usage {
+        five_hour,
+        seven_day,
+        at: at_ms,
+    })
+}
+
+const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
+
+/// Live 5 h / 7 d usage of one Claude profile, or `None` on any failure
+/// (no fresh token, network, HTTP status, body). Errors are not logged:
+/// they could echo request details, and unknown is the honest result.
+pub async fn fetch_claude_usage(config_dir: PathBuf) -> Option<Usage> {
+    let token = tauri::async_runtime::spawn_blocking(move || {
+        read_small(&config_dir.join(".credentials.json"))
+            .and_then(|raw| claude_access_token(&raw, now_ms()))
+    })
+    .await
+    .ok()??;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .ok()?;
+    let response = client
+        .get(CLAUDE_USAGE_URL)
+        .bearer_auth(&token)
+        .header("anthropic-beta", "oauth-2025-04-20")
+        .header("user-agent", "swarmterm-gn")
+        .send()
+        .await
+        .ok()?;
+    drop(token);
+    if !response.status().is_success() {
+        return None;
+    }
+    let body = response.bytes().await.ok()?;
+    if body.len() as u64 > MAX_CREDENTIAL_BYTES {
+        return None;
+    }
+    parse_claude_oauth_usage(&body, now_ms())
 }
 
 /// Newest `rollout-*.jsonl` under `sessions/YYYY/MM/DD`, walking the date
@@ -489,5 +594,76 @@ mod tests {
             .to_string_lossy()
             .replace('\\', "/")
             .contains("2026/10/12"));
+    }
+
+    #[test]
+    fn rfc3339_accepts_offsets_and_microseconds() {
+        assert_eq!(parse_rfc3339_ms("1970-01-01T00:00:01Z"), Some(1_000));
+        assert_eq!(parse_rfc3339_ms("1970-01-01T00:00:01.5Z"), Some(1_500));
+        assert_eq!(
+            parse_rfc3339_ms("1970-01-01T01:00:01.943648+01:00"),
+            Some(1_943)
+        );
+        assert_eq!(
+            parse_rfc3339_ms("1970-01-01T00:00:00-00:30"),
+            Some(1_800_000)
+        );
+        assert_eq!(parse_rfc3339_ms("1970-01-01T00:00:00"), None);
+        assert_eq!(parse_rfc3339_ms("1970-01-01T00:00:00.x+00:00"), None);
+        assert_eq!(parse_rfc3339_ms("1970-01-01T00:00:00+0000"), None);
+        assert_eq!(parse_rfc3339_ms("1970-+1-01T00:00:00Z"), None);
+        assert_eq!(parse_rfc3339_ms("1970-01-01T00:00:00+-1:00"), None);
+    }
+
+    #[test]
+    fn claude_oauth_usage_reads_both_windows() {
+        let body = serde_json::json!({
+            "five_hour": { "utilization": 91.4, "resets_at": "1970-01-01T05:00:00.5+00:00" },
+            "seven_day": { "utilization": 12.0, "resets_at": null },
+            "seven_day_opus": null });
+        let u = parse_claude_oauth_usage(body.to_string().as_bytes(), 42).unwrap();
+        assert_eq!(
+            u.five_hour,
+            Some(UsageWindow {
+                pct: 91,
+                resets_at: Some(18_000)
+            })
+        );
+        assert_eq!(
+            u.seven_day,
+            Some(UsageWindow {
+                pct: 12,
+                resets_at: None
+            })
+        );
+        assert_eq!(u.at, 42);
+    }
+
+    #[test]
+    fn claude_oauth_usage_without_valid_window_is_none() {
+        for body in [
+            r#"{"five_hour":null,"seven_day":null}"#,
+            r#"{"five_hour":{"utilization":150},"seven_day":{"utilization":null}}"#,
+            r#"{"error":{"type":"rate_limit_error"}}"#,
+            "not json",
+        ] {
+            assert_eq!(parse_claude_oauth_usage(body.as_bytes(), 1), None, "{body}");
+        }
+    }
+
+    #[test]
+    fn claude_access_token_only_while_fresh() {
+        let raw = |exp: u64| {
+            serde_json::json!({ "claudeAiOauth": { "accessToken": "tok", "expiresAt": exp } })
+                .to_string()
+        };
+        assert_eq!(
+            claude_access_token(raw(200_000).as_bytes(), 100_000).as_deref(),
+            Some("tok")
+        );
+        assert_eq!(claude_access_token(raw(120_000).as_bytes(), 100_000), None);
+        let bad = r#"{"claudeAiOauth":{"accessToken":"a b"}}"#;
+        assert_eq!(claude_access_token(bad.as_bytes(), 0), None);
+        assert_eq!(claude_access_token(b"{}", 0), None);
     }
 }
