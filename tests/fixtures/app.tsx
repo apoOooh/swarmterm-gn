@@ -18,6 +18,7 @@ const counters = { created: 0, killed: 0, spawns: [] as Record<string, any>[], w
 const missingSessions = new Set<string>()
 const unavailableAgents = new Set<string>()
 const unavailableAccountDirs = new Set<string>()
+const defaultNames: Record<string, string> = {}
 const accounts: { id: string; agentId: string; name: string; configDir: string }[] = []
 const mcpConfigurations: Record<string, Record<string, 'configured' | 'conflict'>> = {}
 const mcpWrites: Record<string, any>[] = []
@@ -34,6 +35,9 @@ mockIPC(async (command, raw) => {
   if (command === 'inspect_saved_workspace') return { rootAvailable: !!files[args.cwd]?.dir, panes: args.panes.map((p: any) => ({ directoryAvailable: !!files[p.cwd]?.dir, sessionAvailable: !missingSessions.has(p.sessionId), accountAvailable: !p.accountId || !unavailableAccountDirs.has(p.accountId) && accounts.some(account => account.id === p.accountId && account.agentId === p.agentId) })) }
   if (command === 'list_agent_accounts') { counters.accountReads++; return accounts.map(account => ({ ...account })) }
   if (command === 'save_agent_account') { const input = args.account; const account = { ...input, id: input.id ?? crypto.randomUUID(), configDir: input.configDir ?? '/accounts/' + input.name }; const index = accounts.findIndex(a => a.id === account.id); if (index < 0) accounts.push(account); else accounts[index] = account; return account }
+  if (command === 'get_default_account_names') return { ...defaultNames }
+  if (command === 'set_default_account_name') { const name = String(args.name ?? '').trim(); if (name) defaultNames[args.agentId] = name; else delete defaultNames[args.agentId]; return { ...defaultNames } }
+  if (command === 'list_account_pools') return { pools: [], blocks: {} }
   if (command === 'delete_agent_account') { const index = accounts.findIndex(account => account.id === args.id); if (index >= 0) accounts.splice(index, 1); return }
   if (command === 'inspect_account_mcp') { const configured = mcpConfigurations[`${args.agentId}:${args.accountId ?? ''}`] ?? {}; return { version: 1, entries: ['playwright', 'github', 'context7', 'filesystem', 'memory', 'sequential-thinking', 'fetch'].map(id => ({ id, status: configured[id] ?? 'available' })) } }
   // Settings → MCP renders Swarmterm's own switches above the catalogue (SWA-30).
