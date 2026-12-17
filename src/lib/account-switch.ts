@@ -94,7 +94,8 @@ export interface HoldWaiver {
  * typing, never a turn or a question. A limited account's subagents died
  * with the limit (their SubagentStop may never come), so they count as
  * zero; past `LIMITED_HOLD_MAX_MS` every hold but active typing and a
- * hidden pane is waived too, so nothing holds a limited pane forever.
+ * hidden pane is waived (showing the pane releases that one), so a
+ * limited pane never waits on a stale signal.
  */
 export function waiveHolds(s: SwitchSnapshot, w: HoldWaiver): SwitchSnapshot {
   let out = s
