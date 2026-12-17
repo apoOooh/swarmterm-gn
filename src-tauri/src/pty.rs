@@ -1027,7 +1027,8 @@ fn plan_spawn(
     if options.initial_command.is_some() {
         crate::setup::ensure_for_agent(app, options.agent_id.as_deref());
     }
-    // SWA-123: restored Claude panes spawn right after boot; give the usage
+    // SWA-123: any Claude Code pane (with or without a launch command; restored
+    // ones spawn right after boot) gives the usage
     // mod's startup install a short, hard-bounded chance to finish so they
     // get the mod. No wait once that install finished or failed. Runs on a
     // blocking worker (`create_terminal`), never the UI thread.

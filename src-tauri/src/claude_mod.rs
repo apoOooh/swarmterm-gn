@@ -331,7 +331,6 @@ pub fn plugin_dirs_value(existing: Option<&str>, dir: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-
     use super::*;
 
     #[test]
