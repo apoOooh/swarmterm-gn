@@ -13,10 +13,16 @@
 //! content to `app_local_data_dir()/claude-mod/<version>-<hash>/`, via a temp
 //! folder renamed into place, so a half-written mod is never loaded. The
 //! install runs at app startup on a background thread (`start`), never on the
-//! pane spawn path: `folder()` only reads the ready path, and a pane started
-//! before it is ready (up to ~5.5 min of retry pauses) or after it failed
-//! runs without the mod for its whole life (it is not added later); the
-//! endpoint poll's stale-sample rule covers that pane's usage. A failed
+//! pane spawn path: `folder()` only reads the ready path. A Claude pane spawn
+//! waits for the first install attempt at most `STARTUP_WAIT`
+//! (`await_startup`, so restored panes get the mod) and never once it
+//! finished or failed; a pane started before it is ready (later retries take
+//! up to ~5.5 min) or after it failed runs without the mod for its whole
+//! life (it is not added later); the endpoint poll's stale-sample rule
+//! covers that pane's usage. The Claude Code version gets no wait of its
+//! own: a pane with a launch command first runs `setup::ensure_for_agent`
+//! in `plan_spawn`, which waits for the boot-time ensure (and its version
+//! probe) on `CLAUDE_ENSURE`; a pane without one starts no `claude` anyway. A failed
 //! install is retried a bounded number of times (`INSTALL_RETRIES`, growing
 //! pauses), each failure logged once, then given up until the next app start.
 //!
@@ -29,13 +35,15 @@
 //!
 //! Gating (`plan_spawn`, `wanted`): Claude Code panes only; Claude Code >=
 //! 2.1.350 from the settled version cache (`hook::claude_version::
-//! cached_version`, no probe on the spawn path); only while the MCP server is bound (the admin
+//! cached_version`, no probe on the spawn path, only a PATH lookup and a
+//! stat); only while the MCP server is bound (the admin
 //! lock `DisableMcp` leaves no `SWARMTERM_MCP_URL`, and the mod would have
 //! nowhere to report) and never while `DisableAccountPool` / the Corp edition
 //! locks pools, like the endpoint poll. A value the user already set in
 //! `CLAUDE_CODE_PLUGIN_DIRS` is kept; ours is appended.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
@@ -200,6 +208,35 @@ pub fn install(root: &Path) -> std::io::Result<PathBuf> {
 
 static READY: OnceLock<PathBuf> = OnceLock::new();
 
+/// True from `start` until its first install attempt finished (ok or not).
+static STARTING: AtomicBool = AtomicBool::new(false);
+
+/// Longest a pane spawn waits for the startup install (`await_startup`).
+pub const STARTUP_WAIT: Duration = Duration::from_millis(1500);
+
+/// Block up to `bound` while the startup install's first attempt is still
+/// running and the folder is not ready; returns at once otherwise. Called on
+/// a blocking spawn worker only.
+pub fn await_startup(bound: Duration) {
+    wait_while(
+        bound,
+        || STARTING.load(Ordering::Acquire) && READY.get().is_none(),
+        std::thread::sleep,
+    );
+}
+
+/// Poll `pending` every 20 ms until false or `bound` passed (by the summed
+/// pauses, so a test's fake `pause` controls time).
+fn wait_while(bound: Duration, mut pending: impl FnMut() -> bool, mut pause: impl FnMut(Duration)) {
+    const STEP: Duration = Duration::from_millis(20);
+    let mut waited = Duration::ZERO;
+    while waited < bound && pending() {
+        let step = STEP.min(bound - waited);
+        pause(step);
+        waited += step;
+    }
+}
+
 /// Install the mod on a background thread at app startup (not while pools
 /// are locked: no pane would get it). Bounded retry, then keeps the folder's
 /// `USED_MARKER` fresh for the app's lifetime.
@@ -208,21 +245,42 @@ pub fn start(app: &tauri::AppHandle, pools_locked: bool) {
     if pools_locked {
         return;
     }
-    let Ok(root) = app.path().app_local_data_dir().map(|d| d.join("claude-mod")) else {
+    let Ok(root) = app
+        .path()
+        .app_local_data_dir()
+        .map(|d| d.join("claude-mod"))
+    else {
         return;
     };
-    let _ = std::thread::Builder::new()
+    STARTING.store(true, Ordering::Release);
+    let spawned = std::thread::Builder::new()
         .name("claude-mod".into())
         .spawn(move || {
-            let Some(dir) = install_with_retry(|| install(&root), std::thread::sleep) else {
+            let mut first = true;
+            let found = install_with_retry(
+                || {
+                    let r = install(&root);
+                    if let Ok(dir) = &r {
+                        let _ = READY.set(dir.clone());
+                    }
+                    if std::mem::take(&mut first) {
+                        STARTING.store(false, Ordering::Release);
+                    }
+                    r
+                },
+                std::thread::sleep,
+            );
+            let Some(dir) = found else {
                 return;
             };
-            let _ = READY.set(dir.clone());
             loop {
                 std::thread::sleep(TOUCH_EVERY);
                 touch(&dir);
             }
         });
+    if spawned.is_err() {
+        STARTING.store(false, Ordering::Release);
+    }
 }
 
 /// `attempt` once plus once per `INSTALL_RETRIES` pause; each failure logged
@@ -273,7 +331,29 @@ pub fn plugin_dirs_value(existing: Option<&str>, dir: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
+
+    #[test]
+    fn startup_wait_is_bounded_and_ends_when_settled() {
+        let mut waited = Duration::ZERO;
+        super::wait_while(Duration::from_millis(1500), || true, |d| waited += d);
+        assert_eq!(waited, Duration::from_millis(1500));
+        let mut waited = Duration::ZERO;
+        let mut polls = 0;
+        super::wait_while(
+            Duration::from_millis(1500),
+            || {
+                polls += 1;
+                polls < 3
+            },
+            |d| waited += d,
+        );
+        assert_eq!(waited, Duration::from_millis(40));
+        let mut waited = Duration::ZERO;
+        super::wait_while(Duration::from_millis(1500), || false, |d| waited += d);
+        assert_eq!(waited, Duration::ZERO);
+    }
 
     #[test]
     fn version_gate_starts_at_2_1_350() {

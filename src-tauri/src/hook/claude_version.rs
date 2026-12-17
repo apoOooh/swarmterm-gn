@@ -154,7 +154,8 @@ pub fn current() -> Verdict {
 }
 
 /// The settled version for the `claude` panes would start now, from the
-/// cache only: never runs `claude --version` (SWA-123, pane spawn path).
+/// cache only: never runs `claude --version`, only a PATH lookup and a `stat`
+/// for the current binary's stamp (SWA-123, pane spawn path).
 /// `None` while no probe has settled for the current binary (the setup path
 /// probes at startup and on `ensure_for_agent`): the first Claude pane after
 /// startup or a `claude` update may run without the usage mod; the pool

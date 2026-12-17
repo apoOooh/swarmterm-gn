@@ -4,8 +4,11 @@
  * Code mod (`resources/claude-mod`, `src-tauri/src/claude_mod.rs`), so pooled
  * Claude profiles WITHOUT a running pane are fetched on a timer (Rust asks the
  * endpoint Claude Code itself uses), and so is a member whose panes cannot
- * report (Claude Code < 2.1.350, mod not loaded): its newest sample is older
- * than `STALE_SAMPLE_MS`. Pure rules;
+ * report (Claude Code < 2.1.350, mod not loaded, or the pane is idle): its
+ * newest sample is older than `STALE_SAMPLE_MS`. An idle pane with the mod
+ * reports nothing (no rate-limit movement), so its account is polled too
+ * once its sample is that old: refreshing a stale idle sample is wanted.
+ * Pure rules;
  * `store/account-pool-store.ts` runs them.
  */
 
