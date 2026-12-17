@@ -10,6 +10,9 @@ import { currentMemberLookup, useAccountPoolStore } from '@/store/account-pool-s
 import { useAccountUsageStore } from '@/store/account-usage-store'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { usePendingSwitchStore } from '@/store/pending-switch-store'
+import { useSubagentStore } from '@/store/subagent-store'
+import { runningSubagents } from '@/lib/subagent-count'
+import { getTerminalGeneration } from '@/lib/terminal-registry'
 import { usePolicyStore } from '@/store/policy-store'
 import { usePoolRotationStore } from '@/store/pool-rotation-store'
 
@@ -30,12 +33,14 @@ export function usePanePoolView(terminalId: string, poolId: string | undefined, 
   const pool = useAccountPoolStore(s => (poolId === undefined ? undefined : s.pools.find(p => p.id === poolId)))
   const rotation = usePoolRotationStore(s => s.byId[terminalId])
   const sample = useAccountUsageStore(s => s.byAccount[accountUsageKey(agentId, accountId)])
+  const hold = usePendingSwitchStore(s => (s.byId[terminalId]?.source === 'pool' ? s.hold[terminalId] ?? null : null))
+  const subagentEntry = useSubagentStore(s => s.byId[terminalId])
   const now = Date.now()
   const pooled = pool !== undefined && agentId === 'claude-code'
   return {
     pool: pooled ? pool : undefined,
     rotation: pooled ? rotation : undefined,
-    chip: pooled ? phaseChip(rotation, now) : undefined,
+    chip: pooled ? phaseChip(rotation, now, { hold, subagents: runningSubagents(subagentEntry, getTerminalGeneration(terminalId), now) }) : undefined,
     usage: agentId === 'claude-code' || agentId === 'codex' ? usageCompact(sample, now) : undefined
   }
 }

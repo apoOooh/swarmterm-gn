@@ -28,6 +28,14 @@ describe('phase texts', () => {
     expect(phaseChip(rot({ phase: 'switching' }), NOW)?.tone).toBe('primary')
     expect(phaseChip(rot({ phase: 'waiting-reset', waitMode: 'notify' }), NOW)).toMatchObject({ tone: 'muted' })
   })
+  it('names the hold of a waiting-idle switch', () => {
+    const w = rot({ phase: 'waiting-idle' })
+    expect(phaseChip(w, NOW, { hold: 'subagents', subagents: 2 })).toMatchObject({ label: 'Waiting: 2 subagents', tone: 'amber' })
+    expect(phaseChip(w, NOW, { hold: 'draft', subagents: 0 })?.title).toContain('unsent text')
+    expect(phaseChip(w, NOW, { hold: 'hidden', subagents: 0 })?.label).toBe('Waiting: pane hidden')
+    expect(phaseChip(w, NOW, { hold: null, subagents: 0 })?.label).toBe('Waiting for idle')
+    expect(phaseChip(rot({ phase: 'preparing' }), NOW, { hold: 'draft', subagents: 0 })?.label).toBe('Preparing')
+  })
   it('shows a full pool between cycles, after Paused (SWA-119)', () => {
     const stuck = { cycleKey: 'k', earliestFree: new Date(2026, 11, 11, 18, 30).getTime() }
     expect(phaseChip(rot({ stuck }), NOW)).toMatchObject({ label: 'No free account', tone: 'amber' })

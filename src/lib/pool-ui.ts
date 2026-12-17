@@ -7,6 +7,7 @@
 import type { AccountPool } from '@/tauri/accounts'
 import { dropExpiredWindows, type AccountUsage } from './account-usage'
 import { memberAvailability, nextPoolAccount, type MemberLookup } from './account-pool'
+import { holdCopy, holdShort, type SwitchHold } from './account-switch'
 import { isSkipped, type MemberId, type PoolRotation, type RotationPhase } from './pool-rotation'
 
 const pad = (n: number): string => String(n).padStart(2, '0')
@@ -37,8 +38,13 @@ export type PhaseTone = 'amber' | 'primary' | 'muted'
 
 export interface PhaseChip { label: string; tone: PhaseTone; title: string }
 
-/** The phase chip beside the account chip; `undefined` while nothing happens. */
-export function phaseChip(rotation: PoolRotation | undefined, now: number): PhaseChip | undefined {
+/** Why a `waiting-idle` switch still waits: the queued switch's latest hold
+ *  (pending-switch store) and the pane's running subagents. */
+export interface WaitHold { hold: SwitchHold | null; subagents: number }
+
+/** The phase chip beside the account chip; `undefined` while nothing happens.
+ *  In `waiting-idle` the chip names the current hold (`wait`). */
+export function phaseChip(rotation: PoolRotation | undefined, now: number, wait?: WaitHold): PhaseChip | undefined {
   if (rotation === undefined) return undefined
   const label = phaseLabel(rotation.phase, rotation.resumeAt, now)
   // A cycle already under way keeps showing its phase; pause only stops the
@@ -67,6 +73,13 @@ export function phaseChip(rotation: PoolRotation | undefined, now: number): Phas
       : 'Account pool: every account is used up; the pane continues after the reset',
     idle: ''
   }[rotation.phase]
+  if (rotation.phase === 'waiting-idle' && wait?.hold != null) {
+    return {
+      label: `Waiting: ${holdShort(wait.hold, wait.subagents)}`,
+      tone,
+      title: `${title}. ${holdCopy(wait.hold)}`
+    }
+  }
   return { label, tone, title }
 }
 

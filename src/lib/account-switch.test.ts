@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   SWITCH_IDLE_DWELL_MS,
+  holdShort,
   invalidates,
   requestSwitch,
   switchHold,
@@ -151,5 +152,16 @@ describe('switchLabel', () => {
     expect(switchLabel(pending(), names, 'draft').reason).toMatch(/unsent text/)
     expect(switchLabel(pending(), names, 'typing').reason).toMatch(/typing/)
     expect(switchLabel(pending({ to: undefined }), names, null).label).toBe('work → Default')
+  })
+})
+
+describe('holdShort', () => {
+  it('names each hold, with the subagent count', () => {
+    expect(holdShort('subagents', 2)).toBe('2 subagents')
+    expect(holdShort('subagents', 1)).toBe('1 subagent')
+    expect(holdShort('subagents', 0)).toBe('subagents')
+    expect(holdShort('draft', 0)).toBe('draft in input')
+    expect(holdShort('hidden', 0)).toBe('pane hidden')
+    expect(holdShort('agent-working', 0)).toBe('agent working')
   })
 })
