@@ -108,7 +108,12 @@ fn validate(account: &AgentAccount) -> Result<(), String> {
 }
 
 fn write(path: &Path, accounts: &[AgentAccount]) -> Result<(), String> {
-    write_json(path, accounts, 1024 * 1024, "Account profile file is too large")
+    write_json(
+        path,
+        accounts,
+        1024 * 1024,
+        "Account profile file is too large",
+    )
 }
 
 /// Atomic write (temp file + rename) shared by the account metadata files.
@@ -174,7 +179,11 @@ pub fn read_default_names(path: &Path) -> Result<DefaultNames, String> {
 }
 
 /// An empty (after trim) name clears the label.
-pub fn set_default_name_at(path: &Path, agent_id: &str, name: &str) -> Result<DefaultNames, String> {
+pub fn set_default_name_at(
+    path: &Path,
+    agent_id: &str,
+    name: &str,
+) -> Result<DefaultNames, String> {
     if !known_agent(agent_id) {
         return Err("Unknown agent".into());
     }
@@ -188,7 +197,12 @@ pub fn set_default_name_at(path: &Path, agent_id: &str, name: &str) -> Result<De
         }
         names.insert(agent_id.into(), name.into());
     }
-    write_json(path, &names, DEFAULT_NAMES_MAX, "Default account names file is too large")?;
+    write_json(
+        path,
+        &names,
+        DEFAULT_NAMES_MAX,
+        "Default account names file is too large",
+    )?;
     Ok(names)
 }
 
@@ -197,7 +211,11 @@ pub fn default_names(app: &AppHandle) -> Result<DefaultNames, String> {
     read_default_names(&default_names_path(app)?)
 }
 
-pub fn set_default_name(app: &AppHandle, agent_id: &str, name: &str) -> Result<DefaultNames, String> {
+pub fn set_default_name(
+    app: &AppHandle,
+    agent_id: &str,
+    name: &str,
+) -> Result<DefaultNames, String> {
     let _lock = STORE_LOCK.lock().map_err(|e| e.to_string())?;
     set_default_name_at(&default_names_path(app)?, agent_id, name)
 }
@@ -450,7 +468,9 @@ mod tests {
         assert!(set_default_name_at(&path, "codex", "a\nb").is_err());
         assert!(set_default_name_at(&path, "codex", &"x".repeat(121)).is_err());
         assert_eq!(read_default_names(&path).unwrap()["codex"], "Personal");
-        assert!(set_default_name_at(&path, "codex", "   ").unwrap().is_empty());
+        assert!(set_default_name_at(&path, "codex", "   ")
+            .unwrap()
+            .is_empty());
         assert!(read_default_names(&path).unwrap().is_empty());
     }
     #[test]

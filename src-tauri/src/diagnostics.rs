@@ -160,7 +160,13 @@ pub async fn diagnostics_pool_log(app: AppHandle, line: String) -> Result<(), St
         .map_or(0, |d| d.as_millis() as u64);
     let text = pool_log_line(unix, &line);
     tauri::async_runtime::spawn_blocking(move || {
-        append_capped(&dir, "pool-rotation.log", "pool-rotation.old.log", POOL_LOG_CAP, &text)
+        append_capped(
+            &dir,
+            "pool-rotation.log",
+            "pool-rotation.old.log",
+            POOL_LOG_CAP,
+            &text,
+        )
     })
     .await
     .map_err(|e| e.to_string())
@@ -197,7 +203,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         append_capped(&dir, "x.log", "x.old.log", 4, "12345");
         append_capped(&dir, "x.log", "x.old.log", 4, "ab");
-        assert_eq!(std::fs::read_to_string(dir.join("x.old.log")).unwrap(), "12345");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("x.old.log")).unwrap(),
+            "12345"
+        );
         assert_eq!(std::fs::read_to_string(dir.join("x.log")).unwrap(), "ab");
         let _ = std::fs::remove_dir_all(&dir);
     }
