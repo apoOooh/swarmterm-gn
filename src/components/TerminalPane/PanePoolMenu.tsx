@@ -1,7 +1,9 @@
+import { useEffect, useReducer } from 'react'
 import { Check } from 'lucide-react'
 import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { accountLabel, defaultAccountLabel } from '@/lib/agent-accounts'
 import { accountUsageKey } from '@/lib/account-usage'
+import { LIMITED_HOLD_MAX_MS } from '@/lib/account-switch'
 import { MANAGED_LABEL } from '@/lib/policy'
 import { menuNextTarget, noTargetReason, noTargetText, phaseChip, poolMenuModel, usageCompact, type PhaseChip } from '@/lib/pool-ui'
 import type { PoolRotation } from '@/lib/pool-rotation'
@@ -15,6 +17,7 @@ import { runningSubagents } from '@/lib/subagent-count'
 import { getTerminalGeneration } from '@/lib/terminal-registry'
 import { usePolicyStore } from '@/store/policy-store'
 import { usePoolRotationStore } from '@/store/pool-rotation-store'
+import { isPoolSwitchLimited } from './account-switch-runtime'
 
 /**
  * Pool part of the pane header (SWA-116). Reads the pool, the rotation entry
@@ -33,14 +36,23 @@ export function usePanePoolView(terminalId: string, poolId: string | undefined, 
   const pool = useAccountPoolStore(s => (poolId === undefined ? undefined : s.pools.find(p => p.id === poolId)))
   const rotation = usePoolRotationStore(s => s.byId[terminalId])
   const sample = useAccountUsageStore(s => s.byAccount[accountUsageKey(agentId, accountId)])
+  const pending = usePendingSwitchStore(s => (s.byId[terminalId]?.source === 'pool' ? s.byId[terminalId] : undefined))
   const hold = usePendingSwitchStore(s => (s.byId[terminalId]?.source === 'pool' ? s.hold[terminalId] ?? null : null))
   const subagentEntry = useSubagentStore(s => s.byId[terminalId])
   const now = Date.now()
+  const forcedAt = pending !== undefined && isPoolSwitchLimited(pending) ? pending.queuedAt + LIMITED_HOLD_MAX_MS : undefined
+  // The "forced in N min" countdown needs a re-render while it runs.
+  const [, tick] = useReducer((n: number) => n + 1, 0)
+  useEffect(() => {
+    if (forcedAt === undefined) return
+    const id = window.setInterval(tick, 30_000)
+    return () => window.clearInterval(id)
+  }, [forcedAt])
   const pooled = pool !== undefined && agentId === 'claude-code'
   return {
     pool: pooled ? pool : undefined,
     rotation: pooled ? rotation : undefined,
-    chip: pooled ? phaseChip(rotation, now, { hold, subagents: runningSubagents(subagentEntry, getTerminalGeneration(terminalId), now) }) : undefined,
+    chip: pooled ? phaseChip(rotation, now, { hold, forcedAt, subagents: runningSubagents(subagentEntry, getTerminalGeneration(terminalId), now) }) : undefined,
     usage: agentId === 'claude-code' || agentId === 'codex' ? usageCompact(sample, now) : undefined
   }
 }

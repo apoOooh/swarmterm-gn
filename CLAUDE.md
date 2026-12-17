@@ -553,8 +553,9 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   path (`lib/account-switch-runner.ts`: gate → `transferAgentSession` →
   gate again → `setPaneAccount`, which reaches any workspace). Ready =
   `switchHold` null: not working/blocked, no running subagent (a pool
-  switch off a hard-limited/blocked account: subagents count as zero, and
-  after `LIMITED_HOLD_MAX_MS` only active typing and a hidden pane hold,
+  switch with a hard-limit/blocked trigger off a still-blocked account:
+  subagents count as zero, and after `LIMITED_HOLD_MAX_MS` agent state and
+  a stale dirty flag are waived; draft, typing and hidden still hold,
   `waiveHolds`; trail in `diagnostics/pool-rotation.log`)
   (`SubagentStart`/`SubagentStop` hooks → `agent:subagent`, count per pty
   generation, NOT reset by the main Stop because background subagents

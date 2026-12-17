@@ -314,12 +314,14 @@ describe('pruneLeftAccounts', () => {
 })
 
 describe('isLimitedSwitch', () => {
-  it('is limited by a hard-limit/blocked cycle or a live block on the source', () => {
-    expect(isLimitedSwitch('hard-limit', undefined, 10)).toBe(true)
-    expect(isLimitedSwitch('blocked', undefined, 10)).toBe(true)
-    expect(isLimitedSwitch('threshold', 11, 10)).toBe(true)
-    expect(isLimitedSwitch('threshold', 10, 10)).toBe(false)
-    expect(isLimitedSwitch(undefined, undefined, 10)).toBe(false)
+  it('needs a hard-limit/blocked trigger AND a live block on the source', () => {
+    expect(isLimitedSwitch('hard-limit', 11, 10)).toBe(true)
+    expect(isLimitedSwitch('blocked', 11, 10)).toBe(true)
+    expect(isLimitedSwitch('hard-limit', undefined, 10)).toBe(false)
+    expect(isLimitedSwitch('blocked', 10, 10)).toBe(false)
+    // A blocked source with another trigger keeps the normal holds.
+    expect(isLimitedSwitch('threshold', 11, 10)).toBe(false)
+    expect(isLimitedSwitch(undefined, 11, 10)).toBe(false)
   })
   it('a reset cycle carries no trigger', () => {
     expect(initialRotation('p', null, 0).trigger).toBeUndefined()

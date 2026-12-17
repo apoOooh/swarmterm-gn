@@ -32,6 +32,16 @@ describe('phase texts', () => {
     const w = rot({ phase: 'waiting-idle' })
     expect(phaseChip(w, NOW, { hold: 'subagents', subagents: 2 })).toMatchObject({ label: 'Waiting: 2 subagents', tone: 'amber' })
     expect(phaseChip(w, NOW, { hold: 'draft', subagents: 0 })?.title).toContain('unsent text')
+  })
+
+  it('counts down to the limited bound for agent-state holds only', () => {
+    const w = rot({ phase: 'waiting-idle' })
+    const chip = phaseChip(w, NOW, { hold: 'agent-working', subagents: 0, forcedAt: NOW + 11 * 60_000 + 1 })
+    expect(chip?.label).toBe('Waiting: agent working · forced in 12 min')
+    expect(chip?.title).toContain('cannot run another turn')
+    expect(phaseChip(w, NOW, { hold: 'agent-blocked', subagents: 0, forcedAt: NOW - 1 })?.label).toBe('Waiting: agent waits for you · forced now')
+    expect(phaseChip(w, NOW, { hold: 'draft', subagents: 0, forcedAt: NOW + 60_000 })?.label).toBe('Waiting: draft in input')
+    expect(phaseChip(w, NOW, { hold: 'agent-working', subagents: 0 })?.label).toBe('Waiting: agent working')
     expect(phaseChip(w, NOW, { hold: 'hidden', subagents: 0 })?.label).toBe('Waiting: pane hidden')
     expect(phaseChip(w, NOW, { hold: null, subagents: 0 })?.label).toBe('Waiting for idle')
     expect(phaseChip(rot({ phase: 'preparing' }), NOW, { hold: 'draft', subagents: 0 })?.label).toBe('Preparing')

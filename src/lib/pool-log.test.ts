@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { poolLogLine } from './pool-log'
+import { poolErrorClass, poolLogLine } from './pool-log'
 
 describe('poolLogLine', () => {
   it('is one short JSON line with the pane prefix only', () => {
@@ -12,5 +12,15 @@ describe('poolLogLine', () => {
     expect(parsed.error.startsWith('a b')).toBe(true)
     expect(parsed.error.length).toBe(120)
     expect(line).not.toContain('\n')
+  })
+})
+
+describe('poolErrorClass', () => {
+  it('maps error text to a coarse class, never the text', () => {
+    expect(poolErrorClass('Error: disk full')).toBe('disk')
+    expect(poolErrorClass('Error: ENOENT: no such file C:\\Users\\x\\.claude')).toBe('not-found')
+    expect(poolErrorClass('Access is denied. (os error 5)')).toBe('permission')
+    expect(poolErrorClass('operation timed out')).toBe('timeout')
+    expect(poolErrorClass('account alice@example.com broke')).toBe('other')
   })
 })
