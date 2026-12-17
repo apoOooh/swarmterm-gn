@@ -7,7 +7,7 @@
 import type { AccountPool } from '@/tauri/accounts'
 import { dropExpiredWindows, type AccountUsage } from './account-usage'
 import { memberAvailability, nextPoolAccount, type MemberLookup } from './account-pool'
-import { holdCopy, holdShort, type SwitchHold } from './account-switch'
+import { boundReleases, holdCopy, holdShort, LIMITED_HOLD_MAX_MS, type SwitchHold } from './account-switch'
 import { isSkipped, type MemberId, type PoolRotation, type RotationPhase } from './pool-rotation'
 
 const pad = (n: number): string => String(n).padStart(2, '0')
@@ -39,8 +39,10 @@ export type PhaseTone = 'amber' | 'primary' | 'muted'
 export interface PhaseChip { label: string; tone: PhaseTone; title: string }
 
 /** Why a `waiting-idle` switch still waits: the queued switch's latest hold
- *  (pending-switch store) and the pane's running subagents. */
-export interface WaitHold { hold: SwitchHold | null; subagents: number }
+ *  (pending-switch store) and the pane's running subagents. `forcedAt`: a
+ *  limited switch's bound (queuedAt + `LIMITED_HOLD_MAX_MS`), after which
+ *  stale agent-state holds no longer count (`waiveHolds`). */
+export interface WaitHold { hold: SwitchHold | null; subagents: number; forcedAt?: number }
 
 /** The phase chip beside the account chip; `undefined` while nothing happens.
  *  In `waiting-idle` the chip names the current hold (`wait`). */
@@ -74,11 +76,17 @@ export function phaseChip(rotation: PoolRotation | undefined, now: number, wait?
     idle: ''
   }[rotation.phase]
   if (rotation.phase === 'waiting-idle' && wait?.hold != null) {
-    return {
-      label: `Waiting: ${holdShort(wait.hold, wait.subagents)}`,
-      tone,
-      title: `${title}. ${holdCopy(wait.hold)}`
+    const waitLabel = `Waiting: ${holdShort(wait.hold, wait.subagents)}`
+    const copy = `${title}. ${holdCopy(wait.hold)}`
+    if (wait.forcedAt !== undefined && boundReleases(wait.hold)) {
+      const min = Math.max(0, Math.ceil((wait.forcedAt - now) / 60_000))
+      return {
+        label: `${waitLabel} · forced ${min === 0 ? 'now' : `in ${min} min`}`,
+        tone,
+        title: `${copy} This account hit its limit and cannot run another turn, so after ${Math.round(LIMITED_HOLD_MAX_MS / 60_000)} minutes of waiting this state counts as stale and the switch runs; an unsent draft, typing or a hidden pane still hold it.`
+      }
     }
+    return { label: waitLabel, tone, title: copy }
   }
   return { label, tone, title }
 }

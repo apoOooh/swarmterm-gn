@@ -72,10 +72,10 @@ export interface SwitchSnapshot {
 /**
  * A pool switch off an account that hit its hard limit (or is blocked) may
  * wait at most this long (lead decision 2026-12-17): the account cannot run
- * another turn, so a hold that outlives the bound is stale by definition (a
- * lost Stop, a dialog read as a draft, a dirty flag never cleared). Long
- * enough for a user who is mid-sentence to finish; past it only active
- * typing and a hidden pane still hold.
+ * another turn, so an agent-state hold that outlives the bound is stale by
+ * definition (a lost Stop, a dirty flag never cleared). Past it a draft in
+ * the input box, active typing and a hidden pane still hold: the user's text
+ * is never lost (lead decision 2026-12-17).
  */
 export const LIMITED_HOLD_MAX_MS = 15 * 60_000
 
@@ -83,7 +83,8 @@ export const LIMITED_HOLD_MAX_MS = 15 * 60_000
 export interface HoldWaiver {
   /** "Switch now" (`PendingSwitch.force`). */
   force: boolean
-  /** Pool switch off a hard-limited or blocked account. */
+  /** Pool switch whose trigger is hard-limit/blocked and whose source
+   *  account has a live block (`isLimitedSwitch`). */
   limited: boolean
   /** ms since the switch was queued. */
   waitedMs: number
@@ -93,16 +94,16 @@ export interface HoldWaiver {
  * The snapshot the gate judges. "Switch now" waives subagents, draft and
  * typing, never a turn or a question. A limited account's subagents died
  * with the limit (their SubagentStop may never come), so they count as
- * zero; past `LIMITED_HOLD_MAX_MS` every hold but active typing and a
- * hidden pane is waived (showing the pane releases that one), so a
- * limited pane never waits on a stale signal.
+ * zero; past `LIMITED_HOLD_MAX_MS` the stale signals are waived (a working
+ * or blocked agent state, a dirty flag without recent keys), while a draft,
+ * active typing and a hidden pane keep holding.
  */
 export function waiveHolds(s: SwitchSnapshot, w: HoldWaiver): SwitchSnapshot {
   let out = s
   if (w.force) out = { ...out, subagents: 0, draft: false, dirty: false, lastKeyAt: undefined }
   if (w.limited) out = { ...out, subagents: 0 }
   if (w.limited && w.waitedMs >= LIMITED_HOLD_MAX_MS) {
-    out = { ...out, draft: false, dirty: false }
+    out = { ...out, dirty: false }
     if (out.agentState !== undefined) out = { ...out, agentState: 'idle', agentSinceMs: 0 }
   }
   return out
@@ -195,6 +196,12 @@ const HOLD_SHORT: Record<Exclude<SwitchHold, 'subagents'>, string> = {
   typing: 'typing',
   settling: 'settling',
   hidden: 'pane hidden'
+}
+
+/** Holds the limited bound releases (`waiveHolds`): the chip counts down
+ *  to `LIMITED_HOLD_MAX_MS` only for these. */
+export function boundReleases(hold: SwitchHold): boolean {
+  return hold === 'agent-working' || hold === 'agent-blocked'
 }
 
 /** A few words naming a hold, for the pool chip (`2 subagents`). */

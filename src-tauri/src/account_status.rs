@@ -395,10 +395,7 @@ pub async fn fetch_claude_usage(config_dir: PathBuf) -> Option<Usage> {
     .await
     .ok()??;
     let client = usage_client()?;
-    let response = client
-        .execute(usage_request(&client, &token)?)
-        .await
-        .ok()?;
+    let response = client.execute(usage_request(&client, &token)?).await.ok()?;
     drop(token);
     if !response.status().is_success() {
         return None;
@@ -554,7 +551,9 @@ mod tests {
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         // After the first answer, wait briefly for a follow-up
                         // request that a redirect-following client would send.
-                        if answered_at.is_some_and(|t: std::time::Instant| t.elapsed() > std::time::Duration::from_secs(1)) {
+                        if answered_at.is_some_and(|t: std::time::Instant| {
+                            t.elapsed() > std::time::Duration::from_secs(1)
+                        }) {
                             break;
                         }
                         std::thread::sleep(std::time::Duration::from_millis(20));

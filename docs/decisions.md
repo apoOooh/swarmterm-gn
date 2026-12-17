@@ -14,6 +14,15 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   was queued; past it only active typing and a hidden pane still hold. The
   account cannot run a turn anyway, so a longer hold is stale. The pool chip
   names the current hold ("Waiting: 2 subagents", "draft in input", ...).
+  Lead decision 2026-12-17 (post-merge review): "limited" means the switch's
+  own rotation trigger is hard-limit/blocked AND the source account has a
+  live block; a pane on a blocked account rotating for another reason keeps
+  the normal holds. Past the bound only stale signals are waived (working or
+  blocked agent state, a dirty flag without recent keys); a draft in the
+  input box keeps holding, so the user's text is never lost. The chip counts
+  down ("Waiting: agent working · forced in 12 min"); `bound-reached` is
+  logged only when the bound released a hold, and `failed` logs a coarse
+  error class, never error text.
   Pool switch events (queued, hold changes, switched, dropped, failed, bound
   reached) go to `diagnostics/pool-rotation.log` in release builds too
   (256 KB, one old file; enums and durations only, never prompt text).

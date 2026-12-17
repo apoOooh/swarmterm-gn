@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { LIMITED_HOLD_MAX_MS, requestSwitch, switchHold, type DropReason, type PendingSwitch, type SwitchSnapshot } from '@/lib/account-switch'
+import { requestSwitch, switchHold, type DropReason, type PendingSwitch, type SwitchSnapshot } from '@/lib/account-switch'
 import { runSwitch, type SwitchDeps, type SwitchOutcome } from '@/lib/account-switch-runner'
 import { readResumeAfterSwitch, resumeEnv } from '@/lib/account-switch-prefs'
 import { collectLeaves } from '@/lib/layout-tree'
@@ -9,6 +9,7 @@ import { getKeyEventCount, getTerminalGeneration, getTerminalSpawnId, isTerminal
 import { answerOwnershipDialog } from '@/lib/account-ownership-answer'
 import { devLog } from '@/lib/dev-log'
 import { poolLog } from '@/tauri/diagnostics'
+import { poolErrorClass } from '@/lib/pool-log'
 import { HOLD_RECHECK_MS } from '@/lib/war-room-delivery'
 import { onAgentSession, transferAgentSession } from '@/tauri/sessions'
 import { writeTerminalChecked } from '@/tauri/terminal'
@@ -87,12 +88,22 @@ export const accountSwitchDeps: SwitchDeps = {
     if (env !== undefined) void answerOwnership(p.terminalId, fromGeneration, p.sessionId)
   },
   targetOk: (p) => poolTargetCheck?.(p) ?? true,
-  limited: (p) => poolLimitedCheck?.(p) ?? false
+  limited: (p) => poolLimitedCheck?.(p) ?? false,
+  boundWaived: (p, hold) => {
+    if (boundLogged.has(p)) return
+    boundLogged.add(p)
+    poolLog(p.terminalId, 'bound-reached', { hold })
+  }
 }
 
 /** SWA-123 follow-up: the pool runtime says whether a pool switch leaves a
  *  hard-limited or blocked account (`waiveHolds`); unset = never. */
 let poolLimitedCheck: ((p: PendingSwitch) => boolean) | undefined
+
+/** Is this queued pool switch limited (`waiveHolds`)? For the pool chip. */
+export function isPoolSwitchLimited(p: PendingSwitch): boolean {
+  return p.source === 'pool' && (poolLimitedCheck?.(p) ?? false)
+}
 
 export function setPoolLimitedCheck(fn: ((p: PendingSwitch) => boolean) | undefined): void {
   poolLimitedCheck = fn
@@ -200,23 +211,15 @@ function logPoolOutcome(p: PendingSwitch, outcome: SwitchOutcome, prevHold: stri
       poolLog(p.terminalId, 'dropped', { reason: outcome.reason })
       return
     case 'failed':
-      poolLog(p.terminalId, 'failed', { error: outcome.error.slice(0, 120) })
+      poolLog(p.terminalId, 'failed', { error: poolErrorClass(outcome.error) })
       return
     case 'stale':
       return
   }
 }
 
-function logBound(p: PendingSwitch): void {
-  if (p.source !== 'pool' || boundLogged.has(p) || Date.now() - p.queuedAt < LIMITED_HOLD_MAX_MS) return
-  if (!(poolLimitedCheck?.(p) ?? false)) return
-  boundLogged.add(p)
-  poolLog(p.terminalId, 'bound-reached', { hold: usePendingSwitchStore.getState().hold[p.terminalId] ?? null })
-}
-
 async function attempt(p: PendingSwitch): Promise<void> {
   if (running.has(p.terminalId)) return
-  logBound(p)
   running.add(p.terminalId)
   try {
     settle(p, await runSwitch(p, accountSwitchDeps))

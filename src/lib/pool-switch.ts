@@ -169,14 +169,15 @@ export function startCycle(
 const noticeHandoffs = (r: PoolRotation): PoolRotation['handoffs'] => r.handoffs ?? (r.handoffDir ? 'written' : 'none')
 
 /**
- * Is a queued pool switch leaving a limited account (`waiveHolds`)? The
- * cycle's own trigger says so (`trigger` is cleared by `resetRotation`, so it
- * never outlives its cycle), and so does a live block on the source account
- * whatever queued the switch: a blocked account runs no turn and no
- * subagent in any pane, so its subagent count and holds are stale too.
+ * Is a queued pool switch leaving a limited account (`waiveHolds`)? Only
+ * when the cycle's own trigger is hard-limit/blocked (`trigger` is cleared by
+ * `resetRotation`, so it never outlives its cycle) AND the source account
+ * still has a live block, so it cannot run a turn (lead decision
+ * 2026-12-17). A pane on a blocked account rotating for another reason keeps
+ * the normal holds.
  */
 export function isLimitedSwitch(trigger: RotationTrigger | undefined, fromBlockedUntil: number | undefined, now: number): boolean {
-  if (trigger === 'hard-limit' || trigger === 'blocked') return true
+  if (trigger !== 'hard-limit' && trigger !== 'blocked') return false
   return fromBlockedUntil !== undefined && fromBlockedUntil > now
 }
 
