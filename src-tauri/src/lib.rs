@@ -5,6 +5,7 @@ mod agent_policy;
 mod agent_process;
 mod agents;
 mod child_priority;
+mod claude_mod;
 mod clipboard_media;
 mod commands;
 mod dev_defer;
@@ -208,6 +209,14 @@ pub fn run() {
             // worker; a Codex pane spawned meanwhile waits for it
             // (`setup::ensure_for_agent`). Outcomes: Settings → Setup.
             crate::setup::boot(app.handle());
+            // SWA-123: Swarmterm's Claude Code usage mod, written off the UI
+            // thread; pane spawns only read the ready folder.
+            crate::claude_mod::start(
+                app.handle(),
+                app.state::<AppState>()
+                    .admin_policy
+                    .is_locked(crate::policy::Lock::AccountPool),
+            );
             // Voice dictation endpoint (SWA-12): named pipe + discovery file
             // for buzzkey; follows Settings → Voice. Failure is logged only.
             crate::voice::init(app.handle());
@@ -247,6 +256,7 @@ pub fn run() {
             diagnostics::diagnostics_get,
             diagnostics::diagnostics_set,
             diagnostics::debug_ui_stall,
+            diagnostics::diagnostics_pool_log,
             commands::files_open_context,
             commands::confirm_quit,
             commands::window_reveal,
@@ -320,6 +330,8 @@ pub fn run() {
             commands::list_agent_accounts,
             commands::save_agent_account,
             commands::delete_agent_account,
+            commands::get_default_account_names,
+            commands::set_default_account_name,
             commands::list_account_pools,
             commands::save_account_pool,
             commands::delete_account_pool,

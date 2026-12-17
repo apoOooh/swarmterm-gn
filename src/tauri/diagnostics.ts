@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import { poolLogLine, type PoolLogEvent, type PoolLogValue } from '@/lib/pool-log'
 
 /** Settings → Terminal → Diagnostics (SWA-85), persisted in Rust (`diagnostics.rs`). */
 export interface DiagnosticsView {
@@ -14,3 +15,9 @@ export const getDiagnostics = (): Promise<DiagnosticsView> => invoke('diagnostic
 
 export const setHangDumps = (hangDumps: boolean): Promise<DiagnosticsView> =>
   invoke('diagnostics_set', { hangDumps })
+
+/** Appends one pool rotation line (`lib/pool-log`) to the diagnostics
+ *  folder; best effort, never throws. */
+export function poolLog(terminalId: string, event: PoolLogEvent, data?: Record<string, PoolLogValue>): void {
+  void invoke('diagnostics_pool_log', { line: poolLogLine(terminalId, event, data) }).catch(() => undefined)
+}

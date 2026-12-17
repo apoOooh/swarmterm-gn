@@ -508,7 +508,7 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
         const newLeaf: LeafNode =
           agentId && agentId !== DEFAULT_TEMPLATE_ID ? { ...makeLeaf(), agentId } : makeLeaf()
         const pane = splitPaneAccount(newLeaf.agentId, newLeaf.agentId ? w.accountSelections?.[newLeaf.agentId] : undefined,
-          useAgentAccountsStore.getState().accounts, collectLeaves(w.layout), source, poolId => pickPoolStart(poolId))
+          useAgentAccountsStore.getState().accounts, source, poolId => pickPoolStart(poolId))
         if (pane.accountId) newLeaf.accountId = pane.accountId
         if (pane.poolId) newLeaf.poolId = pane.poolId
         return {

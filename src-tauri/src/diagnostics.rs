@@ -105,6 +105,73 @@ pub async fn diagnostics_set(app: AppHandle, hang_dumps: bool) -> Result<Diagnos
     Ok(view(&app, &saved))
 }
 
+/// Appends `text` to `dir/name`, first moving a file past `cap` bytes to
+/// `dir/old_name` (one old file kept). The one small-log writer of the
+/// diagnostics folder: the UI stall log and the pool rotation trail.
+pub fn append_capped(dir: &Path, name: &str, old_name: &str, cap: u64, text: &str) {
+    use std::io::Write;
+    let _ = std::fs::create_dir_all(dir);
+    let path = dir.join(name);
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > cap) {
+        let _ = std::fs::rename(&path, dir.join(old_name));
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = f.write_all(text.as_bytes());
+    }
+}
+
+/// Pool rotation trail (`pool-rotation.log`), rotated like the stall log.
+pub const POOL_LOG_CAP: u64 = 256 * 1024;
+/// Longest accepted line; the renderer sends short JSON (`lib/pool-log`).
+pub const POOL_LINE_MAX: usize = 512;
+
+/// `<unix ms> <line>\n`, one line whatever the input: newlines become
+/// spaces and the line is cut at `POOL_LINE_MAX` bytes (char boundary).
+pub fn pool_log_line(unix_ms: u64, line: &str) -> String {
+    let mut clean: String = line
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if clean.len() > POOL_LINE_MAX {
+        let mut end = POOL_LINE_MAX;
+        while !clean.is_char_boundary(end) {
+            end -= 1;
+        }
+        clean.truncate(end);
+    }
+    format!("{unix_ms} {clean}\n")
+}
+
+/// Renderer → `diagnostics/pool-rotation.log` (release builds too): queued,
+/// held (changes), switched, dropped, failed, bound reached.
+#[tauri::command]
+pub async fn diagnostics_pool_log(app: AppHandle, line: String) -> Result<(), String> {
+    let dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("diagnostics");
+    let unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let text = pool_log_line(unix, &line);
+    tauri::async_runtime::spawn_blocking(move || {
+        append_capped(
+            &dir,
+            "pool-rotation.log",
+            "pool-rotation.old.log",
+            POOL_LOG_CAP,
+            &text,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 /// Testlab only (debug builds): blocks the UI thread for `ms` so the
 /// watchdog's log line and dump can be checked end to end. Synchronous on
 /// purpose; release builds refuse it without sleeping.
@@ -120,6 +187,29 @@ pub fn debug_ui_stall(ms: u64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pool_log_line_is_one_capped_line() {
+        assert_eq!(pool_log_line(5, "a\nb\r"), "5 a b \n");
+        let long = "é".repeat(400);
+        let line = pool_log_line(1, &long);
+        assert!(line.len() <= POOL_LINE_MAX + 4);
+        assert!(line.ends_with('\n'));
+    }
+
+    #[test]
+    fn append_capped_rotates_past_cap() {
+        let dir = std::env::temp_dir().join(format!("st-diag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        append_capped(&dir, "x.log", "x.old.log", 4, "12345");
+        append_capped(&dir, "x.log", "x.old.log", 4, "ab");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("x.old.log")).unwrap(),
+            "12345"
+        );
+        assert_eq!(std::fs::read_to_string(dir.join("x.log")).unwrap(), "ab");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn missing_or_broken_file_means_off() {

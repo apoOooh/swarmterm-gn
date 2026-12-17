@@ -83,11 +83,13 @@ fn current_stamp() -> Option<Option<Stamp>> {
 pub struct Verdict {
     stamp: Option<Stamp>,
     pub exec: bool,
+    /// The version `--version` reported; `None` when unknown.
+    pub version: Option<(u32, u32, u32)>,
     settled: bool,
 }
 
 enum Cached {
-    Known(Stamp, bool),
+    Known(Stamp, (u32, u32, u32)),
     Failed(Stamp, Instant),
 }
 
@@ -96,15 +98,17 @@ static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
 fn cached(current: &Stamp) -> Option<Verdict> {
     let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     match cache.as_ref() {
-        Some(Cached::Known(s, exec)) if s == current => Some(Verdict {
+        Some(Cached::Known(s, version)) if s == current => Some(Verdict {
             stamp: Some(s.clone()),
-            exec: *exec,
+            exec: supports_exec_hooks(*version),
+            version: Some(*version),
             settled: true,
         }),
         Some(Cached::Failed(s, at)) if s == current && at.elapsed() < RETRY_AFTER => {
             Some(Verdict {
                 stamp: Some(s.clone()),
                 exec: false,
+                version: None,
                 settled: false,
             })
         }
@@ -121,6 +125,7 @@ pub fn current() -> Verdict {
         return Verdict {
             stamp: None,
             exec: false,
+            version: None,
             settled: true,
         };
     };
@@ -128,22 +133,40 @@ pub fn current() -> Verdict {
         return Verdict {
             stamp: None,
             exec: false,
+            version: None,
             settled: false,
         };
     };
     if let Some(v) = cached(&now) {
         return v;
     }
-    let found = probe(Path::new(&binary)).map(supports_exec_hooks);
+    let found = probe(Path::new(&binary));
     *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(match found {
-        Some(exec) => Cached::Known(now.clone(), exec),
+        Some(version) => Cached::Known(now.clone(), version),
         None => Cached::Failed(now.clone(), Instant::now()),
     });
     Verdict {
         stamp: Some(now),
-        exec: found.unwrap_or(false),
+        exec: found.is_some_and(supports_exec_hooks),
+        version: found,
         settled: found.is_some(),
     }
+}
+
+/// The settled version for the `claude` panes would start now, from the
+/// cache only: never runs `claude --version`, only a PATH lookup and a `stat`
+/// for the current binary's stamp (SWA-123, pane spawn path).
+/// `None` while no probe has settled for the current binary (the setup path
+/// probes at startup and on `ensure_for_agent`): the first Claude pane after
+/// startup or a `claude` update may run without the usage mod; the pool
+/// poll's stale-sample rule covers its usage, at some latency.
+pub fn cached_version() -> Option<(u32, u32, u32)> {
+    let now = current_stamp()??;
+    cached_version_for(&now)
+}
+
+fn cached_version_for(now: &Stamp) -> Option<(u32, u32, u32)> {
+    cached(now).filter(|v| v.settled).and_then(|v| v.version)
 }
 
 /// Does the Claude Code on this machine take exec-form hooks? `false` when
@@ -327,11 +350,56 @@ mod tests {
         assert!(!supports_exec_hooks((1, 9, 999)));
     }
 
+    /// Tests that set the global `CACHE` run one at a time.
+    static CACHE_TESTS: Mutex<()> = Mutex::new(());
+
+    /// SWA-123: a cached answer carries the version, not only the hook form.
+    #[test]
+    fn a_cached_verdict_keeps_the_version() {
+        let _g = CACHE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("claude.exe");
+        std::fs::write(&exe, b"v").unwrap();
+        let s = stamp(&exe).unwrap();
+        *CACHE.lock().unwrap() = Some(Cached::Known(s.clone(), (2, 1, 350)));
+        let v = cached(&s).unwrap();
+        *CACHE.lock().unwrap() = None;
+        assert_eq!(v.version, Some((2, 1, 350)));
+        assert!(v.exec);
+    }
+
+    /// SWA-123: the spawn path reads only a settled cache entry and never
+    /// probes; a failed probe or another binary's entry gives `None`.
+    #[test]
+    fn cached_version_never_probes_and_needs_a_settled_entry() {
+        let _g = CACHE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("claude.exe");
+        std::fs::write(&exe, b"v").unwrap();
+        let s = stamp(&exe).unwrap();
+        let other = dir.path().join("other.exe");
+        std::fs::write(&other, b"vv").unwrap();
+        let o = stamp(&other).unwrap();
+        *CACHE.lock().unwrap() = None;
+        let empty = cached_version_for(&s);
+        *CACHE.lock().unwrap() = Some(Cached::Failed(s.clone(), Instant::now()));
+        let failed = cached_version_for(&s);
+        *CACHE.lock().unwrap() = Some(Cached::Known(s.clone(), (2, 1, 350)));
+        let known = cached_version_for(&s);
+        let stale = cached_version_for(&o);
+        *CACHE.lock().unwrap() = None;
+        assert_eq!(empty, None);
+        assert_eq!(failed, None);
+        assert_eq!(known, Some((2, 1, 350)));
+        assert_eq!(stale, None);
+    }
+
     #[test]
     fn an_unsettled_verdict_is_never_current() {
         let v = Verdict {
             stamp: None,
             exec: false,
+            version: None,
             settled: false,
         };
         assert!(!still_current(&v));
@@ -350,6 +418,7 @@ mod tests {
         let done = Verdict {
             stamp: first.clone(),
             exec: true,
+            version: None,
             settled: true,
         };
         assert!(current_for(&done, Some(first.clone())));
@@ -363,6 +432,7 @@ mod tests {
         let failed = Verdict {
             stamp: first.clone(),
             exec: false,
+            version: None,
             settled: false,
         };
         assert!(!current_for(&failed, Some(first)));

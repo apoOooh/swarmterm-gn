@@ -19,7 +19,7 @@ sends over the network, and when.
   updates.
 - **Local data stays local** (see below), except for the specific, listed
   network connections, which are either started by you or concern the
-  optional buzzkey companion.
+  optional buzzkey companion or account pools you created.
 
 ## Data stored on your computer
 
@@ -32,6 +32,7 @@ same layout under that folder name.
 |---|---|---|
 | Settings, saved workspace layouts, recent folders, prompt library, routines, shortcuts, appearance | WebView2 local storage under `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\` | `src/lib/saved-workspaces.ts`, `src/store/routine-store.ts`, `src/store/prompt-library-store.ts` and other `localStorage` users in `src/lib/` |
 | Account profiles (name, agent, config folder path; no credentials) | `%APPDATA%\com.apooooh.swarmterm.gn\agent-accounts.json` | `src-tauri/src/accounts.rs` |
+| Names you give each agent's Default account (names only) | `%APPDATA%\com.apooooh.swarmterm.gn\default-account-names.json` | `src-tauri/src/accounts.rs` |
 | Account pools (SWA-112): pool name, ordered profile ids, threshold, and per-account "blocked until" times; no credentials or usage content | `%APPDATA%\com.apooooh.swarmterm.gn\account-pools.json` | `src-tauri/src/account_pools.rs` |
 | Account pool reset waits (SWA-115, `swarmterm.poolWaits`): per waiting pane the agent session id, pool and profile ids, the time the wait started and ends, and the handoff folder path if one was written; removed when the wait ends, dropped after 8 days; no prompts or output | WebView2 local storage under `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\` | `src/lib/pool-wait-storage.ts` |
 | Terminal host and voice settings, Swarmterm MCP opt-outs | `%APPDATA%\com.apooooh.swarmterm.gn\terminal-host.json`, `voice-settings.json`, `swarmterm-mcp-disabled.json` | `src-tauri/src/host_client/mod.rs`, `src-tauri/src/voice/mod.rs`, `src-tauri/src/lib.rs` |
@@ -77,6 +78,14 @@ line and lifecycle hooks (for example `~/.claude.json`,
 `~/.claude/settings.json`, `~/.codex/config.toml`, `~/.codex/hooks.json`).
 Settings → MCP switches the MCP entry off per agent and profile.
 
+Claude Code panes (version 2.1.350 or newer) also load a small Swarmterm mod
+from `claude-mod\` in the local app data folder, through the pane's
+`CLAUDE_CODE_PLUGIN_DIRS` variable; nothing is written to your Claude
+settings for it. It sends only the session's 5-hour and weekly usage
+percentages and reset times to Swarmterm over the local loopback connection
+the status line uses. Not loaded in the Corp edition, with
+`DisableAccountPool` or with `DisableMcp`.
+
 The status line template, colour scheme and vibrance are kept in
 `statusline.json` in the app data folder. For Codex, Swarmterm remembers which
 `[tui] status_line` values it wrote and what was there before, per Codex
@@ -107,6 +116,7 @@ contains telemetry or personal data beyond what any HTTPS request carries
 | Status line and hook commands call the same local server on `127.0.0.1`. The Claude hook sends lifecycle names and ids, a length + hash of each prompt and of the last reply, and, after a tool call, the agent's working folder plus the path of an image or video it read or wrote, and, when Claude opens a choice dialog, how many options each question has and whether it is multi-select (never file content, commands, prompt text or question and option texts). The app keeps the folder in memory only. | When an agent CLI runs them | On (`src-tauri/src/statusline/probe.rs`, `src-tauri/src/hook/post.rs`, `src-tauri/src/hook/mod.rs`) |
 | data-shield's prompt guard, if you use it, sends the masked version of a prompt it blocked to the same local server (`POST /resubmit`); Swarmterm types it back into that pane. The text stays in memory, is not logged or stored, and never leaves the computer. To tie the two together, Swarmterm's own hook reports the length and SHA-256 of each Claude prompt (never its content) and the guard reports the same for the blocked one; these fingerprints are kept only in memory, for at most 10 seconds, are dropped once compared, and are never logged or passed on. | When the guard blocks a Claude Code prompt | On; Settings → Terminal → Agent safety (`src-tauri/src/mcp/server.rs`, `src/lib/prompt-resubmit.ts`) |
 | `api.github.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`: lists and downloads releases of the buzzkey voice companion (`apoOooh/buzzkey`) | When you click Check or Install in Settings → Voice; and, only if buzzkey is installed and connected, one release check 20 seconds after start and then every 24 hours | Install: off until you click. Update check: only with buzzkey connected. Automatic install: off (`src-tauri/src/voice/companion/`, `src/lib/buzzkey-update.ts`) |
+| `api.anthropic.com/api/oauth/usage`: reads the 5-hour and weekly usage of each Claude Code profile in an account pool, with that profile's own login token (the endpoint Claude Code itself uses). The token is only read for the request: never refreshed, stored, logged or shown. Only the percentages and reset times are kept. | Only while you have an account pool, and only for pooled profiles with no Claude Code pane open, or whose open panes have not reported usage for 10 minutes (an older Claude Code, or an idle pane with nothing new to report; an open pane otherwise reports its own usage locally, see above): every 5 minutes per profile, less often after failed checks | Off until you create a pool; never in the Corp edition or with `DisableAccountPool` (`src-tauri/src/account_status.rs`, `src/lib/pool-usage-poll.ts`) |
 | `huggingface.co` (`ggerganov/whisper.cpp`) and the Hugging Face download hosts it redirects to (for example `cdn-lfs.hf.co`, `*.xethub.hf.co`): downloads a speech recognition model | When you click to download a model in Settings → Voice | Off (`src-tauri/src/voice/speech/model.rs`) |
 | The Git server of the team package source you enter (`https` only), via git and your system's credential helper | When you click Check, Install, Update or Remove in Settings → Terminal → Team package | Off until you set a source (`src-tauri/src/team_package/`) |
 | Web preview: loads the address you or an agent in your pane open; text that is not an address becomes a Google search (`www.google.com`) | When a preview is opened | Off until opened (`src-tauri/src/preview.rs`, `src/lib/web-url.ts`) |

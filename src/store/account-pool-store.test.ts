@@ -1,11 +1,11 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { deleteAccountPool, getAccountStatus, listAccountPools, saveAccountPool, setAccountBlock, type AccountPool } from '@/tauri/accounts'
-import { pickPoolStart, useAccountPoolStore } from './account-pool-store'
+import { pickPoolStart, startPoolUsagePoll, useAccountPoolStore } from './account-pool-store'
 import { useAgentAccountsStore } from './agent-accounts-store'
 import { useAccountUsageStore } from './account-usage-store'
 
 vi.mock('@/tauri/accounts', () => ({
-  listAgentAccounts: vi.fn(), saveAgentAccount: vi.fn(), deleteAgentAccount: vi.fn(), getAccountStatus: vi.fn(),
+  listAgentAccounts: vi.fn(), saveAgentAccount: vi.fn(), deleteAgentAccount: vi.fn(), getAccountStatus: vi.fn(), getDefaultAccountNames: vi.fn(async () => ({})),
   listAccountPools: vi.fn(), saveAccountPool: vi.fn(), deleteAccountPool: vi.fn(), setAccountBlock: vi.fn()
 }))
 
@@ -60,7 +60,7 @@ it('fetches only the login states never checked', async () => {
   useAgentAccountsStore.setState({ statuses: { 'claude-code:a': { state: 'connected' } } })
   vi.mocked(getAccountStatus).mockResolvedValue({ state: 'connected' })
   await useAccountPoolStore.getState().refreshPoolStatuses('p')
-  expect(vi.mocked(getAccountStatus).mock.calls).toEqual([['claude-code', undefined], ['claude-code', 'b']])
+  expect(vi.mocked(getAccountStatus).mock.calls).toEqual([['claude-code', undefined, false], ['claude-code', 'b', false]])
 })
 
 it('rereads the pools when a profile is deleted', async () => {
@@ -68,4 +68,75 @@ it('rereads the pools when a profile is deleted', async () => {
   useAgentAccountsStore.setState({ accounts: [{ id: 'b', agentId: 'claude-code', name: 'B', configDir: 'C:/b' }] })
   await Promise.resolve()
   expect(listAccountPools).toHaveBeenCalledTimes(1)
+})
+
+it('polls pooled Claude members without a running pane and keeps the base interval without usage', async () => {
+  vi.useFakeTimers({ now: NOW })
+  try {
+    useAccountPoolStore.setState({ pools: [{ ...pool, members: ['a', 'b', 'c'] }] })
+    useAccountUsageStore.setState({ byAccount: { 'claude-code:c': { ...sample(20), at: NOW } } })
+    vi.mocked(getAccountStatus).mockImplementation(async (_agent, id) =>
+      id === 'a' ? { state: 'connected', usage: sample(40) } : { state: 'connected' })
+    let running = new Set<string | null>(['c'])
+    const stop = startPoolUsagePoll(() => running)
+    await vi.advanceTimersByTimeAsync(0)
+    // 'c' has a running pane with a fresh sample: its mod reports, no poll.
+    expect(vi.mocked(getAccountStatus).mock.calls).toEqual([['claude-code', 'a', true], ['claude-code', 'b', true]])
+    expect(useAccountUsageStore.getState().byAccount['claude-code:a']?.fiveHour?.pct).toBe(40)
+    expect(useAccountUsageStore.getState().byAccount['claude-code:b']).toBeUndefined()
+    vi.mocked(getAccountStatus).mockClear()
+    // 'b' (connected, no usage: expired token) is no failure: due again
+    // after the base interval like 'a'; 'c' lost its pane and polls too.
+    running = new Set()
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(vi.mocked(getAccountStatus).mock.calls.map(c => c[1]).sort()).toEqual(['a', 'b', 'c'])
+    vi.mocked(getAccountStatus).mockClear()
+    // 'a' got a pane and its sample is fresh: it stops polling.
+    useAccountUsageStore.setState({ byAccount: { ...useAccountUsageStore.getState().byAccount, 'claude-code:a': { ...sample(40), at: NOW + 10 * 60_000 } } })
+    running = new Set(['a'])
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(vi.mocked(getAccountStatus).mock.calls.map(c => c[1]).sort()).toEqual(['b', 'c'])
+    stop()
+    vi.mocked(getAccountStatus).mockClear()
+    await vi.advanceTimersByTimeAsync(60 * 60_000)
+    expect(getAccountStatus).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('backs off only when the status call fails', async () => {
+  vi.useFakeTimers({ now: NOW })
+  try {
+    useAccountPoolStore.setState({ pools: [{ ...pool, members: ['b'] }] })
+    useAccountUsageStore.setState({ byAccount: {} })
+    vi.mocked(getAccountStatus).mockRejectedValue(new Error('gone'))
+    const stop = startPoolUsagePoll(() => new Set())
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(getAccountStatus).toHaveBeenCalledTimes(2)
+    // Two failures: next try after 10 min, not 5.
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(getAccountStatus).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(getAccountStatus).toHaveBeenCalledTimes(3)
+    stop()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('polls a member whose running pane does not report (stale sample)', async () => {
+  vi.useFakeTimers({ now: NOW })
+  try {
+    useAccountPoolStore.setState({ pools: [{ ...pool, members: ['a'] }] })
+    useAccountUsageStore.setState({ byAccount: { 'claude-code:a': { ...sample(20), at: NOW - 11 * 60_000 } } })
+    vi.mocked(getAccountStatus).mockResolvedValue({ state: 'connected' })
+    const stop = startPoolUsagePoll(() => new Set(['a']))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.mocked(getAccountStatus).mock.calls).toEqual([['claude-code', 'a', true]])
+    stop()
+  } finally {
+    vi.useRealTimers()
+  }
 })

@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { ArrowDown, ArrowUp, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { accountLabel } from '@/lib/agent-accounts'
+import { accountLabel, defaultAccountLabel } from '@/lib/agent-accounts'
+import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import {
   POOL_NAME_MAX, POOL_THRESHOLD_MAX, POOL_THRESHOLD_MIN, addMember, eligibleMembers, moveMember, removeMember, validateDraft,
   type PoolDraft
@@ -26,7 +27,9 @@ export function PoolEditor({ initial, accounts, busy, onSave, onCancel }: PoolEd
   const [touched, setTouched] = useState(false)
   const problem = validateDraft(draft, accounts)
   const addable = eligibleMembers(draft.members, accounts)
-  const name = (m: string | null): string => accountLabel(m ?? undefined, accounts)
+  // Pools hold Claude Code profiles only, so the default member is Claude's.
+  const defaultName = defaultAccountLabel('claude-code', useAgentAccountsStore(s => s.defaultNames))
+  const name = (m: string | null): string => accountLabel(m ?? undefined, accounts, defaultName)
   const hasCodex = accounts.some(a => a.agentId === 'codex')
 
   return <form className="space-y-3 rounded border border-border p-3" aria-label={initial.id ? 'Edit pool' : 'New pool'} onSubmit={e => {

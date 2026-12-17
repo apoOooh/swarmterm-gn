@@ -108,18 +108,116 @@ fn validate(account: &AgentAccount) -> Result<(), String> {
 }
 
 fn write(path: &Path, accounts: &[AgentAccount]) -> Result<(), String> {
+    write_json(
+        path,
+        accounts,
+        1024 * 1024,
+        "Account profile file is too large",
+    )
+}
+
+/// Atomic write (temp file + rename) shared by the account metadata files.
+fn write_json<T: Serialize + ?Sized>(
+    path: &Path,
+    value: &T,
+    max: usize,
+    too_large: &str,
+) -> Result<(), String> {
     let parent = path.parent().ok_or("Invalid account store path")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("json.tmp");
-    let content = serde_json::to_vec_pretty(accounts).map_err(|e| e.to_string())?;
-    if content.len() > 1024 * 1024 {
-        return Err("Account profile file is too large".into());
+    let content = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    if content.len() > max {
+        return Err(too_large.into());
     }
     fs::write(&tmp, content).map_err(|e| e.to_string())?;
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         e.to_string()
     })
+}
+
+/// User-chosen labels for each agent's default profile (no stored record of
+/// its own). Names only; an absent entry shows as "Default".
+pub type DefaultNames = std::collections::BTreeMap<String, String>;
+
+fn default_names_path(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_data_dir()
+        .map(|p| p.join("default-account-names.json"))
+        .map_err(|e| e.to_string())
+}
+
+const DEFAULT_NAMES_MAX: usize = 16 * 1024;
+
+fn valid_name(name: &str) -> bool {
+    !name.trim().is_empty() && name.len() <= 120 && !name.chars().any(char::is_control)
+}
+
+fn known_agent(agent_id: &str) -> bool {
+    matches!(agent_id, "claude-code" | "codex")
+}
+
+pub fn read_default_names(path: &Path) -> Result<DefaultNames, String> {
+    let raw = match fs::read(path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(DefaultNames::new()),
+        Err(e) => return Err(format!("Cannot read default account names: {e}")),
+    };
+    if raw.len() > DEFAULT_NAMES_MAX {
+        return Err("Default account names file is too large".into());
+    }
+    let names: DefaultNames =
+        serde_json::from_slice(&raw).map_err(|_| "Invalid default account names file")?;
+    if names
+        .iter()
+        .any(|(agent, name)| !known_agent(agent) || !valid_name(name) || name.trim() != name)
+    {
+        return Err("Invalid default account names file".into());
+    }
+    Ok(names)
+}
+
+/// An empty (after trim) name clears the label.
+pub fn set_default_name_at(
+    path: &Path,
+    agent_id: &str,
+    name: &str,
+) -> Result<DefaultNames, String> {
+    if !known_agent(agent_id) {
+        return Err("Unknown agent".into());
+    }
+    let name = name.trim();
+    let mut names = read_default_names(path)?;
+    if name.is_empty() {
+        names.remove(agent_id);
+    } else {
+        if !valid_name(name) {
+            return Err("Invalid account name".into());
+        }
+        names.insert(agent_id.into(), name.into());
+    }
+    write_json(
+        path,
+        &names,
+        DEFAULT_NAMES_MAX,
+        "Default account names file is too large",
+    )?;
+    Ok(names)
+}
+
+pub fn default_names(app: &AppHandle) -> Result<DefaultNames, String> {
+    let _lock = STORE_LOCK.lock().map_err(|e| e.to_string())?;
+    read_default_names(&default_names_path(app)?)
+}
+
+pub fn set_default_name(
+    app: &AppHandle,
+    agent_id: &str,
+    name: &str,
+) -> Result<DefaultNames, String> {
+    let _lock = STORE_LOCK.lock().map_err(|e| e.to_string())?;
+    set_default_name_at(&default_names_path(app)?, agent_id, name)
 }
 
 pub fn list(app: &AppHandle) -> Result<Vec<AgentAccount>, String> {
@@ -357,6 +455,41 @@ fn adopt_default_claude_config_from(dir: &Path, default_json: &Path, default_set
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_names_set_clear_and_validate() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("default-account-names.json");
+        assert!(read_default_names(&path).unwrap().is_empty());
+        let names = set_default_name_at(&path, "codex", "  Personal ").unwrap();
+        assert_eq!(names.get("codex").map(String::as_str), Some("Personal"));
+        assert_eq!(read_default_names(&path).unwrap(), names);
+        assert!(set_default_name_at(&path, "gemini", "X").is_err());
+        assert!(set_default_name_at(&path, "codex", "a\nb").is_err());
+        assert!(set_default_name_at(&path, "codex", &"x".repeat(121)).is_err());
+        assert_eq!(read_default_names(&path).unwrap()["codex"], "Personal");
+        assert!(set_default_name_at(&path, "codex", "   ")
+            .unwrap()
+            .is_empty());
+        assert!(read_default_names(&path).unwrap().is_empty());
+    }
+    #[test]
+    fn default_names_rejects_tampered_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("default-account-names.json");
+        for bad in [
+            r#"{"gemini":"X"}"#,
+            r#"{"codex":""}"#,
+            r#"{"codex":"a\u0007"}"#,
+            r#"["codex"]"#,
+        ] {
+            fs::write(&path, bad).unwrap();
+            assert!(read_default_names(&path).is_err(), "{bad}");
+            assert!(set_default_name_at(&path, "codex", "Y").is_err());
+        }
+        fs::write(&path, vec![b' '; DEFAULT_NAMES_MAX + 1]).unwrap();
+        assert!(read_default_names(&path).is_err());
+    }
     fn input() -> AccountInput {
         AccountInput {
             id: None,

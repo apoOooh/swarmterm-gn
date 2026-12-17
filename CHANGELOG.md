@@ -2,6 +2,38 @@
 
 ## [Unreleased]
 
+## [1.33.0] - 2026-12-17
+
+### Added
+
+- Account pools now know each Claude Code account's usage without
+  Swarmterm's status line: a small bundled Claude Code mod reports the
+  5-hour and 7-day usage of running panes (Claude Code 2.1.350 or newer),
+  and Swarmterm reads the usage of pool accounts without a fresh figure
+  from Claude Code's usage endpoint every 5 minutes. The "move on at N%"
+  threshold and the wrap-up notice now work with any status line.
+- The pool chip of a pane waiting to switch names what it waits for
+  (subagents, a draft in the input, typing, agent working, pane hidden) and,
+  after a hard limit, when stale holds are released.
+- A diagnostics log of pool switches (`diagnostics\pool-rotation.log`, no
+  prompt text or tokens).
+
+### Fixed
+
+- After a hard usage limit, a pool switch could stay on "Waiting for idle"
+  for a long time: subagents stopped by the limit kept holding it. They no
+  longer count, and after 15 minutes stale agent-state holds are released.
+  A draft in the input box is never discarded.
+- The Default account of Claude Code and Codex can now be renamed in
+  Settings → Accounts; the name shows wherever the account is listed.
+
+### Removed
+
+- The **Round robin** account choice in the workspace composer and the Auto
+  accounts option of custom-action workspace recipes; account pools replace
+  them. Saved workspaces, presets and recipes that used it still load, on the
+  Default account.
+
 ## [1.32.2] - 2026-12-13
 
 ### Fixed

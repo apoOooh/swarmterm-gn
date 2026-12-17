@@ -3,6 +3,36 @@
 Decisions made by the maintainer that every contributor follows. Newest
 first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
+## 2026-12-17
+
+- **A hard-limit pool switch never waits forever (SWA-124).** 2026-12-17
+  (user): "fix the stuck Waiting for idle". Lead decision 2026-12-17: when a
+  pool switch leaves an account that hit its hard limit or is blocked, the
+  pane's subagents count as zero (the limit stopped them; their
+  SubagentStop may never arrive). Draft, typing, turn and question holds
+  stay, but only for `LIMITED_HOLD_MAX_MS` = 15 minutes after the switch
+  was queued; past it only active typing and a hidden pane still hold. The
+  account cannot run a turn anyway, so a longer hold is stale. The pool chip
+  names the current hold ("Waiting: 2 subagents", "draft in input", ...).
+  Lead decision 2026-12-17 (post-merge review): "limited" means the switch's
+  own rotation trigger is hard-limit/blocked AND the source account has a
+  live block; a pane on a blocked account rotating for another reason keeps
+  the normal holds. Past the bound only stale signals are waived (working or
+  blocked agent state, a dirty flag without recent keys); a draft in the
+  input box keeps holding, so the user's text is never lost. The chip counts
+  down ("Waiting: agent working · forced in 12 min"); `bound-reached` is
+  logged only when the bound released a hold, and `failed` logs a coarse
+  error class, never error text.
+  Pool switch events (queued, hold changes, switched, dropped, failed, bound
+  reached) go to `diagnostics/pool-rotation.log` in release builds too
+  (256 KB, one old file; enums and durations only, never prompt text).
+
+## 2026-12-16
+
+- **Round robin removed (SWA-121).** 2026-12-16 (user): Round robin account
+  selection removed; account pools replace it; stored round-robin values load
+  as Default.
+
 ## 2026-12-13
 
 - **Full pool is shown, not silent (SWA-119).** After the v1.31.0 smoke test:
@@ -42,6 +72,41 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   pool and pane. Pools and blocks live in `account-pools.json` beside the
   profiles, under the same lock: deleting a profile removes it from every
   pool. Usage outside Swarmterm (for example claude.ai) is not seen.
+- **Pool usage is polled, not taken from the status line (user decision
+  2026-12-17, SWA-123).** Claude usage used to reach Swarmterm only through
+  its own status line, so with any other status line installed pools never
+  saw a number: no wrap-up notice, no switch at the threshold. Swarmterm now
+  fetches the 5-hour and weekly usage of every pooled Claude profile itself,
+  also of members no pane uses: Rust reads the profile's access token, asks
+  the usage endpoint Claude Code itself uses (`api.anthropic.com`), and drops
+  the token (never refreshed, logged or returned). Every 5 minutes; only a
+  failed status call backs off (doubling, up to 30 minutes). The original
+  90 s near-threshold mode is superseded by the mod entry below. An expired
+  token or an empty answer leaves usage unknown (fail-open, no backoff): an idle profile whose token expired stays unknown until its
+  CLI runs again, as does a login kept outside `.credentials.json` (macOS
+  Keychain). Status-line samples still count; the newer sample wins. While
+  pools are locked (Corp edition, `DisableAccountPool`) no call is made.
+- **Running Claude panes report usage through a Swarmterm mod (user decision
+  2026-12-17, SWA-123).** Swarmterm ships a small Claude Code mod
+  (`resources/claude-mod`) and loads it into every Claude Code pane it starts
+  via `CLAUDE_CODE_PLUGIN_DIRS` (appended to a value the user set). On each
+  rate-limit movement it sends the 5-hour and weekly percentages and resets
+  to the pane's own loopback `/status` with the pane's bearer, the same query
+  the status line uses, so usage arrives with any status line. The endpoint
+  poll above stays for pooled accounts without a running Claude pane and for
+  members whose panes do not report (newest sample older than 10 minutes,
+  e.g. Claude Code < 2.1.350, or an idle pane: the mod reports only on
+  rate-limit movement, and refreshing an idle pane's stale sample is wanted,
+  lead decision 2026-12-17), every 5 minutes (the 90 s near-threshold mode
+  is dropped). The mod is written to the local app data once per app version
+  and mod content, at app start in the background (bounded retry; a Claude
+  pane spawned during that install's first attempt waits at most 1.5 s for
+  it, lead decision 2026-12-17; its version comes from the boot-time setup
+  ensure the spawn already waits for), and loaded only for Claude
+  Code >= 2.1.350, only while the MCP server runs (`DisableMcp` off) and
+  never while pools are locked (Corp edition, `DisableAccountPool`). Other
+  versions' mod folders are removed only after 14 days unused, so another
+  running Swarmterm version keeps its mod.
 - **Pool UI (SWA-116).** Picking a fixed account in a pooled pane's account
   menu leaves the pool; moving to another member is "Switch now". "Skip"
   passes over the next target this cycle, never the current account. The

@@ -4,6 +4,12 @@ export interface AgentAccount { id: string; agentId: 'claude-code' | 'codex'; na
 export type SaveAgentAccount = Omit<AgentAccount, 'id' | 'configDir'> & { id?: string; configDir?: string }
 export const listAgentAccounts = (): Promise<AgentAccount[]> => invoke('list_agent_accounts')
 export const saveAgentAccount = (account: SaveAgentAccount): Promise<AgentAccount> => invoke('save_agent_account', { account })
+/** User labels for each agent's default profile; absent = "Default". */
+export type DefaultAccountNames = Partial<Record<AgentAccount['agentId'], string>>
+export const getDefaultAccountNames = (): Promise<DefaultAccountNames> => invoke('get_default_account_names')
+/** An empty name clears the label. Resolves with the stored map. */
+export const setDefaultAccountName = (agentId: AgentAccount['agentId'], name: string): Promise<DefaultAccountNames> =>
+  invoke('set_default_account_name', { agentId, name })
 export const deleteAgentAccount = (id: string): Promise<void> => invoke('delete_agent_account', { id })
 
 /** Metadata only — Rust reads the CLI's credential file and never returns tokens. */
@@ -13,8 +19,9 @@ export interface AccountStatus {
   email?: string | null
   usage?: { fiveHour?: { pct: number; resetsAt?: number | null } | null; sevenDay?: { pct: number; resetsAt?: number | null } | null; at: number } | null
 }
-export const getAccountStatus = (agentId: AgentAccount['agentId'], accountId?: string): Promise<AccountStatus> =>
-  invoke('get_account_status', { agentId, accountId: accountId ?? null })
+/** `liveUsage`: also ask Claude's usage endpoint (account pools, SWA-123). */
+export const getAccountStatus = (agentId: AgentAccount['agentId'], accountId?: string, liveUsage = false): Promise<AccountStatus> =>
+  invoke('get_account_status', { agentId, accountId: accountId ?? null, liveUsage })
 
 /** Account pools (SWA-112): ordered Claude profiles a pane rotates through.
  *  `members`: profile ids in order, `null` = the default profile. */

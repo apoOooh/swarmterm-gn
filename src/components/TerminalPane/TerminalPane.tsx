@@ -27,7 +27,7 @@ import { isDangerousLaunchMode } from '@/lib/launch-mode-safety'
 import { ThreadDialog } from './ThreadDialog'
 import { canShowThread } from '@/lib/thread-view'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
-import { accountLabel } from '@/lib/agent-accounts'
+import { accountLabel, defaultAccountLabel } from '@/lib/agent-accounts'
 import {
   ContextMenu,
   ContextMenuTrigger,
@@ -143,10 +143,11 @@ export function TerminalPane({
   const switchHoldNow = usePendingSwitchStore((s) => s.hold[terminalId] ?? null)
   const switchError = usePendingSwitchStore((s) => s.error[terminalId])
   const switchAccounts = useAgentAccountsStore((s) => s.accounts)
+  const switchDefault = defaultAccountLabel(leaf.agentId ?? DEFAULT_TEMPLATE_ID, useAgentAccountsStore((s) => s.defaultNames))
   const pendingSwitchView =
     pendingSwitch === undefined
       ? undefined
-      : switchLabel(pendingSwitch, (id) => accountLabel(id, switchAccounts), switchHoldNow)
+      : switchLabel(pendingSwitch, (id) => accountLabel(id, switchAccounts, switchDefault), switchHoldNow)
 
   const agentTitle = useTerminalTitleStore((s) => s.titles[terminalId])
   // Same numbering as the navbar list: open panes of this pane's workspace.

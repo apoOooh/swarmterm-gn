@@ -1027,6 +1027,14 @@ fn plan_spawn(
     if options.initial_command.is_some() {
         crate::setup::ensure_for_agent(app, options.agent_id.as_deref());
     }
+    // SWA-123: any Claude Code pane (with or without a launch command; restored
+    // ones spawn right after boot) gives the usage
+    // mod's startup install a short, hard-bounded chance to finish so they
+    // get the mod. No wait once that install finished or failed. Runs on a
+    // blocking worker (`create_terminal`), never the UI thread.
+    if options.agent_id.as_deref() == Some("claude-code") {
+        crate::claude_mod::await_startup(crate::claude_mod::STARTUP_WAIT);
+    }
     let account = match options.account_id.as_deref() {
         Some(id) => {
             let account = crate::accounts::resolve(app, id, options.agent_id.as_deref())?;
@@ -1131,6 +1139,27 @@ fn plan_spawn(
     env.set("SWARMTERM_SESSION", &session_token);
     if let Some(url) = state.mcp_url.get() {
         env.set("SWARMTERM_MCP_URL", url.as_ref());
+        // SWA-123: Swarmterm's usage mod reports the pane's rate limits to
+        // `/status` on its own, independent of the status line. Gate in
+        // `claude_mod::wanted`; the version comes from the settled cache only
+        // (a PATH lookup and a stat, no probe) and the folder from the
+        // startup install, so spawning never probes or writes. `plan_spawn`
+        // waits briefly for the startup install (`claude_mod::await_startup`);
+        // a pane started before it settled anyway runs without the mod (the
+        // pool poll's stale-sample rule covers its usage). Appended to a
+        // value the user set. Needs the URL, so it lives in this branch.
+        if crate::claude_mod::wanted(
+            options.agent_id.as_deref(),
+            true,
+            state
+                .admin_policy
+                .is_locked(crate::policy::Lock::AccountPool),
+            crate::hook::claude_version::cached_version(),
+        ) {
+            if let Some(dir) = crate::claude_mod::folder() {
+                crate::claude_mod::apply(&mut env, &dir);
+            }
+        }
         // OpenCode gets the server per process via OPENCODE_CONFIG_CONTENT
         // (merged over its own config files), so the user's opencode.json is
         // never written. A value the user already exported wins.

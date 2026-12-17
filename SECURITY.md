@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---|---|
-| 1.32.x | Yes |
-| < 1.32 | No |
+| 1.33.x | Yes |
+| < 1.33 | No |
 
 Only the latest release on
 [GitHub Releases](https://github.com/apoOooh/swarmterm-gn/releases) receives

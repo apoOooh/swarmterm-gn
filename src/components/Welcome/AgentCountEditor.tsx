@@ -4,6 +4,7 @@ import { TEMPLATES, isTemplateAvailable, templateById } from '@/lib/templates'
 import { TERMINAL_COUNTS } from '@/lib/layout-tree'
 import { clampCounts } from '@/lib/agent-allocation'
 import { selectionFromValue, selectionValue, type AccountSelection } from '@/lib/agent-accounts'
+import { defaultAccountLabel } from '@/lib/agent-accounts'
 import { useAccountPoolStore } from '@/store/account-pool-store'
 import { usePolicyStore } from '@/store/policy-store'
 import { MANAGED_LABEL } from '@/lib/policy'
@@ -42,6 +43,7 @@ export function AgentCountEditor({
 }: AgentCountEditorProps): ReactElement {
   const availability = useAgentAvailabilityStore((s) => s.availability)
   const accounts = useAgentAccountsStore((s) => s.accounts)
+  const defaultNames = useAgentAccountsStore((s) => s.defaultNames)
   const pools = useAccountPoolStore((s) => s.pools)
   // Rust lists no pools while locked; greyed out in case the mirror is stale.
   const poolsLocked = usePolicyStore((s) => s.policy.disableAccountPool)
@@ -122,9 +124,8 @@ export function AgentCountEditor({
                 <AgentIcon template={t} className="h-4 w-4 shrink-0" />
                 <span className="flex-1 text-sm text-foreground">{t.name}</span>
                 {(t.id === 'claude-code' || t.id === 'codex') && <select aria-label={`${t.name} account`} className="max-w-36 rounded border border-input bg-background px-1 text-xs" value={selectionValue(accountSelections[t.id])} onChange={event => setAccountSelections(previous => ({ ...previous, [t.id]: selectionFromValue(event.target.value) }))}>
-                  <option value="">Default account</option>
+                  <option value="">{defaultAccountLabel(t.id, defaultNames)}</option>
                   {accounts.filter(account => account.agentId === t.id).map(account => <option key={account.id} value={account.id}>{account.name}</option>)}
-                  <option value="__round-robin__">Round robin</option>
                   {t.id === 'claude-code' && pools.map(pool => <option key={pool.id} disabled={poolsLocked} title={poolsLocked ? MANAGED_LABEL : undefined} value={selectionValue({ mode: 'pool', poolId: pool.id })}>Pool: {pool.name}</option>)}
                 </select>}
 

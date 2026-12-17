@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { MANAGED_LABEL } from '@/lib/policy'
 import { usePolicyStore } from '@/store/policy-store'
+import { useAgentAccountsStore } from '@/store/agent-accounts-store'
+import { defaultAccountLabel } from '@/lib/agent-accounts'
 import { setSwarmtermMcp, swarmtermMcpProfiles, type SwarmtermMcpProfile } from '@/tauri/swarmterm-mcp'
 
 const AGENT_NAMES: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', qwen: 'Qwen Code', opencode: 'OpenCode' }
@@ -14,6 +16,7 @@ export function SwarmtermMcpSwitches(): React.ReactElement {
   const [profiles, setProfiles] = useState<SwarmtermMcpProfile[] | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const defaultNames = useAgentAccountsStore(s => s.defaultNames)
   // DisableMcp: every profile reads as off and Rust refuses switching on.
   const mcpLocked = usePolicyStore((s) => s.policy.disableMcp)
   const reload = useCallback(async () => {
@@ -36,10 +39,10 @@ export function SwarmtermMcpSwitches(): React.ReactElement {
         const key = rowKey(p)
         return <li key={key} className="p-2" data-mcp-profile={key}>
           <div className="flex items-center justify-between gap-3">
-            <span className="text-sm">{AGENT_NAMES[p.agentId] ?? p.agentId} · {p.accountName ?? 'Default'}</span>
+            <span className="text-sm">{AGENT_NAMES[p.agentId] ?? p.agentId} · {p.accountName ?? defaultAccountLabel(p.agentId, defaultNames)}</span>
             <label className="flex items-center gap-2 text-xs text-muted-foreground">
               {p.entry === 'foreign' ? 'Own entry kept' : !p.installed ? (p.enabled ? 'Not installed' : 'Off · not installed') : p.enabled ? 'On' : 'Off'}
-              <input type="checkbox" role="switch" aria-label={`Swarmterm MCP for ${AGENT_NAMES[p.agentId] ?? p.agentId} ${p.accountName ?? 'Default'}`} checked={p.enabled} disabled={busy !== null || mcpLocked} onChange={() => void toggle(p)} />
+              <input type="checkbox" role="switch" aria-label={`Swarmterm MCP for ${AGENT_NAMES[p.agentId] ?? p.agentId} ${p.accountName ?? defaultAccountLabel(p.agentId, defaultNames)}`} checked={p.enabled} disabled={busy !== null || mcpLocked} onChange={() => void toggle(p)} />
             </label>
           </div>
           <details className="mt-1 text-xs text-muted-foreground">

@@ -13,12 +13,14 @@
  */
 import {
   invalidates,
+  LIMITED_HOLD_MAX_MS,
   switchHold,
   type DropReason,
   type PaneFacts,
   type PendingSwitch,
   type SwitchHold,
-  type SwitchSnapshot
+  type SwitchSnapshot,
+  waiveHolds
 } from '@/lib/account-switch'
 
 export interface SwitchDeps {
@@ -35,6 +37,12 @@ export interface SwitchDeps {
    *  so a target that hit its limit during the copy is never applied.
    *  Absent = always (user picks are never second-guessed). */
   targetOk?: (p: PendingSwitch) => boolean
+  /** Pool switch off an account that hit its hard limit or is blocked
+   *  (`waiveHolds`). Absent = never. */
+  limited?: (p: PendingSwitch) => boolean
+  /** The limited bound released a hold this check (`hold` = what the raw
+   *  snapshot would still have held on). Called only then, so it is cheap. */
+  boundWaived?: (p: PendingSwitch, hold: SwitchHold) => void
 }
 
 export type SwitchOutcome =
@@ -50,9 +58,17 @@ function gate(p: PendingSwitch, deps: SwitchDeps): SwitchOutcome | null {
   const reason = invalidates(p, deps.pane(p.terminalId))
   if (reason !== null) return { kind: 'dropped', reason }
   if (p.source === 'pool' && deps.targetOk !== undefined && !deps.targetOk(p)) return { kind: 'dropped', reason: 'target-unavailable' }
-  const snap = deps.snapshot(p.terminalId)
-  // "Switch now" waives the subagent, draft and typing waits, never a turn or a question.
-  const hold = switchHold(p.force === true ? { ...snap, subagents: 0, draft: false, dirty: false, lastKeyAt: undefined } : snap, deps.now())
+  const now = deps.now()
+  const limited = p.source === 'pool' && deps.limited !== undefined && deps.limited(p)
+  const raw = deps.snapshot(p.terminalId)
+  const waitedMs = now - p.queuedAt
+  const hold = switchHold(waiveHolds(raw, { force: p.force === true, limited, waitedMs }), now)
+  if (limited && waitedMs >= LIMITED_HOLD_MAX_MS && deps.boundWaived !== undefined) {
+    // Did the bound change the verdict? Compare with the waiver minus the bound.
+    // The callback names the released hold; another (a draft) may still hold.
+    const inBound = switchHold(waiveHolds(raw, { force: p.force === true, limited, waitedMs: 0 }), now)
+    if (inBound !== null && inBound !== hold) deps.boundWaived(p, inBound)
+  }
   return hold === null ? null : { kind: 'held', hold }
 }
 

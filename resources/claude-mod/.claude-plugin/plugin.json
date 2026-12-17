@@ -1,0 +1,6 @@
+{
+  "name": "swarmterm-usage",
+  "version": "1.0.0",
+  "author": { "name": "Swarmterm GN" },
+  "description": "Reports the session's rate-limit usage to the Swarmterm pane it runs in (loopback only)."
+}

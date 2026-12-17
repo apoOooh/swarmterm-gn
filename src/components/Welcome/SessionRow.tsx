@@ -3,7 +3,7 @@ import { AgentIcon } from '@/components/AgentIcon'
 import { templateById } from '@/lib/templates'
 import { sessionTimeLabel, type AgentSessionEntry } from '@/lib/agent-sessions'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
-import { accountLabel } from '@/lib/agent-accounts'
+import { accountLabel, defaultAccountLabel } from '@/lib/agent-accounts'
 import { cn } from '@/lib/utils'
 
 interface SessionRowProps {
@@ -28,6 +28,7 @@ export function SessionRow({
   onTargetChange
 }: SessionRowProps): ReactElement {
   const accounts = useAgentAccountsStore(s => s.accounts)
+  const defaultNames = useAgentAccountsStore(s => s.defaultNames)
   const profiles = accounts.filter(a => a.agentId === session.agentId)
   return (
     <label
@@ -59,10 +60,10 @@ export function SessionRow({
               onClick={e => e.stopPropagation()}
               className="max-w-28 truncate rounded border border-input bg-background px-1 text-xs text-foreground"
             >
-              <option value="">Default</option>
+              <option value="">{defaultAccountLabel(session.agentId, defaultNames)}</option>
               {profiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
-          : <span className="max-w-24 truncate text-xs text-muted-foreground" title="Account">{accountLabel(session.accountId, accounts)}</span>
+          : <span className="max-w-24 truncate text-xs text-muted-foreground" title="Account">{accountLabel(session.accountId, accounts, defaultAccountLabel(session.agentId, defaultNames))}</span>
       )}
       <span className="shrink-0 text-xs text-muted-foreground">
         {sessionTimeLabel(session.updatedAtMs, Date.now())}
