@@ -245,7 +245,11 @@ pub fn start(app: &tauri::AppHandle, pools_locked: bool) {
     if pools_locked {
         return;
     }
-    let Ok(root) = app.path().app_local_data_dir().map(|d| d.join("claude-mod")) else {
+    let Ok(root) = app
+        .path()
+        .app_local_data_dir()
+        .map(|d| d.join("claude-mod"))
+    else {
         return;
     };
     STARTING.store(true, Ordering::Release);
