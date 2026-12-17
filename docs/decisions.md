@@ -3,6 +3,21 @@
 Decisions made by the maintainer that every contributor follows. Newest
 first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
+## 2026-12-17
+
+- **A hard-limit pool switch never waits forever (SWA-124).** 2026-12-17
+  (user): "fix the stuck Waiting for idle". Lead decision 2026-12-17: when a
+  pool switch leaves an account that hit its hard limit or is blocked, the
+  pane's subagents count as zero (the limit stopped them; their
+  SubagentStop may never arrive). Draft, typing, turn and question holds
+  stay, but only for `LIMITED_HOLD_MAX_MS` = 15 minutes after the switch
+  was queued; past it only active typing and a hidden pane still hold. The
+  account cannot run a turn anyway, so a longer hold is stale. The pool chip
+  names the current hold ("Waiting: 2 subagents", "draft in input", ...).
+  Pool switch events (queued, hold changes, switched, dropped, failed, bound
+  reached) go to `diagnostics/pool-rotation.log` in release builds too
+  (256 KB, one old file; enums and durations only, never prompt text).
+
 ## 2026-12-16
 
 - **Round robin removed (SWA-121).** 2026-12-16 (user): Round robin account

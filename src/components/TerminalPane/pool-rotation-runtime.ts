@@ -16,6 +16,7 @@ import {
   decideHardLimit,
   decideRotation,
   decideSwitchNow,
+  isLimitedSwitch,
   pruneLeftAccounts,
   resolveLimitReset,
   sessionResumed,
@@ -39,7 +40,7 @@ import { useNotificationPrefStore } from '@/store/notification-pref-store'
 import { usePendingSwitchStore } from '@/store/pending-switch-store'
 import { usePoolRotationStore } from '@/store/pool-rotation-store'
 import { useTerminalTitleStore } from '@/store/terminal-title-store'
-import { requestPoolSwitch, setPoolSwitchObserver, setPoolTargetCheck } from './account-switch-runtime'
+import { requestPoolSwitch, setPoolLimitedCheck, setPoolSwitchObserver, setPoolTargetCheck } from './account-switch-runtime'
 
 /**
  * App side of the account pool switch (SWA-114): feeds `lib/pool-switch`'s
@@ -341,11 +342,20 @@ function targetOk(p: PendingSwitch): boolean {
   return input !== undefined && memberAvailability(input, pool.threshold, Date.now()).state !== 'unavailable'
 }
 
+/** A pool switch off an account that hit its hard limit, or is blocked:
+ *  its subagents died with the limit and its holds are bounded
+ *  (`waiveHolds`). */
+function limitedSwitch(p: PendingSwitch): boolean {
+  const trigger = usePoolRotationStore.getState().get(p.terminalId)?.trigger
+  return isLimitedSwitch(trigger, useAccountPoolStore.getState().blocks[blockKey(p.from ?? null)], Date.now())
+}
+
 /** Mount once in App, beside `useAccountSwitchScheduler`. */
 export function usePoolRotationRuntime(): void {
   useEffect(() => {
     setPoolSwitchObserver(onSwitchOutcome)
     setPoolTargetCheck(targetOk)
+    setPoolLimitedCheck(limitedSwitch)
     usePoolRotationStore.getState().setHandlers({ switchNow })
     const unlistenLimit = onAgentLimit(onLimit)
     const unlistenSession = onAgentSession((e) => {
@@ -365,6 +375,7 @@ export function usePoolRotationRuntime(): void {
       unsubscribe()
       setPoolSwitchObserver(undefined)
       setPoolTargetCheck(undefined)
+      setPoolLimitedCheck(undefined)
       usePoolRotationStore.getState().setHandlers({ switchNow: undefined })
       void unlistenLimit.then((fn) => fn())
       void unlistenSession.then((fn) => fn())

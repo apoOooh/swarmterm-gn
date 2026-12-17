@@ -69,6 +69,45 @@ export interface SwitchSnapshot {
   mounted: boolean
 }
 
+/**
+ * A pool switch off an account that hit its hard limit (or is blocked) may
+ * wait at most this long (lead decision 2026-12-17): the account cannot run
+ * another turn, so a hold that outlives the bound is stale by definition (a
+ * lost Stop, a dialog read as a draft, a dirty flag never cleared). Long
+ * enough for a user who is mid-sentence to finish; past it only active
+ * typing and a hidden pane still hold.
+ */
+export const LIMITED_HOLD_MAX_MS = 15 * 60_000
+
+/** How a queued switch relaxes the raw snapshot before `switchHold`. */
+export interface HoldWaiver {
+  /** "Switch now" (`PendingSwitch.force`). */
+  force: boolean
+  /** Pool switch off a hard-limited or blocked account. */
+  limited: boolean
+  /** ms since the switch was queued. */
+  waitedMs: number
+}
+
+/**
+ * The snapshot the gate judges. "Switch now" waives subagents, draft and
+ * typing, never a turn or a question. A limited account's subagents died
+ * with the limit (their SubagentStop may never come), so they count as
+ * zero; past `LIMITED_HOLD_MAX_MS` every hold but active typing and a
+ * hidden pane is waived (showing the pane releases that one), so a
+ * limited pane never waits on a stale signal.
+ */
+export function waiveHolds(s: SwitchSnapshot, w: HoldWaiver): SwitchSnapshot {
+  let out = s
+  if (w.force) out = { ...out, subagents: 0, draft: false, dirty: false, lastKeyAt: undefined }
+  if (w.limited) out = { ...out, subagents: 0 }
+  if (w.limited && w.waitedMs >= LIMITED_HOLD_MAX_MS) {
+    out = { ...out, draft: false, dirty: false }
+    if (out.agentState !== undefined) out = { ...out, agentState: 'idle', agentSinceMs: 0 }
+  }
+  return out
+}
+
 export function switchHold(s: SwitchSnapshot, now: number): SwitchHold | null {
   const hold = agentHold(s, now)
   return hold === null && !s.mounted ? 'hidden' : hold
@@ -148,6 +187,24 @@ const HOLD_COPY: Record<SwitchHold, string> = {
   settling: 'Switching…',
   hidden: 'Switches once the pane is shown again.'
 }
+
+const HOLD_SHORT: Record<Exclude<SwitchHold, 'subagents'>, string> = {
+  'agent-working': 'agent working',
+  'agent-blocked': 'agent waits for you',
+  draft: 'draft in input',
+  typing: 'typing',
+  settling: 'settling',
+  hidden: 'pane hidden'
+}
+
+/** A few words naming a hold, for the pool chip (`2 subagents`). */
+export function holdShort(hold: SwitchHold, subagents: number): string {
+  if (hold !== 'subagents') return HOLD_SHORT[hold]
+  return subagents === 1 ? '1 subagent' : subagents > 1 ? `${subagents} subagents` : 'subagents'
+}
+
+/** Tooltip sentence of a hold. */
+export const holdCopy = (hold: SwitchHold): string => HOLD_COPY[hold]
 
 /** Header text for a queued switch: label on the account button plus tooltip. */
 export function switchLabel(

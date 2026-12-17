@@ -202,22 +202,16 @@ mod runtime {
     }
 
     fn write_log(dir: &Path, stalled: u64, dumped: bool) {
-        use std::io::Write;
-        let _ = std::fs::create_dir_all(dir);
-        let path = dir.join("ui-stalls.log");
-        if std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_CAP) {
-            let _ = std::fs::rename(&path, dir.join("ui-stalls.old.log"));
-        }
         let unix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-        {
-            let _ = f.write_all(log_line(unix, stalled, dumped).as_bytes());
-        }
+        crate::diagnostics::append_capped(
+            dir,
+            "ui-stalls.log",
+            "ui-stalls.old.log",
+            LOG_CAP,
+            &log_line(unix, stalled, dumped),
+        );
     }
 
     /// Starts the dumper and returns at once; the UI thread may still be

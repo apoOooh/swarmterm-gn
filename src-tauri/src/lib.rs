@@ -256,6 +256,7 @@ pub fn run() {
             diagnostics::diagnostics_get,
             diagnostics::diagnostics_set,
             diagnostics::debug_ui_stall,
+            diagnostics::diagnostics_pool_log,
             commands::files_open_context,
             commands::confirm_quit,
             commands::window_reveal,

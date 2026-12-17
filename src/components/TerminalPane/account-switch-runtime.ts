@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { requestSwitch, switchHold, type DropReason, type PendingSwitch, type SwitchSnapshot } from '@/lib/account-switch'
+import { LIMITED_HOLD_MAX_MS, requestSwitch, switchHold, type DropReason, type PendingSwitch, type SwitchSnapshot } from '@/lib/account-switch'
 import { runSwitch, type SwitchDeps, type SwitchOutcome } from '@/lib/account-switch-runner'
 import { readResumeAfterSwitch, resumeEnv } from '@/lib/account-switch-prefs'
 import { collectLeaves } from '@/lib/layout-tree'
@@ -8,6 +8,7 @@ import { DEFAULT_TEMPLATE_ID } from '@/lib/templates'
 import { getKeyEventCount, getTerminalGeneration, getTerminalSpawnId, isTerminalMounted, paneHasPromptDraft, readScreenText } from '@/lib/terminal-registry'
 import { answerOwnershipDialog } from '@/lib/account-ownership-answer'
 import { devLog } from '@/lib/dev-log'
+import { poolLog } from '@/tauri/diagnostics'
 import { HOLD_RECHECK_MS } from '@/lib/war-room-delivery'
 import { onAgentSession, transferAgentSession } from '@/tauri/sessions'
 import { writeTerminalChecked } from '@/tauri/terminal'
@@ -85,8 +86,20 @@ export const accountSwitchDeps: SwitchDeps = {
     // Same opt-out as the resume thresholds: "ask" leaves every question to the user.
     if (env !== undefined) void answerOwnership(p.terminalId, fromGeneration, p.sessionId)
   },
-  targetOk: (p) => poolTargetCheck?.(p) ?? true
+  targetOk: (p) => poolTargetCheck?.(p) ?? true,
+  limited: (p) => poolLimitedCheck?.(p) ?? false
 }
+
+/** SWA-123 follow-up: the pool runtime says whether a pool switch leaves a
+ *  hard-limited or blocked account (`waiveHolds`); unset = never. */
+let poolLimitedCheck: ((p: PendingSwitch) => boolean) | undefined
+
+export function setPoolLimitedCheck(fn: ((p: PendingSwitch) => boolean) | undefined): void {
+  poolLimitedCheck = fn
+}
+
+/** Pool switches whose bound was already logged. */
+const boundLogged = new WeakSet<PendingSwitch>()
 
 /** SWA-114: the pool rotation runtime decides whether a pool target is
  *  still usable (it owns the pool lookup); unset = always. */
@@ -146,6 +159,7 @@ function settle(p: PendingSwitch, outcome: SwitchOutcome): void {
   // A pick during the copy replaced or cancelled this switch: its outcome is stale.
   if (store.byId[p.terminalId] !== p) return
   if (p.source === 'pool' && poolObserver !== undefined) {
+    logPoolOutcome(p, outcome, store.hold[p.terminalId] ?? null)
     if (outcome.kind === 'held') store.setHold(p.terminalId, outcome.hold)
     else if (outcome.kind === 'failed') store.fail(p.terminalId, outcome.error)
     else if (outcome.kind !== 'stale') store.drop(p.terminalId)
@@ -172,8 +186,37 @@ function settle(p: PendingSwitch, outcome: SwitchOutcome): void {
   }
 }
 
+/** Release-build trail of a pool switch (diagnostics/pool-rotation.log):
+ *  hold CHANGES only, so the 2 s recheck does not flood it. */
+function logPoolOutcome(p: PendingSwitch, outcome: SwitchOutcome, prevHold: string | null): void {
+  switch (outcome.kind) {
+    case 'held':
+      if (outcome.hold !== prevHold) poolLog(p.terminalId, 'held', { hold: outcome.hold })
+      return
+    case 'switched':
+      poolLog(p.terminalId, 'switched', { waitedS: Math.round((Date.now() - p.queuedAt) / 1000) })
+      return
+    case 'dropped':
+      poolLog(p.terminalId, 'dropped', { reason: outcome.reason })
+      return
+    case 'failed':
+      poolLog(p.terminalId, 'failed', { error: outcome.error.slice(0, 120) })
+      return
+    case 'stale':
+      return
+  }
+}
+
+function logBound(p: PendingSwitch): void {
+  if (p.source !== 'pool' || boundLogged.has(p) || Date.now() - p.queuedAt < LIMITED_HOLD_MAX_MS) return
+  if (!(poolLimitedCheck?.(p) ?? false)) return
+  boundLogged.add(p)
+  poolLog(p.terminalId, 'bound-reached', { hold: usePendingSwitchStore.getState().hold[p.terminalId] ?? null })
+}
+
 async function attempt(p: PendingSwitch): Promise<void> {
   if (running.has(p.terminalId)) return
+  logBound(p)
   running.add(p.terminalId)
   try {
     settle(p, await runSwitch(p, accountSwitchDeps))
@@ -264,6 +307,7 @@ export function requestPoolSwitch(terminalId: string, to: string | undefined, co
     },
     switchHold(snapshot(terminalId), Date.now())
   )
+  poolLog(terminalId, 'queued', { hold: usePendingSwitchStore.getState().hold[terminalId] ?? null })
   tickAccountSwitches()
   return true
 }
@@ -276,7 +320,10 @@ export function cancelAccountSwitch(terminalId: string): void {
   const store = usePendingSwitchStore.getState()
   const p = store.byId[terminalId]
   store.drop(terminalId)
-  if (p?.source === 'pool') poolObserver?.(p, { kind: 'dropped', reason: 'cancelled' })
+  if (p?.source === 'pool') {
+    poolLog(terminalId, 'dropped', { reason: 'cancelled' })
+    poolObserver?.(p, { kind: 'dropped', reason: 'cancelled' })
+  }
 }
 
 /** "Switch now" on a subagent or draft hold: the user accepts that running

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { initialRotation, type PoolRotation } from './pool-rotation'
 import {
+  isLimitedSwitch,
   MAX_BLOCK_MS,
   NOTICE_FALLBACK_MS,
   SESSION_WAIT_MS,
@@ -309,5 +310,18 @@ describe('pruneLeftAccounts', () => {
   it('forgets members that are available again, keeps the rest', () => {
     const states: Record<string, 'available' | 'unknown' | 'unavailable'> = { a: 'available', b: 'unavailable', '': 'unknown' }
     expect(pruneLeftAccounts(['a', 'b', null], (m) => states[m ?? ''])).toEqual(['b', null])
+  })
+})
+
+describe('isLimitedSwitch', () => {
+  it('is limited by a hard-limit/blocked cycle or a live block on the source', () => {
+    expect(isLimitedSwitch('hard-limit', undefined, 10)).toBe(true)
+    expect(isLimitedSwitch('blocked', undefined, 10)).toBe(true)
+    expect(isLimitedSwitch('threshold', 11, 10)).toBe(true)
+    expect(isLimitedSwitch('threshold', 10, 10)).toBe(false)
+    expect(isLimitedSwitch(undefined, undefined, 10)).toBe(false)
+  })
+  it('a reset cycle carries no trigger', () => {
+    expect(initialRotation('p', null, 0).trigger).toBeUndefined()
   })
 })

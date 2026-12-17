@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { runSwitch, type SwitchDeps } from './account-switch-runner'
-import { SWITCH_IDLE_DWELL_MS, type PendingSwitch, type SwitchSnapshot } from './account-switch'
+import { LIMITED_HOLD_MAX_MS, SWITCH_IDLE_DWELL_MS, type PendingSwitch, type SwitchSnapshot } from './account-switch'
 
 const NOW = 5_000_000
 
@@ -116,5 +116,48 @@ describe('runSwitch', () => {
     expect(after.apply).not.toHaveBeenCalled()
     // A user pick is never second-guessed.
     expect(await runSwitch(pending, deps({ targetOk: () => false }))).toEqual({ kind: 'switched' })
+  })
+})
+
+describe('hard-limit pool switch (incident 2026-12-16)', () => {
+  // Two background subagents started; the limit killed them, no SubagentStop came.
+  const poolSwitch: PendingSwitch = { ...pending, source: 'pool', queuedAt: NOW - 60_000 }
+  const orphaned: SwitchSnapshot = { ...idle, subagents: 2 }
+
+  it('reproduces the stuck wait: without the limit waiver the dead subagents hold it', async () => {
+    const d = deps({ snapshot: () => orphaned })
+    expect(await runSwitch(poolSwitch, d)).toEqual({ kind: 'held', hold: 'subagents' })
+  })
+
+  it('counts the subagents of a limited account as zero', async () => {
+    const d = deps({ snapshot: () => orphaned, limited: () => true })
+    expect(await runSwitch(poolSwitch, d)).toEqual({ kind: 'switched' })
+  })
+
+  it('never applies the limit waiver to a user pick', async () => {
+    const d = deps({ snapshot: () => orphaned, limited: () => true })
+    expect(await runSwitch(pending, d)).toEqual({ kind: 'held', hold: 'subagents' })
+  })
+
+  it('keeps a draft hold inside the bound and waives it past the bound', async () => {
+    const draft = { ...idle, draft: true }
+    const inBound = { ...poolSwitch, queuedAt: NOW - LIMITED_HOLD_MAX_MS + 1 }
+    expect(await runSwitch(inBound, deps({ snapshot: () => draft, limited: () => true }))).toEqual({ kind: 'held', hold: 'draft' })
+    const past = { ...poolSwitch, queuedAt: NOW - LIMITED_HOLD_MAX_MS }
+    expect(await runSwitch(past, deps({ snapshot: () => draft, limited: () => true }))).toEqual({ kind: 'switched' })
+  })
+
+  it('past the bound a stale working/blocked state no longer holds, active typing and a hidden pane still do', async () => {
+    const past = { ...poolSwitch, queuedAt: NOW - LIMITED_HOLD_MAX_MS }
+    const limited = () => true
+    expect(await runSwitch(past, deps({ snapshot: () => ({ ...idle, agentState: 'working', agentSinceMs: NOW }), limited }))).toEqual({ kind: 'switched' })
+    expect(await runSwitch(past, deps({ snapshot: () => ({ ...idle, agentState: 'blocked' }), limited }))).toEqual({ kind: 'switched' })
+    expect(await runSwitch(past, deps({ snapshot: () => ({ ...idle, focused: true, lastKeyAt: NOW - 100 }), limited }))).toEqual({ kind: 'held', hold: 'typing' })
+    expect(await runSwitch(past, deps({ snapshot: () => ({ ...idle, mounted: false }), limited }))).toEqual({ kind: 'held', hold: 'hidden' })
+  })
+
+  it('a non-limited pool switch keeps every hold past the bound', async () => {
+    const past = { ...poolSwitch, queuedAt: NOW - 10 * LIMITED_HOLD_MAX_MS }
+    expect(await runSwitch(past, deps({ snapshot: () => ({ ...idle, draft: true }), limited: () => false }))).toEqual({ kind: 'held', hold: 'draft' })
   })
 })

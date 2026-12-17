@@ -18,7 +18,8 @@ import {
   type PaneFacts,
   type PendingSwitch,
   type SwitchHold,
-  type SwitchSnapshot
+  type SwitchSnapshot,
+  waiveHolds
 } from '@/lib/account-switch'
 
 export interface SwitchDeps {
@@ -35,6 +36,9 @@ export interface SwitchDeps {
    *  so a target that hit its limit during the copy is never applied.
    *  Absent = always (user picks are never second-guessed). */
   targetOk?: (p: PendingSwitch) => boolean
+  /** Pool switch off an account that hit its hard limit or is blocked
+   *  (`waiveHolds`). Absent = never. */
+  limited?: (p: PendingSwitch) => boolean
 }
 
 export type SwitchOutcome =
@@ -50,9 +54,10 @@ function gate(p: PendingSwitch, deps: SwitchDeps): SwitchOutcome | null {
   const reason = invalidates(p, deps.pane(p.terminalId))
   if (reason !== null) return { kind: 'dropped', reason }
   if (p.source === 'pool' && deps.targetOk !== undefined && !deps.targetOk(p)) return { kind: 'dropped', reason: 'target-unavailable' }
-  const snap = deps.snapshot(p.terminalId)
-  // "Switch now" waives the subagent, draft and typing waits, never a turn or a question.
-  const hold = switchHold(p.force === true ? { ...snap, subagents: 0, draft: false, dirty: false, lastKeyAt: undefined } : snap, deps.now())
+  const now = deps.now()
+  const limited = p.source === 'pool' && deps.limited !== undefined && deps.limited(p)
+  const snap = waiveHolds(deps.snapshot(p.terminalId), { force: p.force === true, limited, waitedMs: now - p.queuedAt })
+  const hold = switchHold(snap, now)
   return hold === null ? null : { kind: 'held', hold }
 }
 
