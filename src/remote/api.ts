@@ -4,8 +4,8 @@ import { useSavedWorkspacesStore } from '@/store/saved-workspaces-store'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 import { collectLeaves, findLeaf } from '@/lib/layout-tree'
 import { savedLeaves } from '@/lib/saved-workspace-restore'
-import { readAgentThread, type AgentThread } from '@/tauri/sessions'
-import { invoke } from '@tauri-apps/api/core'
+import { readAgentThread } from '@/tauri/sessions'
+import { remoteThreadUpdate } from '@/tauri/remote'
 import {
   getTerminalSpawnId,
   getTerminalDraftInfo,
@@ -13,6 +13,7 @@ import {
   paneHasPromptDraft,
   readScreenText,
   remoteQuestion,
+  resetTerminalInputSegment,
 } from '@/lib/terminal-registry'
 import { writeTerminalChecked, isTerminalAgentAlive } from '@/tauri/terminal'
 import { SUBMIT_DELAY_MS } from '@/lib/war-room-delivery'
@@ -70,16 +71,17 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   const { id, op, workspaceId, paneId, generation, text } = q
   if (!active() || typeof id !== 'string' || id.length > 80) fail()
   async function thread(agentId: string, sessionId: string, accountId?: string): Promise<Response> {
-    if (!cursor)
-      return { id, page: await paginate(await readAgentThread(agentId, sessionId, accountId), q.before) }
-    const [version, update] = await invoke<[string, AgentThread | null]>('remote_thread_update', {
-      agentId,
-      sessionId,
-      accountId,
-      previous: cursor.version,
-    })
-    cursor.version = version
-    return update ? { id, page: await paginate(update) } : { id }
+    try {
+      if (!cursor)
+        return { id, page: await paginate(await readAgentThread(agentId, sessionId, accountId), q.before) }
+      const [version, update] = await remoteThreadUpdate(agentId, sessionId, accountId, cursor.version)
+      cursor.version = version
+      return update ? { id, page: await paginate(update) } : { id }
+    } catch {
+      // Retry the full page even if the file did not change during the outage.
+      if (cursor) delete cursor.version
+      return { id, target: workspaceId + '/' + paneId, error: 'Transcript unavailable for this pane.' }
+    }
   }
   const all = inventory()
   if (['workspace.list', 'pane.list', 'session.list'].includes(op)) return { id, workspaces: all }
@@ -92,21 +94,29 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   }
   if (item.saved) {
     const w = saved().entries.find((s) => s.id === item.id) ?? fail()
+    const leaves = savedLeaves(w.layout)
+    function sessionOpen(session: string) {
+      return app().workspaces.some((o) =>
+        collectLeaves(o.layout).some((l) => l.sessionId === session || l.resumeSessionId === session),
+      )
+    }
     if (op === 'workspace.restore') {
-      await saved().open(w.id)
+      const canRestore = () =>
+        active() &&
+        saved().entries.find((entry) => entry.id === w.id) === w &&
+        app().workspaces.length < 32 &&
+        !app().workspaces.some((o) => o.savedId === w.id) &&
+        !leaves.some((p) => p.sessionId && sessionOpen(p.sessionId))
+      if (!canRestore()) fail()
+      await saved().open(w.id, canRestore)
       if (!app().workspaces.some((o) => o.savedId === w.id)) fail()
       return { id }
     }
-    const p = savedLeaves(w.layout)[index]
+    const p = leaves[index]
     if (!p?.sessionId || !supported(p.agentId)) fail()
     if (op === 'thread.get') return thread(p.agentId, p.sessionId, p.accountId)
     if (op !== 'session.resume' || app().workspaces.length >= 32) fail()
-    if (
-      app().workspaces.some((o) =>
-        collectLeaves(o.layout).some((l) => (l.sessionId ?? l.resumeSessionId) === p.sessionId),
-      )
-    )
-      fail()
+    if (sessionOpen(p.sessionId)) fail()
     app().createWorkspace({
       background: true,
       cwd: p.cwd,
@@ -169,12 +179,22 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   if (!supported(agent) || !generation || getTerminalAgentId(tid) !== agent) fail()
   const rev = typing().inputRev[tid]
   if (typing().dirty[tid]) fail()
+  let draftStamp: number | undefined
   async function send(data: string, expected: number | undefined, state: string) {
     if (!(await isTerminalAgentAlive(tid))) fail()
     guard()
     if (status(tid) !== state || typing().inputRev[tid] !== expected || getTerminalDraftInfo(tid)?.composing)
       fail()
     if (op === 'agent.answer' && (!text || remoteQuestion(tid) !== text)) fail()
+    if (op === 'prompt.send') {
+      if (!getTerminalDraftInfo(tid)?.bracketed) fail()
+      if (draftStamp === undefined) {
+        if (typing().dirty[tid] || paneHasPromptDraft(tid)) fail()
+        // Protect the pasted line before IPC, even if the phone leaves before Enter.
+        resetTerminalInputSegment(tid)
+        draftStamp = typing().markDraft(tid, Date.now())
+      } else if (typing().lastKeyAt[tid] !== draftStamp) fail()
+    }
     await writeTerminalChecked(tid, generation!, data)
   }
   if (op === 'agent.interrupt') await send('\x03', rev, 'working')
@@ -193,6 +213,8 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     await send('\x1b[200~' + body + '\x1b[201~', rev, 'idle')
     await new Promise((resolve) => setTimeout(resolve, SUBMIT_DELAY_MS))
     await send('\r', rev, 'idle')
+    if (typing().inputRev[tid] === rev && typing().lastKeyAt[tid] === draftStamp)
+      typing().clearTyping(tid)
   } else fail()
   return { id, note: 'Sent to pane' }
 }

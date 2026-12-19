@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core'
+import { remoteSecret } from '@/tauri/remote'
 import { openUrl } from '@/tauri/opener'
 import { create } from 'zustand'
 import { channel, importSecret, random, valid, type Channel } from './channel'
@@ -31,12 +31,12 @@ const patch = state.setState
 let persisted = Promise.resolve('')
 function save(d?: Device) {
   const value = d ? JSON.stringify(d) : ''
-  persisted = persisted.catch(() => '').then(() => invoke<string>('remote_secret', { save: value }))
+  persisted = persisted.catch(() => '').then(() => remoteSecret(value))
   return persisted
 }
 export async function startRemote() {
   try {
-    const raw = await invoke<string>('remote_secret')
+    const raw = await remoteSecret()
     if (!raw) {
       patch({ status: 'Off' })
       return
@@ -193,7 +193,7 @@ function connect() {
             cursor,
           )
           const content = JSON.stringify(data)
-          if ((data.page || data.output !== undefined) && content !== previousContent && watching()) {
+          if ((data.error || data.page || data.output !== undefined) && content !== previousContent && watching()) {
             previousContent = content
             await send(session, {
               ...data,
