@@ -1,24 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { Page, Response, Workspace } from '../../src/remote/protocol'
+import {
+  RECENT_SCAN_INTERVAL_MS, RECENT_TTL_MS, recentListRequest, recentRequest,
+  type Page, type Recent, type Workspace,
+} from '../../src/remote/protocol'
 import type { Client } from './client'
-
-type Recent = NonNullable<Response['recent']>[number]
-
-export function Messages({ messages, agent }: { messages: Page['messages']; agent: string }) {
-  return [...new Map(messages.map((m) => [m.key, m])).values()].map((m) =>
-    m.role === 'tool' ? (
-      <details key={m.key}>
-        <summary>Tool activity</summary>
-        <pre>{m.text}</pre>
-      </details>
-    ) : (
-      <div className={m.role} key={m.key}>
-        <small>{m.role === 'user' ? 'You' : agent}</small>
-        <div>{m.text}</div>
-      </div>
-    ),
-  )
-}
+import { Messages } from './messages'
 
 // The PC throttles scans across all workspaces, including after leaving this view.
 let nextScan = 0
@@ -50,11 +36,11 @@ export function RecentSessions({ client, workspace, close }: {
   }
   async function scan() {
     if (!mounted.current) return
-    nextScan = performance.now() + 3000
-    expires.current = Date.now() + 120000
-    const r = await client.request({ op: 'session.list', workspaceId })
+    nextScan = performance.now() + RECENT_SCAN_INTERVAL_MS
+    expires.current = Date.now() + RECENT_TTL_MS
+    const r = await client.request(recentListRequest(workspaceId))
     // Count from receipt so network latency can't shorten the server's interval.
-    nextScan = performance.now() + 3000
+    nextScan = performance.now() + RECENT_SCAN_INTERVAL_MS
     if (!mounted.current) return
     lock(false)
     if (r.error || !r.recent) warn('Could not load recent sessions. Wait a few seconds and refresh.')
@@ -82,9 +68,9 @@ export function RecentSessions({ client, workspace, close }: {
       return
     }
     lock(true)
-    const r = await client.request({
-      op: resume ? 'session.resume' : 'thread.get', workspaceId, recentId: item.id, before,
-    })
+    const r = await client.request(
+      recentRequest(resume ? 'session.resume' : 'thread.get', workspaceId, item.id, before),
+    )
     if (!mounted.current) return
     lock(false)
     if (r.error) warn(stale)
