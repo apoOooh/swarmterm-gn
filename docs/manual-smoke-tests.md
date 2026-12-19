@@ -917,6 +917,8 @@ start it again after every change; remove the key at the end:
   limit and exclusion of Ctrl+click-only, clipboard and marked files. Verify bytes
   load only on selection. Preview an image and a playable video. Try a bad
   signature, an oversized file, a changed file and an unsupported codec.
+- Open a large screenshot at **Actual size**. Pan by touch and arrow keys.
+  Choose **Fit image** and verify the whole image returns without a new transfer.
 - Cancel mid-transfer, then repeat with a pane switch, disconnect and
   revocation. Verify loading stops and stale previews never reappear.
 - Enable desktop broadcast, select another workspace, and send from the phone.

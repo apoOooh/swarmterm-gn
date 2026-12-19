@@ -68,6 +68,7 @@
   color: var(--muted);
 }
 .create-fields {
+  scroll-padding-block: 10px;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 18px;

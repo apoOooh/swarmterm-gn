@@ -389,6 +389,19 @@
     padding-inline: 10px;
     gap: 8px;
   }
+  .workspace-head h2 button {
+    padding-inline: 2px;
+    gap: 3px;
+    font-size: 14px;
+    overflow-wrap: anywhere;
+  }
+  .workspace-head h2 svg:first-child {
+    width: 14px;
+  }
+  .workspace-head .pane-count {
+    min-width: 20px;
+    padding-inline: 3px;
+  }
   .pane-arrow,
   .workspace-head h2 svg:nth-child(2) {
     display: none;
