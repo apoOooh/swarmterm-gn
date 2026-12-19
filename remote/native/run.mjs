@@ -14,6 +14,33 @@ function step(name) {
 }
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 const text = (page, value) => page.getByText(value, { exact: true })
+const savedName = 'Private offline workspace'
+const paneName = 'Private offline pane'
+
+async function seedInventory(page, cwd) {
+  step('save a non-starting workspace before enrollment')
+  const saved = await page.evaluate(async ({ cwd, savedName, paneName }) => {
+    const { useSavedWorkspacesStore: store } = await import('/src/store/saved-workspaces-store.ts')
+    const id = crypto.randomUUID()
+    store.getState().save([{
+      id, cwd, name: savedName, updatedAt: Date.now(), worktreeMode: false,
+      layout: { type: 'leaf', cwd, name: paneName, agentId: 'terminal', shellId: 'pwsh' },
+    }])
+    return store.getState().entries.some((w) => w.id === id && !w.autoOpen)
+  }, { cwd, savedName, paneName })
+  assert(saved)
+}
+
+async function checkInventory(mobile, visible) {
+  if (visible) {
+    await mobile.getByRole('heading', { name: new RegExp(savedName) }).waitFor()
+    await text(mobile, paneName).waitFor()
+  } else {
+    assert.equal(await mobile.getByText(savedName).count(), 0)
+    assert.equal(await mobile.getByText(paneName).count(), 0)
+    assert.equal(await mobile.locator('button.row').count(), 0)
+  }
+}
 
 async function openRemote(page) {
   await button(page, 'Settings').dispatchEvent('click')
@@ -27,6 +54,7 @@ async function verifySavedPair(page, mobile, relay) {
   await button(page, 'Resume remote control').waitFor()
   await mobile.getByText(/Connecting to PC/).waitFor()
   await until(() => relay.phoneClosed)
+  await checkInventory(mobile, false)
 
   // Reload before opening a pane. The new renderer has no in-memory key
   // and startRemote must read the real DPAPI-protected device from disk.
@@ -38,6 +66,7 @@ async function verifySavedPair(page, mobile, relay) {
   await text(page, 'Phone connected').waitFor()
   await mobile.getByRole('heading', { name: 'Sessions', exact: true }).waitFor()
   assert(relay.joins > joins)
+  await checkInventory(mobile, true)
   await button(page, 'Close settings').dispatchEvent('click')
 }
 
@@ -79,11 +108,12 @@ async function pairPhone(page, mobile, relay, navigate) {
   })
   const mobileCode = message.match(/^Pairing code · ([0-9a-f]{8})$/)
   assert(mobileCode && mobileCode[1] === desktopCode[1])
-  assert.equal(await mobile.locator('button.row').count(), 0)
+  await checkInventory(mobile, false)
   step('approve phone and wait for authenticated session list')
   await approval.dispatchEvent('click')
   await text(page, 'Phone connected').waitFor()
   await mobile.getByRole('heading', { name: 'Sessions', exact: true }).waitFor()
+  await checkInventory(mobile, true)
 }
 
 async function openFixture(page, cwd, id, bin) {
@@ -138,6 +168,7 @@ async function exercise({ page, mobile, cwd, id, bin, appendTurn }) {
     // Install Playwright's browser WebSocket routing before the renderer boots.
     await page.reload({ waitUntil: 'domcontentloaded' })
     await button(page, 'Settings').waitFor()
+    await seedInventory(page, cwd)
     await pairPhone(page, mobile, relay, navigate)
     await verifySavedPair(page, mobile, relay)
     await openFixture(page, cwd, id, bin)
@@ -187,6 +218,7 @@ async function exercise({ page, mobile, cwd, id, bin, appendTurn }) {
     await until(() => relay.joins > connected)
     await until(() => relay.phoneClosed)
     assert.equal(await mobile.locator('.thread, textarea').count(), 0)
+    await checkInventory(mobile, false)
     assert.equal(await text(page, 'Phone connected').count(), 0)
     assert.equal(await verdict(), 'accepted once')
     step('disable and verify native credential deletion')
