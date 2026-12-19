@@ -439,6 +439,204 @@ mobile('generation change isolates drafts and late send acknowledgements', async
   assert.equal(requests(f, 'prompt.send').length, 1)
 })
 
+async function setupPage(f) {
+  const { page } = f
+  const setup = await f.scanSetup()
+  await button(page, 'Register this PC').waitFor()
+  assert.equal(setup.logins, 1)
+  assert.equal(setup.posts, 0)
+  assert.equal(setup.exposed, false)
+  assert.equal(f.connections, 1) // Only the original PC before the scan.
+  assert.ok(await page.evaluate(() => {
+    const raw = sessionStorage.getItem('setup')
+    if (!raw || !/^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(raw)) return false
+    const [handle, secret] = raw.split('.')
+    return !location.hash && !location.search && !sessionStorage.getItem('pair') &&
+      [handle, secret].every((part) => !document.body.innerText.includes(part) &&
+        !Object.values(localStorage).some((value) => value.includes(part)))
+  }))
+  return setup
+}
+
+async function noInvitation(page) {
+  assert.ok(await page.evaluate(() => !location.hash &&
+    ['setup', 'enroll', 'pair', 'invitationExpires'].every((name) => sessionStorage.getItem(name) === null)))
+}
+
+async function requestApproval(f) {
+  const { page } = f
+  const setup = await setupPage(f)
+  await button(page, 'Register this PC').tap()
+  await page.getByRole('heading', { name: 'Waiting for your PC' }).waitFor()
+  assert.ok(await setup.offline, 'The remembered PC should still be online')
+  assert.equal(f.connections, 1)
+  assert.equal(setup.posts, 1)
+  await setup.online()
+  const { number, approve } = await setup.approval.promise
+  const notice = page.getByRole('status').filter({ hasText: /Pairing code/ })
+  await notice.waitFor()
+  assert.ok((await notice.innerText()).includes(number), 'Pairing number must match the new PC')
+  assert.equal(f.connections, 2)
+  assert.equal(await setup.selected(), false)
+  assert.equal(await page.getByRole('heading', { name: 'Workspaces' }).count(), 0)
+  assert.equal(await page.locator('button.row').count(), 0)
+  assert.equal(setup.requests.length, 0)
+  return { setup, approve }
+}
+
+mobile('one scan survives sign-in and pairs only the registered PC after its approval', async (f) => {
+  const { page } = f
+  const { setup, approve } = await requestApproval(f)
+  await approve()
+  const workspace = page.getByRole('heading', { name: 'Scanned PC workspace' })
+  await workspace.waitFor()
+  await noInvitation(page)
+  assert.ok(await setup.selected())
+  // Reload makes the browser retrieve the rotated key from IndexedDB.
+  await page.reload()
+  await workspace.waitFor()
+  assert.equal(f.connections, 3)
+  assert.equal(setup.logins, 1)
+  assert.equal(setup.posts, 1)
+  assert.equal(setup.exposed, false)
+  assert.deepEqual(setup.requests.map((q) => q.op), ['watch', 'watch'])
+})
+
+mobile('desktop rejection consumes the setup invitation without exposing workspace data', async (f) => {
+  const { setup } = await requestApproval(f)
+  f.disconnect()
+  await f.page.getByRole('alert').filter({ hasText: /Pairing stopped/ }).waitFor()
+  await noInvitation(f.page)
+  assert.equal(await setup.selected(), false)
+  assert.equal(setup.requests.length, 0)
+  assert.equal(f.connections, 2)
+})
+
+async function checkInterruptedSetup(f, setup, connections) {
+  const { page } = f
+  await noInvitation(page)
+  // The recovery message must not itself consume the protection against a second reload.
+  for (let reload = 0; reload < 2; reload++) {
+    await page.reload()
+    await page.getByRole('alert').filter({ hasText: /Setup interrupted/ }).waitFor()
+    await button(page, 'Connect').first().waitFor()
+    await noInvitation(page)
+    assert.equal(await button(page, 'Register this PC').count(), 0)
+    assert.equal(await setup.selected(), false)
+    assert.equal(f.connections, connections)
+    assert.equal(setup.posts, 1)
+    assert.equal(setup.requests.length, 0)
+    assert.equal(setup.exposed, false)
+  }
+}
+
+mobile('reloading during registration cannot auto-connect the previously remembered PC', async (f) => {
+  const { page } = f
+  const setup = await setupPage(f)
+  await page.evaluate(() => {
+    const fetch = window.fetch
+    window.fetch = async (...args) => {
+      const response = await fetch(...args)
+      // The gateway committed the POST, but the client has not seen its answer.
+      if (args[0] === '/api/enroll' && response.ok) {
+        window.registrationPaused = true
+        return new Promise(() => {})
+      }
+      return response
+    }
+  })
+  await button(page, 'Register this PC').tap()
+  await page.waitForFunction(() => window.registrationPaused)
+  await checkInterruptedSetup(f, setup, 1)
+  // Explicitly choosing the original online PC restores normal autoconnect.
+  await button(page.locator('.device').filter({ hasText: 'Online' }), 'Connect').click()
+  await page.getByText('Remote access', { exact: true }).waitFor()
+  await page.reload()
+  await page.getByText('Remote access', { exact: true }).waitFor()
+  assert.equal(f.connections, 3)
+  assert.equal(setup.posts, 1)
+})
+
+mobile('reloading while saving an approved key never replays the QR or falls back to another PC', async (f) => {
+  const { page } = f
+  const { setup, approve } = await requestApproval(f)
+  await page.evaluate(() => {
+    // Hold the opening transaction before the replacement key can be written.
+    IDBFactory.prototype.open = () => {
+      window.keySavePaused = true
+      return new EventTarget()
+    }
+  })
+  await approve()
+  await page.waitForFunction(() => window.keySavePaused)
+  await checkInterruptedSetup(f, setup, 2)
+})
+
+mobile('cancelling an in-flight registration ignores a late successful reply', async (f) => {
+  const { page } = f
+  const setup = await setupPage(f)
+  const gate = Promise.withResolvers()
+  await page.route('**/api/enroll', async (route) => {
+    await gate.promise
+    await route.fallback()
+  })
+  const reply = page.waitForResponse('**/api/enroll')
+  try {
+    await button(page, 'Register this PC').click()
+    await disabled(page, 'Register this PC')
+    await button(page, 'Cancel').click()
+    await noInvitation(page)
+  } finally {
+    gate.resolve()
+  }
+  assert.equal((await reply).status(), 200)
+  await setup.online()
+  // Wait for a full device poll after registration; the original row alone
+  // can already be visible before a stale callback would try to pair.
+  await page.getByText('Online', { exact: true }).nth(1).waitFor()
+  await noInvitation(page)
+  assert.equal(setup.posts, 1)
+  assert.equal(f.connections, 1)
+  assert.equal(await setup.selected(), false)
+})
+
+mobile('expired setup offers a fresh scan without registration or fallback', async (f) => {
+  await f.page.clock.install()
+  const setup = await setupPage(f)
+  await f.page.clock.fastForward(181000)
+  await f.page.getByRole('alert').filter({ hasText: /expired or invalid/ }).waitFor()
+  await noInvitation(f.page)
+  assert.equal(setup.posts, 0)
+  assert.equal(f.connections, 1)
+})
+
+mobile('a malformed scan in the same tab cannot reuse the previous setup credentials', async (f) => {
+  const setup = await setupPage(f)
+  await f.page.evaluate(() => { location.hash = 'setup=invalid' })
+  await f.page.getByRole('alert').filter({ hasText: /expired or invalid/ }).waitFor()
+  await noInvitation(f.page)
+  assert.equal(await button(f.page, 'Register this PC').count(), 0)
+  assert.equal(setup.posts, 0)
+  assert.equal(f.connections, 1)
+})
+
+mobile('a refused setup secret cannot start sign-in or expose the original link', async (f) => {
+  await f.page.addInitScript(() => {
+    const set = Storage.prototype.setItem
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'setup') throw new DOMException('Denied')
+      return set.call(this, key, value)
+    }
+  })
+  const setup = await f.scanSetup()
+  await f.page.getByText(/Enable site storage/).waitFor()
+  await noInvitation(f.page)
+  assert.equal(setup.logins, 0)
+  assert.equal(setup.posts, 0)
+  assert.equal(setup.exposed, false)
+  assert.equal(f.connections, 1)
+})
+
 mobile('cancelling failed pairing preserves the previously saved key', async (f) => {
   const { page } = f
   await page.goto('about:blank')
