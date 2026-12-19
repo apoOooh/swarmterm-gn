@@ -20,7 +20,7 @@ export async function localRelay() {
   await once(api, 'listening')
   const host = '127.0.0.1:' + api.address().port
   const sockets = new Set()
-  let enrollment, phone, joins = 0
+  let enrollment, phone, joins = 0, largeFrames = 0
 
   function bridge(front, desktop) {
     const path = desktop ? '/ws/desktop' : '/ws/browser'
@@ -49,6 +49,8 @@ export async function localRelay() {
       void front.close().catch(() => {})
     })
     back.on('message', (data) => {
+      // Count only ciphertext sizes. All non-media fixtures are tiny.
+      if (!desktop && data.length > 64 * 1024) largeFrames++
       if (!desktop && JSON.parse(data.toString()).kind === 'joined') joins++
       front.send(data.toString())
     })
@@ -56,6 +58,7 @@ export async function localRelay() {
   return {
     get enrollment() { return enrollment },
     get phoneClosed() { return phone?.readyState === WebSocket.CLOSED },
+    get largeFrames() { return largeFrames },
     get joins() { return joins },
     disconnect() { phone.terminate() },
     desktop(page) { return page.routeWebSocket('**/*', (front) => bridge(front, true)) },
