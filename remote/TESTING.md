@@ -4,6 +4,17 @@ Run from the repository root with Node 24. Install the root dependencies with
 `npm ci` and gateway dependencies with `npm ci --prefix remote/gateway`. In the
 shared Windows workspace, run each build or test through the heavy queue.
 
+## Continuous integration
+
+The frontend job runs the desktop remote tests with root `npm test`. It also
+installs the gateway from its own lockfile with scripts disabled, verifies
+package signatures, builds the phone UI and runs `npm --prefix remote/gateway test`.
+That package runs Node's auth, relay and Chromium phone tests. The supply-chain
+job audits both production dependency trees at high severity and above.
+
+The Windows job includes Rust unit tests. Coverage reports, Firefox and WebKit
+smoke runs and the isolated Windows app and terminal host checks below are local.
+
 ## Unit coverage
 
 | Command | Scope |
