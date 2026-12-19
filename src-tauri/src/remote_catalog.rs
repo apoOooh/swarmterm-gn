@@ -105,6 +105,12 @@ fn open_plain(path: &Path, directory: bool) -> Option<File> {
 }
 
 fn guard(path: &Path) -> Option<Vec<File>> {
+    guard_existing(path)?
+}
+
+// A missing directory is normal before the first session. Check each
+// ancestor before probing its child so a junction cannot redirect the probe.
+fn guard_existing(path: &Path) -> Option<Option<Vec<File>>> {
     use std::path::Component;
     if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
         return None;
@@ -117,7 +123,15 @@ fn guard(path: &Path) -> Option<Vec<File>> {
     if ancestors.len() == 128 {
         return None;
     }
-    ancestors.into_iter().rev().map(|p| open_plain(p, true)).collect()
+    let mut handles = Vec::new();
+    for dir in ancestors.into_iter().rev() {
+        match fs::symlink_metadata(dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(None),
+            Err(_) => return None,
+            Ok(_) => handles.push(open_plain(dir, true)?),
+        }
+    }
+    Some(Some(handles))
 }
 
 type Candidates = HashMap<String, Option<(u64, PathBuf)>>;
@@ -163,11 +177,17 @@ fn scan(root: &Path, folder: &str, codex: bool, wanted: Option<&str>) -> Option<
         return None;
     }
     let _workspace = guard(Path::new(folder))?;
-    let _profile = guard(root)?;
     let dir = if codex {
         root.to_owned()
     } else {
         root.join(sessions::claude::encode_project_dir(folder))
+    };
+    let Some(_profile) = guard_existing(&dir)? else {
+        return Some(if wanted.is_some() {
+            Response::Preview(thread::Thread::default())
+        } else {
+            Response::List(Vec::new())
+        });
     };
     let mut paths = Candidates::new();
     walk(&dir, if codex { 3 } else { 0 }, &mut 8192, &mut paths)?;
@@ -202,8 +222,42 @@ fn scan(root: &Path, folder: &str, codex: bool, wanted: Option<&str>) -> Option<
     })
 }
 
-fn same_folder(value: &serde_json::Value, folder: &str) -> bool {
-    value.as_str().is_some_and(|s| Path::new(s) == Path::new(folder))
+#[cfg(windows)]
+fn directory_id(path: &Path) -> Option<(u32, u32, u32)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let handles = guard(path)?;
+    let handle = handles.last()?.as_raw_handle();
+    let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    // SAFETY: handles keeps the directory open and success initializes info.
+    let info = unsafe {
+        if GetFileInformationByHandle(handle, info.as_mut_ptr()) == 0 {
+            return None;
+        }
+        info.assume_init()
+    };
+    Some((info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
+}
+
+fn same_folder(value: &serde_json::Value, folder: &str, alias: &mut Option<String>) -> bool {
+    let Some(s) = value.as_str() else { return false };
+    if Path::new(s) == Path::new(folder) || alias.as_deref() == Some(s) {
+        return true;
+    }
+    // Case-sensitive directories can coexist on Windows. Accept at most one
+    // spelling variation per transcript, after comparing actual directory IDs.
+    #[cfg(windows)]
+    if alias.is_none() && s.replace('/', "\\").eq_ignore_ascii_case(&folder.replace('/', "\\")) {
+        if let Some(id) = directory_id(Path::new(folder)) {
+            if directory_id(Path::new(s)) == Some(id) {
+                *alias = Some(s.to_owned());
+                return true;
+            }
+        }
+    }
+    false
 }
 
 // Verify and render the same open file. Full validation deliberately excludes
@@ -225,6 +279,7 @@ fn verify(
     *budget = budget.checked_sub(len)?;
     let mut reader = BufReader::new((&file).take(len));
     let mut line = String::new();
+    let mut alias = None;
     let mut title = None;
     let mut result = thread::Thread::default();
     for index in 0..100_000 {
@@ -242,6 +297,10 @@ fn verify(
             return None;
         }
         let v: serde_json::Value = serde_json::from_str(&line).ok()?;
+        // Both parsers clone the timestamp per block before message trimming.
+        if v["timestamp"].as_str().is_some_and(|s| s.len() > 128) {
+            return None;
+        }
         let kind = v["type"].as_str()?;
         let start = result.messages.len();
         if codex {
@@ -249,22 +308,22 @@ fn verify(
             if index == 0 {
                 if kind != "session_meta"
                     || p["id"] != id
-                    || !same_folder(&p["cwd"], folder)
+                    || !same_folder(&p["cwd"], folder, &mut alias)
                     || !matches!(p["source"].as_str(), Some("cli" | "vscode"))
                 {
                     return None;
                 }
             } else if kind == "session_meta"
-                || p.get("cwd").is_some_and(|cwd| !same_folder(cwd, folder))
+                || p.get("cwd").is_some_and(|cwd| !same_folder(cwd, folder, &mut alias))
             {
                 return None;
             }
             thread::parse_codex_line(&line, &mut result.messages);
         } else {
             if v.get("sessionId").is_some_and(|s| s != id)
-                || v.get("cwd").is_some_and(|cwd| !same_folder(cwd, folder))
+                || v.get("cwd").is_some_and(|cwd| !same_folder(cwd, folder, &mut alias))
                 || (matches!(kind, "user" | "assistant")
-                    && (v["sessionId"] != id || !same_folder(&v["cwd"], folder)
+                    && (v["sessionId"] != id || !same_folder(&v["cwd"], folder, &mut alias)
                         || v["isSidechain"] == true))
             {
                 return None;
@@ -373,6 +432,47 @@ mod tests {
         }
         assert!(guard(&store).is_some());
         assert!(guard(&link).is_none());
+    }
+
+    #[test]
+    fn remote_catalog_missing_stores_are_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().to_str().unwrap();
+        let root = tmp.path().join("missing");
+        for (dir, codex) in [(root.as_path(), true), (root.as_path(), false), (tmp.path(), false)] {
+            assert!(matches!(scan(dir, folder, codex, None), Some(Response::List(rows)) if rows.is_empty()));
+            assert!(matches!(scan(dir, folder, codex, Some(ID)), Some(Response::Preview(t)) if !t.found));
+        }
+    }
+
+    #[test]
+    fn remote_catalog_caps_timestamp_before_block_expansion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().to_str().unwrap();
+        let dir = tmp.path().join(sessions::claude::encode_project_dir(folder));
+        fs::create_dir(&dir).unwrap();
+        let blocks = vec![json!({"type":"text","text":"Hello"}); 1600];
+        let message = json!({"type":"user","sessionId":ID,"cwd":folder,
+            "timestamp":"x".repeat(4096),"message":{"content":blocks}});
+        fs::write(dir.join(format!("{ID}.jsonl")), message.to_string()).unwrap();
+        assert!(!found(tmp.path(), folder, false));
+    }
+
+    #[test]
+    fn remote_catalog_case_alias_requires_same_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let first = tmp.path().join("repo");
+        let second = tmp.path().join("REPO");
+        fs::create_dir(&first).unwrap();
+        let distinct = match fs::create_dir(&second) {
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+            Err(e) => panic!("{e}"),
+        };
+        assert_eq!(
+            same_folder(&json!(second), first.to_str().unwrap(), &mut None),
+            cfg!(windows) && !distinct
+        );
     }
 
     #[test]
