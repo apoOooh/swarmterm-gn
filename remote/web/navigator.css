@@ -97,14 +97,23 @@
   align-items: center;
 }
 .workspace-heading {
-  justify-content: space-between;
+  gap: 6px;
   margin-bottom: 14px;
 }
 .workspace-heading h1 {
   margin: 0;
   font-weight: 680;
 }
+.workspace-heading button {
+  flex: 0 0 44px;
+  margin-block: -6px;
+  padding: 0;
+  color: var(--muted);
+  background: transparent;
+}
 .workspace-heading > span {
+  margin-left: auto;
+  white-space: nowrap;
   color: var(--muted);
   font-size: 14px;
   font-variant-numeric: tabular-nums;
