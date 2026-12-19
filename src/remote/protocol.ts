@@ -23,6 +23,7 @@ export type Request = {
     | 'pane.get'
     | 'session.get'
   workspaceId?: string
+  recentId?: string
   paneId?: string
   generation?: string
   action?: string
@@ -47,6 +48,7 @@ export type Response = {
   id: string
   error?: string
   workspaces?: Workspace[]
+  recent?: Array<{ id: string; name: string; agent: string; updatedAtMs: number }>
   page?: Page
   output?: string
   event?: string

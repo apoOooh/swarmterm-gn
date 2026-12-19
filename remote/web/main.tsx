@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Client, post, pairing, forget, pendingPair, cancelPair } from './client'
 import { valid } from '../../src/remote/channel'
 import { supported, type Workspace, type Request, type Page, type Response } from '../../src/remote/protocol'
+import { Messages, RecentSessions } from './recent'
 import './style.css'
 
 type Device = { id: string; online: boolean; seen: number }
@@ -180,13 +181,18 @@ function findPane(rows: Workspace[], target?: string) {
   return { w, p: w?.panes.find((x) => w.id + '/' + x.id === target) }
 }
 
-type Draft = { text: string; status: 'draft' | 'pending' | 'unknown' | 'sent' }
+function scope(w: Workspace) {
+  return JSON.stringify([w.id, w.name, w.saved, w.panes.map((p) => [p.id, p.agent, p.generation])])
+}
+
+type Draft = { origin?: string; text: string; status: 'draft' | 'pending' | 'unknown' | 'sent' }
 const emptyDraft: Draft = { text: '', status: 'draft' }
 
 function Session({ pc, leave }: { pc: string; leave: (message: string) => void }) {
   const ref = useRef<Client | null>(null)
   const [ready, setReady] = useState(false)
   const [rows, setRows] = useState<Workspace[]>([])
+  const [recent, browse] = useState<Workspace | 'expired'>()
   const [target, pick] = useState<string>()
   const [live, setLive] = useState(false)
   const [filter, search] = useState('')
@@ -264,6 +270,23 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
           }
           if (r.workspaces) {
             const rows = r.workspaces
+            browse((workspace) => {
+              if (!workspace || workspace === 'expired') return workspace
+              const updated = rows.find((x) => x.id === workspace.id)
+              return updated && scope(updated) === scope(workspace) ? workspace : 'expired'
+            })
+            updateMessages((m) => {
+              if (!m.previous.some((d) => d.origin)) return m
+              const valid = new Set(rows.flatMap((x) => x.panes.map((p) =>
+                JSON.stringify([x.id + '/' + p.id, p.generation]),
+              )))
+              return {
+                ...m,
+                previous: m.previous.map((d) =>
+                  d.origin && !valid.has(d.origin) ? { ...d, origin: undefined } : d,
+                ),
+              }
+            })
             choose((choice) => {
               if (choice?.op !== 'session.create') return choice
               const { p } = findPane(rows, choice.workspaceId + '/' + choice.paneId)
@@ -279,7 +302,7 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
               display('')
               setContentError('')
               updateMessages((m) =>
-                m.active.text ? { previous: [m.active, ...m.previous], active: emptyDraft } : m,
+                m.active.text ? { previous: [{ ...m.active, origin: undefined }, ...m.previous], active: emptyDraft } : m,
               )
               if (!p) {
                 current.current = undefined
@@ -299,6 +322,7 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
           if (stopped) return
           revision.current++
           latest()
+          browse((workspace) => workspace ? 'expired' : undefined)
           setReady(false)
           setContentError('')
           choose(undefined)
@@ -342,9 +366,18 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
   function navigate(value?: string, output = false) {
     if (value === target && (live === output || !p?.history)) return
     if (value !== target) {
-      if (draft && !confirm('Discard the unsent draft?')) return
-      type('')
+      const origin = JSON.stringify([target, identity.current])
+      const destination = JSON.stringify([value, findPane(rows, value).p?.generation])
+      updateMessages(({ active, previous }) => {
+        const parked = previous.find((d) => d.origin === destination)
+        const rest = previous.filter((d) => d !== parked)
+        return {
+          active: parked ?? emptyDraft,
+          previous: active.text ? [{ ...active, origin }, ...rest] : rest,
+        }
+      })
     }
+    browse(undefined)
     choose(undefined)
     revision.current++
     show(undefined)
@@ -401,10 +434,24 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
     if (op === 'session.create' && !p?.generation) return
     choose({ op, workspaceId, paneId, generation: p?.generation })
   }
+  if (recent && recent !== 'expired' && ready && ref.current) {
+    return (
+      <RecentSessions
+        client={ref.current}
+        workspace={recent}
+        close={(message) => {
+          browse(undefined)
+          notify(message ?? '')
+        }}
+      />
+    )
+  }
+  const recovered = messages.previous.filter((d) => !d.origin)
   return (
     <section>
       <header>
         <button
+          disabled={messages.active.status === 'pending'}
           onClick={() => {
             if (target) navigate()
             else if (!messages.previous.length || confirm('Discard previous messages and leave this PC?')) leave('')
@@ -442,10 +489,10 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
           <button aria-label="Dismiss notice" onClick={() => notify('')}>×</button>
         </div>
       )}
-      {messages.previous.length > 0 && (
+      {recovered.length > 0 && (
         <div className="previous">
-          {messages.previous.map((m, i) => (
-            <details key={messages.previous.length - i}>
+          {recovered.map((m, i) => (
+            <details key={recovered.length - i}>
               <summary>
                 {m.status === 'draft' ? 'Previous draft' :
                   m.status === 'sent' ? 'Sent to previous session' : 'Delivery unconfirmed'}
@@ -498,6 +545,9 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
         <article>
           <small>PC · {pc.slice(0, 8)}</small>
           <h1>Sessions</h1>
+          {recent === 'expired' && (
+            <p role="alert">Connection or workspace changed. Check open sessions before reopening Recent sessions.</p>
+          )}
           <input
             type="search"
             aria-label="Search workspaces and sessions"
@@ -524,11 +574,28 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
                   <button className="row" key={a.id} onClick={() => navigate(x.id + '/' + a.id)}>
                     <span>
                       <span>{a.name}</span>
-                      <small>{a.agent}</small>
+                      <small>
+                        {a.agent}
+                        {messages.previous.some((d) => d.origin === JSON.stringify([x.id + '/' + a.id, a.generation]))
+                          ? ' · Draft' : ''}
+                      </small>
                     </span>
                     <small data-state={a.status}>{a.status}</small>
                   </button>
                 ))}
+                {!x.saved && (
+                  <button
+                    disabled={busy}
+                    aria-label={'Recent sessions for ' + x.name}
+                    onClick={() => {
+                      choose(undefined)
+                      notify('')
+                      browse(rows.find((w) => w.id === x.id))
+                    }}
+                  >
+                    Recent sessions
+                  </button>
+                )}
                 <details>
                   <summary>Workspace actions</summary>
                   {x.saved ? (
@@ -621,23 +688,10 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
                 {page && !page.found && <p>History unavailable. Check live output.</p>}
                 {page?.found && !page.messages.length && <p>No messages yet.</p>}
                 {!page && <p>Reading conversation…</p>}
-                {[
-                  ...new Map(
-                    [...(older?.messages ?? []), ...(page?.messages ?? [])].map((m) => [m.key, m]),
-                  ).values(),
-                ].map((m) =>
-                  m.role === 'tool' ? (
-                    <details key={m.key}>
-                      <summary>Tool activity</summary>
-                      <pre>{m.text}</pre>
-                    </details>
-                  ) : (
-                    <div className={m.role} key={m.key}>
-                      <small>{m.role === 'user' ? 'You' : p.agent}</small>
-                      <div>{m.text}</div>
-                    </div>
-                  ),
-                )}
+                <Messages
+                  agent={p.agent}
+                  messages={[...(older?.messages ?? []), ...(page?.messages ?? [])]}
+                />
               </>
             )}
           </div>
