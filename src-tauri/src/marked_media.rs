@@ -23,9 +23,10 @@ pub const MAX_FILES: usize = 50;
 pub const MAX_BYTES: u64 = 300 * 1024 * 1024;
 const PREFIX: &str = "mark-";
 const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+pub(crate) const STORE_DIR: &str = "swarmterm-marked";
 
 fn parent_dir() -> PathBuf {
-    std::env::temp_dir().join("swarmterm-marked")
+    std::env::temp_dir().join(STORE_DIR)
 }
 
 fn instance_dir() -> PathBuf {

@@ -161,6 +161,22 @@ pub struct DetectedMedia {
 /// Upper bound of the session's unrooted allow-list (user-opened and clipboard media).
 pub const MAX_UNROOTED_MEDIA: usize = 2000;
 
+#[derive(PartialEq)]
+enum MediaGrant {
+    Gallery,
+    LocalOnly,
+}
+
+/// Other instances may have a different temp directory or PID, or may have
+/// crashed before cleanup. Reserve the exact store directory components
+/// wherever they occur, including on a path reached through an alias.
+fn private_media_store(path: &Path) -> bool {
+    path.iter().any(|name| {
+        name.eq_ignore_ascii_case(crate::clipboard_media::STORE_DIR)
+            || name.eq_ignore_ascii_case(crate::marked_media::STORE_DIR)
+    })
+}
+
 pub struct FileService {
     contexts: Mutex<HashMap<String, PathBuf>>,
     operation: Mutex<()>,
@@ -172,7 +188,7 @@ pub struct FileService {
     /// Canonical media files outside every context root that the user opened
     /// (or copied to the clipboard). The unrooted protocol route serves ONLY these, so the
     /// webview can never name an arbitrary file on disk.
-    unrooted_media: Mutex<std::collections::HashSet<PathBuf>>,
+    unrooted_media: Mutex<HashMap<PathBuf, MediaGrant>>,
 }
 
 impl FileService {
@@ -183,7 +199,7 @@ impl FileService {
             watchers: Mutex::new(HashMap::new()),
             history_dir,
             drafts: Mutex::new(HashMap::new()),
-            unrooted_media: Mutex::new(std::collections::HashSet::new()),
+            unrooted_media: Mutex::new(HashMap::new()),
         }
     }
 
@@ -240,34 +256,50 @@ impl FileService {
             .collect()
     }
 
-    /// A user action (opening a detected item, Ctrl+click on a printed path)
-    /// allow-lists one media file. Absolute paths only: the renderer passes
-    /// the canonical path `check_detected_media` or the link resolver returned.
+    /// The gallery registers a detected thumbnail or a Ctrl+clicked path.
+    /// The renderer passes the canonical path the detector or link resolver returned.
     pub fn register_user_media(&self, raw: &str) -> Result<PathBuf, String> {
         if !Path::new(raw.trim()).is_absolute() {
             return Err("path must be absolute".into());
         }
-        self.register_capped_media(raw, Path::new(""))
+        self.register_capped_media(raw, Path::new(""), MediaGrant::Gallery)
+            .map(|(path, _)| path)
             .ok_or_else(|| "not an existing image/video, or too many opened this session".into())
     }
 
-    /// Validate (see `media::resolve_media`) and allow-list one media file for
-    /// the unrooted route; the allow-list stops growing at `MAX_UNROOTED_MEDIA`.
-    /// Callers are user-originated only (clipboard, `register_user_media`).
-    pub fn register_capped_media(&self, raw: &str, cwd: &Path) -> Option<PathBuf> {
-        self.register_media_tracked(raw, cwd).map(|(path, _)| path)
+    /// Clipboard and annotation stores withdraw only the paths they added.
+    pub fn register_media_tracked(&self, raw: &str, cwd: &Path) -> Option<(PathBuf, bool)> {
+        self.register_capped_media(raw, cwd, MediaGrant::LocalOnly)
     }
 
-    /// As `register_capped_media`, plus whether this call added the path (so
-    /// a caller withdrawing "its" paths never drops one opened elsewhere).
-    pub fn register_media_tracked(&self, raw: &str, cwd: &Path) -> Option<(PathBuf, bool)> {
+    fn register_capped_media(
+        &self,
+        raw: &str,
+        cwd: &Path,
+        grant: MediaGrant,
+    ) -> Option<(PathBuf, bool)> {
         let path = media::resolve_media(raw, cwd).ok()?;
+        // Check the canonical result as well as the supplied spelling. The
+        // first registration may itself be an automatic gallery thumbnail.
+        let private = private_media_store(&path) || private_media_store(Path::new(raw));
         let mut set = self.unrooted_media.lock().ok()?;
-        if !set.contains(&path) && set.len() >= MAX_UNROOTED_MEDIA {
+        if let Some(existing) = set.get_mut(&path) {
+            // Never promote a clipboard grant on a duplicate gallery open.
+            if private {
+                *existing = MediaGrant::LocalOnly;
+            }
+            return Some((path, false));
+        }
+        if set.len() >= MAX_UNROOTED_MEDIA {
             return None;
         }
-        let added = set.insert(path.clone());
-        Some((path, added))
+        let grant = if private {
+            MediaGrant::LocalOnly
+        } else {
+            grant
+        };
+        set.insert(path.clone(), grant);
+        Some((path, true))
     }
 
     /// Drop paths from the unrooted allow-list (clipboard images switched off).
@@ -287,8 +319,13 @@ impl FileService {
     pub(crate) fn unrooted_registered(&self, path: &Path) -> bool {
         self.unrooted_media
             .lock()
-            .map(|set| set.contains(path))
-            .unwrap_or(false)
+            .is_ok_and(|set| set.contains_key(path))
+    }
+
+    fn gallery_registered(&self, path: &Path) -> bool {
+        self.unrooted_media
+            .lock()
+            .is_ok_and(|set| set.get(path) == Some(&MediaGrant::Gallery))
     }
 
     pub fn open(&self, cwd: &Path) -> Result<FileContext, String> {
