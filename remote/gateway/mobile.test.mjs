@@ -11,7 +11,7 @@ import { channel, importSecret } from '../../src/remote/channel.ts'
 
 test(
   'phone pairs, reads chat, sends to the selected generation, reconnects and reads live output',
-  { timeout: 35000 },
+  { timeout: 45000 },
   async (t) => {
     const user = { owner: 'test', expires: Date.now() + 60000 }
     const origin = 'https://swarmterm.rudelbruder.de'
@@ -43,6 +43,8 @@ test(
       queue = Promise.resolve(),
       paired
     const writes = []
+    let browserSocket, holdInventory, rejectPair = false
+    let generation = 'g2'
     pc.on('message', (raw) => {
       queue = queue.then(async () => {
         const msg = JSON.parse(raw.toString())
@@ -67,6 +69,7 @@ test(
           return send({ id })
         }
         if (q.op === 'watch') {
+          if (q.paneId === 'other') await holdInventory
           await send({
             id: 'inventory',
             workspaces: [
@@ -74,6 +77,7 @@ test(
                 id: 'w',
                 name: 'SwarmTerm GN',
                 panes: [
+                  { id: 'other', name: 'Other pane', agent: 'codex', status: 'idle', generation },
                   {
                     id: 'p',
                     name: 'Remote access',
@@ -89,8 +93,10 @@ test(
           if (q.paneId)
             await send({
               id: 'content',
-              target: 'w/p',
-              ...(q.text === 'live'
+              target: 'w/' + q.paneId,
+              ...(generation === 'g3' && q.paneId === 'other'
+                ? { error: 'Cannot read conversation' }
+                : q.text === 'live'
                 ? { output: '12 passed' }
                 : {
                     page: {
@@ -102,7 +108,10 @@ test(
                     },
                   }),
             })
-        } else if (q.op === 'prompt.send') writes.push(q)
+        } else if (q.op === 'prompt.send') {
+          writes.push(q)
+          if (writes.length === 2) return browserSocket.close()
+        }
         await send({ id: q.id })
       })
     })
@@ -120,8 +129,14 @@ test(
     page.setDefaultTimeout(5000)
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
-    await page.route(origin + '/**', async (route) => {
+    let expired = false
+    await page.context().route(origin + '/**', async (route) => {
       const path = new URL(route.request().url()).pathname
+      if (path === '/auth/login') {
+        expired = false
+        return route.fulfill({ contentType: 'text/html', body: '<script>location.replace("/")</script>' })
+      }
+      if (path === '/api/devices' && expired) return route.fulfill({ status: 401 })
       if (path === '/api/devices')
         return route.fulfill({ response: await route.fetch({ url: 'http://' + host + path }) })
       const file = path === '/' ? '/index.html' : path
@@ -136,7 +151,9 @@ test(
       })
     })
     await page.routeWebSocket('wss://swarmterm.rudelbruder.de/ws/browser', async (front) => {
+      if (rejectPair) return front.close()
       const back = new WebSocket('ws://' + host + '/ws/browser', { origin })
+      browserSocket = back
       const queue = []
       front.onMessage((data) => (back.readyState === 1 ? back.send(data) : queue.push(data)))
       back.on('open', () => queue.forEach((x) => back.send(x)))
@@ -154,11 +171,50 @@ test(
     assert.equal(writes.length, 1)
     assert.equal(writes[0].generation, 'g1')
     assert.equal(writes[0].text, 'Review again')
-    await page.reload()
+    await page.locator('textarea').fill('Unconfirmed')
+    await page.getByText('Send', { exact: true }).click()
+    await page.getByText(/Connecting to PC/).waitFor()
+    assert.equal(await page.getByLabel('Unsent draft').inputValue(), 'Unconfirmed')
+    await page.getByText('All tests passed.').waitFor({ timeout: 10000 })
+    assert.equal(await page.locator('textarea').inputValue(), 'Unconfirmed')
+    assert.equal(writes.length, 2)
+    expired = true
+    browserSocket.close()
+    await page.getByText(/Session expired/).waitFor({ timeout: 10000 })
+    const popup = page.context().waitForEvent('page', { timeout: 5000 })
+    await page.getByText('Sign in again', { exact: true }).click()
+    const auth = await popup
+    await auth.getByText(/Return to your original tab/).waitFor({ timeout: 5000 })
+    await auth.close()
+    await page.getByText('All tests passed.').waitFor({ timeout: 10000 })
+    assert.equal(await page.locator('textarea').inputValue(), 'Unconfirmed')
+    assert.equal(writes.length, 2)
+    await page.locator('textarea').fill('')
+    await page.getByText('‹ Sessions').click()
+    let release
+    holdInventory = new Promise((resolve) => { release = resolve })
+    await page.getByText('Other pane').click()
+    await page.locator('textarea').fill('New pane draft')
+    release()
+    await page.getByText('12 passed').waitFor()
+    assert.equal(await page.locator('textarea').inputValue(), 'New pane draft')
+    generation = 'g3'
+    browserSocket.close()
+    await page.getByText(/Connecting to PC/).waitFor()
+    await page.getByText('Cannot read conversation').waitFor({ timeout: 10000 })
+    assert.equal(await page.locator('textarea').inputValue(), '')
+    await page.goto('about:blank')
+    rejectPair = true
+    await page.goto(origin + '/#pair=' + id + '.' + random())
+    await page.getByText(/Disconnected/).waitFor()
+    await page.getByText('Cancel pairing').click()
+    assert.equal(await page.evaluate(() => sessionStorage.hasOwnProperty('pair')), false)
+    rejectPair = false
+    await page.getByText('Connect', { exact: true }).click()
     await page.getByText('Remote access', { exact: true }).click()
     await page.getByText('Live output', { exact: true }).click()
     await page.getByText('12 passed').waitFor()
-    assert.equal(writes.length, 1)
+    assert.equal(writes.length, 2)
     assert.deepEqual(errors, [])
   },
 )
