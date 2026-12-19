@@ -1,10 +1,14 @@
 import test, { after, before } from 'node:test'
 import assert from 'node:assert/strict'
-import { chromium } from '@playwright/test'
+import { chromium, firefox, webkit } from '@playwright/test'
 import { phone, inventory, history } from './mobile-fixture.mjs'
 
+const engine = process.env.REMOTE_BROWSER ?? 'chromium'
+const browserType = [chromium, firefox, webkit].find((type) => type.name() === engine)
+if (!browserType) throw new Error('REMOTE_BROWSER must be chromium, firefox or webkit')
+
 let browser
-before(async () => { browser = await chromium.launch() })
+before(async () => { browser = await browserType.launch() })
 after(async () => { await browser?.close() })
 
 function mobile(name, run, options) {
@@ -34,7 +38,7 @@ mobile('phone pairs, reads chat, sends to the selected generation, reconnects an
   await chat(page)
   if (process.env.REMOTE_SCREEN) await page.screenshot({ path: process.env.REMOTE_SCREEN })
   await page.getByLabel('Message codex').fill('Review again')
-  await button(page, 'Send').click()
+  await button(page, 'Send').tap()
   await page.waitForFunction(() => document.querySelector('textarea')?.value === '')
   f.disconnect()
   await page.getByText(/Connecting to PC/).waitFor()

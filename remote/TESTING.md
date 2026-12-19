@@ -29,13 +29,28 @@ The final `remote` filters test names. Inspect the individual file rows for
 
 ## Integration checks
 
-Install Playwright Chromium with `npx playwright install chromium`. Build the
-mobile app before running its browser smoke test.
+Build the mobile app once. The browser suite defaults to Chromium when
+`REMOTE_BROWSER` is unset. Install only the engines you intend to run.
 
 ```powershell
+npx playwright install chromium firefox webkit
 npm run remote:build
-node --test remote/gateway/mobile.test.mjs
+$previousBrowser = $env:REMOTE_BROWSER
+try {
+  foreach ($engine in 'chromium', 'firefox', 'webkit') {
+    $env:REMOTE_BROWSER = $engine
+    node --test remote/gateway/mobile.test.mjs
+    if ($LASTEXITCODE) { throw "Mobile checks failed on $engine" }
+  }
+} finally {
+  $env:REMOTE_BROWSER = $previousBrowser
+}
 ```
+
+All engines use a narrow viewport and touch input, including a tap on Send.
+Firefox lacks Playwright's `isMobile` emulation. These desktop browser runs
+cannot verify on-screen keyboard behavior on hardware, device-specific gestures
+or iOS Safari.
 
 The browser smoke uses the built phone UI and an in-memory gateway with a
 synthetic identity and desktop peer. For the Windows desktop, follow the
