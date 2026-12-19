@@ -31,8 +31,13 @@ async function fixture(t) {
     api.close()
   })
 
-  async function open(path, cookie = 'a', from = path === 'desktop' ? 'http://tauri.localhost' : origin) {
-    const ws = new WebSocket('ws://' + host + '/ws/' + path, { origin: from, headers: { cookie } })
+  async function open(
+    path,
+    cookie = path === 'desktop' ? undefined : 'a',
+    from = path === 'desktop' ? 'http://tauri.localhost' : origin,
+  ) {
+    const headers = cookie ? { cookie } : {}
+    const ws = new WebSocket('ws://' + host + '/ws/' + path, { origin: from, headers })
     sockets.add(ws)
     ws.once('close', () => sockets.delete(ws))
     await once(ws, 'open')
@@ -234,10 +239,12 @@ for (const sender of ['pc', 'phone']) {
   })
 }
 
-relayTest('idle handshakes time out while attached clients remain usable', async ({ pair, open }, t) => {
-  const { pc, phone } = await pair()
+relayTest('idle handshakes time out while attached clients remain usable', async (f, t) => {
+  const device = await f.enroll()
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  const idle = await open('browser')
+  const pc = await f.online(device)
+  const phone = await f.join(pc, device.id)
+  const idle = await f.open('browser')
   const closed = once(idle, 'close')
   t.mock.timers.tick(8000)
   await closed
