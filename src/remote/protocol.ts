@@ -25,6 +25,7 @@ export type Request = {
   workspaceId?: string
   paneId?: string
   generation?: string
+  action?: string
   text?: string
   agent?: string
   before?: string
@@ -35,6 +36,7 @@ export type Pane = {
   agent: string
   status: string
   generation?: string
+  action?: string
   history: boolean
   question?: string
 }
@@ -49,6 +51,7 @@ export type Response = {
   output?: string
   event?: string
   target?: string
+  generation?: string
   note?: string
 }
 export function supported(agent?: string) {
