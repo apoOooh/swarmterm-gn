@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { chromium } from '@playwright/test'
 import { createServer } from 'vite'
 import { seedCatalog } from './catalog.mjs'
+import { seedClaude } from './claude.mjs'
 import { denyExternal } from './relay.mjs'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
@@ -180,6 +181,7 @@ export async function run(exe, hosted, step, exercise) {
     const cwd = join(home, 'workspace')
     const id = randomUUID()
     const catalog = await seedCatalog(home, cwd, id)
+    const claude = await seedClaude(home)
     await fixture(home)
     const app = join(home, 'bin/swarmterm.exe')
     await copyFile(resolve(exe), app)
@@ -248,7 +250,7 @@ export async function run(exe, hosted, step, exercise) {
     })
     page.setDefaultTimeout(20000)
     mobile.setDefaultTimeout(20000)
-    await exercise({ page, mobile, cwd, id, bin: dirname(app), catalog })
+    await exercise({ page, mobile, cwd, id, bin: dirname(app), catalog, claude })
   } finally {
     // The supervisor outlives the app and confirms its whole job is empty.
     // A nonzero exit is inconclusive. Keep every profile and endpoint for recovery.

@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { run, until } from './environment.mjs'
 import { checkCatalog } from './catalog.mjs'
+import { checkClaude } from './claude.mjs'
 import { localRelay } from './relay.mjs'
 
 const hosted = process.argv.includes('--host')
@@ -117,7 +118,7 @@ async function pairPhone(page, mobile, relay, navigate) {
   await checkInventory(mobile, true)
 }
 
-async function openFixture(page, cwd, id, bin) {
+async function openFixture(page, bin, { cwd, id, name, agentId }) {
   step('verify native agent and shell resolutions')
   const { shell, agents } = await page.evaluate(async () => {
     const { invoke } = window.__TAURI_INTERNALS__
@@ -131,20 +132,23 @@ async function openFixture(page, cwd, id, bin) {
   for (const agent of agents.filter((a) => a.available))
     assert(agent.detectedPath.toLowerCase().startsWith(bin.toLowerCase() + '\\'))
   assert(agents.some((a) => a.id === 'codex' && a.available))
+  const selected = agents.find((a) => a.id === agentId && a.available)
+  const executable = agentId === 'claude-code' ? 'claude.exe' : 'codex.exe'
+  assert.equal(selected?.detectedPath.toLowerCase(), join(bin, executable).toLowerCase())
   step(hosted ? 'spawn hosted PTY' : 'spawn in-process PTY')
   // Use normal renderer actions for fixture setup. No injected terminal,
   // agent status, IPC results, remote messages or transcript readers.
-  const tid = await page.evaluate(async ({ hosted, id, cwd }) => {
+  const tid = await page.evaluate(async ({ hosted, id, cwd, name, agentId }) => {
     await window.__TAURI_INTERNALS__.invoke('terminal_host_set_settings', { settings: { enabled: hosted } })
     const { useTerminalPrefStore } = await import('/src/store/terminal-pref-store.ts')
     const { useAppStore } = await import('/src/store/app-store.ts')
     useTerminalPrefStore.getState().setShellId('pwsh')
     useAppStore.getState().createWorkspace({
-      name: 'Offline native', cwd, terminalCount: 0, agentIds: [],
-      resumePanes: [{ agentId: 'codex', sessionId: id, cwd }],
+      name, cwd, terminalCount: 0, agentIds: [],
+      resumePanes: [{ agentId, sessionId: id, cwd }],
     })
     return useAppStore.getState().workspaces.at(-1).layout.terminalId
-  }, { hosted, id, cwd })
+  }, { hosted, id, cwd, name, agentId })
   await until(() => page.evaluate(async (tid) => {
     const { readScreenText } = await import('/src/lib/terminal-registry.ts')
     return readScreenText(tid, true).includes('Native fixture ready')
@@ -160,7 +164,7 @@ async function openFixture(page, cwd, id, bin) {
   }, tid))
 }
 
-async function exercise({ page, mobile, cwd, id, bin, catalog }) {
+async function exercise({ page, mobile, cwd, id, bin, catalog, claude }) {
   const relay = await localRelay()
   try {
     step('WebView2 app and mobile transport')
@@ -176,7 +180,7 @@ async function exercise({ page, mobile, cwd, id, bin, catalog }) {
     await seedInventory(page, cwd)
     await pairPhone(page, mobile, relay, navigate)
     await verifySavedPair(page, mobile, relay)
-    await openFixture(page, cwd, id, bin)
+    await openFixture(page, bin, { cwd, id, agentId: 'codex', name: 'Offline native' })
     const original = await checkCatalog({ page, mobile, catalog, step, until })
     step('list original idle pane')
     await original.locator('button.row:has([data-state="idle"])').filter({ hasText: 'codex' }).click()
@@ -206,12 +210,18 @@ async function exercise({ page, mobile, cwd, id, bin, catalog }) {
     await text(mobile, 'Offline history updated').waitFor()
     await button(mobile, 'Live output').click()
     await ack.waitFor()
-    const verdict = (session) => readFile(join(cwd, 'prompt-verdict-' + session + '.txt'), 'utf8')
+    const verdict = (session, dir = cwd) => readFile(join(dir, 'prompt-verdict-' + session + '.txt'), 'utf8')
     async function checkDelivery() {
       assert.equal(await verdict(id), 'accepted once')
       assert.equal(await verdict(catalog.recentId), 'no input')
     }
     await checkDelivery()
+    step('open separate offline Claude workspace')
+    await openFixture(page, bin, claude)
+    assert.equal(await verdict(claude.id, claude.cwd), 'no input')
+    await checkClaude(mobile, claude, step)
+    await checkDelivery()
+    assert.equal(await verdict(claude.id, claude.cwd), 'accepted once')
     step('revoke phone and reject a new handshake')
     await openRemote(page)
     const connected = relay.joins
@@ -230,6 +240,7 @@ async function exercise({ page, mobile, cwd, id, bin, catalog }) {
     await checkInventory(mobile, false)
     assert.equal(await text(page, 'Phone connected').count(), 0)
     await checkDelivery()
+    assert.equal(await verdict(claude.id, claude.cwd), 'accepted once')
     step('disable and verify native credential deletion')
     await button(page, 'Turn off and forget credentials').dispatchEvent('click')
     await button(page, 'Enable remote control').waitFor()
@@ -247,7 +258,7 @@ try {
   await run(process.argv[2], hosted, step, exercise)
   console.log('native remote passed')
 } catch (error) {
-  const line = error?.stack?.match(/\/native\/((?:environment|run|relay|catalog)\.mjs:\d+:\d+)/)?.[1] ?? ''
+  const line = error?.stack?.match(/\/native\/((?:environment|run|relay|catalog|claude)\.mjs:\d+:\d+)/)?.[1] ?? ''
   const kind = ['Error', 'TypeError', 'AssertionError', 'TimeoutError'].find((name) => name === error?.name)
   console.error('native remote failed during ' + stage, kind ?? 'failure', line)
   process.exitCode = 1
