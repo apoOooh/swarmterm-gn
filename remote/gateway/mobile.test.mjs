@@ -196,8 +196,23 @@ test(
     await page.goto(origin + '/#pair=' + id + '.' + secret)
     await page.getByText('Remote access', { exact: true }).click()
     await page.getByText('All tests passed.').waitFor()
+    async function checkComposer() {
+      const layout = await page.getByRole('button', { name: 'Send', exact: true }).evaluate((button) => {
+        const label = document.createRange()
+        label.selectNodeContents(button)
+        const box = button.getBoundingClientRect()
+        return {
+          lines: label.getClientRects().length,
+          fits: button.scrollWidth <= button.clientWidth && box.right <= innerWidth,
+          tappable: box.width >= 44 && box.height >= 44,
+        }
+      })
+      assert.deepEqual(layout, { lines: 1, fits: true, tappable: true })
+    }
+    await checkComposer()
     if (process.env.REMOTE_SCREEN) await page.screenshot({ path: process.env.REMOTE_SCREEN })
     await page.setViewportSize({ width: 320, height: 480 })
+    await checkComposer()
     await page.locator('textarea').fill('Review again')
     await page.getByText('Earlier messages').click()
     await page.getByText('Live output', { exact: true }).click()

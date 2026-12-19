@@ -220,6 +220,13 @@ footer pre {
   overflow: auto;
   flex: 1;
 }
+footer textarea {
+  flex: 1 1 0;
+}
+footer button.primary {
+  flex: none;
+  white-space: nowrap;
+}
 footer button {
   max-width: 44%;
 }
