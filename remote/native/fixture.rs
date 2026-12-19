@@ -1,0 +1,64 @@
+//! Offline ConPTY fixture. No shell parser, agent SDK, network, or inherited profiles.
+use std::io::{self, Read, Write};
+use std::process::Command;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetStdHandle(which: u32) -> isize;
+    fn SetConsoleMode(handle: isize, mode: u32) -> i32;
+}
+
+fn main() {
+    let exe = std::env::current_exe().unwrap();
+    let name = exe.file_stem().unwrap().to_string_lossy();
+    if name == "git" {
+        std::process::exit(1);
+    }
+    if std::env::args().any(|a| a == "--help" || a == "--version") {
+        println!("offline fixture");
+        return;
+    }
+    if !std::path::Path::new("remote-fixture.txt").is_file() {
+        return;
+    }
+    if name == "pwsh" || name == "powershell" {
+        // Never interpret the startup line. Only allow the fixed resume target.
+        println!("PS> ");
+        let mut line = String::new();
+        io::stdin().read_line(&mut line).unwrap();
+        let id = std::fs::read_to_string("remote-fixture.txt").unwrap();
+        if line.contains("codex") && line.contains("resume") && line.contains(&id) {
+            Command::new(exe.with_file_name("codex.exe"))
+                .arg("--fixture")
+                .status()
+                .unwrap();
+        }
+        return;
+    }
+    if name != "codex" || std::env::args().nth(1).as_deref() != Some("--fixture") {
+        return;
+    }
+    // SAFETY: this test process has a real console. Enable VT input (including
+    // bracketed paste), VT output and processed output; disable cooked echo.
+    unsafe {
+        assert_ne!(SetConsoleMode(GetStdHandle(-10i32 as u32), 0x200), 0);
+        assert_ne!(SetConsoleMode(GetStdHandle(-11i32 as u32), 0x5), 0);
+    }
+    print!("\x1b]0;Offline fixture\x07\x1b[?2004h\r\nNative fixture ready\r\n");
+    io::stdout().flush().unwrap();
+    let mut bytes = io::stdin().lock().bytes();
+    let mut input = Vec::new();
+    for byte in bytes.by_ref() {
+        input.push(byte.unwrap());
+        if input.ends_with(b"\r") || input.len() > 1024 {
+            break;
+        }
+    }
+    if input.ends_with(b"\x1b[200~offline ping\x1b[201~\r") {
+        println!("Native fixture acknowledged");
+    } else {
+        println!("Unexpected prompt framing");
+    }
+    io::stdout().flush().unwrap();
+    for _ in bytes {}
+}

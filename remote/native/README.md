@@ -1,0 +1,33 @@
+# Native remote smoke test on Windows x64
+
+Use Node 24+, Rust MSVC, WebView2, the root and remote/gateway npm dependencies,
+and Playwright Chromium. Run from the repository root in an isolated worktree.
+Use the workspace heavy queue for builds and each run.
+
+```powershell
+npm run remote:build
+$env:TAURI_CONFIG = '{"identifier":"com.apooooh.swarmterm.gn.remotenative","build":{"devUrl":"http://localhost:16429"}}'
+cargo build --manifest-path src-tauri/Cargo.toml --workspace --no-default-features
+node remote/native/run.mjs src-tauri/target/debug/swarmterm.exe
+node remote/native/run.mjs src-tauri/target/debug/swarmterm.exe --host
+```
+
+Pass the corresponding debug path when using CARGO_TARGET_DIR. The second run
+requires swarmterm-host.exe beside swarmterm.exe. Run sequentially. The harness
+owns port 16429, starts Vite, compiles its offline fixture, and launches the
+hidden debug app. It requires fresh remotenative app directories in the Windows
+Local and Roaming known folders. A leftover directory after an interrupted run
+causes a refusal. Inspect the stale test instance before retrying. Keep
+Playwright debug logging and traces off because they can expose pairing values.
+
+The test exercises the Settings controls, browser registration, pairing with
+matching verification codes, remote inventory, rollout history, live ConPTY
+output, a bracketed prompt plus Enter, reconnect, revocation and credential
+removal. The optional hosted run also requires a live host connection.
+
+The synthetic shell accepts only the seeded resume target. The offline agent
+acknowledges the expected prompt framing on its own screen. Workspace setup uses
+renderer store actions. The gateway runs in memory with a fixed test identity.
+Playwright routes both clients' sockets to loopback and supplies the packaged
+desktop origin for the debug client. The test transfers enrollment and QR
+payloads in memory, skipping the OS browser opener, camera, TLS and real SSO.
