@@ -234,6 +234,7 @@ test('uncertain Enter stays consumed after refresh until a new blocked interval'
   const q = { ...request, op: 'agent.answer' as const, action: (await currentPane()).action, text: mock.question }
   mock.write.mockRejectedValueOnce(Error('timeout'))
   await expect(execute(q, () => true)).rejects.toThrow()
+  mock.question += '\nStatus updated after resize'
   const refreshed = await currentPane()
   expect(refreshed.question).toBeUndefined()
   expect(refreshed.action).toBeUndefined()
@@ -242,7 +243,7 @@ test('uncertain Enter stays consumed after refresh until a new blocked interval'
   mock.since++
   const next = await currentPane()
   expect(next.question).toBe(mock.question)
-  await execute({ ...q, action: next.action }, () => true)
+  await execute({ ...q, text: mock.question, action: next.action }, () => true)
   expect(mock.write).toHaveBeenCalledTimes(2)
 })
 
@@ -262,4 +263,14 @@ test('interrupt is bound to the observed working interval without rotating conve
   expect(next.generation).toBe(request.generation)
   await execute({ ...q, action: next.action }, () => true)
   expect(mock.write).toHaveBeenCalledWith('secret', 'run1', '\x03')
+})
+
+test('a stale action cannot confirm a different highlight even with updated screen text', async () => {
+  mock.question = '> 1. Yes\n  2. No'
+  const action = (await currentPane()).action
+  mock.question = '  1. Yes\n> 2. No'
+  const q = { ...request, op: 'agent.answer' as const, action, text: mock.question }
+  await expect(execute(q, () => true)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+  expect((await currentPane()).action).not.toBe(action)
 })

@@ -42,7 +42,7 @@ type Target = {
   action?: { key: string; token: string }
 }
 const targets = new Map<string, Target>()
-const answered = new Map<string, { since: number; question: string }>()
+const answered = new Map<string, number>()
 function layoutIdentity(workspace: string, pane: LeafNode) {
   return JSON.stringify([workspace, pane.id, pane.agentId, pane.accountId, pane.sessionId ?? pane.resumeSessionId])
 }
@@ -66,15 +66,11 @@ useAppStore.subscribe((next, prev) => {
 function target(workspace: string, pane: LeafNode) {
   const tid = pane.terminalId
   const state = useAgentStateStore.getState().byId[tid]
-  let question = state?.state === 'blocked' ? remoteQuestion(tid) : undefined
-  // Keep the reservation through a stalled redraw, a temporarily blank screen,
-  // or an uncertain IPC result. A new handle alone cannot authorize a retry.
-  const consumed = answered.get(tid)
-  if (consumed) {
-    if (state?.state !== 'blocked' || state.sinceMs !== consumed.since || (question && question !== consumed.question))
-      answered.delete(tid)
-    else question = undefined
-  }
+  // The screen includes unrelated status lines. A redraw can invalidate a
+  // pending selection, but cannot prove a second question has arrived.
+  const blocked = state?.state === 'blocked'
+  if (!blocked || answered.get(tid) !== state.sinceMs) answered.delete(tid)
+  const question = blocked && !answered.has(tid) ? remoteQuestion(tid) : undefined
   const layout = layoutIdentity(workspace, pane)
   const identity = JSON.stringify([getTerminalSpawnId(tid), getTerminalAgentId(tid)])
   let entry = targets.get(tid)
@@ -246,7 +242,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     if (op === 'agent.answer') {
       const blocked = useAgentStateStore.getState().byId[tid]
       if (!text || blocked?.state !== 'blocked') fail()
-      answered.set(tid, { since: blocked.sinceMs, question: text })
+      answered.set(tid, blocked.sinceMs)
     }
     if (op === 'prompt.send') {
       if (!getTerminalDraftInfo(tid)?.bracketed) fail()
