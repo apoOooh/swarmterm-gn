@@ -5,17 +5,22 @@ import { create } from 'zustand'
 import { channel, importSecret, random, valid, type Channel } from './channel'
 import { clearRecent, execute } from './api'
 import { type Request, type Response } from './protocol'
+import { setupNumber } from './setup'
 
 const origin = 'https://swarmterm.rudelbruder.de'
 type Device = { id: string; token: string; secret?: string }
 let device: Device | undefined
 let enrollment: string | undefined
+let setupSecret: string | undefined
 const enrollmentLifetime = 180000
 const registrationCheckTimeout = 10000
+const pairingLifetime = 120000
 let enrollmentUntil = 0
 let signInAttempt = 0
 let enrollmentTimer: ReturnType<typeof setTimeout> | undefined
-let pairing: { secret: string; expires: number } | undefined
+type PairingMode = 'setup' | 'pair'
+let pairing: { secret: string; expires: number; mode: PairingMode; joined: boolean } | undefined
+let pairingTimer: ReturnType<typeof setTimeout> | undefined
 let socket: WebSocket | undefined
 let retry = 1000
 let epoch = 0
@@ -26,7 +31,7 @@ const state = create(() => ({
   enabled: false,
   paused: false,
   paired: false,
-  qr: '',
+  pairingMode: undefined as PairingMode | undefined,
   code: '',
   signInNotice: '',
   checkingRegistration: false,
@@ -66,10 +71,23 @@ export async function enable() {
   if (device || state.getState().status !== 'Off') return
   device = { id: random(), token: random() }
   enrollment = random()
+  setupSecret = random()
   enrollmentUntil = Date.now() + enrollmentLifetime
-  patch({ enabled: true, code: enrollment.slice(0, 8), signInNotice: '', status: 'Confirm this code in your browser' })
+  patch({ enabled: true, code: enrollment.slice(0, 8), signInNotice: '', status: 'Register this PC' })
   enrollmentTimer = setTimeout(expireEnrollment, enrollmentLifetime)
   connect()
+}
+
+// Materialize private links only for the QR renderer. State, clipboard and
+// enrollment frames never receive either transient pairing secret.
+export function setupQr() {
+  if (!enrollment || !setupSecret || Date.now() >= enrollmentUntil) return ''
+  return origin + '/#setup=' + enrollment + '.' + setupSecret
+}
+
+export function pairQr() {
+  if (!device || pairing?.mode !== 'pair' || state.getState().pending || Date.now() >= pairing.expires) return ''
+  return origin + '/#pair=' + device.id + '.' + pairing.secret
 }
 
 function endEnrollment() {
@@ -82,6 +100,7 @@ function expireEnrollment() {
   if (!enrollment) return
   // Registration may have succeeded since the last pending response. Retire
   // the link first, then let the gateway check just the device ID and token.
+  // Keep the scanned secret in memory only until this bounded check ends.
   endEnrollment()
   patch({ code: '', checkingRegistration: true, status: 'Checking registration…', signInNotice: 'Sign-in link expired.' })
   enrollmentTimer = setTimeout(registrationFailed, registrationCheckTimeout)
@@ -123,15 +142,23 @@ async function signIn(action: 'open' | 'copy') {
 export const login = () => signIn('open')
 export const copyLogin = () => signIn('copy')
 
-function resetPeer() {
+function clearPairing() {
+  if (!pairing) return
+  clearTimeout(pairingTimer)
+  pairing = undefined
+  patch({ pairingMode: undefined })
+}
+
+function resetPeer(joining = false) {
   clearRecent()
   peer++
   approve = undefined
+  if (!joining) clearPairing()
   patch({ connected: false, pending: false, verification: '' })
 }
 export function disconnect() {
-  pairing = undefined
-  patch({ paused: true, status: 'Paused until resumed or restarted', qr: '' })
+  if (enrollment || state.getState().checkingRegistration) return void disable()
+  patch({ paused: true, status: 'Paused until resumed or restarted' })
   restartConnection()
 }
 export function resume() {
@@ -148,12 +175,12 @@ function restartConnection() {
 }
 export async function disable() {
   device = undefined
-  pairing = undefined
+  setupSecret = undefined
   endEnrollment()
   restartConnection()
   patch({
     status: 'Off', enabled: false, paused: false, paired: false, savingPair: false,
-    qr: '', code: '', signInNotice: '', checkingRegistration: false,
+    code: '', signInNotice: '', checkingRegistration: false,
   })
   try {
     await save()
@@ -166,8 +193,7 @@ export async function revoke() {
   if (enrollment || state.getState().checkingRegistration) return disable()
   const unpaired = { id: device.id, token: device.token }
   device = unpaired
-  pairing = undefined
-  patch({ paired: false, savingPair: false, qr: '' })
+  patch({ paired: false, savingPair: false })
   restartConnection()
   try {
     await save(unpaired)
@@ -175,22 +201,26 @@ export async function revoke() {
     if (device === unpaired) await disable()
   }
 }
-export function pair() {
-  const { savingPair, checkingRegistration, paused } = state.getState()
-  if (!device || savingPair || checkingRegistration || device.secret || enrollment || pairing || paused) return
-  const secret = random()
-  pairing = { secret, expires: Date.now() + 120000 }
-  patch({ qr: origin + '/#pair=' + device.id + '.' + secret })
-  setTimeout(() => {
-    if (pairing?.secret === secret) {
-      pairing = undefined
-      patch({ qr: '' })
-      restartConnection()
-    }
-  }, 120000)
+function armPairing(secret: string, mode: PairingMode) {
+  clearTimeout(pairingTimer)
+  const attempt = { secret, expires: Date.now() + pairingLifetime, mode, joined: false }
+  pairing = attempt
+  pairingTimer = setTimeout(() => {
+    if (pairing === attempt) restartConnection()
+  }, pairingLifetime)
+  patch({ pairingMode: mode })
 }
-export function confirmPhone() {
-  approve?.()
+export function pair() {
+  const { savingPair, pending, checkingRegistration, paused } = state.getState()
+  if (!device || device.secret || enrollment || checkingRegistration || paused) return
+  if (pending || savingPair || pairing?.mode === 'pair') return
+  // The explicit fallback replaces a scanned setup link. Drop any in-flight
+  // handshake before advertising a new code to a different phone.
+  if (pairing?.joined) restartConnection()
+  armPairing(random(), 'pair')
+}
+export function confirmPhone(verification: string) {
+  if (verification && verification === state.getState().verification) approve?.()
 }
 
 function connect() {
@@ -198,6 +228,7 @@ function connect() {
   const d = device
   const version = ++epoch
   const ws = new WebSocket('wss://swarmterm.rudelbruder.de/ws/desktop')
+  let handshake: typeof pairing
   socket = ws
   if (!enrollment && !state.getState().checkingRegistration) patch({ status: 'Connecting…' })
   ws.onopen = () => {
@@ -206,6 +237,7 @@ function connect() {
     ws.send(JSON.stringify({ id: d.id, token: d.token, enroll: enrollment }))
   }
   ws.onclose = () => {
+    handshake = undefined
     if (version !== epoch) return
     resetPeer()
     if (state.getState().checkingRegistration) return registrationFailed()
@@ -222,7 +254,6 @@ function connect() {
     )
     retry = Math.min(retry * 2, 60000)
   }
-  let handshake: typeof pairing
   let nonce = '',
     link: Channel | undefined,
     authenticated = false
@@ -318,13 +349,15 @@ function connect() {
         const p = handshake
         if (!p || p !== pairing || p.expires <= Date.now()) throw Error()
         const replacement = q.replacement
-        if (!valid(replacement)) throw Error()
-        patch({ pending: true, verification: replacement.slice(0, 8) })
+        if (!valid(replacement) || replacement === p.secret) throw Error()
+        const verification = p.mode === 'setup' ? await setupNumber(replacement) : replacement.slice(0, 8)
+        if (!active(session) || p !== pairing || p.expires <= Date.now()) return
         approve = () => {
           if (!active(session) || p !== pairing || p.expires <= Date.now()) return
           approve = undefined
-          pairing = undefined
-          patch({ savingPair: true, qr: '', pending: false, verification: '' })
+          handshake = undefined
+          clearPairing()
+          patch({ savingPair: true, pending: false, verification: '' })
           // The phone stores the replacement only after receiving "paired".
           // Keep the key private to this attempt until its reply is sent.
           void save({ ...d, secret: replacement })
@@ -345,6 +378,7 @@ function connect() {
               if (device === d) patch({ savingPair: false })
             })
         }
+        patch({ pending: true, verification })
         return
       }
       authenticated = true
@@ -367,7 +401,7 @@ function connect() {
     return send(session, response)
   }
   ws.onmessage = (e) => {
-    if (version !== epoch) return
+    if (version !== epoch || socket !== ws || ws.readyState !== 1) return
     try {
       const msg = JSON.parse(e.data)
       if (msg.kind === 'revoked') {
@@ -379,12 +413,16 @@ function connect() {
         retry = 1000
         if (enrollment || state.getState().checkingRegistration) {
           endEnrollment()
+          if (setupSecret) armPairing(setupSecret, 'setup')
+          setupSecret = undefined
           void save(d).catch(() => device === d ? disable() : undefined)
         }
         patch({ status: 'Online', code: '', signInNotice: '', checkingRegistration: false })
       } else if (msg.kind === 'left' || msg.kind === 'joined') {
-        resetPeer()
+        if (msg.kind === 'joined' && handshake) return restartConnection()
+        resetPeer(msg.kind === 'joined')
         handshake = msg.kind === 'joined' ? pairing : undefined
+        if (handshake) handshake.joined = true
         link = undefined
         authenticated = false
         requests = new Set()
