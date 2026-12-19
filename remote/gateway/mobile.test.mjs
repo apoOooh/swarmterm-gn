@@ -189,7 +189,7 @@ mobile('recent sessions respect the three-second throttle, refresh stale handles
   // Remount immediately so a component-local cooldown cannot hide a fourth scan.
   await recentButton(page).click()
   await page.getByText('Earlier project', { exact: true }).waitFor()
-  await button(page, '‹ Sessions').click()
+  await button(page, '\u2039 Sessions').click()
   assert.deepEqual(recentRequests, [
     ['session.list', 'w', undefined, undefined],
     ['session.list', 'w', undefined, undefined],
