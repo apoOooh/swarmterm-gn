@@ -33,6 +33,7 @@ mod preview;
 mod prof;
 mod pty;
 mod remote;
+mod remote_catalog;
 mod resubmit;
 mod routine_cmd;
 mod runtime_path;
@@ -279,6 +280,7 @@ pub fn run() {
             commands::war_room_pane_labels_set,
             commands::remote_secret,
             commands::remote_thread_update,
+            commands::remote_catalog,
             commands::policy_get,
             commands::media_save_marked,
             commands::media_read_opened_image,
