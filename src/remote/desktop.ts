@@ -24,6 +24,7 @@ const state = create(() => ({
   qr: '',
   code: '',
   connected: false,
+  savingPair: false,
   pending: false,
   verification: '',
 }))
@@ -36,19 +37,22 @@ function save(d?: Device) {
   return persisted
 }
 export async function startRemote() {
+  if (device) return
+  const version = ++epoch
   try {
     const raw = await remoteSecret()
+    if (version !== epoch) return
     if (!raw) {
       patch({ status: 'Off' })
       return
     }
     const d = JSON.parse(raw)
-    if (!valid(d.id) || !valid(d.token) || (d.secret && !valid(d.secret))) throw Error()
+    if (!valid(d.id) || !valid(d.token) || (d.secret !== undefined && !valid(d.secret))) throw Error()
     device = d
     patch({ enabled: true, paired: !!d.secret })
     connect()
   } catch {
-    patch({ status: 'Unavailable or blocked by administrator' })
+    if (version === epoch) patch({ status: 'Unavailable or blocked by administrator' })
   }
 }
 export async function enable() {
@@ -90,7 +94,7 @@ export async function disable() {
   pairing = undefined
   enrollment = undefined
   restartConnection()
-  patch({ status: 'Off', enabled: false, paused: false, paired: false, qr: '', code: '' })
+  patch({ status: 'Off', enabled: false, paused: false, paired: false, savingPair: false, qr: '', code: '' })
   try {
     await save()
   } catch {
@@ -99,18 +103,20 @@ export async function disable() {
 }
 export async function revoke() {
   if (!device) return
-  device = { id: device.id, token: device.token }
+  if (enrollment) return disable()
+  const unpaired = { id: device.id, token: device.token }
+  device = unpaired
   pairing = undefined
-  patch({ paired: false, qr: '' })
+  patch({ paired: false, savingPair: false, qr: '' })
   restartConnection()
   try {
-    await save(device)
+    await save(unpaired)
   } catch {
-    await disable()
+    if (device === unpaired) await disable()
   }
 }
 export function pair() {
-  if (!device || device.secret || enrollment || pairing || state.getState().paused) return
+  if (!device || state.getState().savingPair || device.secret || enrollment || pairing || state.getState().paused) return
   const secret = random()
   pairing = { secret, expires: Date.now() + 120000 }
   patch({ qr: origin + '/#pair=' + device.id + '.' + secret })
@@ -254,17 +260,26 @@ function connect() {
           if (!active(session) || p !== pairing || p.expires <= Date.now()) return
           approve = undefined
           pairing = undefined
-          d.secret = replacement
-          patch({ paired: true, qr: '', pending: false })
-          void save(d)
-            .then(() => {
-              if (active(session)) {
-                authenticated = true
-                patch({ connected: true })
-                return send(session, { id: 'paired' })
+          patch({ savingPair: true, qr: '', pending: false, verification: '' })
+          // The phone stores the replacement only after receiving "paired".
+          // Keep the key private to this attempt until its reply is sent.
+          void save({ ...d, secret: replacement })
+            .then(async () => {
+              if (device !== d) return
+              if (active(session)) await send(session, { id: 'paired' })
+              if (device !== d) return
+              if (!active(session)) {
+                await save(d)
+                return
               }
+              d.secret = replacement
+              authenticated = true
+              patch({ paired: true, connected: true })
             })
-            .catch(() => disable())
+            .catch(() => device === d ? disable() : undefined)
+            .finally(() => {
+              if (device === d) patch({ savingPair: false })
+            })
         }
         return
       }
@@ -299,7 +314,7 @@ function connect() {
         retry = 1000
         if (enrollment) {
           enrollment = undefined
-          void save(d).catch(() => disable())
+          void save(d).catch(() => device === d ? disable() : undefined)
         }
         patch({ status: 'Online', code: '' })
       } else if (msg.kind === 'left' || msg.kind === 'joined') {

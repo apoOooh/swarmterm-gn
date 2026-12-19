@@ -25,12 +25,14 @@ causes a refusal. Inspect the stale test instance before retrying. Keep
 Playwright debug logging and traces off because they can expose pairing values.
 
 The test exercises the Settings controls, browser registration, pairing with
-matching verification codes, remote inventory, rollout history, live ConPTY
-output, a bracketed prompt plus Enter, reconnect, revocation and credential
-removal. The optional hosted run also requires a live host connection.
+matching verification codes, desktop pause and reload from DPAPI, remote
+inventory, rollout history and updates, live ConPTY output, a bracketed prompt
+plus Enter, reconnect, revocation and credential removal. The optional hosted
+run also requires a live host connection.
 
 The synthetic shell accepts only the seeded resume target. The offline agent
-acknowledges the expected prompt framing on its own screen. Workspace setup uses
+acknowledges the expected prompt framing on its own screen. It records a
+failure if further input arrives through reconnect and revocation. Workspace setup uses
 renderer store actions. The gateway runs in memory with a fixed test identity.
 Playwright routes both clients' sockets to loopback and supplies the packaged
 desktop origin for the debug client. The test transfers enrollment and QR
