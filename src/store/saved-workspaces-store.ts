@@ -24,7 +24,7 @@ interface SavedState {
   setPinNew: (on: boolean) => void
   hydrate: () => void
   save: (entries: SavedWorkspace[]) => void
-  open: (id: string) => Promise<void>
+  open: (id: string, canRestore?: () => boolean) => Promise<void>
   rename: (id: string, name: string) => void
   forget: (id: string) => void
   setAutoOpen: (id: string, on: boolean) => void
@@ -82,7 +82,7 @@ export const useSavedWorkspacesStore = create<SavedState>((set, get) => ({
     }, get().entries)
     set({ entries: next }); persist(next)
   },
-  open: async (id) => {
+  open: async (id, canRestore) => {
     const existing = useAppStore.getState().workspaces.find(w => w.savedId === id)
     if (existing) { useAppStore.getState().setActiveWorkspace(existing.id); return }
     const saved = get().entries.find(w => w.id === id)
@@ -97,6 +97,8 @@ export const useSavedWorkspacesStore = create<SavedState>((set, get) => ({
       const result = prepareSavedWorkspace(latest, inspection, useAgentAvailabilityStore.getState().availability, useShellAvailabilityStore.getState().availability)
       const taken = useAppStore.getState().workspaces.flatMap(w => collectLeaves(w.layout).map(l => l.terminalId))
       const reattach = reattachResolver(await detachedPanes(), taken)
+      // Inspection can outlive a remote connection or race another session resume.
+      if (canRestore && !canRestore()) return
       const claimed: string[] = []
       useAppStore.getState().restoreWorkspace(result.saved, leaf => {
         const live = reattach(leaf)
