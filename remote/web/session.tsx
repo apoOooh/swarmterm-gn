@@ -2,6 +2,8 @@ import { useEffect, useReducer, useRef, useState, useSyncExternalStore } from 'r
 import { paneRequest, paneTarget, type Page, type Request, type Response, type Workspace } from '../../src/remote/protocol'
 import { Client, pairing, pendingPair, storageAdvice, type Device } from './client'
 import { Chat } from './chat'
+import { CreateDialog } from './create-dialog'
+import type { CreateIntent } from './create'
 import { Directory, useDirectoryView } from './directory'
 import { SessionHeader } from './session-header'
 import { PairingApproval } from './pairing-approval'
@@ -26,7 +28,8 @@ function scope(w: Workspace) {
 export function Session({ pc, leave }: { pc: string; leave: (message: string) => void }) {
   const ref = useRef<Client | null>(null)
   const [ready, setReady] = useState(false)
-  const [rows, setRows] = useState<Workspace[]>([])
+  const [inventory, setInventory] = useState<Pick<Response, 'workspaces' | 'launch' | 'note'>>()
+  const rows = inventory?.workspaces ?? []
   const [recent, browse] = useState<Workspace | 'expired'>()
   const [target, pick] = useState<string>()
   const [live, setLive] = useState(false)
@@ -37,12 +40,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const [fallback, showFallback] = useState(false)
   const [notice, notify] = useState('')
   const [busy, lock] = useState(false)
-  const [creating, choose] = useState<{
-    op: 'session.create' | 'workspace.create'
-    workspaceId: string
-    paneId: string
-    generation?: string
-  }>()
+  const [creating, choose] = useState<CreateIntent>()
   const [page, show] = useState<Page>()
   const [output, display] = useState('')
   const [messages, dispatch] = useReducer(drafts, initialDrafts)
@@ -113,14 +111,10 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
               return updated && scope(updated) === scope(workspace) ? workspace : 'expired'
             })
             dispatch({ type: 'inventory', rows })
-            choose((choice) => {
-              if (!choice) return
-              const { p } = findPane(rows, choice.workspaceId + '/' + choice.paneId)
-              return p && p.generation === choice.generation ? choice : undefined
-            })
             const { p } = findPane(rows, current.current)
             if (current.current && (!p || p.generation !== identity.current)) {
               revision.current++
+              choose(undefined)
               notify('Session changed. Check the conversation before sending.')
               show(undefined)
               history(undefined)
@@ -132,7 +126,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
               }
             }
             identity.current = p?.generation
-            setRows(rows)
+            setInventory({ workspaces: rows, launch: r.launch, note: r.note })
           }
           if (r.target && r.target === current.current && r.generation === identity.current) {
             setContentError(r.error ?? '')
@@ -148,7 +142,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           setReady(false)
           setContentError('')
           choose(undefined)
-          setRows([])
+          setInventory(undefined)
           show(undefined)
           display('')
           history(undefined)
@@ -222,15 +216,11 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       return
     }
     if (r.note) notify(r.note)
-    if (
-      ['session.resume', 'workspace.restore', 'session.create', 'workspace.create', 'pane.close'].includes(op)
-    )
-      navigate()
+    if (['session.resume', 'workspace.restore', 'pane.close'].includes(op)) navigate()
   }
-  function newAgent(op: 'session.create' | 'workspace.create', workspaceId: string, paneId: string) {
-    const { p } = findPane(rows, workspaceId + '/' + paneId)
-    if (op === 'session.create' && !p?.generation) return
-    choose({ op, workspaceId, paneId, generation: p?.generation })
+  function create(intent: CreateIntent) {
+    if (!ready || !inventory || busy || creating) return
+    choose({ ...intent, workspaceId: intent.workspaceId ?? (w?.saved ? undefined : w?.id) })
   }
   if (recent && recent !== 'expired' && ready && ref.current) {
     return (
@@ -258,11 +248,12 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       view={directoryView}
       current={target}
       rows={rows}
+      note={inventory?.note}
       previous={messages.previous}
       expired={recent === 'expired'}
-      busy={busy || !!creating}
+      busy={busy || !inventory}
       navigate={navigate}
-      newAgent={newAgent}
+      create={create}
       act={act}
       browse={(workspace) => {
         choose(undefined)
@@ -282,27 +273,31 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           workspace={w?.name}
           pane={p}
           busy={busy}
+          create={create}
           back={target ? () => navigate() : undefined}
           leave={leavePC}
         />
-        {creating && (
-          <div className="agent-choice">
-            <h2>Choose an agent</h2>
-            <span>{rows.find((x) => x.id === creating.workspaceId)?.name}</span>
-            {['codex', 'claude-code'].map((agent) => (
-              <button
-                key={agent}
-                disabled={busy}
-                onClick={() => {
-                  choose(undefined)
-                  void act({ ...creating, agent })
-                }}
-              >
-                {agent === 'codex' ? 'Codex' : 'Claude Code'}
-              </button>
-            ))}
-            <button onClick={() => choose(undefined)}>Cancel</button>
-          </div>
+        {creating && ready && ref.current && (
+          <CreateDialog
+            intent={creating}
+            client={ref.current}
+            rows={rows}
+            launch={inventory?.launch}
+            partial={!!inventory?.note}
+            current={target}
+            close={(message, reveal) => {
+              choose(undefined)
+              if (reveal) {
+                directoryView.reveal(reveal)
+                navigate()
+              }
+              if (message) notify(message)
+            }}
+            open={({ workspaceId, paneId }) => {
+              directoryView.reveal(workspaceId)
+              navigate(workspaceId + '/' + paneId)
+            }}
+          />
         )}
         {notice && (
           <div role="status">
