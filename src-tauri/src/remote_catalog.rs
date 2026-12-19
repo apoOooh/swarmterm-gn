@@ -90,7 +90,7 @@ fn open_plain(path: &Path, directory: bool) -> Option<File> {
     .then_some(file)
 }
 
-fn guard(path: &Path) -> Option<Vec<File>> {
+pub(crate) fn guard(path: &Path) -> Option<Vec<File>> {
     guard_existing(path)?
 }
 
