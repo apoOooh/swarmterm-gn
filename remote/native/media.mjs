@@ -29,9 +29,10 @@ export async function seedMedia(mobile, cwd) {
     const recorder = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp8' })
     const parts = []
     recorder.ondataavailable = (event) => parts.push(event.data)
-    const done = new Promise((resolve, reject) => {
-      recorder.onstop = resolve
-      recorder.onerror = () => reject(Error('video encoding failed'))
+    let timer
+    const done = new Promise((resolve) => {
+      recorder.onstop = () => resolve(new Blob(parts).arrayBuffer())
+      recorder.onerror = () => resolve(null)
     })
     try {
       recorder.start()
@@ -40,14 +41,16 @@ export async function seedMedia(mobile, cwd) {
         ctx.fillRect(0, 0, 160, 96)
         await new Promise((resolve) => setTimeout(resolve, 100))
       }
-      recorder.stop()
-      await Promise.race([
+      if (recorder.state !== 'inactive') recorder.stop()
+      const buffer = await Promise.race([
         done,
-        new Promise((_, reject) => setTimeout(() => reject(Error('video encoding timeout')), 5000)),
+        new Promise((resolve) => { timer = setTimeout(() => resolve(null), 5000) }),
       ])
-      const bytes = new Uint8Array(await new Blob(parts).arrayBuffer())
+      if (!buffer) throw Error('video encoding failed or timed out')
+      const bytes = new Uint8Array(buffer)
       return [image, btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(''))]
     } finally {
+      clearTimeout(timer)
       stream.getTracks().forEach((track) => track.stop())
     }
   })
@@ -76,8 +79,18 @@ export async function checkMedia({ page, mobile, tid, until, step, relay }) {
   const image = dialog.getByAltText(screen, { exact: true })
   await image.waitFor()
   assert(await image.evaluate(async (img) => {
-    await img.decode()
-    return img.currentSrc.startsWith('blob:') && img.naturalWidth === 384 && img.naturalHeight === 320
+    let timer
+    try {
+      await Promise.race([
+        img.decode(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Error('image decode timeout')), 10000)
+        }),
+      ])
+      return img.currentSrc.startsWith('blob:') && img.naturalWidth === 384 && img.naturalHeight === 320
+    } finally {
+      clearTimeout(timer)
+    }
   }))
   assert(relay.largeFrames >= 2)
   await button(dialog, 'Close media').click()
@@ -88,11 +101,28 @@ export async function checkMedia({ page, mobile, tid, until, step, relay }) {
   await dialog.getByText(clip, { exact: true }).click()
   const video = dialog.locator('video[controls]')
   await video.waitFor()
-  await video.evaluate((el) => {
+  // A locator timeout only bounds element lookup. Bound play() in the page too.
+  await video.evaluate(async (el) => {
     el.muted = true
-    return el.play()
-  }, undefined, { timeout: 10000 })
-  await until(() => video.evaluate((el) => el.currentSrc.startsWith('blob:') &&
-    el.videoWidth === 160 && el.videoHeight === 96 && el.currentTime > 0))
+    let timer
+    try {
+      await Promise.race([
+        el.play(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Error('video playback timeout')), 10000)
+        }),
+      ])
+    } catch (error) {
+      el.pause()
+      throw error
+    } finally {
+      clearTimeout(timer)
+    }
+  })
+  await until(() => video.evaluate((el) => {
+    if (el.error) throw Error('video playback failed')
+    return el.currentSrc.startsWith('blob:') &&
+      el.videoWidth === 160 && el.videoHeight === 96 && el.currentTime > 0
+  }))
   return video
 }
