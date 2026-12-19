@@ -906,6 +906,51 @@ when a search hides the first.
   or already running sessions may be absent. Use **Refresh** after two
   minutes or a workspace change. Check open panes before retrying a resume.
 
+### Start a session or workspace
+
+The **New session** and **New workspace** bar stays visible as you scroll.
+Tap **+** beside an open workspace or in chat to start with that workspace
+selected. In chat you can switch between both actions in the dialog.
+
+1. For **New session**, choose an open workspace with an unparked pane.
+   For **New workspace**, choose the open workspace whose folder to reuse
+   and optionally give the new workspace a name. Use the PC to open your
+   first workspace or choose a different folder.
+2. Choose an available agent (Claude Code or Codex), then **Default** or
+   another eligible account. For a session, **Workspace setting** inherits
+   the workspace's account or pool for that agent. If neither is configured,
+   the session can inherit the source pane's account when both panes use
+   the same agent.
+3. Tap **Start session** or **Create workspace**. The PC starts it in the
+   background without taking focus. Keep the dialog open until the PC
+   confirms creation and the new pane appears. The phone opens that pane.
+
+Closing the dialog after sending does not cancel creation. If confirmation
+takes too long or the connection drops, check **Workspaces** on the PC
+before retrying. Older PCs may choose the account and name automatically
+and require you to open the new pane yourself.
+
+### Read replies and preview media
+
+In **Chat**, scroll wide tables sideways and tap **Copy code** on a code
+block to copy it to your phone's clipboard. Code can include syntax colours.
+Large or complex replies can appear as plain text. Markdown images show a
+label without contacting the image host. Opening a web link visits that site.
+
+The **Media** button shows new items in the app. Tap it and choose a
+filename to load a preview, or tap a matching media link in a reply to
+open the preview directly. The phone lists up to 12 recent items detected
+from this live agent pane and registered in the PC's Media gallery. Names
+longer than 96 characters, files added only by Ctrl+click, clipboard items,
+annotations and private temporary files are excluded.
+Older PCs may offer no media previews.
+
+- Images (PNG, JPEG, GIF, WebP) can be up to 16 MiB each. Videos (MP4, MOV,
+  WebM) can be up to 64 MiB each. Playback depends on your browser's codecs.
+- Only the selected file loads. Wait for the transfer to finish or tap
+  **Cancel**. Closing the viewer, changing panes or disconnecting stops
+  loading. If a file changed or left the gallery, check it on the PC.
+
 ### Steer a running agent
 
 **Send** accepts up to 16,000 characters in an **Idle** or **Working** Claude
@@ -918,9 +963,9 @@ Check the pane on the PC before retrying a message in that case.
 
 When a pane **Needs input**, read the question before confirming a highlighted
 answer. Use the PC for other choices, permission dialogs, slash commands,
-shell input or an existing desktop draft. The three-dot menu also offers
-**New session**, **New workspace here**, **Rename** and **Close**. Closing a
-pane or workspace may need confirmation on the PC.
+shell input or an existing desktop draft. Use **Close pane** in chat
+or the workspace's three-dot menu to **Rename** or **Close** a workspace.
+Closing a pane or workspace may need confirmation on the PC.
 
 ### Reconnect and recover drafts
 
