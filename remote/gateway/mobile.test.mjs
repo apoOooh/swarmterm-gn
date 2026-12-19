@@ -35,6 +35,27 @@ function delay(f, op) {
   }
 }
 
+test('phone teardown lets a pending device list finish before disposing its response', { timeout: 45000 }, async (t) => {
+  const f = await phone(t, browser)
+  const started = Promise.withResolvers()
+  const closed = f.page.waitForEvent('close')
+  let count
+  f.listed = async (response) => {
+    started.resolve()
+    // Hold a real loopback response until the page goes away during teardown.
+    await closed
+    count = (await response.json()).length
+  }
+  await f.page.evaluate(() => {
+    const request = new XMLHttpRequest()
+    request.open('GET', '/api/devices')
+    request.send()
+  })
+  await started.promise
+  // phone() registered the teardown hook first.
+  t.after(() => assert.equal(count, 1))
+})
+
 mobile('phone pairs, reads chat, sends to the selected generation, reconnects and reads live output', async (f) => {
   const { page } = f
   await chat(page)
