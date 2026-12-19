@@ -173,12 +173,14 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
         collectLeaves(o.layout).some((l) => l.sessionId === session || l.resumeSessionId === session),
       )
     }
+    const stillSaved = () =>
+      active() &&
+      saved().entries.find((entry) => entry.id === w.id) === w &&
+      !app().workspaces.some((o) => o.savedId === w.id)
     if (op === 'workspace.restore') {
       const canRestore = () =>
-        active() &&
-        saved().entries.find((entry) => entry.id === w.id) === w &&
+        stillSaved() &&
         app().workspaces.length < MAX_WORKSPACES &&
-        !app().workspaces.some((o) => o.savedId === w.id) &&
         !leaves.some((p) => p.sessionId && sessionOpen(p.sessionId))
       if (!canRestore()) fail()
       await saved().open(w.id, canRestore)
@@ -187,7 +189,15 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     }
     const p = leaves[index]
     if (!p?.sessionId || !supported(p.agentId)) fail()
-    if (op === 'thread.get') return thread(p.agentId, p.sessionId, p.accountId)
+    if (op === 'thread.get') {
+      const result = await thread(p.agentId, p.sessionId, p.accountId)
+      // The desktop may forget, replace or restore the snapshot during IPC.
+      if (!stillSaved()) {
+        if (cursor) delete cursor.version
+        fail()
+      }
+      return result
+    }
     if (op !== 'session.resume' || app().workspaces.length >= MAX_WORKSPACES) fail()
     const conflicts = await detachedConflicts()
     if (
