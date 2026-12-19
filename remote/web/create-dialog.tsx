@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Check, ChevronDown, Folder, FolderPlus, MessageSquarePlus, UserRound, X } from 'lucide-react'
 import {
-  MAX_WORKSPACE_NAME_LENGTH, validWorkspaceName,
+  MAX_WORKSPACE_NAME_LENGTH, WORKSPACE_ACCOUNT, validWorkspaceName,
   type LaunchAgent, type Response, type Workspace,
 } from '../../src/remote/protocol'
 import { AgentIcon, agentName } from './agent'
@@ -132,7 +132,8 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
     const result = await client.request({
       op, workspaceId: source.workspaceId, agent: selected.agent,
       ...(session && { paneId: source.paneId, generation: source.generation }),
-      ...(account && { account }),
+      // Only launch-aware PCs can precheck the inherited account or pool.
+      ...(launch && { account: session ? account ?? WORKSPACE_ACCOUNT : account }),
       ...(!session && launch && name.trim() && { text: name.trim() }),
     })
     if (result.created && !newDestination(source, rows, result.created)) {

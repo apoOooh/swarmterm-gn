@@ -603,7 +603,7 @@ mobile('new session from chat preserves drafts and ignores a late reply after di
   await button(dialog, 'Start session').tap()
   const q = await pending()
   assert.deepEqual(q, {
-    id: q.id, op: 'session.create', workspaceId: 'w', paneId: 'p', generation: 'g1', agent: 'codex',
+    id: q.id, op: 'session.create', workspaceId: 'w', paneId: 'p', generation: 'g1', agent: 'codex', account: 'workspace',
   })
   await button(dialog, 'Close').tap()
   await back(page)
@@ -624,6 +624,28 @@ mobile('new session from chat preserves drafts and ignores a late reply after di
   assert.equal(await button(dialog, 'Default').getAttribute('aria-pressed'), 'true')
   await button(dialog, 'Cancel').tap()
   assert.equal(await page.getByLabel('Message codex').inputValue(), 'Keep this draft')
+}, { snapshot: launchInventory() })
+
+mobile('new session reselects the workspace account and abandons navigation when its source changes', async (f) => {
+  const { page, snapshot } = f
+  await button(page, 'New session in Client').tap()
+  const dialog = page.getByRole('dialog')
+  await button(dialog, 'Personal').tap()
+  await button(dialog, 'Workspace setting').tap()
+  const pending = delay(f, 'session.create')
+  await button(dialog, 'Start session').tap()
+  const q = await pending()
+  assert.equal(q.account, 'workspace')
+  await f.push({ id: q.id, created: { workspaceId: 'w', paneId: 'late' } })
+  await dialog.getByText(/Opening session/).waitFor()
+  const client = snapshot.workspaces[0]
+  client.panes[0].generation = 'replacement'
+  client.panes.push(freshPane('late', q.agent))
+  await f.push(snapshot)
+  await page.getByText(/Workspace changed/).waitFor()
+  await group(page, 'Client').getByText('Fresh pane').waitFor()
+  assert.equal(await dialog.count(), 0)
+  assert.equal(requests(f, 'watch').filter((q) => q.paneId).length, 0)
 }, { snapshot: launchInventory() })
 
 mobile('new session guards partial, parked, empty and saved-only workspaces', async (f) => {
