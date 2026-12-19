@@ -102,11 +102,13 @@ export class Client {
           if (this.closed) return
           if (result.id === 'paired' || result.id === 'ready') {
             try {
+              // Desktop approval consumes the QR even if importing or storing
+              // the replacement key fails. Never offer the spent code again.
+              cancelPair(id)
               if (result.id === 'paired') key = await importSecret(replacement)
               if (this.closed) return
               await keyStore(id, key)
               if (this.closed) return
-              cancelPair(id)
               localStorage.setItem('pc', id)
               clearTimeout(this.timeout)
               result.id = 'ready'

@@ -466,3 +466,23 @@ mobile('foreground status check detects expired access on an open connection', a
   assert.equal(await page.getByLabel('Unsent draft').inputValue(), 'Return to this draft')
   assert.equal(requests(f, 'prompt.send').length, 0)
 })
+
+mobile('first approval consumes the temporary QR even if saving the phone key fails', async (f) => {
+  const { page } = f
+  await page.getByText(/revoke this phone on the PC and pair again/i).waitFor()
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('pair') === null), true)
+  assert.equal(await page.getByText(/Confirm pairing on your computer/).count(), 0)
+  await page.clock.fastForward(6000)
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await page.reload()
+  await page.getByText(/scan its QR code/).waitFor()
+  assert.equal(f.connections, 1)
+  assert.equal(f.requests.length, 0)
+}, {
+  beforePair: async (page) => {
+    await page.clock.install()
+    await page.addInitScript(() => {
+      IDBObjectStore.prototype.put = () => { throw new DOMException('Denied') }
+    })
+  },
+})
