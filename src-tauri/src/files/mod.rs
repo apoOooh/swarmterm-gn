@@ -167,6 +167,16 @@ enum MediaGrant {
     LocalOnly,
 }
 
+/// Other instances may have a different temp directory or PID, or may have
+/// crashed before cleanup. Reserve the exact store directory components
+/// wherever they occur, including on a path reached through an alias.
+fn private_media_store(path: &Path) -> bool {
+    path.iter().any(|name| {
+        name.eq_ignore_ascii_case(crate::clipboard_media::STORE_DIR)
+            || name.eq_ignore_ascii_case(crate::marked_media::STORE_DIR)
+    })
+}
+
 pub struct FileService {
     contexts: Mutex<HashMap<String, PathBuf>>,
     operation: Mutex<()>,
@@ -269,15 +279,25 @@ impl FileService {
         grant: MediaGrant,
     ) -> Option<(PathBuf, bool)> {
         let path = media::resolve_media(raw, cwd).ok()?;
+        // Check the canonical result as well as the supplied spelling. The
+        // first registration may itself be an automatic gallery thumbnail.
+        let private = private_media_store(&path) || private_media_store(Path::new(raw));
         let mut set = self.unrooted_media.lock().ok()?;
-        // Keep the first grant. Automatic thumbnail registration must never
-        // upgrade a clipboard or marked copy to a remotely readable path.
-        if set.contains_key(&path) {
+        if let Some(existing) = set.get_mut(&path) {
+            // Never promote a clipboard grant on a duplicate gallery open.
+            if private {
+                *existing = MediaGrant::LocalOnly;
+            }
             return Some((path, false));
         }
         if set.len() >= MAX_UNROOTED_MEDIA {
             return None;
         }
+        let grant = if private {
+            MediaGrant::LocalOnly
+        } else {
+            grant
+        };
         set.insert(path.clone(), grant);
         Some((path, true))
     }

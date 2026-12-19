@@ -42,6 +42,42 @@ fn reads_only_the_registered_canonical_file() {
 }
 
 #[test]
+fn private_stores_from_other_instances_stay_local_on_first_gallery_open() {
+    for (store, pid) in [
+        ("swarmterm-clipboard", "314"),
+        ("SWARMTERM-Clipboard", "159"),
+        ("swarmterm-marked", "265"),
+        ("SwarmTerm-MARKED", "358"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join(store).join(pid);
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("shot.png");
+        fs::write(&file, PNG).unwrap();
+        // A new instance has no in-memory record of the previous writer.
+        let service = FileService::new(dir.path().join("history"));
+        let path = service.register_user_media(file.to_str().unwrap()).unwrap();
+        let raw = path.to_str().unwrap();
+        assert!(read_chunk(&service, raw, 0, None).is_none(), "{store}");
+        let local = super::super::read_registered_image(&service, raw).unwrap();
+        assert_eq!(local, PNG);
+        // Even a later registration by the owning store cannot promote it.
+        let (_, added) = service.register_media_tracked(raw, &folder).unwrap();
+        assert!(!added);
+        assert!(!service.gallery_registered(&path));
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("swarmterm-marked-screens");
+    fs::create_dir(&folder).unwrap();
+    let file = folder.join("shot.png");
+    fs::write(&file, PNG).unwrap();
+    let service = FileService::new(dir.path().join("history"));
+    let path = service.register_user_media(file.to_str().unwrap()).unwrap();
+    assert!(read_chunk(&service, path.to_str().unwrap(), 0, None).is_some());
+}
+
+#[test]
 fn clipboard_and_marked_grants_stay_local_across_duplicate_opens() {
     let dir = tempfile::tempdir().unwrap();
     let service = FileService::new(dir.path().join("history"));
@@ -60,6 +96,24 @@ fn clipboard_and_marked_grants_stay_local_across_duplicate_opens() {
     assert_eq!(local, PNG);
     service.unregister_media(std::slice::from_ref(&path));
     assert!(!service.unrooted_registered(&path));
+}
+
+#[cfg(windows)]
+#[test]
+fn canonical_store_path_is_private_even_through_a_junction() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("swarmterm-marked").join("987");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("image.png"), PNG).unwrap();
+    let alias = dir.path().join("other");
+    junction::create(&folder, &alias).unwrap();
+    let service = FileService::new(dir.path().join("history"));
+    let path = service
+        .register_user_media(alias.join("image.png").to_str().unwrap())
+        .unwrap();
+    junction::delete(&alias).unwrap();
+    assert!(!service.gallery_registered(&path));
+    assert!(read_chunk(&service, path.to_str().unwrap(), 0, None).is_none());
 }
 
 #[cfg(windows)]
