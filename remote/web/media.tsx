@@ -60,7 +60,7 @@ export function MediaLink({ name, children }: { name: string; children: ReactNod
   const matches = gallery?.list.filter((item) => item.name === name)
   if (!gallery || matches?.length !== 1) return <>{children}</>
   return (
-    <button className="media-link" aria-haspopup="dialog" aria-label={'Preview ' + name}
+    <button className="media-link" aria-haspopup="dialog" aria-description={'Preview ' + name}
       onClick={() => gallery.open(matches[0])}>
       <Images size={16} aria-hidden="true" />{children}
     </button>

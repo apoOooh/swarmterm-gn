@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { inventory } from './mobile-fixture.mjs'
 
 const screen = { id: 'media1', name: 'shot.png', kind: 'image', shownAt: 12 }
-const movie = { id: 'media2', name: 'clip.mov', kind: 'video', shownAt: 10 }
+const movie = { id: 'media2', name: 'clip.webm', kind: 'video', shownAt: 10 }
 const snapshot = inventory()
 snapshot.workspaces[0].panes[1].media = [screen, movie]
 const button = (page, name) => page.getByRole('button', { name, exact: true })
@@ -44,7 +44,7 @@ export function registerMedia(mobile) {
     await page.getByLabel('Message codex').fill('keep')
     assert.equal(await page.locator('img,video,.answer a').count(), 0)
     assert.equal(reads(f).length, 0)
-    await button(page, 'Preview shot.png').click()
+    await button(page, 'Result').click()
     const img = dialog.getByAltText('shot.png')
     await img.evaluate((el) => el.decode())
     const url = await img.getAttribute('src')
@@ -72,8 +72,10 @@ export function registerMedia(mobile) {
       return data
     }
     await chat(f)
-    const preview = button(page, 'Preview shot.png')
+    const preview = button(page, 'Result')
     await preview.waitFor()
+    assert.equal(await preview.getAttribute('aria-description'), 'Preview shot.png')
+    assert.equal(await preview.evaluate((el) => el.outerHTML.includes('shots/')), false)
     const changed = structuredClone(snapshot)
     const [other, current] = changed.workspaces[0].panes
     other.media = [{ ...screen, id: 'media3', name: 'other.png' }]
@@ -83,6 +85,109 @@ export function registerMedia(mobile) {
     assert.equal(await page.locator('.answer button, .answer a').count(), 0)
     assert.equal(reads(f).length, 0)
   }, { snapshot })
+
+  // Chromium ships both the VP8 encoder and decoder. Other browser builds
+  // vary by OS and package. Run all transport and lifecycle cases everywhere.
+  if ((process.env.REMOTE_BROWSER ?? 'chromium') === 'chromium') {
+    mobile('media shows inline video metadata and revokes its URL on disconnect', async (f) => {
+      const { page } = f
+      const dialog = await chat(f)
+      const bytes = await page.evaluate(async () => {
+        const revoke = URL.revokeObjectURL.bind(URL)
+        URL.revokeObjectURL = (url) => { window.revoked = url; revoke(url) }
+        const canvas = document.createElement('canvas')
+        canvas.width = 160
+        canvas.height = 96
+        const ctx = canvas.getContext('2d')
+        const stream = canvas.captureStream(12)
+        try {
+          const recorder = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp8' })
+          const parts = []
+          recorder.ondataavailable = (event) => parts.push(event.data)
+          const done = new Promise((resolve, reject) => {
+            recorder.onstop = resolve
+            recorder.onerror = () => reject(Error('Recording failed'))
+          })
+          recorder.start()
+          for (let frame = 0; frame < 8; frame++) {
+            ctx.fillStyle = frame % 2 ? 'teal' : 'orange'
+            ctx.fillRect(0, 0, canvas.width, canvas.height)
+            await new Promise((resolve) => setTimeout(resolve, 100))
+          }
+          recorder.stop()
+          await done
+          return Array.from(new Uint8Array(await new Blob(parts).arrayBuffer()))
+        } finally {
+          stream.getTracks().forEach((track) => track.stop())
+        }
+      })
+      f.respond = (q) => ({ chunk: { ...chunk(Buffer.from(bytes), q.offset), mime: 'video/webm' } })
+      await button(page, 'Open media, 2 new of 2').click()
+      await button(dialog, movie.name).click()
+      const video = dialog.locator('video[controls][playsinline]')
+      await video.waitFor()
+      await page.waitForFunction(() => document.querySelector('video')?.videoWidth === 160)
+      assert.ok(await video.evaluate((el) => el.videoHeight === 96 && el.paused && !el.autoplay))
+      assert.equal(reads(f)[0].mediaId, movie.id)
+      const url = await video.getAttribute('src')
+      assert.match(url, /^blob:/)
+      f.disconnect()
+      await dialog.waitFor({ state: 'detached' })
+      assert.equal(await page.evaluate(() => window.revoked), url)
+    }, { snapshot })
+  }
+
+  mobile('media rejects oversized and version-changing replies before creating a URL', async (f) => {
+    const { page } = f
+    const dialog = await chat(f)
+    await page.evaluate(() => {
+      const create = URL.createObjectURL.bind(URL)
+      window.created = 0
+      URL.createObjectURL = (blob) => { window.created++; return create(blob) }
+    })
+    await button(page, 'Open media, 2 new of 2').click()
+    const bytes = Buffer.alloc(200000)
+    const size = 16 * 1024 * 1024 + 1
+    f.respond = () => ({ chunk: { ...chunk(bytes), size, version: '10:' + size + ':' + 'a'.repeat(64) } })
+    await button(dialog, screen.name).click()
+    await button(dialog, 'Retry').waitFor()
+    assert.equal(reads(f).length, 1)
+    f.respond = ({ offset }) => {
+      const part = chunk(bytes, offset)
+      if (offset) part.version = part.version.replace(/^10:/, '11:')
+      return { chunk: part }
+    }
+    await button(dialog, 'Retry').click()
+    await button(dialog, 'Retry').waitFor()
+    assert.deepEqual(reads(f).map((q) => q.offset), [0, 0, 192 * 1024])
+    assert.equal(await page.evaluate(() => window.created), 0)
+  }, { snapshot })
+
+  for (const change of ['disconnect', 'generation switch']) {
+    mobile('media stops a pending read on ' + change, async (f) => {
+      const { page } = f
+      const dialog = await chat(f)
+      await button(page, 'Open media, 2 new of 2').click()
+      const pending = Promise.withResolvers()
+      f.respond = (q) => { pending.resolve(q) }
+      await button(dialog, screen.name).click()
+      const q = await pending.promise
+      if (change === 'disconnect') {
+        f.disconnect()
+      } else {
+        const updated = structuredClone(snapshot)
+        updated.workspaces[0].panes[1].generation = 'g3'
+        f.snapshot = updated
+        await f.push(updated)
+        await f.push({ id: q.id, chunk: chunk(Buffer.alloc(200000)) })
+        await page.getByText('All tests passed.').waitFor()
+      }
+      await dialog.waitFor({ state: 'detached' })
+      await page.waitForTimeout(200)
+      assert.equal(reads(f).length, 1)
+      assert.equal(await page.locator('img,video,progress').count(), 0)
+    }, { snapshot })
+  }
 
   mobile('media rejects malformed chunks and drops cancelled or overwritten previews', async (f) => {
     const { page } = f
