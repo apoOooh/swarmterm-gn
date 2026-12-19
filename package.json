@@ -29,6 +29,9 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
+    "remote:test": "vitest run --config vitest.remote.config.ts",
+    "remote:coverage": "npm run remote:test -- --coverage",
+    "remote:coverage:gateway": "node --test --experimental-test-coverage --test-coverage-include=**/gateway/auth.mjs --test-coverage-include=**/gateway/relay.mjs remote/gateway/auth.test.mjs remote/gateway/relay.test.mjs",
     "remote:build": "tsc -p remote/web && vite build remote/web"
   },
   "dependencies": {
@@ -93,6 +96,7 @@
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",
     "@vitejs/plugin-react": "^4.6.0",
+    "@vitest/coverage-v8": "^5.1.0",
     "@xterm/headless": "6.0.0",
     "autoprefixer": "^10.5.0",
     "postcss": "^8.5.15",
