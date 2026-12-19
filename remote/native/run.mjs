@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { run, until } from './environment.mjs'
+import { checkCatalog } from './catalog.mjs'
 import { localRelay } from './relay.mjs'
 
 const hosted = process.argv.includes('--host')
@@ -159,27 +160,31 @@ async function openFixture(page, cwd, id, bin) {
   }, tid))
 }
 
-async function exercise({ page, mobile, cwd, id, bin, appendTurn }) {
+async function exercise({ page, mobile, cwd, id, bin, catalog }) {
   const relay = await localRelay()
   try {
     step('WebView2 app and mobile transport')
     await relay.desktop(page)
     const navigate = await relay.mobile(mobile)
     // Install Playwright's browser WebSocket routing before the renderer boots.
-    await page.reload({ waitUntil: 'domcontentloaded' })
-    await button(page, 'Settings').waitFor()
+    step('reload renderer with socket routes installed')
+    const startupMs = 60000
+    const deadline = Date.now() + startupMs
+    await page.reload({ waitUntil: 'domcontentloaded', timeout: startupMs })
+    step('wait for initial Settings control after cold Vite startup')
+    await button(page, 'Settings').waitFor({ timeout: Math.max(1, deadline - Date.now()) })
     await seedInventory(page, cwd)
     await pairPhone(page, mobile, relay, navigate)
     await verifySavedPair(page, mobile, relay)
     await openFixture(page, cwd, id, bin)
-    step('list idle pane')
-    await text(mobile, 'Offline native').waitFor()
-    await mobile.locator('button.row:has([data-state="idle"])').filter({ hasText: 'codex' }).click()
+    const original = await checkCatalog({ page, mobile, catalog, step, until })
+    step('list original idle pane')
+    await original.locator('button.row:has([data-state="idle"])').filter({ hasText: 'codex' }).click()
     step('read real rollout')
     await text(mobile, 'Offline history from user').waitFor()
     await text(mobile, 'Offline history from assistant').waitFor()
     step('redraw chat after a new local rollout turn')
-    await appendTurn()
+    await catalog.appendTurn()
     await text(mobile, 'Offline history updated').waitFor()
     step('read live ConPTY')
     await button(mobile, 'Live output').click()
@@ -238,7 +243,7 @@ try {
   await run(process.argv[2], hosted, step, exercise)
   console.log('native remote passed')
 } catch (error) {
-  const line = error?.stack?.match(/\/native\/((?:environment|run|relay)\.mjs:\d+:\d+)/)?.[1] ?? ''
+  const line = error?.stack?.match(/\/native\/((?:environment|run|relay|catalog)\.mjs:\d+:\d+)/)?.[1] ?? ''
   const kind = ['Error', 'TypeError', 'AssertionError', 'TimeoutError'].find((name) => name === error?.name)
   console.error('native remote failed during ' + stage, kind ?? 'failure', line)
   process.exitCode = 1
