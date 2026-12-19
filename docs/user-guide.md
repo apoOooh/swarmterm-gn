@@ -918,7 +918,9 @@ selected. In chat you can switch between both actions in the dialog.
    first workspace or choose a different folder.
 2. Choose an available agent (Claude Code or Codex), then **Default** or
    another eligible account. For a session, **Workspace setting** inherits
-   the workspace's account or pool for that agent.
+   the workspace's account or pool for that agent. If neither is configured,
+   the session can inherit the source pane's account when both panes use
+   the same agent.
 3. Tap **Start session** or **Create workspace**. The PC starts it in the
    background without taking focus. Keep the dialog open until the PC
    confirms creation and the new pane appears. The phone opens that pane.
@@ -935,8 +937,9 @@ block to copy it to your phone's clipboard. Code can include syntax colours.
 Large or complex replies can appear as plain text. Markdown images show a
 label without contacting the image host. Opening a web link visits that site.
 
-The **Open media** button shows new items in the app. Tap it and choose a
-filename to load a preview. The phone lists up to 12 recent items detected
+The **Media** button shows new items in the app. Tap it and choose a
+filename to load a preview, or tap a matching media link in a reply to
+open the preview directly. The phone lists up to 12 recent items detected
 from this live agent pane and registered in the PC's Media gallery. Names
 longer than 96 characters, files added only by Ctrl+click, clipboard items,
 annotations and private temporary files are excluded.

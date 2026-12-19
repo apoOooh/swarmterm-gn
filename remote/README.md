@@ -125,6 +125,7 @@ an uncertain send.
 | `workspace.list`, `pane.list`, unscoped `session.list` | Return open and saved inventory. `workspace.get` narrows it to a workspace. `pane.get`, `session.get` and `agent.status` select one pane. |
 | `watch` | Replace the subscription. Supply workspace, pane, generation and `text` of `chat` or `live` for content. `workspace.changed`, `thread.updated` and `pane.output.changed` carry replacement snapshots. |
 | `thread.get`, `pane.read` | Page through a transcript using `before`, or read up to 60,000 characters of live screen text. |
+| `media.read` | Read one chunk using `workspaceId`, `paneId`, `generation`, `mediaId` and byte `offset`. Start at zero without a `version`. Include the returned `version` on each continuation. |
 | `workspace.create`, `workspace.rename`, `workspace.close`, `workspace.restore` | Create in an open workspace's folder, rename, close or restore a saved layout. Remote creation stops at 32 open workspaces. |
 | `pane.create`, `session.create`, `pane.close` | Both create operations split a live workspace, up to 32 panes. Closing uses desktop guards. |
 | `prompt.send`, `agent.answer`, `agent.interrupt` | Send up to 16,000 characters to an idle or working agent, confirm the highlighted answer or interrupt work. Steering a working agent, answering and interrupting require the current action token. Paste and Enter each validate the target and task. |
