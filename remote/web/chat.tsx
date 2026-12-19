@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { MessagesSquare, Square, SquareTerminal, X } from 'lucide-react'
+import { ChevronDown, MessagesSquare, Square, SquareTerminal, X } from 'lucide-react'
 import { MAX_PROMPT_LENGTH, supported, type Page, type Pane, type PaneCommand } from '../../src/remote/protocol'
 import { agentName } from './agent'
 import { MediaButton } from './media'
@@ -151,6 +151,10 @@ function Composer({ pane, draft, sending, busy, edit, act }: ComposerProps) {
   const footer = useRef<HTMLElement>(null)
   const pointerDown = useRef(false)
   const [expanded, expand] = useState(false)
+  function collapse() {
+    footer.current?.querySelector('textarea')?.blur()
+    expand(false)
+  }
   useEffect(() => {
     if (!expanded) return
     // Wait for the click target to be established. Shrinking on pointer
@@ -209,7 +213,7 @@ function Composer({ pane, draft, sending, busy, edit, act }: ComposerProps) {
         if (!pointerDown.current && !e.currentTarget.contains(e.relatedTarget)) expand(false)
       }}
       onKeyDown={(e) => {
-        if (!e.nativeEvent.isComposing && (e.key === 'Tab' || e.key === 'Escape')) expand(false)
+        if (!e.nativeEvent.isComposing && e.key === 'Escape') collapse()
       }}
       onMouseDown={(e) => {
         // Keep the keyboard and control positions stable through a tap.
@@ -244,6 +248,16 @@ function Composer({ pane, draft, sending, busy, edit, act }: ComposerProps) {
           placeholder={(working ? 'Steer ' : 'Message ') + agentName(agent)}
         />
       </div>
+      {expanded && (
+        <button
+          className="collapse-editor"
+          aria-label="Collapse editor"
+          title="Collapse editor"
+          onClick={collapse}
+        >
+          <ChevronDown size={20} aria-hidden="true" />
+        </button>
+      )}
       <button
         className="primary"
         disabled={busy || !draft.trim()}

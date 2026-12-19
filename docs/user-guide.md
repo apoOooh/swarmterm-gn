@@ -958,6 +958,8 @@ Older PCs may offer no media previews.
 Tap the message field to open several lines above the keyboard. As you type,
 paste or dictate, the field grows. Scroll inside it to review a long draft.
 Tap the conversation to shrink the field without clearing the draft.
+When the controls appear below the field, the down arrow (**Collapse editor**)
+also closes the keyboard. Tap the field again to continue writing.
 A confirmed send clears and shrinks the field. Start typing to expand it again.
 
 ### Steer a running agent

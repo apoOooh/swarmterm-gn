@@ -261,8 +261,51 @@ footer p {
   font-size: 13px;
   line-height: 1.2;
 }
+.collapse-editor {
+  display: none;
+}
+/* Use the full phone width for writing. When the keyboard leaves very
+   little height, keep controls beside the draft to save a row. */
+@media (max-width: 640px) {
+  :root:not(.short-viewport) .composer.expanded {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+    grid-template-areas: 'field field field' 'stop collapse send';
+    padding-block: 6px max(6px, env(safe-area-inset-bottom));
+    min-height: 110px;
+    max-height: min(39rem, calc(var(--height, 100dvh) * 0.58 + 52px));
+  }
+  .message-field {
+    grid-area: field;
+  }
+  .composer .primary {
+    grid-area: send;
+    justify-self: end;
+    white-space: nowrap;
+  }
+  .composer .interrupt {
+    grid-area: stop;
+    justify-self: start;
+  }
+  :root:not(.short-viewport) .expanded .interrupt {
+    width: auto;
+    padding-inline: 8px;
+  }
+  :root:not(.short-viewport) .expanded .interrupt span {
+    display: inline;
+  }
+  :root:not(.short-viewport) .expanded .collapse-editor {
+    display: inline-flex;
+    grid-area: collapse;
+    width: 44px;
+    padding: 0;
+    background: transparent;
+    color: var(--muted);
+  }
+}
 /* Float Latest over the bottom of the transcript while writing. */
-.short-viewport .latest:has(+ .composer.expanded) {
+.latest:has(+ .composer.expanded) {
   position: relative;
   margin-block: -46px 2px;
   height: 44px;

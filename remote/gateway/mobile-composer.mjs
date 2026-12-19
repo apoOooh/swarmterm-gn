@@ -45,6 +45,44 @@ export function registerComposer(mobile) {
     assert.equal(await field.inputValue(), 'Next')
   })
 
+  mobile('composer uses full phone width for steering, collapses and resumes above the keyboard', async (f) => {
+    const { page } = f
+    const field = await open(page)
+    f.snapshot = inventory()
+    Object.assign(f.snapshot.workspaces[0].panes[1], { status: 'working', action: 'steer' })
+    await f.push(f.snapshot)
+    const stop = page.getByRole('button', { name: 'Interrupt agent' })
+    const send = page.getByRole('button', { name: 'Send', exact: true })
+    const collapse = page.getByRole('button', { name: 'Collapse editor' })
+    await stop.waitFor()
+    await page.evaluate(() => {
+      Object.defineProperty(visualViewport, 'height', { configurable: true, value: 446 })
+      visualViewport.dispatchEvent(new Event('resize'))
+    })
+    const compact = await height(field)
+    await field.tap()
+    const focused = await height(field)
+    assert.ok(focused >= 120)
+    const draft = 'x'.repeat(15000)
+    await page.keyboard.insertText(draft)
+    const box = await field.boundingBox()
+    assert.ok(box.width > 390 * 0.85 && box.height > focused)
+    assert.ok(await field.evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight > el.clientHeight))
+    const [left, middle, right] = await Promise.all([stop, collapse, send].map((control) => control.boundingBox()))
+    assert.ok(left.x + left.width < middle.x && middle.x + middle.width < right.x)
+    for (const rect of [left, middle, right]) {
+      assert.ok(rect.width >= 44 && rect.height >= 44 && rect.y >= box.y + box.height && rect.y + rect.height <= 446)
+    }
+    await collapse.tap()
+    assert.equal(await height(field), compact)
+    assert.ok(await field.evaluate((el) => el !== document.activeElement))
+    await field.tap()
+    assert.ok(await field.evaluate((el) => el === document.activeElement))
+    assert.equal(await field.inputValue(), draft)
+    assert.equal(await height(field), box.height)
+    assert.equal(f.requests.filter((q) => ['agent.interrupt', 'prompt.send'].includes(q.op)).length, 0)
+  })
+
   mobile('composer fits above a mobile keyboard and keeps failed steering text', async (f) => {
     const { page } = f
     const field = await open(page)
