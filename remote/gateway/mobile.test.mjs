@@ -46,6 +46,7 @@ test(
     let browserSocket, holdInventory, rejectPair = false
     let generation = 'g2'
     const created = []
+    const actions = []
     const inventory = () => ({
       id: 'inventory',
       workspaces: [
@@ -128,6 +129,9 @@ test(
           }
           earlier = q
           return
+        } else if (q.op === 'agent.answer' || q.op === 'agent.interrupt') {
+          actions.push([q.op, q.paneId, q.generation, q.action, q.text])
+          return send({ id: q.id, note: 'Action received ' + actions.length })
         } else if (q.op === 'session.create') {
           created.push(q)
           return send({ id: q.id, note: 'Created session' })
@@ -296,6 +300,40 @@ test(
     await page.getByText('Remote access', { exact: true }).click()
     await page.getByText('Live output', { exact: true }).click()
     await page.getByText('12 passed').waitFor()
+    // Keep the conversation generation fixed as new questions and tasks replace each other.
+    async function updateAction(change) {
+      const snapshot = inventory()
+      Object.assign(snapshot.workspaces[0].panes[1], change)
+      queue = queue.then(async () => pc.send(await link.seal(snapshot)))
+      await queue
+    }
+    const answer = page.getByRole('button', { name: 'Confirm highlighted answer' })
+    const confirmations = []
+    page.on('dialog', async (dialog) => {
+      confirmations.push(dialog.type())
+      if (confirmations.length === 1) await dialog.dismiss()
+      else await dialog.accept()
+    })
+    await updateAction({ status: 'blocked', question: 'Run checks?', action: 'question-1' })
+    await page.getByText('Run checks?', { exact: true }).waitFor()
+    await answer.click()
+    await updateAction({ status: 'blocked', question: 'Save changes?', action: 'question-2' })
+    await page.getByText('Save changes?', { exact: true }).waitFor()
+    await answer.click()
+    await page.getByText('Action received 1').waitFor()
+    assert.deepEqual(confirmations, ['confirm', 'confirm'])
+
+    await updateAction({ status: 'working', action: 'task-1' })
+    const interrupt = page.getByRole('button', { name: 'Interrupt agent' })
+    await interrupt.waitFor()
+    await updateAction({ status: 'working', action: 'task-2', name: 'Next task' })
+    await page.getByText('Next task', { exact: true }).waitFor()
+    await interrupt.click()
+    await page.getByText('Action received 2').waitFor()
+    assert.deepEqual(actions, [
+      ['agent.answer', 'p', 'g1', 'question-2', 'Save changes?'],
+      ['agent.interrupt', 'p', 'g1', 'task-2', undefined],
+    ])
     assert.equal(writes.length, 3)
     assert.deepEqual(errors, [])
   },
