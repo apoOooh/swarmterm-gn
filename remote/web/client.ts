@@ -1,5 +1,7 @@
-import { random, channel, importSecret, valid, type Channel } from '../../src/remote/channel'
+import { random, channel, importSecret, type Channel } from '../../src/remote/channel'
 import type { Request, Response } from '../../src/remote/protocol'
+import { setupNumber } from '../../src/remote/setup'
+import { clearInvitation, pendingCredentials, setupStopped } from './invitation'
 
 export async function post(url: string, id = '') {
   const r = await fetch('/api/' + url, {
@@ -8,6 +10,7 @@ export async function post(url: string, id = '') {
     body: JSON.stringify({ id }),
   })
   if (!r.ok) throw Error('Request expired or unavailable')
+  return r
 }
 
 export const storageAdvice =
@@ -41,8 +44,7 @@ function keyStore(id: string, key?: CryptoKey | null) {
 }
 export function pendingPair(id?: string) {
   try {
-    const pair = sessionStorage.getItem('pair')
-    return id ? pair?.split('.')[0] === id : !!pair
+    return !!pendingCredentials(id)
   } catch {
     // Render only. Authentication still requires a successful storage read.
     return false
@@ -50,7 +52,7 @@ export function pendingPair(id?: string) {
 }
 
 export function cancelPair(id: string) {
-  if (sessionStorage.getItem('pair')?.split('.')[0] === id) sessionStorage.removeItem('pair')
+  if (sessionStorage.getItem('pair')?.split('.')[0] === id) clearInvitation()
 }
 
 export async function forget(id: string) {
@@ -59,10 +61,17 @@ export async function forget(id: string) {
   localStorage.removeItem('pc')
 }
 
-export async function pairing(id: string) {
-  const [target, secret] = sessionStorage.getItem('pair')?.split('.') ?? []
-  if (target === id && valid(secret)) return importSecret(secret)
-  return keyStore(id)
+type Pairing = { key: CryptoKey; invite?: { numbered: boolean; expires: number } }
+
+export async function pairing(id: string): Promise<Pairing | undefined> {
+  const pair = pendingCredentials()
+  if (pair) {
+    if (pair.id !== id) return
+    const { numbered, expires } = pair
+    return { key: await importSecret(pair.secret), invite: { numbered, expires } }
+  }
+  const key = await keyStore(id)
+  if (key) return { key }
 }
 export class Client {
   private link?: Channel
@@ -73,15 +82,17 @@ export class Client {
   private closed = false
   constructor(
     id: string,
-    key: CryptoKey,
+    { key, invite }: Pairing,
     update: (value: Response) => void,
     failed: (message: string, retry?: boolean) => void,
   ) {
     const ws = (this.socket = new WebSocket('wss://' + location.host + '/ws/browser'))
-    this.timeout = window.setTimeout(() => ws.close(), 65000)
+    const timeout = invite ? Math.min(65000, invite.expires - Date.now()) : 65000
+    this.timeout = window.setTimeout(() => ws.close(), timeout)
     ws.onopen = () => ws.send(JSON.stringify({ id }))
     const local = random()
     const replacement = random()
+    let ready = false
     ws.onmessage = (e) => {
       this.serial = this.serial
         .then(async () => {
@@ -94,13 +105,19 @@ export class Client {
           if (msg.kind !== 'data') throw Error()
           if (!this.link) {
             this.link = await channel(key, msg.value, local, false)
-            ws.send(await this.link.seal({ id: 'hello', replacement }))
-            update({ id: 'verify', note: replacement.slice(0, 8) })
+            const hello = await this.link.seal({ id: 'hello', replacement })
+            const note = invite?.numbered ? await setupNumber(replacement) : replacement.slice(0, 8)
+            if (this.closed) return
+            ws.send(hello)
+            if (invite) update({ id: 'verify', note })
             return
           }
           const result = await this.link.open<Response>(msg.value)
           if (this.closed) return
-          if (result.id === 'paired' || result.id === 'ready') {
+          if (!ready) {
+            // A QR must be approved and rotated before inventory can be surfaced.
+            if (result.id !== (invite ? 'paired' : 'ready') || (invite && !pendingPair(id)))
+              throw Error()
             try {
               // Desktop approval consumes the QR even if importing or storing
               // the replacement key fails. Never offer the spent code again.
@@ -111,7 +128,7 @@ export class Client {
               if (this.closed) return
               localStorage.setItem('pc', id)
               clearTimeout(this.timeout)
-              result.id = 'ready'
+              ready = true
             } catch {
               if (!this.closed) {
                 this.close()
@@ -119,8 +136,9 @@ export class Client {
               }
               return
             }
+            update({ id: 'ready' })
+            return
           }
-          if (this.closed) return
           const receive = this.requests.get(result.id)
           if (receive) {
             this.requests.delete(result.id)
@@ -131,10 +149,18 @@ export class Client {
     }
     ws.onclose = (e) => {
       clearTimeout(this.timeout)
-      if (!this.closed)
+      if (!this.closed && !ready && invite?.numbered) {
+        try {
+          cancelPair(id)
+          failed(setupStopped, false)
+        } catch {
+          failed(storageAdvice, false)
+        }
+      } else if (!this.closed) {
         failed(
           e.code === 4004 ? 'PC offline or already in use' : 'Disconnected. Check pairing or sign in again.',
         )
+      }
       this.close()
     }
   }
