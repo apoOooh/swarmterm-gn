@@ -33,8 +33,11 @@ vi.mock('./api', () => ({
   },
 }))
 import { clearRecent } from './api'
-import { startRemote, login, copyLogin, enable, disable, revoke, useRemote, pair, confirmPhone, disconnect, resume } from './desktop'
-
+import {
+  startRemote, login, copyLogin, enable, disable, revoke, useRemote, pair, pairQr, setupQr,
+  confirmPhone, disconnect, resume,
+} from './desktop'
+import * as setup from './setup'
 
 class FakeSocket {
   static latest: FakeSocket
@@ -58,6 +61,15 @@ class FakeSocket {
     this.onclose()
   }
 }
+async function hello(ws: FakeSocket, secret: string, replacement: string) {
+  ws.message('joined')
+  const nonce = random()
+  const phone = await channel(await importSecret(secret), ws.frames.at(-1)!, nonce, false)
+  ws.message('data', nonce)
+  ws.message('data', await phone.seal({ id: 'hello', replacement }))
+  return phone
+}
+
 test('desktop waits for confirmation, rotates the QR key and rejects duplicate commands', async () => {
   vi.stubGlobal('WebSocket', FakeSocket)
   try {
@@ -69,30 +81,22 @@ test('desktop waits for confirmation, rotates the QR key and rejects duplicate c
     ws.onopen()
     ws.message('online')
     pair()
-    const secret = useRemote.getState().qr.split('.').at(-1)!
+    const secret = pairQr().split('.').at(-1)!
     expect(secret).toHaveLength(64)
     const replacement = random()
-    async function hello(key: string) {
-      ws.message('joined')
-      const nonce = random()
-      const link = await channel(await importSecret(key), ws.frames.at(-1)!, nonce, false)
-      ws.message('data', nonce)
-      ws.message('data', await link.seal({ id: 'hello', replacement }))
-      return link
-    }
-    const link = await hello(secret)
+    const link = await hello(ws, secret, replacement)
     await vi.waitFor(() => expect(useRemote.getState().pending).toBe(true))
     expect(useRemote.getState().connected).toBe(false)
     expect(native.calls).toEqual([])
     expect(useRemote.getState().verification).toBe(replacement.slice(0, 8))
-    confirmPhone()
+    confirmPhone(useRemote.getState().verification)
     await vi.waitFor(() => expect(ws.frames.length).toBe(3))
     expect(await link.open(ws.frames[2])).toEqual({ id: 'paired' })
     expect(JSON.parse(native.save).secret).toBe(replacement)
     vi.mocked(clearRecent).mockClear()
     ws.message('left')
     expect(clearRecent).toHaveBeenCalledOnce()
-    const next = await hello(replacement)
+    const next = await hello(ws, replacement, replacement)
     await vi.waitFor(() => expect(ws.frames.length).toBe(5))
     expect(await next.open(ws.frames[4])).toEqual({ id: 'ready' })
     const op = { id: random(), op: 'prompt.send' }
@@ -119,7 +123,7 @@ test('QR expiry ends an unfinished handshake before another QR can be used', asy
     const ws = FakeSocket.latest
     ws.message('online')
     pair()
-    const secret = useRemote.getState().qr.split('.').at(-1)!
+    const secret = pairQr().split('.').at(-1)!
     vi.advanceTimersByTime(119000)
     ws.message('joined')
     const nonce = random()
@@ -129,12 +133,12 @@ test('QR expiry ends an unfinished handshake before another QR can be used', asy
     vi.advanceTimersByTime(1000)
     expect(ws.readyState).toBe(3)
     pair()
-    const qr = useRemote.getState().qr
-    expect(qr).toBeTruthy()
-    expect(qr).not.toContain(secret)
+    const qr = pairQr()
+    expect(!!qr && !qr.includes(secret)).toBe(true)
     ws.message('data', hello)
-    confirmPhone()
-    expect(useRemote.getState()).toMatchObject({ pending: false, paired: false, qr })
+    confirmPhone(useRemote.getState().verification)
+    expect(useRemote.getState()).toMatchObject({ pending: false, paired: false })
+    expect(qr === pairQr()).toBe(true)
   } finally {
     await disable()
     vi.useRealTimers()
@@ -221,12 +225,8 @@ async function pendingApproval() {
   const ws = FakeSocket.latest
   ws.message('online')
   pair()
-  const key = useRemote.getState().qr.split('.').at(-1)!
-  ws.message('joined')
-  const nonce = random()
-  const phone = await channel(await importSecret(key), ws.frames.at(-1)!, nonce, false)
-  ws.message('data', nonce)
-  ws.message('data', await phone.seal({ id: 'hello', replacement: random() }))
+  const key = pairQr().split('.').at(-1)!
+  await hello(ws, key, random())
   await vi.waitFor(() => expect(useRemote.getState().pending).toBe(true))
   native.before.mockClear()
   return ws
@@ -276,8 +276,9 @@ test.each(['revoke', 'disable', 'revoked'])('approval write is serialized before
     const ws = await pendingApproval()
     const release = holdNextOperation()
     try {
-      confirmPhone()
-      confirmPhone()
+      const code = useRemote.getState().verification
+      confirmPhone(code)
+      confirmPhone(code)
       await vi.waitFor(() => expect(native.before).toHaveBeenCalledTimes(1))
       const done = action === 'revoked' ? ws.message('revoked') : action === 'disable' ? disable() : revoke()
       expect(ws.readyState).toBe(3)
@@ -305,11 +306,11 @@ test('a new peer cannot authenticate with an approval still waiting for storage'
     const unpaired = native.save
     const release = holdNextOperation()
     try {
-      confirmPhone()
+      confirmPhone(useRemote.getState().verification)
       await vi.waitFor(() => expect(native.before).toHaveBeenCalledTimes(1))
       expect(useRemote.getState()).toMatchObject({ paired: false, savingPair: true })
       pair()
-      expect(useRemote.getState().qr).toBe('')
+      expect(!!pairQr()).toBe(false)
       ws.message('left')
       ws.message('joined')
       ws.message('data', random())
@@ -324,7 +325,7 @@ test('a new peer cannot authenticate with an approval still waiting for storage'
     })
     expect(useRemote.getState()).toMatchObject({ enabled: true, paired: false, connected: false, savingPair: false })
     pair()
-    expect(useRemote.getState().qr).toBeTruthy()
+    expect(!!pairQr()).toBe(true)
   } finally {
     await disable()
     vi.unstubAllGlobals()
@@ -335,8 +336,9 @@ test('network loss cancels a pending confirmation', async () => {
   vi.stubGlobal('WebSocket', FakeSocket)
   try {
     const ws = await pendingApproval()
+    const code = useRemote.getState().verification
     ws.close()
-    confirmPhone()
+    confirmPhone(code)
     expect(useRemote.getState()).toMatchObject({ pending: false, paired: false, connected: false })
     expect(native.before).not.toHaveBeenCalled()
   } finally {
@@ -350,7 +352,7 @@ test('failed approval save disables access and deletes credentials', async () =>
   try {
     const ws = await pendingApproval()
     native.before.mockRejectedValueOnce(Error())
-    confirmPhone()
+    confirmPhone(useRemote.getState().verification)
     await vi.waitFor(() => expect(native.save).toBe(''))
     expect(ws.readyState).toBe(3)
     expect(useRemote.getState()).toMatchObject({ paired: false, enabled: false })
@@ -411,6 +413,7 @@ describe('desktop sign-in link', () => {
   beforeEach(async () => {
     vi.useFakeTimers()
     vi.stubGlobal('WebSocket', FakeSocket)
+    native.calls = []
     await startRemote()
     await enable()
   })
@@ -422,8 +425,14 @@ describe('desktop sign-in link', () => {
 
   test('copies the same complete enrollment URL as the default browser action', async () => {
     const ws = FakeSocket.latest
+    const qr = setupQr()
+    expect(qr.startsWith('https://swarmterm.rudelbruder.de/#setup=')).toBe(true)
+    const [identifier, secret] = qr.split('=')[1].split('.')
+    expect(/^[a-f0-9]{64}$/.test(secret) && identifier !== secret).toBe(true)
     ws.onopen()
     const { enroll } = JSON.parse(ws.frames[0])
+    expect(identifier === enroll && !ws.frames[0].includes(secret)).toBe(true)
+    expect(enroll.slice(0, 8) === useRemote.getState().code).toBe(true)
     await copyLogin()
     expect(openUrl).not.toHaveBeenCalled()
     expect(useRemote.getState().signInNotice).toBe('Sign-in link copied.')
@@ -431,8 +440,10 @@ describe('desktop sign-in link', () => {
     const copied = vi.mocked(writeClipboard).mock.calls[0][0]
     expect(copied === 'https://swarmterm.rudelbruder.de/#enroll=' + enroll).toBe(true)
     expect(vi.mocked(openUrl).mock.calls[0][0] === copied).toBe(true)
-    expect(JSON.stringify(useRemote.getState()).includes(enroll)).toBe(false)
+    const ui = JSON.stringify(useRemote.getState())
+    expect(ui.includes(enroll) || ui.includes(secret)).toBe(false)
     ws.message('online')
+    expect(Boolean(setupQr() || pairQr())).toBe(false)
     vi.advanceTimersByTime(180000)
     expect(useRemote.getState()).toMatchObject({ enabled: true, code: '', signInNotice: '' })
   })
@@ -463,6 +474,7 @@ describe('desktop sign-in link', () => {
 
   test('a registration accepted before expiry survives the gap between desktop polls', async () => {
     const first = FakeSocket.latest
+    const secret = setupQr().split('.').at(-1)!
     first.onopen()
     const { id, token } = JSON.parse(first.frames[0])
     vi.advanceTimersByTime(179000)
@@ -473,8 +485,9 @@ describe('desktop sign-in link', () => {
     check.onopen()
     expect(check.frames[0] === JSON.stringify({ id, token })).toBe(true)
     expect(useRemote.getState()).toMatchObject({ code: '', checkingRegistration: true })
+    expect(!!setupQr()).toBe(false)
     pair()
-    expect(useRemote.getState().qr).toBe('')
+    expect(!!pairQr()).toBe(false)
     await copyLogin()
     await login()
     expect(writeClipboard).not.toHaveBeenCalled()
@@ -484,6 +497,8 @@ describe('desktop sign-in link', () => {
     expect(FakeSocket.latest === check).toBe(true)
     expect(useRemote.getState()).toMatchObject({ status: 'Online', checkingRegistration: false, signInNotice: '' })
     expect(JSON.parse(native.save).token === token).toBe(true)
+    await hello(check, secret, random())
+    await vi.waitFor(() => expect(useRemote.getState().pending).toBe(true))
   })
 
   test('a delayed socket open cannot send an expired enrollment, and the final check times out', () => {
@@ -530,5 +545,130 @@ describe('desktop sign-in link', () => {
     expect(useRemote.getState().signInNotice).toBe('')
     vi.advanceTimersByTime(180000)
     expect(useRemote.getState().signInNotice).toContain('expired')
+  })
+
+  async function setupHandshake() {
+    const ws = FakeSocket.latest
+    const secret = setupQr().split('.').at(-1)!
+    const replacement = random()
+    ws.message('online')
+    const phone = await hello(ws, secret, replacement)
+    await vi.waitFor(() => expect(useRemote.getState().pending).toBe(true))
+    return { ws, secret, replacement, phone, number: useRemote.getState().verification }
+  }
+
+  test('one scan requires a matching local number before persisting only the replacement', async () => {
+    const { ws, secret, replacement, phone, number } = await setupHandshake()
+    expect(number).toBe(await setup.setupNumber(replacement))
+    expect(number).toMatch(/^\d{5} \d{5}$/)
+    expect(native.calls).toEqual([])
+    const ui = JSON.stringify(useRemote.getState())
+    expect([secret, replacement].some((value) => ui.includes(value) || native.save.includes(value))).toBe(false)
+    pair()
+    confirmPhone('different number')
+    expect(useRemote.getState()).toMatchObject({ pending: true, connected: false, paired: false })
+    expect(Boolean(setupQr() || pairQr())).toBe(false)
+    confirmPhone(number)
+    await vi.waitFor(() => expect(ws.frames.length).toBe(2))
+    expect(await phone.open(ws.frames[1])).toEqual({ id: 'paired' })
+    expect(JSON.parse(native.save).secret === replacement && !native.save.includes(secret)).toBe(true)
+    pair()
+    expect(!!pairQr()).toBe(false)
+    expect(useRemote.getState()).toMatchObject({ pending: false, connected: true, paired: true })
+  })
+
+  test('a premature request cannot access inventory or survive as an approval', async () => {
+    const { ws, phone, number } = await setupHandshake()
+    ws.message('data', await phone.seal({ id: 'command', op: 'workspace.list' }))
+    await vi.waitFor(() => expect(ws.readyState).toBe(3))
+    confirmPhone(number)
+    expect(native.calls).toEqual([])
+    expect(useRemote.getState()).toMatchObject({ pending: false, connected: false, paired: false })
+  })
+
+  test('the original QR secret cannot become a persistent phone credential', async () => {
+    const ws = FakeSocket.latest
+    const key = setupQr().split('.').at(-1)!
+    ws.message('online')
+    await hello(ws, key, key)
+    await vi.waitFor(() => expect(ws.readyState).toBe(3))
+    expect(useRemote.getState()).toMatchObject({ pending: false, paired: false, pairingMode: undefined })
+    expect(native.save.includes(key)).toBe(false)
+  })
+
+  test('an explicit replacement disconnects an unfinished setup handshake', () => {
+    const ws = FakeSocket.latest
+    ws.message('online')
+    ws.message('joined')
+    pair()
+    expect(ws.readyState).toBe(3)
+    const next = pairQr()
+    ws.message('left')
+    expect(!!next && pairQr() === next).toBe(true)
+    expect(useRemote.getState()).toMatchObject({ pending: false, paired: false, pairingMode: 'pair' })
+  })
+
+  test.each(['reject', 'left', 'offline', 'disable', 'pause'] as const)('retires pending setup on %s', async (action) => {
+    const { ws, number } = await setupHandshake()
+    if (action === 'reject') await revoke()
+    if (action === 'left') ws.message('left')
+    if (action === 'offline') ws.close()
+    if (action === 'disable') await disable()
+    if (action === 'pause') disconnect()
+    confirmPhone(number)
+    expect(useRemote.getState()).toMatchObject({
+      pending: false, paired: false, connected: false, verification: '', pairingMode: undefined,
+    })
+    expect(Boolean(pairQr() || setupQr())).toBe(false)
+    expect(native.save && JSON.parse(native.save).secret).toBeFalsy()
+  })
+
+  test('expires an unapproved phone two minutes after registration', async () => {
+    const ws = FakeSocket.latest
+    const secret = setupQr().split('.').at(-1)!
+    ws.message('online')
+    vi.advanceTimersByTime(119000)
+    await hello(ws, secret, random())
+    await vi.waitFor(() => expect(useRemote.getState().pending).toBe(true))
+    const { verification } = useRemote.getState()
+    vi.advanceTimersByTime(1000)
+    confirmPhone(verification)
+    expect(ws.readyState).toBe(3)
+    expect(useRemote.getState()).toMatchObject({ pending: false, paired: false, verification: '' })
+  })
+
+  test('rotating to a regular pairing QR retires the setup secret and expiry timer', () => {
+    const secret = setupQr().split('.').at(-1)!
+    FakeSocket.latest.message('online')
+    vi.advanceTimersByTime(60000)
+    pair()
+    const qr = pairQr()
+    expect(qr.includes('#pair=') && !qr.includes(secret)).toBe(true)
+    expect(JSON.stringify(useRemote.getState()).includes(qr.split('.').at(-1)!)).toBe(false)
+    vi.advanceTimersByTime(60000)
+    expect(pairQr() === qr).toBe(true)
+  })
+
+  test('a delayed number calculation cannot revive an earlier phone', async () => {
+    const ws = FakeSocket.latest
+    const secret = setupQr().split('.').at(-1)!
+    ws.message('online')
+    let finish!: (value: string) => void
+    const pending = new Promise<string>((resolve) => { finish = resolve })
+    const calculation = vi.spyOn(setup, 'setupNumber').mockReturnValueOnce(pending)
+    try {
+      await hello(ws, secret, random())
+      await vi.waitFor(() => expect(calculation).toHaveBeenCalledOnce())
+      ws.message('left')
+      pair()
+      const current = pairQr()
+      finish('00000 12345')
+      await vi.advanceTimersByTimeAsync(0)
+      confirmPhone('00000 12345')
+      expect(useRemote.getState()).toMatchObject({ pending: false, paired: false, verification: '' })
+      expect(!!current && pairQr() === current).toBe(true)
+    } finally {
+      calculation.mockRestore()
+    }
   })
 })
