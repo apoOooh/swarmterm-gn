@@ -62,7 +62,8 @@ async function environment(home, debugPort) {
     PATH: [path('bin'), join(system, 'System32'), system].join(';'),
     PATHEXT: '.EXE;.COM;.CMD;.BAT',
     HOME: home, USERPROFILE: home, HOMEDRIVE: home.slice(0, 2), HOMEPATH: home.slice(2),
-    APPDATA: path('Roaming'), LOCALAPPDATA: path('Local'), TEMP: path('tmp'), TMP: path('tmp'),
+    APPDATA: path('AppData/Roaming'), LOCALAPPDATA: path('AppData/Local'),
+    TEMP: path('AppData/Local/Temp'), TMP: path('AppData/Local/Temp'),
     CLAUDE_CONFIG_DIR: path('.claude'), CODEX_HOME: path('.codex'), QWEN_HOME: path('.qwen'),
     XDG_CONFIG_HOME: path('.config'), XDG_DATA_HOME: path('data'), XDG_CACHE_HOME: path('cache'),
     GIT_CONFIG_GLOBAL: path('gitconfig'), GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0',
@@ -75,8 +76,13 @@ async function environment(home, debugPort) {
       ...denyExternal.map((arg) => arg.includes(' ') ? arg.replace('=', '="') + '"' : arg),
     ].join(' '),
   }
-  for (const dir of ['bin', 'Roaming', 'Local', 'tmp', '.claude', '.codex', '.qwen', 'workspace'])
+  // SHGetKnownFolderPath may expand %USERPROFILE% and check for these
+  // directories independently of APPDATA and LOCALAPPDATA.
+  for (const dir of ['bin', '.claude', '.codex', '.qwen', 'workspace',
+    'AppData', 'AppData/Roaming', 'AppData/Local', 'AppData/LocalLow',
+    'AppData/Local/Packages', 'AppData/Local/Temp'])
     await mkdir(path(dir))
+  for (const folder of [env.APPDATA, env.LOCALAPPDATA]) await mkdir(join(folder, identifier))
   return env
 }
 
