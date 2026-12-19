@@ -51,7 +51,7 @@ import {
 } from '@/tauri/links'
 import { ActivityTracker } from '@/lib/activity-tracker'
 import { utf8Length } from '@/lib/output-ack'
-import { forgetMediaOutput, noteMediaOutput, showClickedMedia } from '@/lib/media-passive'
+import { forgetMediaOutput, noteMediaOutput, noteMediaStatus, showClickedMedia } from '@/lib/media-passive'
 import { writeReplayHistory } from '@/lib/replay-history'
 import { useTerminalActivityStore } from '@/store/terminal-activity-store'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
@@ -1283,6 +1283,7 @@ function getOrCreate(id: string): Entry {
   session.subscribe(() => {
     const status = session.getStatus()
     const kind = status.kind
+    noteMediaStatus(id, kind)
     const entry = entries.get(id)
     // Notification center: a pane dying while the user looks elsewhere is a
     // fact worth listing. Transition only — status repaints must not re-add.
