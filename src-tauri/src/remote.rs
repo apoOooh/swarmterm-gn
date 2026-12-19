@@ -292,7 +292,8 @@ mod tests {
     fn remote_credentials_persist_replace_and_remove() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("remote-control.bin");
-        let store = |value: Option<&str>| credential(dir.path().to_owned(), value.map(str::to_owned));
+        let store =
+            |value: Option<&str>| credential(dir.path().to_owned(), value.map(str::to_owned));
         assert_eq!(store(None).unwrap(), "");
         for value in ["fixture one", "fixture two"] {
             store(Some(value)).unwrap();
@@ -311,7 +312,8 @@ mod tests {
     fn remote_credentials_fail_closed_on_io_and_invalid_data() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("remote-control.bin");
-        let store = |value: Option<&str>| credential(dir.path().to_owned(), value.map(str::to_owned));
+        let store =
+            |value: Option<&str>| credential(dir.path().to_owned(), value.map(str::to_owned));
         store(Some("previous")).unwrap();
         std::fs::create_dir(dir.path().join("remote-control.tmp")).unwrap();
         assert!(store(Some("replacement")).is_err());
@@ -395,9 +397,8 @@ mod tests {
         let third = write_claude(&b, "repo", OTHER, "other session");
         let mut slot = None;
         let now = Instant::now();
-        let mut find = |root: &std::path::Path, agent, id| {
-            locate(&mut slot, root.to_owned(), agent, id, now)
-        };
+        let mut find =
+            |root: &std::path::Path, agent, id| locate(&mut slot, root.to_owned(), agent, id, now);
         assert_eq!(find(&a, "claude-code", ID), Some(first));
         assert_eq!(find(&b, "claude-code", ID), Some(second));
         assert_eq!(find(&b, "claude-code", OTHER), Some(third));
@@ -456,7 +457,9 @@ mod tests {
         fs::write(&path, format!("{meta}\n{prompt}")).unwrap();
         let (version, result) = update(find(3), "codex", ID, None);
         assert_eq!(result.unwrap().messages[0].text, "question");
-        assert!(update(find(4), "codex", ID, Some(version.clone())).1.is_none());
+        assert!(update(find(4), "codex", ID, Some(version.clone()))
+            .1
+            .is_none());
         fs::write(&path, format!("{meta}\n{prompt}\n{answer}")).unwrap();
         let (changed, result) = update(find(5), "codex", ID, Some(version));
         let messages = result.unwrap().messages;

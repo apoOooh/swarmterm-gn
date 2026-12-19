@@ -451,8 +451,14 @@ mod tests {
             text.replace(ID, "other"),
             text.replace("cli", "exec"),
             format!("{text}\n{meta}"),
-            format!("{text}\n{}", json!({"type":"turn_context","payload":{"cwd":null}})),
-            format!("{text}\n{}", json!({"type":"turn_context","payload":{"cwd":dir}})),
+            format!(
+                "{text}\n{}",
+                json!({"type":"turn_context","payload":{"cwd":null}})
+            ),
+            format!(
+                "{text}\n{}",
+                json!({"type":"turn_context","payload":{"cwd":dir}})
+            ),
         ] {
             fs::write(&path, bad).unwrap();
             assert!(!found(root, folder, true));
