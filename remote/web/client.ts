@@ -134,3 +134,5 @@ export class Client {
     })
   }
 }
+
+export type Device = { id: string; online: boolean; seen: number }

@@ -1,3 +1,12 @@
+export const RECENT_SCAN_INTERVAL_MS = 3000
+export const RECENT_TTL_MS = 120000
+export const MAX_PROMPT_LENGTH = 16000
+export const MAX_WORKSPACE_NAME_LENGTH = 80
+export const MAX_WORKSPACES = 32
+export const MAX_PANES = 32
+export const MAX_PAGE_MESSAGES = 60
+export const MAX_PAGE_CHARS = 128000
+
 export type Request = {
   id: string
   op:
@@ -44,11 +53,12 @@ export type Pane = {
 export type Workspace = { id: string; name: string; saved: boolean; panes: Pane[] }
 export type Message = { role: 'assistant' | 'user' | 'tool'; text: string; at?: string; key: string }
 export type Page = { messages: Message[]; older?: string; truncated: boolean; found: boolean }
+export type Recent = { id: string; name: string; agent: string; updatedAtMs: number }
 export type Response = {
   id: string
   error?: string
   workspaces?: Workspace[]
-  recent?: Array<{ id: string; name: string; agent: string; updatedAtMs: number }>
+  recent?: Recent[]
   page?: Page
   output?: string
   event?: string
@@ -56,6 +66,36 @@ export type Response = {
   generation?: string
   note?: string
 }
+// The transport assigns the request ID. Never spread a workspace or pane
+// into the wire payload: only its target fields belong in a command.
+export function paneTarget(workspaceId: string | undefined, pane: Pane | undefined) {
+  return { workspaceId, paneId: pane?.id, generation: pane?.generation, action: pane?.action }
+}
+
+export type PaneCommand =
+  | { op: 'agent.answer' | 'prompt.send'; text: string }
+  | { op: 'agent.interrupt' | 'pane.close' | 'session.resume' }
+  | { op: 'thread.get'; before?: string }
+  | { op: 'watch'; text: 'chat' | 'live' }
+  | { op: 'session.create' | 'pane.create'; agent: string }
+
+export function paneRequest(workspaceId: string, pane: Pane, command: PaneCommand) {
+  return { ...command, ...paneTarget(workspaceId, pane) } satisfies Omit<Request, 'id'>
+}
+
+export function recentListRequest(workspaceId: string) {
+  return { op: 'session.list', workspaceId } satisfies Omit<Request, 'id'>
+}
+
+export function recentRequest(
+  op: 'thread.get' | 'session.resume',
+  workspaceId: string,
+  recentId: string,
+  before?: string,
+) {
+  return { op, workspaceId, recentId, before } satisfies Omit<Request, 'id'>
+}
+
 export function supported(agent?: string) {
   return agent === 'claude-code' || agent === 'codex'
 }
@@ -90,9 +130,9 @@ export async function paginate(
   }
   let size = 0
   const messages: Message[] = []
-  for (let i = end - 1; i >= 0 && messages.length < 60; i--) {
+  for (let i = end - 1; i >= 0 && messages.length < MAX_PAGE_MESSAGES; i--) {
     size += rows[i].value.length
-    if (size > 128000 && messages.length) break
+    if (size > MAX_PAGE_CHARS && messages.length) break
     messages.unshift({ ...rows[i].m, key: await key(rows[i]) })
   }
   return {
