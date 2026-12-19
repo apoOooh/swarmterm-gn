@@ -60,7 +60,11 @@ pub async fn query(
     .ok_or_else(|| UNAVAILABLE.to_owned())
 }
 
-fn profile_root(accounts: &[crate::accounts::AgentAccount], id: &str, agent: &str) -> Option<PathBuf> {
+fn profile_root(
+    accounts: &[crate::accounts::AgentAccount],
+    id: &str,
+    agent: &str,
+) -> Option<PathBuf> {
     let mut matching = accounts.iter().filter(|a| a.id == id);
     let account = matching.next()?;
     if matching.next().is_some() || account.agent_id != agent {
@@ -101,7 +105,12 @@ fn open_plain(path: &Path, directory: bool) -> Option<File> {
             return None;
         }
     }
-    (if directory { meta.is_dir() } else { meta.is_file() }).then_some(file)
+    (if directory {
+        meta.is_dir()
+    } else {
+        meta.is_file()
+    })
+    .then_some(file)
 }
 
 fn guard(path: &Path) -> Option<Vec<File>> {
@@ -116,7 +125,8 @@ fn guard_existing(path: &Path) -> Option<Option<Vec<File>>> {
         return None;
     }
     #[cfg(windows)]
-    if !matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_))) {
+    if !matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
+    {
         return None;
     }
     let ancestors: Vec<_> = path.ancestors().take(128).collect();
@@ -153,9 +163,13 @@ fn walk(dir: &Path, depth: usize, left: &mut usize, out: &mut Candidates) -> Opt
             }
             continue;
         }
-        let Some(stem) = name.strip_suffix(".jsonl") else { continue };
+        let Some(stem) = name.strip_suffix(".jsonl") else {
+            continue;
+        };
         let id = if stem.starts_with("rollout-") {
-            let Some(id) = stem.get(stem.len().saturating_sub(36)..) else { continue };
+            let Some(id) = stem.get(stem.len().saturating_sub(36)..) else {
+                continue;
+            };
             id
         } else {
             stem
@@ -164,7 +178,11 @@ fn walk(dir: &Path, depth: usize, left: &mut usize, out: &mut Candidates) -> Opt
             continue;
         }
         let meta = fs::symlink_metadata(&path).ok()?;
-        let time = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+        let time = meta
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?;
         out.entry(id.to_ascii_lowercase())
             .and_modify(|slot| *slot = None)
             .or_insert(Some((time.as_millis() as u64, path)));
@@ -191,16 +209,19 @@ fn scan(root: &Path, folder: &str, codex: bool, wanted: Option<&str>) -> Option<
     };
     let mut paths = Candidates::new();
     walk(&dir, if codex { 3 } else { 0 }, &mut 8192, &mut paths)?;
-    let mut candidates: Vec<_> = paths.into_iter().filter_map(|(id, entry)| {
-        let (time, path) = entry?;
-        let stem = path.file_stem()?.to_str()?;
-        let valid = if codex {
-            stem.starts_with("rollout-") && stem.ends_with(&format!("-{id}"))
-        } else {
-            stem == id
-        };
-        (valid && wanted.is_none_or(|s| s == id)).then_some((time, id, path))
-    }).collect();
+    let mut candidates: Vec<_> = paths
+        .into_iter()
+        .filter_map(|(id, entry)| {
+            let (time, path) = entry?;
+            let stem = path.file_stem()?.to_str()?;
+            let valid = if codex {
+                stem.starts_with("rollout-") && stem.ends_with(&format!("-{id}"))
+            } else {
+                stem == id
+            };
+            (valid && wanted.is_none_or(|s| s == id)).then_some((time, id, path))
+        })
+        .collect();
     candidates.sort_unstable_by(|a, b| b.cmp(a));
     let mut budget = 2 * FILE_LIMIT;
     let mut rows = Vec::new();
@@ -209,7 +230,11 @@ fn scan(root: &Path, folder: &str, codex: bool, wanted: Option<&str>) -> Option<
             if wanted.is_some() {
                 return Some(Response::Preview(thread));
             }
-            rows.push(Recent { session_id, title, updated_at_ms });
+            rows.push(Recent {
+                session_id,
+                title,
+                updated_at_ms,
+            });
             if rows.len() == 20 {
                 break;
             }
@@ -238,18 +263,27 @@ fn directory_id(path: &Path) -> Option<(u32, u32, u32)> {
         }
         info.assume_init()
     };
-    Some((info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
+    Some((
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+    ))
 }
 
 fn same_folder(value: &serde_json::Value, folder: &str, alias: &mut Option<String>) -> bool {
-    let Some(s) = value.as_str() else { return false };
+    let Some(s) = value.as_str() else {
+        return false;
+    };
     if Path::new(s) == Path::new(folder) || alias.as_deref() == Some(s) {
         return true;
     }
     // Case-sensitive directories can coexist on Windows. Accept at most one
     // spelling variation per transcript, after comparing actual directory IDs.
     #[cfg(windows)]
-    if alias.is_none() && s.replace('/', "\\").eq_ignore_ascii_case(&folder.replace('/', "\\")) {
+    if alias.is_none()
+        && s.replace('/', "\\")
+            .eq_ignore_ascii_case(&folder.replace('/', "\\"))
+    {
         if let Some(id) = directory_id(Path::new(folder)) {
             if directory_id(Path::new(s)) == Some(id) {
                 *alias = Some(s.to_owned());
@@ -284,7 +318,11 @@ fn verify(
     let mut result = thread::Thread::default();
     for index in 0..100_000 {
         line.clear();
-        let size = reader.by_ref().take(LINE_LIMIT + 1).read_line(&mut line).ok()?;
+        let size = reader
+            .by_ref()
+            .take(LINE_LIMIT + 1)
+            .read_line(&mut line)
+            .ok()?;
         if size == 0 {
             let after = file.metadata().ok()?;
             if len != after.len() || meta.modified().ok()? != after.modified().ok()? {
@@ -314,16 +352,19 @@ fn verify(
                     return None;
                 }
             } else if kind == "session_meta"
-                || p.get("cwd").is_some_and(|cwd| !same_folder(cwd, folder, &mut alias))
+                || p.get("cwd")
+                    .is_some_and(|cwd| !same_folder(cwd, folder, &mut alias))
             {
                 return None;
             }
             thread::parse_codex_line(&line, &mut result.messages);
         } else {
             if v.get("sessionId").is_some_and(|s| s != id)
-                || v.get("cwd").is_some_and(|cwd| !same_folder(cwd, folder, &mut alias))
+                || v.get("cwd")
+                    .is_some_and(|cwd| !same_folder(cwd, folder, &mut alias))
                 || (matches!(kind, "user" | "assistant")
-                    && (v["sessionId"] != id || !same_folder(&v["cwd"], folder, &mut alias)
+                    && (v["sessionId"] != id
+                        || !same_folder(&v["cwd"], folder, &mut alias)
                         || v["isSidechain"] == true))
             {
                 return None;
@@ -331,7 +372,8 @@ fn verify(
             thread::parse_claude_line(&line, &mut result.messages);
         }
         if title.is_none() {
-            title = result.messages[start..].iter()
+            title = result.messages[start..]
+                .iter()
                 .filter(|m| m.role == thread::Role::User)
                 .find_map(|m| sessions::clean_title(&m.text));
         }
@@ -369,7 +411,9 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         let path = dir.join(format!("{ID}.jsonl"));
         fs::write(&path, claude(folder)).unwrap();
-        let Some(Response::List(rows)) = scan(root, folder, false, None) else { panic!() };
+        let Some(Response::List(rows)) = scan(root, folder, false, None) else {
+            panic!()
+        };
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].title, "Hello");
         assert!(found(root, folder, false));
@@ -399,8 +443,12 @@ mod tests {
         let prompt = json!({"type":"response_item","payload":{"type":"message","role":"user",
             "content":[{"type":"input_text","text":"Hello"}]}});
         let text = format!("{meta}\n{prompt}");
-        for bad in [prompt.to_string(), text.replace(ID, "other"), text.replace("cli", "exec"),
-            format!("{text}\n{meta}")] {
+        for bad in [
+            prompt.to_string(),
+            text.replace(ID, "other"),
+            text.replace("cli", "exec"),
+            format!("{text}\n{meta}"),
+        ] {
             fs::write(&path, bad).unwrap();
             assert!(!found(root, folder, true));
         }
@@ -410,7 +458,12 @@ mod tests {
         fs::copy(&path, &copy).unwrap();
         assert!(!found(root, folder, true));
         fs::remove_file(copy).unwrap();
-        File::options().write(true).open(path).unwrap().set_len(FILE_LIMIT + 1).unwrap();
+        File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_len(FILE_LIMIT + 1)
+            .unwrap();
         assert!(!found(root, folder, true));
     }
 
@@ -439,9 +492,17 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let folder = tmp.path().to_str().unwrap();
         let root = tmp.path().join("missing");
-        for (dir, codex) in [(root.as_path(), true), (root.as_path(), false), (tmp.path(), false)] {
-            assert!(matches!(scan(dir, folder, codex, None), Some(Response::List(rows)) if rows.is_empty()));
-            assert!(matches!(scan(dir, folder, codex, Some(ID)), Some(Response::Preview(t)) if !t.found));
+        for (dir, codex) in [
+            (root.as_path(), true),
+            (root.as_path(), false),
+            (tmp.path(), false),
+        ] {
+            assert!(
+                matches!(scan(dir, folder, codex, None), Some(Response::List(rows)) if rows.is_empty())
+            );
+            assert!(
+                matches!(scan(dir, folder, codex, Some(ID)), Some(Response::Preview(t)) if !t.found)
+            );
         }
     }
 
@@ -449,7 +510,9 @@ mod tests {
     fn remote_catalog_caps_timestamp_before_block_expansion() {
         let tmp = tempfile::tempdir().unwrap();
         let folder = tmp.path().to_str().unwrap();
-        let dir = tmp.path().join(sessions::claude::encode_project_dir(folder));
+        let dir = tmp
+            .path()
+            .join(sessions::claude::encode_project_dir(folder));
         fs::create_dir(&dir).unwrap();
         let blocks = vec![json!({"type":"text","text":"Hello"}); 1600];
         let message = json!({"type":"user","sessionId":ID,"cwd":folder,
@@ -478,10 +541,16 @@ mod tests {
     #[test]
     fn remote_catalog_profile_is_exact() {
         let a = crate::accounts::AgentAccount {
-            id: "one".into(), name: "test".into(), agent_id: "codex".into(), config_dir: "test".into(),
+            id: "one".into(),
+            name: "test".into(),
+            agent_id: "codex".into(),
+            config_dir: "test".into(),
         };
         let accounts = std::slice::from_ref(&a);
-        assert_eq!(profile_root(accounts, "one", "codex"), Some(Path::new("test").join("sessions")));
+        assert_eq!(
+            profile_root(accounts, "one", "codex"),
+            Some(Path::new("test").join("sessions"))
+        );
         assert!(profile_root(accounts, "unknown", "codex").is_none());
         assert!(profile_root(accounts, "one", "claude-code").is_none());
         assert!(profile_root(&[a.clone(), a], "one", "codex").is_none());
