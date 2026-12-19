@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { createServer as tcpServer } from 'node:net'
 import { existsSync } from 'node:fs'
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
@@ -47,11 +49,13 @@ async function seed(home, cwd, id) {
   await writeFile(join(cwd, 'remote-fixture.txt'), id)
 }
 
-async function environment(home) {
+async function environment(home, debugPort) {
   const system = process.env.SystemRoot
   const path = (...parts) => join(home, ...parts)
   const env = {
     SystemRoot: system, WINDIR: system, ComSpec: join(system, 'System32/cmd.exe'),
+    ...Object.fromEntries(['ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432', 'ProgramData']
+      .filter((key) => process.env[key]).map((key) => [key, process.env[key]])),
     PATH: [path('bin'), join(system, 'System32'), system].join(';'),
     PATHEXT: '.EXE;.COM;.CMD;.BAT',
     HOME: home, USERPROFILE: home, HOMEDRIVE: home.slice(0, 2), HOMEPATH: home.slice(2),
@@ -64,9 +68,9 @@ async function environment(home) {
     SWARMTERM_BUZZKEY_RELEASES_URL: 'http://127.0.0.1:1/',
     WEBVIEW2_USER_DATA_FOLDER: path('webview'),
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: [
-      ...denyExternal.map((arg) => arg.includes(' ') ? arg.replace('=', '="') + '"' : arg),
-      '--remote-debugging-port=0', '--disable-background-timer-throttling',
+      '--remote-debugging-port=' + debugPort, '--disable-background-timer-throttling',
       '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
+      ...denyExternal.map((arg) => arg.includes(' ') ? arg.replace('=', '="') + '"' : arg),
     ].join(' '),
   }
   for (const dir of ['bin', 'Roaming', 'Local', 'tmp', '.claude', '.codex', '.qwen', 'workspace', 'webview'])
@@ -88,20 +92,38 @@ async function fixture(home) {
     await copyFile(target, join(bin, name + '.exe'))
 }
 
-async function attach(child, profile) {
-  // Obtain the *browser-specific* endpoint from this launch's new private
-  // profile. Do not query or attach to a fixed/global debug port.
-  const endpoint = await until(async () => {
+async function attach(child, debugPort, step) {
+  step('verify private WebView2 listener ownership')
+  let reply = ''
+  child.stdout.setEncoding('utf8').on('data', (data) => { reply += data })
+  await until(() => {
     assert.equal(child.exitCode, null)
-    for (const folder of [profile, join(profile, 'EBWebView')]) {
-      const file = await readFile(join(folder, 'DevToolsActivePort'), 'utf8').catch(() => '')
-      const [number, path] = file.trim().split(/\r?\n/)
-      if (/^\d+$/.test(number) && /^\/devtools\/browser\/[\da-f-]+$/i.test(path))
-        return 'ws://127.0.0.1:' + number + path
-    }
+    return reply.includes('\n')
+  }, 45000)
+  const exit = reply.trim().match(/^desktop-exited:(\d{1,10})$/)
+  if (exit) {
+    step('desktop exited before WebView2 listener')
+    console.error('desktop exit code', Number(exit[1]))
+  }
+  assert.equal(reply.trim(), 'owned')
+  step('resolve verified browser endpoint')
+  const host = '127.0.0.1:' + debugPort
+  const info = await fetch('http://' + host + '/json/version', {
+    redirect: 'error', signal: AbortSignal.timeout(5000),
   })
-  const browser = await chromium.connectOverCDP(endpoint, { timeout: 15000 })
-  return until(() => browser.contexts().flatMap((c) => c.pages()).find((p) => p.url().startsWith(url + '/')))
+  const endpoint = new URL((await info.json()).webSocketDebuggerUrl)
+  assert.equal(endpoint.origin, 'ws://' + host)
+  assert.match(endpoint.pathname, /^\/devtools\/browser(?:\/[\da-f-]+)?$/i)
+  step('connect to private WebView2 CDP')
+  const browser = await chromium.connectOverCDP(endpoint.href, { timeout: 15000 })
+  step('wait for isolated Vite page')
+  const pages = () => browser.contexts().flatMap((c) => c.pages())
+  try {
+    return await until(() => pages().find((p) => p.url().startsWith(url + '/')), 45000)
+  } catch (error) {
+    console.error('CDP page count', pages().length, 'browser connected', browser.isConnected())
+    throw error
+  }
 }
 
 export async function run(exe, hosted, step, exercise) {
@@ -112,7 +134,14 @@ export async function run(exe, hosted, step, exercise) {
   const created = [home]
   const system = join(process.env.SystemRoot, 'System32')
   try {
-    const env = await environment(home)
+    // Choose a fresh explicit port as in scripts/perf/flood.ps1. WebView2
+    // need not expose Chromium's DevToolsActivePort file at a known path.
+    const probe = tcpServer()
+    probe.listen(0, '127.0.0.1')
+    await once(probe, 'listening')
+    const debugPort = probe.address().port
+    probe.close()
+    const env = await environment(home, debugPort)
     const cwd = join(home, 'workspace')
     const id = randomUUID()
     await seed(home, cwd, id)
@@ -126,7 +155,7 @@ export async function run(exe, hosted, step, exercise) {
     step('isolated dev server')
     vite = await createServer({
       root, envFile: false, cacheDir: join(home, 'vite'),
-      server: { host: 'localhost', port, strictPort: true, hmr: false, watch: null },
+      server: { host: '127.0.0.1', port, strictPort: true, hmr: false, watch: null },
     })
     await vite.listen()
     phone = await chromium.launch({ env, args: denyExternal })
@@ -144,12 +173,19 @@ export async function run(exe, hosted, step, exercise) {
     }
 
     step('hidden WebView2 launch and private CDP')
-    child = spawn(join(home, 'target/debug/supervisor.exe'), [], {
-      env, cwd: home, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true,
+    let requested = false
+    vite.httpServer.on('request', () => { requested = true })
+    child = spawn(join(home, 'target/debug/supervisor.exe'), [String(debugPort)], {
+      env, cwd: home, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
     })
     stopped = new Promise((done) => child.once('close', (code) => done(code === 0)))
     await new Promise((ok, fail) => child.once('spawn', ok).once('error', fail))
-    const page = await attach(child, env.WEBVIEW2_USER_DATA_FOLDER)
+    const page = await attach(child, debugPort, step).catch((error) => {
+      console.error('startup diagnostics | Vite request', requested,
+        'private EBWebView', existsSync(join(env.WEBVIEW2_USER_DATA_FOLDER, 'EBWebView')),
+        'supervisor running', child.exitCode === null)
+      throw error
+    })
     const mobile = await phone.newPage({
       viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: 'block',
     })

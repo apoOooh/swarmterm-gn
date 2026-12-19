@@ -139,7 +139,8 @@ try {
   await run(process.argv[2], hosted, step, exercise)
   console.log('native remote passed')
 } catch (error) {
-  const line = error.stack?.match(/\/native\/([a-z]+\.mjs:\d+:\d+)/)?.[1] ?? ''
-  console.error('native remote failed during ' + stage, error.name, line)
+  const line = error?.stack?.match(/\/native\/((?:environment|run|relay)\.mjs:\d+:\d+)/)?.[1] ?? ''
+  const kind = ['Error', 'TypeError', 'AssertionError', 'TimeoutError'].find((name) => name === error?.name)
+  console.error('native remote failed during ' + stage, kind ?? 'failure', line)
   process.exitCode = 1
 }
