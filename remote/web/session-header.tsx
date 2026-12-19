@@ -1,5 +1,6 @@
-import { ArrowLeft, ChevronDown, Monitor, SquareTerminal } from 'lucide-react'
+import { ArrowLeft, ChevronDown, Monitor, Plus, SquareTerminal } from 'lucide-react'
 import type { Pane } from '../../src/remote/protocol'
+import type { CreateIntent } from './create'
 import { PaneState } from './directory'
 
 type SessionHeaderProps = {
@@ -8,11 +9,12 @@ type SessionHeaderProps = {
   workspace?: string
   pane?: Pane
   busy: boolean
+  create: (intent: CreateIntent) => void
   back?: () => void
   leave: () => void
 }
 
-export function SessionHeader({ pc, connection, workspace, pane, busy, back, leave }: SessionHeaderProps) {
+export function SessionHeader({ pc, connection, workspace, pane, busy, create, back, leave }: SessionHeaderProps) {
   if (back) return (
     <header className="connection-header">
       <button className="connection-back" aria-label="Back to workspaces" title="Back to workspaces"
@@ -24,6 +26,13 @@ export function SessionHeader({ pc, connection, workspace, pane, busy, back, lea
         <b title={pane?.name}>{pane?.name ?? 'SwarmTerm'}</b>
       </div>
       {pane ? <PaneState pane={pane} /> : <small>{connection}</small>}
+      {pane && (
+        <button className="workspace-add" aria-label="New session" title="New session or workspace"
+          disabled={busy} aria-haspopup="dialog"
+          onClick={(e) => create({ op: 'session.create', trigger: e.currentTarget, fromChat: true })}>
+          <Plus aria-hidden="true" size={20} />
+        </button>
+      )}
     </header>
   )
   return (
