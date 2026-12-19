@@ -1,4 +1,7 @@
 import { test, expect, vi, beforeEach } from 'vitest'
+import { useAppStore } from '@/store/app-store'
+
+type WorkspaceListener = Parameters<typeof useAppStore.subscribe>[0]
 const mock = vi.hoisted(() => ({
   generation: 'run1',
   write: vi.fn(),
@@ -12,12 +15,16 @@ const mock = vi.hoisted(() => ({
   since: 0,
   working: false,
   aliveCheck: vi.fn(),
-  subscribe: vi.fn(),
+  // The subscription outlives Vitest's per-test mock call history.
+  listeners: new Set<WorkspaceListener>(),
   read: vi.fn(),
 }))
 vi.mock('@/store/app-store', () => ({
   useAppStore: {
-    subscribe: mock.subscribe,
+    subscribe: (listener: WorkspaceListener) => {
+      mock.listeners.add(listener)
+      return () => mock.listeners.delete(listener)
+    },
     getState: () => ({
       workspaces: [
         {
@@ -215,8 +222,12 @@ test('answer requires the original blocked interval and unchanged selection afte
 })
 
 test('switching away and back between polls invalidates the first handle', async () => {
-  const update = mock.subscribe.mock.calls[0][0]
-  update({ workspaces: [] }, { workspaces: [{}] })
+  const original = useAppStore.getState()
+  mock.session = 'other'
+  const other = useAppStore.getState()
+  for (const update of mock.listeners) update(other, original)
+  mock.session = ''
+  for (const update of mock.listeners) update(useAppStore.getState(), other)
   await expect(execute(request, () => true)).rejects.toThrow()
   expect(mock.write).not.toHaveBeenCalled()
 })
