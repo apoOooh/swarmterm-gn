@@ -366,7 +366,7 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
   function navigate(value?: string, output = false) {
     if (value === target && (live === output || !p?.history)) return
     if (value !== target) {
-      const origin = JSON.stringify([target, endpoint.generation])
+      const origin = JSON.stringify([target, identity.current])
       const destination = JSON.stringify([value, findPane(rows, value).p?.generation])
       updateMessages(({ active, previous }) => {
         const parked = previous.find((d) => d.origin === destination)
@@ -584,11 +584,17 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
                   </button>
                 ))}
                 {!x.saved && (
-                  <button disabled={busy} onClick={() => {
-                    choose(undefined)
-                    notify('')
-                    browse(rows.find((w) => w.id === x.id))
-                  }}>Recent sessions</button>
+                  <button
+                    disabled={busy}
+                    aria-label={'Recent sessions for ' + x.name}
+                    onClick={() => {
+                      choose(undefined)
+                      notify('')
+                      browse(rows.find((w) => w.id === x.id))
+                    }}
+                  >
+                    Recent sessions
+                  </button>
                 )}
                 <details>
                   <summary>Workspace actions</summary>

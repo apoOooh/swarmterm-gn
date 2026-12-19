@@ -48,6 +48,7 @@ test(
     const created = []
     const recentRequests = []
     let listed = 0
+    let nextScan = 0
     const actions = []
     const inventory = () => ({
       id: 'inventory',
@@ -122,6 +123,8 @@ test(
         } else if (q.op === 'session.list' || q.recentId) {
           recentRequests.push([q.op, q.workspaceId, q.recentId, q.before])
           if (q.op === 'session.list') {
+            if (Date.now() < nextScan) return send({ id: q.id, error: 'Scan throttled' })
+            nextScan = Date.now() + 3000
             listed++
             const item = { id: 'handle-' + listed, name: 'Earlier project', agent: 'codex', updatedAtMs: 42 }
             return send({ id: q.id, recent: listed === 1 ? [] : [item] })
@@ -290,8 +293,12 @@ test(
     assert.equal(recentRequests.length, 0)
     await page.getByText('Remote access', { exact: true }).click()
     await page.getByLabel('Message codex').fill('Stay with original session')
+    browserSocket.close()
+    await page.getByText(/Connecting to PC/).waitFor()
     await page.getByText('‹ Sessions').click()
-    await page.getByRole('button', { name: 'Recent sessions' }).click()
+    await page.getByText('Remote access', { exact: true }).waitFor({ timeout: 15000 })
+    await page.getByText('codex · Draft').waitFor()
+    await page.getByRole('button', { name: /^Recent sessions for SwarmTerm GN / }).click()
     await page.getByText('No inactive sessions found.').waitFor()
     await page.getByText('Refresh', { exact: true }).click()
     await page.getByText('Earlier project', { exact: true }).click()
@@ -323,7 +330,7 @@ test(
     assert.equal(await page.getByLabel('Message codex').inputValue(), 'Stay with original session')
     await page.getByLabel('Message codex').fill('')
     await page.getByText('‹ Sessions').click()
-    await page.getByRole('button', { name: 'Recent sessions' }).click()
+    await page.getByRole('button', { name: /^Recent sessions for SwarmTerm GN / }).click()
     await page.getByText('Earlier project', { exact: true }).waitFor()
     browserSocket.close()
     await page.getByText(/Connection or workspace changed/).waitFor({ timeout: 15000 })
@@ -352,6 +359,8 @@ test(
     generation = 'g3'
     browserSocket.close()
     await page.getByText(/Connecting to PC/).waitFor()
+    await page.getByText('‹ Sessions').click()
+    await page.getByText('Other pane').click({ timeout: 15000 })
     await page.getByText('Cannot read conversation').waitFor({ timeout: 10000 })
     const composer = page.getByLabel('Message codex')
     assert.equal(await composer.inputValue(), '')

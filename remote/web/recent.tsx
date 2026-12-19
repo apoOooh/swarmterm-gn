@@ -20,6 +20,9 @@ export function Messages({ messages, agent }: { messages: Page['messages']; agen
   )
 }
 
+// The PC throttles scans across all workspaces, including after leaving this view.
+let nextScan = 0
+
 // Only a user click mounts this view. Inventory changes never trigger a listing.
 export function RecentSessions({ client, workspace, close }: {
   client: Client
@@ -30,7 +33,6 @@ export function RecentSessions({ client, workspace, close }: {
   const [items, setItems] = useState<Recent[]>([])
   const [selected, select] = useState<Recent>()
   const [page, show] = useState<Page>()
-  const [cooldown, wait] = useState(false)
   const timer = useRef<number | undefined>(undefined)
   const [busy, lock] = useState(true)
   const [error, warn] = useState('')
@@ -38,24 +40,29 @@ export function RecentSessions({ client, workspace, close }: {
   const mounted = useRef(false)
   const expires = useRef(0)
 
-  async function list() {
+  function list() {
     lock(true)
     select(undefined)
     show(undefined)
     setItems([])
     warn('')
-    // The desktop accepts one scan every three seconds.
-    wait(true)
-    timer.current = window.setTimeout(() => wait(false), 3200)
+    timer.current = window.setTimeout(scan, Math.max(0, Math.ceil(nextScan - performance.now())))
+  }
+  async function scan() {
+    if (!mounted.current) return
+    nextScan = performance.now() + 3000
     expires.current = Date.now() + 120000
     const r = await client.request({ op: 'session.list', workspaceId })
+    // Count from receipt so network latency can't shorten the server's interval.
+    nextScan = performance.now() + 3000
+    if (!mounted.current) return
     lock(false)
     if (r.error || !r.recent) warn('Could not load recent sessions. Wait a few seconds and refresh.')
     else setItems(r.recent)
   }
   useEffect(() => {
     mounted.current = true
-    void list()
+    list()
     return () => {
       mounted.current = false
       clearTimeout(timer.current)
@@ -103,7 +110,7 @@ export function RecentSessions({ client, workspace, close }: {
           <small>{workspace.name}</small>
           <b>{selected?.name ?? 'Recent sessions'}</b>
         </div>
-        <button disabled={busy || cooldown} onClick={() => void list()}>Refresh</button>
+        <button disabled={busy} onClick={list}>Refresh</button>
       </header>
       {busy && <div role="status">Waiting for PC…</div>}
       {error ? (
