@@ -176,11 +176,7 @@ fn locate(
             && last.agent == agent
             && last.session == session
             && now.saturating_duration_since(last.checked) < Duration::from_secs(ttl)
-            // The CLI can replace a rollout at the same path between polls.
-            // Verify its bounded header without walking the directory tree.
-            && last.path.as_ref().is_none_or(|p| {
-                p.is_file() && (agent != "codex" || sessions::codex::rollout_matches(p, session))
-            })
+            && last.path.as_ref().is_none_or(|p| p.is_file())
         {
             return last.path.clone();
         }
@@ -203,32 +199,47 @@ fn locate(
 fn update(
     path: Option<PathBuf>,
     agent: &str,
+    session: &str,
     previous: Option<String>,
 ) -> (String, Option<Thread>) {
     let source = path.and_then(|p| {
+        // Discovery only supplies a candidate path. Never reopen it between
+        // the identity check, the version calculation and the bounded read.
+        let file = std::fs::File::open(&p).ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() {
+            return None;
+        }
         let parse: fn(&str, &mut Vec<thread::ThreadMessage>) = match agent {
-            "codex" => thread::parse_codex_line,
+            "codex" if sessions::codex::rollout_matches(&file, session) => thread::parse_codex_line,
             "claude-code" => thread::parse_claude_line,
             _ => return None,
         };
-        let meta = p.metadata().ok()?;
-        meta.is_file().then_some((p, meta, parse))
+        Some((p, file, meta, parse))
     });
-    let Some((path, meta, parse)) = source else {
-        return (
+    let missing = || {
+        (
             "missing".into(),
             (previous.as_deref() != Some("missing")).then(Thread::default),
-        );
+        )
+    };
+    let Some((path, file, meta, parse)) = source else {
+        return missing();
     };
     // This cursor stays inside the desktop. It is never sent over the wire.
     let version = format!("{:?}:{}:{:?}", path, meta.len(), meta.modified());
     if previous.as_ref() == Some(&version) {
         return (version, None);
     }
-    (
-        version,
-        Some(thread::read_file(&path, parse, thread::TAIL_CAP)),
-    )
+    let result = thread::read_open_file(&file, parse, thread::TAIL_CAP);
+    // A rename cannot redirect the open handle. Discard an in-place write
+    // observed during parsing too, so the next poll reads a fresh snapshot.
+    if !file.metadata().is_ok_and(|after| {
+        after.len() == meta.len() && after.modified().ok() == meta.modified().ok()
+    }) {
+        return missing();
+    }
+    (version, Some(result))
 }
 
 pub(crate) async fn remote_thread_update(
@@ -253,7 +264,7 @@ pub(crate) async fn remote_thread_update(
             let mut slot = LAST.lock().ok()?;
             locate(&mut slot, root, &agent_id, &session_id, Instant::now())
         });
-        Ok(update(path, &agent_id, previous))
+        Ok(update(path, &agent_id, &session_id, previous))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -393,7 +404,7 @@ mod tests {
         assert!(find(&b, "codex", OTHER).is_none());
         assert!(find(&b, "unsupported", OTHER).is_none());
         let file = find(&b, "claude-code", ID);
-        assert!(!update(file, "unsupported", None).1.unwrap().found);
+        assert!(!update(file, "unsupported", ID, None).1.unwrap().found);
         assert!(find(&b, "claude-code", "../outside").is_none());
     }
 
@@ -412,12 +423,12 @@ mod tests {
         assert!(find(2).is_none());
         assert_eq!(find(3), Some(old.clone()));
         assert_eq!(find(4), Some(old.clone()));
-        let (version, result) = update(Some(old.clone()), "claude-code", None);
+        let (version, result) = update(Some(old.clone()), "claude-code", ID, None);
         assert_eq!(result.unwrap().messages[0].text, "old");
         fs::remove_file(old).unwrap();
         let replacement = write_claude(root, "second", ID, "new");
         assert_eq!(find(5), Some(replacement));
-        let (_, result) = update(find(5), "claude-code", Some(version));
+        let (_, result) = update(find(5), "claude-code", ID, Some(version));
         assert_eq!(result.unwrap().messages[0].text, "new");
         assert!(find(65).is_some());
         assert_eq!(slot.unwrap().checked, start + Duration::from_secs(65));
@@ -443,21 +454,26 @@ mod tests {
         fs::write(&path, meta.to_string().replace(ID, OTHER)).unwrap();
         assert!(find(0).is_none());
         fs::write(&path, format!("{meta}\n{prompt}")).unwrap();
-        let (version, result) = update(find(3), "codex", None);
+        let (version, result) = update(find(3), "codex", ID, None);
         assert_eq!(result.unwrap().messages[0].text, "question");
-        assert!(update(find(4), "codex", Some(version.clone())).1.is_none());
+        assert!(update(find(4), "codex", ID, Some(version.clone())).1.is_none());
         fs::write(&path, format!("{meta}\n{prompt}\n{answer}")).unwrap();
-        let (changed, result) = update(find(5), "codex", Some(version));
+        let (changed, result) = update(find(5), "codex", ID, Some(version));
         let messages = result.unwrap().messages;
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[1].role, thread::Role::Assistant);
         assert_eq!(messages[1].text, "answer");
-        fs::write(&path, meta.to_string().replace(ID, OTHER)).unwrap();
-        assert!(find(6).is_none());
+        let cached = find(6);
+        assert_eq!(cached.as_ref(), Some(&path));
+        fs::rename(&path, dir.join("old.jsonl")).unwrap();
+        let replacement = format!("{}\n{answer}", meta.to_string().replace(ID, OTHER));
+        fs::write(&path, replacement).unwrap();
+        let (_, rejected) = update(cached, "codex", ID, Some(changed.clone()));
+        assert_eq!(rejected.unwrap(), Thread::default());
         fs::remove_file(&path).unwrap();
-        let (missing, result) = update(Some(path), "codex", Some(changed));
+        let (missing, result) = update(Some(path), "codex", ID, Some(changed));
         assert!(!result.unwrap().found);
-        assert!(update(find(9), "codex", Some(missing)).1.is_none());
-        assert!(!update(Some(dir), "codex", None).1.unwrap().found);
+        assert!(update(find(9), "codex", ID, Some(missing)).1.is_none());
+        assert!(!update(Some(dir), "codex", ID, None).1.unwrap().found);
     }
 }

@@ -77,16 +77,13 @@ pub fn find_rollout(root: &Path, id: &str) -> Option<PathBuf> {
         p.file_name()
             .and_then(|s| s.to_str())
             .is_some_and(|n| n.ends_with(&suffix))
-            && rollout_matches(p, id)
+            && std::fs::File::open(p).is_ok_and(|file| rollout_matches(&file, id))
     })
 }
 
 /// Check only the first record, including for a cached rollout path.
-pub(crate) fn rollout_matches(path: &Path, id: &str) -> bool {
+pub(crate) fn rollout_matches(file: &std::fs::File, id: &str) -> bool {
     use std::io::{BufRead, BufReader, Read};
-    let Ok(file) = std::fs::File::open(path) else {
-        return false;
-    };
     let mut line = String::new();
     if BufReader::new(file.take(1024 * 1024))
         .read_line(&mut line)
