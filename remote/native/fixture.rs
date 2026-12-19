@@ -38,6 +38,15 @@ fn main() {
     if name != "codex" || std::env::args().nth(1).as_deref() != Some("--fixture") {
         return;
     }
+    // Capture the locally seeded ID before readiness permits the harness to
+    // switch the allowlist. A duplicate process must not reset an old verdict.
+    let id = std::fs::read_to_string("remote-fixture.txt").unwrap();
+    assert!(id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'));
+    let verdict = format!("prompt-verdict-{id}.txt");
+    std::fs::File::create_new(&verdict)
+        .unwrap()
+        .write_all(b"no input")
+        .unwrap();
     // SAFETY: this test process has a real console. Enable VT input (including
     // bracketed paste), VT output and processed output; disable cooked echo.
     unsafe {
@@ -49,13 +58,17 @@ fn main() {
     let mut bytes = io::stdin().lock().bytes();
     let mut input = Vec::new();
     for byte in bytes.by_ref() {
+        if input.is_empty() {
+            // Even a partial paste without Enter counts as unexpected delivery.
+            std::fs::write(&verdict, "unexpected input").unwrap();
+        }
         input.push(byte.unwrap());
         if input.ends_with(b"\r") || input.len() > 1024 {
             break;
         }
     }
     if input.as_slice() == b"\x1b[200~offline ping\x1b[201~\r" {
-        std::fs::write("prompt-verdict.txt", "accepted once").unwrap();
+        std::fs::write(&verdict, "accepted once").unwrap();
         println!("Native fixture acknowledged");
     } else {
         println!("Unexpected prompt framing");
@@ -64,7 +77,7 @@ fn main() {
     // Keep an independent verdict even if a duplicate arrives while the
     // phone has no inventory or output subscription. Never log input.
     if bytes.next().is_some() {
-        std::fs::write("prompt-verdict.txt", "unexpected input").unwrap();
+        std::fs::write(&verdict, "unexpected input").unwrap();
     }
     for _ in bytes {}
 }

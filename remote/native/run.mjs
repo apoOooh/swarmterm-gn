@@ -206,8 +206,12 @@ async function exercise({ page, mobile, cwd, id, bin, catalog }) {
     await text(mobile, 'Offline history updated').waitFor()
     await button(mobile, 'Live output').click()
     await ack.waitFor()
-    const verdict = () => readFile(join(cwd, 'prompt-verdict.txt'), 'utf8')
-    assert.equal(await verdict(), 'accepted once')
+    const verdict = (session) => readFile(join(cwd, 'prompt-verdict-' + session + '.txt'), 'utf8')
+    async function checkDelivery() {
+      assert.equal(await verdict(id), 'accepted once')
+      assert.equal(await verdict(catalog.recentId), 'no input')
+    }
+    await checkDelivery()
     step('revoke phone and reject a new handshake')
     await openRemote(page)
     const connected = relay.joins
@@ -225,7 +229,7 @@ async function exercise({ page, mobile, cwd, id, bin, catalog }) {
     assert.equal(await mobile.locator('.thread, textarea').count(), 0)
     await checkInventory(mobile, false)
     assert.equal(await text(page, 'Phone connected').count(), 0)
-    assert.equal(await verdict(), 'accepted once')
+    await checkDelivery()
     step('disable and verify native credential deletion')
     await button(page, 'Turn off and forget credentials').dispatchEvent('click')
     await button(page, 'Enable remote control').waitFor()
