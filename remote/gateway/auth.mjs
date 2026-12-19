@@ -64,5 +64,14 @@ export function createAuth(origin, config) {
     })
     res.end()
   }
-  return { authenticate, oidc: login, close: () => clearInterval(sweep) }
+  async function handleAuth(req, res) {
+    try {
+      await login(req, res)
+    } catch {
+      // Keep provider errors and callback parameters out of the landing page.
+      if (!res.headersSent) res.writeHead(303, { Location: '/sign-in-failed.html' })
+      res.end()
+    }
+  }
+  return { authenticate, oidc: handleAuth, close: () => clearInterval(sweep) }
 }

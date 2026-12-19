@@ -40,8 +40,14 @@ test(
     const id = random(),
       token = random(),
       enroll = random()
-    const denied = socket(false, 'a', 'https://other.invalid')
-    await once(denied, 'error')
+    await assert.rejects(once(socket(false, 'missing'), 'open'), /Unexpected server response: 401/)
+    for (const desktop of [false, true]) {
+      const denied = socket(desktop, 'a', 'https://other.invalid')
+      await assert.rejects(once(denied, 'open'), /Unexpected server response: 403/)
+    }
+    const unknown = new WebSocket('ws://' + host + '/ws/unknown', { origin })
+    sockets.push(unknown)
+    await assert.rejects(once(unknown, 'open'), /Unexpected server response: 404/)
     const register = socket(true)
     await once(register, 'open')
     register.send(JSON.stringify({ id, token, enroll }))
