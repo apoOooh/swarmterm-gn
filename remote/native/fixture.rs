@@ -8,6 +8,18 @@ extern "system" {
     fn SetConsoleMode(handle: isize, mode: u32) -> i32;
 }
 
+fn expect_prompt(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &str, text: &str) {
+    // Fail on the first extra byte (including Ctrl+C), but never log the input.
+    for (index, expected) in format!("\x1b[200~{text}\x1b[201~\r").bytes().enumerate() {
+        let actual = bytes.next().and_then(Result::ok);
+        if index == 0 {
+            // Even a partial paste without Enter counts as unexpected delivery.
+            std::fs::write(verdict, "unexpected input").unwrap();
+        }
+        assert!(actual == Some(expected), "unexpected prompt framing");
+    }
+}
+
 fn main() {
     let exe = std::env::current_exe().unwrap();
     let name = exe.file_stem().unwrap().to_string_lossy();
@@ -104,23 +116,14 @@ fn main() {
     }
     io::stdout().flush().unwrap();
     let mut bytes = io::stdin().lock().bytes();
-    let mut input = Vec::new();
-    for byte in bytes.by_ref() {
-        if input.is_empty() {
-            // Even a partial paste without Enter counts as unexpected delivery.
-            std::fs::write(&verdict, "unexpected input").unwrap();
-        }
-        input.push(byte.unwrap());
-        if input.ends_with(b"\r") || input.len() > 1024 {
-            break;
-        }
-    }
-    if input.as_slice() == format!("\x1b[200~{expected}\x1b[201~\r").as_bytes() {
-        std::fs::write(&verdict, "accepted once").unwrap();
-        println!("{acknowledgement}");
-    } else {
-        println!("Unexpected prompt framing");
-    }
+    expect_prompt(&mut bytes, &verdict, expected);
+    // Both agent manifests recognize this OSC title spinner. Remain busy
+    // until the second framed message arrives, without a timer or interrupt.
+    println!("\x1b]0;⠋ Offline fixture\x07{acknowledgement}");
+    io::stdout().flush().unwrap();
+    expect_prompt(&mut bytes, &verdict, &format!("{agent} steer"));
+    std::fs::write(&verdict, "prompt and steering once").unwrap();
+    println!("\x1b]0;{title}\x07{agent} steering acknowledged");
     io::stdout().flush().unwrap();
     // Keep an independent verdict even if a duplicate arrives while the
     // phone has no inventory or output subscription. Never log input.

@@ -28,17 +28,15 @@ The test exercises the Settings controls, browser registration, pairing with
 matching verification codes, desktop pause and reload from DPAPI, remote
 inventory, a reversible phone rename verified on the desktop, inactive session
 listing, read-only preview, background resume, rollout history and updates,
-live ConPTY output, a bracketed prompt
-plus Enter, reconnect, revocation and credential removal. The optional hosted
-run also requires a live host connection.
+live ConPTY output, steering, reconnect, revocation and credential removal.
+Both runs assert that workspace names and rows are absent until local approval,
+then select the saved inventory and return to the open workspaces.
 
 The synthetic shell accepts one seeded resume target per folder at a time. Three
 Codex rollouts cover the active chat, an inactive chat in its folder, and another
 folder. Only the inactive chat should appear in Recent sessions. After preview,
 the harness switches the allowed target to that chat and checks that a second
-fixture is ready without changing the active desktop workspace. The offline agent
-acknowledges the expected prompt framing on its own screen. It records a
-failure if further input arrives through reconnect and revocation.
+fixture is ready without changing the active desktop workspace.
 
 The phone also creates a background workspace in the original folder, adds
 a second pane and closes each in turn. One-use markers let the synthetic
@@ -47,10 +45,14 @@ the second pane's live output and monitors the original desktop focus and
 terminal identities throughout.
 
 A separate Claude Code workspace uses its own synthetic CLI, session ID and
-local transcript. The phone checks the Unicode user and assistant messages,
-then sends a different prompt to the idle Claude pane. Per-session verdicts
-check that the two Codex panes receive no extra input and Claude receives the
-exact framed prompt once. No fixture interprets a shell command.
+local transcript. The phone checks the Unicode user and assistant messages.
+For each agent the fixture accepts one idle prompt and emits an OSC title
+spinner recognized by the real state detector. With **Interrupt agent** and
+**Send** both available, the phone submits a second prompt to the working pane.
+The fixture requires exact bracketed paste plus Enter for each message.
+An interrupt, duplicate or partial input fails its per-session verdict. The
+test rechecks delivery after reconnect and revocation, including the resumed
+Codex pane that should receive no input. No fixture interprets a shell command.
 
 Workspace setup uses
 renderer store actions. The gateway runs in memory with a fixed test identity.
@@ -59,6 +61,10 @@ desktop origin for the debug client. The test transfers enrollment and QR
 payloads in memory, skipping the OS browser opener, clipboard, camera, TLS and real SSO.
 Before clicking either Settings button, the harness requires its private Vite
 server to intercept both plugin calls. It checks Sign in and Copy sign-in link
-against the same original registration URL, then uses the copied fragment to
-register in a fresh Playwright browser. Capture ends after these clicks. The
-two calls stay blocked until the isolated server and WebView are discarded.
+against the same original registration URL. Capture ends after these clicks.
+The two calls stay blocked until the isolated server and WebView are discarded.
+
+The direct run registers from the copied fragment, opens **Pair a phone** and
+compares the hexadecimal codes. The hosted run requires a live terminal host
+and uses the initial QR for both registration and pairing. It compares both
+five-digit groups on the phone and PC before clicking **Approve matching code**.

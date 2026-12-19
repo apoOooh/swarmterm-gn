@@ -59,3 +59,20 @@ export async function copiedFragment(page, enrollment, button) {
     await capture.dispose()
   }
 }
+
+export async function readQr(page, mode, enrollment) {
+  await page.locator('section svg[width="230"]').waitFor()
+  const qr = await page.evaluate(async (mode) => {
+    const { setupQr, pairQr } = await import('/src/remote/desktop.ts')
+    return mode === 'setup' ? setupQr() : pairQr()
+  }, mode)
+  const value = new URL(qr).hash.slice(1)
+  assert(qr === 'https://swarmterm.rudelbruder.de/#' + value)
+  assert(/^(setup|pair)=[0-9a-f]{64}\.[0-9a-f]{64}$/.test(value))
+  assert(value.startsWith(mode + '='))
+  if (mode === 'setup') {
+    assert(value.startsWith('setup=' + enrollment + '.'))
+    assert(!value.endsWith('.' + enrollment))
+  }
+  return value
+}
