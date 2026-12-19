@@ -113,7 +113,7 @@ async function serve(route, host, state) {
   if (path === '/api/devices') {
     if (state.expired) return route.fulfill({ status: 401 })
     const response = await route.fetch({ url: 'http://' + host + path, maxRedirects: 0 })
-    if (state.listed) state.listed(await response.json())
+    await state.listed?.(response)
     return route.fulfill({ response })
   }
   const file = path === '/' ? '/index.html' : path
@@ -123,6 +123,20 @@ async function serve(route, host, state) {
   const types = { js: 'application/javascript', css: 'text/css', html: 'text/html',
     svg: 'image/svg+xml', webmanifest: 'application/manifest+json' }
   return route.fulfill({ body, contentType: types[file.split('.').at(-1)] })
+}
+
+async function closePhone(context) {
+  try {
+    // Keep the context's catch-all route in place while pages can still poll
+    // or redirect. Closing the context first would dispose route.fetch bodies.
+    await Promise.all(context.pages().map(async (page) => {
+      await page.unrouteAll({ behavior: 'wait' })
+      await page.close()
+    }))
+    await context.unrouteAll({ behavior: 'wait' })
+  } finally {
+    await context.close()
+  }
 }
 
 export async function phone(t, browser, options = {}) {
@@ -144,7 +158,7 @@ export async function phone(t, browser, options = {}) {
   let context
   t.after(async () => {
     try {
-      await context?.close()
+      if (context) await closePhone(context)
     } finally {
       const stopped = once(api, 'close')
       api.close()
@@ -226,7 +240,8 @@ async function scanSetup(page, state, host, handshake, report) {
     selected: () => page.evaluate((id) => localStorage.getItem('pc') === id, pc.id),
   }
   next.snapshot.workspaces[0].name = 'Scanned PC workspace'
-  state.listed = (rows) => {
+  state.listed = async (response) => {
+    const rows = await response.json()
     if (rows.some((d) => d.id === pc.id && !d.online))
       offline.resolve(rows.some((d) => d.id !== pc.id && d.online))
   }
