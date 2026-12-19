@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { chromium, firefox, webkit } from '@playwright/test'
 import { phone, inventory, history } from './mobile-fixture.mjs'
 
+import { registerFormat } from './mobile-format.mjs'
+
 const engine = process.env.REMOTE_BROWSER ?? 'chromium'
 const browserType = [chromium, firefox, webkit].find((type) => type.name() === engine)
 if (!browserType) throw new Error('REMOTE_BROWSER must be chromium, firefox or webkit')
@@ -14,6 +16,8 @@ after(async () => { await browser?.close() })
 function mobile(name, run, options) {
   test(name, { timeout: 45000 }, async (t) => run(await phone(t, browser, options)))
 }
+
+registerFormat(mobile)
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 const back = (page) => button(page, 'Back to workspaces').click()

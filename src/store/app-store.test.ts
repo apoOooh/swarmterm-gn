@@ -80,6 +80,16 @@ describe('createWorkspace', () => {
     expect(store.getState().activeWorkspaceId).toBe(store.getState().workspaces[0].id)
   })
 
+  it('returns the exact background workspace and pane without dismissing Welcome', () => {
+    const store = storeWithWorkspace()
+    const original = activeWorkspace(store)
+    store.getState().openWelcome()
+    const created = store.getState().createWorkspace({ ...SINGLE_TERMINAL, background: true })
+    const ws = store.getState().workspaces[1]
+    expect(created).toEqual({ workspaceId: ws.id, paneId: collectLeaves(ws.layout)[0].id })
+    expect(store.getState()).toMatchObject({ activeWorkspaceId: original.id, welcomeOpen: true, welcomeFocused: true })
+  })
+
   it('stores the chosen working directory', () => {
     const store = storeWithWorkspace({ ...SINGLE_TERMINAL, cwd: 'D:/projects/app' })
     expect(activeWorkspace(store).cwd).toBe('D:/projects/app')
@@ -392,6 +402,44 @@ describe('splitPane', () => {
     it("inherits the source pane's account without a workspace choice", () => {
       const store = storeWithWorkspace({ cwd: 'C:/w', terminalCount: 1, agentIds: ['claude-code'], accountIds: ['claude-a'] })
       expect(splitAccount(store)).toBe('claude-a')
+    })
+
+    it('keeps desktop focus and distinguishes inherited, explicit Default and named profiles', () => {
+      const store = storeWithWorkspace({
+        ...SINGLE_TERMINAL, agentIds: ['claude-code'], accountIds: ['claude-a'], poolIds: ['source-pool'],
+      })
+      const { id, focusedLeafId } = activeWorkspace(store)
+      store.getState().toggleZoom(focusedLeafId)
+      const split = (profile?: { accountId?: string; poolId?: string }) => {
+        const created = store.getState().splitPane(focusedLeafId, 'horizontal', 'claude-code', id, profile)
+        const ws = store.getState().workspaces.find(w => w.id === id)!
+        expect(created?.workspaceId).toBe(id)
+        expect(created?.paneId).not.toBe(focusedLeafId)
+        expect(ws.focusedLeafId).toBe(focusedLeafId)
+        expect(ws.zoomedLeafId).toBeUndefined() // Hidden panes cannot start a PTY until mounted.
+        const leaf = findLeaf(ws.layout, created!.paneId)!
+        return [leaf.accountId, leaf.poolId]
+      }
+      expect(split({})).toEqual([undefined, undefined])
+      expect(split()).toEqual(['claude-a', 'source-pool'])
+      expect(split({ accountId: 'claude-b', poolId: 'chosen' })).toEqual(['claude-b', 'chosen'])
+      expect(split({ poolId: 'default-pool' })).toEqual([undefined, 'default-pool'])
+      store.getState().createWorkspace(SINGLE_TERMINAL)
+      const foreground = activeWorkspace(store)
+      expect(split({ accountId: 'claude-b' })).toEqual(['claude-b', undefined])
+      expect(activeWorkspace(store)).toBe(foreground)
+      expect(store.getState().splitPane(focusedLeafId, 'horizontal', 'claude-code', foreground.id)).toBeUndefined()
+    })
+
+    it('an explicit Default also bypasses the workspace fixed profile', () => {
+      const store = storeWithWorkspace({
+        ...SINGLE_TERMINAL, accountSelections: { 'claude-code': { mode: 'fixed', accountId: 'claude-b' } },
+      })
+      const { id, focusedLeafId } = activeWorkspace(store)
+      const created = store.getState().splitPane(focusedLeafId, 'horizontal', 'claude-code', id, {})!
+      const leaf = findLeaf(activeWorkspace(store).layout, created.paneId)!
+      expect(leaf.accountId).toBeUndefined()
+      expect(leaf.poolId).toBeUndefined()
     })
   })
 })
