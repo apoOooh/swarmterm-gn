@@ -90,6 +90,29 @@ mobile('narrow chat keeps drafts, ignores old history and scrolls to latest', as
       document.querySelector('footer').getBoundingClientRect().bottom <= innerHeight
   })
   assert.equal(await page.getByText('Stale history').count(), 0)
+
+  // A reader who scrolls back must keep their place through a resize and a new page.
+  const thread = page.locator('.thread')
+  await thread.evaluate((el) => { el.scrollTop = 100 })
+  await button(page, '↓ Latest').waitFor()
+  await page.setViewportSize({ width: 320, height: 480 })
+  await page.waitForFunction(() => document.querySelector('.thread').clientHeight > 240)
+  await f.push({
+    id: 'content', target: 'w/p', generation: 'g1',
+    ...history('Updated response. '.repeat(60), '3'),
+  })
+  await page.getByText(/Updated response/).waitFor()
+  assert.ok(Math.abs(await thread.evaluate((el) => el.scrollTop) - 100) < 2)
+  await button(page, '↓ Latest').click()
+  await f.push({
+    id: 'content', target: 'w/p', generation: 'g1',
+    ...history('New response. '.repeat(180), '4'),
+  })
+  await page.getByText(/New response/).waitFor()
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.thread')
+    return el.scrollHeight - el.scrollTop - el.clientHeight < 2
+  })
 })
 
 mobile('lost acknowledgement preserves the draft without resending after reconnect', async (f) => {

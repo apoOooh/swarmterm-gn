@@ -25,27 +25,31 @@ export function Chat({
   const question = p.question
   const scroll = useRef<HTMLDivElement>(null)
   const sticky = useRef(true)
+  const lastTop = useRef(0)
   const [away, setAway] = useState(false)
   function latest() {
     sticky.current = true
     setAway(false)
-    if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
+  }
+  function followBottom() {
+    const el = scroll.current
+    if (!sticky.current || !el) return
+    el.scrollTop = el.scrollHeight
+    lastTop.current = el.scrollTop
   }
   useLayoutEffect(latest, [readLive])
   useLayoutEffect(() => {
     if (older) {
       sticky.current = false
+      lastTop.current = scroll.current?.scrollTop ?? 0
       setAway(true)
     }
   }, [older])
-  useLayoutEffect(() => {
-    if (sticky.current) latest()
-  }, [page, output, readLive])
+  // Measure after Latest leaves the flex layout, not at its old height.
+  useLayoutEffect(followBottom, [away, page, output, readLive])
   useEffect(() => {
     if (!scroll.current) return
-    const resize = new ResizeObserver(() => {
-      if (sticky.current) latest()
-    })
+    const resize = new ResizeObserver(followBottom)
     resize.observe(scroll.current)
     return () => resize.disconnect()
   }, [])
@@ -81,8 +85,17 @@ export function Chat({
         ref={scroll}
         onScroll={(e) => {
           const el = e.currentTarget
-          sticky.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
-          setAway(!sticky.current)
+          // WebKit can deliver a queued scroll after the viewport shrinks,
+          // before ResizeObserver. A larger gap alone is not a scroll up.
+          const movement = el.scrollTop - lastTop.current
+          lastTop.current = el.scrollTop
+          const gap = el.scrollHeight - el.clientHeight - el.scrollTop
+          if (movement < 0 && gap >= 48) {
+            sticky.current = false
+            setAway(true)
+          } else if (movement > 0 && gap < 48) {
+            latest()
+          }
         }}
       >
         {contentError ? (
