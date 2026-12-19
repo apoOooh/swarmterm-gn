@@ -626,6 +626,39 @@ mobile('new session from chat preserves drafts and ignores a late reply after di
   assert.equal(await page.getByLabel('Message codex').inputValue(), 'Keep this draft')
 }, { snapshot: launchInventory() })
 
+for (const [reason, created, waitForInventory] of [
+  ['an existing pane', { workspaceId: 'w', paneId: 'other' }],
+  ['the wrong workspace', { workspaceId: 'server', paneId: 'other-new' }],
+  ['no destination on a launch-aware PC', undefined],
+  ['a missing pane until timeout', { workspaceId: 'w', paneId: 'missing' }, true],
+]) {
+  mobile('new session keeps the chat and draft when the PC reports ' + reason, async (f) => {
+    const { page } = f
+    await chat(page)
+    if (waitForInventory) await page.clock.install()
+    const composer = page.getByLabel('Message codex')
+    await composer.fill('Still editing')
+    const before = f.requests.length
+    f.respond = () => ({ created })
+    await button(page, 'New session').tap()
+    const dialog = page.getByRole('dialog')
+    await button(dialog, 'Start session').tap()
+    if (created?.workspaceId === 'server') {
+      f.snapshot.workspaces[1].panes.push(freshPane(created.paneId, 'codex'))
+      await f.push(f.snapshot)
+    }
+    if (waitForInventory) {
+      await dialog.getByText(/Opening session/).waitFor()
+      await page.clock.fastForward(11000)
+    }
+    await page.getByRole('status').filter({ hasText: /Check Workspaces/ }).waitFor()
+    assert.equal(await dialog.count(), 0)
+    assert.equal(await composer.inputValue(), 'Still editing')
+    assert.ok(await page.getByText('All tests passed.').isVisible())
+    assert.deepEqual(f.requests.slice(before).map((q) => q.op), ['session.create'])
+  }, { snapshot: launchInventory() })
+}
+
 mobile('new session reselects the workspace account and abandons navigation when its source changes', async (f) => {
   const { page, snapshot } = f
   await button(page, 'New session in Client').tap()

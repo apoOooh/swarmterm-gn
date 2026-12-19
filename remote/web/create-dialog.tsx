@@ -104,9 +104,9 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
   const [agent, setAgent] = useState(agents[0]?.agent)
   const selected = agents.find((a) => a.agent === agent)
   const [account, setAccount] = useState(session ? undefined : selected?.accounts[0]?.id)
-  const [delivery, setDelivery] = useState<'sending' | Response>()
-  const response = delivery === 'sending' ? undefined : delivery
-  const created = response?.created
+  const [delivery, setDelivery] = useState<'sending' | 'unconfirmed' | 'timeout' | Response>()
+  const response = typeof delivery === 'object' ? delivery : undefined
+  const created = response?.error ? undefined : response?.created
   const busy = delivery === 'sending' || !!created
   const staleSource = !!source && sourceChanged(source, workspace)
   const staleAccount = (!!agent && !selected) || (!!account && !selected?.accounts.some((a) => a.id === account))
@@ -136,9 +136,9 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
       ...(launch && { account: session ? account ?? WORKSPACE_ACCOUNT : account }),
       ...(!session && launch && name.trim() && { text: name.trim() }),
     })
-    if (result.created && !newDestination(source, rows, result.created)) {
-      setDelivery({ id: result.id, note: checkWorkspaces })
-    } else setDelivery(result)
+    // Only legacy success can omit the destination and return to Workspaces.
+    const confirmed = result.created ? newDestination(source, rows, result.created) : !launch
+    setDelivery(result.error || confirmed ? result : 'unconfirmed')
   }
 
   // Only a still-mounted dialog can navigate. A late reply after dismissal,
@@ -147,6 +147,10 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
     if (staleSource || staleAccount) {
       const reason = staleSource ? 'Workspace changed.' : 'Accounts changed.'
       close(reason + (busy ? ' ' + checkWorkspaces : ' Check your choices and try again.'))
+    } else if (delivery === 'unconfirmed') {
+      close(checkWorkspaces)
+    } else if (delivery === 'timeout') {
+      close('Created on your PC. Check Workspaces for the new session.')
     } else if (response && !response.error) {
       if (!created) {
         close(response.note ?? 'Created on your PC. Open the new session from Workspaces.', source?.workspaceId)
@@ -156,12 +160,10 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
       const pane = target?.panes.find((p) => p.id === created.paneId)
       if (pane?.generation && pane.agent === agent) open(created)
     }
-  }, [rows, agent, source, busy, response, created, staleSource, staleAccount, open, close])
+  }, [rows, agent, source, busy, delivery, response, created, staleSource, staleAccount, open, close])
   useEffect(() => {
     if (!created) return
-    const timeout = window.setTimeout(() => {
-      setDelivery({ id: '', note: 'Created on your PC. Check Workspaces for the new session.' })
-    }, 10000)
+    const timeout = window.setTimeout(() => setDelivery('timeout'), 10000)
     return () => clearTimeout(timeout)
   }, [created])
 
