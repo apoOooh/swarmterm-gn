@@ -4,6 +4,8 @@ export const MAX_PROMPT_LENGTH = 16000
 export const MAX_WORKSPACE_NAME_LENGTH = 80
 export const MAX_WORKSPACES = 32
 export const MAX_PANES = 32
+/** Explicitly inspect and apply the workspace's split account policy. */
+export const WORKSPACE_ACCOUNT = 'workspace'
 export const MAX_PAGE_MESSAGES = 60
 export const MAX_PAGE_CHARS = 128000
 
@@ -38,7 +40,7 @@ export type Request = {
   action?: string
   text?: string
   agent?: string
-  /** Opaque choice from this desktop's launch list. Absent preserves legacy inheritance. */
+  /** Opaque launch handle, or WORKSPACE_ACCOUNT on splits. Omission is legacy. */
   account?: string
   before?: string
 }

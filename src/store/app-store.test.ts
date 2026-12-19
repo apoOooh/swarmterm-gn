@@ -410,8 +410,8 @@ describe('splitPane', () => {
       })
       const { id, focusedLeafId } = activeWorkspace(store)
       store.getState().toggleZoom(focusedLeafId)
-      const split = (accountId?: string | null) => {
-        const created = store.getState().splitPane(focusedLeafId, 'horizontal', 'claude-code', id, accountId)
+      const split = (profile?: { accountId?: string; poolId?: string }) => {
+        const created = store.getState().splitPane(focusedLeafId, 'horizontal', 'claude-code', id, profile)
         const ws = store.getState().workspaces.find(w => w.id === id)!
         expect(created?.workspaceId).toBe(id)
         expect(created?.paneId).not.toBe(focusedLeafId)
@@ -420,11 +420,13 @@ describe('splitPane', () => {
         const leaf = findLeaf(ws.layout, created!.paneId)!
         return [leaf.accountId, leaf.poolId]
       }
-      expect(split(null)).toEqual([undefined, undefined])
+      expect(split({})).toEqual([undefined, undefined])
       expect(split()).toEqual(['claude-a', 'source-pool'])
+      expect(split({ accountId: 'claude-b', poolId: 'chosen' })).toEqual(['claude-b', 'chosen'])
+      expect(split({ poolId: 'default-pool' })).toEqual([undefined, 'default-pool'])
       store.getState().createWorkspace(SINGLE_TERMINAL)
       const foreground = activeWorkspace(store)
-      expect(split('claude-b')).toEqual(['claude-b', undefined])
+      expect(split({ accountId: 'claude-b' })).toEqual(['claude-b', undefined])
       expect(activeWorkspace(store)).toBe(foreground)
       expect(store.getState().splitPane(focusedLeafId, 'horizontal', 'claude-code', foreground.id)).toBeUndefined()
     })
@@ -434,7 +436,7 @@ describe('splitPane', () => {
         ...SINGLE_TERMINAL, accountSelections: { 'claude-code': { mode: 'fixed', accountId: 'claude-b' } },
       })
       const { id, focusedLeafId } = activeWorkspace(store)
-      const created = store.getState().splitPane(focusedLeafId, 'horizontal', 'claude-code', id, null)!
+      const created = store.getState().splitPane(focusedLeafId, 'horizontal', 'claude-code', id, {})!
       const leaf = findLeaf(activeWorkspace(store).layout, created.paneId)!
       expect(leaf.accountId).toBeUndefined()
       expect(leaf.poolId).toBeUndefined()

@@ -33,7 +33,7 @@ import {
 } from './protocol'
 import { detachedConflicts } from './detached'
 import { clearRecent, executeRecent, listRecent } from './recent'
-import { clearLaunch, inspectLaunch, launchOptions, resolveLaunch } from './launch'
+import { clearLaunch, inspectLaunch, launchOptions, resolveLaunch, sameLaunch } from './launch'
 import { random } from './channel'
 
 /** Revoke every selection issued only to the departing controller. */
@@ -176,7 +176,6 @@ async function createSession(q: Request, active: () => boolean): Promise<Respons
   if (q.action !== undefined && (!paneId || typeof q.action !== 'string')) fail()
   if (text !== undefined && (!newWorkspace || !validWorkspaceName(text))) fail()
   const source = app().workspaces.find(w => w.id === workspaceId) ?? fail()
-  const choice = resolveLaunch(q.agent, q.account)
   function guard() {
     const state = app()
     const w = state.workspaces.find(row => row.id === workspaceId)
@@ -188,22 +187,23 @@ async function createSession(q: Request, active: () => boolean): Promise<Respons
       if (typeof paneId !== 'string' || !paneId || (!newWorkspace && w.drawerLeafIds?.includes(paneId))) fail()
       const leaf = findLeaf(w.layout, paneId) ?? fail()
       if (target(w.id, leaf).generation !== generation) fail()
+      if (!newWorkspace) return resolveLaunch(q.agent, q.account, { source: leaf, selections: w.accountSelections })
     }
+    return resolveLaunch(q.agent, q.account)
   }
-  guard()
+  const choice = guard()
   if (q.account !== undefined) {
     await inspectLaunch(source.cwd, choice)
-    guard()
-    if (resolveLaunch(q.agent, q.account) !== choice) fail()
+    if (!sameLaunch(choice, guard())) fail()
   }
-  const { agentId, accountId } = choice
+  const { agentId, profile } = choice
   const created = newWorkspace
     ? app().createWorkspace({
         background: true, cwd: source.cwd, terminalCount: 1, agentIds: [agentId],
         ...(text !== undefined ? { name: text.trim() } : {}),
-        ...(accountId ? { accountIds: [accountId] } : {}),
+        ...(profile?.accountId ? { accountIds: [profile.accountId] } : {}),
       })
-    : app().splitPane(paneId!, 'horizontal', agentId, workspaceId, accountId)
+    : app().splitPane(paneId!, 'horizontal', agentId, workspaceId, profile)
   if (!created) fail()
   return { id, created: { workspaceId: created.workspaceId, paneId: created.paneId } }
 }

@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from 'vitest'
+import { afterEach, beforeEach, expect, test } from 'vitest'
+import { useAccountPoolStore } from '@/store/account-pool-store'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { useAgentAvailabilityStore } from '@/store/agent-availability-store'
 import { clearLaunch, launchOptions, resolveLaunch } from './launch'
@@ -8,10 +9,15 @@ const profile = {
 }
 const accounts = useAgentAccountsStore
 const availability = useAgentAvailabilityStore
+beforeEach(() => {
+  // Deleting a profile triggers a pool refresh in the desktop store.
+  useAccountPoolStore.setState({ refresh: async () => {} })
+})
 afterEach(() => {
   clearLaunch()
   accounts.setState(accounts.getInitialState())
   availability.setState(availability.getInitialState())
+  useAccountPoolStore.setState(useAccountPoolStore.getInitialState())
 })
 
 test('only paired display choices are published, with a distinct real default per available agent', () => {
@@ -29,8 +35,8 @@ test('only paired display choices are published, with a distinct real default pe
   const handles = options.flatMap(row => row.accounts.map(a => a.id))
   expect(new Set(handles).size).toBe(4)
   expect(resolveLaunch('codex')).toEqual({ agentId: 'codex' })
-  expect(resolveLaunch('codex', handles[0])).toEqual({ agentId: 'codex', accountId: null })
-  expect(resolveLaunch('codex', handles[1])).toEqual({ agentId: 'codex', accountId: profile.id })
+  expect(resolveLaunch('codex', handles[0])).toEqual({ agentId: 'codex', profile: {} })
+  expect(resolveLaunch('codex', handles[1])).toEqual({ agentId: 'codex', profile: { accountId: profile.id } })
   for (const id of ['', 'private-id', 'Default', '0'.repeat(64), handles[2], handles[3]])
     expect(() => resolveLaunch('codex', id)).toThrow()
   availability.setState({ availability: { codex: false } })

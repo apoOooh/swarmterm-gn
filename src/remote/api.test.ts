@@ -2,6 +2,8 @@ import { test, expect, vi, beforeEach, afterEach } from 'vitest'
 import { useAppStore, type Workspace } from '@/store/app-store'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { useAgentAvailabilityStore } from '@/store/agent-availability-store'
+import { useAccountPoolStore } from '@/store/account-pool-store'
+import type { AccountPool } from '@/tauri/accounts'
 import { useSavedWorkspacesStore } from '@/store/saved-workspaces-store'
 import { paneLayoutFor, splitLeaf } from '@/lib/layout-tree'
 import { MAX_PANES, MAX_PROMPT_LENGTH, MAX_WORKSPACE_NAME_LENGTH, MAX_WORKSPACES } from './protocol'
@@ -135,6 +137,7 @@ async function generation() {
   return (await currentPane()).generation!
 }
 beforeEach(async () => {
+  useAccountPoolStore.setState({ pools: [], blocks: {}, error: null, refresh: vi.fn(async () => {}) })
   useAgentAccountsStore.setState({
     accounts: [{ id: 'private-id', name: 'Work', agentId: 'codex', configDir: 'private-dir' }],
     refresh: vi.fn(async () => {}),
@@ -329,8 +332,101 @@ test.each(['pane.create', 'session.create'] as const)('%s forwards explicit Defa
   for (const account of [defaultHandle, named]) {
     expect(await execute({ ...q, account }, connected)).toEqual({ id: q.id, created })
     expect(mock.split).toHaveBeenLastCalledWith('pane', 'horizontal', 'codex', 'one',
-      account === defaultHandle ? null : 'private-id')
+      account === defaultHandle ? {} : { accountId: 'private-id' })
   }
+})
+
+const workspaceSplit = () => ({
+  ...request, op: 'session.create' as const, text: undefined, agent: 'codex', account: 'workspace',
+})
+
+test('Workspace setting inspects and pins the same-agent source, a fixed override or a different agent’s Default', async () => {
+  mock.account = 'private-id'
+  const w = snapshot()
+  const q = { ...workspaceSplit(), generation: await generation() }
+  const created = { workspaceId: 'one', paneId: 'new' }
+  mock.split.mockReturnValue(created)
+  expect(await execute(q, connected)).toEqual({ id: q.id, created })
+  expect(mock.inspect).toHaveBeenLastCalledWith(w.cwd, [{ cwd: w.cwd, agentId: 'codex', accountId: 'private-id' }])
+  expect(mock.split).toHaveBeenLastCalledWith('pane', 'horizontal', 'codex', w.id, { accountId: 'private-id' })
+  useAgentAccountsStore.setState({ accounts: [
+    ...useAgentAccountsStore.getState().accounts,
+    { id: 'fixed', name: 'Another', agentId: 'codex', configDir: 'other-dir' },
+  ] })
+  mock.workspaces = [{ ...w, accountSelections: { codex: { mode: 'fixed', accountId: 'fixed' } } }]
+  await execute(q, connected)
+  expect(mock.inspect).toHaveBeenLastCalledWith(w.cwd, [{ cwd: w.cwd, agentId: 'codex', accountId: 'fixed' }])
+  expect(mock.split).toHaveBeenLastCalledWith('pane', 'horizontal', 'codex', w.id, { accountId: 'fixed' })
+  await execute({ ...q, op: 'pane.create', agent: 'claude-code' }, connected)
+  expect(mock.inspect).toHaveBeenLastCalledWith(w.cwd, [{ cwd: w.cwd, agentId: 'claude-code', accountId: undefined }])
+  expect(mock.split).toHaveBeenLastCalledWith('pane', 'horizontal', 'claude-code', w.id, {})
+})
+
+test('Workspace setting rejects deleted source and fixed profiles, even if another account is usable', async () => {
+  await expect(execute(workspaceSplit(), connected)).rejects.toThrow()
+  mock.account = 'private-id'
+  const w = snapshot()
+  mock.workspaces = [{ ...w, accountSelections: { codex: { mode: 'fixed', accountId: 'gone' } } }]
+  const q = { ...workspaceSplit(), generation: await generation() }
+  await expect(execute(q, connected)).rejects.toThrow()
+  await expect(execute({ ...q, op: 'workspace.create' }, connected)).rejects.toThrow()
+  expect(mock.inspect).not.toHaveBeenCalled()
+  expect(mock.create).not.toHaveBeenCalled()
+  expect(mock.split).not.toHaveBeenCalled()
+})
+
+test.each(['removed', 'replaced', 'changed', 'generation', 'peer', 'unavailable'])(
+  'Workspace setting fails closed on %s during inspection', async change => {
+    useAgentAccountsStore.setState({ accounts: [
+      ...useAgentAccountsStore.getState().accounts,
+      { id: 'alternative', name: 'Another', agentId: 'codex', configDir: 'other-dir' },
+    ] })
+    const w: Workspace = { ...snapshot(), accountSelections: { codex: { mode: 'fixed', accountId: 'private-id' } } }
+    mock.workspaces = [w]
+    mock.inspect.mockImplementationOnce(async () => {
+      const [profile] = useAgentAccountsStore.getState().accounts
+      if (change === 'removed') useAgentAccountsStore.setState({ accounts: [] })
+      if (change === 'replaced') useAgentAccountsStore.setState({ accounts: [{ ...profile, configDir: 'new-dir' }] })
+      if (change === 'changed') mock.workspaces = [{ ...w, accountSelections: {
+        codex: { mode: 'fixed', accountId: 'alternative' },
+      } }]
+      if (change === 'generation') mock.generation = 'next'
+      if (change === 'peer') clearPeerCatalogs()
+      return { rootAvailable: true, panes: [{ directoryAvailable: true, accountAvailable: change !== 'unavailable' }] }
+    })
+    await expect(execute(workspaceSplit(), connected)).rejects.toThrow()
+    expect(mock.inspect).toHaveBeenCalledOnce()
+    expect(mock.split).not.toHaveBeenCalled()
+  },
+)
+
+test.each(['workspace', 'source'])('Workspace setting pins the %s pool, including its initial member', async mode => {
+  const pool: AccountPool = {
+    id: 'pool', name: 'Pool', provider: 'claude-code', members: ['member', null], threshold: 90, whenExhausted: 'resume',
+  }
+  useAgentAccountsStore.setState({ accounts: [
+    { id: 'member', agentId: 'claude-code', name: 'Member', configDir: 'private-dir' },
+  ] })
+  mock.agent = 'claude-code'
+  mock.account = 'member'
+  const w = snapshot()
+  if (w.layout.type !== 'leaf') throw Error('expected single pane')
+  if (mode === 'workspace') w.accountSelections = { 'claude-code': { mode: 'pool', poolId: pool.id } }
+  else w.layout.poolId = pool.id
+  const q = { ...workspaceSplit(), agent: 'claude-code', generation: await generation() }
+  await expect(execute(q, connected)).rejects.toThrow()
+  expect(mock.inspect).not.toHaveBeenCalled()
+  useAccountPoolStore.setState({ pools: [pool] })
+  const created = { workspaceId: w.id, paneId: 'new' }
+  mock.split.mockReturnValue(created)
+  expect(await execute(q, connected)).toEqual({ id: q.id, created })
+  expect(mock.inspect).toHaveBeenCalledWith(w.cwd, [{ cwd: w.cwd, agentId: 'claude-code', accountId: 'member' }])
+  expect(mock.split).toHaveBeenCalledWith('pane', 'horizontal', 'claude-code', w.id, { accountId: 'member', poolId: pool.id })
+  useAccountPoolStore.setState({ refresh: async () => {
+    useAccountPoolStore.setState({ pools: [{ ...pool, members: [null] }] })
+  } })
+  await expect(execute(q, connected)).rejects.toThrow()
+  expect(mock.split).toHaveBeenCalledOnce()
 })
 
 test('rejects invalid launch fields, stale source panes and account handles on unrelated operations', async () => {
