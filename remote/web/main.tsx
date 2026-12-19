@@ -1,6 +1,6 @@
 import { createRoot } from 'react-dom/client'
 import { useEffect, useRef, useState } from 'react'
-import { Client, post, pairing, forget } from './client'
+import { Client, post, pairing, forget, pendingPair, cancelPair } from './client'
 import { valid } from '../../src/remote/channel'
 import { supported, type Workspace, type Request, type Page, type Response } from '../../src/remote/protocol'
 import './style.css'
@@ -96,6 +96,13 @@ function Home() {
         <small>REMOTE CONTROL</small>
         <h1>Your computers</h1>
         {error && <p role="alert">{error}</p>}
+        {sessionStorage.getItem('pair') && (
+          <button onClick={() => {
+            sessionStorage.removeItem('pair')
+            auto.current = false
+            warn('Pairing cancelled. Connect with a saved key or scan a new code.')
+          }}>Cancel pairing</button>
+        )}
         {loaded && enroll && valid(enroll) && (
           <div className="card">
             Only register your own PC. Check that its settings show <b>{enroll.slice(0, 8)}</b>.
@@ -158,6 +165,11 @@ function Home() {
   )
 }
 
+function findPane(rows: Workspace[], target?: string) {
+  const w = rows.find((x) => x.panes.some((p) => x.id + '/' + p.id === target))
+  return { w, p: w?.panes.find((x) => w.id + '/' + x.id === target) }
+}
+
 function Session({ pc, leave }: { pc: string; leave: (message: string) => void }) {
   const ref = useRef<Client | null>(null)
   const [ready, setReady] = useState(false)
@@ -178,9 +190,12 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
   const [older, history] = useState<Page>()
   const scroll = useRef<HTMLDivElement>(null)
   const sticky = useRef(true)
-  const identity = useRef('')
-  const w = rows.find((x) => x.panes.some((p) => x.id + '/' + p.id === target))
-  const p = w?.panes.find((x) => w.id + '/' + x.id === target)
+  const identity = useRef<string | undefined>(undefined)
+  const unsent = useRef(draft)
+  unsent.current = draft
+  const [uncertain, setUncertain] = useState(false)
+  const { w, p } = findPane(rows, target)
+  const [contentError, setContentError] = useState('')
   const endpoint = { workspaceId: w?.id, paneId: p?.id, generation: p?.generation }
   const readLive = live || !p?.history
   const current = useRef(target)
@@ -206,29 +221,24 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
           }
           if (r.workspaces) {
             const rows = r.workspaces
-            const generation =
-              rows.flatMap((w) => w.panes.filter((a) => w.id + '/' + a.id === current.current)).at(0)
-                ?.generation ?? ''
-            if (identity.current && generation !== identity.current) {
+            const { p } = findPane(rows, current.current)
+            if (current.current && (!p || p.generation !== identity.current)) {
               show(undefined)
               history(undefined)
               display('')
+              setContentError('')
               type('')
+              setUncertain(false)
+              if (!p) {
+                current.current = undefined
+                pick(undefined)
+              }
             }
-            identity.current = generation
-            if (
-              current.current &&
-              !rows.some((w) => w.panes.some((p) => w.id + '/' + p.id === current.current))
-            ) {
-              pick(undefined)
-              type('')
-              show(undefined)
-              history(undefined)
-              display('')
-            }
+            identity.current = p?.generation
             setRows(rows)
           }
-          if (r.target === current.current) {
+          if (r.target && r.target === current.current) {
+            setContentError(r.error ?? '')
             if (r.page) show(r.page)
             if (r.output !== undefined) display(r.output)
           }
@@ -236,19 +246,21 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
         (message) => {
           if (stopped) return
           setReady(false)
+          setContentError('')
           choose(undefined)
           setRows([])
           show(undefined)
           display('')
           history(undefined)
-          type('')
-          pick(undefined)
           notify(message)
+          if (pendingPair(pc)) return
           timer = window.setTimeout(async () => {
             const r = await fetch('/api/devices').catch(() => undefined)
             if (stopped) return
-            if (r?.status === 401) signIn()
-            else void start()
+            if (r?.status === 401) {
+              if (unsent.current) notify('Session expired. Sign in again.')
+              else signIn()
+            } else void start()
           }, 5000)
         },
       )
@@ -280,6 +292,10 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
     display('')
     notify('')
     setLive(output)
+    current.current = value
+    identity.current = findPane(rows, value).p?.generation
+    setContentError('')
+    setUncertain(false)
     pick(value)
     sticky.current = true
   }
@@ -289,17 +305,21 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
     notify('')
     const r = await ref.current.request({ ...endpoint, op, ...options })
     lock(false)
+    if (current.current !== target || identity.current !== endpoint.generation) return
     if (r.error) {
+      if (op === 'prompt.send' && current.current === target) setUncertain(true)
       notify(r.error)
       return
     }
-    if (current.current !== target) return
     if (r.page) {
       history({ ...r.page, messages: [...r.page.messages, ...(older?.messages ?? [])] })
       sticky.current = false
       return
     }
-    if (op === 'prompt.send' && current.current === target) type('')
+    if (op === 'prompt.send') {
+      type('')
+      setUncertain(false)
+    }
     if (r.note) notify(r.note)
     if (
       ['session.resume', 'workspace.restore', 'session.create', 'workspace.create', 'pane.close'].includes(op)
@@ -339,11 +359,36 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
           {notice}
         </div>
       )}
-      {!ready ? (
+      {uncertain && <div role="alert">Send unconfirmed. Check the conversation before retrying.</div>}
+      {!ready || (target && !p) ? (
         <article>
           <h2>Connecting to PC · {pc.slice(0, 8)}</h2>
-          <p>For a new phone, confirm pairing on your computer.</p>
-          <button onClick={signIn}>Sign in again</button>
+          {pendingPair(pc) && (
+            <>
+              <p>Confirm pairing on your computer or cancel to use a saved key.</p>
+              <button
+                onClick={() => {
+                  cancelPair(pc)
+                  leave('Pairing cancelled. Connect with a saved key or scan a new code.')
+                }}
+              >
+                Cancel pairing
+              </button>
+            </>
+          )}
+          {draft && (
+            <>
+              <p>Signing in will discard your draft. Copy it first.</p>
+              <textarea aria-label="Unsent draft" readOnly value={draft} onFocus={(e) => e.target.select()} />
+            </>
+          )}
+          <button
+            onClick={() => {
+              if (!draft || confirm('Discard the unsent draft and sign in?')) signIn()
+            }}
+          >
+            Sign in again
+          </button>
         </article>
       ) : !w || !p ? (
         <article>
@@ -442,7 +487,9 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
               sticky.current = el.scrollHeight - el.scrollTop - el.clientHeight < 70
             }}
           >
-            {w.saved && !p.history ? (
+            {contentError ? (
+              <p role="alert">{contentError}</p>
+            ) : w.saved && !p.history ? (
               <p>Restore this workspace to view its live panes.</p>
             ) : readLive ? (
               <pre>{output || 'Waiting for output…'}</pre>

@@ -27,7 +27,16 @@ function keyStore(id: string, key?: CryptoKey | null) {
     }
   })
 }
+export function pendingPair(id: string) {
+  return sessionStorage.getItem('pair')?.split('.')[0] === id
+}
+
+export function cancelPair(id: string) {
+  if (pendingPair(id)) sessionStorage.removeItem('pair')
+}
+
 export async function forget(id: string) {
+  cancelPair(id)
   await keyStore(id, null)
   localStorage.removeItem('pc')
 }
@@ -80,7 +89,7 @@ export class Client {
           if (result.id === 'ready') {
             clearTimeout(this.timeout)
             await keyStore(id, key)
-            sessionStorage.removeItem('pair')
+            cancelPair(id)
             localStorage.setItem('pc', id)
           }
           if (this.closed) return
