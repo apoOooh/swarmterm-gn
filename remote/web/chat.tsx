@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { MessagesSquare, Square, SquareTerminal, X } from 'lucide-react'
 import { MAX_PROMPT_LENGTH, supported, type Page, type Pane, type PaneCommand } from '../../src/remote/protocol'
+import { agentName } from './agent'
 import { Messages } from './messages'
 
 type ChatProps = {
@@ -22,7 +24,6 @@ type ChatProps = {
 export function Chat({
   pane: p, saved, readLive, setMode, page, older, output, contentError, draft, edit, busy, act,
 }: ChatProps) {
-  const question = p.question
   const scroll = useRef<HTMLDivElement>(null)
   const sticky = useRef(true)
   const lastTop = useRef(0)
@@ -55,28 +56,35 @@ export function Chat({
   }, [])
   return (
     <>
-      <nav aria-label="Session controls">
+      <nav className="session-controls" aria-label="Session controls">
         {p.history && (
           <button aria-pressed={!readLive} onClick={() => setMode(false)}>
+            <MessagesSquare size={16} aria-hidden="true" />
             Chat
           </button>
         )}
         {!saved && (
           <button aria-pressed={readLive} onClick={() => setMode(true)}>
+            <SquareTerminal size={16} aria-hidden="true" />
             Live output
           </button>
         )}
         {saved ? (
-          p.history && <button disabled={busy} onClick={() => act({ op: 'session.resume' })}>Resume</button>
+          p.history && (
+            <button className="primary" disabled={busy} onClick={() => act({ op: 'session.resume' })}>Resume</button>
+          )
         ) : (
           <button
             disabled={busy}
             className="danger"
+            aria-label="Close pane"
+            title="Close pane"
             onClick={() => {
               if (confirm('Close this pane?')) act({ op: 'pane.close' })
             }}
           >
-            Close pane
+            <X size={18} aria-hidden="true" />
+            <span>Close pane</span>
           </button>
         )}
       </nav>
@@ -103,11 +111,12 @@ export function Chat({
         ) : saved && !p.history ? (
           <p>Restore this workspace to view its live panes.</p>
         ) : readLive ? (
-          <pre>{output || 'Waiting for output…'}</pre>
+          <pre className="output">{output || 'Waiting for output…'}</pre>
         ) : (
           <>
             {(older ?? page)?.older && (
               <button
+                className="earlier"
                 disabled={busy}
                 onClick={() => act({ op: 'thread.get', before: (older ?? page)?.older })}
               >
@@ -127,45 +136,65 @@ export function Chat({
       </div>
       {away && <button className="latest" onClick={latest}>↓ Latest</button>}
       {!saved && supported(p.agent) && (
-        <footer>
-          {question ? (
-            <>
-              <pre>{question}</pre>
-              <button
-                disabled={busy}
-                onClick={() => {
-                  if (confirm('Submit the currently highlighted answer?'))
-                    act({ op: 'agent.answer', text: question })
-                }}
-              >
-                Confirm highlighted answer
-              </button>
-            </>
-          ) : p.status === 'working' ? (
-            <button disabled={busy} onClick={() => act({ op: 'agent.interrupt' })}>Interrupt agent</button>
-          ) : p.status === 'idle' ? (
-            <>
-              <textarea
-                disabled={busy}
-                value={draft}
-                onChange={(e) => edit(e.target.value)}
-                maxLength={MAX_PROMPT_LENGTH}
-                aria-label={'Message ' + p.agent}
-                placeholder={'Message ' + p.agent}
-              />
-              <button
-                className="primary"
-                disabled={busy || !draft.trim()}
-                onClick={() => act({ op: 'prompt.send', text: draft })}
-              >
-                Send
-              </button>
-            </>
-          ) : (
-            <p>Check the live pane on your computer.</p>
-          )}
-        </footer>
+        <Composer pane={p} draft={draft} busy={busy} edit={edit} act={act} />
       )}
     </>
+  )
+}
+
+function Composer({ pane, draft, busy, edit, act }: Pick<ChatProps, 'pane' | 'draft' | 'busy' | 'edit' | 'act'>) {
+  const { agent, status, question } = pane
+  if (status === 'blocked' && question) {
+    return (
+      <footer className="question">
+        <pre>{question}</pre>
+        <button
+          disabled={busy}
+          onClick={() => {
+            if (confirm('Submit the currently highlighted answer?'))
+              act({ op: 'agent.answer', text: question })
+          }}
+        >
+          Confirm highlighted answer
+        </button>
+      </footer>
+    )
+  }
+  if (question || (status !== 'idle' && status !== 'working')) {
+    return <footer><p>Check the live pane on your computer.</p></footer>
+  }
+
+  // Keep the text field mounted (including focus, selection and IME) as the agent starts or finishes work.
+  const working = status === 'working'
+  return (
+    <footer className="composer">
+      {working && (
+        <button
+          className="interrupt"
+          disabled={busy}
+          aria-label="Interrupt agent"
+          title="Interrupt agent"
+          onClick={() => act({ op: 'agent.interrupt' })}
+        >
+          <Square size={14} fill="currentColor" aria-hidden="true" />
+          <span>Interrupt</span>
+        </button>
+      )}
+      <textarea
+        disabled={busy}
+        value={draft}
+        onChange={(e) => edit(e.target.value)}
+        maxLength={MAX_PROMPT_LENGTH}
+        aria-label={'Message ' + agent}
+        placeholder={(working ? 'Steer ' : 'Message ') + agentName(agent)}
+      />
+      <button
+        className="primary"
+        disabled={busy || !draft.trim()}
+        onClick={() => act({ op: 'prompt.send', text: draft })}
+      >
+        Send
+      </button>
+    </footer>
   )
 }
