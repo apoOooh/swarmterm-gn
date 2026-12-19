@@ -708,3 +708,66 @@ mobile('first approval consumes the temporary QR even if saving the phone key fa
     })
   },
 })
+
+mobile('collapse all is scoped to the current workspace list and search', async (f) => {
+  const { page } = f
+  await page.setViewportSize({ width: 320, height: 640 })
+  const collapse = button(page, 'Collapse all workspaces')
+  const expand = button(page, 'Expand all workspaces')
+  const search = page.getByRole('searchbox')
+  await button(page, 'Server').tap()
+  await collapse.tap()
+  assert.equal(await page.locator('button.row').count(), 0)
+  await group(page, 'Server').getByText('Needs input', { exact: true }).waitFor()
+  await button(page, 'Saved').tap()
+  assert.equal(await collapse.count() + await expand.count(), 0)
+  await duplicatePane(page, 'Archive').waitFor()
+  await button(page, 'Open').tap()
+  await expand.tap()
+  assert.equal(await page.locator('button.row').count(), 5)
+  await button(page, 'Client').tap()
+  await search.fill('other pane')
+  assert.equal(await page.locator('button.row').count(), 2)
+  await collapse.tap()
+  assert.equal(await page.locator('button.row').count(), 0)
+  await button(page, 'Clear search').tap()
+  assert.equal(await button(page, 'Client').getAttribute('aria-expanded'), 'false')
+  assert.equal(await button(page, 'Server').getAttribute('aria-expanded'), 'true')
+  assert.equal(requests(f, 'watch').filter((q) => q.paneId).length, 0)
+}, { snapshot: multiWorkspace() })
+
+mobile('duplicate and automatic names keep their full pane positions through filtering', async (f) => {
+  const { page } = f
+  const server = group(page, 'Server')
+  f.snapshot.workspaces[1].panes.push(
+    { id: 'review', name: 'Other pane', agent: 'codex', history: false, generation: 'r1', status: 'idle' },
+    { id: 'next', name: 'codex · 921df353', agent: 'codex', history: false, generation: 'n1', status: 'idle' },
+  )
+  await f.push(f.snapshot)
+  await server.getByRole('button', { name: /Other pane.*Claude Code.*Pane 1/ }).waitFor()
+  await server.getByRole('button', { name: /Console.*Terminal.*Read only/ }).waitFor()
+  assert.equal(await server.getByText('Unknown', { exact: true }).count(), 0)
+  assert.equal(await server.getByRole('button', { name: /Build.*Pane 2/ }).count(), 0)
+  await page.getByRole('searchbox').fill('codex')
+  await server.getByRole('button', { name: /921df353.*Pane 5/ }).waitFor()
+  await server.getByRole('button', { name: /Other pane.*Codex.*Pane 4/ }).tap()
+  await page.getByText('12 passed').waitFor()
+  const watch = requests(f, 'watch').at(-1)
+  assert.deepEqual([watch.workspaceId, watch.paneId, watch.generation], ['server', 'review', 'r1'])
+}, { snapshot: multiWorkspace() })
+
+mobile('phone steering keeps two complete lines and separate touch targets with the keyboard open', async ({ page }) => {
+  await duplicatePane(page, 'Server').tap()
+  const field = page.getByLabel('Message claude-code')
+  await field.fill('First line\nSecond line')
+  await page.evaluate(() => {
+    Object.defineProperty(visualViewport, 'height', { value: 260 })
+    visualViewport.dispatchEvent(new Event('resize'))
+  })
+  await page.locator('nav').waitFor({ state: 'hidden' })
+  for (const name of ['Interrupt agent', 'Send']) {
+    const box = await button(page, name).boundingBox()
+    assert.ok(box.width >= 44 && box.height >= 44)
+  }
+  assert.ok(await field.evaluate((el) => el.clientWidth >= 220 && el.scrollHeight <= el.clientHeight + 1))
+}, { snapshot: multiWorkspace() })
