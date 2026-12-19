@@ -1,10 +1,20 @@
+import { remoteRecentSessions, remoteRecentThread } from '@/tauri/remote'
 import { test, vi, expect } from 'vitest'
 import { channel, importSecret, random } from './channel'
 import type { Request } from './protocol'
-const native = vi.hoisted(() => ({ save: '', calls: [] as string[] }))
+const native = vi.hoisted(() => ({
+  save: '',
+  calls: [] as string[],
+  before: vi.fn<(_value?: string) => Promise<void>>(),
+  catalog: vi.fn(),
+}))
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (_command: string, args?: { save: string }) => {
-    if (args) native.save = args.save
+    if (_command === 'remote_catalog') return native.catalog(args)
+    const snapshot = native.save
+    await native.before(args?.save)
+    if (!args) return snapshot
+    native.save = args.save
     return native.save
   },
 }))
@@ -20,7 +30,8 @@ vi.mock('./api', () => ({
   },
 }))
 import { clearRecent } from './api'
-import { startRemote, enable, disable, useRemote, pair, confirmPhone, disconnect, resume } from './desktop'
+import { startRemote, enable, disable, revoke, useRemote, pair, confirmPhone, disconnect, resume } from './desktop'
+
 
 class FakeSocket {
   static latest: FakeSocket
@@ -192,4 +203,203 @@ test('stale watch receives inventory only, fresh live output carries its generat
     await disable()
     vi.unstubAllGlobals()
   }
+})
+
+function holdNextOperation() {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  native.before.mockImplementationOnce(() => gate)
+  return release
+}
+
+async function pendingApproval() {
+  native.save = JSON.stringify({ id: random(), token: random() })
+  await startRemote()
+  const ws = FakeSocket.latest
+  ws.message('online')
+  pair()
+  const key = useRemote.getState().qr.split('.').at(-1)!
+  ws.message('joined')
+  const nonce = random()
+  const phone = await channel(await importSecret(key), ws.frames.at(-1)!, nonce, false)
+  ws.message('data', nonce)
+  ws.message('data', await phone.seal({ id: 'hello', replacement: random() }))
+  await vi.waitFor(() => expect(useRemote.getState().pending).toBe(true))
+  native.before.mockClear()
+  return ws
+}
+
+test.each(['blocked', 'bad JSON', 'invalid secret', 'invalid token'])(
+  'startup fails closed for %s',
+  async (scenario) => {
+    vi.stubGlobal('WebSocket', FakeSocket)
+    const previous = FakeSocket.latest
+    try {
+      native.save = JSON.stringify({ id: random(), token: scenario === 'invalid token' ? 'x' : random(), secret: scenario === 'invalid secret' ? null : random() })
+      if (scenario === 'bad JSON') native.save = '{'
+      if (scenario === 'blocked') native.before.mockRejectedValueOnce(Error())
+      await startRemote()
+      expect(FakeSocket.latest).toBe(previous)
+      expect(useRemote.getState()).toMatchObject({ enabled: false, paired: false, status: 'Unavailable or blocked by administrator' })
+    } finally {
+      await disable()
+      vi.unstubAllGlobals()
+    }
+  },
+)
+
+test('disable invalidates a delayed startup read of a paired device', async () => {
+  vi.stubGlobal('WebSocket', FakeSocket)
+  const previous = FakeSocket.latest
+  const release = holdNextOperation()
+  try {
+    native.save = JSON.stringify({ id: random(), token: random(), secret: random() })
+    const starting = startRemote()
+    const removing = disable()
+    release()
+    await Promise.all([starting, removing])
+    expect(FakeSocket.latest).toBe(previous)
+    expect(useRemote.getState()).toMatchObject({ enabled: false, paired: false })
+  } finally {
+    release()
+    await disable()
+    vi.unstubAllGlobals()
+  }
+})
+
+test.each(['revoke', 'disable', 'revoked'])('approval write is serialized before %s', async (action) => {
+  vi.stubGlobal('WebSocket', FakeSocket)
+  try {
+    const ws = await pendingApproval()
+    const release = holdNextOperation()
+    try {
+      confirmPhone()
+      confirmPhone()
+      await vi.waitFor(() => expect(native.before).toHaveBeenCalledTimes(1))
+      const done = action === 'revoked' ? ws.message('revoked') : action === 'disable' ? disable() : revoke()
+      expect(ws.readyState).toBe(3)
+      expect(useRemote.getState()).toMatchObject({ connected: false, paired: false, pending: false, savingPair: false })
+      expect(native.before).toHaveBeenCalledTimes(1)
+      release()
+      await done
+      await vi.waitFor(() => expect(native.before).toHaveBeenCalledTimes(2))
+      expect(ws.frames).toHaveLength(1)
+      if (action === 'revoke') expect(JSON.parse(native.save).secret).toBeUndefined()
+      else expect(native.save).toBe('')
+    } finally {
+      release()
+    }
+  } finally {
+    await disable()
+    vi.unstubAllGlobals()
+  }
+})
+
+test('a new peer cannot authenticate with an approval still waiting for storage', async () => {
+  vi.stubGlobal('WebSocket', FakeSocket)
+  try {
+    const ws = await pendingApproval()
+    const unpaired = native.save
+    const release = holdNextOperation()
+    try {
+      confirmPhone()
+      await vi.waitFor(() => expect(native.before).toHaveBeenCalledTimes(1))
+      expect(useRemote.getState()).toMatchObject({ paired: false, savingPair: true })
+      pair()
+      expect(useRemote.getState().qr).toBe('')
+      ws.message('left')
+      ws.message('joined')
+      ws.message('data', random())
+      await vi.waitFor(() => expect(ws.readyState).toBe(3))
+      expect(useRemote.getState().connected).toBe(false)
+    } finally {
+      release()
+    }
+    await vi.waitFor(() => {
+      expect(native.before).toHaveBeenCalledTimes(2)
+      expect(native.save).toBe(unpaired)
+    })
+    expect(useRemote.getState()).toMatchObject({ enabled: true, paired: false, connected: false, savingPair: false })
+    pair()
+    expect(useRemote.getState().qr).toBeTruthy()
+  } finally {
+    await disable()
+    vi.unstubAllGlobals()
+  }
+})
+
+test('network loss cancels a pending confirmation', async () => {
+  vi.stubGlobal('WebSocket', FakeSocket)
+  try {
+    const ws = await pendingApproval()
+    ws.close()
+    confirmPhone()
+    expect(useRemote.getState()).toMatchObject({ pending: false, paired: false, connected: false })
+    expect(native.before).not.toHaveBeenCalled()
+  } finally {
+    await disable()
+    vi.unstubAllGlobals()
+  }
+})
+
+test('failed approval save disables access and deletes credentials', async () => {
+  vi.stubGlobal('WebSocket', FakeSocket)
+  try {
+    const ws = await pendingApproval()
+    native.before.mockRejectedValueOnce(Error())
+    confirmPhone()
+    await vi.waitFor(() => expect(native.save).toBe(''))
+    expect(ws.readyState).toBe(3)
+    expect(useRemote.getState()).toMatchObject({ paired: false, enabled: false })
+  } finally {
+    await disable()
+    vi.unstubAllGlobals()
+  }
+})
+
+test('failed revoke and removal warn the user and close access', async () => {
+  vi.stubGlobal('WebSocket', FakeSocket)
+  try {
+    native.save = JSON.stringify({ id: random(), token: random(), secret: random() })
+    await startRemote()
+    native.before.mockRejectedValueOnce(Error()).mockRejectedValueOnce(Error())
+    await revoke()
+    expect(useRemote.getState()).toMatchObject({
+      enabled: false, paired: false, status: 'Credential removal failed. Revoke this PC on the website.',
+    })
+    expect(FakeSocket.latest.readyState).toBe(3)
+  } finally {
+    await disable()
+    vi.unstubAllGlobals()
+  }
+})
+
+test('revoke during enrollment cannot persist an unregistered device', async () => {
+  vi.stubGlobal('WebSocket', FakeSocket)
+  try {
+    await startRemote()
+    await enable()
+    const ws = FakeSocket.latest
+    await revoke()
+    ws.message('online')
+    expect(native.save).toBe('')
+    expect(useRemote.getState()).toMatchObject({ enabled: false, code: '' })
+  } finally {
+    await disable()
+    vi.unstubAllGlobals()
+  }
+})
+
+test('catalog wrappers request one profile and use untagged list and preview responses', async () => {
+  const folder = 'fixture'
+  const agentId = 'codex'
+  const accountId = 'test'
+  const sessionId = '018f3b2a-7c1d-4e0a-9b2f-1a2b3c4d5e6f'
+  const row = { sessionId, title: 'Hello', updatedAtMs: 42 }
+  const preview = { found: true, truncated: false, messages: [{ role: 'user', text: 'Hello' }] }
+  native.catalog.mockResolvedValueOnce([row]).mockResolvedValueOnce(preview)
+  expect(await remoteRecentSessions(folder, agentId, accountId)).toEqual([row])
+  expect(native.catalog).toHaveBeenLastCalledWith({ folder, agentId, accountId })
+  expect(await remoteRecentThread(folder, agentId, sessionId, accountId)).toEqual(preview)
+  expect(native.catalog).toHaveBeenLastCalledWith({ folder, agentId, sessionId, accountId })
 })

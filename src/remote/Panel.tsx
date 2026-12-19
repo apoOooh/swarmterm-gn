@@ -3,7 +3,7 @@ import { Button } from '@/components/ui/button'
 import { useRemote, enable, login, pair, confirmPhone, revoke, disable, disconnect, resume } from './desktop'
 
 export function RemotePanel() {
-  const { enabled, paused, paired, code, status, qr, connected, pending, verification } = useRemote()
+  const { enabled, paused, paired, code, status, qr, connected, pending, savingPair, verification } = useRemote()
   return (
     <section className="space-y-5">
       <h2 className="text-xl font-semibold">Remote control</h2>
@@ -11,12 +11,12 @@ export function RemotePanel() {
         Read conversations and control agents from swarmterm.rudelbruder.de. A paired phone can run actions as
         your Windows user, even while the PC is locked or SwarmTerm is in the tray.
       </p>
-      <strong>{connected ? 'Phone connected' : status}</strong>
+      <strong role="status">{connected ? 'Phone connected' : savingPair ? 'Saving phone pairing…' : status}</strong>
       <div className="flex flex-wrap gap-3">
         {!enabled && status === 'Off' && <Button onClick={enable}>Enable remote control</Button>}
         {code && <Button onClick={login}>Sign in to Rudelbruder · {code}</Button>}
         {paused && <Button onClick={resume}>Resume remote control</Button>}
-        {enabled && !paused && !code && !paired && !qr && <Button onClick={pair}>Pair a phone</Button>}
+        {enabled && !paused && !code && !paired && !savingPair && !qr && <Button onClick={pair}>Pair a phone</Button>}
         {connected && <Button onClick={disconnect}>Disconnect</Button>}
         {paired && <Button onClick={revoke}>Revoke phone</Button>}
         {enabled && (
