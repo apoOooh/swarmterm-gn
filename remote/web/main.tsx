@@ -1,11 +1,21 @@
 import { createRoot } from 'react-dom/client'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Client, post, pairing, forget, pendingPair, cancelPair } from './client'
 import { valid } from '../../src/remote/channel'
 import { supported, type Workspace, type Request, type Page, type Response } from '../../src/remote/protocol'
 import './style.css'
 
 type Device = { id: string; online: boolean; seen: number }
+// Some mobile browsers resize only the visual viewport for the keyboard.
+const viewport = window.visualViewport
+if (viewport) {
+  const resize = () => {
+    if (viewport.scale === 1) document.documentElement.style.setProperty('--height', viewport.height + 'px')
+  }
+  viewport.addEventListener('resize', resize)
+  resize()
+}
+
 const fragment = new URLSearchParams(location.hash.slice(1))
 for (const field of ['pair', 'enroll']) {
   const v = fragment.get(field)
@@ -197,7 +207,20 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
   const endpoint = { workspaceId: w?.id, paneId: p?.id, generation: p?.generation }
   const readLive = live || !p?.history
   const current = useRef(target)
-  current.current = target
+  const revision = useRef(0)
+  const [away, setAway] = useState(false)
+  const query = filter.trim().toLowerCase()
+  const sessions = rows
+    .map((x) => ({
+      ...x,
+      panes: x.panes.filter((a) => (x.name + ' ' + a.name + ' ' + a.agent).toLowerCase().includes(query)),
+    }))
+    .filter((x) => x.panes.length)
+  function latest() {
+    sticky.current = true
+    setAway(false)
+    if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
+  }
   useEffect(() => {
     let stopped = false
     let timer: number
@@ -233,6 +256,9 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
             const rows = r.workspaces
             const { p } = findPane(rows, current.current)
             if (current.current && (!p || p.generation !== identity.current)) {
+              revision.current++
+              latest()
+              notify('Session changed. Check the conversation before sending.')
               show(undefined)
               history(undefined)
               display('')
@@ -247,7 +273,7 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
             identity.current = p?.generation
             setRows(rows)
           }
-          if (r.target && r.target === current.current) {
+          if (r.target && r.target === current.current && r.generation === identity.current) {
             setContentError(r.error ?? '')
             if (r.page) show(r.page)
             if (r.output !== undefined) display(r.output)
@@ -255,6 +281,8 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
         },
         (message) => {
           if (stopped) return
+          revision.current++
+          latest()
           setReady(false)
           setContentError('')
           choose(undefined)
@@ -277,19 +305,32 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
   }, [pc])
   useEffect(() => {
     if (!ready) return
+    const requestedView = revision.current
     void ref.current
-      ?.request({ op: 'watch', workspaceId: w?.id, paneId: p?.id, text: readLive ? 'live' : 'chat' })
+      ?.request({ op: 'watch', ...endpoint, text: readLive ? 'live' : 'chat' })
       .then((r) => {
-        if (r.error) notify(r.error)
+        if (r.error && requestedView === revision.current) notify(r.error)
       })
   }, [ready, target, readLive, w?.id, p?.id, p?.generation])
+  useLayoutEffect(() => {
+    if (sticky.current) latest()
+  }, [page, output, readLive])
   useEffect(() => {
-    if (sticky.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
-  }, [page, output])
+    if (!scroll.current) return
+    const resize = new ResizeObserver(() => {
+      if (sticky.current) latest()
+    })
+    resize.observe(scroll.current)
+    return () => resize.disconnect()
+  }, [ready, target, p?.id])
   function navigate(value?: string, output = false) {
     if (value === target && (live === output || !p?.history)) return
-    if (draft && !confirm('Discard the unsent draft?')) return
-    type('')
+    if (value !== target) {
+      if (draft && !confirm('Discard the unsent draft?')) return
+      type('')
+      setUncertain(false)
+    }
+    revision.current++
     show(undefined)
     history(undefined)
     display('')
@@ -298,17 +339,18 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
     current.current = value
     identity.current = findPane(rows, value).p?.generation
     setContentError('')
-    setUncertain(false)
     pick(value)
-    sticky.current = true
+    latest()
   }
   async function act(op: Request['op'], options: Partial<Request> = {}) {
-    if (!ref.current || busy) return
+    if (!ref.current || busy || current.current !== target || identity.current !== endpoint.generation) return
+    const requestedView = revision.current
     lock(true)
     notify('')
     const r = await ref.current.request({ ...endpoint, op, ...options })
     lock(false)
     if (current.current !== target || identity.current !== endpoint.generation) return
+    if (op === 'thread.get' && requestedView !== revision.current) return
     if (r.error) {
       if (op === 'prompt.send' && current.current === target) setUncertain(true)
       notify(r.error)
@@ -317,6 +359,7 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
     if (r.page) {
       history({ ...r.page, messages: [...r.page.messages, ...(older?.messages ?? [])] })
       sticky.current = false
+      setAway(true)
       return
     }
     if (op === 'prompt.send') {
@@ -336,7 +379,10 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
     <section>
       <header>
         <button onClick={() => (target ? navigate() : leave(''))}>‹ {target ? 'Sessions' : 'PCs'}</button>
-        <b>{p?.name ?? 'SwarmTerm'}</b>
+        <div className="title">
+          {w && <small>{w.name}</small>}
+          <b>{p?.name ?? 'SwarmTerm'}</b>
+        </div>
         <small>{ready ? (p?.status ?? 'Online') : 'Connecting'}</small>
       </header>
       {creating && (
@@ -358,8 +404,9 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
         </div>
       )}
       {notice && (
-        <div role="status" onClick={() => notify('')}>
+        <div role="status">
           {notice}
+          <button aria-label="Dismiss notice" onClick={() => notify('')}>×</button>
         </div>
       )}
       {uncertain && <div role="alert">Send unconfirmed. Check the conversation before retrying.</div>}
@@ -399,16 +446,21 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
           <h1>Sessions</h1>
           <input
             type="search"
+            aria-label="Search workspaces and sessions"
             placeholder="Search workspaces and sessions"
             value={filter}
             onChange={(e) => search(e.target.value)}
           />
-          {!rows.length && <p>No open or saved workspaces yet.</p>}
-          {rows.map((x) => {
-            const panes = x.panes.filter((a) =>
-              (x.name + ' ' + a.name + ' ' + a.agent).toLowerCase().includes(filter.toLowerCase()),
-            )
-            if (!panes.length) return null
+          {!sessions.length && (filter ? (
+            <>
+              <p>No matching sessions.</p>
+              <button onClick={() => search('')}>Clear search</button>
+            </>
+          ) : (
+            <p>Open a workspace on your PC to see its sessions here.</p>
+          ))}
+          {sessions.map((x) => {
+            const panes = x.panes
             return (
               <div key={x.id} className="card">
                 <h2>
@@ -416,7 +468,10 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
                 </h2>
                 {panes.map((a) => (
                   <button className="row" key={a.id} onClick={() => navigate(x.id + '/' + a.id)}>
-                    <span>{a.name}</span>
+                    <span>
+                      <span>{a.name}</span>
+                      <small>{a.agent}</small>
+                    </span>
                     <small data-state={a.status}>{a.status}</small>
                   </button>
                 ))}
@@ -459,7 +514,7 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
         </article>
       ) : (
         <>
-          <nav>
+          <nav aria-label="Session controls">
             {p.history && (
               <button aria-pressed={!live} onClick={() => navigate(target)}>
                 Chat
@@ -474,6 +529,7 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
               p.history && <button onClick={() => void act('session.resume')}>Resume</button>
             ) : (
               <button
+                className="danger"
                 onClick={() => {
                   if (confirm('Close this pane?')) void act('pane.close')
                 }}
@@ -487,7 +543,8 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
             ref={scroll}
             onScroll={(e) => {
               const el = e.currentTarget
-              sticky.current = el.scrollHeight - el.scrollTop - el.clientHeight < 70
+              sticky.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+              setAway(!sticky.current)
             }}
           >
             {contentError ? (
@@ -508,6 +565,7 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
                 )}
                 {page?.truncated && <p>Recent history only</p>}
                 {page && !page.found && <p>History unavailable. Check live output.</p>}
+                {page?.found && !page.messages.length && <p>No messages yet.</p>}
                 {!page && <p>Reading conversation…</p>}
                 {[
                   ...new Map(
@@ -529,6 +587,7 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
               </>
             )}
           </div>
+          {away && <button className="latest" onClick={latest}>↓ Latest</button>}
           {!w.saved && supported(p.agent) && (
             <footer>
               {p.question ? (
@@ -552,6 +611,7 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
                     value={draft}
                     onChange={(e) => type(e.target.value)}
                     maxLength={16000}
+                    aria-label={'Message ' + p.agent}
                     placeholder={'Message ' + p.agent}
                   />
                   <button

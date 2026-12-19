@@ -11,7 +11,7 @@ import { channel, importSecret } from '../../src/remote/channel.ts'
 
 test(
   'phone pairs, reads chat, sends to the selected generation, reconnects and reads live output',
-  { timeout: 45000 },
+  { timeout: 90000 },
   async (t) => {
     const user = { owner: 'test', expires: Date.now() + 60000 }
     const origin = 'https://swarmterm.rudelbruder.de'
@@ -45,6 +45,7 @@ test(
     const writes = []
     let browserSocket, holdInventory, rejectPair = false
     let generation = 'g2'
+    let earlier
     pc.on('message', (raw) => {
       queue = queue.then(async () => {
         const msg = JSON.parse(raw.toString())
@@ -75,7 +76,7 @@ test(
             workspaces: [
               {
                 id: 'w',
-                name: 'SwarmTerm GN',
+                name: 'SwarmTerm GN ' + 'workspace'.repeat(8),
                 panes: [
                   { id: 'other', name: 'Other pane', agent: 'codex', status: 'idle', generation },
                   {
@@ -90,10 +91,12 @@ test(
               },
             ],
           })
-          if (q.paneId)
+          if (q.paneId) {
+            assert.equal(q.generation, q.paneId === 'other' ? generation : 'g1')
             await send({
               id: 'content',
               target: 'w/' + q.paneId,
+              generation: q.generation,
               ...(generation === 'g3' && q.paneId === 'other'
                 ? { error: 'Cannot read conversation' }
                 : q.text === 'live'
@@ -101,6 +104,7 @@ test(
                 : {
                     page: {
                       found: true,
+                      older: '1',
                       messages: [
                         { role: 'user', text: 'Run the tests.', key: '1' },
                         { role: 'assistant', text: 'All tests passed.', key: '2' },
@@ -108,6 +112,20 @@ test(
                     },
                   }),
             })
+            await send({ id: 'content', target: 'w/' + q.paneId, generation: 'old', error: 'Stale content' })
+          }
+        } else if (q.op === 'thread.get') {
+          if (earlier) {
+            return send({
+              id: q.id,
+              page: {
+                found: true,
+                messages: [{ role: 'assistant', text: 'Previous response. '.repeat(100), key: '0' }],
+              },
+            })
+          }
+          earlier = q
+          return
         } else if (q.op === 'prompt.send') {
           writes.push(q)
           if (writes.length === 2) return browserSocket.close()
@@ -126,7 +144,7 @@ test(
       isMobile: true,
       hasTouch: true,
     })
-    page.setDefaultTimeout(5000)
+    page.setDefaultTimeout(12000)
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
     let expired = false
@@ -165,13 +183,37 @@ test(
     await page.getByText('Remote access', { exact: true }).click()
     await page.getByText('All tests passed.').waitFor()
     if (process.env.REMOTE_SCREEN) await page.screenshot({ path: process.env.REMOTE_SCREEN })
+    await page.setViewportSize({ width: 320, height: 480 })
     await page.locator('textarea').fill('Review again')
+    await page.getByText('Earlier messages').click()
+    await page.getByText('Live output', { exact: true }).click()
+    await page.getByText('12 passed').waitFor()
+    assert.equal(earlier.generation, 'g1')
+    await page.getByText('Chat', { exact: true }).click()
+    await page.getByText('All tests passed.').waitFor()
+    pc.send(await link.seal({
+      id: earlier.id,
+      page: { found: true, messages: [{ role: 'assistant', text: 'Stale history', key: '0' }] },
+    }))
+    await page.getByText('Send', { exact: true }).waitFor()
+    assert.equal(await page.locator('textarea').inputValue(), 'Review again')
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
     await page.getByText('Send', { exact: true }).click()
     await page.waitForFunction(() => document.querySelector('textarea')?.value === '')
+    assert.equal(await page.getByText('Stale history').count(), 0)
     assert.equal(writes.length, 1)
     assert.equal(writes[0].generation, 'g1')
     assert.equal(writes[0].text, 'Review again')
+    await page.getByText('Earlier messages').click()
+    await page.getByText('↓ Latest').click()
+    await page.setViewportSize({ width: 320, height: 340 })
     await page.locator('textarea').fill('Unconfirmed')
+    await page.waitForFunction(() => {
+      const thread = document.querySelector('.thread')
+      return thread.scrollHeight - thread.scrollTop - thread.clientHeight < 2 &&
+        document.querySelector('footer').getBoundingClientRect().bottom <= innerHeight
+    })
+    await page.setViewportSize({ width: 320, height: 480 })
     await page.getByText('Send', { exact: true }).click()
     await page.getByText(/Connecting to PC/).waitFor()
     assert.equal(await page.getByLabel('Unsent draft').inputValue(), 'Unconfirmed')
@@ -181,16 +223,21 @@ test(
     expired = true
     browserSocket.close()
     await page.getByText(/Session expired/).waitFor({ timeout: 10000 })
-    const popup = page.context().waitForEvent('page', { timeout: 5000 })
+    const popup = page.context().waitForEvent('page', { timeout: 15000 })
     await page.getByText('Sign in again', { exact: true }).click()
     const auth = await popup
-    await auth.getByText(/Return to your original tab/).waitFor({ timeout: 5000 })
+    await auth.getByText(/Return to your original tab/).waitFor({ timeout: 15000 })
     await auth.close()
     await page.getByText('All tests passed.').waitFor({ timeout: 10000 })
     assert.equal(await page.locator('textarea').inputValue(), 'Unconfirmed')
     assert.equal(writes.length, 2)
     await page.locator('textarea').fill('')
     await page.getByText('‹ Sessions').click()
+    const search = page.getByRole('searchbox')
+    await search.fill('unknown session')
+    await page.getByText('No matching sessions.').waitFor()
+    await page.getByText('Clear search').click()
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
     let release
     holdInventory = new Promise((resolve) => { release = resolve })
     await page.getByText('Other pane').click()
