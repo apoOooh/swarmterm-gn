@@ -26,9 +26,17 @@ async function fixture(t) {
   await once(api, 'listening')
   const host = '127.0.0.1:' + api.address().port
   const sockets = new Set()
-  t.after(() => {
-    for (const ws of sockets) ws.terminate()
+  // The gateway clears its heartbeat in the server's close listener. Wait for
+  // that listener before another test can replace the global timer functions.
+  t.after(async () => {
+    const stopped = once(api, 'close')
     api.close()
+    const disconnected = [...sockets].map((ws) => {
+      const closed = once(ws, 'close')
+      ws.terminate()
+      return closed
+    })
+    await Promise.all([stopped, ...disconnected])
   })
 
   async function open(
@@ -307,9 +315,12 @@ test('rejected upgrade releases the server socket even when the client stays ope
   await once(api, 'listening')
   const accepted = once(api, 'connection')
   const client = connect({ host: '127.0.0.1', port: api.address().port, allowHalfOpen: true })
-  t.after(() => {
+  const clientClosed = once(client, 'close')
+  t.after(async () => {
+    const stopped = once(api, 'close')
     client.destroy()
     api.close()
+    await Promise.all([stopped, clientClosed])
   })
   const [server] = await accepted
   const released = once(server, 'close')
