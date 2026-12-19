@@ -123,6 +123,10 @@ fn main() {
     io::stdout().flush().unwrap();
     expect_prompt(&mut bytes, &verdict, &format!("{agent} steer"));
     std::fs::write(&verdict, "prompt and steering once").unwrap();
+    if agent == "codex" {
+        println!("offline-screen.png");
+        println!("offline-clip.webm");
+    }
     println!("\x1b]0;{title}\x07{agent} steering acknowledged");
     io::stdout().flush().unwrap();
     // Keep an independent verdict even if a duplicate arrives while the
