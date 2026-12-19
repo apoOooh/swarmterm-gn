@@ -26,6 +26,12 @@ export function registerPolish(mobile) {
       Object.defineProperty(visualViewport, 'height', { value: 304 })
       visualViewport.dispatchEvent(new Event('resize'))
     })
+    assert.ok(await field.evaluate((el) => {
+      const area = el.closest('.create-fields').getBoundingClientRect()
+      const box = el.getBoundingClientRect()
+      return document.activeElement === el && box.top >= area.top && box.bottom <= area.bottom &&
+        box.left >= area.left && box.right <= area.right
+    }))
     const input = await field.boundingBox()
     const footer = await page.locator('.create-actions').boundingBox()
     assert.ok(input.y + input.height + 6 <= footer.y && footer.y + footer.height <= 304)
