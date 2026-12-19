@@ -112,11 +112,59 @@ footer p {
   max-width: 45%;
   color: var(--warn);
 }
-.composer textarea {
+/* Let the transcript keep a strip of space even when a notice or Latest
+   uses part of the keyboard-reduced visual viewport. */
+.composer {
+  --field-padding: 6px;
+  align-items: flex-end;
+  flex-shrink: 1;
+  min-height: 56px;
+  max-height: min(36rem, calc(var(--height, 100dvh) * 0.58));
+}
+.chat-panel:has(.composer.expanded) .thread {
+  min-height: 48px;
+}
+.message-field {
+  position: relative;
   flex: 1;
+  min-width: 0;
+  align-self: stretch;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 10px;
+}
+.message-field::before {
+  content: '';
+  display: block;
+  height: calc(2.75em + 2 * var(--field-padding) + 2px);
+}
+.expanded .message-field::before {
+  display: none;
+}
+/* Measure wrapping in normal flow without resizing the native editor
+   underneath the caret or resetting its scroll position on each edit. */
+.message-size,
+.composer textarea {
   line-height: 1.375;
-  padding-block: 6px;
-  height: clamp(calc(2.75em + 14px), 9dvh, 96px);
+  padding: var(--field-padding) 12px;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+.message-size {
+  visibility: hidden;
+  border: 1px solid transparent;
+  min-height: calc(6.875em + 2 * var(--field-padding) + 2px);
+}
+.composer textarea {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.composer textarea:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .composer button {
   flex: none;
@@ -175,14 +223,12 @@ footer p {
 }
 /* Mobile keyboards can shrink just the visual viewport, leaving media queries unchanged. */
 .short-viewport .title small,
-.short-viewport .chat-panel:has(footer textarea:focus) .session-controls {
+.short-viewport .chat-panel:has(.composer.expanded, .composer textarea:focus) .session-controls {
   display: none;
 }
 .short-viewport footer {
   padding-block: 4px max(4px, env(safe-area-inset-bottom));
 }
-.short-viewport .composer textarea {
-  /* Two lines plus vertical padding and the border. */
-  padding-block: 4px;
-  height: calc(2.75em + 10px);
+.short-viewport .composer {
+  --field-padding: 4px;
 }

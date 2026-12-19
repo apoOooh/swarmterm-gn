@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { chromium, firefox, webkit } from '@playwright/test'
 import { phone, inventory, history } from './mobile-fixture.mjs'
 
+import { registerComposer } from './mobile-composer.mjs'
 import { registerMedia } from './mobile-media.mjs'
 import { registerFormat } from './mobile-format.mjs'
 
@@ -18,6 +19,7 @@ function mobile(name, run, options) {
   test(name, { timeout: 45000 }, async (t) => run(await phone(t, browser, options)))
 }
 
+registerComposer(mobile)
 registerFormat(mobile)
 registerMedia(mobile)
 

@@ -389,6 +389,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
               output={output}
               contentError={contentError}
               draft={draft}
+              sending={!!messages.active.pending}
               edit={(text) => {
                 if (current.current === target && identity.current === p.generation) {
                   dispatch({ type: 'edit', origin: draftIdentity(target, p.generation), text })
