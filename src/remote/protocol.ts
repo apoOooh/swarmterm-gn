@@ -4,6 +4,8 @@ export const MAX_PROMPT_LENGTH = 16000
 export const MAX_WORKSPACE_NAME_LENGTH = 80
 export const MAX_WORKSPACES = 32
 export const MAX_PANES = 32
+/** Explicitly inspect and apply the workspace's split account policy. */
+export const WORKSPACE_ACCOUNT = 'workspace'
 export const MAX_PAGE_MESSAGES = 60
 export const MAX_PAGE_CHARS = 128000
 
@@ -38,7 +40,14 @@ export type Request = {
   action?: string
   text?: string
   agent?: string
+  /** Opaque launch handle, or WORKSPACE_ACCOUNT on splits. Omission is legacy. */
+  account?: string
   before?: string
+}
+export type LaunchAgent = {
+  agent: 'codex' | 'claude-code'
+  /** The first choice is always this agent's actual default profile. */
+  accounts: { id: string; name: string }[]
 }
 export type Pane = {
   id: string
@@ -60,6 +69,8 @@ export type Response = {
   id: string
   error?: string
   workspaces?: Workspace[]
+  launch?: LaunchAgent[]
+  created?: { workspaceId: string; paneId: string }
   recent?: Recent[]
   page?: Page
   output?: string
@@ -79,7 +90,7 @@ export type PaneCommand =
   | { op: 'agent.interrupt' | 'pane.close' | 'session.resume' }
   | { op: 'thread.get'; before?: string }
   | { op: 'watch'; text: 'chat' | 'live' }
-  | { op: 'session.create' | 'pane.create'; agent: string }
+  | { op: 'session.create' | 'pane.create'; agent: string; account?: string }
 
 export function paneRequest(workspaceId: string, pane: Pane, command: PaneCommand) {
   return { ...command, ...paneTarget(workspaceId, pane) } satisfies Omit<Request, 'id'>
@@ -98,7 +109,12 @@ export function recentRequest(
   return { op, workspaceId, recentId, before } satisfies Omit<Request, 'id'>
 }
 
-export function supported(agent?: string) {
+export function validWorkspaceName(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= MAX_WORKSPACE_NAME_LENGTH && !!value.trim() &&
+    !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}/\\]/u.test(value) && !/^\s*[a-z]:/i.test(value)
+}
+
+export function supported(agent?: string): agent is LaunchAgent['agent'] {
   return agent === 'claude-code' || agent === 'codex'
 }
 export function fail(): never {
