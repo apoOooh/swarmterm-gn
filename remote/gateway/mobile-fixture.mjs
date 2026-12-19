@@ -104,6 +104,8 @@ function desktop(pc, secret, state, report) {
 
 async function serve(route, host, state) {
   const url = new URL(route.request().url())
+  // WebKit routes local previews here too. Let the browser resolve its own blobs.
+  if (url.protocol === 'blob:' && url.origin === origin) return route.continue()
   if (url.origin !== origin) return route.abort()
   const path = url.pathname
   if (path === '/auth/login') {
