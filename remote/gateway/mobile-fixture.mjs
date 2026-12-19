@@ -1,6 +1,7 @@
 // Each phone gets a fresh in-memory relay, paired desktop and browser profile.
 // The synthetic secure origin enables Web Crypto. Only loopback traffic leaves Playwright.
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import { WebSocket } from 'ws'
@@ -60,6 +61,20 @@ function desktop(pc, secret, state, report) {
     }
     const q = await link.open(msg.value)
     if (q.id === 'hello') {
+      if (!paired && state.approval) {
+        // Calculate the comparison independently of the browser. Do not
+        // block the receive queue: a premature watch must remain observable.
+        const n = createHash('sha256').update(q.replacement).digest().readUInt32BE()
+        const digits = String(n).padStart(10, '0')
+        state.approval.resolve({
+          number: digits.slice(0, 5) + ' ' + digits.slice(5),
+          approve() {
+            paired = q.replacement
+            return state.push({ id: 'paired' })
+          },
+        })
+        return
+      }
       const id = paired ? 'ready' : 'paired'
       paired ??= q.replacement
       return send({ id })
@@ -98,6 +113,7 @@ async function serve(route, host, state) {
   if (path === '/api/devices') {
     if (state.expired) return route.fulfill({ status: 401 })
     const response = await route.fetch({ url: 'http://' + host + path, maxRedirects: 0 })
+    if (state.listed) state.listed(await response.json())
     return route.fulfill({ response })
   }
   const file = path === '/' ? '/index.html' : path
@@ -148,19 +164,19 @@ export async function phone(t, browser, options = {}) {
   async function handshake(fields, expected) {
     const ws = open('desktop', 'http://tauri.localhost')
     await once(ws, 'open')
-    ws.send(JSON.stringify({ id, token, ...fields }))
+    ws.send(JSON.stringify(fields))
     const [frame] = await once(ws, 'message')
     assert.equal(JSON.parse(frame.toString()).kind, expected)
     return ws
   }
-  await handshake({ enroll }, 'pending')
+  await handshake({ id, token, enroll }, 'pending')
   const registration = await fetch('http://' + host + '/api/enroll', {
     method: 'POST',
     headers: { origin, 'Content-Type': 'application/json' },
     body: JSON.stringify({ id: enroll }),
   })
   assert.equal(registration.status, 200)
-  desktop(await handshake({}, 'online'), secret, state, report)
+  desktop(await handshake({ id, token }, 'online'), secret, state, report)
 
   context = await browser.newContext({
     viewport: { width: 390, height: 844 },
@@ -189,5 +205,53 @@ export async function phone(t, browser, options = {}) {
   await options.beforePair?.(page)
   await pair(secret)
   if (!options.beforePair) await page.getByText('Remote access', { exact: true }).waitFor()
-  return Object.assign(state, { page, retryPair: () => pair(random()) })
+  return Object.assign(state, {
+    page, retryPair: () => pair(random()),
+    scanSetup: () => scanSetup(page, state, host, handshake, report),
+  })
+}
+
+// Keep the remembered PC online and register a different, initially offline
+// PC through the real gateway. The test controls when the new PC comes online.
+async function scanSetup(page, state, host, handshake, report) {
+  await page.goto('about:blank')
+  const pc = { id: random(), token: random() }
+  const enroll = random(), secret = random()
+  await handshake({ ...pc, enroll }, 'pending')
+  const offline = Promise.withResolvers()
+  const next = {
+    snapshot: inventory(), requests: [], approval: Promise.withResolvers(),
+    posts: 0, logins: 0, exposed: false, offline: offline.promise,
+    online: async () => desktop(await handshake(pc, 'online'), secret, next, report),
+    selected: () => page.evaluate((id) => localStorage.getItem('pc') === id, pc.id),
+  }
+  next.snapshot.workspaces[0].name = 'Scanned PC workspace'
+  state.listed = (rows) => {
+    if (rows.some((d) => d.id === pc.id && !d.online))
+      offline.resolve(rows.some((d) => d.id !== pc.id && d.online))
+  }
+  state.expired = true
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (url.pathname === '/auth/login') next.logins++
+    const data = url.pathname + url.search + JSON.stringify(request.headers())
+    if (data.includes(secret) || data.includes(enroll) || request.postData()?.includes(secret)) next.exposed = true
+  })
+  await page.route(origin + '/api/enroll', async (route) => {
+    const request = route.request()
+    next.posts++
+    const headers = request.headers()
+    if (request.method() !== 'POST' || headers['content-type'] !== 'application/json' ||
+      request.postData() !== JSON.stringify({ id: enroll }))
+      return route.fulfill({ status: 400 })
+    const response = await route.fetch({
+      url: 'http://' + host + '/api/enroll', headers: { origin, 'content-type': 'application/json' }, maxRedirects: 0,
+    })
+    await route.fulfill({ response })
+  })
+  // Never include a private fragment in Playwright error output.
+  await page.goto(origin + '/#setup=' + enroll + '.' + secret, { waitUntil: 'domcontentloaded' }).catch(() => {
+    throw Error('Could not open the setup page')
+  })
+  return next
 }
