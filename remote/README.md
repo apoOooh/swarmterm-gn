@@ -32,8 +32,9 @@ The phone opens a created pane only after the desktop returns its workspace
 and pane IDs and the matching live pane appears. Older peers can omit launch
 choices, creation IDs or media lists. Check Workspaces before retrying.
 
-Pane updates can include up to 12 opened gallery items per live pane, newest
-first. References carry a basename, type, display time and optional size.
+Pane updates can include up to 12 agent-detected gallery items per live pane,
+newest first. Each must be registered with a file version stamp. References
+carry a basename of up to 96 characters, type, display time and size.
 Selecting a file requests sequential encrypted transfers of up to 192 KiB
 of file data each. Continuations must match the file version. The total
 limit per image is 16 MiB and per video is 64 MiB. The browser assembles

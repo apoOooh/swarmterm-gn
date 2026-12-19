@@ -914,7 +914,7 @@ start it again after every change; remove the key at the end:
 - Try a wide table, coloured code, Copy code, an oversized plain reply and
   an external Markdown image. Verify no image request reaches the host.
 - Use synthetic gallery files in two panes. Verify the in-app count, 12-item
-  limit and exclusion of clipboard and annotation files. Check that bytes
+  limit and exclusion of Ctrl+click-only, clipboard and marked files. Verify bytes
   load only on selection. Preview an image and a playable video. Try a bad
   signature, an oversized file, a changed file and an unsupported codec.
 - Cancel mid-transfer, then repeat with a pane switch, disconnect and

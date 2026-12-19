@@ -471,7 +471,9 @@ Chat renders Markdown without executing embedded HTML or loading remote images.
 Media requests identify a gallery entry by opaque handle. The desktop checks
 the live terminal, pane generation and access before and after each chunk
 read. The native reader checks the local gallery grant, file signature, size
-and version. Clipboard and annotation temp files are excluded. The viewer
+and version. Only registered agent detections with a version stamp qualify.
+Ctrl+click alone, clipboard files and private temporary files including
+annotations do not grant remote access. The viewer
 uses local blob URLs and releases them on dismissal. A paired browser can
 request eligible files without further PC approval. Revocation stops further
 access but cannot recall data already received.

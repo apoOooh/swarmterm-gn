@@ -936,9 +936,10 @@ Large or complex replies can appear as plain text. Markdown images show a
 label without contacting the image host. Opening a web link visits that site.
 
 The **Open media** button shows new items in the app. Tap it and choose a
-filename to load a preview. The phone lists up to 12 recent eligible items
-marked as opened in the PC's Media gallery for this live pane. Clipboard
-items, temporary annotations and files from other panes are excluded.
+filename to load a preview. The phone lists up to 12 recent items detected
+from this live agent pane and registered in the PC's Media gallery. Names
+longer than 96 characters, files added only by Ctrl+click, clipboard items,
+annotations and private temporary files are excluded.
 Older PCs may offer no media previews.
 
 - Images (PNG, JPEG, GIF, WebP) can be up to 16 MiB each. Videos (MP4, MOV,
