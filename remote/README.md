@@ -83,6 +83,26 @@ Same-origin JSON POSTs to `/api/enroll`, `/api/logout` and `/api/revoke` registe
 a PC, end the current browser session and unregister a PC respectively.
 `/ws/desktop` and `/ws/browser` carry the relay traffic. Keep `/health` on loopback.
 
+### Registration and pairing
+
+The first QR contains a short-lived enrollment handle and an independent
+pairing secret in the URL fragment. The web client strips the fragment and
+retains these values in the current tab across SSO. Only the handle goes
+to `/api/enroll` after the user confirms registration. The browser waits
+for the returned device to come online before requesting pairing. Neither
+an authenticated SSO session nor a successful registration grants access
+to the desktop's workspaces.
+
+The phone and PC independently display a number derived from the proposed
+replacement key (`src/remote/setup.ts`). The desktop operator must approve
+the current request before the encrypted session can access the inventory.
+Rejecting it, turning off access or letting the window expire cancels the
+attempt. Opening or copying the sign-in link on the PC carries only the
+registration handle. The separate **Pair a phone** QR and its existing
+hexadecimal comparison code remain available.
+
+### Operations
+
 Use a fresh ID for each encrypted request. The desktop resolves targets from
 its own state. Live pane actions require the current generation. A successful
 send acknowledges delivery to the pane. Check the conversation before retrying
@@ -95,7 +115,7 @@ an uncertain send.
 | `thread.get`, `pane.read` | Page through a transcript using `before`, or read up to 60,000 characters of live screen text. |
 | `workspace.create`, `workspace.rename`, `workspace.close`, `workspace.restore` | Create in an open workspace's folder, rename, close or restore a saved layout. Remote creation stops at 32 open workspaces. |
 | `pane.create`, `session.create`, `pane.close` | Both create operations split a live workspace, up to 32 panes. Closing uses desktop guards. |
-| `prompt.send`, `agent.answer`, `agent.interrupt` | Send up to 16,000 characters to an idle agent, confirm the highlighted answer or interrupt work. Answers and interrupts require the current action token. |
+| `prompt.send`, `agent.answer`, `agent.interrupt` | Send up to 16,000 characters to an idle or working agent, confirm the highlighted answer or interrupt work. Steering a working agent, answering and interrupting require the current action token. Paste and Enter each validate the target and task. |
 | Scoped `session.list`, `thread.get`, `session.resume` | Scan on request, preview or resume using `workspaceId` and the returned opaque `recentId`. A saved conversation uses its saved pane ID instead. Resume starts a background workspace. |
 
 ### Inactive sessions

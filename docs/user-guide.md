@@ -850,48 +850,68 @@ Windows permissions, even while the PC is locked or SwarmTerm is in the tray.**
 
 ### Register the PC and pair one phone
 
-1. On the PC, open **Settings → Remote control → Enable remote control**.
-   Choose **Sign in to Rudelbruder** for your default browser. To use another
-   browser, choose **Copy sign-in link** and paste it directly into that
-   browser’s address bar within three minutes of enabling remote control.
-   Keep the link private. Copying the address after the sign-in redirect
-   loses the registration details. If the link expires, enable remote control
-   again to get a new one. Sign in, compare the registration code
-   with Settings and choose **Register this PC** only if it matches.
-2. Close the registration page. Choose **Pair a phone** on the PC. Scan the
-   private QR code within two minutes and sign in on the phone with the same
-   account. Compare the second code on both screens. Choose **Approve matching
-   code** on the PC or **Reject** if anything differs.
-3. Return to [SwarmTerm Remote](https://swarmterm.rudelbruder.de) in the same
-   phone browser profile. Choose **Connect** for the online PC when prompted.
-   Only one browser connection can use a PC at a time.
+1. On the PC, choose **Settings → Remote control → Enable remote control**.
+   Scan the QR code with the phone you want to use. It expires three minutes
+   after you enable access. Keep the code private.
+2. Sign in with Rudelbruder SSO on that phone. Check the registration code
+   against Settings. Choose **Register this PC** only if it matches.
+3. Keep the tab open. When the phone requests access, compare both groups of
+   digits with the number in Settings. On the PC choose **Approve matching
+   code** only for your own request. Choose **Reject** if anything differs.
+   The phone can see the workspaces after approval.
+4. To reconnect, open [SwarmTerm Remote](https://swarmterm.rudelbruder.de)
+   in the same phone browser profile. Choose **Connect** for the online PC
+   if prompted. Only one browser can use the PC at a time.
+
+**Register in a PC browser instead.** Use **Sign in to Rudelbruder** for the
+default browser or **Copy sign-in link** for a different one. Paste the private
+link into a new tab before it expires. Copying the redirected address loses
+the registration details. Sign in and compare the registration code before
+choosing **Register this PC**. Close the registration tab. In Settings choose
+**Pair a phone**, scan the fresh QR within two minutes and sign in on the
+phone with the same account. Compare the pairing code and approve on the PC.
+
+If registration times out, enable remote control again. If the PC is already
+registered and the phone pairing expired, choose **Pair a phone** for a new
+code. You can also use this path after revoking an old phone.
 
 ### Find a conversation
 
-In **Sessions**, search the listed workspaces and panes. Opening a pane on
-the phone leaves the PC's selection alone.
+**Workspaces** opens on **Open** when the PC has live workspaces. **Saved**
+lists layouts you can restore. Each tab counts workspaces. Search the selected
+tab by workspace, pane or agent. Tap a workspace name to collapse or expand
+its panes. A pane shows its name, agent, activity and any parked **Draft**.
 
-- **Open pane** — **Chat** shows recorded Claude Code or Codex messages when
-  available. **Earlier messages** reads further back within the retained
-  window. **Live output** shows recent terminal text and can update before
-  Chat. Other agents and shells have no remote typing controls.
-- **Saved workspace** — preview a recorded chat and choose **Resume** to open
-  it in a new workspace. To reopen the layout instead, use **Workspace actions
-  → Restore workspace**. Saved panes have no live output until reopened.
-- **Recent sessions** — tap this under an open workspace to scan for inactive
-  Claude Code and Codex conversations in its folder, using profiles represented
-  there. Select a result for a read-only preview. Choose **Resume on PC** and
-  confirm, then look for the new workspace in Sessions. The scan lists up to
-  40 results across four profiles. Large, unverifiable or already running
-  sessions may be absent. Use **Refresh** after two minutes or a workspace
-  change. After reconnecting, check open panes before trying to resume again.
+- Tap a pane to open it. This leaves the PC's selection alone. On a phone,
+  use the back arrow to return to the list. On wide screens you can switch
+  panes directly in the sidebar.
+- **Chat** shows recorded Claude Code or Codex messages when available.
+  **Earlier messages** reads further back within the retained window.
+  **Live output** can show terminal updates before Chat. Other agents and
+  shells provide read-only output.
+- Under **Saved**, preview a recorded chat and choose **Resume** to open it
+  in a new workspace. To reopen the whole layout, open the workspace's
+  three-dot menu and choose **Restore workspace**.
+- The history button beside an open workspace opens **Recent sessions**.
+  Select an inactive conversation for a read-only preview. Choose **Resume
+  on PC** and confirm to start a new workspace. The scan lists up to 40
+  results across four profiles in the workspace folder. Large, unverifiable
+  or already running sessions may be absent. Use **Refresh** after two
+  minutes or a workspace change. Check open panes before retrying a resume.
 
-Send up to 16,000 characters to an idle agent, interrupt a working one or read
-a supported single-choice question and confirm the highlighted answer. Use
-the PC for other choices, permission dialogs, slash commands, shell input or
-an existing desktop draft. **Workspace actions** also offers **New session**,
-**New workspace here**, **Rename** and **Close**. Closing a pane or workspace
-may need confirmation on the PC.
+### Steer a running agent
+
+**Send** accepts up to 16,000 characters in an **Idle** or **Working** Claude
+Code or Codex pane. While the agent works, send a follow-up to guide it.
+The CLI decides when to process it. **Interrupt** separately asks it to stop.
+Changing the agent's task while a message is in flight can prevent submission.
+Check the pane on the PC before retrying a message in that case.
+
+When a pane **Needs input**, read the question before confirming a highlighted
+answer. Use the PC for other choices, permission dialogs, slash commands,
+shell input or an existing desktop draft. The three-dot menu also offers
+**New session**, **New workspace here**, **Rename** and **Close**. Closing a
+pane or workspace may need confirmation on the PC.
 
 ### Reconnect and recover drafts
 
@@ -914,10 +934,11 @@ output before retrying. Delivery to a pane does not confirm agent completion.
 - **Revoke phone** on the PC removes the pairing. Use it for a lost phone,
   a new browser profile or an isolated home-screen installation. If browser
   key storage fails, enable site storage, revoke the phone and pair again
-  with a fresh QR code. **Forget phone** only clears that browser's key.
+  with a fresh QR code. **Manage access → Forget phone** on the website
+  only clears that browser's key.
 - **Turn off and forget credentials** removes local PC credentials. To remove
-  the registration, choose **PCs → Revoke PC** on the website. Do this if
-  credential removal fails or the PC is unavailable. Signing out alone leaves
-  the pairing in place.
+  the registration, open **Your computers → Manage access → Revoke PC**.
+  Do this if credential removal fails or the PC is unavailable. Signing out
+  alone leaves the pairing in place.
 
 See the [gateway and protocol guide](../remote/README.md).
