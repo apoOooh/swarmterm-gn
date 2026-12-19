@@ -164,6 +164,31 @@ pub async fn media_read_opened_image(
     .map_err(|e| e.to_string())?
 }
 
+/// The desktop resolves the paired phone's opaque reference to the current
+/// gallery item. Neither disk errors nor paths belong in the response.
+#[tauri::command]
+pub async fn media_read_remote_chunk(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    service: State<'_, std::sync::Arc<crate::files::FileService>>,
+    path: String,
+    offset: u64,
+    version: Option<String>,
+) -> Result<crate::files::media::remote::Chunk, String> {
+    files_main_only(&window)?;
+    state
+        .admin_policy
+        .check(crate::policy::Lock::RemoteControl)?;
+    let service = service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::files::media::remote::read_chunk(&service, &path, offset, version.as_deref())
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or_else(|| "Media unavailable".to_owned())
+}
+
 /// Media viewer → Annotate → save: the renderer sends the flattened PNG as the
 /// raw IPC body (no JSON number array for megabytes). We write it as a NEW
 /// file in our temp store (`marked_media`) and allow-list it like a clipboard
