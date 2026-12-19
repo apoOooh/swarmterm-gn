@@ -1,5 +1,6 @@
 import { test, expect, vi, beforeEach, afterEach } from 'vitest'
 import { useAppStore, type Workspace } from '@/store/app-store'
+import { useSavedWorkspacesStore } from '@/store/saved-workspaces-store'
 import { paneLayoutFor, splitLeaf } from '@/lib/layout-tree'
 import { MAX_PANES, MAX_PROMPT_LENGTH, MAX_WORKSPACE_NAME_LENGTH, MAX_WORKSPACES } from './protocol'
 
@@ -311,6 +312,28 @@ test('saved history and resume select the same account and session without expos
     background: true, cwd: 'private path', terminalCount: 0, agentIds: [],
     resumePanes: [expect.objectContaining({ sessionId: 'second', accountId: 'private saved', agentId: 'codex' })],
   })
+})
+
+test.each(['forgotten', 'replaced', 'restored', 'disconnected'])('drops a saved transcript if %s during IPC', async (change) => {
+  const saved = useSavedWorkspacesStore.getState()
+  const original = saved.entries
+  let active = true
+  const cursor: { version?: string } | undefined = change === 'forgotten' ? undefined : {}
+  mock.read.mockImplementationOnce(async () => {
+    if (change === 'forgotten') saved.entries = []
+    if (change === 'replaced') saved.entries = [{ ...original[0] }]
+    if (change === 'restored') mock.workspaces = [{ ...snapshot(), savedId: savedPane.workspaceId }]
+    if (change === 'disconnected') active = false
+    const transcript = { found: true, truncated: false, messages: [{ role: 'user', text: 'old transcript' }] }
+    return cursor ? ['unpublished', transcript] : transcript
+  })
+  try {
+    await expect(execute({ ...savedPane, op: 'thread.get' }, () => active, cursor)).rejects.toThrow()
+    expect(mock.read).toHaveBeenCalledOnce()
+    expect(cursor?.version).toBeUndefined()
+  } finally {
+    saved.entries = original
+  }
 })
 
 test('resume rechecks for a locally opened session after host inspection', async () => {
