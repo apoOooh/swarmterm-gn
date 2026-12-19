@@ -15,7 +15,9 @@ type Entry = {
   item: MediaItem
   generation?: string
   ref?: MediaRef
+  /** File identity survives reconnects. Permission to continue a read does not. */
   version?: string
+  started?: boolean
 }
 
 function describe({ path, terminalId, label, kind, shownAt, version }: MediaItem): MediaRef | undefined {
@@ -24,12 +26,10 @@ function describe({ path, terminalId, label, kind, shownAt, version }: MediaItem
   const name = fileName(path)
   if (name.length > 96 || /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}<>?"*|]/u.test(name)) return
   if (kind === 'image' ? !/\.(png|jpe?g|gif|webp)$/i.test(name) : !/\.(mp4|mov|webm)$/i.test(name)) return
-  let bytes: number | undefined
-  if (version !== undefined) {
-    if (!/^\d{1,20}:[1-9]\d{0,7}$/.test(version)) return
-    bytes = Number(version.split(':')[1])
-    if (bytes > limit(kind)) return
-  }
+  // Ctrl+click-only rows have no detection stamp to pin the first read.
+  if (typeof version !== 'string' || !/^\d{1,20}:[1-9]\d{0,7}$/.test(version)) return
+  const bytes = Number(version.split(':')[1])
+  if (bytes > limit(kind)) return
   return { id: random(), name, kind, shownAt, bytes }
 }
 
@@ -58,7 +58,7 @@ export function createMediaIndex(generationOf: (terminal: string) => string | un
         if (entry.ref) counts.set(generation, (counts.get(generation) ?? 0) + 1)
       } else {
         delete entry.ref
-        delete entry.version
+        delete entry.started
       }
     }
   }
@@ -71,7 +71,7 @@ export function createMediaIndex(generationOf: (terminal: string) => string | un
   function reset() {
     for (const entry of entries) {
       if (entry.ref) entry.ref = { ...entry.ref, id: random() }
-      delete entry.version
+      delete entry.started
     }
   }
 
@@ -91,7 +91,7 @@ export function createMediaIndex(generationOf: (terminal: string) => string | un
     const entry = entries.find(e => e.generation === generation && e.ref?.id === mediaId) ?? fail()
     const { item } = entry
     if (item.terminalId !== tid || offset >= (entry.ref?.bytes ?? limit(item.kind)) ||
-        (offset && entry.version !== version)) fail()
+        (offset && (!entry.started || entry.version !== version))) fail()
 
     function check() {
       if (guard() !== tid || !entries.includes(entry) || entry.ref?.id !== mediaId ||
@@ -106,9 +106,11 @@ export function createMediaIndex(generationOf: (terminal: string) => string | un
       if (!await isTerminalAgentAlive(tid)) fail()
       check()
       const { mime, size, data } = chunk
-      if (!MEDIA_VERSION.test(chunk.version) || (entry.version && entry.version !== chunk.version) ||
+      if (!MEDIA_VERSION.test(chunk.version) || !chunk.version.startsWith(item.version + ':') ||
+          size !== entry.ref?.bytes || (entry.version && entry.version !== chunk.version) ||
           size > limit(item.kind) || size <= offset || data.length > MEDIA_CHUNK_BYTES * 4 / 3) fail()
       entry.version = chunk.version
+      entry.started = true
       return { id, chunk: { mime, size, version: chunk.version, data } }
     } catch {
       return fail()

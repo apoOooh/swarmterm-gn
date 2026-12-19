@@ -1,4 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { checkDetectedMedia } from '@/tauri/files'
+import { useAppStore } from '@/store/app-store'
+
+vi.mock('@/store/app-store', () => ({
+  useAppStore: { getState: () => ({ workspaces: [] }), subscribe: vi.fn() },
+}))
+vi.mock('@/store/git-store', () => ({ useGitStore: {} }))
 
 // Every offered path "exists" with the current fake stamp.
 const disk = vi.hoisted(() => ({ mtimeMs: 1, size: 10 }))
@@ -11,7 +18,7 @@ const media = vi.hoisted(() => ({ detect: vi.fn((_item: unknown) => true), annou
 vi.mock('@/store/media-store', () => ({ useMediaStore: { getState: () => media } }))
 
 import { FOUND_RECHECK_MS } from '@/lib/media-detect'
-import { forgetMediaOutput, MAX_PENDING_BYTES, noteHookMedia, noteMediaOutput, SCAN_INTERVAL_MS } from '@/lib/media-passive'
+import { discardMediaScan, forgetMediaOutput, MAX_PENDING_BYTES, noteHookMedia, noteMediaOutput, SCAN_INTERVAL_MS } from '@/lib/media-passive'
 
 const bytes = (s: string): Uint8Array => new TextEncoder().encode(s)
 
@@ -28,6 +35,34 @@ describe('noteMediaOutput', () => {
     media.announce.mockClear()
     disk.mtimeMs = 1
     vi.useRealTimers()
+  })
+
+  it('drops pending text and delayed lookups across a session switch and back', async () => {
+    let finish!: () => void
+    vi.mocked(checkDetectedMedia).mockImplementationOnce((_id, paths) => new Promise(resolve => {
+      finish = () => resolve(paths.map(path => ({ path, ...disk })))
+    }))
+    noteMediaOutput('t1', 'saved C:/shots/late.png\r\npending C:/shots/partial')
+    await vi.advanceTimersByTimeAsync(SCAN_INTERVAL_MS)
+    noteMediaOutput('t1', '.png\r\nsaved C:/shots/queued.png\r\n')
+    const snapshot = (sessionId: string) => ({
+      workspaces: [{ id: 'one', layout: { type: 'leaf', id: 'a', terminalId: 't1', sessionId } }],
+    } as ReturnType<typeof useAppStore.getState>)
+    const changed = vi.mocked(useAppStore.subscribe).mock.calls[0][0]
+    changed(snapshot('b'), snapshot('a'))
+    changed(snapshot('a'), snapshot('b'))
+    finish()
+    noteMediaOutput('t1', 'saved C:/shots/current.png\r\n')
+    expect(await detectedAfterScan()).toEqual(['C:/shots/current.png'])
+  })
+
+  it('discards pending output on PTY restart without clearing the unseen badge', async () => {
+    media.clearUnseen.mockClear()
+    noteMediaOutput('t1', 'saved C:/shots/old.png\r\n')
+    discardMediaScan('t1')
+    noteMediaOutput('t1', 'saved C:/shots/new.png\r\n')
+    expect(await detectedAfterScan()).toEqual(['C:/shots/new.png'])
+    expect(media.clearUnseen).not.toHaveBeenCalled()
   })
 
   it('detects a path delivered as a string batch (small-batch string writes)', async () => {

@@ -1050,6 +1050,32 @@ test('media pins the first read to the gallery stamp and continuations to its fu
   expect(read.mock.calls).toEqual([[shot.path, 0, shot.version], [shot.path, MEDIA_CHUNK_BYTES, next.version]])
 })
 
+test('media excludes unstamped clicks and rejects a replacement before the first read', async () => {
+  useMediaStore.setState({ items: [{ ...shot, version: undefined }] })
+  expect((await currentPane()).media).toBeUndefined()
+  const q = await mediaRequest()
+  vi.mocked(readRemoteMediaChunk).mockResolvedValueOnce({ ...firstChunk, version: '43:196609:' + 'b'.repeat(64) })
+  await expect(execute(q, () => true)).rejects.toThrow('Unavailable')
+  expect(readRemoteMediaChunk).toHaveBeenCalledWith(shot.path, 0, shot.version)
+})
+
+test('media rotates peer handles but preserves file identity across reconnects', async () => {
+  const q = await mediaRequest()
+  const read = vi.mocked(readRemoteMediaChunk)
+  read.mockResolvedValueOnce(firstChunk)
+  await execute(q, () => true)
+  clearPeerCatalogs()
+  const mediaId = (await currentPane()).media![0].id
+  expect(mediaId).not.toBe(q.mediaId)
+  await expect(execute({
+    ...q, mediaId, offset: MEDIA_CHUNK_BYTES, version: firstChunk.version,
+  }, () => true)).rejects.toThrow('Unavailable')
+  expect(read).toHaveBeenCalledOnce()
+  read.mockResolvedValueOnce({ ...firstChunk, version: shot.version + ':' + 'b'.repeat(64) })
+  await expect(execute({ ...q, mediaId }, () => true)).rejects.toThrow('Unavailable')
+  expect(read).toHaveBeenLastCalledWith(shot.path, 0, firstChunk.version)
+})
+
 test('media rejects path injection, malformed offsets, wrong targets and expired handles before IPC', async () => {
   const q = await mediaRequest()
   for (const patch of [

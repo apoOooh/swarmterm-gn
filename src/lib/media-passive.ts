@@ -13,7 +13,7 @@
 import { detectMediaPaths, MediaOutputBuffer, SeenPaths } from '@/lib/media-detect'
 import { mediaKind } from '@/lib/media-gallery'
 import { collectLeaves } from '@/lib/layout-tree'
-import { useAppStore } from '@/store/app-store'
+import { useAppStore, type Workspace } from '@/store/app-store'
 import { useMediaStore } from '@/store/media-store'
 import { useGitStore } from '@/store/git-store'
 import { checkDetectedMedia, registerOpenedMedia } from '@/tauri/files'
@@ -34,6 +34,35 @@ interface ScanState {
 }
 
 const states = new Map<string, ScanState>()
+
+function origins(workspaces: Workspace[]) {
+  const result = new Map<string, string>()
+  for (const w of workspaces) {
+    for (const pane of collectLeaves(w.layout)) {
+      if (states.has(pane.terminalId)) result.set(pane.terminalId, JSON.stringify([
+        w.id, pane.id, pane.agentId, pane.accountId, pane.sessionId ?? pane.resumeSessionId,
+      ]))
+    }
+  }
+  return result
+}
+
+// Subscribe lazily to avoid accessing app-store during registry initialization.
+// The state object is the scan's identity token. Replacing it invalidates both
+// coalesced text and outstanding IPC, even on a switch away and back.
+let watching = false
+function watchOrigins() {
+  if (watching) return
+  watching = true
+  useAppStore.subscribe((next, prev) => {
+    if (!states.size || next.workspaces === prev.workspaces) return
+    const before = origins(prev.workspaces)
+    const after = origins(next.workspaces)
+    for (const tid of states.keys()) {
+      if (before.get(tid) !== after.get(tid)) discardMediaScan(tid)
+    }
+  })
+}
 
 /** Pane label for a gallery item, captured now because the pane may close later. */
 export function paneSourceLabel(terminalId: string): string {
@@ -74,7 +103,7 @@ function scan(terminalId: string, state: ScanState): void {
       // added meanwhile (clipboard) and is the URL revision.
       const at = Date.now()
       results.forEach((hit, i) => {
-        if (hit === null) return
+        if (hit === null || states.get(terminalId) !== state) return
         // A reprint of an unchanged file (redraw) is not news; an overwritten
         // one is: it moves up with a fresh shownAt, which also cache-busts
         // the thumbnail, overlay and viewer URLs.
@@ -96,6 +125,7 @@ function scan(terminalId: string, state: ScanState): void {
 function stateOf(terminalId: string): ScanState {
   let state = states.get(terminalId)
   if (!state) {
+    watchOrigins()
     state = { chunks: [], bytes: 0, decoder: new TextDecoder(), buffer: new MediaOutputBuffer(), seen: new SeenPaths(), timer: null }
     states.set(terminalId, state)
   }
@@ -143,10 +173,14 @@ export function noteHookMedia(terminalId: string, path: string, mtimeMs: number,
   if (useMediaStore.getState().detect(item)) useMediaStore.getState().announce(item, 'agent')
 }
 
-export function forgetMediaOutput(terminalId: string): void {
+export function discardMediaScan(terminalId: string): void {
   const state = states.get(terminalId)
   if (state?.timer) clearTimeout(state.timer)
   states.delete(terminalId)
+}
+
+export function forgetMediaOutput(terminalId: string): void {
+  discardMediaScan(terminalId)
   useMediaStore.getState().clearUnseen(terminalId)
 }
 
