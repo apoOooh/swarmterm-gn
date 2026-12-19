@@ -953,6 +953,15 @@ Older PCs may offer no media previews.
   **Cancel**. Closing the viewer, changing panes or disconnecting stops
   loading. If a file changed or left the gallery, check it on the PC.
 
+### Write a longer message
+
+Tap the message field to open several lines above the keyboard. As you type,
+paste or dictate, the field grows. Scroll inside it to review a long draft.
+Tap the conversation to shrink the field without clearing the draft.
+When the controls appear below the field, the down arrow (**Collapse editor**)
+also closes the keyboard. Tap the field again to continue writing.
+A confirmed send clears and shrinks the field. Start typing to expand it again.
+
 ### Steer a running agent
 
 **Send** accepts up to 16,000 characters in an **Idle** or **Working** Claude

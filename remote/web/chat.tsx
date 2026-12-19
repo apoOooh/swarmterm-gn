@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { MessagesSquare, Square, SquareTerminal, X } from 'lucide-react'
+import { ChevronDown, MessagesSquare, Square, SquareTerminal, X } from 'lucide-react'
 import { MAX_PROMPT_LENGTH, supported, type Page, type Pane, type PaneCommand } from '../../src/remote/protocol'
 import { agentName } from './agent'
 import { MediaButton } from './media'
@@ -15,6 +15,7 @@ type ChatProps = {
   output: string
   contentError: string
   draft: string
+  sending: boolean
   edit: (text: string) => void
   busy: boolean
   act: (command: PaneCommand) => void
@@ -23,7 +24,7 @@ type ChatProps = {
 // Remounted on a pane, generation change. History reads must not
 // jump users back to the end of the conversation.
 export function Chat({
-  pane: p, saved, readLive, setMode, page, older, output, contentError, draft, edit, busy, act,
+  pane: p, saved, readLive, setMode, page, older, output, contentError, draft, sending, edit, busy, act,
 }: ChatProps) {
   const scroll = useRef<HTMLDivElement>(null)
   const sticky = useRef(true)
@@ -138,13 +139,49 @@ export function Chat({
       </div>
       {away && <button className="latest" onClick={latest}>↓ Latest</button>}
       {!saved && supported(p.agent) && (
-        <Composer pane={p} draft={draft} busy={busy} edit={edit} act={act} />
+        <Composer pane={p} draft={draft} sending={sending} busy={busy} edit={edit} act={act} />
       )}
     </>
   )
 }
 
-function Composer({ pane, draft, busy, edit, act }: Pick<ChatProps, 'pane' | 'draft' | 'busy' | 'edit' | 'act'>) {
+type ComposerProps = Pick<ChatProps, 'pane' | 'draft' | 'sending' | 'busy' | 'edit' | 'act'>
+
+function Composer({ pane, draft, sending, busy, edit, act }: ComposerProps) {
+  const footer = useRef<HTMLElement>(null)
+  const pointerDown = useRef(false)
+  const [expanded, expand] = useState(false)
+  function collapse() {
+    footer.current?.querySelector('textarea')?.blur()
+    expand(false)
+  }
+  useEffect(() => {
+    if (!expanded) return
+    // Wait for the click target to be established. Shrinking on pointer
+    // blur would move Latest or a transcript link out from under the tap.
+    function outside(e: MouseEvent) {
+      if (e.target instanceof Node && !footer.current?.contains(e.target)) expand(false)
+    }
+    function track(e: MouseEvent) {
+      pointerDown.current = e.type === 'mousedown'
+    }
+    document.addEventListener('mousedown', track, true)
+    document.addEventListener('mouseup', track, true)
+    document.addEventListener('click', outside, true)
+    return () => {
+      pointerDown.current = false
+      document.removeEventListener('mousedown', track, true)
+      document.removeEventListener('mouseup', track, true)
+      document.removeEventListener('click', outside, true)
+    }
+  }, [expanded])
+  const pending = useRef(sending)
+  useLayoutEffect(() => {
+    // Only the matching send acknowledgement clears the draft. Deleting
+    // the last character by hand should leave room to continue writing.
+    if (pending.current && !sending) expand(!!draft)
+    pending.current = sending
+  }, [sending, draft])
   const { agent, status, question } = pane
   if (status === 'blocked' && question) {
     return (
@@ -169,7 +206,20 @@ function Composer({ pane, draft, busy, edit, act }: Pick<ChatProps, 'pane' | 'dr
   // Keep the text field mounted (including focus, selection and IME) as the agent starts or finishes work.
   const working = status === 'working'
   return (
-    <footer className="composer">
+    <footer
+      className={expanded ? 'composer expanded' : 'composer'}
+      ref={footer}
+      onBlur={(e) => {
+        if (!pointerDown.current && !e.currentTarget.contains(e.relatedTarget)) expand(false)
+      }}
+      onKeyDown={(e) => {
+        if (!e.nativeEvent.isComposing && e.key === 'Escape') collapse()
+      }}
+      onMouseDown={(e) => {
+        // Keep the keyboard and control positions stable through a tap.
+        if (e.target instanceof Element && e.target.closest('button')) e.preventDefault()
+      }}
+    >
       {working && (
         <button
           className="interrupt"
@@ -182,14 +232,32 @@ function Composer({ pane, draft, busy, edit, act }: Pick<ChatProps, 'pane' | 'dr
           <span>Interrupt</span>
         </button>
       )}
-      <textarea
-        disabled={busy}
-        value={draft}
-        onChange={(e) => edit(e.target.value)}
-        maxLength={MAX_PROMPT_LENGTH}
-        aria-label={'Message ' + agent}
-        placeholder={(working ? 'Steer ' : 'Message ') + agentName(agent)}
-      />
+      <div className="message-field">
+        {expanded && <div className="message-size" aria-hidden="true">{draft + ' '}</div>}
+        <textarea
+          readOnly={sending}
+          value={draft}
+          onFocus={() => expand(true)}
+          onClick={() => expand(true)}
+          onChange={(e) => {
+            expand(true)
+            edit(e.target.value)
+          }}
+          maxLength={MAX_PROMPT_LENGTH}
+          aria-label={'Message ' + agent}
+          placeholder={(working ? 'Steer ' : 'Message ') + agentName(agent)}
+        />
+      </div>
+      {expanded && (
+        <button
+          className="collapse-editor"
+          aria-label="Collapse editor"
+          title="Collapse editor"
+          onClick={collapse}
+        >
+          <ChevronDown size={20} aria-hidden="true" />
+        </button>
+      )}
       <button
         className="primary"
         disabled={busy || !draft.trim()}

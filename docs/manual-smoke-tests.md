@@ -903,6 +903,10 @@ start it again after every change; remove the key at the end:
   Read older history, switch to live output, submit one prompt, interrupt,
   confirm a supported choice and verify a generic permission prompt stays
   read-only. Check Unicode and long tool results on iOS Safari and Android.
+- With the Android or iOS keyboard open, tap the message field, dictate or
+  paste a long draft and edit the middle. Check internal scrolling, **Send**
+  and **Interrupt** during work. Verify a failed send keeps the expanded
+  draft and a confirmed send shrinks it. Type again without dismissing the keyboard.
 - Scroll a long list on narrow and wide screens. Check the pinned creation
   bar and **+** in a workspace and chat. Verify the selected workspace,
   keyboard access and guidance when no workspace is open.

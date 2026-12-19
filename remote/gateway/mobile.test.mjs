@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { chromium, firefox, webkit } from '@playwright/test'
 import { phone, inventory, history } from './mobile-fixture.mjs'
 
+import { registerComposer } from './mobile-composer.mjs'
 import { registerMedia } from './mobile-media.mjs'
 import { registerFormat } from './mobile-format.mjs'
 
@@ -18,6 +19,7 @@ function mobile(name, run, options) {
   test(name, { timeout: 45000 }, async (t) => run(await phone(t, browser, options)))
 }
 
+registerComposer(mobile)
 registerFormat(mobile)
 registerMedia(mobile)
 
@@ -122,6 +124,7 @@ mobile('narrow chat keeps drafts, ignores old history and scrolls to latest', as
     return thread.scrollHeight - thread.scrollTop - thread.clientHeight < 2 &&
       document.querySelector('footer').getBoundingClientRect().bottom <= innerHeight
   })
+  assert.equal(await page.locator('.latest').count(), 0)
   assert.equal(await page.getByText('Stale history').count(), 0)
 
   // A reader who scrolls back must keep their place through a resize and a new page.
@@ -1230,7 +1233,8 @@ mobile('visual keyboard keeps room for chat and mode switches retain focus', asy
     visualViewport.dispatchEvent(new Event('resize'))
   })
   await page.locator('nav').waitFor({ state: 'hidden' })
-  assert.ok(await page.locator('.thread').evaluate((el) => el.clientHeight >= 80))
+  assert.ok(await page.locator('.thread').evaluate((el) => el.clientHeight >= 56))
+  assert.ok(await page.getByLabel('Message codex').evaluate((el) => el.clientHeight >= 110))
   await page.getByLabel('Message codex').blur()
   const live = button(page, 'Live output')
   await live.focus()
