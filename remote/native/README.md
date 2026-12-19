@@ -56,4 +56,9 @@ Workspace setup uses
 renderer store actions. The gateway runs in memory with a fixed test identity.
 Playwright routes both clients' sockets to loopback and supplies the packaged
 desktop origin for the debug client. The test transfers enrollment and QR
-payloads in memory, skipping the OS browser opener, camera, TLS and real SSO.
+payloads in memory, skipping the OS browser opener, clipboard, camera, TLS and real SSO.
+Before clicking either Settings button, the harness requires its private Vite
+server to intercept both plugin calls. It checks Sign in and Copy sign-in link
+against the same original registration URL, then uses the copied fragment to
+register in a fresh Playwright browser. Capture ends after these clicks. The
+two calls stay blocked until the isolated server and WebView are discarded.

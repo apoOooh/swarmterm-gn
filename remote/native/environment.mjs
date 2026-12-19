@@ -13,6 +13,7 @@ import { createServer } from 'vite'
 import { seedCatalog } from './catalog.mjs'
 import { seedClaude } from './claude.mjs'
 import { denyExternal } from './relay.mjs'
+import { enrollmentIsolation } from './enrollment.mjs'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const identifier = 'com.apooooh.swarmterm.gn.remotenative'
@@ -191,6 +192,7 @@ export async function run(exe, hosted, step, exercise) {
 
     step('isolated dev server')
     vite = await createServer({
+      ...enrollmentIsolation,
       root, envFile: false, cacheDir: join(home, 'vite'),
       server: { host: devHost, port, strictPort: true, hmr: false, watch: null },
     })
