@@ -945,6 +945,8 @@ longer than 96 characters, files added only by Ctrl+click, clipboard items,
 annotations and private temporary files are excluded.
 Older PCs may offer no media previews.
 
+- Tap **Actual size** to inspect a screenshot. Swipe or use the arrow keys
+  to pan, then tap **Fit image** to see the whole image again.
 - Images (PNG, JPEG, GIF, WebP) can be up to 16 MiB each. Videos (MP4, MOV,
   WebM) can be up to 64 MiB each. Playback depends on your browser's codecs.
 - Only the selected file loads. Wait for the transfer to finish or tap

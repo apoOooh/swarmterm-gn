@@ -269,7 +269,8 @@ function WorkspaceList({
             <div key={id} className="card">
               <div className="workspace-head">
                 <h2 aria-label={name}>
-                  <button aria-label={name} aria-expanded={expanded} onClick={() => toggle([id])}>
+                  <button aria-label={name} aria-description={panes.length === 1 ? '1 pane' : panes.length + ' panes'}
+                    aria-expanded={expanded} onClick={() => toggle([id])}>
                     <ChevronDown aria-hidden="true" size={16} />
                     <Folder aria-hidden="true" size={18} />
                     <span>{name}</span>

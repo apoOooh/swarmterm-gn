@@ -1,5 +1,5 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { Film, Image, Images, X } from 'lucide-react'
+import { Film, Image, Images, Minimize, X, ZoomIn } from 'lucide-react'
 import { MEDIA_PER_PANE, type MediaRef, type Pane } from '../../src/remote/protocol'
 import type { Client } from './client'
 import { readMedia } from './media-read'
@@ -137,6 +137,11 @@ function Preview({ client, workspace, paneId, generation, item, viewed, back }: 
   client: Client; workspace: string; paneId: string; generation: string
   item: MediaRef; viewed: () => void; back: () => void
 }) {
+  const [actual, setActual] = useState(false)
+  const frame = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (actual) frame.current?.focus({ preventScroll: true })
+  }, [actual])
   const [attempt, retry] = useState(0)
   const [progress, update] = useState(0)
   const [url, display] = useState('')
@@ -173,11 +178,22 @@ function Preview({ client, workspace, paneId, generation, item, viewed, back }: 
       ) : !url ? (
         <progress aria-label="Loading media" value={progress} />
       ) : item.kind === 'image' ? (
-        <img src={url} alt={item.name} onLoad={viewed} onError={() => fail(true)} />
+        <div className="media-frame" ref={frame} data-actual={actual}
+          role="region" aria-label="Image preview" tabIndex={actual ? 0 : -1}>
+          <img src={url} alt={item.name} onLoad={viewed} onError={() => { setActual(false); fail(true) }} />
+        </div>
       ) : (
         <video src={url} aria-label={item.name} controls playsInline preload="metadata" onLoadedMetadata={viewed} onError={() => fail(true)} />
       )}
-      <button onClick={back}>{url || failed ? 'All media' : 'Cancel'}</button>
+      <div className="media-tools">
+        <button onClick={back}>{url || failed ? 'All media' : 'Cancel'}</button>
+        {url && !failed && item.kind === 'image' && (
+          <button onClick={() => setActual(!actual)}>
+            {actual ? <Minimize size={17} aria-hidden="true" /> : <ZoomIn size={17} aria-hidden="true" />}
+            {actual ? 'Fit image' : 'Actual size'}
+          </button>
+        )}
+      </div>
     </div>
   )
 }

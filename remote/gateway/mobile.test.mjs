@@ -1360,3 +1360,6 @@ mobile('phone steering keeps two complete lines and separate touch targets with 
   }
   assert.ok(await field.evaluate((el) => el.clientWidth >= 220 && el.scrollHeight <= el.clientHeight + 1))
 }, { snapshot: multiWorkspace() })
+
+import { registerPolish } from './mobile-polish.mjs'
+registerPolish(mobile)
