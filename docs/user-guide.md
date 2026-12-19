@@ -863,8 +863,10 @@ including while the desktop is locked. Use only a trusted phone.
 5. Use Workspace actions to create a session or another workspace in the same
    directory, rename, close or restore. Desktop confirmation may still be
    required. Resume opens a saved conversation in a new workspace.
-6. Revoke the paired phone in desktop settings if it is lost. Disconnect alone
-   is temporary. Turn off remote control to remove the local credentials. To
+6. Revoke the paired phone in desktop settings if it is lost. Disconnect
+   pauses access until you choose Resume remote control on the PC or restart
+   SwarmTerm. It keeps the pairing. Network interruptions retry automatically.
+   Turn off remote control to remove the local credentials. To
    remove the registration too, go to PCs on the website and select Revoke PC.
 
 One phone is paired per PC. Browser storage is specific to the browser profile.

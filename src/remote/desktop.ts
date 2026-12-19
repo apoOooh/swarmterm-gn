@@ -19,6 +19,7 @@ let approve: (() => void) | undefined
 const state = create(() => ({
   status: 'Loading',
   enabled: false,
+  paused: false,
   paired: false,
   qr: '',
   code: '',
@@ -67,6 +68,16 @@ function resetPeer() {
   patch({ connected: false, pending: false, verification: '' })
 }
 export function disconnect() {
+  pairing = undefined
+  patch({ paused: true, status: 'Paused until resumed or restarted', qr: '' })
+  restartConnection()
+}
+export function resume() {
+  if (!state.getState().paused) return
+  patch({ paused: false })
+  connect()
+}
+function restartConnection() {
   epoch++
   resetPeer()
   socket?.close()
@@ -77,8 +88,8 @@ export async function disable() {
   device = undefined
   pairing = undefined
   enrollment = undefined
-  disconnect()
-  patch({ status: 'Off', enabled: false, paired: false, qr: '', code: '' })
+  restartConnection()
+  patch({ status: 'Off', enabled: false, paused: false, paired: false, qr: '', code: '' })
   try {
     await save()
   } catch {
@@ -90,7 +101,7 @@ export async function revoke() {
   device = { id: device.id, token: device.token }
   pairing = undefined
   patch({ paired: false, qr: '' })
-  disconnect()
+  restartConnection()
   try {
     await save(device)
   } catch {
@@ -98,7 +109,7 @@ export async function revoke() {
   }
 }
 export function pair() {
-  if (!device || device.secret || enrollment || pairing) return
+  if (!device || device.secret || enrollment || pairing || state.getState().paused) return
   const secret = random()
   pairing = { secret, expires: Date.now() + 120000 }
   patch({ qr: origin + '/#pair=' + device.id + '.' + secret })
@@ -106,7 +117,7 @@ export function pair() {
     if (pairing?.secret === secret) {
       pairing = undefined
       patch({ qr: '' })
-      if (approve) disconnect()
+      restartConnection()
     }
   }, 120000)
 }
@@ -115,7 +126,7 @@ export function confirmPhone() {
 }
 
 function connect() {
-  if (!device) return
+  if (!device || state.getState().paused) return
   const d = device
   const version = ++epoch
   const ws = new WebSocket('wss://swarmterm.rudelbruder.de/ws/desktop')
@@ -140,6 +151,7 @@ function connect() {
     )
     retry = Math.min(retry * 2, 60000)
   }
+  let handshake: typeof pairing
   let nonce = '',
     link: Channel | undefined,
     authenticated = false
@@ -203,7 +215,7 @@ function connect() {
           }
         }
       } catch {
-        if (watching()) disconnect()
+        if (watching()) restartConnection()
         return
       }
       if (watching()) setTimeout(() => void tick(), 1000)
@@ -213,7 +225,8 @@ function connect() {
   async function receive(session: number, frame: string) {
     if (!active(session)) return
     if (!link) {
-      const secret = d.secret ?? pairing?.secret
+      const secret = d.secret ?? handshake?.secret
+      if (!d.secret && (!handshake || handshake !== pairing || handshake.expires <= Date.now())) throw Error()
       if (!secret || !valid(frame) || !valid(nonce)) throw Error()
       const next = await channel(await importSecret(secret), nonce, frame, true)
       if (active(session)) link = next
@@ -224,8 +237,8 @@ function connect() {
     if (!authenticated) {
       if (q.id !== 'hello' || approve) throw Error()
       if (!d.secret) {
-        const p = pairing
-        if (!p || p.expires <= Date.now()) throw Error()
+        const p = handshake
+        if (!p || p !== pairing || p.expires <= Date.now()) throw Error()
         const replacement = q.replacement
         if (!valid(replacement)) throw Error()
         patch({ pending: true, verification: replacement.slice(0, 8) })
@@ -283,6 +296,7 @@ function connect() {
         patch({ status: 'Online', code: '' })
       } else if (msg.kind === 'left' || msg.kind === 'joined') {
         resetPeer()
+        handshake = msg.kind === 'joined' ? pairing : undefined
         link = undefined
         authenticated = false
         requests = new Set()
@@ -291,26 +305,26 @@ function connect() {
           ws.send(nonce)
           const session = peer
           setTimeout(() => {
-            if (active(session) && !authenticated) disconnect()
+            if (active(session) && !authenticated) restartConnection()
           }, 60000)
         }
       } else if (msg.kind === 'data') {
         const session = peer
         if (++pending > 8) {
-          disconnect()
+          restartConnection()
           return
         }
         queue = queue
           .then(() => receive(session, msg.value))
           .catch(() => {
-            if (active(session)) disconnect()
+            if (active(session)) restartConnection()
           })
           .finally(() => {
             pending--
           })
       }
     } catch {
-      disconnect()
+      restartConnection()
     }
   }
 }
