@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { inventory } from './mobile-fixture.mjs'
+import { history, inventory } from './mobile-fixture.mjs'
 
 const height = async (field) => (await field.boundingBox()).height
 const long = 'Review the changes and explain each step. '.repeat(100)
@@ -63,7 +63,7 @@ export function registerComposer(mobile) {
       visualViewport.dispatchEvent(new Event('resize'))
     })
     async function fits(limit) {
-      assert.ok(await height(field) >= 122)
+      assert.ok(await height(field) >= 120)
       for (const control of [field, page.getByLabel('Interrupt agent'), page.getByRole('button', { name: 'Send', exact: true })]) {
         const box = await control.boundingBox()
         assert.ok(box.y >= 0 && box.y + box.height <= limit && box.height >= 44 && box.width >= 44)
@@ -76,9 +76,19 @@ export function registerComposer(mobile) {
     await page.setViewportSize({ width: 320, height: 304 })
     await page.waitForFunction(() => document.querySelector('.composer').getBoundingClientRect().bottom <= 304)
     await fits(304)
-    f.respond = () => ({ error: 'Could not steer' })
+    await f.push({
+      id: 'content', target: 'w/p', generation: 'g1',
+      ...history('Long transcript. '.repeat(100), '2'),
+    })
+    await page.getByText(/Long transcript/).waitFor()
+    await page.locator('.thread').evaluate((el) => { el.scrollTop = 100 })
+    const latest = page.getByRole('button', { name: /Latest/ })
+    await latest.waitFor()
+    f.respond = () => ({ error: 'Action unavailable. Check your PC.' })
     await page.getByRole('button', { name: 'Send', exact: true }).tap()
-    await page.getByText('Could not steer').waitFor()
+    await page.getByText('Action unavailable. Check your PC.').waitFor()
+    await page.getByText(/Send unconfirmed/).waitFor()
+    assert.ok(await latest.isVisible())
     assert.equal(await field.inputValue(), draft)
     await fits(304)
     assert.equal(f.requests.find((q) => q.op === 'prompt.send').action, 'steer')

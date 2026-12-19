@@ -149,6 +149,7 @@ type ComposerProps = Pick<ChatProps, 'pane' | 'draft' | 'sending' | 'busy' | 'ed
 
 function Composer({ pane, draft, sending, busy, edit, act }: ComposerProps) {
   const footer = useRef<HTMLElement>(null)
+  const pointerDown = useRef(false)
   const [expanded, expand] = useState(false)
   useEffect(() => {
     if (!expanded) return
@@ -157,8 +158,16 @@ function Composer({ pane, draft, sending, busy, edit, act }: ComposerProps) {
     function outside(e: MouseEvent) {
       if (e.target instanceof Node && !footer.current?.contains(e.target)) expand(false)
     }
+    function track(e: MouseEvent) {
+      pointerDown.current = e.type === 'mousedown'
+    }
+    document.addEventListener('mousedown', track, true)
+    document.addEventListener('mouseup', track, true)
     document.addEventListener('click', outside, true)
     return () => {
+      pointerDown.current = false
+      document.removeEventListener('mousedown', track, true)
+      document.removeEventListener('mouseup', track, true)
       document.removeEventListener('click', outside, true)
     }
   }, [expanded])
@@ -196,6 +205,9 @@ function Composer({ pane, draft, sending, busy, edit, act }: ComposerProps) {
     <footer
       className={expanded ? 'composer expanded' : 'composer'}
       ref={footer}
+      onBlur={(e) => {
+        if (!pointerDown.current && !e.currentTarget.contains(e.relatedTarget)) expand(false)
+      }}
       onKeyDown={(e) => {
         if (!e.nativeEvent.isComposing && (e.key === 'Tab' || e.key === 'Escape')) expand(false)
       }}

@@ -302,10 +302,15 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             }}
           />
         )}
-        {notice && (
-          <div role="status">
-            {notice}
-            <button aria-label="Dismiss notice" onClick={() => notify('')}>×</button>
+        {(notice || messages.active.status === 'unknown') && (
+          <div className="session-notices">
+            <div className="notice-text">
+              {messages.active.status === 'unknown' && (
+                <div role="alert">Send unconfirmed. Check the conversation before retrying.</div>
+              )}
+              {notice && <div role="status">{notice}</div>}
+            </div>
+            {notice && <button aria-label="Dismiss notice" onClick={() => notify('')}>×</button>}
           </div>
         )}
         {recovered.length > 0 && (
@@ -326,7 +331,6 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             ))}
           </div>
         )}
-        {messages.active.status === 'unknown' && <div role="alert">Send unconfirmed. Check the conversation before retrying.</div>}
         {!ready && !connectionError && pairingCode ? (
           <PairingApproval code={pairingCode} cancel={cancelPairing} />
         ) : !ready || (target && !p) ? (

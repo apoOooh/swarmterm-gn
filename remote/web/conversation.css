@@ -232,3 +232,38 @@ footer p {
 .short-viewport .composer {
   --field-padding: 4px;
 }
+
+.session-notices {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--raised);
+  padding: 4px 12px;
+  gap: 8px;
+}
+.notice-text {
+  min-width: 0;
+  overflow: auto;
+  max-height: min(10rem, calc(var(--height, 100dvh) * 0.21));
+}
+.notice-text [role='status'] {
+  padding: 0;
+  display: block;
+}
+.session-notices button {
+  min-width: 44px;
+}
+.short-viewport .session-notices {
+  padding-block: 0;
+}
+.short-viewport .notice-text,
+.short-viewport .notice-text [role='status'] {
+  font-size: 13px;
+  line-height: 1.2;
+}
+/* Float Latest over the bottom of the transcript while writing. */
+.short-viewport .latest:has(+ .composer.expanded) {
+  position: relative;
+  margin-block: -46px 2px;
+  height: 44px;
+}
