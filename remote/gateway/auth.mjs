@@ -52,6 +52,7 @@ export function createAuth(origin, config) {
     })
     const claims = tokens.claims()
     if (!claims?.sub || claims.iss !== config.serverMetadata().issuer) throw Error()
+    if (!Array.isArray(claims.groups) || !claims.groups.includes('swarmterm')) throw Error()
     const sid = random()
     sessions.set(sid, {
       owner: JSON.stringify([claims.iss, claims.sub]),

@@ -5,7 +5,7 @@ import { WebSocket } from 'ws'
 import { gateway, random } from './relay.mjs'
 
 test(
-  'enrollment, ownership, encrypted frame forwarding, logout and revocation',
+  'enrollment, ownership, encrypted frame forwarding, recipient expiry, logout and revocation',
   { timeout: 10000 },
   async (t) => {
     const origin = 'https://swarmterm.rudelbruder.de'
@@ -58,6 +58,23 @@ test(
     await once(other, 'open')
     other.send(JSON.stringify({ id }))
     assert.equal((await once(other, 'close'))[0], 4004)
+    const idle = socket(false)
+    await once(idle, 'open')
+    const attached = msg(pc)
+    idle.send(JSON.stringify({ id }))
+    assert.equal((await msg(idle)).kind, 'joined')
+    assert.equal((await attached).kind, 'joined')
+    const received = []
+    idle.on('message', (frame) => received.push(frame))
+    const detached = msg(pc)
+    const expired = once(idle, 'close')
+    const clock = t.mock.method(Date, 'now', () => users.a.expires)
+    pc.send('update after expiry')
+    await expired
+    assert.deepEqual(received, [])
+    assert.equal((await detached).kind, 'left')
+    clock.mock.restore()
+
     const phone = socket(false)
     await once(phone, 'open')
     const joined = msg(pc)

@@ -162,6 +162,7 @@ export function gateway({ origin, filename, authenticate, oidc }) {
             clearTimeout(timeout)
             return
           }
+          if (desktop && ws.peer && ws.peer.user.expires <= Date.now()) return drop(ws.peer)
           if (!ws.peer || ws.peer.bufferedAmount > 2097152) return drop(ws)
           // Wrap untrusted peer frames so they can never impersonate gateway events.
           send(ws.peer, { kind: 'data', value: bytes.toString() })

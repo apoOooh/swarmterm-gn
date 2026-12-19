@@ -9,7 +9,11 @@ const issuer = 'https://issuer.invalid/'
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
 const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
 
-async function start({ lifetime = 60, invalidSignature = false } = {}) {
+async function start({
+  lifetime = 60,
+  invalidSignature = false,
+  profile = { groups: ['swarmterm'] },
+} = {}) {
   const config = new oidc.Configuration(
     {
       issuer,
@@ -34,6 +38,7 @@ async function start({ lifetime = 60, invalidSignature = false } = {}) {
     assert.ok(challenge === params.get('code_challenge'))
     const iat = Math.floor(Date.now() / 1000)
     const claims = {
+      ...profile,
       iss: issuer, sub: 'alice', aud: 'swarmterm', nonce: params.get('nonce'), iat, exp: iat + lifetime,
     }
     const input = encode({ alg: 'RS256' }) + '.' + encode(claims)
@@ -94,6 +99,15 @@ test('wrong callback state is rejected before exchanging the code', async (t) =>
   await assert.rejects(callback('wrong'))
   assert.deepEqual(requests, [])
   assert.equal(response.status, 302)
+})
+
+test('login requires explicit swarmterm group membership in the signed profile', async (t) => {
+  for (const profile of [{}, { groups: ['other'] }, { groups: 'swarmterm' }]) {
+    const { callback, response, close } = await start({ profile })
+    t.after(close)
+    await assert.rejects(callback())
+    assert.equal(response.status, 302)
+  }
 })
 
 test('a bad ID token signature cannot start a session', async (t) => {

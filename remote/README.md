@@ -54,12 +54,15 @@ WebView2, agent CLIs, Safari and Android before widening access.
 1. Confirm DNS ownership, available RAM, port 3080 and the existing Apache and
    Authentik configuration. Back up files before changing them. Check for an
    existing SwarmTerm provider before importing the template.
-2. Provision the swarmterm.rudelbruder.de DNS record and certificate using the
-   VPS conventions. Install the blueprint in deploy/swarmterm.yaml on the
+2. Provision the swarmterm.rudelbruder.de DNS record. Verify the existing
+   wildcard certificate under `/etc/letsencrypt/live/rudelbruder.de/` covers
+   the host. Install the blueprint in deploy/swarmterm.yaml on the
    Authentik host. Supply the same high-entropy SWARMTERM_OIDC_SECRET to
    Authentik and Compose through protected environment files. Never commit it.
    Require MFA on the sign-in flow and assign only pilot accounts to the
-   swarmterm group. Verify issuer discovery and the exact callback URI.
+   swarmterm group. Verify the profile mapping includes `swarmterm` in the
+   signed ID token’s `groups` array for members. Missing membership blocks
+   login. Verify issuer discovery and the exact callback URI.
 3. Copy gateway/, deploy/ and the compiled web/dist/ under /opt/swarmterm-remote
    on the VPS. Exclude node_modules, tests and local credentials. From deploy/
    run `docker compose config --quiet`, then `docker compose up -d --build`.
