@@ -11,7 +11,7 @@ import { channel, importSecret } from '../../src/remote/channel.ts'
 
 test(
   'phone pairs, reads chat, sends to the selected generation, reconnects and reads live output',
-  { timeout: 35000 },
+  { timeout: 45000 },
   async (t) => {
     const user = { owner: 'test', expires: Date.now() + 60000 }
     const origin = 'https://swarmterm.rudelbruder.de'
@@ -129,8 +129,14 @@ test(
     page.setDefaultTimeout(5000)
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
-    await page.route(origin + '/**', async (route) => {
+    let expired = false
+    await page.context().route(origin + '/**', async (route) => {
       const path = new URL(route.request().url()).pathname
+      if (path === '/auth/login') {
+        expired = false
+        return route.fulfill({ contentType: 'text/html', body: '<script>location.replace("/")</script>' })
+      }
+      if (path === '/api/devices' && expired) return route.fulfill({ status: 401 })
       if (path === '/api/devices')
         return route.fulfill({ response: await route.fetch({ url: 'http://' + host + path }) })
       const file = path === '/' ? '/index.html' : path
@@ -169,6 +175,17 @@ test(
     await page.getByText('Send', { exact: true }).click()
     await page.getByText(/Connecting to PC/).waitFor()
     assert.equal(await page.getByLabel('Unsent draft').inputValue(), 'Unconfirmed')
+    await page.getByText('All tests passed.').waitFor({ timeout: 10000 })
+    assert.equal(await page.locator('textarea').inputValue(), 'Unconfirmed')
+    assert.equal(writes.length, 2)
+    expired = true
+    browserSocket.close()
+    await page.getByText(/Session expired/).waitFor({ timeout: 10000 })
+    const popup = page.context().waitForEvent('page', { timeout: 5000 })
+    await page.getByText('Sign in again', { exact: true }).click()
+    const auth = await popup
+    await auth.getByText(/Return to your original tab/).waitFor({ timeout: 5000 })
+    await auth.close()
     await page.getByText('All tests passed.').waitFor({ timeout: 10000 })
     assert.equal(await page.locator('textarea').inputValue(), 'Unconfirmed')
     assert.equal(writes.length, 2)

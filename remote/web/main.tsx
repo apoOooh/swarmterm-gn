@@ -191,8 +191,6 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
   const scroll = useRef<HTMLDivElement>(null)
   const sticky = useRef(true)
   const identity = useRef<string | undefined>(undefined)
-  const unsent = useRef(draft)
-  unsent.current = draft
   const [uncertain, setUncertain] = useState(false)
   const { w, p } = findPane(rows, target)
   const [contentError, setContentError] = useState('')
@@ -203,6 +201,18 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
   useEffect(() => {
     let stopped = false
     let timer: number
+    async function reconnect() {
+      const r = await fetch('/api/devices', { cache: 'no-store' }).catch(() => undefined)
+      const devices: Device[] | undefined = r?.ok ? await r.json().catch(() => undefined) : undefined
+      if (stopped) return
+      if (devices?.some((d) => d.id === pc)) {
+        void start()
+        return
+      }
+      if (r?.status === 401) notify('Session expired. Sign in again.')
+      else if (devices) notify('Sign in with the account that owns this PC.')
+      timer = window.setTimeout(reconnect, 5000)
+    }
     async function start() {
       const key = await pairing(pc)
       if (stopped) return
@@ -254,14 +264,7 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
           history(undefined)
           notify(message)
           if (pendingPair(pc)) return
-          timer = window.setTimeout(async () => {
-            const r = await fetch('/api/devices').catch(() => undefined)
-            if (stopped) return
-            if (r?.status === 401) {
-              if (unsent.current) notify('Session expired. Sign in again.')
-              else signIn()
-            } else void start()
-          }, 5000)
+          timer = window.setTimeout(reconnect, 5000)
         },
       )
     }
@@ -378,13 +381,13 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
           )}
           {draft && (
             <>
-              <p>Signing in will discard your draft. Copy it first.</p>
+              <p>Keep this tab open to retain your draft. Return here after signing in.</p>
               <textarea aria-label="Unsent draft" readOnly value={draft} onFocus={(e) => e.target.select()} />
             </>
           )}
           <button
             onClick={() => {
-              if (!draft || confirm('Discard the unsent draft and sign in?')) signIn()
+              window.open('/#reauth', '_blank', 'noopener')
             }}
           >
             Sign in again
@@ -569,4 +572,14 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
     </section>
   )
 }
-createRoot(document.getElementById('root')!).render(<Home />)
+// The SSO callback always returns to /. Mark only the new tab so it never
+// competes with the original session for the PC's single browser connection.
+if (fragment.has('reauth')) {
+  sessionStorage.setItem('reauth', '1')
+  signIn()
+} else if (sessionStorage.getItem('reauth') && !fragment.has('pair') && !fragment.has('enroll')) {
+  document.getElementById('root')!.textContent = 'Return to your original tab to reconnect.'
+} else {
+  sessionStorage.removeItem('reauth')
+  createRoot(document.getElementById('root')!).render(<Home />)
+}
