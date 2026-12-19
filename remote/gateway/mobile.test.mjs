@@ -16,6 +16,8 @@ function mobile(name, run, options) {
 }
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
+const back = (page) => button(page, 'Back to workspaces').click()
+const actions = (page) => page.getByLabel(/^Workspace actions for SwarmTerm GN /)
 const requests = (f, op) => f.requests.filter((q) => q.op === op)
 async function chat(page) {
   await page.getByText('Remote access', { exact: true }).click()
@@ -164,12 +166,143 @@ mobile('search and reconnect preserve a parked draft without scanning recent ses
   await page.getByLabel('Message codex').fill('Stay with original session')
   f.disconnect()
   await page.getByText(/Connecting to PC/).waitFor()
-  await page.getByText('‹ Sessions').click()
+  await back(page)
   await page.getByText('Remote access', { exact: true }).waitFor({ timeout: 15000 })
-  await page.getByText('codex · Draft').waitFor()
+  await page.getByRole('button', { name: /Remote access.*Codex/ }).getByText('Draft', { exact: true }).waitFor()
   await chat(page)
   assert.equal(await page.getByLabel('Message codex').inputValue(), 'Stay with original session')
 })
+
+// Same labels in different workspaces must never select the wrong terminal.
+function multiWorkspace() {
+  const { workspaces: [client] } = inventory()
+  client.name = 'Client'
+  return {
+    id: 'inventory',
+    workspaces: [
+      client,
+      {
+        id: 'server', name: 'Server', saved: false,
+        panes: [
+          { id: 'api', name: 'Other pane', agent: 'claude-code', history: true, generation: 'api1',
+            status: 'working', action: 'task-api' },
+          { id: 'build', name: 'Build', agent: 'codex', history: false, generation: 'b1', status: 'blocked' },
+          { id: 'shell', name: 'Console', agent: 'terminal', history: false, generation: 's1', status: 'unknown' },
+        ],
+      },
+      {
+        id: 'archive', name: 'Archive', saved: true,
+        panes: [{ id: 'old', name: 'Other pane', agent: 'codex', history: true, status: 'saved' }],
+      },
+    ],
+  }
+}
+
+const group = (page, name) => page.locator('.card').filter({
+  has: page.getByRole('heading', { name, exact: true }),
+})
+const duplicatePane = (page, name) => group(page, name).getByRole('button', { name: /^Other pane/ })
+
+mobile('phone scopes workspaces and keeps collapsed groups and search across a pane visit', async (f) => {
+  const { page } = f
+  await page.setViewportSize({ width: 320, height: 480 })
+  const heading = page.getByRole('heading', { name: 'Workspaces', level: 1 })
+  await heading.waitFor()
+  const open = button(page, 'Open'), saved = button(page, 'Saved')
+  assert.equal(await open.getAttribute('aria-pressed'), 'true')
+  assert.match(await open.innerText(), /Open\s*2/i)
+  assert.match(await saved.innerText(), /Saved\s*1/i)
+  assert.equal(await group(page, 'Archive').count(), 0)
+  const server = group(page, 'Server')
+  await server.getByText('Needs input', { exact: true }).waitFor()
+  await server.getByText(/Terminal.*Read only/).waitFor()
+  await button(page, 'Server').tap()
+  assert.equal(await server.locator('button.row').count(), 0)
+  await server.getByText('Needs input', { exact: true }).waitFor()
+
+  const search = page.getByRole('searchbox')
+  await search.fill('claude code')
+  await duplicatePane(page, 'Server').tap()
+  await page.getByText('All tests passed.').waitFor()
+  assert.equal(await heading.count(), 0)
+  const watched = requests(f, 'watch').filter((q) => q.paneId)
+  assert.deepEqual(watched.map((q) => [q.workspaceId, q.paneId, q.generation]), [['server', 'api', 'api1']])
+  await page.getByLabel('Message claude-code').fill('Server draft')
+  await back(page)
+  assert.equal(await search.inputValue(), 'claude code')
+  await duplicatePane(page, 'Server').getByText('Draft', { exact: true }).waitFor()
+  await button(page, 'Clear search').click()
+  assert.equal(await button(page, 'Server').getAttribute('aria-expanded'), 'false')
+  assert.equal(await duplicatePane(page, 'Client').getByText('Draft').count(), 0)
+  await saved.tap()
+  assert.equal(await saved.getAttribute('aria-pressed'), 'true')
+  assert.equal(await group(page, 'Client').count(), 0)
+  assert.equal(await page.getByRole('button', { name: /^Recent sessions for / }).count(), 0)
+  await duplicatePane(page, 'Archive').tap()
+  await button(page, 'Resume').waitFor()
+  await noSendControls(page)
+  await back(page)
+  assert.equal(await saved.getAttribute('aria-pressed'), 'true')
+  await open.tap()
+  assert.equal(await button(page, 'Server').getAttribute('aria-expanded'), 'false')
+  assert.ok(f.requests.every((q) => q.op === 'watch'))
+}, { snapshot: multiWorkspace() })
+
+mobile('wide navigation switches only the watched pane and locks switching during delivery', async (f) => {
+  const { page } = f
+  await page.setViewportSize({ width: 1100, height: 740 })
+  const client = duplicatePane(page, 'Client'), server = duplicatePane(page, 'Server')
+  await client.click()
+  await page.getByText('12 passed').waitFor()
+  assert.equal(await client.getAttribute('aria-current'), 'true')
+  assert.equal(await page.getByLabel(/^Workspace actions for /).count(), 0)
+  assert.equal(await page.getByRole('button', { name: /^Recent sessions for / }).count(), 0)
+  await page.getByLabel('Message codex').fill('Client draft')
+  await server.click()
+  await page.getByText('All tests passed.').waitFor()
+  assert.equal(await server.getAttribute('aria-current'), 'true')
+  assert.equal(await client.getAttribute('aria-current'), null)
+  await client.getByText('Draft', { exact: true }).waitFor()
+  const composer = page.getByLabel('Message claude-code')
+  assert.equal(await composer.inputValue(), '')
+  await composer.fill('Check server')
+  const pending = delay(f, 'prompt.send')
+  await button(page, 'Send').click()
+  const sent = await pending()
+  assert.deepEqual([sent.workspaceId, sent.paneId, sent.generation, sent.action, sent.text],
+    ['server', 'api', 'api1', 'task-api', 'Check server'])
+  assert.ok(await client.isDisabled())
+  await disabled(page, 'Back to workspaces', 'Interrupt agent', 'Send')
+  await f.push({ id: sent.id, note: 'Delivered to Server' })
+  await page.getByText('Delivered to Server').waitFor()
+  await client.click()
+  await page.getByText('12 passed').waitFor()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByRole('searchbox').waitFor({ state: 'hidden' })
+  assert.equal(await page.getByLabel('Message codex').inputValue(), 'Client draft')
+  assert.deepEqual(requests(f, 'watch').filter((q) => q.paneId).map((q) => [q.workspaceId, q.paneId]),
+    [['w', 'other'], ['server', 'api'], ['w', 'other']])
+  assert.deepEqual(f.requests.filter((q) => q.op !== 'watch'), [sent])
+}, { snapshot: multiWorkspace() })
+
+mobile('losing a workspace parks its draft without selecting a namesake pane', async (f) => {
+  const { page } = f
+  await duplicatePane(page, 'Server').click()
+  await page.getByText('All tests passed.').waitFor()
+  await page.getByLabel('Message claude-code').fill('Server only')
+  f.snapshot.workspaces = f.snapshot.workspaces.filter((w) => w.id !== 'server')
+  await f.push(f.snapshot)
+  await page.getByText(/Session changed/).waitFor()
+  await page.getByText('Previous draft').click()
+  assert.equal(await page.getByLabel('Previous message').inputValue(), 'Server only')
+  assert.match(await button(page, 'Open').innerText(), /Open\s*1/i)
+  assert.equal(await group(page, 'Server').count(), 0)
+  assert.deepEqual(requests(f, 'watch').filter((q) => q.paneId).map((q) => q.paneId), ['api'])
+  await duplicatePane(page, 'Client').click()
+  await page.getByText('12 passed').waitFor()
+  assert.equal(await page.getByLabel('Message codex').inputValue(), '')
+  assert.ok(f.requests.every((q) => q.op === 'watch'))
+}, { snapshot: multiWorkspace() })
 
 function recentItem(id) {
   return { id, name: 'Earlier project', agent: 'codex', updatedAtMs: 42 }
@@ -194,7 +327,7 @@ mobile('recent sessions respect the three-second throttle, refresh stale handles
   }
   await chat(page)
   await page.getByLabel('Message codex').fill('Stay with original session')
-  await page.getByText('‹ Sessions').click()
+  await back(page)
   await recentButton(page).click()
   await page.getByText('No inactive sessions found.').waitFor()
   await page.getByText('Refresh', { exact: true }).click()
@@ -216,8 +349,11 @@ mobile('recent sessions respect the three-second throttle, refresh stale handles
   await page.getByText('Session resumed on PC.').waitFor()
   // Remount immediately so a component-local cooldown cannot hide a fourth scan.
   await recentButton(page).click()
+  await page.getByText('Earlier project', { exact: true }).click()
+  await page.getByText('Last entry').waitFor()
+  await button(page, 'Back to recent sessions').click()
   await page.getByText('Earlier project', { exact: true }).waitFor()
-  await button(page, '\u2039 Sessions').click()
+  await back(page)
   assert.deepEqual(recentRequests, [
     ['session.list', 'w', undefined, undefined],
     ['session.list', 'w', undefined, undefined],
@@ -227,6 +363,7 @@ mobile('recent sessions respect the three-second throttle, refresh stale handles
     ['thread.get', 'w', 'handle-3', 'cursor'],
     ['session.resume', 'w', 'handle-3', undefined],
     ['session.list', 'w', undefined, undefined],
+    ['thread.get', 'w', 'handle-4', undefined],
   ])
   await page.getByText('Remote access', { exact: true }).click()
   assert.equal(await page.getByLabel('Message codex').inputValue(), 'Stay with original session')
@@ -247,7 +384,7 @@ mobile('reconnecting clears recent handles without silently rescanning', async (
 mobile('new session targets the selected generation and stale agent choices close', async (f) => {
   const { page } = f
   f.respond = () => ({ note: 'Created session' })
-  await page.getByText('Workspace actions').click()
+  await actions(page).click()
   await page.getByText('New session', { exact: true }).click()
   await page.getByRole('button', { name: 'Codex', exact: true }).click()
   await page.getByText('Created session').waitFor()
@@ -277,7 +414,7 @@ mobile('generation change isolates drafts and late send acknowledgements', async
   } : data
   f.disconnect()
   await page.getByText(/Connecting to PC/).waitFor()
-  await page.getByText('‹ Sessions').click()
+  await back(page)
   await page.getByText('Other pane').click({ timeout: 15000 })
   await page.getByText('Cannot read conversation').waitFor({ timeout: 10000 })
   const composer = page.getByLabel('Message codex')
@@ -321,16 +458,69 @@ async function disabled(page, ...names) {
   for (const name of names) assert.ok(await button(page, name).isDisabled(), name)
 }
 
+async function noSendControls(page) {
+  for (const name of ['Send', 'Interrupt agent']) assert.equal(await button(page, name).count(), 0)
+}
+
+async function updatePane(f, change) {
+  f.snapshot = inventory()
+  Object.assign(f.snapshot.workspaces[0].panes[1], change)
+  await f.push(f.snapshot)
+}
+
+mobile('a working pane keeps the focused draft and accepts steering without interrupting', async (f) => {
+  const { page } = f
+  await page.setViewportSize({ width: 320, height: 480 })
+  await chat(page)
+  const composer = page.getByLabel('Message codex')
+  await composer.fill('Check tests')
+  await composer.evaluate((el) => el.setSelectionRange(2, 5))
+  for (const status of ['working', 'idle', 'working']) {
+    await updatePane(f, { status, action: status === 'working' ? 'first' : undefined })
+    await page.locator('header [data-state="' + status + '"]').waitFor()
+    assert.deepEqual(await composer.evaluate((el) =>
+      [document.activeElement === el, el.value, el.selectionStart, el.selectionEnd]), [true, 'Check tests', 2, 5])
+  }
+  for (const name of ['Interrupt agent', 'Send']) {
+    const box = await button(page, name).boundingBox()
+    assert.ok(box.width >= 44 && box.height >= 44 && box.x >= 0 && box.x + box.width <= 320)
+  }
+  await button(page, 'Send').tap()
+  await page.waitForFunction(() => document.querySelector('textarea')?.value === '')
+  await updatePane(f, { status: 'working', action: 'second', name: 'Updated task' })
+  await page.getByText('Updated task', { exact: true }).waitFor()
+  await composer.fill('Then check logs')
+  await button(page, 'Send').tap()
+  await page.waitForFunction(() => document.querySelector('textarea')?.value === '')
+  assert.deepEqual(f.requests.filter((q) => q.op !== 'watch').map((q) =>
+    [q.op, q.workspaceId, q.paneId, q.generation, q.action, q.text]), [
+    ['prompt.send', 'w', 'p', 'g1', 'first', 'Check tests'],
+    ['prompt.send', 'w', 'p', 'g1', 'second', 'Then check logs'],
+  ])
+})
+
+mobile('unknown or blocked status suspends input without discarding the draft', async (f) => {
+  const { page } = f
+  await chat(page)
+  const composer = page.getByLabel('Message codex')
+  await composer.fill('Hold this')
+  for (const status of ['unknown', 'blocked']) {
+    await updatePane(f, { status })
+    await page.locator('header [data-state="' + status + '"]').waitFor()
+    assert.equal(await composer.count(), 0)
+    await noSendControls(page)
+    assert.equal(await button(page, 'Confirm highlighted answer').count(), 0)
+  }
+  await updatePane(f, { status: 'idle' })
+  assert.equal(await composer.inputValue(), 'Hold this')
+  assert.ok(f.requests.every((q) => q.op === 'watch'))
+})
+
 mobile('only the latest action token is sent and pending actions lock chat controls', async (f) => {
   const { page } = f
   await chat(page)
   await button(page, 'Live output').click()
   await page.getByText('12 passed').waitFor()
-  async function updateAction(change) {
-    f.snapshot = inventory()
-    Object.assign(f.snapshot.workspaces[0].panes[1], change)
-    await f.push(f.snapshot)
-  }
   const answer = page.getByRole('button', { name: 'Confirm highlighted answer' })
   const confirmations = []
   page.on('dialog', async (dialog) => {
@@ -338,11 +528,13 @@ mobile('only the latest action token is sent and pending actions lock chat contr
     if (confirmations.length === 1) await dialog.dismiss()
     else await dialog.accept()
   })
-  await updateAction({ status: 'blocked', question: 'Run checks?', action: 'question-1' })
+  await updatePane(f, { status: 'blocked', question: 'Run checks?', action: 'question-1' })
   await page.getByText('Run checks?', { exact: true }).waitFor()
+  assert.equal(await page.locator('textarea').count(), 0)
+  await noSendControls(page)
   const pendingAnswer = delay(f, 'agent.answer')
   await answer.click()
-  await updateAction({ status: 'blocked', question: 'Save changes?', action: 'question-2' })
+  await updatePane(f, { status: 'blocked', question: 'Save changes?', action: 'question-2' })
   await page.getByText('Save changes?', { exact: true }).waitFor()
   await answer.click()
   const answered = await pendingAnswer()
@@ -351,10 +543,10 @@ mobile('only the latest action token is sent and pending actions lock chat contr
   await page.getByText('Action received 1').waitFor()
   assert.deepEqual(confirmations, ['confirm', 'confirm'])
 
-  await updateAction({ status: 'working', action: 'task-1' })
+  await updatePane(f, { status: 'working', action: 'task-1' })
   const interrupt = page.getByRole('button', { name: 'Interrupt agent' })
   await interrupt.waitFor()
-  await updateAction({ status: 'working', action: 'task-2', name: 'Next task' })
+  await updatePane(f, { status: 'working', action: 'task-2', name: 'Next task' })
   await page.getByText('Next task', { exact: true }).waitFor()
   const pendingInterrupt = delay(f, 'agent.interrupt')
   await interrupt.click()
@@ -373,18 +565,20 @@ mobile('only the latest action token is sent and pending actions lock chat contr
 
 mobile('saved history is read-only and restore targets the saved workspace', async (f) => {
   const { page } = f
+  await disabled(page, 'Open')
+  assert.equal(await button(page, 'Saved').getAttribute('aria-pressed'), 'true')
   assert.equal(await recentButton(page).count(), 0)
   await chat(page)
   assert.equal(await page.locator('textarea').count(), 0)
   for (const name of ['Live output', 'Close pane', 'Send'])
     assert.equal(await button(page, name).count(), 0)
   await button(page, 'Resume').waitFor()
-  await button(page, '‹ Sessions').click()
+  await back(page)
   await page.getByText('Other pane').click()
   await page.getByText('Restore this workspace to view its live panes.').waitFor()
   assert.equal(await button(page, 'Resume').count(), 0)
-  await button(page, '‹ Sessions').click()
-  await page.getByText('Workspace actions').click()
+  await back(page)
+  await actions(page).click()
   const pending = delay(f, 'workspace.restore')
   await button(page, 'Restore workspace').click()
   const restore = await pending()
@@ -396,7 +590,7 @@ mobile('saved history is read-only and restore targets the saved workspace', asy
 
 mobile('workspace rename, create and confirmed close carry the selected workspace', async (f) => {
   const { page } = f
-  await page.getByText('Workspace actions').click()
+  await actions(page).click()
   const pending = delay(f, 'workspace.rename')
   page.once('dialog', (d) => d.accept('Renamed project'))
   await button(page, 'Rename').click()
