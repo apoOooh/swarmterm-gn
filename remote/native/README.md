@@ -38,11 +38,25 @@ folder. Only the inactive chat should appear in Recent sessions. After preview,
 the harness switches the allowed target to that chat and checks that a second
 fixture is ready without changing the active desktop workspace.
 
-The phone also creates a background workspace in the original folder, adds
-a second pane and closes each in turn. One-use markers let the synthetic
-shell identify these two PTYs without launching an agent. The harness checks
-the second pane's live output and monitors the original desktop focus and
-terminal identities throughout.
+The phone selects the original folder and default Codex account in **New
+workspace**, names the workspace and adds a second pane with **Offline profile**.
+The harness saves that empty profile in isolated app data without a login. It
+checks both desktop account assignments and verifies that the phone opens each
+new PTY automatically by reading its unique live output. One-use markers let
+the synthetic shell identify these PTYs without launching an agent. The test
+monitors desktop focus and existing terminal identities through creation and
+closure.
+
+Before pairing, a blank Playwright Chromium page generates a 384 x 320 PNG and
+a short 160 x 96 VP8 WebM using canvas and MediaRecorder. Both files stay in
+the temporary workspace. After steering, the Codex fixture prints their names
+through ConPTY. The test checks the desktop gallery's terminal association,
+opens **Open media** and selects each file. The relay counts frames over 64 KiB
+without retaining payloads. The test expects none before selection and at
+least two for the PNG. It checks decoded dimensions, actual video playback
+and removal of the video when the connection drops. This run uses Chromium
+with mobile emulation and requires VP8 support. Android device checks are
+separate.
 
 A separate Claude Code workspace uses its own synthetic CLI, session ID and
 local transcript. The phone checks the Unicode user and assistant messages.

@@ -62,7 +62,8 @@ async function observeDesktop(cwd) {
           const output = readScreenText(p.terminalId, true)
           return {
             id: p.id, terminal: p.terminalId, spawn: getTerminalSpawnId(p.terminalId),
-            agent: p.agentId, workspace: output.includes('Offline workspace ready'),
+            account: p.accountId, agent: p.agentId,
+            workspace: output.includes('Offline workspace ready'),
             split: output.includes('Offline split ready'),
           }
         }),
@@ -71,14 +72,27 @@ async function observeDesktop(cwd) {
   }
 }
 
-export async function checkControls({ page, mobile, cwd, original, step, until }) {
+export async function seedProfile(page) {
+  const profile = await page.evaluate(async () => {
+    const { useAgentAccountsStore } = await import('/src/store/agent-accounts-store.ts')
+    const { id } = await useAgentAccountsStore.getState().save({ agentId: 'codex', name: 'Offline profile' })
+    return id
+  })
+  assert(profile)
+  return profile
+}
+
+export async function checkControls({ page, mobile, cwd, original, profile, step, until }) {
   const desktop = await page.evaluateHandle(observeDesktop, cwd)
   const snapshot = () => desktop.evaluate((observer) => observer.snapshot())
-  async function create(source, action, marker) {
-    await openActions(source)
-    await button(source, action).click()
+  const dialog = mobile.getByRole('dialog')
+  async function create(marker, account, submit) {
+    await button(dialog, 'Codex').click()
+    await button(dialog, account).click()
+    assert.equal(await button(dialog, account).getAttribute('aria-pressed'), 'true')
     await writeFile(join(cwd, 'remote-fresh-fixture.txt'), marker, { flag: 'wx' })
-    await button(mobile, 'Codex').click()
+    await button(dialog, submit).click()
+    await dialog.waitFor({ state: 'hidden' })
     return until(async () => {
       const rows = await snapshot()
       if (!rows.length) return
@@ -90,27 +104,34 @@ export async function checkControls({ page, mobile, cwd, original, step, until }
   }
   try {
     step('create background workspace from phone in the original folder')
-    const fresh = await create(original, 'New workspace here', 'workspace')
+    await button(mobile, 'New workspace').click()
+    await dialog.getByLabel('Source workspace').selectOption({ label: 'Offline native' })
+    await dialog.getByLabel('Workspace name').fill('Offline created')
+    const fresh = await create('workspace', 'Default', 'Create workspace')
+    assert.equal(fresh.name, 'Offline created')
+    assert.equal(fresh.panes[0].account, undefined)
     assert.equal(fresh.panes.length, 1)
     const workspace = card(mobile, fresh.name)
     // Seeing live output also proves the phone has the post-spawn generation
     // before it asks the desktop to split that pane.
-    await workspace.locator('button.row').click()
     await button(mobile, 'Live output').click()
     await mobile.locator('pre').filter({ hasText: 'Offline workspace ready' }).waitFor()
     await button(mobile, 'Back to workspaces').click()
 
     step('start a second independent PTY from the phone')
-    const split = await create(workspace, 'New session', 'split')
+    await workspace.getByRole('button', { name: /^New session in / }).click()
+    assert.equal(await dialog.getByLabel('Workspace', { exact: true }).inputValue(), fresh.id)
+    assert.equal(await button(dialog, 'Workspace setting').getAttribute('aria-pressed'), 'true')
+    const split = await create('split', 'Offline profile', 'Start session')
     assert.equal(split.id, fresh.id)
     assert.equal(split.panes.length, 2)
     const [first, second] = split.panes
     assert.deepEqual(first, fresh.panes[0])
+    assert.equal(second.account, profile)
     assert.notEqual(first.terminal, second.terminal)
     assert.notEqual(first.spawn, second.spawn)
 
     step('verify split output on phone and close only that pane')
-    await workspace.locator('button.row').nth(1).click()
     await button(mobile, 'Live output').click()
     await mobile.locator('pre').filter({ hasText: 'Offline split ready' }).waitFor()
     await respond(mobile, button(mobile, 'Close pane'), 'Close this pane?')

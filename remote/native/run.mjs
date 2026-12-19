@@ -5,7 +5,8 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { run, until } from './environment.mjs'
 import { button, checkCatalog } from './catalog.mjs'
-import { checkControls, checkSteering } from './controls.mjs'
+import { checkControls, checkSteering, seedProfile } from './controls.mjs'
+import { checkMedia, seedMedia } from './media.mjs'
 import { checkClaude } from './claude.mjs'
 import { localRelay } from './relay.mjs'
 import { copiedFragment, readQr } from './enrollment.mjs'
@@ -160,6 +161,7 @@ async function openFixture(page, bin, { cwd, id, name, agentId }) {
     const { getTerminalDraftInfo } = await import('/src/lib/terminal-registry.ts')
     return getTerminalDraftInfo(tid)?.bracketed
   }, tid))
+  return tid
 }
 
 async function exercise({ page, mobile, cwd, id, bin, catalog, claude }) {
@@ -167,6 +169,8 @@ async function exercise({ page, mobile, cwd, id, bin, catalog, claude }) {
   try {
     step('WebView2 app and mobile transport')
     await relay.desktop(page)
+    step('record synthetic media in blank Playwright Chromium page')
+    await seedMedia(mobile, cwd)
     const navigate = await relay.mobile(mobile)
     // Install Playwright's browser WebSocket routing before the renderer boots.
     step('reload renderer with socket routes installed')
@@ -178,10 +182,12 @@ async function exercise({ page, mobile, cwd, id, bin, catalog, claude }) {
     await seedInventory(page, cwd)
     await pairPhone(page, mobile, relay, navigate)
     await verifySavedPair(page, mobile, relay)
-    await openFixture(page, bin, { cwd, id, agentId: 'codex', name: 'Offline native' })
+    step('save an empty Codex profile in isolated app data')
+    const profile = await seedProfile(page)
+    const tid = await openFixture(page, bin, { cwd, id, agentId: 'codex', name: 'Offline native' })
     await button(mobile, 'Open').click()
     const original = await checkCatalog({ page, mobile, catalog, step, until })
-    await checkControls({ page, mobile, cwd, original, step, until })
+    await checkControls({ page, mobile, cwd, original, profile, step, until })
     step('list original idle pane')
     await original.locator('button.row:has([data-state="idle"])').filter({ hasText: 'Codex' }).click()
     step('read real rollout')
@@ -191,10 +197,12 @@ async function exercise({ page, mobile, cwd, id, bin, catalog, claude }) {
     await catalog.appendTurn()
     await text(mobile, 'Offline history updated').waitFor()
     const ack = await checkSteering(mobile, 'codex', step)
+    const preview = await checkMedia({ page, mobile, tid, until, step, relay })
     step('disconnect and reconnect using saved key')
     const before = relay.joins
     relay.disconnect()
     await mobile.getByText(/Connecting to PC/).waitFor()
+    await preview.waitFor({ state: 'detached' })
     await ack.waitFor()
     assert(relay.joins > before)
     step('check restored live output and single delivery after reconnect')
@@ -250,7 +258,7 @@ try {
   await run(process.argv[2], hosted, step, exercise)
   console.log('native remote passed')
 } catch (error) {
-  const line = error?.stack?.match(/\/native\/((?:environment|run|relay|catalog|claude|controls|enrollment)\.mjs:\d+:\d+)/)?.[1] ?? ''
+  const line = error?.stack?.match(/\/native\/((?:environment|run|relay|catalog|claude|controls|media|enrollment)\.mjs:\d+:\d+)/)?.[1] ?? ''
   const kind = ['Error', 'TypeError', 'AssertionError', 'TimeoutError'].find((name) => name === error?.name)
   console.error('native remote failed during ' + stage, kind ?? 'failure', line)
   process.exitCode = 1
