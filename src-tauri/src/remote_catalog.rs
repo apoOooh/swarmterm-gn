@@ -41,40 +41,17 @@ pub async fn query(
         .admin_policy
         .check(crate::policy::Lock::RemoteControl)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let root = match account {
-            Some(id) => {
-                let accounts = crate::accounts::list(window.app_handle()).ok()?;
-                profile_root(&accounts, &id, &agent)?
-            }
-            None => match agent.as_str() {
-                "codex" => sessions::codex_sessions_root()?,
-                "claude-code" => sessions::claude_projects_root()?,
-                _ => return None,
-            },
-        };
+        let root = crate::remote::TranscriptStore::select(&agent, account.as_deref(), || {
+            crate::accounts::list(window.app_handle())
+        })
+        .ok()?
+        .root()?;
         scan(&root, &folder, agent == "codex", session.as_deref())
     })
     .await
     .ok()
     .flatten()
     .ok_or_else(|| UNAVAILABLE.to_owned())
-}
-
-fn profile_root(
-    accounts: &[crate::accounts::AgentAccount],
-    id: &str,
-    agent: &str,
-) -> Option<PathBuf> {
-    let mut matching = accounts.iter().filter(|a| a.id == id);
-    let account = matching.next()?;
-    if matching.next().is_some() || account.agent_id != agent {
-        return None;
-    }
-    Some(Path::new(&account.config_dir).join(match agent {
-        "codex" => "sessions",
-        "claude-code" => "projects",
-        _ => return None,
-    }))
 }
 
 // On Windows hold every ancestor open without delete sharing, so a checked
@@ -474,6 +451,14 @@ mod tests {
             text.replace(ID, "other"),
             text.replace("cli", "exec"),
             format!("{text}\n{meta}"),
+            format!(
+                "{text}\n{}",
+                json!({"type":"turn_context","payload":{"cwd":null}})
+            ),
+            format!(
+                "{text}\n{}",
+                json!({"type":"turn_context","payload":{"cwd":dir}})
+            ),
         ] {
             fs::write(&path, bad).unwrap();
             assert!(!found(root, folder, true));
@@ -565,20 +550,70 @@ mod tests {
     }
 
     #[test]
-    fn remote_catalog_profile_is_exact() {
-        let a = crate::accounts::AgentAccount {
-            id: "one".into(),
-            name: "test".into(),
-            agent_id: "codex".into(),
-            config_dir: "test".into(),
-        };
-        let accounts = std::slice::from_ref(&a);
-        assert_eq!(
-            profile_root(accounts, "one", "codex"),
-            Some(Path::new("test").join("sessions"))
-        );
-        assert!(profile_root(accounts, "unknown", "codex").is_none());
-        assert!(profile_root(accounts, "one", "claude-code").is_none());
-        assert!(profile_root(&[a.clone(), a], "one", "codex").is_none());
+    fn remote_catalog_rejects_bad_middle_records_for_list_and_preview() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let folder = root.to_str().unwrap();
+        let dir = root.join(sessions::claude::encode_project_dir(folder));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join(format!("{ID}.jsonl"));
+        let prompt = claude(folder);
+        let sidechain = json!({"type":"assistant","cwd":folder,"sessionId":ID,
+            "isSidechain":true,"message":{"content":"other branch"}});
+        let oversized = json!({"type":"metadata","note":"x".repeat(LINE_LIMIT as usize)});
+        for bad in [
+            sidechain.to_string(),
+            oversized.to_string(),
+            json!({"type":"metadata","sessionId":"other"}).to_string(),
+            json!({"type":"metadata","cwd":dir}).to_string(),
+            "malformed".to_owned(),
+        ] {
+            fs::write(&path, format!("{prompt}\n{bad}\n{prompt}")).unwrap();
+            assert!(!found(root, folder, false));
+            assert!(
+                matches!(scan(root, folder, false, None), Some(Response::List(rows)) if rows.is_empty())
+            );
+        }
+    }
+
+    #[test]
+    fn remote_catalog_limits_scan_budget_and_retains_newest_messages() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let folder = root.to_str().unwrap();
+        let dir = root.join(sessions::claude::encode_project_dir(folder));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join(format!("{ID}.jsonl"));
+        let blocks = vec![json!({"type":"text","text":"reply"}); 1500];
+        let reply = json!({"type":"assistant","sessionId":ID,"cwd":folder,
+            "message":{"content":blocks}});
+        let data = format!("{}\n{reply}", claude(folder));
+        fs::write(&path, &data).unwrap();
+        let len = data.len() as u64;
+        assert!(verify(&path, ID, folder, false, &mut (len - 1)).is_none());
+        let mut budget = len;
+        let (title, preview) = verify(&path, ID, folder, false, &mut budget).unwrap();
+        assert_eq!(budget, 0);
+        assert_eq!(title, "Hello");
+        assert!(preview.found && preview.truncated);
+        assert_eq!(preview.messages.len(), 1500);
+        assert!(preview.messages.iter().all(|m| m.text == "reply"));
+    }
+
+    #[test]
+    fn remote_catalog_bounds_walk_and_ignores_unrelated_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for name in ["notes.txt", "rollout-short.jsonl", "invalid.jsonl"] {
+            fs::write(root.join(name), b"").unwrap();
+        }
+        let mut paths = Candidates::new();
+        assert!(walk(root, 0, &mut 2, &mut paths).is_none());
+        assert!(walk(root, 0, &mut 3, &mut paths).is_some());
+        assert!(paths.is_empty());
+        assert!(guard(Path::new("relative")).is_none());
+        assert!(guard(&root.join("..")).is_none());
+        assert!(guard(&root.join("notes.txt")).is_none());
+        assert!(open_plain(root, false).is_none());
     }
 }
