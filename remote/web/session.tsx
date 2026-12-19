@@ -1,0 +1,342 @@
+import { useEffect, useReducer, useRef, useState } from 'react'
+import { paneRequest, paneTarget, type Page, type Request, type Response, type Workspace } from '../../src/remote/protocol'
+import { Client, cancelPair, pairing, pendingPair, type Device } from './client'
+import { Chat } from './chat'
+import { Directory } from './directory'
+import { draftIdentity, drafts, initialDrafts } from './drafts'
+import { RecentSessions } from './recent'
+
+function findPane(rows: Workspace[], target?: string) {
+  const w = rows.find((x) => x.panes.some((p) => x.id + '/' + p.id === target))
+  return { w, p: w?.panes.find((x) => w.id + '/' + x.id === target) }
+}
+
+function scope(w: Workspace) {
+  return JSON.stringify([w.id, w.name, w.saved, w.panes.map((p) => [p.id, p.agent, p.generation])])
+}
+
+export function Session({ pc, leave }: { pc: string; leave: (message: string) => void }) {
+  const ref = useRef<Client | null>(null)
+  const [ready, setReady] = useState(false)
+  const [rows, setRows] = useState<Workspace[]>([])
+  const [recent, browse] = useState<Workspace | 'expired'>()
+  const [target, pick] = useState<string>()
+  const [live, setLive] = useState(false)
+  const [filter, search] = useState('')
+  const [notice, notify] = useState('')
+  const [busy, lock] = useState(false)
+  const [creating, choose] = useState<{
+    op: 'session.create' | 'workspace.create'
+    workspaceId: string
+    paneId: string
+    generation?: string
+  }>()
+  const [page, show] = useState<Page>()
+  const [output, display] = useState('')
+  const [messages, dispatch] = useReducer(drafts, initialDrafts)
+  const draft = messages.active.text
+  const [older, history] = useState<Page>()
+  const identity = useRef<string | undefined>(undefined)
+  const { w, p } = findPane(rows, target)
+  const [contentError, setContentError] = useState('')
+  const endpoint = paneTarget(w?.id, p)
+  const readLive = live || !p?.history
+  // Async callbacks need the latest selection even before React re-renders.
+  const current = useRef(target)
+  const revision = useRef(0)
+  useEffect(() => {
+    let stopped = false
+    let timer: number
+    async function reconnect() {
+      const r = await fetch('/api/devices', { cache: 'no-store' }).catch(() => undefined)
+      const devices: Device[] | undefined = r?.ok ? await r.json().catch(() => undefined) : undefined
+      if (stopped) return
+      if (devices?.some((d) => d.id === pc)) {
+        void start()
+        return
+      }
+      if (r?.status === 401) notify('Session expired. Sign in again.')
+      else if (devices) notify('Sign in with the account that owns this PC.')
+      timer = window.setTimeout(reconnect, 5000)
+    }
+    async function start() {
+      const key = await pairing(pc)
+      if (stopped) return
+      if (!key) {
+        leave('Pair the phone again')
+        return
+      }
+      ref.current = new Client(
+        pc,
+        key,
+        (r: Response) => {
+          if (r.id === 'verify') notify('Pairing code · ' + r.note)
+          if (r.id === 'ready') {
+            setReady(true)
+            notify('')
+          }
+          if (r.workspaces) {
+            const rows = r.workspaces
+            browse((workspace) => {
+              if (!workspace || workspace === 'expired') return workspace
+              const updated = rows.find((x) => x.id === workspace.id)
+              return updated && scope(updated) === scope(workspace) ? workspace : 'expired'
+            })
+            dispatch({ type: 'inventory', rows })
+            choose((choice) => {
+              if (choice?.op !== 'session.create') return choice
+              const { p } = findPane(rows, choice.workspaceId + '/' + choice.paneId)
+              return p && p.generation === choice.generation ? choice : undefined
+            })
+            const { p } = findPane(rows, current.current)
+            if (current.current && (!p || p.generation !== identity.current)) {
+              revision.current++
+              notify('Session changed. Check the conversation before sending.')
+              show(undefined)
+              history(undefined)
+              display('')
+              setContentError('')
+              if (!p) {
+                current.current = undefined
+                pick(undefined)
+              }
+            }
+            identity.current = p?.generation
+            setRows(rows)
+          }
+          if (r.target && r.target === current.current && r.generation === identity.current) {
+            setContentError(r.error ?? '')
+            if (r.page) show(r.page)
+            if (r.output !== undefined) display(r.output)
+          }
+        },
+        (message) => {
+          if (stopped) return
+          revision.current++
+          browse((workspace) => workspace ? 'expired' : undefined)
+          setReady(false)
+          setContentError('')
+          choose(undefined)
+          setRows([])
+          show(undefined)
+          display('')
+          history(undefined)
+          notify(message)
+          if (pendingPair(pc)) return
+          timer = window.setTimeout(reconnect, 5000)
+        },
+      )
+    }
+    void start()
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+      ref.current?.close()
+    }
+  }, [pc])
+  useEffect(() => {
+    if (!ready) return
+    const requestedView = revision.current
+    void ref.current
+      ?.request({ op: 'watch', ...endpoint, text: readLive ? 'live' : 'chat' })
+      .then((r) => {
+        if (r.error && requestedView === revision.current) notify(r.error)
+      })
+  }, [ready, target, readLive, w?.id, p?.id, p?.generation])
+  function navigate(value?: string, output = false) {
+    if (value === target && (live === output || !p?.history)) return
+    const generation = findPane(rows, value).p?.generation
+    if (value !== target) {
+      dispatch({ type: 'navigate', destination: value && draftIdentity(value, generation) })
+    }
+    browse(undefined)
+    choose(undefined)
+    revision.current++
+    show(undefined)
+    history(undefined)
+    display('')
+    notify('')
+    setLive(output)
+    current.current = value
+    identity.current = generation
+    setContentError('')
+    pick(value)
+  }
+  async function act(request: Omit<Request, 'id'>) {
+    const { op } = request
+    if (!ref.current || busy || current.current !== target || identity.current !== endpoint.generation) return
+    const requestedView = revision.current
+    lock(true)
+    notify('')
+    const sending = op === 'prompt.send' ? Symbol() : undefined
+    if (sending) dispatch({ type: 'send', id: sending })
+    const r = await ref.current.request(request)
+    lock(false)
+    if (sending) dispatch({ type: 'result', id: sending, ok: !r.error })
+    if (current.current !== target || identity.current !== endpoint.generation) return
+    if (op === 'thread.get' && requestedView !== revision.current) return
+    if (r.error) {
+      notify(r.error)
+      return
+    }
+    if (r.page) {
+      history({ ...r.page, messages: [...r.page.messages, ...(older?.messages ?? [])] })
+      return
+    }
+    if (r.note) notify(r.note)
+    if (
+      ['session.resume', 'workspace.restore', 'session.create', 'workspace.create', 'pane.close'].includes(op)
+    )
+      navigate()
+  }
+  function newAgent(op: 'session.create' | 'workspace.create', workspaceId: string, paneId: string) {
+    const { p } = findPane(rows, workspaceId + '/' + paneId)
+    if (op === 'session.create' && !p?.generation) return
+    choose({ op, workspaceId, paneId, generation: p?.generation })
+  }
+  if (recent && recent !== 'expired' && ready && ref.current) {
+    return (
+      <RecentSessions
+        client={ref.current}
+        workspace={recent}
+        close={(message) => {
+          browse(undefined)
+          notify(message ?? '')
+        }}
+      />
+    )
+  }
+  const recovered = messages.previous.filter((d) => !d.origin)
+  return (
+    <section>
+      <header>
+        <button
+          disabled={messages.active.status === 'pending'}
+          onClick={() => {
+            if (target) navigate()
+            else if (!messages.previous.length || confirm('Discard previous messages and leave this PC?')) leave('')
+          }}
+        >
+          ‹ {target ? 'Sessions' : 'PCs'}
+        </button>
+        <div className="title">
+          {w && <small>{w.name}</small>}
+          <b>{p?.name ?? 'SwarmTerm'}</b>
+        </div>
+        <small>{ready ? (p?.status ?? 'Online') : 'Connecting'}</small>
+      </header>
+      {creating && (
+        <div className="card">
+          <h2>Choose an agent</h2>
+          {['codex', 'claude-code'].map((agent) => (
+            <button
+              key={agent}
+              disabled={busy}
+              onClick={() => {
+                choose(undefined)
+                void act({ ...creating, agent })
+              }}
+            >
+              {agent === 'codex' ? 'Codex' : 'Claude Code'}
+            </button>
+          ))}
+          <button onClick={() => choose(undefined)}>Cancel</button>
+        </div>
+      )}
+      {notice && (
+        <div role="status">
+          {notice}
+          <button aria-label="Dismiss notice" onClick={() => notify('')}>×</button>
+        </div>
+      )}
+      {recovered.length > 0 && (
+        <div className="previous">
+          {recovered.map((m, i) => (
+            <details key={recovered.length - i}>
+              <summary>
+                {m.status === 'draft' ? 'Previous draft' :
+                  m.status === 'sent' ? 'Sent to previous session' : 'Delivery unconfirmed'}
+              </summary>
+              <textarea aria-label="Previous message" readOnly value={m.text} onFocus={(e) => e.target.select()} />
+              <button
+                onClick={() => dispatch({ type: 'discard', draft: m })}
+              >
+                Discard previous message
+              </button>
+            </details>
+          ))}
+        </div>
+      )}
+      {messages.active.status === 'unknown' && <div role="alert">Send unconfirmed. Check the conversation before retrying.</div>}
+      {!ready || (target && !p) ? (
+        <article>
+          <h2>Connecting to PC · {pc.slice(0, 8)}</h2>
+          {pendingPair(pc) && (
+            <>
+              <p>Confirm pairing on your computer or cancel to use a saved key.</p>
+              <button
+                onClick={() => {
+                  cancelPair(pc)
+                  leave('Pairing cancelled. Connect with a saved key or scan a new code.')
+                }}
+              >
+                Cancel pairing
+              </button>
+            </>
+          )}
+          {draft && (
+            <>
+              <p>Keep this tab open to retain your draft. Return here after signing in.</p>
+              <textarea aria-label="Unsent draft" readOnly value={draft} onFocus={(e) => e.target.select()} />
+            </>
+          )}
+          <button
+            onClick={() => {
+              window.open('/#reauth', '_blank', 'noopener')
+            }}
+          >
+            Sign in again
+          </button>
+        </article>
+      ) : !target || !w || !p ? (
+        <Directory
+          pc={pc}
+          rows={rows}
+          previous={messages.previous}
+          expired={recent === 'expired'}
+          busy={busy}
+          filter={filter}
+          search={search}
+          navigate={navigate}
+          newAgent={newAgent}
+          act={act}
+          browse={(workspace) => {
+            choose(undefined)
+            notify('')
+            browse(workspace)
+          }}
+        />
+      ) : (
+        <Chat
+          key={draftIdentity(target, p.generation) + readLive}
+          pane={p}
+          saved={w.saved}
+          readLive={readLive}
+          setMode={(mode) => navigate(target, mode)}
+          page={page}
+          older={older}
+          output={output}
+          contentError={contentError}
+          draft={draft}
+          edit={(text) => {
+            if (current.current === target && identity.current === p.generation) {
+              dispatch({ type: 'edit', origin: draftIdentity(target, p.generation), text })
+            }
+          }}
+          busy={busy}
+          act={(command) => void act(paneRequest(w.id, p, command))}
+        />
+      )}
+    </section>
+  )
+}
