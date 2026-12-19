@@ -3,6 +3,7 @@ import { useAgentStateStore } from '@/store/agent-state-store'
 import { useSavedWorkspacesStore } from '@/store/saved-workspaces-store'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 import { collectLeaves, findLeaf, type LeafNode } from '@/lib/layout-tree'
+import { samePath } from '@/lib/folder-picker'
 import { savedLeaves } from '@/lib/saved-workspace-restore'
 import { getDetachedPanes } from '@/tauri/terminal-host'
 import { readAgentThread } from '@/tauri/sessions'
@@ -179,10 +180,12 @@ function checkRecent(scope: RecentScope, active: () => boolean) {
   if (catalog !== scope) fail()
 }
 
-// Hosted agents can outlive the renderer. Their saved terminal IDs remain
-// the reattachment keys while the corresponding workspace is still closed.
-async function detachedSessions() {
-  const terminals = new Set((await getDetachedPanes()).map((pane) => pane.terminalId))
+// The saved session can lag a crash. Keep excluding its ID, but also block
+// the host's actual agent/folder across profiles until reattachment. Missing
+// host metadata cannot rule out a conflict and therefore matches any value.
+async function detachedConflicts() {
+  const panes = await getDetachedPanes()
+  const terminals = new Set(panes.map((pane) => pane.terminalId))
   const sessions = new Set<string>()
   if (terminals.size) {
     for (const entry of saved().entries) {
@@ -191,7 +194,12 @@ async function detachedSessions() {
       }
     }
   }
-  return sessions
+  return (sessionId: string, agentId: string, cwd: string) =>
+    sessions.has(sessionId) ||
+    panes.some((pane) =>
+      (!pane.meta?.agentId || pane.meta.agentId === agentId) &&
+      (!pane.cwd?.trim() || !cwd?.trim() || samePath(pane.cwd, cwd)),
+    )
 }
 
 async function listRecent(id: string, workspaceId: string, active: () => boolean): Promise<Response> {
@@ -218,13 +226,13 @@ async function listRecent(id: string, workspaceId: string, active: () => boolean
     checkRecent(scope, active)
     for (const session of sessions.slice(0, 40)) rows.push({ ...session, profile })
   }
-  const detached = await detachedSessions()
+  const conflicts = await detachedConflicts()
   checkRecent(scope, active)
   const recent: NonNullable<Response['recent']> = []
   const seen = new Set<string>()
   for (const { profile, sessionId, title, updatedAtMs } of rows.sort((a, b) => b.updatedAtMs - a.updatedAtMs)) {
     const key = JSON.stringify([profile.agentId, profile.accountId, sessionId])
-    if (!sessionId || scope.excluded.has(sessionId) || detached.has(sessionId) || seen.has(key)) continue
+    if (!sessionId || scope.excluded.has(sessionId) || conflicts(sessionId, profile.agentId, scope.cwd) || seen.has(key)) continue
     seen.add(key)
     const handle = random()
     scope.handles.set(handle, { ...profile, sessionId })
@@ -254,9 +262,9 @@ async function executeRecent(q: Request, active: () => boolean): Promise<Respons
       if (!scope.handles.has(recentId)) fail()
       return { id, page }
     }
-    const detached = await detachedSessions()
+    const conflicts = await detachedConflicts()
     checkRecent(scope, active)
-    if (detached.has(sessionId) || !scope.handles.has(recentId) || app().workspaces.length >= 32) fail()
+    if (conflicts(sessionId, agentId, scope.cwd) || !scope.handles.has(recentId) || app().workspaces.length >= 32) fail()
     scope.handles.delete(recentId)
     app().createWorkspace({
       background: true,
@@ -326,12 +334,12 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     if (!p?.sessionId || !supported(p.agentId)) fail()
     if (op === 'thread.get') return thread(p.agentId, p.sessionId, p.accountId)
     if (op !== 'session.resume' || app().workspaces.length >= 32) fail()
-    const detached = await detachedSessions()
+    const conflicts = await detachedConflicts()
     if (
       !active() ||
       saved().entries.find((entry) => entry.id === w.id) !== w ||
       app().workspaces.length >= 32 ||
-      detached.has(p.sessionId) ||
+      conflicts(p.sessionId, p.agentId, p.cwd) ||
       sessionOpen(p.sessionId)
     ) fail()
     app().createWorkspace({

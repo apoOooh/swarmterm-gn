@@ -71,7 +71,7 @@ vi.mock('@/store/saved-workspaces-store', () => {
     type: 'split',
     children: [
       { type: 'leaf', agentId: 'codex', sessionId: 'first', terminalId: 'host-1' },
-      { type: 'leaf', agentId: 'codex', sessionId: 'second' },
+      { type: 'leaf', agentId: 'codex', sessionId: 'second', cwd: 'private path' },
     ],
   }
   const state = { entries: [{ id: 'saved', updatedAt: 1, layout }], open: mock.open }
@@ -441,4 +441,26 @@ test('missing history in one profile leaves distinct transferred copies availabl
   mock.readRecent.mockResolvedValue(thread)
   for (const row of rows) await execute({ ...list, op: 'thread.get', recentId: row.id }, () => true)
   expect(mock.readRecent.mock.calls.map((args) => args[3])).toEqual(['gamma', 'beta'])
+})
+
+test.each(['host-1', 'no-snapshot'])('host scope overrides missing or stale session metadata: %s', async (terminalId) => {
+  clock += 300000
+  vi.spyOn(Date, 'now').mockImplementation(() => clock)
+  mock.detached.mockResolvedValue([{ terminalId, cwd: 'PRIVATE PATH/', meta: { agentId: 'codex' } }])
+  mock.listRecent.mockResolvedValue([{ ...recent, sessionId: 'second' }])
+  expect((await execute(list, () => true)).recent).toEqual([])
+  const q = { id: 'r', op: 'session.resume' as const, workspaceId: 'saved', paneId: '1-1' }
+  await expect(execute(q, () => true)).rejects.toThrow()
+  expect(mock.create).not.toHaveBeenCalled()
+})
+
+test('detached agent scope is rechecked on resume and does not hide unrelated folders or agents', async () => {
+  mock.detached.mockResolvedValue([
+    { terminalId: 'x', cwd: 'other', meta: { agentId: 'codex' } },
+    { terminalId: 'y', cwd: 'private path', meta: { agentId: 'claude-code' } },
+  ])
+  const q = await listOne()
+  mock.detached.mockResolvedValue([{ terminalId: 'host-1', cwd: 'private path', meta: { agentId: 'codex' } }])
+  await expect(execute({ ...q, op: 'session.resume' }, () => true)).rejects.toThrow()
+  expect(mock.create).not.toHaveBeenCalled()
 })
