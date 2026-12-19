@@ -46,6 +46,8 @@ test(
     let browserSocket, holdInventory, rejectPair = false
     let generation = 'g2'
     const created = []
+    const recentRequests = []
+    let listed = 0
     const actions = []
     const inventory = () => ({
       id: 'inventory',
@@ -117,6 +119,23 @@ test(
             })
             await send({ id: 'content', target: 'w/' + q.paneId, generation: 'old', error: 'Stale content' })
           }
+        } else if (q.op === 'session.list' || q.recentId) {
+          recentRequests.push([q.op, q.workspaceId, q.recentId, q.before])
+          if (q.op === 'session.list') {
+            listed++
+            const item = { id: 'handle-' + listed, name: 'Earlier project', agent: 'codex', updatedAtMs: 42 }
+            return send({ id: q.id, recent: listed === 1 ? [] : [item] })
+          }
+          if (q.recentId === 'handle-2') return send({ id: q.id, error: 'Unavailable or stale target' })
+          if (q.op === 'session.resume') return send({ id: q.id })
+          return send({
+            id: q.id,
+            page: {
+              found: true,
+              older: q.before ? undefined : 'cursor',
+              messages: [{ role: 'assistant', text: q.before ? 'First entry' : 'Last entry', key: q.before || 'tail' }],
+            },
+          })
         } else if (q.op === 'thread.get') {
           if (earlier) {
             return send({
@@ -268,6 +287,49 @@ test(
     await page.getByText('No matching sessions.').waitFor()
     await page.getByText('Clear search').click()
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
+    assert.equal(recentRequests.length, 0)
+    await page.getByText('Remote access', { exact: true }).click()
+    await page.getByLabel('Message codex').fill('Stay with original session')
+    await page.getByText('‹ Sessions').click()
+    await page.getByRole('button', { name: 'Recent sessions' }).click()
+    await page.getByText('No inactive sessions found.').waitFor()
+    await page.getByText('Refresh', { exact: true }).click()
+    await page.getByText('Earlier project', { exact: true }).click()
+    await page.getByText(/Refresh recent sessions/).waitFor()
+    await page.getByText('Refresh', { exact: true }).click()
+    await page.getByText('Earlier project', { exact: true }).click()
+    await page.getByText('Last entry').waitFor()
+    assert.equal(await page.locator('textarea').count(), 0)
+    await page.getByText('Earlier messages').click()
+    await page.getByText('First entry').waitFor()
+    await page.getByText('Last entry').waitFor()
+    const resume = page.getByRole('button', { name: 'Resume on PC' })
+    page.once('dialog', (d) => d.dismiss())
+    await resume.click()
+    assert.equal(recentRequests.length, 6)
+    page.once('dialog', (d) => d.accept())
+    await resume.click()
+    await page.getByText('Session resumed on PC.').waitFor()
+    assert.deepEqual(recentRequests, [
+      ['session.list', 'w', undefined, undefined],
+      ['session.list', 'w', undefined, undefined],
+      ['thread.get', 'w', 'handle-2', undefined],
+      ['session.list', 'w', undefined, undefined],
+      ['thread.get', 'w', 'handle-3', undefined],
+      ['thread.get', 'w', 'handle-3', 'cursor'],
+      ['session.resume', 'w', 'handle-3', undefined],
+    ])
+    await page.getByText('Remote access', { exact: true }).click()
+    assert.equal(await page.getByLabel('Message codex').inputValue(), 'Stay with original session')
+    await page.getByLabel('Message codex').fill('')
+    await page.getByText('‹ Sessions').click()
+    await page.getByRole('button', { name: 'Recent sessions' }).click()
+    await page.getByText('Earlier project', { exact: true }).waitFor()
+    browserSocket.close()
+    await page.getByText(/Connection or workspace changed/).waitFor({ timeout: 15000 })
+    await page.getByText('Remote access', { exact: true }).waitFor()
+    assert.equal(listed, 4)
+    assert.equal(await page.getByText('Earlier project', { exact: true }).count(), 0)
     await page.getByText('Workspace actions').click()
     await page.getByText('New session', { exact: true }).click()
     await page.getByRole('button', { name: 'Codex', exact: true }).click()
