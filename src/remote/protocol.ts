@@ -8,6 +8,20 @@ export const MAX_PANES = 32
 export const WORKSPACE_ACCOUNT = 'workspace'
 export const MAX_PAGE_MESSAGES = 60
 export const MAX_PAGE_CHARS = 128000
+export const MEDIA_CHUNK_BYTES = 192 * 1024
+export const MEDIA_IMAGE_BYTES = 16 * 1024 * 1024
+export const MEDIA_VIDEO_BYTES = 64 * 1024 * 1024
+export const MEDIA_PER_PANE = 12
+export const MEDIA_VERSION = /^\d{1,20}:[1-9]\d{0,7}:[0-9a-f]{64}$/
+
+export type MediaRef = {
+  id: string
+  name: string
+  kind: 'image' | 'video'
+  shownAt: number
+  bytes?: number
+}
+export type MediaChunk = { mime: string; size: number; version: string; data: string }
 
 export type Request = {
   id: string
@@ -20,6 +34,7 @@ export type Request = {
     | 'workspace.restore'
     | 'pane.list'
     | 'pane.read'
+    | 'media.read'
     | 'pane.create'
     | 'pane.close'
     | 'session.list'
@@ -43,6 +58,9 @@ export type Request = {
   /** Opaque launch handle, or WORKSPACE_ACCOUNT on splits. Omission is legacy. */
   account?: string
   before?: string
+  mediaId?: string
+  offset?: number
+  version?: string
 }
 export type LaunchAgent = {
   agent: 'codex' | 'claude-code'
@@ -60,6 +78,7 @@ export type Pane = {
   action?: string
   history: boolean
   question?: string
+  media?: MediaRef[]
 }
 export type Workspace = { id: string; name: string; saved: boolean; panes: Pane[] }
 export type Message = { role: 'assistant' | 'user' | 'tool'; text: string; at?: string; key: string }
@@ -73,6 +92,7 @@ export type Response = {
   created?: { workspaceId: string; paneId: string }
   recent?: Recent[]
   page?: Page
+  chunk?: MediaChunk
   output?: string
   event?: string
   target?: string
