@@ -1,5 +1,6 @@
 import type { Page } from '../../src/remote/protocol'
 import { AgentIcon, agentName } from './agent'
+import { Answer } from './answer'
 import './conversation.css'
 
 export function Messages({ messages, agent }: { messages: Page['messages']; agent: string }) {
@@ -14,7 +15,7 @@ export function Messages({ messages, agent }: { messages: Page['messages']; agen
         <small>
           {m.role === 'user' ? 'You' : <><AgentIcon agent={agent} />{agentName(agent)}</>}
         </small>
-        <div>{m.text}</div>
+        {m.role === 'assistant' ? <Answer text={m.text} /> : <div>{m.text}</div>}
       </div>
     ),
   )
