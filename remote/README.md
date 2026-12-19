@@ -28,6 +28,17 @@ token streaming. A page contains up to 60 messages. The existing thread reader
 caps history at 8 MiB and 1,500 messages. The phone can request earlier pages
 within that window. Activity and live output can appear ahead of saved history.
 
+The phone opens a created pane only after the desktop returns its workspace
+and pane IDs and the matching live pane appears. Older peers can omit launch
+choices, creation IDs or media lists. Check Workspaces before retrying.
+
+Pane updates can include up to 12 opened gallery items per live pane, newest
+first. References carry a basename, type, display time and optional size.
+Selecting a file requests sequential encrypted transfers of up to 192 KiB
+of file data each. Continuations must match the file version. The total
+limit per image is 16 MiB and per video is 64 MiB. The browser assembles
+the file before playback. There is no automatic media download.
+
 ## Source map
 
 See [pairing, controls and recovery](../docs/user-guide.md#remote-control-pilot)

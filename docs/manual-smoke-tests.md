@@ -903,6 +903,22 @@ start it again after every change; remove the key at the end:
   Read older history, switch to live output, submit one prompt, interrupt,
   confirm a supported choice and verify a generic permission prompt stays
   read-only. Check Unicode and long tool results on iOS Safari and Android.
+- Scroll a long list on narrow and wide screens. Check the pinned creation
+  bar and **+** in a workspace and chat. Verify the selected workspace,
+  keyboard access and guidance when no workspace is open.
+- Start both agents with Default, a named account and an inherited setting.
+  Create a named workspace in the source folder. Check desktop focus and
+  that only the confirmed new pane opens on the phone. Dismiss during
+  creation and delay a reply. Check for late navigation and duplicate panes.
+  With an older PC, check manual selection without an account picker.
+- Try a wide table, coloured code, Copy code, an oversized plain reply and
+  an external Markdown image. Verify no image request reaches the host.
+- Use synthetic gallery files in two panes. Verify the in-app count, 12-item
+  limit and exclusion of clipboard and annotation files. Check that bytes
+  load only on selection. Preview an image and a playable video. Try a bad
+  signature, an oversized file, a changed file and an unsupported codec.
+- Cancel mid-transfer, then repeat with a pane switch, disconnect and
+  revocation. Verify loading stops and stale previews never reappear.
 - Enable desktop broadcast, select another workspace, and send from the phone.
   Exactly one agent should receive the prompt. Confirm focus stays on the PC.
   Type locally during delivery, then repeat during a respawn. The delayed
