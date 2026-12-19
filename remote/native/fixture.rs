@@ -55,10 +55,16 @@ fn main() {
         }
     }
     if input.as_slice() == b"\x1b[200~offline ping\x1b[201~\r" {
+        std::fs::write("prompt-verdict.txt", "accepted once").unwrap();
         println!("Native fixture acknowledged");
     } else {
         println!("Unexpected prompt framing");
     }
     io::stdout().flush().unwrap();
+    // Keep an independent verdict even if a duplicate arrives while the
+    // phone has no inventory or output subscription. Never log input.
+    if bytes.next().is_some() {
+        std::fs::write("prompt-verdict.txt", "unexpected input").unwrap();
+    }
     for _ in bytes {}
 }

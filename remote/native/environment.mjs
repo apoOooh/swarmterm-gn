@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer as tcpServer } from 'node:net'
 import { existsSync } from 'node:fs'
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { appendFile, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
@@ -45,9 +45,15 @@ async function seed(home, cwd, id) {
       },
     })),
   ]
-  await writeFile(join(dir, 'rollout-2026-01-01T10-00-00-' + id + '.jsonl'),
+  const file = join(dir, 'rollout-2026-01-01T10-00-00-' + id + '.jsonl')
+  await writeFile(file,
     records.map((r) => JSON.stringify({ timestamp, ...r })).join('\n') + '\n')
   await writeFile(join(cwd, 'remote-fixture.txt'), id)
+  return () => appendFile(file, JSON.stringify({
+    ...records[2],
+    timestamp: '2026-01-01T10:01:00.000Z',
+    payload: { ...records[2].payload, content: [{ type: 'output_text', text: 'Offline history updated' }] },
+  }) + '\n')
 }
 
 async function environment(home, debugPort) {
@@ -200,7 +206,7 @@ export async function run(exe, hosted, step, exercise) {
     const env = await environment(home, debugPort)
     const cwd = join(home, 'workspace')
     const id = randomUUID()
-    await seed(home, cwd, id)
+    const appendTurn = await seed(home, cwd, id)
     await fixture(home)
     const app = join(home, 'bin/swarmterm.exe')
     await copyFile(resolve(exe), app)
@@ -269,7 +275,7 @@ export async function run(exe, hosted, step, exercise) {
     })
     page.setDefaultTimeout(20000)
     mobile.setDefaultTimeout(20000)
-    await exercise({ page, mobile, cwd, id, bin: dirname(app) })
+    await exercise({ page, mobile, cwd, id, bin: dirname(app), appendTurn })
   } finally {
     // The supervisor outlives the app and confirms its whole job is empty.
     // A nonzero exit is inconclusive. Keep every profile and endpoint for recovery.
