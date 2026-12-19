@@ -2,6 +2,30 @@
 
 ## [Unreleased]
 
+## [1.34.0] - 2026-12-19
+
+### Added
+
+- Remote control from one paired phone. The restricted pilot requires a
+  running gateway, an authorized Rudelbruder SSO account and approval of the
+  matching code on the PC before the phone can see any workspaces. Remote
+  control is off by default in Standard. Administrators can block it with
+  `DisableRemoteControl`. Corp always blocks it.
+- On the phone, browse open workspaces, restore saved layouts and preview or
+  resume recent Claude Code and Codex conversations. Start a session or
+  workspace in an open project's folder with an eligible desktop account
+  without changing focus on the PC.
+- Read formatted replies, copy code, send follow-ups while an agent works,
+  confirm a highlighted answer or interrupt the agent. Other agents and
+  shells offer read-only live output.
+- Preview eligible images and videos from a live pane's Media gallery on
+  demand. Inspect screenshots at full size.
+
+### Fixed
+
+- When a pane changes conversations, the desktop now discards pending
+  media scans that could add a previous session's screenshots to the gallery.
+
 ## [1.33.0] - 2026-12-17
 
 ### Added
