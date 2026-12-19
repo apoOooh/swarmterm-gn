@@ -14,6 +14,7 @@ export interface AdminPolicy {
   disableWarRoom: boolean
   disableWorktreeSpawn: boolean
   disableMcp: boolean
+  disableRemoteControl: boolean
   disableCompanion: boolean
   disableModelDownload: boolean
   disableRoutineCommands: boolean
@@ -49,6 +50,7 @@ export const UNMANAGED_POLICY: AdminPolicy = {
   disableWarRoom: false,
   disableWorktreeSpawn: false,
   disableMcp: false,
+  disableRemoteControl: false,
   disableCompanion: false,
   disableModelDownload: false,
   disableRoutineCommands: false,
@@ -72,6 +74,7 @@ const FLAGS = [
   'disableWarRoom',
   'disableWorktreeSpawn',
   'disableMcp',
+  'disableRemoteControl',
   'disableCompanion',
   'disableModelDownload',
   'disableRoutineCommands',
@@ -106,6 +109,7 @@ export const POLICY_DESCRIPTIONS: Record<string, string> = {
   DisableWarRoom: 'The War Room is off',
   DisableWorktreeSpawn: 'Agents cannot spawn worktree workers',
   DisableMcp: 'The Swarmterm MCP server is off',
+  DisableRemoteControl: 'Remote control is blocked',
   DisableCompanion: 'Voice companion install, updates and autostart are blocked',
   DisableModelDownload: 'Speech model downloads are blocked',
   DisableRoutineCommands: 'Command routines are blocked',

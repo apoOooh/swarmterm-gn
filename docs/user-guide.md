@@ -840,3 +840,34 @@ If no other account is free when the threshold is reached, the pane keeps workin
 - Usage comes from Claude Code's status line in Swarmterm panes. Usage outside Swarmterm (claude.ai, other machines, other terminals) is not seen, so an account may be fuller than shown.
 - Codex is not supported yet.
 - An administrator can turn pools off (`DisableAccountPool`); the Corp edition does not offer them. Existing pools are then hidden and no pane rotates; they come back unchanged when the lock is lifted.
+
+## Remote control pilot
+
+Remote control is off by default. It requires a running Rudelbruder gateway,
+an authorized SSO account and the standard Windows edition. It can expose
+private terminal content and control agents with your Windows permissions,
+including while the desktop is locked. Use only a trusted phone.
+
+1. Open Settings → Remote control, enable it and choose Sign in to Rudelbruder.
+   Check the computer registration code against the one in desktop settings.
+2. Select Pair a phone. Scan the QR code on the phone within two minutes and
+   sign in with the same account. Compare the verification codes before you
+   approve on the PC. Close the enrollment page on the PC.
+3. Reopen https://swarmterm.rudelbruder.de on that browser. Select a workspace
+   and pane. Chat shows recorded Claude Code or Codex messages. Live output
+   follows the current terminal screen. Desktop focus stays independent.
+4. Message an idle agent, interrupt a working one or confirm a highlighted
+   single-choice answer after reading it. Shell input, slash commands, agents
+   with a draft, and unsupported permission dialogs require the PC. When unsure
+   about delivery, inspect the pane before sending again.
+5. Use Workspace actions to create a session or another workspace in the same
+   directory, rename, close or restore. Desktop confirmation may still be
+   required. Resume opens a saved conversation in a new workspace.
+6. Revoke the paired phone in desktop settings if it is lost. Disconnect alone
+   is temporary. Turn off remote control to remove the local credentials. To
+   remove the registration too, go to PCs on the website and select Revoke PC.
+
+One phone is paired per PC. Browser storage is specific to the browser profile.
+For a different browser or an isolated home-screen installation, revoke and
+pair again. Remote control stops when SwarmTerm exits, even if a separate
+terminal host survives. See the [pilot notes](../remote/README.md).

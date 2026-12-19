@@ -39,6 +39,7 @@ pub struct AdminPolicy {
     pub disable_war_room: bool,
     pub disable_worktree_spawn: bool,
     pub disable_mcp: bool,
+    pub disable_remote_control: bool,
     pub disable_companion: bool,
     pub disable_model_download: bool,
     pub disable_routine_commands: bool,
@@ -71,6 +72,7 @@ const FLAGS: &[(&str, FlagField)] = &[
     ("DisableWarRoom", |p| &mut p.disable_war_room),
     ("DisableWorktreeSpawn", |p| &mut p.disable_worktree_spawn),
     ("DisableMcp", |p| &mut p.disable_mcp),
+    ("DisableRemoteControl", |p| &mut p.disable_remote_control),
     ("DisableCompanion", |p| &mut p.disable_companion),
     ("DisableModelDownload", |p| &mut p.disable_model_download),
     ("DisableRoutineCommands", |p| {
@@ -146,6 +148,7 @@ impl Edition {
             Edition::Corp => AdminPolicy {
                 disable_bypass_modes: true,
                 disable_war_room_execute: true,
+                disable_remote_control: true,
                 disable_companion: true,
                 disable_model_download: true,
                 // SWA-88 (user decision 2026-11-09): the masked prompt is
@@ -1599,6 +1602,7 @@ mod tests {
             vec![
                 "DisableBypassModes",
                 "DisableWarRoomExecute",
+                "DisableRemoteControl",
                 "DisableCompanion",
                 "DisableModelDownload",
                 "DisablePromptResubmitSend",

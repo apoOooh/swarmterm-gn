@@ -1,0 +1,316 @@
+import { invoke } from '@tauri-apps/api/core'
+import { openUrl } from '@/tauri/opener'
+import { create } from 'zustand'
+import { channel, importSecret, random, valid, type Channel } from './channel'
+import { execute } from './api'
+import { type Request, type Response } from './protocol'
+
+const origin = 'https://swarmterm.rudelbruder.de'
+type Device = { id: string; token: string; secret?: string }
+let device: Device | undefined
+let enrollment: string | undefined
+let enrollmentUntil = 0
+let pairing: { secret: string; expires: number } | undefined
+let socket: WebSocket | undefined
+let retry = 1000
+let epoch = 0
+let peer = 0
+let approve: (() => void) | undefined
+const state = create(() => ({
+  status: 'Loading',
+  enabled: false,
+  paired: false,
+  qr: '',
+  code: '',
+  connected: false,
+  pending: false,
+  verification: '',
+}))
+export const useRemote = state
+const patch = state.setState
+let persisted = Promise.resolve('')
+function save(d?: Device) {
+  const value = d ? JSON.stringify(d) : ''
+  persisted = persisted.catch(() => '').then(() => invoke<string>('remote_secret', { save: value }))
+  return persisted
+}
+export async function startRemote() {
+  try {
+    const raw = await invoke<string>('remote_secret')
+    if (!raw) {
+      patch({ status: 'Off' })
+      return
+    }
+    const d = JSON.parse(raw)
+    if (!valid(d.id) || !valid(d.token) || (d.secret && !valid(d.secret))) throw Error()
+    device = d
+    patch({ enabled: true, paired: !!d.secret })
+    connect()
+  } catch {
+    patch({ status: 'Unavailable or blocked by administrator' })
+  }
+}
+export async function enable() {
+  if (device || state.getState().status !== 'Off') return
+  device = { id: random(), token: random() }
+  enrollment = random()
+  enrollmentUntil = Date.now() + 180000
+  patch({ enabled: true, code: enrollment.slice(0, 8), status: 'Confirm this code in your browser' })
+  connect()
+}
+export function login() {
+  if (enrollment) void openUrl(origin + '/#enroll=' + enrollment)
+}
+function resetPeer() {
+  peer++
+  approve = undefined
+  patch({ connected: false, pending: false, verification: '' })
+}
+export function disconnect() {
+  epoch++
+  resetPeer()
+  socket?.close()
+  socket = undefined
+  if (device) connect()
+}
+export async function disable() {
+  device = undefined
+  pairing = undefined
+  enrollment = undefined
+  disconnect()
+  patch({ status: 'Off', enabled: false, paired: false, qr: '', code: '' })
+  try {
+    await save()
+  } catch {
+    patch({ status: 'Credential removal failed. Revoke this PC on the website.' })
+  }
+}
+export async function revoke() {
+  if (!device) return
+  device = { id: device.id, token: device.token }
+  pairing = undefined
+  patch({ paired: false, qr: '' })
+  disconnect()
+  try {
+    await save(device)
+  } catch {
+    await disable()
+  }
+}
+export function pair() {
+  if (!device || device.secret || enrollment || pairing) return
+  const secret = random()
+  pairing = { secret, expires: Date.now() + 120000 }
+  patch({ qr: origin + '/#pair=' + device.id + '.' + secret })
+  setTimeout(() => {
+    if (pairing?.secret === secret) {
+      pairing = undefined
+      patch({ qr: '' })
+      if (approve) disconnect()
+    }
+  }, 120000)
+}
+export function confirmPhone() {
+  approve?.()
+}
+
+function connect() {
+  if (!device) return
+  const d = device
+  const version = ++epoch
+  const ws = new WebSocket('wss://swarmterm.rudelbruder.de/ws/desktop')
+  socket = ws
+  if (!enrollment) patch({ status: 'Connecting…' })
+  ws.onopen = () => {
+    if (version === epoch) ws.send(JSON.stringify({ id: d.id, token: d.token, enroll: enrollment }))
+  }
+  ws.onclose = () => {
+    if (version !== epoch) return
+    resetPeer()
+    if (enrollment && Date.now() > enrollmentUntil) {
+      void disable()
+      return
+    }
+    if (!enrollment) patch({ status: 'Offline · retrying' })
+    setTimeout(
+      () => {
+        if (version === epoch) connect()
+      },
+      enrollment ? 2000 : retry * (0.8 + Math.random() * 0.4),
+    )
+    retry = Math.min(retry * 2, 60000)
+  }
+  let nonce = '',
+    link: Channel | undefined,
+    authenticated = false
+  let queue = Promise.resolve(),
+    pending = 0
+  const active = (session: number) =>
+    version === epoch && session === peer && socket === ws && ws.readyState === 1
+  let sending = Promise.resolve()
+  const send = async (session: number, message: Response) => {
+    if (!active(session) || !link) return
+    sending = sending.then(async () => {
+      if (!active(session) || !link) return
+      if (ws.bufferedAmount > 1048576) throw Error('Slow client')
+      const frame = await link.seal(message)
+      if (active(session)) ws.send(frame)
+    })
+    return sending
+  }
+  let requests = new Set<string>()
+  let subscription = 0
+  function watch(session: number, q: Request) {
+    const revision = ++subscription
+    const watching = () => active(session) && revision === subscription
+    const cursor = {}
+    let previous = '',
+      previousContent = '',
+      lastThread = 0
+    async function tick() {
+      if (!watching()) return
+      try {
+        const inventory = await execute({ id: 'inventory', op: 'workspace.list' }, watching)
+        const serialized = JSON.stringify(inventory)
+        if (serialized !== previous && watching()) {
+          previous = serialized
+          await send(session, { ...inventory, event: 'workspace.changed' })
+        }
+        const w = inventory.workspaces?.find((x) => x.id === q.workspaceId)
+        const pane = w?.panes.find((x) => x.id === q.paneId)
+        const live = q.text === 'live'
+        if (
+          watching() &&
+          w &&
+          pane &&
+          (live ? !w.saved : pane.history) &&
+          (live || Date.now() - lastThread >= 3000)
+        ) {
+          lastThread = Date.now()
+          const data = await execute(
+            { ...q, id: 'content', op: live ? 'pane.read' : 'thread.get' },
+            watching,
+            cursor,
+          )
+          const content = JSON.stringify(data)
+          if ((data.page || data.output !== undefined) && content !== previousContent && watching()) {
+            previousContent = content
+            await send(session, {
+              ...data,
+              target: w.id + '/' + pane.id,
+              event: live ? 'pane.output.changed' : 'thread.updated',
+            })
+          }
+        }
+      } catch {
+        if (watching()) disconnect()
+        return
+      }
+      if (watching()) setTimeout(() => void tick(), 1000)
+    }
+    void tick()
+  }
+  async function receive(session: number, frame: string) {
+    if (!active(session)) return
+    if (!link) {
+      const secret = d.secret ?? pairing?.secret
+      if (!secret || !valid(frame) || !valid(nonce)) throw Error()
+      const next = await channel(await importSecret(secret), nonce, frame, true)
+      if (active(session)) link = next
+      return
+    }
+    const q = await link.open<Request & { replacement?: string }>(frame)
+    if (!active(session)) return
+    if (!authenticated) {
+      if (q.id !== 'hello' || approve) throw Error()
+      if (!d.secret) {
+        const p = pairing
+        if (!p || p.expires <= Date.now()) throw Error()
+        const replacement = q.replacement
+        if (!valid(replacement)) throw Error()
+        patch({ pending: true, verification: replacement.slice(0, 8) })
+        approve = () => {
+          if (!active(session) || p !== pairing || p.expires <= Date.now()) return
+          approve = undefined
+          pairing = undefined
+          d.secret = replacement
+          patch({ paired: true, qr: '', pending: false })
+          void save(d)
+            .then(() => {
+              if (active(session)) {
+                authenticated = true
+                patch({ connected: true })
+                return send(session, { id: 'paired' })
+              }
+            })
+            .catch(() => disable())
+        }
+        return
+      }
+      authenticated = true
+      patch({ connected: true })
+      return send(session, { id: 'ready' })
+    }
+    if (!q || typeof q.id !== 'string' || q.id.length > 80 || frame.length > 160000) throw Error()
+    if (requests.has(q.id) || requests.size >= 5000) throw Error()
+    requests.add(q.id)
+    if (q.op === 'watch') {
+      watch(session, q)
+      return send(session, { id: q.id })
+    }
+    let response: Response
+    try {
+      response = await execute(q, () => active(session))
+    } catch {
+      response = { id: q.id, error: 'Action unavailable. Refresh and check the pane on your PC.' }
+    }
+    return send(session, response)
+  }
+  ws.onmessage = (e) => {
+    if (version !== epoch) return
+    try {
+      const msg = JSON.parse(e.data)
+      if (msg.kind === 'revoked') {
+        void disable()
+        return
+      }
+      if (msg.kind === 'online') {
+        retry = 1000
+        if (enrollment) {
+          enrollment = undefined
+          void save(d).catch(() => disable())
+        }
+        patch({ status: 'Online', code: '' })
+      } else if (msg.kind === 'left' || msg.kind === 'joined') {
+        resetPeer()
+        link = undefined
+        authenticated = false
+        requests = new Set()
+        if (msg.kind === 'joined') {
+          nonce = random()
+          ws.send(nonce)
+          const session = peer
+          setTimeout(() => {
+            if (active(session) && !authenticated) disconnect()
+          }, 60000)
+        }
+      } else if (msg.kind === 'data') {
+        const session = peer
+        if (++pending > 8) {
+          disconnect()
+          return
+        }
+        queue = queue
+          .then(() => receive(session, msg.value))
+          .catch(() => {
+            if (active(session)) disconnect()
+          })
+          .finally(() => {
+            pending--
+          })
+      }
+    } catch {
+      disconnect()
+    }
+  }
+}

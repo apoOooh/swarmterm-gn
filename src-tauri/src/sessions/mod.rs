@@ -242,7 +242,7 @@ pub(crate) fn is_uuid(s: &str) -> bool {
 }
 
 /// `$CLAUDE_CONFIG_DIR` else `<home>/.claude`, then `projects/`.
-fn claude_projects_root() -> Option<std::path::PathBuf> {
+pub(crate) fn claude_projects_root() -> Option<std::path::PathBuf> {
     let base = std::env::var("CLAUDE_CONFIG_DIR")
         .ok()
         .map(std::path::PathBuf::from)
@@ -264,7 +264,7 @@ fn qwen_projects_root() -> Option<std::path::PathBuf> {
 }
 
 /// `$CODEX_HOME` else `<home>/.codex`, then `sessions/`.
-fn codex_sessions_root() -> Option<std::path::PathBuf> {
+pub(crate) fn codex_sessions_root() -> Option<std::path::PathBuf> {
     let base = std::env::var("CODEX_HOME")
         .ok()
         .map(std::path::PathBuf::from)

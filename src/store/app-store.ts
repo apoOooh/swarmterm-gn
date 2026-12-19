@@ -113,6 +113,8 @@ function focusLeaf(w: Workspace, leafId: string): Workspace {
 /** What the setup wizard collects to build a new workspace. */
 export interface CreateWorkspaceConfig {
   cwd: string
+  /** Remote creation keeps an existing desktop workspace selected. */
+  background?: boolean
   /** Number of terminal panes; must be a value from TERMINAL_COUNTS. */
   terminalCount: number
   /** One agent id per pane, in build order. Short arrays are padded with
@@ -194,7 +196,7 @@ export interface AppActions {
   setDropTarget: (terminalId: string | null) => void
   /** `agentId` is the resolved split agent (lib/agent-pref resolveSplitAgent);
    *  absent or 'terminal' ⇒ a plain shell. */
-  splitPane: (leafId: string, direction: Direction, agentId?: string) => void
+  splitPane: (leafId: string, direction: Direction, agentId?: string, workspaceId?: string) => void
   /** Account/agent handoff (SWA-22): split `leafId` into a new pane running
    *  `agentId` with `accountId` in `cwd`. The source pane is left untouched.
    *  No initialPrompt: the brief is delivered later, after confirmation.
@@ -408,7 +410,7 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
       }
       return {
         workspaces: [...s.workspaces, ws],
-        activeWorkspaceId: ws.id,
+        activeWorkspaceId: config.background && s.activeWorkspaceId ? s.activeWorkspaceId : ws.id,
         nextWorkspaceNumber: s.nextWorkspaceNumber + 1,
         welcomeOpen: false,
         welcomeFocused: false
@@ -496,9 +498,9 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
 
   setDropTarget: (terminalId) => set({ dropTargetTerminalId: terminalId }),
 
-  splitPane: (leafId, direction, agentId) =>
+  splitPane: (leafId, direction, agentId, workspaceId) =>
     set((s) =>
-      mapActive(s, (w) => {
+      mapActive(workspaceId ? { ...s, activeWorkspaceId: workspaceId } : s, (w) => {
         const source = findLeaf(w.layout, leafId)
         if (!source || isDrawered(w, leafId)) return w
         // Plain shells keep agentId absent (the layout-tree convention). The

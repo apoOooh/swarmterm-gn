@@ -28,6 +28,7 @@ Real split terminals, one git worktree per agent, and an app your agents can dri
 ## Features
 
 **Terminals and workspaces**
+- [Remote control pilot](remote/README.md) for paired phones, with session history, agent prompts and live pane text. Requires the Rudelbruder gateway.
 - Workspaces of real split terminal panes (ConPTY), with live titles, activity and agent-state dots, broadcast typing and zoom.
 - Saved workspaces and templates restore layouts, folders and agent sessions; panes keep running in a separate terminal host across app restarts and updates (on by default).
 - Close to tray; everything keeps running until you quit.
@@ -86,8 +87,8 @@ Layouts save automatically under **Saved workspaces**. Closing the window hides 
 
 ## Security and privacy
 
-- **No telemetry, no accounts, no self-update.** The app sends no usage data and never downloads updates for itself.
-- **Network use is listed** in [PRIVACY.md](PRIVACY.md): a local MCP server on `127.0.0.1`, and downloads (buzzkey, speech models) only when you ask for them.
+- **No telemetry or self-update.** Local use needs no Rudelbruder account. The app sends no usage data and never downloads updates for itself.
+- **Network use is listed** in [PRIVACY.md](PRIVACY.md): a local MCP server on `127.0.0.1`, and downloads (buzzkey, speech models) only when you ask for them, plus optional Remote Control.
 - **Secrets stay out of panes:** by default panes do not inherit secret-looking environment variables (Settings → Terminal → Environment).
 - **Launch modes are explicit:** agents start in their confirming mode unless you pick a bypass mode. Bypass modes are confirmed before launch and marked on the pane.
 - **War Room execute** (handing a peer a prompt to run) is off by default, and the local MCP server only accepts each pane's own secret Bearer token.

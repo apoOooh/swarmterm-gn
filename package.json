@@ -28,7 +28,8 @@
     "release:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release-windows.ps1",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "remote:build": "tsc -p remote/web && vite build remote/web"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.1",
@@ -73,6 +74,7 @@
     "clsx": "^2.1.1",
     "codemirror": "^6.0.2",
     "lucide-react": "^1.16.0",
+    "qrcode.react": "^4.2.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-markdown": "^10.1.0",

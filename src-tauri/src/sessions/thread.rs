@@ -23,7 +23,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// How much of the file end is read.
-const TAIL_CAP: u64 = 8 * 1024 * 1024;
+pub(crate) const TAIL_CAP: u64 = 8 * 1024 * 1024;
 /// Per-message text cap; a pasted log must not freeze the dialog.
 const TEXT_CAP: usize = 20_000;
 /// At most this many (newest) messages are returned.

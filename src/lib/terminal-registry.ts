@@ -1881,12 +1881,13 @@ export function promptCellsForTest(id: string, lines = 12): { row: string; cells
 /** The whole visible screen, top to bottom. Unlike `readTerminalText` it
  *  does not stop at the cursor row: a full-screen TUI (Claude Code's menus)
  *  parks the cursor mid-screen, and the rows below it still matter. */
-export function readScreenText(id: string): string {
+export function readScreenText(id: string, followLive = false): string {
   const entry = entries.get(id)
   if (!entry) return ''
   const buffer = entry.term.buffer.active
   const out: string[] = []
-  for (let y = buffer.viewportY; y < buffer.viewportY + entry.term.rows; y++) out.push(buffer.getLine(y)?.translateToString(true) ?? '')
+  const first = followLive ? buffer.baseY : buffer.viewportY
+  for (let y = first; y < first + entry.term.rows; y++) out.push(buffer.getLine(y)?.translateToString(true) ?? '')
   return out.join('\n').replace(/\s+$/, '')
 }
 
@@ -2123,3 +2124,15 @@ useAppearanceStore.subscribe((state, previous) => {
   // Font loading and density can change pane dimensions after the palette update.
   void document.fonts.ready.then(() => refitAttachedTerminals())
 })
+
+// Permit Enter only on an unambiguous hook-confirmed single-select question.
+export function remoteQuestion(id: string): string | undefined {
+  const entry = entries.get(id)
+  const choice = entry?.choice
+  if (!choice || choice.length !== 1 || choice[0].multiSelect) return
+  const rows = choiceScreenRows(entry) ?? []
+  const matches = rows.map(row => /^ {0,2}[❯>]\s*(\d+)\.\s*(.+)$/.exec(row)).filter(Boolean)
+  const match = matches[0]
+  if (matches.length !== 1 || !match || +match[1] < 1 || +match[1] > choice[0].options) return
+  return rows.join('\n').slice(-16000)
+}

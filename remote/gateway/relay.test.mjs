@@ -1,0 +1,80 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { WebSocket } from 'ws'
+import { gateway, random } from './relay.mjs'
+
+test(
+  'enrollment, ownership, encrypted frame forwarding, logout and revocation',
+  { timeout: 10000 },
+  async (t) => {
+    const origin = 'https://swarmterm.rudelbruder.de'
+    const users = {
+      a: { owner: 'first', expires: Date.now() + 60000 },
+      b: { owner: 'second', expires: Date.now() + 60000 },
+    }
+    const api = gateway({ origin, filename: ':memory:', authenticate: (r) => users[r.headers.cookie] })
+    api.listen(0, '127.0.0.1')
+    await once(api, 'listening')
+    const host = '127.0.0.1:' + api.address().port
+    const sockets = []
+    t.after(() => {
+      for (const socket of sockets) socket.terminate()
+      api.close()
+    })
+    function socket(desktop, cookie = 'a', from = desktop ? 'http://tauri.localhost' : origin) {
+      const ws = new WebSocket('ws://' + host + '/ws/' + (desktop ? 'desktop' : 'browser'), {
+        origin: from,
+        headers: { cookie },
+      })
+      sockets.push(ws)
+      return ws
+    }
+    const http = (path, cookie, id) =>
+      fetch('http://' + host + '/api/' + path, {
+        method: id ? 'POST' : 'GET',
+        headers: { origin, cookie, 'Content-Type': 'application/json' },
+        body: id ? JSON.stringify({ id }) : undefined,
+      })
+    const msg = (ws) => once(ws, 'message').then(([data]) => JSON.parse(data))
+    const id = random(),
+      token = random(),
+      enroll = random()
+    const denied = socket(false, 'a', 'https://other.invalid')
+    await once(denied, 'error')
+    const register = socket(true)
+    await once(register, 'open')
+    register.send(JSON.stringify({ id, token, enroll }))
+    assert.equal((await msg(register)).kind, 'pending')
+    assert.equal((await http('enroll', 'a', enroll)).status, 200)
+    assert.equal((await http('enroll', 'a', enroll)).status, 404)
+    assert.deepEqual(await (await http('devices', 'b')).json(), [])
+    assert.equal((await http('revoke', 'b', id)).status, 404)
+    const pc = socket(true)
+    await once(pc, 'open')
+    pc.send(JSON.stringify({ id, token }))
+    assert.equal((await msg(pc)).kind, 'online')
+    const other = socket(false, 'b')
+    await once(other, 'open')
+    other.send(JSON.stringify({ id }))
+    assert.equal((await once(other, 'close'))[0], 4004)
+    const phone = socket(false)
+    await once(phone, 'open')
+    const joined = msg(pc)
+    phone.send(JSON.stringify({ id }))
+    assert.equal((await msg(phone)).kind, 'joined')
+    assert.equal((await joined).kind, 'joined')
+    phone.send('ciphertext')
+    assert.deepEqual(await msg(pc), { kind: 'data', value: 'ciphertext' })
+    pc.send('reply')
+    assert.equal((await msg(phone)).value, 'reply')
+    const closed = once(phone, 'close')
+    assert.equal((await http('logout', 'a', id)).status, 200)
+    await closed
+    users.a.expires = Date.now() + 60000
+    const gone = once(pc, 'close')
+    assert.equal((await http('revoke', 'a', id)).status, 200)
+    await gone
+    assert.deepEqual(await (await http('devices', 'a')).json(), [])
+  },
+)

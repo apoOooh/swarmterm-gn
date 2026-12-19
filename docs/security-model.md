@@ -445,3 +445,18 @@ must never be reached from a preview also check the caller's label.
 Which agents and launch modes you use, which panes join a War Room, which MCP
 servers you add, which folders and commands you open, and reviewing agents'
 changes before use. See [TERMS.md](../TERMS.md).
+
+## Remote control pilot
+
+The standard edition enables remote access only after local enrollment.
+DisableRemoteControl prevents loading the desktop credentials and reading
+remote thread updates. The Corp edition always applies it. Local processes,
+the main WebView, the gateway web deployment and the paired browser are
+trusted. See the [pilot protocol and review checklist](../remote/README.md).
+
+The desktop adapter exposes a finite set of operations. It resolves paths and
+agent accounts locally. Remote input bypasses broadcast, checks the active
+agent process and generation, and uses separately checked writes for paste
+and Enter. An agent may run tools or commands as the local user. Treat phone
+pairing as privileged access to the computer. Existing CLI safeguards still
+matter. A compromised browser, web deployment or PC can defeat these controls.

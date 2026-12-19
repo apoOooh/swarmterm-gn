@@ -2,6 +2,8 @@
 // imported above it could throw before the listeners exist (see boot-guard.ts).
 import './boot-guard'
 import ReactDOM from "react-dom/client";
+import { RemoteIndicator } from "./remote/Panel"
+import { startRemote } from "./remote/desktop"
 import App from "./App";
 import './index.css'
 import { installScrollbarActivity } from './lib/scrollbar-activity'
@@ -55,4 +57,5 @@ if (import.meta.env.DEV) {
   })
 }
 
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(<App />);
+ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(<><App /><RemoteIndicator /></>);
+void startRemote()
