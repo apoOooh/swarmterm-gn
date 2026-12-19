@@ -19,6 +19,12 @@ Remote control is optional and requires a Rudelbruder account.
   until you forget the phone or clear site data. Pairing links contain a secret.
 - The paired browser can receive workspace and pane names, conversation history,
   tool results and live screen text, including sensitive data printed by agents.
+  Account display names and gallery filenames can identify people or projects.
+  The phone receives these labels, media types, display times and available
+  sizes before you open a preview. The viewer requests file contents only
+  when you select an item. Screenshots and videos may contain personal data.
+  Copying code puts it on the phone's clipboard. Chat does not fetch external
+  Markdown images. Following a link connects your browser to that site.
   The gateway relays encrypted application frames without saving transcripts.
   It can observe connection timing, sizes and IP addresses. The web server
   supplies the browser code and must be trusted.

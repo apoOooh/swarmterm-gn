@@ -28,6 +28,18 @@ token streaming. A page contains up to 60 messages. The existing thread reader
 caps history at 8 MiB and 1,500 messages. The phone can request earlier pages
 within that window. Activity and live output can appear ahead of saved history.
 
+The phone opens a created pane only after the desktop returns its workspace
+and pane IDs and the matching live pane appears. Older peers can omit launch
+choices, creation IDs or media lists. Check Workspaces before retrying.
+
+Pane updates can include up to 12 agent-detected gallery items per live pane,
+newest first. Each must be registered with a file version stamp. References
+carry a basename of up to 96 characters, type, display time and size.
+Selecting a file requests sequential encrypted transfers of up to 192 KiB
+of file data each. Continuations must match the file version. The total
+limit per image is 16 MiB and per video is 64 MiB. The browser assembles
+the file before playback. There is no automatic media download.
+
 ## Source map
 
 See [pairing, controls and recovery](../docs/user-guide.md#remote-control-pilot)
@@ -113,6 +125,7 @@ an uncertain send.
 | `workspace.list`, `pane.list`, unscoped `session.list` | Return open and saved inventory. `workspace.get` narrows it to a workspace. `pane.get`, `session.get` and `agent.status` select one pane. |
 | `watch` | Replace the subscription. Supply workspace, pane, generation and `text` of `chat` or `live` for content. `workspace.changed`, `thread.updated` and `pane.output.changed` carry replacement snapshots. |
 | `thread.get`, `pane.read` | Page through a transcript using `before`, or read up to 60,000 characters of live screen text. |
+| `media.read` | Read one chunk using `workspaceId`, `paneId`, `generation`, `mediaId` and byte `offset`. Start at zero without a `version`. Include the returned `version` on each continuation. |
 | `workspace.create`, `workspace.rename`, `workspace.close`, `workspace.restore` | Create in an open workspace's folder, rename, close or restore a saved layout. Remote creation stops at 32 open workspaces. |
 | `pane.create`, `session.create`, `pane.close` | Both create operations split a live workspace, up to 32 panes. Closing uses desktop guards. |
 | `prompt.send`, `agent.answer`, `agent.interrupt` | Send up to 16,000 characters to an idle or working agent, confirm the highlighted answer or interrupt work. Steering a working agent, answering and interrupting require the current action token. Paste and Enter each validate the target and task. |
