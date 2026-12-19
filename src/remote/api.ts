@@ -242,6 +242,9 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     if (!active() || !pane) fail()
     const currentTarget = target(w.id, pane)
     if (currentTarget.generation !== generation) fail()
+    // Idle prompts have no action. A steering prompt belongs to exactly one
+    // working interval, including during the gap between paste and Enter.
+    if (op === 'prompt.send' && q.action !== currentTarget.action) fail()
     if (op === 'agent.answer' || op === 'agent.interrupt') {
       if (!q.action || q.action !== currentTarget.action) fail()
       if (op === 'agent.answer' && (!text || text !== currentTarget.question)) fail()
@@ -294,7 +297,9 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   if (op === 'agent.interrupt') await send('\x03', rev, 'working')
   else if (op === 'agent.answer') await send('\r', rev, 'blocked')
   else if (op === 'prompt.send') {
+    const state = status(tid)
     if (
+      (state !== 'idle' && state !== 'working') ||
       typeof text !== 'string' ||
       !text.trim() ||
       text.length > MAX_PROMPT_LENGTH ||
@@ -304,9 +309,9 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
       fail()
     const body = sanitizePromptText(text).replace(/\r?\n/g, '\r')
     if (!body.trim() || body.trimStart().startsWith('/')) fail()
-    await send('\x1b[200~' + body + '\x1b[201~', rev, 'idle')
+    await send('\x1b[200~' + body + '\x1b[201~', rev, state)
     await new Promise((resolve) => setTimeout(resolve, SUBMIT_DELAY_MS))
-    await send('\r', rev, 'idle')
+    await send('\r', rev, state)
     if (typing().inputRev[tid] === rev && typing().lastKeyAt[tid] === draftStamp)
       typing().clearTyping(tid)
   } else fail()

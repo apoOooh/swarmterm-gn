@@ -16,7 +16,7 @@ const mock = vi.hoisted(() => ({
   account: 'private',
   question: '',
   since: 0,
-  working: false,
+  state: 'idle',
   aliveCheck: vi.fn(),
   // The subscription outlives Vitest's per-test mock call history.
   listeners: new Set<WorkspaceListener>(),
@@ -78,7 +78,7 @@ vi.mock('@/store/app-store', () => ({
 vi.mock('@/store/agent-state-store', () => ({
   useAgentStateStore: {
     getState: () => ({
-      byId: { secret: { state: mock.question ? 'blocked' : mock.working ? 'working' : 'idle', sinceMs: mock.since } },
+      byId: { secret: { state: mock.question ? 'blocked' : mock.state, sinceMs: mock.since } },
     }),
   },
 }))
@@ -144,7 +144,7 @@ beforeEach(async () => {
   mock.account = 'private'
   mock.question = ''
   mock.since = 0
-  mock.working = false
+  mock.state = 'idle'
   mock.aliveCheck.mockReset().mockImplementation(async () => mock.alive)
   mock.generation = 'run1'
   mock.alive = true
@@ -496,8 +496,60 @@ test('uncertain Enter stays consumed after refresh until a new blocked interval'
   expect(mock.write).toHaveBeenCalledTimes(2)
 })
 
+test.each(['codex', 'claude-code'])('steers a working %s without sending an interrupt', async (agent) => {
+  mock.agent = agent
+  mock.state = 'working'
+  const { generation, action } = await currentPane()
+  expect(action).toBeTruthy()
+  await execute({ ...request, generation, action }, connected)
+  expect(mock.write.mock.calls).toEqual([
+    ['secret', 'run1', '\x1b[200~Hi<ESC>[201~\x1b[201~'],
+    ['secret', 'run1', '\r'],
+  ])
+  expect(typing.getState().dirty.secret).toBeFalsy()
+  expect((await currentPane()).action).toBe(action)
+})
+
+test('a prompt must match the observed task before and after the liveness check', async () => {
+  mock.state = 'working'
+  await expect(execute(request, connected)).rejects.toThrow()
+  const steer = { ...request, action: (await currentPane()).action }
+  mock.since++
+  await expect(execute(steer, connected)).rejects.toThrow()
+  steer.action = (await currentPane()).action
+  mock.aliveCheck.mockImplementationOnce(async () => {
+    mock.since++
+    return true
+  })
+  await expect(execute(steer, connected)).rejects.toThrow()
+  mock.state = 'idle'
+  await expect(execute(steer, connected)).rejects.toThrow()
+  expect(mock.aliveCheck).toHaveBeenCalledOnce()
+  expect(mock.write).not.toHaveBeenCalled()
+  expect(typing.getState().dirty.secret).toBeFalsy()
+})
+
+test.each(['blocked', 'unknown'])('refuses free-form input while %s', async (state) => {
+  mock.state = state
+  if (state === 'blocked') mock.question = 'Run checks?'
+  await expect(execute({ ...request, action: (await currentPane()).action }, connected)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+})
+
+test.each(['idle', 'working', 'blocked'])('protects the paste across a new %s interval', async (state) => {
+  mock.state = 'working'
+  const steer = { ...request, action: (await currentPane()).action }
+  mock.write.mockImplementationOnce(() => {
+    mock.state = state
+    mock.since++
+  })
+  await expect(execute(steer, connected)).rejects.toThrow()
+  expect(mock.write.mock.calls).toEqual([['secret', 'run1', '\x1b[200~Hi<ESC>[201~\x1b[201~']])
+  expect(typing.getState().dirty.secret).toBe(true)
+})
+
 test('interrupt is bound to the observed working interval without rotating conversation identity', async () => {
-  mock.working = true
+  mock.state = 'working'
   const q = { ...request, op: 'agent.interrupt' as const, action: (await currentPane()).action }
   mock.since++
   await expect(execute(q, () => true)).rejects.toThrow()
