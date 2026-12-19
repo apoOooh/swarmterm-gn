@@ -75,7 +75,7 @@ import {
 } from '@/lib/terminal-input-client'
 import { AgentStateDetector, type DetectorDeps } from '@/lib/agent-state/detector'
 import { promptBoxDraftText, promptBoxHasDraft, type DraftRow } from '@/lib/prompt-draft'
-import { choiceFreeTextActive, choiceFreeTextFilled, type ChoiceQuestion } from '@/lib/choice-freetext'
+import { choiceFreeTextActive, choiceFreeTextFilled, remoteChoiceScreen, type ChoiceQuestion } from '@/lib/choice-freetext'
 import { nextChoice } from '@/lib/choice-hook'
 import { manifestForAgent } from '@/lib/agent-state/manifests'
 import { acceptsAgentHooks } from '@/lib/agent-state/hook-signal'
@@ -2128,11 +2128,6 @@ useAppearanceStore.subscribe((state, previous) => {
 // Permit Enter only on an unambiguous hook-confirmed single-select question.
 export function remoteQuestion(id: string): string | undefined {
   const entry = entries.get(id)
-  const choice = entry?.choice
-  if (!choice || choice.length !== 1 || choice[0].multiSelect) return
-  const rows = choiceScreenRows(entry) ?? []
-  const matches = rows.map(row => /^ {0,2}[❯>]\s*(\d+)\.\s*(.+)$/.exec(row)).filter(Boolean)
-  const match = matches[0]
-  if (matches.length !== 1 || !match || +match[1] < 1 || +match[1] > choice[0].options) return
-  return rows.join('\n').slice(-16000)
+  if (!entry?.choice) return
+  return remoteChoiceScreen(choiceScreenRows(entry) ?? [], entry.choice)
 }
