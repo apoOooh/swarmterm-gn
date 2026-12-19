@@ -222,8 +222,11 @@ footer p {
   }
 }
 /* Mobile keyboards can shrink just the visual viewport, leaving media queries unchanged. */
+/* Hide navigation in the same layout pass as editor expansion. Doing
+   this on focus first can temporarily stretch the thread and clamp its
+   scroll position, which Firefox reports as a scroll away from Latest. */
 .short-viewport .title small,
-.short-viewport .chat-panel:has(.composer.expanded, .composer textarea:focus) .session-controls {
+.short-viewport .chat-panel:has(.composer.expanded) .session-controls {
   display: none;
 }
 .short-viewport footer {

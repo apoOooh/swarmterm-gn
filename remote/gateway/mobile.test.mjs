@@ -124,6 +124,7 @@ mobile('narrow chat keeps drafts, ignores old history and scrolls to latest', as
     return thread.scrollHeight - thread.scrollTop - thread.clientHeight < 2 &&
       document.querySelector('footer').getBoundingClientRect().bottom <= innerHeight
   })
+  assert.equal(await page.locator('.latest').count(), 0)
   assert.equal(await page.getByText('Stale history').count(), 0)
 
   // A reader who scrolls back must keep their place through a resize and a new page.
