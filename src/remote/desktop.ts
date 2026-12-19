@@ -36,19 +36,22 @@ function save(d?: Device) {
   return persisted
 }
 export async function startRemote() {
+  if (device) return
+  const version = ++epoch
   try {
     const raw = await remoteSecret()
+    if (version !== epoch) return
     if (!raw) {
       patch({ status: 'Off' })
       return
     }
     const d = JSON.parse(raw)
-    if (!valid(d.id) || !valid(d.token) || (d.secret && !valid(d.secret))) throw Error()
+    if (!valid(d.id) || !valid(d.token) || (d.secret !== undefined && !valid(d.secret))) throw Error()
     device = d
     patch({ enabled: true, paired: !!d.secret })
     connect()
   } catch {
-    patch({ status: 'Unavailable or blocked by administrator' })
+    if (version === epoch) patch({ status: 'Unavailable or blocked by administrator' })
   }
 }
 export async function enable() {
@@ -98,18 +101,20 @@ export async function disable() {
 }
 export async function revoke() {
   if (!device) return
-  device = { id: device.id, token: device.token }
+  if (enrollment) return disable()
+  const unpaired = { id: device.id, token: device.token }
+  device = unpaired
   pairing = undefined
   patch({ paired: false, qr: '' })
   restartConnection()
   try {
-    await save(device)
+    await save(unpaired)
   } catch {
-    await disable()
+    if (device === unpaired) await disable()
   }
 }
 export function pair() {
-  if (!device || device.secret || enrollment || pairing || state.getState().paused) return
+  if (!device || state.getState().paired || enrollment || pairing || state.getState().paused) return
   const secret = random()
   pairing = { secret, expires: Date.now() + 120000 }
   patch({ qr: origin + '/#pair=' + device.id + '.' + secret })
@@ -253,17 +258,19 @@ function connect() {
           if (!active(session) || p !== pairing || p.expires <= Date.now()) return
           approve = undefined
           pairing = undefined
-          d.secret = replacement
-          patch({ paired: true, qr: '', pending: false })
-          void save(d)
+          patch({ paired: true, qr: '', pending: false, verification: '' })
+          // A second peer must not authenticate with a key still being saved.
+          void save({ ...d, secret: replacement })
             .then(() => {
+              if (device !== d) return
+              d.secret = replacement
               if (active(session)) {
                 authenticated = true
                 patch({ connected: true })
                 return send(session, { id: 'paired' })
               }
             })
-            .catch(() => disable())
+            .catch(() => device === d ? disable() : undefined)
         }
         return
       }
@@ -298,7 +305,7 @@ function connect() {
         retry = 1000
         if (enrollment) {
           enrollment = undefined
-          void save(d).catch(() => disable())
+          void save(d).catch(() => device === d ? disable() : undefined)
         }
         patch({ status: 'Online', code: '' })
       } else if (msg.kind === 'left' || msg.kind === 'joined') {

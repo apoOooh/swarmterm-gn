@@ -106,6 +106,44 @@ fn remote_credentials_round_trip() {
     assert_eq!(protect(sealed, false).unwrap(), b"test credential");
 }
 
+#[cfg(all(test, windows))]
+#[test]
+fn remote_credentials_persist_replace_and_remove() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("remote-control.bin");
+    let store = |value: Option<&str>| credential(dir.path().to_owned(), value.map(str::to_owned));
+    assert_eq!(store(None).unwrap(), "");
+    for value in ["fixture one", "fixture two"] {
+        store(Some(value)).unwrap();
+        assert_ne!(std::fs::read(&path).unwrap(), value.as_bytes());
+        assert_eq!(store(None).unwrap(), value);
+        assert!(!dir.path().join("remote-control.tmp").exists());
+    }
+    store(Some("")).unwrap();
+    assert!(!path.exists());
+    store(Some("")).unwrap();
+    assert_eq!(store(None).unwrap(), "");
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn remote_credentials_fail_closed_on_io_and_invalid_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("remote-control.bin");
+    let store = |value: Option<&str>| credential(dir.path().to_owned(), value.map(str::to_owned));
+    store(Some("previous")).unwrap();
+    std::fs::create_dir(dir.path().join("remote-control.tmp")).unwrap();
+    assert!(store(Some("replacement")).is_err());
+    assert_eq!(store(None).unwrap(), "previous");
+    std::fs::write(&path, b"invalid").unwrap();
+    assert!(store(None).is_err());
+    std::fs::write(&path, protect(vec![0xff], true).unwrap()).unwrap();
+    assert!(store(None).is_err());
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(store(Some("")).is_err());
+}
+
 use crate::sessions::{
     self,
     thread::{self, Thread},
