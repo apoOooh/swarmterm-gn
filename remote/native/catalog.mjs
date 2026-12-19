@@ -95,7 +95,7 @@ export async function checkCatalog({ page, mobile, catalog, step, until }) {
   // The original shell already launched its agent. Replace its one allowed
   // ID with the second locally generated fixture ID, never a browser value.
   await catalog.allowResume()
-  await respond(mobile, button(mobile, 'Resume on PC'), 'Resume “' + inactive + ' from user” on your PC?')
+  await respond(mobile, button(mobile, 'Resume on PC'), 'Resume \u201c' + inactive + ' from user\u201d on your PC?')
   await card(mobile, original).waitFor()
   await until(() => page.evaluate(async (id) => {
     const { useAppStore } = await import('/src/store/app-store.ts')
