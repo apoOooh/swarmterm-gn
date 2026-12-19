@@ -28,26 +28,18 @@ token streaming. A page contains up to 60 messages. The existing thread reader
 caps history at 8 MiB and 1,500 messages. The phone can request earlier pages
 within that window. Activity and live output can appear ahead of saved history.
 
-## Build and verification
+## Source map
 
-Run in the SwarmTerm checkout on Windows with Node 24, Chromium for Playwright
-and the existing desktop prerequisites.
+See [pairing, controls and recovery](../docs/user-guide.md#remote-control-pilot)
+and [scoped coverage, browser and Windows checks](TESTING.md).
 
-```powershell
-npm ci
-npm ci --prefix remote/gateway
-npm run remote:build
-npm --prefix remote/gateway test
-npm test
-npm run build
-npm run test:rust:no-speech -- --lib
-npm run test:rust:corp
-```
-
-The Chromium test uses an in-memory loopback gateway, a simulated PC and test
-identity. The desktop suite also tests pairing, generation checks, local typing
-and prompt framing. These do not replace testing against real Authentik,
-WebView2, agent CLIs, Safari and Android before widening access.
+| Area | Entry points |
+| --- | --- |
+| Desktop | `src/remote/Panel.tsx` and `desktop.ts` manage pairing, reconnects and subscriptions. `channel.ts` is shared with the phone. |
+| Desktop operations | `src/remote/protocol.ts` defines messages and limits. `api.ts` guards actions, `recent.ts` manages scoped handles and `detached.ts` checks terminal host conflicts. |
+| Native | `src/tauri/remote.ts` wraps IPC. `src-tauri/src/remote.rs` handles credentials and transcript updates. `remote_catalog.rs` verifies inactive sessions. |
+| Phone | `remote/web/main.tsx` and `client.ts` handle sign-in, device selection, keys and transport. `session.tsx` coordinates `directory.tsx`, `recent.tsx`, `chat.tsx` and the in-memory reducer in `drafts.ts`. |
+| Service | `remote/gateway/server.mjs` connects OIDC discovery to `auth.mjs` and the SQLite registry and WebSocket relay in `relay.mjs`. |
 
 ## Restricted rollout
 
@@ -66,7 +58,7 @@ WebView2, agent CLIs, Safari and Android before widening access.
 3. Copy gateway/, deploy/ and the compiled web/dist/ under /opt/swarmterm-remote
    on the VPS. Exclude node_modules, tests and local credentials. From deploy/
    run `docker compose config --quiet`, then `docker compose up -d --build`.
-   Confirm container health and the loopback binding on 127.0.0.1:3080.
+   Confirm container health and the loopback-only binding on port 3080.
 4. Install the included Apache vhost, matching the certificate location. Enable
    proxy, proxy_http, ssl and headers. Verify configuration before graceful
    reload. Test both WebSocket upgrades, cookie attributes, origin checks and
@@ -84,17 +76,44 @@ WebView2, agent CLIs, Safari and Android before widening access.
 
 ## Protocol
 
-Gateway routes are /auth/login, /auth/callback, /api/devices, /api/enroll,
-/api/logout, /api/revoke, /ws/desktop and /ws/browser. Only /health is for
-loopback monitoring. Authenticated mutations require same-origin JSON POST.
+`/auth/login` and `/auth/callback` use OIDC authorization code flow with PKCE,
+state, nonce and ID token signature verification. Failures redirect to
+`/sign-in-failed.html`. The browser lists registrations at `/api/devices`.
+Same-origin JSON POSTs to `/api/enroll`, `/api/logout` and `/api/revoke` register
+a PC, end the current browser session and unregister a PC respectively.
+`/ws/desktop` and `/ws/browser` carry the relay traffic. Keep `/health` on loopback.
 
-The source of truth for application RPC is src/remote/protocol.ts. Every request
-uses a fresh ID. The watch operation takes an optional workspaceId and paneId,
-and text set to chat or live. A new watch replaces the previous selection.
-The desktop pushes workspace.changed, thread.updated and pane.output.changed.
-Each is a replacement snapshot. Message keys reconcile overlapping pages.
-An action response acknowledges local delivery, never actual agent completion.
-On uncertain delivery inspect the conversation before submitting again.
+Use a fresh ID for each encrypted request. The desktop resolves targets from
+its own state. Live pane actions require the current generation. A successful
+send acknowledges delivery to the pane. Check the conversation before retrying
+an uncertain send.
+
+| Operations | Behavior |
+| --- | --- |
+| `workspace.list`, `pane.list`, unscoped `session.list` | Return open and saved inventory. `workspace.get` narrows it to a workspace. `pane.get`, `session.get` and `agent.status` select one pane. |
+| `watch` | Replace the subscription. Supply workspace, pane, generation and `text` of `chat` or `live` for content. `workspace.changed`, `thread.updated` and `pane.output.changed` carry replacement snapshots. |
+| `thread.get`, `pane.read` | Page through a transcript using `before`, or read up to 60,000 characters of live screen text. |
+| `workspace.create`, `workspace.rename`, `workspace.close`, `workspace.restore` | Create in an open workspace's folder, rename, close or restore a saved layout. Remote creation stops at 32 open workspaces. |
+| `pane.create`, `session.create`, `pane.close` | Both create operations split a live workspace, up to 32 panes. Closing uses desktop guards. |
+| `prompt.send`, `agent.answer`, `agent.interrupt` | Send up to 16,000 characters to an idle agent, confirm the highlighted answer or interrupt work. Answers and interrupts require the current action token. |
+| Scoped `session.list`, `thread.get`, `session.resume` | Scan on request, preview or resume using `workspaceId` and the returned opaque `recentId`. A saved conversation uses its saved pane ID instead. Resume starts a background workspace. |
+
+### Inactive sessions
+
+Only an explicit list request with an open workspace ID starts a scan. The PC
+checks its folder and up to four Claude Code or Codex profiles represented by
+its panes. Each profile walk is limited to 8,192 entries, 64 candidates, 64 MiB
+of transcript reads and 20 results. Files over 32 MiB, lines over 1 MiB,
+ambiguous identities and mismatched metadata are excluded. The scan can return
+an empty list for an inaccessible store. Recent previews use this verified
+reader separately from the ordinary pane history window.
+
+The desktop returns up to 40 results, excluding open and potentially detached
+sessions. Scans are spaced at least three seconds apart. A list expires after
+two minutes or 60 read attempts. A new scan, peer change or change to the
+workspace folder or profile set invalidates the old handles. Preview and resume
+revalidate membership. Resume consumes its handle and checks for detached
+conflicts again. Reopen Recent sessions after a disconnect.
 
 ## Security review before production
 

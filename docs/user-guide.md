@@ -843,33 +843,76 @@ If no other account is free when the threshold is reached, the pane keeps workin
 
 ## Remote control pilot
 
-Remote control is off by default. It requires a running Rudelbruder gateway,
-an authorized SSO account and the standard Windows edition. It can expose
-private terminal content and control agents with your Windows permissions,
-including while the desktop is locked. Use only a trusted phone.
+Remote control is off by default. You need the standard Windows edition,
+a running gateway and an authorized Rudelbruder account. Use a trusted phone.
+**The phone can read private terminal output and direct agents with your
+Windows permissions, even while the PC is locked or SwarmTerm is in the tray.**
 
-1. Open Settings → Remote control, enable it and choose Sign in to Rudelbruder.
-   Check the computer registration code against the one in desktop settings.
-2. Select Pair a phone. Scan the QR code on the phone within two minutes and
-   sign in with the same account. Compare the verification codes before you
-   approve on the PC. Close the enrollment page on the PC.
-3. Reopen https://swarmterm.rudelbruder.de on that browser. Select a workspace
-   and pane. Chat shows recorded Claude Code or Codex messages. Live output
-   follows the current terminal screen. Desktop focus stays independent.
-4. Message an idle agent, interrupt a working one or confirm a highlighted
-   single-choice answer after reading it. Shell input, slash commands, agents
-   with a draft, and unsupported permission dialogs require the PC. When unsure
-   about delivery, inspect the pane before sending again.
-5. Use Workspace actions to create a session or another workspace in the same
-   directory, rename, close or restore. Desktop confirmation may still be
-   required. Resume opens a saved conversation in a new workspace.
-6. Revoke the paired phone in desktop settings if it is lost. Disconnect
-   pauses access until you choose Resume remote control on the PC or restart
-   SwarmTerm. It keeps the pairing. Network interruptions retry automatically.
-   Turn off remote control to remove the local credentials. To
-   remove the registration too, go to PCs on the website and select Revoke PC.
+### Register the PC and pair one phone
 
-One phone is paired per PC. Browser storage is specific to the browser profile.
-For a different browser or an isolated home-screen installation, revoke and
-pair again. Remote control stops when SwarmTerm exits, even if a separate
-terminal host survives. See the [pilot notes](../remote/README.md).
+1. On the PC, open **Settings → Remote control → Enable remote control**.
+   Choose **Sign in to Rudelbruder**. Sign in, compare the registration code
+   with Settings and choose **Register this PC** only if it matches.
+2. Close the registration page. Choose **Pair a phone** on the PC. Scan the
+   private QR code within two minutes and sign in on the phone with the same
+   account. Compare the second code on both screens. Choose **Approve matching
+   code** on the PC or **Reject** if anything differs.
+3. Return to [SwarmTerm Remote](https://swarmterm.rudelbruder.de) in the same
+   phone browser profile. Choose **Connect** for the online PC when prompted.
+   Only one browser connection can use a PC at a time.
+
+### Find a conversation
+
+In **Sessions**, search the listed workspaces and panes. Opening a pane on
+the phone leaves the PC's selection alone.
+
+- **Open pane** — **Chat** shows recorded Claude Code or Codex messages when
+  available. **Earlier messages** reads further back within the retained
+  window. **Live output** shows recent terminal text and can update before
+  Chat. Other agents and shells have no remote typing controls.
+- **Saved workspace** — preview a recorded chat and choose **Resume** to open
+  it in a new workspace. To reopen the layout instead, use **Workspace actions
+  → Restore workspace**. Saved panes have no live output until reopened.
+- **Recent sessions** — tap this under an open workspace to scan for inactive
+  Claude Code and Codex conversations in its folder, using profiles represented
+  there. Select a result for a read-only preview. Choose **Resume on PC** and
+  confirm, then look for the new workspace in Sessions. The scan lists up to
+  40 results across four profiles. Large, unverifiable or already running
+  sessions may be absent. Use **Refresh** after two minutes or a workspace
+  change. After reconnecting, check open panes before trying to resume again.
+
+Send up to 16,000 characters to an idle agent, interrupt a working one or read
+a supported single-choice question and confirm the highlighted answer. Use
+the PC for other choices, permission dialogs, slash commands, shell input or
+an existing desktop draft. **Workspace actions** also offers **New session**,
+**New workspace here**, **Rename** and **Close**. Closing a pane or workspace
+may need confirmation on the PC.
+
+### Reconnect and recover drafts
+
+Keep SwarmTerm running. A surviving terminal host alone cannot serve the phone.
+Network interruptions retry automatically. Browser sign-in lasts at most
+15 minutes. Choose **Sign in again** in the disconnected view, finish in the
+new tab and return to the original tab. If blocked, use **Open sign-in in a
+new tab**.
+
+Drafts stay in memory while switching panes on one PC. Reopen the same pane
+to continue. If the pane closes or restarts, copy or discard the previous
+message. Copy important drafts before reloading, leaving the PC view or
+pairing again. **Send unconfirmed** means you should check Chat and Live
+output before retrying. Delivery to a pane does not confirm agent completion.
+
+### Pause, revoke or change phones
+
+- **Disconnect** on the PC pauses access until **Resume remote control** or
+  an app restart. Pairing survives.
+- **Revoke phone** on the PC removes the pairing. Use it for a lost phone,
+  a new browser profile or an isolated home-screen installation. If browser
+  key storage fails, enable site storage, revoke the phone and pair again
+  with a fresh QR code. **Forget phone** only clears that browser's key.
+- **Turn off and forget credentials** removes local PC credentials. To remove
+  the registration, choose **PCs → Revoke PC** on the website. Do this if
+  credential removal fails or the PC is unavailable. Signing out alone leaves
+  the pairing in place.
+
+See the [gateway and protocol guide](../remote/README.md).
