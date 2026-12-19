@@ -10,6 +10,7 @@ const mock = vi.hoisted(() => ({
   account: 'private',
   question: '',
   since: 0,
+  working: false,
   aliveCheck: vi.fn(),
   subscribe: vi.fn(),
   read: vi.fn(),
@@ -39,7 +40,7 @@ vi.mock('@/store/app-store', () => ({
 vi.mock('@/store/agent-state-store', () => ({
   useAgentStateStore: {
     getState: () => ({
-      byId: { secret: { state: mock.question ? 'blocked' : 'idle', sinceMs: mock.since } },
+      byId: { secret: { state: mock.question ? 'blocked' : mock.working ? 'working' : 'idle', sinceMs: mock.since } },
     }),
   },
 }))
@@ -79,15 +80,19 @@ const request = {
   generation: 'run1',
   text: 'Hi\x1b[201~',
 }
-async function generation() {
+async function currentPane() {
   const data = await execute({ id: 'list', op: 'workspace.list' }, () => true)
-  return data.workspaces![0].panes[0].generation!
+  return data.workspaces![0].panes[0]
+}
+async function generation() {
+  return (await currentPane()).generation!
 }
 beforeEach(async () => {
   mock.agent = 'codex'
   mock.account = 'private'
   mock.question = ''
   mock.since = 0
+  mock.working = false
   mock.aliveCheck.mockReset().mockImplementation(async () => mock.alive)
   mock.generation = 'run1'
   mock.alive = true
@@ -197,10 +202,10 @@ test('drops transcript read across a same-spawn account change', async () => {
 })
 test('answer requires the original blocked interval and unchanged selection after liveness check', async () => {
   mock.question = 'Option A'
-  const q = { ...request, op: 'agent.answer' as const, generation: await generation(), text: mock.question }
+  const q = { ...request, op: 'agent.answer' as const, action: (await currentPane()).action, text: mock.question }
   mock.since++
   await expect(execute(q, () => true)).rejects.toThrow()
-  q.generation = await generation()
+  q.action = (await currentPane()).action
   mock.aliveCheck.mockImplementationOnce(async () => {
     mock.question = 'Option B'
     return true
@@ -218,8 +223,43 @@ test('switching away and back between polls invalidates the first handle', async
 
 test('one question handle cannot confirm twice before a redraw', async () => {
   mock.question = 'Option A'
-  const q = { ...request, op: 'agent.answer' as const, generation: await generation(), text: mock.question }
+  const q = { ...request, op: 'agent.answer' as const, action: (await currentPane()).action, text: mock.question }
   await execute(q, () => true)
   await expect(execute(q, () => true)).rejects.toThrow()
   expect(mock.write).toHaveBeenCalledTimes(1)
+})
+
+test('uncertain Enter stays consumed after refresh until a new blocked interval', async () => {
+  mock.question = 'Option A'
+  const q = { ...request, op: 'agent.answer' as const, action: (await currentPane()).action, text: mock.question }
+  mock.write.mockRejectedValueOnce(Error('timeout'))
+  await expect(execute(q, () => true)).rejects.toThrow()
+  const refreshed = await currentPane()
+  expect(refreshed.question).toBeUndefined()
+  expect(refreshed.action).toBeUndefined()
+  await expect(execute({ ...q, action: refreshed.action }, () => true)).rejects.toThrow()
+  expect(mock.write).toHaveBeenCalledTimes(1)
+  mock.since++
+  const next = await currentPane()
+  expect(next.question).toBe(mock.question)
+  await execute({ ...q, action: next.action }, () => true)
+  expect(mock.write).toHaveBeenCalledTimes(2)
+})
+
+test('interrupt is bound to the observed working interval without rotating conversation identity', async () => {
+  mock.working = true
+  const q = { ...request, op: 'agent.interrupt' as const, action: (await currentPane()).action }
+  mock.since++
+  await expect(execute(q, () => true)).rejects.toThrow()
+  q.action = (await currentPane()).action
+  mock.aliveCheck.mockImplementationOnce(async () => {
+    mock.since++
+    return true
+  })
+  await expect(execute(q, () => true)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+  const next = await currentPane()
+  expect(next.generation).toBe(request.generation)
+  await execute({ ...q, action: next.action }, () => true)
+  expect(mock.write).toHaveBeenCalledWith('secret', 'run1', '\x03')
 })

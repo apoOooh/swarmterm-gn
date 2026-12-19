@@ -35,42 +35,60 @@ function label(
 }
 // A PTY can switch conversations without respawning. Keep the identity tuple
 // local and issue a new opaque handle whenever the observed target changes.
-const targets = new Map<string, { layout: string; identity: string; generation: string }>()
+type Target = {
+  layout: string
+  identity: string
+  generation: string
+  action?: { key: string; token: string }
+}
+const targets = new Map<string, Target>()
+const answered = new Map<string, { since: number; question: string }>()
 function layoutIdentity(workspace: string, pane: LeafNode) {
   return JSON.stringify([workspace, pane.id, pane.agentId, pane.accountId, pane.sessionId ?? pane.resumeSessionId])
 }
 
 // Invalidate even a switch away and back between two inventory polls.
 useAppStore.subscribe((next, prev) => {
-  if (!targets.size || next.workspaces === prev.workspaces) return
+  if ((!targets.size && !answered.size) || next.workspaces === prev.workspaces) return
   const remaining = new Set(targets.keys())
+  const removed = new Set(answered.keys())
   for (const w of next.workspaces) {
     for (const pane of collectLeaves(w.layout)) {
+      removed.delete(pane.terminalId)
       const entry = targets.get(pane.terminalId)
       if (entry && entry.layout === layoutIdentity(w.id, pane)) remaining.delete(pane.terminalId)
     }
   }
   for (const tid of remaining) targets.delete(tid)
+  for (const tid of removed) answered.delete(tid)
 })
 
 function target(workspace: string, pane: LeafNode) {
   const tid = pane.terminalId
   const state = useAgentStateStore.getState().byId[tid]
-  const question = state?.state === 'blocked' ? remoteQuestion(tid) : undefined
+  let question = state?.state === 'blocked' ? remoteQuestion(tid) : undefined
+  // Keep the reservation through a stalled redraw, a temporarily blank screen,
+  // or an uncertain IPC result. A new handle alone cannot authorize a retry.
+  const consumed = answered.get(tid)
+  if (consumed) {
+    if (state?.state !== 'blocked' || state.sinceMs !== consumed.since || (question && question !== consumed.question))
+      answered.delete(tid)
+    else question = undefined
+  }
   const layout = layoutIdentity(workspace, pane)
-  const identity = JSON.stringify([
-    getTerminalSpawnId(tid),
-    getTerminalAgentId(tid),
-    question,
-    question ? typing().inputRev[tid] : undefined,
-    question ? state?.sinceMs : undefined,
-  ])
+  const identity = JSON.stringify([getTerminalSpawnId(tid), getTerminalAgentId(tid)])
   let entry = targets.get(tid)
   if (entry?.identity !== identity || entry.layout !== layout) {
     entry = { layout, identity, generation: random() }
     targets.set(tid, entry)
   }
-  return { generation: entry.generation, question }
+  // A task can end and another start during a single watch polling interval.
+  // Rotate just the action token so this conversation's scrollback stays valid.
+  if (state && (question || state.state === 'working')) {
+    const key = JSON.stringify([state.state, state.sinceMs, question, question ? typing().inputRev[tid] : undefined])
+    if (entry.action?.key !== key) entry.action = { key, token: random() }
+  } else delete entry.action
+  return { generation: entry.generation, question, action: entry.action?.token }
 }
 
 function inventory(): Workspace[] {
@@ -189,7 +207,13 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   function guard() {
     const current = app().workspaces.find((s) => s.id === w.id)
     const pane = current && findLeaf(current.layout, leaf.id)
-    if (!active() || !pane || target(w.id, pane).generation !== generation) fail()
+    if (!active() || !pane) fail()
+    const currentTarget = target(w.id, pane)
+    if (currentTarget.generation !== generation) fail()
+    if (op === 'agent.answer' || op === 'agent.interrupt') {
+      if (!q.action || q.action !== currentTarget.action) fail()
+      if (op === 'agent.answer' && (!text || text !== currentTarget.question)) fail()
+    }
   }
   guard()
   if (op === 'thread.get') {
@@ -220,9 +244,9 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     if (status(tid) !== state || typing().inputRev[tid] !== expected || getTerminalDraftInfo(tid)?.composing)
       fail()
     if (op === 'agent.answer') {
-      if (!text || remoteQuestion(tid) !== text) fail()
-      // Consume this confirmation even if the terminal has not redrawn yet.
-      targets.delete(tid)
+      const blocked = useAgentStateStore.getState().byId[tid]
+      if (!text || blocked?.state !== 'blocked') fail()
+      answered.set(tid, { since: blocked.sinceMs, question: text })
     }
     if (op === 'prompt.send') {
       if (!getTerminalDraftInfo(tid)?.bracketed) fail()
