@@ -15,7 +15,6 @@ let socket: WebSocket | undefined
 let retry = 1000
 let epoch = 0
 let peer = 0
-let approving: Device | undefined
 let approve: (() => void) | undefined
 const state = create(() => ({
   status: 'Loading',
@@ -25,6 +24,7 @@ const state = create(() => ({
   qr: '',
   code: '',
   connected: false,
+  savingPair: false,
   pending: false,
   verification: '',
 }))
@@ -94,7 +94,7 @@ export async function disable() {
   pairing = undefined
   enrollment = undefined
   restartConnection()
-  patch({ status: 'Off', enabled: false, paused: false, paired: false, qr: '', code: '' })
+  patch({ status: 'Off', enabled: false, paused: false, paired: false, savingPair: false, qr: '', code: '' })
   try {
     await save()
   } catch {
@@ -107,7 +107,7 @@ export async function revoke() {
   const unpaired = { id: device.id, token: device.token }
   device = unpaired
   pairing = undefined
-  patch({ paired: false, qr: '' })
+  patch({ paired: false, savingPair: false, qr: '' })
   restartConnection()
   try {
     await save(unpaired)
@@ -116,7 +116,7 @@ export async function revoke() {
   }
 }
 export function pair() {
-  if (!device || device === approving || device.secret || enrollment || pairing || state.getState().paused) return
+  if (!device || state.getState().savingPair || device.secret || enrollment || pairing || state.getState().paused) return
   const secret = random()
   pairing = { secret, expires: Date.now() + 120000 }
   patch({ qr: origin + '/#pair=' + device.id + '.' + secret })
@@ -260,8 +260,7 @@ function connect() {
           if (!active(session) || p !== pairing || p.expires <= Date.now()) return
           approve = undefined
           pairing = undefined
-          approving = d
-          patch({ qr: '', pending: false, verification: '' })
+          patch({ savingPair: true, qr: '', pending: false, verification: '' })
           // The phone stores the replacement only after receiving "paired".
           // Keep the key private to this attempt until its reply is sent.
           void save({ ...d, secret: replacement })
@@ -279,7 +278,7 @@ function connect() {
             })
             .catch(() => device === d ? disable() : undefined)
             .finally(() => {
-              if (approving === d) approving = undefined
+              if (device === d) patch({ savingPair: false })
             })
         }
         return

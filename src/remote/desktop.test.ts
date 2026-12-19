@@ -278,7 +278,7 @@ test.each(['revoke', 'disable', 'revoked'])('approval write is serialized before
       await vi.waitFor(() => expect(native.before).toHaveBeenCalledTimes(1))
       const done = action === 'revoked' ? ws.message('revoked') : action === 'disable' ? disable() : revoke()
       expect(ws.readyState).toBe(3)
-      expect(useRemote.getState()).toMatchObject({ connected: false, paired: false, pending: false })
+      expect(useRemote.getState()).toMatchObject({ connected: false, paired: false, pending: false, savingPair: false })
       expect(native.before).toHaveBeenCalledTimes(1)
       release()
       await done
@@ -304,7 +304,7 @@ test('a new peer cannot authenticate with an approval still waiting for storage'
     try {
       confirmPhone()
       await vi.waitFor(() => expect(native.before).toHaveBeenCalledTimes(1))
-      expect(useRemote.getState().paired).toBe(false)
+      expect(useRemote.getState()).toMatchObject({ paired: false, savingPair: true })
       pair()
       expect(useRemote.getState().qr).toBe('')
       ws.message('left')
@@ -319,7 +319,7 @@ test('a new peer cannot authenticate with an approval still waiting for storage'
       expect(native.before).toHaveBeenCalledTimes(2)
       expect(native.save).toBe(unpaired)
     })
-    expect(useRemote.getState()).toMatchObject({ enabled: true, paired: false, connected: false })
+    expect(useRemote.getState()).toMatchObject({ enabled: true, paired: false, connected: false, savingPair: false })
     pair()
     expect(useRemote.getState().qr).toBeTruthy()
   } finally {
