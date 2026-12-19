@@ -6,7 +6,7 @@ in the user interface, so neither the user nor an agent running in a pane can wo
 Locked controls are greyed out and marked "Managed by your administrator". Settings lists the active policies at the top.
 
 The policy applies to both editions. **Swarmterm GN Corp** additionally has `DisableBypassModes`,
-`DisableWarRoomExecute`, `DisableCompanion`, `DisableModelDownload` and `EnvPolicy=default` compiled in: the registry
+`DisableWarRoomExecute`, `DisableRemoteControl`, `DisableCompanion`, `DisableModelDownload` and `EnvPolicy=default` compiled in: the registry
 can add locks on top but never lift those. See [Editions](editions.md).
 
 ## Where Swarmterm reads it
@@ -40,6 +40,7 @@ can add locks on top but never lift those. See [Editions](editions.md).
 | `DisableWarRoom` | DWORD | Turns the War Room off: panes cannot be added to a room, the user's War Room messages are refused, and every `war_room.*` MCP tool (`list_peers`, `send`, `read_inbox`, `read_peer`, `wait_peer`) is refused. The War Room tab shows "Managed by your administrator". Implies `DisableWarRoomExecute`. | `mcp/server.rs` (`war_room_caller`), `commands.rs` (`war_room_join`, `war_room_moderator_send`) |
 | `DisableWorktreeSpawn` | DWORD | The `worktree.spawn` MCP tool is refused. | `mcp/tools/worktree.rs` |
 | `DisableMcp` | DWORD | The local MCP server is not started, and Swarmterm removes its own entries from the agents' MCP configuration at start (entries it does not recognise as its own are never touched). The Settings → MCP switches stay off. The `/hook` and `/status` routes live on the same local server, so they go too: Claude Code hook events (agent state from hooks) and the status line's `mcp`/`ctx` reports stop, and panes fall back to reading the screen. | `lib.rs`, `mcp/toggle.rs` |
+| `DisableRemoteControl` | DWORD | Blocks remote control on restart. Corp always enforces this lock. | `remote.rs` |
 | `DisableCompanion` | DWORD | No install or update of the buzzkey voice companion, no update checks, and its Windows autostart cannot be turned on (turning it off still works). An installed buzzkey can still be started and quit. | `voice/companion/mod.rs` |
 | `DisableModelDownload` | DWORD | No speech-model downloads for built-in dictation. Already downloaded models stay usable. | `voice/mod.rs` (`voice_model_download`) |
 | `DisableRoutineCommands` | DWORD | Routines of kind "Shell command" are refused. Agent routines are not affected. | `commands.rs` (`run_routine_command`) |

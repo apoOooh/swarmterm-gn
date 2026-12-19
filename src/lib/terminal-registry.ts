@@ -51,7 +51,7 @@ import {
 } from '@/tauri/links'
 import { ActivityTracker } from '@/lib/activity-tracker'
 import { utf8Length } from '@/lib/output-ack'
-import { forgetMediaOutput, noteMediaOutput, showClickedMedia } from '@/lib/media-passive'
+import { forgetMediaOutput, noteMediaOutput, noteMediaStatus, showClickedMedia } from '@/lib/media-passive'
 import { writeReplayHistory } from '@/lib/replay-history'
 import { useTerminalActivityStore } from '@/store/terminal-activity-store'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
@@ -75,7 +75,7 @@ import {
 } from '@/lib/terminal-input-client'
 import { AgentStateDetector, type DetectorDeps } from '@/lib/agent-state/detector'
 import { promptBoxDraftText, promptBoxHasDraft, type DraftRow } from '@/lib/prompt-draft'
-import { choiceFreeTextActive, choiceFreeTextFilled, type ChoiceQuestion } from '@/lib/choice-freetext'
+import { choiceFreeTextActive, choiceFreeTextFilled, remoteChoiceScreen, type ChoiceQuestion } from '@/lib/choice-freetext'
 import { nextChoice } from '@/lib/choice-hook'
 import { manifestForAgent } from '@/lib/agent-state/manifests'
 import { acceptsAgentHooks } from '@/lib/agent-state/hook-signal'
@@ -1283,6 +1283,7 @@ function getOrCreate(id: string): Entry {
   session.subscribe(() => {
     const status = session.getStatus()
     const kind = status.kind
+    noteMediaStatus(id, kind)
     const entry = entries.get(id)
     // Notification center: a pane dying while the user looks elsewhere is a
     // fact worth listing. Transition only — status repaints must not re-add.
@@ -1881,12 +1882,13 @@ export function promptCellsForTest(id: string, lines = 12): { row: string; cells
 /** The whole visible screen, top to bottom. Unlike `readTerminalText` it
  *  does not stop at the cursor row: a full-screen TUI (Claude Code's menus)
  *  parks the cursor mid-screen, and the rows below it still matter. */
-export function readScreenText(id: string): string {
+export function readScreenText(id: string, followLive = false): string {
   const entry = entries.get(id)
   if (!entry) return ''
   const buffer = entry.term.buffer.active
   const out: string[] = []
-  for (let y = buffer.viewportY; y < buffer.viewportY + entry.term.rows; y++) out.push(buffer.getLine(y)?.translateToString(true) ?? '')
+  const first = followLive ? buffer.baseY : buffer.viewportY
+  for (let y = first; y < first + entry.term.rows; y++) out.push(buffer.getLine(y)?.translateToString(true) ?? '')
   return out.join('\n').replace(/\s+$/, '')
 }
 
@@ -2123,3 +2125,10 @@ useAppearanceStore.subscribe((state, previous) => {
   // Font loading and density can change pane dimensions after the palette update.
   void document.fonts.ready.then(() => refitAttachedTerminals())
 })
+
+// Permit Enter only on an unambiguous hook-confirmed single-select question.
+export function remoteQuestion(id: string): string | undefined {
+  const entry = entries.get(id)
+  if (!entry?.choice) return
+  return remoteChoiceScreen(choiceScreenRows(entry) ?? [], entry.choice)
+}

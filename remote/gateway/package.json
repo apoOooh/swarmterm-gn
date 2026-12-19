@@ -1,0 +1,16 @@
+{
+  "name": "swarmterm-remote-gateway",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test",
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.3",
+    "openid-client": "^6.8.1"
+  }
+}

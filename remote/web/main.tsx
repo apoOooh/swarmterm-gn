@@ -1,0 +1,307 @@
+import './style.css'
+import { createRoot } from 'react-dom/client'
+import { useEffect, useRef, useState } from 'react'
+import { ArrowRight, LogOut, Monitor, MonitorSmartphone, SquareTerminal } from 'lucide-react'
+import { post, pairing, forget, pendingPair, storageAdvice, type Device } from './client'
+import {
+  beginPairing, clearInvitation, discardCredentials, invalidLink, openInvitation,
+  setupInProgress, setupStopped, takeRegistration, type Invitation,
+} from './invitation'
+import { Session } from './session'
+import { valid } from '../../src/remote/channel'
+
+// Some mobile browsers resize only the visual viewport for the keyboard.
+const viewport = window.visualViewport
+function updateViewport() {
+  if (viewport && viewport.scale !== 1) return
+  const height = viewport?.height ?? window.innerHeight
+  document.documentElement.style.setProperty('--height', height + 'px')
+  document.documentElement.classList.toggle('short-viewport', height <= 380)
+}
+const resizeTarget = viewport ?? window
+resizeTarget.addEventListener('resize', updateViewport)
+updateViewport()
+
+const signIn = () => location.assign('/auth/login')
+const reload = () => location.reload()
+
+function Home({ invitation, problem }: { invitation?: Invitation; problem?: string }) {
+  const [devices, set] = useState<Device[]>([])
+  const [error, warn] = useState(problem ?? '')
+  const [pc, select] = useState('')
+  const [invite, setInvite] = useState(invitation)
+  const [loaded, show] = useState(false)
+  const [posting, lock] = useState<'register' | 'logout'>()
+  const auto = useRef(!problem)
+  const revision = useRef(0)
+
+  function cancel(message: string, cleanup = clearInvitation) {
+    // Invalidate in-flight registration, key lookups and polls before removing the credentials.
+    revision.current++
+    auto.current = false
+    select('')
+    setInvite(undefined)
+    lock(undefined)
+    try {
+      cleanup()
+      warn(message)
+    } catch {
+      warn(storageAdvice)
+    }
+  }
+
+  async function signOut() {
+    cancel('')
+    lock('logout')
+    try {
+      await post('logout')
+      location.assign('/signed-out.html')
+    } catch {
+      lock(undefined)
+      warn('Logout failed')
+    }
+  }
+
+  async function register() {
+    if (!invite || invite.kind === 'pair' || posting) return
+    const attempt = ++revision.current
+    auto.current = false
+    lock('register')
+    try {
+      const { id, secret } = takeRegistration(invite)
+      const response = await post('enroll', id)
+      if (attempt !== revision.current) return
+      if (!secret) {
+        cancel('Return to SwarmTerm to pair your phone.')
+        return
+      }
+      const { device } = await response.json()
+      if (attempt !== revision.current) return
+      if (!valid(device) || device === id || devices.some((d) => d.id === device)) throw Error()
+      setInvite(beginPairing(device, secret))
+      auto.current = true
+      warn('')
+      lock(undefined)
+    } catch (error) {
+      if (attempt !== revision.current) return
+      const notice = error instanceof DOMException
+        ? storageAdvice : 'Enrollment expired. Turn off and enable again on the PC.'
+      cancel(notice, discardCredentials)
+    }
+  }
+
+  async function connect(id: string) {
+    const attempt = ++revision.current
+    auto.current = false
+    try {
+      const key = await pairing(id)
+      if (attempt !== revision.current) return
+      if (key) {
+        warn('')
+        select(id)
+      } else warn('Open Settings → Remote control on the PC and scan its QR code.')
+    } catch {
+      if (attempt === revision.current) warn(storageAdvice)
+    }
+  }
+
+  function forgetPhone(id: string) {
+    return forget(id).then(reload).catch(() => warn(storageAdvice))
+  }
+
+  useEffect(() => {
+    // A scanner can reuse an existing tab, where hash navigation does not reload the app.
+    function scan() {
+      const hash = location.hash
+      if (!hash) return
+      history.replaceState(null, '', '/')
+      if (pc || posting) {
+        alert('Open the link in a new tab to keep your current session.')
+        return
+      }
+      cancel('')
+      try {
+        const next = openInvitation(hash)
+        if (next.auth === 'start') return signIn()
+        auto.current = !next.problem
+        warn(next.problem ?? '')
+        setInvite(next.invitation)
+      } catch {
+        warn(storageAdvice)
+      }
+    }
+    window.addEventListener('hashchange', scan)
+    return () => window.removeEventListener('hashchange', scan)
+  }, [pc, posting])
+
+  useEffect(() => {
+    if (!invite || pc || posting) return
+    const timer = setTimeout(
+      () => cancel(invite.kind === 'pair' ? setupStopped : invalidLink, discardCredentials),
+      invite.expires - Date.now(),
+    )
+    return () => clearTimeout(timer)
+  }, [invite, pc, posting])
+
+  useEffect(() => {
+    if (pc || posting) return
+    let alive = true
+    let loading = false
+    async function load() {
+      if (loading) return
+      loading = true
+      const attempt = revision.current
+      const stale = () => !alive || attempt !== revision.current
+      try {
+        const r = await fetch('/api/devices', { cache: 'no-store' })
+        if (stale()) return
+        if (r.status === 401) {
+          if (auto.current || setupInProgress()) signIn()
+          else warn('Session expired. Reload to sign in again.')
+          return
+        }
+        if (!r.ok) throw Error()
+        const rows: Device[] = await r.json()
+        if (stale()) return
+        set(rows)
+        show(true)
+        if (!auto.current) return
+        if (invite) {
+          // A registered PC may need another desktop poll before coming online.
+          // Never substitute another device, even when only one is currently listed.
+          if (invite.kind === 'pair' && rows.some((d) => d.id === invite.target && d.online)) {
+            if (!pendingPair(invite.target)) return cancel(setupStopped, discardCredentials)
+            auto.current = false
+            warn('')
+            select(invite.target)
+          }
+          return
+        }
+        let target
+        try {
+          target = localStorage.getItem('pc') ?? (rows.length === 1 ? rows[0].id : '')
+        } catch {
+          auto.current = false
+          warn(storageAdvice)
+          return
+        }
+        if (target && rows.some((d) => d.id === target && d.online)) await connect(target)
+      } catch {
+        if (!stale()) warn('Cannot reach SwarmTerm. Check your connection.')
+      } finally {
+        loading = false
+      }
+    }
+    void load()
+    const timer = setInterval(load, invite?.kind === 'pair' ? 2000 : 5000)
+    return () => {
+      alive = false
+      clearInterval(timer)
+    }
+  }, [pc, invite, posting])
+
+  if (pc) return <Session key={pc} pc={pc} leave={cancel} />
+  return (
+    <section className="computers">
+      <header>
+        <span className="brand"><SquareTerminal aria-hidden="true" size={22} />SwarmTerm</span>
+        <button disabled={posting === 'logout'} onClick={() => void signOut()}>
+          <LogOut size={16} aria-hidden="true" />Sign out
+        </button>
+      </header>
+      <article>
+        <h1>Your computers</h1>
+        {!loaded && !error && <p>Checking connection…</p>}
+        {error && <p role="alert">{error}</p>}
+        {invite?.kind === 'pair' && (
+          <div className="enrollment">
+            <MonitorSmartphone size={30} aria-hidden="true" />
+            <h2>Waiting for your PC</h2>
+            <p>Keep SwarmTerm running. When the pairing code appears, compare it and approve it on your PC.</p>
+            <button onClick={() => cancel('Pairing cancelled. Connect with a saved key or scan a new code.')}>
+              Cancel pairing
+            </button>
+          </div>
+        )}
+        {loaded && invite && invite.kind !== 'pair' && (
+          <div className="enrollment">
+            <MonitorSmartphone size={30} aria-hidden="true" />
+            <h2>Check the code on your PC</h2>
+            <p>Only register your own PC. This code must match the one in Remote control settings.</p>
+            <b>{invite.code}</b>
+            <button className="primary" disabled={!!posting} onClick={() => void register()}>
+              Register this PC
+            </button>
+            <button onClick={() => cancel('')}>Cancel</button>
+          </div>
+        )}
+        {loaded && !devices.length && !invite && !posting && (
+          <div className="empty-devices">
+            <MonitorSmartphone size={30} aria-hidden="true" />
+            <p>Enable remote control in SwarmTerm settings on your PC to get started.</p>
+          </div>
+        )}
+        {!invite && !posting && devices.map((d) => (
+          <div key={d.id} className="device">
+            <div className="device-header">
+              <Monitor size={22} aria-hidden="true" />
+              <div>
+                <h2>PC · {d.id.slice(0, 8)}</h2>
+                <small className={d.online ? 'online' : ''}>
+                  {d.online ? 'Online' : 'Last seen ' + new Date(d.seen).toLocaleString()}
+                </small>
+              </div>
+              <button className="primary" disabled={!d.online} onClick={() => void connect(d.id)}>
+                Connect<ArrowRight size={16} aria-hidden="true" />
+              </button>
+            </div>
+            <details>
+              <summary>Manage access</summary>
+              <button
+                onClick={() => {
+                  if (confirm('Forget this browser key?')) void forgetPhone(d.id)
+                }}
+              >
+                Forget phone
+              </button>
+              <button
+                className="danger"
+                onClick={() => {
+                  if (confirm('Unregister this computer for all phones?'))
+                    void post('revoke', d.id)
+                      .then(() => forgetPhone(d.id))
+                      .catch(() => warn('Sign in again'))
+                }}
+              >
+                Revoke PC
+              </button>
+            </details>
+          </div>
+        ))}
+      </article>
+    </section>
+  )
+}
+
+// The SSO callback always returns to /. Mark only the new tab so it never
+// competes with the original session for the PC's single browser connection.
+function start() {
+  const root = document.getElementById('root')!
+  const hash = location.hash
+  history.replaceState(null, '', '/')
+  try {
+    const { invitation, problem, auth } = openInvitation(hash)
+    if (auth === 'start') {
+      signIn()
+      return
+    }
+    if (auth === 'return') {
+      root.textContent = 'Return to your original tab to reconnect.'
+      return
+    }
+    createRoot(root).render(<Home invitation={invitation} problem={problem} />)
+  } catch {
+    root.textContent = storageAdvice
+  }
+}
+start()

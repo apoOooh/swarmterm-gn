@@ -164,6 +164,31 @@ pub async fn media_read_opened_image(
     .map_err(|e| e.to_string())?
 }
 
+/// The desktop resolves the paired phone's opaque reference to the current
+/// gallery item. Neither disk errors nor paths belong in the response.
+#[tauri::command]
+pub async fn media_read_remote_chunk(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    service: State<'_, std::sync::Arc<crate::files::FileService>>,
+    path: String,
+    offset: u64,
+    version: Option<String>,
+) -> Result<crate::files::media::remote::Chunk, String> {
+    files_main_only(&window)?;
+    state
+        .admin_policy
+        .check(crate::policy::Lock::RemoteControl)?;
+    let service = service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::files::media::remote::read_chunk(&service, &path, offset, version.as_deref())
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or_else(|| "Media unavailable".to_owned())
+}
+
 /// Media viewer → Annotate → save: the renderer sends the flattened PNG as the
 /// raw IPC body (no JSON number array for megabytes). We write it as a NEW
 /// file in our temp store (`marked_media`) and allow-list it like a clipboard
@@ -720,6 +745,39 @@ pub async fn set_session_share(
     tauri::async_runtime::spawn_blocking(move || crate::sessions::share::apply(&accounts, settings))
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn remote_secret(
+    window: tauri::WebviewWindow,
+    save: Option<String>,
+) -> Result<String, String> {
+    files_main_only(&window)?;
+    crate::remote::secret(window, save).await
+}
+
+#[tauri::command]
+pub async fn remote_catalog(
+    window: tauri::WebviewWindow,
+    folder: String,
+    agent_id: String,
+    account_id: Option<String>,
+    session_id: Option<String>,
+) -> Result<crate::remote_catalog::Response, String> {
+    files_main_only(&window)?;
+    crate::remote_catalog::query(window, folder, agent_id, account_id, session_id).await
+}
+
+#[tauri::command]
+pub async fn remote_thread_update(
+    window: tauri::WebviewWindow,
+    agent_id: String,
+    session_id: String,
+    account_id: Option<String>,
+    previous: Option<String>,
+) -> Result<(String, Option<crate::sessions::thread::Thread>), String> {
+    files_main_only(&window)?;
+    crate::remote::remote_thread_update(window, agent_id, session_id, account_id, previous).await
 }
 
 /// Read-only conversation of one agent session (SWA-25). Fail-open: a missing

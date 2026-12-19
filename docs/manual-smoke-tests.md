@@ -892,3 +892,43 @@ start it again after every change; remove the key at the end:
       the Environment controls are greyed, `set` in a new pane shows only system variables plus `CORP_X`.
 - [ ] `DisableMcp` = `REG_SZ "1"` (wrong type): fails closed, MCP is off; the app log has `policy: DisableMcp: expected REG_DWORD … treated as 1`.
 - [ ] Same value under HKLM = 0 and HKCU = 1 (elevated): HKLM wins, the policy is off.
+
+## Remote control pilot
+
+- Start with a new profile and check that no gateway connection is made.
+  Verify that Corp and the DisableRemoteControl registry lock prevent use.
+- Enroll and pair as described in the user guide. Reject a mismatching code,
+  try an expired QR, and check a second SSO account cannot see the PC.
+- Check Claude Code and Codex with the built-in PTY and Windows terminal host.
+  Read older history, switch to live output, submit one prompt, interrupt,
+  confirm a supported choice and verify a generic permission prompt stays
+  read-only. Check Unicode and long tool results on iOS Safari and Android.
+- With the Android or iOS keyboard open, tap the message field, dictate or
+  paste a long draft and edit the middle. Check internal scrolling, **Send**
+  and **Interrupt** during work. Verify a failed send keeps the expanded
+  draft and a confirmed send shrinks it. Type again without dismissing the keyboard.
+- Scroll a long list on narrow and wide screens. Check the pinned creation
+  bar and **+** in a workspace and chat. Verify the selected workspace,
+  keyboard access and guidance when no workspace is open.
+- Start both agents with Default, a named account and an inherited setting.
+  Create a named workspace in the source folder. Check desktop focus and
+  that only the confirmed new pane opens on the phone. Dismiss during
+  creation and delay a reply. Check for late navigation and duplicate panes.
+  With an older PC, check manual selection without an account picker.
+- Try a wide table, coloured code, Copy code, an oversized plain reply and
+  an external Markdown image. Verify no image request reaches the host.
+- Use synthetic gallery files in two panes. Verify the in-app count, 12-item
+  limit and exclusion of Ctrl+click-only, clipboard and marked files. Verify bytes
+  load only on selection. Preview an image and a playable video. Try a bad
+  signature, an oversized file, a changed file and an unsupported codec.
+- Open a large screenshot at **Actual size**. Pan by touch and arrow keys.
+  Choose **Fit image** and verify the whole image returns without a new transfer.
+- Cancel mid-transfer, then repeat with a pane switch, disconnect and
+  revocation. Verify loading stops and stale previews never reappear.
+- Enable desktop broadcast, select another workspace, and send from the phone.
+  Exactly one agent should receive the prompt. Confirm focus stays on the PC.
+  Type locally during delivery, then repeat during a respawn. The delayed
+  Enter must never land in a replacement process.
+- Change networks, restart the gateway, hide to tray, lock and wake the PC.
+  Verify reauthentication and that no prompt is automatically sent twice.
+  Test revocation from each side and confirm desktop sessions stay alive.

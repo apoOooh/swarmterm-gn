@@ -1,0 +1,1125 @@
+import { test, expect, vi, beforeEach, afterEach } from 'vitest'
+import { useMediaStore } from '@/store/media-store'
+import { readRemoteMediaChunk } from '@/tauri/files'
+import { MEDIA_CHUNK_BYTES } from './protocol'
+import { useAppStore, type Workspace } from '@/store/app-store'
+import { useAgentAccountsStore } from '@/store/agent-accounts-store'
+import { useAgentAvailabilityStore } from '@/store/agent-availability-store'
+import { useAccountPoolStore } from '@/store/account-pool-store'
+import type { AccountPool } from '@/tauri/accounts'
+import { useSavedWorkspacesStore } from '@/store/saved-workspaces-store'
+import { paneLayoutFor, splitLeaf } from '@/lib/layout-tree'
+import { MAX_PANES, MAX_PROMPT_LENGTH, MAX_WORKSPACE_NAME_LENGTH, MAX_WORKSPACES } from './protocol'
+
+type WorkspaceListener = Parameters<typeof useAppStore.subscribe>[0]
+const mock = vi.hoisted(() => ({
+  generation: 'run1',
+  write: vi.fn(),
+  alive: true,
+  reset: vi.fn(),
+  open: vi.fn(),
+  session: '',
+  agent: 'codex',
+  account: 'private',
+  question: '',
+  since: 0,
+  state: 'idle',
+  aliveCheck: vi.fn(),
+  // The subscription outlives Vitest's per-test mock call history.
+  listeners: new Set<WorkspaceListener>(),
+  read: vi.fn(),
+  listRecent: vi.fn(),
+  readRecent: vi.fn(),
+  create: vi.fn(),
+  inspect: vi.fn(),
+  workspaces: undefined as Workspace[] | undefined,
+  rename: vi.fn(),
+  split: vi.fn(),
+  closeWorkspace: vi.fn(),
+  closePane: vi.fn(),
+  screen: vi.fn(),
+  bracketed: true,
+  composing: false,
+  draft: false,
+  detached: vi.fn(),
+  mixed: false,
+}))
+function profilePane(accountId: string) {
+  return { type: 'leaf', agentId: 'codex', accountId, id: accountId, terminalId: accountId }
+}
+vi.mock('@/store/app-store', async (importOriginal) => ({
+  visibleLeaves: (await importOriginal<typeof import('@/store/app-store')>()).visibleLeaves,
+  useAppStore: {
+    subscribe: (listener: WorkspaceListener) => {
+      mock.listeners.add(listener)
+      return () => mock.listeners.delete(listener)
+    },
+    getState: () => ({
+      createWorkspace: mock.create,
+      renameWorkspace: mock.rename,
+      splitPane: mock.split,
+      closeWorkspace: mock.closeWorkspace,
+      closePane: mock.closePane,
+      workspaces: mock.workspaces ?? [
+        {
+          id: 'one',
+          name: 'Example',
+          cwd: 'private path',
+          layout: mock.mixed ? {
+            type: 'split',
+            children: [
+              profilePane('alpha'),
+              { type: 'split', children: [profilePane('beta'), profilePane('gamma')] },
+            ],
+          } : {
+            type: 'leaf',
+            id: 'pane',
+            terminalId: 'secret',
+            accountId: mock.account,
+            resumeSessionId: mock.session,
+            agentId: mock.agent,
+          },
+        },
+      ],
+    }),
+  },
+}))
+vi.mock('@/store/agent-state-store', () => ({
+  useAgentStateStore: {
+    getState: () => ({
+      byId: { secret: { state: mock.question ? 'blocked' : mock.state, sinceMs: mock.since } },
+    }),
+  },
+}))
+vi.mock('@/store/saved-workspaces-store', () => {
+  const layout = {
+    type: 'split',
+    children: [
+      { type: 'leaf', agentId: 'codex', sessionId: 'first', terminalId: 'host-1' },
+      { type: 'leaf', agentId: 'codex', sessionId: 'second', cwd: 'private path', accountId: 'private saved' },
+    ],
+  }
+  const state = { entries: [{ id: 'saved', updatedAt: 1, layout }], open: mock.open }
+  return { useSavedWorkspacesStore: { getState: () => state } }
+})
+vi.mock('@/tauri/terminal-host', () => ({ getDetachedPanes: mock.detached }))
+vi.mock('@/tauri/remote', () => ({
+  remoteThreadUpdate: mock.read,
+  remoteRecentSessions: mock.listRecent,
+  remoteRecentThread: mock.readRecent,
+}))
+vi.mock('@/tauri/sessions', () => ({ readAgentThread: mock.read, inspectSavedWorkspace: mock.inspect }))
+import { useTerminalTypingStore as typing } from '@/store/terminal-typing-store'
+vi.mock('@/lib/terminal-registry', () => ({
+  resetTerminalInputSegment: mock.reset,
+  getTerminalSpawnId: () => mock.generation,
+  getTerminalStatus: () => ({ kind: mock.alive ? 'running' : 'exited' }),
+  getTerminalAgentId: () => mock.agent,
+  remoteQuestion: () => mock.question,
+  readScreenText: mock.screen,
+  getTerminalDraftInfo: () => ({ bracketed: mock.bracketed, composing: mock.composing }),
+  paneHasPromptDraft: () => mock.draft,
+}))
+vi.mock('@/tauri/terminal', () => ({
+  isTerminalAgentAlive: mock.aliveCheck,
+  writeTerminalChecked: mock.write,
+}))
+import { clearPeerCatalogs, execute } from './api'
+const request = {
+  id: 'a',
+  op: 'prompt.send' as const,
+  workspaceId: 'one',
+  paneId: 'pane',
+  generation: 'run1',
+  text: 'Hi\x1b[201~',
+}
+async function currentPane() {
+  const data = await execute({ id: 'list', op: 'workspace.list' }, () => true)
+  return data.workspaces![0].panes[0]
+}
+async function generation() {
+  return (await currentPane()).generation!
+}
+beforeEach(async () => {
+  useAccountPoolStore.setState({ pools: [], blocks: {}, error: null, refresh: vi.fn(async () => {}) })
+  useAgentAccountsStore.setState({
+    accounts: [{ id: 'private-id', name: 'Work', agentId: 'codex', configDir: 'private-dir' }],
+    refresh: vi.fn(async () => {}),
+  })
+  useAgentAvailabilityStore.setState({ availability: {}, refresh: vi.fn(async () => {}) })
+  mock.inspect.mockReset().mockResolvedValue({
+    rootAvailable: true, panes: [{ directoryAvailable: true, accountAvailable: true }],
+  })
+  mock.workspaces = undefined
+  for (const action of [mock.create, mock.rename, mock.split, mock.closeWorkspace, mock.closePane, mock.read])
+    action.mockReset()
+  mock.screen.mockReset().mockReturnValue('visible')
+  mock.bracketed = true
+  mock.composing = false
+  mock.draft = false
+  mock.mixed = false
+  mock.detached.mockReset().mockResolvedValue([])
+  mock.agent = 'codex'
+  mock.account = 'private'
+  mock.question = ''
+  mock.since = 0
+  mock.state = 'idle'
+  mock.aliveCheck.mockReset().mockImplementation(async () => mock.alive)
+  mock.generation = 'run1'
+  mock.alive = true
+  mock.session = ''
+  mock.open.mockReset()
+  mock.reset.mockReset()
+  typing.getState().clearTyping('secret')
+  mock.write.mockReset()
+  request.generation = await generation()
+})
+test('never publishes terminal, path or account secrets', async () => {
+  const data = await execute({ id: 'a', op: 'workspace.list' }, () => true)
+  expect(JSON.stringify(data)).not.toMatch(/secret|private|run1/)
+})
+test('invalid targets, disconnected phone and plain shell fail closed', async () => {
+  await expect(execute({ ...request, generation: 'old' }, () => true)).rejects.toThrow()
+  await expect(execute({ ...request, workspaceId: 'other' }, () => true)).rejects.toThrow()
+  await expect(execute(request, () => false)).rejects.toThrow()
+  mock.alive = false
+  await expect(execute(request, () => true)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+})
+test('rechecks generation before separate submit and sanitizes escapes', async () => {
+  mock.write.mockImplementationOnce(() => {
+    mock.generation = 'run2'
+  })
+  await expect(execute(request, () => true)).rejects.toThrow()
+  expect(mock.write.mock.calls).toEqual([['secret', 'run1', '\x1b[200~Hi<ESC>[201~\x1b[201~']])
+})
+test('desktop typing cancels automatic submit', async () => {
+  mock.write.mockImplementationOnce(() => {
+    typing.getState().noteInput('secret', 'a')
+  })
+  await expect(execute(request, () => true)).rejects.toThrow()
+  expect(mock.write).toHaveBeenCalledTimes(1)
+})
+
+test('interrupted Codex paste remains protected against a second remote prompt', async () => {
+  let connected = true
+  mock.write.mockImplementationOnce(() => {
+    expect(mock.reset).toHaveBeenCalledWith('secret')
+    expect(typing.getState().dirty.secret).toBe(true)
+    connected = false
+  })
+  await expect(execute(request, () => connected)).rejects.toThrow()
+  await expect(execute(request, () => true)).rejects.toThrow()
+  expect(mock.write).toHaveBeenCalledTimes(1)
+})
+test('submit clears only its own unchanged draft', async () => {
+  await execute(request, () => true)
+  expect(typing.getState().dirty.secret).toBeFalsy()
+  mock.write.mockResolvedValueOnce(undefined).mockImplementationOnce(() => {
+    typing.getState().noteInput('secret', 'x')
+  })
+  await execute(request, () => true)
+  expect(typing.getState().dirty.secret).toBe(true)
+})
+// Store actions preserve object identity until a change is committed. Use a
+// stable snapshot for operations that distinguish a no-op from an update.
+function snapshot() {
+  const [workspace] = useAppStore.getState().workspaces
+  mock.workspaces = [workspace]
+  return workspace
+}
+
+const connected = () => true
+const savedPane = { id: 's', workspaceId: 'saved', paneId: '1-1' }
+
+test('desktop numbers skip parked panes without changing the order, targets or saved layouts', async () => {
+  const w = snapshot()
+  let leaf = 0, split = 0
+  const layout = paneLayoutFor(5,
+    () => ({
+      type: 'leaf', name: leaf < 4 ? 'Task' : undefined,
+      id: 'p' + leaf, terminalId: 't' + leaf++, agentId: 'codex',
+    }),
+    () => 'split-' + split++)
+  mock.workspaces = [{ ...w, layout, drawerLeafIds: ['p0', 'p2'] }]
+  const list = () => execute({ id: 'list', op: 'workspace.list' }, connected)
+  const { workspaces } = await list()
+  const panes = workspaces![0].panes
+  expect(panes.map((p) => [p.id, p.number])).toEqual([
+    ['p0', null], ['p1', 1], ['p2', null], ['p3', 2], ['p4', 3],
+  ])
+  expect(panes[4].name).toBe('codex · 3')
+  expect(workspaces![1].panes[0]).not.toHaveProperty('number')
+
+  mock.workspaces = [{ ...w, layout }]
+  const restored = (await list()).workspaces![0].panes
+  expect(restored.map((p) => p.number)).toEqual([1, 2, 3, 4, 5])
+  expect(restored.map((p) => p.generation)).toEqual(panes.map((p) => p.generation))
+})
+
+test('workspace actions use the selected folder and reject invalid names and agents', async () => {
+  const rename = { id: 'n', op: 'workspace.rename' as const, workspaceId: 'one' }
+  for (const text of ['   ', 'x'.repeat(MAX_WORKSPACE_NAME_LENGTH + 1), 'a\nb', 'C:\\private'])
+    await expect(execute({ ...rename, text }, connected)).rejects.toThrow()
+  expect(mock.rename).not.toHaveBeenCalled()
+  await execute({ ...rename, text: 'Design' }, connected)
+  expect(mock.rename).toHaveBeenCalledWith('one', 'Design')
+
+  const create = { ...rename, op: 'workspace.create' as const }
+  await expect(execute({ ...create, agent: 'terminal' }, connected)).rejects.toThrow()
+  const created = { workspaceId: 'second', paneId: 'new' }
+  mock.create.mockReturnValueOnce(created)
+  expect(await execute({ ...create, agent: 'claude-code' }, connected)).toEqual({ id: 'n', created })
+  expect(mock.create.mock.calls).toEqual([[{
+    cwd: 'private path', background: true, terminalCount: 1, agentIds: ['claude-code'],
+  }]])
+  expect(mock.inspect).not.toHaveBeenCalled()
+})
+
+async function codexChoices() {
+  const list = await execute({ id: 'list', op: 'workspace.list' }, connected)
+  return list.launch!.find(row => row.agent === 'codex')!.accounts.map(a => a.id)
+}
+
+test('only inventory lists include launch choices, and oversized saved lists still fit a watch frame', async () => {
+  const store = useSavedWorkspacesStore.getState()
+  const entries = store.entries
+  try {
+    store.entries = Array.from({ length: 3000 }, (_, i) => ({
+      ...entries[0], id: 'entry-' + i, name: '界'.repeat(80),
+    }))
+    const inventory = await execute({ id: 'list', op: 'workspace.list' }, connected)
+    expect(inventory.workspaces?.[0].id).toBe('one')
+    expect(inventory.launch?.[0].accounts[1].name).toBe('Work')
+    expect(new TextEncoder().encode(JSON.stringify({ ...inventory, event: 'workspace.changed' })).length)
+      .toBeLessThan(730000)
+    expect(inventory.note).toBeTruthy()
+    const item = await execute({ id: 'get', op: 'workspace.get', workspaceId: 'one' }, connected)
+    expect(item).not.toHaveProperty('launch')
+  } finally {
+    store.entries = entries
+  }
+})
+
+test('a legacy workspace anchor stays valid, and an explicit Default never copies source credentials', async () => {
+  const [account] = await codexChoices()
+  const q = { ...request, op: 'workspace.create' as const, text: undefined, agent: 'codex' }
+  const created = { workspaceId: 'second', paneId: 'new' }
+  mock.create.mockReturnValue(created)
+  expect(await execute(q, connected)).toEqual({ id: q.id, created })
+  expect(await execute({ ...q, account }, connected)).toEqual({ id: q.id, created })
+  expect(mock.inspect).toHaveBeenCalledOnce()
+  for (const [config] of mock.create.mock.calls)
+    expect(config).toEqual({ cwd: 'private path', background: true, terminalCount: 1, agentIds: ['codex'] })
+})
+
+test('a named workspace uses the chosen profile and the desktop folder, and returns only new IDs', async () => {
+  const [, account] = await codexChoices()
+  const created = { workspaceId: 'second', paneId: 'new' }
+  mock.create.mockReturnValueOnce(created)
+  const q = { id: 'n', op: 'workspace.create' as const, agent: 'codex', workspaceId: 'one', account, text: '  Design  ' }
+  expect(await execute(q, connected)).toEqual({ id: q.id, created })
+  expect(mock.inspect).toHaveBeenCalledWith('private path', [
+    { agentId: 'codex', cwd: 'private path', accountId: 'private-id' },
+  ])
+  expect(mock.create).toHaveBeenCalledWith({
+    cwd: 'private path', background: true, terminalCount: 1, agentIds: ['codex'], name: 'Design',
+    accountIds: ['private-id'],
+  })
+})
+
+test.each(['pane.create', 'session.create'] as const)('%s forwards explicit Default and named profiles', async op => {
+  const [defaultHandle, named] = await codexChoices()
+  const q = { ...request, op, agent: 'codex', text: undefined }
+  const created = { workspaceId: 'one', paneId: 'new' }
+  mock.split.mockReturnValue(created)
+  for (const account of [defaultHandle, named]) {
+    expect(await execute({ ...q, account }, connected)).toEqual({ id: q.id, created })
+    expect(mock.split).toHaveBeenLastCalledWith('pane', 'horizontal', 'codex', 'one',
+      account === defaultHandle ? {} : { accountId: 'private-id' })
+  }
+})
+
+const workspaceSplit = () => ({
+  ...request, op: 'session.create' as const, text: undefined, agent: 'codex', account: 'workspace',
+})
+
+test('Workspace setting inspects and pins the same-agent source, a fixed override or a different agent’s Default', async () => {
+  mock.account = 'private-id'
+  const w = snapshot()
+  const q = { ...workspaceSplit(), generation: await generation() }
+  const created = { workspaceId: 'one', paneId: 'new' }
+  mock.split.mockReturnValue(created)
+  expect(await execute(q, connected)).toEqual({ id: q.id, created })
+  expect(mock.inspect).toHaveBeenLastCalledWith(w.cwd, [{ cwd: w.cwd, agentId: 'codex', accountId: 'private-id' }])
+  expect(mock.split).toHaveBeenLastCalledWith('pane', 'horizontal', 'codex', w.id, { accountId: 'private-id' })
+  useAgentAccountsStore.setState({ accounts: [
+    ...useAgentAccountsStore.getState().accounts,
+    { id: 'fixed', name: 'Another', agentId: 'codex', configDir: 'other-dir' },
+  ] })
+  mock.workspaces = [{ ...w, accountSelections: { codex: { mode: 'fixed', accountId: 'fixed' } } }]
+  await execute(q, connected)
+  expect(mock.inspect).toHaveBeenLastCalledWith(w.cwd, [{ cwd: w.cwd, agentId: 'codex', accountId: 'fixed' }])
+  expect(mock.split).toHaveBeenLastCalledWith('pane', 'horizontal', 'codex', w.id, { accountId: 'fixed' })
+  await execute({ ...q, op: 'pane.create', agent: 'claude-code' }, connected)
+  expect(mock.inspect).toHaveBeenLastCalledWith(w.cwd, [{ cwd: w.cwd, agentId: 'claude-code', accountId: undefined }])
+  expect(mock.split).toHaveBeenLastCalledWith('pane', 'horizontal', 'claude-code', w.id, {})
+})
+
+test('Workspace setting rejects deleted source and fixed profiles, even if another account is usable', async () => {
+  await expect(execute(workspaceSplit(), connected)).rejects.toThrow()
+  mock.account = 'private-id'
+  const w = snapshot()
+  mock.workspaces = [{ ...w, accountSelections: { codex: { mode: 'fixed', accountId: 'gone' } } }]
+  const q = { ...workspaceSplit(), generation: await generation() }
+  await expect(execute(q, connected)).rejects.toThrow()
+  await expect(execute({ ...q, op: 'workspace.create' }, connected)).rejects.toThrow()
+  expect(mock.inspect).not.toHaveBeenCalled()
+  expect(mock.create).not.toHaveBeenCalled()
+  expect(mock.split).not.toHaveBeenCalled()
+})
+
+test.each(['removed', 'replaced', 'changed', 'generation', 'peer', 'unavailable'])(
+  'Workspace setting fails closed on %s during inspection', async change => {
+    useAgentAccountsStore.setState({ accounts: [
+      ...useAgentAccountsStore.getState().accounts,
+      { id: 'alternative', name: 'Another', agentId: 'codex', configDir: 'other-dir' },
+    ] })
+    const w: Workspace = { ...snapshot(), accountSelections: { codex: { mode: 'fixed', accountId: 'private-id' } } }
+    mock.workspaces = [w]
+    mock.inspect.mockImplementationOnce(async () => {
+      const [profile] = useAgentAccountsStore.getState().accounts
+      if (change === 'removed') useAgentAccountsStore.setState({ accounts: [] })
+      if (change === 'replaced') useAgentAccountsStore.setState({ accounts: [{ ...profile, configDir: 'new-dir' }] })
+      if (change === 'changed') mock.workspaces = [{ ...w, accountSelections: {
+        codex: { mode: 'fixed', accountId: 'alternative' },
+      } }]
+      if (change === 'generation') mock.generation = 'next'
+      if (change === 'peer') clearPeerCatalogs()
+      return { rootAvailable: true, panes: [{ directoryAvailable: true, accountAvailable: change !== 'unavailable' }] }
+    })
+    await expect(execute(workspaceSplit(), connected)).rejects.toThrow()
+    expect(mock.inspect).toHaveBeenCalledOnce()
+    expect(mock.split).not.toHaveBeenCalled()
+  },
+)
+
+test.each(['workspace', 'source'])('Workspace setting pins the %s pool, including its initial member', async mode => {
+  const pool: AccountPool = {
+    id: 'pool', name: 'Pool', provider: 'claude-code', members: ['member', null], threshold: 90, whenExhausted: 'resume',
+  }
+  useAgentAccountsStore.setState({ accounts: [
+    { id: 'member', agentId: 'claude-code', name: 'Member', configDir: 'private-dir' },
+  ] })
+  mock.agent = 'claude-code'
+  mock.account = 'member'
+  const w = snapshot()
+  if (w.layout.type !== 'leaf') throw Error('expected single pane')
+  if (mode === 'workspace') w.accountSelections = { 'claude-code': { mode: 'pool', poolId: pool.id } }
+  else w.layout.poolId = pool.id
+  const q = { ...workspaceSplit(), agent: 'claude-code', generation: await generation() }
+  await expect(execute(q, connected)).rejects.toThrow()
+  expect(mock.inspect).not.toHaveBeenCalled()
+  useAccountPoolStore.setState({ pools: [pool] })
+  const created = { workspaceId: w.id, paneId: 'new' }
+  mock.split.mockReturnValue(created)
+  expect(await execute(q, connected)).toEqual({ id: q.id, created })
+  expect(mock.inspect).toHaveBeenCalledWith(w.cwd, [{ cwd: w.cwd, agentId: 'claude-code', accountId: 'member' }])
+  expect(mock.split).toHaveBeenCalledWith('pane', 'horizontal', 'claude-code', w.id, { accountId: 'member', poolId: pool.id })
+  useAccountPoolStore.setState({ refresh: async () => {
+    useAccountPoolStore.setState({ pools: [{ ...pool, members: [null] }] })
+  } })
+  await expect(execute(q, connected)).rejects.toThrow()
+  expect(mock.split).toHaveBeenCalledOnce()
+})
+
+test('rejects invalid launch fields, stale source panes and account handles on unrelated operations', async () => {
+  const [, account] = await codexChoices()
+  const q = { id: 'n', op: 'workspace.create' as const, agent: 'codex', workspaceId: 'one', account }
+  for (const extra of [
+    { text: '' }, { text: null }, { text: 42 }, { text: 'c:/folder' }, { account: null }, { account: {} },
+    { account: 'private-id' }, { agent: 'claude-code' }, { agent: ['codex'] }, { cwd: 'elsewhere' },
+    { workspaceId: 'saved' }, { paneId: 'pane', generation: 'old' }, { generation: request.generation },
+    { recentId: 'foreign' }, { action: 'unrelated' },
+    { op: 'session.create', paneId: 'pane', generation: request.generation, text: 'unused' },
+    { op: 'workspace.rename', text: 'name' }, { op: 'workspace.close' }, { op: 'workspace.list' },
+  ]) await expect(execute({ ...q, ...extra } as typeof q, connected)).rejects.toThrow()
+  clearPeerCatalogs()
+  await expect(execute(q, connected)).rejects.toThrow()
+  expect(mock.inspect).not.toHaveBeenCalled()
+  expect(mock.create).not.toHaveBeenCalled()
+  expect(mock.rename).not.toHaveBeenCalled()
+  expect(mock.split).not.toHaveBeenCalled()
+  expect(mock.closeWorkspace).not.toHaveBeenCalled()
+})
+
+test.each(['profile', 'folder', 'agent', 'generation', 'peer', 'disconnect', 'missing', 'error', 'limit', 'parked', 'root'])(
+  'revalidates %s after the explicit launch inspection', async change => {
+    const w = snapshot()
+    const [, account] = await codexChoices()
+    let active = true
+    mock.inspect.mockImplementationOnce(async () => {
+      if (change === 'profile') useAgentAccountsStore.setState({ accounts: [] })
+      if (change === 'folder') mock.workspaces = [{ ...w, cwd: 'changed' }]
+      if (change === 'agent') useAgentAvailabilityStore.setState({ availability: { codex: false } })
+      if (change === 'generation') mock.generation = 'next'
+      if (change === 'parked') mock.workspaces = [{ ...w, drawerLeafIds: ['pane'] }]
+      if (change === 'peer') clearPeerCatalogs()
+      if (change === 'disconnect') active = false
+      if (change === 'error') throw Error('private path')
+      if (change === 'limit') mock.workspaces = [
+        w, ...Array.from({ length: MAX_WORKSPACES - 1 }, (_, i) => ({ ...w, id: 'other-' + i })),
+      ]
+      return { rootAvailable: change !== 'root', panes: [{ directoryAvailable: true, accountAvailable: change !== 'missing' }] }
+    })
+    const op = change === 'limit' ? 'workspace.create' : 'session.create'
+    await expect(execute({ ...request, op, account, agent: 'codex', text: undefined }, () => active))
+      .rejects.toThrow('Unavailable or stale target')
+    expect(mock.inspect).toHaveBeenCalledOnce()
+    expect(mock.create).not.toHaveBeenCalled()
+    expect(mock.split).not.toHaveBeenCalled()
+  },
+)
+
+test.each(['pane.close', 'workspace.close'] as const)('%s reports desktop confirmation only while pending', async (op) => {
+  snapshot()
+  const close = op === 'pane.close' ? mock.closePane : mock.closeWorkspace
+  const q = { ...request, op }
+  expect((await execute(q, connected)).note).toBe('Check desktop for confirmation')
+  expect(close).toHaveBeenCalledWith(op === 'pane.close' ? 'pane' : 'one')
+  close.mockImplementationOnce(() => { mock.workspaces = [] })
+  expect((await execute(q, connected)).note).toBeUndefined()
+  await expect(execute(q, connected)).rejects.toThrow()
+  expect(close).toHaveBeenCalledTimes(2)
+})
+
+test.each(['pane.create', 'session.create'] as const)('%s targets one pane and checks that the split took effect', async (op) => {
+  const w = snapshot()
+  const q = { ...request, op, agent: 'claude-code', text: undefined }
+  await expect(execute({ ...q, agent: 'terminal' }, connected)).rejects.toThrow()
+  expect(mock.split).not.toHaveBeenCalled()
+  await expect(execute(q, connected)).rejects.toThrow()
+  const created = { workspaceId: 'one', paneId: 'new' }
+  mock.split.mockImplementationOnce(() => {
+    const layout = splitLeaf(w.layout, 'pane', 'horizontal', {
+      type: 'leaf', id: 'new', terminalId: 'new-terminal', agentId: 'claude-code',
+    }, 'split')
+    mock.workspaces = [{ ...w, layout }]
+    return created
+  })
+  await expect(execute(q, connected)).resolves.toEqual({ id: request.id, created })
+  expect(mock.split).toHaveBeenLastCalledWith('pane', 'horizontal', 'claude-code', 'one', undefined)
+  const query = { ...q, paneId: 'new' }
+  const full = await execute({ ...query, op: 'workspace.get' }, connected)
+  expect(full.workspaces?.[0].panes.map((p) => p.id)).toEqual(['pane', 'new'])
+  for (const op of ['pane.get', 'session.get', 'agent.status'] as const) {
+    const result = await execute({ ...query, op }, connected)
+    expect(result.workspaces?.[0].panes).toEqual([expect.objectContaining({ id: 'new', agent: q.agent })])
+    await expect(execute({ ...query, op, paneId: 'removed' }, connected)).rejects.toThrow()
+  }
+})
+
+test('workspace and pane limits prevent mutations before calling the store', async () => {
+  const w = snapshot()
+  mock.workspaces = Array.from({ length: MAX_WORKSPACES }, (_, i): Workspace => ({
+    ...w, id: i ? 'workspace-' + i : w.id,
+    layout: { type: 'leaf', id: 'p' + i, terminalId: 'terminal-' + i },
+  }))
+  await expect(execute({ id: 'full', workspaceId: 'one', op: 'workspace.create', agent: 'codex' }, connected)).rejects.toThrow()
+  await expect(execute({ ...savedPane, op: 'session.resume' }, connected)).rejects.toThrow()
+  await expect(execute({ ...savedPane, op: 'workspace.restore' }, connected)).rejects.toThrow()
+  expect(mock.create).not.toHaveBeenCalled()
+  expect(mock.open).not.toHaveBeenCalled()
+  let next = 0
+  const layout = paneLayoutFor(MAX_PANES,
+    () => ({ type: 'leaf', id: 'p' + next, terminalId: 't' + next++ }),
+    () => 'split-' + next++)
+  mock.workspaces = [{ ...w, layout }]
+  const pane = await currentPane()
+  await expect(execute({
+    ...request, paneId: pane.id, generation: pane.generation, op: 'pane.create', agent: 'codex', text: undefined,
+  }, connected)).rejects.toThrow()
+  expect(mock.split).not.toHaveBeenCalled()
+})
+
+test('live output is bounded and stale generations cannot read or close the next spawn', async () => {
+  const tail = 'x'.repeat(60000)
+  mock.screen.mockReturnValue('discarded' + tail)
+  const read = { ...request, op: 'pane.read' as const }
+  expect(await execute(read, connected)).toEqual({ id: request.id, generation: request.generation, output: tail })
+  expect(mock.screen).toHaveBeenCalledWith('secret', true)
+  mock.generation = 'next'
+  await expect(execute(read, connected)).rejects.toThrow()
+  await expect(execute({ ...request, op: 'pane.close' }, connected)).rejects.toThrow()
+  expect(mock.screen).toHaveBeenCalledTimes(1)
+  expect(mock.closePane).not.toHaveBeenCalled()
+})
+
+test('saved history and resume select the same account and session without exposing local fields', async () => {
+  mock.read.mockResolvedValueOnce({ found: true, truncated: false, messages: [{ role: 'user', text: 'hello' }] })
+  const result = await execute({ ...savedPane, op: 'thread.get' }, connected)
+  expect(mock.read).toHaveBeenCalledWith('codex', 'second', 'private saved')
+  expect(result.page?.messages[0].text).toBe('hello')
+  expect(JSON.stringify(result)).not.toContain('private')
+  await execute({ ...savedPane, op: 'session.resume' }, connected)
+  expect(mock.create).toHaveBeenCalledWith({
+    background: true, cwd: 'private path', terminalCount: 0, agentIds: [],
+    resumePanes: [expect.objectContaining({ sessionId: 'second', accountId: 'private saved', agentId: 'codex' })],
+  })
+})
+
+test.each(['forgotten', 'replaced', 'restored', 'disconnected'])('drops a saved transcript if %s during IPC', async (change) => {
+  const saved = useSavedWorkspacesStore.getState()
+  const original = saved.entries
+  let active = true
+  const cursor: { version?: string } | undefined = change === 'forgotten' ? undefined : {}
+  mock.read.mockImplementationOnce(async () => {
+    if (change === 'forgotten') saved.entries = []
+    if (change === 'replaced') saved.entries = [{ ...original[0] }]
+    if (change === 'restored') mock.workspaces = [{ ...snapshot(), savedId: savedPane.workspaceId }]
+    if (change === 'disconnected') active = false
+    const transcript = { found: true, truncated: false, messages: [{ role: 'user', text: 'old transcript' }] }
+    return cursor ? ['unpublished', transcript] : transcript
+  })
+  try {
+    await expect(execute({ ...savedPane, op: 'thread.get' }, () => active, cursor)).rejects.toThrow()
+    expect(mock.read).toHaveBeenCalledOnce()
+    expect(cursor?.version).toBeUndefined()
+  } finally {
+    saved.entries = original
+  }
+})
+
+test('resume rechecks for a locally opened session after host inspection', async () => {
+  mock.detached.mockImplementationOnce(async () => {
+    mock.session = 'second'
+    return []
+  })
+  await expect(execute({ ...savedPane, op: 'session.resume' }, connected)).rejects.toThrow()
+  expect(mock.create).not.toHaveBeenCalled()
+})
+
+test('successful restore replaces the saved entry in the remote inventory', async () => {
+  const w = snapshot()
+  mock.open.mockImplementationOnce(async (savedId: string, canRestore: () => boolean) => {
+    if (canRestore()) mock.workspaces = [w, {
+      ...w, savedId, id: 'restored',
+      layout: { type: 'leaf', id: 'second', terminalId: 'restored-pty', agentId: 'codex', sessionId: 'second' },
+    }]
+  })
+  await execute({ id: 'r', workspaceId: 'saved', op: 'workspace.restore' }, connected)
+  const result = await execute({ id: 'w', op: 'workspace.list' }, connected)
+  expect(result.workspaces?.map((row) => row.id)).toEqual(['one', 'restored'])
+})
+
+test('disallowed prompts never mark a draft or write to the terminal', async () => {
+  for (const text of [' ', '  /quit', 'x'.repeat(MAX_PROMPT_LENGTH + 1)])
+    await expect(execute({ ...request, text }, connected)).rejects.toThrow()
+  mock.bracketed = false
+  await expect(execute(request, connected)).rejects.toThrow()
+  expect(mock.aliveCheck).not.toHaveBeenCalled()
+  expect(mock.write).not.toHaveBeenCalled()
+  expect(typing.getState().dirty.secret).toBeFalsy()
+})
+
+test.each(['bracketed', 'composing', 'draft'] as const)('rechecks %s after liveness before pasting', async (field) => {
+  mock.aliveCheck.mockImplementationOnce(async () => {
+    mock[field] = field !== 'bracketed'
+    return true
+  })
+  await expect(execute(request, connected)).rejects.toThrow()
+  expect(mock.aliveCheck).toHaveBeenCalledWith('secret')
+  expect(mock.write).not.toHaveBeenCalled()
+  expect(mock.reset).not.toHaveBeenCalled()
+})
+
+test('restore checks every saved session before opening and again after inspection', async () => {
+  const q = { id: 'r', op: 'workspace.restore' as const, workspaceId: 'saved' }
+  mock.session = 'second'
+  await expect(execute(q, () => true)).rejects.toThrow()
+  expect(mock.open).not.toHaveBeenCalled()
+  mock.session = ''
+  let active = true
+  await expect(execute(q, () => active)).rejects.toThrow()
+  const check = mock.open.mock.calls[0][1]
+  expect(check()).toBe(true)
+  active = false
+  expect(check()).toBe(false)
+  active = true
+  mock.session = 'first'
+  expect(check()).toBe(false)
+})
+test('watch read failure returns a safe pane error and resets the cursor for recovery', async () => {
+  mock.session = 'first'
+  request.generation = await generation()
+  mock.read.mockRejectedValueOnce(Error('private path'))
+  const cursor = { version: 'old' }
+  const q = { ...request, op: 'thread.get' as const, id: 'content' }
+  const response = await execute(q, () => true, cursor)
+  expect(response.target).toBe('one/pane')
+  expect(response.error).toBeTruthy()
+  expect(response.error).not.toContain('private')
+  expect(cursor.version).toBeUndefined()
+  expect((await execute({ id: 'a', op: 'workspace.list' }, () => true)).workspaces).toHaveLength(2)
+})
+
+test('a live watch uses the desktop cursor and omits unchanged history', async () => {
+  const cursor: { version?: string } = {}
+  const q = { ...request, op: 'thread.get' as const }
+  await expect(execute(q, connected, cursor)).rejects.toThrow()
+  expect(mock.read).not.toHaveBeenCalled()
+  mock.session = 'first'
+  q.generation = await generation()
+  mock.read.mockResolvedValueOnce(['private cursor', { found: true, truncated: false, messages: [] }])
+    .mockResolvedValueOnce(['private cursor', null])
+  const initial = await execute(q, connected, cursor)
+  expect(initial.page?.found).toBe(true)
+  expect(JSON.stringify(initial)).not.toContain('private')
+  expect(await execute(q, connected, cursor)).toEqual({ id: request.id, generation: q.generation })
+  expect(mock.read).toHaveBeenLastCalledWith('codex', 'first', 'private', 'private cursor')
+})
+
+test.each(['session', 'account', 'agent'] as const)('rejects stale %s on the same spawn', async (field) => {
+  expect(await generation()).toBe(request.generation)
+  mock[field] = field === 'agent' ? 'claude-code' : 'changed'
+  for (const op of ['prompt.send', 'pane.read', 'pane.close', 'pane.create'] as const)
+    await expect(execute({ ...request, op }, () => true)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+  expect(await generation()).not.toBe(request.generation)
+  const fresh = { ...request, generation: await generation() }
+  await execute(fresh, () => true)
+  expect(mock.write).toHaveBeenLastCalledWith('secret', 'run1', '\r')
+})
+test('drops transcript read across a same-spawn account change', async () => {
+  mock.session = 'first'
+  const q = { ...request, op: 'thread.get' as const, generation: await generation() }
+  mock.read.mockImplementationOnce(async () => {
+    mock.account = 'second'
+    return ['version', { found: true, truncated: false, messages: [] }]
+  })
+  await expect(execute(q, () => true, {})).rejects.toThrow()
+})
+test('answer requires the original blocked interval and unchanged selection after liveness check', async () => {
+  mock.question = 'Option A'
+  const q = { ...request, op: 'agent.answer' as const, action: (await currentPane()).action, text: mock.question }
+  mock.since++
+  await expect(execute(q, () => true)).rejects.toThrow()
+  q.action = (await currentPane()).action
+  mock.aliveCheck.mockImplementationOnce(async () => {
+    mock.question = 'Option B'
+    return true
+  })
+  await expect(execute(q, () => true)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+})
+
+test('switching away and back between polls invalidates the first handle', async () => {
+  const original = useAppStore.getState()
+  mock.session = 'other'
+  const other = useAppStore.getState()
+  for (const update of mock.listeners) update(other, original)
+  mock.session = ''
+  for (const update of mock.listeners) update(useAppStore.getState(), other)
+  await expect(execute(request, () => true)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+})
+
+test('one question handle cannot confirm twice before a redraw', async () => {
+  mock.question = 'Option A'
+  const q = { ...request, op: 'agent.answer' as const, action: (await currentPane()).action, text: mock.question }
+  await execute(q, () => true)
+  await expect(execute(q, () => true)).rejects.toThrow()
+  expect(mock.write).toHaveBeenCalledTimes(1)
+})
+
+test('uncertain Enter stays consumed after refresh until a new blocked interval', async () => {
+  mock.question = 'Option A'
+  const q = { ...request, op: 'agent.answer' as const, action: (await currentPane()).action, text: mock.question }
+  mock.write.mockRejectedValueOnce(Error('timeout'))
+  await expect(execute(q, () => true)).rejects.toThrow()
+  mock.question += '\nStatus updated after resize'
+  const refreshed = await currentPane()
+  expect(refreshed.question).toBeUndefined()
+  expect(refreshed.action).toBeUndefined()
+  await expect(execute({ ...q, action: refreshed.action }, () => true)).rejects.toThrow()
+  expect(mock.write).toHaveBeenCalledTimes(1)
+  mock.since++
+  const next = await currentPane()
+  expect(next.question).toBe(mock.question)
+  await execute({ ...q, text: mock.question, action: next.action }, () => true)
+  expect(mock.write).toHaveBeenCalledTimes(2)
+})
+
+test.each(['codex', 'claude-code'])('steers a working %s without sending an interrupt', async (agent) => {
+  mock.agent = agent
+  mock.state = 'working'
+  const { generation, action } = await currentPane()
+  expect(action).toBeTruthy()
+  await execute({ ...request, generation, action }, connected)
+  expect(mock.write.mock.calls).toEqual([
+    ['secret', 'run1', '\x1b[200~Hi<ESC>[201~\x1b[201~'],
+    ['secret', 'run1', '\r'],
+  ])
+  expect(typing.getState().dirty.secret).toBeFalsy()
+  expect((await currentPane()).action).toBe(action)
+})
+
+test('a prompt must match the observed task before and after the liveness check', async () => {
+  mock.state = 'working'
+  await expect(execute(request, connected)).rejects.toThrow()
+  const steer = { ...request, action: (await currentPane()).action }
+  mock.since++
+  await expect(execute(steer, connected)).rejects.toThrow()
+  steer.action = (await currentPane()).action
+  mock.aliveCheck.mockImplementationOnce(async () => {
+    mock.since++
+    return true
+  })
+  await expect(execute(steer, connected)).rejects.toThrow()
+  mock.state = 'idle'
+  await expect(execute(steer, connected)).rejects.toThrow()
+  expect(mock.aliveCheck).toHaveBeenCalledOnce()
+  expect(mock.write).not.toHaveBeenCalled()
+  expect(typing.getState().dirty.secret).toBeFalsy()
+})
+
+test.each(['blocked', 'unknown'])('refuses free-form input while %s', async (state) => {
+  mock.state = state
+  if (state === 'blocked') mock.question = 'Run checks?'
+  await expect(execute({ ...request, action: (await currentPane()).action }, connected)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+})
+
+test.each(['idle', 'working', 'blocked'])('protects the paste across a new %s interval', async (state) => {
+  mock.state = 'working'
+  const steer = { ...request, action: (await currentPane()).action }
+  mock.write.mockImplementationOnce(() => {
+    mock.state = state
+    mock.since++
+  })
+  await expect(execute(steer, connected)).rejects.toThrow()
+  expect(mock.write.mock.calls).toEqual([['secret', 'run1', '\x1b[200~Hi<ESC>[201~\x1b[201~']])
+  expect(typing.getState().dirty.secret).toBe(true)
+})
+
+test('interrupt is bound to the observed working interval without rotating conversation identity', async () => {
+  mock.state = 'working'
+  const q = { ...request, op: 'agent.interrupt' as const, action: (await currentPane()).action }
+  mock.since++
+  await expect(execute(q, () => true)).rejects.toThrow()
+  q.action = (await currentPane()).action
+  mock.aliveCheck.mockImplementationOnce(async () => {
+    mock.since++
+    return true
+  })
+  await expect(execute(q, () => true)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+  const next = await currentPane()
+  expect(next.generation).toBe(request.generation)
+  await execute({ ...q, action: next.action }, () => true)
+  expect(mock.write).toHaveBeenCalledWith('secret', 'run1', '\x03')
+})
+
+test('a stale action cannot confirm a different highlight even with updated screen text', async () => {
+  mock.question = '> 1. Yes\n  2. No'
+  const action = (await currentPane()).action
+  mock.question = '  1. Yes\n> 2. No'
+  const q = { ...request, op: 'agent.answer' as const, action, text: mock.question }
+  await expect(execute(q, () => true)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+  expect((await currentPane()).action).not.toBe(action)
+})
+
+const list = { id: 'list', op: 'session.list' as const, workspaceId: 'one' }
+const recent = { sessionId: 'hidden-id', title: 'Planning', updatedAtMs: 99 }
+const thread = { found: true, truncated: false, messages: [] }
+let clock = 1000000
+afterEach(() => {
+  clearPeerCatalogs()
+  vi.restoreAllMocks()
+})
+async function listOne() {
+  clock += 300000
+  vi.spyOn(Date, 'now').mockImplementation(() => clock)
+  mock.listRecent.mockResolvedValue([recent])
+  mock.readRecent.mockResolvedValue(thread)
+  const data = await execute(list, () => true)
+  return { ...list, op: 'thread.get' as const, recentId: data.recent![0].id }
+}
+test('only explicit scoped lists scan, hide open sessions and private fields, and throttle refreshes', async () => {
+  clock += 300000
+  vi.spyOn(Date, 'now').mockImplementation(() => clock)
+  mock.session = 'already-open'
+  await execute({ id: 'all', op: 'session.list' }, () => true)
+  await currentPane()
+  await expect(execute(list, () => true, {})).rejects.toThrow()
+  expect(mock.listRecent).not.toHaveBeenCalled()
+  mock.listRecent.mockResolvedValue([recent, { ...recent, sessionId: mock.session }])
+  const data = await execute(list, () => true)
+  expect(data.recent).toEqual([{ id: expect.any(String), agent: 'codex', name: 'Planning', updatedAtMs: 99 }])
+  expect(JSON.stringify(data)).not.toMatch(/hidden-id|private|already-open/)
+  await expect(execute(list, () => true)).rejects.toThrow()
+  expect(mock.listRecent).toHaveBeenCalledTimes(1)
+  expect(mock.listRecent).toHaveBeenCalledWith('private path', 'codex', 'private')
+})
+test('preview and resume revalidate the exact desktop profile, consuming the handle on resume', async () => {
+  const q = await listOne()
+  expect((await execute(q, () => true)).page?.found).toBe(true)
+  await execute({ ...q, op: 'session.resume' }, () => true)
+  expect(mock.readRecent).toHaveBeenCalledTimes(2)
+  expect(mock.readRecent).toHaveBeenCalledWith('private path', 'codex', 'hidden-id', 'private')
+  expect(mock.create).toHaveBeenCalledWith({
+    cwd: 'private path', background: true, terminalCount: 0, agentIds: [],
+    resumePanes: [{ cwd: 'private path', sessionId: 'hidden-id', agentId: 'codex', accountId: 'private' }],
+  })
+  await expect(execute(q, () => true)).rejects.toThrow()
+})
+test.each(['disconnect', 'membership', 'opened', 'missing', 'expired'])('rejects stale recent resume: %s', async (reason) => {
+  const q = await listOne()
+  mock.readRecent.mockImplementationOnce(async () => {
+    const before = useAppStore.getState()
+    if (reason === 'disconnect') clearPeerCatalogs()
+    if (reason === 'membership') mock.account = 'other'
+    if (reason === 'opened') mock.session = recent.sessionId
+    if (reason === 'expired') clock += 300000
+    for (const listener of mock.listeners) listener(useAppStore.getState(), before)
+    mock.account = 'private'
+    mock.session = ''
+    return { ...thread, found: reason !== 'missing' }
+  })
+  await expect(execute({ ...q, op: 'session.resume' }, () => true)).rejects.toThrow()
+  expect(mock.create).not.toHaveBeenCalled()
+  await expect(execute(q, () => true)).rejects.toThrow()
+})
+test('watch, wrong workspace and forged IDs cannot request a recent transcript', async () => {
+  const q = await listOne()
+  await expect(execute(q, () => true, {})).rejects.toThrow()
+  await expect(execute({ ...q, workspaceId: 'saved' }, () => true)).rejects.toThrow()
+  await expect(execute({ ...q, recentId: 'hidden-id' }, () => true)).rejects.toThrow()
+  expect(mock.readRecent).not.toHaveBeenCalled()
+})
+
+test('a profile swap during a scan cannot publish its results', async () => {
+  clock += 300000
+  vi.spyOn(Date, 'now').mockImplementation(() => clock)
+  mock.listRecent.mockImplementationOnce(async () => {
+    mock.account = 'other'
+    return [recent]
+  })
+  await expect(execute(list, () => true)).rejects.toThrow()
+})
+
+test('recent list bounds results, redacts session identifiers in titles, and ignores unsupported panes', async () => {
+  clock += 300000
+  vi.spyOn(Date, 'now').mockImplementation(() => clock)
+  mock.agent = 'terminal'
+  expect((await execute(list, () => true)).recent).toEqual([])
+  expect(mock.listRecent).not.toHaveBeenCalled()
+  clock += 300000
+  mock.agent = 'codex'
+  mock.listRecent.mockResolvedValue(Array.from({ length: 50 }, (_, i) => ({
+    ...recent, sessionId: 'private-id-' + i, title: 'private-id-' + i,
+  })))
+  const data = await execute(list, () => true)
+  expect(data.recent).toHaveLength(40)
+  expect(JSON.stringify(data)).not.toContain('private-id-')
+})
+
+test('surviving host pane after restart is neither listed nor resumed through its saved leaf', async () => {
+  clock += 300000
+  vi.spyOn(Date, 'now').mockImplementation(() => clock)
+  mock.detached.mockResolvedValue([{ terminalId: 'host-1' }])
+  mock.listRecent.mockResolvedValue([{ ...recent, sessionId: 'first' }])
+  expect((await execute(list, () => true)).recent).toEqual([])
+  const q = { id: 'r', op: 'session.resume' as const, workspaceId: 'saved', paneId: '1-0' }
+  await expect(execute(q, () => true)).rejects.toThrow()
+  expect(mock.create).not.toHaveBeenCalled()
+})
+
+test('resume rechecks detached panes after transcript validation', async () => {
+  clock += 300000
+  vi.spyOn(Date, 'now').mockImplementation(() => clock)
+  mock.listRecent.mockResolvedValue([{ ...recent, sessionId: 'first' }])
+  const recentId = (await execute(list, () => true)).recent![0].id
+  mock.readRecent.mockImplementationOnce(async () => {
+    mock.detached.mockResolvedValue([{ terminalId: 'host-1' }])
+    return thread
+  })
+  await expect(execute({ ...list, op: 'session.resume', recentId }, () => true)).rejects.toThrow()
+  expect(mock.create).not.toHaveBeenCalled()
+})
+
+test('missing history in one profile leaves distinct transferred copies available', async () => {
+  clock += 300000
+  vi.spyOn(Date, 'now').mockImplementation(() => clock)
+  mock.mixed = true
+  mock.listRecent.mockRejectedValueOnce(Error('missing'))
+    .mockResolvedValueOnce([{ ...recent, title: 'Earlier', updatedAtMs: 1 }])
+    .mockResolvedValueOnce([{ ...recent, title: 'Later', updatedAtMs: 2 }])
+  const rows = (await execute(list, () => true)).recent!
+  expect(rows.map((row) => row.name)).toEqual(['Later', 'Earlier'])
+  expect(rows[0].id).not.toBe(rows[1].id)
+  expect(JSON.stringify(rows)).not.toMatch(/alpha|beta|gamma|hidden-id/)
+  mock.readRecent.mockResolvedValue(thread)
+  for (const row of rows) await execute({ ...list, op: 'thread.get', recentId: row.id }, () => true)
+  expect(mock.readRecent.mock.calls.map((args) => args[3])).toEqual(['gamma', 'beta'])
+})
+
+test.each(['host-1', 'no-snapshot'])('host scope overrides missing or stale session metadata: %s', async (terminalId) => {
+  clock += 300000
+  vi.spyOn(Date, 'now').mockImplementation(() => clock)
+  mock.detached.mockResolvedValue([{ terminalId, cwd: 'PRIVATE PATH/', meta: { agentId: 'codex' } }])
+  mock.listRecent.mockResolvedValue([{ ...recent, sessionId: 'second' }])
+  expect((await execute(list, () => true)).recent).toEqual([])
+  const q = { id: 'r', op: 'session.resume' as const, workspaceId: 'saved', paneId: '1-1' }
+  await expect(execute(q, () => true)).rejects.toThrow()
+  expect(mock.create).not.toHaveBeenCalled()
+})
+
+test('detached agent scope is rechecked on resume and does not hide unrelated folders or agents', async () => {
+  mock.detached.mockResolvedValue([
+    { terminalId: 'x', cwd: 'other', meta: { agentId: 'codex' } },
+    { terminalId: 'y', cwd: 'private path', meta: { agentId: 'claude-code' } },
+  ])
+  const q = await listOne()
+  mock.detached.mockResolvedValue([{ terminalId: 'host-1', cwd: 'private path', meta: { agentId: 'codex' } }])
+  await expect(execute({ ...q, op: 'session.resume' }, () => true)).rejects.toThrow()
+  expect(mock.create).not.toHaveBeenCalled()
+})
+
+vi.mock('@/tauri/files', async importOriginal => ({
+  ...await importOriginal<typeof import('@/tauri/files')>(),
+  readRemoteMediaChunk: vi.fn(),
+}))
+
+const shot = {
+  path: 'C:/private/frame.png', kind: 'image' as const, source: 'secret',
+  shownAt: 123, terminalId: 'secret', opened: true, version: '42:196609',
+}
+const firstChunk = {
+  mime: 'image/png', size: 196609, version: shot.version + ':' + 'a'.repeat(64),
+  data: 'A'.repeat(262144),
+}
+async function mediaRequest() {
+  useMediaStore.setState({ items: [shot] })
+  const { generation, media } = await currentPane()
+  return {
+    id: 'preview', op: 'media.read' as const, workspaceId: 'one', paneId: 'pane',
+    generation, mediaId: media![0].id, offset: 0,
+  }
+}
+afterEach(() => {
+  useMediaStore.setState({ items: [] })
+  vi.mocked(readRemoteMediaChunk).mockReset()
+})
+
+test('media lists only opened, bounded pane items and never exposes gallery paths or source', async () => {
+  useMediaStore.setState({ items: [
+    { ...shot, terminalId: '' },
+    { ...shot, label: 'marked' },
+    { ...shot, path: 'C:/swarmterm-clipboard/10/a.png' },
+    { ...shot, path: 'C:/swarmterm-marked/20/a.png' },
+    { ...shot, path: 'C:/private/a.svg' },
+    { ...shot, version: '42:16777217' },
+    ...Array.from({ length: 14 }, (_, i) => ({ ...shot, path: 'C:/private/frame' + i + '.png' })),
+  ] })
+  const { media } = await currentPane()
+  expect(media).toHaveLength(12)
+  expect(media![0]).toEqual({ name: 'frame0.png', shownAt: 123, kind: 'image', bytes: 196609, id: expect.any(String) })
+  expect(JSON.stringify(media)).not.toMatch(/secret|private|run1/)
+})
+
+test('media registration cannot transfer an older detection into a new session', async () => {
+  useMediaStore.setState({ items: [{ ...shot, opened: false }] })
+  expect((await currentPane()).media).toBeUndefined()
+  mock.session = 'new'
+  useMediaStore.setState({ items: [shot] })
+  expect((await currentPane()).media).toBeUndefined()
+  useMediaStore.setState({ items: [{ ...shot, version: '43:50' }] })
+  expect((await currentPane()).media?.[0].bytes).toBe(50)
+})
+
+test('media pins the first read to the gallery stamp and continuations to its full version', async () => {
+  const q = await mediaRequest()
+  const next = { ...q, offset: MEDIA_CHUNK_BYTES, version: firstChunk.version }
+  await expect(execute(next, () => true)).rejects.toThrow()
+  const read = vi.mocked(readRemoteMediaChunk)
+  read.mockResolvedValueOnce(firstChunk).mockResolvedValueOnce({ ...firstChunk, data: 'AA==' })
+  expect((await execute(q, () => true)).chunk).toEqual(firstChunk)
+  expect((await execute(next, () => true)).chunk?.data).toBe('AA==')
+  expect(read.mock.calls).toEqual([[shot.path, 0, shot.version], [shot.path, MEDIA_CHUNK_BYTES, next.version]])
+})
+
+test('media excludes unstamped clicks and rejects a replacement before the first read', async () => {
+  useMediaStore.setState({ items: [{ ...shot, version: undefined }] })
+  expect((await currentPane()).media).toBeUndefined()
+  const q = await mediaRequest()
+  vi.mocked(readRemoteMediaChunk).mockResolvedValueOnce({ ...firstChunk, version: '43:196609:' + 'b'.repeat(64) })
+  await expect(execute(q, () => true)).rejects.toThrow('Unavailable')
+  expect(readRemoteMediaChunk).toHaveBeenCalledWith(shot.path, 0, shot.version)
+})
+
+test('media rotates peer handles but preserves file identity across reconnects', async () => {
+  const q = await mediaRequest()
+  const read = vi.mocked(readRemoteMediaChunk)
+  read.mockResolvedValueOnce(firstChunk)
+  await execute(q, () => true)
+  clearPeerCatalogs()
+  const mediaId = (await currentPane()).media![0].id
+  expect(mediaId).not.toBe(q.mediaId)
+  await expect(execute({
+    ...q, mediaId, offset: MEDIA_CHUNK_BYTES, version: firstChunk.version,
+  }, () => true)).rejects.toThrow('Unavailable')
+  expect(read).toHaveBeenCalledOnce()
+  read.mockResolvedValueOnce({ ...firstChunk, version: shot.version + ':' + 'b'.repeat(64) })
+  await expect(execute({ ...q, mediaId }, () => true)).rejects.toThrow('Unavailable')
+  expect(read).toHaveBeenLastCalledWith(shot.path, 0, firstChunk.version)
+})
+
+test('media rejects path injection, malformed offsets, wrong targets and expired handles before IPC', async () => {
+  const q = await mediaRequest()
+  for (const patch of [
+    { path: shot.path }, { text: 'file' }, { mediaId: shot.path }, { offset: 1 }, { offset: -1 },
+    { offset: MEDIA_CHUNK_BYTES }, { version: firstChunk.version }, { generation: 'other' },
+    { workspaceId: 'another' }, { paneId: 'another' },
+  ]) await expect(execute({ ...q, ...patch }, () => true)).rejects.toThrow()
+  clearPeerCatalogs()
+  const fresh = (await currentPane()).media![0].id
+  expect(fresh).not.toBe(q.mediaId)
+  await expect(execute(q, () => true)).rejects.toThrow()
+  mock.generation = 'run2'
+  await expect(execute({ ...q, mediaId: fresh }, () => true)).rejects.toThrow()
+  expect((await currentPane()).media).toBeUndefined()
+  expect(readRemoteMediaChunk).not.toHaveBeenCalled()
+})
+
+test('media cannot be replayed against a second live pane with its own valid generation', async () => {
+  mock.mixed = true
+  useMediaStore.setState({ items: [{ ...shot, terminalId: 'alpha' }] })
+  const data = await execute({ id: 'list', op: 'workspace.list' }, () => true)
+  const [a, b] = data.workspaces![0].panes
+  expect(b.media).toBeUndefined()
+  await expect(execute({
+    id: 'read', op: 'media.read', workspaceId: 'one', paneId: b.id,
+    generation: b.generation, mediaId: a.media![0].id, offset: 0,
+  }, () => true)).rejects.toThrow()
+  expect(readRemoteMediaChunk).not.toHaveBeenCalled()
+})
+
+test.each(['revoked', 'evicted', 'overwritten', 'inactive', 'session', 'dead'])(
+  'media discards in-flight bytes when %s', async reason => {
+    const q = await mediaRequest()
+    let active = true
+    vi.mocked(readRemoteMediaChunk).mockImplementationOnce(async () => {
+      if (reason === 'revoked') clearPeerCatalogs()
+      if (reason === 'evicted') useMediaStore.setState({ items: [] })
+      if (reason === 'overwritten') useMediaStore.setState({ items: [{ ...shot, version: '43:15' }] })
+      if (reason === 'inactive') active = false
+      if (reason === 'session') mock.session = 'different'
+      if (reason === 'dead') mock.alive = false
+      return firstChunk
+    })
+    await expect(execute(q, () => active)).rejects.toThrow('Unavailable')
+    expect(readRemoteMediaChunk).toHaveBeenCalledOnce()
+  },
+)

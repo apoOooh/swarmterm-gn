@@ -1,0 +1,162 @@
+# SwarmTerm Remote · pilot
+
+The companion connects a single paired phone to a running Windows desktop. It is
+off by default. Local operation and local MCP do not depend on the gateway.
+The pilot needs a separate deployment. Building the desktop alone does not
+publish a service.
+
+## Architecture and review
+
+The Tauri main window opens the outbound WSS connection. Rust gates access to
+credentials with registry policy and Windows DPAPI. The adapter exposes only
+typed operations over an encrypted socket. Browser input never selects an
+arbitrary path, command line, terminal handle or Tauri command. The only
+supported interactive agents are Claude Code and Codex. Other panes offer
+live read-only text. Existing desktop close guards still apply.
+
+The gateway runs on Node 24, stores device metadata in SQLite and keeps sessions
+in memory. It pairs connections by OIDC issuer, subject and computer ID. One
+browser at a time can attach. A gateway restart requires browser SSO and
+desktop reconnection. Browser sessions last at most 15 minutes or until the ID
+token expires. The Authentik application group controls issuance. For urgent
+removal, revoke the PC too. A group change alone does not kill a live socket.
+
+The desktop polls state once per second while subscribed. It checks transcript
+metadata about every three seconds, parses the bounded tail when changed and
+sends the latest page only if it differs. This is message-level sync, without
+token streaming. A page contains up to 60 messages. The existing thread reader
+caps history at 8 MiB and 1,500 messages. The phone can request earlier pages
+within that window. Activity and live output can appear ahead of saved history.
+
+The phone opens a created pane only after the desktop returns its workspace
+and pane IDs and the matching live pane appears. Older peers can omit launch
+choices, creation IDs or media lists. Check Workspaces before retrying.
+
+Pane updates can include up to 12 agent-detected gallery items per live pane,
+newest first. Each must be registered with a file version stamp. References
+carry a basename of up to 96 characters, type, display time and size.
+Selecting a file requests sequential encrypted transfers of up to 192 KiB
+of file data each. Continuations must match the file version. The total
+limit per image is 16 MiB and per video is 64 MiB. The browser assembles
+the file before playback. There is no automatic media download.
+
+## Source map
+
+See [pairing, controls and recovery](../docs/user-guide.md#remote-control-pilot)
+and [scoped coverage, browser and Windows checks](TESTING.md).
+
+| Area | Entry points |
+| --- | --- |
+| Desktop | `src/remote/Panel.tsx` and `desktop.ts` manage pairing, reconnects and subscriptions. `channel.ts` is shared with the phone. |
+| Desktop operations | `src/remote/protocol.ts` defines messages and limits. `api.ts` guards actions, `recent.ts` manages scoped handles and `detached.ts` checks terminal host conflicts. |
+| Native | `src/tauri/remote.ts` wraps IPC. `src-tauri/src/remote.rs` handles credentials and transcript updates. `remote_catalog.rs` verifies inactive sessions. |
+| Phone | `remote/web/main.tsx` and `client.ts` handle sign-in, device selection, keys and transport. `session.tsx` coordinates `directory.tsx`, `recent.tsx`, `chat.tsx` and the in-memory reducer in `drafts.ts`. |
+| Service | `remote/gateway/server.mjs` connects OIDC discovery to `auth.mjs` and the SQLite registry and WebSocket relay in `relay.mjs`. |
+
+## Restricted rollout
+
+1. Confirm DNS ownership, available RAM, port 3080 and the existing Apache and
+   Authentik configuration. Back up files before changing them. Check for an
+   existing SwarmTerm provider before importing the template.
+2. Provision the swarmterm.rudelbruder.de DNS record. Verify the existing
+   wildcard certificate under `/etc/letsencrypt/live/rudelbruder.de/` covers
+   the host. Install the blueprint in deploy/swarmterm.yaml on the
+   Authentik host. Supply the same high-entropy SWARMTERM_OIDC_SECRET to
+   Authentik and Compose through protected environment files. Never commit it.
+   Require MFA on the sign-in flow and assign only pilot accounts to the
+   swarmterm group. Verify the profile mapping includes `swarmterm` in the
+   signed ID token’s `groups` array for members. Missing membership blocks
+   login. Verify issuer discovery and the exact callback URI.
+3. Copy gateway/, deploy/ and the compiled web/dist/ under /opt/swarmterm-remote
+   on the VPS. Exclude node_modules, tests and local credentials. From deploy/
+   run `docker compose config --quiet`, then `docker compose up -d --build`.
+   Confirm container health and the loopback-only binding on port 3080.
+4. Install the included Apache vhost, matching the certificate location. Enable
+   proxy, proxy_http, ssl and headers. Verify configuration before graceful
+   reload. Test both WebSocket upgrades, cookie attributes, origin checks and
+   that no proxy logs contain callback query strings, cookies or message bodies.
+5. On the pilot desktop open Settings → Remote control. Enroll and pair. Test
+   an independent SSO account, handset backgrounding, a network change, sleep,
+   tray use, agent restart, pending questions and revocation. Verify that only
+   the intended pane receives input and that denied users see no device.
+6. Monitor container health, memory, disconnects, proxy errors and the SQLite
+   volume. Back up the registry with a consistent SQLite snapshot. Preserve
+   revocations when restoring a backup. A restored device record can re-enable
+   old credentials. For an emergency stop, stop the gateway container, disable
+   the vhost and remove the pilot group assignment. Offline PCs retry until
+   remote control is disabled locally. Local terminals continue running.
+
+## Protocol
+
+`/auth/login` and `/auth/callback` use OIDC authorization code flow with PKCE,
+state, nonce and ID token signature verification. Failures redirect to
+`/sign-in-failed.html`. The browser lists registrations at `/api/devices`.
+Same-origin JSON POSTs to `/api/enroll`, `/api/logout` and `/api/revoke` register
+a PC, end the current browser session and unregister a PC respectively.
+`/ws/desktop` and `/ws/browser` carry the relay traffic. Keep `/health` on loopback.
+
+### Registration and pairing
+
+The first QR contains a short-lived enrollment handle and an independent
+pairing secret in the URL fragment. The web client strips the fragment and
+retains these values in the current tab across SSO. Only the handle goes
+to `/api/enroll` after the user confirms registration. The browser waits
+for the returned device to come online before requesting pairing. Neither
+an authenticated SSO session nor a successful registration grants access
+to the desktop's workspaces.
+
+The phone and PC independently display a number derived from the proposed
+replacement key (`src/remote/setup.ts`). The desktop operator must approve
+the current request before the encrypted session can access the inventory.
+Rejecting it, turning off access or letting the window expire cancels the
+attempt. Opening or copying the sign-in link on the PC carries only the
+registration handle. The separate **Pair a phone** QR and its existing
+hexadecimal comparison code remain available.
+
+### Operations
+
+Use a fresh ID for each encrypted request. The desktop resolves targets from
+its own state. Live pane actions require the current generation. A successful
+send acknowledges delivery to the pane. Check the conversation before retrying
+an uncertain send.
+
+| Operations | Behavior |
+| --- | --- |
+| `workspace.list`, `pane.list`, unscoped `session.list` | Return open and saved inventory. `workspace.get` narrows it to a workspace. `pane.get`, `session.get` and `agent.status` select one pane. |
+| `watch` | Replace the subscription. Supply workspace, pane, generation and `text` of `chat` or `live` for content. `workspace.changed`, `thread.updated` and `pane.output.changed` carry replacement snapshots. |
+| `thread.get`, `pane.read` | Page through a transcript using `before`, or read up to 60,000 characters of live screen text. |
+| `media.read` | Read one chunk using `workspaceId`, `paneId`, `generation`, `mediaId` and byte `offset`. Start at zero without a `version`. Include the returned `version` on each continuation. |
+| `workspace.create`, `workspace.rename`, `workspace.close`, `workspace.restore` | Create in an open workspace's folder, rename, close or restore a saved layout. Remote creation stops at 32 open workspaces. |
+| `pane.create`, `session.create`, `pane.close` | Both create operations split a live workspace, up to 32 panes. Closing uses desktop guards. |
+| `prompt.send`, `agent.answer`, `agent.interrupt` | Send up to 16,000 characters to an idle or working agent, confirm the highlighted answer or interrupt work. Steering a working agent, answering and interrupting require the current action token. Paste and Enter each validate the target and task. |
+| Scoped `session.list`, `thread.get`, `session.resume` | Scan on request, preview or resume using `workspaceId` and the returned opaque `recentId`. A saved conversation uses its saved pane ID instead. Resume starts a background workspace. |
+
+### Inactive sessions
+
+Only an explicit list request with an open workspace ID starts a scan. The PC
+checks its folder and up to four Claude Code or Codex profiles represented by
+its panes. Each profile walk is limited to 8,192 entries, 64 candidates, 64 MiB
+of transcript reads and 20 results. Files over 32 MiB, lines over 1 MiB,
+ambiguous identities and mismatched metadata are excluded. The scan can return
+an empty list for an inaccessible store. Recent previews use this verified
+reader separately from the ordinary pane history window.
+
+The desktop returns up to 40 results, excluding open and potentially detached
+sessions. Scans are spaced at least three seconds apart. A list expires after
+two minutes or 60 read attempts. A new scan, peer change or change to the
+workspace folder or profile set invalidates the old handles. Preview and resume
+revalidate membership. Resume consumes its handle and checks for detached
+conflicts again. Reopen Recent sessions after a disconnect.
+
+## Security review before production
+
+Review the pairing protocol, web delivery chain and operation permissions
+independently. The QR fragment bootstraps a shared secret. Both endpoints
+contribute random session nonces. Web Crypto HKDF-SHA-256 derives separate
+AES-256-GCM keys per direction with ordered counters. The phone proposes a new
+random persistent secret inside the initial encrypted session. Match the code
+on both screens before accepting. A later connection uses the replacement key.
+This design does not provide forward secrecy against disclosure of the shared
+secret. Keep QR links out of screenshots, synced history and logs. A compromised
+web origin can change the client script and read displayed information. Do not
+allow untrusted scripts, analytics or user content on this origin.
