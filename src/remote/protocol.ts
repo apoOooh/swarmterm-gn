@@ -49,6 +49,7 @@ export type Response = {
   output?: string
   event?: string
   target?: string
+  generation?: string
   note?: string
 }
 export function supported(agent?: string) {

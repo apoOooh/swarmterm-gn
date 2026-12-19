@@ -6,10 +6,17 @@ const mock = vi.hoisted(() => ({
   reset: vi.fn(),
   open: vi.fn(),
   session: '',
+  agent: 'codex',
+  account: 'private',
+  question: '',
+  since: 0,
+  aliveCheck: vi.fn(),
+  subscribe: vi.fn(),
   read: vi.fn(),
 }))
 vi.mock('@/store/app-store', () => ({
   useAppStore: {
+    subscribe: mock.subscribe,
     getState: () => ({
       workspaces: [
         {
@@ -20,9 +27,9 @@ vi.mock('@/store/app-store', () => ({
             type: 'leaf',
             id: 'pane',
             terminalId: 'secret',
-            accountId: 'private',
+            accountId: mock.account,
             resumeSessionId: mock.session,
-            agentId: 'codex',
+            agentId: mock.agent,
           },
         },
       ],
@@ -30,7 +37,11 @@ vi.mock('@/store/app-store', () => ({
   },
 }))
 vi.mock('@/store/agent-state-store', () => ({
-  useAgentStateStore: { getState: () => ({ byId: { secret: { state: 'idle' } } }) },
+  useAgentStateStore: {
+    getState: () => ({
+      byId: { secret: { state: mock.question ? 'blocked' : 'idle', sinceMs: mock.since } },
+    }),
+  },
 }))
 vi.mock('@/store/saved-workspaces-store', () => {
   const layout = {
@@ -49,12 +60,14 @@ import { useTerminalTypingStore as typing } from '@/store/terminal-typing-store'
 vi.mock('@/lib/terminal-registry', () => ({
   resetTerminalInputSegment: mock.reset,
   getTerminalSpawnId: () => mock.generation,
-  getTerminalAgentId: () => 'codex',
+  getTerminalAgentId: () => mock.agent,
+  remoteQuestion: () => mock.question,
+  readScreenText: () => 'visible',
   getTerminalDraftInfo: () => ({ bracketed: true }),
   paneHasPromptDraft: () => false,
 }))
 vi.mock('@/tauri/terminal', () => ({
-  isTerminalAgentAlive: async () => mock.alive,
+  isTerminalAgentAlive: mock.aliveCheck,
   writeTerminalChecked: mock.write,
 }))
 import { execute } from './api'
@@ -66,7 +79,16 @@ const request = {
   generation: 'run1',
   text: 'Hi\x1b[201~',
 }
-beforeEach(() => {
+async function generation() {
+  const data = await execute({ id: 'list', op: 'workspace.list' }, () => true)
+  return data.workspaces![0].panes[0].generation!
+}
+beforeEach(async () => {
+  mock.agent = 'codex'
+  mock.account = 'private'
+  mock.question = ''
+  mock.since = 0
+  mock.aliveCheck.mockReset().mockImplementation(async () => mock.alive)
   mock.generation = 'run1'
   mock.alive = true
   mock.session = ''
@@ -74,10 +96,11 @@ beforeEach(() => {
   mock.reset.mockReset()
   typing.getState().clearTyping('secret')
   mock.write.mockReset()
+  request.generation = await generation()
 })
 test('never publishes terminal, path or account secrets', async () => {
   const data = await execute({ id: 'a', op: 'workspace.list' }, () => true)
-  expect(JSON.stringify(data)).not.toMatch(/secret|private/)
+  expect(JSON.stringify(data)).not.toMatch(/secret|private|run1/)
 })
 test('invalid targets, disconnected phone and plain shell fail closed', async () => {
   await expect(execute({ ...request, generation: 'old' }, () => true)).rejects.toThrow()
@@ -140,6 +163,7 @@ test('restore checks every saved session before opening and again after inspecti
 })
 test('watch read failure returns a safe pane error and resets the cursor for recovery', async () => {
   mock.session = 'first'
+  request.generation = await generation()
   mock.read.mockRejectedValueOnce(Error('private path'))
   const cursor = { version: 'old' }
   const q = { ...request, op: 'thread.get' as const, id: 'content' }
@@ -149,4 +173,53 @@ test('watch read failure returns a safe pane error and resets the cursor for rec
   expect(response.error).not.toContain('private')
   expect(cursor.version).toBeUndefined()
   expect((await execute({ id: 'a', op: 'workspace.list' }, () => true)).workspaces).toHaveLength(2)
+})
+
+test.each(['session', 'account', 'agent'] as const)('rejects stale %s on the same spawn', async (field) => {
+  expect(await generation()).toBe(request.generation)
+  mock[field] = field === 'agent' ? 'claude-code' : 'changed'
+  for (const op of ['prompt.send', 'pane.read', 'pane.close', 'pane.create'] as const)
+    await expect(execute({ ...request, op }, () => true)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+  expect(await generation()).not.toBe(request.generation)
+  const fresh = { ...request, generation: await generation() }
+  await execute(fresh, () => true)
+  expect(mock.write).toHaveBeenLastCalledWith('secret', 'run1', '\r')
+})
+test('drops transcript read across a same-spawn account change', async () => {
+  mock.session = 'first'
+  const q = { ...request, op: 'thread.get' as const, generation: await generation() }
+  mock.read.mockImplementationOnce(async () => {
+    mock.account = 'second'
+    return ['version', { found: true, truncated: false, messages: [] }]
+  })
+  await expect(execute(q, () => true, {})).rejects.toThrow()
+})
+test('answer requires the original blocked interval and unchanged selection after liveness check', async () => {
+  mock.question = 'Option A'
+  const q = { ...request, op: 'agent.answer' as const, generation: await generation(), text: mock.question }
+  mock.since++
+  await expect(execute(q, () => true)).rejects.toThrow()
+  q.generation = await generation()
+  mock.aliveCheck.mockImplementationOnce(async () => {
+    mock.question = 'Option B'
+    return true
+  })
+  await expect(execute(q, () => true)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+})
+
+test('switching away and back between polls invalidates the first handle', async () => {
+  const update = mock.subscribe.mock.calls[0][0]
+  update({ workspaces: [] }, { workspaces: [{}] })
+  await expect(execute(request, () => true)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+})
+
+test('one question handle cannot confirm twice before a redraw', async () => {
+  mock.question = 'Option A'
+  const q = { ...request, op: 'agent.answer' as const, generation: await generation(), text: mock.question }
+  await execute(q, () => true)
+  await expect(execute(q, () => true)).rejects.toThrow()
+  expect(mock.write).toHaveBeenCalledTimes(1)
 })

@@ -195,6 +195,7 @@ function connect() {
           watching() &&
           w &&
           pane &&
+          pane.generation === q.generation &&
           (live ? !w.saved : pane.history) &&
           (live || Date.now() - lastThread >= 3000)
         ) {
@@ -203,12 +204,18 @@ function connect() {
             { ...q, id: 'content', op: live ? 'pane.read' : 'thread.get' },
             watching,
             cursor,
-          )
+          ).catch(() => undefined) // The target may have changed during the read. Keep inventory polling.
           const content = JSON.stringify(data)
-          if ((data.error || data.page || data.output !== undefined) && content !== previousContent && watching()) {
+          if (
+            data &&
+            (data.error || data.page || data.output !== undefined) &&
+            content !== previousContent &&
+            watching()
+          ) {
             previousContent = content
             await send(session, {
               ...data,
+              generation: pane.generation,
               target: w.id + '/' + pane.id,
               event: live ? 'pane.output.changed' : 'thread.updated',
             })
