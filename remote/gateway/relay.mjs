@@ -1,4 +1,4 @@
-import { createServer } from 'node:http'
+import { createServer, STATUS_CODES } from 'node:http'
 import { createHash, randomBytes } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { WebSocketServer } from 'ws'
@@ -94,15 +94,21 @@ export function gateway({ origin, filename, authenticate, oidc }) {
   })
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024, perMessageDeflate: false })
   api.on('upgrade', (req, socket, head) => {
+    const reject = (status) => {
+      socket.on('error', () => socket.destroy())
+      socket.end(
+        `HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
+      )
+      // Flush the status, then release the socket without waiting for the peer's FIN.
+      socket.destroySoon()
+    }
     const desktop = req.url === '/ws/desktop'
+    if (!desktop && req.url !== '/ws/browser') return reject(404)
+    const allowed = desktop ? ['https://tauri.localhost', 'http://tauri.localhost'] : [origin]
+    if (!allowed.includes(req.headers.origin)) return reject(403)
     const user = authenticate(req)
-    if (
-      sockets.clients.size >= 256 ||
-      (desktop
-        ? !['https://tauri.localhost', 'http://tauri.localhost'].includes(req.headers.origin)
-        : req.url !== '/ws/browser' || !user || req.headers.origin !== origin)
-    )
-      return socket.destroy()
+    if (!desktop && (!user || user.expires <= Date.now())) return reject(401)
+    if (sockets.clients.size >= 256) return reject(503)
     sockets.handleUpgrade(req, socket, head, (ws) => {
       ws.desktop = desktop
       ws.user = user

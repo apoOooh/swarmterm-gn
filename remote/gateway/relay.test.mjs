@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { connect } from 'node:net'
 import { WebSocket } from 'ws'
 import { gateway, random } from './relay.mjs'
 
@@ -40,8 +41,14 @@ test(
     const id = random(),
       token = random(),
       enroll = random()
-    const denied = socket(false, 'a', 'https://other.invalid')
-    await once(denied, 'error')
+    await assert.rejects(once(socket(false, 'missing'), 'open'), /Unexpected server response: 401/)
+    for (const desktop of [false, true]) {
+      const denied = socket(desktop, 'a', 'https://other.invalid')
+      await assert.rejects(once(denied, 'open'), /Unexpected server response: 403/)
+    }
+    const unknown = new WebSocket('ws://' + host + '/ws/unknown', { origin })
+    sockets.push(unknown)
+    await assert.rejects(once(unknown, 'open'), /Unexpected server response: 404/)
     const register = socket(true)
     await once(register, 'open')
     register.send(JSON.stringify({ id, token, enroll }))
@@ -95,3 +102,32 @@ test(
     assert.deepEqual(await (await http('devices', 'a')).json(), [])
   },
 )
+
+test('rejected upgrade releases the server socket even when the client stays open', { timeout: 5000 }, async (t) => {
+  const origin = 'https://remote.invalid'
+  const api = gateway({ origin, filename: ':memory:', authenticate: () => undefined })
+  api.listen(0, '127.0.0.1')
+  await once(api, 'listening')
+  const accepted = once(api, 'connection')
+  const client = connect({ host: '127.0.0.1', port: api.address().port, allowHalfOpen: true })
+  t.after(() => {
+    client.destroy()
+    api.close()
+  })
+  const [server] = await accepted
+  const released = once(server, 'close')
+  const ended = once(client, 'end')
+  let response = ''
+  client.setEncoding('ascii')
+  client.on('data', (chunk) => {
+    response += chunk
+  })
+  client.write(
+    'GET /ws/browser HTTP/1.1\r\nHost: remote.invalid\r\nOrigin: ' + origin +
+      '\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n',
+  )
+  await ended
+  assert.match(response, /^HTTP\/1\.1 401 Unauthorized\r\n/)
+  await released
+  assert.equal(client.writable, true)
+})

@@ -68,10 +68,32 @@ async function start({
   assert.ok(params.get('nonce') && params.get('state'))
   const cookie = response.headers['Set-Cookie'].split(';')[0]
   assert.ok(cookie === '__Host-flow=' + params.get('state'))
-  const callback = (state = params.get('state')) =>
-    login({ method: 'GET', url: '/auth/callback?code=fixture-code&state=' + state, headers: { cookie } }, response)
+  const callback = (state = params.get('state'), result = 'code=fixture-code') =>
+    login({ method: 'GET', url: '/auth/callback?' + result + '&state=' + state, headers: { cookie } }, response)
   return { callback, authenticate, requests, response, close }
 }
+
+async function expectFailure(result, response) {
+  await result
+  assert.equal(response.status, 303)
+  assert.deepEqual(response.headers, { Location: '/sign-in-failed.html' })
+}
+
+test('provider denial redirects without reflecting the error description', async (t) => {
+  const { callback, requests, response, close } = await start()
+  t.after(close)
+  await expectFailure(callback(undefined, 'error=access_denied&error_description=private'), response)
+  assert.deepEqual(requests, [])
+})
+
+test('expired sign-in flows redirect without exchanging the code', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1800000000000 })
+  const { callback, requests, response, close } = await start()
+  t.after(close)
+  t.mock.timers.tick(180000)
+  await expectFailure(callback(), response)
+  assert.deepEqual(requests, [])
+})
 
 for (const lifetime of [60, 1800]) {
   test(`signed PKCE login expires at the earlier of token expiry and 15 minutes (token ${lifetime}s)`, async (t) => {
@@ -85,7 +107,7 @@ for (const lifetime of [60, 1800]) {
     assert.match(flow, /^__Host-flow=; .*Max-Age=0$/)
     assert.match(session, /^__Host-remote=\w+; Secure; HttpOnly; Path=\/; SameSite=Lax; Max-Age=900$/)
     const req = { headers: { cookie: session.split(';')[0] } }
-    await assert.rejects(callback())
+    await expectFailure(callback(), response)
     t.mock.timers.tick(Math.min(lifetime, 900) * 1000 - 1)
     assert.equal(authenticate(req).owner, JSON.stringify([issuer, 'alice']))
     t.mock.timers.tick(1)
@@ -96,24 +118,21 @@ for (const lifetime of [60, 1800]) {
 test('wrong callback state is rejected before exchanging the code', async (t) => {
   const { callback, requests, response, close } = await start()
   t.after(close)
-  await assert.rejects(callback('wrong'))
+  await expectFailure(callback('wrong'), response)
   assert.deepEqual(requests, [])
-  assert.equal(response.status, 302)
 })
 
 test('login requires explicit swarmterm group membership in the signed profile', async (t) => {
   for (const profile of [{}, { groups: ['other'] }, { groups: 'swarmterm' }]) {
     const { callback, response, close } = await start({ profile })
     t.after(close)
-    await assert.rejects(callback())
-    assert.equal(response.status, 302)
+    await expectFailure(callback(), response)
   }
 })
 
 test('a bad ID token signature cannot start a session', async (t) => {
   const { callback, requests, response, close } = await start({ invalidSignature: true })
   t.after(close)
-  await assert.rejects(callback())
+  await expectFailure(callback(), response)
   assert.deepEqual(requests, [issuer + 'token', issuer + 'keys'])
-  assert.equal(response.status, 302)
 })
