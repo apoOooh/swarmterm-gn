@@ -45,6 +45,12 @@
       <enabledValue><decimal value="1" /></enabledValue>
       <disabledValue><decimal value="0" /></disabledValue>
     </policy>
+    <policy name="DisableRemoteControl" class="Both" displayName="$(string.DisableRemoteControl)" explainText="$(string.DisableRemoteControl_Help)" key="Software\Policies\SwarmtermGN" valueName="DisableRemoteControl">
+      <parentCategory ref="SwarmtermGN" />
+      <supportedOn ref="SUPPORTED_SwarmtermGN" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
     <policy name="DisableCompanion" class="Both" displayName="$(string.DisableCompanion)" explainText="$(string.DisableCompanion_Help)" key="Software\Policies\SwarmtermGN" valueName="DisableCompanion">
       <parentCategory ref="SwarmtermGN" />
       <supportedOn ref="SUPPORTED_SwarmtermGN" />

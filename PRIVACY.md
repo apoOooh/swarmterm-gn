@@ -1,25 +1,33 @@
 # Privacy policy
 
-Swarmterm GN, version 1.26.0 and later. Last updated: 2026-10-29.
+Swarmterm GN, version 1.26.0 and later. Last updated: 2026-12-19.
 
 Swarmterm GN is a desktop application you install and run on your own
-Windows computer. The project offers no online service, no website and no
-user accounts. This document describes what the application stores, what it
-sends over the network, and when.
+Windows computer. You can use the desktop locally without signing in to Rudelbruder.
+Remote control is optional and requires a Rudelbruder account.
 
 ## Summary
 
-- **No telemetry.** The application sends no usage data, analytics, crash
-  reports or identifiers to the project or anyone else.
-- **No accounts.** The project does not register, identify or track users.
-- **No data collected by the project.** Nothing you do in the app reaches the
-  project maintainers. The only way information reaches them is if you choose
-  to post it, for example in a GitHub issue.
-- **No self-update.** The application never checks for or installs its own
-  updates.
-- **Local data stays local** (see below), except for the specific, listed
-  network connections, which are either started by you or concern the
-  optional buzzkey companion or account pools you created.
+- The app sends no analytics or crash reports and does not update itself.
+- When you enable remote control, Swarmterm connects to the gateway on each
+  launch, even in the tray. Your Windows account protects the enrollment token
+  and phone secret with DPAPI in `remote-control.bin` under local application data.
+- The gateway associates the OIDC issuer and subject with a random device ID,
+  a token hash and last disconnect time. The registration remains until you
+  revoke the PC on the website. Turning off access locally removes the desktop
+  credentials. The phone retains its non-exportable pairing key in IndexedDB
+  until you forget the phone or clear site data. Pairing links contain a secret.
+- The paired browser can receive workspace and pane names, conversation history,
+  tool results and live screen text, including sensitive data printed by agents.
+  Account display names and gallery filenames can identify people or projects.
+  The phone receives these labels, media types, display times and available
+  sizes before you open a preview. The viewer requests file contents only
+  when you select an item. Screenshots and videos may contain personal data.
+  Copying code puts it on the phone's clipboard. Chat does not fetch external
+  Markdown images. Following a link connects your browser to that site.
+  The gateway relays encrypted application frames without saving transcripts.
+  It can observe connection timing, sizes and IP addresses. The web server
+  supplies the browser code and must be trusted.
 
 ## Data stored on your computer
 
@@ -106,12 +114,11 @@ remove them.
 
 ## Network connections made by the application
 
-The table lists every connection the application itself opens. Nothing in it
-contains telemetry or personal data beyond what any HTTPS request carries
-(your IP address and a user agent).
+The table lists connections the application opens. See the remote control disclosure above for account and device data.
 
 | Connection | When | Default |
 |---|---|---|
+| Outbound WSS to swarmterm.rudelbruder.de and browser SSO through auth.rudelbruder.de | When remote control is enabled | Off |
 | Local MCP server on `127.0.0.1` (random port). Panes and their agents connect to it with a per-pane token. It is not reachable from other computers. | Always, while the app runs | On (`src-tauri/src/mcp/mod.rs`) |
 | Status line and hook commands call the same local server on `127.0.0.1`. The Claude hook sends lifecycle names and ids, a length + hash of each prompt and of the last reply, and, after a tool call, the agent's working folder plus the path of an image or video it read or wrote, and, when Claude opens a choice dialog, how many options each question has and whether it is multi-select (never file content, commands, prompt text or question and option texts). The app keeps the folder in memory only. | When an agent CLI runs them | On (`src-tauri/src/statusline/probe.rs`, `src-tauri/src/hook/post.rs`, `src-tauri/src/hook/mod.rs`) |
 | data-shield's prompt guard, if you use it, sends the masked version of a prompt it blocked to the same local server (`POST /resubmit`); Swarmterm types it back into that pane. The text stays in memory, is not logged or stored, and never leaves the computer. To tie the two together, Swarmterm's own hook reports the length and SHA-256 of each Claude prompt (never its content) and the guard reports the same for the blocked one; these fingerprints are kept only in memory, for at most 10 seconds, are dropped once compared, and are never logged or passed on. | When the guard blocks a Claude Code prompt | On; Settings → Terminal → Agent safety (`src-tauri/src/mcp/server.rs`, `src/lib/prompt-resubmit.ts`) |

@@ -1,0 +1,410 @@
+import { useEffect, useReducer, useRef, useState, useSyncExternalStore } from 'react'
+import { paneRequest, paneTarget, type Page, type Request, type Response, type Workspace } from '../../src/remote/protocol'
+import { Client, pairing, pendingPair, storageAdvice, type Device } from './client'
+import { MediaScope, useMediaSeen } from './media'
+import { Chat } from './chat'
+import { CreateDialog } from './create-dialog'
+import type { CreateIntent } from './create'
+import { Directory, useDirectoryView } from './directory'
+import { SessionHeader } from './session-header'
+import { PairingApproval } from './pairing-approval'
+import { draftIdentity, drafts, initialDrafts } from './drafts'
+import { RecentSessions } from './recent'
+
+const wide = window.matchMedia('(min-width: 960px)')
+function onWidthChange(update: () => void) {
+  wide.addEventListener('change', update)
+  return () => wide.removeEventListener('change', update)
+}
+
+function findPane(rows: Workspace[], target?: string) {
+  const w = rows.find((x) => x.panes.some((p) => x.id + '/' + p.id === target))
+  return { w, p: w?.panes.find((x) => w.id + '/' + x.id === target) }
+}
+
+function scope(w: Workspace) {
+  return JSON.stringify([w.id, w.name, w.saved, w.panes.map((p) => [p.id, p.agent, p.generation])])
+}
+
+export function Session({ pc, leave }: { pc: string; leave: (message: string) => void }) {
+  const ref = useRef<Client | null>(null)
+  const [ready, setReady] = useState(false)
+  const [inventory, setInventory] = useState<Pick<Response, 'workspaces' | 'launch' | 'note'>>()
+  const rows = inventory?.workspaces ?? []
+  const [recent, browse] = useState<Workspace | 'expired'>()
+  const [target, pick] = useState<string>()
+  const [live, setLive] = useState(false)
+  const seen = useMediaSeen()
+  const directoryView = useDirectoryView()
+  const desktop = useSyncExternalStore(onWidthChange, () => wide.matches)
+  const [connectionError, setConnectionError] = useState('')
+  const [pairingCode, setPairingCode] = useState('')
+  const [fallback, showFallback] = useState(false)
+  const [notice, notify] = useState('')
+  const [busy, lock] = useState(false)
+  const [creating, choose] = useState<CreateIntent>()
+  const [page, show] = useState<Page>()
+  const [output, display] = useState('')
+  const [messages, dispatch] = useReducer(drafts, initialDrafts)
+  const draft = messages.active.text
+  const [older, history] = useState<Page>()
+  const identity = useRef<string | undefined>(undefined)
+  const { w, p } = findPane(rows, target)
+  const [contentError, setContentError] = useState('')
+  const endpoint = paneTarget(w?.id, p)
+  const readLive = live || !p?.history
+  // Async callbacks need the latest selection even before React re-renders.
+  const current = useRef(target)
+  const revision = useRef(0)
+  useEffect(() => {
+    let stopped = false
+    let timer: number | undefined
+    async function reconnect() {
+      timer = undefined
+      const r = await fetch('/api/devices', { cache: 'no-store' }).catch(() => undefined)
+      const devices: Device[] | undefined = r?.ok ? await r.json().catch(() => undefined) : undefined
+      if (stopped) return
+      if (devices?.some((d) => d.id === pc)) {
+        void start()
+        return
+      }
+      if (r?.status === 401) notify('Session expired. Sign in again.')
+      else if (devices) notify('Sign in with the account that owns this PC.')
+      timer = window.setTimeout(reconnect, 5000)
+    }
+    function foreground() {
+      if (document.visibilityState !== 'visible' || stopped) return
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        void reconnect()
+      } else {
+        void ref.current?.checkConnection(pc)
+      }
+    }
+    async function start() {
+      const key = await pairing(pc).catch(() => undefined)
+      if (stopped) return
+      if (!key) {
+        notify('')
+        setPairingCode('')
+        setConnectionError(storageAdvice)
+        return
+      }
+      ref.current = new Client(
+        pc,
+        key,
+        (r: Response) => {
+          if (r.id === 'verify') {
+            notify('')
+            setPairingCode(r.note ?? '')
+          }
+          if (r.id === 'ready') {
+            showFallback(false)
+            setPairingCode('')
+            setConnectionError('')
+            setReady(true)
+            notify('')
+          }
+          if (r.workspaces) {
+            const rows = r.workspaces
+            browse((workspace) => {
+              if (!workspace || workspace === 'expired') return workspace
+              const updated = rows.find((x) => x.id === workspace.id)
+              return updated && scope(updated) === scope(workspace) ? workspace : 'expired'
+            })
+            dispatch({ type: 'inventory', rows })
+            const { p } = findPane(rows, current.current)
+            if (current.current && (!p || p.generation !== identity.current)) {
+              revision.current++
+              choose(undefined)
+              notify('Session changed. Check the conversation before sending.')
+              show(undefined)
+              history(undefined)
+              display('')
+              setContentError('')
+              if (!p) {
+                current.current = undefined
+                pick(undefined)
+              }
+            }
+            identity.current = p?.generation
+            setInventory({ workspaces: rows, launch: r.launch, note: r.note })
+          }
+          if (r.target && r.target === current.current && r.generation === identity.current) {
+            setContentError(r.error ?? '')
+            if (r.page) show(r.page)
+            if (r.output !== undefined) display(r.output)
+          }
+        },
+        (message, retry = true) => {
+          if (stopped) return
+          revision.current++
+          browse((workspace) => workspace ? 'expired' : undefined)
+          setPairingCode('')
+          setReady(false)
+          setContentError('')
+          choose(undefined)
+          setInventory(undefined)
+          show(undefined)
+          display('')
+          history(undefined)
+          if (!retry) {
+            notify('')
+            setConnectionError(message)
+            return
+          }
+          notify(message)
+          if (pendingPair(pc)) return
+          timer = window.setTimeout(reconnect, 5000)
+        },
+      )
+    }
+    document.addEventListener('visibilitychange', foreground)
+    void start()
+    return () => {
+      document.removeEventListener('visibilitychange', foreground)
+      stopped = true
+      clearTimeout(timer)
+      ref.current?.close()
+    }
+  }, [pc])
+  useEffect(() => {
+    if (!ready) return
+    const requestedView = revision.current
+    void ref.current
+      ?.request({ op: 'watch', ...endpoint, text: readLive ? 'live' : 'chat' })
+      .then((r) => {
+        if (r.error && requestedView === revision.current) notify(r.error)
+      })
+  }, [ready, target, readLive, w?.id, p?.id, p?.generation])
+  function navigate(value?: string, output = false) {
+    if (value === target && (live === output || !p?.history)) return
+    const generation = findPane(rows, value).p?.generation
+    if (value !== target) {
+      dispatch({ type: 'navigate', destination: value && draftIdentity(value, generation) })
+    }
+    browse(undefined)
+    choose(undefined)
+    revision.current++
+    show(undefined)
+    history(undefined)
+    display('')
+    notify('')
+    setLive(output)
+    current.current = value
+    identity.current = generation
+    setContentError('')
+    pick(value)
+  }
+  async function act(request: Omit<Request, 'id'>) {
+    const { op } = request
+    if (!ref.current || busy || current.current !== target || identity.current !== endpoint.generation) return
+    const requestedView = revision.current
+    lock(true)
+    notify('')
+    const sending = op === 'prompt.send' ? Symbol() : undefined
+    if (sending) dispatch({ type: 'send', id: sending })
+    const r = await ref.current.request(request)
+    lock(false)
+    if (sending) dispatch({ type: 'result', id: sending, ok: !r.error })
+    if (current.current !== target || identity.current !== endpoint.generation) return
+    if (op === 'thread.get' && requestedView !== revision.current) return
+    if (r.error) {
+      notify(r.error)
+      return
+    }
+    if (r.page) {
+      history({ ...r.page, messages: [...r.page.messages, ...(older?.messages ?? [])] })
+      return
+    }
+    if (r.note) notify(r.note)
+    if (['session.resume', 'workspace.restore', 'pane.close'].includes(op)) navigate()
+  }
+  function create(intent: CreateIntent) {
+    if (!ready || !inventory || busy || creating) return
+    choose({ ...intent, workspaceId: intent.workspaceId ?? (w?.saved ? undefined : w?.id) })
+  }
+  if (recent && recent !== 'expired' && ready && ref.current) {
+    return (
+      <RecentSessions
+        client={ref.current}
+        workspace={recent}
+        close={(message) => {
+          browse(undefined)
+          notify(message ?? '')
+        }}
+      />
+    )
+  }
+  function leavePC() {
+    if ((draft || messages.previous.length) && !confirm('Discard unsent and previous messages and leave this PC?')) return
+    leave('')
+  }
+  function cancelPairing() {
+    // Home clears this tab's invitation and disables automatic reconnect.
+    leave('Pairing cancelled. Connect with a saved key or scan a new code.')
+  }
+  const recovered = messages.previous.filter((d) => !d.origin)
+  const directory = (
+    <Directory
+      view={directoryView}
+      unread={seen.unread}
+      current={target}
+      rows={rows}
+      note={inventory?.note}
+      previous={messages.previous}
+      expired={recent === 'expired'}
+      busy={busy || !inventory}
+      navigate={navigate}
+      create={create}
+      act={act}
+      browse={(workspace) => {
+        choose(undefined)
+        notify('')
+        browse(workspace)
+      }}
+    />
+  )
+  const showRail = desktop && ready && p && target
+  return (
+    <section className={'remote-connection' + (showRail ? ' split-view' : '')}>
+      {showRail && directory}
+      <div className="chat-panel">
+        <SessionHeader
+          pc={pc}
+          connection={connectionError ? 'Offline' : ready ? 'Online' : 'Connecting'}
+          workspace={w?.name}
+          pane={p}
+          busy={busy}
+          create={create}
+          back={target ? () => navigate() : undefined}
+          leave={leavePC}
+        />
+        {creating && ready && ref.current && (
+          <CreateDialog
+            intent={creating}
+            client={ref.current}
+            rows={rows}
+            launch={inventory?.launch}
+            partial={!!inventory?.note}
+            current={target}
+            close={(message, reveal) => {
+              choose(undefined)
+              if (reveal) {
+                directoryView.reveal(reveal)
+                navigate()
+              }
+              if (message) notify(message)
+            }}
+            open={({ workspaceId, paneId }) => {
+              directoryView.reveal(workspaceId)
+              navigate(workspaceId + '/' + paneId)
+            }}
+          />
+        )}
+        {(notice || messages.active.status === 'unknown') && (
+          <div className="session-notices">
+            <div className="notice-text">
+              {messages.active.status === 'unknown' && (
+                <div role="alert">Send unconfirmed. Check the conversation before retrying.</div>
+              )}
+              {notice && <div role="status">{notice}</div>}
+            </div>
+            {notice && <button aria-label="Dismiss notice" onClick={() => notify('')}>×</button>}
+          </div>
+        )}
+        {recovered.length > 0 && (
+          <div className="previous">
+            {recovered.map((m, i) => (
+              <details key={recovered.length - i}>
+                <summary>
+                  {m.status === 'draft' ? 'Previous draft' :
+                    m.status === 'sent' ? 'Sent to previous session' : 'Delivery unconfirmed'}
+                </summary>
+                <textarea aria-label="Previous message" readOnly value={m.text} onFocus={(e) => e.target.select()} />
+                <button
+                  onClick={() => dispatch({ type: 'discard', draft: m })}
+                >
+                  Discard previous message
+                </button>
+              </details>
+            ))}
+          </div>
+        )}
+        {!ready && !connectionError && pairingCode ? (
+          <PairingApproval code={pairingCode} cancel={cancelPairing} />
+        ) : !ready || (target && !p) ? (
+          <article>
+            {connectionError ? (
+              <p role="alert">{connectionError}</p>
+            ) : (
+              <h2>Connecting to PC · {pc.slice(0, 8)}</h2>
+            )}
+            {!connectionError && pendingPair(pc) && (
+              <>
+                <p>If the code does not appear, cancel and scan a fresh QR code.</p>
+                <button onClick={cancelPairing}>Cancel pairing</button>
+              </>
+            )}
+            {draft && (
+              <>
+                <p>{connectionError
+                  ? 'Copy your draft before pairing again.'
+                  : 'Keep this tab open to retain your draft. Return here after signing in.'}</p>
+                <textarea aria-label="Unsent draft" readOnly value={draft} onFocus={(e) => e.target.select()} />
+              </>
+            )}
+            {connectionError ? (
+              <button onClick={leavePC}>Back to PCs</button>
+            ) : (
+              <button
+                onClick={() => {
+                  // noopener can return null even when the new tab opens.
+                  showFallback(true)
+                  try {
+                    window.open('/#reauth', '_blank', 'noopener')
+                  } catch {
+                    notify('Sign-in tab blocked. Use the link below.')
+                  }
+                }}
+              >
+                Sign in again
+              </button>
+            )}
+            {!connectionError && fallback && (
+              <p>
+                If the sign-in tab was blocked, allow pop-ups or use this link.{' '}
+                <a href="/#reauth" target="_blank" rel="noopener">Open sign-in in a new tab</a>
+              </p>
+            )}
+          </article>
+        ) : !target || !w || !p ? (
+          directory
+        ) : (
+          <MediaScope key={draftIdentity(target, p.generation)} client={ref.current!}
+            workspace={w.id} pane={p} seen={seen}>
+            <Chat
+              pane={p}
+              saved={w.saved}
+              readLive={readLive}
+              setMode={(mode) => navigate(target, mode)}
+              page={page}
+              older={older}
+              output={output}
+              contentError={contentError}
+              draft={draft}
+              sending={!!messages.active.pending}
+              edit={(text) => {
+                if (current.current === target && identity.current === p.generation) {
+                  dispatch({ type: 'edit', origin: draftIdentity(target, p.generation), text })
+                }
+              }}
+              busy={busy}
+              act={(command) => void act(paneRequest(w.id, p, command))}
+            />
+          </MediaScope>
+        )}
+      </div>
+    </section>
+  )
+}

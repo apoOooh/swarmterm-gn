@@ -1,6 +1,6 @@
 [package]
 name = "swarmterm"
-version = "1.33.0"
+version = "1.34.0"
 description = "One window for a whole swarm of AI coding agents — split terminals, per-agent git worktrees, live web previews, and a War Room where agents collaborate"
 authors = ["Swarmterm GN maintainers"]
 license = "GPL-3.0-only"
@@ -75,6 +75,8 @@ unicode-segmentation = "1"
 notify = "8.2"
 clipboard-rs = { version = "0.3.5", default-features = false, features = ["image"] }
 dunce = "1"
+# Already in the graph via Tauri. Encode bounded media chunks off the UI thread.
+base64 = "0.22"
 sha2 = "0.10"
 # Voice companion (SWA-42): verify and version-compare companion downloads.
 minisign-verify = "0.2"
@@ -102,6 +104,7 @@ windows-sys = { version = "0.59", features = [
   "Wdk_System_Threading",
   "Win32_Foundation",
   "Win32_Security",
+  "Win32_Security_Cryptography",
   "Win32_Security_Authorization",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_JobObjects",
@@ -109,6 +112,8 @@ windows-sys = { version = "0.59", features = [
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
   "Win32_Storage_FileSystem",
+  # Local drive types for remote gallery reads.
+  "Win32_System_WindowsProgramming",
   # Clipboard sequence-number poll (clipboard_media.rs fallback).
   "Win32_System_DataExchange",
   # UI-stall dumps (SWA-85, dump_ui.rs): MiniDumpWriteDump needs all three.

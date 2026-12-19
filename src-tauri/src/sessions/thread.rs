@@ -23,7 +23,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// How much of the file end is read.
-const TAIL_CAP: u64 = 8 * 1024 * 1024;
+pub(crate) const TAIL_CAP: u64 = 8 * 1024 * 1024;
 /// Per-message text cap; a pasted log must not freeze the dialog.
 const TEXT_CAP: usize = 20_000;
 /// At most this many (newest) messages are returned.
@@ -182,13 +182,12 @@ pub fn parse_codex_line(line: &str, out: &mut Vec<ThreadMessage>) {
 }
 
 /// The last `cap` bytes of a file as lines; `.1` is true when the head was cut.
-fn read_tail(path: &Path, cap: u64) -> Option<(Vec<String>, bool)> {
-    let mut file = std::fs::File::open(path).ok()?;
+fn read_tail(mut file: &std::fs::File, cap: u64) -> Option<(Vec<String>, bool)> {
     let len = file.metadata().ok()?.len();
     let start = len.saturating_sub(cap);
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut buf = Vec::with_capacity((len - start) as usize);
-    file.read_to_end(&mut buf).ok()?;
+    file.take(len - start).read_to_end(&mut buf).ok()?;
     let text = String::from_utf8_lossy(&buf);
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
     let cut = start > 0;
@@ -199,7 +198,20 @@ fn read_tail(path: &Path, cap: u64) -> Option<(Vec<String>, bool)> {
 }
 
 pub fn read_file(path: &Path, parse: fn(&str, &mut Vec<ThreadMessage>), cap: u64) -> Thread {
-    let Some((lines, mut truncated)) = read_tail(path, cap) else {
+    let Ok(file) = std::fs::File::open(path) else {
+        return Thread::default();
+    };
+    read_open_file(&file, parse, cap)
+}
+
+/// Read from the same handle used to check identity. The tail seek resets
+/// the position after a bounded header read.
+pub(crate) fn read_open_file(
+    file: &std::fs::File,
+    parse: fn(&str, &mut Vec<ThreadMessage>),
+    cap: u64,
+) -> Thread {
+    let Some((lines, mut truncated)) = read_tail(file, cap) else {
         return Thread::default();
     };
     let mut messages = Vec::new();

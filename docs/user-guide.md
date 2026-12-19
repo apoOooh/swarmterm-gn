@@ -840,3 +840,170 @@ If no other account is free when the threshold is reached, the pane keeps workin
 - Usage comes from Claude Code's status line in Swarmterm panes. Usage outside Swarmterm (claude.ai, other machines, other terminals) is not seen, so an account may be fuller than shown.
 - Codex is not supported yet.
 - An administrator can turn pools off (`DisableAccountPool`); the Corp edition does not offer them. Existing pools are then hidden and no pane rotates; they come back unchanged when the lock is lifted.
+
+## Remote control pilot
+
+Remote control is off by default. You need the standard Windows edition,
+a running gateway and an authorized Rudelbruder account. Use a trusted phone.
+**The phone can read private terminal output and direct agents with your
+Windows permissions, even while the PC is locked or SwarmTerm is in the tray.**
+
+### Register the PC and pair one phone
+
+1. On the PC, choose **Settings → Remote control → Enable remote control**.
+   Scan the QR code with the phone you want to use. It expires three minutes
+   after you enable access. Keep the code private.
+2. Sign in with Rudelbruder SSO on that phone. Check the registration code
+   against Settings. Choose **Register this PC** only if it matches.
+3. Keep the tab open. When the phone requests access, compare both groups of
+   digits with the number in Settings. On the PC choose **Approve matching
+   code** only for your own request. Choose **Reject** if anything differs.
+   The phone can see the workspaces after approval.
+4. To reconnect, open [SwarmTerm Remote](https://swarmterm.rudelbruder.de)
+   in the same phone browser profile. Choose **Connect** for the online PC
+   if prompted. Only one browser can use the PC at a time.
+
+**Register in a PC browser instead.** Use **Sign in to Rudelbruder** for the
+default browser or **Copy sign-in link** for a different one. Paste the private
+link into a new tab before it expires. Copying the redirected address loses
+the registration details. Sign in and compare the registration code before
+choosing **Register this PC**. Close the registration tab. In Settings choose
+**Pair a phone**, scan the fresh QR within two minutes and sign in on the
+phone with the same account. Compare the pairing code and approve on the PC.
+
+If registration times out, enable remote control again. If the PC is already
+registered and the phone pairing expired, choose **Pair a phone** for a new
+code. You can also use this path after revoking an old phone.
+
+### Find a conversation
+
+**Workspaces** opens on **Open** when the PC has live workspaces. **Saved**
+lists layouts you can restore. Each tab counts workspaces. Search the selected
+tab by workspace, pane or agent. Tap a workspace name to hide or show its
+panes. With multiple results, the arrows beside the pane total collapse or
+expand all listed workspaces. Clearing the search restores the previous view.
+
+Each pane shows its name, agent, activity and any **Draft**. For similar
+names, **Pane 2** matches the number on your PC. **Parked** means the pane
+is in the PC's drawer. For parked panes, saved layouts and older PCs,
+**List item 2** means the second pane in the full workspace list, even
+when a search hides the first.
+
+- Tap a pane to open it. This leaves the PC's selection alone. On a phone,
+  use the back arrow to return to the list. On wide screens you can switch
+  panes directly in the sidebar.
+- **Chat** shows recorded Claude Code or Codex messages when available.
+  **Earlier messages** reads further back within the retained window.
+  **Live output** can show terminal updates before Chat. Other agents and
+  shells provide read-only output.
+- Under **Saved**, preview a recorded chat and choose **Resume** to open it
+  in a new workspace. To reopen the whole layout, open the workspace's
+  three-dot menu and choose **Restore workspace**.
+- The history button beside an open workspace opens **Recent sessions**.
+  Select an inactive conversation for a read-only preview. Choose **Resume
+  on PC** and confirm to start a new workspace. The scan lists up to 40
+  results across four profiles in the workspace folder. Large, unverifiable
+  or already running sessions may be absent. Use **Refresh** after two
+  minutes or a workspace change. Check open panes before retrying a resume.
+
+### Start a session or workspace
+
+The **New session** and **New workspace** bar stays visible as you scroll.
+Tap **+** beside an open workspace or in chat to start with that workspace
+selected. In chat you can switch between both actions in the dialog.
+
+1. For **New session**, choose an open workspace with an unparked pane.
+   For **New workspace**, choose the open workspace whose folder to reuse
+   and optionally give the new workspace a name. Use the PC to open your
+   first workspace or choose a different folder.
+2. Choose an available agent (Claude Code or Codex), then **Default** or
+   another eligible account. For a session, **Workspace setting** inherits
+   the workspace's account or pool for that agent. If neither is configured,
+   the session can inherit the source pane's account when both panes use
+   the same agent.
+3. Tap **Start session** or **Create workspace**. The PC starts it in the
+   background without taking focus. Keep the dialog open until the PC
+   confirms creation and the new pane appears. The phone opens that pane.
+
+Closing the dialog after sending does not cancel creation. If confirmation
+takes too long or the connection drops, check **Workspaces** on the PC
+before retrying. Older PCs may choose the account and name automatically
+and require you to open the new pane yourself.
+
+### Read replies and preview media
+
+In **Chat**, scroll wide tables sideways and tap **Copy code** on a code
+block to copy it to your phone's clipboard. Code can include syntax colours.
+Large or complex replies can appear as plain text. Markdown images show a
+label without contacting the image host. Opening a web link visits that site.
+
+The **Media** button shows new items in the app. Tap it and choose a
+filename to load a preview, or tap a matching media link in a reply to
+open the preview directly. The phone lists up to 12 recent items detected
+from this live agent pane and registered in the PC's Media gallery. Names
+longer than 96 characters, files added only by Ctrl+click, clipboard items,
+annotations and private temporary files are excluded.
+Older PCs may offer no media previews.
+
+- Tap **Actual size** to inspect a screenshot. Swipe or use the arrow keys
+  to pan, then tap **Fit image** to see the whole image again.
+- Images (PNG, JPEG, GIF, WebP) can be up to 16 MiB each. Videos (MP4, MOV,
+  WebM) can be up to 64 MiB each. Playback depends on your browser's codecs.
+- Only the selected file loads. Wait for the transfer to finish or tap
+  **Cancel**. Closing the viewer, changing panes or disconnecting stops
+  loading. If a file changed or left the gallery, check it on the PC.
+
+### Write a longer message
+
+Tap the message field to open several lines above the keyboard. As you type,
+paste or dictate, the field grows. Scroll inside it to review a long draft.
+Tap the conversation to shrink the field without clearing the draft.
+When the controls appear below the field, the down arrow (**Collapse editor**)
+also closes the keyboard. Tap the field again to continue writing.
+A confirmed send clears and shrinks the field. Start typing to expand it again.
+
+### Steer a running agent
+
+**Send** accepts up to 16,000 characters in an **Idle** or **Working** Claude
+Code or Codex pane. While the agent works, send a follow-up to guide it.
+The CLI decides when to process it. **Interrupt** separately asks it to stop.
+On narrow phones, **Interrupt** is the square stop icon beside the message
+field.
+Changing the agent's task while a message is in flight can prevent submission.
+Check the pane on the PC before retrying a message in that case.
+
+When a pane **Needs input**, read the question before confirming a highlighted
+answer. Use the PC for other choices, permission dialogs, slash commands,
+shell input or an existing desktop draft. Use **Close pane** in chat
+or the workspace's three-dot menu to **Rename** or **Close** a workspace.
+Closing a pane or workspace may need confirmation on the PC.
+
+### Reconnect and recover drafts
+
+Keep SwarmTerm running. A surviving terminal host alone cannot serve the phone.
+Network interruptions retry automatically. Browser sign-in lasts at most
+15 minutes. Choose **Sign in again** in the disconnected view, finish in the
+new tab and return to the original tab. If blocked, use **Open sign-in in a
+new tab**.
+
+Drafts stay in memory while switching panes on one PC. Reopen the same pane
+to continue. If the pane closes or restarts, copy or discard the previous
+message. Copy important drafts before reloading, leaving the PC view or
+pairing again. **Send unconfirmed** means you should check Chat and Live
+output before retrying. Delivery to a pane does not confirm agent completion.
+
+### Pause, revoke or change phones
+
+- **Disconnect** on the PC pauses access until **Resume remote control** or
+  an app restart. Pairing survives.
+- **Revoke phone** on the PC removes the pairing. Use it for a lost phone,
+  a new browser profile or an isolated home-screen installation. If browser
+  key storage fails, enable site storage, revoke the phone and pair again
+  with a fresh QR code. **Manage access → Forget phone** on the website
+  only clears that browser's key.
+- **Turn off and forget credentials** removes local PC credentials. To remove
+  the registration, open **Your computers → Manage access → Revoke PC**.
+  Do this if credential removal fails or the PC is unavailable. Signing out
+  alone leaves the pairing in place.
+
+See the [gateway and protocol guide](../remote/README.md).

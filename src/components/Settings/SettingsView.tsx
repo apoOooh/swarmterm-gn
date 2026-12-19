@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactElement } from 'react'
 import { AdminPolicySection } from '@/components/Settings/AdminPolicySection'
-import { Bell, FileText, Images, Keyboard, LayoutGrid, ListChecks, Mic, Palette, PanelTop, PanelBottom, Terminal, Users, Plug, X } from 'lucide-react'
+import { RemotePanel } from "@/remote/Panel"
+import { Smartphone, Bell, FileText, Images, Keyboard, LayoutGrid, ListChecks, Mic, Palette, PanelTop, PanelBottom, Terminal, Users, Plug, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { AppearancePanel } from './AppearancePanel'
@@ -17,7 +18,7 @@ import { MediaSettingsPanel } from './MediaPanel'
 import { SetupPanel } from './SetupPanel'
 import { StatuslinePanel } from './StatuslinePanel'
 
-export type CategoryId = 'setup' | 'appearance' | 'terminal' | 'files' | 'notifications' | 'shortcuts' | 'accounts' | 'mcp' | 'voice' | 'title-bar' | 'workspaces' | 'media' | 'statusline'
+export type CategoryId = 'remote' | 'setup' | 'appearance' | 'terminal' | 'files' | 'notifications' | 'shortcuts' | 'accounts' | 'mcp' | 'voice' | 'title-bar' | 'workspaces' | 'media' | 'statusline'
 
 interface Category {
   id: CategoryId
@@ -29,6 +30,7 @@ const CATEGORIES: Category[] = [
   { id: 'appearance', label: 'Appearance', Icon: Palette },
   { id: 'setup', label: 'Setup', Icon: ListChecks },
   { id: 'accounts', label: 'Accounts', Icon: Users },
+  { id: 'remote', label: 'Remote control', Icon: Smartphone },
   { id: 'mcp', label: 'MCP', Icon: Plug },
   { id: 'workspaces', label: 'Workspaces', Icon: LayoutGrid },
   { id: 'terminal', label: 'Terminal', Icon: Terminal },
@@ -119,6 +121,7 @@ export function SettingsView({ onClose, initialCategory }: SettingsViewProps): R
           <div className="flex-1 overflow-y-auto">
             <div className="mx-auto max-w-3xl px-8 py-8">
               <AdminPolicySection />
+              {activeCategory === 'remote' && <RemotePanel />}
               {activeCategory === 'accounts' && <AccountsPanel onLogin={onClose} onShowNotifications={() => setActiveCategory('notifications')} />}
               {activeCategory === 'appearance' && <AppearancePanel />}
               {activeCategory === 'setup' && <SetupPanel />}

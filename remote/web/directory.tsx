@@ -1,0 +1,312 @@
+import { useLayoutEffect, useRef, useState } from 'react'
+import {
+  ArchiveRestore, ChevronDown, ChevronRight, Ellipsis, Folder, FolderPlus, FoldVertical,
+  History, MessageSquarePlus, PanelTopClose, Pencil, Plus, Search, UnfoldVertical, X,
+} from 'lucide-react'
+import { supported, type Pane, type Workspace } from '../../src/remote/protocol'
+import { AgentIcon, agentName } from './agent'
+import { sessionUnavailable, type CreateIntent } from './create'
+import { draftIdentity, type Draft } from './drafts'
+import './navigator.css'
+
+type DirectoryProps = {
+  unread: (workspace: string, pane: Pane) => number
+  rows: Workspace[]
+  note?: string
+  previous: Draft[]
+  expired: boolean
+  busy: boolean
+  view: ReturnType<typeof useDirectoryView>
+  current?: string
+  navigate: (target: string) => void
+  browse: (workspace: Workspace) => void
+  create: (intent: CreateIntent) => void
+  act: (request: {
+    op: 'workspace.rename' | 'workspace.close' | 'workspace.restore'
+    workspaceId: string
+    text?: string
+  }) => void
+}
+
+// Retain navigation across conversations, history previews and transient disconnects.
+// Scope this to the connected PC. No workspace data goes into browser storage.
+export function useDirectoryView() {
+  const [saved, select] = useState(false)
+  const [filter, setFilter] = useState('')
+  const [normal, setNormal] = useState<string[]>([])
+  const [matches, setMatches] = useState<string[]>([])
+  const collapsed = filter.trim() ? matches : normal
+  const scroll = useRef(0)
+  function search(value: string) {
+    setFilter(value)
+    // Show matches even when the workspace was collapsed before searching.
+    setMatches([])
+  }
+  function toggle(visible: string[]) {
+    const set = filter.trim() ? setMatches : setNormal
+    set((ids) => {
+      const other = ids.filter((id) => !visible.includes(id))
+      return visible.every((id) => ids.includes(id)) ? other : [...other, ...visible]
+    })
+  }
+  function reveal(workspaceId: string) {
+    select(false)
+    search('')
+    setNormal((ids) => ids.filter((id) => id !== workspaceId))
+  }
+  return { saved, select, filter, search, collapsed, toggle, scroll, reveal }
+}
+
+const states: Record<string, string> = {
+  working: 'Working', blocked: 'Needs input', idle: 'Idle', saved: 'Saved',
+}
+
+export function PaneState({ pane }: { pane: Pane }) {
+  const label = states[pane.status] ?? (supported(pane.agent) ? 'Unknown' : 'Read only')
+  return <span className="pane-state" data-state={pane.status}>{label}</span>
+}
+
+function WorkspaceActions({ workspace, busy, act }: Pick<DirectoryProps, 'busy' | 'act'> & {
+  workspace: Workspace
+}) {
+  const { id, name, saved } = workspace
+  function rename() {
+    const text = prompt('Workspace name', name)
+    if (text) act({ op: 'workspace.rename', workspaceId: id, text })
+  }
+  function close() {
+    if (confirm('Close all panes in ' + name + '?')) act({ op: 'workspace.close', workspaceId: id })
+  }
+  return (
+    <details className="workspace-actions">
+      <summary aria-label={'Workspace actions for ' + name} title="Workspace actions">
+        <Ellipsis aria-hidden="true" size={20} />
+      </summary>
+      <div>
+        {saved ? (
+          <button disabled={busy} onClick={() => act({ op: 'workspace.restore', workspaceId: id })}>
+            <ArchiveRestore aria-hidden="true" size={16} /> Restore workspace
+          </button>
+        ) : (
+          <>
+            <button disabled={busy} onClick={rename}>
+              <Pencil aria-hidden="true" size={16} /> Rename
+            </button>
+            <button className="danger" disabled={busy} onClick={close}>
+              <PanelTopClose aria-hidden="true" size={16} /> Close
+            </button>
+          </>
+        )}
+      </div>
+    </details>
+  )
+}
+
+// Search must not renumber the list, and only the PC knows its visible pane numbers.
+function panePosition({ panes }: Workspace, pane: Pane) {
+  const automatic = pane.name.startsWith((pane.agent || 'Shell') + ' · ') ||
+    (pane.agent === 'terminal' && pane.name.startsWith('Shell · '))
+  const ambiguous = panes.length > 1 &&
+    (automatic || panes.some((other) => other.id !== pane.id && other.name === pane.name))
+  if (!ambiguous) return pane.number === null ? 'Parked' : undefined
+  if (pane.number != null) return 'Pane ' + pane.number
+  const position = 'List item ' + (panes.indexOf(pane) + 1)
+  return pane.number === null ? 'Parked · ' + position : position
+}
+
+function PaneRow({ unread, pane, position, draft, current, busy, open }: {
+  pane: Pane
+  unread: number
+  position?: string
+  draft: boolean
+  current: boolean
+  busy: boolean
+  open: () => void
+}) {
+  const readOnly = !supported(pane.agent)
+  const showState = !readOnly || pane.status !== 'unknown'
+  return (
+    <button className="row" disabled={busy} aria-current={current || undefined} onClick={open}>
+      <AgentIcon agent={pane.agent} />
+      <span className="pane-label">
+        <span>{pane.name}</span>
+        <span className="pane-description" data-state={showState ? undefined : pane.status}>
+          {agentName(pane.agent)}
+          {position && ' · ' + position}
+          {readOnly && ' · Read only'}
+          {draft && <strong>Draft</strong>}
+          {unread > 0 && <strong className="media-notice">{unread} new media</strong>}
+        </span>
+      </span>
+      {showState && <PaneState pane={pane} />}
+      <ChevronRight className="pane-arrow" aria-hidden="true" size={16} />
+    </button>
+  )
+}
+
+function matchingPanes(workspace: Workspace, query: string) {
+  if (!query || workspace.name.toLowerCase().includes(query)) return workspace.panes
+  return workspace.panes.filter((pane) =>
+    [pane.name, pane.agent, agentName(pane.agent)].some((value) => value.toLowerCase().includes(query)),
+  )
+}
+
+export function Directory(props: DirectoryProps) {
+  const { current, busy, create } = props
+  return (
+    <div className={'directory-panel' + (current ? ' workspace-rail' : '')}>
+      <WorkspaceList {...props} />
+      <div className="create-bar" role="group" aria-label="Create">
+        <button className="primary" disabled={busy} aria-haspopup="dialog"
+          onClick={(e) => create({ op: 'session.create', trigger: e.currentTarget })}>
+          <MessageSquarePlus aria-hidden="true" size={18} /> New session
+        </button>
+        <button className="new-workspace" disabled={busy} aria-haspopup="dialog"
+          onClick={(e) => create({ op: 'workspace.create', trigger: e.currentTarget })}>
+          <FolderPlus aria-hidden="true" size={18} /> New workspace
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function WorkspaceList({
+  unread, rows, note, previous, expired, busy, view, current, navigate, browse, create, act,
+}: DirectoryProps) {
+  const { filter, search, collapsed, toggle, scroll } = view
+  const list = useRef<HTMLElement>(null)
+  const loaded = rows.length > 0
+  const input = useRef<HTMLInputElement>(null)
+  const savedCount = rows.filter((x) => x.saved).length
+  const openCount = rows.length - savedCount
+  const saved = savedCount > 0 && (view.saved || !openCount)
+  const query = filter.trim().toLowerCase()
+  const groups = rows.filter((w) => w.saved === saved)
+    .map((workspace) => ({ workspace, panes: matchingPanes(workspace, query) }))
+    .filter(({ workspace, panes }) => panes.length || !query || workspace.name.toLowerCase().includes(query))
+  const visible = groups.map(({ workspace }) => workspace.id)
+  const folded = visible.every((id) => collapsed.includes(id))
+  const foldLabel = folded ? 'Expand all workspaces' : 'Collapse all workspaces'
+  const FoldIcon = folded ? UnfoldVertical : FoldVertical
+  const count = groups.reduce((n, group) => n + group.panes.length, 0)
+  const drafts = new Set(previous.map((draft) => draft.origin))
+
+  // The wide rail and the full overview have different row heights.
+  useLayoutEffect(() => {
+    if (!loaded) return
+    if (list.current && !current) list.current.scrollTop = scroll.current
+    if (current) list.current?.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' })
+  }, [current, scroll, loaded])
+
+  function openPane(target: string) {
+    if (target === current) return
+    view.select(saved)
+    navigate(target)
+  }
+  function clearSearch() {
+    search('')
+    input.current?.focus()
+  }
+
+  return (
+    <article
+      className="workspace-directory"
+      ref={list}
+      onScroll={(e) => { if (!current) scroll.current = e.currentTarget.scrollTop }}
+    >
+      <div className="workspace-heading">
+        <h1>Workspaces</h1>
+        <span>{count} {count === 1 ? 'pane' : 'panes'}</span>
+        {visible.length > 1 && (
+          <button title={foldLabel} aria-label={foldLabel} onClick={() => toggle(visible)}>
+            <FoldIcon aria-hidden="true" size={18} />
+          </button>
+        )}
+      </div>
+      {expired && (
+        <p role="alert">Connection or workspace changed. Check open sessions before reopening Recent sessions.</p>
+      )}
+      {note && <p role="alert">{note}</p>}
+      <div className="directory-tools">
+        <div className="workspace-scope" role="group" aria-label="Workspace list">
+          <button aria-pressed={!saved} aria-label="Open" disabled={!openCount} onClick={() => view.select(false)}>
+            Open <span>{openCount}</span>
+          </button>
+          <button aria-pressed={saved} aria-label="Saved" disabled={!savedCount} onClick={() => view.select(true)}>
+            Saved <span>{savedCount}</span>
+          </button>
+        </div>
+        <div className="workspace-search">
+          <Search size={18} aria-hidden="true" />
+          <input
+            ref={input}
+            type="search"
+            aria-label={'Search ' + (saved ? 'saved' : 'open') + ' workspaces, panes or agents'}
+            placeholder="Search workspaces or panes"
+            value={filter}
+            onChange={(e) => search(e.target.value)}
+          />
+          {filter && groups.length > 0 && <button aria-label="Clear search" title="Clear search" onClick={clearSearch}>
+            <X size={18} aria-hidden="true" />
+          </button>}
+        </div>
+      </div>
+      {!groups.length && (
+        <div className="directory-empty">
+          <Folder aria-hidden="true" size={26} />
+          <p>{query ? 'No matching sessions.' : 'Open a workspace on your PC to see its sessions here.'}</p>
+          {query && <button onClick={clearSearch}>Clear search</button>}
+        </div>
+      )}
+      <div className="workspace-list">
+        {groups.map(({ workspace, panes }) => {
+          const { id, name } = workspace
+          const expanded = !collapsed.includes(id)
+          const fresh = expanded || saved ? 0 : panes.reduce((n, p) => n + unread(id, p), 0)
+          const needsInput = !expanded && panes.some((p) => p.status === 'blocked')
+          const reason = sessionUnavailable(workspace)
+          return (
+            <div key={id} className="card">
+              <div className="workspace-head">
+                <h2 aria-label={name}>
+                  <button aria-label={name} aria-description={panes.length === 1 ? '1 pane' : panes.length + ' panes'}
+                    aria-expanded={expanded} onClick={() => toggle([id])}>
+                    <ChevronDown aria-hidden="true" size={16} />
+                    <Folder aria-hidden="true" size={18} />
+                    <span>{name}</span>
+                    <span className="pane-count">{panes.length}</span>
+                  </button>
+                </h2>
+                {!saved && (
+                  <button className="workspace-add" disabled={busy || !!reason} title={reason ?? 'New session'}
+                    aria-label={'New session in ' + name} aria-haspopup="dialog"
+                    onClick={(e) => create({ op: 'session.create', workspaceId: id, trigger: e.currentTarget })}>
+                    <Plus size={19} aria-hidden="true" />
+                  </button>
+                )}
+                {!current && !saved && (
+                  <button className="workspace-history" disabled={busy} title="Recent sessions"
+                    aria-label={'Recent sessions for ' + name} onClick={() => browse(workspace)}>
+                    <History size={18} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+              {!current && (
+                <WorkspaceActions workspace={workspace} busy={busy} act={act} />
+              )}
+              {fresh > 0 && <span className="collapsed-alert media-notice">{fresh} new media</span>}
+              {needsInput && <span className="collapsed-alert">Needs input</span>}
+              {expanded && panes.map((pane) => {
+                const target = id + '/' + pane.id
+                return <PaneRow unread={saved ? 0 : unread(id, pane)} key={pane.id} pane={pane} position={panePosition(workspace, pane)}
+                  busy={busy} current={current === target}
+                  draft={drafts.has(draftIdentity(target, pane.generation))} open={() => openPane(target)} />
+              })}
+              {expanded && !panes.length && <p>No panes in this workspace.</p>}
+            </div>
+          )
+        })}
+      </div>
+    </article>
+  )
+}

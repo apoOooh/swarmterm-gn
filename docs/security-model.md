@@ -445,3 +445,39 @@ must never be reached from a preview also check the caller's label.
 Which agents and launch modes you use, which panes join a War Room, which MCP
 servers you add, which folders and commands you open, and reviewing agents'
 changes before use. See [TERMS.md](../TERMS.md).
+
+## Remote control pilot
+
+The standard edition enables remote access only after local enrollment.
+DisableRemoteControl prevents loading the desktop credentials and reading
+remote thread updates. The Corp edition always applies it. Local processes,
+the main WebView, the gateway web deployment and the paired browser are
+trusted. See the [pilot protocol and review checklist](../remote/README.md).
+
+The desktop adapter exposes a finite set of operations. It resolves paths and
+agent accounts locally. Remote input bypasses broadcast, checks the active
+agent process and generation, and uses separately checked writes for paste
+and Enter. Steering also checks that the current task is the same at both
+writes. A blocked agent requires the separate highlighted-answer confirmation.
+The first QR can register a PC and request pairing. Protect it like a private
+link. Registration alone grants no pane access. A local user must approve
+the matching number before the PC releases inventory or accepts commands.
+
+Creation uses an open workspace as the folder source. The desktop resolves
+temporary account handles and checks the chosen profile or inherited setting
+before launch. The picker exposes display labels without login credentials.
+Chat renders Markdown without executing embedded HTML or loading remote images.
+
+Media requests identify a gallery entry by opaque handle. The desktop checks
+the live terminal, pane generation and access before and after each chunk
+read. The native reader checks the local gallery grant, file signature, size
+and version. Only registered agent detections with a version stamp qualify.
+Ctrl+click alone, clipboard files and private temporary files including
+annotations do not grant remote access. The viewer
+uses local blob URLs and releases them on dismissal. A paired browser can
+request eligible files without further PC approval. Revocation stops further
+access but cannot recall data already received.
+
+An agent may run tools or commands as the local user. Treat phone
+pairing as privileged access to the computer. Existing CLI safeguards still
+matter. A compromised browser, web deployment or PC can defeat these controls.
