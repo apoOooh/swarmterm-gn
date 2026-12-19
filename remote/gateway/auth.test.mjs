@@ -70,7 +70,8 @@ async function start({
   assert.ok(cookie === '__Host-flow=' + params.get('state'))
   const callback = (state = params.get('state'), result = 'code=fixture-code') =>
     login({ method: 'GET', url: '/auth/callback?' + result + '&state=' + state, headers: { cookie } }, response)
-  return { callback, authenticate, requests, response, close }
+  const begin = () => login({ method: 'GET', url: '/auth/login', headers: {} }, response)
+  return { begin, callback, authenticate, requests, response, close }
 }
 
 async function expectFailure(result, response) {
@@ -135,4 +136,18 @@ test('a bad ID token signature cannot start a session', async (t) => {
   t.after(close)
   await expectFailure(callback(), response)
   assert.deepEqual(requests, [issuer + 'token', issuer + 'keys'])
+})
+
+test('pending sign-in cap rejects new flows and frees a slot after completion', async (t) => {
+  const { begin, callback, response, close } = await start()
+  t.after(close)
+  for (let i = 1; i < 500; i++) {
+    await begin()
+    assert.equal(response.status, 302)
+  }
+  await expectFailure(begin(), response)
+  await callback()
+  assert.equal(response.headers.Location, '/')
+  await begin()
+  assert.equal(response.status, 302)
 })
