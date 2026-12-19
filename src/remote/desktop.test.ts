@@ -23,7 +23,7 @@ import { openUrl } from '@/tauri/opener'
 vi.mock('@/tauri/clipboard', () => ({ writeClipboard: vi.fn() }))
 vi.mock('@/tauri/opener', () => ({ openUrl: vi.fn() }))
 vi.mock('./api', () => ({
-  clearRecent: vi.fn(),
+  clearPeerCatalogs: vi.fn(),
   execute: async (q: Request) => {
     native.calls.push(q.op)
     if (q.op === 'workspace.list')
@@ -32,7 +32,7 @@ vi.mock('./api', () => ({
     return { id: q.id }
   },
 }))
-import { clearRecent } from './api'
+import { clearPeerCatalogs } from './api'
 import {
   startRemote, login, copyLogin, enable, disable, revoke, useRemote, pair, pairQr, setupQr,
   confirmPhone, disconnect, resume,
@@ -93,9 +93,9 @@ test('desktop waits for confirmation, rotates the QR key and rejects duplicate c
     await vi.waitFor(() => expect(ws.frames.length).toBe(3))
     expect(await link.open(ws.frames[2])).toEqual({ id: 'paired' })
     expect(JSON.parse(native.save).secret).toBe(replacement)
-    vi.mocked(clearRecent).mockClear()
+    vi.mocked(clearPeerCatalogs).mockClear()
     ws.message('left')
-    expect(clearRecent).toHaveBeenCalledOnce()
+    expect(clearPeerCatalogs).toHaveBeenCalledOnce()
     const next = await hello(ws, replacement, replacement)
     await vi.waitFor(() => expect(ws.frames.length).toBe(5))
     expect(await next.open(ws.frames[4])).toEqual({ id: 'ready' })
@@ -197,12 +197,16 @@ test('stale watch receives inventory only, fresh live output carries its generat
     ws.message('data', nonce)
     ws.message('data', await link.seal({ id: 'hello' }))
     const watch = { op: 'watch', workspaceId: 'w', paneId: 'p', text: 'live' }
+    ws.message('data', await link.seal({ ...watch, id: 'invalid', account: 'handle' }))
+    await vi.waitFor(() => expect(ws.frames.length).toBe(3))
+    expect(native.calls).toEqual([])
     ws.message('data', await link.seal({ ...watch, id: 'old', generation: 'old' }))
-    await vi.waitFor(() => expect(ws.frames.length).toBeGreaterThanOrEqual(4))
+    await vi.waitFor(() => expect(ws.frames.length).toBeGreaterThanOrEqual(5))
     ws.message('data', await link.seal({ ...watch, id: 'new', generation: 'new' }))
-    await vi.waitFor(() => expect(ws.frames.length).toBeGreaterThanOrEqual(7))
+    await vi.waitFor(() => expect(ws.frames.length).toBeGreaterThanOrEqual(8))
     const events = []
     for (const frame of ws.frames.slice(1)) events.push(await link.open(frame))
+    expect(events).toContainEqual({ id: 'invalid', error: expect.any(String) })
     expect(native.calls.filter((op) => op === 'pane.read')).toHaveLength(1)
     expect(events).toContainEqual(expect.objectContaining({ target: 'w/p', generation: 'new', output: 'live' }))
   } finally {

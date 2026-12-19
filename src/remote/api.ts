@@ -22,19 +22,25 @@ import {
   fail,
   MAX_PANES,
   MAX_PROMPT_LENGTH,
-  MAX_WORKSPACE_NAME_LENGTH,
   MAX_WORKSPACES,
   paginate,
   supported,
+  validWorkspaceName,
+  type LaunchAgent,
   type Request,
   type Response,
   type Workspace,
 } from './protocol'
 import { detachedConflicts } from './detached'
-import { executeRecent, listRecent } from './recent'
+import { clearRecent, executeRecent, listRecent } from './recent'
+import { clearLaunch, inspectLaunch, launchOptions, resolveLaunch, sameLaunch } from './launch'
 import { random } from './channel'
 
-export { clearRecent } from './recent'
+/** Revoke every selection issued only to the departing controller. */
+export function clearPeerCatalogs() {
+  clearRecent()
+  clearLaunch()
+}
 
 const app = useAppStore.getState
 const saved = useSavedWorkspacesStore.getState
@@ -144,10 +150,73 @@ function inventory(): Workspace[] {
   ]
 }
 
+// Keep complete workspace rows in desktop order (open before saved). Reserve
+// room under the channel's 730,000-byte limit for the watch event and notice.
+function inventoryReply(id: string, rows: Workspace[], launch?: LaunchAgent[]): Response {
+  const enc = new TextEncoder()
+  const size = (value: unknown) => enc.encode(JSON.stringify(value)).length
+  let room = 720000 - size({ id, workspaces: [], launch })
+  const workspaces = rows.filter(row => {
+    const bytes = size(row) + 1
+    if (bytes > room) return false
+    room -= bytes
+    return true
+  })
+  if (workspaces.length === rows.length) return launch ? { id, workspaces, launch } : { id, workspaces }
+  if (!launch) fail()
+  return { id, workspaces, launch, note: 'Some workspaces are too large to show. Check your PC.' }
+}
+
+const CREATE_FIELDS = new Set(['id', 'op', 'workspaceId', 'paneId', 'generation', 'action', 'text', 'agent', 'account'])
+async function createSession(q: Request, active: () => boolean): Promise<Response> {
+  const { id, workspaceId, paneId, generation, text } = q
+  const newWorkspace = q.op === 'workspace.create'
+  if (Object.keys(q).some(key => !CREATE_FIELDS.has(key))) fail()
+  if (typeof workspaceId !== 'string' || !workspaceId) fail()
+  if (q.action !== undefined && (!paneId || typeof q.action !== 'string')) fail()
+  if (text !== undefined && (!newWorkspace || !validWorkspaceName(text))) fail()
+  const source = app().workspaces.find(w => w.id === workspaceId) ?? fail()
+  function guard() {
+    const state = app()
+    const w = state.workspaces.find(row => row.id === workspaceId)
+    if (!active() || !w || w.cwd !== source.cwd) fail()
+    if (newWorkspace ? state.workspaces.length >= MAX_WORKSPACES : collectLeaves(w.layout).length >= MAX_PANES) fail()
+    // Older phones also sent an anchor for workspace.create. Check it when
+    // supplied. A split always needs a current, non-parked pane.
+    if (!newWorkspace || paneId !== undefined || generation !== undefined) {
+      if (typeof paneId !== 'string' || !paneId || (!newWorkspace && w.drawerLeafIds?.includes(paneId))) fail()
+      const leaf = findLeaf(w.layout, paneId) ?? fail()
+      if (target(w.id, leaf).generation !== generation) fail()
+      if (!newWorkspace) return resolveLaunch(q.agent, q.account, { source: leaf, selections: w.accountSelections })
+    }
+    return resolveLaunch(q.agent, q.account)
+  }
+  const choice = guard()
+  if (q.account !== undefined) {
+    await inspectLaunch(source.cwd, choice)
+    if (!sameLaunch(choice, guard())) fail()
+  }
+  const { agentId, profile } = choice
+  const created = newWorkspace
+    ? app().createWorkspace({
+        background: true, cwd: source.cwd, terminalCount: 1, agentIds: [agentId],
+        ...(text !== undefined ? { name: text.trim() } : {}),
+        ...(profile?.accountId ? { accountIds: [profile.accountId] } : {}),
+      })
+    : app().splitPane(paneId!, 'horizontal', agentId, workspaceId, profile)
+  if (!created) fail()
+  return { id, created: { workspaceId: created.workspaceId, paneId: created.paneId } }
+}
+
 export type Cursor = { version?: string }
 export async function execute(q: Request, active: () => boolean, cursor?: Cursor): Promise<Response> {
   const { id, op, workspaceId, paneId, generation, text } = q
   if (!active() || typeof id !== 'string' || id.length > 80) fail()
+  if (op === 'workspace.create' || op === 'pane.create' || op === 'session.create') {
+    if (cursor) fail()
+    return createSession(q, active)
+  }
+  if (q.account !== undefined) fail()
   if (q.recentId !== undefined || (op === 'session.list' && workspaceId !== undefined)) {
     if (cursor || !workspaceId || q.paneId !== undefined) fail()
     return q.recentId !== undefined ? executeRecent(q, active) : listRecent(id, workspaceId, active)
@@ -166,13 +235,13 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     }
   }
   const all = inventory()
-  if (['workspace.list', 'pane.list', 'session.list'].includes(op)) return { id, workspaces: all }
+  if (['workspace.list', 'pane.list', 'session.list'].includes(op)) return inventoryReply(id, all, launchOptions())
   const item = all.find((w) => w.id === workspaceId) ?? fail()
-  if (op === 'workspace.get') return { id, workspaces: [item] }
+  if (op === 'workspace.get') return inventoryReply(id, [item])
   const index = item.panes.findIndex((p) => p.id === paneId)
   if (['pane.get', 'session.get', 'agent.status'].includes(op)) {
     if (index < 0) fail()
-    return { id, workspaces: [{ ...item, panes: [item.panes[index]] }] }
+    return inventoryReply(id, [{ ...item, panes: [item.panes[index]] }])
   }
   if (item.saved) {
     const w = saved().entries.find((s) => s.id === item.id) ?? fail()
@@ -227,18 +296,13 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   }
   const w = app().workspaces.find((s) => s.id === item.id) ?? fail()
   if (op === 'workspace.rename') {
-    if (typeof text !== 'string' || !text.trim() || text.length > MAX_WORKSPACE_NAME_LENGTH) fail()
+    if (!validWorkspaceName(text)) fail()
     app().renameWorkspace(w.id, text)
     return { id }
   }
   if (op === 'workspace.close') {
     app().closeWorkspace(w.id)
     return { id, note: app().workspaces.includes(w) ? 'Check desktop for confirmation' : undefined }
-  }
-  if (op === 'workspace.create') {
-    if (!supported(q.agent) || app().workspaces.length >= MAX_WORKSPACES) fail()
-    app().createWorkspace({ background: true, cwd: w.cwd, terminalCount: 1, agentIds: [q.agent!] })
-    return { id }
   }
   const leaf = findLeaf(w.layout, paneId ?? '') ?? fail()
   const tid = leaf.terminalId
@@ -267,12 +331,6 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     return { ...result, generation }
   }
   if (op === 'pane.read') return { id, generation, output: readScreenText(tid, true).slice(-60000) }
-  if (op === 'pane.create' || op === 'session.create') {
-    if (!supported(q.agent) || item.panes.length >= MAX_PANES) fail()
-    app().splitPane(leaf.id, 'horizontal', q.agent, w.id)
-    if (app().workspaces.find((o) => o.id === w.id)?.layout === w.layout) fail()
-    return { id }
-  }
   if (!spawn) fail()
   if (op === 'pane.close') {
     app().closePane(leaf.id)

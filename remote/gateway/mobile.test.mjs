@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { chromium, firefox, webkit } from '@playwright/test'
 import { phone, inventory, history } from './mobile-fixture.mjs'
 
+import { registerFormat } from './mobile-format.mjs'
+
 const engine = process.env.REMOTE_BROWSER ?? 'chromium'
 const browserType = [chromium, firefox, webkit].find((type) => type.name() === engine)
 if (!browserType) throw new Error('REMOTE_BROWSER must be chromium, firefox or webkit')
@@ -14,6 +16,8 @@ after(async () => { await browser?.close() })
 function mobile(name, run, options) {
   test(name, { timeout: 45000 }, async (t) => run(await phone(t, browser, options)))
 }
+
+registerFormat(mobile)
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 const back = (page) => button(page, 'Back to workspaces').click()
@@ -402,23 +406,354 @@ mobile('reconnecting clears recent handles without silently rescanning', async (
   assert.equal(await page.getByText('Earlier project', { exact: true }).count(), 0)
 })
 
-mobile('new session targets the selected generation and stale agent choices close', async (f) => {
+mobile('new session on an older PC pins the selected generation and closes stale choices', async (f) => {
   const { page } = f
   f.respond = () => ({ note: 'Created session' })
-  await actions(page).click()
-  await page.getByText('New session', { exact: true }).click()
-  await page.getByRole('button', { name: 'Codex', exact: true }).click()
+  await button(page, 'New session').tap()
+  const dialog = page.getByRole('dialog')
+  assert.equal(await dialog.getByRole('group', { name: 'Account' }).count(), 0)
+  await button(dialog, 'Codex').tap()
+  await button(dialog, 'Start session').tap()
   await page.getByText('Created session').waitFor()
   const created = requests(f, 'session.create')
   assert.equal(created[0].generation, 'g2')
   assert.equal(created[0].paneId, 'other')
-  await page.getByText('New session', { exact: true }).click()
-  await page.getByText('Choose an agent').waitFor()
+  assert.deepEqual(Object.keys(created[0]).sort(), ['agent', 'generation', 'id', 'op', 'paneId', 'workspaceId'])
+  await button(page, 'New session').tap()
+  await dialog.waitFor()
   f.snapshot = inventory('changed')
   await f.push(f.snapshot)
-  await page.getByText('Choose an agent').waitFor({ state: 'hidden' })
+  await dialog.waitFor({ state: 'hidden' })
+  await page.getByText(/Workspace changed/).waitFor()
   assert.equal(requests(f, 'session.create').length, 1)
 })
+
+function launchInventory() {
+  const snapshot = multiWorkspace()
+  snapshot.launch = [
+    { agent: 'codex', accounts: [{ id: 'c0', name: 'Default' }, { id: 'c1', name: 'Personal' }] },
+    { agent: 'claude-code', accounts: [{ id: 'a0', name: 'Default' }, { id: 'a1', name: 'Team' }] },
+  ]
+  return snapshot
+}
+
+function freshPane(id, agent) {
+  return { id, agent, generation: 'start-' + id, name: 'Fresh pane', history: false, status: 'idle' }
+}
+
+mobile('new session and workspace stay reachable on narrow phones, with the keyboard and in the wide rail', async (f) => {
+  const { page, snapshot } = f
+  for (let i = 0; i < 12; i++) snapshot.workspaces.push({
+    id: 'group' + i, name: 'Group ' + i, saved: false, panes: [freshPane('p' + i, 'codex')],
+  })
+  await f.push(snapshot)
+  const list = page.locator('.workspace-directory')
+  const last = group(page, 'Group 11').locator('.row')
+  await last.waitFor({ state: 'attached' })
+  const bar = page.getByRole('group', { name: 'Create' })
+  const session = button(bar, 'New session'), workspace = button(bar, 'New workspace')
+  const dialog = page.getByRole('dialog')
+  async function checkBar() {
+    await page.waitForFunction(() => {
+      const box = document.querySelector('.create-bar').getBoundingClientRect()
+      return Math.abs(box.bottom - visualViewport.height) <= 1
+    })
+    const before = await session.boundingBox()
+    await list.evaluate((el) => { el.scrollTop = el.scrollHeight })
+    assert.deepEqual(await session.boundingBox(), before)
+    for (const control of [session, workspace]) {
+      assert.ok(await control.evaluate((el) => {
+        const box = el.getBoundingClientRect()
+        return box.width >= 44 && box.height >= 44 && box.bottom <= innerHeight && box.right <= innerWidth &&
+          el.scrollWidth <= el.clientWidth && el.contains(document.elementFromPoint(box.x + 8, box.y + 8))
+      }))
+    }
+    const row = await last.boundingBox()
+    assert.ok(row.y + row.height <= before.y)
+  }
+  for (const width of [380, 320]) {
+    await page.setViewportSize({ width, height: 600 })
+    await checkBar()
+    const plus = button(page, 'New session in Group 11')
+    await plus.tap()
+    assert.ok(await dialog.evaluate((el) => el.matches(':modal') && el.contains(document.activeElement)))
+    assert.equal(await dialog.getByLabel('Workspace', { exact: true }).inputValue(), 'group11')
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'hidden' })
+    assert.ok(await plus.evaluate((el) => document.activeElement === el))
+    await workspace.tap()
+    assert.ok(await dialog.evaluate((el) => {
+      const box = el.getBoundingClientRect()
+      return Math.abs(box.y + box.height / 2 - innerHeight / 2) <= 1 &&
+        Math.abs(box.x + box.width / 2 - innerWidth / 2) <= 1 &&
+        el.scrollWidth <= el.clientWidth && document.documentElement.scrollWidth <= innerWidth
+    }))
+    await button(dialog, 'Cancel').tap()
+  }
+  await workspace.tap()
+  await dialog.getByLabel('Workspace name').fill('Narrow phone')
+  await page.evaluate(() => {
+    Object.defineProperties(visualViewport, {
+      height: { configurable: true, value: 260 }, offsetTop: { configurable: true, value: 35 },
+    })
+    visualViewport.dispatchEvent(new Event('resize'))
+  })
+  await page.waitForFunction(() => {
+    const box = document.querySelector('dialog').getBoundingClientRect()
+    return box.y >= 35 && box.bottom <= 295 && Math.abs(box.y + box.height / 2 - 165) <= 1
+  })
+  await button(dialog, 'Cancel').tap()
+  await page.evaluate(() => {
+    delete visualViewport.height
+    delete visualViewport.offsetTop
+    visualViewport.dispatchEvent(new Event('resize'))
+  })
+  await page.setViewportSize({ width: 1100, height: 740 })
+  await chat(page)
+  await checkBar()
+  await session.tap()
+  assert.equal(await dialog.getByLabel('Workspace', { exact: true }).inputValue(), 'w')
+  await button(dialog, 'Cancel').tap()
+  assert.ok(f.requests.every((q) => q.op === 'watch'))
+}, { snapshot: launchInventory() })
+
+mobile('new session uses the full workspace, skips parked panes and opens exactly the acknowledged pane', async (f) => {
+  const { page, snapshot } = f
+  const server = snapshot.workspaces[1]
+  server.panes.unshift({ ...freshPane('parked', 'codex'), number: null })
+  await f.push(snapshot)
+  await page.getByRole('searchbox').fill('Build')
+  const plus = button(page, 'New session in Server')
+  await plus.tap()
+  const dialog = page.getByRole('dialog', { name: 'New session' })
+  assert.equal(await dialog.getByLabel('Workspace', { exact: true }).inputValue(), 'server')
+  assert.equal(await button(dialog, 'Workspace setting').getAttribute('aria-pressed'), 'true')
+  await button(dialog, 'Personal').tap()
+  await button(dialog, 'Claude Code').tap()
+  assert.equal(await button(dialog, 'Personal').count(), 0)
+  assert.equal(await button(dialog, 'Workspace setting').getAttribute('aria-pressed'), 'true')
+  await button(dialog, 'Team').tap()
+  const pending = delay(f, 'session.create')
+  await button(dialog, 'Start session').tap()
+  const q = await pending()
+  assert.deepEqual(q, {
+    id: q.id, op: 'session.create', workspaceId: 'server', paneId: 'api', generation: 'api1',
+    agent: 'claude-code', account: 'a1',
+  })
+  await f.push({ id: q.id, created: { workspaceId: 'server', paneId: 'new' } })
+  await dialog.getByText(/Opening session/).waitFor()
+  // Same name and agent in both workspaces, including a different pane with the same id.
+  snapshot.workspaces[0].panes.push(freshPane('new', q.agent))
+  server.panes.push(freshPane('other-new', q.agent))
+  snapshot.workspaces[0].name = 'Renamed client'
+  await f.push(snapshot)
+  await dialog.getByText('Renamed client').waitFor({ state: 'attached' })
+  server.panes.unshift(freshPane('new', q.agent))
+  await f.push(snapshot)
+  await page.getByText('12 passed').waitFor()
+  assert.equal(await page.locator('header .title small').innerText(), 'Server')
+  assert.deepEqual(requests(f, 'watch').filter((q) => q.paneId).map((q) =>
+    [q.workspaceId, q.paneId, q.generation, q.text]), [['server', 'new', 'start-new', 'live']])
+  await page.getByLabel('Message claude-code').waitFor()
+  await back(page)
+  assert.equal(await page.getByRole('searchbox').inputValue(), '')
+  await group(page, 'Server').getByText('Fresh pane', { exact: true }).first().waitFor()
+}, { snapshot: launchInventory() })
+
+mobile('new workspace requires an open source and accepts inventory before the response', async (f) => {
+  const { page, snapshot } = f
+  await page.setViewportSize({ width: 380, height: 740 })
+  await button(page, 'Saved').tap()
+  await button(page, 'New workspace').tap()
+  const dialog = page.getByRole('dialog', { name: 'New workspace' })
+  const source = dialog.getByLabel('Source workspace')
+  assert.equal(await source.inputValue(), '')
+  assert.equal(await source.locator('option[value="archive"]').count(), 0)
+  await disabled(dialog, 'Create workspace')
+  await source.selectOption({ label: 'Server' })
+  const name = dialog.getByLabel('Workspace name')
+  await name.fill('C:\\private')
+  await disabled(dialog, 'Create workspace')
+  await name.fill('  New project  ')
+  await button(dialog, 'Claude Code').tap()
+  assert.equal(await button(dialog, 'Default').getAttribute('aria-pressed'), 'true')
+  assert.equal(await button(dialog, 'Workspace setting').count(), 0)
+  const pending = delay(f, 'workspace.create')
+  await button(dialog, 'Create workspace').tap()
+  const q = await pending()
+  assert.deepEqual(q, {
+    id: q.id, op: 'workspace.create', workspaceId: 'server', agent: 'claude-code', account: 'a0', text: 'New project',
+  })
+  snapshot.workspaces.push({
+    id: 'fresh', name: 'New project', saved: false, panes: [freshPane('first', q.agent)],
+  })
+  await f.push(snapshot)
+  await dialog.locator('option[value="fresh"]').waitFor({ state: 'attached' })
+  await f.push({ id: q.id, created: { workspaceId: 'fresh', paneId: 'first' } })
+  await page.getByText('12 passed').waitFor()
+  assert.equal(await page.locator('header .title small').innerText(), 'New project')
+  assert.equal(requests(f, 'watch').at(-1).workspaceId, 'fresh')
+  await back(page)
+  assert.equal(await button(page, 'Open').getAttribute('aria-pressed'), 'true')
+}, { snapshot: launchInventory() })
+
+mobile('new session from chat preserves drafts and ignores a late reply after dismissal', async (f) => {
+  const { page, snapshot } = f
+  await chat(page)
+  await page.getByLabel('Message codex').fill('Keep this draft')
+  await button(page, 'New session').tap()
+  const dialog = page.getByRole('dialog')
+  const pending = delay(f, 'session.create')
+  await button(dialog, 'Start session').tap()
+  const q = await pending()
+  assert.deepEqual(q, {
+    id: q.id, op: 'session.create', workspaceId: 'w', paneId: 'p', generation: 'g1', agent: 'codex', account: 'workspace',
+  })
+  await button(dialog, 'Close').tap()
+  await back(page)
+  await duplicatePane(page, 'Server').tap()
+  await page.getByLabel('Message claude-code').waitFor()
+  snapshot.workspaces[0].panes.push(freshPane('delayed', 'codex'))
+  await f.push({ id: q.id, created: { workspaceId: 'w', paneId: 'delayed' } })
+  snapshot.workspaces[1].name = 'Renamed server'
+  await f.push(snapshot)
+  await page.getByText('Renamed server').waitFor()
+  assert.equal(requests(f, 'watch').at(-1).paneId, 'api')
+  await back(page)
+  await chat(page)
+  assert.equal(await page.getByLabel('Message codex').inputValue(), 'Keep this draft')
+  await button(page, 'New session').tap()
+  await button(dialog, 'New workspace').tap()
+  assert.equal(await dialog.getByLabel('Source workspace').inputValue(), 'w')
+  assert.equal(await button(dialog, 'Default').getAttribute('aria-pressed'), 'true')
+  await button(dialog, 'Cancel').tap()
+  assert.equal(await page.getByLabel('Message codex').inputValue(), 'Keep this draft')
+}, { snapshot: launchInventory() })
+
+for (const [reason, created, waitForInventory] of [
+  ['an existing pane', { workspaceId: 'w', paneId: 'other' }],
+  ['the wrong workspace', { workspaceId: 'server', paneId: 'other-new' }],
+  ['no destination on a launch-aware PC', undefined],
+  ['a missing pane until timeout', { workspaceId: 'w', paneId: 'missing' }, true],
+]) {
+  mobile('new session keeps the chat and draft when the PC reports ' + reason, async (f) => {
+    const { page } = f
+    await chat(page)
+    if (waitForInventory) await page.clock.install()
+    const composer = page.getByLabel('Message codex')
+    await composer.fill('Still editing')
+    const before = f.requests.length
+    f.respond = () => ({ created })
+    await button(page, 'New session').tap()
+    const dialog = page.getByRole('dialog')
+    await button(dialog, 'Start session').tap()
+    if (created?.workspaceId === 'server') {
+      f.snapshot.workspaces[1].panes.push(freshPane(created.paneId, 'codex'))
+      await f.push(f.snapshot)
+    }
+    if (waitForInventory) {
+      await dialog.getByText(/Opening session/).waitFor()
+      await page.clock.fastForward(11000)
+    }
+    await page.getByRole('status').filter({ hasText: /Check Workspaces/ }).waitFor()
+    assert.equal(await dialog.count(), 0)
+    assert.equal(await composer.inputValue(), 'Still editing')
+    assert.ok(await page.getByText('All tests passed.').isVisible())
+    assert.deepEqual(f.requests.slice(before).map((q) => q.op), ['session.create'])
+  }, { snapshot: launchInventory() })
+}
+
+mobile('new session reselects the workspace account and abandons navigation when its source changes', async (f) => {
+  const { page, snapshot } = f
+  await button(page, 'New session in Client').tap()
+  const dialog = page.getByRole('dialog')
+  await button(dialog, 'Personal').tap()
+  await button(dialog, 'Workspace setting').tap()
+  const pending = delay(f, 'session.create')
+  await button(dialog, 'Start session').tap()
+  const q = await pending()
+  assert.equal(q.account, 'workspace')
+  await f.push({ id: q.id, created: { workspaceId: 'w', paneId: 'late' } })
+  await dialog.getByText(/Opening session/).waitFor()
+  const client = snapshot.workspaces[0]
+  client.panes[0].generation = 'replacement'
+  client.panes.push(freshPane('late', q.agent))
+  await f.push(snapshot)
+  await page.getByText(/Workspace changed/).waitFor()
+  await group(page, 'Client').getByText('Fresh pane').waitFor()
+  assert.equal(await dialog.count(), 0)
+  assert.equal(requests(f, 'watch').filter((q) => q.paneId).length, 0)
+}, { snapshot: launchInventory() })
+
+mobile('new session guards partial, parked, empty and saved-only workspaces', async (f) => {
+  const { page, snapshot } = f
+  const [client, server, saved] = snapshot.workspaces
+  snapshot.note = 'Some workspaces are too large to show. Check your PC.'
+  snapshot.workspaces = [client, saved]
+  await f.push(snapshot)
+  await page.getByText(snapshot.note).waitFor()
+  const dialog = page.getByRole('dialog')
+  await button(page, 'New session').tap()
+  assert.equal(await dialog.getByLabel('Workspace', { exact: true }).inputValue(), '')
+  await disabled(dialog, 'Start session')
+  await button(dialog, 'Cancel').tap()
+  delete snapshot.note
+  client.panes.forEach((p) => { p.number = null })
+  server.panes = []
+  snapshot.workspaces = [client, server, saved]
+  await f.push(snapshot)
+  await page.getByText('No panes in this workspace.').waitFor()
+  await disabled(page, 'New session in Client', 'New session in Server')
+  await button(page, 'New session').tap()
+  await dialog.getByLabel('Workspace', { exact: true }).selectOption('w')
+  await dialog.getByText(/Open or unpark a pane/).waitFor()
+  await disabled(dialog, 'Start session')
+  await button(dialog, 'Cancel').tap()
+  await button(page, 'New workspace').tap()
+  await dialog.getByLabel('Source workspace').selectOption('server')
+  assert.ok(await button(dialog, 'Create workspace').isEnabled())
+  await button(dialog, 'Cancel').tap()
+  snapshot.workspaces = [saved]
+  await f.push(snapshot)
+  await button(page, 'Archive').waitFor()
+  assert.equal(await page.getByRole('button', { name: /^New session in / }).count(), 0)
+  await button(page, 'New workspace').tap()
+  await dialog.getByText(/Open or restore a workspace/).waitFor()
+  await disabled(dialog, 'Create workspace')
+  assert.ok(f.requests.every((q) => q.op === 'watch'))
+}, { snapshot: launchInventory() })
+
+mobile('new session handles unavailable choices, revocation and failure without resending', async (f) => {
+  const { page, snapshot } = f
+  const open = button(page, 'New session')
+  const dialog = page.getByRole('dialog')
+  await open.tap()
+  const source = dialog.getByLabel('Workspace', { exact: true })
+  assert.equal(await source.inputValue(), '')
+  await source.selectOption('server')
+  await button(dialog, 'Personal').tap()
+  snapshot.launch[0].accounts.pop()
+  await f.push(snapshot)
+  await page.getByText(/Accounts changed/).waitFor()
+  assert.equal(await dialog.count(), 0)
+  await open.tap()
+  await source.selectOption('server')
+  f.respond = () => ({ error: 'Action unavailable. Check your PC.' })
+  await button(dialog, 'Start session').tap()
+  await dialog.getByRole('alert').filter({ hasText: /Action unavailable/ }).waitFor()
+  await button(dialog, 'Cancel').tap()
+  snapshot.launch = []
+  snapshot.workspaces[0].name = 'Updated'
+  await f.push(snapshot)
+  await button(page, 'Updated').waitFor()
+  await open.tap()
+  await dialog.getByText(/No agents available/).waitFor()
+  await disabled(dialog, 'Start session')
+  f.disconnect()
+  await page.getByText(/Connecting to PC/).waitFor()
+  assert.equal(await dialog.count(), 0)
+  assert.equal(requests(f, 'session.create').length, 1)
+}, { snapshot: launchInventory() })
 
 mobile('generation change isolates drafts and late send acknowledgements', async (f) => {
   const { page } = f
@@ -815,14 +1150,19 @@ mobile('workspace rename, create and confirmed close carry the selected workspac
   await button(page, 'Rename').click()
   const rename = await pending()
   assert.equal(rename.text, 'Renamed project')
-  await disabled(page, 'New session', 'New workspace here', 'Rename', 'Close')
+  await disabled(page, 'New session', 'New workspace', 'Rename', 'Close')
   await f.push({ id: rename.id, note: 'Rename received' })
   await page.getByText('Rename received').waitFor()
   f.respond = (q) => ({ note: q.op + ' received' })
-  await button(page, 'New workspace here').click()
-  await button(page, 'Claude Code').click()
+  await button(page, 'New workspace').click()
+  const dialog = page.getByRole('dialog')
+  assert.equal(await dialog.getByRole('textbox').count(), 0)
+  await button(dialog, 'Claude Code').click()
+  await button(dialog, 'Create workspace').click()
   await page.getByText('workspace.create received').waitFor()
-  assert.equal(requests(f, 'workspace.create')[0].agent, 'claude-code')
+  const [request] = requests(f, 'workspace.create')
+  assert.equal(request.agent, 'claude-code')
+  assert.deepEqual(Object.keys(request).sort(), ['agent', 'id', 'op', 'workspaceId'])
   page.once('dialog', (d) => d.dismiss())
   await button(page, 'Close').click()
   page.once('dialog', (d) => d.accept())
