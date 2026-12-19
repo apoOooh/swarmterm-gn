@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { ArrowLeft, ChevronRight, Eye, RefreshCw } from 'lucide-react'
 import {
   RECENT_SCAN_INTERVAL_MS, RECENT_TTL_MS, recentListRequest, recentRequest,
   type Page, type Recent, type Workspace,
 } from '../../src/remote/protocol'
 import type { Client } from './client'
+import { AgentIcon, agentName } from './agent'
 import { Messages } from './messages'
 
 // The PC throttles scans across all workspaces, including after leaving this view.
@@ -82,21 +84,31 @@ export function RecentSessions({ client, workspace, close }: {
     }
   }
 
+  const back = selected && !error ? 'Back to recent sessions' : 'Back to workspaces'
   return (
-    <section>
+    <section className="recent-view">
       <header>
-        <button disabled={busy} onClick={() => {
-          if (!selected || error) close()
-          else {
-            select(undefined)
-            show(undefined)
-          }
-        }}>‹ {selected && !error ? 'Recent' : 'Sessions'}</button>
+        <button
+          disabled={busy}
+          aria-label={back}
+          title={back}
+          onClick={() => {
+            if (!selected || error) close()
+            else {
+              select(undefined)
+              show(undefined)
+            }
+          }}
+        >
+          <ArrowLeft size={20} aria-hidden="true" />
+        </button>
         <div className="title">
-          <small>{workspace.name}</small>
-          <b>{selected?.name ?? 'Recent sessions'}</b>
+          <small>{selected ? workspace.name : 'SwarmTerm'}</small>
+          <b>{selected?.name ?? workspace.name}</b>
         </div>
-        <button disabled={busy} onClick={list}>Refresh</button>
+        <button disabled={busy} onClick={list}>
+          <RefreshCw size={16} aria-hidden="true" />Refresh
+        </button>
       </header>
       {busy && <div role="status">Waiting for PC…</div>}
       {error ? (
@@ -105,14 +117,16 @@ export function RecentSessions({ client, workspace, close }: {
         <>
           <div className="thread" ref={thread}>
             {page.older && (
-              <button disabled={busy} onClick={() => void open(selected, page.older)}>Earlier messages</button>
+              <button className="earlier" disabled={busy} onClick={() => void open(selected, page.older)}>
+                Earlier messages
+              </button>
             )}
             {page.truncated && <p>Recent history only</p>}
             {!page.messages.length && <p>No messages yet.</p>}
             <Messages messages={page.messages} agent={selected.agent} />
           </div>
-          <nav aria-label="Preview controls">
-            <small>Read only</small>
+          <nav className="preview-controls" aria-label="Preview controls">
+            <small><Eye size={16} aria-hidden="true" />Read only</small>
             <button className="primary" disabled={busy} onClick={() => void open(selected, undefined, true)}>
               Resume on PC
             </button>
@@ -120,14 +134,17 @@ export function RecentSessions({ client, workspace, close }: {
         </>
       ) : (
         <article>
-          <h2>{workspace.name}</h2>
+          <h1>Recent sessions</h1>
+          <p>Preview an inactive session before resuming it on your PC.</p>
           {!busy && !items.length && <p>No inactive sessions found.</p>}
           {items.map((item) => (
             <button className="row recent" key={item.id} disabled={busy} onClick={() => void open(item)}>
-              <span>
+              <AgentIcon agent={item.agent} />
+              <span className="recent-label">
                 <span>{item.name}</span>
-                <small>{item.agent} · {new Date(item.updatedAtMs).toLocaleString()}</small>
+                <small>{agentName(item.agent)} · {new Date(item.updatedAtMs).toLocaleString()}</small>
               </span>
+              <ChevronRight size={17} aria-hidden="true" />
             </button>
           ))}
         </article>

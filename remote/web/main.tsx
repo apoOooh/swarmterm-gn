@@ -1,21 +1,22 @@
+import './style.css'
 import { createRoot } from 'react-dom/client'
 import { useEffect, useRef, useState } from 'react'
+import { ArrowRight, LogOut, Monitor, MonitorSmartphone, SquareTerminal } from 'lucide-react'
 import { post, pairing, forget, pendingPair, storageAdvice, type Device } from './client'
 import { Session } from './session'
 import { valid } from '../../src/remote/channel'
-import './style.css'
 
 // Some mobile browsers resize only the visual viewport for the keyboard.
 const viewport = window.visualViewport
-if (viewport) {
-  const resize = () => {
-    if (viewport.scale !== 1) return
-    document.documentElement.style.setProperty('--height', viewport.height + 'px')
-    document.documentElement.classList.toggle('short-viewport', viewport.height <= 380)
-  }
-  viewport.addEventListener('resize', resize)
-  resize()
+function updateViewport() {
+  if (viewport && viewport.scale !== 1) return
+  const height = viewport?.height ?? window.innerHeight
+  document.documentElement.style.setProperty('--height', height + 'px')
+  document.documentElement.classList.toggle('short-viewport', height <= 380)
 }
+const resizeTarget = viewport ?? window
+resizeTarget.addEventListener('resize', updateViewport)
+updateViewport()
 
 const signIn = () => location.assign('/auth/login')
 const reload = () => location.reload()
@@ -104,9 +105,9 @@ function Home({ enrollment }: { enrollment: string | null }) {
       />
     )
   return (
-    <section>
+    <section className="computers">
       <header>
-        <b>SwarmTerm</b>
+        <span className="brand"><SquareTerminal aria-hidden="true" size={22} />SwarmTerm</span>
         <button
           onClick={() =>
             post('logout')
@@ -114,12 +115,12 @@ function Home({ enrollment }: { enrollment: string | null }) {
               .catch(() => warn('Logout failed'))
           }
         >
-          Sign out
+          <LogOut size={16} aria-hidden="true" />Sign out
         </button>
       </header>
       <article>
-        <small>REMOTE CONTROL</small>
         <h1>Your computers</h1>
+        {!loaded && !error && <p>Checking connection…</p>}
         {error && <p role="alert">{error}</p>}
         {pendingPair() && (
           <button onClick={() => {
@@ -129,8 +130,11 @@ function Home({ enrollment }: { enrollment: string | null }) {
           }}>Cancel pairing</button>
         )}
         {loaded && enroll && valid(enroll) && (
-          <div className="card">
-            Only register your own PC. Check that its settings show <b>{enroll.slice(0, 8)}</b>.
+          <div className="enrollment">
+            <MonitorSmartphone size={30} aria-hidden="true" />
+            <h2>Check the code on your PC</h2>
+            <p>Only register your own PC. This code must match the one in Remote control settings.</p>
+            <b>{enroll.slice(0, 8)}</b>
             <button
               className="primary"
               onClick={() =>
@@ -156,32 +160,46 @@ function Home({ enrollment }: { enrollment: string | null }) {
           </div>
         )}
         {loaded && !devices.length && !enroll && (
-          <p>Enable remote control in SwarmTerm settings on your PC to get started.</p>
+          <div className="empty-devices">
+            <MonitorSmartphone size={30} aria-hidden="true" />
+            <p>Enable remote control in SwarmTerm settings on your PC to get started.</p>
+          </div>
         )}
         {devices.map((d) => (
-          <div key={d.id} className="card">
-            <h2>PC · {d.id.slice(0, 8)}</h2>
-            <p>{d.online ? 'Online' : 'Last seen ' + new Date(d.seen).toLocaleString()}</p>
-            <button className="primary" disabled={!d.online} onClick={() => void connect(d.id)}>
-              Connect
-            </button>
-            <button
-              onClick={() => {
-                if (confirm('Forget this browser key?')) void forgetPhone(d.id)
-              }}
-            >
-              Forget phone
-            </button>
-            <button
-              onClick={() => {
-                if (confirm('Unregister this computer for all phones?'))
-                  void post('revoke', d.id)
-                    .then(() => forgetPhone(d.id))
-                    .catch(() => warn('Sign in again'))
-              }}
-            >
-              Revoke PC
-            </button>
+          <div key={d.id} className="device">
+            <div className="device-header">
+              <Monitor size={22} aria-hidden="true" />
+              <div>
+                <h2>PC · {d.id.slice(0, 8)}</h2>
+                <small className={d.online ? 'online' : ''}>
+                  {d.online ? 'Online' : 'Last seen ' + new Date(d.seen).toLocaleString()}
+                </small>
+              </div>
+              <button className="primary" disabled={!d.online} onClick={() => void connect(d.id)}>
+                Connect<ArrowRight size={16} aria-hidden="true" />
+              </button>
+            </div>
+            <details>
+              <summary>Manage access</summary>
+              <button
+                onClick={() => {
+                  if (confirm('Forget this browser key?')) void forgetPhone(d.id)
+                }}
+              >
+                Forget phone
+              </button>
+              <button
+                className="danger"
+                onClick={() => {
+                  if (confirm('Unregister this computer for all phones?'))
+                    void post('revoke', d.id)
+                      .then(() => forgetPhone(d.id))
+                      .catch(() => warn('Sign in again'))
+                }}
+              >
+                Revoke PC
+              </button>
+            </details>
           </div>
         ))}
       </article>

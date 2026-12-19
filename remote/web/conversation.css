@@ -1,0 +1,179 @@
+/* A chat and a recent-session preview share the same scrolling transcript. */
+.session-controls,
+.preview-controls,
+footer {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  padding-inline: 16px;
+  background: var(--panel);
+}
+.session-controls {
+  flex-wrap: wrap;
+  padding-block: 6px;
+  gap: 4px;
+  border-bottom: 1px solid var(--edge);
+}
+.session-controls button {
+  padding-inline: 10px;
+}
+.session-controls [aria-pressed] {
+  background: transparent;
+  color: var(--muted);
+}
+.session-controls [aria-pressed='true'] {
+  background: var(--raised);
+  color: var(--accent);
+}
+.session-controls :is(.primary, .danger) {
+  margin-left: auto;
+}
+.thread {
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 14px clamp(14px, 3vw, 36px);
+  line-height: 1.6;
+}
+.thread > div {
+  margin: 20px 0;
+  white-space: pre-wrap;
+}
+.thread .user {
+  background: #19332f;
+  border-radius: 16px 16px 4px 16px;
+  margin-left: auto;
+  padding: 10px 16px 12px;
+  width: fit-content;
+  max-width: 90%;
+}
+.thread small,
+.preview-controls small {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.thread small {
+  margin-bottom: 4px;
+  color: var(--text);
+  font-weight: 650;
+}
+.thread .agent-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+}
+.thread .user small {
+  color: var(--accent);
+}
+.thread details {
+  background: var(--panel);
+  border-radius: 10px;
+  margin-block: 8px;
+}
+.thread details pre {
+  padding: 0 12px 12px;
+}
+.output {
+  margin: 0;
+}
+.earlier,
+.latest {
+  display: block;
+  margin-inline: auto;
+}
+.earlier {
+  background: transparent;
+  color: var(--muted);
+  border-color: var(--edge);
+  border-radius: 22px;
+}
+.latest {
+  margin-block: 4px;
+  color: var(--accent);
+}
+footer,
+.preview-controls {
+  padding-block: 12px max(12px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--edge);
+}
+footer p {
+  margin: 0;
+  font-size: 14px;
+}
+.question pre {
+  max-height: 30dvh;
+  overflow: auto;
+  flex: 1;
+  margin: 0;
+}
+.question button {
+  max-width: 45%;
+  color: var(--warn);
+}
+.composer textarea {
+  flex: 1;
+  height: clamp(52px, 9dvh, 96px);
+}
+.composer button {
+  flex: none;
+}
+.interrupt {
+  background: transparent;
+  color: var(--danger);
+  border-color: var(--edge);
+}
+.preview-controls {
+  justify-content: space-between;
+}
+.recent {
+  display: flex;
+  width: 100%;
+  gap: 12px;
+  background: var(--panel);
+  text-align: left;
+  border-color: var(--edge);
+  margin-bottom: 8px;
+  padding: 14px;
+}
+.recent-label {
+  min-width: 0;
+  flex: 1;
+  font-size: 16px;
+}
+.recent-label small {
+  display: block;
+  margin-top: 3px;
+  font-weight: 400;
+}
+.recent > svg {
+  color: var(--muted);
+  flex: none;
+}
+@media (max-width: 420px) {
+  .session-controls,
+  footer {
+    padding-inline: 10px;
+  }
+}
+@media (max-width: 380px) {
+  .session-controls svg,
+  .interrupt span {
+    display: none;
+  }
+  .interrupt {
+    min-width: 44px;
+  }
+}
+/* Mobile keyboards can shrink just the visual viewport, leaving media queries unchanged. */
+.short-viewport .title small,
+.short-viewport .chat-panel:has(footer textarea:focus) .session-controls {
+  display: none;
+}
+.short-viewport footer {
+  padding-block: 4px max(4px, env(safe-area-inset-bottom));
+}
+.short-viewport .composer textarea {
+  height: 48px;
+}
