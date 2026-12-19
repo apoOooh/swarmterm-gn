@@ -6,7 +6,7 @@ Use the workspace heavy queue for builds and each run.
 
 ```powershell
 npm run remote:build
-$env:TAURI_CONFIG = '{"identifier":"com.apooooh.swarmterm.gn.remotenative","build":{"devUrl":"http://localhost:16429"}}'
+$env:TAURI_CONFIG = '{"identifier":"com.apooooh.swarmterm.gn.remotenative","build":{"devUrl":"http://127.0.0.1:16429"}}'
 cargo build --manifest-path src-tauri/Cargo.toml --workspace --no-default-features
 node remote/native/run.mjs src-tauri/target/debug/swarmterm.exe
 node remote/native/run.mjs src-tauri/target/debug/swarmterm.exe --host

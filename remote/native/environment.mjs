@@ -14,8 +14,9 @@ import { denyExternal } from './relay.mjs'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const identifier = 'com.apooooh.swarmterm.gn.remotenative'
+const devHost = '127.0.0.1'
 const port = 16429
-const url = 'http://localhost:' + port
+const url = 'http://' + devHost + ':' + port
 
 export async function until(check, timeout = 20000) {
   const end = Date.now() + timeout
@@ -155,7 +156,7 @@ export async function run(exe, hosted, step, exercise) {
     step('isolated dev server')
     vite = await createServer({
       root, envFile: false, cacheDir: join(home, 'vite'),
-      server: { host: '127.0.0.1', port, strictPort: true, hmr: false, watch: null },
+      server: { host: devHost, port, strictPort: true, hmr: false, watch: null },
     })
     await vite.listen()
     phone = await chromium.launch({ env, args: denyExternal })
