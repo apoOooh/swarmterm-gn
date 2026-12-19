@@ -1,6 +1,7 @@
 import { useEffect, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import { paneRequest, paneTarget, type Page, type Request, type Response, type Workspace } from '../../src/remote/protocol'
 import { Client, pairing, pendingPair, storageAdvice, type Device } from './client'
+import { MediaScope, useMediaSeen } from './media'
 import { Chat } from './chat'
 import { CreateDialog } from './create-dialog'
 import type { CreateIntent } from './create'
@@ -33,6 +34,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const [recent, browse] = useState<Workspace | 'expired'>()
   const [target, pick] = useState<string>()
   const [live, setLive] = useState(false)
+  const seen = useMediaSeen()
   const directoryView = useDirectoryView()
   const desktop = useSyncExternalStore(onWidthChange, () => wide.matches)
   const [connectionError, setConnectionError] = useState('')
@@ -246,6 +248,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const directory = (
     <Directory
       view={directoryView}
+      unread={seen.unread}
       current={target}
       rows={rows}
       note={inventory?.note}
@@ -374,25 +377,27 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
         ) : !target || !w || !p ? (
           directory
         ) : (
-          <Chat
-            key={draftIdentity(target, p.generation)}
-            pane={p}
-            saved={w.saved}
-            readLive={readLive}
-            setMode={(mode) => navigate(target, mode)}
-            page={page}
-            older={older}
-            output={output}
-            contentError={contentError}
-            draft={draft}
-            edit={(text) => {
-              if (current.current === target && identity.current === p.generation) {
-                dispatch({ type: 'edit', origin: draftIdentity(target, p.generation), text })
-              }
-            }}
-            busy={busy}
-            act={(command) => void act(paneRequest(w.id, p, command))}
-          />
+          <MediaScope key={draftIdentity(target, p.generation)} client={ref.current!}
+            workspace={w.id} pane={p} seen={seen}>
+            <Chat
+              pane={p}
+              saved={w.saved}
+              readLive={readLive}
+              setMode={(mode) => navigate(target, mode)}
+              page={page}
+              older={older}
+              output={output}
+              contentError={contentError}
+              draft={draft}
+              edit={(text) => {
+                if (current.current === target && identity.current === p.generation) {
+                  dispatch({ type: 'edit', origin: draftIdentity(target, p.generation), text })
+                }
+              }}
+              busy={busy}
+              act={(command) => void act(paneRequest(w.id, p, command))}
+            />
+          </MediaScope>
         )}
       </div>
     </section>

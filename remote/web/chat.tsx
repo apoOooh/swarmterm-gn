@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { MessagesSquare, Square, SquareTerminal, X } from 'lucide-react'
 import { MAX_PROMPT_LENGTH, supported, type Page, type Pane, type PaneCommand } from '../../src/remote/protocol'
 import { agentName } from './agent'
+import { MediaButton } from './media'
 import { Messages } from './messages'
 
 type ChatProps = {
@@ -69,6 +70,7 @@ export function Chat({
             Live output
           </button>
         )}
+        {!saved && <MediaButton />}
         {saved ? (
           p.history && (
             <button className="primary" disabled={busy} onClick={() => act({ op: 'session.resume' })}>Resume</button>

@@ -10,6 +10,7 @@ import { draftIdentity, type Draft } from './drafts'
 import './navigator.css'
 
 type DirectoryProps = {
+  unread: (workspace: string, pane: Pane) => number
   rows: Workspace[]
   note?: string
   previous: Draft[]
@@ -113,8 +114,9 @@ function panePosition({ panes }: Workspace, pane: Pane) {
   return pane.number === null ? 'Parked · ' + position : position
 }
 
-function PaneRow({ pane, position, draft, current, busy, open }: {
+function PaneRow({ unread, pane, position, draft, current, busy, open }: {
   pane: Pane
+  unread: number
   position?: string
   draft: boolean
   current: boolean
@@ -133,6 +135,7 @@ function PaneRow({ pane, position, draft, current, busy, open }: {
           {position && ' · ' + position}
           {readOnly && ' · Read only'}
           {draft && <strong>Draft</strong>}
+          {unread > 0 && <strong className="media-notice">{unread} new media</strong>}
         </span>
       </span>
       {showState && <PaneState pane={pane} />}
@@ -168,7 +171,7 @@ export function Directory(props: DirectoryProps) {
 }
 
 function WorkspaceList({
-  rows, note, previous, expired, busy, view, current, navigate, browse, create, act,
+  unread, rows, note, previous, expired, busy, view, current, navigate, browse, create, act,
 }: DirectoryProps) {
   const { filter, search, collapsed, toggle, scroll } = view
   const list = useRef<HTMLElement>(null)
@@ -259,6 +262,7 @@ function WorkspaceList({
         {groups.map(({ workspace, panes }) => {
           const { id, name } = workspace
           const expanded = !collapsed.includes(id)
+          const fresh = expanded || saved ? 0 : panes.reduce((n, p) => n + unread(id, p), 0)
           const needsInput = !expanded && panes.some((p) => p.status === 'blocked')
           const reason = sessionUnavailable(workspace)
           return (
@@ -289,10 +293,11 @@ function WorkspaceList({
               {!current && (
                 <WorkspaceActions workspace={workspace} busy={busy} act={act} />
               )}
+              {fresh > 0 && <span className="collapsed-alert media-notice">{fresh} new media</span>}
               {needsInput && <span className="collapsed-alert">Needs input</span>}
               {expanded && panes.map((pane) => {
                 const target = id + '/' + pane.id
-                return <PaneRow key={pane.id} pane={pane} position={panePosition(workspace, pane)}
+                return <PaneRow unread={saved ? 0 : unread(id, pane)} key={pane.id} pane={pane} position={panePosition(workspace, pane)}
                   busy={busy} current={current === target}
                   draft={drafts.has(draftIdentity(target, pane.generation))} open={() => openPane(target)} />
               })}

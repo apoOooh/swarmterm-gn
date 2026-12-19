@@ -1,4 +1,5 @@
-import { memo, useEffect, useState, type ReactNode } from 'react'
+import { MediaLink } from './media'
+import { createContext, useContext, memo, useEffect, useState, type ReactNode } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import './answer.css'
@@ -15,7 +16,19 @@ function withinBudget(text: string) {
     !/^(?:[ \t]|[-+*>]|\d{1,9}[.)]){96}/.test(line))
 }
 
-function webUrl(value: string) {
+// The renderer receives only a basename for local references. Never put
+// a local address into an HTML attribute or a request.
+function markdownUrl(value: string) {
+  if (!/^https?:/i.test(value)) {
+    try {
+      const path = decodeURIComponent(value).replaceAll('\\', '/')
+      if (/^[a-z]:\//i.test(path) || !/^(?:\/\/|[a-z][a-z\d+.-]*:)/i.test(path)) {
+        const name = path.split('/').pop()
+        if (name && !/[?#]/.test(path)) return 'gallery:' + name
+      }
+    } catch { /* malformed escapes stay inert */ }
+    return ''
+  }
   if (!/^https?:\/\/[^/\\\s]/i.test(value)) return ''
   try {
     return new URL(value).href
@@ -68,12 +81,20 @@ function CodeBlock({ source, language }: { source: string; language: string }) {
   )
 }
 
+const InsideLink = createContext(false)
 const components: Components = {
-  a: ({ href, children }) => href
-    ? <a href={href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">{children}</a>
-    : <>{children}</>,
-  // Only authenticated gallery data may supply previews. Markdown stays inert.
-  img: ({ alt }) => <span className="image-label">{alt || 'Image'}</span>,
+  a: ({ href, children }) => (
+    <InsideLink.Provider value={true}>
+      {href?.startsWith('gallery:') ? <MediaLink name={href.slice(8)}>{children}</MediaLink>
+        : href ? <a href={href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">{children}</a>
+        : children}
+    </InsideLink.Provider>
+  ),
+  img: function ImageLabel({ src, alt }) {
+    const label = <span className="image-label">{alt || 'Image'}</span>
+    return !useContext(InsideLink) && typeof src === 'string' && src.startsWith('gallery:')
+      ? <MediaLink name={src.slice(8)}>{label}</MediaLink> : label
+  },
   table: ({ children }) => (
     <div className="table-scroll" role="region" aria-label="Table" tabIndex={0}>
       <table>{children}</table>
@@ -96,7 +117,7 @@ export const Answer = memo(function Answer({ text }: { text: string }) {
   if (!withinBudget(text)) return <div>{text}</div>
   return (
     <div className="answer">
-      <Markdown remarkPlugins={[remarkGfm]} components={components} urlTransform={webUrl}>
+      <Markdown remarkPlugins={[remarkGfm]} components={components} urlTransform={markdownUrl}>
         {text}
       </Markdown>
     </div>
