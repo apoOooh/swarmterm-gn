@@ -851,7 +851,12 @@ Windows permissions, even while the PC is locked or SwarmTerm is in the tray.**
 ### Register the PC and pair one phone
 
 1. On the PC, open **Settings → Remote control → Enable remote control**.
-   Choose **Sign in to Rudelbruder**. Sign in, compare the registration code
+   Choose **Sign in to Rudelbruder** for your default browser. To use another
+   browser, choose **Copy sign-in link** and paste it directly into that
+   browser’s address bar within three minutes of enabling remote control.
+   Keep the link private. Copying the address after the sign-in redirect
+   loses the registration details. If the link expires, enable remote control
+   again to get a new one. Sign in, compare the registration code
    with Settings and choose **Register this PC** only if it matches.
 2. Close the registration page. Choose **Pair a phone** on the PC. Scan the
    private QR code within two minutes and sign in on the phone with the same
