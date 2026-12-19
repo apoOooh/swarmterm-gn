@@ -1,11 +1,14 @@
 //! Own the complete native test tree even if the desktop exits. A private
 //! non-breakaway job also covers the host's fallback launch and nested pane jobs.
 use std::io::{self, Read, Write};
-use std::mem::{size_of, zeroed};
+use std::mem::{size_of, size_of_val, zeroed};
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::AsRawHandle;
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT,
+};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
 };
@@ -69,7 +72,7 @@ fn main() {
 
     // SAFETY: all structures are Win32 POD with their documented sizes.
     // The launcher alone holds the job handle until process exit, including
-    // on failures. No inherited handles, especially no copy of our stdin pipe.
+    // on failures. Explicitly inherit only NUL and the private stderr pipe.
     unsafe {
         let job = CreateJobObjectW(null(), null());
         assert!(!job.is_null());
@@ -84,8 +87,38 @@ fn main() {
             ),
             0
         );
-        let mut si: STARTUPINFOW = zeroed();
-        si.cb = size_of::<STARTUPINFOW>() as u32;
+        let nul = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("NUL")
+            .unwrap();
+        let handles = [nul.as_raw_handle(), io::stderr().as_raw_handle()];
+        for handle in handles {
+            assert_ne!(SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT), 0);
+        }
+        let mut size = 0;
+        InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size);
+        let mut storage = vec![0usize; size.div_ceil(size_of::<usize>())];
+        let mut si: STARTUPINFOEXW = zeroed();
+        si.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        si.StartupInfo.hStdInput = handles[0];
+        si.StartupInfo.hStdOutput = handles[0];
+        si.StartupInfo.hStdError = handles[1];
+        si.lpAttributeList = storage.as_mut_ptr().cast();
+        assert_ne!(InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &mut size), 0);
+        assert_ne!(
+            UpdateProcThreadAttribute(
+                si.lpAttributeList,
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                handles.as_ptr().cast(),
+                size_of_val(&handles),
+                null_mut(),
+                null(),
+            ),
+            0
+        );
         let mut pi: PROCESS_INFORMATION = zeroed();
         assert_ne!(
             CreateProcessW(
@@ -93,15 +126,16 @@ fn main() {
                 null_mut(),
                 null(),
                 null(),
-                0,
-                CREATE_SUSPENDED | CREATE_NO_WINDOW,
+                1,
+                CREATE_SUSPENDED | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
                 null(),
                 null(),
-                &si,
+                &si.StartupInfo,
                 &mut pi,
             ),
             0
         );
+        DeleteProcThreadAttributeList(si.lpAttributeList);
         if AssignProcessToJobObject(job, pi.hProcess) == 0 {
             TerminateProcess(pi.hProcess, 1);
             panic!("could not contain desktop");

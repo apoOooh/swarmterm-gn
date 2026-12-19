@@ -93,7 +93,41 @@ async function fixture(home) {
     await copyFile(target, join(bin, name + '.exe'))
 }
 
-async function attach(child, debugPort, step) {
+// A Rust panic can include an arbitrary path, URL, command or supplied value.
+// Only retain a short tail in memory until the supervisor's startup verdict.
+// Report known categories and numeric fields only, never raw stderr.
+function startupDiagnostics(stream) {
+  let tail = ''
+  function collect(bytes) {
+    tail = (tail + bytes.toString('utf8')).slice(-32768)
+  }
+  stream.on('data', collect)
+  return (failed) => {
+    stream.off('data', collect)
+    stream.resume()
+    const panic = tail.split('panicked at ').at(-1)
+    const found = tail.includes('panicked at ')
+    tail = ''
+    if (!failed) return
+    if (!found) {
+      console.error('no Rust panic header captured')
+      return
+    }
+    const location = panic.match(/(?:^|[\\/])(app|lib|main|mod|webview2|window|error|runtime)\.rs:(\d{1,7}):(\d{1,5}):/)
+    if (location) console.error('panic source', location[1], Number(location[2]), Number(location[3]))
+    const category = ['Failed to setup app', 'error while building tauri application',
+      'WebView2 error', 'WindowsError', 'failed to create webview', 'Access is denied',
+      'PermissionDenied', 'NotFound', 'InvalidInput', 'failed to write', 'already exists',
+      'The system cannot find', 'Class not registered', 'called `Result::unwrap()`']
+    for (const label of category) if (panic.includes(label)) console.error('panic category', label)
+    const hresult = panic.match(/\b0x([\da-f]{8})\b/i)
+    const os = panic.match(/(?:os error |code: )(-?\d{1,10})\b/)
+    if (hresult) console.error('HRESULT', '0x' + Number.parseInt(hresult[1], 16).toString(16))
+    if (os) console.error('OS error code', Number(os[1]))
+  }
+}
+
+async function attach(child, debugPort, step, diagnostics) {
   step('verify private WebView2 listener ownership')
   let reply = ''
   child.stdout.setEncoding('utf8').on('data', (data) => { reply += data })
@@ -101,6 +135,7 @@ async function attach(child, debugPort, step) {
     assert.equal(child.exitCode, null)
     return reply.includes('\n')
   }, 45000)
+  diagnostics(reply.trim() !== 'owned')
   const exit = reply.trim().match(/^desktop-exited:(\d{1,10})$/)
   if (exit) {
     step('desktop exited before WebView2 listener')
@@ -177,11 +212,12 @@ export async function run(exe, hosted, step, exercise) {
     let requested = false
     vite.httpServer.on('request', () => { requested = true })
     child = spawn(join(home, 'target/debug/supervisor.exe'), [String(debugPort)], {
-      env, cwd: home, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
+      env, cwd: home, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
     })
+    const diagnostics = startupDiagnostics(child.stderr)
     stopped = new Promise((done) => child.once('close', (code) => done(code === 0)))
     await new Promise((ok, fail) => child.once('spawn', ok).once('error', fail))
-    const page = await attach(child, debugPort, step).catch((error) => {
+    const page = await attach(child, debugPort, step, diagnostics).catch((error) => {
       console.error('startup diagnostics | Vite request', requested,
         'private EBWebView', existsSync(join(env.WEBVIEW2_USER_DATA_FOLDER, 'EBWebView')),
         'supervisor running', child.exitCode === null)
