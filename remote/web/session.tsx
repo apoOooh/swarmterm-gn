@@ -1,6 +1,6 @@
 import { useEffect, useReducer, useRef, useState } from 'react'
 import { paneRequest, paneTarget, type Page, type Request, type Response, type Workspace } from '../../src/remote/protocol'
-import { Client, cancelPair, pairing, pendingPair, type Device } from './client'
+import { Client, cancelPair, pairing, pendingPair, storageAdvice, type Device } from './client'
 import { Chat } from './chat'
 import { Directory } from './directory'
 import { draftIdentity, drafts, initialDrafts } from './drafts'
@@ -23,6 +23,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const [target, pick] = useState<string>()
   const [live, setLive] = useState(false)
   const [filter, search] = useState('')
+  const [keyFailed, setKeyFailed] = useState(false)
+  const [fallback, showFallback] = useState(false)
   const [notice, notify] = useState('')
   const [busy, lock] = useState(false)
   const [creating, choose] = useState<{
@@ -46,8 +48,9 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const revision = useRef(0)
   useEffect(() => {
     let stopped = false
-    let timer: number
+    let timer: number | undefined
     async function reconnect() {
+      timer = undefined
       const r = await fetch('/api/devices', { cache: 'no-store' }).catch(() => undefined)
       const devices: Device[] | undefined = r?.ok ? await r.json().catch(() => undefined) : undefined
       if (stopped) return
@@ -59,11 +62,21 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       else if (devices) notify('Sign in with the account that owns this PC.')
       timer = window.setTimeout(reconnect, 5000)
     }
+    function foreground() {
+      if (document.visibilityState !== 'visible' || stopped) return
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        void reconnect()
+      } else {
+        void ref.current?.checkConnection(pc)
+      }
+    }
     async function start() {
-      const key = await pairing(pc)
+      const key = await pairing(pc).catch(() => undefined)
       if (stopped) return
       if (!key) {
-        leave('Pair the phone again')
+        notify('')
+        setKeyFailed(true)
         return
       }
       ref.current = new Client(
@@ -72,6 +85,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
         (r: Response) => {
           if (r.id === 'verify') notify('Pairing code · ' + r.note)
           if (r.id === 'ready') {
+            showFallback(false)
             setReady(true)
             notify('')
           }
@@ -110,7 +124,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             if (r.output !== undefined) display(r.output)
           }
         },
-        (message) => {
+        (message, retry = true) => {
           if (stopped) return
           revision.current++
           browse((workspace) => workspace ? 'expired' : undefined)
@@ -121,14 +135,21 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           show(undefined)
           display('')
           history(undefined)
+          if (!retry) {
+            notify('')
+            setKeyFailed(true)
+            return
+          }
           notify(message)
           if (pendingPair(pc)) return
           timer = window.setTimeout(reconnect, 5000)
         },
       )
     }
+    document.addEventListener('visibilitychange', foreground)
     void start()
     return () => {
+      document.removeEventListener('visibilitychange', foreground)
       stopped = true
       clearTimeout(timer)
       ref.current?.close()
@@ -223,7 +244,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           {w && <small>{w.name}</small>}
           <b>{p?.name ?? 'SwarmTerm'}</b>
         </div>
-        <small>{ready ? (p?.status ?? 'Online') : 'Connecting'}</small>
+        <small>{keyFailed ? 'Offline' : ready ? (p?.status ?? 'Online') : 'Connecting'}</small>
       </header>
       {creating && (
         <div className="card">
@@ -270,13 +291,22 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       {messages.active.status === 'unknown' && <div role="alert">Send unconfirmed. Check the conversation before retrying.</div>}
       {!ready || (target && !p) ? (
         <article>
-          <h2>Connecting to PC · {pc.slice(0, 8)}</h2>
-          {pendingPair(pc) && (
+          {keyFailed ? (
+            <p role="alert">{storageAdvice}</p>
+          ) : (
+            <h2>Connecting to PC · {pc.slice(0, 8)}</h2>
+          )}
+          {!keyFailed && pendingPair(pc) && (
             <>
               <p>Confirm pairing on your computer or cancel to use a saved key.</p>
               <button
                 onClick={() => {
-                  cancelPair(pc)
+                  try {
+                    cancelPair(pc)
+                  } catch {
+                    notify(storageAdvice)
+                    return
+                  }
                   leave('Pairing cancelled. Connect with a saved key or scan a new code.')
                 }}
               >
@@ -286,17 +316,33 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           )}
           {draft && (
             <>
-              <p>Keep this tab open to retain your draft. Return here after signing in.</p>
+              <p>{keyFailed
+                ? 'Copy your draft before pairing again.'
+                : 'Keep this tab open to retain your draft. Return here after signing in.'}</p>
               <textarea aria-label="Unsent draft" readOnly value={draft} onFocus={(e) => e.target.select()} />
             </>
           )}
-          <button
-            onClick={() => {
-              window.open('/#reauth', '_blank', 'noopener')
-            }}
-          >
-            Sign in again
-          </button>
+          {!keyFailed && (
+            <button
+              onClick={() => {
+                // noopener can return null even when the new tab opens.
+                showFallback(true)
+                try {
+                  window.open('/#reauth', '_blank', 'noopener')
+                } catch {
+                  notify('Sign-in tab blocked. Use the link below.')
+                }
+              }}
+            >
+              Sign in again
+            </button>
+          )}
+          {!keyFailed && fallback && (
+            <p>
+              If the sign-in tab was blocked, allow pop-ups or use this link.{' '}
+              <a href="/#reauth" target="_blank" rel="noopener">Open sign-in in a new tab</a>
+            </p>
+          )}
         </article>
       ) : !target || !w || !p ? (
         <Directory
@@ -318,7 +364,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
         />
       ) : (
         <Chat
-          key={draftIdentity(target, p.generation) + readLive}
+          key={draftIdentity(target, p.generation)}
           pane={p}
           saved={w.saved}
           readLive={readLive}

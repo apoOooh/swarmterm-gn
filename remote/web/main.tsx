@@ -1,6 +1,6 @@
 import { createRoot } from 'react-dom/client'
 import { useEffect, useRef, useState } from 'react'
-import { post, pairing, forget, type Device } from './client'
+import { post, pairing, forget, pendingPair, storageAdvice, type Device } from './client'
 import { Session } from './session'
 import { valid } from '../../src/remote/channel'
 import './style.css'
@@ -9,35 +9,46 @@ import './style.css'
 const viewport = window.visualViewport
 if (viewport) {
   const resize = () => {
-    if (viewport.scale === 1) document.documentElement.style.setProperty('--height', viewport.height + 'px')
+    if (viewport.scale !== 1) return
+    document.documentElement.style.setProperty('--height', viewport.height + 'px')
+    document.documentElement.classList.toggle('short-viewport', viewport.height <= 380)
   }
   viewport.addEventListener('resize', resize)
   resize()
 }
 
-const fragment = new URLSearchParams(location.hash.slice(1))
-for (const field of ['pair', 'enroll']) {
-  const v = fragment.get(field)
-  if (v) sessionStorage.setItem(field, v)
-}
-history.replaceState(null, '', '/')
 const signIn = () => location.assign('/auth/login')
 const reload = () => location.reload()
 
-function Home() {
+function Home({ enrollment }: { enrollment: string | null }) {
   const [devices, set] = useState<Device[]>([])
   const [error, warn] = useState('')
   const [pc, select] = useState('')
-  const [enroll, enrolling] = useState(sessionStorage.getItem('enroll'))
+  const [enroll, enrolling] = useState(enrollment)
   const [loaded, show] = useState(false)
   const auto = useRef(true)
   async function connect(id: string) {
     auto.current = false
-    const key = await pairing(id)
-    if (key) {
-      warn('')
-      select(id)
-    } else warn('Open Settings → Remote control on the PC and scan its QR code.')
+    try {
+      if (await pairing(id)) {
+        warn('')
+        select(id)
+      } else warn('Open Settings → Remote control on the PC and scan its QR code.')
+    } catch {
+      warn(storageAdvice)
+    }
+  }
+  function forgetPhone(id: string) {
+    return forget(id).then(reload).catch(() => warn(storageAdvice))
+  }
+  function clear(field: 'pair' | 'enroll') {
+    try {
+      sessionStorage.removeItem(field)
+      return true
+    } catch {
+      warn(storageAdvice)
+      return false
+    }
   }
   useEffect(() => {
     if (pc) return
@@ -56,10 +67,15 @@ function Home() {
         set(rows)
         show(true)
         if (auto.current && !enroll) {
-          const target =
-            sessionStorage.getItem('pair')?.split('.')[0] ??
-            localStorage.getItem('pc') ??
-            (rows.length === 1 ? rows[0].id : '')
+          let target
+          try {
+            target = sessionStorage.getItem('pair')?.split('.')[0] ??
+              localStorage.getItem('pc') ?? (rows.length === 1 ? rows[0].id : '')
+          } catch {
+            auto.current = false
+            warn(storageAdvice)
+            return
+          }
           if (rows.some((d) => d.id === target && d.online) && target) {
             auto.current = false
             await connect(target)
@@ -105,9 +121,9 @@ function Home() {
         <small>REMOTE CONTROL</small>
         <h1>Your computers</h1>
         {error && <p role="alert">{error}</p>}
-        {sessionStorage.getItem('pair') && (
+        {pendingPair() && (
           <button onClick={() => {
-            sessionStorage.removeItem('pair')
+            if (!clear('pair')) return
             auto.current = false
             warn('Pairing cancelled. Connect with a saved key or scan a new code.')
           }}>Cancel pairing</button>
@@ -120,7 +136,7 @@ function Home() {
               onClick={() =>
                 post('enroll', enroll)
                   .then(() => {
-                    sessionStorage.removeItem('enroll')
+                    if (!clear('enroll')) return
                     enrolling(null)
                     warn('Return to SwarmTerm to pair your phone.')
                   })
@@ -131,7 +147,7 @@ function Home() {
             </button>
             <button
               onClick={() => {
-                sessionStorage.removeItem('enroll')
+                if (!clear('enroll')) return
                 enrolling(null)
               }}
             >
@@ -151,7 +167,7 @@ function Home() {
             </button>
             <button
               onClick={() => {
-                if (confirm('Forget this browser key?')) void forget(d.id).then(reload)
+                if (confirm('Forget this browser key?')) void forgetPhone(d.id)
               }}
             >
               Forget phone
@@ -160,8 +176,7 @@ function Home() {
               onClick={() => {
                 if (confirm('Unregister this computer for all phones?'))
                   void post('revoke', d.id)
-                    .then(() => forget(d.id))
-                    .then(reload)
+                    .then(() => forgetPhone(d.id))
                     .catch(() => warn('Sign in again'))
               }}
             >
@@ -176,13 +191,30 @@ function Home() {
 
 // The SSO callback always returns to /. Mark only the new tab so it never
 // competes with the original session for the PC's single browser connection.
-if (fragment.has('reauth')) {
-  sessionStorage.setItem('reauth', '1')
-  signIn()
-} else if (sessionStorage.getItem('reauth') && !fragment.has('pair') && !fragment.has('enroll')) {
-  sessionStorage.removeItem('reauth')
-  document.getElementById('root')!.textContent = 'Return to your original tab to reconnect.'
-} else {
-  sessionStorage.removeItem('reauth')
-  createRoot(document.getElementById('root')!).render(<Home />)
+function start() {
+  const root = document.getElementById('root')!
+  const fragment = new URLSearchParams(location.hash.slice(1))
+  history.replaceState(null, '', '/')
+  try {
+    for (const field of ['pair', 'enroll']) {
+      const value = fragment.get(field)
+      if (value) sessionStorage.setItem(field, value)
+    }
+    if (fragment.has('reauth')) {
+      sessionStorage.setItem('reauth', '1')
+      signIn()
+      return
+    }
+    const returning = sessionStorage.getItem('reauth')
+    sessionStorage.removeItem('reauth')
+    if (returning && !fragment.has('pair') && !fragment.has('enroll')) {
+      root.textContent = 'Return to your original tab to reconnect.'
+      return
+    }
+    const enrollment = sessionStorage.getItem('enroll')
+    createRoot(root).render(<Home enrollment={enrollment} />)
+  } catch {
+    root.textContent = storageAdvice
+  }
 }
+start()

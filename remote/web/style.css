@@ -255,6 +255,13 @@ footer button {
     padding: 12px;
   }
 }
+.short-viewport .title small,
+.short-viewport section:has(footer textarea:focus) nav {
+  display: none;
+}
+.short-viewport footer textarea {
+  height: 48px;
+}
 @media (max-height: 380px) {
   .title small,
   section:has(footer textarea:focus) nav {

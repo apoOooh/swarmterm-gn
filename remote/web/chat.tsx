@@ -17,7 +17,7 @@ type ChatProps = {
   act: (command: PaneCommand) => void
 }
 
-// Remounted on a pane, generation or mode change. History reads must not
+// Remounted on a pane, generation change. History reads must not
 // jump users back to the end of the conversation.
 export function Chat({
   pane: p, saved, readLive, setMode, page, older, output, contentError, draft, edit, busy, act,
@@ -31,6 +31,7 @@ export function Chat({
     setAway(false)
     if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
   }
+  useLayoutEffect(latest, [readLive])
   useLayoutEffect(() => {
     if (older) {
       sticky.current = false

@@ -112,6 +112,7 @@ async function serve(route, host, state) {
 export async function phone(t, browser, options = {}) {
   const state = {
     requests: [],
+    connections: 0,
     snapshot: inventory(),
     respond: () => ({}),
     ...options,
@@ -172,6 +173,7 @@ export async function phone(t, browser, options = {}) {
   await context.route('**/*', (route) => serve(route, host, state))
   await context.routeWebSocket('**/*', (front) => {
     if (state.rejectPair || front.url() !== 'wss://remote.invalid/ws/browser') return front.close()
+    state.connections++
     const back = open('browser', origin)
     state.disconnect = () => back.close()
     const pending = []
@@ -183,7 +185,8 @@ export async function phone(t, browser, options = {}) {
   })
   const page = await context.newPage()
   const pair = (key) => page.goto(origin + '/#pair=' + id + '.' + key)
+  await options.beforePair?.(page)
   await pair(secret)
-  await page.getByText('Remote access', { exact: true }).waitFor()
+  if (!options.beforePair) await page.getByText('Remote access', { exact: true }).waitFor()
   return Object.assign(state, { page, retryPair: () => pair(random()) })
 }

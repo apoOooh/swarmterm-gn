@@ -391,3 +391,98 @@ mobile('workspace rename, create and confirmed close carry the selected workspac
     ['workspace.rename', 'w'], ['workspace.create', 'w'], ['workspace.close', 'w'],
   ])
 })
+
+mobile('denied web storage cannot strand a pairing fragment in the address bar', async (f) => {
+  const { page } = f
+  await page.goto('about:blank')
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'sessionStorage', { get() { throw new DOMException('Denied') } })
+  })
+  await f.retryPair()
+  await page.getByText(/Enable site storage/).waitFor()
+  assert.equal(await page.evaluate(() => location.hash.length), 0)
+})
+
+for (const operation of ['get', 'put']) {
+  mobile('blocked browser key ' + operation + ' stops reconnect without losing the draft', async (f) => {
+    const { page } = f
+    await chat(page)
+    await page.getByLabel('Message codex').fill('Keep this text')
+    const watches = requests(f, 'watch').length
+    await page.evaluate((method) => {
+      IDBObjectStore.prototype[method] = () => { throw new DOMException('Denied') }
+    }, operation)
+    f.disconnect()
+    await page.getByText(/Enable site storage/).waitFor()
+    assert.equal(await page.getByLabel('Unsent draft').inputValue(), 'Keep this text')
+    assert.equal(requests(f, 'watch').length, watches)
+    assert.equal(requests(f, 'prompt.send').length, 0)
+  })
+}
+
+mobile('blocked sign-in offers a link and foregrounding resumes the original draft', async (f) => {
+  const { page } = f
+  await chat(page)
+  await page.getByLabel('Message codex').fill('Still here')
+  f.expired = true
+  f.disconnect()
+  await page.getByText(/Session expired/).waitFor()
+  await page.evaluate(() => { window.open = () => null })
+  await button(page, 'Sign in again').click()
+  const link = page.getByRole('link', { name: 'Open sign-in in a new tab' })
+  assert.equal(await link.getAttribute('href'), '/#reauth')
+  f.expired = false
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await page.getByText('All tests passed.').waitFor({ timeout: 4000 })
+  assert.equal(await page.getByLabel('Message codex').inputValue(), 'Still here')
+  assert.equal(requests(f, 'prompt.send').length, 0)
+})
+
+mobile('visual keyboard keeps room for chat and mode switches retain focus', async ({ page }) => {
+  await chat(page)
+  await page.setViewportSize({ width: 320, height: 760 })
+  await page.getByLabel('Message codex').focus()
+  await page.evaluate(() => {
+    Object.defineProperty(visualViewport, 'height', { value: 260 })
+    visualViewport.dispatchEvent(new Event('resize'))
+  })
+  await page.locator('nav').waitFor({ state: 'hidden' })
+  assert.ok(await page.locator('.thread').evaluate((el) => el.clientHeight >= 80))
+  await page.getByLabel('Message codex').blur()
+  const live = button(page, 'Live output')
+  await live.focus()
+  await live.press('Enter')
+  await page.getByText('12 passed').waitFor()
+  assert.ok(await live.evaluate((el) => document.activeElement === el))
+})
+
+mobile('foreground status check detects expired access on an open connection', async (f) => {
+  const { page } = f
+  await chat(page)
+  await page.getByLabel('Message codex').fill('Return to this draft')
+  f.expired = true
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await page.getByText(/Session expired/).waitFor()
+  assert.equal(await page.getByLabel('Unsent draft').inputValue(), 'Return to this draft')
+  assert.equal(requests(f, 'prompt.send').length, 0)
+})
+
+mobile('first approval consumes the temporary QR even if saving the phone key fails', async (f) => {
+  const { page } = f
+  await page.getByText(/revoke this phone on the PC and pair again/i).waitFor()
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('pair') === null), true)
+  assert.equal(await page.getByText(/Confirm pairing on your computer/).count(), 0)
+  await page.clock.fastForward(6000)
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await page.reload()
+  await page.getByText(/scan its QR code/).waitFor()
+  assert.equal(f.connections, 1)
+  assert.equal(f.requests.length, 0)
+}, {
+  beforePair: async (page) => {
+    await page.clock.install()
+    await page.addInitScript(() => {
+      IDBObjectStore.prototype.put = () => { throw new DOMException('Denied') }
+    })
+  },
+})
