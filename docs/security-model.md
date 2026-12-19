@@ -457,6 +457,12 @@ trusted. See the [pilot protocol and review checklist](../remote/README.md).
 The desktop adapter exposes a finite set of operations. It resolves paths and
 agent accounts locally. Remote input bypasses broadcast, checks the active
 agent process and generation, and uses separately checked writes for paste
-and Enter. An agent may run tools or commands as the local user. Treat phone
+and Enter. Steering also checks that the current task is the same at both
+writes. A blocked agent requires the separate highlighted-answer confirmation.
+The first QR can register a PC and request pairing. Protect it like a private
+link. Registration alone grants no pane access. A local user must approve
+the matching number before the PC releases inventory or accepts commands.
+
+An agent may run tools or commands as the local user. Treat phone
 pairing as privileged access to the computer. Existing CLI safeguards still
 matter. A compromised browser, web deployment or PC can defeat these controls.

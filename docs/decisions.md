@@ -5,6 +5,14 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
 ## 2026-12-19
 
+- **Remote control starts with a QR scan.** Enable it on the PC, sign in
+  with SSO on the phone and register the PC. The phone needs an explicit
+  approval of the matching number on the PC before it receives any workspace
+  data. Keep browser sign-in and link copying as alternatives.
+- **Open workspaces lead the remote browser.** Group panes by workspace,
+  separate saved layouts and show agent activity. A working agent can
+  receive steering messages. Sending and interrupting are separate actions.
+
 - **Remote control starts with conversations.** The owner enables access
   locally and uses Rudelbruder SSO on a phone. Show existing workspaces,
   panes and session history through a live API. Keep the desktop in charge
