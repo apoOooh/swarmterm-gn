@@ -27,11 +27,12 @@ pub const MAX_FILES: usize = 50;
 pub const MAX_BYTES: u64 = 200 * 1024 * 1024;
 /// Folders a crashed instance left behind are swept after this long.
 pub(crate) const STALE_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+pub(crate) const STORE_DIR: &str = "swarmterm-clipboard";
 
 /// Parent of every instance's folder; each process owns `<parent>/<pid>` so a
 /// dev instance and the installed app never delete each other's files.
 fn parent_dir() -> PathBuf {
-    std::env::temp_dir().join("swarmterm-clipboard")
+    std::env::temp_dir().join(STORE_DIR)
 }
 
 pub fn instance_dir() -> PathBuf {

@@ -284,6 +284,7 @@ pub fn run() {
             commands::policy_get,
             commands::media_save_marked,
             commands::media_read_opened_image,
+            commands::media_read_remote_chunk,
             commands::files_unwatch,
             commands::create_terminal,
             commands::write_terminal,
