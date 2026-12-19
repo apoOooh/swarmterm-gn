@@ -103,18 +103,21 @@ function WorkspaceActions({ workspace, anchor, busy, act, newAgent }: Pick<Direc
   )
 }
 
-// Use the full desktop layout, even when search hides the other pane with the same name.
-function paneNumber({ panes }: Workspace, pane: Pane) {
-  if (panes.length < 2) return
+// Search must not renumber the list, and only the PC knows its visible pane numbers.
+function panePosition({ panes }: Workspace, pane: Pane) {
   const automatic = pane.name.startsWith((pane.agent || 'Shell') + ' · ') ||
     (pane.agent === 'terminal' && pane.name.startsWith('Shell · '))
-  if (automatic || panes.some((other) => other.id !== pane.id && other.name === pane.name))
-    return panes.indexOf(pane) + 1
+  const ambiguous = panes.length > 1 &&
+    (automatic || panes.some((other) => other.id !== pane.id && other.name === pane.name))
+  if (!ambiguous) return pane.number === null ? 'Parked' : undefined
+  if (pane.number != null) return 'Pane ' + pane.number
+  const position = 'List item ' + (panes.indexOf(pane) + 1)
+  return pane.number === null ? 'Parked · ' + position : position
 }
 
 function PaneRow({ pane, position, draft, current, busy, open }: {
   pane: Pane
-  position?: number
+  position?: string
   draft: boolean
   current: boolean
   busy: boolean
@@ -129,7 +132,7 @@ function PaneRow({ pane, position, draft, current, busy, open }: {
         <span>{pane.name}</span>
         <span className="pane-description" data-state={showState ? undefined : pane.status}>
           {agentName(pane.agent)}
-          {position && ' · Pane ' + position}
+          {position && ' · ' + position}
           {readOnly && ' · Read only'}
           {draft && <strong>Draft</strong>}
         </span>
@@ -263,7 +266,7 @@ export function Directory({
               {needsInput && <span className="collapsed-alert">Needs input</span>}
               {expanded && panes.map((pane) => {
                 const target = id + '/' + pane.id
-                return <PaneRow key={pane.id} pane={pane} position={paneNumber(workspace, pane)}
+                return <PaneRow key={pane.id} pane={pane} position={panePosition(workspace, pane)}
                   busy={busy} current={current === target}
                   draft={drafts.has(draftIdentity(target, pane.generation))} open={() => openPane(target)} />
               })}

@@ -1,4 +1,4 @@
-import { useAppStore } from '@/store/app-store'
+import { useAppStore, visibleLeaves } from '@/store/app-store'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import { useSavedWorkspacesStore } from '@/store/saved-workspaces-store'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
@@ -44,9 +44,10 @@ function label(
   name: string | undefined,
   agent: string | undefined,
   session: string | undefined,
-  index: number,
+  position: number | null,
 ) {
-  return name || (agent || 'Shell') + ' · ' + (session?.slice(0, 8) || String(index + 1))
+  const suffix = session?.slice(0, 8) || position
+  return name || (agent || 'Shell') + (suffix ? ' · ' + suffix : '')
 }
 // A PTY can switch conversations without respawning. Keep the identity tuple
 // local and issue a new opaque handle whenever the observed target changes.
@@ -105,19 +106,27 @@ function target(workspace: string, pane: LeafNode) {
 function inventory(): Workspace[] {
   const open = app().workspaces
   return [
-    ...open.map((w) => ({
-      id: w.id,
-      name: w.name,
-      saved: false,
-      panes: collectLeaves(w.layout).map((p, i) => ({
-        id: p.id,
-        name: label(p.name, p.agentId, p.sessionId ?? p.resumeSessionId, i),
-        agent: p.agentId || 'terminal',
-        status: status(p.terminalId),
-        history: !!(p.sessionId || p.resumeSessionId) && supported(p.agentId),
-        ...target(w.id, p),
-      })),
-    })),
+    ...open.map((w) => {
+      // The desktop numbers only visible panes. Parked panes still have a live target.
+      const numbers = new Map(visibleLeaves(w).map((p, i) => [p.id, i + 1] as const))
+      return {
+        id: w.id,
+        name: w.name,
+        saved: false,
+        panes: collectLeaves(w.layout).map((p) => {
+          const number = numbers.get(p.id) ?? null
+          return {
+            id: p.id,
+            number,
+            name: label(p.name, p.agentId, p.sessionId ?? p.resumeSessionId, number),
+            agent: p.agentId || 'terminal',
+            status: status(p.terminalId),
+            history: !!(p.sessionId || p.resumeSessionId) && supported(p.agentId),
+            ...target(w.id, p),
+          }
+        }),
+      }
+    }),
     ...saved()
       .entries.filter((w) => !open.some((o) => o.savedId === w.id))
       .map((w) => ({
@@ -126,7 +135,7 @@ function inventory(): Workspace[] {
         saved: true,
         panes: savedLeaves(w.layout).map((p, i) => ({
           id: w.updatedAt + '-' + i,
-          name: label(p.name, p.agentId, p.sessionId, i),
+          name: label(p.name, p.agentId, p.sessionId, i + 1),
           agent: p.agentId,
           status: 'saved',
           history: !!p.sessionId && supported(p.agentId),

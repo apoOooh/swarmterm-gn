@@ -39,7 +39,8 @@ const mock = vi.hoisted(() => ({
 function profilePane(accountId: string) {
   return { type: 'leaf', agentId: 'codex', accountId, id: accountId, terminalId: accountId }
 }
-vi.mock('@/store/app-store', () => ({
+vi.mock('@/store/app-store', async (importOriginal) => ({
+  visibleLeaves: (await importOriginal<typeof import('@/store/app-store')>()).visibleLeaves,
   useAppStore: {
     subscribe: (listener: WorkspaceListener) => {
       mock.listeners.add(listener)
@@ -212,6 +213,31 @@ function snapshot() {
 
 const connected = () => true
 const savedPane = { id: 's', workspaceId: 'saved', paneId: '1-1' }
+
+test('desktop numbers skip parked panes without changing the order, targets or saved layouts', async () => {
+  const w = snapshot()
+  let leaf = 0, split = 0
+  const layout = paneLayoutFor(5,
+    () => ({
+      type: 'leaf', name: leaf < 4 ? 'Task' : undefined,
+      id: 'p' + leaf, terminalId: 't' + leaf++, agentId: 'codex',
+    }),
+    () => 'split-' + split++)
+  mock.workspaces = [{ ...w, layout, drawerLeafIds: ['p0', 'p2'] }]
+  const list = () => execute({ id: 'list', op: 'workspace.list' }, connected)
+  const { workspaces } = await list()
+  const panes = workspaces![0].panes
+  expect(panes.map((p) => [p.id, p.number])).toEqual([
+    ['p0', null], ['p1', 1], ['p2', null], ['p3', 2], ['p4', 3],
+  ])
+  expect(panes[4].name).toBe('codex · 3')
+  expect(workspaces![1].panes[0]).not.toHaveProperty('number')
+
+  mock.workspaces = [{ ...w, layout }]
+  const restored = (await list()).workspaces![0].panes
+  expect(restored.map((p) => p.number)).toEqual([1, 2, 3, 4, 5])
+  expect(restored.map((p) => p.generation)).toEqual(panes.map((p) => p.generation))
+})
 
 test('workspace actions use the selected folder and reject invalid names and agents', async () => {
   const rename = { id: 'n', op: 'workspace.rename' as const, workspaceId: 'one' }

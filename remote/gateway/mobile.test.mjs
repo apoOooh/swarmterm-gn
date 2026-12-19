@@ -739,11 +739,19 @@ mobile('collapse all is scoped to the current workspace list and search', async 
 mobile('duplicate and automatic names keep their full pane positions through filtering', async (f) => {
   const { page } = f
   const server = group(page, 'Server')
-  f.snapshot.workspaces[1].panes.push(
-    { id: 'review', name: 'Other pane', agent: 'codex', history: false, generation: 'r1', status: 'idle' },
-    { id: 'next', name: 'codex · 921df353', agent: 'codex', history: false, generation: 'n1', status: 'idle' },
+  const panes = f.snapshot.workspaces[1].panes
+  panes.forEach((pane, i) => { pane.number = i + 1 })
+  panes.unshift(
+    { id: 'parked', name: 'Other pane', agent: 'codex', history: false, generation: 'a1', status: 'idle', number: null },
+    { id: 'hidden', name: 'Other pane', agent: 'codex', history: false, generation: 'a2', status: 'idle', number: null },
+  )
+  panes.push(
+    { id: 'review', name: 'Other pane', agent: 'codex', history: false, generation: 'r1', status: 'idle', number: 4 },
+    { id: 'next', name: 'codex · 921df353', agent: 'codex', history: false, generation: 'n1', status: 'idle', number: 5 },
   )
   await f.push(f.snapshot)
+  await server.getByRole('button', { name: /Other pane.*Parked.*List item 1/ }).waitFor()
+  await server.getByRole('button', { name: /Other pane.*Parked.*List item 2/ }).waitFor()
   await server.getByRole('button', { name: /Other pane.*Claude Code.*Pane 1/ }).waitFor()
   await server.getByRole('button', { name: /Console.*Terminal.*Read only/ }).waitFor()
   assert.equal(await server.getByText('Unknown', { exact: true }).count(), 0)
@@ -754,6 +762,23 @@ mobile('duplicate and automatic names keep their full pane positions through fil
   await page.getByText('12 passed').waitFor()
   const watch = requests(f, 'watch').at(-1)
   assert.deepEqual([watch.workspaceId, watch.paneId, watch.generation], ['server', 'review', 'r1'])
+}, { snapshot: multiWorkspace() })
+
+mobile('older PCs and saved layouts disambiguate names with list positions instead of desktop numbers', async (f) => {
+  const { page } = f
+  for (const workspace of f.snapshot.workspaces.filter((w) => w.id !== 'w')) {
+    workspace.panes.push({ ...workspace.panes[0], id: 'copy' })
+  }
+  await f.push(f.snapshot)
+  const server = group(page, 'Server')
+  await server.getByRole('button', { name: /Other pane.*List item 4/ }).waitFor()
+  await page.getByRole('searchbox').fill('other pane')
+  await server.getByRole('button', { name: /Other pane.*List item 4/ }).waitFor()
+  assert.equal(await server.getByText(/Pane \d+/).count(), 0)
+  await button(page, 'Saved').tap()
+  const archive = group(page, 'Archive')
+  await archive.getByRole('button', { name: /Other pane.*List item 2/ }).waitFor()
+  assert.equal(await archive.getByText(/Pane \d+/).count(), 0)
 }, { snapshot: multiWorkspace() })
 
 mobile('phone steering keeps two complete lines and separate touch targets with the keyboard open', async ({ page }) => {
