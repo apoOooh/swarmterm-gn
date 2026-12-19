@@ -7,6 +7,8 @@ import {
   paneTarget,
   recentListRequest,
   recentRequest,
+  validWorkspaceName,
+  MAX_WORKSPACE_NAME_LENGTH,
   type Pane,
 } from './protocol'
 
@@ -21,7 +23,18 @@ test('pane commands capture both guards and omit display data', () => {
   expect(paneRequest('w', pane, { op: 'agent.answer', text: 'Continue?' })).toEqual({
     ...target, op: 'agent.answer', text: 'Continue?',
   })
+  expect(paneRequest('w', pane, { op: 'session.create', agent: 'codex', account: 'handle' })).toEqual({
+    ...target, op: 'session.create', agent: 'codex', account: 'handle',
+  })
   expect(JSON.stringify(paneTarget(undefined, undefined))).toBe('{}')
+})
+
+test('workspace names are optional display labels, never paths or control sequences', () => {
+  for (const value of ['  Design 🎨  ', 'Review: polish', 'x'.repeat(MAX_WORKSPACE_NAME_LENGTH)])
+    expect(validWorkspaceName(value)).toBe(true)
+  for (const value of [null, 1, {}, '', '  ', 'x'.repeat(MAX_WORKSPACE_NAME_LENGTH + 1),
+    'C:\\Users\\me', ' d:folder', '../escape', 'x\n', '\x1b[2J', 'a\u202eb', '\ud800', 'a\u2028b'])
+    expect(validWorkspaceName(value)).toBe(false)
 })
 
 test('recent commands use the opaque handle without a live pane target', () => {
