@@ -41,13 +41,17 @@ export async function copiedFragment(page, enrollment, button) {
       calls = -1
       throw Error('unexpected enrollment IPC')
     }
-    return () => calls === 2 && fragment
+    return {
+      openedOnce: () => calls === 1,
+      copied: () => calls === 2 && fragment,
+    }
   }, { open, copy, expected })
   try {
     await button(page, 'Sign in to Rudelbruder · ' + enrollment.slice(0, 8)).dispatchEvent('click')
+    assert(await capture.evaluate((state) => state.openedOnce()))
     await button(page, 'Copy sign-in link').dispatchEvent('click')
     await page.getByText('Sign-in link copied.', { exact: true }).waitFor()
-    const fragment = await capture.evaluate((read) => read())
+    const fragment = await capture.evaluate((state) => state.copied())
     assert(fragment)
     return fragment
   } finally {
