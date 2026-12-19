@@ -97,6 +97,19 @@ export function choiceFreeTextFilled(rows: readonly string[]): boolean {
   return content.length > 0 && !FREE_TEXT_LABEL.test(content)
 }
 
+// Keep these in sync with live_blocked_form and dynamic_workflow_prompt
+// in the Claude manifest. Dictation has its own, less restrictive UI rules.
+const REMOTE_FOOTER = /^enter to select · (?:(?:tab\/)?arrow keys|arrows|↑\/?↓) to navigate · esc to cancel$/i
+const REMOTE_PLACEHOLDER = /^type something(?:\.|\.{3}|…)?$/i
+const REMOTE_VETO = [
+  ...PERMISSION_MARKERS,
+  'run a dynamic workflow?',
+  'enter to confirm',
+  'enter to select',
+  'enter to set as default',
+  'esc to cancel'
+].map((marker) => marker.replace(/ /g, ''))
+
 /**
  * A stale hook can outlive a redraw into a permission prompt. Remote Enter
  * requires the complete ordinary option list, the numbered empty free-text
@@ -112,23 +125,25 @@ export function remoteChoiceScreen(
   const screen = rows.join('\n')
   if (screen.length > 16000 || rows.some((row) => /[\r\n\u202a-\u202e\u2066-\u2069]/.test(row))) return
 
-  // xterm may wrap even inside a word. Veto across row boundaries, including
-  // the selection itself (dictation's exemption for user input does not apply).
-  const compact = screen.toLowerCase().replace(/\s/g, '')
-  if (PERMISSION_MARKERS.some((marker) => compact.includes(marker.replace(/ /g, '')))) return
   const visible = rows.filter((row) => row.trim())
-  if (!/^enter to select\b/i.test(visible.at(-1)?.trim() ?? '')) return
+  if (!REMOTE_FOOTER.test(visible.pop()?.trim() ?? '')) return
+  // Only the verified footer may contain selection or cancel instructions.
+  // Removing whitespace also catches markers wrapped inside a word.
+  const body = visible.join('').toLowerCase().replace(/\s/g, '')
+  if (REMOTE_VETO.some((marker) => body.includes(marker))) return
 
   let questionVisible = false
   let numbered = 0
   let selected = false
-  for (const row of visible.slice(0, -1)) {
-    if (/enter to select/i.test(row)) return
+  for (const row of visible) {
     const highlight = SELECTED_OPTION.exec(row)
     if (!highlight && /^\s*[\u276f>]/.test(row)) return
     const match = highlight ?? /^ {0,4}(\d+)\.\s*(.*)$/.exec(row)
     if (!match) {
-      if (!numbered && /[\p{L}\p{N}]/u.test(row)) questionVisible = true
+      if (!numbered) {
+        // A tab title is not the question, nor is scrollback above it.
+        questionVisible = !/[☐☑☒]/.test(row) && /[\p{L}\p{N}]/u.test(row)
+      } else if (numbered >= options + 1 && !/^[─━-]+$/.test(row.trim())) return
       continue
     }
     const label = match[2].trim()
@@ -140,7 +155,7 @@ export function remoteChoiceScreen(
       if (highlight) selected = true
     } else {
       if (highlight) return
-      if (numbered === options + 1 && !FREE_TEXT_LABEL.test(label)) return
+      if (numbered === options + 1 && !REMOTE_PLACEHOLDER.test(label)) return
       if (numbered === options + 2 && !/^chat about this\b/i.test(label)) return
       if (numbered > options + 2) return
     }

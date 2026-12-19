@@ -177,6 +177,36 @@ describe('remoteChoiceScreen', () => {
     ]) expect(check(rows)).toBeUndefined()
   })
 
+  it('needs a visible question after the tab header and the full navigation footer', () => {
+    const noQuestion = dialog(1).filter((row) => row !== 'Which approach?')
+    expect(check(['Older output', ...noQuestion])).toBeUndefined()
+    for (const footer of ['Enter to select', 'Enter to select · Esc to cancel', 'Enter to select · arrows to navigate']) {
+      expect(check([...dialog(1).slice(0, -1), footer])).toBeUndefined()
+    }
+  })
+
+  it('vetoes competing workflow prompts and confirmation footers across wraps', () => {
+    for (const competing of [
+      ['Run a dynamic workflow?'], ['Run a dyna', 'mic workflow?'],
+      ['Enter to confirm'], ['Enter to con', 'firm · Esc to cancel'],
+      ['Enter to se', 'lect'], ['Esc to can', 'cel']
+    ]) {
+      const rows = dialog(2)
+      rows.splice(4, 0, ...competing)
+      expect(check(rows)).toBeUndefined()
+    }
+  })
+
+  it('requires an exact empty placeholder without a filled suffix or continuation', () => {
+    for (const label of ['Type something', 'Type something.', 'Type something...', 'Type something\u2026']) {
+      const rows = dialog(1).map((row) => row.replace('Type something.', label))
+      expect(check(rows)).toBe(rows.join('\n'))
+      expect(check(rows.map((row) => row.replace(label, label + ' already filled')))).toBeUndefined()
+      rows.splice(9, 0, '     already filled')
+      expect(check(rows)).toBeUndefined()
+    }
+  })
+
   it('never truncates the selected row to fit the remote screen limit', () => {
     const rows = dialog(1)
     rows[6] += 'x'.repeat(16000 - rows.join('\n').length)
