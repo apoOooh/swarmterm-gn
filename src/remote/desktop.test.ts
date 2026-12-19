@@ -299,10 +299,14 @@ test('a new peer cannot authenticate with an approval still waiting for storage'
   vi.stubGlobal('WebSocket', FakeSocket)
   try {
     const ws = await pendingApproval()
+    const unpaired = native.save
     const release = holdNextOperation()
     try {
       confirmPhone()
       await vi.waitFor(() => expect(native.before).toHaveBeenCalledTimes(1))
+      expect(useRemote.getState().paired).toBe(false)
+      pair()
+      expect(useRemote.getState().qr).toBe('')
       ws.message('left')
       ws.message('joined')
       ws.message('data', random())
@@ -311,6 +315,13 @@ test('a new peer cannot authenticate with an approval still waiting for storage'
     } finally {
       release()
     }
+    await vi.waitFor(() => {
+      expect(native.before).toHaveBeenCalledTimes(2)
+      expect(native.save).toBe(unpaired)
+    })
+    expect(useRemote.getState()).toMatchObject({ enabled: true, paired: false, connected: false })
+    pair()
+    expect(useRemote.getState().qr).toBeTruthy()
   } finally {
     await disable()
     vi.unstubAllGlobals()

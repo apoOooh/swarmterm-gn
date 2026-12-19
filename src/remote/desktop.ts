@@ -15,6 +15,7 @@ let socket: WebSocket | undefined
 let retry = 1000
 let epoch = 0
 let peer = 0
+let approving: Device | undefined
 let approve: (() => void) | undefined
 const state = create(() => ({
   status: 'Loading',
@@ -115,7 +116,7 @@ export async function revoke() {
   }
 }
 export function pair() {
-  if (!device || state.getState().paired || enrollment || pairing || state.getState().paused) return
+  if (!device || device === approving || device.secret || enrollment || pairing || state.getState().paused) return
   const secret = random()
   pairing = { secret, expires: Date.now() + 120000 }
   patch({ qr: origin + '/#pair=' + device.id + '.' + secret })
@@ -259,19 +260,27 @@ function connect() {
           if (!active(session) || p !== pairing || p.expires <= Date.now()) return
           approve = undefined
           pairing = undefined
-          patch({ paired: true, qr: '', pending: false, verification: '' })
-          // A second peer must not authenticate with a key still being saved.
+          approving = d
+          patch({ qr: '', pending: false, verification: '' })
+          // The phone stores the replacement only after receiving "paired".
+          // Keep the key private to this attempt until its reply is sent.
           void save({ ...d, secret: replacement })
-            .then(() => {
+            .then(async () => {
               if (device !== d) return
-              d.secret = replacement
-              if (active(session)) {
-                authenticated = true
-                patch({ connected: true })
-                return send(session, { id: 'paired' })
+              if (active(session)) await send(session, { id: 'paired' })
+              if (device !== d) return
+              if (!active(session)) {
+                await save(d)
+                return
               }
+              d.secret = replacement
+              authenticated = true
+              patch({ paired: true, connected: true })
             })
             .catch(() => device === d ? disable() : undefined)
+            .finally(() => {
+              if (approving === d) approving = undefined
+            })
         }
         return
       }
