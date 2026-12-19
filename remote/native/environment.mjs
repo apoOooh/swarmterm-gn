@@ -214,9 +214,23 @@ export async function run(exe, hosted, step, exercise) {
     child = spawn(join(home, 'target/debug/supervisor.exe'), [String(debugPort)], {
       env, cwd: home, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
     })
+    // A descendant can keep stderr open after supervisor failure. Its pipe
+    // lifetime must never gate the exit verdict or keep Node alive.
+    let launched = false
+    stopped = new Promise((done) => {
+      child.once('spawn', () => { launched = true })
+      child.once('exit', (code) => {
+        child.stderr?.destroy()
+        done(code === 0)
+      })
+      child.once('error', () => {
+        child.stderr?.destroy()
+        // A failed spawn has no native tree. The launch wait rejects below.
+        done(!launched)
+      })
+    })
+    await once(child, 'spawn')
     const diagnostics = startupDiagnostics(child.stderr)
-    stopped = new Promise((done) => child.once('close', (code) => done(code === 0)))
-    await new Promise((ok, fail) => child.once('spawn', ok).once('error', fail))
     const page = await attach(child, debugPort, step, diagnostics).catch((error) => {
       console.error('startup diagnostics | Vite request', requested,
         'private EBWebView', existsSync(join(env.WEBVIEW2_USER_DATA_FOLDER, 'EBWebView')),
