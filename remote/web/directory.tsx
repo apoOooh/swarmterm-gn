@@ -1,15 +1,17 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import {
   ArchiveRestore, ChevronDown, ChevronRight, Ellipsis, Folder, FolderPlus, FoldVertical,
-  History, PanelTopClose, Pencil, Plus, Search, UnfoldVertical, X,
+  History, MessageSquarePlus, PanelTopClose, Pencil, Plus, Search, UnfoldVertical, X,
 } from 'lucide-react'
 import { supported, type Pane, type Workspace } from '../../src/remote/protocol'
 import { AgentIcon, agentName } from './agent'
+import { sessionUnavailable, type CreateIntent } from './create'
 import { draftIdentity, type Draft } from './drafts'
 import './navigator.css'
 
 type DirectoryProps = {
   rows: Workspace[]
+  note?: string
   previous: Draft[]
   expired: boolean
   busy: boolean
@@ -17,7 +19,7 @@ type DirectoryProps = {
   current?: string
   navigate: (target: string) => void
   browse: (workspace: Workspace) => void
-  newAgent: (op: 'session.create' | 'workspace.create', workspaceId: string, paneId: string) => void
+  create: (intent: CreateIntent) => void
   act: (request: {
     op: 'workspace.rename' | 'workspace.close' | 'workspace.restore'
     workspaceId: string
@@ -46,7 +48,12 @@ export function useDirectoryView() {
       return visible.every((id) => ids.includes(id)) ? other : [...other, ...visible]
     })
   }
-  return { saved, select, filter, search, collapsed, toggle, scroll }
+  function reveal(workspaceId: string) {
+    select(false)
+    search('')
+    setNormal((ids) => ids.filter((id) => id !== workspaceId))
+  }
+  return { saved, select, filter, search, collapsed, toggle, scroll, reveal }
 }
 
 const states: Record<string, string> = {
@@ -58,9 +65,8 @@ export function PaneState({ pane }: { pane: Pane }) {
   return <span className="pane-state" data-state={pane.status}>{label}</span>
 }
 
-function WorkspaceActions({ workspace, anchor, busy, act, newAgent }: Pick<DirectoryProps, 'busy' | 'act' | 'newAgent'> & {
+function WorkspaceActions({ workspace, busy, act }: Pick<DirectoryProps, 'busy' | 'act'> & {
   workspace: Workspace
-  anchor?: Pane
 }) {
   const { id, name, saved } = workspace
   function rename() {
@@ -82,14 +88,6 @@ function WorkspaceActions({ workspace, anchor, busy, act, newAgent }: Pick<Direc
           </button>
         ) : (
           <>
-            <button disabled={busy || !anchor?.generation}
-              onClick={() => anchor && newAgent('session.create', id, anchor.id)}>
-              <Plus aria-hidden="true" size={16} /> New session
-            </button>
-            <button disabled={busy || !anchor}
-              onClick={() => anchor && newAgent('workspace.create', id, anchor.id)}>
-              <FolderPlus aria-hidden="true" size={16} /> New workspace here
-            </button>
             <button disabled={busy} onClick={rename}>
               <Pencil aria-hidden="true" size={16} /> Rename
             </button>
@@ -150,8 +148,27 @@ function matchingPanes(workspace: Workspace, query: string) {
   )
 }
 
-export function Directory({
-  rows, previous, expired, busy, view, current, navigate, browse, newAgent, act,
+export function Directory(props: DirectoryProps) {
+  const { current, busy, create } = props
+  return (
+    <div className={'directory-panel' + (current ? ' workspace-rail' : '')}>
+      <WorkspaceList {...props} />
+      <div className="create-bar" role="group" aria-label="Create">
+        <button className="primary" disabled={busy} aria-haspopup="dialog"
+          onClick={(e) => create({ op: 'session.create', trigger: e.currentTarget })}>
+          <MessageSquarePlus aria-hidden="true" size={18} /> New session
+        </button>
+        <button className="new-workspace" disabled={busy} aria-haspopup="dialog"
+          onClick={(e) => create({ op: 'workspace.create', trigger: e.currentTarget })}>
+          <FolderPlus aria-hidden="true" size={18} /> New workspace
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function WorkspaceList({
+  rows, note, previous, expired, busy, view, current, navigate, browse, create, act,
 }: DirectoryProps) {
   const { filter, search, collapsed, toggle, scroll } = view
   const list = useRef<HTMLElement>(null)
@@ -190,7 +207,7 @@ export function Directory({
 
   return (
     <article
-      className={'workspace-directory' + (current ? ' workspace-rail' : '')}
+      className="workspace-directory"
       ref={list}
       onScroll={(e) => { if (!current) scroll.current = e.currentTarget.scrollTop }}
     >
@@ -206,6 +223,7 @@ export function Directory({
       {expired && (
         <p role="alert">Connection or workspace changed. Check open sessions before reopening Recent sessions.</p>
       )}
+      {note && <p role="alert">{note}</p>}
       <div className="directory-tools">
         <div className="workspace-scope" role="group" aria-label="Workspace list">
           <button aria-pressed={!saved} aria-label="Open" disabled={!openCount} onClick={() => view.select(false)}>
@@ -242,6 +260,7 @@ export function Directory({
           const { id, name } = workspace
           const expanded = !collapsed.includes(id)
           const needsInput = !expanded && panes.some((p) => p.status === 'blocked')
+          const reason = sessionUnavailable(workspace)
           return (
             <div key={id} className="card">
               <div className="workspace-head">
@@ -253,6 +272,13 @@ export function Directory({
                     <span className="pane-count">{panes.length}</span>
                   </button>
                 </h2>
+                {!saved && (
+                  <button className="workspace-add" disabled={busy || !!reason} title={reason ?? 'New session'}
+                    aria-label={'New session in ' + name} aria-haspopup="dialog"
+                    onClick={(e) => create({ op: 'session.create', workspaceId: id, trigger: e.currentTarget })}>
+                    <Plus size={19} aria-hidden="true" />
+                  </button>
+                )}
                 {!current && !saved && (
                   <button className="workspace-history" disabled={busy} title="Recent sessions"
                     aria-label={'Recent sessions for ' + name} onClick={() => browse(workspace)}>
@@ -261,7 +287,7 @@ export function Directory({
                 )}
               </div>
               {!current && (
-                <WorkspaceActions workspace={workspace} anchor={panes[0]} busy={busy} newAgent={newAgent} act={act} />
+                <WorkspaceActions workspace={workspace} busy={busy} act={act} />
               )}
               {needsInput && <span className="collapsed-alert">Needs input</span>}
               {expanded && panes.map((pane) => {

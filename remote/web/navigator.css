@@ -59,35 +59,73 @@
 .pane-description strong {
   color: var(--warn);
 }
-.agent-choice {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--edge);
-  background: var(--panel);
-}
-.agent-choice span {
-  color: var(--muted);
-  font-size: 14px;
-  margin-right: auto;
-  max-width: 100%;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 /* A single navigator adapts to a phone, a full browser or the narrower chat rail. */
-.workspace-directory {
+.directory-panel {
   container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
   min-width: 0;
-  padding-top: 20px;
+  min-height: 0;
 }
 .workspace-rail {
   flex: 0 0 clamp(360px, 33%, 430px);
-  padding-top: max(16px, env(safe-area-inset-top));
   border-right: 1px solid var(--edge);
+}
+.workspace-directory {
+  container-type: inline-size;
+  padding-block: 20px 16px;
+  overscroll-behavior: contain;
+}
+.workspace-rail .workspace-directory {
+  padding-top: max(16px, env(safe-area-inset-top));
+}
+/* Reserve space outside the scroller so the last row is always reachable. */
+.create-bar {
+  display: flex;
+  flex: none;
+  justify-content: center;
+  gap: 10px;
+  padding: 12px 16px max(12px, env(safe-area-inset-bottom));
+  background: var(--panel);
+  border-top: 1px solid var(--edge);
+  box-shadow: 0 -8px 20px #0002;
+  z-index: 1;
+}
+.create-bar button {
+  flex: 1;
+  min-height: 48px;
+  max-width: 236px;
+  gap: 7px;
+  padding-inline: 5px;
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  border-radius: 12px;
+}
+.create-bar .new-workspace {
+  flex-grow: 1.15;
+}
+.new-workspace {
+  color: #c8d2ff;
+  border-color: #44537d;
+  background: #27324c;
+}
+.workspace-add {
+  flex: 0 0 44px;
+  color: var(--accent);
+  padding: 0;
+  background: radial-gradient(circle closest-side, #1d3833 80%, transparent 82%);
+}
+@container (max-width: 370px) {
+  .create-bar {
+    gap: 8px;
+    padding: 10px 10px max(10px, env(safe-area-inset-bottom));
+  }
+  .create-bar button {
+    gap: 5px;
+    font-size: 14px;
+  }
 }
 .workspace-heading,
 .directory-tools,
@@ -351,7 +389,8 @@
     padding-inline: 10px;
     gap: 8px;
   }
-  .pane-arrow {
+  .pane-arrow,
+  .workspace-head h2 svg:nth-child(2) {
     display: none;
   }
 }
@@ -361,6 +400,13 @@
   .workspace-actions summary:hover {
     color: var(--text);
     background-color: var(--raised);
+  }
+  .workspace-add:hover:not(:disabled) {
+    background: #1d3833;
+    border-color: var(--accent);
+  }
+  .create-bar button:hover:not(:disabled) {
+    filter: brightness(1.09);
   }
 }
 @media (max-width: 380px) {
