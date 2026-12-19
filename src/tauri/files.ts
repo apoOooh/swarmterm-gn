@@ -60,6 +60,9 @@ export const checkDetectedMedia = (terminalId: string, paths: string[]): Promise
 export const registerOpenedMedia = (path: string): Promise<string> => invoke('media_open', { path })
 /** Annotate: bytes of an image the user opened (the served <img> would taint the flatten canvas). */
 export const readOpenedImage = (path: string): Promise<ArrayBuffer> => invoke('media_read_opened_image', { path })
+/** Desktop gallery path only. Start with the gallery stamp when available, then pass the returned version for every subsequent chunk. */
+export const readRemoteMediaChunk = (path: string, offset: number, version?: string): Promise<{ mime: string; size: number; version: string; data: string }> =>
+  invoke('media_read_remote_chunk', { path, offset, version })
 /** Annotate → save: writes the flattened PNG as a new temp file (raw IPC body), allow-listed like a clipboard image; resolves to its canonical path. */
 export const saveMarkedImage = (png: Uint8Array): Promise<string> => invoke('media_save_marked', png)
 /** Hands a Markdown file to the external MarkText app. `executable` empty = auto-detect. */

@@ -1,3 +1,5 @@
+pub(crate) mod remote;
+
 use super::{
     path::{canonical, guarded},
     FileService,
@@ -205,6 +207,7 @@ fn webview_allowed(label: &str) -> bool {
 fn open_registered(
     service: &FileService,
     path: &str,
+    mut options: fs::OpenOptions,
 ) -> Result<(fs::File, std::path::PathBuf), String> {
     const DENIED: &str = "Media file was not opened by the user";
     // Registered paths are dunce-canonical drive paths (`C:\...`); refuse
@@ -212,7 +215,10 @@ fn open_registered(
     if !is_drive_path(path) {
         return Err(DENIED.into());
     }
-    let file = fs::File::open(path).map_err(|_| DENIED.to_string())?;
+    let file = options
+        .read(true)
+        .open(path)
+        .map_err(|_| DENIED.to_string())?;
     let real = final_path(&file, Path::new(path)).map_err(|_| DENIED.to_string())?;
     let regular = file.metadata().map(|m| m.is_file()).unwrap_or(false);
     if !regular || !is_media(&real) || !service.unrooted_registered(&real) {
@@ -231,7 +237,7 @@ fn open_registered(
 pub const MAX_ANNOTATE_BYTES: u64 = 128 * 1024 * 1024;
 
 pub fn read_registered_image(service: &FileService, path: &str) -> Result<Vec<u8>, String> {
-    let (file, real) = open_registered(service, path)?;
+    let (file, real) = open_registered(service, path, fs::File::options())?;
     if !mime(&real).is_some_and(|m| m.starts_with("image/") && m != "image/svg+xml") {
         return Err("Only images can be annotated".into());
     }
@@ -300,7 +306,7 @@ pub fn response(
         let (id, path) = target(&url)?;
         let unrooted = id == UNROOTED_ID;
         let (opened, path) = if unrooted {
-            let (file, path) = open_registered(service, &path)?;
+            let (file, path) = open_registered(service, &path, fs::File::options())?;
             (Some(file), path)
         } else {
             (None, guarded(&service.root(&id)?, &path, false)?)
