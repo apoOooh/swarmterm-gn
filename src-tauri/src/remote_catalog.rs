@@ -1,0 +1,389 @@
+//! Explicit, file-only desktop catalog. Never take a path or session ID from
+//! the phone. The renderer resolves its connection-local handles before IPC.
+use crate::sessions::{self, thread};
+use serde::Serialize;
+use std::{
+    collections::HashMap,
+    fs::{self, File},
+    io::{BufRead, BufReader, Read},
+    path::{Path, PathBuf},
+};
+use tauri::Manager;
+
+const FILE_LIMIT: u64 = 32 * 1024 * 1024;
+const LINE_LIMIT: u64 = 1024 * 1024;
+const UNAVAILABLE: &str = "Recent sessions unavailable";
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum Response {
+    List(Vec<Recent>),
+    Preview(thread::Thread),
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Recent {
+    session_id: String,
+    title: String,
+    updated_at_ms: u64,
+}
+
+pub async fn query(
+    window: tauri::WebviewWindow,
+    folder: String,
+    agent: String,
+    account: Option<String>,
+    session: Option<String>,
+) -> Result<Response, String> {
+    window
+        .state::<crate::pty::AppState>()
+        .admin_policy
+        .check(crate::policy::Lock::RemoteControl)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = match account {
+            Some(id) => {
+                let accounts = crate::accounts::list(window.app_handle()).ok()?;
+                profile_root(&accounts, &id, &agent)?
+            }
+            None => match agent.as_str() {
+                "codex" => sessions::codex_sessions_root()?,
+                "claude-code" => sessions::claude_projects_root()?,
+                _ => return None,
+            },
+        };
+        scan(&root, &folder, agent == "codex", session.as_deref())
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or_else(|| UNAVAILABLE.to_owned())
+}
+
+fn profile_root(accounts: &[crate::accounts::AgentAccount], id: &str, agent: &str) -> Option<PathBuf> {
+    let mut matching = accounts.iter().filter(|a| a.id == id);
+    let account = matching.next()?;
+    if matching.next().is_some() || account.agent_id != agent {
+        return None;
+    }
+    Some(Path::new(&account.config_dir).join(match agent {
+        "codex" => "sessions",
+        "claude-code" => "projects",
+        _ => return None,
+    }))
+}
+
+// On Windows hold every ancestor open without delete sharing, so a checked
+// directory cannot be replaced by a junction while traversing its children.
+fn open_plain(path: &Path, directory: bool) -> Option<File> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+            FILE_SHARE_WRITE,
+        };
+        options
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+    }
+    if fs::symlink_metadata(path).ok()?.is_symlink() {
+        return None;
+    }
+    let file = options.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return None;
+        }
+    }
+    (if directory { meta.is_dir() } else { meta.is_file() }).then_some(file)
+}
+
+fn guard(path: &Path) -> Option<Vec<File>> {
+    use std::path::Component;
+    if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return None;
+    }
+    #[cfg(windows)]
+    if !matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_))) {
+        return None;
+    }
+    let ancestors: Vec<_> = path.ancestors().take(128).collect();
+    if ancestors.len() == 128 {
+        return None;
+    }
+    ancestors.into_iter().rev().map(|p| open_plain(p, true)).collect()
+}
+
+type Candidates = HashMap<String, Option<(u64, PathBuf)>>;
+
+// Complete the bounded filename walk before accepting any ID. A duplicate
+// rollout (even under another date) must not select a different resume target.
+fn walk(dir: &Path, depth: usize, left: &mut usize, out: &mut Candidates) -> Option<()> {
+    let _guard = open_plain(dir, true)?;
+    for item in fs::read_dir(dir).ok()? {
+        *left = left.checked_sub(1)?;
+        let item = item.ok()?;
+        let path = item.path();
+        let name = item.file_name();
+        let name = name.to_str()?;
+        if depth > 0 {
+            let width = if depth == 3 { 4 } else { 2 };
+            if name.len() == width && name.bytes().all(|b| b.is_ascii_digit()) {
+                walk(&path, depth - 1, left, out)?;
+            }
+            continue;
+        }
+        let Some(stem) = name.strip_suffix(".jsonl") else { continue };
+        let id = if stem.starts_with("rollout-") {
+            let Some(id) = stem.get(stem.len().saturating_sub(36)..) else { continue };
+            id
+        } else {
+            stem
+        };
+        if !sessions::is_uuid(id) {
+            continue;
+        }
+        let meta = fs::symlink_metadata(&path).ok()?;
+        let time = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+        out.entry(id.to_ascii_lowercase())
+            .and_modify(|slot| *slot = None)
+            .or_insert(Some((time.as_millis() as u64, path)));
+    }
+    Some(())
+}
+
+fn scan(root: &Path, folder: &str, codex: bool, wanted: Option<&str>) -> Option<Response> {
+    if wanted.is_some_and(|id| !sessions::is_uuid(id)) {
+        return None;
+    }
+    let _workspace = guard(Path::new(folder))?;
+    let _profile = guard(root)?;
+    let dir = if codex {
+        root.to_owned()
+    } else {
+        root.join(sessions::claude::encode_project_dir(folder))
+    };
+    let mut paths = Candidates::new();
+    walk(&dir, if codex { 3 } else { 0 }, &mut 8192, &mut paths)?;
+    let mut candidates: Vec<_> = paths.into_iter().filter_map(|(id, entry)| {
+        let (time, path) = entry?;
+        let stem = path.file_stem()?.to_str()?;
+        let valid = if codex {
+            stem.starts_with("rollout-") && stem.ends_with(&format!("-{id}"))
+        } else {
+            stem == id
+        };
+        (valid && wanted.is_none_or(|s| s == id)).then_some((time, id, path))
+    }).collect();
+    candidates.sort_unstable_by(|a, b| b.cmp(a));
+    let mut budget = 2 * FILE_LIMIT;
+    let mut rows = Vec::new();
+    for (updated_at_ms, session_id, path) in candidates.into_iter().take(64) {
+        if let Some((title, thread)) = verify(&path, &session_id, folder, codex, &mut budget) {
+            if wanted.is_some() {
+                return Some(Response::Preview(thread));
+            }
+            rows.push(Recent { session_id, title, updated_at_ms });
+            if rows.len() == 20 {
+                break;
+            }
+        }
+    }
+    Some(if wanted.is_some() {
+        Response::Preview(thread::Thread::default())
+    } else {
+        Response::List(rows)
+    })
+}
+
+fn same_folder(value: &serde_json::Value, folder: &str) -> bool {
+    value.as_str().is_some_and(|s| Path::new(s) == Path::new(folder))
+}
+
+// Verify and render the same open file. Full validation deliberately excludes
+// oversized or mixed-scope transcripts instead of trusting an unchecked middle.
+fn verify(
+    path: &Path,
+    id: &str,
+    folder: &str,
+    codex: bool,
+    budget: &mut u64,
+) -> Option<(String, thread::Thread)> {
+    let _parents = guard(path.parent()?)?;
+    let file = open_plain(path, false)?;
+    let meta = file.metadata().ok()?;
+    let len = meta.len();
+    if len > FILE_LIMIT {
+        return None;
+    }
+    *budget = budget.checked_sub(len)?;
+    let mut reader = BufReader::new((&file).take(len));
+    let mut line = String::new();
+    let mut title = None;
+    let mut result = thread::Thread::default();
+    for index in 0..100_000 {
+        line.clear();
+        let size = reader.by_ref().take(LINE_LIMIT + 1).read_line(&mut line).ok()?;
+        if size == 0 {
+            let after = file.metadata().ok()?;
+            if len != after.len() || meta.modified().ok()? != after.modified().ok()? {
+                return None;
+            }
+            result.found = true;
+            return Some((title?, result));
+        }
+        if size as u64 > LINE_LIMIT {
+            return None;
+        }
+        let v: serde_json::Value = serde_json::from_str(&line).ok()?;
+        let kind = v["type"].as_str()?;
+        let start = result.messages.len();
+        if codex {
+            let p = &v["payload"];
+            if index == 0 {
+                if kind != "session_meta"
+                    || p["id"] != id
+                    || !same_folder(&p["cwd"], folder)
+                    || !matches!(p["source"].as_str(), Some("cli" | "vscode"))
+                {
+                    return None;
+                }
+            } else if kind == "session_meta"
+                || p.get("cwd").is_some_and(|cwd| !same_folder(cwd, folder))
+            {
+                return None;
+            }
+            thread::parse_codex_line(&line, &mut result.messages);
+        } else {
+            if v.get("sessionId").is_some_and(|s| s != id)
+                || v.get("cwd").is_some_and(|cwd| !same_folder(cwd, folder))
+                || (matches!(kind, "user" | "assistant")
+                    && (v["sessionId"] != id || !same_folder(&v["cwd"], folder)
+                        || v["isSidechain"] == true))
+            {
+                return None;
+            }
+            thread::parse_claude_line(&line, &mut result.messages);
+        }
+        if title.is_none() {
+            title = result.messages[start..].iter()
+                .filter(|m| m.role == thread::Role::User)
+                .find_map(|m| sessions::clean_title(&m.text));
+        }
+        if result.messages.len() > 1500 {
+            result.messages.drain(..result.messages.len() - 1500);
+            result.truncated = true;
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const ID: &str = "018f3b2a-7c1d-4e0a-9b2f-1a2b3c4d5e6f";
+
+    fn claude(folder: &str) -> String {
+        json!({"type":"user","sessionId":ID,"cwd":folder,"message":{"content":"Hello"}}).to_string()
+    }
+
+    fn found(root: &Path, folder: &str, codex: bool) -> bool {
+        matches!(scan(root, folder, codex, Some(ID)), Some(Response::Preview(t)) if t.found)
+    }
+
+    #[test]
+    fn remote_catalog_claude_revalidates_collisions_and_membership() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let cwd = root.join("a-b");
+        fs::create_dir(&cwd).unwrap();
+        let folder = cwd.to_str().unwrap();
+        let dir = root.join(sessions::claude::encode_project_dir(folder));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join(format!("{ID}.jsonl"));
+        fs::write(&path, claude(folder)).unwrap();
+        let Some(Response::List(rows)) = scan(root, folder, false, None) else { panic!() };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "Hello");
+        assert!(found(root, folder, false));
+        let other = root.join("a_b");
+        let collision = claude(other.to_str().unwrap());
+        for bad in [
+            format!("{}\n{collision}", claude(folder)),
+            collision,
+            claude(folder).replace(ID, "other"),
+            r#"{"type":"user","message":{"content":"Hello"}}"#.to_owned(),
+        ] {
+            fs::write(&path, bad).unwrap();
+            assert!(!found(root, folder, false));
+        }
+        assert!(scan(root, folder, false, Some("../x")).is_none());
+    }
+
+    #[test]
+    fn remote_catalog_codex_requires_unique_matching_rollout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let folder = root.to_str().unwrap();
+        let dir = root.join("2026/12/18");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("rollout-first-{ID}.jsonl"));
+        let meta = json!({"type":"session_meta","payload":{"id":ID,"cwd":folder,"source":"cli"}});
+        let prompt = json!({"type":"response_item","payload":{"type":"message","role":"user",
+            "content":[{"type":"input_text","text":"Hello"}]}});
+        let text = format!("{meta}\n{prompt}");
+        for bad in [prompt.to_string(), text.replace(ID, "other"), text.replace("cli", "exec"),
+            format!("{text}\n{meta}")] {
+            fs::write(&path, bad).unwrap();
+            assert!(!found(root, folder, true));
+        }
+        fs::write(&path, text).unwrap();
+        assert!(found(root, folder, true));
+        let copy = dir.join(format!("rollout-second-{ID}.jsonl"));
+        fs::copy(&path, &copy).unwrap();
+        assert!(!found(root, folder, true));
+        fs::remove_file(copy).unwrap();
+        File::options().write(true).open(path).unwrap().set_len(FILE_LIMIT + 1).unwrap();
+        assert!(!found(root, folder, true));
+    }
+
+    #[test]
+    fn remote_catalog_rejects_linked_store() {
+        let tmp = tempfile::tempdir().unwrap();
+        let link = tmp.path().join("link");
+        let store = tmp.path().join("store");
+        fs::create_dir(&store).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&store, &link).unwrap();
+        #[cfg(windows)]
+        if let Err(e) = std::os::windows::fs::symlink_dir(&store, &link) {
+            // Developer Mode or the create-symlink privilege is required.
+            if e.raw_os_error() == Some(1314) {
+                return;
+            }
+            panic!("{e}");
+        }
+        assert!(guard(&store).is_some());
+        assert!(guard(&link).is_none());
+    }
+
+    #[test]
+    fn remote_catalog_profile_is_exact() {
+        let a = crate::accounts::AgentAccount {
+            id: "one".into(), name: "test".into(), agent_id: "codex".into(), config_dir: "test".into(),
+        };
+        let accounts = std::slice::from_ref(&a);
+        assert_eq!(profile_root(accounts, "one", "codex"), Some(Path::new("test").join("sessions")));
+        assert!(profile_root(accounts, "unknown", "codex").is_none());
+        assert!(profile_root(accounts, "one", "claude-code").is_none());
+        assert!(profile_root(&[a.clone(), a], "one", "codex").is_none());
+    }
+}
