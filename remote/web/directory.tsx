@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import {
-  ArchiveRestore, ChevronDown, ChevronRight, Ellipsis, Folder, FolderPlus,
-  History, PanelTopClose, Pencil, Plus, Search, X,
+  ArchiveRestore, ChevronDown, ChevronRight, Ellipsis, Folder, FolderPlus, FoldVertical,
+  History, PanelTopClose, Pencil, Plus, Search, UnfoldVertical, X,
 } from 'lucide-react'
 import { supported, type Pane, type Workspace } from '../../src/remote/protocol'
 import { AgentIcon, agentName } from './agent'
@@ -39,9 +39,12 @@ export function useDirectoryView() {
     // Show matches even when the workspace was collapsed before searching.
     setMatches([])
   }
-  function toggle(id: string) {
+  function toggle(visible: string[]) {
     const set = filter.trim() ? setMatches : setNormal
-    set((ids) => ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id])
+    set((ids) => {
+      const other = ids.filter((id) => !visible.includes(id))
+      return visible.every((id) => ids.includes(id)) ? other : [...other, ...visible]
+    })
   }
   return { saved, select, filter, search, collapsed, toggle, scroll }
 }
@@ -51,7 +54,8 @@ const states: Record<string, string> = {
 }
 
 export function PaneState({ pane }: { pane: Pane }) {
-  return <span className="pane-state" data-state={pane.status}>{states[pane.status] ?? 'Unknown'}</span>
+  const label = states[pane.status] ?? (supported(pane.agent) ? 'Unknown' : 'Read only')
+  return <span className="pane-state" data-state={pane.status}>{label}</span>
 }
 
 function WorkspaceActions({ workspace, anchor, busy, act, newAgent }: Pick<DirectoryProps, 'busy' | 'act' | 'newAgent'> & {
@@ -99,25 +103,41 @@ function WorkspaceActions({ workspace, anchor, busy, act, newAgent }: Pick<Direc
   )
 }
 
-function PaneRow({ pane, draft, current, busy, open }: {
+// Search must not renumber the list, and only the PC knows its visible pane numbers.
+function panePosition({ panes }: Workspace, pane: Pane) {
+  const automatic = pane.name.startsWith((pane.agent || 'Shell') + ' · ') ||
+    (pane.agent === 'terminal' && pane.name.startsWith('Shell · '))
+  const ambiguous = panes.length > 1 &&
+    (automatic || panes.some((other) => other.id !== pane.id && other.name === pane.name))
+  if (!ambiguous) return pane.number === null ? 'Parked' : undefined
+  if (pane.number != null) return 'Pane ' + pane.number
+  const position = 'List item ' + (panes.indexOf(pane) + 1)
+  return pane.number === null ? 'Parked · ' + position : position
+}
+
+function PaneRow({ pane, position, draft, current, busy, open }: {
   pane: Pane
+  position?: string
   draft: boolean
   current: boolean
   busy: boolean
   open: () => void
 }) {
+  const readOnly = !supported(pane.agent)
+  const showState = !readOnly || pane.status !== 'unknown'
   return (
     <button className="row" disabled={busy} aria-current={current || undefined} onClick={open}>
       <AgentIcon agent={pane.agent} />
       <span className="pane-label">
         <span>{pane.name}</span>
-        <span className="pane-description">
+        <span className="pane-description" data-state={showState ? undefined : pane.status}>
           {agentName(pane.agent)}
-          {!supported(pane.agent) && ' · Read only'}
+          {position && ' · ' + position}
+          {readOnly && ' · Read only'}
           {draft && <strong>Draft</strong>}
         </span>
       </span>
-      <PaneState pane={pane} />
+      {showState && <PaneState pane={pane} />}
       <ChevronRight className="pane-arrow" aria-hidden="true" size={16} />
     </button>
   )
@@ -144,6 +164,10 @@ export function Directory({
   const groups = rows.filter((w) => w.saved === saved)
     .map((workspace) => ({ workspace, panes: matchingPanes(workspace, query) }))
     .filter(({ workspace, panes }) => panes.length || !query || workspace.name.toLowerCase().includes(query))
+  const visible = groups.map(({ workspace }) => workspace.id)
+  const folded = visible.every((id) => collapsed.includes(id))
+  const foldLabel = folded ? 'Expand all workspaces' : 'Collapse all workspaces'
+  const FoldIcon = folded ? UnfoldVertical : FoldVertical
   const count = groups.reduce((n, group) => n + group.panes.length, 0)
   const drafts = new Set(previous.map((draft) => draft.origin))
 
@@ -173,6 +197,11 @@ export function Directory({
       <div className="workspace-heading">
         <h1>Workspaces</h1>
         <span>{count} {count === 1 ? 'pane' : 'panes'}</span>
+        {visible.length > 1 && (
+          <button title={foldLabel} aria-label={foldLabel} onClick={() => toggle(visible)}>
+            <FoldIcon aria-hidden="true" size={18} />
+          </button>
+        )}
       </div>
       {expired && (
         <p role="alert">Connection or workspace changed. Check open sessions before reopening Recent sessions.</p>
@@ -217,7 +246,7 @@ export function Directory({
             <div key={id} className="card">
               <div className="workspace-head">
                 <h2 aria-label={name}>
-                  <button aria-label={name} aria-expanded={expanded} onClick={() => toggle(id)}>
+                  <button aria-label={name} aria-expanded={expanded} onClick={() => toggle([id])}>
                     <ChevronDown aria-hidden="true" size={16} />
                     <Folder aria-hidden="true" size={18} />
                     <span>{name}</span>
@@ -237,7 +266,8 @@ export function Directory({
               {needsInput && <span className="collapsed-alert">Needs input</span>}
               {expanded && panes.map((pane) => {
                 const target = id + '/' + pane.id
-                return <PaneRow key={pane.id} pane={pane} busy={busy} current={current === target}
+                return <PaneRow key={pane.id} pane={pane} position={panePosition(workspace, pane)}
+                  busy={busy} current={current === target}
                   draft={drafts.has(draftIdentity(target, pane.generation))} open={() => openPane(target)} />
               })}
               {expanded && !panes.length && <p>No panes in this workspace.</p>}

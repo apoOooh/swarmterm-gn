@@ -42,6 +42,8 @@ export type Request = {
 }
 export type Pane = {
   id: string
+  /** One-based desktop position, null for a parked pane. Saved and legacy inventories omit it. */
+  number?: number | null
   name: string
   agent: string
   status: string

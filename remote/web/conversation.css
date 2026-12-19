@@ -114,7 +114,9 @@ footer p {
 }
 .composer textarea {
   flex: 1;
-  height: clamp(52px, 9dvh, 96px);
+  line-height: 1.375;
+  padding-block: 6px;
+  height: clamp(calc(2.75em + 14px), 9dvh, 96px);
 }
 .composer button {
   flex: none;
@@ -157,13 +159,18 @@ footer p {
     padding-inline: 10px;
   }
 }
-@media (max-width: 380px) {
-  .session-controls svg,
+@media (max-width: 480px) {
   .interrupt span {
     display: none;
   }
   .interrupt {
-    min-width: 44px;
+    width: 44px;
+    padding-inline: 0;
+  }
+}
+@media (max-width: 380px) {
+  .session-controls svg {
+    display: none;
   }
 }
 /* Mobile keyboards can shrink just the visual viewport, leaving media queries unchanged. */
@@ -175,5 +182,7 @@ footer p {
   padding-block: 4px max(4px, env(safe-area-inset-bottom));
 }
 .short-viewport .composer textarea {
-  height: 48px;
+  /* Two lines plus vertical padding and the border. */
+  padding-block: 4px;
+  height: calc(2.75em + 10px);
 }

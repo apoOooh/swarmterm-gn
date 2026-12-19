@@ -879,8 +879,15 @@ code. You can also use this path after revoking an old phone.
 
 **Workspaces** opens on **Open** when the PC has live workspaces. **Saved**
 lists layouts you can restore. Each tab counts workspaces. Search the selected
-tab by workspace, pane or agent. Tap a workspace name to collapse or expand
-its panes. A pane shows its name, agent, activity and any parked **Draft**.
+tab by workspace, pane or agent. Tap a workspace name to hide or show its
+panes. With multiple results, the arrows beside the pane total collapse or
+expand all listed workspaces. Clearing the search restores the previous view.
+
+Each pane shows its name, agent, activity and any **Draft**. For similar
+names, **Pane 2** matches the number on your PC. **Parked** means the pane
+is in the PC's drawer. For parked panes, saved layouts and older PCs,
+**List item 2** means the second pane in the full workspace list, even
+when a search hides the first.
 
 - Tap a pane to open it. This leaves the PC's selection alone. On a phone,
   use the back arrow to return to the list. On wide screens you can switch
@@ -904,6 +911,8 @@ its panes. A pane shows its name, agent, activity and any parked **Draft**.
 **Send** accepts up to 16,000 characters in an **Idle** or **Working** Claude
 Code or Codex pane. While the agent works, send a follow-up to guide it.
 The CLI decides when to process it. **Interrupt** separately asks it to stop.
+On narrow phones, **Interrupt** is the square stop icon beside the message
+field.
 Changing the agent's task while a message is in flight can prevent submission.
 Check the pane on the PC before retrying a message in that case.
 
