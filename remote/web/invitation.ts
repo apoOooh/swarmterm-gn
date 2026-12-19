@@ -99,4 +99,3 @@ export function pendingCredentials(id?: string) {
   const current = credentials()
   if (current?.kind === 'pair' && (!id || id === current.id)) return current
 }
-
