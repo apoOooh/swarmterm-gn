@@ -1,5 +1,7 @@
 import { test, expect, vi, beforeEach, afterEach } from 'vitest'
-import { useAppStore } from '@/store/app-store'
+import { useAppStore, type Workspace } from '@/store/app-store'
+import { paneLayoutFor, splitLeaf } from '@/lib/layout-tree'
+import { MAX_PANES, MAX_PROMPT_LENGTH, MAX_WORKSPACE_NAME_LENGTH, MAX_WORKSPACES } from './protocol'
 
 type WorkspaceListener = Parameters<typeof useAppStore.subscribe>[0]
 const mock = vi.hoisted(() => ({
@@ -21,6 +23,15 @@ const mock = vi.hoisted(() => ({
   listRecent: vi.fn(),
   readRecent: vi.fn(),
   create: vi.fn(),
+  workspaces: undefined as Workspace[] | undefined,
+  rename: vi.fn(),
+  split: vi.fn(),
+  closeWorkspace: vi.fn(),
+  closePane: vi.fn(),
+  screen: vi.fn(),
+  bracketed: true,
+  composing: false,
+  draft: false,
   detached: vi.fn(),
   mixed: false,
 }))
@@ -35,7 +46,11 @@ vi.mock('@/store/app-store', () => ({
     },
     getState: () => ({
       createWorkspace: mock.create,
-      workspaces: [
+      renameWorkspace: mock.rename,
+      splitPane: mock.split,
+      closeWorkspace: mock.closeWorkspace,
+      closePane: mock.closePane,
+      workspaces: mock.workspaces ?? [
         {
           id: 'one',
           name: 'Example',
@@ -71,7 +86,7 @@ vi.mock('@/store/saved-workspaces-store', () => {
     type: 'split',
     children: [
       { type: 'leaf', agentId: 'codex', sessionId: 'first', terminalId: 'host-1' },
-      { type: 'leaf', agentId: 'codex', sessionId: 'second', cwd: 'private path' },
+      { type: 'leaf', agentId: 'codex', sessionId: 'second', cwd: 'private path', accountId: 'private saved' },
     ],
   }
   const state = { entries: [{ id: 'saved', updatedAt: 1, layout }], open: mock.open }
@@ -90,9 +105,9 @@ vi.mock('@/lib/terminal-registry', () => ({
   getTerminalSpawnId: () => mock.generation,
   getTerminalAgentId: () => mock.agent,
   remoteQuestion: () => mock.question,
-  readScreenText: () => 'visible',
-  getTerminalDraftInfo: () => ({ bracketed: true }),
-  paneHasPromptDraft: () => false,
+  readScreenText: mock.screen,
+  getTerminalDraftInfo: () => ({ bracketed: mock.bracketed, composing: mock.composing }),
+  paneHasPromptDraft: () => mock.draft,
 }))
 vi.mock('@/tauri/terminal', () => ({
   isTerminalAgentAlive: mock.aliveCheck,
@@ -115,6 +130,13 @@ async function generation() {
   return (await currentPane()).generation!
 }
 beforeEach(async () => {
+  mock.workspaces = undefined
+  for (const action of [mock.create, mock.rename, mock.split, mock.closeWorkspace, mock.closePane, mock.read])
+    action.mockReset()
+  mock.screen.mockReset().mockReturnValue('visible')
+  mock.bracketed = true
+  mock.composing = false
+  mock.draft = false
   mock.mixed = false
   mock.detached.mockReset().mockResolvedValue([])
   mock.agent = 'codex'
@@ -179,6 +201,161 @@ test('submit clears only its own unchanged draft', async () => {
   await execute(request, () => true)
   expect(typing.getState().dirty.secret).toBe(true)
 })
+// Store actions preserve object identity until a change is committed. Use a
+// stable snapshot for operations that distinguish a no-op from an update.
+function snapshot() {
+  const [workspace] = useAppStore.getState().workspaces
+  mock.workspaces = [workspace]
+  return workspace
+}
+
+const connected = () => true
+const savedPane = { id: 's', workspaceId: 'saved', paneId: '1-1' }
+
+test('workspace actions use the selected folder and reject invalid names and agents', async () => {
+  const rename = { id: 'n', op: 'workspace.rename' as const, workspaceId: 'one' }
+  for (const text of ['   ', 'x'.repeat(MAX_WORKSPACE_NAME_LENGTH + 1)])
+    await expect(execute({ ...rename, text }, connected)).rejects.toThrow()
+  expect(mock.rename).not.toHaveBeenCalled()
+  await execute({ ...rename, text: 'Design' }, connected)
+  expect(mock.rename).toHaveBeenCalledWith('one', 'Design')
+
+  const create = { ...rename, op: 'workspace.create' as const }
+  await expect(execute({ ...create, agent: 'terminal' }, connected)).rejects.toThrow()
+  await execute({ ...create, agent: 'claude-code' }, connected)
+  expect(mock.create.mock.calls).toEqual([[{
+    cwd: 'private path', background: true, terminalCount: 1, agentIds: ['claude-code'],
+  }]])
+})
+
+test.each(['pane.close', 'workspace.close'] as const)('%s reports desktop confirmation only while pending', async (op) => {
+  snapshot()
+  const close = op === 'pane.close' ? mock.closePane : mock.closeWorkspace
+  const q = { ...request, op }
+  expect((await execute(q, connected)).note).toBe('Check desktop for confirmation')
+  expect(close).toHaveBeenCalledWith(op === 'pane.close' ? 'pane' : 'one')
+  close.mockImplementationOnce(() => { mock.workspaces = [] })
+  expect((await execute(q, connected)).note).toBeUndefined()
+  await expect(execute(q, connected)).rejects.toThrow()
+  expect(close).toHaveBeenCalledTimes(2)
+})
+
+test.each(['pane.create', 'session.create'] as const)('%s targets one pane and checks that the split took effect', async (op) => {
+  const w = snapshot()
+  const q = { ...request, op, agent: 'claude-code' }
+  await expect(execute({ ...q, agent: 'terminal' }, connected)).rejects.toThrow()
+  expect(mock.split).not.toHaveBeenCalled()
+  await expect(execute(q, connected)).rejects.toThrow()
+  mock.split.mockImplementationOnce(() => {
+    const layout = splitLeaf(w.layout, 'pane', 'horizontal', {
+      type: 'leaf', id: 'new', terminalId: 'new-terminal', agentId: 'claude-code',
+    }, 'split')
+    mock.workspaces = [{ ...w, layout }]
+  })
+  await expect(execute(q, connected)).resolves.toEqual({ id: request.id })
+  expect(mock.split).toHaveBeenLastCalledWith('pane', 'horizontal', 'claude-code', 'one')
+  const query = { ...q, paneId: 'new' }
+  const full = await execute({ ...query, op: 'workspace.get' }, connected)
+  expect(full.workspaces?.[0].panes.map((p) => p.id)).toEqual(['pane', 'new'])
+  for (const op of ['pane.get', 'session.get', 'agent.status'] as const) {
+    const result = await execute({ ...query, op }, connected)
+    expect(result.workspaces?.[0].panes).toEqual([expect.objectContaining({ id: 'new', agent: q.agent })])
+    await expect(execute({ ...query, op, paneId: 'removed' }, connected)).rejects.toThrow()
+  }
+})
+
+test('workspace and pane limits prevent mutations before calling the store', async () => {
+  const w = snapshot()
+  mock.workspaces = Array.from({ length: MAX_WORKSPACES }, (_, i): Workspace => ({
+    ...w, id: i ? 'workspace-' + i : w.id,
+    layout: { type: 'leaf', id: 'p' + i, terminalId: 'terminal-' + i },
+  }))
+  await expect(execute({ ...request, op: 'workspace.create', agent: 'codex' }, connected)).rejects.toThrow()
+  await expect(execute({ ...savedPane, op: 'session.resume' }, connected)).rejects.toThrow()
+  await expect(execute({ ...savedPane, op: 'workspace.restore' }, connected)).rejects.toThrow()
+  expect(mock.create).not.toHaveBeenCalled()
+  expect(mock.open).not.toHaveBeenCalled()
+  let next = 0
+  const layout = paneLayoutFor(MAX_PANES,
+    () => ({ type: 'leaf', id: 'p' + next, terminalId: 't' + next++ }),
+    () => 'split-' + next++)
+  mock.workspaces = [{ ...w, layout }]
+  const pane = await currentPane()
+  await expect(execute({
+    ...request, paneId: pane.id, generation: pane.generation, op: 'pane.create', agent: 'codex',
+  }, connected)).rejects.toThrow()
+  expect(mock.split).not.toHaveBeenCalled()
+})
+
+test('live output is bounded and stale generations cannot read or close the next spawn', async () => {
+  const tail = 'x'.repeat(60000)
+  mock.screen.mockReturnValue('discarded' + tail)
+  const read = { ...request, op: 'pane.read' as const }
+  expect(await execute(read, connected)).toEqual({ id: request.id, generation: request.generation, output: tail })
+  expect(mock.screen).toHaveBeenCalledWith('secret', true)
+  mock.generation = 'next'
+  await expect(execute(read, connected)).rejects.toThrow()
+  await expect(execute({ ...request, op: 'pane.close' }, connected)).rejects.toThrow()
+  expect(mock.screen).toHaveBeenCalledTimes(1)
+  expect(mock.closePane).not.toHaveBeenCalled()
+})
+
+test('saved history and resume select the same account and session without exposing local fields', async () => {
+  mock.read.mockResolvedValueOnce({ found: true, truncated: false, messages: [{ role: 'user', text: 'hello' }] })
+  const result = await execute({ ...savedPane, op: 'thread.get' }, connected)
+  expect(mock.read).toHaveBeenCalledWith('codex', 'second', 'private saved')
+  expect(result.page?.messages[0].text).toBe('hello')
+  expect(JSON.stringify(result)).not.toContain('private')
+  await execute({ ...savedPane, op: 'session.resume' }, connected)
+  expect(mock.create).toHaveBeenCalledWith({
+    background: true, cwd: 'private path', terminalCount: 0, agentIds: [],
+    resumePanes: [expect.objectContaining({ sessionId: 'second', accountId: 'private saved', agentId: 'codex' })],
+  })
+})
+
+test('resume rechecks for a locally opened session after host inspection', async () => {
+  mock.detached.mockImplementationOnce(async () => {
+    mock.session = 'second'
+    return []
+  })
+  await expect(execute({ ...savedPane, op: 'session.resume' }, connected)).rejects.toThrow()
+  expect(mock.create).not.toHaveBeenCalled()
+})
+
+test('successful restore replaces the saved entry in the remote inventory', async () => {
+  const w = snapshot()
+  mock.open.mockImplementationOnce(async (savedId: string, canRestore: () => boolean) => {
+    if (canRestore()) mock.workspaces = [w, {
+      ...w, savedId, id: 'restored',
+      layout: { type: 'leaf', id: 'second', terminalId: 'restored-pty', agentId: 'codex', sessionId: 'second' },
+    }]
+  })
+  await execute({ id: 'r', workspaceId: 'saved', op: 'workspace.restore' }, connected)
+  const result = await execute({ id: 'w', op: 'workspace.list' }, connected)
+  expect(result.workspaces?.map((row) => row.id)).toEqual(['one', 'restored'])
+})
+
+test('disallowed prompts never mark a draft or write to the terminal', async () => {
+  for (const text of [' ', '  /quit', 'x'.repeat(MAX_PROMPT_LENGTH + 1)])
+    await expect(execute({ ...request, text }, connected)).rejects.toThrow()
+  mock.bracketed = false
+  await expect(execute(request, connected)).rejects.toThrow()
+  expect(mock.aliveCheck).not.toHaveBeenCalled()
+  expect(mock.write).not.toHaveBeenCalled()
+  expect(typing.getState().dirty.secret).toBeFalsy()
+})
+
+test.each(['bracketed', 'composing', 'draft'] as const)('rechecks %s after liveness before pasting', async (field) => {
+  mock.aliveCheck.mockImplementationOnce(async () => {
+    mock[field] = field !== 'bracketed'
+    return true
+  })
+  await expect(execute(request, connected)).rejects.toThrow()
+  expect(mock.aliveCheck).toHaveBeenCalledWith('secret')
+  expect(mock.write).not.toHaveBeenCalled()
+  expect(mock.reset).not.toHaveBeenCalled()
+})
+
 test('restore checks every saved session before opening and again after inspection', async () => {
   const q = { id: 'r', op: 'workspace.restore' as const, workspaceId: 'saved' }
   mock.session = 'second'
@@ -207,6 +384,22 @@ test('watch read failure returns a safe pane error and resets the cursor for rec
   expect(response.error).not.toContain('private')
   expect(cursor.version).toBeUndefined()
   expect((await execute({ id: 'a', op: 'workspace.list' }, () => true)).workspaces).toHaveLength(2)
+})
+
+test('a live watch uses the desktop cursor and omits unchanged history', async () => {
+  const cursor: { version?: string } = {}
+  const q = { ...request, op: 'thread.get' as const }
+  await expect(execute(q, connected, cursor)).rejects.toThrow()
+  expect(mock.read).not.toHaveBeenCalled()
+  mock.session = 'first'
+  q.generation = await generation()
+  mock.read.mockResolvedValueOnce(['private cursor', { found: true, truncated: false, messages: [] }])
+    .mockResolvedValueOnce(['private cursor', null])
+  const initial = await execute(q, connected, cursor)
+  expect(initial.page?.found).toBe(true)
+  expect(JSON.stringify(initial)).not.toContain('private')
+  expect(await execute(q, connected, cursor)).toEqual({ id: request.id, generation: q.generation })
+  expect(mock.read).toHaveBeenLastCalledWith('codex', 'first', 'private', 'private cursor')
 })
 
 test.each(['session', 'account', 'agent'] as const)('rejects stale %s on the same spawn', async (field) => {
