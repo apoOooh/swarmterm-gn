@@ -82,18 +82,19 @@ export function Directory({
             <details>
               <summary>Workspace actions</summary>
               {x.saved ? (
-                <button onClick={() => act({ op: 'workspace.restore', workspaceId: x.id })}>
+                <button disabled={busy} onClick={() => act({ op: 'workspace.restore', workspaceId: x.id })}>
                   Restore workspace
                 </button>
               ) : (
                 <>
-                  <button onClick={() => newAgent('session.create', x.id, panes[0].id)}>
+                  <button disabled={busy} onClick={() => newAgent('session.create', x.id, panes[0].id)}>
                     New session
                   </button>
-                  <button onClick={() => newAgent('workspace.create', x.id, panes[0].id)}>
+                  <button disabled={busy} onClick={() => newAgent('workspace.create', x.id, panes[0].id)}>
                     New workspace here
                   </button>
                   <button
+                    disabled={busy}
                     onClick={() => {
                       const text = prompt('Workspace name', x.name)
                       if (text) act({ op: 'workspace.rename', workspaceId: x.id, text })
@@ -102,6 +103,7 @@ export function Directory({
                     Rename
                   </button>
                   <button
+                    disabled={busy}
                     onClick={() => {
                       if (confirm('Close all panes in ' + x.name + '?'))
                         act({ op: 'workspace.close', workspaceId: x.id })

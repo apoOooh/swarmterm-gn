@@ -62,9 +62,10 @@ export function Chat({
           </button>
         )}
         {saved ? (
-          p.history && <button onClick={() => act({ op: 'session.resume' })}>Resume</button>
+          p.history && <button disabled={busy} onClick={() => act({ op: 'session.resume' })}>Resume</button>
         ) : (
           <button
+            disabled={busy}
             className="danger"
             onClick={() => {
               if (confirm('Close this pane?')) act({ op: 'pane.close' })
@@ -117,6 +118,7 @@ export function Chat({
             <>
               <pre>{question}</pre>
               <button
+                disabled={busy}
                 onClick={() => {
                   if (confirm('Submit the currently highlighted answer?'))
                     act({ op: 'agent.answer', text: question })
@@ -126,7 +128,7 @@ export function Chat({
               </button>
             </>
           ) : p.status === 'working' ? (
-            <button onClick={() => act({ op: 'agent.interrupt' })}>Interrupt agent</button>
+            <button disabled={busy} onClick={() => act({ op: 'agent.interrupt' })}>Interrupt agent</button>
           ) : p.status === 'idle' ? (
             <>
               <textarea
