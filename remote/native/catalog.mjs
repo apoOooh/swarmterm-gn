@@ -5,8 +5,8 @@ import { join } from 'node:path'
 
 const inactive = 'Inactive history'
 const original = 'Offline native'
-const button = (page, name) => page.getByRole('button', { name, exact: true })
-const card = (mobile, name) => mobile.locator('.card').filter({
+export const button = (page, name) => page.getByRole('button', { name, exact: true })
+export const card = (mobile, name) => mobile.locator('.card').filter({
   has: mobile.getByRole('heading', { name, exact: true }),
 })
 
@@ -50,7 +50,7 @@ export async function seedCatalog(home, cwd, id) {
 }
 
 // Never approve an unexpected dialog, even on the isolated test origin.
-async function respond(mobile, control, expected, answer) {
+export async function respond(mobile, control, expected, answer) {
   await Promise.all([
     mobile.waitForEvent('dialog').then(async (dialog) => {
       if (dialog.type() !== (answer ? 'prompt' : 'confirm') || dialog.message() !== expected) {
@@ -63,10 +63,14 @@ async function respond(mobile, control, expected, answer) {
   ])
 }
 
-async function rename(page, mobile, from, to) {
-  const workspace = card(mobile, from)
+export async function openActions(workspace) {
   const actions = workspace.locator('details')
   if (!(await actions.evaluate((node) => node.open))) await actions.locator('summary').click()
+}
+
+async function rename(page, mobile, from, to) {
+  const workspace = card(mobile, from)
+  await openActions(workspace)
   await respond(mobile, button(workspace, 'Rename'), 'Workspace name', to)
   await page.getByText(to, { exact: true }).filter({ visible: true }).first().waitFor()
   await card(mobile, to).waitFor()
