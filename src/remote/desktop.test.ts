@@ -461,6 +461,64 @@ describe('desktop sign-in link', () => {
     expect(useRemote.getState().code).toBe('')
   })
 
+  test('a registration accepted before expiry survives the gap between desktop polls', async () => {
+    const first = FakeSocket.latest
+    first.onopen()
+    const { id, token } = JSON.parse(first.frames[0])
+    vi.advanceTimersByTime(179000)
+    first.message('pending')
+    first.close()
+    vi.advanceTimersByTime(1000)
+    const check = FakeSocket.latest
+    check.onopen()
+    expect(check.frames[0] === JSON.stringify({ id, token })).toBe(true)
+    expect(useRemote.getState()).toMatchObject({ code: '', checkingRegistration: true })
+    pair()
+    expect(useRemote.getState().qr).toBe('')
+    await copyLogin()
+    await login()
+    expect(writeClipboard).not.toHaveBeenCalled()
+    expect(openUrl).not.toHaveBeenCalled()
+    check.message('online')
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(FakeSocket.latest === check).toBe(true)
+    expect(useRemote.getState()).toMatchObject({ status: 'Online', checkingRegistration: false, signInNotice: '' })
+    expect(JSON.parse(native.save).token === token).toBe(true)
+  })
+
+  test('a delayed socket open cannot send an expired enrollment, and the final check times out', () => {
+    const delayed = FakeSocket.latest
+    vi.setSystemTime(Date.now() + 180000)
+    delayed.onopen()
+    expect(delayed.frames).toHaveLength(0)
+    const check = FakeSocket.latest
+    check.onopen()
+    expect('enroll' in JSON.parse(check.frames[0])).toBe(false)
+    vi.advanceTimersByTime(10000)
+    expect(check.readyState).toBe(3)
+    expect(useRemote.getState()).toMatchObject({ enabled: false, status: 'Off', checkingRegistration: false })
+  })
+
+  test('the gateway can immediately reject an unregistered device after expiry', () => {
+    vi.advanceTimersByTime(180000)
+    FakeSocket.latest.message('revoked')
+    expect(useRemote.getState()).toMatchObject({ enabled: false, status: 'Off' })
+    expect(useRemote.getState().signInNotice).toContain('expired')
+  })
+
+  test('disable cancels the last check and ignores its late success after re-enabling', async () => {
+    vi.advanceTimersByTime(180000)
+    const check = FakeSocket.latest
+    await disable()
+    await enable()
+    const next = useRemote.getState().code
+    expect(next).toBeTruthy()
+    check.message('online')
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(native.save).toBe('')
+    expect(useRemote.getState()).toMatchObject({ code: next, enabled: true, checkingRegistration: false })
+  })
+
   test('late clipboard completion cannot overwrite a replacement enrollment', async () => {
     let finish!: () => void
     vi.mocked(writeClipboard).mockImplementationOnce(() => new Promise<void>((done) => { finish = done }))

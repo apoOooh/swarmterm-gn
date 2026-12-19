@@ -3,7 +3,7 @@ import { Button } from '@/components/ui/button'
 import { useRemote, enable, login, copyLogin, pair, confirmPhone, revoke, disable, disconnect, resume } from './desktop'
 
 export function RemotePanel() {
-  const { enabled, paused, paired, code, signInNotice, status, qr, connected, pending, savingPair, verification } = useRemote()
+  const { enabled, paused, paired, code, signInNotice, checkingRegistration, status, qr, connected, pending, savingPair, verification } = useRemote()
   return (
     <section className="space-y-5">
       <h2 className="text-xl font-semibold">Remote control</h2>
@@ -17,7 +17,7 @@ export function RemotePanel() {
         {code && <Button onClick={login}>Sign in to Rudelbruder · {code}</Button>}
         {code && <Button variant="outline" onClick={copyLogin}>Copy sign-in link</Button>}
         {paused && <Button onClick={resume}>Resume remote control</Button>}
-        {enabled && !paused && !code && !paired && !savingPair && !qr && <Button onClick={pair}>Pair a phone</Button>}
+        {enabled && !paused && !code && !checkingRegistration && !paired && !savingPair && !qr && <Button onClick={pair}>Pair a phone</Button>}
         {connected && <Button onClick={disconnect}>Disconnect</Button>}
         {paired && <Button onClick={revoke}>Revoke phone</Button>}
         {enabled && (

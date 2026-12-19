@@ -11,6 +11,7 @@ type Device = { id: string; token: string; secret?: string }
 let device: Device | undefined
 let enrollment: string | undefined
 const enrollmentLifetime = 180000
+const registrationCheckTimeout = 10000
 let enrollmentUntil = 0
 let signInAttempt = 0
 let enrollmentTimer: ReturnType<typeof setTimeout> | undefined
@@ -28,6 +29,7 @@ const state = create(() => ({
   qr: '',
   code: '',
   signInNotice: '',
+  checkingRegistration: false,
   connected: false,
   savingPair: false,
   pending: false,
@@ -78,6 +80,16 @@ function endEnrollment() {
 
 function expireEnrollment() {
   if (!enrollment) return
+  // Registration may have succeeded since the last pending response. Retire
+  // the link first, then let the gateway check just the device ID and token.
+  endEnrollment()
+  patch({ code: '', checkingRegistration: true, status: 'Checking registration…', signInNotice: 'Sign-in link expired.' })
+  enrollmentTimer = setTimeout(registrationFailed, registrationCheckTimeout)
+  restartConnection()
+}
+
+function registrationFailed() {
+  if (!state.getState().checkingRegistration) return
   void disable()
   patch({ signInNotice: 'Sign-in link expired. Enable remote control again for a new link.' })
 }
@@ -139,7 +151,10 @@ export async function disable() {
   pairing = undefined
   endEnrollment()
   restartConnection()
-  patch({ status: 'Off', enabled: false, paused: false, paired: false, savingPair: false, qr: '', code: '', signInNotice: '' })
+  patch({
+    status: 'Off', enabled: false, paused: false, paired: false, savingPair: false,
+    qr: '', code: '', signInNotice: '', checkingRegistration: false,
+  })
   try {
     await save()
   } catch {
@@ -148,7 +163,7 @@ export async function disable() {
 }
 export async function revoke() {
   if (!device) return
-  if (enrollment) return disable()
+  if (enrollment || state.getState().checkingRegistration) return disable()
   const unpaired = { id: device.id, token: device.token }
   device = unpaired
   pairing = undefined
@@ -161,7 +176,8 @@ export async function revoke() {
   }
 }
 export function pair() {
-  if (!device || state.getState().savingPair || device.secret || enrollment || pairing || state.getState().paused) return
+  const { savingPair, checkingRegistration, paused } = state.getState()
+  if (!device || savingPair || checkingRegistration || device.secret || enrollment || pairing || paused) return
   const secret = random()
   pairing = { secret, expires: Date.now() + 120000 }
   patch({ qr: origin + '/#pair=' + device.id + '.' + secret })
@@ -183,13 +199,16 @@ function connect() {
   const version = ++epoch
   const ws = new WebSocket('wss://swarmterm.rudelbruder.de/ws/desktop')
   socket = ws
-  if (!enrollment) patch({ status: 'Connecting…' })
+  if (!enrollment && !state.getState().checkingRegistration) patch({ status: 'Connecting…' })
   ws.onopen = () => {
-    if (version === epoch) ws.send(JSON.stringify({ id: d.id, token: d.token, enroll: enrollment }))
+    if (version !== epoch) return
+    if (enrollment && Date.now() >= enrollmentUntil) return expireEnrollment()
+    ws.send(JSON.stringify({ id: d.id, token: d.token, enroll: enrollment }))
   }
   ws.onclose = () => {
     if (version !== epoch) return
     resetPeer()
+    if (state.getState().checkingRegistration) return registrationFailed()
     if (enrollment && Date.now() >= enrollmentUntil) {
       expireEnrollment()
       return
@@ -352,16 +371,17 @@ function connect() {
     try {
       const msg = JSON.parse(e.data)
       if (msg.kind === 'revoked') {
+        if (state.getState().checkingRegistration) return registrationFailed()
         void disable()
         return
       }
       if (msg.kind === 'online') {
         retry = 1000
-        if (enrollment) {
+        if (enrollment || state.getState().checkingRegistration) {
           endEnrollment()
           void save(d).catch(() => device === d ? disable() : undefined)
         }
-        patch({ status: 'Online', code: '', signInNotice: '' })
+        patch({ status: 'Online', code: '', signInNotice: '', checkingRegistration: false })
       } else if (msg.kind === 'left' || msg.kind === 'joined') {
         resetPeer()
         handshake = msg.kind === 'joined' ? pairing : undefined
