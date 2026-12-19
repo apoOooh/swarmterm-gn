@@ -3,7 +3,7 @@ import { writeClipboard } from '@/tauri/clipboard'
 import { openUrl } from '@/tauri/opener'
 import { create } from 'zustand'
 import { channel, importSecret, random, valid, type Channel } from './channel'
-import { clearRecent, execute } from './api'
+import { clearPeerCatalogs, execute } from './api'
 import { type Request, type Response } from './protocol'
 import { setupNumber } from './setup'
 
@@ -150,7 +150,7 @@ function clearPairing() {
 }
 
 function resetPeer(joining = false) {
-  clearRecent()
+  clearPeerCatalogs()
   peer++
   approve = undefined
   if (!joining) clearPairing()
@@ -389,6 +389,7 @@ function connect() {
     if (requests.has(q.id) || requests.size >= 5000) throw Error()
     requests.add(q.id)
     if (q.op === 'watch') {
+      if (q.account !== undefined) return send(session, { id: q.id, error: 'Invalid watch request.' })
       watch(session, q)
       return send(session, { id: q.id })
     }

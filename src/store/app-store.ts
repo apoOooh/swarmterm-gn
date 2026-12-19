@@ -175,8 +175,11 @@ export interface AppState {
   dropTargetTerminalId: string | null
 }
 
+/** Captured during the mutation, before a subscriber can change focus or reorder panes. */
+export interface CreatedPane { workspaceId: string; paneId: string }
+
 export interface AppActions {
-  createWorkspace: (config: CreateWorkspaceConfig) => void
+  createWorkspace: (config: CreateWorkspaceConfig) => CreatedPane
   /** `reattach` names saved panes still running in the terminal host (SWA-56). */
   restoreWorkspace: (saved: SavedWorkspace, reattach?: (leaf: SavedLeaf) => ReattachLeaf | undefined) => void
   forgetWorkspace: (savedId: string) => void
@@ -195,8 +198,11 @@ export interface AppActions {
   revealTerminal: (terminalId: string) => void
   setDropTarget: (terminalId: string | null) => void
   /** `agentId` is the resolved split agent (lib/agent-pref resolveSplitAgent);
-   *  absent or 'terminal' ⇒ a plain shell. */
-  splitPane: (leafId: string, direction: Direction, agentId?: string, workspaceId?: string) => void
+   *  absent or 'terminal' ⇒ a plain shell. A targeted split preserves desktop
+   *  focus. Account omitted = inherit, null = explicitly use Default. */
+  splitPane: (
+    leafId: string, direction: Direction, agentId?: string, workspaceId?: string, accountId?: string | null
+  ) => CreatedPane | undefined
   /** Account/agent handoff (SWA-22): split `leafId` into a new pane running
    *  `agentId` with `accountId` in `cwd`. The source pane is left untouched.
    *  No initialPrompt: the brief is delivered later, after confirmation.
@@ -351,7 +357,8 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
   dropTargetTerminalId: null,
   welcomeFolder: '',
 
-  createWorkspace: (config) =>
+  createWorkspace: (config) => {
+    let created!: CreatedPane
     set((s) => {
       // Pane count = squad size (one agent id per pane); paneLayoutFor derives
       // the grid/split shape. makeWizardLeaf is called row-major, matching the
@@ -408,14 +415,18 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
         ...(config.defaultAgentId ? { defaultAgentId: config.defaultAgentId } : {}),
         ...(config.accountSelections ? { accountSelections: config.accountSelections } : {})
       }
+      created = { workspaceId: ws.id, paneId: ws.focusedLeafId }
+      const background = config.background && s.activeWorkspaceId
       return {
         workspaces: [...s.workspaces, ws],
-        activeWorkspaceId: config.background && s.activeWorkspaceId ? s.activeWorkspaceId : ws.id,
+        activeWorkspaceId: background ? s.activeWorkspaceId : ws.id,
         nextWorkspaceNumber: s.nextWorkspaceNumber + 1,
-        welcomeOpen: false,
-        welcomeFocused: false
+        welcomeOpen: background ? s.welcomeOpen : false,
+        welcomeFocused: background ? s.welcomeFocused : false
       }
-    }),
+    })
+    return created
+  },
 
   restoreWorkspace: (saved, reattach) => set((s) => {
     const open = s.workspaces.find(w => w.savedId === saved.id)
@@ -498,7 +509,8 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
 
   setDropTarget: (terminalId) => set({ dropTargetTerminalId: terminalId }),
 
-  splitPane: (leafId, direction, agentId, workspaceId) =>
+  splitPane: (leafId, direction, agentId, workspaceId, accountId) => {
+    let created: CreatedPane | undefined
     set((s) =>
       mapActive(workspaceId ? { ...s, activeWorkspaceId: workspaceId } : s, (w) => {
         const source = findLeaf(w.layout, leafId)
@@ -509,19 +521,24 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
         // isolation mid-session use the worktree.spawn MCP tool instead.
         const newLeaf: LeafNode =
           agentId && agentId !== DEFAULT_TEMPLATE_ID ? { ...makeLeaf(), agentId } : makeLeaf()
-        const pane = splitPaneAccount(newLeaf.agentId, newLeaf.agentId ? w.accountSelections?.[newLeaf.agentId] : undefined,
-          useAgentAccountsStore.getState().accounts, source, poolId => pickPoolStart(poolId))
-        if (pane.accountId) newLeaf.accountId = pane.accountId
-        if (pane.poolId) newLeaf.poolId = pane.poolId
+        if (accountId === undefined) {
+          const pane = splitPaneAccount(newLeaf.agentId, newLeaf.agentId ? w.accountSelections?.[newLeaf.agentId] : undefined,
+            useAgentAccountsStore.getState().accounts, source, poolId => pickPoolStart(poolId))
+          if (pane.accountId) newLeaf.accountId = pane.accountId
+          if (pane.poolId) newLeaf.poolId = pane.poolId
+        } else if (accountId !== null) newLeaf.accountId = accountId
+        created = { workspaceId: w.id, paneId: newLeaf.id }
         return {
           ...w,
           layout: splitLeaf(w.layout, leafId, direction, newLeaf, uid()),
-          focusedLeafId: newLeaf.id,
-          // The new pane must be visible, so a split always ends the zoom.
+          focusedLeafId: workspaceId ? w.focusedLeafId : newLeaf.id,
+          // Even a background split needs to mount so its PTY can start.
           zoomedLeafId: undefined
         }
       })
-    ),
+    )
+    return created
+  },
 
   handoffPane: (leafId, target) => {
     let terminalId: string | undefined

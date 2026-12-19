@@ -38,7 +38,14 @@ export type Request = {
   action?: string
   text?: string
   agent?: string
+  /** Opaque choice from this desktop's launch list. Absent preserves legacy inheritance. */
+  account?: string
   before?: string
+}
+export type LaunchAgent = {
+  agent: 'codex' | 'claude-code'
+  /** The first choice is always this agent's actual default profile. */
+  accounts: { id: string; name: string }[]
 }
 export type Pane = {
   id: string
@@ -60,6 +67,8 @@ export type Response = {
   id: string
   error?: string
   workspaces?: Workspace[]
+  launch?: LaunchAgent[]
+  created?: { workspaceId: string; paneId: string }
   recent?: Recent[]
   page?: Page
   output?: string
@@ -79,7 +88,7 @@ export type PaneCommand =
   | { op: 'agent.interrupt' | 'pane.close' | 'session.resume' }
   | { op: 'thread.get'; before?: string }
   | { op: 'watch'; text: 'chat' | 'live' }
-  | { op: 'session.create' | 'pane.create'; agent: string }
+  | { op: 'session.create' | 'pane.create'; agent: string; account?: string }
 
 export function paneRequest(workspaceId: string, pane: Pane, command: PaneCommand) {
   return { ...command, ...paneTarget(workspaceId, pane) } satisfies Omit<Request, 'id'>
@@ -98,7 +107,12 @@ export function recentRequest(
   return { op, workspaceId, recentId, before } satisfies Omit<Request, 'id'>
 }
 
-export function supported(agent?: string) {
+export function validWorkspaceName(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= MAX_WORKSPACE_NAME_LENGTH && !!value.trim() &&
+    !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}/\\]/u.test(value) && !/^\s*[a-z]:/i.test(value)
+}
+
+export function supported(agent?: string): agent is LaunchAgent['agent'] {
   return agent === 'claude-code' || agent === 'codex'
 }
 export function fail(): never {
