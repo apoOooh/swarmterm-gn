@@ -20,6 +20,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 }))
 vi.mock('@/tauri/opener', () => ({ openUrl: vi.fn() }))
 vi.mock('./api', () => ({
+  clearRecent: vi.fn(),
   execute: async (q: Request) => {
     native.calls.push(q.op)
     if (q.op === 'workspace.list')
@@ -28,7 +29,9 @@ vi.mock('./api', () => ({
     return { id: q.id }
   },
 }))
+import { clearRecent } from './api'
 import { startRemote, enable, disable, revoke, useRemote, pair, confirmPhone, disconnect, resume } from './desktop'
+
 
 class FakeSocket {
   static latest: FakeSocket
@@ -83,7 +86,9 @@ test('desktop waits for confirmation, rotates the QR key and rejects duplicate c
     await vi.waitFor(() => expect(ws.frames.length).toBe(3))
     expect(await link.open(ws.frames[2])).toEqual({ id: 'paired' })
     expect(JSON.parse(native.save).secret).toBe(replacement)
+    vi.mocked(clearRecent).mockClear()
     ws.message('left')
+    expect(clearRecent).toHaveBeenCalledOnce()
     const next = await hello(replacement)
     await vi.waitFor(() => expect(ws.frames.length).toBe(5))
     expect(await next.open(ws.frames[4])).toEqual({ id: 'ready' })

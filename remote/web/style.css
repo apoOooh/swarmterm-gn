@@ -273,3 +273,10 @@ footer button {
 .previous summary {
   color: #ffcb86;
 }
+.recent {
+  margin-bottom: 8px;
+}
+nav[aria-label='Preview controls'] {
+  justify-content: space-between;
+  padding-bottom: max(8px, env(safe-area-inset-bottom));
+}
