@@ -4,12 +4,13 @@ import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer as tcpServer } from 'node:net'
 import { existsSync } from 'node:fs'
-import { appendFile, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { chromium } from '@playwright/test'
 import { createServer } from 'vite'
+import { seedCatalog } from './catalog.mjs'
 import { denyExternal } from './relay.mjs'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
@@ -26,34 +27,6 @@ export async function until(check, timeout = 20000) {
     await sleep(100)
   } while (Date.now() < end)
   throw Error('timeout')
-}
-
-async function seed(home, cwd, id) {
-  const dir = join(home, '.codex/sessions/2026/01/01')
-  await mkdir(dir, { recursive: true })
-  const timestamp = '2026-01-01T10:00:00.000Z'
-  const records = [
-    { type: 'session_meta', payload: { id, cwd, source: 'cli' } },
-    ...['user', 'assistant'].map((role) => ({
-      type: 'response_item',
-      payload: {
-        role, type: 'message',
-        content: [{
-          type: role === 'user' ? 'input_text' : 'output_text',
-          text: 'Offline history from ' + role,
-        }],
-      },
-    })),
-  ]
-  const file = join(dir, 'rollout-2026-01-01T10-00-00-' + id + '.jsonl')
-  await writeFile(file,
-    records.map((r) => JSON.stringify({ timestamp, ...r })).join('\n') + '\n')
-  await writeFile(join(cwd, 'remote-fixture.txt'), id)
-  return () => appendFile(file, JSON.stringify({
-    ...records[2],
-    timestamp: '2026-01-01T10:01:00.000Z',
-    payload: { ...records[2].payload, content: [{ type: 'output_text', text: 'Offline history updated' }] },
-  }) + '\n')
 }
 
 async function environment(home, debugPort) {
@@ -206,7 +179,7 @@ export async function run(exe, hosted, step, exercise) {
     const env = await environment(home, debugPort)
     const cwd = join(home, 'workspace')
     const id = randomUUID()
-    const appendTurn = await seed(home, cwd, id)
+    const catalog = await seedCatalog(home, cwd, id)
     await fixture(home)
     const app = join(home, 'bin/swarmterm.exe')
     await copyFile(resolve(exe), app)
@@ -275,7 +248,7 @@ export async function run(exe, hosted, step, exercise) {
     })
     page.setDefaultTimeout(20000)
     mobile.setDefaultTimeout(20000)
-    await exercise({ page, mobile, cwd, id, bin: dirname(app), appendTurn })
+    await exercise({ page, mobile, cwd, id, bin: dirname(app), catalog })
   } finally {
     // The supervisor outlives the app and confirms its whole job is empty.
     // A nonzero exit is inconclusive. Keep every profile and endpoint for recovery.

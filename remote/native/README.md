@@ -26,11 +26,17 @@ Playwright debug logging and traces off because they can expose pairing values.
 
 The test exercises the Settings controls, browser registration, pairing with
 matching verification codes, desktop pause and reload from DPAPI, remote
-inventory, rollout history and updates, live ConPTY output, a bracketed prompt
+inventory, a reversible phone rename verified on the desktop, inactive session
+listing, read-only preview, background resume, rollout history and updates,
+live ConPTY output, a bracketed prompt
 plus Enter, reconnect, revocation and credential removal. The optional hosted
 run also requires a live host connection.
 
-The synthetic shell accepts only the seeded resume target. The offline agent
+The synthetic shell accepts one seeded resume target at a time. Three synthetic
+rollouts cover the active chat, an inactive chat in its folder, and another
+folder. Only the inactive chat should appear in Recent sessions. After preview,
+the harness switches the allowed target to that chat and checks that a second
+fixture is ready without changing the active desktop workspace. The offline agent
 acknowledges the expected prompt framing on its own screen. It records a
 failure if further input arrives through reconnect and revocation. Workspace setup uses
 renderer store actions. The gateway runs in memory with a fixed test identity.
