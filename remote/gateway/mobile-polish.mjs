@@ -46,12 +46,16 @@ export function registerPolish(mobile) {
       const layout = await page.locator('.card').evaluateAll((cards) => cards.map((card) => {
         const toggle = card.querySelector('h2 button')
         const name = toggle.querySelector('span')
+        const style = getComputedStyle(name)
+        // Firefox reports 19px of visible text in an 18.2px line box, but clientHeight rounds down.
+        const nameHeight = style.overflowY === 'visible'
+          ? Math.ceil(name.getBoundingClientRect().height) : name.clientHeight
         const targets = [...card.querySelectorAll('.workspace-head button, summary')]
           .map((el) => el.getBoundingClientRect())
         return {
-          wraps: name.offsetHeight > parseFloat(getComputedStyle(name).lineHeight) + 1,
-          fits: [name, toggle].every((el) => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth &&
-            el.scrollHeight <= el.clientHeight),
+          wraps: name.offsetHeight > parseFloat(style.lineHeight) + 1,
+          fits: [name, toggle].every((el) => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth) &&
+            name.scrollHeight <= nameHeight && toggle.scrollHeight <= toggle.clientHeight,
           actions: targets.length === 4 && targets.every((box, i) => box.width >= 44 && box.height >= 44 &&
             box.right <= innerWidth && box.left >= (i ? targets[i - 1].right : 0)),
         }
