@@ -95,8 +95,9 @@ mobile('narrow chat keeps drafts, ignores old history and scrolls to latest', as
   const thread = page.locator('.thread')
   await thread.evaluate((el) => { el.scrollTop = 100 })
   await button(page, '↓ Latest').waitFor()
+  const beforeResize = await thread.evaluate((el) => el.clientHeight)
   await page.setViewportSize({ width: 320, height: 480 })
-  await page.waitForFunction(() => document.querySelector('.thread').clientHeight > 240)
+  await page.waitForFunction((height) => document.querySelector('.thread').clientHeight > height, beforeResize)
   await f.push({
     id: 'content', target: 'w/p', generation: 'g1',
     ...history('Updated response. '.repeat(60), '3'),
