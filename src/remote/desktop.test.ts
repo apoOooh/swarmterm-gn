@@ -12,6 +12,9 @@ vi.mock('@/tauri/opener', () => ({ openUrl: vi.fn() }))
 vi.mock('./api', () => ({
   execute: async (q: Request) => {
     native.calls.push(q.op)
+    if (q.op === 'workspace.list')
+      return { id: q.id, workspaces: [{ id: 'w', panes: [{ id: 'p', generation: 'new' }] }] }
+    if (q.op === 'pane.read') return { id: q.id, output: 'live' }
     return { id: q.id }
   },
 }))
@@ -153,6 +156,36 @@ test('local disconnect pauses access while network loss retries automatically', 
   } finally {
     await disable()
     vi.useRealTimers()
+    vi.unstubAllGlobals()
+  }
+})
+
+test('stale watch receives inventory only, fresh live output carries its generation', async () => {
+  vi.stubGlobal('WebSocket', FakeSocket)
+  native.calls = []
+  try {
+    const secret = random()
+    native.save = JSON.stringify({ id: random(), token: random(), secret })
+    await startRemote()
+    const ws = FakeSocket.latest
+    ws.message('online')
+    ws.message('joined')
+    const nonce = random()
+    const link = await channel(await importSecret(secret), ws.frames.at(-1)!, nonce, false)
+    ws.message('data', nonce)
+    ws.message('data', await link.seal({ id: 'hello' }))
+    const watch = { op: 'watch', workspaceId: 'w', paneId: 'p', text: 'live' }
+    ws.message('data', await link.seal({ ...watch, id: 'old', generation: 'old' }))
+    await vi.waitFor(() => expect(ws.frames.length).toBeGreaterThanOrEqual(4))
+    ws.message('data', await link.seal({ ...watch, id: 'new', generation: 'new' }))
+    await vi.waitFor(() => expect(ws.frames.length).toBeGreaterThanOrEqual(7))
+    const events = []
+    for (const frame of ws.frames.slice(1)) events.push(await link.open(frame))
+    expect(native.calls.filter((op) => op === 'pane.read')).toHaveLength(1)
+    expect(events).toContainEqual(expect.objectContaining({ target: 'w/p', generation: 'new', output: 'live' }))
+  } finally {
+    native.calls = []
+    await disable()
     vi.unstubAllGlobals()
   }
 })

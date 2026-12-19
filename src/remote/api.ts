@@ -2,7 +2,7 @@ import { useAppStore } from '@/store/app-store'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import { useSavedWorkspacesStore } from '@/store/saved-workspaces-store'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
-import { collectLeaves, findLeaf } from '@/lib/layout-tree'
+import { collectLeaves, findLeaf, type LeafNode } from '@/lib/layout-tree'
 import { savedLeaves } from '@/lib/saved-workspace-restore'
 import { readAgentThread } from '@/tauri/sessions'
 import { remoteThreadUpdate } from '@/tauri/remote'
@@ -19,6 +19,7 @@ import { writeTerminalChecked, isTerminalAgentAlive } from '@/tauri/terminal'
 import { SUBMIT_DELAY_MS } from '@/lib/war-room-delivery'
 import { sanitizePromptText } from '@/lib/prompt-sanitize'
 import { fail, paginate, supported, type Request, type Response, type Workspace } from './protocol'
+import { random } from './channel'
 
 const app = useAppStore.getState
 const saved = useSavedWorkspacesStore.getState
@@ -32,6 +33,60 @@ function label(
 ) {
   return name || (agent || 'Shell') + ' · ' + (session?.slice(0, 8) || String(index + 1))
 }
+// A PTY can switch conversations without respawning. Keep the identity tuple
+// local and issue a new opaque handle whenever the observed target changes.
+type Target = {
+  layout: string
+  identity: string
+  generation: string
+  action?: { key: string; token: string }
+}
+const targets = new Map<string, Target>()
+const answered = new Map<string, number>()
+function layoutIdentity(workspace: string, pane: LeafNode) {
+  return JSON.stringify([workspace, pane.id, pane.agentId, pane.accountId, pane.sessionId ?? pane.resumeSessionId])
+}
+
+// Invalidate even a switch away and back between two inventory polls.
+useAppStore.subscribe((next, prev) => {
+  if ((!targets.size && !answered.size) || next.workspaces === prev.workspaces) return
+  const remaining = new Set(targets.keys())
+  const removed = new Set(answered.keys())
+  for (const w of next.workspaces) {
+    for (const pane of collectLeaves(w.layout)) {
+      removed.delete(pane.terminalId)
+      const entry = targets.get(pane.terminalId)
+      if (entry && entry.layout === layoutIdentity(w.id, pane)) remaining.delete(pane.terminalId)
+    }
+  }
+  for (const tid of remaining) targets.delete(tid)
+  for (const tid of removed) answered.delete(tid)
+})
+
+function target(workspace: string, pane: LeafNode) {
+  const tid = pane.terminalId
+  const state = useAgentStateStore.getState().byId[tid]
+  // The screen includes unrelated status lines. A redraw can invalidate a
+  // pending selection, but cannot prove a second question has arrived.
+  const blocked = state?.state === 'blocked'
+  if (!blocked || answered.get(tid) !== state.sinceMs) answered.delete(tid)
+  const question = blocked && !answered.has(tid) ? remoteQuestion(tid) : undefined
+  const layout = layoutIdentity(workspace, pane)
+  const identity = JSON.stringify([getTerminalSpawnId(tid), getTerminalAgentId(tid)])
+  let entry = targets.get(tid)
+  if (entry?.identity !== identity || entry.layout !== layout) {
+    entry = { layout, identity, generation: random() }
+    targets.set(tid, entry)
+  }
+  // A task can end and another start during a single watch polling interval.
+  // Rotate just the action token so this conversation's scrollback stays valid.
+  if (state && (question || state.state === 'working')) {
+    const key = JSON.stringify([state.state, state.sinceMs, question, question ? typing().inputRev[tid] : undefined])
+    if (entry.action?.key !== key) entry.action = { key, token: random() }
+  } else delete entry.action
+  return { generation: entry.generation, question, action: entry.action?.token }
+}
+
 function inventory(): Workspace[] {
   const open = app().workspaces
   return [
@@ -45,8 +100,7 @@ function inventory(): Workspace[] {
         agent: p.agentId || 'terminal',
         status: status(p.terminalId),
         history: !!(p.sessionId || p.resumeSessionId) && supported(p.agentId),
-        generation: getTerminalSpawnId(p.terminalId),
-        question: status(p.terminalId) === 'blocked' ? remoteQuestion(p.terminalId) : undefined,
+        ...target(w.id, p),
       })),
     })),
     ...saved()
@@ -145,38 +199,38 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   const tid = leaf.terminalId
   const agent = leaf.agentId ?? ''
   const sid = leaf.sessionId ?? leaf.resumeSessionId
+  const spawn = getTerminalSpawnId(tid)
   function guard() {
     const current = app().workspaces.find((s) => s.id === w.id)
     const pane = current && findLeaf(current.layout, leaf.id)
-    if (
-      !active() ||
-      !pane ||
-      pane.terminalId !== tid ||
-      (pane.agentId ?? '') !== agent ||
-      pane.accountId !== leaf.accountId ||
-      (pane.sessionId ?? pane.resumeSessionId) !== sid ||
-      !generation ||
-      generation !== getTerminalSpawnId(tid)
-    )
-      fail()
+    if (!active() || !pane) fail()
+    const currentTarget = target(w.id, pane)
+    if (currentTarget.generation !== generation) fail()
+    if (op === 'agent.answer' || op === 'agent.interrupt') {
+      if (!q.action || q.action !== currentTarget.action) fail()
+      if (op === 'agent.answer' && (!text || text !== currentTarget.question)) fail()
+    }
   }
+  guard()
   if (op === 'thread.get') {
     if (!sid || !supported(agent)) fail()
-    return thread(agent, sid, leaf.accountId)
+    const result = await thread(agent, sid, leaf.accountId)
+    guard()
+    return { ...result, generation }
   }
-  if (op === 'pane.read') return { id, output: readScreenText(tid, true).slice(-60000) }
+  if (op === 'pane.read') return { id, generation, output: readScreenText(tid, true).slice(-60000) }
   if (op === 'pane.create' || op === 'session.create') {
     if (!supported(q.agent) || item.panes.length >= 32) fail()
     app().splitPane(leaf.id, 'horizontal', q.agent, w.id)
     if (app().workspaces.find((o) => o.id === w.id)?.layout === w.layout) fail()
     return { id }
   }
-  guard()
+  if (!spawn) fail()
   if (op === 'pane.close') {
     app().closePane(leaf.id)
     return { id, note: app().workspaces.includes(w) ? 'Check desktop for confirmation' : undefined }
   }
-  if (!supported(agent) || !generation || getTerminalAgentId(tid) !== agent) fail()
+  if (!supported(agent) || getTerminalAgentId(tid) !== agent) fail()
   const rev = typing().inputRev[tid]
   if (typing().dirty[tid]) fail()
   let draftStamp: number | undefined
@@ -185,7 +239,11 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     guard()
     if (status(tid) !== state || typing().inputRev[tid] !== expected || getTerminalDraftInfo(tid)?.composing)
       fail()
-    if (op === 'agent.answer' && (!text || remoteQuestion(tid) !== text)) fail()
+    if (op === 'agent.answer') {
+      const blocked = useAgentStateStore.getState().byId[tid]
+      if (!text || blocked?.state !== 'blocked') fail()
+      answered.set(tid, blocked.sinceMs)
+    }
     if (op === 'prompt.send') {
       if (!getTerminalDraftInfo(tid)?.bracketed) fail()
       if (draftStamp === undefined) {
@@ -195,7 +253,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
         draftStamp = typing().markDraft(tid, Date.now())
       } else if (typing().lastKeyAt[tid] !== draftStamp) fail()
     }
-    await writeTerminalChecked(tid, generation!, data)
+    await writeTerminalChecked(tid, spawn!, data)
   }
   if (op === 'agent.interrupt') await send('\x03', rev, 'working')
   else if (op === 'agent.answer') await send('\r', rev, 'blocked')
