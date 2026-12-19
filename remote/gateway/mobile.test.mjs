@@ -20,11 +20,13 @@ async function chat(page) {
 
 function delay(f, op) {
   const request = Promise.withResolvers()
-  f.respond = (q) => {
+  f.respond = (q) => request.resolve(q)
+  // Validate on consumption, even if the request arrived before the click resolved.
+  return async () => {
+    const q = await request.promise
     assert.equal(q.op, op)
-    request.resolve(q)
+    return q
   }
-  return request.promise
 }
 
 mobile('phone pairs, reads chat, sends to the selected generation, reconnects and reads live output', async (f) => {
@@ -70,7 +72,7 @@ mobile('narrow chat keeps drafts, ignores old history and scrolls to latest', as
   await page.getByText('Earlier messages').click()
   await page.getByText('Live output', { exact: true }).click()
   await page.getByText('12 passed').waitFor()
-  const earlier = await pending
+  const earlier = await pending()
   assert.equal(earlier.generation, 'g1')
   await button(page, 'Chat').click()
   await page.getByText('All tests passed.').waitFor()
@@ -184,6 +186,10 @@ mobile('recent sessions respect the three-second throttle, refresh stale handles
   page.once('dialog', (d) => d.accept())
   await resume.click()
   await page.getByText('Session resumed on PC.').waitFor()
+  // Remount immediately so a component-local cooldown cannot hide a fourth scan.
+  await recentButton(page).click()
+  await page.getByText('Earlier project', { exact: true }).waitFor()
+  await button(page, '‹ Sessions').click()
   assert.deepEqual(recentRequests, [
     ['session.list', 'w', undefined, undefined],
     ['session.list', 'w', undefined, undefined],
@@ -192,6 +198,7 @@ mobile('recent sessions respect the three-second throttle, refresh stale handles
     ['thread.get', 'w', 'handle-3', undefined],
     ['thread.get', 'w', 'handle-3', 'cursor'],
     ['session.resume', 'w', 'handle-3', undefined],
+    ['session.list', 'w', undefined, undefined],
   ])
   await page.getByText('Remote access', { exact: true }).click()
   assert.equal(await page.getByLabel('Message codex').inputValue(), 'Stay with original session')
@@ -253,7 +260,7 @@ mobile('generation change isolates drafts and late send acknowledgements', async
   const pending = delay(f, 'prompt.send')
   await composer.fill('First message')
   await button(page, 'Send').click()
-  const sent = await pending
+  const sent = await pending()
   assert.equal(sent.generation, 'g3')
   f.snapshot = inventory('g4')
   f.snapshot.workspaces[0].panes[0].history = true
@@ -310,7 +317,7 @@ mobile('only the latest action token is sent and pending actions lock chat contr
   await updateAction({ status: 'blocked', question: 'Save changes?', action: 'question-2' })
   await page.getByText('Save changes?', { exact: true }).waitFor()
   await answer.click()
-  const answered = await pendingAnswer
+  const answered = await pendingAnswer()
   await disabled(page, 'Confirm highlighted answer', 'Close pane')
   await f.push({ id: answered.id, note: 'Action received 1' })
   await page.getByText('Action received 1').waitFor()
@@ -323,7 +330,7 @@ mobile('only the latest action token is sent and pending actions lock chat contr
   await page.getByText('Next task', { exact: true }).waitFor()
   const pendingInterrupt = delay(f, 'agent.interrupt')
   await interrupt.click()
-  const interrupted = await pendingInterrupt
+  const interrupted = await pendingInterrupt()
   await disabled(page, 'Interrupt agent', 'Close pane')
   await f.push({ id: interrupted.id, note: 'Action received 2' })
   const actions = f.requests.filter((q) => q.op.startsWith('agent.'))
@@ -352,7 +359,7 @@ mobile('saved history is read-only and restore targets the saved workspace', asy
   await page.getByText('Workspace actions').click()
   const pending = delay(f, 'workspace.restore')
   await button(page, 'Restore workspace').click()
-  const restore = await pending
+  const restore = await pending()
   assert.equal(restore.workspaceId, 'w')
   await disabled(page, 'Restore workspace')
   await f.push({ id: restore.id, note: 'Restored' })
@@ -365,7 +372,7 @@ mobile('workspace rename, create and confirmed close carry the selected workspac
   const pending = delay(f, 'workspace.rename')
   page.once('dialog', (d) => d.accept('Renamed project'))
   await button(page, 'Rename').click()
-  const rename = await pending
+  const rename = await pending()
   assert.equal(rename.text, 'Renamed project')
   await disabled(page, 'New session', 'New workspace here', 'Rename', 'Close')
   await f.push({ id: rename.id, note: 'Rename received' })

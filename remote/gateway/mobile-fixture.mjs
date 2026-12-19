@@ -10,6 +10,7 @@ import { channel, importSecret } from '../../src/remote/channel.ts'
 const origin = 'https://remote.invalid'
 
 export function inventory(generation = 'g2', saved = false) {
+  const status = (generation) => saved ? { status: 'saved' } : { status: 'idle', generation }
   return {
     id: 'inventory',
     workspaces: [{
@@ -17,8 +18,8 @@ export function inventory(generation = 'g2', saved = false) {
       saved,
       name: 'SwarmTerm GN ' + 'workspace'.repeat(8),
       panes: [
-        { id: 'other', name: 'Other pane', agent: 'codex', status: 'idle', generation, history: false },
-        { id: 'p', name: 'Remote access', agent: 'codex', status: 'idle', generation: 'g1', history: true },
+        { id: 'other', name: 'Other pane', agent: 'codex', ...status(generation), history: false },
+        { id: 'p', name: 'Remote access', agent: 'codex', ...status('g1'), history: true },
       ],
     }],
   }
@@ -71,6 +72,7 @@ function desktop(pc, secret, state, report) {
         const workspace = state.snapshot.workspaces.find((w) => w.id === q.workspaceId)
         const pane = workspace.panes.find((p) => p.id === q.paneId)
         assert.equal(q.generation, pane.generation)
+        if (q.text === 'live' ? workspace.saved : !pane.history) return send({ id: q.id })
         const data = content(q)
         await send(state.content?.(q, data) ?? data)
         await send({ id: 'content', target: data.target, generation: 'old', error: 'Stale content' })
