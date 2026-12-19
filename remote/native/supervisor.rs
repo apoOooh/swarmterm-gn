@@ -147,7 +147,15 @@ fn main() {
             if WaitForSingleObject(pi.hProcess, 100) == 0 {
                 let mut code = 0;
                 GetExitCodeProcess(pi.hProcess, &mut code);
-                println!("desktop-exited:{code}");
+                let mut stats: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = zeroed();
+                QueryInformationJobObject(
+                    job,
+                    JobObjectBasicAccountingInformation,
+                    (&mut stats as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+                    size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                    null_mut(),
+                );
+                println!("desktop-exited:{code}:{}", stats.TotalProcesses);
                 break;
             }
             if owns_listener(job, port) {

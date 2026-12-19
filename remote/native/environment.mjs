@@ -55,7 +55,9 @@ async function environment(home, debugPort) {
   const path = (...parts) => join(home, ...parts)
   const env = {
     SystemRoot: system, WINDIR: system, ComSpec: join(system, 'System32/cmd.exe'),
-    ...Object.fromEntries(['ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432', 'ProgramData']
+    ...Object.fromEntries(['ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432', 'ProgramData',
+      'CommonProgramFiles', 'CommonProgramFiles(x86)', 'CommonProgramW6432', 'ALLUSERSPROFILE',
+      'SystemDrive', 'OS', 'PROCESSOR_ARCHITECTURE', 'NUMBER_OF_PROCESSORS']
       .filter((key) => process.env[key]).map((key) => [key, process.env[key]])),
     PATH: [path('bin'), join(system, 'System32'), system].join(';'),
     PATHEXT: '.EXE;.COM;.CMD;.BAT',
@@ -67,14 +69,13 @@ async function environment(home, debugPort) {
     GIT_CEILING_DIRECTORIES: home, SWARMTERM_SETUP_WIZARD: 'off', SWARMTERM_DEV_HIDDEN: '1',
     SWARMTERM_BUZZKEY_DIR: path('buzzkey'), SWARMTERM_BUZZKEY_MUTEX: randomUUID(),
     SWARMTERM_BUZZKEY_RELEASES_URL: 'http://127.0.0.1:1/',
-    WEBVIEW2_USER_DATA_FOLDER: path('webview'),
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: [
       '--remote-debugging-port=' + debugPort, '--disable-background-timer-throttling',
       '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
       ...denyExternal.map((arg) => arg.includes(' ') ? arg.replace('=', '="') + '"' : arg),
     ].join(' '),
   }
-  for (const dir of ['bin', 'Roaming', 'Local', 'tmp', '.claude', '.codex', '.qwen', 'workspace', 'webview'])
+  for (const dir of ['bin', 'Roaming', 'Local', 'tmp', '.claude', '.codex', '.qwen', 'workspace'])
     await mkdir(path(dir))
   return env
 }
@@ -115,15 +116,28 @@ function startupDiagnostics(stream) {
     }
     const location = panic.match(/(?:^|[\\/])(app|lib|main|mod|webview2|window|error|runtime)\.rs:(\d{1,7}):(\d{1,5}):/)
     if (location) console.error('panic source', location[1], Number(location[2]), Number(location[3]))
-    const category = ['Failed to setup app', 'error while building tauri application',
-      'WebView2 error', 'WindowsError', 'failed to create webview', 'Access is denied',
-      'PermissionDenied', 'NotFound', 'InvalidInput', 'failed to write', 'already exists',
-      'The system cannot find', 'Class not registered', 'called `Result::unwrap()`']
-    for (const label of category) if (panic.includes(label)) console.error('panic category', label)
-    const hresult = panic.match(/\b0x([\da-f]{8})\b/i)
-    const os = panic.match(/(?:os error |code: )(-?\d{1,10})\b/)
-    if (hresult) console.error('HRESULT', '0x' + Number.parseInt(hresult[1], 16).toString(16))
-    if (os) console.error('OS error code', Number(os[1]))
+    // Tauri wraps setup -> runtime -> Wry, or setup -> tray/menu.
+    // Reconstruct that message from fixed phrases; no arbitrary words,
+    // paths, values or web content are allowed through.
+    const category = ['Failed to setup app', 'error encountered during setup hook',
+      'error while building tauri application', 'runtime error', 'failed to create window',
+      'failed to create webview', 'Could not find the webview runtime', 'WebView2 error',
+      'WindowsError', 'CallbackError', 'TaskCanceled', 'SendError', 'failed to send message',
+      'failed to receive message', 'failed to get monitor', 'window not found',
+      'webview not found', 'invalid window url', 'invalid url', 'invalid proxy url',
+      'unknown path', 'failed to read current dir', 'menu error', 'tray icon error',
+      'not on the main thread', 'invalid icon', 'not been initialized', 'already been initialized',
+      'Access is denied', 'PermissionDenied', 'NotFound', 'InvalidInput', 'failed to write',
+      'already exists', 'The system cannot find', 'Class not registered',
+      'called `Result::unwrap()`', 'Invalid argument', 'The parameter is incorrect',
+      'not supported', 'not installed', 'unspecified error', 'operation aborted']
+    const message = panic.split(/\r?\n/).slice(1, 4).join(' ').toLowerCase()
+    const phrases = category.filter((label) => message.includes(label.toLowerCase()))
+    console.error('startup panic', phrases.join(' > ') || 'unclassified')
+    for (const match of message.matchAll(/\b0x([\da-f]{8})\b/g))
+      console.error('HRESULT', '0x' + Number.parseInt(match[1], 16).toString(16))
+    for (const match of message.matchAll(/(?:os error |code: |hresult\(|#)(-?\d{1,10})\b/g))
+      console.error('error number', Number(match[1]))
   }
 }
 
@@ -136,10 +150,10 @@ async function attach(child, debugPort, step, diagnostics) {
     return reply.includes('\n')
   }, 45000)
   diagnostics(reply.trim() !== 'owned')
-  const exit = reply.trim().match(/^desktop-exited:(\d{1,10})$/)
+  const exit = reply.trim().match(/^desktop-exited:(\d{1,10}):(\d{1,10})$/)
   if (exit) {
     step('desktop exited before WebView2 listener')
-    console.error('desktop exit code', Number(exit[1]))
+    console.error('desktop exit code', Number(exit[1]), 'total job processes', Number(exit[2]))
   }
   assert.equal(reply.trim(), 'owned')
   step('resolve verified browser endpoint')
@@ -207,6 +221,11 @@ export async function run(exe, hosted, step, exercise) {
       await mkdir(dir)
       created.push(dir)
     }
+    // Keep Edge's profile on the Windows local profile volume, where WebView2
+    // can set its sandbox ACLs. This directory was claimed exclusively above.
+    assert.equal(folders.length, 2)
+    env.WEBVIEW2_USER_DATA_FOLDER = join(folders[1], identifier, 'webview')
+    await mkdir(env.WEBVIEW2_USER_DATA_FOLDER)
 
     step('hidden WebView2 launch and private CDP')
     let requested = false
@@ -234,6 +253,8 @@ export async function run(exe, hosted, step, exercise) {
     const page = await attach(child, debugPort, step, diagnostics).catch((error) => {
       console.error('startup diagnostics | Vite request', requested,
         'private EBWebView', existsSync(join(env.WEBVIEW2_USER_DATA_FOLDER, 'EBWebView')),
+        'private browser state', existsSync(join(env.WEBVIEW2_USER_DATA_FOLDER, 'EBWebView/Local State')),
+        'private renderer profile', existsSync(join(env.WEBVIEW2_USER_DATA_FOLDER, 'EBWebView/Default')),
         'supervisor running', child.exitCode === null)
       throw error
     })
