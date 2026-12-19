@@ -8,6 +8,7 @@ import { checkCatalog } from './catalog.mjs'
 import { checkControls } from './controls.mjs'
 import { checkClaude } from './claude.mjs'
 import { localRelay } from './relay.mjs'
+import { copiedFragment } from './enrollment.mjs'
 
 const hosted = process.argv.includes('--host')
 let stage
@@ -78,11 +79,10 @@ async function pairPhone(page, mobile, relay, navigate) {
   await openRemote(page)
   await button(page, 'Enable remote control').dispatchEvent('click')
   const enrollment = await until(() => relay.enrollment)
-  assert.match(enrollment, /^[0-9a-f]{64}$/)
+  step('verify Sign in and Copy sign-in link use the original registration')
+  const copied = await copiedFragment(page, enrollment, button)
   step('register PC via browser with matching code')
-  await button(page, 'Sign in to Rudelbruder · ' + enrollment.slice(0, 8)).waitFor()
-  // Never open the system browser. Use the actual pending registration.
-  await navigate('enroll=' + enrollment)
+  await navigate(copied)
   await text(mobile, enrollment.slice(0, 8)).waitFor()
   await button(mobile, 'Register this PC').click()
   await text(page, 'Online').first().waitFor()
@@ -260,7 +260,7 @@ try {
   await run(process.argv[2], hosted, step, exercise)
   console.log('native remote passed')
 } catch (error) {
-  const line = error?.stack?.match(/\/native\/((?:environment|run|relay|catalog|claude|controls)\.mjs:\d+:\d+)/)?.[1] ?? ''
+  const line = error?.stack?.match(/\/native\/((?:environment|run|relay|catalog|claude|controls|enrollment)\.mjs:\d+:\d+)/)?.[1] ?? ''
   const kind = ['Error', 'TypeError', 'AssertionError', 'TimeoutError'].find((name) => name === error?.name)
   console.error('native remote failed during ' + stage, kind ?? 'failure', line)
   process.exitCode = 1
