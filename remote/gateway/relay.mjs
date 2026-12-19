@@ -99,6 +99,8 @@ export function gateway({ origin, filename, authenticate, oidc }) {
       socket.end(
         `HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
       )
+      // Flush the status, then release the socket without waiting for the peer's FIN.
+      socket.destroySoon()
     }
     const desktop = req.url === '/ws/desktop'
     if (!desktop && req.url !== '/ws/browser') return reject(404)
