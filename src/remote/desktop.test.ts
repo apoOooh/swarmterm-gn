@@ -1,5 +1,5 @@
 import { remoteRecentSessions, remoteRecentThread } from '@/tauri/remote'
-import { test, vi, expect } from 'vitest'
+import { test, vi, expect, describe, beforeEach, afterEach } from 'vitest'
 import { channel, importSecret, random } from './channel'
 import type { Request } from './protocol'
 const native = vi.hoisted(() => ({
@@ -18,6 +18,9 @@ vi.mock('@tauri-apps/api/core', () => ({
     return native.save
   },
 }))
+import { writeClipboard } from '@/tauri/clipboard'
+import { openUrl } from '@/tauri/opener'
+vi.mock('@/tauri/clipboard', () => ({ writeClipboard: vi.fn() }))
 vi.mock('@/tauri/opener', () => ({ openUrl: vi.fn() }))
 vi.mock('./api', () => ({
   clearRecent: vi.fn(),
@@ -30,7 +33,7 @@ vi.mock('./api', () => ({
   },
 }))
 import { clearRecent } from './api'
-import { startRemote, enable, disable, revoke, useRemote, pair, confirmPhone, disconnect, resume } from './desktop'
+import { startRemote, login, copyLogin, enable, disable, revoke, useRemote, pair, confirmPhone, disconnect, resume } from './desktop'
 
 
 class FakeSocket {
@@ -402,4 +405,130 @@ test('catalog wrappers request one profile and use untagged list and preview res
   expect(native.catalog).toHaveBeenLastCalledWith({ folder, agentId, accountId })
   expect(await remoteRecentThread(folder, agentId, sessionId, accountId)).toEqual(preview)
   expect(native.catalog).toHaveBeenLastCalledWith({ folder, agentId, sessionId, accountId })
+})
+
+describe('desktop sign-in link', () => {
+  beforeEach(async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('WebSocket', FakeSocket)
+    await startRemote()
+    await enable()
+  })
+  afterEach(async () => {
+    await disable()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  test('copies the same complete enrollment URL as the default browser action', async () => {
+    const ws = FakeSocket.latest
+    ws.onopen()
+    const { enroll } = JSON.parse(ws.frames[0])
+    await copyLogin()
+    expect(openUrl).not.toHaveBeenCalled()
+    expect(useRemote.getState().signInNotice).toBe('Sign-in link copied.')
+    await login()
+    const copied = vi.mocked(writeClipboard).mock.calls[0][0]
+    expect(copied === 'https://swarmterm.rudelbruder.de/#enroll=' + enroll).toBe(true)
+    expect(vi.mocked(openUrl).mock.calls[0][0] === copied).toBe(true)
+    expect(JSON.stringify(useRemote.getState()).includes(enroll)).toBe(false)
+    ws.message('online')
+    vi.advanceTimersByTime(180000)
+    expect(useRemote.getState()).toMatchObject({ enabled: true, code: '', signInNotice: '' })
+  })
+
+  test('copy and open failures display safe alternatives without echoing native errors', async () => {
+    vi.mocked(writeClipboard).mockRejectedValueOnce(Error('private'))
+    await copyLogin()
+    expect(useRemote.getState().signInNotice).toMatch(/^Could not copy/)
+    expect(useRemote.getState().signInNotice).not.toContain('private')
+    expect(openUrl).not.toHaveBeenCalled()
+    vi.mocked(openUrl).mockRejectedValueOnce(Error('private'))
+    await login()
+    expect(useRemote.getState().signInNotice).toMatch(/^Could not open/)
+    expect(useRemote.getState().signInNotice).not.toContain('private')
+    await copyLogin()
+    expect(useRemote.getState().signInNotice).toBe('Sign-in link copied.')
+  })
+
+  test('expired or disabled enrollment cannot be opened or copied', async () => {
+    vi.setSystemTime(Date.now() + 180000)
+    await login()
+    await copyLogin()
+    expect(openUrl).not.toHaveBeenCalled()
+    expect(writeClipboard).not.toHaveBeenCalled()
+    expect(useRemote.getState().signInNotice).toContain('expired')
+    expect(useRemote.getState().code).toBe('')
+  })
+
+  test('a registration accepted before expiry survives the gap between desktop polls', async () => {
+    const first = FakeSocket.latest
+    first.onopen()
+    const { id, token } = JSON.parse(first.frames[0])
+    vi.advanceTimersByTime(179000)
+    first.message('pending')
+    first.close()
+    vi.advanceTimersByTime(1000)
+    const check = FakeSocket.latest
+    check.onopen()
+    expect(check.frames[0] === JSON.stringify({ id, token })).toBe(true)
+    expect(useRemote.getState()).toMatchObject({ code: '', checkingRegistration: true })
+    pair()
+    expect(useRemote.getState().qr).toBe('')
+    await copyLogin()
+    await login()
+    expect(writeClipboard).not.toHaveBeenCalled()
+    expect(openUrl).not.toHaveBeenCalled()
+    check.message('online')
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(FakeSocket.latest === check).toBe(true)
+    expect(useRemote.getState()).toMatchObject({ status: 'Online', checkingRegistration: false, signInNotice: '' })
+    expect(JSON.parse(native.save).token === token).toBe(true)
+  })
+
+  test('a delayed socket open cannot send an expired enrollment, and the final check times out', () => {
+    const delayed = FakeSocket.latest
+    vi.setSystemTime(Date.now() + 180000)
+    delayed.onopen()
+    expect(delayed.frames).toHaveLength(0)
+    const check = FakeSocket.latest
+    check.onopen()
+    expect('enroll' in JSON.parse(check.frames[0])).toBe(false)
+    vi.advanceTimersByTime(10000)
+    expect(check.readyState).toBe(3)
+    expect(useRemote.getState()).toMatchObject({ enabled: false, status: 'Off', checkingRegistration: false })
+  })
+
+  test('the gateway can immediately reject an unregistered device after expiry', () => {
+    vi.advanceTimersByTime(180000)
+    FakeSocket.latest.message('revoked')
+    expect(useRemote.getState()).toMatchObject({ enabled: false, status: 'Off' })
+    expect(useRemote.getState().signInNotice).toContain('expired')
+  })
+
+  test('disable cancels the last check and ignores its late success after re-enabling', async () => {
+    vi.advanceTimersByTime(180000)
+    const check = FakeSocket.latest
+    await disable()
+    await enable()
+    const next = useRemote.getState().code
+    expect(next).toBeTruthy()
+    check.message('online')
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(native.save).toBe('')
+    expect(useRemote.getState()).toMatchObject({ code: next, enabled: true, checkingRegistration: false })
+  })
+
+  test('late clipboard completion cannot overwrite a replacement enrollment', async () => {
+    let finish!: () => void
+    vi.mocked(writeClipboard).mockImplementationOnce(() => new Promise<void>((done) => { finish = done }))
+    const pending = copyLogin()
+    await disable()
+    await enable()
+    finish()
+    await pending
+    expect(useRemote.getState().signInNotice).toBe('')
+    vi.advanceTimersByTime(180000)
+    expect(useRemote.getState().signInNotice).toContain('expired')
+  })
 })

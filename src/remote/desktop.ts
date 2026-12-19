@@ -1,4 +1,5 @@
 import { remoteSecret } from '@/tauri/remote'
+import { writeClipboard } from '@/tauri/clipboard'
 import { openUrl } from '@/tauri/opener'
 import { create } from 'zustand'
 import { channel, importSecret, random, valid, type Channel } from './channel'
@@ -9,7 +10,11 @@ const origin = 'https://swarmterm.rudelbruder.de'
 type Device = { id: string; token: string; secret?: string }
 let device: Device | undefined
 let enrollment: string | undefined
+const enrollmentLifetime = 180000
+const registrationCheckTimeout = 10000
 let enrollmentUntil = 0
+let signInAttempt = 0
+let enrollmentTimer: ReturnType<typeof setTimeout> | undefined
 let pairing: { secret: string; expires: number } | undefined
 let socket: WebSocket | undefined
 let retry = 1000
@@ -23,6 +28,8 @@ const state = create(() => ({
   paired: false,
   qr: '',
   code: '',
+  signInNotice: '',
+  checkingRegistration: false,
   connected: false,
   savingPair: false,
   pending: false,
@@ -59,13 +66,63 @@ export async function enable() {
   if (device || state.getState().status !== 'Off') return
   device = { id: random(), token: random() }
   enrollment = random()
-  enrollmentUntil = Date.now() + 180000
-  patch({ enabled: true, code: enrollment.slice(0, 8), status: 'Confirm this code in your browser' })
+  enrollmentUntil = Date.now() + enrollmentLifetime
+  patch({ enabled: true, code: enrollment.slice(0, 8), signInNotice: '', status: 'Confirm this code in your browser' })
+  enrollmentTimer = setTimeout(expireEnrollment, enrollmentLifetime)
   connect()
 }
-export function login() {
-  if (enrollment) void openUrl(origin + '/#enroll=' + enrollment)
+
+function endEnrollment() {
+  clearTimeout(enrollmentTimer)
+  enrollment = undefined
+  signInAttempt++
 }
+
+function expireEnrollment() {
+  if (!enrollment) return
+  // Registration may have succeeded since the last pending response. Retire
+  // the link first, then let the gateway check just the device ID and token.
+  endEnrollment()
+  patch({ code: '', checkingRegistration: true, status: 'Checking registration…', signInNotice: 'Sign-in link expired.' })
+  enrollmentTimer = setTimeout(registrationFailed, registrationCheckTimeout)
+  restartConnection()
+}
+
+function registrationFailed() {
+  if (!state.getState().checkingRegistration) return
+  void disable()
+  patch({ signInNotice: 'Sign-in link expired. Enable remote control again for a new link.' })
+}
+
+// The browser removes the fragment on redirect. Both actions must start
+// with the original enrollment link, never just the visible comparison code.
+async function signIn(action: 'open' | 'copy') {
+  if (!device || !enrollment || !valid(enrollment)) return
+  if (Date.now() >= enrollmentUntil) return expireEnrollment()
+  const current = enrollment
+  const attempt = ++signInAttempt
+  const link = origin + '/#enroll=' + current
+  patch({ signInNotice: '' })
+  let notice = ''
+  try {
+    if (action === 'copy') {
+      await writeClipboard(link)
+      notice = 'Sign-in link copied.'
+    } else await openUrl(link)
+  } catch {
+    // Native errors can contain the complete private URL.
+    notice = action === 'copy'
+      ? 'Could not copy the sign-in link. Try again or use Sign in to Rudelbruder.'
+      : 'Could not open the browser. Use Copy sign-in link instead.'
+  }
+  if (current !== enrollment || attempt !== signInAttempt) return
+  if (Date.now() >= enrollmentUntil) return expireEnrollment()
+  patch({ signInNotice: notice })
+}
+
+export const login = () => signIn('open')
+export const copyLogin = () => signIn('copy')
+
 function resetPeer() {
   clearRecent()
   peer++
@@ -92,9 +149,12 @@ function restartConnection() {
 export async function disable() {
   device = undefined
   pairing = undefined
-  enrollment = undefined
+  endEnrollment()
   restartConnection()
-  patch({ status: 'Off', enabled: false, paused: false, paired: false, savingPair: false, qr: '', code: '' })
+  patch({
+    status: 'Off', enabled: false, paused: false, paired: false, savingPair: false,
+    qr: '', code: '', signInNotice: '', checkingRegistration: false,
+  })
   try {
     await save()
   } catch {
@@ -103,7 +163,7 @@ export async function disable() {
 }
 export async function revoke() {
   if (!device) return
-  if (enrollment) return disable()
+  if (enrollment || state.getState().checkingRegistration) return disable()
   const unpaired = { id: device.id, token: device.token }
   device = unpaired
   pairing = undefined
@@ -116,7 +176,8 @@ export async function revoke() {
   }
 }
 export function pair() {
-  if (!device || state.getState().savingPair || device.secret || enrollment || pairing || state.getState().paused) return
+  const { savingPair, checkingRegistration, paused } = state.getState()
+  if (!device || savingPair || checkingRegistration || device.secret || enrollment || pairing || paused) return
   const secret = random()
   pairing = { secret, expires: Date.now() + 120000 }
   patch({ qr: origin + '/#pair=' + device.id + '.' + secret })
@@ -138,15 +199,18 @@ function connect() {
   const version = ++epoch
   const ws = new WebSocket('wss://swarmterm.rudelbruder.de/ws/desktop')
   socket = ws
-  if (!enrollment) patch({ status: 'Connecting…' })
+  if (!enrollment && !state.getState().checkingRegistration) patch({ status: 'Connecting…' })
   ws.onopen = () => {
-    if (version === epoch) ws.send(JSON.stringify({ id: d.id, token: d.token, enroll: enrollment }))
+    if (version !== epoch) return
+    if (enrollment && Date.now() >= enrollmentUntil) return expireEnrollment()
+    ws.send(JSON.stringify({ id: d.id, token: d.token, enroll: enrollment }))
   }
   ws.onclose = () => {
     if (version !== epoch) return
     resetPeer()
-    if (enrollment && Date.now() > enrollmentUntil) {
-      void disable()
+    if (state.getState().checkingRegistration) return registrationFailed()
+    if (enrollment && Date.now() >= enrollmentUntil) {
+      expireEnrollment()
       return
     }
     if (!enrollment) patch({ status: 'Offline · retrying' })
@@ -307,16 +371,17 @@ function connect() {
     try {
       const msg = JSON.parse(e.data)
       if (msg.kind === 'revoked') {
+        if (state.getState().checkingRegistration) return registrationFailed()
         void disable()
         return
       }
       if (msg.kind === 'online') {
         retry = 1000
-        if (enrollment) {
-          enrollment = undefined
+        if (enrollment || state.getState().checkingRegistration) {
+          endEnrollment()
           void save(d).catch(() => device === d ? disable() : undefined)
         }
-        patch({ status: 'Online', code: '' })
+        patch({ status: 'Online', code: '', signInNotice: '', checkingRegistration: false })
       } else if (msg.kind === 'left' || msg.kind === 'joined') {
         resetPeer()
         handshake = msg.kind === 'joined' ? pairing : undefined
