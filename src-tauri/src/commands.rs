@@ -732,6 +732,18 @@ pub async fn remote_secret(
 }
 
 #[tauri::command]
+pub async fn remote_catalog(
+    window: tauri::WebviewWindow,
+    folder: String,
+    agent_id: String,
+    account_id: Option<String>,
+    session_id: Option<String>,
+) -> Result<crate::remote_catalog::Response, String> {
+    files_main_only(&window)?;
+    crate::remote_catalog::query(window, folder, agent_id, account_id, session_id).await
+}
+
+#[tauri::command]
 pub async fn remote_thread_update(
     window: tauri::WebviewWindow,
     agent_id: String,
