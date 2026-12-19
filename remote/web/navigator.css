@@ -258,6 +258,7 @@
 .workspace-head h2 {
   flex: 1;
   min-width: 0;
+  container-type: inline-size;
 }
 .workspace-head h2 button {
   width: 100%;
@@ -389,21 +390,36 @@
     padding-inline: 10px;
     gap: 8px;
   }
+  .pane-arrow {
+    display: none;
+  }
+}
+/* Use the space left after the actions, which differs across cards, saved layouts and the rail. */
+@container (max-width: 235px) {
   .workspace-head h2 button {
     padding-inline: 2px;
     gap: 3px;
-    font-size: 14px;
     overflow-wrap: anywhere;
   }
   .workspace-head h2 svg:first-child {
     width: 14px;
   }
+  .workspace-head h2 svg:nth-child(2) {
+    display: none;
+  }
   .workspace-head .pane-count {
     min-width: 20px;
     padding-inline: 3px;
   }
-  .pane-arrow,
-  .workspace-head h2 svg:nth-child(2) {
+}
+@container (max-width: 190px) {
+  .workspace-head h2 button {
+    font-size: 14px;
+  }
+}
+@container (max-width: 170px) {
+  /* The toggle still announces the pane count through aria-description. */
+  .workspace-head .pane-count {
     display: none;
   }
 }
