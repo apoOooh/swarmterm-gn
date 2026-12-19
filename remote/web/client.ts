@@ -1,7 +1,7 @@
 import { random, channel, importSecret, type Channel } from '../../src/remote/channel'
 import type { Request, Response } from '../../src/remote/protocol'
 import { setupNumber } from '../../src/remote/setup'
-import { clearInvitation, pendingCredentials, setupStopped } from './invitation'
+import { clearInvitation, consumeInvitation, discardCredentials, pendingCredentials, setupStopped } from './invitation'
 
 export async function post(url: string, id = '') {
   const r = await fetch('/api/' + url, {
@@ -52,7 +52,7 @@ export function pendingPair(id?: string) {
 }
 
 export function cancelPair(id: string) {
-  if (sessionStorage.getItem('pair')?.split('.')[0] === id) clearInvitation()
+  if (sessionStorage.getItem('pair')?.split('.')[0] === id) discardCredentials()
 }
 
 export async function forget(id: string) {
@@ -121,12 +121,16 @@ export class Client {
             try {
               // Desktop approval consumes the QR even if importing or storing
               // the replacement key fails. Never offer the spent code again.
-              cancelPair(id)
-              if (result.id === 'paired') key = await importSecret(replacement)
+              if (result.id === 'paired') {
+                consumeInvitation()
+                key = await importSecret(replacement)
+              }
               if (this.closed) return
               await keyStore(id, key)
               if (this.closed) return
               localStorage.setItem('pc', id)
+              if (localStorage.getItem('pc') !== id) throw new DOMException('Storage unavailable')
+              clearInvitation()
               clearTimeout(this.timeout)
               ready = true
             } catch {

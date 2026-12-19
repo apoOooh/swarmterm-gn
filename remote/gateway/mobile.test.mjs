@@ -512,6 +512,66 @@ mobile('desktop rejection consumes the setup invitation without exposing workspa
   assert.equal(f.connections, 2)
 })
 
+async function checkInterruptedSetup(f, setup, connections) {
+  const { page } = f
+  await noInvitation(page)
+  // The recovery message must not itself consume the protection against a second reload.
+  for (let reload = 0; reload < 2; reload++) {
+    await page.reload()
+    await page.getByRole('alert').filter({ hasText: /Setup interrupted/ }).waitFor()
+    await button(page, 'Connect').first().waitFor()
+    await noInvitation(page)
+    assert.equal(await button(page, 'Register this PC').count(), 0)
+    assert.equal(await setup.selected(), false)
+    assert.equal(f.connections, connections)
+    assert.equal(setup.posts, 1)
+    assert.equal(setup.requests.length, 0)
+    assert.equal(setup.exposed, false)
+  }
+}
+
+mobile('reloading during registration cannot auto-connect the previously remembered PC', async (f) => {
+  const { page } = f
+  const setup = await setupPage(f)
+  await page.evaluate(() => {
+    const fetch = window.fetch
+    window.fetch = async (...args) => {
+      const response = await fetch(...args)
+      // The gateway committed the POST, but the client has not seen its answer.
+      if (args[0] === '/api/enroll' && response.ok) {
+        window.registrationPaused = true
+        return new Promise(() => {})
+      }
+      return response
+    }
+  })
+  await button(page, 'Register this PC').tap()
+  await page.waitForFunction(() => window.registrationPaused)
+  await checkInterruptedSetup(f, setup, 1)
+  // Explicitly choosing the original online PC restores normal autoconnect.
+  await button(page.locator('.device').filter({ hasText: 'Online' }), 'Connect').click()
+  await page.getByText('Remote access', { exact: true }).waitFor()
+  await page.reload()
+  await page.getByText('Remote access', { exact: true }).waitFor()
+  assert.equal(f.connections, 3)
+  assert.equal(setup.posts, 1)
+})
+
+mobile('reloading while saving an approved key never replays the QR or falls back to another PC', async (f) => {
+  const { page } = f
+  const { setup, approve } = await requestApproval(f)
+  await page.evaluate(() => {
+    // Hold the opening transaction before the replacement key can be written.
+    IDBFactory.prototype.open = () => {
+      window.keySavePaused = true
+      return new EventTarget()
+    }
+  })
+  await approve()
+  await page.waitForFunction(() => window.keySavePaused)
+  await checkInterruptedSetup(f, setup, 2)
+})
+
 mobile('cancelling an in-flight registration ignores a late successful reply', async (f) => {
   const { page } = f
   const setup = await setupPage(f)

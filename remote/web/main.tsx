@@ -4,7 +4,8 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, LogOut, Monitor, MonitorSmartphone, SquareTerminal } from 'lucide-react'
 import { post, pairing, forget, pendingPair, storageAdvice, type Device } from './client'
 import {
-  beginPairing, clearInvitation, invalidLink, openInvitation, setupStopped, takeRegistration, type Invitation,
+  beginPairing, clearInvitation, discardCredentials, invalidLink, openInvitation,
+  setupInProgress, setupStopped, takeRegistration, type Invitation,
 } from './invitation'
 import { Session } from './session'
 import { valid } from '../../src/remote/channel'
@@ -34,7 +35,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
   const auto = useRef(!problem)
   const revision = useRef(0)
 
-  function cancel(message: string) {
+  function cancel(message: string, cleanup = clearInvitation) {
     // Invalidate in-flight registration, key lookups and polls before removing the credentials.
     revision.current++
     auto.current = false
@@ -42,7 +43,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
     setInvite(undefined)
     lock(undefined)
     try {
-      clearInvitation()
+      cleanup()
       warn(message)
     } catch {
       warn(storageAdvice)
@@ -83,7 +84,9 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
       lock(undefined)
     } catch (error) {
       if (attempt !== revision.current) return
-      cancel(error instanceof DOMException ? storageAdvice : 'Enrollment expired. Turn off and enable again on the PC.')
+      const notice = error instanceof DOMException
+        ? storageAdvice : 'Enrollment expired. Turn off and enable again on the PC.'
+      cancel(notice, discardCredentials)
     }
   }
 
@@ -134,7 +137,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
   useEffect(() => {
     if (!invite || pc || posting) return
     const timer = setTimeout(
-      () => cancel(invite.kind === 'pair' ? setupStopped : invalidLink),
+      () => cancel(invite.kind === 'pair' ? setupStopped : invalidLink, discardCredentials),
       invite.expires - Date.now(),
     )
     return () => clearTimeout(timer)
@@ -153,7 +156,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
         const r = await fetch('/api/devices', { cache: 'no-store' })
         if (stale()) return
         if (r.status === 401) {
-          if (auto.current) signIn()
+          if (auto.current || setupInProgress()) signIn()
           else warn('Session expired. Reload to sign in again.')
           return
         }
@@ -167,7 +170,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
           // A registered PC may need another desktop poll before coming online.
           // Never substitute another device, even when only one is currently listed.
           if (invite.kind === 'pair' && rows.some((d) => d.id === invite.target && d.online)) {
-            if (!pendingPair(invite.target)) return cancel(setupStopped)
+            if (!pendingPair(invite.target)) return cancel(setupStopped, discardCredentials)
             auto.current = false
             warn('')
             select(invite.target)

@@ -2,10 +2,13 @@ import { valid } from '../../src/remote/channel'
 
 const fields = ['enroll', 'setup', 'pair'] as const
 const expiresKey = 'invitationExpires'
+const progressKey = 'setupInProgress'
 const invalid = new Error('Invalid invitation')
 
 export const invalidLink = 'Link expired or invalid. Get a fresh link or QR code from your PC.'
 export const setupStopped = 'Pairing stopped. Choose Pair a phone in Remote control settings and scan the new code.'
+const interruptedSetup =
+  'Setup interrupted. Check Remote control on the PC and scan its QR code, or connect to a saved PC.'
 
 // Only a comparison prefix or target PC ID reaches the UI. The tab holds the
 // two credentials across the SSO redirect, never localStorage or a query string.
@@ -13,8 +16,28 @@ export type Invitation =
   | { kind: 'enroll' | 'setup'; code: string; expires: number }
   | { kind: 'pair'; target: string; expires: number }
 
-export function clearInvitation() {
+export function discardCredentials() {
   for (const field of [...fields, expiresKey, 'reauth']) sessionStorage.removeItem(field)
+}
+
+export function clearInvitation() {
+  discardCredentials()
+  sessionStorage.removeItem(progressKey)
+}
+
+export function setupInProgress() {
+  return sessionStorage.getItem(progressKey) === '1'
+}
+
+// Never replay a spent credential. A reload before registration or key storage
+// completes must also suppress automatic selection of the previously saved PC.
+export function consumeInvitation() {
+  try {
+    sessionStorage.setItem(progressKey, '1')
+    if (!setupInProgress()) throw new DOMException('Storage unavailable')
+  } finally {
+    discardCredentials()
+  }
 }
 
 function credentials() {
@@ -69,11 +92,11 @@ export function openInvitation(hash: string): Entry {
       clearInvitation()
       return { auth: 'return' }
     }
-    if (!current) return {}
+    if (!current) return setupInProgress() ? { problem: interruptedSetup } : {}
     const { kind, id, expires } = current
     return { invitation: kind === 'pair' ? { kind, target: id, expires } : { kind, code: id.slice(0, 8), expires } }
   } catch (error) {
-    clearInvitation()
+    discardCredentials()
     if (error === invalid) return { problem: invalidLink }
     throw error
   }
@@ -84,13 +107,12 @@ export function takeRegistration(invitation: Invitation) {
   if (!current || current.kind === 'pair' || invitation.kind === 'pair' ||
     invitation.kind !== current.kind || invitation.expires !== current.expires ||
     invitation.code !== current.id.slice(0, 8)) throw invalid
-  // Consume the URL before the request. A reload must never submit it twice.
-  clearInvitation()
+  consumeInvitation()
   return current
 }
 
 export function beginPairing(device: string, secret: string): Invitation {
-  clearInvitation()
+  discardCredentials()
   const expires = store('pair', device + '.' + secret + '.setup')
   return { kind: 'pair', target: device, expires }
 }
