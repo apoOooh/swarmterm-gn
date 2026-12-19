@@ -21,7 +21,12 @@ const mock = vi.hoisted(() => ({
   listRecent: vi.fn(),
   readRecent: vi.fn(),
   create: vi.fn(),
+  detached: vi.fn(),
+  mixed: false,
 }))
+function profilePane(accountId: string) {
+  return { type: 'leaf', agentId: 'codex', accountId, id: accountId, terminalId: accountId }
+}
 vi.mock('@/store/app-store', () => ({
   useAppStore: {
     subscribe: (listener: WorkspaceListener) => {
@@ -35,7 +40,13 @@ vi.mock('@/store/app-store', () => ({
           id: 'one',
           name: 'Example',
           cwd: 'private path',
-          layout: {
+          layout: mock.mixed ? {
+            type: 'split',
+            children: [
+              profilePane('alpha'),
+              { type: 'split', children: [profilePane('beta'), profilePane('gamma')] },
+            ],
+          } : {
             type: 'leaf',
             id: 'pane',
             terminalId: 'secret',
@@ -59,13 +70,14 @@ vi.mock('@/store/saved-workspaces-store', () => {
   const layout = {
     type: 'split',
     children: [
-      { type: 'leaf', agentId: 'codex', sessionId: 'first' },
+      { type: 'leaf', agentId: 'codex', sessionId: 'first', terminalId: 'host-1' },
       { type: 'leaf', agentId: 'codex', sessionId: 'second' },
     ],
   }
   const state = { entries: [{ id: 'saved', updatedAt: 1, layout }], open: mock.open }
   return { useSavedWorkspacesStore: { getState: () => state } }
 })
+vi.mock('@/tauri/terminal-host', () => ({ getDetachedPanes: mock.detached }))
 vi.mock('@/tauri/remote', () => ({
   remoteThreadUpdate: mock.read,
   remoteRecentSessions: mock.listRecent,
@@ -103,6 +115,8 @@ async function generation() {
   return (await currentPane()).generation!
 }
 beforeEach(async () => {
+  mock.mixed = false
+  mock.detached.mockReset().mockResolvedValue([])
   mock.agent = 'codex'
   mock.account = 'private'
   mock.question = ''
@@ -387,4 +401,44 @@ test('recent list bounds results, redacts session identifiers in titles, and ign
   const data = await execute(list, () => true)
   expect(data.recent).toHaveLength(40)
   expect(JSON.stringify(data)).not.toContain('private-id-')
+})
+
+test('surviving host pane after restart is neither listed nor resumed through its saved leaf', async () => {
+  clock += 300000
+  vi.spyOn(Date, 'now').mockImplementation(() => clock)
+  mock.detached.mockResolvedValue([{ terminalId: 'host-1' }])
+  mock.listRecent.mockResolvedValue([{ ...recent, sessionId: 'first' }])
+  expect((await execute(list, () => true)).recent).toEqual([])
+  const q = { id: 'r', op: 'session.resume' as const, workspaceId: 'saved', paneId: '1-0' }
+  await expect(execute(q, () => true)).rejects.toThrow()
+  expect(mock.create).not.toHaveBeenCalled()
+})
+
+test('resume rechecks detached panes after transcript validation', async () => {
+  clock += 300000
+  vi.spyOn(Date, 'now').mockImplementation(() => clock)
+  mock.listRecent.mockResolvedValue([{ ...recent, sessionId: 'first' }])
+  const recentId = (await execute(list, () => true)).recent![0].id
+  mock.readRecent.mockImplementationOnce(async () => {
+    mock.detached.mockResolvedValue([{ terminalId: 'host-1' }])
+    return thread
+  })
+  await expect(execute({ ...list, op: 'session.resume', recentId }, () => true)).rejects.toThrow()
+  expect(mock.create).not.toHaveBeenCalled()
+})
+
+test('missing history in one profile leaves distinct transferred copies available', async () => {
+  clock += 300000
+  vi.spyOn(Date, 'now').mockImplementation(() => clock)
+  mock.mixed = true
+  mock.listRecent.mockRejectedValueOnce(Error('missing'))
+    .mockResolvedValueOnce([{ ...recent, title: 'Earlier', updatedAtMs: 1 }])
+    .mockResolvedValueOnce([{ ...recent, title: 'Later', updatedAtMs: 2 }])
+  const rows = (await execute(list, () => true)).recent!
+  expect(rows.map((row) => row.name)).toEqual(['Later', 'Earlier'])
+  expect(rows[0].id).not.toBe(rows[1].id)
+  expect(JSON.stringify(rows)).not.toMatch(/alpha|beta|gamma|hidden-id/)
+  mock.readRecent.mockResolvedValue(thread)
+  for (const row of rows) await execute({ ...list, op: 'thread.get', recentId: row.id }, () => true)
+  expect(mock.readRecent.mock.calls.map((args) => args[3])).toEqual(['gamma', 'beta'])
 })

@@ -4,6 +4,7 @@ import { useSavedWorkspacesStore } from '@/store/saved-workspaces-store'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 import { collectLeaves, findLeaf, type LeafNode } from '@/lib/layout-tree'
 import { savedLeaves } from '@/lib/saved-workspace-restore'
+import { getDetachedPanes } from '@/tauri/terminal-host'
 import { readAgentThread } from '@/tauri/sessions'
 import { remoteRecentSessions, remoteRecentThread, remoteThreadUpdate } from '@/tauri/remote'
 import {
@@ -178,6 +179,21 @@ function checkRecent(scope: RecentScope, active: () => boolean) {
   if (catalog !== scope) fail()
 }
 
+// Hosted agents can outlive the renderer. Their saved terminal IDs remain
+// the reattachment keys while the corresponding workspace is still closed.
+async function detachedSessions() {
+  const terminals = new Set((await getDetachedPanes()).map((pane) => pane.terminalId))
+  const sessions = new Set<string>()
+  if (terminals.size) {
+    for (const entry of saved().entries) {
+      for (const pane of savedLeaves(entry.layout)) {
+        if (pane.terminalId && terminals.has(pane.terminalId) && pane.sessionId) sessions.add(pane.sessionId)
+      }
+    }
+  }
+  return sessions
+}
+
 async function listRecent(id: string, workspaceId: string, active: () => boolean): Promise<Response> {
   const source = recentSource(app().workspaces, workspaceId) ?? fail()
   const now = Date.now()
@@ -196,15 +212,20 @@ async function listRecent(id: string, workspaceId: string, active: () => boolean
   checkRecent(scope, active)
   const rows = []
   for (const profile of [...source.profiles.values()].slice(0, 4)) {
-    const sessions = await remoteRecentSessions(scope.cwd, profile.agentId, profile.accountId)
+    // A profile may have no history directory yet. Always check the scope
+    // after its lookup, including on failure, before starting another one.
+    const sessions = await remoteRecentSessions(scope.cwd, profile.agentId, profile.accountId).catch(() => [])
     checkRecent(scope, active)
     for (const session of sessions.slice(0, 40)) rows.push({ ...session, profile })
   }
+  const detached = await detachedSessions()
+  checkRecent(scope, active)
   const recent: NonNullable<Response['recent']> = []
   const seen = new Set<string>()
   for (const { profile, sessionId, title, updatedAtMs } of rows.sort((a, b) => b.updatedAtMs - a.updatedAtMs)) {
-    if (!sessionId || scope.excluded.has(sessionId) || seen.has(sessionId)) continue
-    seen.add(sessionId)
+    const key = JSON.stringify([profile.agentId, profile.accountId, sessionId])
+    if (!sessionId || scope.excluded.has(sessionId) || detached.has(sessionId) || seen.has(key)) continue
+    seen.add(key)
     const handle = random()
     scope.handles.set(handle, { ...profile, sessionId })
     const privateTitle = [scope.cwd, profile.accountId, sessionId].some((value) => value && title.includes(value))
@@ -233,7 +254,9 @@ async function executeRecent(q: Request, active: () => boolean): Promise<Respons
       if (!scope.handles.has(recentId)) fail()
       return { id, page }
     }
-    if (app().workspaces.length >= 32) fail()
+    const detached = await detachedSessions()
+    checkRecent(scope, active)
+    if (detached.has(sessionId) || !scope.handles.has(recentId) || app().workspaces.length >= 32) fail()
     scope.handles.delete(recentId)
     app().createWorkspace({
       background: true,
@@ -303,7 +326,14 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     if (!p?.sessionId || !supported(p.agentId)) fail()
     if (op === 'thread.get') return thread(p.agentId, p.sessionId, p.accountId)
     if (op !== 'session.resume' || app().workspaces.length >= 32) fail()
-    if (sessionOpen(p.sessionId)) fail()
+    const detached = await detachedSessions()
+    if (
+      !active() ||
+      saved().entries.find((entry) => entry.id === w.id) !== w ||
+      app().workspaces.length >= 32 ||
+      detached.has(p.sessionId) ||
+      sessionOpen(p.sessionId)
+    ) fail()
     app().createWorkspace({
       background: true,
       cwd: p.cwd,
