@@ -32,13 +32,21 @@ live ConPTY output, a bracketed prompt
 plus Enter, reconnect, revocation and credential removal. The optional hosted
 run also requires a live host connection.
 
-The synthetic shell accepts one seeded resume target at a time. Three synthetic
-rollouts cover the active chat, an inactive chat in its folder, and another
+The synthetic shell accepts one seeded resume target per folder at a time. Three
+Codex rollouts cover the active chat, an inactive chat in its folder, and another
 folder. Only the inactive chat should appear in Recent sessions. After preview,
 the harness switches the allowed target to that chat and checks that a second
 fixture is ready without changing the active desktop workspace. The offline agent
 acknowledges the expected prompt framing on its own screen. It records a
-failure if further input arrives through reconnect and revocation. Workspace setup uses
+failure if further input arrives through reconnect and revocation.
+
+A separate Claude Code workspace uses its own synthetic CLI, session ID and
+local transcript. The phone checks the Unicode user and assistant messages,
+then sends a different prompt to the idle Claude pane. Per-session verdicts
+check that the two Codex panes receive no extra input and Claude receives the
+exact framed prompt once. No fixture interprets a shell command.
+
+Workspace setup uses
 renderer store actions. The gateway runs in memory with a fixed test identity.
 Playwright routes both clients' sockets to loopback and supplies the packaged
 desktop origin for the debug client. The test transfers enrollment and QR
