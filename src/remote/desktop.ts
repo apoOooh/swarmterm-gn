@@ -2,7 +2,7 @@ import { remoteSecret } from '@/tauri/remote'
 import { openUrl } from '@/tauri/opener'
 import { create } from 'zustand'
 import { channel, importSecret, random, valid, type Channel } from './channel'
-import { execute } from './api'
+import { clearRecent, execute } from './api'
 import { type Request, type Response } from './protocol'
 
 const origin = 'https://swarmterm.rudelbruder.de'
@@ -63,6 +63,7 @@ export function login() {
   if (enrollment) void openUrl(origin + '/#enroll=' + enrollment)
 }
 function resetPeer() {
+  clearRecent()
   peer++
   approve = undefined
   patch({ connected: false, pending: false, verification: '' })
