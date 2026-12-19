@@ -96,3 +96,54 @@ export function choiceFreeTextFilled(rows: readonly string[]): boolean {
   const content = selected[0][2].trim()
   return content.length > 0 && !FREE_TEXT_LABEL.test(content)
 }
+
+/**
+ * A stale hook can outlive a redraw into a permission prompt. Remote Enter
+ * requires the complete ordinary option list, the numbered empty free-text
+ * row and a final select footer. Return exactly what the phone must confirm.
+ */
+export function remoteChoiceScreen(
+  rows: readonly string[],
+  choice?: readonly ChoiceQuestion[]
+): string | undefined {
+  if (choice?.length !== 1 || choice[0]?.multiSelect !== false) return
+  const { options } = choice[0]
+  if (!Number.isSafeInteger(options) || options < 1 || options > 9) return // hook/mod.rs::MAX_OPTIONS
+  const screen = rows.join('\n')
+  if (screen.length > 16000 || rows.some((row) => /[\r\n\u202a-\u202e\u2066-\u2069]/.test(row))) return
+
+  // xterm may wrap even inside a word. Veto across row boundaries, including
+  // the selection itself (dictation's exemption for user input does not apply).
+  const compact = screen.toLowerCase().replace(/\s/g, '')
+  if (PERMISSION_MARKERS.some((marker) => compact.includes(marker.replace(/ /g, '')))) return
+  const visible = rows.filter((row) => row.trim())
+  if (!/^enter to select\b/i.test(visible.at(-1)?.trim() ?? '')) return
+
+  let questionVisible = false
+  let numbered = 0
+  let selected = false
+  for (const row of visible.slice(0, -1)) {
+    if (/enter to select/i.test(row)) return
+    const highlight = SELECTED_OPTION.exec(row)
+    if (!highlight && /^\s*[\u276f>]/.test(row)) return
+    const match = highlight ?? /^ {0,4}(\d+)\.\s*(.*)$/.exec(row)
+    if (!match) {
+      if (!numbered && /[\p{L}\p{N}]/u.test(row)) questionVisible = true
+      continue
+    }
+    const label = match[2].trim()
+    numbered++
+    if (!questionVisible || !label || match[1] !== String(numbered) || !/\.\s+\S/.test(row)) return
+    if (numbered <= options) {
+      if (FREE_TEXT_LABEL.test(label) || /^chat about this\b/i.test(label)) return
+      if (highlight && selected) return
+      if (highlight) selected = true
+    } else {
+      if (highlight) return
+      if (numbered === options + 1 && !FREE_TEXT_LABEL.test(label)) return
+      if (numbered === options + 2 && !/^chat about this\b/i.test(label)) return
+      if (numbered > options + 2) return
+    }
+  }
+  return selected && numbered >= options + 1 ? screen : undefined
+}

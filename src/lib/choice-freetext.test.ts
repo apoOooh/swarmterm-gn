@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { choiceFreeTextActive, choiceFreeTextFilled } from './choice-freetext'
+import { choiceFreeTextActive, choiceFreeTextFilled, remoteChoiceScreen } from './choice-freetext'
 
 const dialog = (selected: number) =>
   [
@@ -137,5 +137,51 @@ describe('choiceFreeTextActive', () => {
       expect(choiceFreeTextFilled(dialog(3).map((r) => r.replace('Type something.', 'erstes')))).toBe(true)
       expect(choiceFreeTextFilled([...dialog(3), '❯ 1. Old'])).toBe(false)
     })
+  })
+})
+
+describe('remoteChoiceScreen', () => {
+  const shape = [{ options: 2, multiSelect: false }]
+  const check = (rows: string[]) => remoteChoiceScreen(rows, shape)
+
+  it('returns the exact visible screen for an ordinary choice, including trailing blank rows', () => {
+    for (const rows of [dialog(1), [...dialog(2).map((r) => r.replace('\u276f', '  >')), '']]) {
+      expect(check(rows)).toBe(rows.join('\n'))
+    }
+  })
+
+  it('requires a single hook-confirmed single-select shape matching the screen', () => {
+    for (const invalid of [undefined, [], [...shape, ...shape], [{ options: 2, multiSelect: true }],
+      [{ options: 3, multiSelect: false }], [{ options: NaN, multiSelect: false }]]) {
+      expect(remoteChoiceScreen(dialog(1), invalid)).toBeUndefined()
+    }
+  })
+
+  it('refuses permission indicators anywhere, including wrapped wording and the selected option', () => {
+    for (const marker of ['Do you want to proceed?', 'Would you like to', 'WAITING FOR PERMISSION',
+      'Allow this connection', 'Tab to amend', 'Ctrl+E to explain']) {
+      expect(check(dialog(1).map((row) => row.replace('JWT', marker)))).toBeUndefined()
+    }
+    expect(check(['Do you want', '  to proceed?', ...dialog(1)])).toBeUndefined()
+    expect(check(['Bash command', '> 1. Yes', '  2. No', 'Enter to select'])).toBeUndefined()
+  })
+
+  it('rejects free text, ambiguous highlights, malformed and stale layouts', () => {
+    for (const rows of [
+      dialog(3), dialog(3).map((row) => row.replace('Type something.', 'my answer')),
+      dialog(1).slice(0, -1), dialog(1).slice(5), dialog(1).slice(7), [...dialog(1), 'new prompt'],
+      ['> 2. old', ...dialog(1)], ['> malformed', ...dialog(1)],
+      ...['', '  ', 'Type something.', 'Chat about this'].map((label) => dialog(1).map((r) => r.replace('JWT', label))),
+      dialog(1).map((r) => r.replace('1. JWT', '0. JWT')),
+      dialog(1).map((r) => r.replace('2. Session', '1. Session')),
+    ]) expect(check(rows)).toBeUndefined()
+  })
+
+  it('never truncates the selected row to fit the remote screen limit', () => {
+    const rows = dialog(1)
+    rows[6] += 'x'.repeat(16000 - rows.join('\n').length)
+    expect(check(rows)).toBe(rows.join('\n'))
+    rows[6] += 'x'
+    expect(check(rows)).toBeUndefined()
   })
 })
