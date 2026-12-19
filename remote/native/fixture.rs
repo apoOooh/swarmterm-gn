@@ -30,10 +30,27 @@ fn main() {
     };
     assert!(id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'));
     if name == "pwsh" || name == "powershell" {
-        // Never interpret the startup line. Only allow the fixed resume target.
+        // Never interpret the startup line. Only the fixed resume target
+        // below may launch another fixture process.
         println!("PS> ");
         let mut line = String::new();
         io::stdin().read_line(&mut line).unwrap();
+        // A fresh pane is a passive terminal with a one-use marker. It
+        // cannot start an agent, handle prompts or select its own output.
+        let fresh = "remote-fresh-fixture.txt";
+        if agent == "codex" && std::path::Path::new(fresh).try_exists().unwrap() {
+            assert!(line.contains("codex") && !line.contains("resume"));
+            let marker = match std::fs::read_to_string(fresh).unwrap().as_str() {
+                "workspace" => "Offline workspace ready",
+                "split" => "Offline split ready",
+                _ => return,
+            };
+            std::fs::remove_file(fresh).unwrap();
+            println!("{marker}");
+            io::stdout().flush().unwrap();
+            io::copy(&mut io::stdin().lock(), &mut io::sink()).unwrap();
+            return;
+        }
         let resume = if agent == "claude" {
             "--resume"
         } else {

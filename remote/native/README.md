@@ -40,6 +40,12 @@ fixture is ready without changing the active desktop workspace. The offline agen
 acknowledges the expected prompt framing on its own screen. It records a
 failure if further input arrives through reconnect and revocation.
 
+The phone also creates a background workspace in the original folder, adds
+a second pane and closes each in turn. One-use markers let the synthetic
+shell identify these two PTYs without launching an agent. The harness checks
+the second pane's live output and monitors the original desktop focus and
+terminal identities throughout.
+
 A separate Claude Code workspace uses its own synthetic CLI, session ID and
 local transcript. The phone checks the Unicode user and assistant messages,
 then sends a different prompt to the idle Claude pane. Per-session verdicts

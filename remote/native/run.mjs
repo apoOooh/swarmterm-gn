@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { run, until } from './environment.mjs'
 import { checkCatalog } from './catalog.mjs'
+import { checkControls } from './controls.mjs'
 import { checkClaude } from './claude.mjs'
 import { localRelay } from './relay.mjs'
 
@@ -182,6 +183,7 @@ async function exercise({ page, mobile, cwd, id, bin, catalog, claude }) {
     await verifySavedPair(page, mobile, relay)
     await openFixture(page, bin, { cwd, id, agentId: 'codex', name: 'Offline native' })
     const original = await checkCatalog({ page, mobile, catalog, step, until })
+    await checkControls({ page, mobile, cwd, original, step, until })
     step('list original idle pane')
     await original.locator('button.row:has([data-state="idle"])').filter({ hasText: 'codex' }).click()
     step('read real rollout')
@@ -258,7 +260,7 @@ try {
   await run(process.argv[2], hosted, step, exercise)
   console.log('native remote passed')
 } catch (error) {
-  const line = error?.stack?.match(/\/native\/((?:environment|run|relay|catalog|claude)\.mjs:\d+:\d+)/)?.[1] ?? ''
+  const line = error?.stack?.match(/\/native\/((?:environment|run|relay|catalog|claude|controls)\.mjs:\d+:\d+)/)?.[1] ?? ''
   const kind = ['Error', 'TypeError', 'AssertionError', 'TimeoutError'].find((name) => name === error?.name)
   console.error('native remote failed during ' + stage, kind ?? 'failure', line)
   process.exitCode = 1
