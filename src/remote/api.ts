@@ -5,7 +5,7 @@ import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 import { collectLeaves, findLeaf, type LeafNode } from '@/lib/layout-tree'
 import { savedLeaves } from '@/lib/saved-workspace-restore'
 import { readAgentThread } from '@/tauri/sessions'
-import { remoteThreadUpdate } from '@/tauri/remote'
+import { remoteRecentSessions, remoteRecentThread, remoteThreadUpdate } from '@/tauri/remote'
 import {
   getTerminalSpawnId,
   getTerminalDraftInfo,
@@ -120,10 +120,143 @@ function inventory(): Workspace[] {
   ]
 }
 
+type Profile = { agentId: string; accountId?: string }
+type RecentTarget = Profile & { sessionId: string }
+type RecentScope = {
+  workspaceId: string
+  cwd: string
+  membership: string
+  expires: number
+  reads: number
+  handles: Map<string, RecentTarget>
+  excluded: Set<string>
+}
+
+// There is only one authenticated peer. Drop its entire catalog on peer
+// replacement, including any scan still waiting for a native response.
+let catalog: RecentScope | undefined
+let nextScan = 0
+export function clearRecent() {
+  catalog = undefined
+}
+function recentSource(workspaces: ReturnType<typeof app>['workspaces'], workspaceId: string) {
+  const w = workspaces.find((item) => item.id === workspaceId)
+  if (!w?.cwd) return
+  const profiles = new Map<string, Profile>()
+  for (const p of collectLeaves(w.layout)) {
+    if (!p.agentId || !supported(p.agentId)) continue
+    const profile = { agentId: p.agentId, accountId: p.accountId }
+    profiles.set(JSON.stringify(profile), profile)
+  }
+  return { cwd: w.cwd, profiles, membership: JSON.stringify([...profiles.keys()].sort()) }
+}
+
+function refreshRecent(scope: RecentScope, workspaces: ReturnType<typeof app>['workspaces']) {
+  const source = recentSource(workspaces, scope.workspaceId)
+  if (Date.now() >= scope.expires || source?.cwd !== scope.cwd || source.membership !== scope.membership) {
+    clearRecent()
+    return
+  }
+  // An open then close between IPC calls must not make an old handle valid again.
+  for (const w of workspaces) {
+    for (const p of collectLeaves(w.layout)) {
+      if (p.sessionId) scope.excluded.add(p.sessionId)
+      if (p.resumeSessionId) scope.excluded.add(p.resumeSessionId)
+    }
+  }
+  for (const [id, target] of scope.handles) {
+    if (scope.excluded.has(target.sessionId)) scope.handles.delete(id)
+  }
+}
+useAppStore.subscribe((next, prev) => {
+  if (catalog && next.workspaces !== prev.workspaces) refreshRecent(catalog, next.workspaces)
+})
+
+function checkRecent(scope: RecentScope, active: () => boolean) {
+  if (!active() || catalog !== scope) fail()
+  refreshRecent(scope, app().workspaces)
+  if (catalog !== scope) fail()
+}
+
+async function listRecent(id: string, workspaceId: string, active: () => boolean): Promise<Response> {
+  const source = recentSource(app().workspaces, workspaceId) ?? fail()
+  const now = Date.now()
+  if (now < nextScan) fail()
+  nextScan = now + 3000
+  const scope: RecentScope = {
+    workspaceId,
+    cwd: source.cwd,
+    membership: source.membership,
+    expires: now + 120000,
+    reads: 0,
+    handles: new Map(),
+    excluded: new Set(),
+  }
+  catalog = scope
+  checkRecent(scope, active)
+  const rows = []
+  for (const profile of [...source.profiles.values()].slice(0, 4)) {
+    const sessions = await remoteRecentSessions(scope.cwd, profile.agentId, profile.accountId)
+    checkRecent(scope, active)
+    for (const session of sessions.slice(0, 40)) rows.push({ ...session, profile })
+  }
+  const recent: NonNullable<Response['recent']> = []
+  const seen = new Set<string>()
+  for (const { profile, sessionId, title, updatedAtMs } of rows.sort((a, b) => b.updatedAtMs - a.updatedAtMs)) {
+    if (!sessionId || scope.excluded.has(sessionId) || seen.has(sessionId)) continue
+    seen.add(sessionId)
+    const handle = random()
+    scope.handles.set(handle, { ...profile, sessionId })
+    const privateTitle = [scope.cwd, profile.accountId, sessionId].some((value) => value && title.includes(value))
+    const name = privateTitle ? profile.agentId : title.trim().slice(0, 160) || profile.agentId
+    recent.push({ id: handle, name, agent: profile.agentId, updatedAtMs })
+    if (recent.length === 40) break
+  }
+  return { id, recent }
+}
+
+async function executeRecent(q: Request, active: () => boolean): Promise<Response> {
+  const { id, recentId, workspaceId, op } = q
+  const scope = catalog ?? fail()
+  if (!recentId || scope.workspaceId !== workspaceId || (op !== 'thread.get' && op !== 'session.resume')) fail()
+  checkRecent(scope, active)
+  const target = scope.handles.get(recentId) ?? fail()
+  if (++scope.reads > 60) fail()
+  const { agentId, accountId, sessionId } = target
+  try {
+    const thread = await remoteRecentThread(scope.cwd, agentId, sessionId, accountId)
+    checkRecent(scope, active)
+    if (!thread.found || !scope.handles.has(recentId)) fail()
+    if (op === 'thread.get') {
+      const page = await paginate(thread, q.before)
+      checkRecent(scope, active)
+      if (!scope.handles.has(recentId)) fail()
+      return { id, page }
+    }
+    if (app().workspaces.length >= 32) fail()
+    scope.handles.delete(recentId)
+    app().createWorkspace({
+      background: true,
+      cwd: scope.cwd,
+      terminalCount: 0,
+      agentIds: [],
+      resumePanes: [{ ...target, cwd: scope.cwd }],
+    })
+    return { id }
+  } catch {
+    scope.handles.delete(recentId)
+    fail()
+  }
+}
+
 export type Cursor = { version?: string }
 export async function execute(q: Request, active: () => boolean, cursor?: Cursor): Promise<Response> {
   const { id, op, workspaceId, paneId, generation, text } = q
   if (!active() || typeof id !== 'string' || id.length > 80) fail()
+  if (q.recentId !== undefined || (op === 'session.list' && workspaceId !== undefined)) {
+    if (cursor || !workspaceId || q.paneId !== undefined) fail()
+    return q.recentId !== undefined ? executeRecent(q, active) : listRecent(id, workspaceId, active)
+  }
   async function thread(agentId: string, sessionId: string, accountId?: string): Promise<Response> {
     try {
       if (!cursor)

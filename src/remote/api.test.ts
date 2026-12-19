@@ -1,4 +1,4 @@
-import { test, expect, vi, beforeEach } from 'vitest'
+import { test, expect, vi, beforeEach, afterEach } from 'vitest'
 import { useAppStore } from '@/store/app-store'
 
 type WorkspaceListener = Parameters<typeof useAppStore.subscribe>[0]
@@ -18,6 +18,9 @@ const mock = vi.hoisted(() => ({
   // The subscription outlives Vitest's per-test mock call history.
   listeners: new Set<WorkspaceListener>(),
   read: vi.fn(),
+  listRecent: vi.fn(),
+  readRecent: vi.fn(),
+  create: vi.fn(),
 }))
 vi.mock('@/store/app-store', () => ({
   useAppStore: {
@@ -26,6 +29,7 @@ vi.mock('@/store/app-store', () => ({
       return () => mock.listeners.delete(listener)
     },
     getState: () => ({
+      createWorkspace: mock.create,
       workspaces: [
         {
           id: 'one',
@@ -62,7 +66,11 @@ vi.mock('@/store/saved-workspaces-store', () => {
   const state = { entries: [{ id: 'saved', updatedAt: 1, layout }], open: mock.open }
   return { useSavedWorkspacesStore: { getState: () => state } }
 })
-vi.mock('@/tauri/remote', () => ({ remoteThreadUpdate: mock.read }))
+vi.mock('@/tauri/remote', () => ({
+  remoteThreadUpdate: mock.read,
+  remoteRecentSessions: mock.listRecent,
+  remoteRecentThread: mock.readRecent,
+}))
 vi.mock('@/tauri/sessions', () => ({ readAgentThread: mock.read }))
 import { useTerminalTypingStore as typing } from '@/store/terminal-typing-store'
 vi.mock('@/lib/terminal-registry', () => ({
@@ -78,7 +86,7 @@ vi.mock('@/tauri/terminal', () => ({
   isTerminalAgentAlive: mock.aliveCheck,
   writeTerminalChecked: mock.write,
 }))
-import { execute } from './api'
+import { clearRecent, execute } from './api'
 const request = {
   id: 'a',
   op: 'prompt.send' as const,
@@ -284,4 +292,99 @@ test('a stale action cannot confirm a different highlight even with updated scre
   await expect(execute(q, () => true)).rejects.toThrow()
   expect(mock.write).not.toHaveBeenCalled()
   expect((await currentPane()).action).not.toBe(action)
+})
+
+const list = { id: 'list', op: 'session.list' as const, workspaceId: 'one' }
+const recent = { sessionId: 'hidden-id', title: 'Planning', updatedAtMs: 99 }
+const thread = { found: true, truncated: false, messages: [] }
+let clock = 1000000
+afterEach(() => {
+  clearRecent()
+  vi.restoreAllMocks()
+})
+async function listOne() {
+  clock += 300000
+  vi.spyOn(Date, 'now').mockImplementation(() => clock)
+  mock.listRecent.mockResolvedValue([recent])
+  mock.readRecent.mockResolvedValue(thread)
+  const data = await execute(list, () => true)
+  return { ...list, op: 'thread.get' as const, recentId: data.recent![0].id }
+}
+test('only explicit scoped lists scan, hide open sessions and private fields, and throttle refreshes', async () => {
+  clock += 300000
+  vi.spyOn(Date, 'now').mockImplementation(() => clock)
+  mock.session = 'already-open'
+  await execute({ id: 'all', op: 'session.list' }, () => true)
+  await currentPane()
+  await expect(execute(list, () => true, {})).rejects.toThrow()
+  expect(mock.listRecent).not.toHaveBeenCalled()
+  mock.listRecent.mockResolvedValue([recent, { ...recent, sessionId: mock.session }])
+  const data = await execute(list, () => true)
+  expect(data.recent).toEqual([{ id: expect.any(String), agent: 'codex', name: 'Planning', updatedAtMs: 99 }])
+  expect(JSON.stringify(data)).not.toMatch(/hidden-id|private|already-open/)
+  await expect(execute(list, () => true)).rejects.toThrow()
+  expect(mock.listRecent).toHaveBeenCalledTimes(1)
+  expect(mock.listRecent).toHaveBeenCalledWith('private path', 'codex', 'private')
+})
+test('preview and resume revalidate the exact desktop profile, consuming the handle on resume', async () => {
+  const q = await listOne()
+  expect((await execute(q, () => true)).page?.found).toBe(true)
+  await execute({ ...q, op: 'session.resume' }, () => true)
+  expect(mock.readRecent).toHaveBeenCalledTimes(2)
+  expect(mock.readRecent).toHaveBeenCalledWith('private path', 'codex', 'hidden-id', 'private')
+  expect(mock.create).toHaveBeenCalledWith({
+    cwd: 'private path', background: true, terminalCount: 0, agentIds: [],
+    resumePanes: [{ cwd: 'private path', sessionId: 'hidden-id', agentId: 'codex', accountId: 'private' }],
+  })
+  await expect(execute(q, () => true)).rejects.toThrow()
+})
+test.each(['disconnect', 'membership', 'opened', 'missing', 'expired'])('rejects stale recent resume: %s', async (reason) => {
+  const q = await listOne()
+  mock.readRecent.mockImplementationOnce(async () => {
+    const before = useAppStore.getState()
+    if (reason === 'disconnect') clearRecent()
+    if (reason === 'membership') mock.account = 'other'
+    if (reason === 'opened') mock.session = recent.sessionId
+    if (reason === 'expired') clock += 300000
+    for (const listener of mock.listeners) listener(useAppStore.getState(), before)
+    mock.account = 'private'
+    mock.session = ''
+    return { ...thread, found: reason !== 'missing' }
+  })
+  await expect(execute({ ...q, op: 'session.resume' }, () => true)).rejects.toThrow()
+  expect(mock.create).not.toHaveBeenCalled()
+  await expect(execute(q, () => true)).rejects.toThrow()
+})
+test('watch, wrong workspace and forged IDs cannot request a recent transcript', async () => {
+  const q = await listOne()
+  await expect(execute(q, () => true, {})).rejects.toThrow()
+  await expect(execute({ ...q, workspaceId: 'saved' }, () => true)).rejects.toThrow()
+  await expect(execute({ ...q, recentId: 'hidden-id' }, () => true)).rejects.toThrow()
+  expect(mock.readRecent).not.toHaveBeenCalled()
+})
+
+test('a profile swap during a scan cannot publish its results', async () => {
+  clock += 300000
+  vi.spyOn(Date, 'now').mockImplementation(() => clock)
+  mock.listRecent.mockImplementationOnce(async () => {
+    mock.account = 'other'
+    return [recent]
+  })
+  await expect(execute(list, () => true)).rejects.toThrow()
+})
+
+test('recent list bounds results, redacts session identifiers in titles, and ignores unsupported panes', async () => {
+  clock += 300000
+  vi.spyOn(Date, 'now').mockImplementation(() => clock)
+  mock.agent = 'terminal'
+  expect((await execute(list, () => true)).recent).toEqual([])
+  expect(mock.listRecent).not.toHaveBeenCalled()
+  clock += 300000
+  mock.agent = 'codex'
+  mock.listRecent.mockResolvedValue(Array.from({ length: 50 }, (_, i) => ({
+    ...recent, sessionId: 'private-id-' + i, title: 'private-id-' + i,
+  })))
+  const data = await execute(list, () => true)
+  expect(data.recent).toHaveLength(40)
+  expect(JSON.stringify(data)).not.toContain('private-id-')
 })
