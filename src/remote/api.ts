@@ -8,6 +8,7 @@ import { readAgentThread } from '@/tauri/sessions'
 import { remoteThreadUpdate } from '@/tauri/remote'
 import {
   getTerminalSpawnId,
+  getTerminalStatus,
   getTerminalDraftInfo,
   getTerminalAgentId,
   paneHasPromptDraft,
@@ -35,11 +36,13 @@ import { detachedConflicts } from './detached'
 import { clearRecent, executeRecent, listRecent } from './recent'
 import { clearLaunch, inspectLaunch, launchOptions, resolveLaunch, sameLaunch } from './launch'
 import { random } from './channel'
+import { createMediaIndex } from './media-index'
 
 /** Revoke every selection issued only to the departing controller. */
 export function clearPeerCatalogs() {
   clearRecent()
   clearLaunch()
+  media.reset()
 }
 
 const app = useAppStore.getState
@@ -109,6 +112,20 @@ function target(workspace: string, pane: LeafNode) {
   return { generation: entry.generation, question, action: entry.action?.token }
 }
 
+// Capture the generation when a path enters the strip, even if opening it
+// finishes after a session change or before the first phone connects.
+const media = createMediaIndex((tid) => {
+  for (const w of app().workspaces) {
+    const pane = collectLeaves(w.layout).find(p => p.terminalId === tid)
+    if (!pane) continue
+    if (supported(pane.agentId) && getTerminalAgentId(tid) === pane.agentId &&
+        getTerminalSpawnId(tid) && getTerminalStatus(tid).kind === 'running')
+      return target(w.id, pane).generation
+    break
+  }
+  return undefined
+})
+
 function inventory(): Workspace[] {
   const open = app().workspaces
   return [
@@ -121,6 +138,7 @@ function inventory(): Workspace[] {
         saved: false,
         panes: collectLeaves(w.layout).map((p) => {
           const number = numbers.get(p.id) ?? null
+          const current = target(w.id, p)
           return {
             id: p.id,
             number,
@@ -128,7 +146,8 @@ function inventory(): Workspace[] {
             agent: p.agentId || 'terminal',
             status: status(p.terminalId),
             history: !!(p.sessionId || p.resumeSessionId) && supported(p.agentId),
-            ...target(w.id, p),
+            ...current,
+            media: getTerminalStatus(p.terminalId).kind === 'running' ? media.list(current.generation) : undefined,
           }
         }),
       }
@@ -212,6 +231,18 @@ export type Cursor = { version?: string }
 export async function execute(q: Request, active: () => boolean, cursor?: Cursor): Promise<Response> {
   const { id, op, workspaceId, paneId, generation, text } = q
   if (!active() || typeof id !== 'string' || id.length > 80) fail()
+  if (op === 'media.read') {
+    if (cursor) fail()
+    return media.read(q, () => {
+      if (!active()) fail()
+      const w = app().workspaces.find(row => row.id === workspaceId)
+      const pane = w && findLeaf(w.layout, paneId ?? '')
+      if (!w || !pane || target(w.id, pane).generation !== generation ||
+          getTerminalStatus(pane.terminalId).kind !== 'running') fail()
+      return pane.terminalId
+    })
+  }
+  if (q.mediaId !== undefined || q.offset !== undefined || q.version !== undefined) fail()
   if (op === 'workspace.create' || op === 'pane.create' || op === 'session.create') {
     if (cursor) fail()
     return createSession(q, active)

@@ -1,4 +1,7 @@
 import { test, expect, vi, beforeEach, afterEach } from 'vitest'
+import { useMediaStore } from '@/store/media-store'
+import { readRemoteMediaChunk } from '@/tauri/files'
+import { MEDIA_CHUNK_BYTES } from './protocol'
 import { useAppStore, type Workspace } from '@/store/app-store'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { useAgentAvailabilityStore } from '@/store/agent-availability-store'
@@ -110,6 +113,7 @@ import { useTerminalTypingStore as typing } from '@/store/terminal-typing-store'
 vi.mock('@/lib/terminal-registry', () => ({
   resetTerminalInputSegment: mock.reset,
   getTerminalSpawnId: () => mock.generation,
+  getTerminalStatus: () => ({ kind: mock.alive ? 'running' : 'exited' }),
   getTerminalAgentId: () => mock.agent,
   remoteQuestion: () => mock.question,
   readScreenText: mock.screen,
@@ -982,3 +986,114 @@ test('detached agent scope is rechecked on resume and does not hide unrelated fo
   await expect(execute({ ...q, op: 'session.resume' }, () => true)).rejects.toThrow()
   expect(mock.create).not.toHaveBeenCalled()
 })
+
+vi.mock('@/tauri/files', async importOriginal => ({
+  ...await importOriginal<typeof import('@/tauri/files')>(),
+  readRemoteMediaChunk: vi.fn(),
+}))
+
+const shot = {
+  path: 'C:/private/frame.png', kind: 'image' as const, source: 'secret',
+  shownAt: 123, terminalId: 'secret', opened: true, version: '42:196609',
+}
+const firstChunk = {
+  mime: 'image/png', size: 196609, version: shot.version + ':' + 'a'.repeat(64),
+  data: 'A'.repeat(262144),
+}
+async function mediaRequest() {
+  useMediaStore.setState({ items: [shot] })
+  const { generation, media } = await currentPane()
+  return {
+    id: 'preview', op: 'media.read' as const, workspaceId: 'one', paneId: 'pane',
+    generation, mediaId: media![0].id, offset: 0,
+  }
+}
+afterEach(() => {
+  useMediaStore.setState({ items: [] })
+  vi.mocked(readRemoteMediaChunk).mockReset()
+})
+
+test('media lists only opened, bounded pane items and never exposes gallery paths or source', async () => {
+  useMediaStore.setState({ items: [
+    { ...shot, terminalId: '' },
+    { ...shot, label: 'marked' },
+    { ...shot, path: 'C:/swarmterm-clipboard/10/a.png' },
+    { ...shot, path: 'C:/swarmterm-marked/20/a.png' },
+    { ...shot, path: 'C:/private/a.svg' },
+    { ...shot, version: '42:16777217' },
+    ...Array.from({ length: 14 }, (_, i) => ({ ...shot, path: 'C:/private/frame' + i + '.png' })),
+  ] })
+  const { media } = await currentPane()
+  expect(media).toHaveLength(12)
+  expect(media![0]).toEqual({ name: 'frame0.png', shownAt: 123, kind: 'image', bytes: 196609, id: expect.any(String) })
+  expect(JSON.stringify(media)).not.toMatch(/secret|private|run1/)
+})
+
+test('media registration cannot transfer an older detection into a new session', async () => {
+  useMediaStore.setState({ items: [{ ...shot, opened: false }] })
+  expect((await currentPane()).media).toBeUndefined()
+  mock.session = 'new'
+  useMediaStore.setState({ items: [shot] })
+  expect((await currentPane()).media).toBeUndefined()
+  useMediaStore.setState({ items: [{ ...shot, version: '43:50' }] })
+  expect((await currentPane()).media?.[0].bytes).toBe(50)
+})
+
+test('media pins the first read to the gallery stamp and continuations to its full version', async () => {
+  const q = await mediaRequest()
+  const next = { ...q, offset: MEDIA_CHUNK_BYTES, version: firstChunk.version }
+  await expect(execute(next, () => true)).rejects.toThrow()
+  const read = vi.mocked(readRemoteMediaChunk)
+  read.mockResolvedValueOnce(firstChunk).mockResolvedValueOnce({ ...firstChunk, data: 'AA==' })
+  expect((await execute(q, () => true)).chunk).toEqual(firstChunk)
+  expect((await execute(next, () => true)).chunk?.data).toBe('AA==')
+  expect(read.mock.calls).toEqual([[shot.path, 0, shot.version], [shot.path, MEDIA_CHUNK_BYTES, next.version]])
+})
+
+test('media rejects path injection, malformed offsets, wrong targets and expired handles before IPC', async () => {
+  const q = await mediaRequest()
+  for (const patch of [
+    { path: shot.path }, { text: 'file' }, { mediaId: shot.path }, { offset: 1 }, { offset: -1 },
+    { offset: MEDIA_CHUNK_BYTES }, { version: firstChunk.version }, { generation: 'other' },
+    { workspaceId: 'another' }, { paneId: 'another' },
+  ]) await expect(execute({ ...q, ...patch }, () => true)).rejects.toThrow()
+  clearPeerCatalogs()
+  const fresh = (await currentPane()).media![0].id
+  expect(fresh).not.toBe(q.mediaId)
+  await expect(execute(q, () => true)).rejects.toThrow()
+  mock.generation = 'run2'
+  await expect(execute({ ...q, mediaId: fresh }, () => true)).rejects.toThrow()
+  expect((await currentPane()).media).toBeUndefined()
+  expect(readRemoteMediaChunk).not.toHaveBeenCalled()
+})
+
+test('media cannot be replayed against a second live pane with its own valid generation', async () => {
+  mock.mixed = true
+  useMediaStore.setState({ items: [{ ...shot, terminalId: 'alpha' }] })
+  const data = await execute({ id: 'list', op: 'workspace.list' }, () => true)
+  const [a, b] = data.workspaces![0].panes
+  expect(b.media).toBeUndefined()
+  await expect(execute({
+    id: 'read', op: 'media.read', workspaceId: 'one', paneId: b.id,
+    generation: b.generation, mediaId: a.media![0].id, offset: 0,
+  }, () => true)).rejects.toThrow()
+  expect(readRemoteMediaChunk).not.toHaveBeenCalled()
+})
+
+test.each(['revoked', 'evicted', 'overwritten', 'inactive', 'session', 'dead'])(
+  'media discards in-flight bytes when %s', async reason => {
+    const q = await mediaRequest()
+    let active = true
+    vi.mocked(readRemoteMediaChunk).mockImplementationOnce(async () => {
+      if (reason === 'revoked') clearPeerCatalogs()
+      if (reason === 'evicted') useMediaStore.setState({ items: [] })
+      if (reason === 'overwritten') useMediaStore.setState({ items: [{ ...shot, version: '43:15' }] })
+      if (reason === 'inactive') active = false
+      if (reason === 'session') mock.session = 'different'
+      if (reason === 'dead') mock.alive = false
+      return firstChunk
+    })
+    await expect(execute(q, () => active)).rejects.toThrow('Unavailable')
+    expect(readRemoteMediaChunk).toHaveBeenCalledOnce()
+  },
+)
