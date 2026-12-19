@@ -1,0 +1,23 @@
+[package]
+name = "remote-native-fixture"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "fixture"
+path = "fixture.rs"
+
+[[bin]]
+name = "supervisor"
+path = "supervisor.rs"
+
+[dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+] }
+
+[workspace]

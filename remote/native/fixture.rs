@@ -54,7 +54,7 @@ fn main() {
             break;
         }
     }
-    if input.ends_with(b"\x1b[200~offline ping\x1b[201~\r") {
+    if input.as_slice() == b"\x1b[200~offline ping\x1b[201~\r" {
         println!("Native fixture acknowledged");
     } else {
         println!("Unexpected prompt framing");

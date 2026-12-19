@@ -77,8 +77,11 @@ async function environment(home) {
 async function fixture(home) {
   const bin = join(home, 'bin')
   const target = join(bin, 'codex.exe')
-  execFileSync('rustc', ['--edition=2021', join(root, 'remote/native/fixture.rs'), '-o', target],
+  for (const file of ['Cargo.toml', 'fixture.rs', 'supervisor.rs'])
+    await copyFile(join(root, 'remote/native', file), join(home, file))
+  execFileSync('cargo', ['build', '--offline', '--target-dir', join(home, 'target')],
     { cwd: home, windowsHide: true })
+  await copyFile(join(home, 'target/debug/fixture.exe'), target)
   // SwarmTerm appends the registry PATH. Mask every probed CLI before it.
   for (const name of ['pwsh', 'powershell', 'claude', 'qwen', 'opencode', 'copilot', 'amp',
     'gemini', 'cursor-agent', 'agy', 'omp', 'git'])
@@ -105,7 +108,7 @@ export async function run(exe, hosted, step, exercise) {
   assert.equal(process.platform, 'win32')
   assert.match(exe, /[\\/]debug[\\/]swarmterm\.exe$/i)
   const home = await mkdtemp(join(root, 'node_modules/.remote-native-'))
-  let vite, child, phone
+  let vite, child, phone, stopped
   const created = [home]
   const system = join(process.env.SystemRoot, 'System32')
   try {
@@ -141,7 +144,10 @@ export async function run(exe, hosted, step, exercise) {
     }
 
     step('hidden WebView2 launch and private CDP')
-    child = spawn(app, [], { env, cwd: home, stdio: 'ignore', windowsHide: true })
+    child = spawn(join(home, 'target/debug/supervisor.exe'), [], {
+      env, cwd: home, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true,
+    })
+    stopped = new Promise((done) => child.once('close', (code) => done(code === 0)))
     await new Promise((ok, fail) => child.once('spawn', ok).once('error', fail))
     const page = await attach(child, env.WEBVIEW2_USER_DATA_FOLDER)
     const mobile = await phone.newPage({
@@ -151,26 +157,15 @@ export async function run(exe, hosted, step, exercise) {
     mobile.setDefaultTimeout(20000)
     await exercise({ page, mobile, cwd, id, bin: dirname(app) })
   } finally {
-    let failed = false
-    try {
-      if (child?.pid && child.exitCode === null && child.signalCode === null)
-        execFileSync(join(system, 'taskkill.exe'), ['/pid', String(child.pid), '/T', '/F'],
-          { windowsHide: true, stdio: 'ignore' })
-    } catch {
-      child.kill()
-      failed = true
-    }
+    // The supervisor outlives the app and confirms its whole job is empty.
+    // A nonzero exit is inconclusive. Keep every profile and endpoint for recovery.
+    child?.stdin?.end()
     const closed = await Promise.allSettled([phone?.close(), vite?.close()])
-    for (const path of created.reverse()) {
-      try {
-        await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
-      } catch {
-        failed = true
-      }
+    if ((stopped && !(await stopped)) || closed.some((r) => r.status === 'rejected')) {
+      console.error('native remote shutdown unverified, retained test directories', created)
+      throw Error('unverified process cleanup')
     }
-    if (failed || closed.some((r) => r.status === 'rejected')) {
-      console.error('native remote cleanup incomplete')
-      process.exitCode = 1
-    }
+    for (const path of created.reverse())
+      await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
   }
 }

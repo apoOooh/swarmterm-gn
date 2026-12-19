@@ -15,7 +15,11 @@ node remote/native/run.mjs src-tauri/target/debug/swarmterm.exe --host
 Pass the corresponding debug path when using CARGO_TARGET_DIR. The second run
 requires swarmterm-host.exe beside swarmterm.exe. Run sequentially. The harness
 owns port 16429, starts Vite, compiles its offline fixture, and launches the
-hidden debug app. It requires fresh remotenative app directories in the Windows
+hidden debug app. The fixture builds offline using the same cached windows-sys
+0.59 dependency as the Windows host. Its supervisor contains the app, host and
+panes in a Windows job and verifies that the job is empty before deleting any
+test directories. An unverified shutdown fails the test and leaves recovery
+paths in the log. It requires fresh remotenative app directories in the Windows
 Local and Roaming known folders. A leftover directory after an interrupted run
 causes a refusal. Inspect the stale test instance before retrying. Keep
 Playwright debug logging and traces off because they can expose pairing values.
