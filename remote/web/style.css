@@ -257,3 +257,12 @@ footer button {
     height: 48px;
   }
 }
+.previous {
+  max-height: 28dvh;
+  overflow: auto;
+  padding-inline: 12px;
+  background: #172128;
+}
+.previous summary {
+  color: #ffcb86;
+}

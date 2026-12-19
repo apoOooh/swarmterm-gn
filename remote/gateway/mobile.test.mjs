@@ -45,6 +45,27 @@ test(
     const writes = []
     let browserSocket, holdInventory, rejectPair = false
     let generation = 'g2'
+    const created = []
+    const inventory = () => ({
+      id: 'inventory',
+      workspaces: [
+        {
+          id: 'w',
+          name: 'SwarmTerm GN ' + 'workspace'.repeat(8),
+          panes: [
+            { id: 'other', name: 'Other pane', agent: 'codex', status: 'idle', generation, history: generation === 'g4' },
+            {
+              id: 'p',
+              name: 'Remote access',
+              agent: 'codex',
+              status: 'idle',
+              generation: 'g1',
+              history: true,
+            },
+          ],
+        },
+      ],
+    })
     let earlier
     pc.on('message', (raw) => {
       queue = queue.then(async () => {
@@ -71,26 +92,7 @@ test(
         }
         if (q.op === 'watch') {
           if (q.paneId === 'other') await holdInventory
-          await send({
-            id: 'inventory',
-            workspaces: [
-              {
-                id: 'w',
-                name: 'SwarmTerm GN ' + 'workspace'.repeat(8),
-                panes: [
-                  { id: 'other', name: 'Other pane', agent: 'codex', status: 'idle', generation },
-                  {
-                    id: 'p',
-                    name: 'Remote access',
-                    agent: 'codex',
-                    status: 'idle',
-                    generation: 'g1',
-                    history: true,
-                  },
-                ],
-              },
-            ],
-          })
+          await send(inventory())
           if (q.paneId) {
             assert.equal(q.generation, q.paneId === 'other' ? generation : 'g1')
             await send({
@@ -126,9 +128,17 @@ test(
           }
           earlier = q
           return
+        } else if (q.op === 'session.create') {
+          created.push(q)
+          return send({ id: q.id, note: 'Created session' })
         } else if (q.op === 'prompt.send') {
           writes.push(q)
           if (writes.length === 2) return browserSocket.close()
+          if (writes.length === 3) {
+            generation = 'g4'
+            await send(inventory())
+            return
+          }
         }
         await send({ id: q.id })
       })
@@ -227,6 +237,7 @@ test(
     await page.getByText('Sign in again', { exact: true }).click()
     const auth = await popup
     await auth.getByText(/Return to your original tab/).waitFor({ timeout: 15000 })
+    assert.equal(await auth.evaluate(() => sessionStorage.getItem('reauth')), null)
     await auth.close()
     await page.getByText('All tests passed.').waitFor({ timeout: 10000 })
     assert.equal(await page.locator('textarea').inputValue(), 'Unconfirmed')
@@ -238,6 +249,18 @@ test(
     await page.getByText('No matching sessions.').waitFor()
     await page.getByText('Clear search').click()
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
+    await page.getByText('Workspace actions').click()
+    await page.getByText('New session', { exact: true }).click()
+    await page.getByRole('button', { name: 'Codex', exact: true }).click()
+    await page.getByText('Created session').waitFor()
+    assert.equal(created[0].generation, 'g2')
+    assert.equal(created[0].paneId, 'other')
+    await page.getByText('New session', { exact: true }).click()
+    await page.getByText('Choose an agent').waitFor()
+    generation = 'changed'
+    pc.send(await link.seal(inventory()))
+    await page.getByText('Choose an agent').waitFor({ state: 'hidden' })
+    assert.equal(created.length, 1)
     let release
     holdInventory = new Promise((resolve) => { release = resolve })
     await page.getByText('Other pane').click()
@@ -249,7 +272,19 @@ test(
     browserSocket.close()
     await page.getByText(/Connecting to PC/).waitFor()
     await page.getByText('Cannot read conversation').waitFor({ timeout: 10000 })
-    assert.equal(await page.locator('textarea').inputValue(), '')
+    const composer = page.getByLabel('Message codex')
+    assert.equal(await composer.inputValue(), '')
+    await page.getByText('Previous draft').click()
+    assert.equal(await page.getByLabel('Previous message').inputValue(), 'New pane draft')
+    await page.getByText('Discard previous message').click()
+    await composer.fill('First message')
+    await page.getByText('Send', { exact: true }).click()
+    await page.getByText('Delivery unconfirmed').click()
+    assert.equal(await page.getByLabel('Previous message').inputValue(), 'First message')
+    assert.equal(await composer.inputValue(), '')
+    pc.send(await link.seal({ id: writes[2].id }))
+    await page.getByText('Sent to previous session').waitFor()
+    assert.equal(await composer.inputValue(), '')
     await page.goto('about:blank')
     rejectPair = true
     await page.goto(origin + '/#pair=' + id + '.' + random())
@@ -261,7 +296,7 @@ test(
     await page.getByText('Remote access', { exact: true }).click()
     await page.getByText('Live output', { exact: true }).click()
     await page.getByText('12 passed').waitFor()
-    assert.equal(writes.length, 2)
+    assert.equal(writes.length, 3)
     assert.deepEqual(errors, [])
   },
 )

@@ -180,6 +180,9 @@ function findPane(rows: Workspace[], target?: string) {
   return { w, p: w?.panes.find((x) => w.id + '/' + x.id === target) }
 }
 
+type Draft = { text: string; status: 'draft' | 'pending' | 'unknown' | 'sent' }
+const emptyDraft: Draft = { text: '', status: 'draft' }
+
 function Session({ pc, leave }: { pc: string; leave: (message: string) => void }) {
   const ref = useRef<Client | null>(null)
   const [ready, setReady] = useState(false)
@@ -193,18 +196,25 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
     op: 'session.create' | 'workspace.create'
     workspaceId: string
     paneId: string
+    generation?: string
   }>()
   const [page, show] = useState<Page>()
   const [output, display] = useState('')
-  const [draft, type] = useState('')
+  const [messages, updateMessages] = useState<{ active: Draft; previous: Draft[] }>({
+    active: emptyDraft,
+    previous: [],
+  })
+  const draft = messages.active.text
+  function type(text: string) {
+    updateMessages((m) => ({ ...m, active: { text, status: 'draft' } }))
+  }
   const [older, history] = useState<Page>()
   const scroll = useRef<HTMLDivElement>(null)
   const sticky = useRef(true)
   const identity = useRef<string | undefined>(undefined)
-  const [uncertain, setUncertain] = useState(false)
   const { w, p } = findPane(rows, target)
   const [contentError, setContentError] = useState('')
-  const endpoint = { workspaceId: w?.id, paneId: p?.id, generation: p?.generation }
+  const endpoint = { workspaceId: w?.id, paneId: p?.id, generation: p?.generation, action: p?.action }
   const readLive = live || !p?.history
   const current = useRef(target)
   const revision = useRef(0)
@@ -254,6 +264,11 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
           }
           if (r.workspaces) {
             const rows = r.workspaces
+            choose((choice) => {
+              if (choice?.op !== 'session.create') return choice
+              const { p } = findPane(rows, choice.workspaceId + '/' + choice.paneId)
+              return p && p.generation === choice.generation ? choice : undefined
+            })
             const { p } = findPane(rows, current.current)
             if (current.current && (!p || p.generation !== identity.current)) {
               revision.current++
@@ -263,8 +278,9 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
               history(undefined)
               display('')
               setContentError('')
-              type('')
-              setUncertain(false)
+              updateMessages((m) =>
+                m.active.text ? { previous: [m.active, ...m.previous], active: emptyDraft } : m,
+              )
               if (!p) {
                 current.current = undefined
                 pick(undefined)
@@ -328,8 +344,8 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
     if (value !== target) {
       if (draft && !confirm('Discard the unsent draft?')) return
       type('')
-      setUncertain(false)
     }
+    choose(undefined)
     revision.current++
     show(undefined)
     history(undefined)
@@ -347,12 +363,24 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
     const requestedView = revision.current
     lock(true)
     notify('')
+    if (op === 'prompt.send') {
+      updateMessages((m) => ({ ...m, active: { ...m.active, status: 'pending' } }))
+    }
     const r = await ref.current.request({ ...endpoint, op, ...options })
     lock(false)
+    // Only one action can be in flight. Its message may have moved to
+    // previous while the desktop assigned the first session ID.
+    if (op === 'prompt.send') {
+      updateMessages(({ active, previous }) => ({
+        active: active.status !== 'pending' ? active : r.error ? { ...active, status: 'unknown' } : emptyDraft,
+        previous: previous.map((m) =>
+          m.status === 'pending' ? { ...m, status: r.error ? 'unknown' : 'sent' } : m,
+        ),
+      }))
+    }
     if (current.current !== target || identity.current !== endpoint.generation) return
     if (op === 'thread.get' && requestedView !== revision.current) return
     if (r.error) {
-      if (op === 'prompt.send' && current.current === target) setUncertain(true)
       notify(r.error)
       return
     }
@@ -362,10 +390,6 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
       setAway(true)
       return
     }
-    if (op === 'prompt.send') {
-      type('')
-      setUncertain(false)
-    }
     if (r.note) notify(r.note)
     if (
       ['session.resume', 'workspace.restore', 'session.create', 'workspace.create', 'pane.close'].includes(op)
@@ -373,12 +397,21 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
       navigate()
   }
   function newAgent(op: 'session.create' | 'workspace.create', workspaceId: string, paneId: string) {
-    choose({ op, workspaceId, paneId })
+    const { p } = findPane(rows, workspaceId + '/' + paneId)
+    if (op === 'session.create' && !p?.generation) return
+    choose({ op, workspaceId, paneId, generation: p?.generation })
   }
   return (
     <section>
       <header>
-        <button onClick={() => (target ? navigate() : leave(''))}>‹ {target ? 'Sessions' : 'PCs'}</button>
+        <button
+          onClick={() => {
+            if (target) navigate()
+            else if (!messages.previous.length || confirm('Discard previous messages and leave this PC?')) leave('')
+          }}
+        >
+          ‹ {target ? 'Sessions' : 'PCs'}
+        </button>
         <div className="title">
           {w && <small>{w.name}</small>}
           <b>{p?.name ?? 'SwarmTerm'}</b>
@@ -409,7 +442,28 @@ function Session({ pc, leave }: { pc: string; leave: (message: string) => void }
           <button aria-label="Dismiss notice" onClick={() => notify('')}>×</button>
         </div>
       )}
-      {uncertain && <div role="alert">Send unconfirmed. Check the conversation before retrying.</div>}
+      {messages.previous.length > 0 && (
+        <div className="previous">
+          {messages.previous.map((m, i) => (
+            <details key={messages.previous.length - i}>
+              <summary>
+                {m.status === 'draft' ? 'Previous draft' :
+                  m.status === 'sent' ? 'Sent to previous session' : 'Delivery unconfirmed'}
+              </summary>
+              <textarea aria-label="Previous message" readOnly value={m.text} onFocus={(e) => e.target.select()} />
+              <button
+                onClick={() => updateMessages((state) => ({
+                  ...state,
+                  previous: state.previous.filter((item) => item !== m),
+                }))}
+              >
+                Discard previous message
+              </button>
+            </details>
+          ))}
+        </div>
+      )}
+      {messages.active.status === 'unknown' && <div role="alert">Send unconfirmed. Check the conversation before retrying.</div>}
       {!ready || (target && !p) ? (
         <article>
           <h2>Connecting to PC · {pc.slice(0, 8)}</h2>
@@ -638,6 +692,7 @@ if (fragment.has('reauth')) {
   sessionStorage.setItem('reauth', '1')
   signIn()
 } else if (sessionStorage.getItem('reauth') && !fragment.has('pair') && !fragment.has('enroll')) {
+  sessionStorage.removeItem('reauth')
   document.getElementById('root')!.textContent = 'Return to your original tab to reconnect.'
 } else {
   sessionStorage.removeItem('reauth')
