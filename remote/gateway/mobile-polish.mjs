@@ -37,6 +37,36 @@ export function registerPolish(mobile) {
     assert.ok(input.y + input.height + 6 <= footer.y && footer.y + footer.height <= 304)
   }, { snapshot })
 
+  const long = { id: 'long', name: 'workspace'.repeat(8), saved: false, panes: [] }
+  mobile('workspace headers fit wider fonts and wrap long names clear of every action', async ({ page }) => {
+    // Reserve the width of the short name in DejaVu Sans Bold even on hosts with narrower fonts.
+    await button(page, 'SwarmTerm GN').locator('span').first().evaluate((el) => { el.style.minWidth = '8.5em' })
+    for (const width of [320, 328, 365, 375, 390, 412]) {
+      await page.setViewportSize({ width, height: 844 })
+      const layout = await page.locator('.card').evaluateAll((cards) => cards.map((card) => {
+        const toggle = card.querySelector('h2 button')
+        const name = toggle.querySelector('span')
+        const style = getComputedStyle(name)
+        // Firefox reports 19px of visible text in an 18.2px line box, but clientHeight rounds down.
+        const nameHeight = style.overflowY === 'visible'
+          ? Math.ceil(name.getBoundingClientRect().height) : name.clientHeight
+        const targets = [...card.querySelectorAll('.workspace-head button, summary')]
+          .map((el) => el.getBoundingClientRect())
+        return {
+          wraps: name.offsetHeight > parseFloat(style.lineHeight) + 1,
+          fits: [name, toggle].every((el) => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth) &&
+            name.scrollHeight <= nameHeight && toggle.scrollHeight <= toggle.clientHeight,
+          actions: targets.length === 4 && targets.every((box, i) => box.width >= 44 && box.height >= 44 &&
+            box.right <= innerWidth && box.left >= (i ? targets[i - 1].right : 0)),
+        }
+      }))
+      assert.deepEqual(layout, [
+        { wraps: false, fits: true, actions: true },
+        { wraps: true, fits: true, actions: true },
+      ], `Workspace headers at ${width}px`)
+    }
+  }, { snapshot: { ...snapshot, workspaces: [...snapshot.workspaces, long] } })
+
   mobile('actual size pans a single decoded screenshot inside the narrow media dialog', async (f) => {
     const { page } = f
     await page.setViewportSize({ width: 320, height: 640 })
