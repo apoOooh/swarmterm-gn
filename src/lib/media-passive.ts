@@ -12,6 +12,7 @@
  */
 import { detectMediaPaths, MediaOutputBuffer, SeenPaths } from '@/lib/media-detect'
 import { mediaKind } from '@/lib/media-gallery'
+import type { TerminalStatus } from '@/lib/terminal-session'
 import { collectLeaves } from '@/lib/layout-tree'
 import { useAppStore, type Workspace } from '@/store/app-store'
 import { useMediaStore } from '@/store/media-store'
@@ -173,7 +174,13 @@ export function noteHookMedia(terminalId: string, path: string, mtimeMs: number,
   if (useMediaStore.getState().detect(item)) useMediaStore.getState().announce(item, 'agent')
 }
 
-export function discardMediaScan(terminalId: string): void {
+// An ordinary exit can precede the final local scan. Only a fresh spawn
+// invalidates pending output when the pane and conversation stay the same.
+export function noteMediaStatus(terminalId: string, kind: TerminalStatus['kind']): void {
+  if (kind === 'connecting') discardMediaScan(terminalId)
+}
+
+function discardMediaScan(terminalId: string): void {
   const state = states.get(terminalId)
   if (state?.timer) clearTimeout(state.timer)
   states.delete(terminalId)
