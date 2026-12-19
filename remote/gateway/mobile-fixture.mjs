@@ -164,7 +164,8 @@ export async function phone(t, browser, options = {}) {
 
   context = await browser.newContext({
     viewport: { width: 390, height: 844 },
-    isMobile: true,
+    // Firefox supports touch and a narrow viewport but not mobile layout emulation.
+    ...(browser.browserType().name() === 'firefox' ? {} : { isMobile: true }),
     hasTouch: true,
     serviceWorkers: 'block',
   })

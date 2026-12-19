@@ -1,10 +1,14 @@
 import test, { after, before } from 'node:test'
 import assert from 'node:assert/strict'
-import { chromium } from '@playwright/test'
+import { chromium, firefox, webkit } from '@playwright/test'
 import { phone, inventory, history } from './mobile-fixture.mjs'
 
+const engine = process.env.REMOTE_BROWSER ?? 'chromium'
+const browserType = [chromium, firefox, webkit].find((type) => type.name() === engine)
+if (!browserType) throw new Error('REMOTE_BROWSER must be chromium, firefox or webkit')
+
 let browser
-before(async () => { browser = await chromium.launch() })
+before(async () => { browser = await browserType.launch() })
 after(async () => { await browser?.close() })
 
 function mobile(name, run, options) {
@@ -34,7 +38,7 @@ mobile('phone pairs, reads chat, sends to the selected generation, reconnects an
   await chat(page)
   if (process.env.REMOTE_SCREEN) await page.screenshot({ path: process.env.REMOTE_SCREEN })
   await page.getByLabel('Message codex').fill('Review again')
-  await button(page, 'Send').click()
+  await button(page, 'Send').tap()
   await page.waitForFunction(() => document.querySelector('textarea')?.value === '')
   f.disconnect()
   await page.getByText(/Connecting to PC/).waitFor()
@@ -90,6 +94,30 @@ mobile('narrow chat keeps drafts, ignores old history and scrolls to latest', as
       document.querySelector('footer').getBoundingClientRect().bottom <= innerHeight
   })
   assert.equal(await page.getByText('Stale history').count(), 0)
+
+  // A reader who scrolls back must keep their place through a resize and a new page.
+  const thread = page.locator('.thread')
+  await thread.evaluate((el) => { el.scrollTop = 100 })
+  await button(page, '↓ Latest').waitFor()
+  const beforeResize = await thread.evaluate((el) => el.clientHeight)
+  await page.setViewportSize({ width: 320, height: 480 })
+  await page.waitForFunction((height) => document.querySelector('.thread').clientHeight > height, beforeResize)
+  await f.push({
+    id: 'content', target: 'w/p', generation: 'g1',
+    ...history('Updated response. '.repeat(60), '3'),
+  })
+  await page.getByText(/Updated response/).waitFor()
+  assert.ok(Math.abs(await thread.evaluate((el) => el.scrollTop) - 100) < 2)
+  await button(page, '↓ Latest').click()
+  await f.push({
+    id: 'content', target: 'w/p', generation: 'g1',
+    ...history('New response. '.repeat(180), '4'),
+  })
+  await page.getByText(/New response/).waitFor()
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.thread')
+    return el.scrollHeight - el.scrollTop - el.clientHeight < 2
+  })
 })
 
 mobile('lost acknowledgement preserves the draft without resending after reconnect', async (f) => {
