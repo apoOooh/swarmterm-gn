@@ -4,11 +4,11 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { run, until } from './environment.mjs'
-import { checkCatalog } from './catalog.mjs'
-import { checkControls } from './controls.mjs'
+import { button, checkCatalog } from './catalog.mjs'
+import { checkControls, checkSteering } from './controls.mjs'
 import { checkClaude } from './claude.mjs'
 import { localRelay } from './relay.mjs'
-import { copiedFragment } from './enrollment.mjs'
+import { copiedFragment, readQr } from './enrollment.mjs'
 
 const hosted = process.argv.includes('--host')
 let stage
@@ -16,7 +16,6 @@ function step(name) {
   stage = name
   console.log('native remote | ' + name)
 }
-const button = (page, name) => page.getByRole('button', { name, exact: true })
 const text = (page, value) => page.getByText(value, { exact: true })
 const savedName = 'Private offline workspace'
 const paneName = 'Private offline pane'
@@ -36,10 +35,16 @@ async function seedInventory(page, cwd) {
 }
 
 async function checkInventory(mobile, visible) {
+  const heading = mobile.getByRole('heading', { name: 'Workspaces', exact: true })
   if (visible) {
-    await mobile.getByRole('heading', { name: new RegExp(savedName) }).waitFor()
+    await heading.waitFor()
+    const saved = button(mobile, 'Saved')
+    await until(() => saved.isEnabled())
+    if (await saved.getAttribute('aria-pressed') !== 'true') await saved.click()
+    await mobile.getByRole('heading', { name: savedName, exact: true }).waitFor()
     await text(mobile, paneName).waitFor()
   } else {
+    assert.equal(await heading.count(), 0)
     assert.equal(await mobile.getByText(savedName).count(), 0)
     assert.equal(await mobile.getByText(paneName).count(), 0)
     assert.equal(await mobile.locator('button.row').count(), 0)
@@ -68,7 +73,6 @@ async function verifySavedPair(page, mobile, relay) {
   await button(page, 'Revoke phone').waitFor()
   step('authenticate saved phone against restored desktop')
   await text(page, 'Phone connected').waitFor()
-  await mobile.getByRole('heading', { name: 'Sessions', exact: true }).waitFor()
   assert(relay.joins > joins)
   await checkInventory(mobile, true)
   await button(page, 'Close settings').dispatchEvent('click')
@@ -79,29 +83,24 @@ async function pairPhone(page, mobile, relay, navigate) {
   await openRemote(page)
   await button(page, 'Enable remote control').dispatchEvent('click')
   const enrollment = await until(() => relay.enrollment)
+  step('verify initial registration QR appears at opt-in')
+  const setup = await readQr(page, 'setup', enrollment)
   step('verify Sign in and Copy sign-in link use the original registration')
   const copied = await copiedFragment(page, enrollment, button)
-  step('register PC via browser with matching code')
-  await navigate(copied)
+  step(hosted ? 'register and request pairing from a single scan' : 'register PC from the copied link')
+  await navigate(hosted ? setup : copied)
   await text(mobile, enrollment.slice(0, 8)).waitFor()
   await button(mobile, 'Register this PC').click()
   await text(page, 'Online').first().waitFor()
-  step('render pairing QR in desktop settings')
-  await button(page, 'Pair a phone').dispatchEvent('click')
-  await page.locator('section svg[width="230"]').waitFor()
-  const qr = await page.evaluate(async () => {
-    const { useRemote } = await import('/src/remote/desktop.ts')
-    return useRemote.getState().qr
-  })
-  assert.equal(new URL(qr).origin, 'https://swarmterm.rudelbruder.de')
-  const fragment = new URL(qr).hash.slice(1)
-  assert.match(fragment, /^pair=[0-9a-f]{64}\.[0-9a-f]{64}$/)
-  step('open QR payload and wait for desktop approval request')
-  await navigate(fragment)
+  if (!hosted) {
+    step('render and open the separate pairing QR after copied registration')
+    await button(page, 'Pair a phone').dispatchEvent('click')
+    await navigate(await readQr(page, 'pair'))
+  }
+  step('check desktop approval request and matching phone code')
   const approval = page.getByRole('button', { name: /^Approve matching code/ })
-  const desktopCode = (await approval.innerText()).match(/^Approve matching code · ([0-9a-f]{8})$/)
-  assert(desktopCode)
-  step('compare exact phone status code with desktop code')
+  const desktopCode = (await approval.innerText()).match(/^Approve matching code · (.+)$/)?.[1]
+  assert(desktopCode && (hosted ? /^\d{5} \d{5}$/ : /^[0-9a-f]{8}$/).test(desktopCode))
   const notice = mobile.getByRole('status').filter({ hasText: 'Pairing code' })
   await notice.waitFor()
   const message = await notice.evaluate((element) => {
@@ -109,13 +108,11 @@ async function pairPhone(page, mobile, relay, navigate) {
     copy.querySelector('button')?.remove()
     return copy.textContent.trim()
   })
-  const mobileCode = message.match(/^Pairing code · ([0-9a-f]{8})$/)
-  assert(mobileCode && mobileCode[1] === desktopCode[1])
+  assert(message === 'Pairing code · ' + desktopCode)
   await checkInventory(mobile, false)
-  step('approve phone and wait for authenticated session list')
+  step('approve phone and wait for authenticated workspaces')
   await approval.dispatchEvent('click')
   await text(page, 'Phone connected').waitFor()
-  await mobile.getByRole('heading', { name: 'Sessions', exact: true }).waitFor()
   await checkInventory(mobile, true)
 }
 
@@ -182,25 +179,18 @@ async function exercise({ page, mobile, cwd, id, bin, catalog, claude }) {
     await pairPhone(page, mobile, relay, navigate)
     await verifySavedPair(page, mobile, relay)
     await openFixture(page, bin, { cwd, id, agentId: 'codex', name: 'Offline native' })
+    await button(mobile, 'Open').click()
     const original = await checkCatalog({ page, mobile, catalog, step, until })
     await checkControls({ page, mobile, cwd, original, step, until })
     step('list original idle pane')
-    await original.locator('button.row:has([data-state="idle"])').filter({ hasText: 'codex' }).click()
+    await original.locator('button.row:has([data-state="idle"])').filter({ hasText: 'Codex' }).click()
     step('read real rollout')
     await text(mobile, 'Offline history from user').waitFor()
     await text(mobile, 'Offline history from assistant').waitFor()
     step('redraw chat after a new local rollout turn')
     await catalog.appendTurn()
     await text(mobile, 'Offline history updated').waitFor()
-    step('read live ConPTY')
-    await button(mobile, 'Live output').click()
-    await mobile.locator('pre').filter({ hasText: 'Native fixture ready' }).waitFor()
-    step('send exact bracketed prompt and verify agent acknowledgement')
-    await mobile.locator('textarea').fill('offline ping')
-    await button(mobile, 'Send').click()
-    const ack = mobile.locator('pre').filter({ hasText: 'Native fixture acknowledged' })
-    await ack.waitFor()
-    await mobile.waitForFunction(() => document.querySelector('textarea')?.value === '')
+    const ack = await checkSteering(mobile, 'codex', step)
     step('disconnect and reconnect using saved key')
     const before = relay.joins
     relay.disconnect()
@@ -214,7 +204,7 @@ async function exercise({ page, mobile, cwd, id, bin, catalog, claude }) {
     await ack.waitFor()
     const verdict = (session, dir = cwd) => readFile(join(dir, 'prompt-verdict-' + session + '.txt'), 'utf8')
     async function checkDelivery() {
-      assert.equal(await verdict(id), 'accepted once')
+      assert.equal(await verdict(id), 'prompt and steering once')
       assert.equal(await verdict(catalog.recentId), 'no input')
     }
     await checkDelivery()
@@ -223,7 +213,7 @@ async function exercise({ page, mobile, cwd, id, bin, catalog, claude }) {
     assert.equal(await verdict(claude.id, claude.cwd), 'no input')
     await checkClaude(mobile, claude, step)
     await checkDelivery()
-    assert.equal(await verdict(claude.id, claude.cwd), 'accepted once')
+    assert.equal(await verdict(claude.id, claude.cwd), 'prompt and steering once')
     step('revoke phone and reject a new handshake')
     await openRemote(page)
     const connected = relay.joins
@@ -242,7 +232,7 @@ async function exercise({ page, mobile, cwd, id, bin, catalog, claude }) {
     await checkInventory(mobile, false)
     assert.equal(await text(page, 'Phone connected').count(), 0)
     await checkDelivery()
-    assert.equal(await verdict(claude.id, claude.cwd), 'accepted once')
+    assert.equal(await verdict(claude.id, claude.cwd), 'prompt and steering once')
     step('disable and verify native credential deletion')
     await button(page, 'Turn off and forget credentials').dispatchEvent('click')
     await button(page, 'Enable remote control').waitFor()

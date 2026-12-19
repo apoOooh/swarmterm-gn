@@ -3,6 +3,35 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { button, card, openActions, respond } from './catalog.mjs'
 
+export async function checkSteering(mobile, agent, step) {
+  const claude = agent === 'claude-code'
+  const name = claude ? 'claude' : 'codex'
+  const output = mobile.locator('.thread pre')
+  const input = mobile.getByLabel('Message ' + agent, { exact: true })
+  const send = button(mobile, 'Send')
+  const interrupt = button(mobile, 'Interrupt agent')
+
+  step('send idle ' + name + ' prompt and check live ConPTY acknowledgement')
+  await button(mobile, 'Live output').click()
+  await output.filter({ hasText: 'Native fixture ready' }).waitFor()
+  assert.equal(await interrupt.count(), 0)
+  await input.fill(claude ? 'claude ping' : 'offline ping')
+  await send.click()
+  await output.filter({ hasText: (claude ? 'Claude' : 'Native') + ' fixture acknowledged' }).waitFor()
+  await mobile.waitForFunction(() => document.querySelector('.composer textarea')?.value === '')
+
+  step('steer working ' + name + ' without interrupting or changing panes')
+  await interrupt.waitFor()
+  await input.fill(name + ' steer')
+  assert(await interrupt.isEnabled() && await send.isEnabled())
+  await send.click()
+  const ack = output.filter({ hasText: name + ' steering acknowledged' })
+  await ack.waitFor()
+  await mobile.waitForFunction(() => document.querySelector('.composer textarea')?.value === '')
+  await interrupt.waitFor({ state: 'hidden' })
+  return ack
+}
+
 // Observe the real renderer through all four actions, including transient
 // focus changes that polling after each phone response would miss.
 async function observeDesktop(cwd) {
@@ -69,7 +98,7 @@ export async function checkControls({ page, mobile, cwd, original, step, until }
     await workspace.locator('button.row').click()
     await button(mobile, 'Live output').click()
     await mobile.locator('pre').filter({ hasText: 'Offline workspace ready' }).waitFor()
-    await button(mobile, '‹ Sessions').click()
+    await button(mobile, 'Back to workspaces').click()
 
     step('start a second independent PTY from the phone')
     const split = await create(workspace, 'New session', 'split')

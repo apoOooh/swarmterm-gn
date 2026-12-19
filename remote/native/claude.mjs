@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { button, card } from './catalog.mjs'
+import { checkSteering } from './controls.mjs'
 
 const prompt = 'Prüfe die Änderung – 東京'
 const reply = 'Gotowe, żadnych błędów ✓'
@@ -24,23 +26,14 @@ export async function seedClaude(home) {
 }
 
 export async function checkClaude(mobile, claude, step) {
-  const button = (name) => mobile.getByRole('button', { name, exact: true })
   step('select Claude after the native idle detector recognizes its prompt')
-  await button('‹ Sessions').click()
-  const workspace = mobile.locator('.card').filter({
-    has: mobile.getByRole('heading', { name: claude.name, exact: true }),
-  })
-  await workspace.locator('button.row:has([data-state="idle"])').filter({ hasText: claude.agentId }).click()
+  await button(mobile, 'Back to workspaces').click()
+  const workspace = card(mobile, claude.name)
+  await workspace.locator('button.row:has([data-state="idle"])').filter({ hasText: 'Claude Code' }).click()
   step('verify Claude Unicode history and author roles')
   const thread = mobile.locator('.thread')
   await thread.locator('.user').getByText(prompt, { exact: true }).waitFor()
   await thread.locator('.assistant').getByText(reply, { exact: true }).waitFor()
   assert.equal(await thread.getByText('Offline history updated').count(), 0)
-  step('send one bracketed Claude prompt and read its live acknowledgement')
-  await button('Live output').click()
-  await thread.locator('pre').filter({ hasText: 'Native fixture ready' }).waitFor()
-  await mobile.getByLabel('Message claude-code', { exact: true }).fill('claude ping')
-  await button('Send').click()
-  await thread.locator('pre').filter({ hasText: 'Claude fixture acknowledged' }).waitFor()
-  await mobile.waitForFunction(() => document.querySelector('textarea')?.value === '')
+  await checkSteering(mobile, claude.agentId, step)
 }
