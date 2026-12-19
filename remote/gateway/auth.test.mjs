@@ -68,8 +68,8 @@ async function start({
   assert.ok(params.get('nonce') && params.get('state'))
   const cookie = response.headers['Set-Cookie'].split(';')[0]
   assert.ok(cookie === '__Host-flow=' + params.get('state'))
-  const callback = (state = params.get('state'), result = 'code=fixture-code') =>
-    login({ method: 'GET', url: '/auth/callback?' + result + '&state=' + state, headers: { cookie } }, response)
+  const callback = (state = params.get('state'), result = 'code=fixture-code', headers = { cookie }) =>
+    login({ method: 'GET', url: '/auth/callback?' + result + '&state=' + state, headers }, response)
   const begin = () => login({ method: 'GET', url: '/auth/login', headers: {} }, response)
   return { begin, callback, authenticate, requests, response, close }
 }
@@ -115,6 +115,18 @@ for (const lifetime of [60, 1800]) {
     assert.equal(authenticate(req), undefined)
   })
 }
+
+test('a callback in another browser leaves the original sign-in flow intact', async (t) => {
+  const { callback, authenticate, requests, response, close } = await start()
+  t.after(close)
+  await expectFailure(callback(undefined, undefined, {}), response)
+  assert.deepEqual(requests, [])
+
+  await callback()
+  assert.equal(response.headers.Location, '/')
+  const session = response.headers['Set-Cookie'][1].split(';')[0]
+  assert.equal(authenticate({ headers: { cookie: session } }).owner, JSON.stringify([issuer, 'alice']))
+})
 
 test('wrong callback state is rejected before exchanging the code', async (t) => {
   const { callback, requests, response, close } = await start()
