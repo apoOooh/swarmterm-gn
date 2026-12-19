@@ -231,6 +231,9 @@ pre {
   font: 600 26px/1.4 ui-monospace, Consolas, monospace;
   letter-spacing: 0.15em;
 }
+.enrollment p + button {
+  margin-top: 16px;
+}
 .enrollment .primary,
 .device details button:first-of-type {
   margin-right: 6px;
