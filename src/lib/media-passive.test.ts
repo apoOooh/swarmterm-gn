@@ -18,7 +18,7 @@ const media = vi.hoisted(() => ({ detect: vi.fn((_item: unknown) => true), annou
 vi.mock('@/store/media-store', () => ({ useMediaStore: { getState: () => media } }))
 
 import { FOUND_RECHECK_MS } from '@/lib/media-detect'
-import { discardMediaScan, forgetMediaOutput, MAX_PENDING_BYTES, noteHookMedia, noteMediaOutput, SCAN_INTERVAL_MS } from '@/lib/media-passive'
+import { forgetMediaOutput, MAX_PENDING_BYTES, noteHookMedia, noteMediaOutput, noteMediaStatus, SCAN_INTERVAL_MS } from '@/lib/media-passive'
 
 const bytes = (s: string): Uint8Array => new TextEncoder().encode(s)
 
@@ -56,10 +56,17 @@ describe('noteMediaOutput', () => {
     expect(await detectedAfterScan()).toEqual(['C:/shots/current.png'])
   })
 
+  it('keeps the final local image when the process exits before the scan timer fires', async () => {
+    noteMediaOutput('t1', 'saved C:/shots/final.png')
+    noteMediaStatus('t1', 'exited')
+    expect(await detectedAfterScan()).toEqual(['C:/shots/final.png'])
+  })
+
   it('discards pending output on PTY restart without clearing the unseen badge', async () => {
     media.clearUnseen.mockClear()
     noteMediaOutput('t1', 'saved C:/shots/old.png\r\n')
-    discardMediaScan('t1')
+    noteMediaStatus('t1', 'exited')
+    noteMediaStatus('t1', 'connecting')
     noteMediaOutput('t1', 'saved C:/shots/new.png\r\n')
     expect(await detectedAfterScan()).toEqual(['C:/shots/new.png'])
     expect(media.clearUnseen).not.toHaveBeenCalled()
