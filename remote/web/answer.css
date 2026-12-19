@@ -33,6 +33,12 @@
   background: #142323;
   border-radius: 0 10px 10px 0;
 }
+/* Spend horizontal space only on the first two levels, including mixed nesting. */
+.answer :is(blockquote, ul, ol) :is(blockquote, ul, ol) :is(blockquote, ul, ol) {
+  padding-inline: 0;
+  border-inline: none;
+  list-style-position: inside;
+}
 .answer :is(blockquote, li) > :first-child,
 .answer > :first-child { margin-top: 0; }
 .answer :is(blockquote, li) > :last-child,

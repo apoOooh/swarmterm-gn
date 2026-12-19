@@ -96,7 +96,7 @@ export const Answer = memo(function Answer({ text }: { text: string }) {
   if (!withinBudget(text)) return <div>{text}</div>
   return (
     <div className="answer">
-      <Markdown skipHtml remarkPlugins={[remarkGfm]} components={components} urlTransform={webUrl}>
+      <Markdown remarkPlugins={[remarkGfm]} components={components} urlTransform={webUrl}>
         {text}
       </Markdown>
     </div>

@@ -45,6 +45,32 @@ export function registerFormat(mobile) {
     assert.equal(await page.evaluate(() => window.copied), code)
   })
 
+  mobile('nested assistant quotes and lists keep copy reachable at 320px', async (f) => {
+    await f.page.setViewportSize({ width: 320, height: 800 })
+    const quote = '> '.repeat(10)
+    const list = Array.from({ length: 10 }, (_, i) => '  '.repeat(i) + '- Step')
+    const fence = ['```js', 'const result = 42', '```'].map((line) => ' '.repeat(20) + line)
+    const answer = await open(f, [...list, ...fence].map((line) => quote + line).join('\n'))
+    assert.equal(await answer.locator('blockquote').count(), 10)
+    assert.equal(await answer.locator('ul').count(), 10)
+    assert.ok(await f.page.locator('.thread').evaluate((el) => el.scrollWidth <= el.clientWidth))
+    const copy = answer.getByRole('button', { name: 'Copy code' })
+    assert.ok(await copy.evaluate((el) => el.getBoundingClientRect().right <= innerWidth))
+    await copy.click({ trial: true })
+  })
+
+  mobile('assistant HTML stays visible as literal text without image requests', async (f) => {
+    const requests = []
+    f.page.on('request', (request) => {
+      if (request.url().endsWith('/inert.png')) requests.push(request.url())
+    })
+    const html = '<div>Deployment failed</div>'
+    const answer = await open(f, html + '\n<img src="/inert.png">')
+    assert.ok((await answer.innerText()).includes(html))
+    assert.equal(await answer.locator('.answer div, img').count(), 0)
+    assert.deepEqual(requests, [])
+  })
+
   mobile('assistant links opt in to HTTP only and images stay inert', async (f) => {
     const answer = await open(f, [
       '[docs](https://example.invalid/) [local](file:///a) [relative](/bad) [scheme](//bad)',
