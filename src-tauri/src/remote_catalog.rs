@@ -401,6 +401,32 @@ mod tests {
     }
 
     #[test]
+    fn remote_catalog_matches_renderer_contract() {
+        let list = Response::List(vec![Recent {
+            session_id: ID.into(),
+            title: "Hello".into(),
+            updated_at_ms: 42,
+        }]);
+        assert_eq!(
+            serde_json::to_value(list).unwrap(),
+            json!([{"sessionId": ID, "title": "Hello", "updatedAtMs": 42}])
+        );
+        let preview = Response::Preview(thread::Thread {
+            found: true,
+            truncated: false,
+            messages: vec![thread::ThreadMessage {
+                role: thread::Role::User,
+                text: "Hello".into(),
+                at: None,
+            }],
+        });
+        assert_eq!(
+            serde_json::to_value(preview).unwrap(),
+            json!({"found": true, "truncated": false, "messages": [{"role":"user","text":"Hello"}]})
+        );
+    }
+
+    #[test]
     fn remote_catalog_claude_revalidates_collisions_and_membership() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
