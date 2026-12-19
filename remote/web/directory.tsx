@@ -1,14 +1,20 @@
-import type { Workspace } from '../../src/remote/protocol'
+import { useLayoutEffect, useRef, useState } from 'react'
+import {
+  ArchiveRestore, ChevronDown, ChevronRight, Ellipsis, Folder, FolderPlus,
+  History, PanelTopClose, Pencil, Plus, Search, X,
+} from 'lucide-react'
+import { supported, type Pane, type Workspace } from '../../src/remote/protocol'
+import { AgentIcon, agentName } from './agent'
 import { draftIdentity, type Draft } from './drafts'
+import './navigator.css'
 
 type DirectoryProps = {
-  pc: string
   rows: Workspace[]
   previous: Draft[]
   expired: boolean
   busy: boolean
-  filter: string
-  search: (value: string) => void
+  view: ReturnType<typeof useDirectoryView>
+  current?: string
   navigate: (target: string) => void
   browse: (workspace: Workspace) => void
   newAgent: (op: 'session.create' | 'workspace.create', workspaceId: string, paneId: string) => void
@@ -19,104 +25,226 @@ type DirectoryProps = {
   }) => void
 }
 
-export function Directory({
-  pc, rows, previous, expired, busy, filter, search, navigate, browse, newAgent, act,
-}: DirectoryProps) {
-  const query = filter.trim().toLowerCase()
-  const sessions = rows
-    .map((x) => ({
-      workspace: x,
-      panes: x.panes.filter((a) => (x.name + ' ' + a.name + ' ' + a.agent).toLowerCase().includes(query)),
-    }))
-    .filter((x) => x.panes.length)
+// Retain navigation across conversations, history previews and transient disconnects.
+// Scope this to the connected PC. No workspace data goes into browser storage.
+export function useDirectoryView() {
+  const [saved, select] = useState(false)
+  const [filter, setFilter] = useState('')
+  const [normal, setNormal] = useState<string[]>([])
+  const [matches, setMatches] = useState<string[]>([])
+  const collapsed = filter.trim() ? matches : normal
+  const scroll = useRef(0)
+  function search(value: string) {
+    setFilter(value)
+    // Show matches even when the workspace was collapsed before searching.
+    setMatches([])
+  }
+  function toggle(id: string) {
+    const set = filter.trim() ? setMatches : setNormal
+    set((ids) => ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id])
+  }
+  return { saved, select, filter, search, collapsed, toggle, scroll }
+}
+
+const states: Record<string, string> = {
+  working: 'Working', blocked: 'Needs input', idle: 'Idle', saved: 'Saved',
+}
+
+export function PaneState({ pane }: { pane: Pane }) {
+  return <span className="pane-state" data-state={pane.status}>{states[pane.status] ?? 'Unknown'}</span>
+}
+
+function WorkspaceActions({ workspace, anchor, busy, act, newAgent }: Pick<DirectoryProps, 'busy' | 'act' | 'newAgent'> & {
+  workspace: Workspace
+  anchor?: Pane
+}) {
+  const { id, name, saved } = workspace
+  function rename() {
+    const text = prompt('Workspace name', name)
+    if (text) act({ op: 'workspace.rename', workspaceId: id, text })
+  }
+  function close() {
+    if (confirm('Close all panes in ' + name + '?')) act({ op: 'workspace.close', workspaceId: id })
+  }
   return (
-    <article>
-      <small>PC · {pc.slice(0, 8)}</small>
-      <h1>Sessions</h1>
+    <details className="workspace-actions">
+      <summary aria-label={'Workspace actions for ' + name} title="Workspace actions">
+        <Ellipsis aria-hidden="true" size={20} />
+      </summary>
+      <div>
+        {saved ? (
+          <button disabled={busy} onClick={() => act({ op: 'workspace.restore', workspaceId: id })}>
+            <ArchiveRestore aria-hidden="true" size={16} /> Restore workspace
+          </button>
+        ) : (
+          <>
+            <button disabled={busy || !anchor?.generation}
+              onClick={() => anchor && newAgent('session.create', id, anchor.id)}>
+              <Plus aria-hidden="true" size={16} /> New session
+            </button>
+            <button disabled={busy || !anchor}
+              onClick={() => anchor && newAgent('workspace.create', id, anchor.id)}>
+              <FolderPlus aria-hidden="true" size={16} /> New workspace here
+            </button>
+            <button disabled={busy} onClick={rename}>
+              <Pencil aria-hidden="true" size={16} /> Rename
+            </button>
+            <button className="danger" disabled={busy} onClick={close}>
+              <PanelTopClose aria-hidden="true" size={16} /> Close
+            </button>
+          </>
+        )}
+      </div>
+    </details>
+  )
+}
+
+function PaneRow({ pane, draft, current, busy, open }: {
+  pane: Pane
+  draft: boolean
+  current: boolean
+  busy: boolean
+  open: () => void
+}) {
+  return (
+    <button className="row" disabled={busy} aria-current={current || undefined} onClick={open}>
+      <AgentIcon agent={pane.agent} />
+      <span className="pane-label">
+        <span>{pane.name}</span>
+        <span className="pane-description">
+          {agentName(pane.agent)}
+          {!supported(pane.agent) && ' · Read only'}
+          {draft && <strong>Draft</strong>}
+        </span>
+      </span>
+      <PaneState pane={pane} />
+      <ChevronRight className="pane-arrow" aria-hidden="true" size={16} />
+    </button>
+  )
+}
+
+function matchingPanes(workspace: Workspace, query: string) {
+  if (!query || workspace.name.toLowerCase().includes(query)) return workspace.panes
+  return workspace.panes.filter((pane) =>
+    [pane.name, pane.agent, agentName(pane.agent)].some((value) => value.toLowerCase().includes(query)),
+  )
+}
+
+export function Directory({
+  rows, previous, expired, busy, view, current, navigate, browse, newAgent, act,
+}: DirectoryProps) {
+  const { filter, search, collapsed, toggle, scroll } = view
+  const list = useRef<HTMLElement>(null)
+  const loaded = rows.length > 0
+  const input = useRef<HTMLInputElement>(null)
+  const savedCount = rows.filter((x) => x.saved).length
+  const openCount = rows.length - savedCount
+  const saved = savedCount > 0 && (view.saved || !openCount)
+  const query = filter.trim().toLowerCase()
+  const groups = rows.filter((w) => w.saved === saved)
+    .map((workspace) => ({ workspace, panes: matchingPanes(workspace, query) }))
+    .filter(({ workspace, panes }) => panes.length || !query || workspace.name.toLowerCase().includes(query))
+  const count = groups.reduce((n, group) => n + group.panes.length, 0)
+  const drafts = new Set(previous.map((draft) => draft.origin))
+
+  // The wide rail and the full overview have different row heights.
+  useLayoutEffect(() => {
+    if (!loaded) return
+    if (list.current && !current) list.current.scrollTop = scroll.current
+    if (current) list.current?.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' })
+  }, [current, scroll, loaded])
+
+  function openPane(target: string) {
+    if (target === current) return
+    view.select(saved)
+    navigate(target)
+  }
+  function clearSearch() {
+    search('')
+    input.current?.focus()
+  }
+
+  return (
+    <article
+      className={'workspace-directory' + (current ? ' workspace-rail' : '')}
+      ref={list}
+      onScroll={(e) => { if (!current) scroll.current = e.currentTarget.scrollTop }}
+    >
+      <div className="workspace-heading">
+        <h1>Workspaces</h1>
+        <span>{count} {count === 1 ? 'pane' : 'panes'}</span>
+      </div>
       {expired && (
         <p role="alert">Connection or workspace changed. Check open sessions before reopening Recent sessions.</p>
       )}
-      <input
-        type="search"
-        aria-label="Search workspaces and sessions"
-        placeholder="Search workspaces and sessions"
-        value={filter}
-        onChange={(e) => search(e.target.value)}
-      />
-      {!sessions.length && (filter ? (
-        <>
-          <p>No matching sessions.</p>
-          <button onClick={() => search('')}>Clear search</button>
-        </>
-      ) : (
-        <p>Open a workspace on your PC to see its sessions here.</p>
-      ))}
-      {sessions.map(({ workspace: x, panes }) => {
-        return (
-          <div key={x.id} className="card">
-            <h2>
-              {x.name} {x.saved && <small>Saved</small>}
-            </h2>
-            {panes.map((a) => (
-              <button className="row" key={a.id} onClick={() => navigate(x.id + '/' + a.id)}>
-                <span>
-                  <span>{a.name}</span>
-                  <small>
-                    {a.agent}
-                    {previous.some((d) => d.origin === draftIdentity(x.id + '/' + a.id, a.generation))
-                      ? ' · Draft' : ''}
-                  </small>
-                </span>
-                <small data-state={a.status}>{a.status}</small>
-              </button>
-            ))}
-            {!x.saved && (
-              <button
-                disabled={busy}
-                aria-label={'Recent sessions for ' + x.name}
-                onClick={() => browse(x)}
-              >
-                Recent sessions
-              </button>
-            )}
-            <details>
-              <summary>Workspace actions</summary>
-              {x.saved ? (
-                <button disabled={busy} onClick={() => act({ op: 'workspace.restore', workspaceId: x.id })}>
-                  Restore workspace
-                </button>
-              ) : (
-                <>
-                  <button disabled={busy} onClick={() => newAgent('session.create', x.id, panes[0].id)}>
-                    New session
+      <div className="directory-tools">
+        <div className="workspace-scope" role="group" aria-label="Workspace list">
+          <button aria-pressed={!saved} aria-label="Open" disabled={!openCount} onClick={() => view.select(false)}>
+            Open <span>{openCount}</span>
+          </button>
+          <button aria-pressed={saved} aria-label="Saved" disabled={!savedCount} onClick={() => view.select(true)}>
+            Saved <span>{savedCount}</span>
+          </button>
+        </div>
+        <div className="workspace-search">
+          <Search size={18} aria-hidden="true" />
+          <input
+            ref={input}
+            type="search"
+            aria-label={'Search ' + (saved ? 'saved' : 'open') + ' workspaces, panes or agents'}
+            placeholder="Search workspaces or panes"
+            value={filter}
+            onChange={(e) => search(e.target.value)}
+          />
+          {filter && groups.length > 0 && <button aria-label="Clear search" title="Clear search" onClick={clearSearch}>
+            <X size={18} aria-hidden="true" />
+          </button>}
+        </div>
+      </div>
+      {!groups.length && (
+        <div className="directory-empty">
+          <Folder aria-hidden="true" size={26} />
+          <p>{query ? 'No matching sessions.' : 'Open a workspace on your PC to see its sessions here.'}</p>
+          {query && <button onClick={clearSearch}>Clear search</button>}
+        </div>
+      )}
+      <div className="workspace-list">
+        {groups.map(({ workspace, panes }) => {
+          const { id, name } = workspace
+          const expanded = !collapsed.includes(id)
+          const needsInput = !expanded && panes.some((p) => p.status === 'blocked')
+          return (
+            <div key={id} className="card">
+              <div className="workspace-head">
+                <h2 aria-label={name}>
+                  <button aria-label={name} aria-expanded={expanded} onClick={() => toggle(id)}>
+                    <ChevronDown aria-hidden="true" size={16} />
+                    <Folder aria-hidden="true" size={18} />
+                    <span>{name}</span>
+                    <span className="pane-count">{panes.length}</span>
                   </button>
-                  <button disabled={busy} onClick={() => newAgent('workspace.create', x.id, panes[0].id)}>
-                    New workspace here
+                </h2>
+                {!current && !saved && (
+                  <button className="workspace-history" disabled={busy} title="Recent sessions"
+                    aria-label={'Recent sessions for ' + name} onClick={() => browse(workspace)}>
+                    <History size={18} aria-hidden="true" />
                   </button>
-                  <button
-                    disabled={busy}
-                    onClick={() => {
-                      const text = prompt('Workspace name', x.name)
-                      if (text) act({ op: 'workspace.rename', workspaceId: x.id, text })
-                    }}
-                  >
-                    Rename
-                  </button>
-                  <button
-                    disabled={busy}
-                    onClick={() => {
-                      if (confirm('Close all panes in ' + x.name + '?'))
-                        act({ op: 'workspace.close', workspaceId: x.id })
-                    }}
-                  >
-                    Close
-                  </button>
-                </>
+                )}
+              </div>
+              {!current && (
+                <WorkspaceActions workspace={workspace} anchor={panes[0]} busy={busy} newAgent={newAgent} act={act} />
               )}
-            </details>
-          </div>
-        )
-      })}
+              {needsInput && <span className="collapsed-alert">Needs input</span>}
+              {expanded && panes.map((pane) => {
+                const target = id + '/' + pane.id
+                return <PaneRow key={pane.id} pane={pane} busy={busy} current={current === target}
+                  draft={drafts.has(draftIdentity(target, pane.generation))} open={() => openPane(target)} />
+              })}
+              {expanded && !panes.length && <p>No panes in this workspace.</p>}
+            </div>
+          )
+        })}
+      </div>
     </article>
   )
 }

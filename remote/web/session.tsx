@@ -1,10 +1,17 @@
-import { useEffect, useReducer, useRef, useState } from 'react'
+import { useEffect, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import { paneRequest, paneTarget, type Page, type Request, type Response, type Workspace } from '../../src/remote/protocol'
 import { Client, cancelPair, pairing, pendingPair, storageAdvice, type Device } from './client'
 import { Chat } from './chat'
-import { Directory } from './directory'
+import { Directory, useDirectoryView } from './directory'
+import { SessionHeader } from './session-header'
 import { draftIdentity, drafts, initialDrafts } from './drafts'
 import { RecentSessions } from './recent'
+
+const wide = window.matchMedia('(min-width: 960px)')
+function onWidthChange(update: () => void) {
+  wide.addEventListener('change', update)
+  return () => wide.removeEventListener('change', update)
+}
 
 function findPane(rows: Workspace[], target?: string) {
   const w = rows.find((x) => x.panes.some((p) => x.id + '/' + p.id === target))
@@ -22,7 +29,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const [recent, browse] = useState<Workspace | 'expired'>()
   const [target, pick] = useState<string>()
   const [live, setLive] = useState(false)
-  const [filter, search] = useState('')
+  const directoryView = useDirectoryView()
+  const desktop = useSyncExternalStore(onWidthChange, () => wide.matches)
   const [keyFailed, setKeyFailed] = useState(false)
   const [fallback, showFallback] = useState(false)
   const [notice, notify] = useState('')
@@ -98,7 +106,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             })
             dispatch({ type: 'inventory', rows })
             choose((choice) => {
-              if (choice?.op !== 'session.create') return choice
+              if (!choice) return
               const { p } = findPane(rows, choice.workspaceId + '/' + choice.paneId)
               return p && p.generation === choice.generation ? choice : undefined
             })
@@ -228,161 +236,163 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     )
   }
   const recovered = messages.previous.filter((d) => !d.origin)
+  const directory = (
+    <Directory
+      view={directoryView}
+      current={target}
+      rows={rows}
+      previous={messages.previous}
+      expired={recent === 'expired'}
+      busy={busy || !!creating}
+      navigate={navigate}
+      newAgent={newAgent}
+      act={act}
+      browse={(workspace) => {
+        choose(undefined)
+        notify('')
+        browse(workspace)
+      }}
+    />
+  )
+  const showRail = desktop && ready && p && target
   return (
-    <section>
-      <header>
-        <button
-          disabled={messages.active.status === 'pending'}
-          onClick={() => {
-            if (target) navigate()
-            else if (!messages.previous.length || confirm('Discard previous messages and leave this PC?')) leave('')
+    <section className={'remote-connection' + (showRail ? ' split-view' : '')}>
+      {showRail && directory}
+      <div className="chat-panel">
+        <SessionHeader
+          pc={pc}
+          connection={keyFailed ? 'Offline' : ready ? 'Online' : 'Connecting'}
+          workspace={w?.name}
+          pane={p}
+          busy={busy}
+          back={target ? () => navigate() : undefined}
+          leave={() => {
+            if (!messages.previous.length || confirm('Discard previous messages and leave this PC?')) leave('')
           }}
-        >
-          ‹ {target ? 'Sessions' : 'PCs'}
-        </button>
-        <div className="title">
-          {w && <small>{w.name}</small>}
-          <b>{p?.name ?? 'SwarmTerm'}</b>
-        </div>
-        <small>{keyFailed ? 'Offline' : ready ? (p?.status ?? 'Online') : 'Connecting'}</small>
-      </header>
-      {creating && (
-        <div className="card">
-          <h2>Choose an agent</h2>
-          {['codex', 'claude-code'].map((agent) => (
-            <button
-              key={agent}
-              disabled={busy}
-              onClick={() => {
-                choose(undefined)
-                void act({ ...creating, agent })
-              }}
-            >
-              {agent === 'codex' ? 'Codex' : 'Claude Code'}
-            </button>
-          ))}
-          <button onClick={() => choose(undefined)}>Cancel</button>
-        </div>
-      )}
-      {notice && (
-        <div role="status">
-          {notice}
-          <button aria-label="Dismiss notice" onClick={() => notify('')}>×</button>
-        </div>
-      )}
-      {recovered.length > 0 && (
-        <div className="previous">
-          {recovered.map((m, i) => (
-            <details key={recovered.length - i}>
-              <summary>
-                {m.status === 'draft' ? 'Previous draft' :
-                  m.status === 'sent' ? 'Sent to previous session' : 'Delivery unconfirmed'}
-              </summary>
-              <textarea aria-label="Previous message" readOnly value={m.text} onFocus={(e) => e.target.select()} />
+        />
+        {creating && (
+          <div className="agent-choice">
+            <h2>Choose an agent</h2>
+            <span>{rows.find((x) => x.id === creating.workspaceId)?.name}</span>
+            {['codex', 'claude-code'].map((agent) => (
               <button
-                onClick={() => dispatch({ type: 'discard', draft: m })}
-              >
-                Discard previous message
-              </button>
-            </details>
-          ))}
-        </div>
-      )}
-      {messages.active.status === 'unknown' && <div role="alert">Send unconfirmed. Check the conversation before retrying.</div>}
-      {!ready || (target && !p) ? (
-        <article>
-          {keyFailed ? (
-            <p role="alert">{storageAdvice}</p>
-          ) : (
-            <h2>Connecting to PC · {pc.slice(0, 8)}</h2>
-          )}
-          {!keyFailed && pendingPair(pc) && (
-            <>
-              <p>Confirm pairing on your computer or cancel to use a saved key.</p>
-              <button
+                key={agent}
+                disabled={busy}
                 onClick={() => {
-                  try {
-                    cancelPair(pc)
-                  } catch {
-                    notify(storageAdvice)
-                    return
-                  }
-                  leave('Pairing cancelled. Connect with a saved key or scan a new code.')
+                  choose(undefined)
+                  void act({ ...creating, agent })
                 }}
               >
-                Cancel pairing
+                {agent === 'codex' ? 'Codex' : 'Claude Code'}
               </button>
-            </>
-          )}
-          {draft && (
-            <>
-              <p>{keyFailed
-                ? 'Copy your draft before pairing again.'
-                : 'Keep this tab open to retain your draft. Return here after signing in.'}</p>
-              <textarea aria-label="Unsent draft" readOnly value={draft} onFocus={(e) => e.target.select()} />
-            </>
-          )}
-          {!keyFailed && (
-            <button
-              onClick={() => {
-                // noopener can return null even when the new tab opens.
-                showFallback(true)
-                try {
-                  window.open('/#reauth', '_blank', 'noopener')
-                } catch {
-                  notify('Sign-in tab blocked. Use the link below.')
-                }
-              }}
-            >
-              Sign in again
-            </button>
-          )}
-          {!keyFailed && fallback && (
-            <p>
-              If the sign-in tab was blocked, allow pop-ups or use this link.{' '}
-              <a href="/#reauth" target="_blank" rel="noopener">Open sign-in in a new tab</a>
-            </p>
-          )}
-        </article>
-      ) : !target || !w || !p ? (
-        <Directory
-          pc={pc}
-          rows={rows}
-          previous={messages.previous}
-          expired={recent === 'expired'}
-          busy={busy}
-          filter={filter}
-          search={search}
-          navigate={navigate}
-          newAgent={newAgent}
-          act={act}
-          browse={(workspace) => {
-            choose(undefined)
-            notify('')
-            browse(workspace)
-          }}
-        />
-      ) : (
-        <Chat
-          key={draftIdentity(target, p.generation)}
-          pane={p}
-          saved={w.saved}
-          readLive={readLive}
-          setMode={(mode) => navigate(target, mode)}
-          page={page}
-          older={older}
-          output={output}
-          contentError={contentError}
-          draft={draft}
-          edit={(text) => {
-            if (current.current === target && identity.current === p.generation) {
-              dispatch({ type: 'edit', origin: draftIdentity(target, p.generation), text })
-            }
-          }}
-          busy={busy}
-          act={(command) => void act(paneRequest(w.id, p, command))}
-        />
-      )}
+            ))}
+            <button onClick={() => choose(undefined)}>Cancel</button>
+          </div>
+        )}
+        {notice && (
+          <div role="status">
+            {notice}
+            <button aria-label="Dismiss notice" onClick={() => notify('')}>×</button>
+          </div>
+        )}
+        {recovered.length > 0 && (
+          <div className="previous">
+            {recovered.map((m, i) => (
+              <details key={recovered.length - i}>
+                <summary>
+                  {m.status === 'draft' ? 'Previous draft' :
+                    m.status === 'sent' ? 'Sent to previous session' : 'Delivery unconfirmed'}
+                </summary>
+                <textarea aria-label="Previous message" readOnly value={m.text} onFocus={(e) => e.target.select()} />
+                <button
+                  onClick={() => dispatch({ type: 'discard', draft: m })}
+                >
+                  Discard previous message
+                </button>
+              </details>
+            ))}
+          </div>
+        )}
+        {messages.active.status === 'unknown' && <div role="alert">Send unconfirmed. Check the conversation before retrying.</div>}
+        {!ready || (target && !p) ? (
+          <article>
+            {keyFailed ? (
+              <p role="alert">{storageAdvice}</p>
+            ) : (
+              <h2>Connecting to PC · {pc.slice(0, 8)}</h2>
+            )}
+            {!keyFailed && pendingPair(pc) && (
+              <>
+                <p>Confirm pairing on your computer or cancel to use a saved key.</p>
+                <button
+                  onClick={() => {
+                    try {
+                      cancelPair(pc)
+                    } catch {
+                      notify(storageAdvice)
+                      return
+                    }
+                    leave('Pairing cancelled. Connect with a saved key or scan a new code.')
+                  }}
+                >
+                  Cancel pairing
+                </button>
+              </>
+            )}
+            {draft && (
+              <>
+                <p>{keyFailed
+                  ? 'Copy your draft before pairing again.'
+                  : 'Keep this tab open to retain your draft. Return here after signing in.'}</p>
+                <textarea aria-label="Unsent draft" readOnly value={draft} onFocus={(e) => e.target.select()} />
+              </>
+            )}
+            {!keyFailed && (
+              <button
+                onClick={() => {
+                  // noopener can return null even when the new tab opens.
+                  showFallback(true)
+                  try {
+                    window.open('/#reauth', '_blank', 'noopener')
+                  } catch {
+                    notify('Sign-in tab blocked. Use the link below.')
+                  }
+                }}
+              >
+                Sign in again
+              </button>
+            )}
+            {!keyFailed && fallback && (
+              <p>
+                If the sign-in tab was blocked, allow pop-ups or use this link.{' '}
+                <a href="/#reauth" target="_blank" rel="noopener">Open sign-in in a new tab</a>
+              </p>
+            )}
+          </article>
+        ) : !target || !w || !p ? (
+          directory
+        ) : (
+          <Chat
+            key={draftIdentity(target, p.generation)}
+            pane={p}
+            saved={w.saved}
+            readLive={readLive}
+            setMode={(mode) => navigate(target, mode)}
+            page={page}
+            older={older}
+            output={output}
+            contentError={contentError}
+            draft={draft}
+            edit={(text) => {
+              if (current.current === target && identity.current === p.generation) {
+                dispatch({ type: 'edit', origin: draftIdentity(target, p.generation), text })
+              }
+            }}
+            busy={busy}
+            act={(command) => void act(paneRequest(w.id, p, command))}
+          />
+        )}
+      </div>
     </section>
   )
 }
