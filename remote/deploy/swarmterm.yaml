@@ -46,4 +46,3 @@ entries:
       group: !KeyOf swarmterm-group
     attrs:
       order: 0
-

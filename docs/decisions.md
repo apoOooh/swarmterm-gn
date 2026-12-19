@@ -3,6 +3,15 @@
 Decisions made by the maintainer that every contributor follows. Newest
 first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
+## 2026-12-19
+
+- **Remote control starts with conversations.** The owner enables access
+  locally and uses Rudelbruder SSO on a phone. Show existing workspaces,
+  panes and session history through a live API. Keep the desktop in charge
+  of all processes. A read-only live text view supplements conversation
+  history. The pilot uses a paired browser and one controller at a time.
+  See [the pilot protocol](../remote/README.md).
+
 ## 2026-12-17
 
 - **A hard-limit pool switch never waits forever (SWA-124).** 2026-12-17

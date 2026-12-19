@@ -180,6 +180,7 @@ pub enum Lock {
     WarRoom,
     WorktreeSpawn,
     Mcp,
+    RemoteControl,
     Companion,
     ModelDownload,
     RoutineCommands,
@@ -197,6 +198,7 @@ impl Lock {
             Lock::WarRoom => "DisableWarRoom",
             Lock::WorktreeSpawn => "DisableWorktreeSpawn",
             Lock::Mcp => "DisableMcp",
+            Lock::RemoteControl => "DisableRemoteControl",
             Lock::Companion => "DisableCompanion",
             Lock::ModelDownload => "DisableModelDownload",
             Lock::RoutineCommands => "DisableRoutineCommands",
@@ -214,6 +216,7 @@ impl Lock {
             Lock::WarRoom => "The War Room is",
             Lock::WorktreeSpawn => "worktree.spawn is",
             Lock::Mcp => "The Swarmterm MCP server is",
+            Lock::RemoteControl => "Remote control is",
             Lock::Companion => "The voice companion (buzzkey) install and update are",
             Lock::ModelDownload => "Speech model downloads are",
             Lock::RoutineCommands => "Command routines are",
@@ -373,6 +376,7 @@ impl AdminPolicy {
             Lock::WarRoom => self.disable_war_room,
             Lock::WorktreeSpawn => self.disable_worktree_spawn,
             Lock::Mcp => self.disable_mcp,
+            Lock::RemoteControl => self.disable_remote_control,
             Lock::Companion => self.disable_companion,
             Lock::ModelDownload => self.disable_model_download,
             Lock::RoutineCommands => self.disable_routine_commands,
@@ -1570,6 +1574,7 @@ mod tests {
         };
         let p = Edition::Corp.locks().combine(&registry);
         assert!(p.disable_preview_browser && p.disable_companion);
+        assert!(p.check(Lock::RemoteControl).is_err());
         assert_eq!(p.env_policy, Some(FilterMode::Strict));
         // An explicit 0 in the registry parses to "not set", which combine
         // cannot use to clear a compiled-in lock.

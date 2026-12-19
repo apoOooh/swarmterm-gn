@@ -7,15 +7,6 @@ publish a service.
 
 ## Architecture and review
 
-The editable drawings describe the design. This file describes the pilot code.
-
-- [Product overview](https://draw.rudelbruder.de/editor/eecad73e-4fb3-4da9-9cfb-403eb6d7eb84)
-- [System architecture](https://draw.rudelbruder.de/editor/fa3aab29-bebd-4eab-a5e4-71007035c903)
-- [Authentication and pairing](https://draw.rudelbruder.de/editor/a30dcd5d-83a0-418f-bf7c-dbed48a1f42a)
-- [API and data model](https://draw.rudelbruder.de/editor/01e5586a-8fcb-44e0-a9f8-8aa1ce553a11)
-- [Conversation flow](https://draw.rudelbruder.de/editor/94b9f74c-66be-4743-81d7-2ab478b54408)
-- [Mobile navigation](https://draw.rudelbruder.de/editor/7b67c6f7-05c3-4bd4-9590-15ec65134546)
-
 The Tauri main window opens the outbound WSS connection. Rust gates access to
 credentials with registry policy and Windows DPAPI. The adapter exposes only
 typed operations over an encrypted socket. Browser input never selects an
@@ -114,4 +105,3 @@ This design does not provide forward secrecy against disclosure of the shared
 secret. Keep QR links out of screenshots, synced history and logs. A compromised
 web origin can change the client script and read displayed information. Do not
 allow untrusted scripts, analytics or user content on this origin.
-

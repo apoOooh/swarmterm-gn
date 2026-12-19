@@ -1,17 +1,27 @@
 //! Only the main window may load this installation's remote credentials.
-use tauri::{Manager, State};
+use tauri::Manager;
 
-#[tauri::command]
-pub fn remote_secret(
+pub(crate) async fn secret(
     window: tauri::WebviewWindow,
-    state: State<'_, crate::pty::AppState>,
     save: Option<String>,
 ) -> Result<String, String> {
-    crate::commands::files_main_only(&window)?;
+    if save.as_deref() != Some("") {
+        window
+            .state::<crate::pty::AppState>()
+            .admin_policy
+            .check(crate::policy::Lock::RemoteControl)?;
+    }
     let dir = window
         .path()
         .app_local_data_dir()
         .map_err(|e| e.to_string())?;
+    // DPAPI and disk access can block. Keep them off the main WebView thread.
+    tauri::async_runtime::spawn_blocking(move || credential(dir, save))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn credential(dir: PathBuf, save: Option<String>) -> Result<String, String> {
     let path = dir.join("remote-control.bin");
     if save.as_deref() == Some("") {
         if path.try_exists().map_err(|e| e.to_string())? {
@@ -19,7 +29,7 @@ pub fn remote_secret(
         }
         return Ok(String::new());
     }
-    if state.admin_policy.disable_remote_control || !cfg!(windows) {
+    if !cfg!(windows) {
         return Err("Remote control disabled by policy".into());
     }
     if let Some(value) = save {
@@ -172,21 +182,18 @@ fn update(
     )
 }
 
-#[tauri::command]
-pub async fn remote_thread_update(
+pub(crate) async fn remote_thread_update(
     window: tauri::WebviewWindow,
     agent_id: String,
     session_id: String,
     account_id: Option<String>,
     previous: Option<String>,
 ) -> Result<(String, Option<Thread>), String> {
-    crate::commands::files_main_only(&window)?;
-    if window
+    window
         .state::<crate::pty::AppState>()
         .admin_policy
-        .disable_remote_control
-        || !sessions::is_uuid(&session_id)
-    {
+        .check(crate::policy::Lock::RemoteControl)?;
+    if !sessions::is_uuid(&session_id) {
         return Err("Remote thread unavailable".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
