@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { chromium, firefox, webkit } from '@playwright/test'
 import { phone, inventory, history } from './mobile-fixture.mjs'
 
+import { registerMedia } from './mobile-media.mjs'
 import { registerFormat } from './mobile-format.mjs'
 
 const engine = process.env.REMOTE_BROWSER ?? 'chromium'
@@ -18,6 +19,7 @@ function mobile(name, run, options) {
 }
 
 registerFormat(mobile)
+registerMedia(mobile)
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 const back = (page) => button(page, 'Back to workspaces').click()

@@ -1,0 +1,117 @@
+.session-controls .media-open,
+.media-link,
+.media-list svg,
+.media-list strong,
+.pane-description .media-notice,
+.card .media-notice {
+  color: var(--accent);
+}
+.media-open span,
+.media-list strong {
+  font-size: 12px;
+  border-radius: 12px;
+  padding: 2px 6px;
+  background: #103c32;
+}
+.media-open [data-new='true'] {
+  background: var(--accent);
+  color: #0a2b20;
+}
+.media-link {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  vertical-align: middle;
+}
+.media-link svg,
+.media-list svg {
+  flex: none;
+}
+.media-dialog {
+  width: 800px;
+  max-width: calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right));
+  max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  border: 1px solid #354050;
+  border-radius: 20px;
+  padding: 0;
+  color: var(--text);
+  background: var(--panel);
+  overscroll-behavior: contain;
+  box-shadow: 0 20px 70px #0008;
+}
+.media-dialog::backdrop {
+  background: #05070cdf;
+}
+.media-heading {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px 10px 18px;
+  border-bottom: 1px solid var(--edge);
+}
+.media-list,
+.media-preview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 14px;
+}
+.media-list {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+}
+.media-list button {
+  text-align: left;
+  gap: 12px;
+  scroll-margin-top: 74px;
+}
+.media-list span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.media-list small {
+  display: block;
+  margin-top: 3px;
+  font-weight: 400;
+}
+.media-preview {
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.media-preview :is(video, img) {
+  width: 100%;
+  max-height: 55dvh;
+  border-radius: 10px;
+  background: var(--bg);
+  object-fit: contain;
+}
+.media-preview progress {
+  width: 100%;
+  accent-color: var(--accent);
+}
+@media (max-width: 540px) {
+  .session-controls:has(.media-open) .danger span {
+    display: none;
+  }
+  .session-controls:has(.media-open) .danger svg {
+    display: block;
+  }
+  .session-controls:has(.media-open) button {
+    gap: 4px;
+    padding-inline: 5px;
+    min-width: 44px;
+  }
+}
+@media (max-width: 440px) {
+  .session-controls:has(.media-open) button:not(.danger) svg {
+    display: none;
+  }
+  .session-controls:has(.media-open) {
+    padding-inline: 5px;
+    gap: 2px;
+  }
+}
