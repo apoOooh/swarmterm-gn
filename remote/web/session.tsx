@@ -1,9 +1,10 @@
 import { useEffect, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import { paneRequest, paneTarget, type Page, type Request, type Response, type Workspace } from '../../src/remote/protocol'
-import { Client, cancelPair, pairing, pendingPair, storageAdvice, type Device } from './client'
+import { Client, pairing, pendingPair, storageAdvice, type Device } from './client'
 import { Chat } from './chat'
 import { Directory, useDirectoryView } from './directory'
 import { SessionHeader } from './session-header'
+import { PairingApproval } from './pairing-approval'
 import { draftIdentity, drafts, initialDrafts } from './drafts'
 import { RecentSessions } from './recent'
 
@@ -31,7 +32,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const [live, setLive] = useState(false)
   const directoryView = useDirectoryView()
   const desktop = useSyncExternalStore(onWidthChange, () => wide.matches)
-  const [keyFailed, setKeyFailed] = useState(false)
+  const [connectionError, setConnectionError] = useState('')
+  const [pairingCode, setPairingCode] = useState('')
   const [fallback, showFallback] = useState(false)
   const [notice, notify] = useState('')
   const [busy, lock] = useState(false)
@@ -84,16 +86,22 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       if (stopped) return
       if (!key) {
         notify('')
-        setKeyFailed(true)
+        setPairingCode('')
+        setConnectionError(storageAdvice)
         return
       }
       ref.current = new Client(
         pc,
         key,
         (r: Response) => {
-          if (r.id === 'verify') notify('Pairing code · ' + r.note)
+          if (r.id === 'verify') {
+            notify('')
+            setPairingCode(r.note ?? '')
+          }
           if (r.id === 'ready') {
             showFallback(false)
+            setPairingCode('')
+            setConnectionError('')
             setReady(true)
             notify('')
           }
@@ -136,6 +144,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           if (stopped) return
           revision.current++
           browse((workspace) => workspace ? 'expired' : undefined)
+          setPairingCode('')
           setReady(false)
           setContentError('')
           choose(undefined)
@@ -145,7 +154,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           history(undefined)
           if (!retry) {
             notify('')
-            setKeyFailed(true)
+            setConnectionError(message)
             return
           }
           notify(message)
@@ -235,6 +244,14 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       />
     )
   }
+  function leavePC() {
+    if ((draft || messages.previous.length) && !confirm('Discard unsent and previous messages and leave this PC?')) return
+    leave('')
+  }
+  function cancelPairing() {
+    // Home clears this tab's invitation and disables automatic reconnect.
+    leave('Pairing cancelled. Connect with a saved key or scan a new code.')
+  }
   const recovered = messages.previous.filter((d) => !d.origin)
   const directory = (
     <Directory
@@ -261,14 +278,12 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       <div className="chat-panel">
         <SessionHeader
           pc={pc}
-          connection={keyFailed ? 'Offline' : ready ? 'Online' : 'Connecting'}
+          connection={connectionError ? 'Offline' : ready ? 'Online' : 'Connecting'}
           workspace={w?.name}
           pane={p}
           busy={busy}
           back={target ? () => navigate() : undefined}
-          leave={() => {
-            if (!messages.previous.length || confirm('Discard previous messages and leave this PC?')) leave('')
-          }}
+          leave={leavePC}
         />
         {creating && (
           <div className="agent-choice">
@@ -314,40 +329,32 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           </div>
         )}
         {messages.active.status === 'unknown' && <div role="alert">Send unconfirmed. Check the conversation before retrying.</div>}
-        {!ready || (target && !p) ? (
+        {!ready && !connectionError && pairingCode ? (
+          <PairingApproval code={pairingCode} cancel={cancelPairing} />
+        ) : !ready || (target && !p) ? (
           <article>
-            {keyFailed ? (
-              <p role="alert">{storageAdvice}</p>
+            {connectionError ? (
+              <p role="alert">{connectionError}</p>
             ) : (
               <h2>Connecting to PC · {pc.slice(0, 8)}</h2>
             )}
-            {!keyFailed && pendingPair(pc) && (
+            {!connectionError && pendingPair(pc) && (
               <>
-                <p>Confirm pairing on your computer or cancel to use a saved key.</p>
-                <button
-                  onClick={() => {
-                    try {
-                      cancelPair(pc)
-                    } catch {
-                      notify(storageAdvice)
-                      return
-                    }
-                    leave('Pairing cancelled. Connect with a saved key or scan a new code.')
-                  }}
-                >
-                  Cancel pairing
-                </button>
+                <p>If the code does not appear, cancel and scan a fresh QR code.</p>
+                <button onClick={cancelPairing}>Cancel pairing</button>
               </>
             )}
             {draft && (
               <>
-                <p>{keyFailed
+                <p>{connectionError
                   ? 'Copy your draft before pairing again.'
                   : 'Keep this tab open to retain your draft. Return here after signing in.'}</p>
                 <textarea aria-label="Unsent draft" readOnly value={draft} onFocus={(e) => e.target.select()} />
               </>
             )}
-            {!keyFailed && (
+            {connectionError ? (
+              <button onClick={leavePC}>Back to PCs</button>
+            ) : (
               <button
                 onClick={() => {
                   // noopener can return null even when the new tab opens.
@@ -362,7 +369,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                 Sign in again
               </button>
             )}
-            {!keyFailed && fallback && (
+            {!connectionError && fallback && (
               <p>
                 If the sign-in tab was blocked, allow pop-ups or use this link.{' '}
                 <a href="/#reauth" target="_blank" rel="noopener">Open sign-in in a new tab</a>
