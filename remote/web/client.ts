@@ -10,29 +10,47 @@ export async function post(url: string, id = '') {
   if (!r.ok) throw Error('Request expired or unavailable')
 }
 
+export const storageAdvice =
+  'Browser key unavailable. Enable site storage, revoke this phone on the PC and pair again.'
+
 function keyStore(id: string, key?: CryptoKey | null) {
   return new Promise<CryptoKey | undefined>((resolve, reject) => {
     const db = indexedDB.open('remote-v1', 1)
     db.onupgradeneeded = () => db.result.createObjectStore('phones')
     db.onerror = () => reject(db.error)
+    db.onblocked = () => {
+      db.onsuccess = () => db.result.close()
+      reject(new Error('Storage blocked'))
+    }
     db.onsuccess = () => {
-      const tx = db.result.transaction('phones', key === undefined ? 'readonly' : 'readwrite')
-      const store = tx.objectStore('phones')
-      const r = key === undefined ? store.get(id) : key ? store.put(key, id) : store.delete(id)
-      tx.oncomplete = () => {
-        db.result.close()
-        resolve(key ?? r.result)
+      const connection = db.result
+      try {
+        const tx = connection.transaction('phones', key === undefined ? 'readonly' : 'readwrite')
+        const store = tx.objectStore('phones')
+        const r = key === undefined ? store.get(id) : key ? store.put(key, id) : store.delete(id)
+        tx.oncomplete = () => resolve(key ?? r.result)
+        tx.onabort = () => reject(tx.error)
+      } catch (error) {
+        // CryptoKey cloning and storage policy checks can throw synchronously.
+        reject(error)
+      } finally {
+        connection.close()
       }
-      tx.onabort = () => reject(tx.error)
     }
   })
 }
-export function pendingPair(id: string) {
-  return sessionStorage.getItem('pair')?.split('.')[0] === id
+export function pendingPair(id?: string) {
+  try {
+    const pair = sessionStorage.getItem('pair')
+    return id ? pair?.split('.')[0] === id : !!pair
+  } catch {
+    // Render only. Authentication still requires a successful storage read.
+    return false
+  }
 }
 
 export function cancelPair(id: string) {
-  if (pendingPair(id)) sessionStorage.removeItem('pair')
+  if (sessionStorage.getItem('pair')?.split('.')[0] === id) sessionStorage.removeItem('pair')
 }
 
 export async function forget(id: string) {
@@ -57,7 +75,7 @@ export class Client {
     id: string,
     key: CryptoKey,
     update: (value: Response) => void,
-    failed: (message: string) => void,
+    failed: (message: string, retry?: boolean) => void,
   ) {
     const ws = (this.socket = new WebSocket('wss://' + location.host + '/ws/browser'))
     this.timeout = window.setTimeout(() => ws.close(), 65000)
@@ -82,15 +100,23 @@ export class Client {
           }
           const result = await this.link.open<Response>(msg.value)
           if (this.closed) return
-          if (result.id === 'paired') {
-            result.id = 'ready'
-            key = await importSecret(replacement)
-          }
-          if (result.id === 'ready') {
-            clearTimeout(this.timeout)
-            await keyStore(id, key)
-            cancelPair(id)
-            localStorage.setItem('pc', id)
+          if (result.id === 'paired' || result.id === 'ready') {
+            try {
+              if (result.id === 'paired') key = await importSecret(replacement)
+              if (this.closed) return
+              await keyStore(id, key)
+              if (this.closed) return
+              cancelPair(id)
+              localStorage.setItem('pc', id)
+              clearTimeout(this.timeout)
+              result.id = 'ready'
+            } catch {
+              if (!this.closed) {
+                this.close()
+                failed(storageAdvice, false)
+              }
+              return
+            }
           }
           if (this.closed) return
           const receive = this.requests.get(result.id)
@@ -110,7 +136,17 @@ export class Client {
       this.close()
     }
   }
+  async checkConnection(pc: string) {
+    if (this.closed || !this.link) return
+    const response = await fetch('/api/devices', { cache: 'no-store' }).catch(() => undefined)
+    const devices: Device[] | undefined = response?.ok ? await response.json().catch(() => undefined) : undefined
+    if (this.closed) return
+    if (response?.status === 401 || (Array.isArray(devices) && !devices.some((d) => d.id === pc && d.online))) {
+      this.socket.close()
+    }
+  }
   close() {
+    clearTimeout(this.timeout)
     this.closed = true
     this.socket.close()
     for (const resolve of this.requests.values())
