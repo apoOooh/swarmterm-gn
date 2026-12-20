@@ -36,7 +36,7 @@ cargo llvm-cov --manifest-path src-tauri/Cargo.toml --package swarmterm --no-def
 ```
 
 The final `remote` filters test names. Inspect the individual file rows for
-`remote.rs`, `remote/pages.rs`, activity parsers, `remote_titles.rs` and
+`remote.rs`, `remote/pages.rs`, activity parsers, `remote_files.rs`, `remote_titles.rs` and
 `remote_catalog.rs`. The library total includes unrelated code.
 
 ## Integration checks
@@ -67,6 +67,12 @@ All engines use a narrow viewport and touch input, including a tap on Send.
 Firefox lacks Playwright's `isMobile` emulation. These desktop browser runs
 cannot verify on-screen keyboard behavior on hardware, device-specific gestures
 or iOS Safari.
+
+Browser tests cover the collapsed chat header, reference insertion,
+permission denial, file staging and interrupted uploads. The Windows
+smoke also verifies project search and exact temporary bytes using an
+isolated folder and a synthetic paste event. Check real clipboard
+permission prompts and the system file picker separately on a phone.
 
 The browser smoke uses the built phone UI and an in-memory gateway with a
 synthetic identity and desktop peer. For the Windows desktop, follow the

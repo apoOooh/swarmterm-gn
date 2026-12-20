@@ -6,6 +6,10 @@
 
 ### Added
 
+- Remote chats open with the header collapsed. Tap the top chevron to
+  reveal session controls. Type `@` to reference project files and folders,
+  or use the paperclip to attach phone files and pasted screenshots.
+
 - Swarmterm Remote shows conversation names, earlier pages of Claude Code
   and Codex history, grouped tool calls and reported subagent activity.
   Recent previews stay within the workspace folder and account profiles.

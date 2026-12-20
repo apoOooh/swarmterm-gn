@@ -34,6 +34,18 @@ Remote control is optional and requires a Rudelbruder account.
   The gateway relays encrypted application frames without saving transcripts.
   It can observe connection timing, sizes and IP addresses. The web server
   supplies the browser code and must be trusted.
+- Typing a project reference sends the search term to the paired PC before
+  you send the message. The phone receives matching relative paths. The
+  search itself returns names and folder indicators. It reads local ignore
+  rules to filter suggestions.
+- The browser can read clipboard images when you choose **Paste screenshot**
+  or receive a file you paste into the message field. Selected files stay
+  with the draft in this tab until you send. Sending transfers filenames
+  and bytes, including any embedded metadata, over the encrypted connection.
+  The PC adds temporary paths to the prompt. Agents can read, copy or
+  transmit the contents, and their transcripts can retain paths or data
+  after the temporary files are gone. Failed sends can also leave temporary
+  copies. Crashes or files in use can prevent cleanup.
 
 ## Data stored on your computer
 
@@ -58,6 +70,7 @@ same layout under that folder name.
 | UI stall log (`ui-stalls.log`, rotated to `ui-stalls.old.log` above 64 KB): one line per stall of the window of 2 s or more, with a Unix time in milliseconds and the duration, no content. Always on | `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\diagnostics\` | `src-tauri/src/ui_watchdog.rs` |
 | Optional hang dumps (`ui-stall-1.dmp` to `ui-stall-3.dmp`, oldest replaced), written only after you turn on Settings → Terminal → Diagnostics → **Write a dump when the window stops responding** (off by default); the switch is saved in `diagnostics.json` | dumps in `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\diagnostics\`, switch in `%APPDATA%\com.apooooh.swarmterm.gn\diagnostics.json` | `src-tauri/src/dump_ui.rs`, `src-tauri/src/diagnostics.rs` |
 | Voice endpoint description (pipe name, per-launch token, process id) | `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\` | `src-tauri/src/voice/pipe.rs` |
+| Remote attachments (cleanup attempted after one hour or desktop exit) | `%TEMP%\swarmterm-phone-<random>\attachment.<extension>` | `src-tauri/src/remote_files.rs` |
 | Pasted clipboard images, annotated image copies, clipboard media | `%TEMP%\swarmterm-paste\`, `%TEMP%\swarmterm-marked\`, `%TEMP%\swarmterm-clipboard\` | `src-tauri/src/paste_image.rs`, `src-tauri/src/marked_media.rs`, `src-tauri/src/clipboard_media.rs` |
 
 Saved workspaces store structure only (folders, pane layout, agent choice,

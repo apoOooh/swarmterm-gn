@@ -891,9 +891,13 @@ when a search hides the first. Names come from your pane label, a useful
 live title, verified CLI metadata or an early user prompt. A numbered label
 appears when the PC cannot find a suitable name.
 
-- Tap a pane to open it. This leaves the PC's selection alone. On a phone,
-  use the back arrow to return to the list. On wide screens you can switch
-  panes directly in the sidebar.
+- Tap a pane to open it without changing the PC's selection. Each chat
+  opens with its controls collapsed. Tap the chevron at the top (**Show
+  session controls**) to reveal **Back to workspaces**, **Live output**
+  for a live pane, **Resume** for a saved chat and other available actions.
+  Tap the chevron again to hide them. When the keyboard leaves little
+  room, the controls collapse as you start typing. The chevron stays
+  visible. On wide screens you can also switch panes in the sidebar.
 - **Chat** shows recorded Claude Code or Codex messages when available.
   Scroll up to load more or tap **Earlier messages**. The phone reads pages
   of up to 60 messages from the transcript. A message shows up to 20,000
@@ -1020,6 +1024,45 @@ a workspace. Check the target before confirming. The last pane closes its
 workspace. The PC may also ask for local confirmation. Refresh the phone app
 after a desktop upgrade if close or restore fails. Update the PC for the
 new history, input and confirmation checks.
+
+### Reference a project file or attach a phone file
+
+Update the desktop and reload Remote on your phone. Open an **Idle** or
+**Working** Claude Code or Codex pane and use the message field. The
+paperclip (**Attachments and references**) opens the file menu.
+
+- **Reference project file** inserts `@`. You can also type `@` followed
+  by part of a name. The PC receives your search as you type. Tap a file
+  or folder to insert its relative path. For example, a file with spaces
+  appears as `@"Evidence/Field notes.txt"`. Suggestions come from a limited
+  search of the pane's project. Hidden, ignored or sensitive-looking names
+  and large build folders may be absent. The CLI interprets the reference.
+- **Choose files** adds files from your phone. Select up to four nonempty
+  files of at most 8 MiB each. Supported extensions are PNG, JPG, JPEG,
+  WebP, PDF, TXT, MD, CSV, JSON and LOG.
+- **Paste screenshot** asks your browser for clipboard images. Allow access
+  if prompted. You can also paste directly into the message field. If
+  the clipboard contains both text and an image, the field pastes the
+  text. Choose **Paste screenshot** to attach the image. If your browser
+  cannot paste it, save the screenshot and use **Choose files**.
+
+Review the attachments and tap any you want to remove. **Send** works
+with or without message text. Files are unavailable for slash commands
+and while the pane needs input. Sending uploads copies, including
+any embedded metadata, and adds quoted temporary PC paths to the prompt.
+The agent may read these files or send their contents to its provider.
+The PC attempts cleanup after one hour or when Swarmterm exits. Keep the
+originals on your phone.
+
+The tab keeps unsent attachments with the draft. While disconnected,
+you can copy the draft text and tap **Save [filename]** for each file.
+If the pane restarts, expand the previous message under **Previous draft**
+or **Delivery unconfirmed** and tap **Save [filename]**. Save any files
+you need before reloading, leaving the PC view or discarding the message.
+
+An interrupted upload never resumes automatically. After reconnecting,
+check **Live output** before sending again, especially if delivery is
+uncertain. Recheck the pane and select the files again if needed.
 
 ### Use CLI commands from your phone
 

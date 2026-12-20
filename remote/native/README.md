@@ -51,6 +51,16 @@ the synthetic shell identify these PTYs without launching an agent. The test
 monitors desktop focus and existing terminal identities through creation and
 closure.
 
+The harness opens the collapsed header before switching to live output.
+Only the original Codex session in `run.mjs` gets a file-test marker.
+The phone selects a folder and a file with spaces via `@`, picks a tiny
+PNG and a two-chunk text file, and pastes a different PNG using a synthetic
+`ClipboardEvent`. It never reads the system clipboard. The fixture accepts
+one fixed paste and Enter, including the exact isolated temporary root and
+three bounded random folder names. The harness verifies each copy against
+its source before continuing with the ordinary command and steering tests.
+Without the marker the fixture starts directly with the command tests.
+
 Before pairing, a blank Playwright Chromium page generates a 384 x 320 PNG and
 a short 160 x 96 VP8 WebM using canvas and MediaRecorder. Both files stay in
 the temporary workspace. After steering, the Codex fixture prints their names
