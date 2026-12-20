@@ -4,6 +4,7 @@ import { chromium, firefox, webkit } from '@playwright/test'
 import { phone, inventory, history } from './mobile-fixture.mjs'
 
 import { registerComposer } from './mobile-composer.mjs'
+import { registerInput } from './mobile-input.mjs'
 import { registerMedia } from './mobile-media.mjs'
 import { registerFormat } from './mobile-format.mjs'
 import { registerHistory } from './mobile-history.mjs'
@@ -22,6 +23,7 @@ function mobile(name, run, options) {
 }
 
 registerComposer(mobile)
+registerInput(mobile)
 registerFormat(mobile)
 registerMedia(mobile)
 registerHistory(mobile)
@@ -1069,18 +1071,16 @@ mobile('a working pane keeps the focused draft and accepts steering without inte
   ])
 })
 
-mobile('unknown or blocked status suspends input without discarding the draft', async (f) => {
+mobile('unknown status suspends input without discarding the draft', async (f) => {
   const { page } = f
   await chat(page)
   const composer = page.getByLabel('Message codex')
   await composer.fill('Hold this')
-  for (const status of ['unknown', 'blocked']) {
-    await updatePane(f, { status })
-    await page.locator('header [data-state="' + status + '"]').waitFor()
-    assert.equal(await composer.count(), 0)
-    await noSendControls(page)
-    assert.equal(await button(page, 'Confirm highlighted answer').count(), 0)
-  }
+  await updatePane(f, { status: 'unknown' })
+  await page.locator('header [data-state="unknown"]').waitFor()
+  assert.equal(await composer.count(), 0)
+  await noSendControls(page)
+  assert.equal(await button(page, 'Confirm highlighted answer').count(), 0)
   await updatePane(f, { status: 'idle' })
   assert.equal(await composer.inputValue(), 'Hold this')
   assert.ok(f.requests.every((q) => q.op === 'watch'))
@@ -1095,8 +1095,9 @@ mobile('only the latest action token is sent and pending actions lock chat contr
   const prompt = confirmation(page, 'Submit highlighted answer?')
   await updatePane(f, { status: 'blocked', question: 'Run checks?', action: 'question-1' })
   await page.getByText('Run checks?', { exact: true }).waitFor()
-  assert.equal(await page.locator('textarea').count(), 0)
-  await noSendControls(page)
+  assert.ok(await page.getByLabel('Message codex').isEditable())
+  await disabled(page, 'Send')
+  assert.equal(await button(page, 'Interrupt agent').count(), 0)
   const pendingAnswer = delay(f, 'agent.answer')
   await answer.click()
   await button(prompt, 'Cancel').tap()
