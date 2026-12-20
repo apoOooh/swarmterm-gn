@@ -9,6 +9,8 @@
 - Swarmterm Remote shows conversation names, earlier pages of Claude Code
   and Codex history, grouped tool calls and reported subagent activity.
   Recent previews stay within the workspace folder and account profiles.
+- Type `/` in an idle Remote chat to choose a command for Claude Code or
+  Codex. Review the draft and tap **Send** to submit it.
 - Reply directly to recognized text questions. When a menu blocks chat,
   the phone tab can hold messages until the same conversation accepts them.
   Changing panes or disconnecting stops automatic delivery.
