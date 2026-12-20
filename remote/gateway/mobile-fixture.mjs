@@ -208,13 +208,15 @@ export async function phone(t, browser, options = {}) {
     if (state.rejectPair || front.url() !== 'wss://remote.invalid/ws/browser') return front.close()
     state.connections++
     const back = open('browser', origin)
-    state.disconnect = () => back.close()
+    state.disconnect = (code) => back.close(code)
     const pending = []
     front.onMessage((data) => (back.readyState === WebSocket.OPEN ? back.send(data) : pending.push(data)))
     back.on('open', () => pending.forEach((data) => back.send(data)))
     back.on('message', (data) => front.send(data.toString()))
     front.onClose(() => back.close())
-    back.on('close', () => front.close())
+    // Playwright's synthetic CloseEvent otherwise defaults to code 0,
+    // hiding the distinction between transport and peer disconnects.
+    back.on('close', (code) => front.close({ code }))
   })
   const page = await context.newPage()
   const pair = (key) => page.goto(origin + '/#pair=' + id + '.' + key)
