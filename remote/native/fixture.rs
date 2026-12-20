@@ -24,6 +24,37 @@ fn expect_enter(bytes: &mut impl Iterator<Item = io::Result<u8>>) {
     assert!(matches!(bytes.next(), Some(Ok(b'\r'))), "expected Enter");
 }
 
+// Only render fixed strings from this fixture. A paste must match the next
+// complete command before it can appear on the screen for PC readback.
+fn command_screen(agent: &str, status: &str, text: &str) {
+    print!("\x1b[2J\x1b[H{status}\r\n");
+    if agent == "claude" {
+        print!("──────────────────────────────\r\n❯ {text}\r\n──────────────────────────────");
+        print!("\r\n? for shortcuts\x1b[3;{}H", 3 + text.len());
+    } else {
+        print!("› {text}\r\n? for shortcuts\x1b[2;{}H", 3 + text.len());
+    }
+    io::stdout().flush().unwrap();
+}
+
+fn check_commands(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &str, agent: &str) {
+    let provider = if agent == "claude" {
+        "/cost "
+    } else {
+        "/persistent "
+    };
+    // The final space on argument-free commands dismisses autocomplete.
+    let mut status = String::from("Native fixture ready");
+    command_screen(agent, &status, "");
+    for command in ["/goal ", "/goal offline objective", provider, "/goal clear"] {
+        expect_paste(bytes, verdict, command);
+        command_screen(agent, &status, command);
+        expect_enter(bytes);
+        status = format!("Received {}", command.trim_end());
+        command_screen(agent, &status, "");
+    }
+}
+
 fn codex_question(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &str) {
     // Match Codex's single freeform question. Leave the cursor on the dim
     // placeholder and redraw only after receiving the entire fixed paste.
@@ -120,17 +151,14 @@ fn main() {
     } else {
         ("Codex", "offline ping", "Native fixture acknowledged")
     };
-    print!("\x1b]0;{title}\x07\x1b[?2004h\r\nNative fixture ready\r\n");
-    if agent == "claude" {
-        print!("────────────────────\r\n❯ \r\n────────────────────\r\n");
-    }
-    io::stdout().flush().unwrap();
+    print!("\x1b]0;{title}\x07\x1b[?2004h");
     let mut bytes = io::stdin().lock().bytes();
+    check_commands(&mut bytes, &verdict, agent);
     expect_paste(&mut bytes, &verdict, expected);
     expect_enter(&mut bytes);
     // Both agent manifests recognize this OSC title spinner. Remain busy
     // until the second framed message arrives, without a timer or interrupt.
-    println!("\x1b]0;⠋ {agent}\x07{acknowledgement}");
+    println!("\x1b]0;⠋ {agent}\x07\x1b[2J\x1b[H{acknowledgement}");
     io::stdout().flush().unwrap();
     expect_paste(&mut bytes, &verdict, &format!("{agent} steer"));
     expect_enter(&mut bytes);

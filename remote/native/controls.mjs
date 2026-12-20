@@ -3,6 +3,47 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { approve, button, card, openActions } from './catalog.mjs'
 
+async function checkCommands(mobile, claude, input, send, output, step) {
+  // The Android fixture uses different conversation names. Pin this
+  // selection before opening the picker and verify every confirmation.
+  const header = mobile.locator('.connection-header .title')
+  const pane = await header.locator('b').textContent()
+  const target = pane + ' · ' + await header.locator('small').textContent()
+  const option = (text) => mobile.getByRole('button').filter({ has: mobile.getByText(text, { exact: true }) })
+  const provider = claude ? '/cost' : '/persistent'
+
+  async function submit(command, title, action) {
+    assert.equal((await input.inputValue()).trimEnd(), command)
+    if (title) await approve(mobile, send, title, target, action)
+    else await send.click()
+    await output.filter({ hasText: 'Received ' + command }).waitFor()
+    await mobile.waitForFunction(() => document.querySelector('.composer textarea')?.value === '')
+  }
+
+  step('select a goal command for the idle pane')
+  await input.fill('/')
+  await option(provider).waitFor()
+  assert.equal(await option(claude ? '/persistent' : '/cost').count(), 0)
+  await option('/goal').click()
+  if (claude) await submit('/goal')
+  else await submit('/goal', 'Send /goal?', 'Send /goal')
+
+  step('submit a goal with explicit text and verify the provider command')
+  await input.fill('/goal offline objective')
+  await submit('/goal offline objective')
+  await button(mobile, 'Slash commands').click()
+  if (!claude) await input.fill('/persistence')
+  await option(provider).click()
+  if (claude) await submit(provider)
+  else await submit(provider, 'Change persistent mode?', 'Change mode')
+
+  step('cancel and confirm clearing the goal on the original pane')
+  await input.fill('/')
+  await option('/goal clear').click()
+  await approve(mobile, send, 'Clear goal?', target, 'Cancel')
+  await submit('/goal clear', 'Clear goal?', 'Clear goal')
+}
+
 export async function checkSteering(mobile, agent, step) {
   const claude = agent === 'claude-code'
   const name = claude ? 'claude' : 'codex'
@@ -11,10 +52,13 @@ export async function checkSteering(mobile, agent, step) {
   const send = button(mobile, 'Send')
   const interrupt = button(mobile, 'Interrupt agent')
 
-  step('send idle ' + name + ' prompt and check live ConPTY acknowledgement')
+  step('check ' + name + ' readiness before slash commands')
   await button(mobile, 'Live output').click()
   await output.filter({ hasText: 'Native fixture ready' }).waitFor()
   assert.equal(await interrupt.count(), 0)
+  await checkCommands(mobile, claude, input, send, output, step)
+
+  step('send idle ' + name + ' prompt and check live ConPTY acknowledgement')
   await input.fill(claude ? 'claude ping' : 'offline ping')
   await send.click()
   await output.filter({ hasText: (claude ? 'Claude' : 'Native') + ' fixture acknowledged' }).waitFor()
