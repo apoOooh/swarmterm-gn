@@ -36,6 +36,20 @@ async function rows(page, first, last) {
 }
 
 export function registerHistory(mobile) {
+  mobile('chat header toggle keeps the current row in view', async (f) => {
+    const { page } = f
+    await open(f, range(1, 25))
+    await align(row(page, 8))
+    await page.locator('.latest').waitFor()
+    const y = await position(page, 8)
+    for (const name of ['Show session controls', 'Hide session controls']) {
+      await page.getByRole('button', { name }).tap()
+      await frames(page)
+      assert.ok(Math.abs(await position(page, 8) - y) < 2)
+    }
+  })
+
+
   mobile('history scroll keeps unseen rows from a delayed gap read as newer sparse watches arrive', async (f) => {
     const { page } = f
     await open(f, range(1, 20))
@@ -143,6 +157,7 @@ export function registerHistory(mobile) {
       workspace.generation = pane.action = 'first'
       await f.push(f.snapshot)
       await open(f, range(21, 40))
+      await page.getByRole('button', { name: 'Show session controls' }).click()
       f.respond = (q) => q.op === 'thread.get' ? { page: range(5, 20) } : {}
       await toTop(page)
       await row(page, 5).waitFor()

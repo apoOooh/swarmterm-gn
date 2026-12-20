@@ -3,6 +3,7 @@ import { history } from './mobile-fixture.mjs'
 
 async function open(page) {
   await page.getByText('Remote access', { exact: true }).click()
+  await page.getByRole('button', { name: 'Show session controls' }).click()
   await page.getByText('All tests passed.').waitFor()
   return page.getByLabel('Message codex')
 }
