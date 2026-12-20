@@ -446,7 +446,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   }
   const stillCurrent = () => currentTarget() !== undefined
   const guard = () => currentTarget() ?? fail()
-  guard()
+  const issued = guard()
   if (op === 'thread.get') {
     if (!sid || !supported(agent)) fail()
     const result = await thread(agent, sid, leaf.accountId, guard)
@@ -460,18 +460,24 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   }
   if (!supported(agent) || getTerminalAgentId(tid) !== agent) fail()
   const fileTarget = { terminalId: tid, spawnId: spawn, expectedCwd: leaf.cwd ?? w.cwd }
+  // Idle has no ordinary action. Its slash token already rotates on each
+  // idle interval and desktop input. Also pin the revision while working.
+  const scopeFor = (target: typeof issued) => JSON.stringify([
+    w.id, leaf.id, target.generation, target.action, target.slash, typing().inputRev[tid],
+  ])
+  const fileScope = scopeFor(issued)
   if (op === 'file.search' || op === 'attachment.upload') {
-    if (!item.panes[index]?.files || guard().action !== q.action) fail()
+    if (!item.panes[index]?.files || issued.action !== q.action) fail()
     if (op === 'attachment.upload') {
       if (!['idle', 'working'].includes(status(tid))) fail()
-      return upload(q)
+      return upload(q, fileScope)
     }
     if (typeof text !== 'string' || text.length > 128) fail()
     const matches = await searchProject(fileTarget, text)
-    if (guard().action !== q.action || getTerminalStatus(tid).kind !== 'running') fail()
+    if (scopeFor(guard()) !== fileScope || getTerminalStatus(tid).kind !== 'running') fail()
     return { id, matches }
   }
   if (changing) return switchAccount(q, leaf, leaf.cwd ?? w.cwd, item.panes[index].account ?? fail(), guard, active)
   if (op === 'slash.send' && q.agent !== agent) fail()
-  return deliverInput(q, { tid, spawn, fileTarget, current: guard, consumeAnswer: since => answered.set(tid, since) })
+  return deliverInput(q, { tid, spawn, fileTarget, fileScope, current: guard, consumeAnswer: since => answered.set(tid, since) })
 }

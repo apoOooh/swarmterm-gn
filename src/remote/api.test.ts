@@ -2375,3 +2375,31 @@ test('phone files bound staging and reject handles after a workspace directory c
   expect(mock.write).not.toHaveBeenCalled()
   clearPeerCatalogs()
 })
+
+for (const change of ['new turn', 'desktop input']) {
+  test('phone files invalidate idle uploads and in-flight searches after ' + change, async () => {
+    clearPeerCatalogs()
+    const { handle } = await execute(uploadRequest(), connected)
+    const first = { ...uploadRequest(), size: 65537, data: btoa('a'.repeat(65536)) }
+    const partial = await execute(first, connected)
+    phone.search.mockImplementationOnce(async () => {
+      if (change === 'new turn') {
+        mock.state = 'working'
+        mock.since++
+        await currentPane()
+        mock.state = 'idle'
+        mock.since++
+      } else {
+        typing.getState().noteInput('secret', 'a')
+        typing.getState().clearTyping('secret')
+      }
+      return []
+    })
+    await expect(execute({ ...request, op: 'file.search' }, connected)).rejects.toThrow()
+    await expect(execute({ ...first, offset: 65536, data: 'Yg==', handle: partial.handle }, connected)).rejects.toThrow()
+    phone.save.mockResolvedValue('C:/tmp/file.png')
+    await expect(execute({ ...request, attachments: [handle!] }, connected)).rejects.toThrow()
+    expect(mock.write).not.toHaveBeenCalled()
+    clearPeerCatalogs()
+  })
+}

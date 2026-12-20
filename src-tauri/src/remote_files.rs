@@ -27,10 +27,24 @@ fn linked(meta: &fs::Metadata) -> bool {
     meta.is_symlink()
 }
 
+const UPLOAD_PREFIX: &str = "swarmterm-phone-";
+
+// A second pane can be rooted at the temp directory, above it, or even
+// inside storage left by an earlier controller. Exclude all three cases.
+fn private_storage(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with(UPLOAD_PREFIX)
+        || matches!(
+            lower.as_str(),
+            "swarmterm-paste" | "swarmterm-marked" | "swarmterm-clipboard"
+        )
+}
+
 fn visible(name: &str) -> bool {
     let lower = name.to_lowercase();
     validate_name(name).is_ok()
         && !name.starts_with('.')
+        && !private_storage(name)
         && name
             .chars()
             .all(|c| c.is_alphanumeric() || " _-+().".contains(c))
@@ -89,7 +103,13 @@ fn add_rules(dir: &Path, rules: &mut Vec<Gitignore>, budget: &mut u64) -> Result
 }
 
 pub fn search(root: &Path, query: &str) -> Result<Vec<FileMatch>, String> {
-    if query.len() > 512 || !root.is_absolute() || root.parent().is_none() {
+    if query.len() > 512
+        || !root.is_absolute()
+        || root.parent().is_none()
+        || root
+            .iter()
+            .any(|name| private_storage(&name.to_string_lossy()))
+    {
         return Err("Invalid project search".into());
     }
     let query = query.to_lowercase();
@@ -200,7 +220,7 @@ fn write_file(
         return Err(());
     }
     let dir = tempfile::Builder::new()
-        .prefix("swarmterm-phone-")
+        .prefix(UPLOAD_PREFIX)
         .rand_bytes(24)
         .tempdir_in(temp)
         .map_err(|_| ())?;
@@ -297,5 +317,31 @@ mod tests {
         let filtered = search(root, "MAIN").unwrap();
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].path, "src/Main.rs");
+    }
+
+    #[test]
+    fn phone_files_hide_uploads_from_other_project_roots() {
+        let project = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let temp = other.path().join("Temp");
+        fs::create_dir(&temp).unwrap();
+        let (upload, _) = write_file(
+            project.path(),
+            &temp,
+            Attachment {
+                extension: "png".into(),
+                chunks: vec!["YQ==".into()],
+            },
+        )
+        .unwrap();
+        for name in ["SwarmTerm-Paste", "swarmterm-marked", "swarmterm-clipboard"] {
+            fs::create_dir(temp.join(name)).unwrap();
+        }
+        assert!(search(&temp, "").unwrap().is_empty());
+        assert_eq!(search(other.path(), "").unwrap().len(), 1);
+        assert!(search(upload.path(), "").is_err());
+        let nested = upload.path().join("nested");
+        fs::create_dir(&nested).unwrap();
+        assert!(search(&nested, "").is_err());
     }
 }

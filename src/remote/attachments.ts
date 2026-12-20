@@ -27,17 +27,13 @@ export function clearUploads() {
   for (const handle of pending.keys()) discard(handle)
 }
 
-function scope(q: Request) {
-  return JSON.stringify([q.workspaceId, q.paneId, q.generation, q.action])
-}
-
-function lookup(q: Request, handle: string) {
+function lookup(scope: string, handle: string) {
   const item = valid(handle) && pending.get(handle)
-  if (!item || item.scope !== scope(q) || item.expires <= Date.now()) fail()
+  if (!item || item.scope !== scope || item.expires <= Date.now()) fail()
   return item
 }
 
-export function upload(q: Request) {
+export function upload(q: Request, scope: string) {
   const { name, size, offset, data } = q
   if (typeof name !== 'string' || name.length > 255 || /[\p{C}/\\:]/u.test(name) ||
       typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0 || size > ATTACHMENT_BYTES ||
@@ -50,24 +46,24 @@ export function upload(q: Request) {
     if (q.handle !== undefined || pending.size >= ATTACHMENT_COUNT * 2) fail()
     const handle = random()
     pending.set(handle, {
-      extension, scope: scope(q), name, size, received: bytes.length, chunks: [data],
+      extension, scope, name, size, received: bytes.length, chunks: [data],
       expires: Date.now() + TTL, timer: setTimeout(() => discard(handle), TTL),
     })
     return { id: q.id, handle }
   }
   const handle = q.handle ?? fail()
-  const item = lookup(q, handle)
+  const item = lookup(scope, handle)
   if (item.received !== offset || item.name !== name || item.size !== size) fail()
   item.chunks.push(data)
   item.received += bytes.length
   return { id: q.id, handle }
 }
 
-export async function resolveAttachments(q: Request, target: FileTarget, check: () => void) {
+export async function resolveAttachments(q: Request, target: FileTarget, scope: string, check: () => void) {
   const handles = q.attachments
   if (!Array.isArray(handles) || !handles.length || handles.length > ATTACHMENT_COUNT ||
       new Set(handles).size !== handles.length) fail()
-  const items = handles.map(handle => lookup(q, handle))
+  const items = handles.map(handle => lookup(scope, handle))
   if (items.some(item => item.received !== item.size)) fail()
   handles.forEach(discard)
   const paths = []

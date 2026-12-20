@@ -28,6 +28,7 @@ interface Destination {
   tid: string
   spawn: string
   fileTarget: FileTarget
+  fileScope: string
   /** Re-check consent, workspace, physical pane and conversation. */
   current: () => Pick<Pane, 'action' | 'question' | 'input' | 'slash'>
   consumeAnswer: (sinceMs: number) => void
@@ -47,7 +48,7 @@ function slashBody(q: Request, field: ReturnType<typeof getRemoteInput>) {
   return q.text
 }
 
-export async function deliverInput(q: Request, { tid, spawn, fileTarget, current, consumeAnswer }: Destination): Promise<Response> {
+export async function deliverInput(q: Request, { tid, spawn, fileTarget, fileScope, current, consumeAnswer }: Destination): Promise<Response> {
   const { id, op, text } = q
   const slash = op === 'slash.send'
   const paste = slash || op === 'prompt.send'
@@ -146,7 +147,7 @@ export async function deliverInput(q: Request, { tid, spawn, fileTarget, current
       if (attached && (slash || state === 'blocked')) stopDelivery('stale')
       let body = slash ? slashBody(q, field) : promptBody(text, attached)
       if (attached) {
-        const paths = await resolveAttachments(q, fileTarget, checkAction)
+        const paths = await resolveAttachments(q, fileTarget, fileScope, checkAction)
         body = body.trim() ? body + ' ' + paths : paths
       }
       if (state === 'blocked' && (!field || !canReadBack(field, body))) {
