@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { paneRequest, paneTarget, type Request, type Response, type Workspace } from '../../src/remote/protocol'
 import { Client, pairing, pendingPair, storageAdvice, type Device } from './client'
 import { MediaScope, useMediaSeen } from './media'
+import { PaneAccounts } from './accounts'
 import { Chat } from './chat'
 import { CreateDialog } from './create-dialog'
 import type { CreateIntent } from './create'
@@ -27,6 +28,7 @@ function findPane(rows: Workspace[], target?: string) {
 
 export function Session({ pc, leave }: { pc: string; leave: (message: string) => void }) {
   const ref = useRef<Client | null>(null)
+  const refresh = useCallback(() => { void ref.current?.request({ op: 'account.refresh' }) }, [])
   const [ready, setReady] = useState(false)
   const [inventory, setInventory] = useState<Pick<Response, 'workspaces' | 'launch' | 'note'>>()
   const rows = inventory?.workspaces ?? []
@@ -240,6 +242,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   function create(intent: CreateIntent) {
     if (!ready || !inventory || busy || creating) return
     confirmation.cancel()
+    if (inventory.launch?.some(row => row.agent === 'codex' && row.usageAvailable)) refresh()
     choose({ ...intent, workspaceId: intent.workspaceId ?? (w?.saved ? undefined : w?.id) })
   }
   if (recent && recent !== 'expired' && ready && ref.current) {
@@ -421,6 +424,14 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           <MediaScope key={draftIdentity(target, p.generation)} client={ref.current!}
             workspace={w.id} pane={p} seen={seen}>
             <Chat
+              accounts={!w.saved && p.account && (
+                <PaneAccounts key={p.account.revision} pane={p} busy={busy} refresh={refresh}
+                  options={inventory?.launch?.find(row => row.agent === p.agent)}
+                  choose={(choice, cancel, trigger) => confirmation.act(paneRequest(w.id, p, {
+                    op: cancel ? 'account.cancel' : 'account.switch', agent: p.agent,
+                    account: choice.id, accountRevision: p.account!.revision,
+                  }), trigger, choice.name)} />
+              )}
               pane={p}
               saved={w.saved}
               readLive={readLive}

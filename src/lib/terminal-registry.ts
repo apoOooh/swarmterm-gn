@@ -1914,6 +1914,11 @@ export function getTerminalCwd(id: string): string | undefined {
   return entries.get(id)?.cwd || undefined
 }
 
+/** The profile configured for the current agent, absent for its default. */
+export function getTerminalAccountId(id: string): string | undefined {
+  return entries.get(id)?.config.accountId
+}
+
 /** The agent template id this terminal was spawned with, if any. */
 export function getTerminalAgentId(id: string): string | undefined {
   return entries.get(id)?.config.agentId

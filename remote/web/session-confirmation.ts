@@ -23,6 +23,8 @@ function matches(workspace: Workspace, command?: Command) {
     if (!paneId) return scope(next) === generation
     if (command?.op === 'pane.close' && (next.panes.length === 1) !== (workspace.panes.length === 1)) return false
     const p = next.panes.find((candidate) => candidate.id === paneId)
+    if ((command?.op === 'account.switch' || command?.op === 'account.cancel') &&
+        (!p?.account || p.account.revision !== command.accountRevision || p.name !== pane?.name)) return false
     return !!p && !!pane && p.agent === pane.agent && p.generation === pane.generation &&
       p.action === pane.action && p.number === pane.number &&
       p.status === pane.status && p.history === pane.history && p.question === pane.question && p.input === pane.input
@@ -40,7 +42,7 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
     })
   }
 
-  function act(command: Command, trigger: HTMLButtonElement) {
+  function act(command: Command, trigger: HTMLButtonElement, accountName?: string) {
     const { op, workspaceId, paneId } = command
     if (op === 'workspace.rename') return perform(command)
     const workspace = rows.find((w) => w.id === workspaceId)
@@ -73,6 +75,21 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
     const name = duplicate ? pane.name + ' · ' + position : pane.name
     const target = name + ' · ' + workspace.name
     switch (op) {
+      case 'account.switch':
+      case 'account.cancel': {
+        if (!accountName || !pane.account?.canSwitch) return
+        const cancel = op === 'account.cancel'
+        confirmation.ask({
+          ...request, target: accountName + ' · ' + target, opensSession: !cancel,
+          title: cancel ? 'Cancel queued switch?' : 'Switch account?',
+          action: cancel ? 'Cancel switch' : 'Switch account',
+          detail: cancel ? 'Keep the current account and cancel this queued change.'
+            : 'Copy this conversation to the selected account and restart the pane when safe. Stay connected until it switches.' +
+              (pane.account.pending ? ' This replaces the queued switch.' : '') +
+              (pane.account.pooled ? ' The pane leaves its account pool immediately.' : ''),
+        })
+        break
+      }
       case 'session.resume':
         resume(trigger, workspace, name, request.accept, command)
         break

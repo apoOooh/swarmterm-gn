@@ -24,6 +24,9 @@ export type MediaChunk = { mime: string; size: number; version: string; data: st
 export type Request = {
   id: string
   op:
+    | 'account.switch'
+    | 'account.cancel'
+    | 'account.refresh'
     | 'watch'
     | 'workspace.list'
     | 'workspace.create'
@@ -57,15 +60,32 @@ export type Request = {
   agent?: string
   /** Opaque launch handle, or WORKSPACE_ACCOUNT on splits. Omission is legacy. */
   account?: string
+  accountRevision?: string
   before?: string
   mediaId?: string
   offset?: number
   version?: string
 }
+export type RemoteWindow = { pct: number; resetsAt?: number }
+export type RemoteUsage = { at: number; fiveHour?: RemoteWindow; sevenDay?: RemoteWindow }
+export const switchReasons = {
+  'agent-working': 'Agent working', 'agent-blocked': 'Waiting for an answer',
+  subagents: 'Subagents running', draft: 'Draft on PC', typing: 'Typing on PC',
+  settling: 'Settling', hidden: 'Pane hidden on PC',
+}
+export type PaneAccountState = {
+  current: string
+  revision: string
+  pooled: boolean
+  canSwitch: boolean
+  failed?: boolean
+  pending?: { target?: string; hold?: keyof typeof switchReasons }
+}
 export type LaunchAgent = {
   agent: 'codex' | 'claude-code'
   /** The first choice is always this agent's actual default profile. */
-  accounts: { id: string; name: string }[]
+  accounts: { id: string; name: string; usage?: RemoteUsage }[]
+  usageAvailable?: boolean
 }
 export type Pane = {
   id: string
@@ -76,6 +96,7 @@ export type Pane = {
   status: string
   generation?: string
   action?: string
+  account?: PaneAccountState
   history: boolean
   /** While blocked, Send can use the chat, answer a text field or wait for one. */
   input?: 'message' | 'answer' | 'wait'
@@ -134,6 +155,7 @@ export function paneTarget(workspaceId: string | undefined, pane: Pane | undefin
 }
 
 export type PaneCommand =
+  | { op: 'account.switch' | 'account.cancel'; agent: string; account: string; accountRevision: string }
   | { op: 'agent.answer' | 'prompt.send'; text: string }
   | { op: 'agent.interrupt' | 'pane.close' | 'session.resume' }
   | { op: 'thread.get'; before?: string }

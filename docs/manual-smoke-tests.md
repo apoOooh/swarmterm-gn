@@ -895,6 +895,12 @@ start it again after every change; remove the key at the end:
 
 ## Remote control pilot
 
+- [ ] In paired Claude Code and Codex chats, compare account labels,
+  5h and 7d usage, reset times and sample ages with the PC. Check a
+  missing reading, cancel a confirmation, then queue a busy switch.
+  Verify the hold, cancellation, pool departure and eventual safe switch.
+  Change tasks during confirmation and verify the phone withdraws it.
+
 - Start with a new profile and check that no gateway connection is made.
   Verify that Corp and the DisableRemoteControl registry lock prevent use.
 - Enroll and pair as described in the user guide. Reject a mismatching code,

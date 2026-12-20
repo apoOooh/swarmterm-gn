@@ -208,6 +208,50 @@ fn find_claude(base: &Path, id: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// Renderer-local confirmation snapshot. A null side means the process
+/// default (independent of the mutable named-account file).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransferProfiles {
+    from: Option<String>,
+    to: Option<String>,
+}
+
+/// Resolve from the freshly read registry, never from supplied paths. Pass
+/// these exact checked bases to transfer without another account lookup.
+pub fn transfer_bases(
+    accounts: &[crate::accounts::AgentAccount],
+    agent: &str,
+    from: Option<&str>,
+    to: Option<&str>,
+    approved: Option<&TransferProfiles>,
+) -> Result<(PathBuf, PathBuf), String> {
+    let base = |id: Option<&str>, expected: Option<&str>| -> Result<PathBuf, String> {
+        let directory = match id {
+            Some(id) => Some(
+                accounts
+                    .iter()
+                    .find(|a| a.id == id && a.agent_id == agent)
+                    .ok_or("Account profile no longer exists")?
+                    .config_dir
+                    .as_str(),
+            ),
+            None => None,
+        };
+        if approved.is_some() && directory != expected {
+            return Err("Account profile changed".into());
+        }
+        directory
+            .map(PathBuf::from)
+            .or_else(|| default_base(agent))
+            .ok_or_else(|| "No default profile folder".into())
+    };
+    Ok((
+        base(from, approved.and_then(|p| p.from.as_deref()))?,
+        base(to, approved.and_then(|p| p.to.as_deref()))?,
+    ))
+}
+
 /// Copy one session from the `from` store to the `to` store (config-dir
 /// bases). Same id, same relative path; the source is never modified.
 /// `Ok(false)` when the source has no transcript yet (a session that never
@@ -781,6 +825,38 @@ mod tests {
             agent_id: "claude-code".into(),
             name: "t".into(),
             config_dir: dir.to_string_lossy().into_owned(),
+        }
+    }
+
+    #[test]
+    fn remote_transfer_rejects_disk_rebinding() {
+        let root = tempfile::tempdir().unwrap();
+        let db = root.path().join("accounts.json");
+        let from = account(&root.path().join("source"));
+        let to = account(&root.path().join("target"));
+        let approved = TransferProfiles {
+            from: Some(from.config_dir.clone()),
+            to: Some(to.config_dir.clone()),
+        };
+        let resolve = || {
+            transfer_bases(
+                &crate::accounts::read(&db).unwrap(),
+                "claude-code",
+                Some(&from.id),
+                Some(&to.id),
+                Some(&approved),
+            )
+        };
+        // Same IDs and renderer catalog, only the file read at transfer changed.
+        let mut disk = [from.clone(), to.clone()];
+        fs::write(&db, serde_json::to_vec(&disk).unwrap()).unwrap();
+        assert!(resolve().is_ok());
+        for index in 0..2 {
+            let previous = disk[index].config_dir.clone();
+            disk[index].config_dir = root.path().join("other").to_string_lossy().into_owned();
+            fs::write(&db, serde_json::to_vec(&disk).unwrap()).unwrap();
+            assert!(resolve().is_err());
+            disk[index].config_dir = previous;
         }
     }
 

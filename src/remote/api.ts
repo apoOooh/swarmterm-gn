@@ -31,6 +31,8 @@ import {
 } from './protocol'
 import { detachedConflicts } from './detached'
 import { observeProfile } from './profile'
+import { paneAccount, switchAccount, type AccountStamp } from './pane-account'
+import { usageCatalog, refreshUsage } from './usage'
 import { clearRecent, executeRecent, listRecent } from './recent'
 import { clearLaunch, inspectLaunch, launchOptions, resolveLaunch, sameLaunch } from './launch'
 import { random, valid as validCursor } from './channel'
@@ -82,6 +84,7 @@ function savedInventory(entries: SavedWorkspace[]) {
 // A PTY can switch conversations without respawning. Keep the identity tuple
 // local and issue a new opaque handle whenever the observed target changes.
 type Target = {
+  accountStamp?: AccountStamp
   layout: string
   identity: string
   generation: string
@@ -135,7 +138,8 @@ function target(workspace: string, pane: LeafNode) {
       input, question, field?.context, field?.steps, field?.cols])
     if (entry.action?.key !== key) entry.action = { key, token: random() }
   } else delete entry.action
-  return { generation: entry.generation, input, question, action: entry.action?.token }
+  const account = paneAccount(pane, entry, state)
+  return { generation: entry.generation, input, question, action: entry.action?.token, account }
 }
 
 // Capture the generation when a path enters the strip, even if opening it
@@ -290,7 +294,13 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   if (op === 'workspace.create' || op === 'pane.create' || op === 'session.create') {
     return createSession(q, active)
   }
-  if (q.account !== undefined) fail()
+  const changing = op === 'account.switch' || op === 'account.cancel'
+  if (!changing && (q.account !== undefined || q.accountRevision !== undefined)) fail()
+  if (op === 'account.refresh') {
+    if (Object.keys(q).some(k => k !== 'id' && k !== 'op')) fail()
+    refreshUsage(active)
+    return { id }
+  }
   if (q.recentId !== undefined || (op === 'session.list' && workspaceId !== undefined)) {
     if (cursor || !workspaceId || q.paneId !== undefined) fail()
     return q.recentId !== undefined ? executeRecent(q, active) : listRecent(id, workspaceId, active)
@@ -320,7 +330,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     }
   }
   const all = inventory()
-  if (['workspace.list', 'pane.list', 'session.list'].includes(op)) return inventoryReply(id, all, launchOptions())
+  if (['workspace.list', 'pane.list', 'session.list'].includes(op)) return inventoryReply(id, all, usageCatalog(launchOptions()))
   const item = all.find((w) => w.id === workspaceId) ?? fail()
   if (op === 'workspace.get') return inventoryReply(id, [item])
   const index = item.panes.findIndex((p) => p.id === paneId)
@@ -328,6 +338,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     if (index < 0) fail()
     return inventoryReply(id, [{ ...item, panes: [item.panes[index]] }])
   }
+  if (item.saved && changing) fail()
   if (item.saved) {
     const w = saved().entries.find((s) => s.id === item.id) ?? fail()
     const leaves = savedLeaves(w.layout)
@@ -409,6 +420,8 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     if (!pane || pane.terminalId !== tid) return
     const issued = target(w.id, pane)
     if (issued.generation !== generation) return
+    if (changing && (w.cwd !== current.cwd || w.name !== current.name ||
+        !q.accountRevision || q.accountRevision !== issued.account?.revision || q.action !== issued.action)) return
     // Close consent stays pinned through desktop approval. Delivery checks
     // its own action at every step, including verified selection changes.
     if (op === 'pane.close' && q.action !== issued.action) return
@@ -429,5 +442,6 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     return { id, note: app().workspaces.includes(w) ? 'Check desktop for confirmation' : undefined }
   }
   if (!supported(agent) || getTerminalAgentId(tid) !== agent) fail()
+  if (changing) return switchAccount(q, leaf, leaf.cwd ?? w.cwd, item.panes[index].account ?? fail(), guard, active)
   return deliverInput(q, { tid, spawn, current: guard, consumeAnswer: since => answered.set(tid, since) })
 }

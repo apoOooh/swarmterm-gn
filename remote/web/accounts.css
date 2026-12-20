@@ -1,0 +1,109 @@
+.session-controls .pane-account {
+  flex: 1 1 100%;
+  min-width: 0;
+  gap: 9px;
+  background: #192b2e;
+  color: var(--accent);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.pane-account bdi {
+  flex: 1;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 15px;
+  color: var(--text);
+}
+.pane-account span {
+  white-space: nowrap;
+}
+.pane-account svg:last-child {
+  display: block;
+}
+.account-heading,
+.account-row > span:first-child {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.account-heading {
+  flex: none;
+  padding: 10px var(--gutter);
+  border-bottom: 1px solid var(--edge);
+}
+.account-heading h2 {
+  font-size: 19px;
+  outline: none;
+}
+.session-controls .account-picker svg {
+  display: block;
+}
+.session-controls .account-heading button {
+  background: transparent;
+  padding: 0;
+  min-width: 44px;
+  margin-right: -8px;
+}
+.account-list {
+  padding: var(--gutter);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+.account-list .account-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+  text-align: left;
+  padding: 13px;
+  border-color: #394354;
+  border-radius: 14px;
+  white-space: normal;
+  opacity: 1;
+}
+.account-row[aria-current='true'] {
+  border-color: #589e8a;
+  background: #192f2d;
+}
+.account-row bdi {
+  font-weight: 650;
+}
+.account-row small,
+.account-row svg {
+  color: var(--accent);
+  flex: none;
+}
+.account-pending {
+  display: grid;
+  gap: 8px;
+  color: #ffce8b;
+}
+.account-usage {
+  display: grid;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.65;
+}
+.account-window {
+  display: grid;
+  grid-template-columns: 2em 5.7em 1fr;
+}
+.account-window span:first-of-type {
+  color: var(--text);
+}
+.account-age {
+  font-size: 12px;
+  margin-top: 3px;
+}
+.create-accounts .account-usage {
+  font-size: 12px;
+  margin-top: 4px;
+}
