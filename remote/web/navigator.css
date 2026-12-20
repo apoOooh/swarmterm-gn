@@ -54,6 +54,13 @@
 .pane-state[data-state='working'] {
   color: var(--accent);
 }
+.pane-activity {
+  display: grid;
+  justify-items: end;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: #c8c4ff;
+}
 .pane-state[data-state='blocked'],
 .collapsed-alert,
 .pane-description strong {
