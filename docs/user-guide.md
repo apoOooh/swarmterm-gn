@@ -1014,12 +1014,35 @@ When a pane **Needs input**, check the hint beside the message field.
   delivery failure stops automatic delivery. Check previous messages for
   unsent or unconfirmed copies. Copy important text before leaving the tab.
 
-Use the PC for slash commands, shell input or an existing desktop draft.
+Use the PC for shell input or an existing desktop draft.
 Use **Close pane** in chat or the workspace menu to **Rename** or **Close**
 a workspace. Check the target before confirming. The last pane closes its
 workspace. The PC may also ask for local confirmation. Refresh the phone app
 after a desktop upgrade if close or restore fails. Update the PC for the
 new history, input and confirmation checks.
+
+### Use CLI commands from your phone
+
+In an **Idle** Claude Code or Codex pane, type `/` at the start of the
+message or tap **Slash commands**. Choose a command, review the draft,
+add any required text and tap **Send**. Only the commands offered for
+that agent are available. Update the PC and reload Remote if the picker
+is missing. Open **Live output** to see how the installed CLI responds.
+
+- Both agents offer `/goal` and `/goal clear`. To set an objective, try
+  `/goal Review the latest changes`. Confirm before clearing it.
+- In Codex, search for `/persistence` and select `/persistent`. Check the
+  confirmation before sending it or `/goal` alone. Either command can
+  open a model picker for persistent mode. Check **Live output** and
+  finish the selection on the PC if needed. Some versions process a goal
+  with text as an ordinary message. You can also choose `/goal pause`,
+  `/goal resume`, `/compact` or `/diff`.
+- For Claude Code, try `/cost` or `/context`. Available features depend
+  on the installed CLI and account.
+
+Keep commands to one line. They never join **Waiting for chat**. If the
+PC cannot verify the input field, check the desktop prompt before trying
+again. A command may already be in the editor even if Enter was withheld.
 
 ### Reconnect and recover drafts
 

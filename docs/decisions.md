@@ -5,6 +5,10 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
 ## 2026-12-20
 
+- **Offer provider-specific slash commands in Remote.** Type `/` to see
+  commands for the current agent. Choosing one fills the draft. Sending
+  it requires a separate tap.
+
 - **Remote reads conversations on demand.** Show recognizable names,
   earlier pages, grouped tools and observed subagent activity. Keep the
   desktop conversation dialog limits unchanged.

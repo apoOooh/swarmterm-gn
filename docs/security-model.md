@@ -462,6 +462,12 @@ writes. For blocked input the PC checks the live empty field and reads
 back the paste in the same form before Enter. Only a separate confirmed
 action submits a highlighted choice. A waiting reply authorizes no keys.
 
+Remote slash commands use a separate operation. The PC validates the
+agent-specific command, the live idle pane and its empty input field,
+then checks the exact redraw before Enter. Sensitive commands require a
+confirmation flag. The paired browser is trusted to obtain that consent.
+The installed CLI determines what an accepted command does.
+
 Close and restore require current snapshots. The PC checks task identity
 and last-pane status before closing a pane and repeats relevant checks
 after deferred desktop approval. Refresh older clients after upgrading.

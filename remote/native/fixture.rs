@@ -24,6 +24,64 @@ fn expect_enter(bytes: &mut impl Iterator<Item = io::Result<u8>>) {
     assert!(matches!(bytes.next(), Some(Ok(b'\r'))), "expected Enter");
 }
 
+// Only render fixed strings from this fixture. A paste must match the next
+// complete command before it can appear on the screen for PC readback.
+fn command_screen(agent: &str, status: &str, text: &str) {
+    print!("\x1b[2J\x1b[H{status}\r\n");
+    let rule = "──────────────────────────────";
+    if agent == "claude" {
+        print!("{rule}\r\n❯ {text}\r\n{rule}\r\n");
+        // Claude's Detailed status spans multiple rows below the input box.
+        print!("Opus 5.5 high ███░░░░░ 412k/1.0M\r\n5h █████░░░ 63% | 7d ███░░░░░ 41%\r\n");
+        print!("⎇ dev | cache 91% (warm 4m left)\r\n\u{2800}\r\n");
+        print!("in ████████ 125k | out ████████ 13k\r\ntools ████████ 11k\r\n");
+        print!("■ cached 80% ■ written 20%\r\n? for shortcuts\x1b[3;{}H", 3 + text.len());
+    } else {
+        // Codex 0.179 places the highlighted completion above the upper rule.
+        let completion = match text {
+            "/goal" => "› /goal  use persistent mode for long-running tasks",
+            "/goal clear" => "› clear",
+            _ => "",
+        };
+        let row = if completion.is_empty() { 3 } else { 4 };
+        if !completion.is_empty() {
+            print!("{completion}\r\n");
+        }
+        print!("{rule}\r\n› ");
+        if text.is_empty() {
+            print!("\x1b[2mAsk Codex to do anything\x1b[0m");
+        } else {
+            print!("{text}");
+        }
+        print!("\r\n{rule}\r\n  GPT-6-Sol default · Context 100% left");
+        if text.is_empty() {
+            print!("\r\n  ← for agents · ? for shortcuts    ⚠ 1 warning · f2 to view");
+        } else if completion.is_empty() {
+            print!("\r\n  ⚠ 2 warnings · f2 to view");
+        }
+        print!("\x1b[{row};{}H", 3 + text.len());
+    }
+    io::stdout().flush().unwrap();
+}
+
+fn check_commands(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &str, agent: &str) {
+    // A space after Codex /goal would highlight the clear subcommand.
+    let (goal, provider) = if agent == "claude" {
+        ("/goal ", "/cost ")
+    } else {
+        ("/goal", "/persistent ")
+    };
+    let mut status = String::from("Native fixture ready");
+    command_screen(agent, &status, "");
+    for command in [goal, "/goal offline objective", provider, "/goal clear"] {
+        expect_paste(bytes, verdict, command);
+        command_screen(agent, &status, command);
+        expect_enter(bytes);
+        status = format!("Received {}", command.trim_end());
+        command_screen(agent, &status, "");
+    }
+}
+
 fn codex_question(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &str) {
     // Match Codex's single freeform question. Leave the cursor on the dim
     // placeholder and redraw only after receiving the entire fixed paste.
@@ -120,17 +178,14 @@ fn main() {
     } else {
         ("Codex", "offline ping", "Native fixture acknowledged")
     };
-    print!("\x1b]0;{title}\x07\x1b[?2004h\r\nNative fixture ready\r\n");
-    if agent == "claude" {
-        print!("────────────────────\r\n❯ \r\n────────────────────\r\n");
-    }
-    io::stdout().flush().unwrap();
+    print!("\x1b]0;{title}\x07\x1b[?2004h");
     let mut bytes = io::stdin().lock().bytes();
+    check_commands(&mut bytes, &verdict, agent);
     expect_paste(&mut bytes, &verdict, expected);
     expect_enter(&mut bytes);
     // Both agent manifests recognize this OSC title spinner. Remain busy
     // until the second framed message arrives, without a timer or interrupt.
-    println!("\x1b]0;⠋ {agent}\x07{acknowledgement}");
+    println!("\x1b]0;⠋ {agent}\x07\x1b[2J\x1b[H{acknowledgement}");
     io::stdout().flush().unwrap();
     expect_paste(&mut bytes, &verdict, &format!("{agent} steer"));
     expect_enter(&mut bytes);
