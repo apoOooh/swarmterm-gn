@@ -895,8 +895,9 @@ appears when the PC cannot find a suitable name.
   opens with its controls collapsed. Tap the chevron at the top (**Show
   session controls**) to reveal **Back to workspaces**, **Live output**
   for a live pane, **Resume** for a saved chat and other available actions.
-  Tap the chevron again to hide them. On wide screens you can also switch
-  panes directly in the sidebar.
+  Tap the chevron again to hide them. When the keyboard leaves little
+  room, the controls collapse as you start typing. The chevron stays
+  visible. On wide screens you can also switch panes in the sidebar.
 - **Chat** shows recorded Claude Code or Codex messages when available.
   Scroll up to load more or tap **Earlier messages**. The phone reads pages
   of up to 60 messages from the transcript. A message shows up to 20,000
@@ -1040,8 +1041,10 @@ paperclip (**Attachments and references**) opens the file menu.
   files of at most 8 MiB each. Supported extensions are PNG, JPG, JPEG,
   WebP, PDF, TXT, MD, CSV, JSON and LOG.
 - **Paste screenshot** asks your browser for clipboard images. Allow access
-  if prompted. You can also paste into the message field. If your mobile
-  browser cannot paste the image, save it and use **Choose files**.
+  if prompted. You can also paste directly into the message field. If
+  the clipboard contains both text and an image, the field pastes the
+  text. Choose **Paste screenshot** to attach the image. If your browser
+  cannot paste it, save the screenshot and use **Choose files**.
 
 Review the attachments and tap any you want to remove. **Send** works
 with or without message text. Files are unavailable for slash commands
@@ -1051,11 +1054,15 @@ The agent may read these files or send their contents to its provider.
 The PC attempts cleanup after one hour or when Swarmterm exits. Keep the
 originals on your phone.
 
-The tab keeps unsent attachments with the draft. Reloading loses them.
+The tab keeps unsent attachments with the draft. While disconnected,
+you can copy the draft text and tap **Save [filename]** for each file.
+If the pane restarts, expand the previous message under **Previous draft**
+or **Delivery unconfirmed** and tap **Save [filename]**. Save any files
+you need before reloading, leaving the PC view or discarding the message.
+
 An interrupted upload never resumes automatically. After reconnecting,
-check Live output before sending again, especially if delivery is uncertain.
-Recheck the pane and files first. A changed conversation may require you
-to select the files again.
+check **Live output** before sending again, especially if delivery is
+uncertain. Recheck the pane and select the files again if needed.
 
 ### Use CLI commands from your phone
 
