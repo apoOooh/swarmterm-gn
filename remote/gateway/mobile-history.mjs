@@ -36,6 +36,33 @@ async function rows(page, first, last) {
 }
 
 export function registerHistory(mobile) {
+  mobile('history scroll keeps unseen rows from a delayed gap read as newer sparse watches arrive', async (f) => {
+    const { page } = f
+    await open(f, range(1, 20))
+    await align(row(page, 8))
+    await page.locator('.latest').waitFor()
+    const y = await position(page, 8)
+    const first = Promise.withResolvers()
+    const next = Promise.withResolvers()
+    f.respond = (q) => {
+      if (q.before === 'first') first.resolve(q)
+      else next.resolve(q)
+    }
+    await pushPage(f, range(21, 20, 'first'))
+    const read = await first.promise
+    await pushPage(f, range(21, 20, 'intermediate'))
+    await pushPage(f, range(21, 20, 'newest'))
+    await f.push({ id: read.id, page: range(19, 22) })
+    await row(page, 22).waitFor()
+    const later = await next.promise
+    assert.deepEqual(cursors(f), ['first', 'newest'])
+    assert.ok(Math.abs(await position(page, 8) - y) < 2)
+    await f.push({ id: later.id, page: range(22, 24) })
+    await row(page, 24).waitFor()
+    await rows(page, 1, 24)
+    assert.ok(Math.abs(await position(page, 8) - y) < 2)
+  })
+
   mobile('history scroll follows a sparse watch cursor through omitted records without losing the prior edge', async (f) => {
     const { page } = f
     await open(f, range(12, 31))

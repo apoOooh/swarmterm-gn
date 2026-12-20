@@ -8,6 +8,7 @@ export type History = {
   sections: Section[]
   pending?: Read
   sparse?: string
+  queuedSparse?: string
   stale?: boolean
   error?: string
 }
@@ -65,21 +66,35 @@ function watch(state: History, page?: Page): History {
   // An empty tail may consist entirely of filtered records. Only a new
   // cursor can lead to unseen messages. Don't restart a completed or
   // bounded scan on an unchanged watch, including after reconnecting.
-  if (!page.messages.length && (!sparse || state.sparse === sparse || state.sections.some((s) => s.older === sparse))) {
+  const known = !sparse || state.sparse === sparse || state.sections.some((s) => s.older === sparse)
+  if (!page.messages.length && (known || !tail.messages.length)) {
+    // A newer sparse window says nothing about how far the current scan
+    // has reached. Keep its cursor even between gestures and remember just
+    // the latest window to check once the scan finds a row or reaches BOF.
+    const queuedSparse = known ? state.queuedSparse : sparse
     // Keep the same section references on a no-op. A redundant follow()
     // can swallow a gesture before WebKit delivers its scroll event.
-    const fresh = state.stale ? { ...state, stale: false } : state
+    const fresh = state.stale || queuedSparse !== state.queuedSparse
+      ? { ...state, stale: false, queuedSparse } : state
     if (!page.truncated || tail.truncated) return advance(fresh)
     return advance({ ...fresh, sections: [...state.sections.slice(0, -1), { ...tail, truncated: true }] })
   }
   const sections = state.sections.slice()
+  const updated = { ...state, sections, sparse, queuedSparse: undefined, stale: false }
   if (!tail.messages.length) {
-    // Supersede an unfilled gap with the latest cursor. Its pending read
-    // still owns the single slot until the reply arrives.
-    page = { ...page, truncated: tail.truncated || page.truncated }
-    if (sections.length > 1) sections.pop()
-    else if (!state.pending || tail.older === page.older) {
-      return { ...state, stale: false, sparse, sections: [{ ...page, messages: unique(page.messages) }] }
+    // A visible watch may itself close the gap. A disjoint one still
+    // needs the preceding scan, including any in-flight response.
+    const previous = sections.at(-2)
+    const bridged = previous && join(previous, page)
+    if (bridged) {
+      sections.splice(-2, 2, { ...bridged, truncated: bridged.truncated || tail.truncated })
+      return advance(updated)
+    }
+    if (tail.older === page.older || (!previous && !state.pending && tail.older === state.sparse)) {
+      sections[sections.length - 1] = {
+        ...tail, ...page, truncated: tail.truncated || page.truncated, messages: unique(page.messages),
+      }
+      return advance(updated)
     }
   }
   const joined = join(sections[sections.length - 1], page)
@@ -91,7 +106,7 @@ function watch(state: History, page?: Page): History {
     // An authoritative replacement with no continuation (e.g. a rewritten file).
     return { sections: [{ ...page, messages: unique(page.messages) }] }
   }
-  return advance({ ...state, sections, sparse, stale: false })
+  return advance(updated)
 }
 
 function prepend(state: History, read: Read, response: Response): History {
@@ -112,6 +127,7 @@ function prepend(state: History, read: Read, response: Response): History {
   const added = unique(page.messages).filter((m) => !known.has(m.key))
   sections[index] = { ...page, truncated: current.truncated || page.truncated, messages: [...added, ...current.messages] }
   const gap = index
+  const scanningTail = index === sections.length - 1
   while (index) {
     const joined = join(sections[index - 1], sections[index])
     if (!joined) {
@@ -124,6 +140,17 @@ function prepend(state: History, read: Read, response: Response): History {
     index--
   }
   const more = gap ? index === gap : !added.length
+  if (scanningTail && state.queuedSparse && (added.length || !page.older)) {
+    const older = state.queuedSparse
+    const queued = { messages: [], older, found: true, truncated: false, fill: true }
+    // With no visible rows anywhere, replace only the exhausted empty
+    // placeholder. Otherwise check the new gap under the same read budget.
+    if (sections.length === 1 && !sections[0].messages.length) {
+      sections[0] = { ...queued, truncated: sections[0].truncated }
+    } else sections.push(queued)
+    next.sparse = older
+    next.queuedSparse = undefined
+  }
   return advance({ ...next, sections }, visited, more ? page.older : undefined)
 }
 
@@ -137,6 +164,7 @@ export function history(state: History, action: Action): History {
         sections: state.sections.map((s, i) =>
           i && s.older === state.pending?.before ? { ...s, fill: true } : s),
         sparse: state.sparse,
+        queuedSparse: state.queuedSparse,
       }
     case 'watch': return watch(state, action.page)
     case 'earlier':
