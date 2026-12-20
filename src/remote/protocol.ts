@@ -77,6 +77,8 @@ export type Pane = {
   generation?: string
   action?: string
   history: boolean
+  /** While blocked, Send can use the chat, answer a text field or wait for one. */
+  input?: 'message' | 'answer' | 'wait'
   question?: string
   /** Current positive Claude hook count for this pane and session, when known. */
   subagents?: number
@@ -111,6 +113,8 @@ export type Recent = { id: string; name: string; agent: string; updatedAtMs: num
 export type Response = {
   id: string
   error?: string
+  /** The PC accepted no input. Only this explicit response allows the phone to hold the text. */
+  waitingForInput?: boolean
   workspaces?: Workspace[]
   launch?: LaunchAgent[]
   created?: { workspaceId: string; paneId: string }

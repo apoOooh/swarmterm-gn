@@ -13,6 +13,7 @@ import { useTerminalTitleStore } from '@/store/terminal-title-store'
 import { useSubagentStore } from '@/store/subagent-store'
 import { SUBAGENT_STALE_MS } from '@/lib/subagent-count'
 import { paneLayoutFor, splitLeaf } from '@/lib/layout-tree'
+import { remoteInput, type RemoteScreen } from '@/lib/remote-input'
 import { MAX_PANES, MAX_PROMPT_LENGTH, MAX_WORKSPACE_NAME_LENGTH, MAX_WORKSPACES } from './protocol'
 
 type WorkspaceListener = Parameters<typeof useAppStore.subscribe>[0]
@@ -27,6 +28,7 @@ const mock = vi.hoisted(() => ({
   agent: 'codex',
   account: 'private',
   question: '',
+  view: undefined as RemoteScreen | undefined,
   since: 0,
   state: 'idle',
   aliveCheck: vi.fn(),
@@ -123,7 +125,8 @@ vi.mock('@/lib/terminal-registry', () => ({
   getTerminalGeneration: () => mock.terminalGeneration,
   getTerminalStatus: () => ({ kind: mock.alive ? 'running' : 'exited' }),
   getTerminalAgentId: () => mock.agent,
-  remoteQuestion: () => mock.question,
+  getRemoteInput: (_: string, pasted?: string) => mock.view ? remoteInput(mock.agent, mock.view, pasted)
+    : { input: 'wait', steps: 0, cols: 80, context: '', question: mock.question || undefined },
   readScreenText: mock.screen,
   getTerminalDraftInfo: () => ({ bracketed: mock.bracketed, composing: mock.composing }),
   paneHasPromptDraft: () => mock.draft,
@@ -171,6 +174,7 @@ beforeEach(async () => {
   mock.agent = 'codex'
   mock.account = 'private'
   mock.question = ''
+  mock.view = undefined
   mock.since = 0
   mock.state = 'idle'
   mock.aliveCheck.mockReset().mockImplementation(async () => mock.alive)
@@ -1214,7 +1218,9 @@ test('uncertain Enter stays consumed after refresh until a new blocked interval'
   mock.question += '\nStatus updated after resize'
   const refreshed = await currentPane()
   expect(refreshed.question).toBeUndefined()
-  expect(refreshed.action).toBeUndefined()
+  expect(refreshed.action).toBeTruthy()
+  expect(refreshed.action).not.toBe(q.action)
+  expect(refreshed.input).toBe('wait')
   await expect(execute({ ...q, action: refreshed.action }, () => true)).rejects.toThrow()
   expect(mock.write).toHaveBeenCalledTimes(1)
   mock.since++
@@ -1238,6 +1244,43 @@ test.each(['codex', 'claude-code'])('steers a working %s without sending an inte
   expect((await currentPane()).action).toBe(action)
 })
 
+test.each([
+  ['dirty', 'clear the draft'], ['draft', 'clear the draft'], ['composing', 'composing'],
+  ['stale', 'task or selection changed'], ['bracketed', 'safe paste'], ['inactive', 'running agent'],
+  ['manual', 'desktop input changed'], ['invalid', 'leading slash'],
+])('working Codex reports a specific safe reason before any write for %s', async (cause, reason) => {
+  mock.state = 'working'
+  const q = { ...request, action: (await currentPane()).action }
+  if (cause === 'dirty') typing.getState().noteInput('secret', 'a')
+  if (cause === 'draft') mock.draft = true
+  if (cause === 'composing') mock.composing = true
+  if (cause === 'stale') mock.since++
+  if (cause === 'bracketed') mock.bracketed = false
+  if (cause === 'invalid') q.text = '/quit'
+  if (cause === 'inactive') mock.aliveCheck.mockResolvedValueOnce(false)
+  if (cause === 'manual') mock.aliveCheck.mockImplementationOnce(async () => {
+    typing.getState().noteInput('secret', '\x1b[B')
+    return true
+  })
+  await expect(execute(q, connected)).rejects.toThrow(reason)
+  expect(mock.write).not.toHaveBeenCalled()
+  expect(mock.reset).not.toHaveBeenCalled()
+})
+
+test('working Codex ignores output and navigation before Send without relaxing guards across writes', async () => {
+  mock.state = 'working'
+  const action = (await currentPane()).action
+  typing.getState().noteInput('secret', '\x1b[10;5R')
+  show(['Working (21s · esc to interrupt)', '› Explain this codebase', '  ? for shortcuts'], 1)
+  expect((await currentPane()).action).toBe(action)
+  const text = 'Keep going with this part.\nThen check the result.'
+  await execute({ ...request, action, text }, connected)
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~' + text.replace('\n', '\r') + '\x1b[201~', '\r'])
+  mock.write.mockImplementationOnce(() => { mock.since++ })
+  await expect(execute({ ...request, action, text }, connected)).rejects.toThrow('Enter was not sent')
+  expect(mock.write).toHaveBeenCalledTimes(3)
+})
+
 test('a prompt must match the observed task before and after the liveness check', async () => {
   mock.state = 'working'
   await expect(execute(request, connected)).rejects.toThrow()
@@ -1257,12 +1300,329 @@ test('a prompt must match the observed task before and after the liveness check'
   expect(typing.getState().dirty.secret).toBeFalsy()
 })
 
-test.each(['blocked', 'unknown'])('refuses free-form input while %s', async (state) => {
-  mock.state = state
-  if (state === 'blocked') mock.question = 'Run checks?'
+test('refuses free-form input while unknown', async () => {
+  mock.state = 'unknown'
   await expect(execute({ ...request, action: (await currentPane()).action }, connected)).rejects.toThrow()
   expect(mock.write).not.toHaveBeenCalled()
 })
+
+test.each(['codex', 'claude-code'])('blocked %s without a text field explicitly waits without side effects', async agent => {
+  mock.agent = agent
+  mock.state = 'blocked'
+  const { action, input, question, generation } = await currentPane()
+  expect(action).toBeTruthy()
+  expect(input).toBe('wait')
+  expect(question).toBeUndefined()
+  await expect(execute({ ...request, generation, action }, connected))
+    .resolves.toEqual({ id: request.id, waitingForInput: true })
+  expect(mock.aliveCheck).toHaveBeenCalledWith('secret')
+  expect(mock.write).not.toHaveBeenCalled()
+  expect(mock.reset).not.toHaveBeenCalled()
+  expect(typing.getState().dirty.secret).toBeFalsy()
+})
+
+function show(rows: string[], cursor = 0, choice?: RemoteScreen['choice']) {
+  mock.view = {
+    rows, cursor, cols: 100, choice,
+    plain: i => rows[i].replace(' Type your answer (optional)', '').replace(' Explain this codebase', ''),
+  }
+}
+function askClaude(selected: number, reply = 'Type something.', title = 'Which approach?') {
+  show([
+    '───────────────────────', ' ☐ Auth', title,
+    (selected === 1 ? '❯' : ' ') + ' 1. JWT', '     Stateless tokens',
+    (selected === 2 ? '❯' : ' ') + ' 2. Session', (selected === 3 ? '❯' : ' ') + ' 3. ' + reply,
+    '───────────────────────', '  4. Chat about this', 'Enter to select · ↑/↓ to navigate · Esc to cancel',
+  ], 0, [{ options: 2, multiSelect: false }])
+}
+function askCodex(reply = 'Type your answer (optional)') {
+  show(['Question 1/1 (1 unanswered)', 'Share details.', '', '  › ' + reply, '', 'enter to submit answer | esc to interrupt'], 3)
+}
+
+for (const state of ['idle', 'working']) {
+  test.each(['Codex permission', 'Codex trust', 'Codex question', 'Claude permission', 'Claude partial permission', 'Claude choice'])(
+    'live menu veto protects ' + state + ' before paste and Enter for %s without waiting for a detector tick', async menu => {
+      mock.agent = menu.startsWith('Codex') ? 'codex' : 'claude-code'
+      mock.state = state
+      const { action, generation } = await currentPane()
+      const q = { ...request, generation, action }
+      const replace = () => {
+        if (menu === 'Codex permission') show(['Allow command?', '› 1. Yes', '  2. No', 'Press enter to confirm or esc to cancel'])
+        if (menu === 'Codex trust') show(['> You are in example', 'Do you trust the contents of this directory?', '› 1. Yes', '  2. No'])
+        if (menu === 'Codex question') askCodex()
+        if (menu === 'Claude permission') show(['Do you want to proceed?', '❯ 1. Yes', '  2. No', 'Enter to confirm · Esc to cancel'])
+        if (menu === 'Claude partial permission') show(['Bash command', 'Do you want to proceed?', '❯ Yes, allow once'], 2)
+        if (menu === 'Claude choice') askClaude(1)
+      }
+      mock.aliveCheck.mockImplementationOnce(async () => { replace(); return true })
+      await expect(execute(q, connected)).rejects.toThrow()
+      expect(mock.write).not.toHaveBeenCalled()
+      expect(mock.reset).not.toHaveBeenCalled()
+      mock.view = undefined
+      mock.write.mockImplementationOnce(replace)
+      await expect(execute(q, connected)).rejects.toThrow('Enter was not sent')
+      expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~Hi<ESC>[201~\x1b[201~'])
+      expect(typing.getState().dirty.secret).toBe(true)
+    },
+  )
+
+  test('live menu veto allows the verified outgoing numbered list while ' + state, async () => {
+    mock.state = state
+    show(['› Explain this codebase', '  95% context left'])
+    const { action, generation } = await currentPane()
+    mock.write.mockImplementationOnce(() => show(['› 1. Review', '  2. Test'], 1))
+    await execute({ ...request, generation, action, text: '1. Review\n2. Test' }, connected)
+    expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~1. Review\r2. Test\x1b[201~', '\r'])
+    expect(typing.getState().dirty.secret).toBeFalsy()
+  })
+
+  test.each(['1. Yes\n2. No', '1. Review\n2. Test'])(
+    'live menu veto refuses a real approval after paste while ' + state + ' even for matching labels %s', async text => {
+      mock.state = state
+      show(['› Explain this codebase', '  95% context left'])
+      const { action, generation } = await currentPane()
+      mock.write.mockImplementationOnce(() => show(['Allow command?', '› 1. Yes', '  2. No'], 2))
+      await expect(execute({ ...request, generation, action, text }, connected)).rejects.toThrow('Enter was not sent')
+      expect(mock.write).toHaveBeenCalledOnce()
+      expect(typing.getState().dirty.secret).toBe(true)
+    },
+  )
+}
+
+test.each(['codex', 'claude-code'])('live menu veto ignores historical choices above a working %s composer', async agent => {
+  mock.agent = agent
+  mock.state = 'working'
+  const { action, generation } = await currentPane()
+  const transcript = ['Allow command?', '› 1. Yes', '  2. No', 'Press enter to confirm or esc to cancel',
+    'Do you want to proceed? [y/n]', '❯ 1. Yes', '  2. No', 'Enter to confirm · Esc to cancel']
+  const draw = (body: string) => {
+    if (agent === 'codex') show([...transcript, 'Working (3s · esc to interrupt)', '› ' + body, '  95% context left'], 9)
+    else show([...transcript, '─────────────────', '❯ ' + body, '─────────────────', '? for shortcuts'])
+  }
+  draw('')
+  mock.write.mockImplementationOnce(() => draw('Please continue.'))
+  await execute({ ...request, generation, action, text: 'Please continue.' }, connected)
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~Please continue.\x1b[201~', '\r'])
+})
+async function blockedRequest(text = 'my answer') {
+  mock.state = 'blocked'
+  const { action, generation } = await currentPane()
+  return { ...request, action, generation, text }
+}
+
+test.each(['codex', 'claude-code'])('blocked %s sends at the real empty chat box and checks the paste', async agent => {
+  mock.agent = agent
+  const draw = (reply = '') => {
+    if (agent === 'codex') show(['Do you want to proceed? [y/n]', '', '› ' + (reply || 'Explain this codebase'),
+      '', '  gpt-5.5 high · 58% context left'], 2)
+    else show(['─────────────────', '❯ ' + reply, '─────────────────', '? for shortcuts'])
+  }
+  draw()
+  const q = await blockedRequest('Hi\x1b[201~')
+  expect((await currentPane()).input).toBe('message')
+  mock.write.mockImplementationOnce(() => draw('Hi<ESC>[201~'))
+  await expect(execute(q, connected)).resolves.toEqual({ id: request.id, note: 'Sent to pane' })
+  expect(mock.write.mock.calls).toEqual([
+    ['secret', 'run1', '\x1b[200~Hi<ESC>[201~\x1b[201~'], ['secret', 'run1', '\r'],
+  ])
+  expect(typing.getState().dirty.secret).toBeFalsy()
+})
+
+test.each([1, 2, 3])('blocked Claude moves from option %i to the verified empty field, then submits only its own paste', async start => {
+  mock.agent = 'claude-code'
+  let selected = start
+  askClaude(selected)
+  const q = await blockedRequest()
+  const pane = await currentPane()
+  expect(pane.input).toBe('answer')
+  expect(pane.question).toBe(start === 3 ? undefined : mock.view!.rows.join('\n'))
+  mock.write.mockImplementation(async (_id, _spawn, data: string) => {
+    if (data === '\x1b[B') askClaude(++selected)
+    if (data.includes('[200~')) askClaude(selected, q.text)
+    await currentPane() // a concurrent watch observes every highlight change
+  })
+  await expect(execute(q, connected)).resolves.toEqual({ id: q.id, note: 'Sent to pane' })
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual([
+    ...Array(3 - start).fill('\x1b[B'), '\x1b[200~my answer\x1b[201~', '\r',
+  ])
+  expect(mock.aliveCheck).toHaveBeenCalledTimes(5 - start)
+  expect(mock.reset).toHaveBeenCalledOnce()
+  askClaude(1)
+  expect((await currentPane()).question).toBeUndefined()
+  await expect(execute(q, connected)).rejects.toThrow()
+})
+
+test('blocked Codex submits freeform text but never adds notes to a highlighted choice', async () => {
+  show(['Question 1/1 (1 unanswered)', 'Which?', '› 1. Yes', '  2. No', '› Add notes',
+    'tab or esc to clear notes | enter to submit answer'], 4)
+  const mixed = await blockedRequest()
+  await expect(execute(mixed, connected)).resolves.toEqual({ id: request.id, waitingForInput: true })
+  expect(mock.write).not.toHaveBeenCalled()
+  askCodex()
+  const q = await blockedRequest()
+  expect((await currentPane()).input).toBe('answer')
+  expect(q.action).not.toBe(mixed.action)
+  await expect(execute(mixed, connected)).rejects.toThrow()
+  mock.write.mockImplementationOnce(() => askCodex(q.text))
+  await expect(execute(q, connected)).resolves.toEqual({ id: q.id, note: 'Sent to pane' })
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~my answer\x1b[201~', '\r'])
+})
+
+test('blocked Claude waits before navigation when the complete answer cannot be read back', async () => {
+  mock.agent = 'claude-code'
+  askClaude(1)
+  const q = await blockedRequest('a'.repeat(361))
+  const original = await currentPane()
+  await expect(execute(q, connected)).resolves.toEqual({ id: q.id, waitingForInput: true })
+  expect(mock.write).not.toHaveBeenCalled()
+  expect(mock.reset).not.toHaveBeenCalled()
+  expect(await currentPane()).toEqual(original)
+  await execute({ ...q, op: 'agent.answer', text: original.question }, connected)
+  expect(mock.write.mock.calls).toEqual([['secret', 'run1', '\r']])
+})
+
+test('blocked Claude follows delayed redraws without retrying Down or accepting overlapping confirmation', async () => {
+  mock.agent = 'claude-code'
+  askClaude(2)
+  const q = await blockedRequest('Please keep the two approaches separate and explain how they compare.')
+  const question = (await currentPane()).question
+  mock.write.mockImplementationOnce(async () => {
+    await expect(execute({ ...q, op: 'agent.answer', text: question }, connected)).rejects.toThrow()
+    await expect(execute(q, connected)).rejects.toThrow()
+    setTimeout(() => askClaude(3), 130)
+  }).mockImplementationOnce(() => {
+    askClaude(3, 'Please keep the two approaches')
+    mock.view!.rows.splice(7, 0, '     separate and explain how they compare.')
+  })
+  await expect(execute(q, connected)).resolves.toEqual({ id: q.id, note: 'Sent to pane' })
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[B', '\x1b[200~' + q.text + '\x1b[201~', '\r'])
+})
+
+test.each(['navigation', 'paste', 'submit'])('blocked %s acknowledgement failures are never retried or parked', async stage => {
+  mock.agent = 'claude-code'
+  askClaude(2)
+  const q = await blockedRequest()
+  mock.write.mockImplementation((_id, _spawn, data: string) => {
+    if (data === '\x1b[B') askClaude(3)
+    else if (data.includes('[200~')) askClaude(3, q.text)
+    const written = data === '\x1b[B' ? 'navigation' : data === '\r' ? 'submit' : 'paste'
+    if (written === stage) throw Error('uncertain')
+  })
+  const expected = stage === 'navigation' ? 'selection may have moved' : stage === 'paste' ? 'Enter was not sent' : 'Delivery uncertain'
+  await expect(execute(q, connected)).rejects.toThrow(expected)
+  expect(mock.write).toHaveBeenCalledTimes(stage === 'navigation' ? 1 : stage === 'paste' ? 2 : 3)
+  expect(!!typing.getState().dirty.secret).toBe(stage !== 'navigation')
+  if (stage === 'submit') {
+    askClaude(1)
+    expect((await currentPane()).question).toBeUndefined()
+  }
+})
+
+test.each(['navigation', 'paste'])('blocked %s rechecks the expected successor after liveness', async stage => {
+  mock.agent = 'claude-code'
+  askClaude(stage === 'navigation' ? 2 : 3)
+  const q = await blockedRequest()
+  mock.write.mockImplementationOnce(() => askClaude(3, stage === 'navigation' ? undefined : q.text))
+  mock.aliveCheck.mockResolvedValueOnce(true).mockImplementationOnce(async () => {
+    askClaude(3, stage === 'navigation' ? undefined : 'changed')
+    if (stage === 'navigation') askClaude(1)
+    return true
+  })
+  await expect(execute(q, connected)).rejects.toThrow()
+  expect(mock.aliveCheck).toHaveBeenCalledTimes(2)
+  expect(mock.write).toHaveBeenCalledOnce()
+})
+
+test('blocked menus without bracketed paste can wait, while a text write still fails closed', async () => {
+  mock.bracketed = false
+  show(['Allow command?', '› 1. Yes', '  2. No', 'Press enter to confirm or esc to cancel'])
+  const q = await blockedRequest()
+  expect(await execute(q, connected)).toEqual({ id: q.id, waitingForInput: true })
+  askCodex()
+  await expect(execute(await blockedRequest(), connected)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+})
+
+test('blocked menus still validate input, current interval, revision, liveness and consent before waiting', async () => {
+  show(['Do you trust the contents of this directory?', '› 1. Yes', '  2. No', 'Press enter to confirm or esc to cancel'])
+  const q = await blockedRequest()
+  for (const text of ['', ' ', '\x00', '\x01 /quit', 'x'.repeat(MAX_PROMPT_LENGTH + 1)])
+    await expect(execute({ ...q, text }, connected)).rejects.toThrow()
+  await expect(execute({ ...q, action: undefined }, connected)).rejects.toThrow()
+  mock.since++
+  await expect(execute(q, connected)).rejects.toThrow()
+  q.action = (await currentPane()).action
+  typing.getState().noteInput('secret', '\x1b[B')
+  await expect(execute(q, connected)).rejects.toThrow()
+  q.action = (await currentPane()).action
+  mock.aliveCheck.mockResolvedValueOnce(false)
+  await expect(execute(q, connected)).rejects.toThrow()
+  let active = true
+  mock.aliveCheck.mockImplementationOnce(async () => { active = false; return true })
+  await expect(execute(q, () => active)).rejects.toThrow()
+  mock.aliveCheck.mockImplementationOnce(async () => { askCodex(); return true })
+  await expect(execute(q, connected)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+  expect(mock.reset).not.toHaveBeenCalled()
+})
+
+test.each(['dirty', 'composing', 'draft', 'exited', 'session', 'interval'])('blocked wait refuses %s during liveness', async change => {
+  const q = await blockedRequest()
+  mock.aliveCheck.mockImplementationOnce(async () => {
+    if (change === 'dirty') typing.getState().markDraft('secret', Date.now())
+    if (change === 'composing') mock.composing = true
+    if (change === 'draft') mock.draft = true
+    if (change === 'exited') mock.alive = false
+    if (change === 'session') mock.session = 'changed'
+    if (change === 'interval') mock.since++
+    return true
+  })
+  await expect(execute(q, connected)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+})
+
+test.each(['same', 'skip', 'question', 'hook', 'menu', 'manual', 'revoked', 'spawn'])(
+  'blocked Claude navigation stops after a single Down on %s and never claims waiting', async change => {
+    mock.agent = 'claude-code'
+    askClaude(1)
+    const q = await blockedRequest()
+    let active = true
+    mock.write.mockImplementationOnce(() => {
+      if (change !== 'same') askClaude(change === 'skip' ? 3 : 2, undefined, change === 'question' ? 'Other?' : undefined)
+      if (change === 'hook') mock.view!.choice = undefined
+      if (change === 'menu') show(['Do you want to proceed?', '❯ 1. Yes', '  2. No', 'Enter to confirm · Esc to cancel'])
+      if (change === 'manual') typing.getState().noteInput('secret', '\x1b[B')
+      if (change === 'revoked') active = false
+      if (change === 'spawn') mock.generation = 'run2'
+    })
+    await expect(execute(q, () => active)).rejects.toThrow()
+    expect(mock.write.mock.calls).toEqual([['secret', 'run1', '\x1b[B']])
+    expect(mock.reset).not.toHaveBeenCalled()
+  },
+)
+
+test.each(['unread', 'wrong', 'permission', 'bracketed', 'composing', 'manual', 'interval', 'agent', 'session', 'inactive', 'dead'])(
+  'blocked free text keeps the draft and refuses Enter on %s after paste', async change => {
+    askCodex()
+    const q = await blockedRequest()
+    let active = true
+    mock.write.mockImplementationOnce(() => {
+      if (change !== 'unread') askCodex(change === 'wrong' ? 'other answer' : q.text)
+      if (change === 'permission') show(['Allow command?', '› 1. Yes', '  2. No', 'Press enter to confirm or esc to cancel'])
+      if (change === 'bracketed') mock.bracketed = false
+      if (change === 'composing') mock.composing = true
+      if (change === 'manual') typing.getState().noteInput('secret', '\x1b[B')
+      if (change === 'interval') mock.since++
+      if (change === 'agent') mock.agent = 'claude-code'
+      if (change === 'session') mock.session = 'new'
+      if (change === 'inactive') active = false
+      if (change === 'dead') mock.alive = false
+    })
+    await expect(execute(q, () => active)).rejects.toThrow()
+    expect(mock.write.mock.calls).toEqual([['secret', 'run1', '\x1b[200~my answer\x1b[201~']])
+    expect(typing.getState().dirty.secret).toBe(true)
+  },
+)
 
 test.each(['idle', 'working', 'blocked'])('protects the paste across a new %s interval', async (state) => {
   mock.state = 'working'

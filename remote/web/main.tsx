@@ -18,6 +18,7 @@ function updateViewport() {
   const height = viewport?.height ?? window.innerHeight
   document.documentElement.style.setProperty('--height', height + 'px')
   document.documentElement.classList.toggle('short-viewport', height <= 380)
+  document.documentElement.classList.toggle('compact-viewport', height <= 480)
 }
 const resizeTarget = viewport ?? window
 resizeTarget.addEventListener('resize', updateViewport)
