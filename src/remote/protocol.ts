@@ -76,10 +76,27 @@ export type Pane = {
   action?: string
   history: boolean
   question?: string
+  /** Current positive Claude hook count for this pane and session, when known. */
+  subagents?: number
   media?: MediaRef[]
 }
 export type Workspace = { id: string; name: string; saved: boolean; panes: Pane[] }
-export type Message = { role: 'assistant' | 'user' | 'tool'; text: string; at?: string; key: string }
+/** Metadata for tool rows only. A request does not establish that an agent started. */
+export type Activity =
+  | { kind: 'tool'; action: 'call' | 'result' | 'error'; name?: string }
+  | {
+      kind: 'subagent'
+      action: 'spawn' | 'followup' | 'update'
+      state: 'requested' | 'started' | 'waiting' | 'completed' | 'failed' | 'stopped'
+      name?: string
+    }
+export type Message = {
+  role: 'assistant' | 'user' | 'tool'
+  text: string
+  at?: string
+  key: string
+  activity?: Activity
+}
 export type Page = { messages: Message[]; older?: string; truncated: boolean; found: boolean }
 export type Recent = { id: string; name: string; agent: string; updatedAtMs: number }
 export type Response = {

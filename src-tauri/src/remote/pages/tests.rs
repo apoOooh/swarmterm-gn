@@ -4,8 +4,39 @@ use serde_json::json;
 use std::{collections::HashSet, fs, io::Write};
 
 const ID: &str = "018f3b2a-7c1d-4e0a-9b2f-1a2b3c4d5e6f";
+const AT: &str = "2026-12-20T08:13:34.120Z";
 const FIRST: &str = r#"{"type":"user","message":{"content":"first"}}"#;
 const LAST: &str = r#"{"type":"assistant","message":{"content":"last"}}"#;
+
+#[test]
+fn remote_activity_claude_request_is_visible_but_the_desktop_reader_is_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("parent.jsonl");
+    let line = json!({"type":"assistant","timestamp":AT,"message":{"content":[
+        {"type":"tool_use","id":"private-id","name":"Agent","input":{
+            "description":"Inspect keyboard behavior","prompt":"private instructions",
+            "run_in_background":true
+        }}
+    ]}})
+    .to_string();
+    fs::write(&path, &line).unwrap();
+    let mut desktop = vec![];
+    thread::parse_claude_line(&line, &mut desktop);
+    assert_eq!(
+        serde_json::to_value(desktop).unwrap(),
+        json!([{"role":"tool","text":"→ Agent","at":AT}])
+    );
+    let page = read(&path, None);
+    let row = &serde_json::to_value(&page).unwrap()["messages"][0];
+    assert_eq!(
+        row["activity"],
+        json!({"kind":"subagent","action":"spawn","state":"requested","name":"Inspect keyboard behavior"})
+    );
+    assert_eq!(row["text"], "Subagent requested: Inspect keyboard behavior");
+    assert_eq!(row["role"], "tool");
+    assert_eq!(row["at"], AT);
+    assert!(!serde_json::to_string(&page).unwrap().contains("private"));
+}
 
 fn read(path: &Path, before: Option<&str>) -> Page {
     let request = Request {
@@ -26,6 +57,155 @@ fn next(path: &Path, page: &Page) -> Page {
         path,
         Some(page.older.as_deref().expect("missing continuation")),
     )
+}
+
+// Feed the same synthetic parent file to both read directions. The normal
+// catalog additionally verifies folder membership before returning a preview.
+fn activity_page(path: &Path, codex: bool, before: Option<&str>) -> Page {
+    let file = File::open(path).unwrap();
+    let meta = file.metadata().unwrap();
+    let request = Request {
+        before,
+        ..Request::default()
+    };
+    let pager = || Pager::new(&file, &meta, path, codex, ID, None, request).unwrap();
+    let live = pager().read().unwrap();
+    let mut preview = pager().preview();
+    let mut offset = 0;
+    for line in fs::read_to_string(path).unwrap().split_inclusive('\n') {
+        let record = line.trim_end_matches(['\r', '\n']).as_bytes();
+        let value = serde_json::from_slice(record).unwrap();
+        preview
+            .record(&value, offset + record.len() as u64, record)
+            .unwrap();
+        offset += line.len() as u64;
+    }
+    assert_eq!(live, preview.finish().unwrap());
+    assert!(live.messages.len() <= MAX_MESSAGES);
+    let wire = serde_json::to_string(&live).unwrap();
+    assert!(wire.len() <= MAX_CHARS);
+    assert!(!wire.contains("private"));
+    live
+}
+
+#[test]
+fn remote_activity_review_timestamps_are_validated_in_live_and_preview_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("parent.jsonl");
+    let offset = "2026-12-20T10:13:34.987654+02:00";
+    for (codex, mut call, mut event) in [
+        (
+            true,
+            json!({"type":"response_item","payload":{"type":"function_call","name":"read"}}),
+            json!({"type":"event_msg","payload":{"type":"sub_agent_activity","kind":"completed","agent_path":"/root/reviewer"}}),
+        ),
+        (
+            false,
+            json!({"type":"assistant","message":{"content":[{"type":"tool_use","name":"Agent","input":{"description":"Review"}}]}}),
+            json!({"type":"user","message":{"content":
+                "<task-notification><task-id>private</task-id><status>completed</status><summary>Agent \"Review\" finished</summary></task-notification>"
+            }}),
+        ),
+    ] {
+        let mut file = File::create(&path).unwrap();
+        for stamp in [
+            "C:/private",
+            ID,
+            "2026-01-12T12:23:00Z private",
+            "2026-13-40T77:88:99Z",
+            AT,
+            offset,
+        ] {
+            call["timestamp"] = json!(stamp);
+            event["timestamp"] = json!(stamp);
+            writeln!(file, "{call}\n{event}").unwrap();
+        }
+        drop(file);
+        let page = activity_page(&path, codex, None);
+        assert_eq!(page.messages.len(), 12);
+        assert!(page.messages.iter().all(|row| row.activity.is_some()));
+        assert!(!serde_json::to_string(&page).unwrap().contains(ID));
+        let stamps: Vec<_> = page
+            .messages
+            .iter()
+            .filter_map(|row| row.content.at.as_deref())
+            .collect();
+        assert_eq!(stamps, [AT, AT, offset, offset]);
+    }
+}
+
+#[test]
+fn remote_activity_codex_sparse_wait_pages_join_without_repeating_status_or_changing_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rollout.jsonl");
+    let mut statuses =
+        vec![json!({"agent_nickname":"Atlas","status":{"completed":"private"}}); 120];
+    statuses.insert(59, json!({"status":"running"}));
+    statuses.insert(60, json!({"status":"pending_init"}));
+    let wait = json!({"type":"event_msg","timestamp":AT,"payload":{"type":"collab_waiting_end",
+        "agent_statuses":statuses, "statuses":{"private-id":{"completed":"private"}}}});
+    let mut desktop = vec![];
+    thread::parse_codex_line(&wait.to_string(), &mut desktop);
+    assert!(desktop.is_empty());
+    fs::write(&path, wait.to_string()).unwrap();
+    let tail = activity_page(&path, true, None);
+    let append = json!({"type":"event_msg","payload":{
+        "type":"sub_agent_activity","kind":"completed","agent_path":"/root/reviewer"
+    }});
+    write!(
+        File::options().append(true).open(&path).unwrap(),
+        "\r\n{append}\r\n"
+    )
+    .unwrap();
+    let newer = activity_page(&path, true, None);
+    assert_eq!(newer.messages[..59], tail.messages[1..]);
+    assert_eq!(
+        newer.messages[59].content.text,
+        "Subagent completed: reviewer"
+    );
+    let older = activity_page(&path, true, tail.older.as_deref());
+    assert!(older.older.is_none());
+    let keys: HashSet<_> = older
+        .messages
+        .iter()
+        .chain(&tail.messages)
+        .map(|row| {
+            assert_eq!(row.content.at.as_deref(), Some(AT));
+            assert_eq!(row.content.text, "Subagent completed: Atlas");
+            &row.key
+        })
+        .collect();
+    assert_eq!(keys.len(), 120);
+}
+
+#[test]
+fn remote_activity_claude_pages_charge_the_full_wire_size_and_keep_one_request_per_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("parent.jsonl");
+    let tool = json!({"type":"tool_use","name":"Agent","input":{"description":"界".repeat(96)}});
+    let mut blocks = vec![tool; 30];
+    blocks.push(json!({"type":"text","text":"\u{1}".repeat(20_000)}));
+    let calls = json!({"type":"assistant","message":{"content":blocks}});
+    let result = json!({"type":"user","message":{"content":[{"type":"tool_result","content":"private"}]},
+        "toolUseResult":{"agentId":"private","status":"async_launched","description":"private"}});
+    let done = json!({"type":"user","message":{"content":
+        "<task-notification><task-id>private</task-id><status>completed</status><summary>Agent \"Review\" completed</summary><result>private</result></task-notification>"
+    }});
+    fs::write(&path, format!("{FIRST}\n{calls}\n{result}\n{done}")).unwrap();
+    let tail = activity_page(&path, false, None);
+    assert_eq!(
+        tail.messages.last().unwrap().content.text,
+        "Subagent completed: Review"
+    );
+    let older = activity_page(&path, false, tail.older.as_deref());
+    assert!(older.older.is_none());
+    assert_eq!(older.messages.len() + tail.messages.len(), 33);
+    assert_eq!(older.messages[0].content.text, "first");
+    assert!(older.messages[0].activity.is_none());
+    assert_eq!(
+        tail.messages[tail.messages.len() - 2].content.text.len(),
+        20_000
+    );
 }
 
 #[test]
