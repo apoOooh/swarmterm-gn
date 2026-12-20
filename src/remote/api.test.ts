@@ -2189,3 +2189,41 @@ test('pane accounts refresh local Codex samples only on explicit request and sto
     useAgentAccountsStore.setState({ refreshStatus: original })
   }
 })
+test.each(['codex', 'claude-code'])('slash send reads back idle %s before Enter', async agent => {
+  mock.agent = agent
+  const prompt = (draft = '') => agent === 'codex'
+    ? show(['› ' + draft, '? for shortcuts'])
+    : show(['──────────', '❯ ' + draft, '──────────', '? for shortcuts'], 1)
+  prompt()
+  const { generation, slash } = await currentPane()
+  expect(slash).toBeTruthy()
+  mock.write.mockImplementationOnce(() => prompt('/goal clear'))
+  await execute({ ...request, generation, slash, agent, op: 'slash.send', text: '/goal clear', confirmed: true }, connected)
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~/goal clear\x1b[201~', '\r'])
+})
+test.each(['agent', 'token', 'working', 'blocked', 'dirty', 'unsafe', 'confirmation', 'stale', 'menu', 'echo', 'changed'])(
+  'slash send refuses %s without holding or committing any choice', async reason => {
+    show(['› Explain this codebase', '? for shortcuts'])
+    const { generation, slash } = await currentPane()
+    const command = {
+      ...request, generation, slash, op: 'slash.send' as const, agent: 'codex', text: '/persistent', confirmed: true,
+    }
+    if (reason === 'agent') command.agent = 'claude-code'
+    if (reason === 'token') command.slash = undefined
+    if (reason === 'working' || reason === 'blocked') mock.state = reason
+    if (reason === 'dirty') mock.draft = true
+    if (reason === 'unsafe') command.text = '/goal clear\r'
+    if (reason === 'confirmation') command.confirmed = false
+    if (reason === 'stale') mock.since++
+    if (reason === 'menu') mock.aliveCheck.mockImplementationOnce(async () => { askCodex(); return true })
+    if (reason === 'echo') mock.write.mockImplementationOnce(() => show(['› /permissions']))
+    if (reason === 'changed') {
+      mock.write.mockImplementationOnce(() => show(['› /persistent']))
+      mock.aliveCheck.mockResolvedValueOnce(true).mockImplementationOnce(async () => { askCodex(); return true })
+    }
+    await expect(execute(command, connected)).rejects.toThrow()
+    expect(mock.write.mock.calls.map(call => call[2])).toEqual(
+      reason === 'echo' || reason === 'changed' ? ['\x1b[200~/persistent \x1b[201~'] : [],
+    )
+  },
+)
