@@ -1,16 +1,23 @@
-import { remoteRecentSessions, remoteRecentThread } from '@/tauri/remote'
+import { remoteRecentSessions, remoteRecentThread, remoteThreadUpdate } from '@/tauri/remote'
+import { remoteSessionTitles } from '@/tauri/remote-titles'
 import { test, vi, expect, describe, beforeEach, afterEach } from 'vitest'
 import { channel, importSecret, random } from './channel'
+import { stopDelivery } from './delivery-error'
 import type { Request } from './protocol'
 const native = vi.hoisted(() => ({
   save: '',
   calls: [] as string[],
+  prompt: vi.fn(),
   before: vi.fn<(_value?: string) => Promise<void>>(),
   catalog: vi.fn(),
+  update: vi.fn(),
+  titles: vi.fn(),
 }))
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (_command: string, args?: { save: string }) => {
     if (_command === 'remote_catalog') return native.catalog(args)
+    if (_command === 'remote_thread_update') return native.update(args)
+    if (_command === 'remote_session_titles') return native.titles(args)
     const snapshot = native.save
     await native.before(args?.save)
     if (!args) return snapshot
@@ -26,6 +33,7 @@ vi.mock('./api', () => ({
   clearPeerCatalogs: vi.fn(),
   execute: async (q: Request) => {
     native.calls.push(q.op)
+    if (q.op === 'prompt.send') native.prompt()
     if (q.op === 'workspace.list')
       return { id: q.id, workspaces: [{ id: 'w', panes: [{ id: 'p', generation: 'new' }] }] }
     if (q.op === 'pane.read') return { id: q.id, output: 'live' }
@@ -146,6 +154,29 @@ test('QR expiry ends an unfinished handshake before another QR can be used', asy
   }
 })
 
+test('peer resets retain saved chat identities only during retries of an existing pairing', async () => {
+  vi.stubGlobal('WebSocket', FakeSocket)
+  try {
+    native.save = JSON.stringify({ id: random(), token: random(), secret: random() })
+    await startRemote()
+    const ws = FakeSocket.latest
+    ws.message('online')
+    vi.mocked(clearPeerCatalogs).mockClear()
+    ws.message('left')
+    ws.message('joined')
+    expect(clearPeerCatalogs).toHaveBeenCalledTimes(2)
+    expect(clearPeerCatalogs).toHaveBeenNthCalledWith(1, { keepSavedChats: true })
+    expect(clearPeerCatalogs).toHaveBeenNthCalledWith(2, { keepSavedChats: true })
+    await revoke()
+    expect(clearPeerCatalogs).toHaveBeenLastCalledWith({ keepSavedChats: false })
+    FakeSocket.latest.message('joined')
+    expect(clearPeerCatalogs).toHaveBeenLastCalledWith({ keepSavedChats: false })
+  } finally {
+    await disable()
+    vi.unstubAllGlobals()
+  }
+})
+
 test('local disconnect pauses access while network loss retries automatically', async () => {
   vi.useFakeTimers()
   vi.stubGlobal('WebSocket', FakeSocket)
@@ -163,6 +194,7 @@ test('local disconnect pauses access while network loss retries automatically', 
     await vi.waitFor(() => expect(ws.frames.length).toBe(2))
     expect(useRemote.getState().connected).toBe(true)
     disconnect()
+    expect(clearPeerCatalogs).toHaveBeenLastCalledWith({ keepSavedChats: false })
     vi.advanceTimersByTime(90000)
     expect(ws.readyState).toBe(3)
     expect(FakeSocket.latest).toBe(ws)
@@ -172,12 +204,43 @@ test('local disconnect pauses access while network loss retries automatically', 
     expect(next).not.toBe(ws)
     next.message('online')
     next.close()
+    expect(clearPeerCatalogs).toHaveBeenLastCalledWith({ keepSavedChats: true })
     vi.advanceTimersByTime(2000)
     expect(FakeSocket.latest).not.toBe(next)
     expect(useRemote.getState().paused).toBe(false)
   } finally {
     await disable()
     vi.useRealTimers()
+    vi.unstubAllGlobals()
+  }
+})
+
+test('desktop sends only fixed prompt failure reasons and never parks an error', async () => {
+  vi.stubGlobal('WebSocket', FakeSocket)
+  try {
+    const secret = random()
+    native.save = JSON.stringify({ id: random(), token: random(), secret })
+    await startRemote()
+    const ws = FakeSocket.latest
+    ws.message('online')
+    const link = await hello(ws, secret, secret)
+    await vi.waitFor(() => expect(ws.frames.length).toBe(2))
+    expect(await link.open(ws.frames[1])).toEqual({ id: 'ready' })
+    native.prompt.mockImplementationOnce(() => stopDelivery('draft'))
+      .mockImplementationOnce(() => { throw Error('private command or path') })
+      .mockImplementationOnce(() => stopDelivery('submitted'))
+    for (const id of ['draft', 'other', 'uncertain'])
+      ws.message('data', await link.seal({ id, op: 'prompt.send' }))
+    await vi.waitFor(() => expect(ws.frames.length).toBe(5))
+    expect(await link.open(ws.frames[2])).toEqual({ id: 'draft', error: expect.stringContaining('clear the draft') })
+    expect(await link.open(ws.frames[3])).toEqual({
+      id: 'other', error: 'The pane changed or is unavailable. Reopen it and check the conversation before retrying.',
+    })
+    expect(await link.open(ws.frames[4])).toEqual({ id: 'uncertain', error: expect.stringContaining('Delivery uncertain') })
+  } finally {
+    native.prompt.mockReset()
+    native.calls = []
+    await disable()
     vi.unstubAllGlobals()
   }
 })
@@ -198,15 +261,18 @@ test('stale watch receives inventory only, fresh live output carries its generat
     ws.message('data', await link.seal({ id: 'hello' }))
     const watch = { op: 'watch', workspaceId: 'w', paneId: 'p', text: 'live' }
     ws.message('data', await link.seal({ ...watch, id: 'invalid', account: 'handle' }))
-    await vi.waitFor(() => expect(ws.frames.length).toBe(3))
+    ws.message('data', await link.seal({ ...watch, id: 'older', before: 'a'.repeat(64) }))
+    ws.message('data', await link.seal({ ...watch, id: 'recent', recentId: 'handle' }))
+    await vi.waitFor(() => expect(ws.frames.length).toBe(5))
     expect(native.calls).toEqual([])
     ws.message('data', await link.seal({ ...watch, id: 'old', generation: 'old' }))
-    await vi.waitFor(() => expect(ws.frames.length).toBeGreaterThanOrEqual(5))
+    await vi.waitFor(() => expect(ws.frames.length).toBeGreaterThanOrEqual(7))
     ws.message('data', await link.seal({ ...watch, id: 'new', generation: 'new' }))
-    await vi.waitFor(() => expect(ws.frames.length).toBeGreaterThanOrEqual(8))
+    await vi.waitFor(() => expect(ws.frames.length).toBeGreaterThanOrEqual(10))
     const events = []
     for (const frame of ws.frames.slice(1)) events.push(await link.open(frame))
-    expect(events).toContainEqual({ id: 'invalid', error: expect.any(String) })
+    for (const id of ['invalid', 'older', 'recent'])
+      expect(events).toContainEqual({ id, error: expect.any(String) })
     expect(native.calls.filter((op) => op === 'pane.read')).toHaveLength(1)
     expect(events).toContainEqual(expect.objectContaining({ target: 'w/p', generation: 'new', output: 'live' }))
   } finally {
@@ -405,12 +471,26 @@ test('catalog wrappers request one profile and use untagged list and preview res
   const accountId = 'test'
   const sessionId = '018f3b2a-7c1d-4e0a-9b2f-1a2b3c4d5e6f'
   const row = { sessionId, title: 'Hello', updatedAtMs: 42 }
-  const preview = { found: true, truncated: false, messages: [{ role: 'user', text: 'Hello' }] }
+  const before = 'a'.repeat(64)
+  const preview = { found: true, truncated: false, older: 'b'.repeat(64),
+    messages: [{ role: 'user', text: 'Hello', key: 'c'.repeat(64) }] }
   native.catalog.mockResolvedValueOnce([row]).mockResolvedValueOnce(preview)
   expect(await remoteRecentSessions(folder, agentId, accountId)).toEqual([row])
   expect(native.catalog).toHaveBeenLastCalledWith({ folder, agentId, accountId })
-  expect(await remoteRecentThread(folder, agentId, sessionId, accountId)).toEqual(preview)
-  expect(native.catalog).toHaveBeenLastCalledWith({ folder, agentId, sessionId, accountId })
+  expect(await remoteRecentThread(folder, agentId, sessionId, accountId, before)).toEqual(preview)
+  expect(native.catalog).toHaveBeenLastCalledWith({ folder, agentId, sessionId, accountId, before })
+  native.update.mockResolvedValueOnce(['version', preview]).mockResolvedValueOnce(['version', null])
+  expect(await remoteThreadUpdate(agentId, sessionId, accountId, undefined, before)).toEqual(['version', preview])
+  expect(native.update).toHaveBeenLastCalledWith({ agentId, sessionId, accountId, before })
+  expect(await remoteThreadUpdate(agentId, sessionId, accountId, 'version')).toEqual(['version', null])
+  expect(native.update).toHaveBeenLastCalledWith({ agentId, sessionId, accountId, previous: 'version' })
+  const targets = [
+    { agentId, accountId, sessionId, cwd: folder },
+    { agentId: 'claude-code', sessionId, cwd: 'other' },
+  ]
+  native.titles.mockResolvedValueOnce(['Renamed', null])
+  expect(await remoteSessionTitles(targets)).toEqual(['Renamed', null])
+  expect(native.titles).toHaveBeenCalledWith({ targets })
 })
 
 describe('desktop sign-in link', () => {

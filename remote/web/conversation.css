@@ -32,6 +32,8 @@ footer {
 .thread {
   flex: 1;
   overflow: auto;
+  /* The shared transcript restores the visible row across prepends. */
+  overflow-anchor: none;
   overscroll-behavior: contain;
   padding: 14px clamp(14px, 3vw, 36px);
   line-height: 1.6;
@@ -67,14 +69,6 @@ footer {
 .thread .user small {
   color: var(--accent);
 }
-.thread details {
-  background: var(--panel);
-  border-radius: 10px;
-  margin-block: 8px;
-}
-.thread details pre {
-  padding: 0 12px 12px;
-}
 .output {
   margin: 0;
 }
@@ -102,14 +96,79 @@ footer p {
   margin: 0;
   font-size: 14px;
 }
-.question pre {
-  max-height: 30dvh;
+/* The PC can send a long question and the user can queue several messages.
+   Both must scroll independently without pushing Send behind the keyboard. */
+.input-context {
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border-top: 1px solid var(--edge);
+  padding-inline: 12px;
+  min-height: 30px;
+  max-height: clamp(148px, calc(var(--height, 100dvh) * 0.39), 24rem);
   overflow: auto;
-  flex: 1;
+  overscroll-behavior: contain;
+}
+.input-context pre {
   margin: 0;
+  overflow: auto;
+}
+.waiting-list {
+  min-height: 54px;
+  max-height: min(10rem, calc(var(--height, 100dvh) * 0.18));
+  overflow: auto;
+}
+.waiting-message,
+.question-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block: 4px;
+}
+.waiting-message {
+  border-bottom: 1px solid var(--edge);
+}
+.waiting-message > div {
+  min-width: 0;
+}
+.waiting-message pre {
+  max-height: 3em;
+  font: inherit;
+  font-size: 14px;
+}
+.waiting-message small {
+  display: block;
+  color: var(--warn);
+}
+.input-context button {
+  flex: none;
+  font-size: 13px;
+  line-height: 1.25;
+  padding: 4px 8px;
+}
+.question {
+  display: flex;
+  flex-direction: column;
+  min-height: 28px;
+}
+.question:has(pre) {
+  min-height: 84px;
+}
+.question pre {
+  min-height: 28px;
+  max-height: min(16rem, calc(var(--height, 100dvh) * 0.24));
+  padding-top: 5px;
+}
+.question-actions small {
+  color: var(--text);
+  line-height: 1.3;
+}
+.question-actions:has(button) small {
+  font-size: 12px;
 }
 .question button {
-  max-width: 45%;
+  max-width: 54%;
   color: var(--warn);
 }
 /* Let the transcript keep a strip of space even when a notice or Latest
@@ -118,11 +177,14 @@ footer p {
   --field-padding: 6px;
   align-items: flex-end;
   flex-shrink: 1;
-  min-height: 56px;
+  min-height: calc(44px + 12px + max(12px, env(safe-area-inset-bottom)) + 1px);
   max-height: min(36rem, calc(var(--height, 100dvh) * 0.58));
 }
 .chat-panel:has(.composer.expanded) .thread {
   min-height: 48px;
+}
+.compact-viewport .chat-panel:has(.input-context + .composer.expanded) .thread {
+  padding-block: 4px;
 }
 .message-field {
   position: relative;
@@ -170,9 +232,10 @@ footer p {
   flex: none;
 }
 .interrupt {
+  width: 44px;
+  padding: 0;
   background: transparent;
-  color: var(--danger);
-  border-color: var(--edge);
+  color: #ff515c;
 }
 .preview-controls {
   justify-content: space-between;
@@ -207,15 +270,6 @@ footer p {
     padding-inline: 10px;
   }
 }
-@media (max-width: 480px) {
-  .interrupt span {
-    display: none;
-  }
-  .interrupt {
-    width: 44px;
-    padding-inline: 0;
-  }
-}
 @media (max-width: 380px) {
   .session-controls svg {
     display: none;
@@ -226,7 +280,8 @@ footer p {
    this on focus first can temporarily stretch the thread and clamp its
    scroll position, which Firefox reports as a scroll away from Latest. */
 .short-viewport .title small,
-.short-viewport .chat-panel:has(.composer.expanded) .session-controls {
+.short-viewport .chat-panel:has(.composer.expanded) .session-controls,
+.compact-viewport .chat-panel:has(.input-context + .composer.expanded) .session-controls {
   display: none;
 }
 .short-viewport footer {
@@ -234,6 +289,7 @@ footer p {
 }
 .short-viewport .composer {
   --field-padding: 4px;
+  min-height: calc(44px + 4px + max(4px, env(safe-area-inset-bottom)) + 1px);
 }
 
 .session-notices {
@@ -276,7 +332,7 @@ footer p {
     grid-template-rows: minmax(0, 1fr) auto;
     grid-template-areas: 'field field field' 'stop collapse send';
     padding-block: 6px max(6px, env(safe-area-inset-bottom));
-    min-height: 110px;
+    min-height: calc(96px + 6px + max(6px, env(safe-area-inset-bottom)) + 1px);
     max-height: min(39rem, calc(var(--height, 100dvh) * 0.58 + 52px));
   }
   .message-field {
@@ -291,13 +347,6 @@ footer p {
     grid-area: stop;
     justify-self: start;
   }
-  :root:not(.short-viewport) .expanded .interrupt {
-    width: auto;
-    padding-inline: 8px;
-  }
-  :root:not(.short-viewport) .expanded .interrupt span {
-    display: inline;
-  }
   :root:not(.short-viewport) .expanded .collapse-editor {
     display: inline-flex;
     grid-area: collapse;
@@ -308,8 +357,14 @@ footer p {
   }
 }
 /* Float Latest over the bottom of the transcript while writing. */
-.latest:has(+ .composer.expanded) {
+.latest:has(~ .composer.expanded) {
   position: relative;
   margin-block: -46px 2px;
   height: 44px;
+}
+/* Shrink the growing editor first so the separate answer and cancel controls
+   stay in view. With little space left, the context can still scroll. */
+:root .chat-panel .input-context + .composer.expanded {
+  flex-shrink: 10;
+  max-height: min(32rem, calc(var(--height, 100dvh) * 0.38));
 }

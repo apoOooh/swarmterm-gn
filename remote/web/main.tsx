@@ -8,6 +8,7 @@ import {
   setupInProgress, setupStopped, takeRegistration, type Invitation,
 } from './invitation'
 import { Session } from './session'
+import { useConfirmation } from './confirmation'
 import { valid } from '../../src/remote/channel'
 
 // Some mobile browsers resize only the visual viewport for the keyboard.
@@ -17,6 +18,7 @@ function updateViewport() {
   const height = viewport?.height ?? window.innerHeight
   document.documentElement.style.setProperty('--height', height + 'px')
   document.documentElement.classList.toggle('short-viewport', height <= 380)
+  document.documentElement.classList.toggle('compact-viewport', height <= 480)
 }
 const resizeTarget = viewport ?? window
 resizeTarget.addEventListener('resize', updateViewport)
@@ -31,12 +33,14 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
   const [pc, select] = useState('')
   const [invite, setInvite] = useState(invitation)
   const [loaded, show] = useState(false)
-  const [posting, lock] = useState<'register' | 'logout'>()
+  const [posting, lock] = useState<'register' | 'logout' | 'access'>()
+  const confirmation = useConfirmation<Device[]>()
   const auto = useRef(!problem)
   const revision = useRef(0)
 
   function cancel(message: string, cleanup = clearInvitation) {
     // Invalidate in-flight registration, key lookups and polls before removing the credentials.
+    confirmation.cancel()
     revision.current++
     auto.current = false
     select('')
@@ -91,6 +95,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
   }
 
   async function connect(id: string) {
+    confirmation.cancel()
     const attempt = ++revision.current
     auto.current = false
     try {
@@ -105,8 +110,37 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
     }
   }
 
-  function forgetPhone(id: string) {
-    return forget(id).then(reload).catch(() => warn(storageAdvice))
+  function manage(trigger: HTMLButtonElement, device: Device, revoke: boolean) {
+    if (posting) return
+    const { id, online } = device
+    confirmation.ask({
+      trigger, target: 'PC · ' + id.slice(0, 8),
+      title: revoke ? 'Revoke PC?' : 'Forget phone?',
+      detail: revoke
+        ? 'Disconnect all phones. You’ll need to register this PC again to restore access.'
+        : 'Delete this browser’s key for this PC. You’ll need to pair again to connect.',
+      action: revoke ? 'Revoke PC' : 'Forget phone',
+      stillValid: (rows) => rows.some((d) => d.id === id && d.online === online),
+      accept: async () => {
+        revision.current++
+        auto.current = false
+        lock('access')
+        try {
+          if (revoke) await post('revoke', id)
+        } catch {
+          lock(undefined)
+          warn('Sign in again')
+          return
+        }
+        try {
+          await forget(id)
+          reload()
+        } catch {
+          lock(undefined)
+          warn(storageAdvice)
+        }
+      },
+    })
   }
 
   useEffect(() => {
@@ -156,6 +190,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
         const r = await fetch('/api/devices', { cache: 'no-store' })
         if (stale()) return
         if (r.status === 401) {
+          confirmation.update()
           if (auto.current || setupInProgress()) signIn()
           else warn('Session expired. Reload to sign in again.')
           return
@@ -163,6 +198,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
         if (!r.ok) throw Error()
         const rows: Device[] = await r.json()
         if (stale()) return
+        confirmation.update(rows)
         set(rows)
         show(true)
         if (!auto.current) return
@@ -187,7 +223,10 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
         }
         if (target && rows.some((d) => d.id === target && d.online)) await connect(target)
       } catch {
-        if (!stale()) warn('Cannot reach SwarmTerm. Check your connection.')
+        if (!stale()) {
+          confirmation.update()
+          warn('Cannot reach SwarmTerm. Check your connection.')
+        }
       } finally {
         loading = false
       }
@@ -203,14 +242,16 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
   if (pc) return <Session key={pc} pc={pc} leave={cancel} />
   return (
     <section className="computers">
+      {confirmation.dialog}
       <header>
         <span className="brand"><SquareTerminal aria-hidden="true" size={22} />SwarmTerm</span>
-        <button disabled={posting === 'logout'} onClick={() => void signOut()}>
+        <button disabled={posting === 'logout' || posting === 'access'} onClick={() => void signOut()}>
           <LogOut size={16} aria-hidden="true" />Sign out
         </button>
       </header>
       <article>
         <h1>Your computers</h1>
+        {posting === 'access' && <p role="status">Updating access…</p>}
         {!loaded && !error && <p>Checking connection…</p>}
         {error && <p role="alert">{error}</p>}
         {invite?.kind === 'pair' && (
@@ -257,22 +298,10 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
             </div>
             <details>
               <summary>Manage access</summary>
-              <button
-                onClick={() => {
-                  if (confirm('Forget this browser key?')) void forgetPhone(d.id)
-                }}
-              >
+              <button aria-haspopup="dialog" onClick={(e) => manage(e.currentTarget, d, false)}>
                 Forget phone
               </button>
-              <button
-                className="danger"
-                onClick={() => {
-                  if (confirm('Unregister this computer for all phones?'))
-                    void post('revoke', d.id)
-                      .then(() => forgetPhone(d.id))
-                      .catch(() => warn('Sign in again'))
-                }}
-              >
+              <button className="danger" aria-haspopup="dialog" onClick={(e) => manage(e.currentTarget, d, true)}>
                 Revoke PC
               </button>
             </details>

@@ -34,6 +34,7 @@ mod prof;
 mod pty;
 mod remote;
 mod remote_catalog;
+mod remote_titles;
 mod resubmit;
 mod routine_cmd;
 mod runtime_path;
@@ -278,6 +279,7 @@ pub fn run() {
             commands::env_policy_set,
             commands::agent_policy_set,
             commands::war_room_pane_labels_set,
+            commands::remote_session_titles,
             commands::remote_secret,
             commands::remote_thread_update,
             commands::remote_catalog,

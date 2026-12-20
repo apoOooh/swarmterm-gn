@@ -36,8 +36,9 @@ async function scan() {
 async function setup() {
   now += RECENT_TTL_MS
   vi.spyOn(Date, 'now').mockImplementation(() => now)
-  fake.list.mockResolvedValue([{ sessionId: 's', title: 'Chat', updatedAtMs: 1 }])
-  fake.read.mockResolvedValue({ found: true, truncated: false, messages: [] })
+  fake.list.mockReset().mockResolvedValue([{ sessionId: 's', title: 'Chat', updatedAtMs: 1 }])
+  fake.read.mockReset().mockResolvedValue({ found: true, truncated: false, messages: [] })
+  fake.create.mockClear()
   fake.detached.mockResolvedValue(() => false)
   return scan()
 }
@@ -75,4 +76,111 @@ test('revocation while awaiting the final host check prevents workspace creation
   await expect(executeRecent(q, active)).rejects.toThrow()
   expect(fake.read).toHaveBeenCalledOnce()
   expect(fake.create).not.toHaveBeenCalled()
+})
+
+const token = (n: number) => n.toString(16).padStart(64, '0')
+const page = (n: number) => ({
+  found: true, truncated: false, older: token(n), messages: [],
+})
+const read = (recentId: string, before?: string) => ({
+  id: 'preview', ...recentRequest('thread.get', 'w', recentId, before),
+})
+
+async function twoSessions() {
+  await setup()
+  now += RECENT_SCAN_INTERVAL_MS
+  fake.list.mockResolvedValue([
+    { sessionId: 'one', title: 'One', updatedAtMs: 2 },
+    { sessionId: 'two', title: 'Two', updatedAtMs: 1 },
+  ])
+  return (await listRecent('scan', 'w', active)).recent!.map(r => r.id)
+}
+
+test('a preview still opening at expiry cannot issue its first continuation', async () => {
+  const id = await setup()
+  fake.read.mockImplementationOnce(async () => {
+    now += RECENT_TTL_MS
+    return page(1)
+  })
+  await expect(executeRecent(read(id), active)).rejects.toThrow()
+  await expect(executeRecent(read(id, token(1)), active)).rejects.toThrow()
+  expect(fake.read).toHaveBeenCalledOnce()
+})
+
+test.each(['expiry', 'read limit'])('only an exact advancing preview survives %s', async (limit) => {
+  const [first, second] = await twoSessions()
+  let count = 0
+  fake.read.mockImplementation(async () => page(++count))
+  const next = read(first, token(1))
+  await expect(executeRecent(next, active)).rejects.toThrow()
+  expect(fake.read).not.toHaveBeenCalled()
+  expect((await executeRecent(read(first), active)).page).toEqual(page(1))
+  if (limit === 'expiry') now += RECENT_TTL_MS
+  else for (let n = 1; n < 60; n++) await executeRecent(read(first, token(n)), active)
+  const current = token(count)
+  for (const q of [
+    read(first), read(second), read(second, current), read(first, token(999)),
+    { ...read(first), op: 'session.resume' as const },
+    { ...read(first, current), op: 'session.resume' as const },
+  ]) await expect(executeRecent(q, active)).rejects.toThrow()
+  expect(fake.read).toHaveBeenCalledTimes(limit === 'expiry' ? 1 : 60)
+  for (let n = count; n <= 65; n++) {
+    const q = read(first, token(n))
+    expect((await executeRecent(q, active)).page).toEqual(page(n + 1))
+    expect(fake.read).toHaveBeenLastCalledWith('local', 'codex', 'one', undefined, token(n))
+    await expect(executeRecent(q, active)).rejects.toThrow()
+  }
+  fake.read.mockResolvedValueOnce({ found: true, truncated: false, messages: [] })
+  const last = read(first, token(66))
+  expect((await executeRecent(last, active)).page?.older).toBeUndefined()
+  await expect(executeRecent(last, active)).rejects.toThrow()
+  await expect(executeRecent({ ...read(first), op: 'session.resume' }, active)).rejects.toThrow()
+  expect(fake.create).not.toHaveBeenCalled()
+  expect(fake.read).toHaveBeenCalledTimes(67)
+})
+
+test('the 60th ordinary read is allowed and does not renew open or resume rights', async () => {
+  const q = read(await setup())
+  for (let i = 0; i < 60; i++) await executeRecent(q, active)
+  await expect(executeRecent(q, active)).rejects.toThrow()
+  await expect(executeRecent({ ...q, op: 'session.resume' }, active)).rejects.toThrow()
+  expect(fake.read).toHaveBeenCalledTimes(60)
+})
+
+test.each(['missing', 'error', 'stalled', 'malformed'])('a %s continuation cannot authorize another read', async (bad) => {
+  const id = await setup()
+  const q = read(id, token(1))
+  fake.read.mockResolvedValueOnce(page(1))
+  await executeRecent(read(id), active)
+  now += RECENT_TTL_MS
+  if (bad === 'error') fake.read.mockRejectedValueOnce(Error('unavailable'))
+  else fake.read.mockResolvedValueOnce({
+    ...page(2), found: bad !== 'missing',
+    older: bad === 'malformed' ? 'bad' : bad === 'stalled' ? token(1) : token(2),
+  })
+  await expect(executeRecent(q, active)).rejects.toThrow()
+  await expect(executeRecent(q, active)).rejects.toThrow()
+  await expect(executeRecent(read(id, token(2)), active)).rejects.toThrow()
+  expect(fake.read).toHaveBeenCalledTimes(2)
+})
+
+test('a continuation is single-flight and superseded responses cannot revive it or revoke a newer preview', async () => {
+  const [first, second] = await twoSessions()
+  fake.read.mockResolvedValueOnce(page(1))
+  await executeRecent(read(first), active)
+  const q = read(first, token(1))
+  let finish!: (value: ReturnType<typeof page>) => void
+  fake.read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const pending = executeRecent(q, active)
+  await expect(executeRecent(q, active)).rejects.toThrow()
+  expect(fake.read).toHaveBeenCalledTimes(2)
+  fake.read.mockResolvedValueOnce(page(3)).mockResolvedValueOnce(page(4))
+  await executeRecent(read(second), active)
+  await executeRecent(read(first), active)
+  finish(page(2))
+  await expect(pending).rejects.toThrow()
+  await expect(executeRecent(read(first, token(2)), active)).rejects.toThrow()
+  await expect(executeRecent(read(second, token(3)), active)).rejects.toThrow()
+  expect((await executeRecent(read(first, token(4)), active)).page?.found).toBe(true)
+  expect(fake.read).toHaveBeenCalledTimes(5)
 })

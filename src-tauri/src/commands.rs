@@ -708,21 +708,16 @@ pub async fn transfer_agent_session(
     session_id: String,
     from_account_id: Option<String>,
     to_account_id: Option<String>,
+    approved: Option<crate::sessions::share::TransferProfiles>,
 ) -> Result<bool, String> {
-    let accounts = accounts_blocking(app).await?;
-    let base = |id: &Option<String>| -> Result<std::path::PathBuf, String> {
-        match id {
-            Some(id) => accounts
-                .iter()
-                .find(|a| &a.id == id && a.agent_id == agent_id)
-                .map(|a| std::path::PathBuf::from(&a.config_dir))
-                .ok_or_else(|| "Account profile no longer exists".into()),
-            None => crate::sessions::share::default_base(&agent_id)
-                .ok_or_else(|| "No default profile folder".into()),
-        }
-    };
-    let (from, to) = (base(&from_account_id)?, base(&to_account_id)?);
     tauri::async_runtime::spawn_blocking(move || {
+        let (from, to) = crate::sessions::share::transfer_bases(
+            &crate::accounts::list(&app)?,
+            &agent_id,
+            from_account_id.as_deref(),
+            to_account_id.as_deref(),
+            approved.as_ref(),
+        )?;
         crate::sessions::share::transfer(&agent_id, &session_id, &from, &to)
     })
     .await
@@ -748,6 +743,15 @@ pub async fn set_session_share(
 }
 
 #[tauri::command]
+pub async fn remote_session_titles(
+    window: tauri::WebviewWindow,
+    targets: Vec<crate::remote_titles::Target>,
+) -> Result<Vec<Option<String>>, String> {
+    files_main_only(&window)?;
+    crate::remote_titles::query(window, targets).await
+}
+
+#[tauri::command]
 pub async fn remote_secret(
     window: tauri::WebviewWindow,
     save: Option<String>,
@@ -763,9 +767,10 @@ pub async fn remote_catalog(
     agent_id: String,
     account_id: Option<String>,
     session_id: Option<String>,
+    before: Option<String>,
 ) -> Result<crate::remote_catalog::Response, String> {
     files_main_only(&window)?;
-    crate::remote_catalog::query(window, folder, agent_id, account_id, session_id).await
+    crate::remote_catalog::query(window, folder, agent_id, account_id, session_id, before).await
 }
 
 #[tauri::command]
@@ -775,9 +780,11 @@ pub async fn remote_thread_update(
     session_id: String,
     account_id: Option<String>,
     previous: Option<String>,
-) -> Result<(String, Option<crate::sessions::thread::Thread>), String> {
+    before: Option<String>,
+) -> Result<crate::remote::Update, String> {
     files_main_only(&window)?;
-    crate::remote::remote_thread_update(window, agent_id, session_id, account_id, previous).await
+    crate::remote::remote_thread_update(window, agent_id, session_id, account_id, previous, before)
+        .await
 }
 
 /// Read-only conversation of one agent session (SWA-25). Fail-open: a missing

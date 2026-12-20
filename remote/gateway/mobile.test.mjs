@@ -3,9 +3,14 @@ import assert from 'node:assert/strict'
 import { chromium, firefox, webkit } from '@playwright/test'
 import { phone, inventory, history } from './mobile-fixture.mjs'
 
+import { registerAccounts } from './mobile-accounts.mjs'
 import { registerComposer } from './mobile-composer.mjs'
+import { registerInput } from './mobile-input.mjs'
 import { registerMedia } from './mobile-media.mjs'
 import { registerFormat } from './mobile-format.mjs'
+import { registerHistory } from './mobile-history.mjs'
+import { confirmation, registerConfirmations } from './mobile-confirmations.mjs'
+import { registerActivity } from './mobile-activity.mjs'
 
 const engine = process.env.REMOTE_BROWSER ?? 'chromium'
 const browserType = [chromium, firefox, webkit].find((type) => type.name() === engine)
@@ -19,9 +24,14 @@ function mobile(name, run, options) {
   test(name, { timeout: 45000 }, async (t) => run(await phone(t, browser, options)))
 }
 
+registerAccounts(mobile)
 registerComposer(mobile)
+registerInput(mobile)
 registerFormat(mobile)
 registerMedia(mobile)
+registerHistory(mobile)
+registerConfirmations(mobile)
+registerActivity(mobile)
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 const back = (page) => button(page, 'Back to workspaces').click()
@@ -371,11 +381,12 @@ mobile('recent sessions respect the three-second throttle, refresh stale handles
   await page.getByText('First entry').waitFor()
   await page.getByText('Last entry').waitFor()
   const resume = page.getByRole('button', { name: 'Resume on PC' })
-  page.once('dialog', (d) => d.dismiss())
   await resume.click()
+  const prompt = confirmation(page, 'Resume session?')
+  await button(prompt, 'Cancel').click()
   assert.equal(recentRequests.length, 6)
-  page.once('dialog', (d) => d.accept())
   await resume.click()
+  await button(prompt, 'Resume on PC').click()
   await page.getByText('Session resumed on PC.').waitFor()
   // Remount immediately so a component-local cooldown cannot hide a fourth scan.
   await recentButton(page).click()
@@ -783,6 +794,12 @@ mobile('generation change isolates drafts and late send acknowledgements', async
   await page.getByText('Previous draft').click()
   assert.equal(await page.getByLabel('Previous message').inputValue(), 'New pane draft')
   await page.getByText('Discard previous message').click()
+  const discard = confirmation(page, 'Discard previous message?')
+  await button(discard, 'Cancel').tap()
+  assert.equal(await page.getByLabel('Previous message').inputValue(), 'New pane draft')
+  await page.getByText('Discard previous message').click()
+  await button(discard, 'Discard').tap()
+  assert.equal(await page.getByLabel('Previous message').count(), 0)
   const pending = delay(f, 'prompt.send')
   await composer.fill('First message')
   await button(page, 'Send').click()
@@ -1058,18 +1075,16 @@ mobile('a working pane keeps the focused draft and accepts steering without inte
   ])
 })
 
-mobile('unknown or blocked status suspends input without discarding the draft', async (f) => {
+mobile('unknown status suspends input without discarding the draft', async (f) => {
   const { page } = f
   await chat(page)
   const composer = page.getByLabel('Message codex')
   await composer.fill('Hold this')
-  for (const status of ['unknown', 'blocked']) {
-    await updatePane(f, { status })
-    await page.locator('header [data-state="' + status + '"]').waitFor()
-    assert.equal(await composer.count(), 0)
-    await noSendControls(page)
-    assert.equal(await button(page, 'Confirm highlighted answer').count(), 0)
-  }
+  await updatePane(f, { status: 'unknown' })
+  await page.locator('header [data-state="unknown"]').waitFor()
+  assert.equal(await composer.count(), 0)
+  await noSendControls(page)
+  assert.equal(await button(page, 'Confirm highlighted answer').count(), 0)
   await updatePane(f, { status: 'idle' })
   assert.equal(await composer.inputValue(), 'Hold this')
   assert.ok(f.requests.every((q) => q.op === 'watch'))
@@ -1081,26 +1096,26 @@ mobile('only the latest action token is sent and pending actions lock chat contr
   await button(page, 'Live output').click()
   await page.getByText('12 passed').waitFor()
   const answer = page.getByRole('button', { name: 'Confirm highlighted answer' })
-  const confirmations = []
-  page.on('dialog', async (dialog) => {
-    confirmations.push(dialog.type())
-    if (confirmations.length === 1) await dialog.dismiss()
-    else await dialog.accept()
-  })
+  const prompt = confirmation(page, 'Submit highlighted answer?')
   await updatePane(f, { status: 'blocked', question: 'Run checks?', action: 'question-1' })
   await page.getByText('Run checks?', { exact: true }).waitFor()
-  assert.equal(await page.locator('textarea').count(), 0)
-  await noSendControls(page)
+  assert.ok(await page.getByLabel('Message codex').isEditable())
+  await disabled(page, 'Send')
+  assert.equal(await button(page, 'Interrupt agent').count(), 0)
   const pendingAnswer = delay(f, 'agent.answer')
   await answer.click()
+  await button(prompt, 'Cancel').tap()
+  await answer.click()
+  await prompt.waitFor()
   await updatePane(f, { status: 'blocked', question: 'Save changes?', action: 'question-2' })
+  await prompt.waitFor({ state: 'detached' })
   await page.getByText('Save changes?', { exact: true }).waitFor()
   await answer.click()
+  await button(prompt, 'Submit answer').tap()
   const answered = await pendingAnswer()
   await disabled(page, 'Confirm highlighted answer', 'Close pane')
   await f.push({ id: answered.id, note: 'Action received 1' })
   await page.getByText('Action received 1').waitFor()
-  assert.deepEqual(confirmations, ['confirm', 'confirm'])
 
   await updatePane(f, { status: 'working', action: 'task-1' })
   const interrupt = page.getByRole('button', { name: 'Interrupt agent' })
@@ -1109,6 +1124,7 @@ mobile('only the latest action token is sent and pending actions lock chat contr
   await page.getByText('Next task', { exact: true }).waitFor()
   const pendingInterrupt = delay(f, 'agent.interrupt')
   await interrupt.click()
+  await button(confirmation(page, 'Interrupt agent?'), 'Interrupt').tap()
   const interrupted = await pendingInterrupt()
   await disabled(page, 'Interrupt agent', 'Close pane')
   await f.push({ id: interrupted.id, note: 'Action received 2' })
@@ -1140,6 +1156,7 @@ mobile('saved history is read-only and restore targets the saved workspace', asy
   await actions(page).click()
   const pending = delay(f, 'workspace.restore')
   await button(page, 'Restore workspace').click()
+  await button(confirmation(page, 'Restore workspace?'), 'Restore workspace').tap()
   const restore = await pending()
   assert.equal(restore.workspaceId, 'w')
   await disabled(page, 'Restore workspace')
@@ -1168,11 +1185,15 @@ mobile('workspace rename, create and confirmed close carry the selected workspac
   const [request] = requests(f, 'workspace.create')
   assert.equal(request.agent, 'claude-code')
   assert.deepEqual(Object.keys(request).sort(), ['agent', 'id', 'op', 'workspaceId'])
-  page.once('dialog', (d) => d.dismiss())
   await button(page, 'Close').click()
-  page.once('dialog', (d) => d.accept())
+  const prompt = confirmation(page, 'Close workspace?')
+  await button(prompt, 'Cancel').tap()
   await button(page, 'Close').click()
+  await button(prompt, 'Close workspace').tap()
   await page.getByText('workspace.close received').waitFor()
+  const workspace = f.snapshot.workspaces[0]
+  assert.deepEqual(JSON.parse(requests(f, 'workspace.close')[0].generation),
+    ['w', workspace.name, [['other', 'g2', null], ['p', 'g1', null]]])
   assert.deepEqual(f.requests.filter((q) => q.op !== 'watch').map((q) => [q.op, q.workspaceId]), [
     ['workspace.rename', 'w'], ['workspace.create', 'w'], ['workspace.close', 'w'],
   ])

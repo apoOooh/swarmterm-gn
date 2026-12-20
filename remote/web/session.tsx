@@ -1,15 +1,19 @@
-import { useEffect, useReducer, useRef, useState, useSyncExternalStore } from 'react'
-import { paneRequest, paneTarget, type Page, type Request, type Response, type Workspace } from '../../src/remote/protocol'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { paneRequest, paneTarget, type Request, type Response, type Workspace } from '../../src/remote/protocol'
 import { Client, pairing, pendingPair, storageAdvice, type Device } from './client'
 import { MediaScope, useMediaSeen } from './media'
+import { PaneAccounts } from './accounts'
 import { Chat } from './chat'
 import { CreateDialog } from './create-dialog'
 import type { CreateIntent } from './create'
 import { Directory, useDirectoryView } from './directory'
 import { SessionHeader } from './session-header'
+import { recentScope, useSessionConfirmation } from './session-confirmation'
 import { PairingApproval } from './pairing-approval'
-import { draftIdentity, drafts, initialDrafts } from './drafts'
+import { draftIdentity } from './drafts'
+import { useComposer } from './use-composer'
 import { RecentSessions } from './recent'
+import { useHistory } from './thread'
 
 const wide = window.matchMedia('(min-width: 960px)')
 function onWidthChange(update: () => void) {
@@ -22,12 +26,9 @@ function findPane(rows: Workspace[], target?: string) {
   return { w, p: w?.panes.find((x) => w.id + '/' + x.id === target) }
 }
 
-function scope(w: Workspace) {
-  return JSON.stringify([w.id, w.name, w.saved, w.panes.map((p) => [p.id, p.agent, p.generation])])
-}
-
 export function Session({ pc, leave }: { pc: string; leave: (message: string) => void }) {
   const ref = useRef<Client | null>(null)
+  const refresh = useCallback(() => { void ref.current?.request({ op: 'account.refresh' }) }, [])
   const [ready, setReady] = useState(false)
   const [inventory, setInventory] = useState<Pick<Response, 'workspaces' | 'launch' | 'note'>>()
   const rows = inventory?.workspaces ?? []
@@ -41,21 +42,42 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const [pairingCode, setPairingCode] = useState('')
   const [fallback, showFallback] = useState(false)
   const [notice, notify] = useState('')
-  const [busy, lock] = useState(false)
+  const [acting, lock] = useState(false)
   const [creating, choose] = useState<CreateIntent>()
-  const [page, show] = useState<Page>()
   const [output, display] = useState('')
-  const [messages, dispatch] = useReducer(drafts, initialDrafts)
-  const draft = messages.active.text
-  const [older, history] = useState<Page>()
   const identity = useRef<string | undefined>(undefined)
   const { w, p } = findPane(rows, target)
   const [contentError, setContentError] = useState('')
   const endpoint = paneTarget(w?.id, p)
-  const readLive = live || !p?.history
   // Async callbacks need the latest selection even before React re-renders.
   const current = useRef(target)
+  const confirmation = useSessionConfirmation(rows, act)
+  const { messages, dispatch, sending, composer, update: updateDrafts } = useComposer({
+    client: ref, workspace: w, pane: p, notify,
+    selected: () => current.current === target && identity.current === p?.generation,
+    paused: !ready || acting || !!creating || !!confirmation.dialog,
+  })
+  const busy = acting || sending
+  const draft = messages.active.text
+  const readLive = live || !p?.history
   const revision = useRef(0)
+  const watching = useRef<'chat' | 'live' | undefined>(undefined)
+  const suspended = useRef(false)
+  const history = useHistory(async (before) => {
+    if (!ref.current || !w || !p || current.current !== target ||
+      identity.current !== p.generation || watching.current !== 'chat') return { id: '', error: 'Session changed.' }
+    return ref.current.request(paneRequest(w.id, p, { op: 'thread.get', before }))
+  })
+  function resetContent(resume = false) {
+    confirmation.cancel()
+    revision.current++
+    suspended.current = resume && watching.current === 'chat' && !!current.current
+    watching.current = undefined
+    if (suspended.current) history.dispatch({ type: 'suspend' })
+    else history.clear()
+    display('')
+    setContentError('')
+  }
   useEffect(() => {
     let stopped = false
     let timer: number | undefined
@@ -64,11 +86,14 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       const r = await fetch('/api/devices', { cache: 'no-store' }).catch(() => undefined)
       const devices: Device[] | undefined = r?.ok ? await r.json().catch(() => undefined) : undefined
       if (stopped) return
-      if (devices?.some((d) => d.id === pc)) {
+      const device = Array.isArray(devices) && devices.find((d) => d.id === pc)
+      if (device) {
+        if (!device.online) resetContent()
         void start()
         return
       }
-      if (r?.status === 401) notify('Session expired. Sign in again.')
+      if (r?.status === 401 || r?.status === 403 || r?.ok) resetContent()
+      if (r?.status === 401 || r?.status === 403) notify('Session expired. Sign in again.')
       else if (devices) notify('Sign in with the account that owns this PC.')
       timer = window.setTimeout(reconnect, 5000)
     }
@@ -84,6 +109,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     async function start() {
       const key = await pairing(pc).catch(() => undefined)
       if (stopped) return
+      if (!key || key.invite) resetContent()
       if (!key) {
         notify('')
         setPairingCode('')
@@ -99,6 +125,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             setPairingCode(r.note ?? '')
           }
           if (r.id === 'ready') {
+            confirmation.update()
             showFallback(false)
             setPairingCode('')
             setConnectionError('')
@@ -107,21 +134,22 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           }
           if (r.workspaces) {
             const rows = r.workspaces
+            confirmation.update(rows)
             browse((workspace) => {
               if (!workspace || workspace === 'expired') return workspace
               const updated = rows.find((x) => x.id === workspace.id)
-              return updated && scope(updated) === scope(workspace) ? workspace : 'expired'
+              return updated && recentScope(updated) === recentScope(workspace) ? workspace : 'expired'
             })
-            dispatch({ type: 'inventory', rows })
+            updateDrafts(rows)
             const { p } = findPane(rows, current.current)
-            if (current.current && (!p || p.generation !== identity.current)) {
-              revision.current++
+            // Until this first authenticated inventory confirms the same
+            // pane and generation, the offline view has no rendered chat.
+            const needsChat = suspended.current || watching.current === 'chat'
+            suspended.current = false
+            if (current.current && (!p || p.generation !== identity.current || (needsChat && !p.history))) {
+              resetContent()
               choose(undefined)
               notify('Session changed. Check the conversation before sending.')
-              show(undefined)
-              history(undefined)
-              display('')
-              setContentError('')
               if (!p) {
                 current.current = undefined
                 pick(undefined)
@@ -130,25 +158,26 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             identity.current = p?.generation
             setInventory({ workspaces: rows, launch: r.launch, note: r.note })
           }
-          if (r.target && r.target === current.current && r.generation === identity.current) {
+          if (r.target && r.target === current.current && r.generation === identity.current && watching.current) {
+            const chat = watching.current === 'chat'
+            if (chat ? r.output !== undefined || r.event === 'pane.output.changed'
+              : r.page || r.event === 'thread.updated') return
             setContentError(r.error ?? '')
-            if (r.page) show(r.page)
+            if (chat) history.dispatch({ type: 'watch', page: r.error ? undefined : r.page })
             if (r.output !== undefined) display(r.output)
           }
         },
-        (message, retry = true) => {
+        (message, recovery) => {
           if (stopped) return
-          revision.current++
+          updateDrafts()
+          confirmation.update()
+          resetContent(recovery === 'resume')
           browse((workspace) => workspace ? 'expired' : undefined)
           setPairingCode('')
           setReady(false)
-          setContentError('')
           choose(undefined)
           setInventory(undefined)
-          show(undefined)
-          display('')
-          history(undefined)
-          if (!retry) {
+          if (recovery === 'stop') {
             notify('')
             setConnectionError(message)
             return
@@ -171,8 +200,9 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   useEffect(() => {
     if (!ready) return
     const requestedView = revision.current
+    watching.current = readLive ? 'live' : 'chat'
     void ref.current
-      ?.request({ op: 'watch', ...endpoint, text: readLive ? 'live' : 'chat' })
+      ?.request({ op: 'watch', ...endpoint, text: watching.current })
       .then((r) => {
         if (r.error && requestedView === revision.current) notify(r.error)
       })
@@ -185,36 +215,25 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     }
     browse(undefined)
     choose(undefined)
-    revision.current++
-    show(undefined)
-    history(undefined)
-    display('')
+    resetContent()
     notify('')
     setLive(output)
     current.current = value
     identity.current = generation
-    setContentError('')
     pick(value)
   }
   async function act(request: Omit<Request, 'id'>) {
     const { op } = request
-    if (!ref.current || busy || current.current !== target || identity.current !== endpoint.generation) return
-    const requestedView = revision.current
+    if (!ready || !inventory || !ref.current || busy || current.current !== target ||
+      identity.current !== endpoint.generation) return
+    confirmation.cancel()
     lock(true)
     notify('')
-    const sending = op === 'prompt.send' ? Symbol() : undefined
-    if (sending) dispatch({ type: 'send', id: sending })
     const r = await ref.current.request(request)
     lock(false)
-    if (sending) dispatch({ type: 'result', id: sending, ok: !r.error })
     if (current.current !== target || identity.current !== endpoint.generation) return
-    if (op === 'thread.get' && requestedView !== revision.current) return
     if (r.error) {
       notify(r.error)
-      return
-    }
-    if (r.page) {
-      history({ ...r.page, messages: [...r.page.messages, ...(older?.messages ?? [])] })
       return
     }
     if (r.note) notify(r.note)
@@ -222,23 +241,34 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   }
   function create(intent: CreateIntent) {
     if (!ready || !inventory || busy || creating) return
+    confirmation.cancel()
+    if (inventory.launch?.some(row => row.agent === 'codex' && row.usageAvailable)) refresh()
     choose({ ...intent, workspaceId: intent.workspaceId ?? (w?.saved ? undefined : w?.id) })
   }
   if (recent && recent !== 'expired' && ready && ref.current) {
     return (
-      <RecentSessions
-        client={ref.current}
-        workspace={recent}
-        close={(message) => {
-          browse(undefined)
-          notify(message ?? '')
-        }}
-      />
+      <>
+        <RecentSessions
+          client={ref.current}
+          workspace={recent}
+          confirmResume={confirmation.resume}
+          close={(message) => {
+            confirmation.cancel()
+            browse(undefined)
+            notify(message ?? '')
+          }}
+        />
+        {confirmation.dialog}
+      </>
     )
   }
-  function leavePC() {
-    if ((draft || messages.previous.length) && !confirm('Discard unsent and previous messages and leave this PC?')) return
-    leave('')
+  function leavePC(trigger: HTMLButtonElement) {
+    if (!draft && !messages.previous.length && !messages.waiting.length) return leave('')
+    confirmation.ask({
+      trigger, title: 'Discard messages and leave?', target: 'PC · ' + pc.slice(0, 8),
+      detail: 'Leaving will delete all drafts and previous messages kept in this tab.',
+      action: 'Discard and leave', accept: () => leave(''),
+    })
   }
   function cancelPairing() {
     // Home clears this tab's invitation and disables automatic reconnect.
@@ -257,8 +287,9 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       busy={busy || !inventory}
       navigate={navigate}
       create={create}
-      act={act}
+      act={confirmation.act}
       browse={(workspace) => {
+        confirmation.cancel()
         choose(undefined)
         notify('')
         browse(workspace)
@@ -268,6 +299,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const showRail = desktop && ready && p && target
   return (
     <section className={'remote-connection' + (showRail ? ' split-view' : '')}>
+      {confirmation.dialog}
       {showRail && directory}
       <div className="chat-panel">
         <SessionHeader
@@ -305,10 +337,10 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
         {(notice || messages.active.status === 'unknown') && (
           <div className="session-notices">
             <div className="notice-text">
+              {notice && <div role="status">{notice}</div>}
               {messages.active.status === 'unknown' && (
                 <div role="alert">Send unconfirmed. Check the conversation before retrying.</div>
               )}
-              {notice && <div role="status">{notice}</div>}
             </div>
             {notice && <button aria-label="Dismiss notice" onClick={() => notify('')}>×</button>}
           </div>
@@ -319,11 +351,19 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
               <details key={recovered.length - i}>
                 <summary>
                   {m.status === 'draft' ? 'Previous draft' :
+                    m.status === 'unsent' ? 'Not sent · Previous message' :
                     m.status === 'sent' ? 'Sent to previous session' : 'Delivery unconfirmed'}
                 </summary>
                 <textarea aria-label="Previous message" readOnly value={m.text} onFocus={(e) => e.target.select()} />
                 <button
-                  onClick={() => dispatch({ type: 'discard', draft: m })}
+                  disabled={busy}
+                  aria-haspopup="dialog"
+                  onClick={(e) => confirmation.ask({
+                    trigger: e.currentTarget, title: 'Discard previous message?',
+                    target: 'Message ' + (i + 1) + ' of ' + recovered.length + ' · PC ' + pc.slice(0, 8),
+                    detail: 'Delete this copy from the tab. You won’t be able to recover it here.',
+                    action: 'Discard', accept: () => dispatch({ type: 'discard', draft: m }),
+                  })}
                 >
                   Discard previous message
                 </button>
@@ -355,7 +395,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
               </>
             )}
             {connectionError ? (
-              <button onClick={leavePC}>Back to PCs</button>
+              <button onClick={(e) => leavePC(e.currentTarget)}>Back to PCs</button>
             ) : (
               <button
                 onClick={() => {
@@ -384,23 +424,24 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           <MediaScope key={draftIdentity(target, p.generation)} client={ref.current!}
             workspace={w.id} pane={p} seen={seen}>
             <Chat
+              accounts={!w.saved && p.account && (
+                <PaneAccounts key={p.account.revision} pane={p} busy={busy} refresh={refresh}
+                  options={inventory?.launch?.find(row => row.agent === p.agent)}
+                  choose={(choice, cancel, trigger) => confirmation.act(paneRequest(w.id, p, {
+                    op: cancel ? 'account.cancel' : 'account.switch', agent: p.agent,
+                    account: choice.id, accountRevision: p.account!.revision,
+                  }), trigger, choice.name)} />
+              )}
               pane={p}
               saved={w.saved}
               readLive={readLive}
               setMode={(mode) => navigate(target, mode)}
-              page={page}
-              older={older}
+              history={history}
               output={output}
               contentError={contentError}
-              draft={draft}
-              sending={!!messages.active.pending}
-              edit={(text) => {
-                if (current.current === target && identity.current === p.generation) {
-                  dispatch({ type: 'edit', origin: draftIdentity(target, p.generation), text })
-                }
-              }}
+              composer={composer}
               busy={busy}
-              act={(command) => void act(paneRequest(w.id, p, command))}
+              act={(command, trigger) => confirmation.act(paneRequest(w.id, p, command), trigger)}
             />
           </MediaScope>
         )}

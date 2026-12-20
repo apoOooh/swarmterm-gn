@@ -4,6 +4,7 @@ import { openUrl } from '@/tauri/opener'
 import { create } from 'zustand'
 import { channel, importSecret, random, valid, type Channel } from './channel'
 import { clearPeerCatalogs, execute } from './api'
+import { deliveryError } from './delivery-error'
 import { type Request, type Response } from './protocol'
 import { setupNumber } from './setup'
 
@@ -150,7 +151,7 @@ function clearPairing() {
 }
 
 function resetPeer(joining = false) {
-  clearPeerCatalogs()
+  clearPeerCatalogs({ keepSavedChats: !!device?.secret && !state.getState().paused })
   peer++
   approve = undefined
   if (!joining) clearPairing()
@@ -389,15 +390,18 @@ function connect() {
     if (requests.has(q.id) || requests.size >= 5000) throw Error()
     requests.add(q.id)
     if (q.op === 'watch') {
-      if (q.account !== undefined) return send(session, { id: q.id, error: 'Invalid watch request.' })
+      if (q.account !== undefined || q.accountRevision !== undefined || q.before !== undefined || q.recentId !== undefined)
+        return send(session, { id: q.id, error: 'Invalid watch request.' })
       watch(session, q)
       return send(session, { id: q.id })
     }
     let response: Response
     try {
       response = await execute(q, () => active(session))
-    } catch {
-      response = { id: q.id, error: 'Action unavailable. Refresh and check the pane on your PC.' }
+    } catch (error) {
+      response = { id: q.id, error: q.op === 'prompt.send'
+        ? deliveryError(error)
+        : 'Action unavailable. Refresh and check the pane on your PC.' }
     }
     return send(session, response)
   }

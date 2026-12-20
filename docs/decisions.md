@@ -3,6 +3,21 @@
 Decisions made by the maintainer that every contributor follows. Newest
 first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
+## 2026-12-20
+
+- **Remote reads conversations on demand.** Show recognizable names,
+  earlier pages, grouped tools and observed subagent activity. Keep the
+  desktop conversation dialog limits unchanged.
+- **Keep Send available during questions.** Use verified free text or hold
+  the message in the current tab. Require an explicit confirmation for
+  highlighted choices, interruption and destructive actions.
+- **Show gallery thumbnails and navigation on phones.** Use the same
+  guarded media reads for visible gallery and chat previews.
+
+- **Paired phones show account usage and switch live conversations.**
+  Show the current Claude Code or Codex account, five-hour and weekly
+  usage and reset times. Use the same safe switch queue as a desktop pick.
+
 ## 2026-12-19
 
 - **Remote control starts with a QR scan.** Enable it on the PC, sign in

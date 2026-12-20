@@ -1,8 +1,5 @@
 import { expect, test } from 'vitest'
 import {
-  MAX_PAGE_MESSAGES,
-  MAX_PAGE_CHARS,
-  paginate,
   paneRequest,
   paneTarget,
   recentListRequest,
@@ -38,34 +35,12 @@ test('workspace names are optional display labels, never paths or control sequen
 })
 
 test('recent commands use the opaque handle without a live pane target', () => {
+  const before = 'a'.repeat(64)
   expect(recentListRequest('w')).toEqual({ op: 'session.list', workspaceId: 'w' })
-  expect(recentRequest('thread.get', 'w', 'r', 'cursor')).toEqual({
-    op: 'thread.get', workspaceId: 'w', recentId: 'r', before: 'cursor',
+  expect(recentRequest('thread.get', 'w', 'r', before)).toEqual({
+    op: 'thread.get', workspaceId: 'w', recentId: 'r', before,
   })
   expect(recentRequest('session.resume', 'w', 'r')).toEqual({
     op: 'session.resume', workspaceId: 'w', recentId: 'r',
   })
-})
-
-const message = { role: 'user' as const, text: 'again' }
-const thread = { found: true, truncated: false, messages: [message] }
-
-test('identical messages page without overlap and keep keys when new rows arrive', async () => {
-  const messages = Array.from({ length: MAX_PAGE_MESSAGES + 1 }, () => message)
-  const latest = await paginate({ ...thread, messages })
-  expect(latest.messages).toHaveLength(MAX_PAGE_MESSAGES)
-  expect(latest.older).toBe(latest.messages[0].key)
-  const older = await paginate({ ...thread, messages: [...messages, message] }, latest.older)
-  expect(older.messages).toHaveLength(1)
-  expect(older.older).toBeUndefined()
-  expect(new Set([...older.messages, ...latest.messages].map((m) => m.key)).size).toBe(messages.length)
-  await expect(paginate(thread, latest.older)).rejects.toThrow()
-})
-
-test('page size includes serialized metadata and always makes progress on one large row', async () => {
-  const large = { ...message, text: 'x'.repeat(MAX_PAGE_CHARS) }
-  const input = { ...thread, messages: [message, large] }
-  const page = await paginate(input)
-  expect(page.messages.map((m) => m.text)).toEqual([large.text])
-  expect((await paginate(input, page.older)).messages.map((m) => m.text)).toEqual(['again'])
 })

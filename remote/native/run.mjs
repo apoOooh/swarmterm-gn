@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { run, until } from './environment.mjs'
-import { button, checkCatalog } from './catalog.mjs'
+import { activeTitle, button, checkCatalog, checkHistory } from './catalog.mjs'
 import { checkControls, checkSteering, seedProfile } from './controls.mjs'
 import { checkMedia, seedMedia } from './media.mjs'
 import { checkClaude } from './claude.mjs'
@@ -189,10 +189,8 @@ async function exercise({ page, mobile, cwd, id, bin, catalog, claude }) {
     const original = await checkCatalog({ page, mobile, catalog, step, until })
     await checkControls({ page, mobile, cwd, original, profile, step, until })
     step('list original idle pane')
-    await original.locator('button.row:has([data-state="idle"])').filter({ hasText: 'Codex' }).click()
-    step('read real rollout')
-    await text(mobile, 'Offline history from user').waitFor()
-    await text(mobile, 'Offline history from assistant').waitFor()
+    await original.locator('button.row:has([data-state="idle"])').getByText(activeTitle, { exact: true }).click()
+    await checkHistory(mobile, step)
     step('redraw chat after a new local rollout turn')
     await catalog.appendTurn()
     await text(mobile, 'Offline history updated').waitFor()

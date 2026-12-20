@@ -4,13 +4,29 @@ import { appendFile, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 const inactive = 'Inactive history'
+const recentTitle = 'Review archived notes'
+export const activeTitle = 'Plan offline release'
+const oldest = 'First offline request'
 const original = 'Offline native'
 export const button = (page, name) => page.getByRole('button', { name, exact: true })
 export const card = (mobile, name) => mobile.locator('.card').filter({
   has: mobile.getByRole('heading', { name, exact: true }),
 })
 
-async function rollout(home, cwd, id, label) {
+// Stay below the per-record budget. A single sparse scan cannot reach
+// the first prompt, even though the entire visible history is tiny.
+function backfill(prompt) {
+  const hidden = { type: 'response_item', payload: { type: 'message', role: 'developer',
+    content: [{ type: 'input_text', text: 'private-marker' + '.'.repeat(512 * 1024) }] } }
+  return [
+    { ...prompt, payload: { ...prompt.payload, content: [{ type: 'input_text', text: oldest }] } },
+    ...Array(17).fill(hidden),
+    { type: 'event_msg', payload: { type: 'collab_agent_spawn_end',
+      new_agent_nickname: 'Atlas', status: 'running', prompt: 'private-marker' } },
+  ]
+}
+
+async function rollout(home, cwd, id, label, active = false) {
   const dir = join(home, '.codex/sessions/2026/01/01')
   await mkdir(dir, { recursive: true })
   const timestamp = '2026-01-01T10:00:00.000Z'
@@ -27,13 +43,17 @@ async function rollout(home, cwd, id, label) {
       },
     })),
   ]
+  if (active) records.splice(1, 0, ...backfill(records[1]))
   const file = join(dir, 'rollout-2026-01-01T10-00-00-' + id + '.jsonl')
   await writeFile(file,
     records.map((r) => JSON.stringify({ timestamp, ...r })).join('\n') + '\n')
+  const reply = records.at(-1)
   return () => appendFile(file, JSON.stringify({
-    ...records[2],
+    ...reply,
     timestamp: '2026-01-01T10:01:00.000Z',
-    payload: { ...records[2].payload, content: [{ type: 'output_text', text: 'Offline history updated' }] },
+    payload: { ...reply.payload, content: [
+      { type: 'output_text', text: '[Offline clip](offline-clip.webm)\n\nOffline history updated' },
+    ] },
   }) + '\n')
 }
 
@@ -43,24 +63,39 @@ export async function seedCatalog(home, cwd, id) {
   const recentId = randomUUID()
   await rollout(home, other, randomUUID(), 'Other folder')
   await rollout(home, cwd, recentId, inactive)
-  const appendTurn = await rollout(home, cwd, id, 'Offline history')
+  const appendTurn = await rollout(home, cwd, id, 'Offline history', true)
+  const index = [[id, activeTitle], [recentId, recentTitle]].map(([id, thread_name]) =>
+    JSON.stringify({ id, thread_name, updated_at: '2026-01-01T10:00:00.000Z' }))
+  await writeFile(join(home, '.codex/session_index.jsonl'), index.join('\n') + '\n', { flag: 'wx' })
   const allow = (target) => writeFile(join(cwd, 'remote-fixture.txt'), target)
   await allow(id)
   return { appendTurn, recentId, allowResume: () => allow(recentId) }
 }
 
-// Never approve an unexpected dialog, even on the isolated test origin.
-export async function respond(mobile, control, expected, answer) {
-  await Promise.all([
-    mobile.waitForEvent('dialog').then(async (dialog) => {
-      if (dialog.type() !== (answer ? 'prompt' : 'confirm') || dialog.message() !== expected) {
-        await dialog.dismiss()
-        throw Error('unexpected mobile dialog')
-      }
-      await dialog.accept(answer)
-    }),
-    control.click(),
-  ])
+export async function checkHistory(mobile, step) {
+  step('read real rollout and cross the first scan boundary')
+  const thread = mobile.locator('.thread')
+  await thread.locator('.user').getByText('Offline history from user', { exact: true }).waitFor()
+  await thread.locator('.assistant').getByText('Offline history from assistant', { exact: true }).waitFor()
+  await thread.locator('.subagent-event[data-state="started"]').getByText('Atlas', { exact: true }).waitFor()
+  const first = thread.getByText(oldest, { exact: true })
+  assert.equal(await first.count(), 0)
+  await button(thread, 'Earlier messages').click()
+  await first.waitFor()
+  assert(!(await thread.textContent()).includes('private-marker'))
+}
+
+// Never approve an unexpected action or target, even on the isolated origin.
+export async function approve(mobile, control, title, target, action) {
+  await control.click()
+  const dialog = mobile.getByRole('dialog', { name: title, exact: true })
+  await dialog.waitFor()
+  assert.equal(await mobile.getByRole('dialog').count(), 1)
+  assert.ok(await dialog.evaluate((el) => el.matches(':modal')))
+  assert.equal(await dialog.locator('#confirm-target').textContent(), target)
+  assert.ok(await button(dialog, 'Cancel').evaluate((el) => document.activeElement === el))
+  await button(dialog, action).click()
+  await dialog.waitFor({ state: 'detached' })
 }
 
 export async function openActions(workspace) {
@@ -71,7 +106,16 @@ export async function openActions(workspace) {
 async function rename(page, mobile, from, to) {
   const workspace = card(mobile, from)
   await openActions(workspace)
-  await respond(mobile, button(workspace, 'Rename'), 'Workspace name', to)
+  await Promise.all([
+    mobile.waitForEvent('dialog').then(async (dialog) => {
+      if (dialog.type() !== 'prompt' || dialog.message() !== 'Workspace name' || dialog.defaultValue() !== from) {
+        await dialog.dismiss()
+        throw Error('unexpected mobile dialog')
+      }
+      await dialog.accept(to)
+    }),
+    button(workspace, 'Rename').click(),
+  ])
   await page.getByText(to, { exact: true }).filter({ visible: true }).first().waitFor()
   await card(mobile, to).waitFor()
 }
@@ -84,7 +128,7 @@ export async function checkCatalog({ page, mobile, catalog, step, until }) {
   step('list only inactive chats in the selected workspace')
   await button(mobile, 'Recent sessions for ' + original).click()
   const row = mobile.locator('button.recent')
-  await row.getByText(inactive + ' from user', { exact: true }).waitFor()
+  await row.getByText(recentTitle, { exact: true }).waitFor()
   assert.equal(await row.count(), 1)
   step('preview inactive history without a live input')
   await row.click()
@@ -99,7 +143,8 @@ export async function checkCatalog({ page, mobile, catalog, step, until }) {
   // The original shell already launched its agent. Replace its one allowed
   // ID with the second locally generated fixture ID, never a browser value.
   await catalog.allowResume()
-  await respond(mobile, button(mobile, 'Resume on PC'), 'Resume \u201c' + inactive + ' from user\u201d on your PC?')
+  await approve(mobile, button(mobile, 'Resume on PC'), 'Resume session?',
+    recentTitle + ' · ' + original, 'Resume on PC')
   await card(mobile, original).waitFor()
   await until(() => page.evaluate(async (id) => {
     const { useAppStore } = await import('/src/store/app-store.ts')

@@ -22,11 +22,34 @@ token expires. The Authentik application group controls issuance. For urgent
 removal, revoke the PC too. A group change alone does not kill a live socket.
 
 The desktop polls state once per second while subscribed. It checks transcript
-metadata about every three seconds, parses the bounded tail when changed and
-sends the latest page only if it differs. This is message-level sync, without
-token streaming. A page contains up to 60 messages. The existing thread reader
-caps history at 8 MiB and 1,500 messages. The phone can request earlier pages
-within that window. Activity and live output can appear ahead of saved history.
+metadata about every three seconds. Live and saved reads page backwards
+through local transcripts. The desktop conversation dialog keeps its own
+limits. Each remote page carries up to 60 messages with a budget of roughly
+128,000 serialized bytes including row metadata and up to 20,000 characters
+per text. A scan covers about 8 MiB or 32,768 records. Follow the returned
+`older` cursor even on empty pages. A record over 8 MiB is skipped with
+an omission warning. Live output can appear ahead of recorded history.
+
+The phone loads earlier pages on upward scroll or request. It gives a blank
+read 6.5 seconds before warning. A transient reconnect can retain the reading
+position in memory once the same authenticated pane is confirmed. Losing
+authentication or changing peers clears history. Snapshot identity can
+survive a same-pair reconnect independently of short-lived action tokens.
+
+An explicit pane name wins over a relevant live title. For identified live
+and saved sessions the PC checks the selected profile and folder in batches
+of up to 64. Codex checks the rollout header and first 1.25 MiB, preferring
+`thread_name` from the last 2 MiB of `session_index.jsonl`. Claude checks
+256 KiB at each end for custom and generated titles, in that order. A first
+eligible prompt can supply a missing name. The final fallback is a numbered
+label. Recent entries use their separate verified scan.
+
+The PC extracts tool and subagent activity from supported parent records.
+The phone groups consecutive calls and counts anonymous receipts without
+guessing which call returned them. Requests are distinct from observed
+lifecycle updates. Live running counts are available for Claude Code.
+Activity rows omit raw arguments, private IDs and tool output. Ordinary
+chat and terminal text can still contain sensitive information.
 
 The phone opens a created pane only after the desktop returns its workspace
 and pane IDs and the matching live pane appears. Older peers can omit launch
@@ -35,10 +58,13 @@ choices, creation IDs or media lists. Check Workspaces before retrying.
 Pane updates can include up to 12 agent-detected gallery items per live pane,
 newest first. Each must be registered with a file version stamp. References
 carry a basename of up to 96 characters, type, display time and size.
-Selecting a file requests sequential encrypted transfers of up to 192 KiB
+Visible tiles, unique local chat matches and viewer selections can request
+sequential encrypted transfers of up to 192 KiB
 of file data each. Continuations must match the file version. The total
 limit per image is 16 MiB and per video is 64 MiB. The browser assembles
-the file before playback. There is no automatic media download.
+the file before playback or thumbnail generation. It can reuse a recent
+original. The viewer supports previous and next buttons, swipes and arrow
+keys. Zooming an image reserves gestures for panning.
 
 ## Source map
 
@@ -49,7 +75,7 @@ and [scoped coverage, browser and Windows checks](TESTING.md).
 | --- | --- |
 | Desktop | `src/remote/Panel.tsx` and `desktop.ts` manage pairing, reconnects and subscriptions. `channel.ts` is shared with the phone. |
 | Desktop operations | `src/remote/protocol.ts` defines messages and limits. `api.ts` guards actions, `recent.ts` manages scoped handles and `detached.ts` checks terminal host conflicts. |
-| Native | `src/tauri/remote.ts` wraps IPC. `src-tauri/src/remote.rs` handles credentials and transcript updates. `remote_catalog.rs` verifies inactive sessions. |
+| Native | `src/tauri/remote.ts` and `src/tauri/remote-titles.ts` wrap IPC. `src-tauri/src/remote.rs` handles credentials and transcript updates. `remote_catalog.rs` verifies inactive sessions. |
 | Phone | `remote/web/main.tsx` and `client.ts` handle sign-in, device selection, keys and transport. `session.tsx` coordinates `directory.tsx`, `recent.tsx`, `chat.tsx` and the in-memory reducer in `drafts.ts`. |
 | Service | `remote/gateway/server.mjs` connects OIDC discovery to `auth.mjs` and the SQLite registry and WebSocket relay in `relay.mjs`. |
 
@@ -125,11 +151,32 @@ an uncertain send.
 | `workspace.list`, `pane.list`, unscoped `session.list` | Return open and saved inventory. `workspace.get` narrows it to a workspace. `pane.get`, `session.get` and `agent.status` select one pane. |
 | `watch` | Replace the subscription. Supply workspace, pane, generation and `text` of `chat` or `live` for content. `workspace.changed`, `thread.updated` and `pane.output.changed` carry replacement snapshots. |
 | `thread.get`, `pane.read` | Page through a transcript using `before`, or read up to 60,000 characters of live screen text. |
+| `account.refresh` | Request a rate-limited read of local Codex usage. The watch carries updated percentages, sample times and resets on launch choices. |
+| `account.switch`, `account.cancel` | Include the live pane target, action, agent, opaque account handle and current `accountRevision`. Switches use the PC scheduler and may wait for a safe restart. |
 | `media.read` | Read one chunk using `workspaceId`, `paneId`, `generation`, `mediaId` and byte `offset`. Start at zero without a `version`. Include the returned `version` on each continuation. |
 | `workspace.create`, `workspace.rename`, `workspace.close`, `workspace.restore` | Create in an open workspace's folder, rename, close or restore a saved layout. Remote creation stops at 32 open workspaces. |
 | `pane.create`, `session.create`, `pane.close` | Both create operations split a live workspace, up to 32 panes. Closing uses desktop guards. |
-| `prompt.send`, `agent.answer`, `agent.interrupt` | Send up to 16,000 characters to an idle or working agent, confirm the highlighted answer or interrupt work. Steering a working agent, answering and interrupting require the current action token. Paste and Enter each validate the target and task. |
+| `prompt.send`, `agent.answer`, `agent.interrupt` | Send up to 16,000 characters, confirm a highlighted answer or interrupt work. Echo the current action for working and blocked input. Paste and Enter each validate the target and task. |
 | Scoped `session.list`, `thread.get`, `session.resume` | Scan on request, preview or resume using `workspaceId` and the returned opaque `recentId`. A saved conversation uses its saved pane ID instead. Resume starts a background workspace. |
+
+### Input and confirmation
+
+Send and steering are immediate. For blocked panes the desktop recognizes
+specific empty chat and free-text fields. It checks the form after any
+required navigation and verifies the pasted text before submitting. If
+delivery must wait, `waitingForInput` acknowledges that no input was sent.
+The tab can release waiting messages only to the same conversation when
+ordinary chat returns. Navigation, failure or disconnect disarms automatic
+delivery. Highlighted answers require separate confirmation.
+
+The phone focuses Cancel first on critical actions. The PC requires
+`generation` for `workspace.close` (current workspace snapshot) and
+`workspace.restore` (saved revision). `pane.close` also requires the
+current `lastPane` flag and matching `action` when active. The PC rechecks
+deferred desktop approvals. Saved `session.resume` echoes the saved pane's
+`action`. Refresh older web clients after a desktop upgrade for close and
+restore. Older desktops lack these checks and may omit history or input
+capabilities. Pairing and SSO are unchanged.
 
 ### Inactive sessions
 
@@ -139,13 +186,15 @@ its panes. Each profile walk is limited to 8,192 entries, 64 candidates, 64 MiB
 of transcript reads and 20 results. Files over 32 MiB, lines over 1 MiB,
 ambiguous identities and mismatched metadata are excluded. The scan can return
 an empty list for an inaccessible store. Recent previews use this verified
-reader separately from the ordinary pane history window.
+reader for every page.
 
 The desktop returns up to 40 results, excluding open and potentially detached
 sessions. Scans are spaced at least three seconds apart. A list expires after
-two minutes or 60 read attempts. A new scan, peer change or change to the
-workspace folder or profile set invalidates the old handles. Preview and resume
-revalidate membership. Resume consumes its handle and checks for detached
+two minutes or 60 read attempts for opening or resuming sessions. Only
+the active preview can continue, using its exact next older cursor once.
+This never extends resume rights. A new scan, peer change or change to the
+workspace folder or profile set invalidates the old handles. Preview and
+resume revalidate membership. Resume consumes its handle and checks for detached
 conflicts again. Reopen Recent sessions after a disconnect.
 
 ## Security review before production

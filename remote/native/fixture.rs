@@ -8,9 +8,9 @@ extern "system" {
     fn SetConsoleMode(handle: isize, mode: u32) -> i32;
 }
 
-fn expect_prompt(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &str, text: &str) {
+fn expect_paste(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &str, text: &str) {
     // Fail on the first extra byte (including Ctrl+C), but never log the input.
-    for (index, expected) in format!("\x1b[200~{text}\x1b[201~\r").bytes().enumerate() {
+    for (index, expected) in format!("\x1b[200~{text}\x1b[201~").bytes().enumerate() {
         let actual = bytes.next().and_then(Result::ok);
         if index == 0 {
             // Even a partial paste without Enter counts as unexpected delivery.
@@ -18,6 +18,24 @@ fn expect_prompt(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &str
         }
         assert!(actual == Some(expected), "unexpected prompt framing");
     }
+}
+
+fn expect_enter(bytes: &mut impl Iterator<Item = io::Result<u8>>) {
+    assert!(matches!(bytes.next(), Some(Ok(b'\r'))), "expected Enter");
+}
+
+fn codex_question(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &str) {
+    // Match Codex's single freeform question. Leave the cursor on the dim
+    // placeholder and redraw only after receiving the entire fixed paste.
+    print!("\x1b]0;Action Required\x07\x1b[2J\x1b[HQuestion 1/1 (1 unanswered)");
+    print!("\r\nShare details.\r\n\r\n  › \x1b[2mType your answer (optional)\x1b[0m");
+    print!("\r\n\r\n\r\nenter to submit answer | esc to interrupt\x1b[4;5H");
+    io::stdout().flush().unwrap();
+    expect_paste(bytes, verdict, "offline answer");
+    print!("\x1b[4;5H\x1b[Koffline answer");
+    io::stdout().flush().unwrap();
+    expect_enter(bytes);
+    print!("\x1b[2J\x1b[H");
 }
 
 fn main() {
@@ -98,17 +116,9 @@ fn main() {
     }
     // Exercise the real idle detector and Claude's empty draft box.
     let (title, expected, acknowledgement) = if agent == "claude" {
-        (
-            "✳ Offline fixture",
-            "claude ping",
-            "Claude fixture acknowledged",
-        )
+        ("✳ Claude Code", "claude ping", "Claude fixture acknowledged")
     } else {
-        (
-            "Offline fixture",
-            "offline ping",
-            "Native fixture acknowledged",
-        )
+        ("Codex", "offline ping", "Native fixture acknowledged")
     };
     print!("\x1b]0;{title}\x07\x1b[?2004h\r\nNative fixture ready\r\n");
     if agent == "claude" {
@@ -116,12 +126,17 @@ fn main() {
     }
     io::stdout().flush().unwrap();
     let mut bytes = io::stdin().lock().bytes();
-    expect_prompt(&mut bytes, &verdict, expected);
+    expect_paste(&mut bytes, &verdict, expected);
+    expect_enter(&mut bytes);
     // Both agent manifests recognize this OSC title spinner. Remain busy
     // until the second framed message arrives, without a timer or interrupt.
-    println!("\x1b]0;⠋ Offline fixture\x07{acknowledgement}");
+    println!("\x1b]0;⠋ {agent}\x07{acknowledgement}");
     io::stdout().flush().unwrap();
-    expect_prompt(&mut bytes, &verdict, &format!("{agent} steer"));
+    expect_paste(&mut bytes, &verdict, &format!("{agent} steer"));
+    expect_enter(&mut bytes);
+    if agent == "codex" {
+        codex_question(&mut bytes, &verdict);
+    }
     std::fs::write(&verdict, "prompt and steering once").unwrap();
     if agent == "codex" {
         println!("offline-screen.png");
