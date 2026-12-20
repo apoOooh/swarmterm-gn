@@ -57,6 +57,7 @@ function gate(p: PendingSwitch, deps: SwitchDeps): SwitchOutcome | null {
   if (!deps.current(p)) return { kind: 'stale' }
   const reason = invalidates(p, deps.pane(p.terminalId))
   if (reason !== null) return { kind: 'dropped', reason }
+  if (p.authorized && !p.authorized()) return { kind: 'dropped', reason: 'target-unavailable' }
   if (p.source === 'pool' && deps.targetOk !== undefined && !deps.targetOk(p)) return { kind: 'dropped', reason: 'target-unavailable' }
   const now = deps.now()
   const limited = p.source === 'pool' && deps.limited !== undefined && deps.limited(p)

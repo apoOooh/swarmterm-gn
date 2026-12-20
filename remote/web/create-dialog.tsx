@@ -4,6 +4,7 @@ import {
   MAX_WORKSPACE_NAME_LENGTH, WORKSPACE_ACCOUNT, validWorkspaceName,
   type LaunchAgent, type Response, type Workspace,
 } from '../../src/remote/protocol'
+import { Usage } from './accounts'
 import { AgentIcon, agentName } from './agent'
 import type { Client } from './client'
 import { useDialog } from './dialog'
@@ -29,7 +30,8 @@ function labelFor(row: { name: string }, rows: { name: string }[]) {
   return duplicate ? row.name + ' · ' + (rows.indexOf(row) + 1) : row.name
 }
 
-function Accounts({ accounts, session, value, select, busy }: {
+function Accounts({ usageAvailable, accounts, session, value, select, busy }: {
+  usageAvailable?: boolean
   accounts: LaunchAgent['accounts']
   session: boolean
   value?: string
@@ -47,7 +49,9 @@ function Accounts({ accounts, session, value, select, busy }: {
           <button key={option.id ?? 'workspace'} aria-pressed={selected} disabled={busy}
             onClick={() => select(option.id)}>
             <Icon size={16} aria-hidden="true" />
-            <span>{labelFor(option, options)}</span>
+            <span>{labelFor(option, options)}
+              {usageAvailable && option.id && <Usage usage={option.usage} />}
+            </span>
             {selected && <Check size={17} aria-hidden="true" />}
           </button>
         )
@@ -204,7 +208,7 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
           </div>
         )}
         {launch && selected && (
-          <Accounts accounts={selected.accounts} session={session} value={account} busy={busy}
+          <Accounts usageAvailable={selected.usageAvailable} accounts={selected.accounts} session={session} value={account} busy={busy}
             select={(id) => { setAccount(id); setDelivery(undefined) }} />
         )}
         {!launch && <small>Your PC will choose the account.</small>}

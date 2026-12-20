@@ -31,6 +31,8 @@ export interface PendingSwitch {
   /** `undefined` = the default profile, on both sides. */
   from: string | undefined
   to: string | undefined
+  /** A remote pick remains bound to its controller and profile catalog. */
+  authorized?: () => boolean
   source: SwitchSource
   /** SWA-111: sent once the resumed session is up. */
   continuePrompt?: string

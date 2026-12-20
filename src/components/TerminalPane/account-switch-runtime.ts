@@ -241,7 +241,7 @@ export function tickAccountSwitches(): void {
  * (plain shells, agents without resumable sessions, a fresh pane) just
  * restart on the new subscription, as before.
  */
-export function requestAccountSwitch(terminalId: string, to: string | undefined): void {
+export function requestAccountSwitch(terminalId: string, to: string | undefined, authorized?: () => boolean): void {
   const leaf = findPane(terminalId)
   if (!leaf) return
   const store = usePendingSwitchStore.getState()
@@ -272,6 +272,7 @@ export function requestAccountSwitch(terminalId: string, to: string | undefined)
       from: leaf.accountId,
       to,
       source: 'user',
+      authorized,
       queuedAt: Date.now()
     },
     hold

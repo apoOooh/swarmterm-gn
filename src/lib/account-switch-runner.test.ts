@@ -183,3 +183,15 @@ describe('hard-limit pool switch (incident 2026-12-16)', () => {
     expect(await runSwitch(past, deps({ snapshot: () => ({ ...idle, dirty: true }), limited: () => false }))).toEqual({ kind: 'held', hold: 'typing' })
   })
 })
+
+it('pane accounts drop stale remote picks before transfer and again before rebinding', async () => {
+  const d = deps()
+  let valid = false
+  const p = { ...pending, authorized: () => valid }
+  expect(await runSwitch(p, d)).toEqual({ kind: 'dropped', reason: 'target-unavailable' })
+  expect(d.transfer).not.toHaveBeenCalled()
+  valid = true
+  d.transfer = async () => { valid = false; return true }
+  expect(await runSwitch(p, d)).toEqual({ kind: 'dropped', reason: 'target-unavailable' })
+  expect(d.apply).not.toHaveBeenCalled()
+})

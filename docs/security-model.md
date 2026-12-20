@@ -466,6 +466,9 @@ the matching number before the PC releases inventory or accepts commands.
 Creation uses an open workspace as the folder source. The desktop resolves
 temporary account handles and checks the chosen profile or inherited setting
 before launch. The picker exposes display labels without login credentials.
+Account switches bind the running profile, task and pending change to the
+confirmation. The desktop scheduler rechecks the controller and profile
+catalog before copying and rebinding. Remote offers no forced switch.
 Chat renders Markdown without executing embedded HTML or loading remote images.
 
 Media requests identify a gallery entry by opaque handle. The desktop checks

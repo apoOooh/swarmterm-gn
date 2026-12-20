@@ -930,6 +930,21 @@ takes too long or the connection drops, check **Workspaces** on the PC
 before retrying. Older PCs may choose the account and name automatically
 and require you to open the new pane yourself.
 
+### Check usage and switch accounts
+
+Under the chat controls, tap the current Claude Code or Codex account to
+see the percentage used over five hours and seven days, local reset times
+and the age of each sample. A dash means usage is unavailable. The same
+figures appear when choosing a profile for a new session. Codex reads
+local rollout data. Claude Code uses the PC's existing usage reports.
+
+For a live conversation, tap another account and check the pane and
+workspace before you confirm. This replaces any queued change and leaves
+the pane's pool immediately. The PC waits for a safe time to copy the
+conversation and restart the agent. Keep the phone connected until the
+switch completes. Tap **Cancel switch** in the account picker to stop a
+queued switch. Cancelling leaves the pane outside its former pool.
+
 ### Read replies and preview media
 
 In **Chat**, scroll wide tables sideways and tap **Copy code** on a code
