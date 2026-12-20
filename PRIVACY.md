@@ -18,14 +18,17 @@ Remote control is optional and requires a Rudelbruder account.
   credentials. The phone retains its non-exportable pairing key in IndexedDB
   until you forget the phone or clear site data. Pairing links contain a secret.
 - The paired browser can receive workspace and pane names, conversation history,
-  tool results and live screen text, including sensitive data printed by agents.
+  session titles derived from CLI metadata or prompts, tool activity,
+  subagent names and live screen text, including sensitive agent output.
+  The tab keeps loaded history, drafts and waiting messages in memory.
   The paired browser can see usage percentages, reset times, sample ages
   and pending account switches. A confirmed switch can copy a conversation
   between local agent profiles.
   Account display names and gallery filenames can identify people or projects.
   The phone receives these labels, media types, display times and available
-  sizes before you open a preview. The viewer requests file contents only
-  when you select an item. Screenshots and videos may contain personal data.
+  sizes before you open a preview. Visible chat links and gallery items
+  can download complete files automatically to generate local thumbnails.
+  Screenshots and videos may contain personal data.
   Copying code puts it on the phone's clipboard. Chat does not fetch external
   Markdown images. Following a link connects your browser to that site.
   The gateway relays encrypted application frames without saving transcripts.
