@@ -1,9 +1,10 @@
 //! Only the main window may load this installation's remote credentials.
-use crate::sessions::{
-    self,
-    thread::{self, Thread},
-};
+pub(crate) mod pages;
+
+use crate::sessions::{self, thread};
+use pages::{Page, Pager, Request};
 use std::{
+    fs::{File, Metadata},
     path::PathBuf,
     sync::Mutex,
     time::{Duration, Instant},
@@ -196,50 +197,84 @@ fn locate(
     path
 }
 
+pub(crate) type Update = (String, Option<Page>);
+
+fn retry(previous: Option<&str>) -> Result<Update, String> {
+    // A watch must retain the last good page and retry from scratch. Explicit
+    // page requests get an error, never a successful-looking missing thread.
+    if previous.is_some() {
+        Ok((String::new(), None))
+    } else {
+        Err("Remote thread unavailable".into())
+    }
+}
+
+fn snapshot(
+    file: &File,
+    meta: &Metadata,
+    pager: Pager<'_>,
+    previous: Option<&str>,
+) -> Result<Update, String> {
+    let version = pager.version(meta);
+    if previous == Some(&version) {
+        return Ok((version, None));
+    }
+    let result = pager.read();
+    // Discard a racing write, even on a handle whose path cannot change.
+    // In particular a normal append while the agent is busy is not a miss.
+    if let Some(page) = result {
+        if file.metadata().is_ok_and(|after| {
+            after.len() == meta.len() && after.modified().ok() == meta.modified().ok()
+        }) {
+            return Ok((version, Some(page)));
+        }
+    }
+    retry(previous)
+}
+
 fn update(
     path: Option<PathBuf>,
     agent: &str,
     session: &str,
-    previous: Option<String>,
-) -> (String, Option<Thread>) {
-    let source = path.and_then(|p| {
-        // Discovery only supplies a candidate path. Never reopen it between
-        // the identity check, the version calculation and the bounded read.
-        let file = std::fs::File::open(&p).ok()?;
-        let meta = file.metadata().ok()?;
-        if !meta.is_file() {
-            return None;
-        }
-        let parse: fn(&str, &mut Vec<thread::ThreadMessage>) = match agent {
-            "codex" if sessions::codex::rollout_matches(&file, session) => thread::parse_codex_line,
-            "claude-code" => thread::parse_claude_line,
-            _ => return None,
-        };
-        Some((p, file, meta, parse))
-    });
+    previous: Option<&str>,
+    request: Request<'_>,
+) -> Result<Update, String> {
+    let previous = previous.filter(|_| request.before.is_none());
     let missing = || {
-        (
+        if request.before.is_some() {
+            return Err("Remote thread unavailable".into());
+        }
+        Ok((
             "missing".into(),
-            (previous.as_deref() != Some("missing")).then(Thread::default),
-        )
+            (previous != Some("missing")).then(Page::default),
+        ))
     };
-    let Some((path, file, meta, parse)) = source else {
+    let Some(path) = path else {
         return missing();
     };
-    // This cursor stays inside the desktop. It is never sent over the wire.
-    let version = format!("{:?}:{}:{:?}", path, meta.len(), meta.modified());
-    if previous.as_ref() == Some(&version) {
-        return (version, None);
-    }
-    let result = thread::read_open_file(&file, parse, thread::TAIL_CAP);
-    // A rename cannot redirect the open handle. Discard an in-place write
-    // observed during parsing too, so the next poll reads a fresh snapshot.
-    if !file.metadata().is_ok_and(|after| {
-        after.len() == meta.len() && after.modified().ok() == meta.modified().ok()
-    }) {
+    // Discovery supplies a candidate only. Do not reopen it between the
+    // identity check, version calculation, cursor check and page read.
+    let file = match File::open(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return missing(),
+        Err(_) if path.is_dir() => return missing(),
+        Err(_) => return retry(previous),
+    };
+    let Ok(meta) = file.metadata() else {
+        return retry(previous);
+    };
+    if !meta.is_file() {
         return missing();
     }
-    (version, Some(result))
+    let codex = match agent {
+        "codex" if sessions::codex::rollout_matches(&file, session) => true,
+        "claude-code" => false,
+        _ => return missing(),
+    };
+    let Some(pager) = Pager::new(&file, &meta, &path, codex, session, None, request) else {
+        return retry(previous);
+    };
+    snapshot(&file, &meta, pager, previous)
 }
 
 pub(crate) async fn remote_thread_update(
@@ -248,7 +283,8 @@ pub(crate) async fn remote_thread_update(
     session_id: String,
     account_id: Option<String>,
     previous: Option<String>,
-) -> Result<(String, Option<Thread>), String> {
+    before: Option<String>,
+) -> Result<Update, String> {
     window
         .state::<crate::pty::AppState>()
         .admin_policy
@@ -264,7 +300,16 @@ pub(crate) async fn remote_thread_update(
             let mut slot = LAST.lock().ok()?;
             locate(&mut slot, root, &agent_id, &session_id, Instant::now())
         });
-        Ok(update(path, &agent_id, &session_id, previous))
+        update(
+            path,
+            &agent_id,
+            &session_id,
+            previous.as_deref(),
+            Request {
+                account: account_id.as_deref(),
+                before: before.as_deref(),
+            },
+        )
     })
     .await
     .map_err(|e| e.to_string())?
@@ -387,6 +432,72 @@ mod tests {
         path
     }
 
+    fn latest(
+        path: Option<PathBuf>,
+        agent: &str,
+        session: &str,
+        previous: Option<String>,
+    ) -> Update {
+        update(
+            path,
+            agent,
+            session,
+            previous.as_deref(),
+            Request::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn remote_pages_reach_the_first_of_1501_messages() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = write_claude(tmp.path(), "repo", ID, "first");
+        let reply = json!({"type":"assistant","message":{"content":"again"}});
+        let first = fs::read_to_string(&path).unwrap();
+        fs::write(&path, first + &format!("\n{reply}").repeat(1500)).unwrap();
+        let mut keys = std::collections::HashSet::new();
+        let mut cursor = None;
+        for i in 0..=25 {
+            let request = Request {
+                before: cursor.as_deref(),
+                ..Request::default()
+            };
+            let (_, page) = update(Some(path.clone()), "claude-code", ID, None, request).unwrap();
+            let page = page.unwrap();
+            assert!(page.found && !page.truncated);
+            assert!(page.messages.iter().all(|m| keys.insert(m.key.clone())));
+            if i < 25 {
+                assert_eq!(page.messages.len(), 60);
+                assert!(page.older.is_some(), "no way back to first message");
+            } else {
+                assert_eq!(page.messages.len(), 1);
+                assert_eq!(page.messages[0].content.text, "first");
+                assert!(page.older.is_none());
+            }
+            cursor = page.older;
+        }
+        assert_eq!(keys.len(), 1501);
+    }
+
+    #[test]
+    fn remote_pages_concurrent_append_keeps_the_last_good_watch_page_and_retries() {
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = write_claude(tmp.path(), "repo", ID, "first");
+        let file = File::open(&path).unwrap();
+        let meta = file.metadata().unwrap();
+        let pager = Pager::new(&file, &meta, &path, false, ID, None, Request::default()).unwrap();
+        // Pin the length, then deterministically append before the final
+        // metadata check. An accidental "missing" here used to flash on phone.
+        let row = json!({"type":"assistant","message":{"content":"second"}});
+        write!(File::options().append(true).open(&path).unwrap(), "\n{row}").unwrap();
+        let (version, result) = snapshot(&file, &meta, pager, Some("previous")).unwrap();
+        assert!(version.is_empty());
+        assert_eq!(result, None);
+        let (_, fresh) = latest(Some(path), "claude-code", ID, Some(version));
+        assert_eq!(fresh.unwrap().messages[1].content.text, "second");
+    }
+
     #[test]
     fn remote_location_keys_include_root_agent_and_session() {
         let tmp = tempfile::tempdir().unwrap();
@@ -405,7 +516,7 @@ mod tests {
         assert!(find(&b, "codex", OTHER).is_none());
         assert!(find(&b, "unsupported", OTHER).is_none());
         let file = find(&b, "claude-code", ID);
-        assert!(!update(file, "unsupported", ID, None).1.unwrap().found);
+        assert!(!latest(file, "unsupported", ID, None).1.unwrap().found);
         assert!(find(&b, "claude-code", "../outside").is_none());
     }
 
@@ -424,13 +535,13 @@ mod tests {
         assert!(find(2).is_none());
         assert_eq!(find(3), Some(old.clone()));
         assert_eq!(find(4), Some(old.clone()));
-        let (version, result) = update(Some(old.clone()), "claude-code", ID, None);
-        assert_eq!(result.unwrap().messages[0].text, "old");
+        let (version, result) = latest(Some(old.clone()), "claude-code", ID, None);
+        assert_eq!(result.unwrap().messages[0].content.text, "old");
         fs::remove_file(old).unwrap();
         let replacement = write_claude(root, "second", ID, "new");
         assert_eq!(find(5), Some(replacement));
-        let (_, result) = update(find(5), "claude-code", ID, Some(version));
-        assert_eq!(result.unwrap().messages[0].text, "new");
+        let (_, result) = latest(find(5), "claude-code", ID, Some(version));
+        assert_eq!(result.unwrap().messages[0].content.text, "new");
         assert!(find(65).is_some());
         assert_eq!(slot.unwrap().checked, start + Duration::from_secs(65));
     }
@@ -455,28 +566,28 @@ mod tests {
         fs::write(&path, meta.to_string().replace(ID, OTHER)).unwrap();
         assert!(find(0).is_none());
         fs::write(&path, format!("{meta}\n{prompt}")).unwrap();
-        let (version, result) = update(find(3), "codex", ID, None);
-        assert_eq!(result.unwrap().messages[0].text, "question");
-        assert!(update(find(4), "codex", ID, Some(version.clone()))
+        let (version, result) = latest(find(3), "codex", ID, None);
+        assert_eq!(result.unwrap().messages[0].content.text, "question");
+        assert!(latest(find(4), "codex", ID, Some(version.clone()))
             .1
             .is_none());
         fs::write(&path, format!("{meta}\n{prompt}\n{answer}")).unwrap();
-        let (changed, result) = update(find(5), "codex", ID, Some(version));
+        let (changed, result) = latest(find(5), "codex", ID, Some(version));
         let messages = result.unwrap().messages;
         assert_eq!(messages.len(), 2);
-        assert_eq!(messages[1].role, thread::Role::Assistant);
-        assert_eq!(messages[1].text, "answer");
+        assert_eq!(messages[1].content.role, thread::Role::Assistant);
+        assert_eq!(messages[1].content.text, "answer");
         let cached = find(6);
         assert_eq!(cached.as_ref(), Some(&path));
         fs::rename(&path, dir.join("old.jsonl")).unwrap();
         let replacement = format!("{}\n{answer}", meta.to_string().replace(ID, OTHER));
         fs::write(&path, replacement).unwrap();
-        let (_, rejected) = update(cached, "codex", ID, Some(changed.clone()));
-        assert_eq!(rejected.unwrap(), Thread::default());
+        let (_, rejected) = latest(cached, "codex", ID, Some(changed.clone()));
+        assert_eq!(rejected.unwrap(), Page::default());
         fs::remove_file(&path).unwrap();
-        let (missing, result) = update(Some(path), "codex", ID, Some(changed));
+        let (missing, result) = latest(Some(path), "codex", ID, Some(changed));
         assert!(!result.unwrap().found);
-        assert!(update(find(9), "codex", ID, Some(missing)).1.is_none());
-        assert!(!update(Some(dir), "codex", ID, None).1.unwrap().found);
+        assert!(latest(find(9), "codex", ID, Some(missing)).1.is_none());
+        assert!(!latest(Some(dir), "codex", ID, None).1.unwrap().found);
     }
 }
