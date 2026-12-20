@@ -458,7 +458,16 @@ The desktop adapter exposes a finite set of operations. It resolves paths and
 agent accounts locally. Remote input bypasses broadcast, checks the active
 agent process and generation, and uses separately checked writes for paste
 and Enter. Steering also checks that the current task is the same at both
-writes. A blocked agent requires the separate highlighted-answer confirmation.
+writes. For blocked input the PC checks the live empty field and reads
+back the paste in the same form before Enter. Only a separate confirmed
+action submits a highlighted choice. A waiting reply authorizes no keys.
+
+Close and restore require current snapshots. The PC checks task identity
+and last-pane status before closing a pane and repeats relevant checks
+after deferred desktop approval. Refresh older clients after upgrading.
+A recent preview can continue only with its last issued older cursor.
+Every continuation rechecks the transcript and scope. Reading further
+does not extend resume authority.
 The first QR can register a PC and request pairing. Protect it like a private
 link. Registration alone grants no pane access. A local user must approve
 the matching number before the PC releases inventory or accepts commands.
@@ -479,7 +488,8 @@ the live terminal, pane generation and access before and after each chunk
 read. The native reader checks the local gallery grant, file signature, size
 and version. Only registered agent detections with a version stamp qualify.
 Ctrl+click alone, clipboard files and private temporary files including
-annotations do not grant remote access. The viewer
+annotations do not grant remote access. Visible gallery and chat previews
+can trigger the same guarded reads automatically. The viewer
 uses local blob URLs and releases them on dismissal. A paired browser can
 request eligible files without further PC approval. Revocation stops further
 access but cannot recall data already received.

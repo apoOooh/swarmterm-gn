@@ -887,14 +887,23 @@ Each pane shows its name, agent, activity and any **Draft**. For similar
 names, **Pane 2** matches the number on your PC. **Parked** means the pane
 is in the PC's drawer. For parked panes, saved layouts and older PCs,
 **List item 2** means the second pane in the full workspace list, even
-when a search hides the first.
+when a search hides the first. Names come from your pane label, a useful
+live title, verified CLI metadata or an early user prompt. A numbered label
+appears when the PC cannot find a suitable name.
 
 - Tap a pane to open it. This leaves the PC's selection alone. On a phone,
   use the back arrow to return to the list. On wide screens you can switch
   panes directly in the sidebar.
 - **Chat** shows recorded Claude Code or Codex messages when available.
-  **Earlier messages** reads further back within the retained window.
-  **Live output** can show terminal updates before Chat. Other agents and
+  Scroll up to load more or tap **Earlier messages**. The phone reads pages
+  of up to 60 messages from the transcript. A message shows up to 20,000
+  characters. An oversized record can leave a gap. Keep scrolling to see
+  earlier messages. Tap **Latest** to return to new replies.
+- Expand a group of tool calls to see names, results counted together and
+  individual errors. Subagent names and status come from the parent chat.
+  **Requested** means the agent asked for help. The live count in Claude Code
+  reflects activity the PC has observed. Child transcripts are separate.
+- **Live output** can show terminal updates before Chat. Other agents and
   shells provide read-only output.
 - Under **Saved**, preview a recorded chat and choose **Resume** to open it
   in a new workspace. To reopen the whole layout, open the workspace's
@@ -904,7 +913,9 @@ when a search hides the first.
   on PC** and confirm to start a new workspace. The scan lists up to 40
   results across four profiles in the workspace folder. Large, unverifiable
   or already running sessions may be absent. Use **Refresh** after two
-  minutes or a workspace change. Check open panes before retrying a resume.
+  minutes or a workspace change to resume. You can keep reading older
+  pages of an open preview while the PC can still verify it. Check open
+  panes before retrying a resume.
 
 ### Start a session or workspace
 
@@ -953,9 +964,10 @@ block to copy it to your phone's clipboard. Code can include syntax colours.
 Large or complex replies can appear as plain text. Markdown images show a
 label without contacting the image host. Opening a web link visits that site.
 
-The **Media** button shows new items in the app. Tap it and choose a
-filename to load a preview, or tap a matching media link in a reply to
-open the preview directly. The phone lists up to 12 recent items detected
+Tap **Media** to browse the gallery. Visible gallery tiles and matching
+local links in chat can download entire files automatically to create
+thumbnails on your phone. This can use mobile data. Tap a thumbnail or
+matching link to open the viewer. The phone lists up to 12 recent items detected
 from this live agent pane and registered in the PC's Media gallery. Names
 longer than 96 characters, files added only by Ctrl+click, clipboard items,
 annotations and private temporary files are excluded.
@@ -965,9 +977,10 @@ Older PCs may offer no media previews.
   to pan, then tap **Fit image** to see the whole image again.
 - Images (PNG, JPEG, GIF, WebP) can be up to 16 MiB each. Videos (MP4, MOV,
   WebM) can be up to 64 MiB each. Playback depends on your browser's codecs.
-- Only the selected file loads. Wait for the transfer to finish or tap
-  **Cancel**. Closing the viewer, changing panes or disconnecting stops
-  loading. If a file changed or left the gallery, check it on the PC.
+- Use the previous and next buttons, swipe sideways or press Left or Right
+  to move between files. Fit the image first and move focus off the video
+  controls. **All media** returns to the gallery. Tap **Cancel** during a
+  transfer. If a file changed or left the gallery, check it on the PC.
 
 ### Write a longer message
 
@@ -980,24 +993,41 @@ A confirmed send clears and shrinks the field. Start typing to expand it again.
 
 ### Steer a running agent
 
-**Send** accepts up to 16,000 characters in an **Idle** or **Working** Claude
-Code or Codex pane. While the agent works, send a follow-up to guide it.
-The CLI decides when to process it. **Interrupt** separately asks it to stop.
-On narrow phones, **Interrupt** is the square stop icon beside the message
-field.
+**Send** accepts up to 16,000 characters in a Claude Code or Codex pane.
+While the agent works, send a follow-up to guide it. The CLI decides when
+to process it. Sending and steering take effect without a confirmation.
+The square stop icon (**Interrupt agent**) asks for confirmation first.
 Changing the agent's task while a message is in flight can prevent submission.
 Check the pane on the PC before retrying a message in that case.
 
-When a pane **Needs input**, read the question before confirming a highlighted
-answer. Use the PC for other choices, permission dialogs, slash commands,
-shell input or an existing desktop draft. Use **Close pane** in chat
-or the workspace's three-dot menu to **Rename** or **Close** a workspace.
-Closing a pane or workspace may need confirmation on the PC.
+When a pane **Needs input**, check the hint beside the message field.
+
+- **Send a text answer** submits a short reply to a recognized free-text
+  question. **Send a message** uses a visible empty chat prompt.
+- If the PC sees a choice or permission menu, or cannot verify the text
+  will fit, **Send** can leave the message **Waiting for chat** in this
+  tab. Resolve the choice on the PC. Only **Confirm highlighted answer**
+  submits a supported highlighted choice after a separate confirmation.
+- Waiting messages send in order when ordinary chat returns in the same
+  pane. **Cancel** returns the text to an empty editor or keeps a separate
+  copy if you are typing. Switching panes, losing the connection or a
+  delivery failure stops automatic delivery. Check previous messages for
+  unsent or unconfirmed copies. Copy important text before leaving the tab.
+
+Use the PC for slash commands, shell input or an existing desktop draft.
+Use **Close pane** in chat or the workspace menu to **Rename** or **Close**
+a workspace. Check the target before confirming. The last pane closes its
+workspace. The PC may also ask for local confirmation. Refresh the phone app
+after a desktop upgrade if close or restore fails. Update the PC for the
+new history, input and confirmation checks.
 
 ### Reconnect and recover drafts
 
 Keep SwarmTerm running. A surviving terminal host alone cannot serve the phone.
-Network interruptions retry automatically. Browser sign-in lasts at most
+Network interruptions retry automatically. A short interruption can keep your
+reading position when the same PC and pane reconnect. A temporary blank
+read keeps the last page visible while the PC retries. Losing authentication
+or changing peers clears chat history from the view. Browser sign-in lasts at most
 15 minutes. Choose **Sign in again** in the disconnected view, finish in the
 new tab and return to the original tab. If blocked, use **Open sign-in in a
 new tab**.
