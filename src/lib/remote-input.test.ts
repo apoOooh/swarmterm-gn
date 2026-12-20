@@ -265,3 +265,38 @@ describe('Claude 2.1.353 input', () => {
     expect(check('/goal clear', '? for shortcuts', '/goal clear').context).not.toBe(empty.context)
   })
 })
+describe('ConPTY padding', () => {
+  it.each(['codex', 'claude-code'])('reads only exact %s messages through literal right padding', async agent => {
+    const term = new Terminal({ allowProposedApi: true, cols: 100, rows: 4 })
+    try {
+      const prefix = agent === 'codex' ? '› ' : '❯\u00a0'
+      const footer = agent === 'codex' ? 'GPT-6-Sol default · ~\\work' : '⏸ manual mode on'
+      for (const body of ['/goal clear', 'normal  message']) {
+        const row = prefix + body + '   '
+        await new Promise<void>(resolve => term.write('\x1b[H' + [rule, row, rule, footer].join('\r\n'), resolve))
+        const buffer = term.buffer.active
+        const rows = Array.from({ length: 4 }, (_, i) => buffer.getLine(i)!.translateToString(true))
+        const plain = (i: number) => draftRow(buffer.getLine(i)!, buffer.getNullCell()).text
+        expect(rows[1]).toBe(row)
+        expect(plain(1)).toBe(prefix + body)
+        const screen = { rows, plain, cursor: 1, cols: 100 }
+        expect(remoteInput(agent, screen, body).input).toBe('message')
+        expect(remoteInput(agent, screen, body.slice(0, -1)).input).toBe('wait')
+        expect(remoteInput(agent, { ...screen, plain: () => prefix }, body).input).toBe('wait')
+        expect(remoteInput(agent, { ...screen, rows: [...rows, 'enter to confirm'] }, body).input).toBe('wait')
+        rows[1] += '\u00a0'
+        expect(remoteInput(agent, screen, body).input).toBe('wait')
+      }
+    } finally {
+      term.dispose()
+    }
+  })
+
+  it('recognises fast mode but refuses queue hints during warmup', () => {
+    const model = 'GPT-6-Sol default fast · ~\\AppData\\Local\\Temp\\fixture\\work'
+    const rows = [rule, '› Explain this codebase', rule, model]
+    expect(codex(rows).input).toBe('message')
+    expect(codex([...rows, 'tab to queue message']).input).toBe('wait')
+    expect(codex([rule, '›', rule, 'GPT-6-Sol default fast · Context 100% left']).input).toBe('message')
+  })
+})

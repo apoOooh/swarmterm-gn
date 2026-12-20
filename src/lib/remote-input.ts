@@ -26,11 +26,11 @@ const CODEX_ANSWER = 'Type your answer (optional)'
 const CODEX_SUBMIT = /^enter to submit answer \| esc to interrupt$/i
 const SHORTCUTS = /^(?:\S+ for agents · )?\? for shortcuts(?:\s+(?:· )?\d{1,3}% context left)?$/i
 // Codex's context counter, alone or in Swarmterm's status line presets.
-const CONTEXT = /^(?:gpt-[\w.-]+(?: \w+)?\s+·\s+)?(?:\d{1,3}% context left|context \d{1,3}% left)(?:\s+·\s+[^?]+)?$/i
-const MODEL_PATH = /^gpt-[\w.-]+(?: \w+)?\s+·\s+(?:[a-z]:\\|~[\\/])[^?]*$/i
+const CONTEXT = /^(?:gpt-[\w.-]+(?: \w+)?(?: fast)?\s+·\s+)?(?:\d{1,3}% context left|context \d{1,3}% left)(?:\s+·\s+[^?]+)?$/i
+const MODEL_PATH = /^gpt-[\w.-]+(?: \w+)?(?: fast)?\s+·\s+(?:[a-z]:\\|~[\\/])[^?]*$/i
 const RULE = /^─{3,}$/
 const CODEX_WARNING = /(?:^|\s+)⚠\s+\d+ warnings? · f2 to view$/i
-const CODEX_STATUS = /^(?:gpt-[\w.-]+(?: \w+)?|context \d{1,3}% left|\d{1,3}% context left|(?:5h|weekly) \d{1,3}%|\d+(?:\.\d+)?[km]? (?:used|in|out|window))$/i
+const CODEX_STATUS = /^(?:gpt-[\w.-]+(?: \w+)?(?: fast)?|context \d{1,3}% left|\d{1,3}% context left|(?:5h|weekly) \d{1,3}%|\d+(?:\.\d+)?[km]? (?:used|in|out|window))$/i
 // Swarmterm packs whole segments on successive lines. Detailed adds a
 // braille blank, token bars and their legends below the main status.
 const CLAUDE_STATUS = /^(?:(?:opus|sonnet|haiku|claude|ctx|cache|agents|mcp|5h|7d|⎇|■)\s|(?:in|out|tools) [█░]|\u2800$)/i
@@ -90,8 +90,11 @@ function matchesPrompt({ rows, plain }: RemoteScreen, start: number, end: number
   if (pasted === undefined) return end === start && plain(start).trim() === first[offset]
   const parts: string[] = []
   for (let i = start; i <= end; i++) {
-    if (plain(i) !== rows[i] || (i !== start && !rows[i].startsWith(' '.repeat(offset + 2)))) return false
-    parts.push(rows[i].slice(offset + 2))
+    // ConPTY can paint literal spaces through the cursor or right edge.
+    // draftRow already removes them. Keep indentation and all other cells.
+    const row = rows[i].replace(/ +$/, '')
+    if (plain(i) !== row || (i !== start && !row.startsWith(' '.repeat(offset + 2)))) return false
+    parts.push(row.slice(offset + 2))
   }
   return matchesPastedRows(parts, pasted)
 }
