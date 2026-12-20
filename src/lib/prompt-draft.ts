@@ -75,3 +75,17 @@ export function promptBoxDraftText(rows: readonly DraftRow[], cols: number): str
 
 /** Columns kept free at the right edge for `promptBoxDraftText`. */
 const EDGE_MARGIN = 4
+
+/** Match a known paste, never infer an unknown draft. Terminal rows trim
+ * the space at a word wrap. At each visible boundary allow that one space,
+ * a typed newline, or a hard wrap inside a word. Account for every row and
+ * every character, so a scrolled, truncated or collapsed paste never fits. */
+export function matchesPastedRows(rows: readonly string[], pasted: string): boolean {
+  let at = 0
+  for (const row of rows) {
+    if (at && (pasted[at] === '\r' || (pasted[at] === ' ' && !row.startsWith(' ')))) at++
+    if (!row || !pasted.startsWith(row, at)) return false
+    at += row.length
+  }
+  return at > 0 && at === pasted.length
+}

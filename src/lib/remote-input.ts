@@ -1,0 +1,117 @@
+import { remoteChoice, type ChoiceQuestion } from '@/lib/choice-freetext'
+import { matchesPastedRows } from '@/lib/prompt-draft'
+
+/** Read the live buffer, independent of where the desktop user scrolled.
+ * Only candidate prompt rows need the more expensive DIM-cell scan. */
+export interface RemoteScreen {
+  rows: string[]
+  cursor: number
+  cols: number
+  plain: (row: number) => string
+  choice?: readonly ChoiceQuestion[]
+}
+
+export interface RemoteInput {
+  input: 'wait' | 'message' | 'answer'
+  /** Local comparison only. Never include the context or positions on the wire. */
+  context: string
+  steps: number
+  cols: number
+  question?: string
+}
+
+const CODEX_ANSWER = 'Type your answer (optional)'
+const CODEX_SUBMIT = /^enter to submit answer \| esc to interrupt$/i
+const SHORTCUTS = /^(?:\S+ for agents · )?\? for shortcuts(?:\s+(?:· )?\d{1,3}% context left)?$/i
+// Codex's context counter, alone or in Swarmterm's status line presets.
+const CONTEXT = /^(?:gpt-[\w.-]+(?: \w+)?\s+·\s+)?\d{1,3}% context left(?:\s+·\s+[^?]+)?$/i
+const MENU = /enter to |esc to (?:cancel|close)|allow command|trust the contents|tab to amend|permission|to navigate/i
+
+// Codex collapses pastes over 1000 characters. Its question overlay caps
+// the composer height, so reserve a row for word wrapping and leave space
+// at the sides for numbering, indentation and the cursor.
+export function canReadBack(field: RemoteInput, body: string): boolean {
+  const width = field.cols - 10
+  if (field.input === 'wait' || width < 1 || body.length > 1000 || /[\t\p{Cf}\p{Zl}\p{Zp}]/u.test(body)) return false
+  if (field.input === 'answer' && (/^type something[.…]*$/i.test(body) || body === CODEX_ANSWER)) return false
+  let lines = 0
+  for (const line of body.split('\r')) {
+    if (!line || line !== line.trim()) return false
+    // Budget two columns for non-Latin characters, including emoji.
+    let cells = 0
+    for (const ch of line) cells += ch.codePointAt(0)! > 0xff ? 2 : 1
+    lines += Math.ceil(cells / width)
+  }
+  return lines <= 4
+}
+
+function matchesPrompt({ rows, plain }: RemoteScreen, start: number, end: number, pasted?: string) {
+  const first = rows[start]
+  const offset = first.length - first.trimStart().length
+  // The disabled composer also dims its marker. A typed placeholder or a
+  // draft surviving host reattach must never look like an empty field.
+  if (pasted === undefined) return end === start && plain(start).trim() === first[offset]
+  const parts: string[] = []
+  for (let i = start; i <= end; i++) {
+    if (plain(i) !== rows[i] || (i !== start && !rows[i].startsWith(' '.repeat(offset + 2)))) return false
+    parts.push(rows[i].slice(offset + 2))
+  }
+  return matchesPastedRows(parts, pasted)
+}
+
+function codexField(screen: RemoteScreen, pasted?: string) {
+  const { rows, cursor } = screen
+  let start = cursor
+  if (pasted !== undefined) while (start > 0 && !/^\s*[›»]/.test(rows[start])) start--
+  const prompt = rows[start]?.trim()
+  if (!prompt || !/^[›»](?: |$)/.test(prompt) || !matchesPrompt(screen, start, cursor, pasted)) return
+  const after = rows.slice(cursor + 1).map(row => row.trim()).filter(Boolean)
+  if (after.length > 1) return
+  const footer = after[0]
+  if (CODEX_SUBMIT.test(footer)) {
+    // Codex request_user_input also accepts pastes as *notes* on a selected
+    // option. Enter would commit both. Only its single freeform layout has
+    // this placeholder, progress line and plain Enter/interrupt footer.
+    if (pasted === undefined && prompt !== '› ' + CODEX_ANSWER) return
+    const header = rows.map(row => row.trim()).lastIndexOf('Question 1/1 (1 unanswered)')
+    if (header < 0 || header >= start) return
+    const question = rows.slice(header + 1, start).filter(row => row.trim())
+    if (!question.length || question.some(row => /^\s*(?:[›»❯>]|\d+\.)/.test(row) || MENU.test(row))) return
+    return { input: 'answer' as const, context: JSON.stringify(question) }
+  }
+  // Codex can hide the shortcut hint as soon as the draft is non-empty.
+  if (footer ? !MENU.test(footer) && (SHORTCUTS.test(footer) || CONTEXT.test(footer)) : pasted !== undefined)
+    return { input: 'message' as const, context: prompt[0] }
+}
+
+function claudeField(screen: RemoteScreen, pasted?: string) {
+  const { rows } = screen
+  const rules = rows.map(row => /^─{3,}$/.test(row.trim()))
+  const bottom = rules.lastIndexOf(true)
+  const top = rules.lastIndexOf(true, bottom - 1)
+  if (top < 0 || bottom < top + 2) return
+  const footer = rows.slice(bottom + 1).map(row => row.trim()).filter(Boolean)
+  if (footer.length > 2 || footer.at(-1) !== '? for shortcuts' || footer.some(row => MENU.test(row))) return
+  const prompt = rows[top + 1].trim()
+  if (!/^❯(?: |$)/.test(prompt)) return
+  if (!matchesPrompt(screen, top + 1, bottom - 1, pasted)) return
+  return { input: 'message' as const, context: '❯' }
+}
+
+/** The same positive screen proof is needed twice, first empty and then
+ * with exactly our paste. A detector's blocked flag alone proves neither. */
+export function remoteInput(agent: string, screen: RemoteScreen, pasted?: string): RemoteInput {
+  const { rows, choice, cols } = screen
+  if (agent === 'claude-code' && choice) {
+    const dialog = remoteChoice(rows, choice, pasted)
+    if (dialog) return { input: 'answer', cols, ...dialog }
+  } else {
+    const field = agent === 'codex' ? codexField(screen, pasted)
+      : agent === 'claude-code' ? claudeField(screen, pasted) : undefined
+    if (field) return { ...field, cols, steps: 0 }
+  }
+  // Even an unrecognised menu can change selection without a key from
+  // this renderer. Retain marker positions only, never the draft.
+  const markers = rows.map((row, i) => /^\s*[›»❯>]/.test(row) ? i : -1).filter(i => i >= 0)
+  return { input: 'wait', steps: 0, cols, context: markers.join(',') }
+}

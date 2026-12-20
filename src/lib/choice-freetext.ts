@@ -1,3 +1,5 @@
+import { matchesPastedRows } from '@/lib/prompt-draft'
+
 /**
  * SWA-96: is a Claude Code choice dialog (AskUserQuestion) showing with its
  * free-text row selected and still empty? The agent detector files every
@@ -119,6 +121,14 @@ export function remoteChoiceScreen(
   rows: readonly string[],
   choice?: readonly ChoiceQuestion[]
 ): string | undefined {
+  return remoteChoice(rows, choice)?.question
+}
+
+/** Re-read exactly the same dialog after each Down and, finally, the paste.
+ * The comparison key ignores only the moving highlight and the verified
+ * text field. The independent confirmation path still needs an ordinary
+ * option selected and a completely empty text field. */
+export function remoteChoice(rows: readonly string[], choice?: readonly ChoiceQuestion[], pasted?: string) {
   if (choice?.length !== 1 || choice[0]?.multiSelect !== false) return
   const { options } = choice[0]
   if (!Number.isSafeInteger(options) || options < 1 || options > 9) return // hook/mod.rs::MAX_OPTIONS
@@ -127,15 +137,16 @@ export function remoteChoiceScreen(
 
   const visible = rows.filter((row) => row.trim())
   if (!REMOTE_FOOTER.test(visible.pop()?.trim() ?? '')) return
-  // Only the verified footer may contain selection or cancel instructions.
-  // Removing whitespace also catches markers wrapped inside a word.
-  const body = visible.join('').toLowerCase().replace(/\s/g, '')
-  if (REMOTE_VETO.some((marker) => body.includes(marker))) return
-
   let questionVisible = false
   let numbered = 0
-  let selected = false
+  let selected = 0
+  const context: string[] = []
+  const answer: string[] = []
   for (const row of visible) {
+    if (pasted !== undefined && numbered === options + 1 && CONTINUATION.test(row)) {
+      answer.push(row.trimStart())
+      continue
+    }
     const highlight = SELECTED_OPTION.exec(row)
     if (!highlight && /^\s*[\u276f>]/.test(row)) return
     const match = highlight ?? /^ {0,4}(\d+)\.\s*(.*)$/.exec(row)
@@ -144,21 +155,36 @@ export function remoteChoiceScreen(
         // A tab title is not the question, nor is scrollback above it.
         questionVisible = !/[☐☑☒]/.test(row) && /[\p{L}\p{N}]/u.test(row)
       } else if (numbered >= options + 1 && !/^[─━-]+$/.test(row.trim())) return
+      context.push(row)
       continue
     }
     const label = match[2].trim()
     numbered++
     if (!questionVisible || !label || match[1] !== String(numbered) || !/\.\s+\S/.test(row)) return
+    if (highlight && selected) return
+    if (highlight) selected = numbered
+    context.push(numbered + '. ' + (numbered === options + 1 ? '' : label))
     if (numbered <= options) {
       if (FREE_TEXT_LABEL.test(label) || /^chat about this\b/i.test(label)) return
-      if (highlight && selected) return
-      if (highlight) selected = true
+    } else if (numbered === options + 1) {
+      if (pasted === undefined) {
+        if (!REMOTE_PLACEHOLDER.test(label)) return
+      } else {
+        if (!highlight || REMOTE_PLACEHOLDER.test(label)) return
+        answer.push(label)
+      }
     } else {
       if (highlight) return
-      if (numbered === options + 1 && !REMOTE_PLACEHOLDER.test(label)) return
       if (numbered === options + 2 && !/^chat about this\b/i.test(label)) return
       if (numbered > options + 2) return
     }
   }
-  return selected && numbered >= options + 1 ? screen : undefined
+  if (!selected || numbered < options + 1) return
+  if (pasted !== undefined && !matchesPastedRows(answer, pasted)) return
+  // Only the verified answer itself and final footer are exempt from the
+  // permission veto. Removing whitespace catches even a wrapped marker.
+  const body = context.join('').toLowerCase().replace(/\s/g, '')
+  if (REMOTE_VETO.some(marker => body.includes(marker))) return
+  const steps = options + 1 - selected
+  return { context: JSON.stringify([options, context]), steps, question: steps ? screen : undefined }
 }

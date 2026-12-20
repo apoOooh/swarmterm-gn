@@ -1,0 +1,148 @@
+import {
+  getRemoteInput,
+  getTerminalDraftInfo,
+  getTerminalStatus,
+  paneHasPromptDraft,
+  resetTerminalInputSegment,
+} from '@/lib/terminal-registry'
+import { canReadBack } from '@/lib/remote-input'
+import { sanitizePromptText } from '@/lib/prompt-sanitize'
+import { SUBMIT_DELAY_MS } from '@/lib/war-room-delivery'
+import { useAgentStateStore } from '@/store/agent-state-store'
+import { useTerminalTypingStore } from '@/store/terminal-typing-store'
+import { isTerminalAgentAlive, writeTerminalChecked } from '@/tauri/terminal'
+import { fail, MAX_PROMPT_LENGTH, type Pane, type Request, type Response } from './protocol'
+import { stopDelivery } from './delivery-error'
+
+const typing = useTerminalTypingStore.getState
+const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+
+// Navigation does not mark a draft. Reserve the pane across redraws so a
+// concurrent Send or confirmation cannot use an interim selection.
+const sending = new Set<string>()
+type Step = { steps: number; pasted?: string }
+interface Destination {
+  tid: string
+  spawn: string
+  /** Re-check consent, workspace, physical pane and conversation. */
+  current: () => Pick<Pane, 'action' | 'question' | 'input'>
+  consumeAnswer: (sinceMs: number) => void
+}
+
+function promptBody(text?: string) {
+  if (typeof text !== 'string' || text.length > MAX_PROMPT_LENGTH) stopDelivery('invalid')
+  const body = sanitizePromptText(text).replace(/\r?\n/g, '\r')
+  if (!body.trim() || body.trimStart().startsWith('/')) stopDelivery('invalid')
+  return body
+}
+
+export async function deliverInput(q: Request, { tid, spawn, current, consumeAnswer }: Destination): Promise<Response> {
+  const { id, op, text } = q
+  const interval = useAgentStateStore.getState().byId[tid] ?? fail()
+  const state = interval.state
+  const rev = typing().inputRev[tid]
+  let action = q.action
+  let step: Step | undefined
+  let draftStamp: number | undefined
+  let attempted: 'moved' | 'pasted' | 'submitted' | undefined
+
+  function checkTarget() {
+    const issued = current()
+    const now = useAgentStateStore.getState().byId[tid]
+    const info = getTerminalDraftInfo(tid)
+    if (now?.state !== state || now.sinceMs !== interval.sinceMs) stopDelivery('stale')
+    if (getTerminalStatus(tid).kind !== 'running' || !info) stopDelivery('inactive')
+    if (info.composing) stopDelivery('composing')
+    if (typing().inputRev[tid] !== rev) stopDelivery('input')
+    if (draftStamp === undefined) {
+      if (typing().dirty[tid] || (op === 'prompt.send' && paneHasPromptDraft(tid))) stopDelivery('draft')
+    } else if (typing().lastKeyAt[tid] !== draftStamp) stopDelivery('input')
+    return issued
+  }
+  function checkAction() {
+    const issued = checkTarget()
+    if (action !== issued.action || (state !== 'idle' && !action)) stopDelivery('stale')
+    if (op === 'agent.answer' && (!text || text !== issued.question)) fail()
+    return issued
+  }
+  if (sending.has(tid)) stopDelivery('busy')
+  const initial = checkAction()
+  const field = initial.input && initial.input !== 'wait' ? getRemoteInput(tid) : undefined
+
+  function matches(expected: Step) {
+    const now = getRemoteInput(tid, expected.pasted)
+    return field && now && now.input === field.input && now.cols === field.cols &&
+      now.context === field.context && now.steps === expected.steps
+  }
+
+  // Our own Down or paste changes the public action. Pin a successor only
+  // on the exact expected redraw. Poll only while the previous frame is
+  // still intact, never retry a write or follow an unrelated screen.
+  async function redraw(next: Step) {
+    if (!field) return delay(SUBMIT_DELAY_MS)
+    const previous = step ?? { steps: field.steps }
+    for (let attempt = 0; attempt < 6; attempt++) {
+      await delay(!attempt && next.pasted ? SUBMIT_DELAY_MS : 80)
+      const issued = checkTarget()
+      if (matches(next)) {
+        action = issued.action ?? fail()
+        step = next
+        return
+      }
+      if (issued.action !== action || !matches(previous)) fail()
+    }
+    fail()
+  }
+
+  async function send(data?: string) {
+    if (!(await isTerminalAgentAlive(tid).catch(() => false))) stopDelivery('inactive')
+    checkAction()
+    if (step && !matches(step)) fail()
+    if (data === undefined) return // no key, reset, draft or consumption for a wait
+    if (op === 'prompt.send') {
+      if (!getTerminalDraftInfo(tid)?.bracketed) stopDelivery('pasteMode')
+      if (data.startsWith('\x1b[200~')) {
+        // Protect the pasted text before IPC, even if the phone leaves before Enter.
+        resetTerminalInputSegment(tid)
+        draftStamp = typing().markDraft(tid, Date.now())
+        attempted = 'pasted'
+      } else {
+        attempted = data === '\r' ? 'submitted' : 'moved'
+      }
+    }
+    if (op === 'agent.answer' || (data === '\r' && field?.input === 'answer'))
+      consumeAnswer(interval.sinceMs)
+    await writeTerminalChecked(tid, spawn, data)
+  }
+
+  sending.add(tid)
+  try {
+    if (op === 'agent.interrupt' && state === 'working') await send('\x03')
+    else if (op === 'agent.answer' && state === 'blocked') await send('\r')
+    else if (op === 'prompt.send' && (state === 'idle' || state === 'working' || state === 'blocked')) {
+      const body = promptBody(text)
+      if (state === 'blocked' && (!field || !canReadBack(field, body))) {
+        await send()
+        return { id, waitingForInput: true }
+      }
+      if (!getTerminalDraftInfo(tid)?.bracketed) stopDelivery('pasteMode')
+      for (let steps = field?.steps ?? 0; steps > 0; steps--) {
+        await send('\x1b[B')
+        await redraw({ steps: steps - 1 })
+      }
+      await send('\x1b[200~' + body + '\x1b[201~')
+      await redraw({ steps: 0, pasted: body })
+      await send('\r')
+      if (typing().inputRev[tid] === rev && typing().lastKeyAt[tid] === draftStamp)
+        typing().clearTyping(tid)
+    } else fail()
+    return { id, note: 'Sent to pane' }
+  } catch (error) {
+    // A checked write can have reached its target even if IPC failed.
+    // Never suggest a blind retry or let this become a phone-side wait.
+    if (attempted) stopDelivery(attempted)
+    throw error
+  } finally {
+    sending.delete(tid)
+  }
+}

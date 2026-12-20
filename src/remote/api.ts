@@ -12,20 +12,14 @@ import {
   getTerminalSpawnId,
   getTerminalGeneration,
   getTerminalStatus,
-  getTerminalDraftInfo,
   getTerminalAgentId,
-  paneHasPromptDraft,
   readScreenText,
-  remoteQuestion,
-  resetTerminalInputSegment,
+  getRemoteInput,
 } from '@/lib/terminal-registry'
-import { writeTerminalChecked, isTerminalAgentAlive } from '@/tauri/terminal'
-import { SUBMIT_DELAY_MS } from '@/lib/war-room-delivery'
-import { sanitizePromptText } from '@/lib/prompt-sanitize'
+import { deliverInput } from './delivery'
 import {
   fail,
   MAX_PANES,
-  MAX_PROMPT_LENGTH,
   MAX_WORKSPACES,
   supported,
   validWorkspaceName,
@@ -91,7 +85,11 @@ function target(workspace: string, pane: LeafNode) {
   // pending selection, but cannot prove a second question has arrived.
   const blocked = state?.state === 'blocked'
   if (!blocked || answered.get(tid) !== state.sinceMs) answered.delete(tid)
-  const question = blocked && !answered.has(tid) ? remoteQuestion(tid) : undefined
+  const live = blocked && supported(pane.agentId) && getTerminalAgentId(tid) === pane.agentId &&
+    !!getTerminalSpawnId(tid) && getTerminalStatus(tid).kind === 'running'
+  const field = live && !answered.has(tid) ? getRemoteInput(tid) : undefined
+  const input = live ? field?.input ?? 'wait' : undefined
+  const question = field?.question
   const layout = layoutIdentity(workspace, pane)
   const identity = JSON.stringify([getTerminalSpawnId(tid), getTerminalAgentId(tid)])
   let entry = targets.get(tid)
@@ -101,11 +99,12 @@ function target(workspace: string, pane: LeafNode) {
   }
   // A task can end and another start during a single watch polling interval.
   // Rotate just the action token so this conversation's scrollback stays valid.
-  if (state && (question || state.state === 'working')) {
-    const key = JSON.stringify([state.state, state.sinceMs, question, question ? typing().inputRev[tid] : undefined])
+  if (state && (live || state.state === 'working')) {
+    const key = JSON.stringify([state.state, state.sinceMs, live ? typing().inputRev[tid] : undefined,
+      input, question, field?.context, field?.steps, field?.cols])
     if (entry.action?.key !== key) entry.action = { key, token: random() }
   } else delete entry.action
-  return { generation: entry.generation, question, action: entry.action?.token }
+  return { generation: entry.generation, input, question, action: entry.action?.token }
 }
 
 // Capture the generation when a path enters the strip, even if opening it
@@ -362,16 +361,10 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   function guard() {
     const current = app().workspaces.find((s) => s.id === w.id)
     const pane = current && findLeaf(current.layout, leaf.id)
-    if (!active() || !pane) fail()
-    const currentTarget = target(w.id, pane)
-    if (currentTarget.generation !== generation) fail()
-    // Idle prompts have no action. A steering prompt belongs to exactly one
-    // working interval, including during the gap between paste and Enter.
-    if (op === 'prompt.send' && q.action !== currentTarget.action) fail()
-    if (op === 'agent.answer' || op === 'agent.interrupt') {
-      if (!q.action || q.action !== currentTarget.action) fail()
-      if (op === 'agent.answer' && (!text || text !== currentTarget.question)) fail()
-    }
+    if (!active() || !pane || pane.terminalId !== tid) fail()
+    const issued = target(w.id, pane)
+    if (issued.generation !== generation) fail()
+    return issued
   }
   guard()
   if (op === 'thread.get') {
@@ -386,50 +379,5 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     return { id, note: app().workspaces.includes(w) ? 'Check desktop for confirmation' : undefined }
   }
   if (!supported(agent) || getTerminalAgentId(tid) !== agent) fail()
-  const rev = typing().inputRev[tid]
-  if (typing().dirty[tid]) fail()
-  let draftStamp: number | undefined
-  async function send(data: string, expected: number | undefined, state: string) {
-    if (!(await isTerminalAgentAlive(tid))) fail()
-    guard()
-    if (status(tid) !== state || typing().inputRev[tid] !== expected || getTerminalDraftInfo(tid)?.composing)
-      fail()
-    if (op === 'agent.answer') {
-      const blocked = useAgentStateStore.getState().byId[tid]
-      if (!text || blocked?.state !== 'blocked') fail()
-      answered.set(tid, blocked.sinceMs)
-    }
-    if (op === 'prompt.send') {
-      if (!getTerminalDraftInfo(tid)?.bracketed) fail()
-      if (draftStamp === undefined) {
-        if (typing().dirty[tid] || paneHasPromptDraft(tid)) fail()
-        // Protect the pasted line before IPC, even if the phone leaves before Enter.
-        resetTerminalInputSegment(tid)
-        draftStamp = typing().markDraft(tid, Date.now())
-      } else if (typing().lastKeyAt[tid] !== draftStamp) fail()
-    }
-    await writeTerminalChecked(tid, spawn!, data)
-  }
-  if (op === 'agent.interrupt') await send('\x03', rev, 'working')
-  else if (op === 'agent.answer') await send('\r', rev, 'blocked')
-  else if (op === 'prompt.send') {
-    const state = status(tid)
-    if (
-      (state !== 'idle' && state !== 'working') ||
-      typeof text !== 'string' ||
-      !text.trim() ||
-      text.length > MAX_PROMPT_LENGTH ||
-      paneHasPromptDraft(tid) ||
-      !getTerminalDraftInfo(tid)?.bracketed
-    )
-      fail()
-    const body = sanitizePromptText(text).replace(/\r?\n/g, '\r')
-    if (!body.trim() || body.trimStart().startsWith('/')) fail()
-    await send('\x1b[200~' + body + '\x1b[201~', rev, state)
-    await new Promise((resolve) => setTimeout(resolve, SUBMIT_DELAY_MS))
-    await send('\r', rev, state)
-    if (typing().inputRev[tid] === rev && typing().lastKeyAt[tid] === draftStamp)
-      typing().clearTyping(tid)
-  } else fail()
-  return { id, note: 'Sent to pane' }
+  return deliverInput(q, { tid, spawn, current: guard, consumeAnswer: since => answered.set(tid, since) })
 }

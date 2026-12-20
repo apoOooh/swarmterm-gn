@@ -2,10 +2,12 @@ import { remoteRecentSessions, remoteRecentThread, remoteThreadUpdate } from '@/
 import { remoteSessionTitles } from '@/tauri/remote-titles'
 import { test, vi, expect, describe, beforeEach, afterEach } from 'vitest'
 import { channel, importSecret, random } from './channel'
+import { stopDelivery } from './delivery-error'
 import type { Request } from './protocol'
 const native = vi.hoisted(() => ({
   save: '',
   calls: [] as string[],
+  prompt: vi.fn(),
   before: vi.fn<(_value?: string) => Promise<void>>(),
   catalog: vi.fn(),
   update: vi.fn(),
@@ -31,6 +33,7 @@ vi.mock('./api', () => ({
   clearPeerCatalogs: vi.fn(),
   execute: async (q: Request) => {
     native.calls.push(q.op)
+    if (q.op === 'prompt.send') native.prompt()
     if (q.op === 'workspace.list')
       return { id: q.id, workspaces: [{ id: 'w', panes: [{ id: 'p', generation: 'new' }] }] }
     if (q.op === 'pane.read') return { id: q.id, output: 'live' }
@@ -183,6 +186,36 @@ test('local disconnect pauses access while network loss retries automatically', 
   } finally {
     await disable()
     vi.useRealTimers()
+    vi.unstubAllGlobals()
+  }
+})
+
+test('desktop sends only fixed prompt failure reasons and never parks an error', async () => {
+  vi.stubGlobal('WebSocket', FakeSocket)
+  try {
+    const secret = random()
+    native.save = JSON.stringify({ id: random(), token: random(), secret })
+    await startRemote()
+    const ws = FakeSocket.latest
+    ws.message('online')
+    const link = await hello(ws, secret, secret)
+    await vi.waitFor(() => expect(ws.frames.length).toBe(2))
+    expect(await link.open(ws.frames[1])).toEqual({ id: 'ready' })
+    native.prompt.mockImplementationOnce(() => stopDelivery('draft'))
+      .mockImplementationOnce(() => { throw Error('private command or path') })
+      .mockImplementationOnce(() => stopDelivery('submitted'))
+    for (const id of ['draft', 'other', 'uncertain'])
+      ws.message('data', await link.seal({ id, op: 'prompt.send' }))
+    await vi.waitFor(() => expect(ws.frames.length).toBe(5))
+    expect(await link.open(ws.frames[2])).toEqual({ id: 'draft', error: expect.stringContaining('clear the draft') })
+    expect(await link.open(ws.frames[3])).toEqual({
+      id: 'other', error: 'The pane changed or is unavailable. Reopen it and check the conversation before retrying.',
+    })
+    expect(await link.open(ws.frames[4])).toEqual({ id: 'uncertain', error: expect.stringContaining('Delivery uncertain') })
+  } finally {
+    native.prompt.mockReset()
+    native.calls = []
+    await disable()
     vi.unstubAllGlobals()
   }
 })
