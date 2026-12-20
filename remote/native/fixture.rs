@@ -8,6 +8,49 @@ extern "system" {
     fn SetConsoleMode(handle: isize, mode: u32) -> i32;
 }
 
+fn expect_literal(bytes: &mut impl Iterator<Item = io::Result<u8>>, text: &str) {
+    for expected in text.bytes() {
+        assert!(
+            bytes.next().and_then(Result::ok) == Some(expected),
+            "unexpected fixture input"
+        );
+    }
+}
+
+// Optional phase only for the original Codex pane in run.mjs. Consume a
+// fixed frame. Never open a path from the terminal or echo its contents.
+fn expect_files(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &str) {
+    std::fs::write(verdict, "awaiting files").unwrap();
+    expect_literal(bytes, "\x1b[200~Check @Evidence @\"Evidence/Field notes.txt\" now");
+    let temp = std::env::current_dir()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join(r"AppData\Local\Temp")
+        .canonicalize()
+        .unwrap();
+    let root = temp.to_str().unwrap();
+    let root = root.strip_prefix(r"\\?\").unwrap_or(root);
+    let mut names = Vec::new();
+    for extension in ["png", "txt", "png"] {
+        expect_literal(bytes, &format!(" \"{root}\\swarmterm-phone-"));
+        let mut name = String::new();
+        for _ in 0..24 {
+            let b = bytes.next().and_then(Result::ok).unwrap();
+            assert!(b.is_ascii_alphanumeric());
+            name.push(char::from(b));
+        }
+        names.push(name);
+        expect_literal(bytes, &format!("\\attachment.{extension}\""));
+    }
+    expect_literal(bytes, "\x1b[201~");
+    expect_enter(bytes);
+    std::fs::File::create_new("files-received.txt")
+        .unwrap()
+        .write_all(names.join("\n").as_bytes())
+        .unwrap();
+}
+
 fn expect_paste(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &str, text: &str) {
     // Fail on the first extra byte (including Ctrl+C), but never log the input.
     for (index, expected) in format!("\x1b[200~{text}\x1b[201~").bytes().enumerate() {
@@ -180,6 +223,11 @@ fn main() {
     };
     print!("\x1b]0;{title}\x07\x1b[?2004h");
     let mut bytes = io::stdin().lock().bytes();
+    let marker = format!("files-{id}.test");
+    if agent == "codex" && std::path::Path::new(&marker).try_exists().unwrap() {
+        command_screen(agent, "Native fixture ready for files", "");
+        expect_files(&mut bytes, &verdict);
+    }
     check_commands(&mut bytes, &verdict, agent);
     expect_paste(&mut bytes, &verdict, expected);
     expect_enter(&mut bytes);
