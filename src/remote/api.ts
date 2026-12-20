@@ -7,6 +7,7 @@ import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 import { useTerminalTitleStore } from '@/store/terminal-title-store'
 import { collectLeaves, findLeaf, type LeafNode } from '@/lib/layout-tree'
 import { savedLeaves } from '@/lib/saved-workspace-restore'
+import type { SavedWorkspace } from '@/lib/saved-workspaces'
 import { remoteThreadUpdate } from '@/tauri/remote'
 import {
   getTerminalSpawnId,
@@ -40,13 +41,18 @@ import { clearRecent, executeRecent, listRecent } from './recent'
 import { clearLaunch, inspectLaunch, launchOptions, resolveLaunch, sameLaunch } from './launch'
 import { random, valid as validCursor } from './channel'
 import { createMediaIndex } from './media-index'
+import { workspaceGeneration } from './close'
 import { clearTitles, inventoryTitles } from './titles'
 
 /** Revoke every selection issued only to the departing controller. */
-export function clearPeerCatalogs() {
+export function clearPeerCatalogs({ keepSavedChats = false } = {}) {
   clearRecent()
   clearLaunch()
   clearTitles()
+  // Keep the reading position on a transport retry, never an approval.
+  if (keepSavedChats) {
+    for (const target of savedTargets.values()) target.generation = random()
+  } else savedTargets.clear()
   media.reset()
 }
 
@@ -54,6 +60,31 @@ const app = useAppStore.getState
 const saved = useSavedWorkspacesStore.getState
 const typing = useTerminalTypingStore.getState
 const status = (id: string) => useAgentStateStore.getState().byId[id]?.state ?? 'unknown'
+
+// Two snapshots can share a timestamp. Use separate opaque handles for the
+// chat identity and the current controller's consent to restore or resume.
+type SavedTarget = { workspace: SavedWorkspace; identity: string; generation: string }
+let savedTargets = new Map<string, SavedTarget>()
+function savedContents({ updatedAt: _updated, autoOpen: _startup, ...contents }: SavedWorkspace) {
+  return JSON.stringify(contents)
+}
+
+function savedInventory(entries: SavedWorkspace[]) {
+  const next = new Map<string, SavedTarget>()
+  for (const workspace of entries) {
+    const previous = savedTargets.get(workspace.id)
+    // Store snapshots are immutable. Compare content only when the store
+    // replaces an object, e.g. on a change to the startup order.
+    const unchanged = previous && (previous.workspace === workspace ||
+      savedContents(previous.workspace) === savedContents(workspace))
+    next.set(workspace.id, unchanged
+      ? { ...previous, workspace }
+      : { workspace, identity: random(), generation: random() })
+  }
+  savedTargets = next
+  return [...next.values()]
+}
+
 // A PTY can switch conversations without respawning. Keep the identity tuple
 // local and issue a new opaque handle whenever the observed target changes.
 type Target = {
@@ -134,6 +165,7 @@ function liveSubagents({ terminalId: tid, agentId, sessionId }: LeafNode) {
 
 function inventory(): Workspace[] {
   const open = app().workspaces
+  const snapshots = savedInventory(saved().entries.filter((w) => !open.some((o) => o.savedId === w.id)))
   const { titles } = useTerminalTitleStore.getState()
   const { label, finish } = inventoryTitles()
   const rows: Workspace[] = [
@@ -161,20 +193,20 @@ function inventory(): Workspace[] {
         }),
       }
     }),
-    ...saved()
-      .entries.filter((w) => !open.some((o) => o.savedId === w.id))
-      .map((w) => ({
-        id: w.id,
-        name: w.name,
-        saved: true,
-        panes: savedLeaves(w.layout).map((p, i) => ({
-          id: w.updatedAt + '-' + i,
-          name: label(p, w.cwd, i + 1),
-          agent: p.agentId,
-          status: 'saved',
-          history: !!p.sessionId && supported(p.agentId),
-        })),
+    ...snapshots.map(({ workspace: w, identity, generation }) => ({
+      id: w.id,
+      name: w.name,
+      saved: true,
+      generation,
+      panes: savedLeaves(w.layout).map((p, i) => ({
+        id: identity + '-' + i,
+        action: generation + '-' + i,
+        name: label(p, w.cwd, i + 1),
+        agent: p.agentId,
+        status: 'saved',
+        history: !!p.sessionId && supported(p.agentId),
       })),
+    })),
   ]
   finish()
   return rows
@@ -242,6 +274,7 @@ export type Cursor = { version?: string }
 export async function execute(q: Request, active: () => boolean, cursor?: Cursor): Promise<Response> {
   const { id, op, workspaceId, paneId, generation, text } = q
   if (!active() || typeof id !== 'string' || id.length > 80) fail()
+  if (q.lastPane !== undefined && op !== 'pane.close') fail()
   if (q.before !== undefined && (op !== 'thread.get' || cursor || !validCursor(q.before))) fail()
   if (cursor && op !== 'thread.get' && op !== 'pane.read') fail()
   if (op === 'media.read') {
@@ -306,9 +339,11 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     }
     const stillSaved = () =>
       active() &&
+      savedTargets.get(w.id)?.generation === item.generation &&
       saved().entries.find((entry) => entry.id === w.id) === w &&
       !app().workspaces.some((o) => o.savedId === w.id)
     if (op === 'workspace.restore') {
+      if (!generation || generation !== item.generation) fail()
       const canRestore = () =>
         stillSaved() &&
         app().workspaces.length < MAX_WORKSPACES &&
@@ -326,11 +361,11 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
         if (!stillSaved()) fail()
       })
     }
-    if (op !== 'session.resume' || app().workspaces.length >= MAX_WORKSPACES) fail()
+    if (op !== 'session.resume' || !q.action || q.action !== item.panes[index].action ||
+        app().workspaces.length >= MAX_WORKSPACES) fail()
     const conflicts = await detachedConflicts()
     if (
-      !active() ||
-      saved().entries.find((entry) => entry.id === w.id) !== w ||
+      !stillSaved() ||
       app().workspaces.length >= MAX_WORKSPACES ||
       conflicts(p.sessionId, p.agentId, p.cwd) ||
       sessionOpen(p.sessionId)
@@ -351,7 +386,14 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     return { id }
   }
   if (op === 'workspace.close') {
-    app().closeWorkspace(w.id)
+    if (generation !== workspaceGeneration(item)) fail()
+    app().closeWorkspace(w.id, () => {
+      if (!active()) return false
+      const current = app().workspaces.find((row) => row.id === w.id)
+      if (!current) return false
+      const panes = collectLeaves(current.layout).map((pane) => ({ id: pane.id, ...target(current.id, pane) }))
+      return generation === workspaceGeneration({ id: current.id, name: current.name, panes })
+    })
     return { id, note: app().workspaces.includes(w) ? 'Check desktop for confirmation' : undefined }
   }
   const leaf = findLeaf(w.layout, paneId ?? '') ?? fail()
@@ -359,19 +401,26 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   const agent = leaf.agentId ?? ''
   const sid = leaf.sessionId ?? leaf.resumeSessionId
   const spawn = getTerminalSpawnId(tid)
-  function guard() {
+  function stillCurrent() {
+    if (!active()) return false
     const current = app().workspaces.find((s) => s.id === w.id)
-    const pane = current && findLeaf(current.layout, leaf.id)
-    if (!active() || !pane) fail()
+    if (!current) return false
+    if (op === 'pane.close' && q.lastPane !== (current.layout.type === 'leaf')) return false
+    const pane = findLeaf(current.layout, leaf.id)
+    if (!pane) return false
     const currentTarget = target(w.id, pane)
-    if (currentTarget.generation !== generation) fail()
-    // Idle prompts have no action. A steering prompt belongs to exactly one
-    // working interval, including during the gap between paste and Enter.
-    if (op === 'prompt.send' && q.action !== currentTarget.action) fail()
+    if (currentTarget.generation !== generation) return false
+    // Neither a prompt nor consent to close can transfer to another task.
+    // Idle panes have no action, so compare even when the request omitted it.
+    if ((op === 'prompt.send' || op === 'pane.close') && q.action !== currentTarget.action) return false
     if (op === 'agent.answer' || op === 'agent.interrupt') {
-      if (!q.action || q.action !== currentTarget.action) fail()
-      if (op === 'agent.answer' && (!text || text !== currentTarget.question)) fail()
+      if (!q.action || q.action !== currentTarget.action) return false
+      if (op === 'agent.answer' && (!text || text !== currentTarget.question)) return false
     }
+    return true
+  }
+  function guard() {
+    if (!stillCurrent()) fail()
   }
   guard()
   if (op === 'thread.get') {
@@ -382,7 +431,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   if (op === 'pane.read') return { id, generation, output: readScreenText(tid, true).slice(-60000) }
   if (!spawn) fail()
   if (op === 'pane.close') {
-    app().closePane(leaf.id)
+    app().closePane(leaf.id, stillCurrent)
     return { id, note: app().workspaces.includes(w) ? 'Check desktop for confirmation' : undefined }
   }
   if (!supported(agent) || getTerminalAgentId(tid) !== agent) fail()

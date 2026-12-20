@@ -151,6 +151,29 @@ test('QR expiry ends an unfinished handshake before another QR can be used', asy
   }
 })
 
+test('peer resets retain saved chat identities only during retries of an existing pairing', async () => {
+  vi.stubGlobal('WebSocket', FakeSocket)
+  try {
+    native.save = JSON.stringify({ id: random(), token: random(), secret: random() })
+    await startRemote()
+    const ws = FakeSocket.latest
+    ws.message('online')
+    vi.mocked(clearPeerCatalogs).mockClear()
+    ws.message('left')
+    ws.message('joined')
+    expect(clearPeerCatalogs).toHaveBeenCalledTimes(2)
+    expect(clearPeerCatalogs).toHaveBeenNthCalledWith(1, { keepSavedChats: true })
+    expect(clearPeerCatalogs).toHaveBeenNthCalledWith(2, { keepSavedChats: true })
+    await revoke()
+    expect(clearPeerCatalogs).toHaveBeenLastCalledWith({ keepSavedChats: false })
+    FakeSocket.latest.message('joined')
+    expect(clearPeerCatalogs).toHaveBeenLastCalledWith({ keepSavedChats: false })
+  } finally {
+    await disable()
+    vi.unstubAllGlobals()
+  }
+})
+
 test('local disconnect pauses access while network loss retries automatically', async () => {
   vi.useFakeTimers()
   vi.stubGlobal('WebSocket', FakeSocket)
@@ -168,6 +191,7 @@ test('local disconnect pauses access while network loss retries automatically', 
     await vi.waitFor(() => expect(ws.frames.length).toBe(2))
     expect(useRemote.getState().connected).toBe(true)
     disconnect()
+    expect(clearPeerCatalogs).toHaveBeenLastCalledWith({ keepSavedChats: false })
     vi.advanceTimersByTime(90000)
     expect(ws.readyState).toBe(3)
     expect(FakeSocket.latest).toBe(ws)
@@ -177,6 +201,7 @@ test('local disconnect pauses access while network loss retries automatically', 
     expect(next).not.toBe(ws)
     next.message('online')
     next.close()
+    expect(clearPeerCatalogs).toHaveBeenLastCalledWith({ keepSavedChats: true })
     vi.advanceTimersByTime(2000)
     expect(FakeSocket.latest).not.toBe(next)
     expect(useRemote.getState().paused).toBe(false)

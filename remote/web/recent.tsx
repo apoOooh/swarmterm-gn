@@ -7,15 +7,17 @@ import {
 import type { Client } from './client'
 import { AgentIcon, agentName } from './agent'
 import { Thread, useHistory } from './thread'
+import type { useSessionConfirmation } from './session-confirmation'
 
 // The PC throttles scans across all workspaces, including after leaving this view.
 let nextScan = 0
 const stale = 'Session unavailable. Refresh recent sessions and try again.'
 
 // Only a user click mounts this view. Inventory changes never trigger a listing.
-export function RecentSessions({ client, workspace, close }: {
+export function RecentSessions({ client, workspace, confirmResume, close }: {
   client: Client
   workspace: Workspace
+  confirmResume: ReturnType<typeof useSessionConfirmation>['resume']
   close: (notice?: string) => void
 }) {
   const workspaceId = workspace.id
@@ -70,7 +72,6 @@ export function RecentSessions({ client, workspace, close }: {
   }
   async function open(item: Recent, resume = false) {
     if (busy || expired()) return
-    if (resume && (!confirm('Resume “' + item.name + '” on your PC?') || expired())) return
     lock(true)
     const r = await client.request(
       recentRequest(resume ? 'session.resume' : 'thread.get', workspaceId, item.id),
@@ -120,7 +121,11 @@ export function RecentSessions({ client, workspace, close }: {
           <Thread history={history} agent={selected.agent} />
           <nav className="preview-controls" aria-label="Preview controls">
             <small><Eye size={16} aria-hidden="true" />Read only</small>
-            <button className="primary" disabled={busy} onClick={() => void open(selected, true)}>
+            <button className="primary" disabled={busy} aria-haspopup="dialog"
+              onClick={(e) => {
+                if (busy || expired()) return
+                confirmResume(e.currentTarget, workspace, selected.name, () => void open(selected, true))
+              }}>
               Resume on PC
             </button>
           </nav>

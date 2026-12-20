@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 import { Check, ChevronDown, Folder, FolderPlus, MessageSquarePlus, UserRound, X } from 'lucide-react'
 import {
   MAX_WORKSPACE_NAME_LENGTH, WORKSPACE_ACCOUNT, validWorkspaceName,
@@ -6,6 +6,7 @@ import {
 } from '../../src/remote/protocol'
 import { AgentIcon, agentName } from './agent'
 import type { Client } from './client'
+import { useDialog } from './dialog'
 import { newDestination, sourceChanged, sourceFor, unavailable, type CreateIntent } from './create'
 import './create-dialog.css'
 
@@ -22,37 +23,6 @@ type Props = {
 
 const legacy: LaunchAgent[] = [{ agent: 'codex', accounts: [] }, { agent: 'claude-code', accounts: [] }]
 const checkWorkspaces = 'Check Workspaces on your PC before trying again.'
-
-function useDialog(trigger: HTMLButtonElement) {
-  const ref = useRef<HTMLDialogElement>(null)
-  useLayoutEffect(() => {
-    const dialog = ref.current!
-    // On iOS the keyboard can both shrink and pan the visible area without
-    // moving a fixed dialog or changing media queries.
-    const viewport = window.visualViewport
-    function fit() {
-      if (!viewport) return
-      dialog.style.setProperty('--view-top', viewport.offsetTop + 'px')
-      dialog.style.setProperty('--view-left', viewport.offsetLeft + 'px')
-      dialog.style.setProperty('--view-width', viewport.width + 'px')
-      dialog.style.setProperty('--view-height', viewport.height + 'px')
-      dialog.querySelector('input:focus')?.scrollIntoView({ block: 'nearest' })
-    }
-    fit()
-    dialog.showModal()
-    dialog.querySelector('h2')?.focus({ preventScroll: true })
-    viewport?.addEventListener('resize', fit)
-    viewport?.addEventListener('scroll', fit)
-    return () => {
-      viewport?.removeEventListener('resize', fit)
-      viewport?.removeEventListener('scroll', fit)
-      dialog.close()
-      // Touch activation doesn't always put focus on the invoking button.
-      if (trigger.isConnected) trigger.focus({ preventScroll: true })
-    }
-  }, [trigger])
-  return ref
-}
 
 function labelFor(row: { name: string }, rows: { name: string }[]) {
   const duplicate = rows.some((other) => other !== row && row.name === other.name)
@@ -87,7 +57,7 @@ function Accounts({ accounts, session, value, select, busy }: {
 }
 
 export function CreateDialog({ intent, client, rows, launch, partial, current, close, open }: Props) {
-  const dialog = useDialog(intent.trigger)
+  const dialog = useDialog(intent.trigger, 'h2')
   const [op, setOp] = useState(intent.op)
   const session = op === 'session.create'
   const Icon = session ? MessageSquarePlus : FolderPlus
@@ -169,7 +139,7 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
 
   const sourceLabel = session ? 'Workspace' : 'Source workspace'
   return (
-    <dialog className="create-dialog" ref={dialog} aria-labelledby="create-title" aria-describedby="create-description"
+    <dialog className="remote-dialog create-dialog" ref={dialog} aria-labelledby="create-title" aria-describedby="create-description"
       onCancel={(event) => { event.preventDefault(); dismiss() }}>
       <div className="create-heading">
         <span className={'create-mark' + (session ? '' : ' new-workspace')}><Icon size={21} aria-hidden="true" /></span>

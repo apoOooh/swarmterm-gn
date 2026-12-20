@@ -25,7 +25,7 @@ type DirectoryProps = {
     op: 'workspace.rename' | 'workspace.close' | 'workspace.restore'
     workspaceId: string
     text?: string
-  }) => void
+  }, trigger: HTMLButtonElement) => void
 }
 
 // Retain navigation across conversations, history previews and transient disconnects.
@@ -80,12 +80,9 @@ function WorkspaceActions({ workspace, busy, act }: Pick<DirectoryProps, 'busy' 
   workspace: Workspace
 }) {
   const { id, name, saved } = workspace
-  function rename() {
+  function rename(trigger: HTMLButtonElement) {
     const text = prompt('Workspace name', name)
-    if (text) act({ op: 'workspace.rename', workspaceId: id, text })
-  }
-  function close() {
-    if (confirm('Close all panes in ' + name + '?')) act({ op: 'workspace.close', workspaceId: id })
+    if (text) act({ op: 'workspace.rename', workspaceId: id, text }, trigger)
   }
   return (
     <details className="workspace-actions">
@@ -94,15 +91,17 @@ function WorkspaceActions({ workspace, busy, act }: Pick<DirectoryProps, 'busy' 
       </summary>
       <div>
         {saved ? (
-          <button disabled={busy} onClick={() => act({ op: 'workspace.restore', workspaceId: id })}>
+          <button disabled={busy} aria-haspopup="dialog"
+            onClick={(e) => act({ op: 'workspace.restore', workspaceId: id }, e.currentTarget)}>
             <ArchiveRestore aria-hidden="true" size={16} /> Restore workspace
           </button>
         ) : (
           <>
-            <button disabled={busy} onClick={rename}>
+            <button disabled={busy} onClick={(e) => rename(e.currentTarget)}>
               <Pencil aria-hidden="true" size={16} /> Rename
             </button>
-            <button className="danger" disabled={busy} onClick={close}>
+            <button className="danger" disabled={busy} aria-haspopup="dialog"
+              onClick={(e) => act({ op: 'workspace.close', workspaceId: id }, e.currentTarget)}>
               <PanelTopClose aria-hidden="true" size={16} /> Close
             </button>
           </>
