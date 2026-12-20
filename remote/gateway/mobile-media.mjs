@@ -20,8 +20,14 @@ async function chat({ page }) {
   return page.getByRole('dialog')
 }
 
+async function failedTiles(f, dialog) {
+  f.respond = () => ({ error: 'Unavailable' })
+  await button(f.page, 'Open media, 2 new of 2').click()
+  await dialog.locator('.media-retry').nth(1).waitFor()
+}
+
 export function registerMedia(mobile) {
-  mobile('media stays private until requested, decodes chunks and preserves the draft', async (f) => {
+  mobile('media previews only visible matched links, decodes chunks and preserves the draft', async (f) => {
     const { page } = f
     await page.setViewportSize({ width: 320, height: 800 })
     await page.evaluate(() => {
@@ -42,8 +48,10 @@ export function registerMedia(mobile) {
     }
     const dialog = await chat(f)
     await page.getByLabel('Message codex').fill('keep')
-    assert.equal(await page.locator('img,video,.answer a').count(), 0)
-    assert.equal(reads(f).length, 0)
+    await page.locator('.media-link img').evaluate((el) => el.decode())
+    assert.equal(await page.locator('video,.answer a').count(), 0)
+    await button(page, 'Open media, 2 new of 2').waitFor()
+    assert.equal(reads(f).length, 2)
     await button(page, 'Result').click()
     const img = dialog.getByAltText('shot.png')
     await img.evaluate((el) => el.decode())
@@ -61,7 +69,7 @@ export function registerMedia(mobile) {
     await button(page, 'Live output').click()
     await button(page, 'Open media, 1 new of 2').click()
     await dialog.getByText('shot.png', { exact: true }).waitFor()
-    assert.equal(reads(f).length, 2)
+    assert.equal(reads(f).filter((q) => q.mediaId === screen.id).length, 2)
     assert.deepEqual(external, [])
   }, { snapshot })
 
@@ -83,7 +91,82 @@ export function registerMedia(mobile) {
     await f.push(changed)
     await button(page, 'Open media, 3 new of 3').waitFor()
     assert.equal(await page.locator('.answer button, .answer a').count(), 0)
+    assert.ok(reads(f).every((q) => q.mediaId === screen.id))
+  }, { snapshot })
+
+  mobile('media gallery loads visible tiles, retries independently and navigates images', async (f) => {
+    const { page } = f
+    await page.setViewportSize({ width: 320, height: 640 })
+    const dialog = await chat(f)
+    const images = await page.evaluate(() => ['#017c79', '#8957ce', '#a95621'].map((color, i) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = 640
+      canvas.height = 480
+      const ctx = canvas.getContext('2d')
+      ctx.fillStyle = color
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      ctx.fillStyle = '#ffffff88'
+      ctx.beginPath()
+      ctx.arc(420, 160, 96, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.fillStyle = '#fff'
+      ctx.font = 'bold 68px sans-serif'
+      ctx.fillText('Frame ' + (i + 1), 42, 408)
+      return canvas.toDataURL().split(',')[1]
+    }))
     assert.equal(reads(f).length, 0)
+    let unavailable = true
+    f.respond = (q) => unavailable && q.mediaId === 'id1' ? { error: 'Unavailable' }
+      : { chunk: chunk(Buffer.from(images[Number(q.mediaId.slice(2)) % 3], 'base64')) }
+    await button(page, 'Open media, 12 new of 12').click()
+    await button(dialog, 'frame-3.png').locator('img').evaluate((el) => el.decode())
+    assert.ok(!reads(f).some((q) => q.mediaId === 'id11'))
+    unavailable = false
+    await button(dialog, 'Retry preview of frame-2.png').click()
+    await button(dialog, 'frame-2.png').locator('img').evaluate((el) => el.decode())
+    assert.equal(await dialog.locator('strong').count(), 12)
+    if (process.env.MEDIA_SCREENSHOTS) await page.screenshot({ path: process.env.MEDIA_SCREENSHOTS + '-grid.png' })
+    await button(dialog, 'frame-2.png').click()
+    await dialog.getByAltText('frame-2.png').evaluate((el) => el.decode())
+    await button(dialog, 'Next media').click()
+    await dialog.getByAltText('frame-3.png').evaluate((el) => el.decode())
+    await page.keyboard.press('ArrowLeft')
+    await dialog.getByText('2 / 12').waitFor()
+    await button(dialog, 'Previous media').click()
+    await dialog.getByAltText('frame-1.png').evaluate((el) => el.decode())
+    await page.setViewportSize({ width: 640, height: 320 })
+    assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight))
+    if (process.env.MEDIA_SCREENSHOTS) await page.screenshot({ path: process.env.MEDIA_SCREENSHOTS + '-viewer.png' })
+    await dialog.locator('.media-frame').evaluate((el) => {
+      for (const [type, x] of [['touchstart', 240], ['touchend', 90]]) {
+        const event = new Event(type, { bubbles: true })
+        event.touches = event.changedTouches = [{ clientX: x, clientY: 100 }]
+        el.dispatchEvent(event)
+      }
+    })
+    await dialog.getByText('2 / 12').waitFor()
+    await button(dialog, 'All media').click()
+    assert.ok(await button(dialog, 'frame-2.png').evaluate((el) => document.activeElement === el))
+  }, { snapshot: (() => {
+    const many = structuredClone(snapshot)
+    many.workspaces[0].panes[1].media = Array.from({ length: 12 }, (_, i) =>
+      ({ ...screen, id: 'id' + i, name: 'frame-' + (i + 1) + '.png' }))
+    return many
+  })() })
+
+  mobile('media gives the viewer priority over pending and queued thumbnails', async (f) => {
+    const { page } = f
+    const dialog = await chat(f)
+    const pending = Promise.withResolvers()
+    f.respond = (q) => { pending.resolve(q) }
+    await button(page, 'Open media, 2 new of 2').click()
+    const first = await pending.promise
+    const next = first.mediaId === screen.id ? movie : screen
+    await button(dialog, next.name).click()
+    f.respond = () => ({ error: 'Unavailable' })
+    await f.push({ id: first.id, chunk: chunk(Buffer.alloc(200000)) })
+    await button(dialog, 'Retry').waitFor()
+    assert.deepEqual(reads(f).map((q) => [q.mediaId, q.offset]), [[first.mediaId, 0], [next.id, 0]])
   }, { snapshot })
 
   // Chromium ships both the VP8 encoder and decoder. Other browser builds
@@ -123,12 +206,14 @@ export function registerMedia(mobile) {
       })
       f.respond = (q) => ({ chunk: { ...chunk(Buffer.from(bytes), q.offset), mime: 'video/webm' } })
       await button(page, 'Open media, 2 new of 2').click()
+      await button(dialog, movie.name).locator('img').evaluate((el) => el.decode())
+      assert.equal(await dialog.locator('strong').count(), 2)
       await button(dialog, movie.name).click()
       const video = dialog.locator('video[controls][playsinline]')
       await video.waitFor()
       await page.waitForFunction(() => document.querySelector('video')?.videoWidth === 160)
       assert.ok(await video.evaluate((el) => el.videoHeight === 96 && el.paused && !el.autoplay))
-      assert.equal(reads(f)[0].mediaId, movie.id)
+      assert.equal(reads(f).at(-1).mediaId, movie.id)
       const url = await video.getAttribute('src')
       assert.match(url, /^blob:/)
       f.disconnect()
@@ -145,13 +230,13 @@ export function registerMedia(mobile) {
       window.created = 0
       URL.createObjectURL = (blob) => { window.created++; return create(blob) }
     })
-    await button(page, 'Open media, 2 new of 2').click()
+    await failedTiles(f, dialog)
     const bytes = Buffer.alloc(200000)
     const size = 16 * 1024 * 1024 + 1
     f.respond = () => ({ chunk: { ...chunk(bytes), size, version: '10:' + size + ':' + 'a'.repeat(64) } })
     await button(dialog, screen.name).click()
     await button(dialog, 'Retry').waitFor()
-    assert.equal(reads(f).length, 1)
+    assert.equal(reads(f).length, 3)
     f.respond = ({ offset }) => {
       const part = chunk(bytes, offset)
       if (offset) part.version = part.version.replace(/^10:/, '11:')
@@ -159,7 +244,7 @@ export function registerMedia(mobile) {
     }
     await button(dialog, 'Retry').click()
     await button(dialog, 'Retry').waitFor()
-    assert.deepEqual(reads(f).map((q) => q.offset), [0, 0, 192 * 1024])
+    assert.deepEqual(reads(f).slice(2).map((q) => q.offset), [0, 0, 192 * 1024])
     assert.equal(await page.evaluate(() => window.created), 0)
   }, { snapshot })
 
@@ -167,7 +252,7 @@ export function registerMedia(mobile) {
     mobile('media stops a pending read on ' + change, async (f) => {
       const { page } = f
       const dialog = await chat(f)
-      await button(page, 'Open media, 2 new of 2').click()
+      await failedTiles(f, dialog)
       const pending = Promise.withResolvers()
       f.respond = (q) => { pending.resolve(q) }
       await button(dialog, screen.name).click()
@@ -184,7 +269,7 @@ export function registerMedia(mobile) {
       }
       await dialog.waitFor({ state: 'detached' })
       await page.waitForTimeout(200)
-      assert.equal(reads(f).length, 1)
+      assert.equal(reads(f).length, 3)
       assert.equal(await page.locator('img,video,progress').count(), 0)
     }, { snapshot })
   }
@@ -193,7 +278,7 @@ export function registerMedia(mobile) {
     const { page } = f
     await page.setViewportSize({ width: 1100, height: 800 })
     const dialog = await chat(f)
-    await button(page, 'Open media, 2 new of 2').click()
+    await failedTiles(f, dialog)
     const bad = { ...chunk(Buffer.from('abc')), data: '!!!!' }
     f.respond = () => ({ chunk: bad })
     await button(dialog, 'shot.png').click()
@@ -204,6 +289,7 @@ export function registerMedia(mobile) {
       f.respond = (q) => { pending.resolve(q) }
       await button(dialog, overwrite ? 'shot.png' : 'Retry').click()
       const q = await pending.promise
+      f.respond = () => ({ error: 'Unavailable' })
       if (overwrite) {
         const updated = structuredClone(snapshot)
         updated.workspaces[0].panes[1].media[0].shownAt++
@@ -211,8 +297,8 @@ export function registerMedia(mobile) {
       } else await button(dialog, 'Cancel').click()
       await f.push({ id: q.id, chunk: chunk(Buffer.alloc(200000)) })
       await button(dialog, 'shot.png').waitFor()
-      await page.waitForTimeout(200)
-      assert.equal(reads(f).at(-1).offset, 0)
+      await dialog.locator('.media-retry').nth(1).waitFor()
+      assert.ok(reads(f).every((q) => q.offset === 0))
       assert.equal(await dialog.locator('img,progress').count(), 0)
     }
   }, { snapshot })

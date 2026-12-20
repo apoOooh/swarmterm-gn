@@ -1,8 +1,9 @@
-import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { Film, Image, Images, Minimize, X, ZoomIn } from 'lucide-react'
+import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Touch } from 'react'
+import { ChevronLeft, ChevronRight, Film, Image as Picture, Images, Minimize, X, ZoomIn } from 'lucide-react'
 import { MEDIA_PER_PANE, type MediaRef, type Pane } from '../../src/remote/protocol'
 import type { Client } from './client'
 import { readMedia } from './media-read'
+import { stamp, thumbnails } from './media-thumbnails'
 import './media.css'
 
 function items(pane: Pane) {
@@ -12,10 +13,6 @@ function items(pane: Pane) {
     typeof m.name === 'string' && m.name && m.name.length <= 96 && !/[\\/:\p{Cc}\p{Cf}]/u.test(m.name) &&
     (m.kind === 'image' || m.kind === 'video') && Number.isSafeInteger(m.shownAt) &&
     list.filter((other) => other?.id === m.id).length === 1)
-}
-
-function stamp(m: MediaRef) {
-  return JSON.stringify([m.id, m.name, m.kind, m.shownAt, m.bytes])
 }
 
 export function useMediaSeen() {
@@ -38,6 +35,9 @@ export function useMediaSeen() {
 
 const Gallery = createContext<{
   list: MediaRef[]
+  queue: ReturnType<typeof thumbnails>
+  opened: boolean
+  foreground: boolean
   count: number
   open: (item?: MediaRef) => void
 } | null>(null)
@@ -59,11 +59,61 @@ export function MediaLink({ name, children }: { name: string; children: ReactNod
   const gallery = useContext(Gallery)
   const matches = gallery?.list.filter((item) => item.name === name)
   if (!gallery || matches?.length !== 1) return <>{children}</>
+  return <Tile key={stamp(matches[0])} item={matches[0]}>{children}</Tile>
+}
+
+function Tile({ item, children, fresh, restore }: {
+  item: MediaRef; children?: ReactNode; fresh?: boolean; restore?: boolean
+}) {
+  const { queue, opened, foreground, open } = useContext(Gallery)!
+  const inline = fresh === undefined
+  const button = useRef<HTMLButtonElement>(null)
+  const source = useRef(item)
+  const [visible, setVisible] = useState(false)
+  const [url, display] = useState('')
+  const [failed, fail] = useState(false)
+  const [attempt, retry] = useState(0)
+  useLayoutEffect(() => {
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting))
+    observer.observe(button.current!)
+    return () => observer.disconnect()
+  }, [])
+  useLayoutEffect(() => {
+    if (restore) button.current?.focus()
+  }, [restore])
+  const active = foreground && visible && inline !== opened
+  useLayoutEffect(() => {
+    if (!active) return
+    let url = ''
+    fail(false)
+    const stop = queue.subscribe(source.current, (result) => {
+      if (!result) return fail(true)
+      url = URL.createObjectURL(result)
+      display(url)
+    })
+    return () => {
+      stop?.()
+      if (url) URL.revokeObjectURL(url)
+      display('')
+    }
+  }, [active, queue, attempt])
+  const Icon = item.kind === 'video' ? Film : Picture
   return (
-    <button className="media-link" aria-haspopup="dialog" aria-description={'Preview ' + name}
-      onClick={() => gallery.open(matches[0])}>
-      <Images size={16} aria-hidden="true" />{children}
-    </button>
+    <span className={inline ? 'media-inline' : 'media-tile'}>
+      <button ref={button} className={inline ? 'media-link' : 'media-card'} aria-haspopup="dialog"
+        aria-label={inline ? undefined : item.name}
+        aria-description={inline ? 'Preview ' + item.name : fresh ? 'New' : 'Viewed'}
+        onClick={() => open(item)}>
+        <span className="media-thumb" aria-hidden="true">
+          {url && <img src={url} alt="" onError={() => fail(true)} />}
+          {(!url || item.kind === 'video') && <Icon size={20} />}
+          {fresh && <strong>New</strong>}
+        </span>
+        {inline ? children : <bdi title={item.name}>{item.name}</bdi>}
+      </button>
+      {failed && <button className="media-retry" aria-label={'Retry preview of ' + item.name}
+        onClick={() => { retry(attempt + 1); button.current?.focus() }}>Retry</button>}
+    </span>
   )
 }
 
@@ -80,6 +130,16 @@ export function MediaScope({ client, workspace, pane, seen, children }: Props) {
   const [opened, show] = useState(false)
   const [selected, select] = useState<string>()
   const item = list.find((m) => stamp(m) === selected)
+  const [foreground, setForeground] = useState(!document.hidden)
+  const queue = useMemo(() => thumbnails(client, workspace, pane.id, pane.generation ?? ''),
+    [client, workspace, pane.id, pane.generation])
+  useLayoutEffect(() => queue.prune(list), [queue, list])
+  useLayoutEffect(() => {
+    const changed = () => setForeground(!document.hidden)
+    document.addEventListener('visibilitychange', changed)
+    return () => document.removeEventListener('visibilitychange', changed)
+  }, [])
+  const [restore, setRestore] = useState<string>()
   const dialog = useRef<HTMLDialogElement>(null)
   const visible = opened && !!list.length
   useLayoutEffect(() => {
@@ -93,38 +153,49 @@ export function MediaScope({ client, workspace, pane, seen, children }: Props) {
     return () => el.close()
   }, [visible])
   function open(m?: MediaRef) {
+    setRestore(m && stamp(m))
     select(m && stamp(m))
     show(true)
   }
+  const index = item ? list.indexOf(item) : -1
+  function move(step: number) {
+    if (list.length > 1) open(list[(index + list.length + step) % list.length])
+  }
   return (
-    <Gallery.Provider value={list.length ? { list, count: seen.unread(workspace, pane), open } : null}>
+    <Gallery.Provider value={list.length ? { list, queue, opened, foreground, count: seen.unread(workspace, pane), open } : null}>
       {children}
       {visible && (
         <dialog ref={dialog} className="media-dialog" aria-label="Session media"
+          onKeyDown={(event) => {
+            if (!item || event.target instanceof HTMLVideoElement || event.altKey || event.ctrlKey ||
+                event.metaKey || dialog.current?.querySelector('[data-actual="true"]')) return
+            if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+              event.preventDefault()
+              move(event.key === 'ArrowLeft' ? -1 : 1)
+            }
+          }}
           onCancel={(event) => { event.preventDefault(); show(false) }}>
           <div className="media-heading">
-            <h2>Session media</h2>
+            {item ? (
+              <div className="media-nav">
+                <button aria-label="Previous media" disabled={list.length < 2}
+                  onClick={() => move(-1)}><ChevronLeft /></button>
+                <span aria-live="polite">{index + 1} / {list.length}</span>
+                <button aria-label="Next media" disabled={list.length < 2}
+                  onClick={() => move(1)}><ChevronRight /></button>
+              </div>
+            ) : <h2>Session media</h2>}
             <button aria-label="Close media" onClick={() => show(false)}><X size={20} /></button>
           </div>
           {item && pane.generation ? (
             <Preview key={selected} client={client} workspace={workspace} paneId={pane.id}
-              generation={pane.generation} item={item} back={() => select(undefined)}
+              generation={pane.generation} item={item} foreground={foreground} move={move} back={() => select(undefined)}
               viewed={() => seen.mark(workspace, pane, item)} />
           ) : (
             <div className="media-list">
-              {list.map((m) => {
-                const Icon = m.kind === 'video' ? Film : Image
-                const fresh = !seen.viewed(workspace, pane, m)
-                return (
-                  <button key={m.id} aria-label={m.name} aria-description={fresh ? 'New' : 'Viewed'} onClick={() => open(m)}>
-                    <Icon aria-hidden="true" size={20} />
-                    <span><bdi>{m.name}</bdi><small>{m.kind === 'image' ? 'Image' : 'Video'} · {
-                      new Date(m.shownAt).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })
-                    }</small></span>
-                    {fresh && <strong>New</strong>}
-                  </button>
-                )
-              })}
+              {list.map((m) => (
+                <Tile key={stamp(m)} item={m} fresh={!seen.viewed(workspace, pane, m)} restore={stamp(m) === restore} />
+              ))}
             </div>
           )}
         </dialog>
@@ -133,10 +204,18 @@ export function MediaScope({ client, workspace, pane, seen, children }: Props) {
   )
 }
 
-function Preview({ client, workspace, paneId, generation, item, viewed, back }: {
+function Preview({ client, workspace, paneId, generation, item, viewed, back, move, foreground }: {
   client: Client; workspace: string; paneId: string; generation: string
+  foreground: boolean
+  move: (step: number) => void
   item: MediaRef; viewed: () => void; back: () => void
 }) {
+  const touch = useRef<Touch | undefined>(undefined)
+  const root = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (!root.current?.closest('dialog')?.contains(document.activeElement)) root.current?.focus()
+  }, [])
+  const { queue } = useContext(Gallery)!
   const [actual, setActual] = useState(false)
   const frame = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -149,13 +228,18 @@ function Preview({ client, workspace, paneId, generation, item, viewed, back }: 
   // The parent keys this component by the complete media stamp and session.
   // Polling replaces inventory objects even when the file has not changed.
   const source = useRef(item)
+  const active = foreground || !!url
   useLayoutEffect(() => {
+    if (!active) return
     const controller = new AbortController()
     const { signal } = controller
     let blob = ''
     update(0)
     display('')
-    void readMedia(client, { workspaceId: workspace, paneId, generation }, source.current, signal, update)
+    const cached = !attempt && queue.original(source.current)
+    const read = cached ? Promise.resolve(cached)
+      : readMedia(client, { workspaceId: workspace, paneId, generation }, source.current, signal, update)
+    void read
       .then((data) => {
         if (signal.aborted) return
         blob = URL.createObjectURL(data)
@@ -166,9 +250,24 @@ function Preview({ client, workspace, paneId, generation, item, viewed, back }: 
       controller.abort()
       if (blob) URL.revokeObjectURL(blob)
     }
-  }, [client, workspace, paneId, generation, attempt])
+  }, [client, workspace, paneId, generation, attempt, active, queue])
   return (
-    <div className="media-preview">
+    <div className="media-preview" ref={root} tabIndex={-1}
+      onTouchStart={(event) => {
+        const first = event.touches[0]
+        const video = event.target instanceof HTMLVideoElement ? event.target : null
+        touch.current = !actual && event.touches.length === 1 &&
+          (!video || first.clientY < video.getBoundingClientRect().bottom - 52) ? first : undefined
+      }}
+      onTouchCancel={() => { touch.current = undefined }}
+      onTouchEnd={(event) => {
+        const start = touch.current
+        touch.current = undefined
+        if (!start || actual) return
+        const end = event.changedTouches[0]
+        const dx = end.clientX - start.clientX
+        if (Math.abs(dx) >= 48 && Math.abs(dx) > 2 * Math.abs(end.clientY - start.clientY)) move(dx < 0 ? 1 : -1)
+      }}>
       <bdi>{item.name}</bdi>
       {failed ? (
         <>
