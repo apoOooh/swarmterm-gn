@@ -399,7 +399,8 @@ async function savedInventory() {
 
 async function savedTarget(index = 1) {
   const row = await savedInventory()
-  return { id: 's', workspaceId: row.id, paneId: row.panes[index].id }
+  const pane = row.panes[index]
+  return { id: 's', workspaceId: row.id, paneId: pane.id, action: pane.action }
 }
 
 test('desktop numbers skip parked panes without changing the order, targets or saved layouts', async () => {
@@ -919,7 +920,7 @@ async function restoreRequest() {
   return { id: 'r', op: 'workspace.restore' as const, workspaceId: row.id, generation: row.generation }
 }
 
-test('saved targets survive no-op updates but expire when the peer leaves', async () => {
+test('saved targets survive no-op updates but expire on loss of access', async () => {
   const saved = useSavedWorkspacesStore.getState()
   const original = saved.entries
   const row = await savedInventory()
@@ -935,6 +936,48 @@ test('saved targets survive no-op updates but expire when the peer leaves', asyn
   } finally {
     saved.entries = original
   }
+})
+
+test('saved chat retains its identity through transport retries without recovering consent', async () => {
+  const restore = await restoreRequest()
+  const pane = await savedTarget()
+  const resume = { ...pane, op: 'session.resume' as const }
+  // The relay reports left and joined separately for the same paired phone.
+  clearPeerCatalogs({ keepSavedChats: true })
+  clearPeerCatalogs({ keepSavedChats: true })
+  const next = await savedTarget()
+  expect(next.paneId).toBe(pane.paneId)
+  expect(next.action).not.toBe(pane.action)
+  expect((await restoreRequest()).generation).not.toBe(restore.generation)
+  await expect(execute(restore, connected)).rejects.toThrow()
+  await expect(execute(resume, connected)).rejects.toThrow()
+  await expect(execute({ ...resume, action: undefined }, connected)).rejects.toThrow()
+  expect(mock.open).not.toHaveBeenCalled()
+  expect(mock.detached).not.toHaveBeenCalled()
+  expect(mock.create).not.toHaveBeenCalled()
+  historyProfile('private saved')
+  mock.read.mockResolvedValueOnce(['version', page])
+  const read = await execute({ ...next, op: 'thread.get' }, connected)
+  expect(read.page).toEqual(page)
+  await execute({ ...next, op: 'session.resume' }, connected)
+  expect(mock.create).toHaveBeenCalledOnce()
+})
+
+test('saved approvals cannot survive transport renewal during desktop inspection', async () => {
+  let allowed: boolean | undefined
+  mock.open.mockImplementationOnce(async (_id: string, canRestore: () => boolean) => {
+    clearPeerCatalogs({ keepSavedChats: true })
+    allowed = canRestore()
+  })
+  await expect(execute(await restoreRequest(), connected)).rejects.toThrow()
+  expect(allowed).toBe(false)
+  mock.detached.mockImplementationOnce(async () => {
+    clearPeerCatalogs({ keepSavedChats: true })
+    return []
+  })
+  await expect(execute({ ...await savedTarget(), op: 'session.resume' }, connected)).rejects.toThrow()
+  expect(mock.detached).toHaveBeenCalledOnce()
+  expect(mock.create).not.toHaveBeenCalled()
 })
 
 test.each(['thread.get', 'session.resume'] as const)('saved %s rejects a replaced pane before the next watch', async (op) => {

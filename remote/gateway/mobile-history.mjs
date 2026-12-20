@@ -135,6 +135,59 @@ export function registerHistory(mobile) {
     assert.equal(await page.getByText(/Delivery unknown/).count(), 0)
   })
 
+  for (const reason of ['network retry', 'replaced snapshot', 'expired sign-in']) {
+    mobile('saved chat invalidates resume consent on ' + reason, async (f) => {
+      const { page } = f
+      const workspace = f.snapshot.workspaces[0]
+      const pane = workspace.panes[1]
+      workspace.generation = pane.action = 'first'
+      await f.push(f.snapshot)
+      await open(f, range(21, 40))
+      f.respond = (q) => q.op === 'thread.get' ? { page: range(5, 20) } : {}
+      await toTop(page)
+      await row(page, 5).waitFor()
+      await align(row(page, 12))
+      await frames(page)
+      const y = await position(page, 12)
+      const resume = page.getByRole('button', { name: 'Resume', exact: true })
+      const dialog = page.getByRole('dialog', { name: 'Resume session?' })
+      await resume.tap()
+      await dialog.waitFor()
+      workspace.generation = pane.action = 'second'
+      if (reason === 'replaced snapshot') pane.id = 'different'
+      if (reason === 'expired sign-in') f.expired = true
+      f.content = (_, data) => ({ ...data, page: range(27, 46) })
+      f.disconnect()
+      await page.getByText(/Connecting to PC/).waitFor()
+      assert.equal(await page.locator('.thread, dialog[open]').count(), 0)
+      await foreground(page)
+      if (f.expired) {
+        await page.getByText(/Session expired/).waitFor()
+        f.expired = false
+        await foreground(page)
+      }
+      if (reason === 'replaced snapshot') {
+        await page.getByText(/Session changed/).waitFor()
+        await page.getByText('Remote access', { exact: true }).tap()
+      }
+      await row(page, 46).waitFor()
+      assert.equal(await dialog.count(), 0)
+      assert.ok(!f.requests.some((q) => q.op === 'session.resume'))
+      if (reason === 'network retry') {
+        await rows(page, 5, 46)
+        assert.ok(Math.abs(await position(page, 12) - y) < 2)
+        assert.deepEqual(cursors(f), ['before-21'])
+        await resume.tap()
+        await dialog.getByRole('button', { name: 'Resume on PC' }).tap()
+        await page.getByRole('searchbox').waitFor()
+        assert.deepEqual(f.requests.filter((q) => q.op === 'session.resume').map((q) => q.action), ['second'])
+      } else {
+        await rows(page, 27, 46)
+        assert.equal(await page.locator('.latest').count(), 0)
+      }
+    }, { snapshot: inventory('g2', true) })
+  }
+
   // Use one relay per outage. Forcing three foreground retries within one
   // second would exceed the real gateway's desktop frame budget.
   for (const reason of ['peer change', 'generation change', 'expired sign-in', 'removed PC']) {

@@ -45,11 +45,14 @@ import { workspaceGeneration } from './close'
 import { clearTitles, inventoryTitles } from './titles'
 
 /** Revoke every selection issued only to the departing controller. */
-export function clearPeerCatalogs() {
+export function clearPeerCatalogs({ keepSavedChats = false } = {}) {
   clearRecent()
   clearLaunch()
   clearTitles()
-  savedTargets.clear()
+  // Keep the reading position on a transport retry, never an approval.
+  if (keepSavedChats) {
+    for (const target of savedTargets.values()) target.generation = random()
+  } else savedTargets.clear()
   media.reset()
 }
 
@@ -58,9 +61,9 @@ const saved = useSavedWorkspacesStore.getState
 const typing = useTerminalTypingStore.getState
 const status = (id: string) => useAgentStateStore.getState().byId[id]?.state ?? 'unknown'
 
-// Two snapshots can share a timestamp. Bind both the restore and its pane
-// IDs to the actual contents, keeping session and account IDs on the PC.
-type SavedTarget = { workspace: SavedWorkspace; generation: string }
+// Two snapshots can share a timestamp. Use separate opaque handles for the
+// chat identity and the current controller's consent to restore or resume.
+type SavedTarget = { workspace: SavedWorkspace; identity: string; generation: string }
 let savedTargets = new Map<string, SavedTarget>()
 function savedContents({ updatedAt: _updated, autoOpen: _startup, ...contents }: SavedWorkspace) {
   return JSON.stringify(contents)
@@ -74,7 +77,9 @@ function savedInventory(entries: SavedWorkspace[]) {
     // replaces an object, e.g. on a change to the startup order.
     const unchanged = previous && (previous.workspace === workspace ||
       savedContents(previous.workspace) === savedContents(workspace))
-    next.set(workspace.id, { workspace, generation: unchanged ? previous.generation : random() })
+    next.set(workspace.id, unchanged
+      ? { ...previous, workspace }
+      : { workspace, identity: random(), generation: random() })
   }
   savedTargets = next
   return [...next.values()]
@@ -188,13 +193,14 @@ function inventory(): Workspace[] {
         }),
       }
     }),
-    ...snapshots.map(({ workspace: w, generation }) => ({
+    ...snapshots.map(({ workspace: w, identity, generation }) => ({
       id: w.id,
       name: w.name,
       saved: true,
       generation,
       panes: savedLeaves(w.layout).map((p, i) => ({
-        id: generation + '-' + i,
+        id: identity + '-' + i,
+        action: generation + '-' + i,
         name: label(p, w.cwd, i + 1),
         agent: p.agentId,
         status: 'saved',
@@ -333,6 +339,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     }
     const stillSaved = () =>
       active() &&
+      savedTargets.get(w.id)?.generation === item.generation &&
       saved().entries.find((entry) => entry.id === w.id) === w &&
       !app().workspaces.some((o) => o.savedId === w.id)
     if (op === 'workspace.restore') {
@@ -354,11 +361,11 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
         if (!stillSaved()) fail()
       })
     }
-    if (op !== 'session.resume' || app().workspaces.length >= MAX_WORKSPACES) fail()
+    if (op !== 'session.resume' || !q.action || q.action !== item.panes[index].action ||
+        app().workspaces.length >= MAX_WORKSPACES) fail()
     const conflicts = await detachedConflicts()
     if (
-      !active() ||
-      saved().entries.find((entry) => entry.id === w.id) !== w ||
+      !stillSaved() ||
       app().workspaces.length >= MAX_WORKSPACES ||
       conflicts(p.sessionId, p.agentId, p.cwd) ||
       sessionOpen(p.sessionId)
