@@ -2,9 +2,9 @@ import { useAppStore, visibleLeaves } from '@/store/app-store'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import { useSavedWorkspacesStore } from '@/store/saved-workspaces-store'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
+import { useTerminalTitleStore } from '@/store/terminal-title-store'
 import { collectLeaves, findLeaf, type LeafNode } from '@/lib/layout-tree'
 import { savedLeaves } from '@/lib/saved-workspace-restore'
-import { readAgentThread } from '@/tauri/sessions'
 import { remoteThreadUpdate } from '@/tauri/remote'
 import {
   getTerminalSpawnId,
@@ -24,7 +24,6 @@ import {
   MAX_PANES,
   MAX_PROMPT_LENGTH,
   MAX_WORKSPACES,
-  paginate,
   supported,
   validWorkspaceName,
   type LaunchAgent,
@@ -33,16 +32,19 @@ import {
   type Workspace,
 } from './protocol'
 import { detachedConflicts } from './detached'
+import { observeProfile } from './profile'
 import { clearRecent, executeRecent, listRecent } from './recent'
 import { clearLaunch, inspectLaunch, launchOptions, resolveLaunch, sameLaunch } from './launch'
-import { random } from './channel'
+import { random, valid as validCursor } from './channel'
 import { createMediaIndex } from './media-index'
 import { workspaceGeneration } from './close'
+import { clearTitles, inventoryTitles } from './titles'
 
 /** Revoke every selection issued only to the departing controller. */
 export function clearPeerCatalogs() {
   clearRecent()
   clearLaunch()
+  clearTitles()
   media.reset()
 }
 
@@ -50,15 +52,6 @@ const app = useAppStore.getState
 const saved = useSavedWorkspacesStore.getState
 const typing = useTerminalTypingStore.getState
 const status = (id: string) => useAgentStateStore.getState().byId[id]?.state ?? 'unknown'
-function label(
-  name: string | undefined,
-  agent: string | undefined,
-  session: string | undefined,
-  position: number | null,
-) {
-  const suffix = session?.slice(0, 8) || position
-  return name || (agent || 'Shell') + (suffix ? ' · ' + suffix : '')
-}
 // A PTY can switch conversations without respawning. Keep the identity tuple
 // local and issue a new opaque handle whenever the observed target changes.
 type Target = {
@@ -129,7 +122,9 @@ const media = createMediaIndex((tid) => {
 
 function inventory(): Workspace[] {
   const open = app().workspaces
-  return [
+  const { titles } = useTerminalTitleStore.getState()
+  const { label, finish } = inventoryTitles()
+  const rows: Workspace[] = [
     ...open.map((w) => {
       // The desktop numbers only visible panes. Parked panes still have a live target.
       const numbers = new Map(visibleLeaves(w).map((p, i) => [p.id, i + 1] as const))
@@ -137,13 +132,13 @@ function inventory(): Workspace[] {
         id: w.id,
         name: w.name,
         saved: false,
-        panes: collectLeaves(w.layout).map((p) => {
+        panes: collectLeaves(w.layout).map((p, i) => {
           const number = numbers.get(p.id) ?? null
           const current = target(w.id, p)
           return {
             id: p.id,
             number,
-            name: label(p.name, p.agentId, p.sessionId ?? p.resumeSessionId, number),
+            name: label(p, w.cwd, number ?? 'parked ' + (i + 1), { id: p.terminalId, raw: titles[p.terminalId] }),
             agent: p.agentId || 'terminal',
             status: status(p.terminalId),
             history: !!(p.sessionId || p.resumeSessionId) && supported(p.agentId),
@@ -161,13 +156,15 @@ function inventory(): Workspace[] {
         saved: true,
         panes: savedLeaves(w.layout).map((p, i) => ({
           id: w.updatedAt + '-' + i,
-          name: label(p.name, p.agentId, p.sessionId, i + 1),
+          name: label(p, w.cwd, i + 1),
           agent: p.agentId,
           status: 'saved',
           history: !!p.sessionId && supported(p.agentId),
         })),
       })),
   ]
+  finish()
+  return rows
 }
 
 // Keep complete workspace rows in desktop order (open before saved). Reserve
@@ -232,8 +229,9 @@ export type Cursor = { version?: string }
 export async function execute(q: Request, active: () => boolean, cursor?: Cursor): Promise<Response> {
   const { id, op, workspaceId, paneId, generation, text } = q
   if (!active() || typeof id !== 'string' || id.length > 80) fail()
+  if (q.before !== undefined && (op !== 'thread.get' || cursor || !validCursor(q.before))) fail()
+  if (cursor && op !== 'thread.get' && op !== 'pane.read') fail()
   if (op === 'media.read') {
-    if (cursor) fail()
     return media.read(q, () => {
       if (!active()) fail()
       const w = app().workspaces.find(row => row.id === workspaceId)
@@ -245,7 +243,6 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   }
   if (q.mediaId !== undefined || q.offset !== undefined || q.version !== undefined) fail()
   if (op === 'workspace.create' || op === 'pane.create' || op === 'session.create') {
-    if (cursor) fail()
     return createSession(q, active)
   }
   if (q.account !== undefined) fail()
@@ -253,17 +250,28 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     if (cursor || !workspaceId || q.paneId !== undefined) fail()
     return q.recentId !== undefined ? executeRecent(q, active) : listRecent(id, workspaceId, active)
   }
-  async function thread(agentId: string, sessionId: string, accountId?: string): Promise<Response> {
+  async function thread(
+    agentId: string, sessionId: string, accountId: string | undefined, guard: () => void,
+  ): Promise<Response> {
+    // Only commit a watch version after rechecking ownership. An error or
+    // superseded read must not suppress the next full page. Native also
+    // returns ['', null] for one silent retry. Leave the version cleared
+    // so the next poll is a full read and can report a sustained failure.
+    const previous = cursor?.version
+    if (cursor) delete cursor.version
+    const profile = observeProfile(agentId, accountId)
     try {
-      if (!cursor)
-        return { id, page: await paginate(await readAgentThread(agentId, sessionId, accountId), q.before) }
-      const [version, update] = await remoteThreadUpdate(agentId, sessionId, accountId, cursor.version)
-      cursor.version = version
-      return update ? { id, page: await paginate(update) } : { id }
-    } catch {
-      // Retry the full page even if the file did not change during the outage.
-      if (cursor) delete cursor.version
-      return { id, target: workspaceId + '/' + paneId, error: 'Transcript unavailable for this pane.' }
+      const update = await remoteThreadUpdate(agentId, sessionId, accountId, previous, q.before)
+        .catch(() => undefined)
+      guard()
+      if (profile && !profile.current()) fail()
+      if (!update)
+        return { id, target: workspaceId + '/' + paneId, error: 'Transcript unavailable for this pane.' }
+      const [version, page] = update
+      if (cursor && version) cursor.version = version
+      return page ? { id, page } : { id }
+    } finally {
+      profile?.unsubscribe()
     }
   }
   const all = inventory()
@@ -300,13 +308,10 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     const p = leaves[index]
     if (!p?.sessionId || !supported(p.agentId)) fail()
     if (op === 'thread.get') {
-      const result = await thread(p.agentId, p.sessionId, p.accountId)
-      // The desktop may forget, replace or restore the snapshot during IPC.
-      if (!stillSaved()) {
-        if (cursor) delete cursor.version
-        fail()
-      }
-      return result
+      return thread(p.agentId, p.sessionId, p.accountId, () => {
+        // The desktop may forget, replace or restore the snapshot during IPC.
+        if (!stillSaved()) fail()
+      })
     }
     if (op !== 'session.resume' || app().workspaces.length >= MAX_WORKSPACES) fail()
     const conflicts = await detachedConflicts()
@@ -359,8 +364,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   guard()
   if (op === 'thread.get') {
     if (!sid || !supported(agent)) fail()
-    const result = await thread(agent, sid, leaf.accountId)
-    guard()
+    const result = await thread(agent, sid, leaf.accountId, guard)
     return { ...result, generation }
   }
   if (op === 'pane.read') return { id, generation, output: readScreenText(tid, true).slice(-60000) }

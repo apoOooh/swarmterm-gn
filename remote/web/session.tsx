@@ -58,16 +58,19 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const current = useRef(target)
   const revision = useRef(0)
   const watching = useRef<'chat' | 'live' | undefined>(undefined)
+  const suspended = useRef(false)
   const history = useHistory(async (before) => {
     if (!ref.current || !w || !p || current.current !== target ||
       identity.current !== p.generation || watching.current !== 'chat') return { id: '', error: 'Session changed.' }
     return ref.current.request(paneRequest(w.id, p, { op: 'thread.get', before }))
   })
-  function resetContent() {
+  function resetContent(resume = false) {
     confirmation.cancel()
     revision.current++
+    suspended.current = resume && watching.current === 'chat' && !!current.current
     watching.current = undefined
-    history.dispatch({ type: 'reset' })
+    if (suspended.current) history.dispatch({ type: 'suspend' })
+    else history.clear()
     display('')
     setContentError('')
   }
@@ -79,11 +82,14 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       const r = await fetch('/api/devices', { cache: 'no-store' }).catch(() => undefined)
       const devices: Device[] | undefined = r?.ok ? await r.json().catch(() => undefined) : undefined
       if (stopped) return
-      if (devices?.some((d) => d.id === pc)) {
+      const device = Array.isArray(devices) && devices.find((d) => d.id === pc)
+      if (device) {
+        if (!device.online) resetContent()
         void start()
         return
       }
-      if (r?.status === 401) notify('Session expired. Sign in again.')
+      if (r?.status === 401 || r?.status === 403 || r?.ok) resetContent()
+      if (r?.status === 401 || r?.status === 403) notify('Session expired. Sign in again.')
       else if (devices) notify('Sign in with the account that owns this PC.')
       timer = window.setTimeout(reconnect, 5000)
     }
@@ -99,6 +105,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     async function start() {
       const key = await pairing(pc).catch(() => undefined)
       if (stopped) return
+      if (!key || key.invite) resetContent()
       if (!key) {
         notify('')
         setPairingCode('')
@@ -131,7 +138,11 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             })
             dispatch({ type: 'inventory', rows })
             const { p } = findPane(rows, current.current)
-            if (current.current && (!p || p.generation !== identity.current || (watching.current === 'chat' && !p.history))) {
+            // Until this first authenticated inventory confirms the same
+            // pane and generation, the offline view has no rendered chat.
+            const needsChat = suspended.current || watching.current === 'chat'
+            suspended.current = false
+            if (current.current && (!p || p.generation !== identity.current || (needsChat && !p.history))) {
               resetContent()
               choose(undefined)
               notify('Session changed. Check the conversation before sending.')
@@ -148,20 +159,20 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             if (chat ? r.output !== undefined || r.event === 'pane.output.changed'
               : r.page || r.event === 'thread.updated') return
             setContentError(r.error ?? '')
-            if (chat) history.dispatch({ type: 'watch', page: r.page })
+            if (chat) history.dispatch({ type: 'watch', page: r.error ? undefined : r.page })
             if (r.output !== undefined) display(r.output)
           }
         },
-        (message, retry = true) => {
+        (message, recovery) => {
           if (stopped) return
           confirmation.update()
-          resetContent()
+          resetContent(recovery === 'resume')
           browse((workspace) => workspace ? 'expired' : undefined)
           setPairingCode('')
           setReady(false)
           choose(undefined)
           setInventory(undefined)
-          if (!retry) {
+          if (recovery === 'stop') {
             notify('')
             setConnectionError(message)
             return

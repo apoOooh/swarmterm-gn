@@ -6,9 +6,9 @@
 //!   project dir; Codex: rollout whose `session_meta.payload.id` matches) —
 //!   never "newest in this folder". A pane's session can live under a
 //!   worktree's encoded path, so the project dir is not guessed from the cwd.
-//! - Session files can be hundreds of MB. Only the TAIL (`TAIL_CAP`) is read
-//!   and the result says so (`truncated`); the newest part of a conversation
-//!   is what a reader wants. The first, possibly cut, line of the tail is
+//! - Session files can be hundreds of MB. The local dialog reads the tail
+//!   (`TAIL_CAP`). Remote shares the record parser and pages independently.
+//!   The first, possibly cut, line of the local dialog's tail is
 //!   dropped rather than mis-parsed.
 //! - Both formats are undocumented, so every line is parsed best-effort:
 //!   unknown shapes are skipped, never an error. Synthetic user entries
@@ -75,109 +75,112 @@ fn timestamp(v: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn push(out: &mut Vec<ThreadMessage>, role: Role, text: &str, at: Option<String>) {
+fn message(v: &Value, role: Role, text: &str) -> Option<ThreadMessage> {
     let text = text.trim();
     if text.is_empty() || (role == Role::User && is_synthetic(text)) {
-        return;
+        return None;
     }
-    out.push(ThreadMessage {
+    Some(ThreadMessage {
         role,
         text: cap_text(text),
-        at,
-    });
+        at: timestamp(v),
+    })
 }
 
-/// One Claude Code JSONL line → zero or more messages.
-pub fn parse_claude_line(line: &str, out: &mut Vec<ThreadMessage>) {
-    let Ok(v) = serde_json::from_str::<Value>(line) else {
-        return;
-    };
-    let role = match v.get("type").and_then(Value::as_str) {
-        Some("user") => Role::User,
-        Some("assistant") => Role::Assistant,
-        _ => return,
+fn claude_content(v: &Value) -> Option<(Role, &Value)> {
+    let role = match v.get("type")?.as_str()? {
+        "user" => Role::User,
+        "assistant" => Role::Assistant,
+        _ => return None,
     };
     if v.get("isSidechain").and_then(Value::as_bool) == Some(true)
         || v.get("isMeta").and_then(Value::as_bool) == Some(true)
     {
-        return;
+        return None;
     }
-    let at = timestamp(&v);
-    let Some(content) = v.get("message").and_then(|m| m.get("content")) else {
-        return;
+    Some((role, v.get("message")?.get("content")?))
+}
+
+// Only response_items: the parallel event_msg stream repeats the same text.
+fn codex_content(v: &Value) -> Option<(Role, &Value)> {
+    if v.get("type")?.as_str()? != "response_item" {
+        return None;
+    }
+    let p = v.get("payload")?;
+    match p.get("type")?.as_str()? {
+        "message" => {
+            let role = match p.get("role")?.as_str()? {
+                "user" => Role::User,
+                "assistant" => Role::Assistant,
+                _ => return None,
+            };
+            let content = p.get("content")?;
+            content.is_array().then_some((role, content))
+        }
+        "function_call" | "custom_tool_call" | "local_shell_call" => Some((Role::Tool, p)),
+        _ => None,
+    }
+}
+
+/// Keep the original block number, including gaps left by invisible blocks.
+/// Remote can read backwards and stop mid-record without expanding a large
+/// array into a second vector of messages (or cloning every timestamp).
+pub(crate) fn messages(
+    v: &Value,
+    codex: bool,
+    before: usize,
+) -> impl DoubleEndedIterator<Item = (usize, ThreadMessage)> + '_ {
+    let content = if codex {
+        codex_content(v)
+    } else {
+        claude_content(v)
     };
-    match content {
-        Value::String(s) => push(out, role, s, at),
-        Value::Array(blocks) => {
-            for b in blocks {
-                match b.get("type").and_then(Value::as_str) {
-                    Some("text") => {
-                        if let Some(t) = b.get("text").and_then(Value::as_str) {
-                            push(out, role, t, at.clone());
-                        }
+    content.into_iter().flat_map(move |(role, content)| {
+        let blocks = match content {
+            Value::Array(items) => items.as_slice(),
+            _ => std::slice::from_ref(content),
+        };
+        blocks
+            .iter()
+            .take(before)
+            .enumerate()
+            .filter_map(move |(index, block)| {
+                let kind = block.get("type").and_then(Value::as_str);
+                let item = match (codex, role, kind) {
+                    (false, _, _) if !content.is_array() => message(v, role, content.as_str()?),
+                    (true, Role::Tool, _) | (false, _, Some("tool_use")) => {
+                        let default = if codex { "shell" } else { "tool" };
+                        let name = block.get("name").and_then(Value::as_str).unwrap_or(default);
+                        message(v, Role::Tool, &format!("→ {name}"))
                     }
-                    Some("tool_use") => {
-                        let name = b.get("name").and_then(Value::as_str).unwrap_or("tool");
-                        push(out, Role::Tool, &format!("→ {name}"), at.clone());
-                    }
-                    Some("tool_result") => {
-                        let failed = b.get("is_error").and_then(Value::as_bool) == Some(true);
-                        let label = if failed {
+                    (false, _, Some("tool_result")) => {
+                        let label = if block.get("is_error").and_then(Value::as_bool) == Some(true)
+                        {
                             "← tool error"
                         } else {
                             "← tool result"
                         };
-                        push(out, Role::Tool, label, at.clone());
+                        message(v, Role::Tool, label)
                     }
-                    _ => {}
-                }
-            }
-        }
-        _ => {}
+                    (false, _, Some("text")) | (true, _, Some("input_text" | "output_text")) => {
+                        message(v, role, block.get("text")?.as_str()?)
+                    }
+                    _ => None,
+                }?;
+                Some((index, item))
+            })
+    })
+}
+
+pub fn parse_claude_line(line: &str, out: &mut Vec<ThreadMessage>) {
+    if let Ok(v) = serde_json::from_str(line) {
+        out.extend(messages(&v, false, usize::MAX).map(|(_, m)| m));
     }
 }
 
-/// One Codex rollout line → zero or more messages. Only `response_item`s are
-/// read: the parallel `event_msg` stream repeats the same text.
 pub fn parse_codex_line(line: &str, out: &mut Vec<ThreadMessage>) {
-    let Ok(v) = serde_json::from_str::<Value>(line) else {
-        return;
-    };
-    if v.get("type").and_then(Value::as_str) != Some("response_item") {
-        return;
-    }
-    let at = timestamp(&v);
-    let Some(p) = v.get("payload") else {
-        return;
-    };
-    match p.get("type").and_then(Value::as_str) {
-        Some("message") => {
-            let role = match p.get("role").and_then(Value::as_str) {
-                Some("user") => Role::User,
-                Some("assistant") => Role::Assistant,
-                _ => return,
-            };
-            for b in p
-                .get("content")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                if matches!(
-                    b.get("type").and_then(Value::as_str),
-                    Some("input_text" | "output_text")
-                ) {
-                    if let Some(t) = b.get("text").and_then(Value::as_str) {
-                        push(out, role, t, at.clone());
-                    }
-                }
-            }
-        }
-        Some("function_call" | "custom_tool_call" | "local_shell_call") => {
-            let name = p.get("name").and_then(Value::as_str).unwrap_or("shell");
-            push(out, Role::Tool, &format!("→ {name}"), at);
-        }
-        _ => {}
+    if let Ok(v) = serde_json::from_str(line) {
+        out.extend(messages(&v, true, usize::MAX).map(|(_, m)| m));
     }
 }
 

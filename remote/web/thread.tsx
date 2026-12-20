@@ -1,4 +1,4 @@
-import { Component, createRef, useEffect, useReducer, useState, type ReactNode } from 'react'
+import { Component, createRef, useEffect, useReducer, useRef, useState, type ReactNode } from 'react'
 import type { Response } from '../../src/remote/protocol'
 import { history, initialHistory } from './history'
 import { Messages } from './messages'
@@ -7,6 +7,13 @@ import { Messages } from './messages'
 // or leave a pane while an older read is crossing the network.
 export function useHistory(request: (before: string) => Promise<Response>) {
   const [state, dispatch] = useReducer(history, initialHistory)
+  // Keep only a key and offset across an offline unmount. Holding a DOM
+  // reference here would also retain the entire old rendered transcript.
+  const position = useRef<{ key: string; top: number; width: number } | null>(null)
+  function clear() {
+    position.current = null
+    dispatch({ type: 'reset' })
+  }
   const { pending, stale } = state
   const [delayed, warn] = useState(false)
   useEffect(() => {
@@ -23,7 +30,7 @@ export function useHistory(request: (before: string) => Promise<Response>) {
     const timer = window.setTimeout(() => warn(true), 6500)
     return () => clearTimeout(timer)
   }, [stale])
-  return { ...state, dispatch, delayed: stale && delayed }
+  return { ...state, dispatch, clear, position, delayed: stale && delayed }
 }
 
 type Props = {
@@ -54,16 +61,27 @@ function anchor(el: HTMLElement): Anchor | null {
 // getSnapshotBeforeUpdate is the React hook into the pre-mutation phase.
 // The parent remounts this view on pane, generation and mode changes.
 export class Thread extends Component<Props, { away: boolean }, Anchor | null> {
-  state = { away: false }
+  state = { away: !!this.props.history.position.current }
   private scroll = createRef<HTMLDivElement>()
   private lastTop = 0
+  private width = 0
+  private visible: Anchor | null = null
   private resize?: ResizeObserver
   private touch?: number
 
   componentDidMount() {
+    const el = this.scroll.current!
+    this.width = el.clientWidth
+    const saved = this.props.history.position.current
+    if (saved) {
+      const node = Array.from(el.children).find((row) => row.getAttribute('data-message') === saved.key)
+      if (node) this.restore({ node, top: saved.top }, saved.width !== this.width)
+      else this.setState({ away: false })
+    }
     this.follow()
-    this.resize = new ResizeObserver(this.follow)
-    this.resize.observe(this.scroll.current!)
+    this.remember()
+    this.resize = new ResizeObserver(this.resized)
+    this.resize.observe(el)
   }
   componentWillUnmount() {
     this.resize?.disconnect()
@@ -74,11 +92,39 @@ export class Thread extends Component<Props, { away: boolean }, Anchor | null> {
   }
   componentDidUpdate(previous: Props, state: { away: boolean }, saved: Anchor | null) {
     const el = this.scroll.current!
-    if (saved && el.contains(saved.node)) {
-      el.scrollTop += saved.node.getBoundingClientRect().top - el.getBoundingClientRect().top - saved.top
-      this.lastTop = el.scrollTop
-    } else if (state.away !== this.state.away || previous.history.sections !== this.props.history.sections ||
-      previous.children !== this.props.children) this.follow()
+    if (el.clientWidth !== this.width) this.resized()
+    else if (saved) this.restore(saved)
+    if (state.away !== this.state.away || previous.history.sections !== this.props.history.sections ||
+      previous.children !== this.props.children) {
+      this.follow()
+      this.remember()
+    }
+  }
+  private remember() {
+    this.visible = this.state.away ? anchor(this.scroll.current!) : null
+    this.props.history.position.current = this.visible ? {
+      key: this.visible.node.getAttribute('data-message')!, top: this.visible.top, width: this.width,
+    } : null
+  }
+  private restore({ node, top }: Anchor, reflow = false) {
+    const el = this.scroll.current!
+    if (!el.contains(node)) return
+    const rect = node.getBoundingClientRect()
+    // At a wider width, the same negative offset could hide an entire
+    // formerly long message. Keep at least one line visible.
+    const offset = reflow ? Math.max(top, Math.min(0, 24 - rect.height)) : top
+    el.scrollTop += rect.top - el.getBoundingClientRect().top - offset
+    this.lastTop = el.scrollTop
+  }
+  private resized = () => {
+    const el = this.scroll.current
+    if (!el) return
+    if (el.clientWidth !== this.width) {
+      this.width = el.clientWidth
+      if (this.visible && this.state.away) this.restore(this.visible, true)
+      this.remember()
+    }
+    this.follow()
   }
   private follow = () => {
     const el = this.scroll.current
@@ -94,6 +140,9 @@ export class Thread extends Component<Props, { away: boolean }, Anchor | null> {
   }
   private track = () => {
     const el = this.scroll.current!
+    // Layout can clamp scrollTop before ResizeObserver runs. Don't mistake
+    // that for a gesture or overwrite the pre-rotation reading position.
+    if (el.clientWidth !== this.width) return this.resized()
     // WebKit can deliver a queued scroll after the viewport shrinks,
     // before ResizeObserver. A larger gap alone is not a scroll up.
     const movement = el.scrollTop - this.lastTop
@@ -105,6 +154,7 @@ export class Thread extends Component<Props, { away: boolean }, Anchor | null> {
     } else if (movement > 0 && gap < 48 && this.state.away) {
       this.setState({ away: false })
     }
+    if (this.state.away && movement) this.remember()
   }
   render() {
     const { history: { sections, pending, delayed, error }, agent, children } = this.props
@@ -139,15 +189,15 @@ export class Thread extends Component<Props, { away: boolean }, Anchor | null> {
                   Earlier messages
                 </button>
               )}
-              {first?.truncated && <p>Recent history only</p>}
-              {first && !first.found && <p>History unavailable. Check live output.</p>}
+              {sections.some((s) => s.truncated) && <p>Some messages are unavailable.</p>}
               {first?.found && !first.messages.length && !first.older && <p>No messages yet.</p>}
-              {!first && <p>Reading conversation…</p>}
+              {!first && (delayed ? <p role="alert">History unavailable. Check the conversation on your PC.</p>
+                : <p>Reading conversation…</p>)}
               <Messages sections={sections} agent={agent} pending={sections.length > 1 && !!pending} earlier={this.earlier} />
             </>
           )}
         </div>
-        {(error || delayed) && (
+        {(error || (delayed && first)) && (
           <div className="session-notices">
             <div className="notice-text" role={error ? 'alert' : 'status'}>
               {error || 'Showing the last conversation received. Waiting for the PC…'}

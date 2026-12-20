@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import type { AgentThread } from './sessions'
+import type { Page } from '@/remote/protocol'
 
 export function remoteSecret(save?: string): Promise<string> {
   return invoke('remote_secret', save === undefined ? undefined : { save })
@@ -10,8 +10,9 @@ export function remoteThreadUpdate(
   sessionId: string,
   accountId?: string,
   previous?: string,
-): Promise<[string, AgentThread | null]> {
-  return invoke('remote_thread_update', { agentId, sessionId, accountId, previous })
+  before?: string,
+): Promise<[string, Page | null]> {
+  return invoke('remote_thread_update', { agentId, sessionId, accountId, previous, before })
 }
 
 export type RecentSession = { sessionId: string; title: string; updatedAtMs: number }
@@ -29,6 +30,7 @@ export function remoteRecentThread(
   agentId: string,
   sessionId: string,
   accountId?: string,
-): Promise<AgentThread> {
-  return invoke('remote_catalog', { folder, agentId, sessionId, accountId })
+  before?: string,
+): Promise<Page> {
+  return invoke('remote_catalog', { folder, agentId, sessionId, accountId, before })
 }
