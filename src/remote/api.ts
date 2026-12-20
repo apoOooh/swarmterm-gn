@@ -37,6 +37,8 @@ import {
 } from './protocol'
 import { detachedConflicts } from './detached'
 import { observeProfile } from './profile'
+import { paneAccount, switchAccount, type AccountStamp } from './pane-account'
+import { usageCatalog, refreshUsage } from './usage'
 import { clearRecent, executeRecent, listRecent } from './recent'
 import { clearLaunch, inspectLaunch, launchOptions, resolveLaunch, sameLaunch } from './launch'
 import { random, valid as validCursor } from './channel'
@@ -88,6 +90,7 @@ function savedInventory(entries: SavedWorkspace[]) {
 // A PTY can switch conversations without respawning. Keep the identity tuple
 // local and issue a new opaque handle whenever the observed target changes.
 type Target = {
+  accountStamp?: AccountStamp
   layout: string
   identity: string
   generation: string
@@ -136,7 +139,8 @@ function target(workspace: string, pane: LeafNode) {
     const key = JSON.stringify([state.state, state.sinceMs, question, question ? typing().inputRev[tid] : undefined])
     if (entry.action?.key !== key) entry.action = { key, token: random() }
   } else delete entry.action
-  return { generation: entry.generation, question, action: entry.action?.token }
+  const account = paneAccount(pane, entry, state)
+  return { generation: entry.generation, question, action: entry.action?.token, account }
 }
 
 // Capture the generation when a path enters the strip, even if opening it
@@ -291,7 +295,13 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   if (op === 'workspace.create' || op === 'pane.create' || op === 'session.create') {
     return createSession(q, active)
   }
-  if (q.account !== undefined) fail()
+  const changing = op === 'account.switch' || op === 'account.cancel'
+  if (!changing && (q.account !== undefined || q.accountRevision !== undefined)) fail()
+  if (op === 'account.refresh') {
+    if (Object.keys(q).some(k => k !== 'id' && k !== 'op')) fail()
+    refreshUsage(active)
+    return { id }
+  }
   if (q.recentId !== undefined || (op === 'session.list' && workspaceId !== undefined)) {
     if (cursor || !workspaceId || q.paneId !== undefined) fail()
     return q.recentId !== undefined ? executeRecent(q, active) : listRecent(id, workspaceId, active)
@@ -321,7 +331,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     }
   }
   const all = inventory()
-  if (['workspace.list', 'pane.list', 'session.list'].includes(op)) return inventoryReply(id, all, launchOptions())
+  if (['workspace.list', 'pane.list', 'session.list'].includes(op)) return inventoryReply(id, all, usageCatalog(launchOptions()))
   const item = all.find((w) => w.id === workspaceId) ?? fail()
   if (op === 'workspace.get') return inventoryReply(id, [item])
   const index = item.panes.findIndex((p) => p.id === paneId)
@@ -329,6 +339,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     if (index < 0) fail()
     return inventoryReply(id, [{ ...item, panes: [item.panes[index]] }])
   }
+  if (item.saved && changing) fail()
   if (item.saved) {
     const w = saved().entries.find((s) => s.id === item.id) ?? fail()
     const leaves = savedLeaves(w.layout)
@@ -412,7 +423,8 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     if (currentTarget.generation !== generation) return false
     // Neither a prompt nor consent to close can transfer to another task.
     // Idle panes have no action, so compare even when the request omitted it.
-    if ((op === 'prompt.send' || op === 'pane.close') && q.action !== currentTarget.action) return false
+    if (changing && (w.cwd !== current.cwd || w.name !== current.name || !q.accountRevision || q.accountRevision !== currentTarget.account?.revision)) return false
+    if ((changing || op === 'prompt.send' || op === 'pane.close') && q.action !== currentTarget.action) return false
     if (op === 'agent.answer' || op === 'agent.interrupt') {
       if (!q.action || q.action !== currentTarget.action) return false
       if (op === 'agent.answer' && (!text || text !== currentTarget.question)) return false
@@ -435,6 +447,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     return { id, note: app().workspaces.includes(w) ? 'Check desktop for confirmation' : undefined }
   }
   if (!supported(agent) || getTerminalAgentId(tid) !== agent) fail()
+  if (changing) return switchAccount(q, leaf, leaf.cwd ?? w.cwd, item.panes[index].account ?? fail(), guard, active)
   const rev = typing().inputRev[tid]
   if (typing().dirty[tid]) fail()
   let draftStamp: number | undefined

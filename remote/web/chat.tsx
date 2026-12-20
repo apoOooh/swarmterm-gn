@@ -6,6 +6,7 @@ import { MediaButton } from './media'
 import { Thread, type useHistory } from './thread'
 
 type ChatProps = {
+  accounts?: React.ReactNode
   pane: Pane
   saved: boolean
   readLive: boolean
@@ -21,7 +22,7 @@ type ChatProps = {
 }
 
 export function Chat({
-  pane: p, saved, readLive, setMode, history, output, contentError, draft, sending, edit, busy, act,
+  accounts, pane: p, saved, readLive, setMode, history, output, contentError, draft, sending, edit, busy, act,
 }: ChatProps) {
   return (
     <>
@@ -57,6 +58,7 @@ export function Chat({
             <span>Close pane</span>
           </button>
         )}
+        {accounts}
       </nav>
       <Thread key={readLive ? 'live' : 'chat'} agent={p.agent} history={history}>
         {contentError && !history.stale ? (

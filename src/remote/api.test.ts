@@ -17,6 +17,10 @@ import { MAX_PANES, MAX_PROMPT_LENGTH, MAX_WORKSPACE_NAME_LENGTH, MAX_WORKSPACES
 
 type WorkspaceListener = Parameters<typeof useAppStore.subscribe>[0]
 const mock = vi.hoisted(() => ({
+  bound: 'private-id',
+  switch: vi.fn(),
+  cancel: vi.fn(),
+  pool: vi.fn(),
   generation: 'run1',
   terminalGeneration: 1 as number | undefined,
   write: vi.fn(),
@@ -61,6 +65,7 @@ vi.mock('@/store/app-store', async (importOriginal) => ({
       return () => mock.listeners.delete(listener)
     },
     getState: () => ({
+      setPanePool: mock.pool,
       createWorkspace: mock.create,
       renameWorkspace: mock.rename,
       splitPane: mock.split,
@@ -123,6 +128,7 @@ vi.mock('@/lib/terminal-registry', () => ({
   getTerminalGeneration: () => mock.terminalGeneration,
   getTerminalStatus: () => ({ kind: mock.alive ? 'running' : 'exited' }),
   getTerminalAgentId: () => mock.agent,
+  getTerminalAccountId: () => mock.bound,
   remoteQuestion: () => mock.question,
   readScreenText: mock.screen,
   getTerminalDraftInfo: () => ({ bracketed: mock.bracketed, composing: mock.composing }),
@@ -132,6 +138,11 @@ vi.mock('@/tauri/terminal', () => ({
   isTerminalAgentAlive: mock.aliveCheck,
   writeTerminalChecked: mock.write,
 }))
+vi.mock('@/components/TerminalPane/account-switch-runtime', () => ({
+  requestAccountSwitch: mock.switch, cancelAccountSwitch: mock.cancel,
+}))
+import { usePendingSwitchStore } from '@/store/pending-switch-store'
+import { useAccountUsageStore } from '@/store/account-usage-store'
 import { clearPeerCatalogs, execute } from './api'
 const request = {
   id: 'a',
@@ -159,6 +170,9 @@ beforeEach(async () => {
     rootAvailable: true, panes: [{ directoryAvailable: true, accountAvailable: true }],
   })
   mock.workspaces = undefined
+  mock.switch.mockReset()
+  mock.cancel.mockReset()
+  mock.pool.mockReset().mockReturnValue({ joined: true })
   mock.titles.mockReset().mockResolvedValue([])
   for (const action of [mock.create, mock.rename, mock.split, mock.closeWorkspace, mock.closePane, mock.read])
     action.mockReset()
@@ -1647,3 +1661,154 @@ test.each(['revoked', 'evicted', 'overwritten', 'inactive', 'session', 'dead'])(
     expect(readRemoteMediaChunk).toHaveBeenCalledOnce()
   },
 )
+
+async function accountRequest() {
+  const data = await execute({ id: 'list', op: 'workspace.list' }, () => true)
+  const p = data.workspaces![0].panes[0]
+  const choices = data.launch!.find(row => row.agent === p.agent)!.accounts
+  expect(p.account?.current).toBe(choices[1].id)
+  return { id: 'pick', op: 'account.switch' as const, workspaceId: 'one', paneId: p.id,
+    generation: p.generation, action: p.action, agent: p.agent, account: choices[0].id,
+    accountRevision: p.account!.revision }
+}
+
+test('pane accounts publish only live matching handles and filtered usage', async () => {
+  mock.account = 'private-id'
+  const at = Date.now() - 600000
+  const resetsAt = Math.floor(Date.now() / 1000) + 3600
+  useAccountUsageStore.setState({ byAccount: {
+    'codex:private-id': { at, fiveHour: { pct: 0, resetsAt, ...{ secret: 'private' } }, sevenDay: { pct: 101 } },
+    'codex:': { at, fiveHour: { pct: 99, resetsAt: 1 }, sevenDay: { pct: NaN } },
+  } })
+  const data = await execute({ id: 'list', op: 'workspace.list' }, () => true)
+  expect(data.launch![0].accounts.map(a => a.usage)).toEqual([undefined, { at, fiveHour: { pct: 0, resetsAt } }])
+  expect(JSON.stringify(data)).not.toMatch(/private|secret/)
+  await accountRequest()
+  mock.alive = false
+  expect((await currentPane()).account).toBeUndefined()
+  mock.alive = true
+  mock.account = 'missing'
+  expect((await currentPane()).account).toBeUndefined()
+  mock.agent = 'shell'
+  expect((await currentPane()).account).toBeUndefined()
+  useAccountUsageStore.setState({ byAccount: {} })
+})
+
+test('pane accounts keep weekly-only and combined usage separate through independent resets', async () => {
+  const at = Date.now() - 60000
+  const now = Math.floor(Date.now() / 1000)
+  const fiveHour = { pct: 13, resetsAt: now + 9000 }
+  const sevenDay = { pct: 87, resetsAt: now + 500000 }
+  const expired = { pct: 12, resetsAt: now - 1 }
+  const weekly = { at, sevenDay }
+  const both = { at, fiveHour, sevenDay }
+  async function usage() {
+    const data = await execute({ id: 'list', op: 'workspace.list' }, connected)
+    return data.launch![0].accounts.map(row => row.usage)
+  }
+  try {
+    useAccountUsageStore.setState({ byAccount: { 'codex:': weekly, 'codex:private-id': both } })
+    expect(await usage()).toEqual([weekly, both])
+    useAccountUsageStore.setState({ byAccount: { 'codex:': both, 'codex:private-id': weekly } })
+    expect(await usage()).toEqual([both, weekly])
+    useAccountUsageStore.setState({ byAccount: {
+      'codex:': { ...both, fiveHour: expired }, 'codex:private-id': { ...both, sevenDay: expired },
+    } })
+    expect(await usage()).toEqual([weekly, { at, fiveHour }])
+  } finally {
+    useAccountUsageStore.setState({ byAccount: {} })
+  }
+})
+
+test('pane accounts reject stale consent, changed profiles, owner loss and task replacement', async () => {
+  mock.account = 'private-id'
+  mock.session = 'conversation'
+  mock.state = 'working'
+  const q = await accountRequest()
+  mock.since++
+  await expect(execute(q, () => true)).rejects.toThrow()
+  const next = await accountRequest()
+  mock.session = 'new'
+  await expect(execute(next, () => true)).rejects.toThrow()
+  const last = await accountRequest()
+  let owner = true
+  mock.inspect.mockImplementationOnce(async () => {
+    owner = false
+    return { rootAvailable: true, panes: [{ directoryAvailable: true, accountAvailable: true }] }
+  })
+  await expect(execute(last, () => owner)).rejects.toThrow()
+  clearPeerCatalogs()
+  await expect(execute(last, () => true)).rejects.toThrow()
+  const fresh = await accountRequest()
+  mock.aliveCheck.mockImplementationOnce(async () => { mock.bound = 'other'; return true })
+  await expect(execute(fresh, () => true)).rejects.toThrow()
+  mock.bound = 'private-id'
+  expect(mock.switch).not.toHaveBeenCalled()
+})
+
+test('pane accounts queue busy manual switches and cancel only the exact pending request', async () => {
+  mock.account = 'private-id'
+  mock.session = 'conversation'
+  mock.state = 'working'
+  const q = await accountRequest()
+  await execute(q, () => true)
+  expect(mock.switch).toHaveBeenCalledWith('secret', undefined, {
+    authorized: expect.any(Function), profiles: { from: 'private-dir', to: null },
+  })
+  const pending = { terminalId: 'secret', leafId: 'pane', agentId: 'codex' as const, generation: 1,
+    from: mock.account, to: undefined, sessionId: mock.session, source: 'user' as const, queuedAt: Date.now() }
+  const store = usePendingSwitchStore.getState()
+  store.queue(pending, 'agent-working')
+  expect((await currentPane()).account?.pending).toMatchObject({ target: q.account, hold: 'agent-working' })
+  const cancel = { ...await accountRequest(), op: 'account.cancel' as const }
+  store.queue({ ...pending }, 'agent-working')
+  await expect(execute(cancel, () => true)).rejects.toThrow()
+  expect(mock.cancel).not.toHaveBeenCalled()
+  await execute({ ...await accountRequest(), op: 'account.cancel' }, () => true)
+  expect(mock.cancel).toHaveBeenCalledWith('secret')
+  store.drop('secret')
+})
+
+test('pane accounts leave a Claude pool only on a verified fixed pick and bind the queue to this catalog', async () => {
+  mock.agent = 'claude-code'
+  mock.account = 'private-id'
+  mock.session = 'conversation'
+  const { layout } = snapshot()
+  if (layout.type !== 'leaf') throw Error()
+  layout.poolId = 'private-pool'
+  useAgentAccountsStore.setState({
+    accounts: [{ id: mock.account, name: 'Work', agentId: 'claude-code', configDir: 'private' }],
+  })
+  const q = await accountRequest()
+  const pane = await currentPane()
+  expect(pane.account?.pooled).toBe(true)
+  for (const extra of [{ account: 'workspace' }, { account: pane.account?.current }, { agent: 'codex' },
+    { accountRevision: undefined }, { force: true }, { workspaceId: 'other' }])
+    await expect(execute({ ...q, ...extra }, connected)).rejects.toThrow()
+  expect(mock.pool).not.toHaveBeenCalled()
+  await execute(q, connected)
+  expect(mock.pool).toHaveBeenCalledWith('pane', undefined)
+  expect(mock.pool.mock.invocationCallOrder[0]).toBeLessThan(mock.switch.mock.invocationCallOrder[0])
+  const { authorized } = mock.switch.mock.calls[0][2]
+  expect(authorized()).toBe(true)
+  useAgentAccountsStore.setState({ accounts: [] })
+  expect(authorized()).toBe(false)
+})
+
+test('pane accounts refresh local Codex samples only on explicit request and stop on owner loss', async () => {
+  const refreshStatus = vi.fn(async () => undefined)
+  const original = useAgentAccountsStore.getState().refreshStatus
+  useAgentAccountsStore.setState({ refreshStatus })
+  try {
+    let owner = true
+    refreshStatus.mockImplementationOnce(async () => { owner = false; return undefined })
+    await currentPane()
+    expect(refreshStatus).not.toHaveBeenCalled()
+    const q = { id: 'refresh', op: 'account.refresh' as const }
+    await execute(q, () => owner)
+    await execute(q, connected)
+    expect(refreshStatus.mock.calls).toEqual([['codex', undefined, false]])
+  } finally {
+    useAgentAccountsStore.setState({ refreshStatus: original })
+  }
+})

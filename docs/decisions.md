@@ -3,6 +3,12 @@
 Decisions made by the maintainer that every contributor follows. Newest
 first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
+## 2026-12-20
+
+- **Paired phones show account usage and switch live conversations.**
+  Show the current Claude Code or Codex account, five-hour and weekly
+  usage and reset times. Use the same safe switch queue as a desktop pick.
+
 ## 2026-12-19
 
 - **Remote control starts with a QR scan.** Enable it on the PC, sign in

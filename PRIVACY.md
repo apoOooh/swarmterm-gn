@@ -1,6 +1,6 @@
 # Privacy policy
 
-Swarmterm GN, version 1.26.0 and later. Last updated: 2026-12-19.
+Swarmterm GN, version 1.26.0 and later. Last updated: 2026-12-20.
 
 Swarmterm GN is a desktop application you install and run on your own
 Windows computer. You can use the desktop locally without signing in to Rudelbruder.
@@ -19,6 +19,9 @@ Remote control is optional and requires a Rudelbruder account.
   until you forget the phone or clear site data. Pairing links contain a secret.
 - The paired browser can receive workspace and pane names, conversation history,
   tool results and live screen text, including sensitive data printed by agents.
+  The paired browser can see usage percentages, reset times, sample ages
+  and pending account switches. A confirmed switch can copy a conversation
+  between local agent profiles.
   Account display names and gallery filenames can identify people or projects.
   The phone receives these labels, media types, display times and available
   sizes before you open a preview. The viewer requests file contents only

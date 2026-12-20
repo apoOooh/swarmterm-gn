@@ -18,6 +18,7 @@ import {
   type DropReason,
   type PaneFacts,
   type PendingSwitch,
+  type TransferProfiles,
   type SwitchHold,
   type SwitchSnapshot,
   waiveHolds
@@ -30,7 +31,7 @@ export interface SwitchDeps {
   /** Is `p` still the switch queued for its pane? A pick during the copy
    *  cancels or replaces it, and then this attempt must not apply. */
   current: (p: PendingSwitch) => boolean
-  transfer: (agentId: string, sessionId: string, from: string | undefined, to: string | undefined) => Promise<boolean>
+  transfer: (agentId: string, sessionId: string, from: string | undefined, to: string | undefined, approved?: TransferProfiles) => Promise<boolean>
   /** Rebind the pane to `p.to`; `carried` = the session exists there now. */
   apply: (p: PendingSwitch, carried: boolean) => void
   /** SWA-114: is a pool switch's target still usable? Asked in both gates,
@@ -57,6 +58,7 @@ function gate(p: PendingSwitch, deps: SwitchDeps): SwitchOutcome | null {
   if (!deps.current(p)) return { kind: 'stale' }
   const reason = invalidates(p, deps.pane(p.terminalId))
   if (reason !== null) return { kind: 'dropped', reason }
+  if (p.remote && !p.remote.authorized()) return { kind: 'dropped', reason: 'target-unavailable' }
   if (p.source === 'pool' && deps.targetOk !== undefined && !deps.targetOk(p)) return { kind: 'dropped', reason: 'target-unavailable' }
   const now = deps.now()
   const limited = p.source === 'pool' && deps.limited !== undefined && deps.limited(p)
@@ -77,12 +79,15 @@ export async function runSwitch(p: PendingSwitch, deps: SwitchDeps): Promise<Swi
   if (before !== null) return before
   let carried: boolean
   try {
-    carried = await deps.transfer(p.agentId, p.sessionId, p.from, p.to)
+    carried = p.remote
+      ? await deps.transfer(p.agentId, p.sessionId, p.from, p.to, p.remote.profiles)
+      : await deps.transfer(p.agentId, p.sessionId, p.from, p.to)
   } catch (error) {
     return { kind: 'failed', error: String(error) }
   }
   const after = gate(p, deps)
   if (after !== null) return after
+  if (p.remote && !carried) return { kind: 'failed', error: 'Conversation unavailable. The pane was left unchanged.' }
   deps.apply(p, carried)
   return { kind: 'switched' }
 }
