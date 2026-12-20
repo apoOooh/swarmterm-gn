@@ -17,6 +17,8 @@ import {
   readScreenText,
   getRemoteInput,
 } from '@/lib/terminal-registry'
+import { searchProject } from '@/tauri/remote-files'
+import { clearUploads, upload } from './attachments'
 import { deliverInput } from './delivery'
 import {
   fail,
@@ -42,6 +44,7 @@ import { clearTitles, inventoryTitles } from './titles'
 
 /** Revoke every selection issued only to the departing controller. */
 export function clearPeerCatalogs({ keepSavedChats = false } = {}) {
+  clearUploads()
   clearRecent()
   clearLaunch()
   clearTitles()
@@ -93,8 +96,9 @@ type Target = {
 }
 const targets = new Map<string, Target>()
 const answered = new Map<string, number>()
-function layoutIdentity(workspace: string, pane: LeafNode) {
-  return JSON.stringify([workspace, pane.id, pane.agentId, pane.accountId, pane.sessionId ?? pane.resumeSessionId])
+type Project = { id: string; cwd: string }
+function layoutIdentity(workspace: Project, pane: LeafNode) {
+  return JSON.stringify([workspace.id, pane.id, pane.cwd ?? workspace.cwd, pane.agentId, pane.accountId, pane.sessionId ?? pane.resumeSessionId])
 }
 
 // Invalidate even a switch away and back between two inventory polls.
@@ -106,14 +110,14 @@ useAppStore.subscribe((next, prev) => {
     for (const pane of collectLeaves(w.layout)) {
       removed.delete(pane.terminalId)
       const entry = targets.get(pane.terminalId)
-      if (entry && entry.layout === layoutIdentity(w.id, pane)) remaining.delete(pane.terminalId)
+      if (entry && entry.layout === layoutIdentity(w, pane)) remaining.delete(pane.terminalId)
     }
   }
   for (const tid of remaining) targets.delete(tid)
   for (const tid of removed) answered.delete(tid)
 })
 
-function target(workspace: string, pane: LeafNode) {
+function target(workspace: Project, pane: LeafNode) {
   const tid = pane.terminalId
   const state = useAgentStateStore.getState().byId[tid]
   // The screen includes unrelated status lines. A redraw can invalidate a
@@ -157,7 +161,7 @@ const media = createMediaIndex((tid) => {
     if (!pane) continue
     if (supported(pane.agentId) && getTerminalAgentId(tid) === pane.agentId &&
         getTerminalSpawnId(tid) && getTerminalStatus(tid).kind === 'running')
-      return target(w.id, pane).generation
+      return target(w, pane).generation
     break
   }
   return undefined
@@ -188,7 +192,7 @@ function inventory(): Workspace[] {
         saved: false,
         panes: collectLeaves(w.layout).map((p, i) => {
           const number = numbers.get(p.id) ?? null
-          const current = target(w.id, p)
+          const current = target(w, p)
           return {
             id: p.id,
             number,
@@ -196,6 +200,9 @@ function inventory(): Workspace[] {
             agent: p.agentId || 'terminal',
             status: status(p.terminalId),
             subagents: liveSubagents(p),
+            files: supported(p.agentId) && getTerminalAgentId(p.terminalId) === p.agentId &&
+              !!getTerminalSpawnId(p.terminalId) && getTerminalStatus(p.terminalId).kind === 'running'
+              ? true as const : undefined,
             history: !!(p.sessionId || p.resumeSessionId) && supported(p.agentId),
             ...current,
             media: getTerminalStatus(p.terminalId).kind === 'running' ? media.list(current.generation) : undefined,
@@ -258,7 +265,7 @@ async function createSession(q: Request, active: () => boolean): Promise<Respons
     if (!newWorkspace || paneId !== undefined || generation !== undefined) {
       if (typeof paneId !== 'string' || !paneId || (!newWorkspace && w.drawerLeafIds?.includes(paneId))) fail()
       const leaf = findLeaf(w.layout, paneId) ?? fail()
-      if (target(w.id, leaf).generation !== generation) fail()
+      if (target(w, leaf).generation !== generation) fail()
       if (!newWorkspace) return resolveLaunch(q.agent, q.account, { source: leaf, selections: w.accountSelections })
     }
     return resolveLaunch(q.agent, q.account)
@@ -288,17 +295,19 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   if (q.lastPane !== undefined && op !== 'pane.close') fail()
   if (q.before !== undefined && (op !== 'thread.get' || cursor || !validCursor(q.before))) fail()
   if (cursor && op !== 'thread.get' && op !== 'pane.read') fail()
+  if (q.attachments !== undefined && op !== 'prompt.send') fail()
+  if (op !== 'attachment.upload' && [q.name, q.size, q.data, q.handle].some(v => v !== undefined)) fail()
   if (op === 'media.read') {
     return media.read(q, () => {
       if (!active()) fail()
       const w = app().workspaces.find(row => row.id === workspaceId)
       const pane = w && findLeaf(w.layout, paneId ?? '')
-      if (!w || !pane || target(w.id, pane).generation !== generation ||
+      if (!w || !pane || target(w, pane).generation !== generation ||
           getTerminalStatus(pane.terminalId).kind !== 'running') fail()
       return pane.terminalId
     })
   }
-  if (q.mediaId !== undefined || q.offset !== undefined || q.version !== undefined) fail()
+  if (q.mediaId !== undefined || (q.offset !== undefined && op !== 'attachment.upload') || q.version !== undefined) fail()
   if (op === 'workspace.create' || op === 'pane.create' || op === 'session.create') {
     return createSession(q, active)
   }
@@ -409,7 +418,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
       if (!active()) return false
       const current = app().workspaces.find((row) => row.id === w.id)
       if (!current) return false
-      const panes = collectLeaves(current.layout).map((pane) => ({ id: pane.id, ...target(current.id, pane) }))
+      const panes = collectLeaves(current.layout).map((pane) => ({ id: pane.id, ...target(current, pane) }))
       return generation === workspaceGeneration({ id: current.id, name: current.name, panes })
     })
     return { id, note: app().workspaces.includes(w) ? 'Check desktop for confirmation' : undefined }
@@ -426,9 +435,9 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     if (op === 'pane.close' && q.lastPane !== (current.layout.type === 'leaf')) return
     const pane = findLeaf(current.layout, leaf.id)
     if (!pane || pane.terminalId !== tid) return
-    const issued = target(w.id, pane)
-    if (issued.generation !== generation) return
-    if (changing && (w.cwd !== current.cwd || w.name !== current.name ||
+    const issued = target(current, pane)
+    if (issued.generation !== generation || current.cwd !== w.cwd) return
+    if (changing && (w.name !== current.name ||
         !q.accountRevision || q.accountRevision !== issued.account?.revision || q.action !== issued.action)) return
     // Close consent stays pinned through desktop approval. Delivery checks
     // its own action at every step, including verified selection changes.
@@ -437,7 +446,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   }
   const stillCurrent = () => currentTarget() !== undefined
   const guard = () => currentTarget() ?? fail()
-  guard()
+  const issued = guard()
   if (op === 'thread.get') {
     if (!sid || !supported(agent)) fail()
     const result = await thread(agent, sid, leaf.accountId, guard)
@@ -450,7 +459,25 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     return { id, note: app().workspaces.includes(w) ? 'Check desktop for confirmation' : undefined }
   }
   if (!supported(agent) || getTerminalAgentId(tid) !== agent) fail()
+  const fileTarget = { terminalId: tid, spawnId: spawn, expectedCwd: leaf.cwd ?? w.cwd }
+  // Idle has no ordinary action. Its slash token already rotates on each
+  // idle interval and desktop input. Also pin the revision while working.
+  const scopeFor = (target: typeof issued) => JSON.stringify([
+    w.id, leaf.id, target.generation, target.action, target.slash, typing().inputRev[tid],
+  ])
+  const fileScope = scopeFor(issued)
+  if (op === 'file.search' || op === 'attachment.upload') {
+    if (!item.panes[index]?.files || issued.action !== q.action) fail()
+    if (op === 'attachment.upload') {
+      if (!['idle', 'working'].includes(status(tid))) fail()
+      return upload(q, fileScope)
+    }
+    if (typeof text !== 'string' || text.length > 128) fail()
+    const matches = await searchProject(fileTarget, text)
+    if (scopeFor(guard()) !== fileScope || getTerminalStatus(tid).kind !== 'running') fail()
+    return { id, matches }
+  }
   if (changing) return switchAccount(q, leaf, leaf.cwd ?? w.cwd, item.panes[index].account ?? fail(), guard, active)
   if (op === 'slash.send' && q.agent !== agent) fail()
-  return deliverInput(q, { tid, spawn, current: guard, consumeAnswer: since => answered.set(tid, since) })
+  return deliverInput(q, { tid, spawn, fileTarget, fileScope, current: guard, consumeAnswer: since => answered.set(tid, since) })
 }

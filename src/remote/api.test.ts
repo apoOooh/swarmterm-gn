@@ -1917,6 +1917,7 @@ test('media lists only opened, bounded pane items and never exposes gallery path
     { ...shot, label: 'marked' },
     { ...shot, path: 'C:/swarmterm-clipboard/10/a.png' },
     { ...shot, path: 'C:/swarmterm-marked/20/a.png' },
+    { ...shot, path: 'C:/swarmterm-phone-ABC123/attachment.png' },
     { ...shot, path: 'C:/private/a.svg' },
     { ...shot, version: '42:16777217' },
     ...Array.from({ length: 14 }, (_, i) => ({ ...shot, path: 'C:/private/frame' + i + '.png' })),
@@ -2273,3 +2274,132 @@ test.each([
   const suffix = text.includes(' ') ? '' : ' '
   expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~' + text + suffix + '\x1b[201~', '\r'])
 })
+
+test('phone files advertise only live agent panes', async () => {
+  expect((await currentPane()).files).toBe(true)
+  mock.alive = false
+  expect((await currentPane()).files).toBeUndefined()
+})
+
+const phone = vi.hoisted(() => ({ search: vi.fn(), save: vi.fn() }))
+vi.mock('@/tauri/remote-files', () => ({ searchProject: phone.search, saveAttachment: phone.save }))
+
+function uploadRequest() {
+  return { ...request, op: 'attachment.upload' as const, text: undefined,
+    name: 'picture.PNG', offset: 0, size: 1, data: 'YQ==' }
+}
+
+test('phone files search pins the spawn, project and consent through native lookup', async () => {
+  const q = { ...request, op: 'file.search' as const, text: 'main' }
+  const matches = [{ path: 'src/Main.ts', directory: false }]
+  phone.search.mockResolvedValueOnce(matches)
+  expect(await execute(q, () => true)).toEqual({ id: q.id, matches })
+  expect(phone.search).toHaveBeenCalledWith(
+    { terminalId: 'secret', spawnId: 'run1', expectedCwd: 'private path' }, 'main')
+  await expect(execute({ ...q, text: 'x'.repeat(129) }, () => true)).rejects.toThrow()
+  phone.search.mockImplementationOnce(() => { mock.generation = 'run2'; return matches })
+  await expect(execute(q, () => true)).rejects.toThrow()
+})
+
+test('phone files consume a complete upload once and send an attachment alone without disclosing paths', async () => {
+  clearPeerCatalogs()
+  const q = { ...uploadRequest(), size: 65537, data: btoa('a'.repeat(65536)) }
+  const response = await execute(q, () => true)
+  expect(response).toEqual({ id: q.id, handle: expect.stringMatching(/^[a-f0-9]{64}$/) })
+  const handle = response.handle!
+  const send = { ...request, text: '', attachments: [handle] }
+  await expect(execute(send, () => true)).rejects.toThrow()
+  await expect(execute({ ...q, offset: 1, handle }, () => true)).rejects.toThrow()
+  expect(await execute({ ...q, offset: 65536, data: 'Yg==', handle }, () => true)).toEqual(response)
+  phone.save.mockResolvedValueOnce('C:/private path/attachment.png')
+  expect(await execute(send, () => true)).toEqual({ id: q.id, note: 'Sent to pane' })
+  expect(phone.save).toHaveBeenCalledWith(expect.anything(), { extension: 'png', chunks: [q.data, 'Yg=='] })
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~"C:/private path/attachment.png"\x1b[201~', '\r'])
+  await expect(execute(send, () => true)).rejects.toThrow()
+  expect(mock.write).toHaveBeenCalledTimes(2)
+})
+
+test('phone files reject malformed uploads, invalid references, blocked sends and slash mixing', async () => {
+  clearPeerCatalogs()
+  const q = uploadRequest()
+  for (const patch of [{ name: '../x.png' }, { name: 'test.exe' }, { size: 8388609 }, { size: 0 }, { data: '!' },
+    { size: 2 }, { offset: 1 }, { generation: 'stale' }, { handle: 'fake' }]) {
+    await expect(execute({ ...q, ...patch }, () => true)).rejects.toThrow()
+  }
+  const handle = (await execute(q, () => true)).handle!
+  const send = { ...request, attachments: [handle] }
+  for (const attachments of [[], [handle, handle], [handle, 'invalid'], Array(5).fill(handle)]) {
+    await expect(execute({ ...send, attachments }, () => true)).rejects.toThrow()
+  }
+  await expect(execute({ ...send, text: ' /quit' }, () => true)).rejects.toThrow()
+  await expect(execute({ ...send, op: 'slash.send' }, () => true)).rejects.toThrow()
+  mock.question = 'Approve?'
+  const action = (await currentPane()).action
+  await expect(execute({ ...send, action }, () => true)).rejects.toThrow()
+  await expect(execute({ ...q, action }, () => true)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+})
+
+test('phone files revoke on reconnect, expiry, generation change or loss of consent during save', async () => {
+  clearPeerCatalogs()
+  const stage = async () => ({ ...request, attachments: [(await execute(uploadRequest(), () => true)).handle!] })
+  const revoked = await stage()
+  clearPeerCatalogs({ keepSavedChats: true })
+  await expect(execute(revoked, () => true)).rejects.toThrow()
+  const expired = await stage()
+  const time = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 300001)
+  try {
+    await expect(execute(expired, () => true)).rejects.toThrow()
+  } finally { time.mockRestore() }
+  const stale = await stage()
+  mock.generation = 'run2'
+  request.generation = await generation()
+  await expect(execute({ ...stale, generation: request.generation }, () => true)).rejects.toThrow()
+  let active = true
+  phone.save.mockImplementationOnce(() => { active = false; return 'C:/tmp/file.png' })
+  await expect(execute(await stage(), () => active)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+  clearPeerCatalogs()
+})
+
+test('phone files bound staging and reject handles after a workspace directory change', async () => {
+  clearPeerCatalogs()
+  const q = uploadRequest()
+  const { handle } = await execute(q, connected)
+  for (let n = 1; n < 8; n++) await execute(q, connected)
+  await expect(execute(q, connected)).rejects.toThrow()
+  mock.workspaces = [{ ...snapshot(), cwd: 'other project' }]
+  const current = await generation()
+  expect(current).not.toEqual(request.generation)
+  await expect(execute({ ...request, generation: current, attachments: [handle!] }, connected)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+  clearPeerCatalogs()
+})
+
+for (const change of ['new turn', 'desktop input']) {
+  test('phone files invalidate idle uploads and in-flight searches after ' + change, async () => {
+    clearPeerCatalogs()
+    const { handle } = await execute(uploadRequest(), connected)
+    const first = { ...uploadRequest(), size: 65537, data: btoa('a'.repeat(65536)) }
+    const partial = await execute(first, connected)
+    phone.search.mockImplementationOnce(async () => {
+      if (change === 'new turn') {
+        mock.state = 'working'
+        mock.since++
+        await currentPane()
+        mock.state = 'idle'
+        mock.since++
+      } else {
+        typing.getState().noteInput('secret', 'a')
+        typing.getState().clearTyping('secret')
+      }
+      return []
+    })
+    await expect(execute({ ...request, op: 'file.search' }, connected)).rejects.toThrow()
+    await expect(execute({ ...first, offset: 65536, data: 'Yg==', handle: partial.handle }, connected)).rejects.toThrow()
+    phone.save.mockResolvedValue('C:/tmp/file.png')
+    await expect(execute({ ...request, attachments: [handle!] }, connected)).rejects.toThrow()
+    expect(mock.write).not.toHaveBeenCalled()
+    clearPeerCatalogs()
+  })
+}

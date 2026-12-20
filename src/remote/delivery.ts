@@ -12,6 +12,8 @@ import { useAgentStateStore } from '@/store/agent-state-store'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 import { isTerminalAgentAlive, writeTerminalChecked } from '@/tauri/terminal'
 import { fail, MAX_PROMPT_LENGTH, type Pane, type Request, type Response } from './protocol'
+import type { FileTarget } from '@/tauri/remote-files'
+import { resolveAttachments } from './attachments'
 import { parseSlash } from './slash'
 import { stopDelivery } from './delivery-error'
 
@@ -25,15 +27,17 @@ type Step = { steps: number; pasted?: string }
 interface Destination {
   tid: string
   spawn: string
+  fileTarget: FileTarget
+  fileScope: string
   /** Re-check consent, workspace, physical pane and conversation. */
   current: () => Pick<Pane, 'action' | 'question' | 'input' | 'slash'>
   consumeAnswer: (sinceMs: number) => void
 }
 
-function promptBody(text?: string) {
+function promptBody(text?: string, attached = false) {
   if (typeof text !== 'string' || text.length > MAX_PROMPT_LENGTH) stopDelivery('invalid')
   const body = sanitizePromptText(text).replace(/\r?\n/g, '\r')
-  if (!body.trim() || body.trimStart().startsWith('/')) stopDelivery('invalid')
+  if ((!attached && !body.trim()) || body.trimStart().startsWith('/')) stopDelivery('invalid')
   return body
 }
 
@@ -44,7 +48,7 @@ function slashBody(q: Request, field: ReturnType<typeof getRemoteInput>) {
   return q.text
 }
 
-export async function deliverInput(q: Request, { tid, spawn, current, consumeAnswer }: Destination): Promise<Response> {
+export async function deliverInput(q: Request, { tid, spawn, fileTarget, fileScope, current, consumeAnswer }: Destination): Promise<Response> {
   const { id, op, text } = q
   const slash = op === 'slash.send'
   const paste = slash || op === 'prompt.send'
@@ -139,7 +143,13 @@ export async function deliverInput(q: Request, { tid, spawn, current, consumeAns
     if (op === 'agent.interrupt' && state === 'working') await send('\x03')
     else if (op === 'agent.answer' && state === 'blocked') await send('\r')
     else if (paste && (state === 'idle' || state === 'working' || state === 'blocked')) {
-      const body = slash ? slashBody(q, field) : promptBody(text)
+      const attached = q.attachments !== undefined
+      if (attached && (slash || state === 'blocked')) stopDelivery('stale')
+      let body = slash ? slashBody(q, field) : promptBody(text, attached)
+      if (attached) {
+        const paths = await resolveAttachments(q, fileTarget, fileScope, checkAction)
+        body = body.trim() ? body + ' ' + paths : paths
+      }
       if (state === 'blocked' && (!field || !canReadBack(field, body))) {
         await send()
         return { id, waitingForInput: true }

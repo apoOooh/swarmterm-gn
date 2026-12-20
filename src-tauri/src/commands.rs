@@ -2109,3 +2109,69 @@ pub async fn statusline_preview(
         columns.clamp(20, 400),
     ))
 }
+
+fn remote_project(
+    state: &AppState,
+    terminal_id: &str,
+    spawn_id: &str,
+) -> Result<std::path::PathBuf, String> {
+    state
+        .admin_policy
+        .check(crate::policy::Lock::RemoteControl)?;
+    state
+        .terminals
+        .lock()
+        .map_err(|e| e.to_string())?
+        .get(terminal_id)
+        .filter(|t| {
+            t.spawn_id == spawn_id && matches!(t.agent_id.as_deref(), Some("codex" | "claude-code"))
+        })
+        .map(|t| t.cwd.clone())
+        .ok_or_else(|| "Unavailable terminal".into())
+}
+
+fn checked_project(cwd: &std::path::Path, expected: &str) -> Result<std::path::PathBuf, String> {
+    use crate::files::path::canonical;
+    let _guard = crate::remote_catalog::guard(cwd).ok_or("Unavailable project")?;
+    let root = canonical(cwd)?;
+    if root != canonical(std::path::Path::new(expected))? || !root.is_dir() {
+        return Err("Project changed".into());
+    }
+    Ok(root)
+}
+
+#[tauri::command]
+pub async fn remote_file_search(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    terminal_id: String,
+    spawn_id: String,
+    expected_cwd: String,
+    query: String,
+) -> Result<Vec<crate::remote_files::FileMatch>, String> {
+    files_main_only(&window)?;
+    let cwd = remote_project(&state, &terminal_id, &spawn_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::remote_files::search(&checked_project(&cwd, &expected_cwd)?, &query)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn remote_attachment(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    terminal_id: String,
+    spawn_id: String,
+    expected_cwd: String,
+    file: crate::remote_files::Attachment,
+) -> Result<String, String> {
+    files_main_only(&window)?;
+    let cwd = remote_project(&state, &terminal_id, &spawn_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::remote_files::save(&checked_project(&cwd, &expected_cwd)?, file)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
