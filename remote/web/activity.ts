@@ -19,6 +19,21 @@ type Row =
   | { kind: 'subagent'; key: string; event: Subagent }
   | ToolRun
 
+export function anonymousResult(entry: Item) {
+  return entry.action === 'result' && !entry.label
+}
+
+// Watches can replace a whole page with new objects for the same events.
+// Counts and preview names derive from the ordered items, so comparing those
+// items lets React skip the icon tree without hiding a same-key edit.
+export function sameRun(a: ToolRun, b: ToolRun) {
+  return a.key === b.key && a.open === b.open && a.items.length === b.items.length &&
+    a.items.every((entry, index) => {
+      const other = b.items[index]
+      return entry.key === other.key && entry.action === other.action && entry.label === other.label
+    })
+}
+
 // Older desktops sent only these exact markers. Never interpret a tool's
 // text as Markdown or infer subagent activity from a name like "Agent".
 function item({ key, text, activity }: Message): Item {
@@ -40,12 +55,9 @@ function activityRows(messages: Message[], choices: Map<string, boolean>) {
     if (m.role !== 'tool') {
       rows.push({ kind: 'message', message: m })
     } else if (m.activity?.kind === 'subagent') {
-      const event = m.activity
-      // Some providers repeat the same named completion in a wait notice.
-      // Anonymous updates or new requests may refer to independent workers.
-      if (event.action === 'update' && event.name && last?.kind === 'subagent' &&
-        last.event.action === 'update' && last.event.name === event.name && last.event.state === event.state) continue
-      rows.push({ kind: 'subagent', key: m.key, event })
+      // Different workers can share a description or a short task name.
+      // History already deduplicates messages by their actual keys.
+      rows.push({ kind: 'subagent', key: m.key, event: m.activity })
     } else {
       const run: ToolRun = last?.kind === 'tools' ? last : {
         kind: 'tools', key: m.key, open: false, items: [], calls: 0, errors: 0, results: 0, names: new Set(),

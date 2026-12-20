@@ -2,7 +2,7 @@ import { Component, createRef, useEffect, useMemo, useReducer, useRef, useState,
 import type { Response } from '../../src/remote/protocol'
 import { history, initialHistory } from './history'
 import { Messages } from './messages'
-import { timeline, toggleRun } from './activity'
+import { anonymousResult, timeline, toggleRun } from './activity'
 import type { ToggleTools } from './activity-rows'
 
 type RowLocation = { key: string; item: boolean }
@@ -71,7 +71,11 @@ function anchor(el: HTMLElement): Anchor | null {
     if (node instanceof HTMLDetailsElement && node.open) {
       const list = node.querySelector('ol')
       if (list && list.getBoundingClientRect().top <= top) {
-        node = list.children[firstVisible(list.children, top)] ?? node
+        const entry = list.children[firstVisible(list.children, top)]
+        // The viewport can start in the padding below the final item.
+        // In that case the next message is the first readable content.
+        if (!entry) continue
+        node = entry
       }
     }
     return { node, top: node.getBoundingClientRect().top - top }
@@ -157,7 +161,14 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
     // A gap read can merge two groups; closed groups have no item DOM.
     for (const section of this.props.history.rows) {
       for (const run of section.rows) {
-        if (run.kind === 'tools' && run.items.some((i) => i.key === key)) return row(run.key)
+        if (run.kind !== 'tools') continue
+        const entry = run.items.find((i) => i.key === key)
+        if (!entry) continue
+        const group = row(run.key)
+        // A joined run keeps just one count for anonymous results. The
+        // surviving count may have a different key from the pinned one.
+        if (item && anonymousResult(entry)) return group?.querySelector('[data-receipts]') ?? group
+        return group
       }
     }
   }

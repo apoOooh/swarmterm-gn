@@ -3,7 +3,7 @@ import {
   ArrowDownLeft, ArrowUpRight, ChevronDown, CircleCheck, CircleStop, Clock3,
   GitFork, Play, TriangleAlert, Wrench,
 } from 'lucide-react'
-import { MAX_PREVIEW_NAMES, type Subagent, type ToolRun } from './activity'
+import { anonymousResult, MAX_PREVIEW_NAMES, sameRun, type Subagent, type ToolRun } from './activity'
 import './activity.css'
 
 const states = {
@@ -68,16 +68,17 @@ export const ToolGroup = memo(function ToolGroup({ run, toggle }: {
       {open && <ToolList items={run.items} />}
     </details>
   )
-})
+}, (previous, next) => previous.toggle === next.toggle && sameRun(previous.run, next.run))
 
 function ToolList({ items }: { items: ToolRun['items'] }) {
   // The wire has no call IDs. Summarize anonymous receipts once, without
   // implying which call succeeded. Errors always keep their place in the list.
-  const receipts = items.filter((item) => item.action === 'result' && !item.label)
+  const receipts = items.filter(anonymousResult)
   return (
     <ol role="list">
-      {items.map(({ key, action, label }) => {
-        if (action === 'result' && !label) return null
+      {items.map((item) => {
+        if (anonymousResult(item)) return null
+        const { key, action, label } = item
         const Icon = action === 'error' ? TriangleAlert : action === 'result' ? ArrowDownLeft : ArrowUpRight
         return (
           <li key={key} data-tool={key} data-action={action}>
@@ -93,7 +94,7 @@ function ToolList({ items }: { items: ToolRun['items'] }) {
         )
       })}
       {receipts.length > 0 && (
-        <li data-action="result" data-tool={receipts[0].key}>
+        <li data-action="result" data-tool={receipts[0].key} data-receipts="">
           <ArrowDownLeft aria-hidden="true" size={15} />{count(receipts.length, 'result')} returned
         </li>
       )}

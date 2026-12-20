@@ -14,6 +14,16 @@ const settle = (page) => page.evaluate(() => new Promise((resolve) =>
 const top = (locator) => locator.evaluate((el) =>
   el.getBoundingClientRect().top - el.closest('.thread').getBoundingClientRect().top)
 const groups = (page) => page.locator('.thread > details[data-message]')
+const following = { role: 'assistant', key: 'after', text: 'Further context. '.repeat(180) }
+
+async function pin(page, locator, below = false) {
+  await locator.evaluate((el, below) => {
+    const thread = el.closest('.thread')
+    const rect = el.getBoundingClientRect()
+    thread.scrollTop += (below ? rect.bottom + 2 : rect.top + 8) - thread.getBoundingClientRect().top
+  }, below)
+  await settle(page)
+}
 
 async function open(f, messages, older) {
   f.content = (_, data) => ({ ...data, page: content(messages, older) })
@@ -67,11 +77,11 @@ export function registerActivity(mobile) {
       call('four', 'Shell'), { key: 'm', role: 'assistant', text: '**Ready**' }, call('five', 'Test'),
     ])
     const events = page.locator('.thread > .subagent-event[data-message]')
-    assert.equal(await events.count(), 7)
+    assert.equal(await events.count(), 8)
     assert.deepEqual(await events.locator('bdi').allTextContents(),
-      ['map_reader', 'map_reader', 'Inspect keyboard behavior', long, 'Code review', 'map_reader'])
+      ['map_reader', 'map_reader', 'Inspect keyboard behavior', long, 'Code review', 'map_reader', 'map_reader'])
     assert.deepEqual(await events.locator('.subagent-meta > span + span').allTextContents(),
-      ['Requested', 'Started', 'Waiting for background work', 'Requested', 'Failed', 'Stopped', 'Completed'])
+      ['Requested', 'Started', 'Waiting for background work', 'Requested', 'Failed', 'Stopped', 'Completed', 'Completed'])
     assert.match(await events.nth(3).innerText(), /follow-up/)
     assert.equal(await page.getByText('Fallback text').count(), 0)
     assert.equal(await groups(page).count(), 5)
@@ -191,11 +201,7 @@ export function registerActivity(mobile) {
     // The first visible item has the same message key as the disclosure.
     // After prepending it will sit in the middle of the expanded list.
     const anchor = page.locator('[data-tool="11"]')
-    await anchor.evaluate((el) => {
-      const thread = el.closest('.thread')
-      thread.scrollTop += el.getBoundingClientRect().top - thread.getBoundingClientRect().top + 8
-    })
-    await settle(page)
+    await pin(page, anchor)
     const y = await top(anchor)
     assert.ok(Math.abs(y + 8) < 2)
     await push(f, tools(43, 16))
@@ -216,6 +222,48 @@ export function registerActivity(mobile) {
 
   mobile('activity keeps the tail open when a history gap closes', (f) => closeGap(f, false))
   mobile('activity merges two open runs and keeps the focused summary usable', (f) => closeGap(f, true))
+
+  mobile('activity preserves both same-name failures and the pinned second event on prepend', async (f) => {
+    const { page } = f
+    const request = Promise.withResolvers()
+    f.respond = (q) => { request.resolve(q) }
+    await open(f, [agent('second', 'Review', 'failed'), following], 'older')
+    const second = page.locator('.thread > [data-message="second"]')
+    await pin(page, second)
+    const read = await request.promise
+    const y = await top(second)
+    assert.ok(Math.abs(y + 8) < 2)
+    await f.push({ id: read.id, page: content([...tools(1, 5), agent('first', 'Review', 'failed')]) })
+    await page.locator('.thread > [data-message="first"]').waitFor()
+    assert.equal(await page.locator('.subagent-event[data-state="failed"]').count(), 2)
+    assert.ok(Math.abs(await top(second) - y) < 2)
+  })
+
+  for (const below of [false, true]) {
+    const edge = below ? 'bottom padding' : 'anonymous result count'
+    mobile('activity pins the reader at the ' + edge + ' when delayed history joins open runs', async (f) => {
+      const { page } = f
+      await open(f, [...tools(1, 12), result('left')])
+      await groups(page).locator('summary').tap()
+      await page.locator('[data-tool="left"]').waitFor()
+      const request = Promise.withResolvers()
+      f.respond = (q) => { request.resolve(q) }
+      await push(f, [...tools(36, 12), result('right'), following], 'gap')
+      const read = await request.promise
+      await page.getByRole('button', { name: 'Load missing messages' }).waitFor()
+      const tail = groups(page).last()
+      await tail.locator('summary').tap()
+      await pin(page, tail.locator('[data-tool="right"]'), below)
+      const after = page.locator('.thread > [data-message="after"]')
+      const y = await top(after)
+      const bottom = await tail.evaluate((el) =>
+        el.getBoundingClientRect().bottom - el.closest('.thread').getBoundingClientRect().top)
+      assert.ok(below ? bottom > 0 && bottom < 7 : bottom > 20 && bottom < 35)
+      await f.push({ id: read.id, page: content([result('left'), ...tools(13, 23)]) })
+      await groups(page).getByText('2 results returned').waitFor()
+      assert.ok(Math.abs(await top(after) - y) < 2)
+    })
+  }
 
   async function closeGap(f, bothOpen) {
     const { page } = f
