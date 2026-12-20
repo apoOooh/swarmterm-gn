@@ -67,11 +67,17 @@ function titleTarget(pane: Pane, workspaceCwd: string): TitleTarget {
 
 // OSC belongs to a desktop conversation, independent of the connected peer
 // or an explicit name hiding it. A spinner change is still the same title.
-const live = new Map<string, { target: TitleTarget; title: string }>()
+const live = new Map<string, { target: TitleTarget; title: string | null }>()
 function bindTitle(id: string, raw: string, target: TitleTarget) {
   const prior = live.get(id)
   // A carried frame still has the previous provider's rendering and cwd.
   const frame = oscTitle(raw, prior?.target ?? target)
+  // Even a project-only alert has an owner. Otherwise, after a folder
+  // switch its next blink could pass the new folder's name filter.
+  if (frame === null && !prior) {
+    live.set(id, { target, title: null })
+    return
+  }
   const title = frame === null ? prior?.title : frame
   if (!title) return
   if (prior?.title === title) {

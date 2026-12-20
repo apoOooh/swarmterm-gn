@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
+import { useAppStore, type Workspace } from '@/store/app-store'
 import { useTerminalTitleStore } from '@/store/terminal-title-store'
 import { clearTitles, inferredTitle, inventoryTitles } from './titles'
 
@@ -68,6 +69,34 @@ test('Codex input alerts with no useful remainder fall back to verified metadata
   expect(osc('[ . ] Action Required')).toBe('Action Required')
   expect(osc('[ ! ] Action Required | C:\\Private\\Design')).toBe('Action Required')
   expect(read).toHaveBeenCalledOnce()
+})
+
+test.each(['before', 'after'])('Codex input alerts bind project-only frames when cwd changes %s the first poll', async when => {
+  const original = useAppStore.getState().workspaces
+  const workspace = (cwd: string): Workspace => ({
+    id: 'one', name: 'Test', cwd, focusedLeafId: 'pane',
+    broadcastActive: false, broadcastLeafIds: [], worktreeMode: false,
+    layout: { ...codex, type: 'leaf', id: 'pane', terminalId: 'alert-pane', cwd },
+  })
+  const next = { ...codex, cwd: 'C:/Other' }
+  const alert = '[ ! ] Action Required | Design'
+  read.mockResolvedValue(['New topic'])
+  try {
+    useAppStore.setState({ workspaces: [workspace(codex.cwd)] })
+    useTerminalTitleStore.getState().setTitle('alert-pane', alert)
+    if (when === 'after') {
+      expect(osc(alert)).toBe('codex · 3')
+      await Promise.resolve()
+    }
+    useAppStore.setState({ workspaces: [workspace(next.cwd)] })
+    expect(osc(alert, next)).toBe('codex · 3')
+    await Promise.resolve()
+    expect(osc('● [ . ] Action Required | Design', next)).toBe('New topic')
+    expect(osc(alert, next)).toBe('New topic')
+    expect(osc('Review changes', next)).toBe('Review changes')
+  } finally {
+    useAppStore.setState({ workspaces: original })
+  }
 })
 
 test.each([
