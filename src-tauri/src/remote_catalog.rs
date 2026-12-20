@@ -418,6 +418,7 @@ mod tests {
             older: Some("cursor".into()),
             messages: vec![crate::remote::pages::Message {
                 key: "key".into(),
+                activity: None,
                 content: thread::ThreadMessage {
                     role: thread::Role::User,
                     text: "Hello".into(),
