@@ -27,7 +27,7 @@ function matches(workspace: Workspace, command?: Command) {
         (!p?.account || p.account.revision !== command.accountRevision || p.name !== pane?.name)) return false
     return !!p && !!pane && p.agent === pane.agent && p.generation === pane.generation &&
       p.action === pane.action && p.number === pane.number &&
-      p.status === pane.status && p.history === pane.history && p.question === pane.question
+      p.status === pane.status && p.history === pane.history && p.question === pane.question && p.input === pane.input
   }
 }
 
@@ -44,7 +44,7 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
 
   function act(command: Command, trigger: HTMLButtonElement, accountName?: string) {
     const { op, workspaceId, paneId } = command
-    if (op === 'prompt.send' || op === 'workspace.rename') return perform(command)
+    if (op === 'workspace.rename') return perform(command)
     const workspace = rows.find((w) => w.id === workspaceId)
     if (!workspace) return
     const request = { trigger, stillValid: matches(workspace, command), accept: () => perform(command) }

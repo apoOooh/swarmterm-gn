@@ -69,6 +69,41 @@ export function registerAccounts(mobile) {
       generation: 'g1', workspaceId: 'w', paneId: 'p' })
   })
 
+  mobile('pane accounts recover waiting input and a draft after a confirmed switch', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 320, height: 680 })
+    const pane = await open(f)
+    Object.assign(pane, { status: 'blocked', action: 'pick', input: 'wait', question: 'Approve changes?' })
+    await f.push(f.snapshot)
+    await page.getByText('Approve changes?').waitFor()
+    const field = page.getByLabel('Message codex')
+    const confirmed = Promise.withResolvers()
+    f.respond = q => {
+      if (q.op === 'account.switch') confirmed.resolve(q)
+      return q.op === 'prompt.send' ? { waitingForInput: true } : {}
+    }
+    await field.fill('Wait for chat')
+    await button(page, 'Send').click()
+    await page.getByRole('region', { name: 'Waiting messages' }).getByText('Wait for chat').waitFor()
+    await field.fill('Unsent draft')
+    await field.press('Escape')
+    if (process.env.REMOTE_ACCOUNT_SCREEN)
+      await page.screenshot({ path: process.env.REMOTE_ACCOUNT_SCREEN + '-waiting.png' })
+    await page.locator('.pane-account').click()
+    await page.getByRole('dialog').getByText('Personal').click()
+    await button(page, 'Switch account').click()
+    assert.equal((await confirmed.promise).action, 'pick')
+    Object.assign(pane, { status: 'idle', generation: 'new', action: undefined, input: undefined, question: undefined })
+    Object.assign(pane.account, { current: 'b', revision: 'new' })
+    await f.push(f.snapshot)
+    await page.locator('.pane-account').getByText('Personal').waitFor()
+    await page.getByText('Not sent · Previous message').waitFor()
+    assert.deepEqual(await page.locator('.previous textarea').evaluateAll(rows => rows.map(row => row.value)),
+      ['Wait for chat', 'Unsent draft'])
+    assert.equal(await field.inputValue(), '')
+    assert.equal(f.requests.filter(q => q.op === 'prompt.send').length, 1)
+  })
+
   mobile('pane accounts explain Claude holds and guard cancellation', async f => {
     const { page } = f
     const pane = await open(f, 'claude-code')

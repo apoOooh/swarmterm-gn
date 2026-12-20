@@ -2,6 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDown, MessagesSquare, Square, SquareTerminal, X } from 'lucide-react'
 import { MAX_PROMPT_LENGTH, supported, type Pane, type PaneCommand } from '../../src/remote/protocol'
 import { agentName } from './agent'
+import { acceptsMessages } from './drafts'
+import type { useComposer } from './use-composer'
+import { InputContext } from './input-context'
 import { MediaButton } from './media'
 import { Thread, type useHistory } from './thread'
 
@@ -14,15 +17,13 @@ type ChatProps = {
   history: ReturnType<typeof useHistory>
   output: string
   contentError: string
-  draft: string
-  sending: boolean
-  edit: (text: string) => void
+  composer: ReturnType<typeof useComposer>['composer']
   busy: boolean
   act: (command: PaneCommand, trigger: HTMLButtonElement) => void
 }
 
 export function Chat({
-  accounts, pane: p, saved, readLive, setMode, history, output, contentError, draft, sending, edit, busy, act,
+  accounts, pane: p, saved, readLive, setMode, history, output, contentError, composer, busy, act,
 }: ChatProps) {
   return (
     <>
@@ -69,16 +70,19 @@ export function Chat({
           <pre className="output">{output || 'Waiting for output…'}</pre>
         ) : null}
       </Thread>
-      {!saved && supported(p.agent) && (
-        <Composer pane={p} draft={draft} sending={sending} busy={busy} edit={edit} act={act} />
-      )}
+      {!saved && supported(p.agent) && (acceptsMessages(p) ? (
+        <>
+          <InputContext pane={p} busy={busy} act={act} waiting={composer.waiting} cancel={composer.cancel} />
+          <Composer pane={p} composer={composer} busy={busy} act={act} />
+        </>
+      ) : <footer><p>Check the live pane on your computer.</p></footer>)}
     </>
   )
 }
 
-type ComposerProps = Pick<ChatProps, 'pane' | 'draft' | 'sending' | 'busy' | 'edit' | 'act'>
+type ComposerProps = Pick<ChatProps, 'pane' | 'composer' | 'busy' | 'act'>
 
-function Composer({ pane, draft, sending, busy, edit, act }: ComposerProps) {
+function Composer({ pane, composer: { draft, sending, edit, send }, busy, act }: ComposerProps) {
   const footer = useRef<HTMLElement>(null)
   const pointerDown = useRef(false)
   const [expanded, expand] = useState(false)
@@ -113,26 +117,8 @@ function Composer({ pane, draft, sending, busy, edit, act }: ComposerProps) {
     if (pending.current && !sending) expand(!!draft)
     pending.current = sending
   }, [sending, draft])
-  const { agent, status, question } = pane
-  if (status === 'blocked' && question) {
-    return (
-      <footer className="question">
-        <pre>{question}</pre>
-        <button
-          disabled={busy || !pane.action}
-          aria-haspopup="dialog"
-          onClick={(e) => act({ op: 'agent.answer', text: question }, e.currentTarget)}
-        >
-          Confirm highlighted answer
-        </button>
-      </footer>
-    )
-  }
-  if (question || (status !== 'idle' && status !== 'working')) {
-    return <footer><p>Check the live pane on your computer.</p></footer>
-  }
-
-  // Keep the text field mounted (including focus, selection and IME) as the agent starts or finishes work.
+  // Keep the same editor, selection and IME through every live input state.
+  const { agent, status } = pane
   const working = status === 'working'
   return (
     <footer
@@ -174,6 +160,7 @@ function Composer({ pane, draft, sending, busy, edit, act }: ComposerProps) {
           }}
           maxLength={MAX_PROMPT_LENGTH}
           aria-label={'Message ' + agent}
+          aria-describedby={status === 'blocked' ? 'input-mode' : undefined}
           placeholder={(working ? 'Steer ' : 'Message ') + agentName(agent)}
         />
       </div>
@@ -190,7 +177,7 @@ function Composer({ pane, draft, sending, busy, edit, act }: ComposerProps) {
       <button
         className="primary"
         disabled={busy || !draft.trim()}
-        onClick={(e) => act({ op: 'prompt.send', text: draft }, e.currentTarget)}
+        onClick={send}
       >
         Send
       </button>

@@ -1,4 +1,4 @@
-import { Terminal, type ILink, type ILinkHandler, type ITheme } from '@xterm/xterm'
+import { Terminal, type IBufferCell, type IBufferLine, type ILink, type ILinkHandler, type ITheme } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { WebglAddon } from '@xterm/addon-webgl'
@@ -75,7 +75,8 @@ import {
 } from '@/lib/terminal-input-client'
 import { AgentStateDetector, type DetectorDeps } from '@/lib/agent-state/detector'
 import { promptBoxDraftText, promptBoxHasDraft, type DraftRow } from '@/lib/prompt-draft'
-import { choiceFreeTextActive, choiceFreeTextFilled, remoteChoiceScreen, type ChoiceQuestion } from '@/lib/choice-freetext'
+import { choiceFreeTextActive, choiceFreeTextFilled, type ChoiceQuestion } from '@/lib/choice-freetext'
+import { remoteInput, type RemoteInput } from '@/lib/remote-input'
 import { nextChoice } from '@/lib/choice-hook'
 import { manifestForAgent } from '@/lib/agent-state/manifests'
 import { acceptsAgentHooks } from '@/lib/agent-state/hook-signal'
@@ -1593,14 +1594,7 @@ export function paneHasPromptDraft(id: string): boolean {
   for (let y = start; y < end; y++) {
     const line = buffer.getLine(y)
     if (!line) continue
-    let text = ''
-    for (let x = 0; x < line.length; x++) {
-      line.getCell(x, cell)
-      const ch = cell.getChars()
-      if (cell.getWidth() === 0) continue
-      text += ch === '' || cell.isDim() ? ' ' : ch
-    }
-    lines.push(text.trimEnd())
+    lines.push(draftRow(line, cell).text)
   }
   return promptBoxHasDraft(lines.join('\n'))
 }
@@ -1633,6 +1627,19 @@ function choiceScreenRows(entry: Entry | undefined): string[] | undefined {
   return rows
 }
 
+function draftRow(line: IBufferLine, cell: IBufferCell): DraftRow {
+  let text = ''
+  let dim = false
+  for (let x = 0; x < line.length; x++) {
+    line.getCell(x, cell)
+    const ch = cell.getChars()
+    if (cell.getWidth() === 0) continue
+    if (cell.isDim() && ch !== '' && ch !== ' ') dim = true
+    text += ch === '' || cell.isDim() ? ' ' : ch
+  }
+  return { text: text.trimEnd(), dim }
+}
+
 /**
  * SWA-88: the draft in a Claude pane's input box as exact text, or
  * `undefined` when it cannot be read back unambiguously
@@ -1650,16 +1657,7 @@ export function paneDraftText(id: string): string | undefined {
   for (let y = start; y < end; y++) {
     const line = buffer.getLine(y)
     if (!line) continue
-    let text = ''
-    let dim = false
-    for (let x = 0; x < line.length; x++) {
-      line.getCell(x, cell)
-      const ch = cell.getChars()
-      if (cell.getWidth() === 0) continue
-      if (cell.isDim() && ch !== '' && ch !== ' ') dim = true
-      text += ch === '' || cell.isDim() ? ' ' : ch
-    }
-    rows.push({ text: text.trimEnd(), dim })
+    rows.push(draftRow(line, cell))
   }
   return promptBoxDraftText(rows, entry.term.cols)
 }
@@ -2131,9 +2129,18 @@ useAppearanceStore.subscribe((state, previous) => {
   void document.fonts.ready.then(() => refitAttachedTerminals())
 })
 
-// Permit Enter only on an unambiguous hook-confirmed single-select question.
-export function remoteQuestion(id: string): string | undefined {
+// A scrolled viewport must never make an old, empty composer look live.
+export function getRemoteInput(id: string, pasted?: string): RemoteInput | undefined {
   const entry = entries.get(id)
-  if (!entry?.choice) return
-  return remoteChoiceScreen(choiceScreenRows(entry) ?? [], entry.choice)
+  if (!entry?.opened || !entry.config.agentId) return
+  const buffer = entry.term.buffer.active
+  const rows = Array.from({ length: entry.term.rows }, (_, i) =>
+    buffer.getLine(buffer.baseY + i)?.translateToString(true) ?? '')
+  return remoteInput(entry.config.agentId, {
+    rows, cols: entry.term.cols, cursor: buffer.cursorY, choice: entry.choice,
+    plain: i => {
+      const line = buffer.getLine(buffer.baseY + i)
+      return line ? draftRow(line, buffer.getNullCell()).text : ''
+    }
+  }, pasted)
 }
