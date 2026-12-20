@@ -111,7 +111,7 @@ vi.mock('@/tauri/remote', () => ({
   remoteRecentSessions: mock.listRecent,
   remoteRecentThread: mock.readRecent,
 }))
-vi.mock('@/tauri/sessions', () => ({ readAgentThread: mock.read, inspectSavedWorkspace: mock.inspect }))
+vi.mock('@/tauri/sessions', () => ({ inspectSavedWorkspace: mock.inspect }))
 import { useTerminalTypingStore as typing } from '@/store/terminal-typing-store'
 vi.mock('@/lib/terminal-registry', () => ({
   resetTerminalInputSegment: mock.reset,
@@ -649,11 +649,68 @@ test('live output is bounded and stale generations cannot read or close the next
   expect(mock.closePane).not.toHaveBeenCalled()
 })
 
+const older = 'a'.repeat(64)
+const page = {
+  found: true, truncated: false, older,
+  messages: [{ role: 'user', text: 'hello', key: 'b'.repeat(64) }],
+}
+
+function historyProfile(id = mock.account) {
+  const profile = { id, name: 'Work', agentId: 'codex' as const, configDir: 'private-dir' }
+  useAgentAccountsStore.setState({ accounts: [profile], error: null })
+  return profile
+}
+
+for (const kind of ['live', 'saved']) {
+  test.each(['removal', 'replacement', 'removal and restoration', 'replacement and restoration'])(
+    kind + ' history drops a profile %s during IPC before publishing a watch version', async (change) => {
+      const profile = historyProfile(kind === 'live' ? mock.account : 'private saved')
+      mock.session = 'first'
+      const q = kind === 'live' ? { ...request, generation: await generation() } : savedPane
+      mock.read.mockImplementationOnce(async () => {
+        const accounts = change.startsWith('removal') ? [] : [{ ...profile, configDir: 'other-dir' }]
+        useAgentAccountsStore.setState({ accounts })
+        if (change.endsWith('restoration')) useAgentAccountsStore.setState({ accounts: [profile] })
+        return ['unpublished', page]
+      })
+      const cursor = { version: 'prior' }
+      await expect(execute({ ...q, op: 'thread.get' }, connected, cursor)).rejects.toThrow()
+      expect(mock.read).toHaveBeenCalledOnce()
+      expect(cursor.version).toBeUndefined()
+    },
+  )
+}
+
+test('history checks named profiles before IPC but permits unrelated edits and the default profile', async () => {
+  mock.session = 'first'
+  const requestHistory = async () => execute({
+    ...request, generation: await generation(), op: 'thread.get', before: older,
+  }, connected)
+  await expect(requestHistory()).rejects.toThrow()
+  expect(mock.read).not.toHaveBeenCalled()
+  const profile = historyProfile()
+  mock.read.mockImplementationOnce(async () => {
+    useAgentAccountsStore.setState({ accounts: [{ ...profile, name: 'Renamed' }, { ...profile, id: 'another' }] })
+    return ['current', page]
+  })
+  expect((await requestHistory()).page).toEqual(page)
+  const w = snapshot()
+  if (w.layout.type !== 'leaf') throw Error()
+  delete w.layout.accountId
+  mock.read.mockImplementationOnce(async () => {
+    useAgentAccountsStore.setState({ accounts: [] })
+    return ['default', page]
+  })
+  expect((await requestHistory()).page).toEqual(page)
+})
+
 test('saved history and resume select the same account and session without exposing local fields', async () => {
-  mock.read.mockResolvedValueOnce({ found: true, truncated: false, messages: [{ role: 'user', text: 'hello' }] })
-  const result = await execute({ ...savedPane, op: 'thread.get' }, connected)
-  expect(mock.read).toHaveBeenCalledWith('codex', 'second', 'private saved')
-  expect(result.page?.messages[0].text).toBe('hello')
+  historyProfile('private saved')
+  mock.read.mockResolvedValueOnce(['private version', page])
+  const before = 'c'.repeat(64)
+  const result = await execute({ ...savedPane, op: 'thread.get', before }, connected)
+  expect(mock.read).toHaveBeenCalledWith('codex', 'second', 'private saved', undefined, before)
+  expect(result.page).toEqual(page)
   expect(JSON.stringify(result)).not.toContain('private')
   await execute({ ...savedPane, op: 'session.resume' }, connected)
   expect(mock.create).toHaveBeenCalledWith({
@@ -663,6 +720,7 @@ test('saved history and resume select the same account and session without expos
 })
 
 test.each(['forgotten', 'replaced', 'restored', 'disconnected'])('drops a saved transcript if %s during IPC', async (change) => {
+  historyProfile('private saved')
   const saved = useSavedWorkspacesStore.getState()
   const original = saved.entries
   let active = true
@@ -672,8 +730,7 @@ test.each(['forgotten', 'replaced', 'restored', 'disconnected'])('drops a saved 
     if (change === 'replaced') saved.entries = [{ ...original[0] }]
     if (change === 'restored') mock.workspaces = [{ ...snapshot(), savedId: savedPane.workspaceId }]
     if (change === 'disconnected') active = false
-    const transcript = { found: true, truncated: false, messages: [{ role: 'user', text: 'old transcript' }] }
-    return cursor ? ['unpublished', transcript] : transcript
+    return ['unpublished', page]
   })
   try {
     await expect(execute({ ...savedPane, op: 'thread.get' }, () => active, cursor)).rejects.toThrow()
@@ -744,6 +801,7 @@ test('restore checks every saved session before opening and again after inspecti
   expect(check()).toBe(false)
 })
 test('watch read failure returns a safe pane error and resets the cursor for recovery', async () => {
+  historyProfile()
   mock.session = 'first'
   request.generation = await generation()
   mock.read.mockRejectedValueOnce(Error('private path'))
@@ -758,19 +816,69 @@ test('watch read failure returns a safe pane error and resets the cursor for rec
 })
 
 test('a live watch uses the desktop cursor and omits unchanged history', async () => {
+  historyProfile()
   const cursor: { version?: string } = {}
   const q = { ...request, op: 'thread.get' as const }
   await expect(execute(q, connected, cursor)).rejects.toThrow()
   expect(mock.read).not.toHaveBeenCalled()
   mock.session = 'first'
   q.generation = await generation()
-  mock.read.mockResolvedValueOnce(['private cursor', { found: true, truncated: false, messages: [] }])
+  mock.read.mockResolvedValueOnce(['private cursor', page])
     .mockResolvedValueOnce(['private cursor', null])
+    .mockResolvedValueOnce(['', null])
+    .mockRejectedValueOnce(Error('still locked'))
+    .mockResolvedValueOnce(['private new', page])
   const initial = await execute(q, connected, cursor)
-  expect(initial.page?.found).toBe(true)
+  expect(initial.page).toEqual(page)
   expect(JSON.stringify(initial)).not.toContain('private')
-  expect(await execute(q, connected, cursor)).toEqual({ id: request.id, generation: q.generation })
-  expect(mock.read).toHaveBeenLastCalledWith('codex', 'first', 'private', 'private cursor')
+  const silent = { id: request.id, generation: q.generation }
+  expect(await execute(q, connected, cursor)).toEqual(silent)
+  expect(mock.read).toHaveBeenLastCalledWith('codex', 'first', 'private', 'private cursor', undefined)
+  expect(await execute(q, connected, cursor)).toEqual(silent)
+  expect(cursor.version).toBeUndefined()
+  const unavailable = await execute(q, connected, cursor)
+  expect(unavailable).toMatchObject({ target: 'one/pane', error: expect.any(String) })
+  expect(mock.read).toHaveBeenLastCalledWith('codex', 'first', 'private', undefined, undefined)
+  expect(cursor.version).toBeUndefined()
+  expect((await execute(q, connected, cursor)).page).toEqual(page)
+  expect(mock.read).toHaveBeenLastCalledWith('codex', 'first', 'private', undefined, undefined)
+  expect(cursor.version).toBe('private new')
+})
+
+test('native pages retain their keys, sparse continuations and explicit read errors', async () => {
+  historyProfile()
+  mock.session = 'first'
+  const q = { ...request, op: 'thread.get' as const, generation: await generation() }
+  const sparse = { ...page, messages: [], truncated: true, older: 'd'.repeat(64) }
+  mock.read.mockResolvedValueOnce(['hidden', page]).mockResolvedValueOnce(['hidden', sparse])
+    .mockRejectedValueOnce(Error('private path'))
+  expect((await execute(q, connected)).page).toEqual(page)
+  expect(mock.read).toHaveBeenLastCalledWith('codex', 'first', 'private', undefined, undefined)
+  const earlier = await execute({ ...q, before: older }, connected)
+  expect(earlier).toEqual({ id: request.id, generation: q.generation, page: sparse })
+  expect(mock.read).toHaveBeenLastCalledWith('codex', 'first', 'private', undefined, older)
+  const error = await execute({ ...q, before: sparse.older }, connected)
+  expect(error.target).toBe('one/pane')
+  expect(error.error).toBeTruthy()
+  expect(JSON.stringify(error)).not.toContain('private')
+})
+
+test('native pages reject malformed or misplaced continuations before IPC or side effects', async () => {
+  historyProfile()
+  mock.session = 'first'
+  const q = { ...request, op: 'thread.get' as const, generation: await generation() }
+  for (const before of ['', 'a'.repeat(63), older + '0', older.toUpperCase(), older + '\n', 'x'.repeat(64), [older], null])
+    await expect(execute({ ...q, before: before as string }, connected)).rejects.toThrow()
+  await expect(execute({ ...q, before: older }, connected, {})).rejects.toThrow()
+  for (const op of ['pane.read', 'workspace.list', 'prompt.send'] as const)
+    await expect(execute({ ...q, op, before: older }, connected)).rejects.toThrow()
+  await expect(execute({ ...list, before: older }, connected)).rejects.toThrow()
+  await expect(execute({ ...savedPane, op: 'session.resume', before: older }, connected)).rejects.toThrow()
+  expect(mock.read).not.toHaveBeenCalled()
+  expect(mock.screen).not.toHaveBeenCalled()
+  expect(mock.listRecent).not.toHaveBeenCalled()
+  expect(mock.create).not.toHaveBeenCalled()
+  expect(mock.write).not.toHaveBeenCalled()
 })
 
 test.each(['session', 'account', 'agent'] as const)('rejects stale %s on the same spawn', async (field) => {
@@ -785,13 +893,16 @@ test.each(['session', 'account', 'agent'] as const)('rejects stale %s on the sam
   expect(mock.write).toHaveBeenLastCalledWith('secret', 'run1', '\r')
 })
 test('drops transcript read across a same-spawn account change', async () => {
+  historyProfile()
   mock.session = 'first'
   const q = { ...request, op: 'thread.get' as const, generation: await generation() }
   mock.read.mockImplementationOnce(async () => {
     mock.account = 'second'
     return ['version', { found: true, truncated: false, messages: [] }]
   })
-  await expect(execute(q, () => true, {})).rejects.toThrow()
+  const cursor = { version: 'prior' }
+  await expect(execute(q, connected, cursor)).rejects.toThrow()
+  expect(cursor.version).toBeUndefined()
 })
 test('answer requires the original blocked interval and unchanged selection after liveness check', async () => {
   mock.question = 'Option A'
@@ -961,12 +1072,59 @@ test('preview and resume revalidate the exact desktop profile, consuming the han
   expect((await execute(q, () => true)).page?.found).toBe(true)
   await execute({ ...q, op: 'session.resume' }, () => true)
   expect(mock.readRecent).toHaveBeenCalledTimes(2)
-  expect(mock.readRecent).toHaveBeenCalledWith('private path', 'codex', 'hidden-id', 'private')
+  expect(mock.readRecent).toHaveBeenCalledWith('private path', 'codex', 'hidden-id', 'private', undefined)
   expect(mock.create).toHaveBeenCalledWith({
     cwd: 'private path', background: true, terminalCount: 0, agentIds: [],
     resumePanes: [{ cwd: 'private path', sessionId: 'hidden-id', agentId: 'codex', accountId: 'private' }],
   })
   await expect(execute(q, () => true)).rejects.toThrow()
+})
+test.each(['disconnect', 'membership', 'profile change', 'folder', 'opened', 'new scan', 'inactive'])(
+  'an expired preview drops a continuation on %s during IPC', async (change) => {
+    mock.account = 'private-id'
+    const q = await listOne()
+    mock.readRecent.mockResolvedValueOnce(page)
+    expect((await execute(q, connected)).page).toEqual(page)
+    clock += 300000
+    let active = true
+    mock.readRecent.mockImplementationOnce(async () => {
+      const state = useAppStore.getState()
+      if (change === 'disconnect') clearPeerCatalogs()
+      if (change === 'membership') mock.account = 'another'
+      if (change === 'profile change') {
+        const { accounts } = useAgentAccountsStore.getState()
+        useAgentAccountsStore.setState({ accounts: [{ ...accounts[0], configDir: 'different' }] })
+        useAgentAccountsStore.setState({ accounts })
+      }
+      if (change === 'folder') mock.workspaces = [{ ...snapshot(), cwd: 'another' }]
+      if (change === 'opened') mock.session = recent.sessionId
+      if (change === 'new scan') await execute(list, connected)
+      if (change === 'inactive') active = false
+      for (const listener of mock.listeners) listener(useAppStore.getState(), state)
+      mock.account = 'private-id'
+      mock.session = ''
+      mock.workspaces = undefined
+      return { ...page, older: 'c'.repeat(64) }
+    })
+    const earlier = { ...q, before: older }
+    await expect(execute(earlier, () => active)).rejects.toThrow()
+    await expect(execute(earlier, connected)).rejects.toThrow()
+    expect(mock.readRecent).toHaveBeenLastCalledWith('private path', 'codex', 'hidden-id', 'private-id', older)
+    expect(mock.readRecent).toHaveBeenCalledTimes(2)
+  },
+)
+
+test('recent names apply the same private label checks as live and saved conversations', async () => {
+  const titles = ['◑  Billing   changes', 'C:/OTHER/repo', '/home/another', 'Fix PRIVATE', '01A29081', 'Queued']
+  mock.listRecent.mockResolvedValue(titles.map((title, i) => ({
+    title, sessionId: '01a29081-7c1d-4e0a-9b2f-1a2b3c4d5e6' + i, updatedAtMs: titles.length - i,
+  })))
+  clock += 300000
+  vi.spyOn(Date, 'now').mockImplementation(() => clock)
+  const result = await execute(list, connected)
+  expect(result.recent?.map(r => r.name)).toEqual([
+    'Billing changes', 'codex', 'codex', 'codex', 'codex', 'codex',
+  ])
 })
 test.each(['disconnect', 'membership', 'opened', 'missing', 'expired'])('rejects stale recent resume: %s', async (reason) => {
   const q = await listOne()
@@ -987,6 +1145,9 @@ test.each(['disconnect', 'membership', 'opened', 'missing', 'expired'])('rejects
 })
 test('watch, wrong workspace and forged IDs cannot request a recent transcript', async () => {
   const q = await listOne()
+  await expect(execute({ ...q, before: 'invalid' }, connected)).rejects.toThrow()
+  await expect(execute({ ...q, op: 'session.resume', before: older }, connected)).rejects.toThrow()
+  await expect(execute({ ...q, op: 'session.list', before: older }, connected)).rejects.toThrow()
   await expect(execute(q, () => true, {})).rejects.toThrow()
   await expect(execute({ ...q, workspaceId: 'saved' }, () => true)).rejects.toThrow()
   await expect(execute({ ...q, recentId: 'hidden-id' }, () => true)).rejects.toThrow()

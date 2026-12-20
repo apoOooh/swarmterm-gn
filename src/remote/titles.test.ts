@@ -87,6 +87,26 @@ test('conversation titles never reuse old results across a disconnect or account
   expect(row()).toBe('claude-code · 3')
 })
 
+test('conversation titles drop pending results after a profile is removed and restored', async () => {
+  const prior = useAgentAccountsStore.getState().accounts
+  const account = { id: target.accountId, agentId: 'claude-code' as const, name: 'Test', configDir: 'fixture' }
+  try {
+    useAgentAccountsStore.setState({ accounts: [account] })
+    let release!: (names: string[]) => void
+    read.mockImplementationOnce(() => new Promise(resolve => { release = resolve })).mockResolvedValue(['New title'])
+    row()
+    useAgentAccountsStore.setState({ accounts: [] })
+    useAgentAccountsStore.setState({ accounts: [account] })
+    release(['Expired title'])
+    await Promise.resolve()
+    expect(row()).toBe('claude-code · 3')
+    await Promise.resolve()
+    expect(row()).toBe('New title')
+  } finally {
+    useAgentAccountsStore.setState({ accounts: prior })
+  }
+})
+
 test('conversation titles reject a previous session OSC while allowing a fresh title or an explicit name', async () => {
   read.mockResolvedValue(['From disk'])
   expect(row({ ...target, sessionId: '' }, '✳ First conversation')).toBe('First conversation')

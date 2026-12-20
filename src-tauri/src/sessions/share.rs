@@ -73,7 +73,11 @@ fn remote_root_in(
     shared: Option<&Path>,
 ) -> Option<PathBuf> {
     // Never even probe a projects link below an untrusted parent.
-    let _parents = crate::remote_catalog::guard(root.parent()?)?;
+    let Some(_parents) = crate::remote_catalog::guard_existing(root.parent()?)? else {
+        // No profile directory yet. Never probe its children. The readers
+        // re-guard the entire path if the store appears after this check.
+        return Some(root);
+    };
     if !fs::symlink_metadata(&root).is_ok_and(|m| m.is_symlink()) {
         return Some(root);
     }
@@ -536,6 +540,37 @@ pub fn repair(accounts: &[crate::accounts::AgentAccount]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_store_guards_the_selected_claude_root_even_after_creation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("fresh");
+        let projects = base.join("projects");
+        let profile = crate::accounts::AgentAccount {
+            id: "fixture".into(),
+            agent_id: "claude-code".into(),
+            config_dir: base.to_str().unwrap().into(),
+            name: "Fixture".into(),
+        };
+        let resolve = || {
+            crate::remote::TranscriptStore::select("claude-code", Some("fixture"), || {
+                Ok(vec![profile.clone()])
+            })
+            .unwrap()
+            .root()
+        };
+        // A new profile may have neither directory yet.
+        assert_eq!(resolve().as_ref(), Some(&projects));
+        fs::create_dir(&base).unwrap();
+        assert_eq!(resolve().as_ref(), Some(&projects));
+        let foreign = tmp.path().join("other");
+        fs::create_dir(&foreign).unwrap();
+        make_link(&projects, &foreign).unwrap();
+        assert_eq!(resolve(), None);
+        remove_link(&projects).unwrap();
+        fs::create_dir(&projects).unwrap();
+        assert_eq!(resolve(), Some(projects));
+    }
 
     #[test]
     fn remote_titles_allow_only_enrolled_exact_shared_projects() {

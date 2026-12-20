@@ -8,7 +8,7 @@ export default defineConfig({
     include: ['src/remote/**/*.test.ts'],
     coverage: {
       provider: 'v8',
-      include: ['src/remote/**/*.ts', 'src/tauri/remote.ts', 'remote/web/drafts.ts'],
+      include: ['src/remote/**/*.ts', 'src/tauri/remote.ts', 'src/tauri/remote-titles.ts', 'remote/web/drafts.ts'],
       exclude: ['**/*.test.ts'],
       reporter: ['text', 'html', 'json-summary'],
       reportsDirectory: 'test-results/remote-coverage',

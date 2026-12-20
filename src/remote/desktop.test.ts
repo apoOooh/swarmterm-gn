@@ -1,4 +1,5 @@
-import { remoteRecentSessions, remoteRecentThread } from '@/tauri/remote'
+import { remoteRecentSessions, remoteRecentThread, remoteThreadUpdate } from '@/tauri/remote'
+import { remoteSessionTitles } from '@/tauri/remote-titles'
 import { test, vi, expect, describe, beforeEach, afterEach } from 'vitest'
 import { channel, importSecret, random } from './channel'
 import type { Request } from './protocol'
@@ -7,10 +8,14 @@ const native = vi.hoisted(() => ({
   calls: [] as string[],
   before: vi.fn<(_value?: string) => Promise<void>>(),
   catalog: vi.fn(),
+  update: vi.fn(),
+  titles: vi.fn(),
 }))
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (_command: string, args?: { save: string }) => {
     if (_command === 'remote_catalog') return native.catalog(args)
+    if (_command === 'remote_thread_update') return native.update(args)
+    if (_command === 'remote_session_titles') return native.titles(args)
     const snapshot = native.save
     await native.before(args?.save)
     if (!args) return snapshot
@@ -198,15 +203,18 @@ test('stale watch receives inventory only, fresh live output carries its generat
     ws.message('data', await link.seal({ id: 'hello' }))
     const watch = { op: 'watch', workspaceId: 'w', paneId: 'p', text: 'live' }
     ws.message('data', await link.seal({ ...watch, id: 'invalid', account: 'handle' }))
-    await vi.waitFor(() => expect(ws.frames.length).toBe(3))
+    ws.message('data', await link.seal({ ...watch, id: 'older', before: 'a'.repeat(64) }))
+    ws.message('data', await link.seal({ ...watch, id: 'recent', recentId: 'handle' }))
+    await vi.waitFor(() => expect(ws.frames.length).toBe(5))
     expect(native.calls).toEqual([])
     ws.message('data', await link.seal({ ...watch, id: 'old', generation: 'old' }))
-    await vi.waitFor(() => expect(ws.frames.length).toBeGreaterThanOrEqual(5))
+    await vi.waitFor(() => expect(ws.frames.length).toBeGreaterThanOrEqual(7))
     ws.message('data', await link.seal({ ...watch, id: 'new', generation: 'new' }))
-    await vi.waitFor(() => expect(ws.frames.length).toBeGreaterThanOrEqual(8))
+    await vi.waitFor(() => expect(ws.frames.length).toBeGreaterThanOrEqual(10))
     const events = []
     for (const frame of ws.frames.slice(1)) events.push(await link.open(frame))
-    expect(events).toContainEqual({ id: 'invalid', error: expect.any(String) })
+    for (const id of ['invalid', 'older', 'recent'])
+      expect(events).toContainEqual({ id, error: expect.any(String) })
     expect(native.calls.filter((op) => op === 'pane.read')).toHaveLength(1)
     expect(events).toContainEqual(expect.objectContaining({ target: 'w/p', generation: 'new', output: 'live' }))
   } finally {
@@ -405,12 +413,26 @@ test('catalog wrappers request one profile and use untagged list and preview res
   const accountId = 'test'
   const sessionId = '018f3b2a-7c1d-4e0a-9b2f-1a2b3c4d5e6f'
   const row = { sessionId, title: 'Hello', updatedAtMs: 42 }
-  const preview = { found: true, truncated: false, messages: [{ role: 'user', text: 'Hello' }] }
+  const before = 'a'.repeat(64)
+  const preview = { found: true, truncated: false, older: 'b'.repeat(64),
+    messages: [{ role: 'user', text: 'Hello', key: 'c'.repeat(64) }] }
   native.catalog.mockResolvedValueOnce([row]).mockResolvedValueOnce(preview)
   expect(await remoteRecentSessions(folder, agentId, accountId)).toEqual([row])
   expect(native.catalog).toHaveBeenLastCalledWith({ folder, agentId, accountId })
-  expect(await remoteRecentThread(folder, agentId, sessionId, accountId)).toEqual(preview)
-  expect(native.catalog).toHaveBeenLastCalledWith({ folder, agentId, sessionId, accountId })
+  expect(await remoteRecentThread(folder, agentId, sessionId, accountId, before)).toEqual(preview)
+  expect(native.catalog).toHaveBeenLastCalledWith({ folder, agentId, sessionId, accountId, before })
+  native.update.mockResolvedValueOnce(['version', preview]).mockResolvedValueOnce(['version', null])
+  expect(await remoteThreadUpdate(agentId, sessionId, accountId, undefined, before)).toEqual(['version', preview])
+  expect(native.update).toHaveBeenLastCalledWith({ agentId, sessionId, accountId, before })
+  expect(await remoteThreadUpdate(agentId, sessionId, accountId, 'version')).toEqual(['version', null])
+  expect(native.update).toHaveBeenLastCalledWith({ agentId, sessionId, accountId, previous: 'version' })
+  const targets = [
+    { agentId, accountId, sessionId, cwd: folder },
+    { agentId: 'claude-code', sessionId, cwd: 'other' },
+  ]
+  native.titles.mockResolvedValueOnce(['Renamed', null])
+  expect(await remoteSessionTitles(targets)).toEqual(['Renamed', null])
+  expect(native.titles).toHaveBeenCalledWith({ targets })
 })
 
 describe('desktop sign-in link', () => {

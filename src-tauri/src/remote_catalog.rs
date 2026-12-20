@@ -2,6 +2,7 @@
 //! the phone. The renderer resolves its connection-local handles before IPC.
 use crate::{
     remote::pages::{Page, Pager, Request, MAX_TIMESTAMP},
+    remote_titles::{codex_index, first_prompt, observe_claude_title, ClaudeTitles},
     sessions::{self, thread},
 };
 use serde::Serialize;
@@ -70,6 +71,12 @@ pub async fn query(
 // On Windows hold every ancestor open without delete sharing, so a checked
 // directory cannot be replaced by a junction while traversing its children.
 pub(crate) fn open_plain(path: &Path, directory: bool) -> Option<File> {
+    try_open_plain(path, directory).ok().flatten()
+}
+
+// Most readers can omit unavailable files. A live watch must distinguish
+// absence from a sharing violation without weakening any link checks.
+pub(crate) fn try_open_plain(path: &Path, directory: bool) -> std::io::Result<Option<File>> {
     let mut options = File::options();
     options.read(true);
     #[cfg(windows)]
@@ -83,24 +90,28 @@ pub(crate) fn open_plain(path: &Path, directory: bool) -> Option<File> {
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
     }
-    if fs::symlink_metadata(path).ok()?.is_symlink() {
-        return None;
+    let before = match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        result => result?,
+    };
+    if before.is_symlink() {
+        return Ok(None);
     }
-    let file = options.open(path).ok()?;
-    let meta = file.metadata().ok()?;
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         if meta.file_attributes() & 0x400 != 0 {
-            return None;
+            return Ok(None);
         }
     }
-    (if directory {
+    let plain = if directory {
         meta.is_dir()
     } else {
         meta.is_file()
-    })
-    .then_some(file)
+    };
+    Ok(plain.then_some(file))
 }
 
 pub(crate) fn guard(path: &Path) -> Option<Vec<File>> {
@@ -109,7 +120,7 @@ pub(crate) fn guard(path: &Path) -> Option<Vec<File>> {
 
 // A missing directory is normal before the first session. Check each
 // ancestor before probing its child so a junction cannot redirect the probe.
-fn guard_existing(path: &Path) -> Option<Option<Vec<File>>> {
+pub(crate) fn guard_existing(path: &Path) -> Option<Option<Vec<File>>> {
     use std::path::Component;
     if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
         return None;
@@ -217,6 +228,9 @@ fn scan(
         })
         .collect();
     candidates.sort_unstable_by(|a, b| b.cmp(a));
+    // The index is display metadata only. It cannot admit a rollout, bypass
+    // transcript verification or change which file a continuation reads.
+    let mut names = (codex && wanted.is_none()).then(|| codex_index(root));
     let mut budget = 2 * FILE_LIMIT;
     let mut rows = Vec::new();
     for (updated_at_ms, session_id, path) in candidates.into_iter().take(64) {
@@ -231,6 +245,10 @@ fn scan(
             if wanted.is_some() {
                 return Some(Response::Preview(thread));
             }
+            let title = names
+                .as_mut()
+                .and_then(|index| index.remove(&session_id))
+                .unwrap_or(title);
             rows.push(Recent {
                 session_id,
                 title,
@@ -313,6 +331,7 @@ fn verify(
     let mut line = String::new();
     let mut alias = None;
     let mut title = None;
+    let mut renamed = ClaudeTitles::default();
     let mut offset = 0;
     for index in 0..100_000 {
         line.clear();
@@ -333,7 +352,8 @@ fn verify(
             {
                 return None;
             }
-            return Some((title?, result));
+            // Still require a valid prompt even if the file has a title.
+            return Some((renamed.resolve().unwrap_or(title?), result));
         }
         if size as u64 > LINE_LIMIT {
             return None;
@@ -371,11 +391,13 @@ fn verify(
                     || v["isSidechain"] == true))
         {
             return None;
+        } else if request.is_none() {
+            observe_claude_title(&v, id, &mut renamed);
         }
         if title.is_none() {
             title = thread::messages(&v, codex, usize::MAX)
                 .filter(|(_, m)| m.role == thread::Role::User)
-                .find_map(|(_, m)| sessions::clean_title(&m.text));
+                .find_map(|(_, m)| first_prompt(&m.text));
         }
         if let Some(preview) = &mut preview {
             let record = line.trim_end_matches(['\r', '\n']).as_bytes();
@@ -399,6 +421,131 @@ mod tests {
 
     fn found(root: &Path, folder: &str, codex: bool) -> bool {
         matches!(scan(root, folder, codex, Some(ID), Request::default()), Some(Response::Preview(t)) if t.found)
+    }
+
+    fn listed_titles(root: &Path, folder: &str, codex: bool) -> Vec<String> {
+        let Some(Response::List(rows)) = scan(root, folder, codex, None, Request::default()) else {
+            panic!("expected a catalog")
+        };
+        rows.into_iter().map(|row| row.title).collect()
+    }
+
+    #[test]
+    fn remote_catalog_names_skip_synthetic_prompts_until_the_first_question() {
+        for codex in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().join("store");
+            let folder = tmp.path().to_str().unwrap();
+            let (path, mut data) = if codex {
+                let path = root
+                    .join("2026/12/18")
+                    .join(format!("rollout-first-{ID}.jsonl"));
+                let meta =
+                    json!({"type":"session_meta","payload":{"id":ID,"cwd":folder,"source":"cli"}});
+                (path, format!("{meta}\n"))
+            } else {
+                let path = root
+                    .join(sessions::claude::encode_project_dir(folder))
+                    .join(format!("{ID}.jsonl"));
+                (path, String::new())
+            };
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            for text in [
+                "# AGENTS.md instructions for the repository",
+                "# Context from my IDE setup: editor contents",
+                "[Request interrupted by user]",
+                "Review navigation",
+            ] {
+                let prompt = if codex {
+                    json!({"type":"response_item","payload":{"type":"message","role":"user",
+                        "content":[{"type":"input_text","text":text}]}})
+                } else {
+                    json!({"type":"user","sessionId":ID,"cwd":folder,"message":{"content":text}})
+                };
+                data.push_str(&format!("{prompt}\n"));
+                fs::write(&path, &data).unwrap();
+                let titles = listed_titles(&root, folder, codex);
+                if text == "Review navigation" {
+                    assert_eq!(titles, [text]);
+                    assert!(found(&root, folder, codex));
+                } else {
+                    assert!(titles.is_empty(), "unexpected title {titles:?}");
+                    assert!(!found(&root, folder, codex));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn remote_catalog_names_codex_uses_only_the_verified_rollouts_own_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().to_str().unwrap();
+        let root = tmp.path().join("first/sessions");
+        let other = tmp.path().join("second/sessions");
+        let meta = json!({"type":"session_meta","payload":{"id":ID,"cwd":folder,"source":"cli"}});
+        let prompt = json!({"type":"response_item","payload":{"type":"message","role":"user",
+            "content":[{"type":"input_text","text":"Hello"}]}});
+        let body = format!("{meta}\n{prompt}");
+        let relative = format!("2026/12/18/rollout-first-{ID}.jsonl");
+        let path = root.join(&relative);
+        for profile in [&root, &other] {
+            let file = profile.join(&relative);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, &body).unwrap();
+        }
+        let row = |name| json!({"id":ID, "thread_name":name});
+        fs::write(
+            root.parent().unwrap().join("session_index.jsonl"),
+            format!("{}\n{}", row("Previous"), row("Updated")),
+        )
+        .unwrap();
+        assert_eq!(listed_titles(&root, folder, true), ["Updated"]);
+        assert_eq!(listed_titles(&other, folder, true), ["Hello"]);
+        let conflict = json!({"type":"turn_context","payload":{"cwd":other}});
+        for bad in [
+            meta.to_string(),
+            format!("{body}\n{conflict}"),
+            body.replace(ID, "other"),
+        ] {
+            fs::write(&path, bad).unwrap();
+            assert!(listed_titles(&root, folder, true).is_empty());
+        }
+        fs::write(&path, &body).unwrap();
+        fs::copy(
+            &path,
+            path.with_file_name(format!("rollout-copy-{ID}.jsonl")),
+        )
+        .unwrap();
+        assert!(listed_titles(&root, folder, true).is_empty());
+    }
+
+    #[test]
+    fn remote_catalog_names_claude_requires_a_fully_verified_main_conversation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let folder = root.to_str().unwrap();
+        let dir = root.join(sessions::claude::encode_project_dir(folder));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join(format!("{ID}.jsonl"));
+        let ai = json!({"type":"ai-title","aiTitle":"Automatic","sessionId":ID});
+        let manual = json!({"type":"custom-title","customTitle":"Selected","sessionId":ID});
+        let nested =
+            json!({"type":"custom-title","customTitle":"Nested","sessionId":ID,"isSidechain":true});
+        let prompt = claude(folder);
+        fs::write(&path, format!("{prompt}\n{ai}")).unwrap();
+        assert_eq!(listed_titles(root, folder, false), ["Automatic"]);
+        let renamed = format!("{prompt}\n{manual}\n{ai}\n{nested}");
+        fs::write(&path, &renamed).unwrap();
+        assert_eq!(listed_titles(root, folder, false), ["Selected"]);
+        for bad in [
+            manual.to_string(),
+            format!("{renamed}\n{}", claude("another folder")),
+            format!("{renamed}\n{}", manual.to_string().replace(ID, "wrong")),
+        ] {
+            fs::write(&path, bad).unwrap();
+            assert!(listed_titles(root, folder, false).is_empty());
+            assert!(!found(root, folder, false));
+        }
     }
 
     #[test]
