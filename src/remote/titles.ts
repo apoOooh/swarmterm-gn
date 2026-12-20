@@ -18,7 +18,10 @@ function titleText(raw: string | null | undefined) {
 /** Shared by live, saved and recent rows. Treat OSC text and CLI metadata
  * as untrusted. Never turn a shell cwd, a spinner or an ID into a chat name. */
 export function inferredTitle(raw: string | null | undefined, t: TitleTarget): string | undefined {
-  const title = titleText(raw)
+  return displayTitle(titleText(raw), t)
+}
+
+function displayTitle(title: string | undefined, t: TitleTarget): string | undefined {
   if (!title || GENERIC.test(title) || title.startsWith('<')) return
   const text = title.normalize('NFKC').toLowerCase()
   if (/[\p{Cc}\p{Cf}\p{Cs}\\]|(?:^|[\s("'=~])\/|[a-z]:\/|\S+@\S+|[a-f0-9]{8}-[a-f0-9]{4}-/u.test(text)) return
@@ -28,6 +31,22 @@ export function inferredTitle(raw: string | null | undefined, t: TitleTarget): s
   const folder = cwd?.split(/[\\/]/).pop()?.toLowerCase()
   if (folder && text.replace(/^(?:codex|claude(?: code)?)\s*[-–·:|]\s*/i, '') === folder) return
   return Array.from(title).slice(0, 160).join('')
+}
+
+// Codex replaces its activity item with a blinking input alert and joins
+// any remaining title fields with " | ". Null means a transient frame with
+// no useful title. An actual OSC clear (undefined) still drops the binding.
+function oscTitle(raw: string | undefined, target: TitleTarget) {
+  const text = titleText(raw)
+  if (!text || target.agentId !== 'codex') return text
+  if (text === 'Action Required') return null
+  const alert = /^\[ [!.] \] Action Required(?: \|(?: (.+))?)?$/.exec(text)
+  if (!alert) return text
+  const rest = alert[1]
+  // Title fields are configurable. Keep the original text, including
+  // embedded pipes, unless all that remains is e.g. "project | codex".
+  if (!rest?.split(' | ').some(part => inferredTitle(part, target))) return null
+  return inferredTitle(rest, target) ?? null
 }
 
 type Entry = { target: TitleTarget; checked: number; title?: string }
@@ -50,18 +69,20 @@ function titleTarget(pane: Pane, workspaceCwd: string): TitleTarget {
 // or an explicit name hiding it. A spinner change is still the same title.
 const live = new Map<string, { target: TitleTarget; title: string }>()
 function bindTitle(id: string, raw: string, target: TitleTarget) {
-  const title = titleText(raw)
-  if (!title) return false
   const prior = live.get(id)
+  // A carried frame still has the previous provider's rendering and cwd.
+  const frame = oscTitle(raw, prior?.target ?? target)
+  const title = frame === null ? prior?.title : frame
+  if (!title) return
   if (prior?.title === title) {
     const old = prior.target
     // The OSC can precede the initial session hook.
     if (old.accountId !== target.accountId || old.agentId !== target.agentId || old.cwd !== target.cwd ||
-      (old.sessionId && old.sessionId !== target.sessionId)) return false
-    if (old.sessionId === target.sessionId) return true
+      (old.sessionId && old.sessionId !== target.sessionId)) return
+    if (old.sessionId === target.sessionId) return title
   }
   live.set(id, { target, title })
-  return true
+  return title
 }
 
 // Bind any as-yet-unseen title to the pre-transition layout. This also covers
@@ -81,7 +102,9 @@ useAppStore.subscribe((next, prev) => {
 
 useTerminalTitleStore.subscribe((next, prev) => {
   for (const [id, bound] of live) {
-    if (next.titles[id] !== prev.titles[id] && titleText(next.titles[id]) !== bound.title) live.delete(id)
+    if (next.titles[id] === prev.titles[id]) continue
+    const title = oscTitle(next.titles[id], bound.target)
+    if (title !== null && title !== bound.title) live.delete(id)
   }
 })
 
@@ -120,8 +143,8 @@ export function inventoryTitles() {
     if (name?.trim()) return resolvePaneTitle(agentId ?? 'terminal', undefined, name)
     if (!supported(agentId)) return fallback
     const target = titleTarget(pane, workspaceCwd)
-    if (terminal?.raw && bindTitle(terminal.id, terminal.raw, target)) {
-      const title = inferredTitle(terminal.raw, target)
+    if (terminal?.raw) {
+      const title = displayTitle(bindTitle(terminal.id, terminal.raw, target), target)
       if (title) return resolvePaneTitle(agentId, title)
     }
     if (!target.cwd || !isValidSessionId(agentId, target.sessionId)) return fallback
