@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { ChevronDown, ChevronUp } from 'lucide-react'
 import { paneRequest, paneTarget, type Request, type Response, type Workspace } from '../../src/remote/protocol'
 import { Client, pairing, pendingPair, storageAdvice, type Device } from './client'
 import { MediaScope, useMediaSeen } from './media'
@@ -34,6 +35,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const rows = inventory?.workspaces ?? []
   const [recent, browse] = useState<Workspace | 'expired'>()
   const [target, pick] = useState<string>()
+  const [controlsOpen, setControlsOpen] = useState(false)
   const [live, setLive] = useState(false)
   const seen = useMediaSeen()
   const directoryView = useDirectoryView()
@@ -212,6 +214,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     if (value === target && (live === output || !p?.history)) return
     const generation = findPane(rows, value).p?.generation
     if (value !== target) {
+      setControlsOpen(false)
       dispatch({ type: 'navigate', destination: value && draftIdentity(value, generation) })
     }
     browse(undefined)
@@ -297,12 +300,23 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       }}
     />
   )
-  const showRail = desktop && ready && p && target
+  const inChat = ready && w && p && target
+  const showRail = desktop && inChat
   return (
     <section className={'remote-connection' + (showRail ? ' split-view' : '')}>
       {confirmation.dialog}
       {showRail && directory}
       <div className="chat-panel">
+        {inChat && (
+          <button
+            className="session-toggle"
+            aria-expanded={controlsOpen}
+            aria-label={controlsOpen ? 'Hide session controls' : 'Show session controls'}
+            onClick={() => setControlsOpen(open => !open)}
+          >
+            {controlsOpen ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
+          </button>
+        )}
         <SessionHeader
           pc={pc}
           connection={connectionError ? 'Offline' : ready ? 'Online' : 'Connecting'}

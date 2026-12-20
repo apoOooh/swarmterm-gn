@@ -126,6 +126,7 @@ export function registerActivity(mobile) {
     await f.push(snapshot)
     await page.locator('.workspace-directory').getByText('2 subagents').waitFor()
     await open(f, [agent('a', 'Reader', 'started')])
+    await page.getByRole('button', { name: 'Show session controls' }).click()
     const header = page.locator('header')
     await header.getByText('2 subagents').waitFor()
     for (const [width, height] of [[320, 640], [844, 390], [1152, 850]]) {

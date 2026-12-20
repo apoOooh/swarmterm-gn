@@ -58,6 +58,7 @@ export function registerSlash(mobile) {
   mobile('slash Live output uses only Claude commands and disarms changed consent', async f => {
     const { page } = f
     const field = await open(f)
+    await button(page, 'Show session controls').click()
     await button(page, 'Live output').tap()
     await field.fill('/')
     assert.deepEqual(await page.locator('.slash-options code').allTextContents(),

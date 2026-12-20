@@ -19,6 +19,8 @@ async function open(f, agent = 'codex') {
   await f.push(snapshot)
   await f.page.getByText('Remote access', { exact: true }).click()
   await f.page.getByText('All tests passed.').waitFor()
+  assert.ok(await f.page.locator('.pane-account').isHidden())
+  await button(f.page, 'Show session controls').click()
   await f.page.locator('.pane-account').waitFor()
   return pane
 }

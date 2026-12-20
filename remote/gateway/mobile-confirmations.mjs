@@ -10,6 +10,7 @@ const focused = (control) => control.evaluate((el) => document.activeElement ===
 async function working(f) {
   const { page } = f
   await page.getByText('Remote access', { exact: true }).click()
+  await button(page, 'Show session controls').click()
   await page.getByText('All tests passed.').waitFor()
   const pane = f.snapshot.workspaces[0].panes[1]
   Object.assign(pane, { status: 'working', action: 'first' })
@@ -242,6 +243,7 @@ export function registerConfirmations(mobile) {
   mobile('saved session confirmation opens only the selected conversation after approval', async (f) => {
     const { page } = f
     await page.getByText('Remote access', { exact: true }).click()
+    await button(page, 'Show session controls').click()
     await page.getByText('All tests passed.').waitFor()
     const resume = button(page, 'Resume')
     const dialog = confirmation(page, 'Resume session?')
@@ -282,6 +284,7 @@ export function registerConfirmations(mobile) {
     await button(dialog, 'Cancel').tap()
     await page.getByText('Remote access', { exact: true }).tap()
     assert.equal(await field.inputValue(), 'Return to me')
+    await button(page, 'Show session controls').click()
     await button(page, 'Back to workspaces').tap()
     await leave.tap()
     await button(dialog, 'Discard and leave').tap()
