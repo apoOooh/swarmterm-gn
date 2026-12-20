@@ -56,7 +56,7 @@ pub async fn query(
 
 // On Windows hold every ancestor open without delete sharing, so a checked
 // directory cannot be replaced by a junction while traversing its children.
-fn open_plain(path: &Path, directory: bool) -> Option<File> {
+pub(crate) fn open_plain(path: &Path, directory: bool) -> Option<File> {
     let mut options = File::options();
     options.read(true);
     #[cfg(windows)]
@@ -121,11 +121,11 @@ fn guard_existing(path: &Path) -> Option<Option<Vec<File>>> {
     Some(Some(handles))
 }
 
-type Candidates = HashMap<String, Option<(u64, PathBuf)>>;
+pub(crate) type Candidates = HashMap<String, Option<(u64, PathBuf)>>;
 
 // Complete the bounded filename walk before accepting any ID. A duplicate
 // rollout (even under another date) must not select a different resume target.
-fn walk(dir: &Path, depth: usize, left: &mut usize, out: &mut Candidates) -> Option<()> {
+pub(crate) fn walk(dir: &Path, depth: usize, left: &mut usize, out: &mut Candidates) -> Option<()> {
     let _guard = open_plain(dir, true)?;
     for item in fs::read_dir(dir).ok()? {
         *left = left.checked_sub(1)?;
@@ -247,7 +247,11 @@ fn directory_id(path: &Path) -> Option<(u32, u32, u32)> {
     ))
 }
 
-fn same_folder(value: &serde_json::Value, folder: &str, alias: &mut Option<String>) -> bool {
+pub(crate) fn same_folder(
+    value: &serde_json::Value,
+    folder: &str,
+    alias: &mut Option<String>,
+) -> bool {
     let Some(s) = value.as_str() else {
         return false;
     };

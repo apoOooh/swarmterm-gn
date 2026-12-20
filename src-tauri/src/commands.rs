@@ -748,6 +748,15 @@ pub async fn set_session_share(
 }
 
 #[tauri::command]
+pub async fn remote_session_titles(
+    window: tauri::WebviewWindow,
+    targets: Vec<crate::remote_titles::Target>,
+) -> Result<Vec<Option<String>>, String> {
+    files_main_only(&window)?;
+    crate::remote_titles::query(window, targets).await
+}
+
+#[tauri::command]
 pub async fn remote_secret(
     window: tauri::WebviewWindow,
     save: Option<String>,

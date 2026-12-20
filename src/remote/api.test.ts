@@ -8,6 +8,7 @@ import { useAgentAvailabilityStore } from '@/store/agent-availability-store'
 import { useAccountPoolStore } from '@/store/account-pool-store'
 import type { AccountPool } from '@/tauri/accounts'
 import { useSavedWorkspacesStore } from '@/store/saved-workspaces-store'
+import { useTerminalTitleStore } from '@/store/terminal-title-store'
 import { paneLayoutFor, splitLeaf } from '@/lib/layout-tree'
 import { MAX_PANES, MAX_PROMPT_LENGTH, MAX_WORKSPACE_NAME_LENGTH, MAX_WORKSPACES } from './protocol'
 
@@ -28,6 +29,7 @@ const mock = vi.hoisted(() => ({
   // The subscription outlives Vitest's per-test mock call history.
   listeners: new Set<WorkspaceListener>(),
   read: vi.fn(),
+  titles: vi.fn(),
   listRecent: vi.fn(),
   readRecent: vi.fn(),
   create: vi.fn(),
@@ -103,6 +105,7 @@ vi.mock('@/store/saved-workspaces-store', () => {
   return { useSavedWorkspacesStore: { getState: () => state } }
 })
 vi.mock('@/tauri/terminal-host', () => ({ getDetachedPanes: mock.detached }))
+vi.mock('@/tauri/remote-titles', () => ({ remoteSessionTitles: mock.titles }))
 vi.mock('@/tauri/remote', () => ({
   remoteThreadUpdate: mock.read,
   remoteRecentSessions: mock.listRecent,
@@ -151,6 +154,7 @@ beforeEach(async () => {
     rootAvailable: true, panes: [{ directoryAvailable: true, accountAvailable: true }],
   })
   mock.workspaces = undefined
+  mock.titles.mockReset().mockResolvedValue([])
   for (const action of [mock.create, mock.rename, mock.split, mock.closeWorkspace, mock.closePane, mock.read])
     action.mockReset()
   mock.screen.mockReset().mockReturnValue('visible')
@@ -177,6 +181,96 @@ beforeEach(async () => {
 test('never publishes terminal, path or account secrets', async () => {
   const data = await execute({ id: 'a', op: 'workspace.list' }, () => true)
   expect(JSON.stringify(data)).not.toMatch(/secret|private|run1/)
+})
+test('conversation titles follow the desktop without exposing a session prefix or changing generation', async () => {
+  mock.session = '01a29081-7c1d-4e0a-9b2f-1a2b3c4d5e6f'
+  const { setTitle, clearTitle } = useTerminalTitleStore.getState()
+  try {
+    setTitle('secret', 'Review navigation')
+    const pane = await currentPane()
+    expect(pane.name).toBe('Review navigation')
+    setTitle('secret', 'Implement shortcuts')
+    expect(await currentPane()).toMatchObject({ name: 'Implement shortcuts', generation: pane.generation })
+    clearTitle('secret')
+    expect(await currentPane()).toMatchObject({ name: 'codex · 1', generation: pane.generation })
+  } finally {
+    clearTitle('secret')
+  }
+})
+test('conversation titles ignore lookup fields supplied by a phone', async () => {
+  const q = { id: 'list', op: 'workspace.list' as const, sessionId: '01a29081-7c1d-4e0a-9b2f-1a2b3c4d5e6f',
+    cwd: 'C:/unrelated', accountId: 'unrelated', agent: 'claude-code' }
+  await execute(q, () => true)
+  expect(mock.titles).not.toHaveBeenCalled()
+})
+test.each(['disconnect', 'explicit name', 'before first poll'])(
+  'conversation titles bind OSC to the original session across %s',
+  async (gap) => {
+    mock.session = '01a29081-7c1d-4e0a-9b2f-1a2b3c4d5e6f'
+    const w = snapshot()
+    if (w.layout.type !== 'leaf') throw Error()
+    const { setTitle, clearTitle } = useTerminalTitleStore.getState()
+    try {
+      setTitle('secret', 'First conversation')
+      if (gap === 'explicit name') w.layout.name = 'Pinned'
+      if (gap !== 'before first poll') expect((await currentPane()).name).toBe(w.layout.name ?? 'First conversation')
+      if (gap === 'disconnect') clearPeerCatalogs()
+      const before = useAppStore.getState()
+      const next = { ...w, layout: { ...w.layout, sessionId: '01a29081-7c1d-4e0a-9b2f-1a2b3c4d5e60' } }
+      mock.workspaces = [next]
+      for (const listener of mock.listeners) listener(useAppStore.getState(), before)
+      if (gap === 'explicit name') {
+        expect((await currentPane()).name).toBe('Pinned')
+        delete next.layout.name
+      }
+      setTitle('secret', '◑ First conversation')
+      expect((await currentPane()).name).toBe('codex · 1')
+      setTitle('secret', 'Second conversation')
+      expect((await currentPane()).name).toBe('Second conversation')
+    } finally {
+      clearTitle('secret')
+    }
+  },
+)
+test('conversation titles load saved and resumed rows together without waiting on I/O', async () => {
+  const saved = useSavedWorkspacesStore.getState()
+  const original = saved.entries
+  const w = snapshot()
+  mock.session = '01a29081-7c1d-4e0a-9b2f-1a2b3c4d5e6f'
+  if (w.layout.type !== 'leaf') throw Error()
+  w.layout.resumeSessionId = mock.session
+  w.layout.cwd = 'private worktree'
+  const sessionId = '01a29081-7c1d-4e0a-9b2f-1a2b3c4d5e60'
+  saved.entries = [{ ...original[0], layout: {
+    type: 'leaf', agentId: 'claude-code', shellId: 'powershell', cwd: 'private saved', sessionId,
+    terminalId: 'secret', // A saved host key must never inherit an open pane's title.
+  } }]
+  let release!: (names: string[]) => void
+  mock.titles.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+  const list = () => execute({ id: 'list', op: 'workspace.list' }, () => true)
+  try {
+    useTerminalTitleStore.getState().setTitle('secret', 'Queued')
+    const first = await list()
+    expect(first.workspaces!.map(w => w.panes[0].name)).toEqual(['codex · 1', 'claude-code · 1'])
+    expect(JSON.stringify(first)).not.toMatch(/01a29081|private/)
+    expect(mock.titles).toHaveBeenCalledWith([
+      { agentId: 'codex', accountId: 'private', sessionId: mock.session, cwd: 'private worktree' },
+      { agentId: 'claude-code', sessionId, cwd: 'private saved' },
+    ])
+    await list()
+    release(['Review navigation', 'Rework forms'])
+    await Promise.resolve()
+    const ready = await list()
+    expect(ready.workspaces!.map(w => w.panes[0].name)).toEqual(['Review navigation', 'Rework forms'])
+    expect(ready.workspaces![0].panes[0].generation).toBe(first.workspaces![0].panes[0].generation)
+    expect(mock.titles).toHaveBeenCalledOnce()
+    w.layout.name = 'My decision'
+    useTerminalTitleStore.getState().setTitle('secret', 'Live label')
+    expect((await list()).workspaces!.map(w => w.panes[0].name)).toEqual(['My decision', 'Rework forms'])
+  } finally {
+    saved.entries = original
+    useTerminalTitleStore.getState().clearTitle('secret')
+  }
 })
 test('invalid targets, disconnected phone and plain shell fail closed', async () => {
   await expect(execute({ ...request, generation: 'old' }, () => true)).rejects.toThrow()
