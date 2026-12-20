@@ -5,7 +5,8 @@ use crate::sessions::{self, thread};
 use pages::{Page, Pager, Request};
 use std::{
     fs::{File, Metadata},
-    path::PathBuf,
+    io::Seek,
+    path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -209,25 +210,57 @@ fn retry(previous: Option<&str>) -> Result<Update, String> {
     }
 }
 
-fn snapshot(
-    file: &File,
-    meta: &Metadata,
-    pager: Pager<'_>,
-    previous: Option<&str>,
-) -> Result<Update, String> {
-    let version = pager.version(meta);
-    if previous == Some(&version) {
-        return Ok((version, None));
+fn missing(previous: Option<&str>, request: Request<'_>) -> Result<Update, String> {
+    if request.before.is_some() {
+        return Err("Remote thread unavailable".into());
     }
-    let result = pager.read();
-    // Discard a racing write, even on a handle whose path cannot change.
-    // In particular a normal append while the agent is busy is not a miss.
-    if let Some(page) = result {
-        if file.metadata().is_ok_and(|after| {
-            after.len() == meta.len() && after.modified().ok() == meta.modified().ok()
-        }) {
+    Ok((
+        "missing".into(),
+        (previous != Some("missing")).then(Page::default),
+    ))
+}
+
+fn snapshot(
+    mut file: &File,
+    mut meta: Metadata,
+    path: &Path,
+    agent: &str,
+    session: &str,
+    previous: Option<&str>,
+    request: Request<'_>,
+) -> Result<Update, String> {
+    let codex = match agent {
+        "codex" => true,
+        "claude-code" => false,
+        _ => return missing(previous, request),
+    };
+    // A watch can wait for the next poll. The first read and earlier-page
+    // requests have no previous version, so repeat once on the same handle,
+    // rechecking both the Codex header and the supplied continuation.
+    for attempt in 0..2 {
+        if codex && !sessions::codex::rollout_matches(file, session) {
+            return missing(previous, request);
+        }
+        let Some(pager) = Pager::new(file, &meta, path, codex, session, None, request) else {
+            return retry(previous);
+        };
+        let version = pager.version(&meta);
+        if previous == Some(&version) {
+            return Ok((version, None));
+        }
+        let Some(page) = pager.read() else {
+            return retry(previous);
+        };
+        let Ok(after) = file.metadata() else {
+            return retry(previous);
+        };
+        if after.len() == meta.len() && after.modified().ok() == meta.modified().ok() {
             return Ok((version, Some(page)));
         }
+        if previous.is_some() || attempt == 1 || file.rewind().is_err() {
+            break;
+        }
+        meta = after;
     }
     retry(previous)
 }
@@ -240,41 +273,24 @@ fn update(
     request: Request<'_>,
 ) -> Result<Update, String> {
     let previous = previous.filter(|_| request.before.is_none());
-    let missing = || {
-        if request.before.is_some() {
-            return Err("Remote thread unavailable".into());
-        }
-        Ok((
-            "missing".into(),
-            (previous != Some("missing")).then(Page::default),
-        ))
-    };
     let Some(path) = path else {
-        return missing();
+        return missing(previous, request);
     };
     // Discovery supplies a candidate only. Do not reopen it between the
     // identity check, version calculation, cursor check and page read.
     let file = match File::open(&path) {
         Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return missing(),
-        Err(_) if path.is_dir() => return missing(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return missing(previous, request),
+        Err(_) if path.is_dir() => return missing(previous, request),
         Err(_) => return retry(previous),
     };
     let Ok(meta) = file.metadata() else {
         return retry(previous);
     };
     if !meta.is_file() {
-        return missing();
+        return missing(previous, request);
     }
-    let codex = match agent {
-        "codex" if sessions::codex::rollout_matches(&file, session) => true,
-        "claude-code" => false,
-        _ => return missing(),
-    };
-    let Some(pager) = Pager::new(&file, &meta, &path, codex, session, None, request) else {
-        return retry(previous);
-    };
-    snapshot(&file, &meta, pager, previous)
+    snapshot(&file, meta, &path, agent, session, previous, request)
 }
 
 pub(crate) async fn remote_thread_update(
@@ -486,16 +502,62 @@ mod tests {
         let path = write_claude(tmp.path(), "repo", ID, "first");
         let file = File::open(&path).unwrap();
         let meta = file.metadata().unwrap();
-        let pager = Pager::new(&file, &meta, &path, false, ID, None, Request::default()).unwrap();
         // Pin the length, then deterministically append before the final
         // metadata check. An accidental "missing" here used to flash on phone.
         let row = json!({"type":"assistant","message":{"content":"second"}});
         write!(File::options().append(true).open(&path).unwrap(), "\n{row}").unwrap();
-        let (version, result) = snapshot(&file, &meta, pager, Some("previous")).unwrap();
+        let (version, result) = snapshot(
+            &file,
+            meta,
+            &path,
+            "claude-code",
+            ID,
+            Some("previous"),
+            Request::default(),
+        )
+        .unwrap();
         assert!(version.is_empty());
         assert_eq!(result, None);
         let (_, fresh) = latest(Some(path), "claude-code", ID, Some(version));
         assert_eq!(fresh.unwrap().messages[1].content.text, "second");
+    }
+
+    #[test]
+    fn remote_pages_review_append_during_initial_or_older_read_retries() {
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("rollout.jsonl");
+        let header = json!({"type":"session_meta","payload":{"id":ID}});
+        let first = json!({"type":"response_item","payload":{"type":"message","role":"user",
+            "content":[{"type":"input_text","text":"first"}]}});
+        let row = json!({"type":"response_item","payload":{"type":"function_call","name":"call"}});
+        for older in [false, true] {
+            fs::write(
+                &path,
+                format!("{header}\n{first}{}", format!("\n{row}").repeat(60)),
+            )
+            .unwrap();
+            let (_, tail) = latest(Some(path.clone()), "codex", ID, None);
+            let cursor = tail.unwrap().older.unwrap();
+            let request = Request {
+                before: older.then_some(cursor.as_str()),
+                account: None,
+            };
+            let file = File::open(&path).unwrap();
+            let meta = file.metadata().unwrap();
+            // The first pass sees the old length. An explicit read (including
+            // an older page) has no last good poll version to fall back to.
+            write!(File::options().append(true).open(&path).unwrap(), "\n{row}").unwrap();
+            let (version, result) =
+                snapshot(&file, meta, &path, "codex", ID, None, request).unwrap();
+            let (fresh_version, fresh) =
+                update(Some(path.clone()), "codex", ID, None, request).unwrap();
+            assert_eq!(version, fresh_version);
+            assert_eq!(result, fresh);
+            if older {
+                assert_eq!(result.unwrap().messages[0].content.text, "first");
+            }
+        }
     }
 
     #[test]

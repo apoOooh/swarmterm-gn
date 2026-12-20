@@ -125,6 +125,55 @@ fn remote_pages_reject_invalid_cross_scope_replaced_and_rewritten_cursors() {
 }
 
 #[test]
+fn remote_pages_review_reject_same_length_mid_record_rewrite_with_unchanged_suffix() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.jsonl");
+    let block = json!({"type":"text","text":"repeat"});
+    let original = json!({"type":"assistant","message":{"content":vec![block.clone(); 62]},
+        "attachment":"A".repeat(4096)})
+    .to_string();
+    fs::write(&path, &original).unwrap();
+    let cursor = read(&path, None).older.unwrap();
+    // Drop the first block but pad its space, preserving every subsequent
+    // byte offset while shifting all remaining block numbers.
+    let prefix = format!("{block},");
+    let changed = original.replacen(&prefix, &" ".repeat(prefix.len()), 1);
+    assert_ne!(original, changed);
+    assert_eq!(original.len(), changed.len());
+    assert_eq!(&original[256..], &changed[256..]);
+    fs::write(&path, &changed).unwrap();
+    let request = Request {
+        before: Some(&cursor),
+        ..Request::default()
+    };
+    assert!(update(Some(path), "claude-code", ID, None, request).is_err());
+}
+
+#[test]
+fn remote_pages_review_valid_oversized_attachment_reports_omission_and_keeps_history_reachable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.jsonl");
+    let oversized = json!({"type":"user","message":{"content":[
+        {"type":"text","text":"caption"},
+        {"type":"image","source":{"type":"base64","data":"A".repeat(MAX_LINE)}}
+    ]}});
+    fs::write(&path, format!("{FIRST}\n{oversized}\n{LAST}")).unwrap();
+    let mut page = read(&path, None);
+    assert_eq!(page.messages[0].content.text, "last");
+    let mut omitted = false;
+    for _ in 0..3 {
+        omitted |= page.truncated;
+        if page.older.is_none() {
+            break;
+        }
+        page = next(&path, &page);
+    }
+    assert!(omitted);
+    assert!(page.older.is_none());
+    assert_eq!(page.messages[0].content.text, "first");
+}
+
+#[test]
 fn remote_pages_retry_an_exactly_eight_mib_record_split_across_reads() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.jsonl");

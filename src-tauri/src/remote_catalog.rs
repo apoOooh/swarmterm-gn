@@ -374,8 +374,8 @@ fn verify(
                 .find_map(|(_, m)| sessions::clean_title(&m.text));
         }
         if let Some(preview) = &mut preview {
-            let end = offset + line.trim_end_matches(['\r', '\n']).len() as u64;
-            preview.record(&v, end);
+            let record = line.trim_end_matches(['\r', '\n']).as_bytes();
+            preview.record(&v, offset + record.len() as u64, record)?;
         }
         offset += size as u64;
     }
@@ -630,6 +630,17 @@ mod tests {
         assert!(preview.found && !preview.truncated);
         assert_eq!(preview.messages.len(), 60);
         assert!(preview.messages.iter().all(|m| m.content.text == "reply"));
+        // A valid record with the same length and unchanged suffix still
+        // invalidates its old continuation when an early block changed.
+        let changed = data.replacen(r#""text":"reply""#, r#""text":"other""#, 1);
+        assert_ne!(changed, data);
+        fs::write(&path, changed).unwrap();
+        let request = Request {
+            before: preview.older.as_deref(),
+            ..Request::default()
+        };
+        assert!(scan(root, folder, false, Some(ID), request).is_none());
+        fs::write(&path, &data).unwrap();
         let mut keys = std::collections::HashSet::new();
         let mut page = preview;
         loop {

@@ -97,6 +97,7 @@ pub(crate) struct Pager<'a> {
     file: &'a File,
     scope: Sha256,
     upper: Position,
+    pending_record: Option<String>,
     codex: bool,
     page: Page,
     room: usize,
@@ -127,6 +128,7 @@ impl<'a> Pager<'a> {
             file,
             scope,
             upper: Position::whole(meta.len()),
+            pending_record: None,
             codex,
             page: Page {
                 found: true,
@@ -138,7 +140,11 @@ impl<'a> Pager<'a> {
         };
         if let Some(value) = request.before {
             let position = Position::decode(value, meta.len())?;
-            if pager.cursor(position)? != value {
+            if position.before != 0 && position.before != u32::MAX {
+                // Verify against the full bounded record when the ordinary
+                // reader reaches it. No extra read of a multi-MiB message.
+                pager.pending_record = Some(value.to_owned());
+            } else if pager.scan_cursor(position)? != value {
                 return None;
             }
             // A rewritten file could leave the anchor bytes intact but
@@ -167,31 +173,40 @@ impl<'a> Pager<'a> {
         format!("{:x}", self.scope.clone().chain_update(stamp).finalize())
     }
 
-    // Bind the position to the actual bytes at that boundary, the checked
-    // identity and a per-process nonce. Never send the path or transcript IDs.
-    fn cursor(&self, pos: Position) -> Option<String> {
-        static NONCE: OnceLock<uuid::Uuid> = OnceLock::new();
+    // At a scan boundary we have no block index and possibly no complete
+    // record at all. Bind the seek to a bounded sample at that byte offset.
+    fn scan_cursor(&self, pos: Position) -> Option<String> {
         let mut file = self.file;
         let mut sample = [0; 1024];
         let start = pos.end.saturating_sub(sample.len() as u64);
         let sample = &mut sample[..(pos.end - start) as usize];
         file.seek(SeekFrom::Start(start)).ok()?;
         file.read_exact(sample).ok()?;
+        Some(self.cursor(pos, Sha256::digest(sample).into()))
+    }
+
+    fn cursor(&self, pos: Position, anchor: [u8; 32]) -> String {
+        static NONCE: OnceLock<uuid::Uuid> = OnceLock::new();
         let prefix = format!("{:016x}{:08x}", pos.end, pos.before);
         let hash = self
             .scope
             .clone()
             .chain_update(prefix.as_bytes())
-            .chain_update(sample)
+            .chain_update(anchor)
             .chain_update(NONCE.get_or_init(uuid::Uuid::new_v4).as_bytes())
             .finalize();
         let tag = format!("{hash:x}");
-        Some(format!("{prefix}{}", &tag[..40]))
+        format!("{prefix}{}", &tag[..40])
     }
 
     // Feed newest first. Stop on the first *visible* message that cannot
     // fit, so an exact multiple of 60 never invents an extra empty page.
-    fn push(&mut self, pos: Position, content: ThreadMessage) -> Option<bool> {
+    fn push(
+        &mut self,
+        pos: Position,
+        content: ThreadMessage,
+        record_hash: impl FnOnce() -> [u8; 32],
+    ) -> Option<bool> {
         let bytes = serde_json::to_vec(&content).ok()?;
         let key = self
             .scope
@@ -207,7 +222,7 @@ impl<'a> Pager<'a> {
             if self.page.messages.is_empty() {
                 return None;
             }
-            self.page.older = Some(self.cursor(pos)?);
+            self.page.older = Some(self.cursor(pos, record_hash()));
             return Some(false);
         }
         self.room -= cost;
@@ -218,9 +233,13 @@ impl<'a> Pager<'a> {
         Some(true)
     }
 
-    fn finish(mut self) -> Page {
+    fn finish(mut self) -> Option<Page> {
+        // A cut, deleted or invalid target record never authorizes output.
+        if self.pending_record.is_some() {
+            return None;
+        }
         self.page.messages.reverse();
-        self.page
+        Some(self.page)
     }
 
     fn record(&mut self, line: &[u8], end: u64) -> Option<bool> {
@@ -236,6 +255,7 @@ impl<'a> Pager<'a> {
             self.page.truncated = true;
             return Some(true);
         }
+        let before = self.block_limit(end, line)?;
         let Ok(mut v) = serde_json::from_slice::<Value>(line) else {
             // A half-written last line or damaged record must not hide older rows.
             return Some(true);
@@ -246,7 +266,6 @@ impl<'a> Pager<'a> {
         {
             v["timestamp"] = Value::Null;
         }
-        let before = self.block_limit(end);
         for (index, content) in thread::messages(&v, self.codex, before).rev() {
             if !self.push(
                 Position {
@@ -254,6 +273,7 @@ impl<'a> Pager<'a> {
                     before: index as u32 + 1,
                 },
                 content,
+                || Sha256::digest(line).into(),
             )? {
                 return Some(false);
             }
@@ -261,12 +281,16 @@ impl<'a> Pager<'a> {
         Some(true)
     }
 
-    fn block_limit(&self, end: u64) -> usize {
-        if end == self.upper.end {
-            self.upper.before as usize
-        } else {
-            usize::MAX
+    fn block_limit(&mut self, end: u64, line: &[u8]) -> Option<usize> {
+        if end != self.upper.end {
+            return Some(usize::MAX);
         }
+        if let Some(expected) = self.pending_record.take() {
+            if self.cursor(self.upper, Sha256::digest(line).into()) != expected {
+                return None;
+            }
+        }
+        Some(self.upper.before as usize)
     }
 
     /// The slab grows backwards in fixed reads. Stop as soon as the page is
@@ -285,16 +309,16 @@ impl<'a> Pager<'a> {
             file.read_exact(&mut slab[from..unread]).ok()?;
             for i in (from..unread).rev().filter(|&i| slab[i] == b'\n') {
                 if !self.record(&slab[i + 1..end], start + end as u64)? {
-                    return Some(self.finish());
+                    return self.finish();
                 }
                 end = i;
                 records += 1;
                 if records == MAX_LINES {
                     let next = start + end as u64;
                     if next > 0 {
-                        self.page.older = Some(self.cursor(Position::whole(next))?);
+                        self.page.older = Some(self.scan_cursor(Position::whole(next))?);
                     }
-                    return Some(self.finish());
+                    return self.finish();
                 }
             }
             unread = from;
@@ -314,9 +338,9 @@ impl<'a> Pager<'a> {
             } else {
                 Position::whole(start + end as u64)
             };
-            self.page.older = Some(self.cursor(next)?);
+            self.page.older = Some(self.scan_cursor(next)?);
         }
-        Some(self.finish())
+        self.finish()
     }
 
     pub(crate) fn preview(self) -> Preview<'a> {
@@ -332,15 +356,16 @@ impl<'a> Pager<'a> {
 /// is from the validated pass, even if a writer is active.
 pub(crate) struct Preview<'a> {
     pager: Pager<'a>,
-    rows: VecDeque<(Position, ThreadMessage)>,
+    rows: VecDeque<(Position, ThreadMessage, [u8; 32])>,
 }
 
 impl Preview<'_> {
-    pub(crate) fn record(&mut self, v: &Value, end: u64) {
+    pub(crate) fn record(&mut self, v: &Value, end: u64, line: &[u8]) -> Option<()> {
         if end > self.pager.upper.end {
-            return;
+            return Some(());
         }
-        let before = self.pager.block_limit(end);
+        let before = self.pager.block_limit(end, line)?;
+        let mut digest = None;
         for (index, message) in thread::messages(v, self.pager.codex, before) {
             if self.rows.len() > MAX_MESSAGES {
                 self.rows.pop_front();
@@ -351,16 +376,18 @@ impl Preview<'_> {
                     before: index as u32 + 1,
                 },
                 message,
+                *digest.get_or_insert_with(|| Sha256::digest(line).into()),
             ));
         }
+        Some(())
     }
 
     pub(crate) fn finish(mut self) -> Option<Page> {
-        for (pos, message) in self.rows.into_iter().rev() {
-            if !self.pager.push(pos, message)? {
+        for (pos, message, digest) in self.rows.into_iter().rev() {
+            if !self.pager.push(pos, message, || digest)? {
                 break;
             }
         }
-        Some(self.pager.finish())
+        self.pager.finish()
     }
 }
