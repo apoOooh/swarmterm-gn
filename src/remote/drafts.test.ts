@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { draftIdentity, drafts, initialDrafts } from '../../remote/web/drafts'
+import { canRelease, draftIdentity, drafts, initialDrafts } from '../../remote/web/drafts'
 import type { Workspace } from './protocol'
 
 const inventory = (generation: string): Workspace[] => [{
@@ -73,5 +73,102 @@ describe('mobile drafts', () => {
     const retrying = drafts(unknown, { type: 'send', id: retry })
     expect(drafts(retrying, { type: 'result', id, ok: true })).toEqual(retrying)
     expect(drafts(retrying, { type: 'result', id: retry, ok: true })).toEqual(initialDrafts)
+  })
+})
+
+describe('mobile waiting drafts', () => {
+  const first = Symbol()
+  const pending = drafts(written, { type: 'send', id: first })
+  const waiting = { key: 1, agent: 'codex', action: 'choice' }
+  const ack = { type: 'result', id: first, ok: true, waiting } as const
+  const held = drafts(pending, ack)
+  const newer = drafts(held, { ...edit, text: 'Different draft' })
+
+  it('only holds on a matching acknowledgement and only releases to a fresh ordinary prompt', () => {
+    expect(drafts(pending, { ...ack, id: Symbol() })).toEqual(pending)
+    expect(drafts(pending, { ...ack, ok: false }).waiting).toEqual([])
+    expect(drafts(held, ack)).toEqual(held)
+    expect(held.active.text).toBe('')
+    const [item] = held.waiting
+    expect(item.text).toBe('Original')
+    const [w] = inventory('first')
+    const [p] = w.panes
+    expect(canRelease(item, w, p)).toBe(true)
+    expect(canRelease(item, w, { ...p, status: 'working', action: 'task' })).toBe(true)
+    const blocked = { ...p, status: 'blocked', action: 'next' }
+    expect(canRelease(item, w, { ...blocked, input: 'message' })).toBe(true)
+    for (const pane of [
+      { ...p, status: 'unknown' }, { ...p, status: 'working' }, { ...p, question: 'Stale?' },
+      { ...p, generation: 'new' }, { ...p, agent: 'claude-code' }, { ...p, id: 'other' },
+      blocked, { ...blocked, input: 'answer' as const }, { ...blocked, input: 'wait' as const },
+      { ...blocked, input: 'message' as const, action: 'choice' },
+    ]) expect(canRelease(item, w, pane)).toBe(false)
+    expect(canRelease(item, { ...w, saved: true }, p)).toBe(false)
+    expect(canRelease(item, { ...w, id: 'other' }, p)).toBe(false)
+  })
+
+  it('recovers unsent copies across disconnect, navigation, removal and replacement, including a late hold', () => {
+    for (const state of [
+      drafts(newer, { type: 'stop' }),
+      drafts(held, { type: 'navigate' }),
+      drafts(newer, { type: 'navigate' }),
+      drafts(newer, { type: 'inventory', rows: [] }),
+      drafts(newer, { type: 'inventory', rows: inventory('second') }),
+      drafts(drafts(pending, { type: 'inventory', rows: [] }), ack),
+    ]) {
+      expect(state.waiting).toEqual([])
+      expect(state.previous).toContainEqual({ text: 'Original', status: 'unsent' })
+      expect(drafts(state, { type: 'inventory', rows: inventory('first') }).waiting).toEqual([])
+    }
+    expect(drafts(newer, { type: 'stop' }).active).toEqual(newer.active)
+  })
+
+  it('cancels the exact message and ignores stale cancellation and release attempts', () => {
+    const [item] = held.waiting
+    const cancel = { type: 'cancel', item } as const
+    expect(drafts(held, cancel)).toEqual(written)
+    const cancelled = drafts(newer, cancel)
+    expect(cancelled.active).toEqual(newer.active)
+    expect(cancelled.previous).toEqual([{ text: 'Original', status: 'unsent' }])
+    expect(drafts(cancelled, { type: 'send', id: Symbol(), item })).toEqual(cancelled)
+    expect(drafts(cancelled, cancel)).toEqual(cancelled)
+  })
+
+  it('disarms a late no-write reply even if the same peer and generation immediately reappear', () => {
+    const disconnected = drafts(pending, { type: 'stop' })
+    const back = drafts(disconnected, { type: 'inventory', rows: inventory('first') })
+    expect(drafts(back, ack)).toMatchObject({
+      active: { status: 'unknown', text: 'Original' }, waiting: [], previous: [],
+    })
+    const transient = drafts(pending, { type: 'inventory', rows: inventory('second') })
+    const restored = drafts(transient, { type: 'inventory', rows: inventory('first') })
+    expect(drafts(restored, ack).waiting).toEqual([])
+    const id = Symbol()
+    const sending = drafts(newer, { type: 'send', item: held.waiting[0], id })
+    const lost = drafts(sending, { type: 'stop' })
+    expect(drafts(lost, { type: 'result', id, ok: true })).toMatchObject({
+      active: { text: 'Different draft' }, waiting: [], previous: [{ text: 'Original', status: 'unknown' }],
+    })
+  })
+
+  it('never retries a failed or deferred release and never clears new edits', () => {
+    const second = Symbol()
+    const two = drafts(drafts(newer, { type: 'send', id: second }), { ...ack, id: second, waiting: { ...waiting, key: 2 } })
+    const [item, next] = two.waiting
+    const id = Symbol()
+    expect(drafts(two, { type: 'send', id, item: next })).toEqual(two)
+    const sending = drafts(two, { type: 'send', id, item })
+    expect(drafts(sending, { type: 'cancel', item })).toEqual(sending)
+    const edited = drafts(sending, { ...edit, text: 'Third' })
+    const sent = drafts(edited, { type: 'result', id, ok: true })
+    expect(sent.waiting).toEqual([next])
+    expect(sent.active.text).toBe('Third')
+    for (const result of [{ ...ack, id }, { type: 'result' as const, id, ok: false }]) {
+      const state = drafts(edited, result)
+      expect(state.waiting).toEqual([])
+      expect(state.previous.map((d) => d.status)).toEqual([result.ok ? 'unsent' : 'unknown', 'unsent'])
+      expect(state.active.text).toBe('Third')
+      expect(drafts(state, { type: 'result', id, ok: true })).toEqual(state)
+    }
   })
 })
