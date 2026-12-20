@@ -8,6 +8,7 @@ import { registerMedia } from './mobile-media.mjs'
 import { registerFormat } from './mobile-format.mjs'
 import { registerHistory } from './mobile-history.mjs'
 import { confirmation, registerConfirmations } from './mobile-confirmations.mjs'
+import { registerActivity } from './mobile-activity.mjs'
 
 const engine = process.env.REMOTE_BROWSER ?? 'chromium'
 const browserType = [chromium, firefox, webkit].find((type) => type.name() === engine)
@@ -26,6 +27,7 @@ registerFormat(mobile)
 registerMedia(mobile)
 registerHistory(mobile)
 registerConfirmations(mobile)
+registerActivity(mobile)
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 const back = (page) => button(page, 'Back to workspaces').click()

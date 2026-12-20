@@ -10,12 +10,15 @@ import { useAccountPoolStore } from '@/store/account-pool-store'
 import type { AccountPool } from '@/tauri/accounts'
 import { useSavedWorkspacesStore } from '@/store/saved-workspaces-store'
 import { useTerminalTitleStore } from '@/store/terminal-title-store'
+import { useSubagentStore } from '@/store/subagent-store'
+import { SUBAGENT_STALE_MS } from '@/lib/subagent-count'
 import { paneLayoutFor, splitLeaf } from '@/lib/layout-tree'
 import { MAX_PANES, MAX_PROMPT_LENGTH, MAX_WORKSPACE_NAME_LENGTH, MAX_WORKSPACES } from './protocol'
 
 type WorkspaceListener = Parameters<typeof useAppStore.subscribe>[0]
 const mock = vi.hoisted(() => ({
   generation: 'run1',
+  terminalGeneration: 1 as number | undefined,
   write: vi.fn(),
   alive: true,
   reset: vi.fn(),
@@ -117,6 +120,7 @@ import { useTerminalTypingStore as typing } from '@/store/terminal-typing-store'
 vi.mock('@/lib/terminal-registry', () => ({
   resetTerminalInputSegment: mock.reset,
   getTerminalSpawnId: () => mock.generation,
+  getTerminalGeneration: () => mock.terminalGeneration,
   getTerminalStatus: () => ({ kind: mock.alive ? 'running' : 'exited' }),
   getTerminalAgentId: () => mock.agent,
   remoteQuestion: () => mock.question,
@@ -171,6 +175,8 @@ beforeEach(async () => {
   mock.state = 'idle'
   mock.aliveCheck.mockReset().mockImplementation(async () => mock.alive)
   mock.generation = 'run1'
+  mock.terminalGeneration = 1
+  useSubagentStore.setState({ sessions: {}, byId: {} })
   mock.alive = true
   mock.session = ''
   mock.open.mockReset()
@@ -182,6 +188,67 @@ beforeEach(async () => {
 test('never publishes terminal, path or account secrets', async () => {
   const data = await execute({ id: 'a', op: 'workspace.list' }, () => true)
   expect(JSON.stringify(data)).not.toMatch(/secret|private|run1/)
+})
+test('live subagents follow observed Claude hooks without changing the target or disclosing the session', async () => {
+  mock.agent = 'claude-code'
+  mock.session = 'private-session'
+  const { layout } = snapshot()
+  if (layout.type !== 'leaf') throw Error()
+  const hooks = useSubagentStore.getState()
+  hooks.noteSession('secret', mock.session)
+  const start = () => hooks.note('secret', { generation: 1, edge: 'start' }, Date.now())
+  start()
+  start()
+  // The launch preference alone cannot confirm the live session.
+  expect((await currentPane()).subagents).toBeUndefined()
+  layout.sessionId = mock.session
+  const pane = await currentPane()
+  expect(pane.subagents).toBe(2)
+  expect(JSON.stringify(pane)).not.toMatch(/secret|private|run1/)
+  hooks.note('secret', { generation: 1, edge: 'stop' }, Date.now())
+  expect(await currentPane()).toMatchObject({ generation: pane.generation, subagents: 1 })
+  hooks.note('secret', { generation: 1, edge: 'stop' }, Date.now())
+  expect((await currentPane()).subagents).toBeUndefined()
+})
+test('live subagents never cross agents, generations or sessions and ignore stale or exited hooks', async () => {
+  mock.agent = 'claude-code'
+  const { layout } = snapshot()
+  if (layout.type !== 'leaf') throw Error()
+  layout.sessionId = 'private-session'
+  const hooks = useSubagentStore.getState()
+  const start = (at = Date.now()) => hooks.note('secret', { generation: 1, edge: 'start' }, at)
+  const absent = async () => expect((await currentPane()).subagents).toBeUndefined()
+  start()
+  await absent()
+  hooks.noteSession('secret', layout.sessionId)
+  hooks.note('secret', { generation: 1, edge: 'stop' }, Date.now())
+  start(Date.now() - SUBAGENT_STALE_MS)
+  await absent()
+  hooks.note('secret', { generation: 1, edge: 'stop' }, Date.now())
+  start()
+  layout.sessionId = 'other'
+  await absent()
+  layout.sessionId = 'private-session'
+  mock.agent = 'codex'
+  await absent()
+  layout.agentId = 'codex'
+  await absent()
+  layout.agentId = 'claude-code'
+  mock.agent = 'claude-code'
+  mock.terminalGeneration = undefined
+  await absent()
+  mock.terminalGeneration = 2
+  await absent()
+  mock.terminalGeneration = 1
+  mock.alive = false
+  await absent()
+  mock.alive = true
+  mock.generation = ''
+  await absent()
+  mock.generation = 'run1'
+  expect((await currentPane()).subagents).toBe(1)
+  hooks.noteSession('secret', 'different')
+  await absent()
 })
 test('conversation titles follow the desktop without exposing a session prefix or changing generation', async () => {
   mock.session = '01a29081-7c1d-4e0a-9b2f-1a2b3c4d5e6f'

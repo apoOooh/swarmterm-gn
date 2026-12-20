@@ -1,5 +1,7 @@
 import { useAppStore, visibleLeaves } from '@/store/app-store'
 import { useAgentStateStore } from '@/store/agent-state-store'
+import { useSubagentStore } from '@/store/subagent-store'
+import { runningSubagents } from '@/lib/subagent-count'
 import { useSavedWorkspacesStore } from '@/store/saved-workspaces-store'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 import { useTerminalTitleStore } from '@/store/terminal-title-store'
@@ -9,6 +11,7 @@ import type { SavedWorkspace } from '@/lib/saved-workspaces'
 import { remoteThreadUpdate } from '@/tauri/remote'
 import {
   getTerminalSpawnId,
+  getTerminalGeneration,
   getTerminalStatus,
   getTerminalDraftInfo,
   getTerminalAgentId,
@@ -145,6 +148,16 @@ const media = createMediaIndex((tid) => {
   return undefined
 })
 
+// A resume preference is not proof of the active conversation. Use both
+// the observed session and the hook's PTY generation, even for an idle parent.
+function liveSubagents({ terminalId: tid, agentId, sessionId }: LeafNode) {
+  if (agentId !== 'claude-code' || !sessionId || getTerminalAgentId(tid) !== agentId ||
+      !getTerminalSpawnId(tid) || getTerminalStatus(tid).kind !== 'running') return
+  const { sessions, byId } = useSubagentStore.getState()
+  if (sessions[tid] !== sessionId) return
+  return runningSubagents(byId[tid], getTerminalGeneration(tid), Date.now()) || undefined
+}
+
 function inventory(): Workspace[] {
   const open = app().workspaces
   const snapshots = savedInventory(saved().entries.filter((w) => !open.some((o) => o.savedId === w.id)))
@@ -167,6 +180,7 @@ function inventory(): Workspace[] {
             name: label(p, w.cwd, number ?? 'parked ' + (i + 1), { id: p.terminalId, raw: titles[p.terminalId] }),
             agent: p.agentId || 'terminal',
             status: status(p.terminalId),
+            subagents: liveSubagents(p),
             history: !!(p.sessionId || p.resumeSessionId) && supported(p.agentId),
             ...current,
             media: getTerminalStatus(p.terminalId).kind === 'running' ? media.list(current.generation) : undefined,

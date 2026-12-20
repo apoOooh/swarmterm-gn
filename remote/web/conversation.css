@@ -69,14 +69,6 @@ footer {
 .thread .user small {
   color: var(--accent);
 }
-.thread details {
-  background: var(--panel);
-  border-radius: 10px;
-  margin-block: 8px;
-}
-.thread details pre {
-  padding: 0 12px 12px;
-}
 .output {
   margin: 0;
 }
