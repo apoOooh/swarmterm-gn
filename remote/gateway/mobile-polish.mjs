@@ -80,6 +80,7 @@ export function registerPolish(mobile) {
     f.respond = () => ({ chunk: { mime: 'image/png', data, size, version: '10:' + size + ':' + 'a'.repeat(64) } })
     await page.getByText('Remote access', { exact: true }).click()
     await button(page, 'Open media, 1 new of 1').click()
+    await page.locator('.media-card img').waitFor()
     await button(page, 'shot.png').click()
     const img = page.getByAltText('shot.png')
     await img.evaluate((el) => el.decode())
