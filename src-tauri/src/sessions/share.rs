@@ -59,6 +59,42 @@ pub fn shared_root() -> Result<PathBuf, String> {
     Ok(app_data()?.join("shared-sessions").join("claude"))
 }
 
+/// Remote readers reject links throughout the store. Only substitute the
+/// app's own shared projects path for an enrolled profile's exact junction.
+/// Readers still guard the returned path before opening any transcript.
+pub(crate) fn remote_root(root: PathBuf, default_profile: bool) -> Option<PathBuf> {
+    remote_root_in(root, default_profile, load(), shared_root().ok().as_deref())
+}
+
+fn remote_root_in(
+    root: PathBuf,
+    default_profile: bool,
+    settings: ShareSettings,
+    shared: Option<&Path>,
+) -> Option<PathBuf> {
+    // Never even probe a projects link below an untrusted parent.
+    let _parents = crate::remote_catalog::guard(root.parent()?)?;
+    if !fs::symlink_metadata(&root).is_ok_and(|m| m.is_symlink()) {
+        return Some(root);
+    }
+    if !settings.claude
+        || (default_profile && !settings.include_default)
+        || !root.ends_with("projects")
+    {
+        return None;
+    }
+    #[cfg(windows)]
+    if !junction::exists(&root).ok()? {
+        return None;
+    }
+    // read_link inspects the literal target. Canonicalizing the link
+    // itself would follow arbitrary intermediate junctions or network paths.
+    let expected = shared?.join("projects");
+    let _shared = crate::remote_catalog::guard(&expected)?;
+    let target = fs::read_link(root).ok()?;
+    (target == expected || target == fs::canonicalize(&expected).ok()?).then_some(expected)
+}
+
 pub fn backup_root() -> Result<PathBuf, String> {
     Ok(app_data()?.join("session-share-backups"))
 }
@@ -500,6 +536,59 @@ pub fn repair(accounts: &[crate::accounts::AgentAccount]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_titles_allow_only_enrolled_exact_shared_projects() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shared = tmp.path().join("shared");
+        let profile = tmp.path().join("profile");
+        fs::create_dir(&profile).unwrap();
+        let root = profile.join("projects");
+        let expected = shared.join("projects");
+        fs::create_dir_all(&expected).unwrap();
+        make_link(&root, &expected).unwrap();
+        let alias = tmp.path().join("alias");
+        make_link(&alias, &profile).unwrap();
+        assert_eq!(
+            remote_root_in(
+                alias.join("projects"),
+                false,
+                ShareSettings {
+                    claude: true,
+                    include_default: true
+                },
+                Some(&shared)
+            ),
+            None
+        );
+        let resolve = |claude, include_default, default_profile| {
+            remote_root_in(
+                root.clone(),
+                default_profile,
+                ShareSettings {
+                    claude,
+                    include_default,
+                },
+                Some(&shared),
+            )
+        };
+        assert_eq!(resolve(true, false, false), Some(expected.clone()));
+        assert_eq!(resolve(true, true, true), Some(expected.clone()));
+        assert_eq!(resolve(false, true, true), None);
+        assert_eq!(resolve(true, false, true), None);
+        remove_link(&root).unwrap();
+        let other = tmp.path().join("other");
+        fs::create_dir(&other).unwrap();
+        make_link(&root, &other).unwrap();
+        assert_eq!(resolve(true, true, false), None);
+        remove_link(&root).unwrap();
+        make_link(&other.join("chain"), &expected).unwrap();
+        make_link(&root, &other.join("chain")).unwrap();
+        assert_eq!(resolve(true, true, false), None);
+        remove_link(&root).unwrap();
+        fs::create_dir(&root).unwrap();
+        assert_eq!(resolve(true, true, false), Some(root.clone()));
+    }
 
     const ID: &str = "e38e4b33-44c1-4987-b20c-f98fb9ec546e";
 

@@ -2,6 +2,7 @@ import { useAppStore, visibleLeaves } from '@/store/app-store'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import { useSavedWorkspacesStore } from '@/store/saved-workspaces-store'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
+import { useTerminalTitleStore } from '@/store/terminal-title-store'
 import { collectLeaves, findLeaf, type LeafNode } from '@/lib/layout-tree'
 import { savedLeaves } from '@/lib/saved-workspace-restore'
 import { readAgentThread } from '@/tauri/sessions'
@@ -37,11 +38,13 @@ import { clearRecent, executeRecent, listRecent } from './recent'
 import { clearLaunch, inspectLaunch, launchOptions, resolveLaunch, sameLaunch } from './launch'
 import { random } from './channel'
 import { createMediaIndex } from './media-index'
+import { clearTitles, inventoryTitles } from './titles'
 
 /** Revoke every selection issued only to the departing controller. */
 export function clearPeerCatalogs() {
   clearRecent()
   clearLaunch()
+  clearTitles()
   media.reset()
 }
 
@@ -49,15 +52,6 @@ const app = useAppStore.getState
 const saved = useSavedWorkspacesStore.getState
 const typing = useTerminalTypingStore.getState
 const status = (id: string) => useAgentStateStore.getState().byId[id]?.state ?? 'unknown'
-function label(
-  name: string | undefined,
-  agent: string | undefined,
-  session: string | undefined,
-  position: number | null,
-) {
-  const suffix = session?.slice(0, 8) || position
-  return name || (agent || 'Shell') + (suffix ? ' · ' + suffix : '')
-}
 // A PTY can switch conversations without respawning. Keep the identity tuple
 // local and issue a new opaque handle whenever the observed target changes.
 type Target = {
@@ -128,7 +122,9 @@ const media = createMediaIndex((tid) => {
 
 function inventory(): Workspace[] {
   const open = app().workspaces
-  return [
+  const { titles } = useTerminalTitleStore.getState()
+  const { label, finish } = inventoryTitles()
+  const rows: Workspace[] = [
     ...open.map((w) => {
       // The desktop numbers only visible panes. Parked panes still have a live target.
       const numbers = new Map(visibleLeaves(w).map((p, i) => [p.id, i + 1] as const))
@@ -136,13 +132,13 @@ function inventory(): Workspace[] {
         id: w.id,
         name: w.name,
         saved: false,
-        panes: collectLeaves(w.layout).map((p) => {
+        panes: collectLeaves(w.layout).map((p, i) => {
           const number = numbers.get(p.id) ?? null
           const current = target(w.id, p)
           return {
             id: p.id,
             number,
-            name: label(p.name, p.agentId, p.sessionId ?? p.resumeSessionId, number),
+            name: label(p, w.cwd, number ?? 'parked ' + (i + 1), { id: p.terminalId, raw: titles[p.terminalId] }),
             agent: p.agentId || 'terminal',
             status: status(p.terminalId),
             history: !!(p.sessionId || p.resumeSessionId) && supported(p.agentId),
@@ -160,13 +156,15 @@ function inventory(): Workspace[] {
         saved: true,
         panes: savedLeaves(w.layout).map((p, i) => ({
           id: w.updatedAt + '-' + i,
-          name: label(p.name, p.agentId, p.sessionId, i + 1),
+          name: label(p, w.cwd, i + 1),
           agent: p.agentId,
           status: 'saved',
           history: !!p.sessionId && supported(p.agentId),
         })),
       })),
   ]
+  finish()
+  return rows
 }
 
 // Keep complete workspace rows in desktop order (open before saved). Reserve
