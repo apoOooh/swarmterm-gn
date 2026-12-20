@@ -16,6 +16,7 @@ function chunk(bytes, offset = 0) {
 
 async function chat({ page }) {
   await page.getByText('Remote access', { exact: true }).click()
+  await button(page, 'Show session controls').click()
   await page.locator('.assistant').waitFor()
   return page.getByRole('dialog')
 }

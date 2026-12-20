@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { ChevronDown, ChevronUp } from 'lucide-react'
 import { paneRequest, paneTarget, type Request, type Response, type Workspace } from '../../src/remote/protocol'
 import { Client, pairing, pendingPair, storageAdvice, type Device } from './client'
 import { MediaScope, useMediaSeen } from './media'
@@ -34,6 +35,20 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const rows = inventory?.workspaces ?? []
   const [recent, browse] = useState<Workspace | 'expired'>()
   const [target, pick] = useState<string>()
+  const [controlsOpen, setControlsOpen] = useState(false)
+  // The keyboard may already be open when editing starts, or shrink only
+  // the visual viewport afterwards. Leave the arrow available in either case.
+  const makeRoomForEditor = useCallback(() => {
+    if (document.activeElement?.matches(
+      '.short-viewport .composer textarea, .compact-viewport .input-context + .composer textarea',
+    )) setControlsOpen(false)
+  }, [])
+  useEffect(() => {
+    if (!controlsOpen) return
+    const viewport = window.visualViewport ?? window
+    viewport.addEventListener('resize', makeRoomForEditor)
+    return () => viewport.removeEventListener('resize', makeRoomForEditor)
+  }, [controlsOpen, makeRoomForEditor])
   const [live, setLive] = useState(false)
   const seen = useMediaSeen()
   const directoryView = useDirectoryView()
@@ -58,6 +73,11 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     selected: () => current.current === target && identity.current === p?.generation,
     paused: !ready || acting || !!creating || !!confirmation.dialog,
   })
+  // Questions and queued messages can insert InputContext while the editor
+  // stays focused. Match the compact layout before the next paint.
+  useLayoutEffect(() => {
+    makeRoomForEditor()
+  }, [makeRoomForEditor, p?.status, composer.waiting.length])
   const busy = acting || sending
   const draft = messages.active.text
   const readLive = live || !p?.history
@@ -212,6 +232,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     if (value === target && (live === output || !p?.history)) return
     const generation = findPane(rows, value).p?.generation
     if (value !== target) {
+      setControlsOpen(false)
       dispatch({ type: 'navigate', destination: value && draftIdentity(value, generation) })
     }
     browse(undefined)
@@ -297,12 +318,23 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       }}
     />
   )
-  const showRail = desktop && ready && p && target
+  const inChat = ready && w && p && target
+  const showRail = desktop && inChat
   return (
     <section className={'remote-connection' + (showRail ? ' split-view' : '')}>
       {confirmation.dialog}
       {showRail && directory}
-      <div className="chat-panel">
+      <div className="chat-panel" onFocus={makeRoomForEditor}>
+        {inChat && (
+          <button
+            className="session-toggle"
+            aria-expanded={controlsOpen}
+            aria-label={controlsOpen ? 'Hide session controls' : 'Show session controls'}
+            onClick={() => setControlsOpen(open => !open)}
+          >
+            {controlsOpen ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
+          </button>
+        )}
         <SessionHeader
           pc={pc}
           connection={connectionError ? 'Offline' : ready ? 'Online' : 'Connecting'}

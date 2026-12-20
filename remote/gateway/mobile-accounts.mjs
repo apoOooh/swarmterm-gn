@@ -19,6 +19,8 @@ async function open(f, agent = 'codex') {
   await f.push(snapshot)
   await f.page.getByText('Remote access', { exact: true }).click()
   await f.page.getByText('All tests passed.').waitFor()
+  assert.ok(await f.page.locator('.pane-account').isHidden())
+  await button(f.page, 'Show session controls').click()
   await f.page.locator('.pane-account').waitFor()
   return pane
 }
@@ -41,6 +43,11 @@ export function registerAccounts(mobile) {
     assert.equal(await picker.evaluate(el => el.scrollWidth <= el.clientWidth), true)
     if (screenshot) await page.screenshot({ path: screenshot + '-picker.png' })
     await page.setViewportSize({ width: 320, height: 310 })
+    // The dialog follows visualViewport resize, which can arrive after setViewportSize.
+    await page.waitForFunction(() => {
+      const picker = document.querySelector('.account-picker')
+      return picker && picker.getBoundingClientRect().bottom <= 310
+    })
     const close = button(page, 'Close accounts')
     assert.equal(await close.locator('svg').isVisible(), true)
     assert.equal(await picker.locator('.account-list').evaluate(el => el.scrollHeight > el.clientHeight), true)
@@ -50,7 +57,10 @@ export function registerAccounts(mobile) {
     assert.equal(await page.getByLabel('Message codex').inputValue(), 'My draft')
     await page.getByLabel('Message codex').focus()
     await button(page, 'Send').click({ trial: true })
-    await page.getByLabel('Message codex').press('Escape')
+    await button(page, 'Show session controls').tap()
+    await bar.click()
+    await close.tap()
+    assert.equal(await page.getByLabel('Message codex').inputValue(), 'My draft')
     await page.setViewportSize({ width: 320, height: 680 })
     await bar.click()
     await picker.getByText('Personal').click()

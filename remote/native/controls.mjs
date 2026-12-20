@@ -53,6 +53,7 @@ export async function checkSteering(mobile, agent, step) {
   const interrupt = button(mobile, 'Interrupt agent')
 
   step('check ' + name + ' readiness before slash commands')
+  await button(mobile, 'Show session controls').click()
   await button(mobile, 'Live output').click()
   await output.filter({ hasText: 'Native fixture ready' }).waitFor()
   assert.equal(await interrupt.count(), 0)
@@ -173,6 +174,7 @@ export async function checkControls({ page, mobile, cwd, original, profile, step
     const workspace = card(mobile, fresh.name)
     // Seeing live output also proves the phone has the post-spawn generation
     // before it asks the desktop to split that pane.
+    await button(mobile, 'Show session controls').click()
     await button(mobile, 'Live output').click()
     await mobile.locator('pre').filter({ hasText: 'Offline workspace ready' }).waitFor()
     await button(mobile, 'Back to workspaces').click()
@@ -191,6 +193,7 @@ export async function checkControls({ page, mobile, cwd, original, profile, step
     assert.notEqual(first.spawn, second.spawn)
 
     step('verify split output on phone and close only that pane')
+    await button(mobile, 'Show session controls').click()
     await button(mobile, 'Live output').click()
     await mobile.locator('pre').filter({ hasText: 'Offline split ready' }).waitFor()
     step('check selected pane profile and unavailable usage windows')
