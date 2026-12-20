@@ -12,7 +12,7 @@ fn read(path: &Path, before: Option<&str>) -> Page {
         before,
         ..Request::default()
     };
-    let (_, page) = update(Some(path.into()), "claude-code", ID, None, request).unwrap();
+    let (_, page) = update(Ok(Some(path.into())), "claude-code", ID, None, request).unwrap();
     let page = page.unwrap();
     assert!(page.found);
     assert!(page.messages.len() <= MAX_MESSAGES);
@@ -45,7 +45,8 @@ fn remote_pages_codex_appends_keep_duplicate_block_keys_and_mid_record_cursors()
             before,
             ..Request::default()
         };
-        let (version, result) = update(Some(path.clone()), "codex", ID, previous, request).unwrap();
+        let (version, result) =
+            update(Ok(Some(path.clone())), "codex", ID, previous, request).unwrap();
         (version, result.unwrap())
     };
     let (_, tail) = query(None, None);
@@ -84,7 +85,7 @@ fn remote_pages_reject_invalid_cross_scope_replaced_and_rewritten_cursors() {
     assert_eq!(cursor.len(), 64);
     let accepts = |id: &str, account: Option<&str>, before: &str| {
         update(
-            Some(path.clone()),
+            Ok(Some(path.clone())),
             "claude-code",
             id,
             None,
@@ -146,7 +147,7 @@ fn remote_pages_review_reject_same_length_mid_record_rewrite_with_unchanged_suff
         before: Some(&cursor),
         ..Request::default()
     };
-    assert!(update(Some(path), "claude-code", ID, None, request).is_err());
+    assert!(update(Ok(Some(path)), "claude-code", ID, None, request).is_err());
 }
 
 #[test]

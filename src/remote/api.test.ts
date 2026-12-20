@@ -826,6 +826,7 @@ test('a live watch uses the desktop cursor and omits unchanged history', async (
   mock.read.mockResolvedValueOnce(['private cursor', page])
     .mockResolvedValueOnce(['private cursor', null])
     .mockResolvedValueOnce(['', null])
+    .mockRejectedValueOnce(Error('still locked'))
     .mockResolvedValueOnce(['private new', page])
   const initial = await execute(q, connected, cursor)
   expect(initial.page).toEqual(page)
@@ -834,8 +835,14 @@ test('a live watch uses the desktop cursor and omits unchanged history', async (
   expect(await execute(q, connected, cursor)).toEqual(silent)
   expect(mock.read).toHaveBeenLastCalledWith('codex', 'first', 'private', 'private cursor', undefined)
   expect(await execute(q, connected, cursor)).toEqual(silent)
+  expect(cursor.version).toBeUndefined()
+  const unavailable = await execute(q, connected, cursor)
+  expect(unavailable).toMatchObject({ target: 'one/pane', error: expect.any(String) })
+  expect(mock.read).toHaveBeenLastCalledWith('codex', 'first', 'private', undefined, undefined)
+  expect(cursor.version).toBeUndefined()
   expect((await execute(q, connected, cursor)).page).toEqual(page)
-  expect(mock.read).toHaveBeenLastCalledWith('codex', 'first', 'private', '', undefined)
+  expect(mock.read).toHaveBeenLastCalledWith('codex', 'first', 'private', undefined, undefined)
+  expect(cursor.version).toBe('private new')
 })
 
 test('native pages retain their keys, sparse continuations and explicit read errors', async () => {

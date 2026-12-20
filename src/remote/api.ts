@@ -254,7 +254,8 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   ): Promise<Response> {
     // Only commit a watch version after rechecking ownership. An error or
     // superseded read must not suppress the next full page. Native also
-    // returns ['', null] on a racing append to silently retry the next poll.
+    // returns ['', null] for one silent retry. Leave the version cleared
+    // so the next poll is a full read and can report a sustained failure.
     const previous = cursor?.version
     if (cursor) delete cursor.version
     const profile = observeProfile(agentId, accountId)
@@ -266,7 +267,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
       if (!update)
         return { id, target: workspaceId + '/' + paneId, error: 'Transcript unavailable for this pane.' }
       const [version, page] = update
-      if (cursor) cursor.version = version
+      if (cursor && version) cursor.version = version
       return page ? { id, page } : { id }
     } finally {
       profile?.unsubscribe()

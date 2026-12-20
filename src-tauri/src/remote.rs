@@ -2,7 +2,7 @@
 pub(crate) mod pages;
 
 use crate::{
-    remote_catalog::{guard, guard_existing, open_plain},
+    remote_catalog::{guard, guard_existing, open_plain, try_open_plain},
     sessions,
 };
 use pages::{Page, Pager, Request};
@@ -179,7 +179,7 @@ static LAST: Mutex<Option<Location>> = Mutex::new(None);
 fn find_in_subdirs(
     dir: &Path,
     depth: usize,
-    visit: &impl Fn(&Path) -> Option<PathBuf>,
+    visit: &mut impl FnMut(&Path) -> Option<PathBuf>,
 ) -> Option<PathBuf> {
     if depth == 0 {
         return visit(dir);
@@ -191,18 +191,31 @@ fn find_in_subdirs(
     })
 }
 
-fn discover(root: &Path, agent: &str, session: &str) -> Option<PathBuf> {
-    let _root = guard(root)?;
+type Lookup = std::io::Result<Option<PathBuf>>;
+
+fn discover(root: &Path, agent: &str, session: &str) -> Lookup {
+    let Some(_root) = guard(root) else {
+        return Ok(None);
+    };
+    // Keep searching for a verified match. A readable but unrelated file
+    // cannot turn a locked candidate into a confirmed miss.
+    let mut unavailable = None;
+    let mut probe = |path: &Path| {
+        try_open_plain(path, false).unwrap_or_else(|e| {
+            unavailable = Some(e);
+            None
+        })
+    };
     let name = format!("{session}.jsonl");
-    match agent {
-        "claude-code" => find_in_subdirs(root, 1, &|project| {
+    let path = match agent {
+        "claude-code" => find_in_subdirs(root, 1, &mut |project| {
             let path = project.join(&name);
-            open_plain(&path, false)?;
+            probe(&path)?;
             Some(path)
         }),
         "codex" => {
             let suffix = format!("-{name}");
-            find_in_subdirs(root, 3, &|day| {
+            find_in_subdirs(root, 3, &mut |day| {
                 std::fs::read_dir(day).ok()?.flatten().find_map(|entry| {
                     let name = entry.file_name();
                     let name = name.to_str()?;
@@ -210,12 +223,16 @@ fn discover(root: &Path, agent: &str, session: &str) -> Option<PathBuf> {
                         return None;
                     }
                     let path = entry.path();
-                    let file = open_plain(&path, false)?;
+                    let file = probe(&path)?;
                     sessions::codex::rollout_matches(&file, session).then_some(path)
                 })
             })
         }
         _ => None,
+    };
+    match (path, unavailable) {
+        (None, Some(e)) => Err(e),
+        (path, _) => Ok(path),
     }
 }
 
@@ -225,9 +242,9 @@ fn locate(
     agent: &str,
     session: &str,
     now: Instant,
-) -> Option<PathBuf> {
+) -> Lookup {
     if !sessions::is_uuid(session) {
-        return None;
+        return Ok(None);
     }
     if let Some(last) = slot.as_ref() {
         let ttl = if last.path.is_some() { 60 } else { 3 };
@@ -235,16 +252,18 @@ fn locate(
             && last.agent == agent
             && last.session == session
             && now.saturating_duration_since(last.checked) < Duration::from_secs(ttl)
-            && last.path.as_ref().is_none_or(|path| {
-                path.parent()
-                    .and_then(guard)
-                    .is_some_and(|_parents| open_plain(path, false).is_some())
-            })
         {
-            return last.path.clone();
+            let Some(path) = &last.path else {
+                return Ok(None);
+            };
+            if let Some(_parents) = path.parent().and_then(guard) {
+                if try_open_plain(path, false)?.is_some() {
+                    return Ok(Some(path.clone()));
+                }
+            }
         }
     }
-    let path = discover(&root, agent, session);
+    let path = discover(&root, agent, session)?;
     *slot = Some(Location {
         root,
         agent: agent.into(),
@@ -252,7 +271,7 @@ fn locate(
         path: path.clone(),
         checked: now,
     });
-    path
+    Ok(path)
 }
 
 pub(crate) type Update = (String, Option<Page>);
@@ -323,15 +342,19 @@ fn snapshot(
 }
 
 fn update(
-    path: Option<PathBuf>,
+    location: Lookup,
     agent: &str,
     session: &str,
     previous: Option<&str>,
     request: Request<'_>,
 ) -> Result<Update, String> {
-    let previous = previous.filter(|_| request.before.is_none());
-    let Some(path) = path else {
-        return missing(previous, request);
+    // An empty version is the one-shot retry signal, never a successful
+    // version. If that retry also fails, surface the failure to the watch.
+    let previous = previous.filter(|value| request.before.is_none() && !value.is_empty());
+    let path = match location {
+        Ok(Some(path)) => path,
+        Ok(None) => return missing(previous, request),
+        Err(_) => return retry(previous),
     };
     // Discovery supplies a candidate only. Do not reopen it between the
     // identity check, version calculation, cursor check and page read.
@@ -340,12 +363,10 @@ fn update(
         Some(None) => return missing(previous, request),
         None => return retry(previous),
     };
-    let Some(file) = open_plain(&path, false) else {
-        return match std::fs::symlink_metadata(&path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing(previous, request),
-            Ok(meta) if meta.is_dir() => missing(previous, request),
-            _ => retry(previous),
-        };
+    let file = match try_open_plain(&path, false) {
+        Ok(Some(file)) => file,
+        Ok(None) => return missing(previous, request),
+        Err(_) => return retry(previous),
     };
     let Ok(meta) = file.metadata() else {
         return retry(previous);
@@ -372,10 +393,12 @@ pub(crate) async fn remote_thread_update(
         let store = TranscriptStore::select(&agent_id, account_id.as_deref(), || {
             crate::accounts::list(window.app_handle())
         })?;
-        let path = store.root().and_then(|root| {
-            let mut slot = LAST.lock().ok()?;
+        let path = if let Some(root) = store.root() {
+            let mut slot = LAST.lock().map_err(|_| "Remote thread unavailable")?;
             locate(&mut slot, root, &agent_id, &session_id, Instant::now())
-        });
+        } else {
+            Ok(None)
+        };
         update(
             path,
             &agent_id,
@@ -515,7 +538,7 @@ mod tests {
         previous: Option<String>,
     ) -> Update {
         update(
-            path,
+            Ok(path),
             agent,
             session,
             previous.as_deref(),
@@ -535,7 +558,7 @@ mod tests {
         junction::create(&other, folder).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(&other, folder).unwrap();
-        assert!(update(Some(path), "claude-code", ID, None, Request::default()).is_err());
+        assert!(update(Ok(Some(path)), "claude-code", ID, None, Request::default()).is_err());
     }
 
     #[test]
@@ -552,7 +575,8 @@ mod tests {
                 before: cursor.as_deref(),
                 ..Request::default()
             };
-            let (_, page) = update(Some(path.clone()), "claude-code", ID, None, request).unwrap();
+            let (_, page) =
+                update(Ok(Some(path.clone())), "claude-code", ID, None, request).unwrap();
             let page = page.unwrap();
             assert!(page.found && !page.truncated);
             assert!(page.messages.iter().all(|m| keys.insert(m.key.clone())));
@@ -625,12 +649,96 @@ mod tests {
             let (version, result) =
                 snapshot(&file, meta, &path, "codex", ID, None, request).unwrap();
             let (fresh_version, fresh) =
-                update(Some(path.clone()), "codex", ID, None, request).unwrap();
+                update(Ok(Some(path.clone())), "codex", ID, None, request).unwrap();
             assert_eq!(version, fresh_version);
             assert_eq!(result, fresh);
             if older {
                 assert_eq!(result.unwrap().messages[0].content.text, "first");
             }
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn remote_location_locked_transcripts_retry_without_caching_a_miss() {
+        use std::os::windows::fs::OpenOptionsExt;
+        for agent in ["claude-code", "codex"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            let path = if agent == "codex" {
+                let dir = root.join("2026/12/18");
+                fs::create_dir_all(&dir).unwrap();
+                let path = dir.join(format!("rollout-match-{ID}.jsonl"));
+                let header = json!({"type":"session_meta","payload":{"id":ID}});
+                let prompt = json!({"type":"response_item","payload":{"type":"message","role":"user",
+                    "content":[{"type":"input_text","text":"Hello"}]}});
+                fs::write(&path, format!("{header}\n{prompt}")).unwrap();
+                // A readable same-suffix file with a different header cannot
+                // prove that the locked transcript is missing.
+                for name in ["aaa", "zzz"] {
+                    fs::write(
+                        dir.join(format!("rollout-{name}-{ID}.jsonl")),
+                        header.to_string().replace(ID, OTHER),
+                    )
+                    .unwrap();
+                }
+                path
+            } else {
+                write_claude(root, "unrelated", OTHER, "other");
+                write_claude(root, "project", ID, "Hello")
+            };
+            // Hold the clock fixed. Recovery cannot rely on a miss expiring.
+            let now = Instant::now();
+            let read = |cache: &mut Option<Location>, previous: Option<&str>| {
+                let path = locate(cache, root.to_owned(), agent, ID, now);
+                update(path, agent, ID, previous, Request::default())
+            };
+            for warm in [false, true] {
+                let mut cache = None;
+                if warm {
+                    assert!(read(&mut cache, None).unwrap().1.unwrap().found);
+                }
+                let lock = File::options()
+                    .read(true)
+                    .share_mode(0)
+                    .open(&path)
+                    .unwrap();
+                // Also cover a writer winning the race after discovery.
+                let raced = update(
+                    Ok(Some(path.clone())),
+                    agent,
+                    ID,
+                    Some("last good"),
+                    Request::default(),
+                );
+                assert_eq!(raced.unwrap(), (String::new(), None));
+                let (version, result) = read(&mut cache, Some("last good")).unwrap();
+                assert!(
+                    version.is_empty() && result.is_none(),
+                    "{agent}, warm={warm}"
+                );
+                assert!(read(&mut cache, Some(&version)).is_err());
+                assert!(read(&mut cache, None).is_err());
+                assert!(cache.as_ref().is_none_or(|entry| entry.path.is_some()));
+                drop(lock);
+                let (_, recovered) = read(&mut cache, Some(&version)).unwrap();
+                assert_eq!(recovered.unwrap().messages[0].content.text, "Hello");
+            }
+            if agent == "codex" {
+                let other = path.with_file_name(format!("rollout-aaa-{ID}.jsonl"));
+                let _lock = File::options()
+                    .read(true)
+                    .share_mode(0)
+                    .open(other)
+                    .unwrap();
+                assert!(read(&mut None, None).unwrap().1.unwrap().found);
+            }
+            fs::remove_file(path).unwrap();
+            let mut cache = None;
+            let (version, missing) = read(&mut cache, Some("last good")).unwrap();
+            assert_eq!(version, "missing");
+            assert!(!missing.unwrap().found);
+            assert!(cache.unwrap().path.is_none());
         }
     }
 
@@ -656,7 +764,7 @@ mod tests {
             };
             let mut slot = None;
             let find = |cache: &mut Option<Location>| {
-                locate(cache, root.clone(), agent, ID, Instant::now())
+                locate(cache, root.clone(), agent, ID, Instant::now()).unwrap()
             };
             assert_eq!(find(&mut slot), Some(path));
             let link = root.join(redirect);
@@ -682,8 +790,9 @@ mod tests {
         let third = write_claude(&b, "repo", OTHER, "other session");
         let mut slot = None;
         let now = Instant::now();
-        let mut find =
-            |root: &std::path::Path, agent, id| locate(&mut slot, root.to_owned(), agent, id, now);
+        let mut find = |root: &std::path::Path, agent, id| {
+            locate(&mut slot, root.to_owned(), agent, id, now).unwrap()
+        };
         assert_eq!(find(&a, "claude-code", ID), Some(first));
         assert_eq!(find(&b, "claude-code", ID), Some(second));
         assert_eq!(find(&b, "claude-code", OTHER), Some(third));
@@ -702,7 +811,7 @@ mod tests {
         let start = Instant::now();
         let mut find = |secs| {
             let now = start + Duration::from_secs(secs);
-            locate(&mut slot, root.to_owned(), "claude-code", ID, now)
+            locate(&mut slot, root.to_owned(), "claude-code", ID, now).unwrap()
         };
         assert!(find(0).is_none());
         let old = write_claude(root, "first", ID, "old");
@@ -730,7 +839,7 @@ mod tests {
         let start = Instant::now();
         let mut find = |secs| {
             let now = start + Duration::from_secs(secs);
-            locate(&mut slot, tmp.path().to_owned(), "codex", ID, now)
+            locate(&mut slot, tmp.path().to_owned(), "codex", ID, now).unwrap()
         };
         let meta = json!({"type":"session_meta","payload":{"id":ID}});
         let prompt = json!({"type":"response_item","payload":{"type":"message","role":"user",

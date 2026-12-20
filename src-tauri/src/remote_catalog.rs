@@ -71,6 +71,12 @@ pub async fn query(
 // On Windows hold every ancestor open without delete sharing, so a checked
 // directory cannot be replaced by a junction while traversing its children.
 pub(crate) fn open_plain(path: &Path, directory: bool) -> Option<File> {
+    try_open_plain(path, directory).ok().flatten()
+}
+
+// Most readers can omit unavailable files. A live watch must distinguish
+// absence from a sharing violation without weakening any link checks.
+pub(crate) fn try_open_plain(path: &Path, directory: bool) -> std::io::Result<Option<File>> {
     let mut options = File::options();
     options.read(true);
     #[cfg(windows)]
@@ -84,24 +90,28 @@ pub(crate) fn open_plain(path: &Path, directory: bool) -> Option<File> {
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
     }
-    if fs::symlink_metadata(path).ok()?.is_symlink() {
-        return None;
+    let before = match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        result => result?,
+    };
+    if before.is_symlink() {
+        return Ok(None);
     }
-    let file = options.open(path).ok()?;
-    let meta = file.metadata().ok()?;
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         if meta.file_attributes() & 0x400 != 0 {
-            return None;
+            return Ok(None);
         }
     }
-    (if directory {
+    let plain = if directory {
         meta.is_dir()
     } else {
         meta.is_file()
-    })
-    .then_some(file)
+    };
+    Ok(plain.then_some(file))
 }
 
 pub(crate) fn guard(path: &Path) -> Option<Vec<File>> {
