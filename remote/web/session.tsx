@@ -36,6 +36,19 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const [recent, browse] = useState<Workspace | 'expired'>()
   const [target, pick] = useState<string>()
   const [controlsOpen, setControlsOpen] = useState(false)
+  // The keyboard may already be open when editing starts, or shrink only
+  // the visual viewport afterwards. Leave the arrow available in either case.
+  const makeRoomForEditor = useCallback(() => {
+    if (document.activeElement?.matches(
+      '.short-viewport .composer textarea, .compact-viewport .input-context + .composer textarea',
+    )) setControlsOpen(false)
+  }, [])
+  useEffect(() => {
+    if (!controlsOpen) return
+    const viewport = window.visualViewport ?? window
+    viewport.addEventListener('resize', makeRoomForEditor)
+    return () => viewport.removeEventListener('resize', makeRoomForEditor)
+  }, [controlsOpen, makeRoomForEditor])
   const [live, setLive] = useState(false)
   const seen = useMediaSeen()
   const directoryView = useDirectoryView()
@@ -306,7 +319,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     <section className={'remote-connection' + (showRail ? ' split-view' : '')}>
       {confirmation.dialog}
       {showRail && directory}
-      <div className="chat-panel">
+      <div className="chat-panel" onFocus={makeRoomForEditor}>
         {inChat && (
           <button
             className="session-toggle"

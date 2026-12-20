@@ -133,6 +133,10 @@ mobile('narrow chat keeps drafts, ignores old history and scrolls to latest', as
   await page.getByText('↓ Latest').click()
   await page.setViewportSize({ width: 320, height: 340 })
   await page.locator('textarea').fill('Unconfirmed')
+  // Finish the keyboard layout and the transcript's ResizeObserver before
+  // simulating a reader scrolling away from the latest message.
+  await button(page, 'Show session controls').waitFor()
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
   await page.waitForFunction(() => {
     const thread = document.querySelector('.thread')
     return thread.scrollHeight - thread.scrollTop - thread.clientHeight < 2 &&

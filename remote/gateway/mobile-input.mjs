@@ -318,8 +318,15 @@ export function registerInput(mobile) {
     for (const height of [844, 424, 304]) {
       await page.setViewportSize({ width: height === 844 ? 390 : 320, height })
       await page.waitForFunction((h) => document.querySelector('.composer').getBoundingClientRect().bottom <= h + 1, height)
+      if (height <= 424) {
+        await page.getByRole('button', { name: 'Show session controls' }).waitFor()
+        assert.ok(await page.locator('.connection-header').isHidden())
+        assert.ok(await field.evaluate(el => document.activeElement === el))
+      }
       for (const control of [field, send(page), cancel(page), answer]) {
-        const box = await control.boundingBox()
+        // Read CSS dimensions directly. Firefox's Playwright boundingBox can
+        // subtract fractional coordinates and report a 44px button as 43.99999.
+        const box = await control.evaluate(el => el.getBoundingClientRect().toJSON())
         assert.ok(box.width >= 44 && box.height >= 44 && box.y >= 0 && box.y + box.height <= height + 1,
           JSON.stringify({ height, box }))
         assert.ok(await control.evaluate((el) => {
@@ -334,6 +341,10 @@ export function registerInput(mobile) {
       assert.ok(await page.locator('.thread').evaluate((el) => el.clientHeight >= 44))
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
     }
+    await page.getByRole('button', { name: 'Show session controls' }).tap()
+    await page.getByRole('button', { name: 'Live output' }).click({ trial: true })
+    await page.getByRole('button', { name: 'Hide session controls' }).tap()
+    await answer.click({ trial: true })
     assert.equal(writes(f).length, 1)
   })
 }
