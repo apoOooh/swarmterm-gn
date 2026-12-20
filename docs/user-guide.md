@@ -942,7 +942,8 @@ For a live conversation, tap another account and check the pane and
 workspace before you confirm. This replaces any queued change and leaves
 the pane's pool immediately. The PC waits for a safe time to copy the
 conversation and restart the agent. Keep the phone connected until the
-switch completes. Tap **Cancel switch** in the account picker to stop a
+switch completes. If the PC cannot find the transcript, the pane stays
+on its current account. Tap **Cancel switch** in the account picker to stop a
 queued switch. Cancelling leaves the pane outside its former pool.
 
 ### Read replies and preview media

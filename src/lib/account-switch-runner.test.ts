@@ -184,10 +184,18 @@ describe('hard-limit pool switch (incident 2026-12-16)', () => {
   })
 })
 
+it('pane accounts preserve the conversation when a remote transfer finds no transcript', async () => {
+  const d = deps({ transfer: vi.fn(async () => false) })
+  const remote = { authorized: () => true, profiles: { from: 'a', to: 'b' } }
+  expect(await runSwitch({ ...pending, remote }, d)).toMatchObject({ kind: 'failed' })
+  expect(d.transfer).toHaveBeenCalledWith('claude-code', 's1', 'work', 'private', remote.profiles)
+  expect(d.apply).not.toHaveBeenCalled()
+})
+
 it('pane accounts drop stale remote picks before transfer and again before rebinding', async () => {
   const d = deps()
   let valid = false
-  const p = { ...pending, authorized: () => valid }
+  const p = { ...pending, remote: { authorized: () => valid, profiles: { from: 'a', to: 'b' } } }
   expect(await runSwitch(p, d)).toEqual({ kind: 'dropped', reason: 'target-unavailable' })
   expect(d.transfer).not.toHaveBeenCalled()
   valid = true

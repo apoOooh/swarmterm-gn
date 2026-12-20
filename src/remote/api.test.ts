@@ -1694,6 +1694,32 @@ test('pane accounts publish only live matching handles and filtered usage', asyn
   useAccountUsageStore.setState({ byAccount: {} })
 })
 
+test('pane accounts keep weekly-only and combined usage separate through independent resets', async () => {
+  const at = Date.now() - 60000
+  const now = Math.floor(Date.now() / 1000)
+  const fiveHour = { pct: 13, resetsAt: now + 9000 }
+  const sevenDay = { pct: 87, resetsAt: now + 500000 }
+  const expired = { pct: 12, resetsAt: now - 1 }
+  const weekly = { at, sevenDay }
+  const both = { at, fiveHour, sevenDay }
+  async function usage() {
+    const data = await execute({ id: 'list', op: 'workspace.list' }, connected)
+    return data.launch![0].accounts.map(row => row.usage)
+  }
+  try {
+    useAccountUsageStore.setState({ byAccount: { 'codex:': weekly, 'codex:private-id': both } })
+    expect(await usage()).toEqual([weekly, both])
+    useAccountUsageStore.setState({ byAccount: { 'codex:': both, 'codex:private-id': weekly } })
+    expect(await usage()).toEqual([both, weekly])
+    useAccountUsageStore.setState({ byAccount: {
+      'codex:': { ...both, fiveHour: expired }, 'codex:private-id': { ...both, sevenDay: expired },
+    } })
+    expect(await usage()).toEqual([weekly, { at, fiveHour }])
+  } finally {
+    useAccountUsageStore.setState({ byAccount: {} })
+  }
+})
+
 test('pane accounts reject stale consent, changed profiles, owner loss and task replacement', async () => {
   mock.account = 'private-id'
   mock.session = 'conversation'
@@ -1726,7 +1752,9 @@ test('pane accounts queue busy manual switches and cancel only the exact pending
   mock.state = 'working'
   const q = await accountRequest()
   await execute(q, () => true)
-  expect(mock.switch).toHaveBeenCalledWith('secret', undefined, expect.any(Function))
+  expect(mock.switch).toHaveBeenCalledWith('secret', undefined, {
+    authorized: expect.any(Function), profiles: { from: 'private-dir', to: null },
+  })
   const pending = { terminalId: 'secret', leafId: 'pane', agentId: 'codex' as const, generation: 1,
     from: mock.account, to: undefined, sessionId: mock.session, source: 'user' as const, queuedAt: Date.now() }
   const store = usePendingSwitchStore.getState()
@@ -1761,7 +1789,7 @@ test('pane accounts leave a Claude pool only on a verified fixed pick and bind t
   await execute(q, connected)
   expect(mock.pool).toHaveBeenCalledWith('pane', undefined)
   expect(mock.pool.mock.invocationCallOrder[0]).toBeLessThan(mock.switch.mock.invocationCallOrder[0])
-  const authorized = mock.switch.mock.calls[0][2]
+  const { authorized } = mock.switch.mock.calls[0][2]
   expect(authorized()).toBe(true)
   useAgentAccountsStore.setState({ accounts: [] })
   expect(authorized()).toBe(false)

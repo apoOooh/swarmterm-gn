@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import type { TransferProfiles } from '@/lib/account-switch'
 import type { AgentSessionEntry } from '@/lib/agent-sessions'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type { SavedLeaf } from '@/lib/saved-workspaces'
@@ -25,8 +26,11 @@ export const readAgentThread = (agentId: string, sessionId: string, accountId?: 
 /** Copy one session into another subscription's store (SWA-64) so it can be
  *  resumed there; the source stays. `undefined` is the default profile. */
 /** Resolves false when the session has no transcript yet (nothing to copy). */
-export const transferAgentSession = (agentId: string, sessionId: string, fromAccountId: string | undefined, toAccountId: string | undefined): Promise<boolean> =>
-  invoke('transfer_agent_session', { agentId, sessionId, fromAccountId: fromAccountId ?? null, toAccountId: toAccountId ?? null })
+export const transferAgentSession = (
+  agentId: string, sessionId: string, fromAccountId: string | undefined,
+  toAccountId: string | undefined, approved?: TransferProfiles
+): Promise<boolean> =>
+  invoke('transfer_agent_session', { agentId, sessionId, fromAccountId: fromAccountId ?? null, toAccountId: toAccountId ?? null, approved })
 
 /** Lockstep with `src-tauri/src/sessions/share.rs::ShareSettings`. */
 export interface SessionShareSettings { claude: boolean; includeDefault: boolean }

@@ -59,7 +59,9 @@ export async function switchAccount(
   const target = resolveLaunch(agent, account)
   const source = resolveLaunch(agent, view.current)
   const to = target.profile?.accountId
-  if (to !== undefined && !profileDirectory(target.agentId, to)) fail()
+  const directory = (profile?: string) =>
+    profile === undefined ? null : profileDirectory(target.agentId, profile) || fail()
+  const profiles = { from: directory(leaf.accountId), to: directory(to) }
   const cancel = q.op === 'account.cancel'
   if (cancel ? view.pending?.target !== account : account === view.current || account === view.pending?.target) fail()
   if (!cancel) await Promise.all([inspectLaunch(cwd, source), inspectLaunch(cwd, target)])
@@ -70,9 +72,12 @@ export async function switchAccount(
   else {
     if (view.pooled && !useAppStore.getState().setPanePool(leaf.id, undefined).joined) fail()
     const catalog = launchOptions()
-    requestAccountSwitch(tid, to, () => active() && launchOptions() === catalog &&
-      getTerminalAccountId(tid) === leaf.accountId && getTerminalAgentId(tid) === agent &&
-      getTerminalStatus(tid).kind === 'running')
+    requestAccountSwitch(tid, to, {
+      profiles,
+      authorized: () => active() && launchOptions() === catalog &&
+        getTerminalAccountId(tid) === leaf.accountId && getTerminalAgentId(tid) === agent &&
+        getTerminalStatus(tid).kind === 'running',
+    })
   }
   return { id }
 }

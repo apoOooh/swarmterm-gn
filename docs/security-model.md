@@ -468,7 +468,10 @@ temporary account handles and checks the chosen profile or inherited setting
 before launch. The picker exposes display labels without login credentials.
 Account switches bind the running profile, task and pending change to the
 confirmation. The desktop scheduler rechecks the controller and profile
-catalog before copying and rebinding. Remote offers no forced switch.
+catalog before copying and rebinding. Native transfer checks both named
+profile directories against the selection before copying. The default
+uses the desktop process environment. If the transcript is missing, the
+phone cannot restart the agent on the other account or force a switch.
 Chat renders Markdown without executing embedded HTML or loading remote images.
 
 Media requests identify a gallery entry by opaque handle. The desktop checks
