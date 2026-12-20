@@ -203,6 +203,35 @@ test('conversation titles ignore lookup fields supplied by a phone', async () =>
   await execute(q, () => true)
   expect(mock.titles).not.toHaveBeenCalled()
 })
+test.each(['disconnect', 'explicit name', 'before first poll'])(
+  'conversation titles bind OSC to the original session across %s',
+  async (gap) => {
+    mock.session = '01a29081-7c1d-4e0a-9b2f-1a2b3c4d5e6f'
+    const w = snapshot()
+    if (w.layout.type !== 'leaf') throw Error()
+    const { setTitle, clearTitle } = useTerminalTitleStore.getState()
+    try {
+      setTitle('secret', 'First conversation')
+      if (gap === 'explicit name') w.layout.name = 'Pinned'
+      if (gap !== 'before first poll') expect((await currentPane()).name).toBe(w.layout.name ?? 'First conversation')
+      if (gap === 'disconnect') clearPeerCatalogs()
+      const before = useAppStore.getState()
+      const next = { ...w, layout: { ...w.layout, sessionId: '01a29081-7c1d-4e0a-9b2f-1a2b3c4d5e60' } }
+      mock.workspaces = [next]
+      for (const listener of mock.listeners) listener(useAppStore.getState(), before)
+      if (gap === 'explicit name') {
+        expect((await currentPane()).name).toBe('Pinned')
+        delete next.layout.name
+      }
+      setTitle('secret', '◑ First conversation')
+      expect((await currentPane()).name).toBe('codex · 1')
+      setTitle('secret', 'Second conversation')
+      expect((await currentPane()).name).toBe('Second conversation')
+    } finally {
+      clearTitle('secret')
+    }
+  },
+)
 test('conversation titles load saved and resumed rows together without waiting on I/O', async () => {
   const saved = useSavedWorkspacesStore.getState()
   const original = saved.entries

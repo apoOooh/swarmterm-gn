@@ -81,36 +81,35 @@ fn titles(targets: &[Target], accounts: &[crate::accounts::AgentAccount]) -> Vec
                 let path = root
                     .join(sessions::claude::encode_project_dir(&t.cwd))
                     .join(format!("{}.jsonl", t.session_id));
-                result[i] = transcript_title(&path, t);
+                result[i] = claude_title(&path, t);
             }
             continue;
         }
-        let names = codex_index(&root);
+        // The index proves neither membership in this folder nor uniqueness.
+        // Perform the bounded rollout walk once per profile, including hits.
+        let Some(_root) = guard(&root) else {
+            continue;
+        };
         let mut paths = Candidates::new();
-        // Renamed conversations need only the exact profile-local index.
-        // Discover prompt fallbacks once for the remaining IDs in this batch.
-        if group
-            .iter()
-            .any(|&i| !names.contains_key(&targets[i].session_id))
-        {
-            if let Some(_root) = guard(&root) {
-                if walk(&root, 3, &mut 8192, &mut paths).is_none() {
-                    paths.clear();
-                }
-            }
+        if walk(&root, 3, &mut 8192, &mut paths).is_none() {
+            continue;
         }
+        let names = codex_index(&root);
         for i in group {
             let t = &targets[i];
-            result[i] = names.get(&t.session_id).cloned().or_else(|| {
-                let (_, path) = paths.get(&t.session_id)?.as_ref()?;
-                let name = path.file_name()?.to_str()?;
-                if !name.starts_with("rollout-")
-                    || !name.ends_with(&format!("-{}.jsonl", t.session_id))
-                {
-                    return None;
-                }
-                transcript_title(path, t)
-            });
+            let Some(Some((_, path))) = paths.get(&t.session_id) else {
+                continue;
+            };
+            if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| {
+                    name.starts_with("rollout-")
+                        && name.ends_with(&format!("-{}.jsonl", t.session_id))
+                })
+            {
+                result[i] = codex_title(path, t, names.get(&t.session_id).map(String::as_str));
+            }
         }
     }
     result
@@ -164,17 +163,34 @@ pub(crate) fn codex_index(root: &Path) -> HashMap<String, String> {
     read(root).unwrap_or_default()
 }
 
-pub(crate) fn observe_claude_title(v: &Value, id: &str, title: &mut Option<String>) {
+#[derive(Default)]
+pub(crate) struct ClaudeTitles {
+    custom: Option<String>,
+    generated: Option<String>,
+}
+
+impl ClaudeTitles {
+    pub(crate) fn resolve(self) -> Option<String> {
+        self.custom.or(self.generated)
+    }
+}
+
+pub(crate) fn observe_claude_title(v: &Value, id: &str, titles: &mut ClaudeTitles) {
     if v["sessionId"] != id || v["isSidechain"] == true || v["isMeta"] == true {
         return;
     }
-    let raw = match v["type"].as_str() {
-        Some("custom-title") => v["customTitle"].as_str(),
-        Some("ai-title") if title.is_none() => v["aiTitle"].as_str(),
-        _ => None,
-    };
-    if let Some(raw) = raw {
-        *title = sessions::clean_title(raw);
+    match v["type"].as_str() {
+        Some("custom-title") => {
+            if let Some(raw) = v["customTitle"].as_str() {
+                titles.custom = sessions::clean_title(raw);
+            }
+        }
+        Some("ai-title") => {
+            if let Some(title) = v["aiTitle"].as_str().and_then(sessions::clean_title) {
+                titles.generated = Some(title);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -198,17 +214,15 @@ fn input_text(blocks: &Value, kind: &str) -> Option<String> {
     })
 }
 
-fn transcript_title(path: &Path, t: &Target) -> Option<String> {
+fn claude_title(path: &Path, t: &Target) -> Option<String> {
     let _parents = guard(path.parent()?)?;
     let file = open_plain(path, false)?;
-    if t.agent_id == "codex" {
-        return codex_prompt(&file, t);
-    }
     let len = file.metadata().ok()?.len();
     let head = region(&file, len, 0, CLAUDE_BYTES)?;
     let mut alias = None;
     let mut prompt = None;
-    let mut renamed = None;
+    let mut renamed = ClaudeTitles::default();
+    let mut verified = false;
     for line in head.split(|&b| b == b'\n').filter(|line| !line.is_empty()) {
         let v: Value = serde_json::from_slice(line).ok()?;
         if v.get("sessionId").is_some_and(|id| id != &t.session_id)
@@ -218,21 +232,33 @@ fn transcript_title(path: &Path, t: &Target) -> Option<String> {
             return None;
         }
         observe_claude_title(&v, &t.session_id, &mut renamed);
-        if prompt.is_none()
-            && v["type"] == "user"
+        // Distinct folders can encode to the same slug. A title record
+        // normally has no cwd, so require a matching main conversation
+        // message on this handle before disclosing any metadata.
+        if matches!(v["type"].as_str(), Some("user" | "assistant"))
             && v["sessionId"] == t.session_id
             && v.get("cwd").is_some()
             && v["isSidechain"] != true
             && v["isMeta"] != true
             && v["isCompactSummary"] != true
-            && v["message"].get("role").is_none_or(|role| role == "user")
+            && v["message"]
+                .get("role")
+                .is_none_or(|role| role == &v["type"])
+            && matches!(v["message"]["content"], Value::String(_) | Value::Array(_))
         {
+            verified = true;
+            if prompt.is_some() || v["type"] != "user" {
+                continue;
+            }
             let content = &v["message"]["content"];
             prompt = content
                 .as_str()
                 .and_then(first_prompt)
                 .or_else(|| input_text(content, "text"));
         }
+    }
+    if !verified {
+        return None;
     }
     // A rename can be the last record in a very large conversation. Never
     // use a tail message as a substitute for the user's original prompt.
@@ -250,12 +276,14 @@ fn transcript_title(path: &Path, t: &Target) -> Option<String> {
             }
         }
     }
-    renamed.or(prompt)
+    renamed.resolve().or(prompt)
 }
 
 // Require the first record on this same handle to identify the requested
 // rollout. Stop reading as soon as the first genuine user prompt is found.
-fn codex_prompt(file: &File, t: &Target) -> Option<String> {
+fn codex_title(path: &Path, t: &Target, indexed: Option<&str>) -> Option<String> {
+    let _parents = guard(path.parent()?)?;
+    let file = open_plain(path, false)?;
     let mut lines = BufReader::new(file.take(CODEX_BYTES)).split(b'\n');
     let meta: Value = serde_json::from_slice(&lines.next()?.ok()?).ok()?;
     let p = &meta["payload"];
@@ -266,6 +294,9 @@ fn codex_prompt(file: &File, t: &Target) -> Option<String> {
         || !same_folder(&p["cwd"], &t.cwd, &mut alias)
     {
         return None;
+    }
+    if let Some(title) = indexed {
+        return Some(title.to_owned());
     }
     for line in lines {
         let v: Value = serde_json::from_slice(&line.ok()?).ok()?;
@@ -331,8 +362,12 @@ mod tests {
     #[test]
     fn remote_titles_index_follows_renames_only_in_the_selected_profile() {
         let tmp = tempfile::tempdir().unwrap();
-        let (one, a, _) = case(tmp.path(), "codex", "one");
-        let (two, b, _) = case(tmp.path(), "codex", "two");
+        let (one, a, first) = case(tmp.path(), "codex", "one");
+        let (two, b, second) = case(tmp.path(), "codex", "two");
+        let meta = json!({"type":"session_meta","payload":{"id":ID,"cwd":one.cwd,"source":"cli"}});
+        for path in [first, second] {
+            fs::write(path, meta.to_string()).unwrap();
+        }
         let index = Path::new(&a.config_dir).join("session_index.jsonl");
         let row = |id, name| json!({"id": id, "thread_name": name});
         let initial = format!(
@@ -354,6 +389,34 @@ mod tests {
             [Some("New name".into()), None]
         );
         assert_eq!(titles(&requests, &[]), [None, None]);
+    }
+
+    #[test]
+    fn remote_titles_index_requires_unique_matching_rollout_and_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (t, a, path) = case(tmp.path(), "codex", "one");
+        fs::write(
+            Path::new(&a.config_dir).join("session_index.jsonl"),
+            json!({"id":ID, "thread_name":"Wrong topic"}).to_string(),
+        )
+        .unwrap();
+        let read = || {
+            titles(std::slice::from_ref(&t), std::slice::from_ref(&a))
+                .pop()
+                .unwrap()
+        };
+        assert_eq!(read(), None);
+        let mut meta = json!({"type":"session_meta","payload":{"id":ID,"cwd":tmp.path().join("elsewhere"),"source":"cli"}});
+        fs::write(&path, meta.to_string()).unwrap();
+        assert_eq!(read(), None);
+        meta["payload"]["cwd"] = json!(t.cwd);
+        fs::write(&path, meta.to_string().replace(ID, OTHER)).unwrap();
+        assert_eq!(read(), None);
+        fs::write(&path, meta.to_string()).unwrap();
+        assert_eq!(read().as_deref(), Some("Wrong topic"));
+        let copy = path.with_file_name(format!("rollout-copy-{ID}.jsonl"));
+        fs::copy(&path, copy).unwrap();
+        assert_eq!(read(), None);
     }
 
     #[test]
@@ -396,7 +459,7 @@ mod tests {
 
     #[test]
     fn remote_titles_claude_needs_a_matching_main_session_for_metadata() {
-        let mut label = None;
+        let mut label = ClaudeTitles::default();
         for invalid in [
             json!({"type":"custom-title","customTitle":"Other","sessionId":OTHER}),
             json!({"type":"custom-title","customTitle":"Missing id"}),
@@ -404,8 +467,38 @@ mod tests {
             json!({"type":"agent-name","agentName":"Worker","sessionId":ID}),
         ] {
             observe_claude_title(&invalid, ID, &mut label);
-            assert_eq!(label, None);
         }
+        assert_eq!(label.resolve(), None);
+    }
+
+    #[test]
+    fn remote_titles_claude_rejects_unproven_cwd_and_slug_collisions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("a-b");
+        let collision = tmp.path().join("a_b");
+        fs::create_dir(&collision).unwrap();
+        let (t, account, path) = case(&folder, "claude-code", "claude");
+        assert_eq!(
+            sessions::claude::encode_project_dir(&t.cwd),
+            sessions::claude::encode_project_dir(collision.to_str().unwrap())
+        );
+        let name = json!({"type":"custom-title","sessionId":ID,"customTitle":"Other project"});
+        let read = || {
+            titles(std::slice::from_ref(&t), std::slice::from_ref(&account))
+                .pop()
+                .unwrap()
+        };
+        for message in [
+            json!({"type":"user","sessionId":ID,"cwd":collision,"message":{"content":"Other folder"}}),
+            json!({"type":"user","sessionId":ID,"cwd":folder,"isSidechain":true,"message":{"content":"Nested"}}),
+            json!({"type":"user","sessionId":ID,"message":{"content":"Missing cwd"}}),
+            json!({"type":"progress","sessionId":ID,"cwd":folder}),
+        ] {
+            fs::write(&path, format!("{message}\n{name}")).unwrap();
+            assert_eq!(read(), None);
+        }
+        fs::write(&path, name.to_string()).unwrap();
+        assert_eq!(read(), None);
     }
 
     #[test]
@@ -431,6 +524,10 @@ mod tests {
         source.push_str(&format!("\n{ai}"));
         fs::write(&path, &source).unwrap();
         assert_eq!(read().as_deref(), Some("Automatic label"));
+        let later = json!({"type":"ai-title","aiTitle":"Latest label","sessionId":ID});
+        source.push_str(&format!("\n{later}"));
+        fs::write(&path, &source).unwrap();
+        assert_eq!(read().as_deref(), Some("Latest label"));
         let custom = |id, title| json!({"type":"custom-title","customTitle":title,"sessionId":id});
         let large = json!({"type":"progress","data":"x".repeat(600_000)});
         source.push_str(&format!(

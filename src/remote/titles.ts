@@ -1,7 +1,9 @@
-import type { LeafNode } from '@/lib/layout-tree'
+import { collectLeaves, type LeafNode } from '@/lib/layout-tree'
 import { resolvePaneTitle } from '@/lib/pane-title'
 import { isValidSessionId } from '@/lib/resume-command'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
+import { useAppStore } from '@/store/app-store'
+import { useTerminalTitleStore } from '@/store/terminal-title-store'
 import { remoteSessionTitles, type TitleTarget } from '@/tauri/remote-titles'
 import { supported } from './protocol'
 
@@ -9,10 +11,14 @@ const MAX_BATCH = 64
 const REFRESH_MS = 15_000
 const GENERIC = /^(?:(?:openai )?codex(?: cli)?|claude(?:[ -]code)?|(?:windows )?powershell|pwsh|cmd(?:\.exe)?|terminal|queued|working|idle|ready|untitled|new (?:chat|session|conversation))(?: v?\d+(?:\.\d+)*)?[. …]*$/i
 
+function titleText(raw: string | null | undefined) {
+  return raw?.replace(/\s+/g, ' ').trim().replace(/^[\u2800-\u28ff◐-◓✳✻✶✽✢✦●]\s*/u, '')
+}
+
 /** Shared by live, saved and recent rows. Treat OSC text and CLI metadata
  * as untrusted. Never turn a shell cwd, a spinner or an ID into a chat name. */
 export function inferredTitle(raw: string | null | undefined, t: TitleTarget): string | undefined {
-  const title = raw?.replace(/\s+/g, ' ').trim().replace(/^[\u2800-\u28ff◐-◓✳✻✶✽✢✦●]\s*/u, '')
+  const title = titleText(raw)
   if (!title || GENERIC.test(title) || title.startsWith('<')) return
   const text = title.normalize('NFKC').toLowerCase()
   if (/[\p{Cc}\p{Cf}\p{Cs}\\]|(?:^|[\s("'=~])\/|[a-z]:\/|\S+@\S+|[a-f0-9]{8}-[a-f0-9]{4}-/u.test(text)) return
@@ -25,15 +31,59 @@ export function inferredTitle(raw: string | null | undefined, t: TitleTarget): s
 }
 
 type Entry = { target: TitleTarget; checked: number; title?: string }
-type Live = { target: TitleTarget; title: string; stale: boolean }
+type Pane = Pick<LeafNode, 'agentId' | 'name' | 'sessionId' | 'accountId' | 'cwd' | 'resumeSessionId'>
 let cache = new Map<string, Entry>()
-let live = new Map<string, Live>()
 let loading = false
 
 export function clearTitles() {
   cache.clear()
-  live.clear()
 }
+
+function titleTarget(pane: Pane, workspaceCwd: string): TitleTarget {
+  return {
+    agentId: pane.agentId ?? 'terminal', accountId: pane.accountId,
+    sessionId: pane.sessionId ?? pane.resumeSessionId ?? '', cwd: pane.cwd ?? workspaceCwd,
+  }
+}
+
+// OSC belongs to a desktop conversation, independent of the connected peer
+// or an explicit name hiding it. A spinner change is still the same title.
+const live = new Map<string, { target: TitleTarget; title: string }>()
+function bindTitle(id: string, raw: string, target: TitleTarget) {
+  const title = titleText(raw)
+  if (!title) return false
+  const prior = live.get(id)
+  if (prior?.title === title) {
+    const old = prior.target
+    // The OSC can precede the initial session hook.
+    if (old.accountId !== target.accountId || old.agentId !== target.agentId || old.cwd !== target.cwd ||
+      (old.sessionId && old.sessionId !== target.sessionId)) return false
+    if (old.sessionId === target.sessionId) return true
+  }
+  live.set(id, { target, title })
+  return true
+}
+
+// Bind any as-yet-unseen title to the pre-transition layout. This also covers
+// a session switch before the first poll or while the phone is disconnected.
+useAppStore.subscribe((next, prev) => {
+  if (next.workspaces === prev.workspaces) return
+  const { titles } = useTerminalTitleStore.getState()
+  for (const [i, w] of prev.workspaces.entries()) {
+    const current = next.workspaces[i]
+    if (w.layout === current?.layout && w.cwd === current.cwd) continue
+    for (const pane of collectLeaves(w.layout)) {
+      const raw = titles[pane.terminalId]
+      if (raw) bindTitle(pane.terminalId, raw, titleTarget(pane, w.cwd))
+    }
+  }
+})
+
+useTerminalTitleStore.subscribe((next, prev) => {
+  for (const [id, bound] of live) {
+    if (next.titles[id] !== prev.titles[id] && titleText(next.titles[id]) !== bound.title) live.delete(id)
+  }
+})
 
 useAgentAccountsStore.subscribe((next, prev) => {
   if (next.accounts !== prev.accounts || next.error !== prev.error) cache.clear()
@@ -59,31 +109,22 @@ async function refresh(batch: Entry[]) {
  * late answer after replacement or disconnect writes to a detached object. */
 export function inventoryTitles() {
   const next = new Map<string, Entry>()
-  const seen = new Map<string, Live>()
   function label(
-    pane: Pick<LeafNode, 'agentId' | 'name' | 'sessionId' | 'accountId' | 'cwd' | 'resumeSessionId'>,
+    pane: Pane,
     workspaceCwd: string,
     position: number | string,
     terminal?: { id: string; raw?: string },
   ) {
-    const { name, agentId, accountId } = pane
+    const { name, agentId } = pane
     const fallback = (agentId || 'Shell') + ' · ' + position
     if (name?.trim()) return resolvePaneTitle(agentId ?? 'terminal', undefined, name)
     if (!supported(agentId)) return fallback
-    const sessionId = pane.sessionId ?? pane.resumeSessionId ?? ''
-    const target = { agentId, accountId, sessionId, cwd: pane.cwd ?? workspaceCwd }
-    const title = inferredTitle(terminal?.raw, target)
-    if (terminal && title) {
-      // OSC can precede the initial session hook. Subsequent session changes
-      // on that same PTY must not inherit the previous conversation's label.
-      const prior = live.get(terminal.id)
-      const stale = prior?.title === title && (prior.stale ||
-        prior.target.accountId !== accountId || prior.target.agentId !== agentId ||
-        prior.target.cwd !== target.cwd || (!!prior.target.sessionId && prior.target.sessionId !== sessionId))
-      seen.set(terminal.id, { target, title, stale })
-      if (!stale) return resolvePaneTitle(agentId, title)
+    const target = titleTarget(pane, workspaceCwd)
+    if (terminal?.raw && bindTitle(terminal.id, terminal.raw, target)) {
+      const title = inferredTitle(terminal.raw, target)
+      if (title) return resolvePaneTitle(agentId, title)
     }
-    if (!target.cwd || !isValidSessionId(agentId, sessionId)) return fallback
+    if (!target.cwd || !isValidSessionId(agentId, target.sessionId)) return fallback
     const key = JSON.stringify(target)
     const entry: Entry = cache.get(key) ?? next.get(key) ?? { target, checked: -Infinity }
     next.set(key, entry)
@@ -92,7 +133,6 @@ export function inventoryTitles() {
 
   function finish() {
     cache = next
-    live = seen
     if (loading) return
     const now = Date.now()
     const batch = [...cache.values()].filter(e => now - e.checked >= REFRESH_MS)
