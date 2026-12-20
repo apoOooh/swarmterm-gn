@@ -39,6 +39,26 @@ export async function uploadFiles(files: File[], request: (command: PaneCommand)
   return { handles }
 }
 
+const separator = /[\s,;:!?)\]}…]/
+
+function referenceTail(suffix: string, quoted: boolean) {
+  if (quoted) {
+    // The first quote on this line closes a multiword path only at a
+    // token boundary. A quote followed by prose opens a separate phrase.
+    const close = /^[^"\r\n]*"/.exec(suffix)?.[0]
+    return close && boundary(suffix.slice(close.length)) ? close.length : 0
+  }
+  // Internal dots belong to filenames. Trailing dots end the sentence.
+  const stop = suffix.search(separator)
+  let end = stop < 0 ? suffix.length : stop
+  while (end && suffix[end - 1] === '.') end--
+  return end
+}
+
+function boundary(tail: string) {
+  return !tail || tail.startsWith('.') || separator.test(tail[0])
+}
+
 export function referenceAt(text: string, caret: number) {
   // A quoted query lets the user type spaces without sending subsequent prose to search.
   const match = /(?:^|[\s(])@(?:"([^"\r\n]{0,128})|([^\s"]{0,128}))$/.exec(text.slice(0, caret))
@@ -46,17 +66,13 @@ export function referenceAt(text: string, caret: number) {
   const query = match[1] ?? match[2]
   const quoted = match[1] !== undefined
   const start = caret - query.length - (quoted ? 2 : 1)
-  const suffix = text.slice(caret)
-  // The first quote on this line closes a multiword path only at a
-  // token boundary. A quote followed by prose opens a separate phrase.
-  const tail = quoted ? /^[^"\r\n]*"(?=$|[\s,;!?)])/.exec(suffix) : /^[^\s,;!?)]*/.exec(suffix)
-  return { start, end: caret + (tail?.[0].length ?? 0), query }
+  return { start, end: caret + referenceTail(text.slice(caret), quoted), query }
 }
 
 export function replaceReference(text: string, range: { start: number; end: number }, path: string) {
   const token = '@' + (/\s/.test(path) ? '"' + path + '"' : path)
   const prefix = text.slice(0, range.start) + token
   const tail = text.slice(range.end)
-  const space = !tail || !/^[\s,;!?)]/.test(tail)
+  const space = !tail || !boundary(tail)
   return { text: prefix + (space ? ' ' : '') + tail, caret: prefix.length + Number(space || tail.startsWith(' ')) }
 }

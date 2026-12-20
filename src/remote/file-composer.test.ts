@@ -45,6 +45,17 @@ describe('file composer', () => {
     expect(replaceReference(word, referenceAt(word, 3)!, 'folder/x').text).toBe('(@folder/x) and @ui')
   })
 
+  it('keeps punctuation after quoted and bare paths while replacing dotted filenames', () => {
+    for (const token of ['@"src file.test.ts"', '@src.test.ts']) {
+      for (const tail of ['.', '...', '. Next', ': see below', '?!', ']', ');', '…']) {
+        const text = 'See ' + token + tail
+        expect(replaceReference(text, referenceAt(text, 9)!, 'other.ts')).toEqual({
+          text: 'See @other.ts' + tail, caret: 13,
+        })
+      }
+    }
+  })
+
   it('bounds local choices and stops on a failed or changed handle', async () => {
     expect(fileProblem(files)).toBeUndefined()
     expect(fileProblem(Array(5).fill(files[0]))).toContain('4')
