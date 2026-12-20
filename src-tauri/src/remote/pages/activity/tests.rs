@@ -277,6 +277,70 @@ fn remote_activity_claude_requires_a_bounded_agent_header_and_consistent_status(
 }
 
 #[test]
+fn remote_activity_review_excludes_codex_privileged_roles_from_requests_and_updates() {
+    let update = json!({"type":"event_msg","payload":{
+        "type":"sub_agent_activity","kind":"started","agent_path":"/root/private"
+    }});
+    let request = json!({"type":"response_item","payload":{
+        "type":"function_call","namespace":"collaboration","name":"spawn_agent",
+        "arguments":r#"{"task_name":"private","message":"private instructions"}"#
+    }});
+    for mut v in [update, request] {
+        for role in ["developer", "system"] {
+            v["payload"]["role"] = json!(role);
+            assert!(rows(&v, true).is_empty());
+            v["payload"].as_object_mut().unwrap().remove("role");
+            v["role"] = json!(role);
+            assert!(rows(&v, true).is_empty());
+            v.as_object_mut().unwrap().remove("role");
+        }
+    }
+}
+
+#[test]
+fn remote_activity_review_never_lifts_hidden_claude_metadata_onto_a_visible_block() {
+    let request = json!({"type":"assistant","message":{"content":[
+        {"type":"tool_use","name":"Agent","input":{"description":"private","isSidechain":true}}
+    ]}});
+    let mut result = claude_result("completed", true);
+    result["toolUseResult"]["description"] = json!("private");
+    result["toolUseResult"]["isMeta"] = json!(true);
+    // The parent blocks themselves are visible, including the error.
+    assert_eq!(rows(&request, false)[0]["content"]["text"], "→ Agent");
+    assert_eq!(rows(&result, false)[0]["content"]["text"], "← tool error");
+}
+
+#[test]
+fn remote_activity_review_skips_hidden_blocks_and_wait_entries_at_original_indices() {
+    let claude = json!({"type":"assistant","message":{"content":[
+        {"type":"tool_use","name":"Read"},
+        {"type":"tool_use","name":"Agent","isSidechain":true,"input":{"description":"private"}},
+        {"type":"tool_use","name":"private","isMeta":true},
+        {"type":"text","role":"developer","text":"private"},
+        {"type":"tool_use","name":"Agent","input":{"description":"Review"}}
+    ]}});
+    let wait = json!({"type":"event_msg","payload":{"type":"collab_waiting_end","agent_statuses":[
+        {"agent_nickname":"One","status":{"completed":"private"}},
+        {"agent_nickname":"private","status":{"completed":"private"},"isMeta":true},
+        {"agent_nickname":"private","status":"shutdown","isSidechain":true},
+        {"agent_nickname":"private","status":"shutdown","role":"system"},
+        {"agent_nickname":"Review","status":{"completed":"private"}}
+    ]}});
+    for (codex, v) in [(false, claude), (true, wait)] {
+        let visible = rows(&v, codex);
+        assert_eq!(visible.len(), 2);
+        assert_eq!(visible[0]["index"], 0);
+        assert_eq!(visible[1]["index"], 4);
+        assert_eq!(visible[1]["activity"]["name"], "Review");
+        let previous: Vec<_> = messages(&v, codex, 4)
+            .rev()
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(previous, [0]);
+    }
+}
+
+#[test]
 fn remote_activity_excludes_hidden_records_and_unsafe_names_from_metadata_and_fallback() {
     let complete =
         notification("<status>completed</status><summary>Agent \"private\" completed</summary>");

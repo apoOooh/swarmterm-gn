@@ -18,6 +18,7 @@ pub(super) fn tool(v: &Value, index: usize) -> Option<Activity> {
         if v["type"] == "assistant"
             && matches!(block["name"].as_str(), Some("Agent" | "Task"))
             && input.is_object()
+            && !super::hidden(input)
         {
             let name = input["description"]
                 .as_str()
@@ -34,6 +35,7 @@ pub(super) fn tool(v: &Value, index: usize) -> Option<Activity> {
     let result = &v["toolUseResult"];
     if v["type"] == "user"
         && blocks.len() == 1
+        && !super::hidden(result)
         && result["agentId"].as_str().is_some_and(|id| !id.is_empty())
     {
         let status = result["status"].as_str().unwrap_or_default();

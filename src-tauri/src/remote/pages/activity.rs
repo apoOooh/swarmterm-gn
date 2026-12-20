@@ -134,17 +134,28 @@ impl Activity {
             content: ThreadMessage {
                 role: Role::Tool,
                 text,
-                at,
+                at: at.filter(|s| is_timestamp(s)),
             },
             activity: Some(self),
         }
     }
 }
 
+// The provider timestamp is untrusted metadata too. TOML offset date-times
+// use RFC 3339, so reuse the existing parser and require an explicit zone.
+fn is_timestamp(s: &str) -> bool {
+    (20..=35).contains(&s.len())
+        && s.bytes()
+            .all(|c| c.is_ascii_digit() || b"-:.+TZ".contains(&c))
+        && s.parse::<toml_edit::Datetime>()
+            .is_ok_and(|t| t.offset.is_some())
+}
+
 fn hidden(v: &Value) -> bool {
-    ["isMeta", "isSidechain"]
-        .iter()
-        .any(|key| v.get(key).is_some_and(|flag| flag != false))
+    matches!(v["role"].as_str(), Some("system" | "developer"))
+        || ["isMeta", "isSidechain"]
+            .iter()
+            .any(|key| v.get(key).is_some_and(|flag| flag != false))
 }
 
 /// Activity is local to one parent record. Never join by proximity or mutate
@@ -157,40 +168,44 @@ pub(super) fn messages(
 ) -> impl DoubleEndedIterator<Item = (usize, Row)> + '_ {
     let body = if codex { &v["payload"] } else { &v["message"] };
     let wrong_role = !codex && body.get("role").is_some_and(|role| role != &v["type"]);
-    let before = if hidden(v) || hidden(body) || wrong_role {
-        0
-    } else {
-        before
-    };
-    let ordinary = thread::messages(v, codex, before).filter_map(move |(index, content)| {
-        let row = if content.role == Role::Tool {
-            let activity = if codex {
-                codex::call(body)
-            } else {
-                claude::tool(v, index)?
-            };
-            activity.row(content.at)
-        } else {
-            Row {
-                content,
-                activity: None,
+    let visible = before > 0 && !hidden(v) && !hidden(body) && !wrong_role;
+    visible.then_some(body).into_iter().flat_map(move |body| {
+        let ordinary = thread::messages(v, codex, before).filter_map(move |(index, content)| {
+            // Check each original block before using its label or text. Filtering
+            // after enumeration preserves indices used by an older-page cursor.
+            if body["content"].get(index).is_some_and(hidden) {
+                return None;
             }
-        };
-        Some((index, row))
-    });
-
-    let event = (codex && v["type"] == "event_msg").then_some(body);
-    let notification = (!codex && before > 0 && v["type"] == "user")
-        .then(|| claude::notification(body["content"].as_str()?))
-        .flatten()
-        .map(|activity| (0, activity));
-    let updates = codex::events(event, before)
-        .chain(notification)
-        .map(move |(index, activity)| {
-            (
-                index,
-                activity.row(v["timestamp"].as_str().map(str::to_owned)),
-            )
+            let row = if content.role == Role::Tool {
+                let activity = if codex {
+                    codex::call(body)
+                } else {
+                    claude::tool(v, index)?
+                };
+                activity.row(content.at)
+            } else {
+                Row {
+                    content,
+                    activity: None,
+                }
+            };
+            Some((index, row))
         });
-    ordinary.chain(updates)
+
+        let event = (codex && v["type"] == "event_msg").then_some(body);
+        let notification = (!codex && v["type"] == "user")
+            .then(|| claude::notification(body["content"].as_str()?))
+            .flatten()
+            .map(|activity| (0, activity));
+        let updates =
+            codex::events(event, before)
+                .chain(notification)
+                .map(move |(index, activity)| {
+                    (
+                        index,
+                        activity.row(v["timestamp"].as_str().map(str::to_owned)),
+                    )
+                });
+        ordinary.chain(updates)
+    })
 }

@@ -119,6 +119,7 @@ pub(super) fn events(
         rows.iter()
             .take(before)
             .enumerate()
+            .filter(|(_, row)| !super::hidden(row))
             .filter_map(|(index, row)| {
                 let state = terminal(&row["status"])?;
                 Some((
