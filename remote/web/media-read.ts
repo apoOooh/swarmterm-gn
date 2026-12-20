@@ -42,21 +42,27 @@ export async function readMedia(
   item: MediaRef, signal: AbortSignal, progress: (fraction: number) => void,
 ) {
   const parts: BlobPart[] = []
-  signal.addEventListener('abort', () => { parts.length = 0 }, { once: true })
-  let offset = 0
-  let previous: MediaChunk | undefined
-  do {
-    const { error, chunk }: Response = await request(client, {
-      op: 'media.read', ...target, mediaId: item.id, offset,
-      ...(previous && { version: previous.version }),
-    }, signal)
-    signal.throwIfAborted()
-    if (error !== undefined || !chunk) throw Error('Media unavailable')
-    const bytes = decode(item, chunk, offset, previous)
-    parts.push(bytes)
-    offset += bytes.length
-    progress(offset / chunk.size)
-    previous = chunk
-  } while (offset < previous.size)
-  return new Blob(parts, { type: previous.mime })
+  const clear = () => { parts.length = 0 }
+  signal.addEventListener('abort', clear, { once: true })
+  try {
+    let offset = 0
+    let previous: MediaChunk | undefined
+    do {
+      const { error, chunk }: Response = await request(client, {
+        op: 'media.read', ...target, mediaId: item.id, offset,
+        ...(previous && { version: previous.version }),
+      }, signal)
+      signal.throwIfAborted()
+      if (error !== undefined || !chunk) throw Error('Media unavailable')
+      const bytes = decode(item, chunk, offset, previous)
+      parts.push(bytes)
+      offset += bytes.length
+      progress(offset / chunk.size)
+      previous = chunk
+    } while (offset < previous.size)
+    return new Blob(parts, { type: previous.mime })
+  } finally {
+    signal.removeEventListener('abort', clear)
+    clear()
+  }
 }

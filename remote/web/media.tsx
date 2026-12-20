@@ -228,7 +228,17 @@ function Preview({ client, workspace, paneId, generation, item, viewed, back, mo
   // The parent keys this component by the complete media stamp and session.
   // Polling replaces inventory objects even when the file has not changed.
   const source = useRef(item)
-  const active = foreground || !!url
+  const video = useRef<HTMLVideoElement>(null)
+  useLayoutEffect(() => {
+    const player = video.current
+    if (!player) return
+    return () => {
+      player.pause()
+      player.removeAttribute('src')
+      player.load()
+    }
+  }, [url, failed])
+  const active = !failed && (foreground || !!url)
   useLayoutEffect(() => {
     if (!active) return
     const controller = new AbortController()
@@ -282,7 +292,7 @@ function Preview({ client, workspace, paneId, generation, item, viewed, back, mo
           <img src={url} alt={item.name} onLoad={viewed} onError={() => { setActual(false); fail(true) }} />
         </div>
       ) : (
-        <video src={url} aria-label={item.name} controls playsInline preload="metadata" onLoadedMetadata={viewed} onError={() => fail(true)} />
+        <video ref={video} src={url} aria-label={item.name} controls playsInline preload="metadata" onLoadedMetadata={viewed} onError={() => fail(true)} />
       )}
       <div className="media-tools">
         <button onClick={back}>{url || failed ? 'All media' : 'Cancel'}</button>

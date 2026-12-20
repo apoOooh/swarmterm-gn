@@ -169,6 +169,57 @@ export function registerMedia(mobile) {
     assert.deepEqual(reads(f).map((q) => [q.mediaId, q.offset]), [[first.mediaId, 0], [next.id, 0]])
   }, { snapshot })
 
+  mobile('media releases abort listeners after both completed and rejected transfers', async (f) => {
+    const { page } = f
+    const dialog = await chat(f)
+    const png = await page.evaluate(() => {
+      const proto = AbortSignal.prototype
+      const { addEventListener, removeEventListener } = proto
+      window.listeners = new Set()
+      proto.addEventListener = function (type, listener, options) {
+        if (type === 'abort') window.listeners.add(listener)
+        return addEventListener.call(this, type, listener, options)
+      }
+      proto.removeEventListener = function (type, listener, options) {
+        if (type === 'abort') window.listeners.delete(listener)
+        return removeEventListener.call(this, type, listener, options)
+      }
+      return document.createElement('canvas').toDataURL().split(',')[1]
+    })
+    const bytes = Buffer.concat([Buffer.from(png, 'base64'), Buffer.alloc(200000)])
+    f.respond = (q) => {
+      if (q.mediaId === screen.id) return { chunk: chunk(bytes, q.offset) }
+      if (q.offset) return { error: 'Unavailable' }
+      return { chunk: { ...chunk(bytes), mime: 'video/webm' } }
+    }
+    await button(page, 'Open media, 2 new of 2').click()
+    await button(dialog, screen.name).locator('img').evaluate((el) => el.decode())
+    await button(dialog, 'Retry preview of clip.webm').waitFor()
+    assert.equal(reads(f).length, 4)
+    assert.equal(await page.evaluate(() => window.listeners.size), 0)
+  }, { snapshot })
+
+  mobile('media keeps failed viewer idle across visibility changes until retry', async (f) => {
+    const { page } = f
+    const dialog = await chat(f)
+    await failedTiles(f, dialog)
+    await button(dialog, screen.name).click()
+    await button(dialog, 'Retry').waitFor()
+    const png = await page.evaluate(() => document.createElement('canvas').toDataURL().split(',')[1])
+    f.respond = () => ({ chunk: chunk(Buffer.from(png, 'base64')) })
+    for (const hidden of [true, false]) {
+      await page.evaluate((hidden) => {
+        Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
+        document.dispatchEvent(new Event('visibilitychange'))
+      }, hidden)
+      await page.waitForTimeout(150)
+    }
+    assert.equal(reads(f).length, 3)
+    await button(dialog, 'Retry').click()
+    await dialog.getByAltText(screen.name).evaluate((el) => el.decode())
+    assert.equal(reads(f).length, 4)
+  }, { snapshot })
+
   // Chromium ships both the VP8 encoder and decoder. Other browser builds
   // vary by OS and package. Run all transport and lifecycle cases everywhere.
   if ((process.env.REMOTE_BROWSER ?? 'chromium') === 'chromium') {
@@ -204,7 +255,10 @@ export function registerMedia(mobile) {
           stream.getTracks().forEach((track) => track.stop())
         }
       })
-      f.respond = (q) => ({ chunk: { ...chunk(Buffer.from(bytes), q.offset), mime: 'video/webm' } })
+      const png = await page.evaluate(() => document.createElement('canvas').toDataURL().split(',')[1])
+      f.respond = (q) => q.mediaId === movie.id
+        ? { chunk: { ...chunk(Buffer.from(bytes), q.offset), mime: 'video/webm' } }
+        : { chunk: chunk(Buffer.from(png, 'base64')) }
       await button(page, 'Open media, 2 new of 2').click()
       await button(dialog, movie.name).locator('img').evaluate((el) => el.decode())
       assert.equal(await dialog.locator('strong').count(), 2)
@@ -216,9 +270,26 @@ export function registerMedia(mobile) {
       assert.equal(reads(f).at(-1).mediaId, movie.id)
       const url = await video.getAttribute('src')
       assert.match(url, /^blob:/)
+      await video.focus()
+      await page.keyboard.press('ArrowLeft')
+      assert.equal(await video.getAttribute('src'), url)
+      await video.evaluate(async (el) => {
+        window.previousVideo = el
+        await el.play()
+      })
+      assert.equal(await video.evaluate((el) => el.paused), false)
+      await button(dialog, 'Next media').click()
+      await dialog.getByAltText(screen.name).evaluate((el) => el.decode())
+      assert.ok(await page.evaluate(() => window.previousVideo.paused && !window.previousVideo.hasAttribute('src')))
+      assert.equal(await page.evaluate(() => window.revoked), url)
+      await button(dialog, 'Previous media').click()
+      await video.waitFor()
+      assert.ok(await video.evaluate((el) => el !== window.previousVideo && el.paused))
+      const replacement = await video.getAttribute('src')
+      assert.notEqual(replacement, url)
       f.disconnect()
       await dialog.waitFor({ state: 'detached' })
-      assert.equal(await page.evaluate(() => window.revoked), url)
+      assert.equal(await page.evaluate(() => window.revoked), replacement)
     }, { snapshot })
   }
 
