@@ -1,61 +1,33 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDown, MessagesSquare, Square, SquareTerminal, X } from 'lucide-react'
-import { MAX_PROMPT_LENGTH, supported, type Page, type Pane, type PaneCommand } from '../../src/remote/protocol'
+import { MAX_PROMPT_LENGTH, supported, type Pane, type PaneCommand } from '../../src/remote/protocol'
+import { parseSlash, slashOptions } from '../../src/remote/slash'
 import { agentName } from './agent'
+import { acceptsMessages } from './drafts'
+import type { useComposer } from './use-composer'
+import { allowsFiles } from './composer-files'
+import { AttachedFiles, useFilePicker } from './file-picker'
+import { InputContext } from './input-context'
 import { MediaButton } from './media'
-import { Messages } from './messages'
+import { Thread, type useHistory } from './thread'
 
 type ChatProps = {
+  accounts?: React.ReactNode
   pane: Pane
   saved: boolean
   readLive: boolean
   setMode: (live: boolean) => void
-  page?: Page
-  older?: Page
+  history: ReturnType<typeof useHistory>
   output: string
   contentError: string
-  draft: string
-  sending: boolean
-  edit: (text: string) => void
+  composer: ReturnType<typeof useComposer>['composer']
   busy: boolean
-  act: (command: PaneCommand) => void
+  act: (command: PaneCommand, trigger: HTMLButtonElement) => void
 }
 
-// Remounted on a pane, generation change. History reads must not
-// jump users back to the end of the conversation.
 export function Chat({
-  pane: p, saved, readLive, setMode, page, older, output, contentError, draft, sending, edit, busy, act,
+  accounts, pane: p, saved, readLive, setMode, history, output, contentError, composer, busy, act,
 }: ChatProps) {
-  const scroll = useRef<HTMLDivElement>(null)
-  const sticky = useRef(true)
-  const lastTop = useRef(0)
-  const [away, setAway] = useState(false)
-  function latest() {
-    sticky.current = true
-    setAway(false)
-  }
-  function followBottom() {
-    const el = scroll.current
-    if (!sticky.current || !el) return
-    el.scrollTop = el.scrollHeight
-    lastTop.current = el.scrollTop
-  }
-  useLayoutEffect(latest, [readLive])
-  useLayoutEffect(() => {
-    if (older) {
-      sticky.current = false
-      lastTop.current = scroll.current?.scrollTop ?? 0
-      setAway(true)
-    }
-  }, [older])
-  // Measure after Latest leaves the flex layout, not at its old height.
-  useLayoutEffect(followBottom, [away, page, output, readLive])
-  useEffect(() => {
-    if (!scroll.current) return
-    const resize = new ResizeObserver(followBottom)
-    resize.observe(scroll.current)
-    return () => resize.disconnect()
-  }, [])
   return (
     <>
       <nav className="session-controls" aria-label="Session controls">
@@ -74,7 +46,8 @@ export function Chat({
         {!saved && <MediaButton />}
         {saved ? (
           p.history && (
-            <button className="primary" disabled={busy} onClick={() => act({ op: 'session.resume' })}>Resume</button>
+            <button className="primary" disabled={busy} aria-haspopup="dialog"
+              onClick={(e) => act({ op: 'session.resume' }, e.currentTarget)}>Resume</button>
           )
         ) : (
           <button
@@ -82,85 +55,59 @@ export function Chat({
             className="danger"
             aria-label="Close pane"
             title="Close pane"
-            onClick={() => {
-              if (confirm('Close this pane?')) act({ op: 'pane.close' })
-            }}
+            aria-haspopup="dialog"
+            onClick={(e) => act({ op: 'pane.close' }, e.currentTarget)}
           >
             <X size={18} aria-hidden="true" />
             <span>Close pane</span>
           </button>
         )}
+        {accounts}
       </nav>
-      <div
-        className="thread"
-        ref={scroll}
-        onScroll={(e) => {
-          const el = e.currentTarget
-          // WebKit can deliver a queued scroll after the viewport shrinks,
-          // before ResizeObserver. A larger gap alone is not a scroll up.
-          const movement = el.scrollTop - lastTop.current
-          lastTop.current = el.scrollTop
-          const gap = el.scrollHeight - el.clientHeight - el.scrollTop
-          if (movement < 0 && gap >= 48) {
-            sticky.current = false
-            setAway(true)
-          } else if (movement > 0 && gap < 48) {
-            latest()
-          }
-        }}
-      >
-        {contentError ? (
+      <Thread key={readLive ? 'live' : 'chat'} agent={p.agent} history={history}>
+        {contentError && !history.stale ? (
           <p role="alert">{contentError}</p>
         ) : saved && !p.history ? (
           <p>Restore this workspace to view its live panes.</p>
         ) : readLive ? (
           <pre className="output">{output || 'Waiting for output…'}</pre>
-        ) : (
-          <>
-            {(older ?? page)?.older && (
-              <button
-                className="earlier"
-                disabled={busy}
-                onClick={() => act({ op: 'thread.get', before: (older ?? page)?.older })}
-              >
-                Earlier messages
-              </button>
-            )}
-            {page?.truncated && <p>Recent history only</p>}
-            {page && !page.found && <p>History unavailable. Check live output.</p>}
-            {page?.found && !page.messages.length && <p>No messages yet.</p>}
-            {!page && <p>Reading conversation…</p>}
-            <Messages
-              agent={p.agent}
-              messages={[...(older?.messages ?? []), ...(page?.messages ?? [])]}
-            />
-          </>
-        )}
-      </div>
-      {away && <button className="latest" onClick={latest}>↓ Latest</button>}
-      {!saved && supported(p.agent) && (
-        <Composer pane={p} draft={draft} sending={sending} busy={busy} edit={edit} act={act} />
-      )}
+        ) : null}
+      </Thread>
+      {!saved && supported(p.agent) && (acceptsMessages(p) ? (
+        <>
+          <AttachedFiles composer={composer} enabled={allowsFiles(p) && !composer.draft.trimStart().startsWith('/')} />
+          <InputContext pane={p} busy={busy} act={act} waiting={composer.waiting} cancel={composer.cancel} />
+          <Composer pane={p} composer={composer} busy={busy} act={act} />
+        </>
+      ) : <footer><p>Check the live pane on your computer.</p></footer>)}
     </>
   )
 }
 
-type ComposerProps = Pick<ChatProps, 'pane' | 'draft' | 'sending' | 'busy' | 'edit' | 'act'>
+type ComposerProps = Pick<ChatProps, 'pane' | 'composer' | 'busy' | 'act'>
 
-function Composer({ pane, draft, sending, busy, edit, act }: ComposerProps) {
+function Composer({ pane, composer, busy, act }: ComposerProps) {
+  const { draft, sending, edit, send, files } = composer
+  const slash = draft.trimStart().startsWith('/')
+  const enabled = allowsFiles(pane) && !slash
   const footer = useRef<HTMLElement>(null)
   const pointerDown = useRef(false)
   const [expanded, expand] = useState(false)
+  const picker = useFilePicker(composer, enabled, expanded)
   function collapse() {
+    picker.dismiss()
     footer.current?.querySelector('textarea')?.blur()
     expand(false)
   }
   useEffect(() => {
-    if (!expanded) return
+    if (!expanded && !picker.menu) return
     // Wait for the click target to be established. Shrinking on pointer
     // blur would move Latest or a transcript link out from under the tap.
     function outside(e: MouseEvent) {
-      if (e.target instanceof Node && !footer.current?.contains(e.target)) expand(false)
+      if (e.target instanceof Node && !footer.current?.contains(e.target)) {
+        picker.dismiss()
+        expand(false)
+      }
     }
     function track(e: MouseEvent) {
       pointerDown.current = e.type === 'mousedown'
@@ -174,7 +121,7 @@ function Composer({ pane, draft, sending, busy, edit, act }: ComposerProps) {
       document.removeEventListener('mouseup', track, true)
       document.removeEventListener('click', outside, true)
     }
-  }, [expanded])
+  }, [expanded, picker.menu])
   const pending = useRef(sending)
   useLayoutEffect(() => {
     // Only the matching send acknowledgement clears the draft. Deleting
@@ -182,35 +129,34 @@ function Composer({ pane, draft, sending, busy, edit, act }: ComposerProps) {
     if (pending.current && !sending) expand(!!draft)
     pending.current = sending
   }, [sending, draft])
-  const { agent, status, question } = pane
-  if (status === 'blocked' && question) {
-    return (
-      <footer className="question">
-        <pre>{question}</pre>
-        <button
-          disabled={busy}
-          onClick={() => {
-            if (confirm('Submit the currently highlighted answer?'))
-              act({ op: 'agent.answer', text: question })
-          }}
-        >
-          Confirm highlighted answer
-        </button>
-      </footer>
-    )
-  }
-  if (question || (status !== 'idle' && status !== 'working')) {
-    return <footer><p>Check the live pane on your computer.</p></footer>
-  }
-
-  // Keep the text field mounted (including focus, selection and IME) as the agent starts or finishes work.
+  // Keep the same editor, selection and IME through every live input state.
+  const { agent, status } = pane
   const working = status === 'working'
+  const available = !!pane.slash && !!pane.generation && status === 'idle'
+  const command = slash && available && parseSlash(agent, draft)
+  const options = expanded && slash && available ? slashOptions(agent, draft) : []
+  function help() {
+    if (status !== 'idle') return 'Wait for an idle pane to send commands.'
+    if (!available) return 'Update the desktop for slash commands.'
+    if (command) return command.hint + ' · Check Live output. Availability varies by CLI.'
+    if (draft === '/goal ') return 'Type a one-line objective, then tap Send.'
+    if (!options.length) return 'Unknown or invalid command. Type / to see available commands.'
+    return 'Type to filter · Commands vary by CLI. Check Live output for results.'
+  }
+  function insert(text: string) {
+    edit(text.replace('<objective>', ''))
+    expand(true)
+    footer.current?.querySelector('textarea')?.focus()
+  }
   return (
     <footer
       className={expanded ? 'composer expanded' : 'composer'}
       ref={footer}
       onBlur={(e) => {
-        if (!pointerDown.current && !e.currentTarget.contains(e.relatedTarget)) expand(false)
+        if (!pointerDown.current && !e.currentTarget.contains(e.relatedTarget)) {
+          picker.dismiss()
+          expand(false)
+        }
       }}
       onKeyDown={(e) => {
         if (!e.nativeEvent.isComposing && e.key === 'Escape') collapse()
@@ -220,34 +166,60 @@ function Composer({ pane, draft, sending, busy, edit, act }: ComposerProps) {
         if (e.target instanceof Element && e.target.closest('button')) e.preventDefault()
       }}
     >
+      {picker.trigger}
+      {picker.popup}
+      {available && !draft && !files?.length && (
+        <button className="slash-trigger" aria-label="Slash commands" title="Slash commands"
+          disabled={sending} onClick={() => insert('/')}>/</button>
+      )}
       {working && (
         <button
           className="interrupt"
-          disabled={busy}
+          disabled={busy || !pane.action}
           aria-label="Interrupt agent"
           title="Interrupt agent"
-          onClick={() => act({ op: 'agent.interrupt' })}
+          aria-haspopup="dialog"
+          onClick={(e) => act({ op: 'agent.interrupt' }, e.currentTarget)}
         >
-          <Square size={14} fill="currentColor" aria-hidden="true" />
-          <span>Interrupt</span>
+          <Square size={17} fill="currentColor" aria-hidden="true" />
         </button>
       )}
       <div className="message-field">
         {expanded && <div className="message-size" aria-hidden="true">{draft + ' '}</div>}
         <textarea
+          ref={picker.editor}
+          onPaste={picker.paste}
+          onKeyDown={picker.key}
+          onSelect={e => picker.selection(e.currentTarget)}
           readOnly={sending}
           value={draft}
           onFocus={() => expand(true)}
           onClick={() => expand(true)}
           onChange={(e) => {
             expand(true)
+            picker.selection(e.target, true)
             edit(e.target.value)
           }}
           maxLength={MAX_PROMPT_LENGTH}
           aria-label={'Message ' + agent}
+          autoCapitalize={slash ? 'none' : undefined}
+          autoCorrect={slash ? 'off' : undefined}
+          aria-describedby={slash && expanded ? 'command-help' : status === 'blocked' ? 'input-mode' : undefined}
           placeholder={(working ? 'Steer ' : 'Message ') + agentName(agent)}
         />
       </div>
+      {expanded && slash && (
+        <section className="slash-options" aria-label={agentName(agent) + ' commands'}>
+          <p id="command-help" role="status">
+            {help()}
+          </p>
+          {options.map(({ command, hint }) => (
+            <button key={command} disabled={sending} onClick={() => insert(command)}>
+              <code>{command}</code><span>{hint}</span>
+            </button>
+          ))}
+        </section>
+      )}
       {expanded && (
         <button
           className="collapse-editor"
@@ -260,8 +232,9 @@ function Composer({ pane, draft, sending, busy, edit, act }: ComposerProps) {
       )}
       <button
         className="primary"
-        disabled={busy || !draft.trim()}
-        onClick={() => act({ op: 'prompt.send', text: draft })}
+        disabled={busy || picker.reading || (files?.length ? !enabled : !draft.trim() || (slash && !command))}
+        aria-haspopup={command && command.confirm ? 'dialog' : undefined}
+        onClick={e => send(e.currentTarget)}
       >
         Send
       </button>

@@ -4,9 +4,10 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { run, until } from './environment.mjs'
-import { button, checkCatalog } from './catalog.mjs'
+import { activeTitle, button, checkCatalog, checkHistory } from './catalog.mjs'
 import { checkControls, checkSteering, seedProfile } from './controls.mjs'
 import { checkMedia, seedMedia } from './media.mjs'
+import { checkFiles, seedFiles } from './files.mjs'
 import { checkClaude } from './claude.mjs'
 import { localRelay } from './relay.mjs'
 import { copiedFragment, readQr } from './enrollment.mjs'
@@ -184,18 +185,18 @@ async function exercise({ page, mobile, cwd, id, bin, catalog, claude }) {
     await verifySavedPair(page, mobile, relay)
     step('save an empty Codex profile in isolated app data')
     const profile = await seedProfile(page)
+    await seedFiles(cwd, id)
     const tid = await openFixture(page, bin, { cwd, id, agentId: 'codex', name: 'Offline native' })
     await button(mobile, 'Open').click()
     const original = await checkCatalog({ page, mobile, catalog, step, until })
     await checkControls({ page, mobile, cwd, original, profile, step, until })
     step('list original idle pane')
-    await original.locator('button.row:has([data-state="idle"])').filter({ hasText: 'Codex' }).click()
-    step('read real rollout')
-    await text(mobile, 'Offline history from user').waitFor()
-    await text(mobile, 'Offline history from assistant').waitFor()
+    await original.locator('button.row:has([data-state="idle"])').getByText(activeTitle, { exact: true }).click()
+    await checkHistory(mobile, step)
     step('redraw chat after a new local rollout turn')
     await catalog.appendTurn()
     await text(mobile, 'Offline history updated').waitFor()
+    await checkFiles(mobile, cwd, step, until)
     const ack = await checkSteering(mobile, 'codex', step)
     const preview = await checkMedia({ page, mobile, tid, until, step, relay })
     step('disconnect and reconnect using saved key')
@@ -258,7 +259,7 @@ try {
   await run(process.argv[2], hosted, step, exercise)
   console.log('native remote passed')
 } catch (error) {
-  const line = error?.stack?.match(/\/native\/((?:environment|run|relay|catalog|claude|controls|media|enrollment)\.mjs:\d+:\d+)/)?.[1] ?? ''
+  const line = error?.stack?.match(/\/native\/((?:environment|run|relay|catalog|claude|controls|media|files|enrollment)\.mjs:\d+:\d+)/)?.[1] ?? ''
   const kind = ['Error', 'TypeError', 'AssertionError', 'TimeoutError'].find((name) => name === error?.name)
   console.error('native remote failed during ' + stage, kind ?? 'failure', line)
   process.exitCode = 1

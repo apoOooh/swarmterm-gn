@@ -22,7 +22,7 @@ type Entry = {
 
 function describe({ path, terminalId, label, kind, shownAt, version }: MediaItem): MediaRef | undefined {
   if (!terminalId || label !== undefined || !Number.isSafeInteger(shownAt) || shownAt < 0) return
-  if (!/^[a-z]:[\\/][^:]+$/i.test(path) || /[\\/]swarmterm-(clipboard|marked|paste)[\\/]/i.test(path)) return
+  if (!/^[a-z]:[\\/][^:]+$/i.test(path) || /[\\/]swarmterm-(clipboard|marked|paste|phone-[a-z0-9]+)[\\/]/i.test(path)) return
   const name = fileName(path)
   if (name.length > 96 || /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}<>?"*|]/u.test(name)) return
   if (kind === 'image' ? !/\.(png|jpe?g|gif|webp)$/i.test(name) : !/\.(mp4|mov|webm)$/i.test(name)) return

@@ -895,14 +895,45 @@ start it again after every change; remove the key at the end:
 
 ## Remote control pilot
 
+- [ ] In paired Claude Code and Codex chats, compare account labels,
+  5h and 7d usage, reset times and sample ages with the PC. Check a
+  missing reading, cancel a confirmation, then queue a busy switch.
+  Verify the hold, cancellation, pool departure and eventual safe switch.
+  Change tasks during confirmation and verify the phone withdraws it.
+
 - Start with a new profile and check that no gateway connection is made.
   Verify that Corp and the DisableRemoteControl registry lock prevent use.
 - Enroll and pair as described in the user guide. Reject a mismatching code,
   try an expired QR, and check a second SSO account cannot see the PC.
 - Check Claude Code and Codex with the built-in PTY and Windows terminal host.
-  Read older history, switch to live output, submit one prompt, interrupt,
-  confirm a supported choice and verify a generic permission prompt stays
-  read-only. Check Unicode and long tool results on iOS Safari and Android.
+  Compare live, saved and recent names with the PC. Read past 8 MiB and
+  1,500 rows using scrolling and the button. Check sparse pages, an omitted
+  oversized line, a live append, a blank read and position on reconnect.
+  Check Unicode, tool groups, subagent names and errors on iOS and Android.
+- Open live and saved chats on narrow and wide screens. Check only the
+  chevron remains in the header. Reveal Back, Live output or Resume,
+  collapse again and verify the reading position and draft survive.
+- In an isolated project, use `@` for a file with spaces and a directory.
+  Check the inserted paths, local ignore rules and exclusion of junctions.
+- On a phone, choose files, paste a screenshot in the editor and try
+  **Paste screenshot** with clipboard permission granted and denied.
+  Check removal and the four-file and 8 MiB limits. Send without text,
+  then with text. Verify exact bytes in temporary storage and one delivery.
+  Disconnect mid-upload, change tasks and type locally during separate
+  attempts. Check no automatic resend and verify cleanup on normal exit.
+- In an isolated offline session, type / and compare the two providers.
+  Check that picking a command only edits the draft. Send a goal and
+  verify the exact text and one Enter. Cancel and confirm clearing it.
+  Repeat with Codex persistent mode. Verify a busy pane, open menu or
+  local draft prevents execution and the command never runs later.
+- Send and steer in Live output. Answer a free-text question, then send
+  while a permission menu is visible. Check no keys arrive. Cancel one
+  waiting message and resolve the menu locally to release another once.
+  Repeat with disconnect and navigation. Check recovery without auto-send.
+- Cancel then confirm a highlighted choice, interrupt, pane close and
+  workspace restore. Check Cancel has focus and closing the last pane warns
+  about the workspace. Change tasks or layouts during approval, including
+  a deferred desktop close, and verify stale requests fail.
 - With the Android or iOS keyboard open, tap the message field, dictate or
   paste a long draft and edit the middle. Check internal scrolling, **Send**
   and **Interrupt** during work. Verify a failed send keeps the expanded
@@ -918,8 +949,9 @@ start it again after every change; remove the key at the end:
 - Try a wide table, coloured code, Copy code, an oversized plain reply and
   an external Markdown image. Verify no image request reaches the host.
 - Use synthetic gallery files in two panes. Verify the in-app count, 12-item
-  limit and exclusion of Ctrl+click-only, clipboard and marked files. Verify bytes
-  load only on selection. Preview an image and a playable video. Try a bad
+  limit and exclusion of Ctrl+click-only, clipboard and marked files. Verify
+  visible gallery and matching chat thumbnails load automatically. Use
+  buttons, swipes and arrow keys between an image and video. Try a bad
   signature, an oversized file, a changed file and an unsupported codec.
 - Open a large screenshot at **Actual size**. Pan by touch and arrow keys.
   Choose **Fit image** and verify the whole image returns without a new transfer.

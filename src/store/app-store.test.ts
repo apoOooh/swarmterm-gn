@@ -13,6 +13,7 @@ import { useAgentAccountsStore } from './agent-accounts-store'
 import { useAccountPoolStore } from './account-pool-store'
 import { usePendingSwitchStore } from './pending-switch-store'
 import { toSaved } from '@/lib/saved-workspaces'
+import { registerCloseGuard } from '@/lib/close-guard'
 
 function freshStore(): StoreApi<AppStore> {
   return createStore<AppStore>()(appStoreCreator)
@@ -181,6 +182,30 @@ describe('renameWorkspace', () => {
     store.getState().renameWorkspace(store.getState().workspaces[0].id, '   ')
     expect(store.getState().workspaces[0].name).toBe('work')
   })
+})
+
+it.each(['closeWorkspace', 'closePane'] as const)('%s rechecks consent after deferred desktop approval', async (action) => {
+  const store = storeWithWorkspace()
+  const workspace = activeWorkspace(store)
+  const id = action === 'closePane' ? workspace.focusedLeafId : workspace.id
+  let approve!: (ok: boolean) => void
+  const off = registerCloseGuard(() => new Promise<boolean>((resolve) => { approve = resolve }))
+  try {
+    let active = true
+    store.getState()[action](id, () => active)
+    active = false
+    approve(true)
+    await Promise.resolve()
+    expect(store.getState().workspaces).toEqual([workspace])
+    active = true
+    store.getState()[action](id, () => active)
+    expect(store.getState().workspaces).toEqual([workspace])
+    approve(true)
+    await Promise.resolve()
+    expect(store.getState().workspaces).toHaveLength(0)
+  } finally {
+    off()
+  }
 })
 
 // --- closeWorkspace -------------------------------------------------------

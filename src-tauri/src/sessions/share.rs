@@ -59,6 +59,46 @@ pub fn shared_root() -> Result<PathBuf, String> {
     Ok(app_data()?.join("shared-sessions").join("claude"))
 }
 
+/// Remote readers reject links throughout the store. Only substitute the
+/// app's own shared projects path for an enrolled profile's exact junction.
+/// Readers still guard the returned path before opening any transcript.
+pub(crate) fn remote_root(root: PathBuf, default_profile: bool) -> Option<PathBuf> {
+    remote_root_in(root, default_profile, load(), shared_root().ok().as_deref())
+}
+
+fn remote_root_in(
+    root: PathBuf,
+    default_profile: bool,
+    settings: ShareSettings,
+    shared: Option<&Path>,
+) -> Option<PathBuf> {
+    // Never even probe a projects link below an untrusted parent.
+    let Some(_parents) = crate::remote_catalog::guard_existing(root.parent()?)? else {
+        // No profile directory yet. Never probe its children. The readers
+        // re-guard the entire path if the store appears after this check.
+        return Some(root);
+    };
+    if !fs::symlink_metadata(&root).is_ok_and(|m| m.is_symlink()) {
+        return Some(root);
+    }
+    if !settings.claude
+        || (default_profile && !settings.include_default)
+        || !root.ends_with("projects")
+    {
+        return None;
+    }
+    #[cfg(windows)]
+    if !junction::exists(&root).ok()? {
+        return None;
+    }
+    // read_link inspects the literal target. Canonicalizing the link
+    // itself would follow arbitrary intermediate junctions or network paths.
+    let expected = shared?.join("projects");
+    let _shared = crate::remote_catalog::guard(&expected)?;
+    let target = fs::read_link(root).ok()?;
+    (target == expected || target == fs::canonicalize(&expected).ok()?).then_some(expected)
+}
+
 pub fn backup_root() -> Result<PathBuf, String> {
     Ok(app_data()?.join("session-share-backups"))
 }
@@ -166,6 +206,50 @@ fn find_claude(base: &Path, id: &str) -> Option<PathBuf> {
         .flatten()
         .map(|e| e.path().join(&name))
         .find(|p| p.is_file())
+}
+
+/// Renderer-local confirmation snapshot. A null side means the process
+/// default (independent of the mutable named-account file).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransferProfiles {
+    from: Option<String>,
+    to: Option<String>,
+}
+
+/// Resolve from the freshly read registry, never from supplied paths. Pass
+/// these exact checked bases to transfer without another account lookup.
+pub fn transfer_bases(
+    accounts: &[crate::accounts::AgentAccount],
+    agent: &str,
+    from: Option<&str>,
+    to: Option<&str>,
+    approved: Option<&TransferProfiles>,
+) -> Result<(PathBuf, PathBuf), String> {
+    let base = |id: Option<&str>, expected: Option<&str>| -> Result<PathBuf, String> {
+        let directory = match id {
+            Some(id) => Some(
+                accounts
+                    .iter()
+                    .find(|a| a.id == id && a.agent_id == agent)
+                    .ok_or("Account profile no longer exists")?
+                    .config_dir
+                    .as_str(),
+            ),
+            None => None,
+        };
+        if approved.is_some() && directory != expected {
+            return Err("Account profile changed".into());
+        }
+        directory
+            .map(PathBuf::from)
+            .or_else(|| default_base(agent))
+            .ok_or_else(|| "No default profile folder".into())
+    };
+    Ok((
+        base(from, approved.and_then(|p| p.from.as_deref()))?,
+        base(to, approved.and_then(|p| p.to.as_deref()))?,
+    ))
 }
 
 /// Copy one session from the `from` store to the `to` store (config-dir
@@ -501,6 +585,90 @@ pub fn repair(accounts: &[crate::accounts::AgentAccount]) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn remote_store_guards_the_selected_claude_root_even_after_creation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("fresh");
+        let projects = base.join("projects");
+        let profile = crate::accounts::AgentAccount {
+            id: "fixture".into(),
+            agent_id: "claude-code".into(),
+            config_dir: base.to_str().unwrap().into(),
+            name: "Fixture".into(),
+        };
+        let resolve = || {
+            crate::remote::TranscriptStore::select("claude-code", Some("fixture"), || {
+                Ok(vec![profile.clone()])
+            })
+            .unwrap()
+            .root()
+        };
+        // A new profile may have neither directory yet.
+        assert_eq!(resolve().as_ref(), Some(&projects));
+        fs::create_dir(&base).unwrap();
+        assert_eq!(resolve().as_ref(), Some(&projects));
+        let foreign = tmp.path().join("other");
+        fs::create_dir(&foreign).unwrap();
+        make_link(&projects, &foreign).unwrap();
+        assert_eq!(resolve(), None);
+        remove_link(&projects).unwrap();
+        fs::create_dir(&projects).unwrap();
+        assert_eq!(resolve(), Some(projects));
+    }
+
+    #[test]
+    fn remote_titles_allow_only_enrolled_exact_shared_projects() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shared = tmp.path().join("shared");
+        let profile = tmp.path().join("profile");
+        fs::create_dir(&profile).unwrap();
+        let root = profile.join("projects");
+        let expected = shared.join("projects");
+        fs::create_dir_all(&expected).unwrap();
+        make_link(&root, &expected).unwrap();
+        let alias = tmp.path().join("alias");
+        make_link(&alias, &profile).unwrap();
+        assert_eq!(
+            remote_root_in(
+                alias.join("projects"),
+                false,
+                ShareSettings {
+                    claude: true,
+                    include_default: true
+                },
+                Some(&shared)
+            ),
+            None
+        );
+        let resolve = |claude, include_default, default_profile| {
+            remote_root_in(
+                root.clone(),
+                default_profile,
+                ShareSettings {
+                    claude,
+                    include_default,
+                },
+                Some(&shared),
+            )
+        };
+        assert_eq!(resolve(true, false, false), Some(expected.clone()));
+        assert_eq!(resolve(true, true, true), Some(expected.clone()));
+        assert_eq!(resolve(false, true, true), None);
+        assert_eq!(resolve(true, false, true), None);
+        remove_link(&root).unwrap();
+        let other = tmp.path().join("other");
+        fs::create_dir(&other).unwrap();
+        make_link(&root, &other).unwrap();
+        assert_eq!(resolve(true, true, false), None);
+        remove_link(&root).unwrap();
+        make_link(&other.join("chain"), &expected).unwrap();
+        make_link(&root, &other.join("chain")).unwrap();
+        assert_eq!(resolve(true, true, false), None);
+        remove_link(&root).unwrap();
+        fs::create_dir(&root).unwrap();
+        assert_eq!(resolve(true, true, false), Some(root.clone()));
+    }
+
     const ID: &str = "e38e4b33-44c1-4987-b20c-f98fb9ec546e";
 
     fn write(p: &Path, body: &str) {
@@ -657,6 +825,38 @@ mod tests {
             agent_id: "claude-code".into(),
             name: "t".into(),
             config_dir: dir.to_string_lossy().into_owned(),
+        }
+    }
+
+    #[test]
+    fn remote_transfer_rejects_disk_rebinding() {
+        let root = tempfile::tempdir().unwrap();
+        let db = root.path().join("accounts.json");
+        let from = account(&root.path().join("source"));
+        let to = account(&root.path().join("target"));
+        let approved = TransferProfiles {
+            from: Some(from.config_dir.clone()),
+            to: Some(to.config_dir.clone()),
+        };
+        let resolve = || {
+            transfer_bases(
+                &crate::accounts::read(&db).unwrap(),
+                "claude-code",
+                Some(&from.id),
+                Some(&to.id),
+                Some(&approved),
+            )
+        };
+        // Same IDs and renderer catalog, only the file read at transfer changed.
+        let mut disk = [from.clone(), to.clone()];
+        fs::write(&db, serde_json::to_vec(&disk).unwrap()).unwrap();
+        assert!(resolve().is_ok());
+        for index in 0..2 {
+            let previous = disk[index].config_dir.clone();
+            disk[index].config_dir = root.path().join("other").to_string_lossy().into_owned();
+            fs::write(&db, serde_json::to_vec(&disk).unwrap()).unwrap();
+            assert!(resolve().is_err());
+            disk[index].config_dir = previous;
         }
     }
 

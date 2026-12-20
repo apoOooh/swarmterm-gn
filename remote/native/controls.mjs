@@ -1,7 +1,48 @@
 import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { button, card, openActions, respond } from './catalog.mjs'
+import { approve, button, card, openActions } from './catalog.mjs'
+
+async function checkCommands(mobile, claude, input, send, output, step) {
+  // The Android fixture uses different conversation names. Pin this
+  // selection before opening the picker and verify every confirmation.
+  const header = mobile.locator('.connection-header .title')
+  const pane = await header.locator('b').textContent()
+  const target = pane + ' · ' + await header.locator('small').textContent()
+  const option = (text) => mobile.getByRole('button').filter({ has: mobile.getByText(text, { exact: true }) })
+  const provider = claude ? '/cost' : '/persistent'
+
+  async function submit(command, title, action) {
+    assert.equal((await input.inputValue()).trimEnd(), command)
+    if (title) await approve(mobile, send, title, target, action)
+    else await send.click()
+    await output.filter({ hasText: 'Received ' + command }).waitFor()
+    await mobile.waitForFunction(() => document.querySelector('.composer textarea')?.value === '')
+  }
+
+  step('select a goal command for the idle pane')
+  await input.fill('/')
+  await option(provider).waitFor()
+  assert.equal(await option(claude ? '/persistent' : '/cost').count(), 0)
+  await option('/goal').click()
+  if (claude) await submit('/goal')
+  else await submit('/goal', 'Send /goal?', 'Send /goal')
+
+  step('submit a goal with explicit text and verify the provider command')
+  await input.fill('/goal offline objective')
+  await submit('/goal offline objective')
+  await button(mobile, 'Slash commands').click()
+  if (!claude) await input.fill('/persistence')
+  await option(provider).click()
+  if (claude) await submit(provider)
+  else await submit(provider, 'Change persistent mode?', 'Change mode')
+
+  step('cancel and confirm clearing the goal on the original pane')
+  await input.fill('/')
+  await option('/goal clear').click()
+  await approve(mobile, send, 'Clear goal?', target, 'Cancel')
+  await submit('/goal clear', 'Clear goal?', 'Clear goal')
+}
 
 export async function checkSteering(mobile, agent, step) {
   const claude = agent === 'claude-code'
@@ -11,10 +52,14 @@ export async function checkSteering(mobile, agent, step) {
   const send = button(mobile, 'Send')
   const interrupt = button(mobile, 'Interrupt agent')
 
-  step('send idle ' + name + ' prompt and check live ConPTY acknowledgement')
+  step('check ' + name + ' readiness before slash commands')
+  await button(mobile, 'Show session controls').click()
   await button(mobile, 'Live output').click()
   await output.filter({ hasText: 'Native fixture ready' }).waitFor()
   assert.equal(await interrupt.count(), 0)
+  await checkCommands(mobile, claude, input, send, output, step)
+
+  step('send idle ' + name + ' prompt and check live ConPTY acknowledgement')
   await input.fill(claude ? 'claude ping' : 'offline ping')
   await send.click()
   await output.filter({ hasText: (claude ? 'Claude' : 'Native') + ' fixture acknowledged' }).waitFor()
@@ -22,9 +67,22 @@ export async function checkSteering(mobile, agent, step) {
 
   step('steer working ' + name + ' without interrupting or changing panes')
   await interrupt.waitFor()
+  await interrupt.click()
+  const confirmation = mobile.getByRole('dialog', { name: 'Interrupt agent?', exact: true })
+  const cancel = button(confirmation, 'Cancel')
+  assert(await cancel.evaluate(el => document.activeElement === el))
+  await cancel.click()
+  await confirmation.waitFor({ state: 'detached' })
   await input.fill(name + ' steer')
   assert(await interrupt.isEnabled() && await send.isEnabled())
   await send.click()
+  if (!claude) {
+    step('answer a single Codex free-text question during Needs input')
+    await mobile.getByText('Send a text answer', { exact: true }).waitFor()
+    await mobile.waitForFunction(() => document.querySelector('.composer textarea')?.value === '')
+    await input.fill('offline answer')
+    await send.click()
+  }
   const ack = output.filter({ hasText: name + ' steering acknowledged' })
   await ack.waitFor()
   await mobile.waitForFunction(() => document.querySelector('.composer textarea')?.value === '')
@@ -88,8 +146,10 @@ export async function checkControls({ page, mobile, cwd, original, profile, step
   const dialog = mobile.getByRole('dialog')
   async function create(marker, account, submit) {
     await button(dialog, 'Codex').click()
-    await button(dialog, account).click()
-    assert.equal(await button(dialog, account).getAttribute('aria-pressed'), 'true')
+    const choice = dialog.getByRole('group', { name: 'Account' }).getByRole('button')
+      .filter({ hasText: account })
+    await choice.click()
+    assert.equal(await choice.getAttribute('aria-pressed'), 'true')
     await writeFile(join(cwd, 'remote-fresh-fixture.txt'), marker, { flag: 'wx' })
     await button(dialog, submit).click()
     await dialog.waitFor({ state: 'hidden' })
@@ -114,6 +174,7 @@ export async function checkControls({ page, mobile, cwd, original, profile, step
     const workspace = card(mobile, fresh.name)
     // Seeing live output also proves the phone has the post-spawn generation
     // before it asks the desktop to split that pane.
+    await button(mobile, 'Show session controls').click()
     await button(mobile, 'Live output').click()
     await mobile.locator('pre').filter({ hasText: 'Offline workspace ready' }).waitFor()
     await button(mobile, 'Back to workspaces').click()
@@ -132,16 +193,23 @@ export async function checkControls({ page, mobile, cwd, original, profile, step
     assert.notEqual(first.spawn, second.spawn)
 
     step('verify split output on phone and close only that pane')
+    await button(mobile, 'Show session controls').click()
     await button(mobile, 'Live output').click()
     await mobile.locator('pre').filter({ hasText: 'Offline split ready' }).waitFor()
-    await respond(mobile, button(mobile, 'Close pane'), 'Close this pane?')
+    step('check selected pane profile and unavailable usage windows')
+    await mobile.locator('.pane-account').filter({ hasText: 'Offline profile' }).click()
+    const current = dialog.locator('.account-row[aria-current="true"]')
+    await current.getByText('Offline profile', { exact: true }).waitFor()
+    assert.equal(await current.getByText('Unavailable', { exact: true }).count(), 2)
+    await button(dialog, 'Close accounts').click()
+    await approve(mobile, button(mobile, 'Close pane'), 'Close pane?', 'codex · 2 · ' + fresh.name, 'Close pane')
     await until(async () => (await snapshot())[0]?.panes.length === 1)
     assert.deepEqual(await snapshot(), [fresh])
     await until(async () => await workspace.locator('button.row').count() === 1)
 
     step('close the new workspace without changing existing desktop panes')
     await openActions(workspace)
-    await respond(mobile, button(workspace, 'Close'), 'Close all panes in ' + fresh.name + '?')
+    await approve(mobile, button(workspace, 'Close'), 'Close workspace?', fresh.name, 'Close workspace')
     await workspace.waitFor({ state: 'detached' })
     await original.waitFor()
     assert.deepEqual(await snapshot(), [])

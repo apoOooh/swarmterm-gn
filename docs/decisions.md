@@ -3,6 +3,32 @@
 Decisions made by the maintainer that every contributor follows. Newest
 first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
+## 2026-12-20
+
+- **Keep chat controls behind one chevron on entry.** Opening a chat
+  leaves the conversation and composer visible. The top arrow reveals
+  navigation and pane actions.
+- **Reference project files and attach phone files in Remote.** Offer
+  `@` suggestions for files and folders in the pane's project. Let users
+  stage files and pasted screenshots locally until they send the message.
+
+- **Offer provider-specific slash commands in Remote.** Type `/` to see
+  commands for the current agent. Choosing one fills the draft. Sending
+  it requires a separate tap.
+
+- **Remote reads conversations on demand.** Show recognizable names,
+  earlier pages, grouped tools and observed subagent activity. Keep the
+  desktop conversation dialog limits unchanged.
+- **Keep Send available during questions.** Use verified free text or hold
+  the message in the current tab. Require an explicit confirmation for
+  highlighted choices, interruption and destructive actions.
+- **Show gallery thumbnails and navigation on phones.** Use the same
+  guarded media reads for visible gallery and chat previews.
+
+- **Paired phones show account usage and switch live conversations.**
+  Show the current Claude Code or Codex account, five-hour and weekly
+  usage and reset times. Use the same safe switch queue as a desktop pick.
+
 ## 2026-12-19
 
 - **Remote control starts with a QR scan.** Enable it on the PC, sign in

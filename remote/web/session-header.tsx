@@ -11,7 +11,7 @@ type SessionHeaderProps = {
   busy: boolean
   create: (intent: CreateIntent) => void
   back?: () => void
-  leave: () => void
+  leave: (trigger: HTMLButtonElement) => void
 }
 
 export function SessionHeader({ pc, connection, workspace, pane, busy, create, back, leave }: SessionHeaderProps) {
@@ -38,7 +38,8 @@ export function SessionHeader({ pc, connection, workspace, pane, busy, create, b
   return (
     <header className="connection-header">
       <span className="brand"><SquareTerminal aria-hidden="true" size={22} />SwarmTerm</span>
-      <button className="connection-device" title="Back to PCs" disabled={busy} onClick={leave}>
+      <button className="connection-device" title="Back to PCs" disabled={busy}
+        onClick={(e) => leave(e.currentTarget)}>
         <Monitor className="device-icon" aria-hidden="true" size={16} />
         <span className="pc-id">{pc.slice(0, 8)}</span>
         <span data-connection={connection}>{connection}</span>

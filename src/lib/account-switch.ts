@@ -20,6 +20,8 @@ import { deliveryHoldReason, type HoldReason } from '@/lib/war-room-nudge'
 
 export type SwitchSource = 'user' | 'pool'
 
+export type TransferProfiles = { from: string | null; to: string | null }
+
 export interface PendingSwitch {
   terminalId: string
   leafId: string
@@ -31,6 +33,8 @@ export interface PendingSwitch {
   /** `undefined` = the default profile, on both sides. */
   from: string | undefined
   to: string | undefined
+  /** A remote pick remains bound to its controller and profile catalog. */
+  remote?: { authorized: () => boolean; profiles: TransferProfiles }
   source: SwitchSource
   /** SWA-111: sent once the resumed session is up. */
   continuePrompt?: string

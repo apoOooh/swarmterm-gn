@@ -458,7 +458,22 @@ The desktop adapter exposes a finite set of operations. It resolves paths and
 agent accounts locally. Remote input bypasses broadcast, checks the active
 agent process and generation, and uses separately checked writes for paste
 and Enter. Steering also checks that the current task is the same at both
-writes. A blocked agent requires the separate highlighted-answer confirmation.
+writes. For blocked input the PC checks the live empty field and reads
+back the paste in the same form before Enter. Only a separate confirmed
+action submits a highlighted choice. A waiting reply authorizes no keys.
+
+Remote slash commands use a separate operation. The PC validates the
+agent-specific command, the live idle pane and its empty input field,
+then checks the exact redraw before Enter. Sensitive commands require a
+confirmation flag. The paired browser is trusted to obtain that consent.
+The installed CLI determines what an accepted command does.
+
+Close and restore require current snapshots. The PC checks task identity
+and last-pane status before closing a pane and repeats relevant checks
+after deferred desktop approval. Refresh older clients after upgrading.
+A recent preview can continue only with its last issued older cursor.
+Every continuation rechecks the transcript and scope. Reading further
+does not extend resume authority.
 The first QR can register a PC and request pairing. Protect it like a private
 link. Registration alone grants no pane access. A local user must approve
 the matching number before the PC releases inventory or accepts commands.
@@ -466,14 +481,37 @@ the matching number before the PC releases inventory or accepts commands.
 Creation uses an open workspace as the folder source. The desktop resolves
 temporary account handles and checks the chosen profile or inherited setting
 before launch. The picker exposes display labels without login credentials.
+Account switches bind the running profile, task and pending change to the
+confirmation. The desktop scheduler rechecks the controller and profile
+catalog before copying and rebinding. Native transfer checks both named
+profile directories against the selection before copying. The default
+uses the desktop process environment. If the transcript is missing, the
+phone cannot restart the agent on the other account or force a switch.
 Chat renders Markdown without executing embedded HTML or loading remote images.
+
+Project search and attachment storage require a current Claude Code or
+Codex pane. The main WebView supplies a terminal and spawn identity. Rust
+checks the configured directory against that PTY. The search walks below
+it, skips reparse points, applies local ignore rules and omits selected
+sensitive names and private media folders. It returns relative names and
+directory flags. Filenames can still disclose information. These filters
+do not constrain what the agent itself may read.
+
+The PC binds staged uploads to the peer, pane generation, task or idle
+interval and desktop input revision. It consumes complete handles once
+and discards staged data on disconnect. Delivery rechecks the pane and
+input before writing. A failed operation can leave temporary copies.
+The PC generates paths outside the pane project and excludes these copies
+from Remote media. Extension and size checks cannot establish file safety.
+Treat attachments and their contents as untrusted input to the agent.
 
 Media requests identify a gallery entry by opaque handle. The desktop checks
 the live terminal, pane generation and access before and after each chunk
 read. The native reader checks the local gallery grant, file signature, size
 and version. Only registered agent detections with a version stamp qualify.
 Ctrl+click alone, clipboard files and private temporary files including
-annotations do not grant remote access. The viewer
+annotations do not grant remote access. Visible gallery and chat previews
+can trigger the same guarded reads automatically. The viewer
 uses local blob URLs and releases them on dismissal. A paired browser can
 request eligible files without further PC approval. Revocation stops further
 access but cannot recall data already received.

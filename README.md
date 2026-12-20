@@ -28,7 +28,7 @@ Real split terminals, one git worktree per agent, and an app your agents can dri
 ## Features
 
 **Terminals and workspaces**
-- [Remote control pilot](remote/README.md) for paired phones, with session creation, account selection, formatted chat, live pane text and on-demand media previews. Requires the Rudelbruder gateway.
+- [Remote control pilot](remote/README.md) for paired phones, with named sessions, scrollable chat history, tool and subagent activity, a collapsible header, `@` project references, phone files and pasted screenshots, slash commands, account switching and usage, live input and a media gallery. Requires the Rudelbruder gateway.
 - Workspaces of real split terminal panes (ConPTY), with live titles, activity and agent-state dots, broadcast typing and zoom.
 - Saved workspaces and templates restore layouts, folders and agent sessions; panes keep running in a separate terminal host across app restarts and updates (on by default).
 - Close to tray; everything keeps running until you quit.

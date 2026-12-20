@@ -13,6 +13,22 @@
   display: flex;
   flex-direction: column;
 }
+.session-toggle {
+  flex: none;
+  align-self: center;
+  margin-top: env(safe-area-inset-top);
+  width: 72px;
+  padding: 0;
+  background: transparent;
+  color: var(--accent);
+  outline-offset: -3px;
+}
+.session-toggle + .connection-header {
+  padding-top: 0;
+}
+.session-toggle[aria-expanded='false'] ~ :is(.connection-header, .session-controls) {
+  display: none;
+}
 .connection-back,
 .connection-device {
   background: transparent;
@@ -53,6 +69,13 @@
 .connection-device [data-connection='Online'],
 .pane-state[data-state='working'] {
   color: var(--accent);
+}
+.pane-activity {
+  display: grid;
+  justify-items: end;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: #c8c4ff;
 }
 .pane-state[data-state='blocked'],
 .collapsed-alert,

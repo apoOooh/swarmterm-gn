@@ -2,6 +2,37 @@
 
 ## [Unreleased]
 
+## [1.34.1] - 2026-12-20
+
+### Added
+
+- Remote chats open with the header collapsed. Tap the top chevron to
+  reveal session controls. Type `@` to reference project files and folders,
+  or use the paperclip to attach phone files and pasted screenshots.
+
+- Swarmterm Remote shows conversation names, earlier pages of Claude Code
+  and Codex history, grouped tool calls and reported subagent activity.
+  Recent previews stay within the workspace folder and account profiles.
+- Type `/` in an idle Remote chat to choose a command for Claude Code or
+  Codex. Review the draft and tap **Send** to submit it.
+- Reply directly to recognized text questions. When a menu blocks chat,
+  the phone tab can hold messages until the same conversation accepts them.
+  Changing panes or disconnecting stops automatic delivery.
+- Check five-hour and weekly account usage, reset times and sample age.
+  Confirm a switch to queue a conversation transfer and restart on the PC.
+  The pane leaves its pool immediately. Switching requires a transcript.
+- Browse gallery files with swipes or arrows. Visible chat and gallery
+  thumbnails can automatically download complete files to the phone.
+
+### Fixed
+
+- A temporary empty read keeps the last page visible. Short interruptions
+  can preserve your reading position on the same PC and pane.
+- The phone asks before submitting highlighted choices, interrupting,
+  closing, restoring or resuming. The PC rechecks the affected task,
+  panes or saved layout and rejects stale requests. Update the desktop and
+  reload the phone app to use these checks.
+
 ## [1.34.0] - 2026-12-19
 
 ### Added

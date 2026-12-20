@@ -20,7 +20,7 @@ smoke runs and the isolated Windows app and terminal host checks below are local
 | Command | Scope |
 | --- | --- |
 | `npm run remote:test` | Vitest tests under `src/remote`, without instrumentation. |
-| `npm run remote:coverage` | Same tests with V8 coverage of non-test `.ts` files in `src/remote`, the desktop IPC wrapper `src/tauri/remote.ts`, and the pure mobile draft reducer `remote/web/drafts.ts`. |
+| `npm run remote:coverage` | Same tests with V8 coverage of non-test `.ts` files in `src/remote`, the desktop IPC wrappers `src/tauri/remote.ts` and `src/tauri/remote-titles.ts`, and the pure mobile draft reducer `remote/web/drafts.ts`. |
 | `npm run remote:coverage:gateway` | Node's test runner with coverage of `auth.mjs` and `relay.mjs` from the gateway auth and relay tests. |
 
 The TypeScript command prints a table and writes HTML and a JSON summary to
@@ -36,9 +36,14 @@ cargo llvm-cov --manifest-path src-tauri/Cargo.toml --package swarmterm --no-def
 ```
 
 The final `remote` filters test names. Inspect the individual file rows for
-`remote.rs` and `remote_catalog.rs`. The library total includes unrelated code.
+`remote.rs`, `remote/pages.rs`, activity parsers, `remote_files.rs`, `remote_titles.rs` and
+`remote_catalog.rs`. The library total includes unrelated code.
 
 ## Integration checks
+
+The gateway package also runs the Node suites for page reconciliation,
+longer sequences and tool grouping. Run them directly with
+`node --test remote/gateway/mobile-history.test.mjs remote/gateway/mobile-history-sequences.test.mjs remote/gateway/mobile-activity.test.mjs`.
 
 Build the mobile app once. The browser suite defaults to Chromium when
 `REMOTE_BROWSER` is unset. Install only the engines you intend to run.
@@ -62,6 +67,12 @@ All engines use a narrow viewport and touch input, including a tap on Send.
 Firefox lacks Playwright's `isMobile` emulation. These desktop browser runs
 cannot verify on-screen keyboard behavior on hardware, device-specific gestures
 or iOS Safari.
+
+Browser tests cover the collapsed chat header, reference insertion,
+permission denial, file staging and interrupted uploads. The Windows
+smoke also verifies project search and exact temporary bytes using an
+isolated folder and a synthetic paste event. Check real clipboard
+permission prompts and the system file picker separately on a phone.
 
 The browser smoke uses the built phone UI and an in-memory gateway with a
 synthetic identity and desktop peer. For the Windows desktop, follow the

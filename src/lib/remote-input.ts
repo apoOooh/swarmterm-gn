@@ -1,0 +1,200 @@
+import { remoteChoice, type ChoiceQuestion } from '@/lib/choice-freetext'
+import { matchesPastedRows } from '@/lib/prompt-draft'
+
+/** Read the live buffer, independent of where the desktop user scrolled.
+ * Only candidate prompt rows need the more expensive DIM-cell scan. */
+export interface RemoteScreen {
+  rows: string[]
+  cursor: number
+  cols: number
+  plain: (row: number) => string
+  choice?: readonly ChoiceQuestion[]
+}
+
+export interface RemoteInput {
+  input: 'wait' | 'message' | 'answer'
+  /** Local comparison only. Never include the context or positions on the wire. */
+  context: string
+  steps: number
+  cols: number
+  question?: string
+  /** A live form can appear before the next detector tick. Local veto only. */
+  menu?: boolean
+}
+
+const CODEX_ANSWER = 'Type your answer (optional)'
+const CODEX_SUBMIT = /^enter to submit answer \| esc to interrupt$/i
+const SHORTCUTS = /^(?:\S+ for agents · )?\? for shortcuts(?:\s+(?:· )?\d{1,3}% context left)?$/i
+// Codex's context counter, alone or in Swarmterm's status line presets.
+const CONTEXT = /^(?:gpt-[\w.-]+(?: \w+)?(?: fast)?\s+·\s+)?(?:\d{1,3}% context left|context \d{1,3}% left)(?:\s+·\s+[^?]+)?$/i
+const MODEL_PATH = /^gpt-[\w.-]+(?: \w+)?(?: fast)?\s+·\s+(?:[a-z]:\\|~[\\/])[^?]*$/i
+const RULE = /^─{3,}$/
+const CODEX_WARNING = /(?:^|\s+)⚠\s+\d+ warnings? · f2 to view$/i
+const CODEX_STATUS = /^(?:gpt-[\w.-]+(?: \w+)?(?: fast)?|context \d{1,3}% left|\d{1,3}% context left|(?:5h|weekly) \d{1,3}%|\d+(?:\.\d+)?[km]? (?:used|in|out|window))$/i
+// Swarmterm packs whole segments on successive lines. Detailed adds a
+// braille blank, token bars and their legends below the main status.
+const CLAUDE_STATUS = /^(?:(?:opus|sonnet|haiku|claude|ctx|cache|agents|mcp|5h|7d|⎇|■)\s|(?:in|out|tools) [█░]|\u2800$)/i
+const MENU = /enter to |enter(?:\/esc)? (?:select|confirm)|esc back|esc to (?:cancel|close)|allow command|trust the contents|tab to amend|permission|to navigate/i
+const APPROVAL = /(?:allowcommand\?|doyouwanttoproceed\?|doyoutrustthecontentsofthisdirectory\?|\[y\/n\])$/
+const NUMBERED = /^\d+\.\s+\S/
+const DECISION = /^(?:\d+\.\s+)?(?:yes|no|allow|deny)\b/i
+
+function highlightedMenu(rows: readonly string[], marker: number, verifiedPaste: boolean) {
+  const label = rows[marker].trim().slice(1).trim()
+  const numbered = NUMBERED.test(label)
+  const decision = DECISION.test(label)
+  if (!numbered && !decision) return false
+  // Claude may have drawn only the question and its first highlighted Yes.
+  // A matching paste must never override an approval or a decision pair.
+  const above = rows.slice(Math.max(0, marker - 5), marker).join('').toLowerCase().replace(/\s/g, '')
+  if (APPROVAL.test(above) || (numbered && decision)) return true
+  const neighbors = [rows[marker - 1] ?? '', ...rows.slice(marker + 1)]
+  if (decision) return neighbors.some(row => DECISION.test(row.trim()))
+  return !verifiedPaste && neighbors.some(row => NUMBERED.test(row.trim()))
+}
+
+// Inspect the controls below the latest prompt/highlight, not the agent's
+// transcript. A permission or trust menu may have only a numbered list
+// (no footer), and a narrow pane can split a shortcut across several rows.
+function liveMenu(rows: readonly string[], marker?: number) {
+  const below = rows.slice((marker ?? -1) + 1).map(row => row.trim()).filter(Boolean)
+  const footer = below.slice(-5).join('').toLowerCase().replace(/\s/g, '')
+  if (/enter(?:to|\/esc)?(?:confirm|select|submitanswer|submitall|setasdefault)|esc(?:tocancel|back)|tabtoamend|ctrl\+etoexplain/.test(footer))
+    return true
+  return APPROVAL.test(footer) || (marker !== undefined && highlightedMenu(rows, marker, false))
+}
+
+// Codex collapses pastes over 1000 characters. Its question overlay caps
+// the composer height, so reserve a row for word wrapping and leave space
+// at the sides for numbering, indentation and the cursor.
+export function canReadBack(field: RemoteInput, body: string): boolean {
+  const width = field.cols - 10
+  if (field.input === 'wait' || width < 1 || body.length > 1000 || /[\t\p{Cf}\p{Zl}\p{Zp}]/u.test(body)) return false
+  if (field.input === 'answer' && (/^type something[.…]*$/i.test(body) || body === CODEX_ANSWER)) return false
+  let lines = 0
+  for (const line of body.split('\r')) {
+    if (!line || line !== line.trim()) return false
+    // Budget two columns for non-Latin characters, including emoji.
+    let cells = 0
+    for (const ch of line) cells += ch.codePointAt(0)! > 0xff ? 2 : 1
+    lines += Math.ceil(cells / width)
+  }
+  return lines <= 4
+}
+
+function matchesPrompt({ rows, plain }: RemoteScreen, start: number, end: number, pasted?: string) {
+  const first = rows[start]
+  const offset = first.length - first.trimStart().length
+  // The disabled composer also dims its marker. A typed placeholder or a
+  // draft surviving host reattach must never look like an empty field.
+  if (pasted === undefined) return end === start && plain(start).trim() === first[offset]
+  const parts: string[] = []
+  for (let i = start; i <= end; i++) {
+    // ConPTY can paint literal spaces through the cursor or right edge.
+    // draftRow already removes them. Keep indentation and all other cells.
+    const row = rows[i].replace(/ +$/, '')
+    if (plain(i) !== row || (i !== start && !row.startsWith(' '.repeat(offset + 2)))) return false
+    parts.push(row.slice(offset + 2))
+  }
+  return matchesPastedRows(parts, pasted)
+}
+
+function codexFooter(rows: string[], pasted?: string) {
+  const last = rows.at(-1)?.replace(CODEX_WARNING, '') ?? ''
+  const shortcuts = SHORTCUTS.test(last)
+  if (shortcuts || !last) rows.pop()
+  if (!rows.length) return pasted !== undefined || shortcuts
+  return rows.every(row => !MENU.test(row) && (CONTEXT.test(row) || MODEL_PATH.test(row) ||
+    row.split(/\s+·\s+/).every(part => CODEX_STATUS.test(part))))
+}
+
+// Codex renders completions above the prompt, outside the footer. Only
+// allow a highlighted command or goal argument that exactly matches the
+// approved text. In particular, "/goal c" can highlight "clear".
+function conflictingCompletion(rows: string[], top: number, pasted: string) {
+  for (let i = top - 1; i >= 0 && rows[i].trim(); i--) {
+    const selected = rows[i].trim().match(/^[›»]\s+(\S+)/)?.[1]
+    if (selected) return selected !== pasted && '/goal ' + selected !== pasted
+  }
+  return false
+}
+
+function codexField(screen: RemoteScreen, pasted?: string) {
+  const { rows, cursor } = screen
+  let start = cursor
+  if (pasted !== undefined) while (start > 0 && !/^\s*[›»]/.test(rows[start])) start--
+  const prompt = rows[start]?.trim()
+  if (!prompt || !/^[›»](?: |$)/.test(prompt) || !matchesPrompt(screen, start, cursor, pasted)) return
+  const after = rows.slice(cursor + 1).map(row => row.trim()).filter(Boolean)
+  if (after.length === 1 && CODEX_SUBMIT.test(after[0])) {
+    // Codex request_user_input also accepts pastes as *notes* on a selected
+    // option. Enter would commit both. Only its single freeform layout has
+    // this placeholder, progress line and plain Enter/interrupt footer.
+    if (pasted === undefined && prompt !== '› ' + CODEX_ANSWER) return
+    const header = rows.map(row => row.trim()).lastIndexOf('Question 1/1 (1 unanswered)')
+    if (header < 0 || header >= start) return
+    const question = rows.slice(header + 1, start).filter(row => row.trim())
+    if (!question.length || question.some(row => /^\s*(?:[›»❯>]|\d+\.)/.test(row) || MENU.test(row))) return
+    return { input: 'answer' as const, context: JSON.stringify(question) }
+  }
+  // A numbered list is ordinary text only after matching the complete
+  // non-dim paste through the cursor and ruling out approval controls.
+  if (pasted !== undefined && highlightedMenu(rows, start, true)) return
+  // Newer Codex encloses the composer in rules. Pin that layout through
+  // the redraw even when the shortcut hint disappears after a paste.
+  const framed = RULE.test(rows[cursor + 1]?.trim() ?? '')
+  if (framed && !RULE.test(rows[start - 1]?.trim() ?? '')) return
+  if (pasted?.startsWith('/') && conflictingCompletion(rows, framed ? start - 1 : start, pasted)) return
+  if (codexFooter(framed ? after.slice(1) : after, pasted))
+    return { input: 'message' as const, context: framed ? 'box' + prompt[0] : prompt[0] }
+}
+
+// Claude hides the shortcut and agent hints during editing. Pin the mode
+// itself across readback so Enter cannot follow a permission mode change.
+function claudeFooter(footer: string[]) {
+  const hint = footer.pop()?.replace(/ · ← for agents$/, '')
+  if (footer.some(row => MENU.test(row))) return
+  if (footer.length > 1 && !footer.every(row => CLAUDE_STATUS.test(row))) return
+  if (hint === '? for shortcuts') return '❯'
+  if (hint === '⏸ manual mode on' || hint === '⏸ manual mode on · ? for shortcuts') return '❯ manual'
+  if (hint === '⏵⏵ auto mode on (shift+tab to cycle)') return '❯ auto'
+}
+
+function claudeField(screen: RemoteScreen, pasted?: string) {
+  const { rows } = screen
+  const rules = rows.map(row => RULE.test(row.trim()))
+  const bottom = rules.lastIndexOf(true)
+  const top = rules.lastIndexOf(true, bottom - 1)
+  if (top < 0 || bottom < top + 2) return
+  const footer = rows.slice(bottom + 1).map(row => row.trim()).filter(Boolean)
+  const context = claudeFooter(footer)
+  const prompt = rows[top + 1].trim()
+  if (!context || !/^❯(?:[ \u00a0]|$)/.test(prompt)) return
+  // Ink paints these usage hints as regular non-dim cells. Verify the
+  // complete literal row including the hint, never a prefix match.
+  const usage = pasted === '/goal' ? '  [<condition> | clear]' : pasted === '/context' ? '  [all]' : undefined
+  if (!matchesPrompt(screen, top + 1, bottom - 1, pasted) &&
+      !(usage && bottom === top + 2 && matchesPrompt(screen, top + 1, bottom - 1, pasted + usage))) return
+  return { input: 'message' as const, context }
+}
+
+/** The same positive screen proof is needed twice, first empty and then
+ * with exactly our paste. A detector's blocked flag alone proves neither. */
+export function remoteInput(agent: string, screen: RemoteScreen, pasted?: string): RemoteInput {
+  const { rows, choice, cols } = screen
+  if (agent === 'claude-code' && choice) {
+    const dialog = remoteChoice(rows, choice, pasted)
+    if (dialog) return { input: 'answer', cols, ...dialog }
+  } else {
+    const field = agent === 'codex' ? codexField(screen, pasted)
+      : agent === 'claude-code' ? claudeField(screen, pasted) : undefined
+    if (field) return { ...field, cols, steps: 0 }
+  }
+  // Even an unrecognised menu can change selection without a key from
+  // this renderer. Retain marker positions only, never the draft.
+  const markers = rows.map((row, i) => /^\s*[›»❯>]/.test(row) ? i : -1).filter(i => i >= 0)
+  return {
+    input: 'wait', steps: 0, cols, context: markers.join(','),
+    menu: !!choice?.length || liveMenu(rows, markers.at(-1)),
+  }
+}

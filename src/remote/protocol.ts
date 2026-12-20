@@ -1,13 +1,16 @@
 export const RECENT_SCAN_INTERVAL_MS = 3000
 export const RECENT_TTL_MS = 120000
+export const ATTACHMENT_CHUNK_BYTES = 65536
+export const ATTACHMENT_BYTES = 8 * 1024 * 1024
+export const ATTACHMENT_COUNT = 4
+export const ATTACHMENT_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp', 'pdf', 'txt', 'md', 'csv', 'json', 'log'] as const
+export type FileMatch = { path: string; directory: boolean }
 export const MAX_PROMPT_LENGTH = 16000
 export const MAX_WORKSPACE_NAME_LENGTH = 80
 export const MAX_WORKSPACES = 32
 export const MAX_PANES = 32
 /** Explicitly inspect and apply the workspace's split account policy. */
 export const WORKSPACE_ACCOUNT = 'workspace'
-export const MAX_PAGE_MESSAGES = 60
-export const MAX_PAGE_CHARS = 128000
 export const MEDIA_CHUNK_BYTES = 192 * 1024
 export const MEDIA_IMAGE_BYTES = 16 * 1024 * 1024
 export const MEDIA_VIDEO_BYTES = 64 * 1024 * 1024
@@ -26,6 +29,9 @@ export type MediaChunk = { mime: string; size: number; version: string; data: st
 export type Request = {
   id: string
   op:
+    | 'account.switch'
+    | 'account.cancel'
+    | 'account.refresh'
     | 'watch'
     | 'workspace.list'
     | 'workspace.create'
@@ -35,6 +41,8 @@ export type Request = {
     | 'pane.list'
     | 'pane.read'
     | 'media.read'
+    | 'file.search'
+    | 'attachment.upload'
     | 'pane.create'
     | 'pane.close'
     | 'session.list'
@@ -43,6 +51,7 @@ export type Request = {
     | 'thread.get'
     | 'agent.status'
     | 'prompt.send'
+    | 'slash.send'
     | 'agent.answer'
     | 'agent.interrupt'
     | 'workspace.get'
@@ -53,19 +62,45 @@ export type Request = {
   paneId?: string
   generation?: string
   action?: string
+  /** pane.close must agree with the workspace consequence shown on the phone. */
+  lastPane?: boolean
+  slash?: string
+  confirmed?: boolean
   text?: string
   agent?: string
   /** Opaque launch handle, or WORKSPACE_ACCOUNT on splits. Omission is legacy. */
   account?: string
+  accountRevision?: string
   before?: string
+  name?: string
+  size?: number
+  data?: string
+  handle?: string
+  attachments?: string[]
   mediaId?: string
   offset?: number
   version?: string
 }
+export type RemoteWindow = { pct: number; resetsAt?: number }
+export type RemoteUsage = { at: number; fiveHour?: RemoteWindow; sevenDay?: RemoteWindow }
+export const switchReasons = {
+  'agent-working': 'Agent working', 'agent-blocked': 'Waiting for an answer',
+  subagents: 'Subagents running', draft: 'Draft on PC', typing: 'Typing on PC',
+  settling: 'Settling', hidden: 'Pane hidden on PC',
+}
+export type PaneAccountState = {
+  current: string
+  revision: string
+  pooled: boolean
+  canSwitch: boolean
+  failed?: boolean
+  pending?: { target?: string; hold?: keyof typeof switchReasons }
+}
 export type LaunchAgent = {
   agent: 'codex' | 'claude-code'
   /** The first choice is always this agent's actual default profile. */
-  accounts: { id: string; name: string }[]
+  accounts: { id: string; name: string; usage?: RemoteUsage }[]
+  usageAvailable?: boolean
 }
 export type Pane = {
   id: string
@@ -76,22 +111,56 @@ export type Pane = {
   status: string
   generation?: string
   action?: string
+  /** Opaque capability for this idle interval. Absent on older desktops. */
+  slash?: string
+  account?: PaneAccountState
+  files?: true
   history: boolean
+  /** While blocked, Send can use the chat, answer a text field or wait for one. */
+  input?: 'message' | 'answer' | 'wait'
   question?: string
+  /** Current positive Claude hook count for this pane and session, when known. */
+  subagents?: number
   media?: MediaRef[]
 }
-export type Workspace = { id: string; name: string; saved: boolean; panes: Pane[] }
-export type Message = { role: 'assistant' | 'user' | 'tool'; text: string; at?: string; key: string }
+export type Workspace = {
+  id: string
+  name: string
+  saved: boolean
+  panes: Pane[]
+  /** Opaque handle for this saved snapshot. Older inventories omit it. */
+  generation?: string
+}
+/** Metadata for tool rows only. A request does not establish that an agent started. */
+export type Activity =
+  | { kind: 'tool'; action: 'call' | 'result' | 'error'; name?: string }
+  | {
+      kind: 'subagent'
+      action: 'spawn' | 'followup' | 'update'
+      state: 'requested' | 'started' | 'waiting' | 'completed' | 'failed' | 'stopped'
+      name?: string
+    }
+export type Message = {
+  role: 'assistant' | 'user' | 'tool'
+  text: string
+  at?: string
+  key: string
+  activity?: Activity
+}
 export type Page = { messages: Message[]; older?: string; truncated: boolean; found: boolean }
 export type Recent = { id: string; name: string; agent: string; updatedAtMs: number }
 export type Response = {
   id: string
   error?: string
+  /** The PC accepted no input. Only this explicit response allows the phone to hold the text. */
+  waitingForInput?: boolean
   workspaces?: Workspace[]
   launch?: LaunchAgent[]
   created?: { workspaceId: string; paneId: string }
   recent?: Recent[]
   page?: Page
+  matches?: FileMatch[]
+  handle?: string
   chunk?: MediaChunk
   output?: string
   event?: string
@@ -106,7 +175,12 @@ export function paneTarget(workspaceId: string | undefined, pane: Pane | undefin
 }
 
 export type PaneCommand =
-  | { op: 'agent.answer' | 'prompt.send'; text: string }
+  | { op: 'account.switch' | 'account.cancel'; agent: string; account: string; accountRevision: string }
+  | { op: 'agent.answer'; text: string }
+  | { op: 'prompt.send'; text: string; attachments?: string[] }
+  | { op: 'file.search'; text: string }
+  | { op: 'attachment.upload'; name: string; size: number; data: string; offset: number; handle?: string }
+  | { op: 'slash.send'; text: string; agent: string; slash: string; confirmed?: true }
   | { op: 'agent.interrupt' | 'pane.close' | 'session.resume' }
   | { op: 'thread.get'; before?: string }
   | { op: 'watch'; text: 'chat' | 'live' }
@@ -144,39 +218,4 @@ export function fail(): never {
 export async function digest(text: string) {
   const bits = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
   return Array.from(new Uint8Array(bits), (b) => b.toString(16).padStart(2, '0')).join('')
-}
-
-// Bound the encoded page even for long pasted logs. Use content + occurrence
-// keys so polling a growing tail never duplicates the most recent response.
-export async function paginate(
-  thread: { messages: Omit<Message, 'key'>[]; found: boolean; truncated: boolean },
-  before?: string,
-): Promise<Page> {
-  const seen = new Map<string, number>()
-  const rows = thread.messages.map((m) => {
-    const value = JSON.stringify(m)
-    const index = seen.get(value) ?? 0
-    seen.set(value, index + 1)
-    return { m, value, index }
-  })
-  const key = (row: (typeof rows)[number]) => digest(row.index + ':' + row.value)
-  let end = rows.length
-  if (before) {
-    while (end > 0 && (await key(rows[end - 1])) !== before) end--
-    if (!end) fail()
-    end--
-  }
-  let size = 0
-  const messages: Message[] = []
-  for (let i = end - 1; i >= 0 && messages.length < MAX_PAGE_MESSAGES; i--) {
-    size += rows[i].value.length
-    if (size > MAX_PAGE_CHARS && messages.length) break
-    messages.unshift({ ...rows[i].m, key: await key(rows[i]) })
-  }
-  return {
-    found: thread.found,
-    truncated: thread.truncated,
-    messages,
-    older: end > messages.length ? messages[0]?.key : undefined,
-  }
 }

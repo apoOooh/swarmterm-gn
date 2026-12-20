@@ -1,6 +1,5 @@
 import { test, expect } from 'vitest'
 import { channel, importSecret, random } from './channel'
-import { paginate } from './protocol'
 
 test('phone and desktop exchange encrypted data and reject replay, reflection, wrong key and old sessions', async () => {
   const secret = await importSecret(random()),
@@ -20,16 +19,14 @@ test('phone and desktop exchange encrypted data and reject replay, reflection, w
   }
   expect(await pc.open(await phone.seal('done'))).toBe('done')
 })
-test('history pagination preserves repeated messages and detects invalid cursors', async () => {
-  const source = {
-    messages: Array.from({ length: 75 }, () => ({ role: 'assistant' as const, text: 'done' })),
-    truncated: true,
-    found: true,
+
+test('native pages retain distinct duplicate keys and an independent older cursor over the channel', async () => {
+  const secret = await importSecret(random()), a = random(), b = random()
+  const pc = await channel(secret, a, b, true)
+  const phone = await channel(secret, a, b, false)
+  const page = {
+    messages: ['a', 'b'].map(c => ({ role: 'assistant', text: 'again', key: c.repeat(64) })),
+    found: true, truncated: false, older: 'c'.repeat(64),
   }
-  const latest = await paginate(source)
-  const older = await paginate(source, latest.older)
-  expect(latest.messages.length).toBe(60)
-  expect(older.messages.length).toBe(15)
-  expect(new Set([...latest.messages, ...older.messages].map((m) => m.key)).size).toBe(75)
-  await expect(paginate(source, 'stale')).rejects.toThrow()
+  expect(await phone.open(await pc.seal(page))).toEqual(page)
 })

@@ -36,34 +36,64 @@ The synthetic shell accepts one seeded resume target per folder at a time. Three
 Codex rollouts cover the active chat, an inactive chat in its folder, and another
 folder. Only the inactive chat should appear in Recent sessions. After preview,
 the harness switches the allowed target to that chat and checks that a second
-fixture is ready without changing the active desktop workspace.
+fixture is ready without changing the active desktop workspace. Distinct
+Codex index names identify live and recent sessions. In the active chat,
+**Earlier messages** crosses more than 8 MiB of hidden records to the first
+prompt. A named subagent update and a later local append stay visible.
 
 The phone selects the original folder and default Codex account in **New
 workspace**, names the workspace and adds a second pane with **Offline profile**.
 The harness saves that empty profile in isolated app data without a login. It
-checks both desktop account assignments and verifies that the phone opens each
+checks the pane alias and unavailable limits, both desktop account
+assignments and verifies that the phone opens each
 new PTY automatically by reading its unique live output. One-use markers let
 the synthetic shell identify these PTYs without launching an agent. The test
 monitors desktop focus and existing terminal identities through creation and
 closure.
 
+The harness opens the collapsed header before switching to live output.
+Only the original Codex session in `run.mjs` gets a file-test marker.
+The phone selects a folder and a file with spaces via `@`, picks a tiny
+PNG and a two-chunk text file, and pastes a different PNG using a synthetic
+`ClipboardEvent`. It never reads the system clipboard. The fixture accepts
+one fixed paste and Enter, including the exact isolated temporary root and
+three bounded random folder names. The harness verifies each copy against
+its source before continuing with the ordinary command and steering tests.
+Without the marker the fixture starts directly with the command tests.
+
 Before pairing, a blank Playwright Chromium page generates a 384 x 320 PNG and
 a short 160 x 96 VP8 WebM using canvas and MediaRecorder. Both files stay in
 the temporary workspace. After steering, the Codex fixture prints their names
 through ConPTY. The test checks the desktop gallery's terminal association,
-opens **Open media** and selects each file. The relay counts frames over 64 KiB
-without retaining payloads. The test expects none before selection and at
-least two for the PNG. It checks decoded dimensions, actual video playback
+opens **Media** and checks automatic gallery and inline chat thumbnails.
+The relay counts frames over 64 KiB without retaining payloads. It expects
+none before opening the gallery and at least two for the PNG thumbnail.
+The test checks decoded dimensions, both arrow buttons, video playback
 and removal of the video when the connection drops. This run uses Chromium
 with mobile emulation and requires VP8 support. Android device checks are
 separate.
 
 A separate Claude Code workspace uses its own synthetic CLI, session ID and
-local transcript. The phone checks the Unicode user and assistant messages.
+local transcript. The phone checks its custom title, Unicode messages and
+ten grouped calls and results without exposing private fixture data.
+
+Before ordinary input, the phone sends `/goal`, a test objective and
+Codex `/persistent` or Claude Code `/cost`. It cancels and then confirms
+`/goal clear` for both providers.
+The fixture expects only this fixed sequence. It checks the bracketed
+paste including autocomplete spacing, redraws the expected text and
+accepts one Enter per command. Codex uses the 0.179 framed prompt with
+a dim placeholder, changing shortcut hint and highlighted completions.
+Claude uses a multiline Detailed status. The fixture checks delivery
+only. It never runs a command or chooses a model.
+
 For each agent the fixture accepts one idle prompt and emits an OSC title
-spinner recognized by the real state detector. With **Interrupt agent** and
-**Send** both available, the phone submits a second prompt to the working pane.
-The fixture requires exact bracketed paste plus Enter for each message.
+spinner recognized by the real state detector. The phone opens **Interrupt
+agent**, checks focus on Cancel and cancels. It then sends a second prompt
+to the working pane.
+Codex then displays a single free-text question under **Needs input**.
+The fixture checks the fixed bracketed paste before redrawing its answer
+and accepting Enter. All messages require exact paste and Enter framing.
 An interrupt, duplicate or partial input fails its per-session verdict. The
 test rechecks delivery after reconnect and revocation, including the resumed
 Codex pane that should receive no input. No fixture interprets a shell command.
