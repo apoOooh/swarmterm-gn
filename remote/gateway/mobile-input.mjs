@@ -335,13 +335,18 @@ export function registerInput(mobile) {
 
   mobile('waiting composer keeps the editor, transcript and long question accessible above a keyboard', async (f) => {
     const { page } = f
+    // Use a complete conversation. Resizing can bring the history cursor
+    // into range, but this case checks the keyboard and queued send.
+    f.content = (_, data) => ({ ...data, page: { ...data.page, older: undefined } })
     const field = await hold(f, 'Which option?\n' + 'Long question '.repeat(200))
     await field.fill('A new line\n'.repeat(30))
     const question = page.getByLabel('Current question')
     const answer = page.getByRole('button', { name: 'Confirm highlighted answer' })
     for (const height of [844, 424, 304]) {
       await page.setViewportSize({ width: height === 844 ? 390 : 320, height })
-      await page.waitForFunction((h) => document.querySelector('.composer').getBoundingClientRect().bottom <= h + 1, height)
+      await page.waitForFunction(h =>
+        document.documentElement.style.getPropertyValue('--height') === h + 'px' &&
+        Math.abs(document.querySelector('.composer').getBoundingClientRect().bottom - h) <= 1, height)
       if (height <= 424) {
         await page.getByRole('button', { name: 'Show session controls' }).waitFor()
         assert.ok(await page.locator('.connection-header').isHidden())
@@ -369,6 +374,8 @@ export function registerInput(mobile) {
     await page.getByRole('button', { name: 'Live output' }).click({ trial: true })
     await page.getByRole('button', { name: 'Hide session controls' }).tap()
     await answer.click({ trial: true })
-    assert.equal(writes(f).length, 1)
+    assert.deepEqual(writes(f).map(({ op, action, text }) => [op, action, text]), [
+      ['prompt.send', 'choice', 'First message'],
+    ])
   })
 }

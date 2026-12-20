@@ -276,6 +276,7 @@ export function registerHistory(mobile) {
     const { page } = f
     await page.clock.install()
     await open(f, range(1, 20))
+    await page.getByRole('button', { name: 'Show session controls' }).click()
     for (const found of [false, true]) {
       await pushPage(f, { found, messages: [], truncated: false })
       f.snapshot.workspaces[0].panes[1].name = 'Tick ' + found
@@ -303,6 +304,7 @@ export function registerHistory(mobile) {
     const { page } = f
     await page.clock.install()
     await open(f, range(1, 21))
+    await page.getByRole('button', { name: 'Show session controls' }).click()
     const unavailable = page.getByText(/History unavailable|Transcript unavailable|Showing the last conversation/)
     const reading = page.getByText(/Reading conversation/)
     async function change(generation, reply) {
