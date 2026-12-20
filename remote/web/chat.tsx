@@ -5,6 +5,8 @@ import { parseSlash, slashOptions } from '../../src/remote/slash'
 import { agentName } from './agent'
 import { acceptsMessages } from './drafts'
 import type { useComposer } from './use-composer'
+import { allowsFiles } from './composer-files'
+import { AttachedFiles, useFilePicker } from './file-picker'
 import { InputContext } from './input-context'
 import { MediaButton } from './media'
 import { Thread, type useHistory } from './thread'
@@ -73,6 +75,7 @@ export function Chat({
       </Thread>
       {!saved && supported(p.agent) && (acceptsMessages(p) ? (
         <>
+          <AttachedFiles composer={composer} enabled={allowsFiles(p) && !composer.draft.trimStart().startsWith('/')} />
           <InputContext pane={p} busy={busy} act={act} waiting={composer.waiting} cancel={composer.cancel} />
           <Composer pane={p} composer={composer} busy={busy} act={act} />
         </>
@@ -83,20 +86,28 @@ export function Chat({
 
 type ComposerProps = Pick<ChatProps, 'pane' | 'composer' | 'busy' | 'act'>
 
-function Composer({ pane, composer: { draft, sending, edit, send }, busy, act }: ComposerProps) {
+function Composer({ pane, composer, busy, act }: ComposerProps) {
+  const { draft, sending, edit, send, files } = composer
+  const slash = draft.trimStart().startsWith('/')
+  const enabled = allowsFiles(pane) && !slash
   const footer = useRef<HTMLElement>(null)
   const pointerDown = useRef(false)
   const [expanded, expand] = useState(false)
+  const picker = useFilePicker(composer, enabled, expanded)
   function collapse() {
+    picker.dismiss()
     footer.current?.querySelector('textarea')?.blur()
     expand(false)
   }
   useEffect(() => {
-    if (!expanded) return
+    if (!expanded && !picker.menu) return
     // Wait for the click target to be established. Shrinking on pointer
     // blur would move Latest or a transcript link out from under the tap.
     function outside(e: MouseEvent) {
-      if (e.target instanceof Node && !footer.current?.contains(e.target)) expand(false)
+      if (e.target instanceof Node && !footer.current?.contains(e.target)) {
+        picker.dismiss()
+        expand(false)
+      }
     }
     function track(e: MouseEvent) {
       pointerDown.current = e.type === 'mousedown'
@@ -110,7 +121,7 @@ function Composer({ pane, composer: { draft, sending, edit, send }, busy, act }:
       document.removeEventListener('mouseup', track, true)
       document.removeEventListener('click', outside, true)
     }
-  }, [expanded])
+  }, [expanded, picker.menu])
   const pending = useRef(sending)
   useLayoutEffect(() => {
     // Only the matching send acknowledgement clears the draft. Deleting
@@ -121,7 +132,6 @@ function Composer({ pane, composer: { draft, sending, edit, send }, busy, act }:
   // Keep the same editor, selection and IME through every live input state.
   const { agent, status } = pane
   const working = status === 'working'
-  const slash = draft.trimStart().startsWith('/')
   const available = !!pane.slash && !!pane.generation && status === 'idle'
   const command = slash && available && parseSlash(agent, draft)
   const options = expanded && slash && available ? slashOptions(agent, draft) : []
@@ -143,7 +153,10 @@ function Composer({ pane, composer: { draft, sending, edit, send }, busy, act }:
       className={expanded ? 'composer expanded' : 'composer'}
       ref={footer}
       onBlur={(e) => {
-        if (!pointerDown.current && !e.currentTarget.contains(e.relatedTarget)) expand(false)
+        if (!pointerDown.current && !e.currentTarget.contains(e.relatedTarget)) {
+          picker.dismiss()
+          expand(false)
+        }
       }}
       onKeyDown={(e) => {
         if (!e.nativeEvent.isComposing && e.key === 'Escape') collapse()
@@ -153,7 +166,9 @@ function Composer({ pane, composer: { draft, sending, edit, send }, busy, act }:
         if (e.target instanceof Element && e.target.closest('button')) e.preventDefault()
       }}
     >
-      {available && !draft && (
+      {picker.trigger}
+      {picker.popup}
+      {available && !draft && !files?.length && (
         <button className="slash-trigger" aria-label="Slash commands" title="Slash commands"
           disabled={sending} onClick={() => insert('/')}>/</button>
       )}
@@ -172,12 +187,17 @@ function Composer({ pane, composer: { draft, sending, edit, send }, busy, act }:
       <div className="message-field">
         {expanded && <div className="message-size" aria-hidden="true">{draft + ' '}</div>}
         <textarea
+          ref={picker.editor}
+          onPaste={picker.paste}
+          onKeyDown={picker.key}
+          onSelect={e => picker.selection(e.currentTarget)}
           readOnly={sending}
           value={draft}
           onFocus={() => expand(true)}
           onClick={() => expand(true)}
           onChange={(e) => {
             expand(true)
+            picker.selection(e.target, true)
             edit(e.target.value)
           }}
           maxLength={MAX_PROMPT_LENGTH}
@@ -212,7 +232,7 @@ function Composer({ pane, composer: { draft, sending, edit, send }, busy, act }:
       )}
       <button
         className="primary"
-        disabled={busy || !draft.trim() || (slash && !command)}
+        disabled={busy || picker.reading || (files?.length ? !enabled : !draft.trim() || (slash && !command))}
         aria-haspopup={command && command.confirm ? 'dialog' : undefined}
         onClick={e => send(e.currentTarget)}
       >

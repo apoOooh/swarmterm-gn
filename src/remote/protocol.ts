@@ -1,5 +1,10 @@
 export const RECENT_SCAN_INTERVAL_MS = 3000
 export const RECENT_TTL_MS = 120000
+export const ATTACHMENT_CHUNK_BYTES = 65536
+export const ATTACHMENT_BYTES = 8 * 1024 * 1024
+export const ATTACHMENT_COUNT = 4
+export const ATTACHMENT_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp', 'pdf', 'txt', 'md', 'csv', 'json', 'log'] as const
+export type FileMatch = { path: string; directory: boolean }
 export const MAX_PROMPT_LENGTH = 16000
 export const MAX_WORKSPACE_NAME_LENGTH = 80
 export const MAX_WORKSPACES = 32
@@ -36,6 +41,8 @@ export type Request = {
     | 'pane.list'
     | 'pane.read'
     | 'media.read'
+    | 'file.search'
+    | 'attachment.upload'
     | 'pane.create'
     | 'pane.close'
     | 'session.list'
@@ -65,6 +72,11 @@ export type Request = {
   account?: string
   accountRevision?: string
   before?: string
+  name?: string
+  size?: number
+  data?: string
+  handle?: string
+  attachments?: string[]
   mediaId?: string
   offset?: number
   version?: string
@@ -102,6 +114,7 @@ export type Pane = {
   /** Opaque capability for this idle interval. Absent on older desktops. */
   slash?: string
   account?: PaneAccountState
+  files?: true
   history: boolean
   /** While blocked, Send can use the chat, answer a text field or wait for one. */
   input?: 'message' | 'answer' | 'wait'
@@ -146,6 +159,8 @@ export type Response = {
   created?: { workspaceId: string; paneId: string }
   recent?: Recent[]
   page?: Page
+  matches?: FileMatch[]
+  handle?: string
   chunk?: MediaChunk
   output?: string
   event?: string
@@ -161,7 +176,10 @@ export function paneTarget(workspaceId: string | undefined, pane: Pane | undefin
 
 export type PaneCommand =
   | { op: 'account.switch' | 'account.cancel'; agent: string; account: string; accountRevision: string }
-  | { op: 'agent.answer' | 'prompt.send'; text: string }
+  | { op: 'agent.answer'; text: string }
+  | { op: 'prompt.send'; text: string; attachments?: string[] }
+  | { op: 'file.search'; text: string }
+  | { op: 'attachment.upload'; name: string; size: number; data: string; offset: number; handle?: string }
   | { op: 'slash.send'; text: string; agent: string; slash: string; confirmed?: true }
   | { op: 'agent.interrupt' | 'pane.close' | 'session.resume' }
   | { op: 'thread.get'; before?: string }

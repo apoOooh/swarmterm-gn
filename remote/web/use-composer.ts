@@ -1,6 +1,7 @@
 import { useLayoutEffect, useReducer, useRef, type RefObject } from 'react'
-import { paneRequest, type Pane, type Workspace } from '../../src/remote/protocol'
+import { paneRequest, type Pane, type Workspace, type Response } from '../../src/remote/protocol'
 import { parseSlash } from '../../src/remote/slash'
+import { allowsFiles, uploadFiles } from './composer-files'
 import type { Client } from './client'
 import { acceptsMessages, canRelease, draftIdentity, drafts, initialDrafts, type Waiting } from './drafts'
 
@@ -22,12 +23,14 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
   const sending = !!active.pending || !!waiting[0]?.pending || previous.some((d) => d.pending)
   const latest = useRef<Workspace[]>(undefined)
   const inFlight = useRef<symbol>(undefined)
+  const uploading = useRef<(() => boolean) | undefined>(undefined)
   const sequence = useRef(0)
   const origin = workspace && pane && draftIdentity(workspace.id + '/' + pane.id, pane.generation)
 
   function update(rows?: Workspace[]) {
     // Disarm on every disconnect, even if React batches it with a reconnect.
     latest.current = rows
+    if (!uploading.current?.()) uploading.current = undefined
     if (!rows) inFlight.current = undefined
     dispatch(rows ? { type: 'inventory', rows } : { type: 'stop' })
   }
@@ -40,10 +43,12 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
 
   async function send(item?: Waiting, trigger?: HTMLButtonElement, confirmed = false) {
     const draft = item ?? active
+    const files = item ? undefined : active.files
+    const attached = !!files?.length
     const current = currentPane()
     if (paused || sending || inFlight.current || !client.current || !workspace || workspace.saved ||
       !pane || !acceptsMessages(pane) || !current ||
-      !origin || draft.origin !== origin || !draft.text.trim()) return
+      !origin || draft.origin !== origin || (!attached && !draft.text.trim())) return
     // Inventories are delivered before React updates the controls. A title
     // change is harmless, but a tap must never transfer to a different prompt.
     if (current.action !== pane.action || current.status !== pane.status || current.input !== pane.input ||
@@ -54,6 +59,7 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
     if (item && (item !== waiting[0] || !canRelease(item, workspace, pane))) return
 
     const slash = draft.text.trimStart().startsWith('/')
+    if (attached && (slash || !allowsFiles(current) || !allowsFiles(pane))) return
     const option = slash && parseSlash(pane.agent, draft.text)
     if (slash && (item || !option || !pane.slash || !pane.generation ||
         pane.status !== 'idle' || current.slash !== pane.slash)) return
@@ -69,14 +75,37 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
     inFlight.current = id
     dispatch({ type: 'send', id, item })
     notify('')
-    const response = await client.current.request(command)
+    let response: Response
+    if (attached) {
+      // The pane can change between chunks, even transiently. Never resume
+      // an old transfer after a disconnect or a new input request.
+      const connection = client.current
+      const valid = () => {
+        const live = currentPane()
+        return inFlight.current === id && client.current === connection && allowsFiles(live) &&
+          live?.action === pane.action && live?.status === pane.status
+      }
+      uploading.current = valid
+      const changed = { id: '', error: 'Input changed. Review the attachments and send again.' }
+      const result = await uploadFiles(files, async chunk => uploading.current === valid && valid()
+        ? connection.request(paneRequest(workspace.id, pane, chunk)) : changed)
+        .catch(() => ({ error: 'Could not read the file. Select it again.' }))
+      if (inFlight.current !== id) return
+      const ready = uploading.current === valid && valid()
+      uploading.current = undefined
+      response = !ready ? changed : 'handles' in result && result.handles
+        ? await connection.request({ ...command, attachments: result.handles })
+        : { id: '', error: result.error }
+    } else {
+      response = await client.current.request(command)
+    }
     if (inFlight.current !== id) return
     inFlight.current = undefined
     // A missing acknowledgement, an old desktop's rejection or a partial
     // write must never authorize another send. Only this reply means no input.
     const hold = response.waitingForInput === true
     const waitingForInput = hold && item ? item :
-      hold && !slash && pane.action && pane.generation && pane.status === 'blocked'
+      hold && !slash && !attached && pane.action && pane.generation && pane.status === 'blocked'
         ? { key: ++sequence.current, agent: pane.agent, action: pane.action } : undefined
     const ok = !response.error && (!hold || !!waitingForInput)
     dispatch({ type: 'result', id, ok, waiting: waitingForInput })
@@ -95,6 +124,15 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
   return {
     messages, dispatch, sending, update,
     composer: {
+      files: active.files,
+      setFiles(files: File[]) {
+        if (origin && currentPane()) dispatch({ type: 'files', origin, files })
+      },
+      notify,
+      async search(text: string): Promise<Response> {
+        if (!workspace || !pane || !allowsFiles(currentPane()) || !client.current) return { id: '', matches: [] }
+        return client.current.request(paneRequest(workspace.id, pane, { op: 'file.search', text }))
+      },
       draft: active.text, sending: !!active.pending, waiting,
       edit(text: string) {
         if (origin && currentPane()) dispatch({ type: 'edit', origin, text })

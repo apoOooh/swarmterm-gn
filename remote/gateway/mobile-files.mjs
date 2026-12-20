@@ -1,0 +1,142 @@
+import assert from 'node:assert/strict'
+import { inventory } from './mobile-fixture.mjs'
+
+const button = (page, name) => page.getByRole('button', { name, exact: true })
+const writes = f => f.requests.filter(q => q.op !== 'watch' && q.op !== 'thread.get')
+const notes = { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('local') }
+function supported() {
+  const snapshot = inventory()
+  Object.assign(snapshot.workspaces[0].panes[1], { files: true, slash: 'ready' })
+  return { snapshot }
+}
+
+async function open({ page }) {
+  await page.setViewportSize({ width: 320, height: 446 })
+  await page.getByText('Remote access', { exact: true }).tap()
+  await page.getByText('All tests passed.').waitFor()
+  return page.locator('.composer textarea')
+}
+
+export function registerFiles(mobile) {
+  mobile('file composer references at the caret by touch and keyboard', async f => {
+    const { page } = f
+    const field = await open(f)
+    f.respond = q => ({ matches: [
+      { path: 'src/ui', directory: true }, { path: 'src/Message field.tsx', directory: false },
+    ] })
+    await field.fill('See @src next')
+    await field.press('End')
+    for (let i = 0; i < 5; i++) await field.press('ArrowLeft')
+    const folder = button(page, 'src/ui')
+    await folder.waitFor()
+    assert.equal(writes(f).at(-1).text, 'src')
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= 320))
+    if (process.env.FILES_SCREENSHOT) await page.screenshot({ path: process.env.FILES_SCREENSHOT })
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('Enter')
+    assert.equal(await field.inputValue(), 'See @"src/Message field.tsx" next')
+    await field.fill('@')
+    await folder.tap()
+    assert.equal(await field.inputValue(), '@src/ui ')
+    await button(page, 'Attachments and references').tap()
+    await button(page, 'Reference project file').tap()
+    await folder.waitFor()
+    await page.keyboard.press('Escape')
+    await folder.waitFor({ state: 'detached' })
+    assert.ok(writes(f).every(q => q.op === 'file.search'))
+  }, supported())
+
+  mobile('file composer stages screenshots and files locally until Send', async f => {
+    const { page } = f
+    const field = await open(f)
+    await button(page, 'Attachments and references').tap()
+    const choosing = page.waitForEvent('filechooser')
+    await button(page, 'Choose files').tap()
+    await (await choosing).setFiles([notes, { ...notes, name: 'log.txt' }])
+    await button(page, 'Remove log.txt').tap()
+    await field.evaluate(async el => {
+      const canvas = document.createElement('canvas')
+      const context = canvas.getContext('2d')
+      context.fillStyle = '#283456'
+      context.fillRect(0, 0, canvas.width, canvas.height)
+      context.fillStyle = '#83e2ba'
+      for (let i = 1; i < 6; i++) context.fillRect(100, i * 22, i * 17, 10)
+      const png = await new Promise(resolve => canvas.toBlob(resolve))
+      const data = new DataTransfer()
+      data.items.add(new File([png], 'screen.png', { type: 'image/png' }))
+      const event = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'clipboardData', { value: data })
+      el.dispatchEvent(event)
+    })
+    await page.locator('.attachments img').evaluate(img => img.decode())
+    await field.fill('Compare the screenshot and notes')
+    await page.setViewportSize({ width: 320, height: 360 })
+    await page.waitForSelector('html.short-viewport')
+    if (process.env.ATTACHED_SCREENSHOT) await page.screenshot({ path: process.env.ATTACHED_SCREENSHOT })
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= 320))
+    await field.fill('/diff')
+    const send = button(page, 'Send')
+    assert.ok(await send.isDisabled())
+    await field.fill('')
+    assert.deepEqual(writes(f), [])
+    f.respond = q => q.op === 'attachment.upload' ? { handle: q.name + '-id' } : {}
+    await send.tap()
+    await page.locator('.attachments').waitFor({ state: 'detached' })
+    const requests = writes(f)
+    assert.deepEqual(requests.map(q => q.op), ['attachment.upload', 'attachment.upload', 'prompt.send'])
+    assert.equal(requests[0].data, notes.buffer.toString('base64'))
+    assert.equal(requests[2].text, '')
+    assert.deepEqual(requests[2].attachments, ['notes.txt-id', 'screen.png-id'])
+  }, supported())
+
+  mobile('file composer asks for clipboard images only on tap and handles denial', async f => {
+    const { page } = f
+    await open(f)
+    await page.evaluate(() => {
+      window.reads = 0
+      Object.defineProperty(navigator, 'clipboard', { value: { read: async () => {
+        if (++window.reads === 1) throw Error('denied')
+        return [{ types: ['image/png'], getType: () => new Blob(['fake image']) }]
+      } } })
+    })
+    const clip = button(page, 'Attachments and references')
+    const paste = button(page, 'Paste screenshot')
+    await clip.tap()
+    assert.equal(await page.evaluate(() => window.reads), 0)
+    await paste.tap()
+    await page.getByText(/No image available/).waitFor()
+    await clip.tap()
+    await paste.tap()
+    await button(page, 'Remove screenshot.png').waitFor()
+    assert.deepEqual(writes(f), [])
+  }, supported())
+
+  mobile('file composer stops an upload when the pane blocks and never retries', async f => {
+    const { page } = f
+    const field = await open(f)
+    const pane = f.snapshot.workspaces[0].panes[1]
+    await field.fill('review')
+    await page.locator('.composer input').setInputFiles(notes)
+    const request = Promise.withResolvers()
+    f.respond = q => {
+      if (q.op === 'thread.get') return {}
+      request.resolve(q)
+    }
+    const send = button(page, 'Send')
+    await send.tap()
+    const chunk = await request.promise
+    Object.assign(pane, { status: 'blocked', input: 'wait', action: 'later' })
+    await f.push(f.snapshot)
+    await f.push({ id: chunk.id, handle: 'old' })
+    await page.getByText(/Input changed/).waitFor()
+    assert.ok(await send.isDisabled())
+    Object.assign(pane, { status: 'idle', input: undefined, action: undefined })
+    await f.push(f.snapshot)
+    await button(page, 'Remove notes.txt').tap()
+    f.respond = () => ({})
+    await send.tap()
+    await page.waitForFunction(() => document.querySelector('.composer textarea').value === '')
+    assert.deepEqual(writes(f).map(q => q.op), ['attachment.upload', 'prompt.send'])
+    assert.equal(writes(f)[1].attachments, undefined)
+  }, supported())
+}
