@@ -66,6 +66,14 @@ separate.
 A separate Claude Code workspace uses its own synthetic CLI, session ID and
 local transcript. The phone checks its custom title, Unicode messages and
 ten grouped calls and results without exposing private fixture data.
+
+Before ordinary input, the phone sends `/goal`, a test objective and
+Codex `/persistent` or Claude Code `/cost`. It cancels and then confirms
+`/goal clear` for both providers.
+The fixture expects only this fixed sequence. It checks the bracketed
+paste including autocomplete spacing, redraws the expected text and
+accepts one Enter per command. No command has an effect outside the test.
+
 For each agent the fixture accepts one idle prompt and emits an OSC title
 spinner recognized by the real state detector. The phone opens **Interrupt
 agent**, checks focus on Cancel and cancels. It then sends a second prompt

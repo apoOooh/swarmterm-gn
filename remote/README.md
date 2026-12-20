@@ -156,12 +156,21 @@ an uncertain send.
 | `media.read` | Read one chunk using `workspaceId`, `paneId`, `generation`, `mediaId` and byte `offset`. Start at zero without a `version`. Include the returned `version` on each continuation. |
 | `workspace.create`, `workspace.rename`, `workspace.close`, `workspace.restore` | Create in an open workspace's folder, rename, close or restore a saved layout. Remote creation stops at 32 open workspaces. |
 | `pane.create`, `session.create`, `pane.close` | Both create operations split a live workspace, up to 32 panes. Closing uses desktop guards. |
+| `slash.send` | Send a supported single-line CLI command with the live pane target, agent and advertised `slash` value. Include `confirmed` for sensitive commands. |
 | `prompt.send`, `agent.answer`, `agent.interrupt` | Send up to 16,000 characters, confirm a highlighted answer or interrupt work. Echo the current action for working and blocked input. Paste and Enter each validate the target and task. |
 | Scoped `session.list`, `thread.get`, `session.resume` | Scan on request, preview or resume using `workspaceId` and the returned opaque `recentId`. A saved conversation uses its saved pane ID instead. Resume starts a background workspace. |
 
 ### Input and confirmation
 
-Send and steering are immediate. For blocked panes the desktop recognizes
+The desktop advertises slash commands for eligible idle panes. The picker
+uses a provider-specific list. It does not query CLI help or discover
+custom commands. Selection edits the draft. Only an explicit Send can
+request execution. The PC checks the command and empty prompt, sends a
+bracketed paste and verifies the visible text before writing Enter.
+Commands without arguments carry a trailing space to dismiss completion.
+Check Live output for the CLI response. Slash commands never queue.
+
+Ordinary Send and steering are immediate. For blocked panes the desktop recognizes
 specific empty chat and free-text fields. It checks the form after any
 required navigation and verifies the pasted text before submitting. If
 delivery must wait, `waitingForInput` acknowledges that no input was sent.

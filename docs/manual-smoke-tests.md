@@ -910,6 +910,11 @@ start it again after every change; remove the key at the end:
   1,500 rows using scrolling and the button. Check sparse pages, an omitted
   oversized line, a live append, a blank read and position on reconnect.
   Check Unicode, tool groups, subagent names and errors on iOS and Android.
+- In an isolated offline session, type / and compare the two providers.
+  Check that picking a command only edits the draft. Send a goal and
+  verify the exact text and one Enter. Cancel and confirm clearing it.
+  Repeat with Codex persistent mode. Verify a busy pane, open menu or
+  local draft prevents execution and the command never runs later.
 - Send and steer in Live output. Answer a free-text question, then send
   while a permission menu is visible. Check no keys arrive. Cancel one
   waiting message and resolve the menu locally to release another once.
