@@ -17,7 +17,7 @@ type ChatProps = {
   sending: boolean
   edit: (text: string) => void
   busy: boolean
-  act: (command: PaneCommand) => void
+  act: (command: PaneCommand, trigger: HTMLButtonElement) => void
 }
 
 export function Chat({
@@ -41,7 +41,8 @@ export function Chat({
         {!saved && <MediaButton />}
         {saved ? (
           p.history && (
-            <button className="primary" disabled={busy} onClick={() => act({ op: 'session.resume' })}>Resume</button>
+            <button className="primary" disabled={busy} aria-haspopup="dialog"
+              onClick={(e) => act({ op: 'session.resume' }, e.currentTarget)}>Resume</button>
           )
         ) : (
           <button
@@ -49,9 +50,8 @@ export function Chat({
             className="danger"
             aria-label="Close pane"
             title="Close pane"
-            onClick={() => {
-              if (confirm('Close this pane?')) act({ op: 'pane.close' })
-            }}
+            aria-haspopup="dialog"
+            onClick={(e) => act({ op: 'pane.close' }, e.currentTarget)}
           >
             <X size={18} aria-hidden="true" />
             <span>Close pane</span>
@@ -117,11 +117,9 @@ function Composer({ pane, draft, sending, busy, edit, act }: ComposerProps) {
       <footer className="question">
         <pre>{question}</pre>
         <button
-          disabled={busy}
-          onClick={() => {
-            if (confirm('Submit the currently highlighted answer?'))
-              act({ op: 'agent.answer', text: question })
-          }}
+          disabled={busy || !pane.action}
+          aria-haspopup="dialog"
+          onClick={(e) => act({ op: 'agent.answer', text: question }, e.currentTarget)}
         >
           Confirm highlighted answer
         </button>
@@ -152,13 +150,13 @@ function Composer({ pane, draft, sending, busy, edit, act }: ComposerProps) {
       {working && (
         <button
           className="interrupt"
-          disabled={busy}
+          disabled={busy || !pane.action}
           aria-label="Interrupt agent"
           title="Interrupt agent"
-          onClick={() => act({ op: 'agent.interrupt' })}
+          aria-haspopup="dialog"
+          onClick={(e) => act({ op: 'agent.interrupt' }, e.currentTarget)}
         >
-          <Square size={14} fill="currentColor" aria-hidden="true" />
-          <span>Interrupt</span>
+          <Square size={17} fill="currentColor" aria-hidden="true" />
         </button>
       )}
       <div className="message-field">
@@ -190,7 +188,7 @@ function Composer({ pane, draft, sending, busy, edit, act }: ComposerProps) {
       <button
         className="primary"
         disabled={busy || !draft.trim()}
-        onClick={() => act({ op: 'prompt.send', text: draft })}
+        onClick={(e) => act({ op: 'prompt.send', text: draft }, e.currentTarget)}
       >
         Send
       </button>

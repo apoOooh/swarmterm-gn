@@ -151,7 +151,7 @@ function clearPairing() {
 }
 
 function resetPeer(joining = false) {
-  clearPeerCatalogs()
+  clearPeerCatalogs({ keepSavedChats: !!device?.secret && !state.getState().paused })
   peer++
   approve = undefined
   if (!joining) clearPairing()

@@ -1,0 +1,55 @@
+.confirmation {
+  width: 400px;
+}
+.confirm-content {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--gutter);
+}
+.confirm-content h2 {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  font-size: 20px;
+}
+.confirm-content svg {
+  flex: none;
+  color: var(--accent);
+}
+.confirmation:has(.confirm-danger) svg {
+  color: #ff757c;
+}
+.confirm-content bdi {
+  display: block;
+  margin-top: 16px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.confirm-content p {
+  margin: 4px 0 0;
+  font-size: 15px;
+}
+.confirm-actions {
+  display: grid;
+  flex: none;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  border-top: 1px solid var(--edge);
+  padding: 14px var(--gutter);
+}
+.confirm-actions button {
+  min-height: 46px;
+  padding: 8px 16px;
+}
+.confirm-danger {
+  color: #fff;
+  background: #bd283b;
+  font-weight: 650;
+}
+.short-viewport .confirm-content,
+.short-viewport .confirm-actions {
+  padding-block: 10px;
+}
+.short-viewport .confirm-content bdi {
+  margin-top: 8px;
+}

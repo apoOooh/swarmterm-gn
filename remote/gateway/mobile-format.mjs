@@ -34,6 +34,7 @@ export function registerFormat(mobile) {
       assert.ok(await answer.locator(selector).count(), selector)
     }
     assert.equal(await page.locator('.user > div').textContent(), '**literal**')
+    await page.locator('.thread details summary').click()
     assert.equal(await page.locator('.thread details pre').textContent(), '**literal**')
     for (const selector of ['table', 'pre code']) {
       assert.ok(await answer.locator(selector).evaluate(({ parentElement: p }) => p.scrollWidth > p.clientWidth))

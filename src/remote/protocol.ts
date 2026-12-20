@@ -51,6 +51,8 @@ export type Request = {
   paneId?: string
   generation?: string
   action?: string
+  /** pane.close must agree with the workspace consequence shown on the phone. */
+  lastPane?: boolean
   text?: string
   agent?: string
   /** Opaque launch handle, or WORKSPACE_ACCOUNT on splits. Omission is legacy. */
@@ -82,7 +84,14 @@ export type Pane = {
   subagents?: number
   media?: MediaRef[]
 }
-export type Workspace = { id: string; name: string; saved: boolean; panes: Pane[] }
+export type Workspace = {
+  id: string
+  name: string
+  saved: boolean
+  panes: Pane[]
+  /** Opaque handle for this saved snapshot. Older inventories omit it. */
+  generation?: string
+}
 /** Metadata for tool rows only. A request does not establish that an agent started. */
 export type Activity =
   | { kind: 'tool'; action: 'call' | 'result' | 'error'; name?: string }

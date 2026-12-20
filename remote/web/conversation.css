@@ -69,14 +69,6 @@ footer {
 .thread .user small {
   color: var(--accent);
 }
-.thread details {
-  background: var(--panel);
-  border-radius: 10px;
-  margin-block: 8px;
-}
-.thread details pre {
-  padding: 0 12px 12px;
-}
 .output {
   margin: 0;
 }
@@ -172,9 +164,10 @@ footer p {
   flex: none;
 }
 .interrupt {
+  width: 44px;
+  padding: 0;
   background: transparent;
-  color: var(--danger);
-  border-color: var(--edge);
+  color: #ff515c;
 }
 .preview-controls {
   justify-content: space-between;
@@ -207,15 +200,6 @@ footer p {
   .session-controls,
   footer {
     padding-inline: 10px;
-  }
-}
-@media (max-width: 480px) {
-  .interrupt span {
-    display: none;
-  }
-  .interrupt {
-    width: 44px;
-    padding-inline: 0;
   }
 }
 @media (max-width: 380px) {
@@ -292,13 +276,6 @@ footer p {
   .composer .interrupt {
     grid-area: stop;
     justify-self: start;
-  }
-  :root:not(.short-viewport) .expanded .interrupt {
-    width: auto;
-    padding-inline: 8px;
-  }
-  :root:not(.short-viewport) .expanded .interrupt span {
-    display: inline;
   }
   :root:not(.short-viewport) .expanded .collapse-editor {
     display: inline-flex;

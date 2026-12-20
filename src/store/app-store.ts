@@ -190,7 +190,8 @@ export interface AppActions {
   closeWelcome: () => void
   setActiveWorkspace: (id: string) => void
   renameWorkspace: (id: string, name: string) => void
-  closeWorkspace: (id: string) => void
+  /** Recheck a remote caller's consent after any pending unsaved-file prompt. */
+  closeWorkspace: (id: string, canClose?: () => boolean) => void
   moveWorkspace: (fromId: string, toId: string) => void
   setFocusedLeaf: (leafId: string) => void
   /** Jump to a terminal wherever it lives: activate its workspace AND focus
@@ -217,7 +218,7 @@ export interface AppActions {
   /** Set (or clear with undefined) a workspace's default split agent. */
   setWorkspaceDefaultAgent: (workspaceId: string, agentId: string | undefined) => void
   setWorkspaceNormalBuildPriority: (workspaceId: string, on: boolean) => void
-  closePane: (leafId: string) => void
+  closePane: (leafId: string, canClose?: () => boolean) => void
   toggleZoom: (leafId: string) => void
   /** Park a pane in its workspace's drawer: hidden like a close, but kept alive. */
   drawerPane: (leafId: string) => void
@@ -470,10 +471,13 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
       }
     }),
 
-  closeWorkspace: (id) => {
+  closeWorkspace: (id, canClose) => {
     const ws = get().workspaces.find((w) => w.id === id)
     if (!ws) return
-    withCloseGuard(collectLeaves(ws.layout).map((l) => l.id), () => set((s) => removeWorkspace(s, id)))
+    withCloseGuard(collectLeaves(ws.layout).map((l) => l.id), () => {
+      if (canClose && !canClose()) return
+      set((s) => removeWorkspace(s, id))
+    })
   },
 
   moveWorkspace: (fromId, toId) =>
@@ -679,10 +683,11 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
       }
     }),
 
-  closePane: (leafId) => {
+  closePane: (leafId, canClose) => {
     const owner = get().workspaces.find((w) => findLeaf(w.layout, leafId))
     if (!owner) return
     withCloseGuard([leafId], () => {
+      if (canClose && !canClose()) return
       const ws = get().workspaces.find((w) => w.id === owner.id)
       if (!ws || !findLeaf(ws.layout, leafId)) return
       const layout = closeLeaf(ws.layout, leafId)

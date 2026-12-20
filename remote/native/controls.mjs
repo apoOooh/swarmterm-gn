@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { button, card, openActions, respond } from './catalog.mjs'
+import { approve, button, card, openActions } from './catalog.mjs'
 
 export async function checkSteering(mobile, agent, step) {
   const claude = agent === 'claude-code'
@@ -134,14 +134,14 @@ export async function checkControls({ page, mobile, cwd, original, profile, step
     step('verify split output on phone and close only that pane')
     await button(mobile, 'Live output').click()
     await mobile.locator('pre').filter({ hasText: 'Offline split ready' }).waitFor()
-    await respond(mobile, button(mobile, 'Close pane'), 'Close this pane?')
+    await approve(mobile, button(mobile, 'Close pane'), 'Close pane?', 'codex · 2 · ' + fresh.name, 'Close pane')
     await until(async () => (await snapshot())[0]?.panes.length === 1)
     assert.deepEqual(await snapshot(), [fresh])
     await until(async () => await workspace.locator('button.row').count() === 1)
 
     step('close the new workspace without changing existing desktop panes')
     await openActions(workspace)
-    await respond(mobile, button(workspace, 'Close'), 'Close all panes in ' + fresh.name + '?')
+    await approve(mobile, button(workspace, 'Close'), 'Close workspace?', fresh.name, 'Close workspace')
     await workspace.waitFor({ state: 'detached' })
     await original.waitFor()
     assert.deepEqual(await snapshot(), [])

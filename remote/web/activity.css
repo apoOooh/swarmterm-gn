@@ -1,0 +1,122 @@
+.thread .subagent-event,
+.tool-group {
+  margin-block: 8px;
+  font-size: 14px;
+  line-height: 1.4;
+  border-radius: 12px;
+  white-space: normal;
+}
+.thread .subagent-event {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  color: #c8c4ff;
+  background: #1c1e30;
+}
+.subagent-icon {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  background: #30304a;
+  border-radius: 9px;
+}
+.subagent-event bdi {
+  display: block;
+  font-weight: 550;
+  color: var(--text);
+}
+.subagent-meta,
+.subagent-meta span,
+.tool-errors,
+.tool-counts,
+.tool-group summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.subagent-meta {
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  font-size: 13px;
+  font-weight: 550;
+}
+.subagent-meta span + span {
+  color: var(--muted);
+}
+.subagent-event:is([data-state='completed'], [data-state='started']) .subagent-meta span + span {
+  color: var(--accent);
+}
+.subagent-event[data-state='waiting'] .subagent-meta span + span {
+  color: var(--warn);
+}
+.subagent-event[data-state='failed'] .subagent-meta span + span,
+.tool-errors,
+.tool-group [data-action='error'] {
+  color: var(--danger);
+}
+.tool-group {
+  background: var(--panel);
+  border: 1px solid var(--edge);
+}
+.tool-group summary {
+  list-style: none;
+  gap: 10px;
+  padding: 8px 12px;
+  -webkit-tap-highlight-color: #83e2ba26;
+}
+.tool-group summary::-webkit-details-marker {
+  display: none;
+}
+.tool-group svg {
+  flex: none;
+}
+.tool-label {
+  flex: 1;
+  min-width: 0;
+}
+.tool-counts {
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.tool-errors {
+  font-size: 13px;
+}
+.tool-preview {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  font-weight: 450;
+}
+.tool-group[open] summary > svg:last-child {
+  transform: rotate(180deg);
+  color: var(--accent);
+}
+.tool-group ol {
+  list-style: none;
+  margin: 0 12px;
+  padding: 6px 0;
+  border-top: 1px solid var(--edge);
+}
+.tool-group li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 5px 2px;
+}
+.tool-group li svg {
+  margin-top: 2px;
+}
+.tool-group [data-action='call'] svg,
+.tool-group [data-action='result'] {
+  color: var(--muted);
+}
+.tool-group pre {
+  margin: 0;
+}
