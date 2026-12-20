@@ -7,6 +7,7 @@ import { CreateDialog } from './create-dialog'
 import type { CreateIntent } from './create'
 import { Directory, useDirectoryView } from './directory'
 import { SessionHeader } from './session-header'
+import { useSessionConfirmation } from './session-confirmation'
 import { PairingApproval } from './pairing-approval'
 import { draftIdentity, drafts, initialDrafts } from './drafts'
 import { RecentSessions } from './recent'
@@ -51,6 +52,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const { w, p } = findPane(rows, target)
   const [contentError, setContentError] = useState('')
   const endpoint = paneTarget(w?.id, p)
+  const confirmation = useSessionConfirmation(rows, act)
   const readLive = live || !p?.history
   // Async callbacks need the latest selection even before React re-renders.
   const current = useRef(target)
@@ -62,6 +64,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     return ref.current.request(paneRequest(w.id, p, { op: 'thread.get', before }))
   })
   function resetContent() {
+    confirmation.cancel()
     revision.current++
     watching.current = undefined
     history.dispatch({ type: 'reset' })
@@ -111,6 +114,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             setPairingCode(r.note ?? '')
           }
           if (r.id === 'ready') {
+            confirmation.update()
             showFallback(false)
             setPairingCode('')
             setConnectionError('')
@@ -119,10 +123,11 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           }
           if (r.workspaces) {
             const rows = r.workspaces
+            confirmation.update(rows)
             browse((workspace) => {
               if (!workspace || workspace === 'expired') return workspace
               const updated = rows.find((x) => x.id === workspace.id)
-              return updated && scope(updated) === scope(workspace) ? workspace : 'expired'
+              return updated && scope(updated) === scope(workspace) ? updated : 'expired'
             })
             dispatch({ type: 'inventory', rows })
             const { p } = findPane(rows, current.current)
@@ -149,6 +154,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
         },
         (message, retry = true) => {
           if (stopped) return
+          confirmation.update()
           resetContent()
           browse((workspace) => workspace ? 'expired' : undefined)
           setPairingCode('')
@@ -202,7 +208,9 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   }
   async function act(request: Omit<Request, 'id'>) {
     const { op } = request
-    if (!ref.current || busy || current.current !== target || identity.current !== endpoint.generation) return
+    if (!ready || !inventory || !ref.current || busy || current.current !== target ||
+      identity.current !== endpoint.generation) return
+    confirmation.cancel()
     lock(true)
     notify('')
     const sending = op === 'prompt.send' ? Symbol() : undefined
@@ -220,23 +228,33 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   }
   function create(intent: CreateIntent) {
     if (!ready || !inventory || busy || creating) return
+    confirmation.cancel()
     choose({ ...intent, workspaceId: intent.workspaceId ?? (w?.saved ? undefined : w?.id) })
   }
   if (recent && recent !== 'expired' && ready && ref.current) {
     return (
-      <RecentSessions
-        client={ref.current}
-        workspace={recent}
-        close={(message) => {
-          browse(undefined)
-          notify(message ?? '')
-        }}
-      />
+      <>
+        <RecentSessions
+          client={ref.current}
+          workspace={recent}
+          confirmResume={confirmation.resume}
+          close={(message) => {
+            confirmation.cancel()
+            browse(undefined)
+            notify(message ?? '')
+          }}
+        />
+        {confirmation.dialog}
+      </>
     )
   }
-  function leavePC() {
-    if ((draft || messages.previous.length) && !confirm('Discard unsent and previous messages and leave this PC?')) return
-    leave('')
+  function leavePC(trigger: HTMLButtonElement) {
+    if (!draft && !messages.previous.length) return leave('')
+    confirmation.ask({
+      trigger, title: 'Discard messages and leave?', target: 'PC · ' + pc.slice(0, 8),
+      detail: 'Leaving will delete all drafts and previous messages kept in this tab.',
+      action: 'Discard and leave', accept: () => leave(''),
+    })
   }
   function cancelPairing() {
     // Home clears this tab's invitation and disables automatic reconnect.
@@ -255,8 +273,9 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       busy={busy || !inventory}
       navigate={navigate}
       create={create}
-      act={act}
+      act={confirmation.act}
       browse={(workspace) => {
+        confirmation.cancel()
         choose(undefined)
         notify('')
         browse(workspace)
@@ -266,6 +285,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const showRail = desktop && ready && p && target
   return (
     <section className={'remote-connection' + (showRail ? ' split-view' : '')}>
+      {confirmation.dialog}
       {showRail && directory}
       <div className="chat-panel">
         <SessionHeader
@@ -321,7 +341,14 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                 </summary>
                 <textarea aria-label="Previous message" readOnly value={m.text} onFocus={(e) => e.target.select()} />
                 <button
-                  onClick={() => dispatch({ type: 'discard', draft: m })}
+                  disabled={busy}
+                  aria-haspopup="dialog"
+                  onClick={(e) => confirmation.ask({
+                    trigger: e.currentTarget, title: 'Discard previous message?',
+                    target: 'Message ' + (i + 1) + ' of ' + recovered.length + ' · PC ' + pc.slice(0, 8),
+                    detail: 'Delete this copy from the tab. You won’t be able to recover it here.',
+                    action: 'Discard', accept: () => dispatch({ type: 'discard', draft: m }),
+                  })}
                 >
                   Discard previous message
                 </button>
@@ -353,7 +380,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
               </>
             )}
             {connectionError ? (
-              <button onClick={leavePC}>Back to PCs</button>
+              <button onClick={(e) => leavePC(e.currentTarget)}>Back to PCs</button>
             ) : (
               <button
                 onClick={() => {
@@ -397,7 +424,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                 }
               }}
               busy={busy}
-              act={(command) => void act(paneRequest(w.id, p, command))}
+              act={(command, trigger) => confirmation.act(paneRequest(w.id, p, command), trigger)}
             />
           </MediaScope>
         )}

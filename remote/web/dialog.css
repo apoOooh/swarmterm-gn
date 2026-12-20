@@ -1,0 +1,33 @@
+.remote-dialog {
+  --top: max(10px, env(safe-area-inset-top));
+  --bottom: max(10px, env(safe-area-inset-bottom));
+  --left: max(10px, env(safe-area-inset-left));
+  --right: max(10px, env(safe-area-inset-right));
+  --view-height: 100dvh;
+  --view-width: 100vw;
+  --gutter: clamp(14px, 5vw, 22px);
+  position: fixed;
+  inset: auto;
+  top: calc(var(--view-top, 0px) + (var(--view-height) + var(--top) - var(--bottom)) / 2);
+  left: calc(var(--view-left, 0px) + (var(--view-width) + var(--left) - var(--right)) / 2);
+  transform: translate(-50%, -50%);
+  margin: 0;
+  width: 436px;
+  max-width: calc(var(--view-width) - var(--left) - var(--right));
+  max-height: calc(var(--view-height) - var(--top) - var(--bottom));
+  padding: 0;
+  border: 1px solid #354050;
+  border-radius: 22px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 20px 70px #0008;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.remote-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+.remote-dialog::backdrop {
+  background: #03070dcc;
+}

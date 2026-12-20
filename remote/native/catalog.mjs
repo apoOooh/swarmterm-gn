@@ -49,18 +49,17 @@ export async function seedCatalog(home, cwd, id) {
   return { appendTurn, recentId, allowResume: () => allow(recentId) }
 }
 
-// Never approve an unexpected dialog, even on the isolated test origin.
-export async function respond(mobile, control, expected, answer) {
-  await Promise.all([
-    mobile.waitForEvent('dialog').then(async (dialog) => {
-      if (dialog.type() !== (answer ? 'prompt' : 'confirm') || dialog.message() !== expected) {
-        await dialog.dismiss()
-        throw Error('unexpected mobile dialog')
-      }
-      await dialog.accept(answer)
-    }),
-    control.click(),
-  ])
+// Never approve an unexpected action or target, even on the isolated origin.
+export async function approve(mobile, control, title, target, action) {
+  await control.click()
+  const dialog = mobile.getByRole('dialog', { name: title, exact: true })
+  await dialog.waitFor()
+  assert.equal(await mobile.getByRole('dialog').count(), 1)
+  assert.ok(await dialog.evaluate((el) => el.matches(':modal')))
+  assert.equal(await dialog.locator('#confirm-target').textContent(), target)
+  assert.ok(await button(dialog, 'Cancel').evaluate((el) => document.activeElement === el))
+  await button(dialog, action).click()
+  await dialog.waitFor({ state: 'detached' })
 }
 
 export async function openActions(workspace) {
@@ -71,7 +70,16 @@ export async function openActions(workspace) {
 async function rename(page, mobile, from, to) {
   const workspace = card(mobile, from)
   await openActions(workspace)
-  await respond(mobile, button(workspace, 'Rename'), 'Workspace name', to)
+  await Promise.all([
+    mobile.waitForEvent('dialog').then(async (dialog) => {
+      if (dialog.type() !== 'prompt' || dialog.message() !== 'Workspace name' || dialog.defaultValue() !== from) {
+        await dialog.dismiss()
+        throw Error('unexpected mobile dialog')
+      }
+      await dialog.accept(to)
+    }),
+    button(workspace, 'Rename').click(),
+  ])
   await page.getByText(to, { exact: true }).filter({ visible: true }).first().waitFor()
   await card(mobile, to).waitFor()
 }
@@ -99,7 +107,8 @@ export async function checkCatalog({ page, mobile, catalog, step, until }) {
   // The original shell already launched its agent. Replace its one allowed
   // ID with the second locally generated fixture ID, never a browser value.
   await catalog.allowResume()
-  await respond(mobile, button(mobile, 'Resume on PC'), 'Resume \u201c' + inactive + ' from user\u201d on your PC?')
+  await approve(mobile, button(mobile, 'Resume on PC'), 'Resume session?',
+    inactive + ' from user · ' + original, 'Resume on PC')
   await card(mobile, original).waitFor()
   await until(() => page.evaluate(async (id) => {
     const { useAppStore } = await import('/src/store/app-store.ts')

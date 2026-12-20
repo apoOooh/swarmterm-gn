@@ -2,6 +2,7 @@ import { test, expect, vi, beforeEach, afterEach } from 'vitest'
 import { useMediaStore } from '@/store/media-store'
 import { readRemoteMediaChunk } from '@/tauri/files'
 import { MEDIA_CHUNK_BYTES } from './protocol'
+import { workspaceGeneration } from './close'
 import { useAppStore, type Workspace } from '@/store/app-store'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { useAgentAvailabilityStore } from '@/store/agent-availability-store'
@@ -481,10 +482,51 @@ test.each(['profile', 'folder', 'agent', 'generation', 'peer', 'disconnect', 'mi
   },
 )
 
+test('workspace.close rejects stale or missing consent before another inventory reaches the phone', async () => {
+  const w = snapshot()
+  const close = { id: 'close', op: 'workspace.close' as const, workspaceId: w.id }
+  const { workspaces } = await execute({ id: 'list', op: 'workspace.list' }, connected)
+  const initial = workspaceGeneration(workspaces![0])
+  await expect(execute(close, connected)).rejects.toThrow()
+  const q = { ...close, generation: initial }
+  const layout = splitLeaf(w.layout, 'pane', 'horizontal', {
+    type: 'leaf', id: 'new', terminalId: 'new-terminal', agentId: 'claude-code',
+  }, 'split')
+  mock.workspaces = [{ ...w, layout, drawerLeafIds: ['new'] }]
+  await expect(execute(q, connected)).rejects.toThrow()
+  mock.workspaces = [{ ...w, name: 'Renamed' }]
+  await expect(execute(q, connected)).rejects.toThrow()
+  mock.workspaces = [w]
+  mock.state = 'working'
+  await expect(execute(q, connected)).rejects.toThrow()
+  mock.state = 'idle'
+  mock.generation = 'next'
+  await expect(execute(q, connected)).rejects.toThrow()
+  expect(mock.closeWorkspace).not.toHaveBeenCalled()
+})
+
+test('pane.close rejects changes of task between inventory and approval', async () => {
+  const q = { ...request, op: 'pane.close' as const }
+  mock.state = 'working'
+  await expect(execute(q, connected)).rejects.toThrow()
+  const first = { ...q, action: (await currentPane()).action }
+  mock.since++
+  await expect(execute(first, connected)).rejects.toThrow()
+  const second = { ...q, action: (await currentPane()).action }
+  mock.state = 'idle'
+  await expect(execute(second, connected)).rejects.toThrow()
+  expect(mock.closePane).not.toHaveBeenCalled()
+  mock.state = 'working'
+  await execute({ ...q, action: (await currentPane()).action }, connected)
+  expect(mock.closePane).toHaveBeenCalledOnce()
+})
+
 test.each(['pane.close', 'workspace.close'] as const)('%s reports desktop confirmation only while pending', async (op) => {
   snapshot()
   const close = op === 'pane.close' ? mock.closePane : mock.closeWorkspace
-  const q = { ...request, op }
+  const { workspaces } = await execute({ id: 'list', op: 'workspace.list' }, connected)
+  const q = op === 'pane.close' ? { ...request, op } :
+    { id: 'close', op, workspaceId: 'one', generation: workspaceGeneration(workspaces![0]) }
   expect((await execute(q, connected)).note).toBe('Check desktop for confirmation')
   expect(close).toHaveBeenCalledWith(op === 'pane.close' ? 'pane' : 'one')
   close.mockImplementationOnce(() => { mock.workspaces = [] })

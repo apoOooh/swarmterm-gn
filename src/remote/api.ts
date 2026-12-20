@@ -37,6 +37,7 @@ import { clearRecent, executeRecent, listRecent } from './recent'
 import { clearLaunch, inspectLaunch, launchOptions, resolveLaunch, sameLaunch } from './launch'
 import { random } from './channel'
 import { createMediaIndex } from './media-index'
+import { workspaceGeneration } from './close'
 
 /** Revoke every selection issued only to the departing controller. */
 export function clearPeerCatalogs() {
@@ -332,6 +333,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     return { id }
   }
   if (op === 'workspace.close') {
+    if (generation !== workspaceGeneration(item)) fail()
     app().closeWorkspace(w.id)
     return { id, note: app().workspaces.includes(w) ? 'Check desktop for confirmation' : undefined }
   }
@@ -346,9 +348,9 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     if (!active() || !pane) fail()
     const currentTarget = target(w.id, pane)
     if (currentTarget.generation !== generation) fail()
-    // Idle prompts have no action. A steering prompt belongs to exactly one
-    // working interval, including during the gap between paste and Enter.
-    if (op === 'prompt.send' && q.action !== currentTarget.action) fail()
+    // Neither a prompt nor consent to close can transfer to another task.
+    // Idle panes have no action, so compare even when the request omitted it.
+    if ((op === 'prompt.send' || op === 'pane.close') && q.action !== currentTarget.action) fail()
     if (op === 'agent.answer' || op === 'agent.interrupt') {
       if (!q.action || q.action !== currentTarget.action) fail()
       if (op === 'agent.answer' && (!text || text !== currentTarget.question)) fail()
