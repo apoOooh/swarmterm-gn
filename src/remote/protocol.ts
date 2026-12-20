@@ -75,16 +75,37 @@ export type Pane = {
   generation?: string
   action?: string
   history: boolean
+  /** While blocked, Send can use the chat, answer a text field or wait for one. */
+  input?: 'message' | 'answer' | 'wait'
   question?: string
+  /** Current positive Claude hook count for this pane and session, when known. */
+  subagents?: number
   media?: MediaRef[]
 }
 export type Workspace = { id: string; name: string; saved: boolean; panes: Pane[] }
-export type Message = { role: 'assistant' | 'user' | 'tool'; text: string; at?: string; key: string }
+/** Metadata for tool rows only. A request does not establish that an agent started. */
+export type Activity =
+  | { kind: 'tool'; action: 'call' | 'result' | 'error'; name?: string }
+  | {
+      kind: 'subagent'
+      action: 'spawn' | 'followup' | 'update'
+      state: 'requested' | 'started' | 'waiting' | 'completed' | 'failed' | 'stopped'
+      name?: string
+    }
+export type Message = {
+  role: 'assistant' | 'user' | 'tool'
+  text: string
+  at?: string
+  key: string
+  activity?: Activity
+}
 export type Page = { messages: Message[]; older?: string; truncated: boolean; found: boolean }
 export type Recent = { id: string; name: string; agent: string; updatedAtMs: number }
 export type Response = {
   id: string
   error?: string
+  /** The PC accepted no input. Only this explicit response allows the phone to hold the text. */
+  waitingForInput?: boolean
   workspaces?: Workspace[]
   launch?: LaunchAgent[]
   created?: { workspaceId: string; paneId: string }

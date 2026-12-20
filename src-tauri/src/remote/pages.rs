@@ -1,6 +1,7 @@
 //! Native Remote history. The cursor only narrows an already-authorized
 //! transcript. Never use a cursor to discover a file or choose an account.
 use crate::sessions::thread::{self, ThreadMessage};
+use activity::{Activity, Row};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -12,6 +13,7 @@ use std::{
     sync::OnceLock,
 };
 
+mod activity;
 #[cfg(test)]
 mod tests;
 
@@ -33,6 +35,8 @@ pub(crate) struct Message {
     pub key: String,
     #[serde(flatten)]
     pub content: ThreadMessage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity: Option<Activity>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
@@ -204,7 +208,7 @@ impl<'a> Pager<'a> {
     fn push(
         &mut self,
         pos: Position,
-        content: ThreadMessage,
+        Row { content, activity }: Row,
         record_hash: impl FnOnce() -> [u8; 32],
     ) -> Option<bool> {
         let bytes = serde_json::to_vec(&content).ok()?;
@@ -215,8 +219,12 @@ impl<'a> Pager<'a> {
             .chain_update(pos.before.to_le_bytes())
             .chain_update(&bytes)
             .finalize();
-        // {"key":"<64 hex>", ...} and one comma.
-        let cost = bytes.len() + 74;
+        // Keep the content key independent of optional presentation metadata.
+        // Charge {"key":"<64 hex>", ...}, one comma and the complete activity.
+        let mut cost = bytes.len() + 74;
+        if let Some(value) = &activity {
+            cost += br#","activity":"#.len() + serde_json::to_vec(value).ok()?.len();
+        }
         if self.page.messages.len() == MAX_MESSAGES || cost > self.room {
             // The common 20,000-char cap fits even worst-case JSON escaping.
             if self.page.messages.is_empty() {
@@ -229,6 +237,7 @@ impl<'a> Pager<'a> {
         self.page.messages.push(Message {
             key: format!("{key:x}"),
             content,
+            activity,
         });
         Some(true)
     }
@@ -266,7 +275,7 @@ impl<'a> Pager<'a> {
         {
             v["timestamp"] = Value::Null;
         }
-        for (index, content) in thread::messages(&v, self.codex, before).rev() {
+        for (index, content) in activity::messages(&v, self.codex, before).rev() {
             if !self.push(
                 Position {
                     end,
@@ -356,7 +365,7 @@ impl<'a> Pager<'a> {
 /// is from the validated pass, even if a writer is active.
 pub(crate) struct Preview<'a> {
     pager: Pager<'a>,
-    rows: VecDeque<(Position, ThreadMessage, [u8; 32])>,
+    rows: VecDeque<(Position, Row, [u8; 32])>,
 }
 
 impl Preview<'_> {
@@ -366,7 +375,7 @@ impl Preview<'_> {
         }
         let before = self.pager.block_limit(end, line)?;
         let mut digest = None;
-        for (index, message) in thread::messages(v, self.pager.codex, before) {
+        for (index, message) in activity::messages(v, self.pager.codex, before) {
             if self.rows.len() > MAX_MESSAGES {
                 self.rows.pop_front();
             }
