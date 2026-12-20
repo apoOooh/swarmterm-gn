@@ -99,6 +99,60 @@ test('mobile history joins a delayed sparse read to a disjoint live window', () 
   assert.equal(state.pending, undefined)
 })
 
+for (const failure of ['failed', 'budget-limited']) {
+  test('mobile history bridges a ' + failure + ' sparse scan while backfilling a later window', () => {
+    let state = watch(initialHistory, ['a', 'b'], 'before-a')
+    state = history(state, { type: 'watch', page: { ...page([], 'scan'), truncated: true } })
+    if (failure === 'failed') {
+      state = history(state, { type: 'reply', read: state.pending, response: { id: 'a', error: 'temporary' } })
+      assert.equal(state.error, 'temporary')
+    } else {
+      for (let i = 1; i <= 8; i++) state = reply(state, [], 'scan-' + i)
+    }
+    assert.equal(state.pending, undefined)
+    state = watch(state, ['d'], 'before-d')
+    assert.equal(state.pending.before, 'before-d')
+    state = reply(state, ['b', 'c'], 'before-b')
+    assert.deepEqual(keys(state), ['a', 'b', 'c', 'd'])
+    assert.equal(state.sections.length, 1)
+    assert.equal(state.sections[0].older, 'before-a')
+    assert.ok(state.sections[0].truncated)
+    assert.equal(state.pending, undefined)
+    assert.equal(state.error, undefined)
+  })
+}
+
+test('mobile history joins every overlapping section in one watch before the old read returns', () => {
+  let state = watch(initialHistory, ['a', 'b'])
+  state = watch(state, [], 'scan')
+  state = watch(state, ['d', 'e'], 'before-d')
+  state = watch(state, ['g'], 'before-g')
+  state = watch(state, ['b', 'c', 'd', 'e', 'f', 'g', 'h'], 'before-b')
+  assert.deepEqual(keys(state), [...'abcdefgh'])
+  assert.equal(state.sections.length, 1)
+  state = reply(state, ['a', 'b'])
+  assert.equal(state.pending, undefined)
+})
+
+test('mobile history merges a delayed sparse page into the newer window on its right', () => {
+  let state = watch(watch(initialHistory, ['a']), [], 'scan')
+  state = watch(state, ['d', 'e'], 'before-d')
+  state = reply(state, ['c', 'd'], 'before-c')
+  assert.deepEqual(keys(state), ['a', 'c', 'd', 'e'])
+  assert.equal(state.pending.before, 'before-c')
+  state = reply(state, ['a', 'b'])
+  assert.deepEqual(keys(state), [...'abcde'])
+  assert.equal(state.pending, undefined)
+})
+
+test('mobile history accepts a pending gap read when a wider watch still leaves a gap', () => {
+  let state = watch(watch(initialHistory, ['a']), ['d'], 'before-d')
+  state = watch(state, ['c', 'd', 'e'], 'before-c')
+  state = reply(state, ['a', 'b', 'c'])
+  assert.deepEqual(keys(state), [...'abcde'])
+  assert.equal(state.pending, undefined)
+})
+
 test('mobile history preserves the advanced empty cursor after the read limit and coalesces later watches', () => {
   let state = earlier(watch(initialHistory, [], 'start'))
   for (let i = 1; i <= 8; i++) state = reply(state, [], String(i))
