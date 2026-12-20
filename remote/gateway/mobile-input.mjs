@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { history } from './mobile-fixture.mjs'
 
 async function open(page) {
   await page.getByText('Remote access', { exact: true }).click()
@@ -268,6 +269,44 @@ export function registerInput(mobile) {
       assert.equal(writes(f).length, 1)
     })
   }
+
+  mobile('waiting composer stays disarmed through a wide recent-session preview and return', async (f) => {
+    const { page } = f
+    await page.setViewportSize({ width: 1100, height: 740 })
+    const field = await hold(f)
+    await field.fill('Newer draft')
+    const recent = page.getByRole('button', { name: /^Recent sessions for / })
+    const back = page.getByRole('button', { name: 'Back to workspaces' })
+    const prompts = () => f.requests.filter((q) => q.op === 'prompt.send')
+    // The wide rail must not bypass the navigation that disarms waiting sends.
+    await page.locator('.workspace-rail').waitFor()
+    assert.equal(await recent.count(), 0)
+    await back.click()
+    f.respond = (q) => {
+      if (q.op === 'session.list')
+        return { recent: [{ id: 'preview', name: 'Archived chat', agent: 'codex', updatedAtMs: 42 }] }
+      if (q.op === 'thread.get') return q.before ? history('First entry', q.before) : history('Last entry', '2', '1')
+      return {}
+    }
+    await recent.click()
+    await page.getByText('Archived chat', { exact: true }).click()
+    await page.getByText('Last entry').waitFor()
+    Object.assign(f.snapshot.workspaces[0].panes[1], { status: 'idle', input: undefined, action: undefined })
+    await f.push(f.snapshot)
+    // This later response crosses the same ordered connection as the inventory.
+    await page.getByRole('button', { name: 'Earlier messages' }).click()
+    await page.getByText('First entry').waitFor()
+    assert.equal(prompts().length, 1)
+
+    await page.getByRole('button', { name: 'Back to recent sessions' }).click()
+    await back.click()
+    await open(page)
+    await page.getByText('Not sent · Previous message').click()
+    assert.equal(await page.getByLabel('Previous message').inputValue(), 'First message')
+    assert.equal(await field.inputValue(), 'Newer draft')
+    assert.equal(await queue(page).count(), 0)
+    assert.deepEqual(prompts().map((q) => [q.action, q.text]), [['choice', 'First message']])
+  })
 
   mobile('waiting composer keeps the editor, transcript and long question accessible above a keyboard', async (f) => {
     const { page } = f
