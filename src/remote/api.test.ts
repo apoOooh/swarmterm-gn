@@ -655,7 +655,57 @@ const page = {
   messages: [{ role: 'user', text: 'hello', key: 'b'.repeat(64) }],
 }
 
+function historyProfile(id = mock.account) {
+  const profile = { id, name: 'Work', agentId: 'codex' as const, configDir: 'private-dir' }
+  useAgentAccountsStore.setState({ accounts: [profile], error: null })
+  return profile
+}
+
+for (const kind of ['live', 'saved']) {
+  test.each(['removal', 'replacement', 'removal and restoration', 'replacement and restoration'])(
+    kind + ' history drops a profile %s during IPC before publishing a watch version', async (change) => {
+      const profile = historyProfile(kind === 'live' ? mock.account : 'private saved')
+      mock.session = 'first'
+      const q = kind === 'live' ? { ...request, generation: await generation() } : savedPane
+      mock.read.mockImplementationOnce(async () => {
+        const accounts = change.startsWith('removal') ? [] : [{ ...profile, configDir: 'other-dir' }]
+        useAgentAccountsStore.setState({ accounts })
+        if (change.endsWith('restoration')) useAgentAccountsStore.setState({ accounts: [profile] })
+        return ['unpublished', page]
+      })
+      const cursor = { version: 'prior' }
+      await expect(execute({ ...q, op: 'thread.get' }, connected, cursor)).rejects.toThrow()
+      expect(mock.read).toHaveBeenCalledOnce()
+      expect(cursor.version).toBeUndefined()
+    },
+  )
+}
+
+test('history checks named profiles before IPC but permits unrelated edits and the default profile', async () => {
+  mock.session = 'first'
+  const requestHistory = async () => execute({
+    ...request, generation: await generation(), op: 'thread.get', before: older,
+  }, connected)
+  await expect(requestHistory()).rejects.toThrow()
+  expect(mock.read).not.toHaveBeenCalled()
+  const profile = historyProfile()
+  mock.read.mockImplementationOnce(async () => {
+    useAgentAccountsStore.setState({ accounts: [{ ...profile, name: 'Renamed' }, { ...profile, id: 'another' }] })
+    return ['current', page]
+  })
+  expect((await requestHistory()).page).toEqual(page)
+  const w = snapshot()
+  if (w.layout.type !== 'leaf') throw Error()
+  delete w.layout.accountId
+  mock.read.mockImplementationOnce(async () => {
+    useAgentAccountsStore.setState({ accounts: [] })
+    return ['default', page]
+  })
+  expect((await requestHistory()).page).toEqual(page)
+})
+
 test('saved history and resume select the same account and session without exposing local fields', async () => {
+  historyProfile('private saved')
   mock.read.mockResolvedValueOnce(['private version', page])
   const before = 'c'.repeat(64)
   const result = await execute({ ...savedPane, op: 'thread.get', before }, connected)
@@ -670,6 +720,7 @@ test('saved history and resume select the same account and session without expos
 })
 
 test.each(['forgotten', 'replaced', 'restored', 'disconnected'])('drops a saved transcript if %s during IPC', async (change) => {
+  historyProfile('private saved')
   const saved = useSavedWorkspacesStore.getState()
   const original = saved.entries
   let active = true
@@ -750,6 +801,7 @@ test('restore checks every saved session before opening and again after inspecti
   expect(check()).toBe(false)
 })
 test('watch read failure returns a safe pane error and resets the cursor for recovery', async () => {
+  historyProfile()
   mock.session = 'first'
   request.generation = await generation()
   mock.read.mockRejectedValueOnce(Error('private path'))
@@ -764,6 +816,7 @@ test('watch read failure returns a safe pane error and resets the cursor for rec
 })
 
 test('a live watch uses the desktop cursor and omits unchanged history', async () => {
+  historyProfile()
   const cursor: { version?: string } = {}
   const q = { ...request, op: 'thread.get' as const }
   await expect(execute(q, connected, cursor)).rejects.toThrow()
@@ -786,6 +839,7 @@ test('a live watch uses the desktop cursor and omits unchanged history', async (
 })
 
 test('native pages retain their keys, sparse continuations and explicit read errors', async () => {
+  historyProfile()
   mock.session = 'first'
   const q = { ...request, op: 'thread.get' as const, generation: await generation() }
   const sparse = { ...page, messages: [], truncated: true, older: 'd'.repeat(64) }
@@ -803,6 +857,7 @@ test('native pages retain their keys, sparse continuations and explicit read err
 })
 
 test('native pages reject malformed or misplaced continuations before IPC or side effects', async () => {
+  historyProfile()
   mock.session = 'first'
   const q = { ...request, op: 'thread.get' as const, generation: await generation() }
   for (const before of ['', 'a'.repeat(63), older + '0', older.toUpperCase(), older + '\n', 'x'.repeat(64), [older], null])
@@ -831,6 +886,7 @@ test.each(['session', 'account', 'agent'] as const)('rejects stale %s on the sam
   expect(mock.write).toHaveBeenLastCalledWith('secret', 'run1', '\r')
 })
 test('drops transcript read across a same-spawn account change', async () => {
+  historyProfile()
   mock.session = 'first'
   const q = { ...request, op: 'thread.get' as const, generation: await generation() }
   mock.read.mockImplementationOnce(async () => {

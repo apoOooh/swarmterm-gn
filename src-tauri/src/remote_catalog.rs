@@ -2,7 +2,7 @@
 //! the phone. The renderer resolves its connection-local handles before IPC.
 use crate::{
     remote::pages::{Page, Pager, Request, MAX_TIMESTAMP},
-    remote_titles::{codex_index, observe_claude_title, ClaudeTitles},
+    remote_titles::{codex_index, first_prompt, observe_claude_title, ClaudeTitles},
     sessions::{self, thread},
 };
 use serde::Serialize;
@@ -387,7 +387,7 @@ fn verify(
         if title.is_none() {
             title = thread::messages(&v, codex, usize::MAX)
                 .filter(|(_, m)| m.role == thread::Role::User)
-                .find_map(|(_, m)| sessions::clean_title(&m.text));
+                .find_map(|(_, m)| first_prompt(&m.text));
         }
         if let Some(preview) = &mut preview {
             let record = line.trim_end_matches(['\r', '\n']).as_bytes();
@@ -418,6 +418,52 @@ mod tests {
             panic!("expected a catalog")
         };
         rows.into_iter().map(|row| row.title).collect()
+    }
+
+    #[test]
+    fn remote_catalog_names_skip_synthetic_prompts_until_the_first_question() {
+        for codex in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().join("store");
+            let folder = tmp.path().to_str().unwrap();
+            let (path, mut data) = if codex {
+                let path = root
+                    .join("2026/12/18")
+                    .join(format!("rollout-first-{ID}.jsonl"));
+                let meta =
+                    json!({"type":"session_meta","payload":{"id":ID,"cwd":folder,"source":"cli"}});
+                (path, format!("{meta}\n"))
+            } else {
+                let path = root
+                    .join(sessions::claude::encode_project_dir(folder))
+                    .join(format!("{ID}.jsonl"));
+                (path, String::new())
+            };
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            for text in [
+                "# AGENTS.md instructions for the repository",
+                "# Context from my IDE setup: editor contents",
+                "[Request interrupted by user]",
+                "Review navigation",
+            ] {
+                let prompt = if codex {
+                    json!({"type":"response_item","payload":{"type":"message","role":"user",
+                        "content":[{"type":"input_text","text":text}]}})
+                } else {
+                    json!({"type":"user","sessionId":ID,"cwd":folder,"message":{"content":text}})
+                };
+                data.push_str(&format!("{prompt}\n"));
+                fs::write(&path, &data).unwrap();
+                let titles = listed_titles(&root, folder, codex);
+                if text == "Review navigation" {
+                    assert_eq!(titles, [text]);
+                    assert!(found(&root, folder, codex));
+                } else {
+                    assert!(titles.is_empty(), "unexpected title {titles:?}");
+                    assert!(!found(&root, folder, codex));
+                }
+            }
+        }
     }
 
     #[test]

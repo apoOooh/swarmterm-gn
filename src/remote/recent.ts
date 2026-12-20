@@ -4,6 +4,7 @@ import { useAppStore, type Workspace } from '@/store/app-store'
 import { remoteRecentSessions, remoteRecentThread, type RecentSession } from '@/tauri/remote'
 import { random, valid as validCursor } from './channel'
 import { detachedConflicts, type DetachedConflict } from './detached'
+import { profileDirectory } from './profile'
 import { inferredTitle } from './titles'
 import {
   fail,
@@ -46,14 +47,13 @@ export function clearRecent() {
 function recentSource(workspaces: readonly Workspace[], workspaceId: string) {
   const w = workspaces.find((item) => item.id === workspaceId)
   if (!w?.cwd) return
-  const { accounts } = useAgentAccountsStore.getState()
   const profiles = new Map<string, Profile>()
   for (const p of collectLeaves(w.layout)) {
     if (!p.agentId || !supported(p.agentId)) continue
     const profile = { agentId: p.agentId, accountId: p.accountId }
     // Profile IDs survive edits. A different store behind the same ID is
     // a membership change, even if it is switched back during native IPC.
-    const config = p.accountId && accounts.find(a => a.id === p.accountId && a.agentId === p.agentId)?.configDir
+    const config = profileDirectory(p.agentId, p.accountId)
     profiles.set(JSON.stringify([profile, config]), profile)
   }
   return { cwd: w.cwd, profiles, membership: JSON.stringify([...profiles.keys()].sort()) }
@@ -89,7 +89,8 @@ useAppStore.subscribe((next, prev) => {
   if (catalog && next.workspaces !== prev.workspaces) refreshRecent(catalog, next.workspaces)
 })
 useAgentAccountsStore.subscribe((next, prev) => {
-  if (catalog && next.accounts !== prev.accounts) refreshRecent(catalog, app().workspaces)
+  if (catalog && (next.accounts !== prev.accounts || next.error !== prev.error))
+    refreshRecent(catalog, app().workspaces)
 })
 
 function checkRecent(scope: RecentScope, active: () => boolean) {

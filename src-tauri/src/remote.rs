@@ -3,7 +3,7 @@ pub(crate) mod pages;
 
 use crate::{
     remote_catalog::{guard, guard_existing, open_plain},
-    sessions::{self, thread},
+    sessions,
 };
 use pages::{Page, Pager, Request};
 use std::{
@@ -172,6 +172,53 @@ struct Location {
 }
 static LAST: Mutex<Option<Location>> = Mutex::new(None);
 
+// Unlike the local desktop readers, Remote must not even probe a file
+// through a redirected directory. Pin each directory while visiting its
+// descendants. Keep the existing layout depths and stop on the first exact
+// match without collecting the entire profile or applying Recent's limits.
+fn find_in_subdirs(
+    dir: &Path,
+    depth: usize,
+    visit: &impl Fn(&Path) -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    if depth == 0 {
+        return visit(dir);
+    }
+    std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+        let child = entry.path();
+        let _guard = open_plain(&child, true)?;
+        find_in_subdirs(&child, depth - 1, visit)
+    })
+}
+
+fn discover(root: &Path, agent: &str, session: &str) -> Option<PathBuf> {
+    let _root = guard(root)?;
+    let name = format!("{session}.jsonl");
+    match agent {
+        "claude-code" => find_in_subdirs(root, 1, &|project| {
+            let path = project.join(&name);
+            open_plain(&path, false)?;
+            Some(path)
+        }),
+        "codex" => {
+            let suffix = format!("-{name}");
+            find_in_subdirs(root, 3, &|day| {
+                std::fs::read_dir(day).ok()?.flatten().find_map(|entry| {
+                    let name = entry.file_name();
+                    let name = name.to_str()?;
+                    if !name.starts_with("rollout-") || !name.ends_with(&suffix) {
+                        return None;
+                    }
+                    let path = entry.path();
+                    let file = open_plain(&path, false)?;
+                    sessions::codex::rollout_matches(&file, session).then_some(path)
+                })
+            })
+        }
+        _ => None,
+    }
+}
+
 fn locate(
     slot: &mut Option<Location>,
     root: PathBuf,
@@ -179,23 +226,25 @@ fn locate(
     session: &str,
     now: Instant,
 ) -> Option<PathBuf> {
-    let _root = guard(&root)?;
+    if !sessions::is_uuid(session) {
+        return None;
+    }
     if let Some(last) = slot.as_ref() {
         let ttl = if last.path.is_some() { 60 } else { 3 };
         if last.root == root
             && last.agent == agent
             && last.session == session
             && now.saturating_duration_since(last.checked) < Duration::from_secs(ttl)
-            && last.path.as_ref().is_none_or(|p| p.is_file())
+            && last.path.as_ref().is_none_or(|path| {
+                path.parent()
+                    .and_then(guard)
+                    .is_some_and(|_parents| open_plain(path, false).is_some())
+            })
         {
             return last.path.clone();
         }
     }
-    let path = match agent {
-        "codex" => sessions::codex::find_rollout(&root, session),
-        "claude-code" => thread::find_claude(&root, session),
-        _ => return None,
-    };
+    let path = discover(&root, agent, session);
     *slot = Some(Location {
         root,
         agent: agent.into(),
@@ -586,6 +635,44 @@ mod tests {
     }
 
     #[test]
+    fn remote_location_rejects_redirected_claude_projects_and_codex_dates() {
+        for (agent, dir, redirect) in [
+            ("claude-code", "project", "project"),
+            ("codex", "2026/12/18", "2026"),
+            ("codex", "2026/12/18", "2026/12"),
+            ("codex", "2026/12/18", "2026/12/18"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().join("store");
+            let path = if agent == "codex" {
+                let day = root.join(dir);
+                fs::create_dir_all(&day).unwrap();
+                let path = day.join(format!("rollout-first-{ID}.jsonl"));
+                let meta = json!({"type":"session_meta","payload":{"id":ID}});
+                fs::write(&path, meta.to_string()).unwrap();
+                path
+            } else {
+                write_claude(&root, dir, ID, "first")
+            };
+            let mut slot = None;
+            let find = |cache: &mut Option<Location>| {
+                locate(cache, root.clone(), agent, ID, Instant::now())
+            };
+            assert_eq!(find(&mut slot), Some(path));
+            let link = root.join(redirect);
+            let foreign = tmp.path().join("foreign");
+            fs::rename(&link, &foreign).unwrap();
+            #[cfg(windows)]
+            junction::create(&foreign, &link).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&foreign, &link).unwrap();
+            let cached = find(&mut slot);
+            let cold = find(&mut None);
+            assert_eq!((cached, cold), (None, None), "followed {redirect}");
+        }
+    }
+
+    #[test]
     fn remote_location_keys_include_root_agent_and_session() {
         let tmp = tempfile::tempdir().unwrap();
         let a = tmp.path().join("a");
@@ -662,7 +749,7 @@ mod tests {
         let (changed, result) = latest(find(5), "codex", ID, Some(version));
         let messages = result.unwrap().messages;
         assert_eq!(messages.len(), 2);
-        assert_eq!(messages[1].content.role, thread::Role::Assistant);
+        assert_eq!(messages[1].content.role, sessions::thread::Role::Assistant);
         assert_eq!(messages[1].content.text, "answer");
         let cached = find(6);
         assert_eq!(cached.as_ref(), Some(&path));

@@ -1,4 +1,5 @@
 import { remoteRecentSessions, remoteRecentThread, remoteThreadUpdate } from '@/tauri/remote'
+import { remoteSessionTitles } from '@/tauri/remote-titles'
 import { test, vi, expect, describe, beforeEach, afterEach } from 'vitest'
 import { channel, importSecret, random } from './channel'
 import type { Request } from './protocol'
@@ -8,11 +9,13 @@ const native = vi.hoisted(() => ({
   before: vi.fn<(_value?: string) => Promise<void>>(),
   catalog: vi.fn(),
   update: vi.fn(),
+  titles: vi.fn(),
 }))
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (_command: string, args?: { save: string }) => {
     if (_command === 'remote_catalog') return native.catalog(args)
     if (_command === 'remote_thread_update') return native.update(args)
+    if (_command === 'remote_session_titles') return native.titles(args)
     const snapshot = native.save
     await native.before(args?.save)
     if (!args) return snapshot
@@ -423,6 +426,13 @@ test('catalog wrappers request one profile and use untagged list and preview res
   expect(native.update).toHaveBeenLastCalledWith({ agentId, sessionId, accountId, before })
   expect(await remoteThreadUpdate(agentId, sessionId, accountId, 'version')).toEqual(['version', null])
   expect(native.update).toHaveBeenLastCalledWith({ agentId, sessionId, accountId, previous: 'version' })
+  const targets = [
+    { agentId, accountId, sessionId, cwd: folder },
+    { agentId: 'claude-code', sessionId, cwd: 'other' },
+  ]
+  native.titles.mockResolvedValueOnce(['Renamed', null])
+  expect(await remoteSessionTitles(targets)).toEqual(['Renamed', null])
+  expect(native.titles).toHaveBeenCalledWith({ targets })
 })
 
 describe('desktop sign-in link', () => {

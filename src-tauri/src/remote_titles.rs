@@ -191,7 +191,7 @@ pub(crate) fn observe_claude_title(v: &Value, id: &str, titles: &mut ClaudeTitle
     }
 }
 
-fn first_prompt(text: &str) -> Option<String> {
+pub(crate) fn first_prompt(text: &str) -> Option<String> {
     let text = text.trim_start();
     if text.starts_with("# AGENTS.md instructions")
         || text.starts_with("# Context from my IDE setup:")

@@ -32,6 +32,7 @@ import {
   type Workspace,
 } from './protocol'
 import { detachedConflicts } from './detached'
+import { observeProfile } from './profile'
 import { clearRecent, executeRecent, listRecent } from './recent'
 import { clearLaunch, inspectLaunch, launchOptions, resolveLaunch, sameLaunch } from './launch'
 import { random, valid as validCursor } from './channel'
@@ -256,14 +257,20 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     // returns ['', null] on a racing append to silently retry the next poll.
     const previous = cursor?.version
     if (cursor) delete cursor.version
-    const update = await remoteThreadUpdate(agentId, sessionId, accountId, previous, q.before)
-      .catch(() => undefined)
-    guard()
-    if (!update)
-      return { id, target: workspaceId + '/' + paneId, error: 'Transcript unavailable for this pane.' }
-    const [version, page] = update
-    if (cursor) cursor.version = version
-    return page ? { id, page } : { id }
+    const profile = observeProfile(agentId, accountId)
+    try {
+      const update = await remoteThreadUpdate(agentId, sessionId, accountId, previous, q.before)
+        .catch(() => undefined)
+      guard()
+      if (profile && !profile.current()) fail()
+      if (!update)
+        return { id, target: workspaceId + '/' + paneId, error: 'Transcript unavailable for this pane.' }
+      const [version, page] = update
+      if (cursor) cursor.version = version
+      return page ? { id, page } : { id }
+    } finally {
+      profile?.unsubscribe()
+    }
   }
   const all = inventory()
   if (['workspace.list', 'pane.list', 'session.list'].includes(op)) return inventoryReply(id, all, launchOptions())
