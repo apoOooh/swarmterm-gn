@@ -1340,7 +1340,7 @@ function askCodex(reply = 'Type your answer (optional)') {
 }
 
 for (const state of ['idle', 'working']) {
-  test.each(['Codex permission', 'Codex trust', 'Codex question', 'Claude permission', 'Claude choice'])(
+  test.each(['Codex permission', 'Codex trust', 'Codex question', 'Claude permission', 'Claude partial permission', 'Claude choice'])(
     'live menu veto protects ' + state + ' before paste and Enter for %s without waiting for a detector tick', async menu => {
       mock.agent = menu.startsWith('Codex') ? 'codex' : 'claude-code'
       mock.state = state
@@ -1351,6 +1351,7 @@ for (const state of ['idle', 'working']) {
         if (menu === 'Codex trust') show(['> You are in example', 'Do you trust the contents of this directory?', '› 1. Yes', '  2. No'])
         if (menu === 'Codex question') askCodex()
         if (menu === 'Claude permission') show(['Do you want to proceed?', '❯ 1. Yes', '  2. No', 'Enter to confirm · Esc to cancel'])
+        if (menu === 'Claude partial permission') show(['Bash command', 'Do you want to proceed?', '❯ Yes, allow once'], 2)
         if (menu === 'Claude choice') askClaude(1)
       }
       mock.aliveCheck.mockImplementationOnce(async () => { replace(); return true })
@@ -1361,6 +1362,28 @@ for (const state of ['idle', 'working']) {
       mock.write.mockImplementationOnce(replace)
       await expect(execute(q, connected)).rejects.toThrow('Enter was not sent')
       expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~Hi<ESC>[201~\x1b[201~'])
+      expect(typing.getState().dirty.secret).toBe(true)
+    },
+  )
+
+  test('live menu veto allows the verified outgoing numbered list while ' + state, async () => {
+    mock.state = state
+    show(['› Explain this codebase', '  95% context left'])
+    const { action, generation } = await currentPane()
+    mock.write.mockImplementationOnce(() => show(['› 1. Review', '  2. Test'], 1))
+    await execute({ ...request, generation, action, text: '1. Review\n2. Test' }, connected)
+    expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~1. Review\r2. Test\x1b[201~', '\r'])
+    expect(typing.getState().dirty.secret).toBeFalsy()
+  })
+
+  test.each(['1. Yes\n2. No', '1. Review\n2. Test'])(
+    'live menu veto refuses a real approval after paste while ' + state + ' even for matching labels %s', async text => {
+      mock.state = state
+      show(['› Explain this codebase', '  95% context left'])
+      const { action, generation } = await currentPane()
+      mock.write.mockImplementationOnce(() => show(['Allow command?', '› 1. Yes', '  2. No'], 2))
+      await expect(execute({ ...request, generation, action, text }, connected)).rejects.toThrow('Enter was not sent')
+      expect(mock.write).toHaveBeenCalledOnce()
       expect(typing.getState().dirty.secret).toBe(true)
     },
   )

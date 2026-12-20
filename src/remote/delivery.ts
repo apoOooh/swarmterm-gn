@@ -94,7 +94,7 @@ export async function deliverInput(q: Request, { tid, spawn, current, consumeAns
     fail()
   }
 
-  async function send(data?: string) {
+  async function send(data?: string, pasted?: string) {
     if (!(await isTerminalAgentAlive(tid).catch(() => false))) stopDelivery('inactive')
     checkAction()
     if (step && !matches(step)) fail()
@@ -105,7 +105,7 @@ export async function deliverInput(q: Request, { tid, spawn, current, consumeAns
       // labelled idle/working, even between paste and Enter. Re-read the
       // live buffer after liveness, immediately before *each* ordinary write.
       if (state !== 'blocked') {
-        const live = getRemoteInput(tid)
+        const live = getRemoteInput(tid, pasted)
         if (!live) stopDelivery('inactive')
         if (live.menu || live.input === 'answer') stopDelivery('stale')
       }
@@ -140,7 +140,7 @@ export async function deliverInput(q: Request, { tid, spawn, current, consumeAns
       }
       await send('\x1b[200~' + body + '\x1b[201~')
       await redraw({ steps: 0, pasted: body })
-      await send('\r')
+      await send('\r', body)
       if (typing().inputRev[tid] === rev && typing().lastKeyAt[tid] === draftStamp)
         typing().clearTyping(tid)
     } else fail()

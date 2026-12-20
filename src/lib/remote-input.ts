@@ -28,6 +28,23 @@ const SHORTCUTS = /^(?:\S+ for agents · )?\? for shortcuts(?:\s+(?:· )?\d{1,3}
 // Codex's context counter, alone or in Swarmterm's status line presets.
 const CONTEXT = /^(?:gpt-[\w.-]+(?: \w+)?\s+·\s+)?\d{1,3}% context left(?:\s+·\s+[^?]+)?$/i
 const MENU = /enter to |esc to (?:cancel|close)|allow command|trust the contents|tab to amend|permission|to navigate/i
+const APPROVAL = /(?:allowcommand\?|doyouwanttoproceed\?|doyoutrustthecontentsofthisdirectory\?|\[y\/n\])$/
+const NUMBERED = /^\d+\.\s+\S/
+const DECISION = /^(?:\d+\.\s+)?(?:yes|no|allow|deny)\b/i
+
+function highlightedMenu(rows: readonly string[], marker: number, verifiedPaste: boolean) {
+  const label = rows[marker].trim().slice(1).trim()
+  const numbered = NUMBERED.test(label)
+  const decision = DECISION.test(label)
+  if (!numbered && !decision) return false
+  // Claude may have drawn only the question and its first highlighted Yes.
+  // A matching paste must never override an approval or a decision pair.
+  const above = rows.slice(Math.max(0, marker - 5), marker).join('').toLowerCase().replace(/\s/g, '')
+  if (APPROVAL.test(above) || (numbered && decision)) return true
+  const neighbors = [rows[marker - 1] ?? '', ...rows.slice(marker + 1)]
+  if (decision) return neighbors.some(row => DECISION.test(row.trim()))
+  return !verifiedPaste && neighbors.some(row => NUMBERED.test(row.trim()))
+}
 
 // Inspect the controls below the latest prompt/highlight, not the agent's
 // transcript. A permission or trust menu may have only a numbered list
@@ -37,15 +54,7 @@ function liveMenu(rows: readonly string[], marker?: number) {
   const footer = below.slice(-5).join('').toLowerCase().replace(/\s/g, '')
   if (/enterto(?:confirm|select|submitanswer|submitall|setasdefault)|esctocancel|tabtoamend|ctrl\+etoexplain/.test(footer))
     return true
-  if (/(?:allowcommand\?|doyouwanttoproceed\?|doyoutrustthecontentsofthisdirectory\?|\[y\/n\])$/.test(footer))
-    return true
-  if (marker === undefined) return false
-  const highlighted = rows[marker].trim().slice(1).trim()
-  const neighbors = [rows[marker - 1]?.trim() ?? '', ...below]
-  const numbered = /^\d+\.\s+\S/
-  const decision = /^(?:\d+\.\s+)?(?:yes|no|allow|deny)\b/i
-  if (numbered.test(highlighted)) return decision.test(highlighted) || neighbors.some(row => numbered.test(row))
-  return decision.test(highlighted) && neighbors.some(row => decision.test(row))
+  return APPROVAL.test(footer) || (marker !== undefined && highlightedMenu(rows, marker, false))
 }
 
 // Codex collapses pastes over 1000 characters. Its question overlay caps
@@ -100,6 +109,9 @@ function codexField(screen: RemoteScreen, pasted?: string) {
     if (!question.length || question.some(row => /^\s*(?:[›»❯>]|\d+\.)/.test(row) || MENU.test(row))) return
     return { input: 'answer' as const, context: JSON.stringify(question) }
   }
+  // A numbered list is ordinary text only after matching the complete
+  // non-dim paste through the cursor and ruling out approval controls.
+  if (pasted !== undefined && highlightedMenu(rows, start, true)) return
   // Codex can hide the shortcut hint as soon as the draft is non-empty.
   if (footer ? !MENU.test(footer) && (SHORTCUTS.test(footer) || CONTEXT.test(footer)) : pasted !== undefined)
     return { input: 'message' as const, context: prompt[0] }

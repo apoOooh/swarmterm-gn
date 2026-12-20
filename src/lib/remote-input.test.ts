@@ -21,12 +21,24 @@ describe('remote blocked input', () => {
       ['  1. Accept', '❯ 2. Cancel'],
       ['› 1. Yes', 'Press ent', 'er to conf', 'irm or esc to cancel'],
       ['Do you want to proceed?', '❯ Yes', '  No'],
+      ['Bash command', 'Do you want to', ' proceed?', '', '❯ Yes, allow once'],
       ['› Add notes', 'tab or esc to clear notes | enter to submit answer'],
       ['❯ 1. Draft', '  2. Cancel', 'Enter to select · Esc to cancel'],
     ]) {
       expect(codex(rows).menu).toBe(true)
       expect(codex([...rows, '› My message', '  95% context left']).menu).toBe(false)
     }
+  })
+
+  it('distinguishes a verified numbered paste from mismatched choices and matching approvals', () => {
+    const list = ['› 1. Review', '  2. Test']
+    const body = '1. Review\r2. Test'
+    expect(codex(list, body, 1).input).toBe('message')
+    expect(codex(list, body, 0).menu).toBe(true)
+    expect(codex(list, body + ' more', 1).menu).toBe(true)
+    expect(codex(['Allow command?', ...list], body, 2).menu).toBe(true)
+    expect(codex(['› 1. Yes', '  2. No'], '1. Yes\r2. No', 1).menu).toBe(true)
+    expect(codex(['› Yes', '  No'], 'Yes\rNo', 1).menu).toBe(true)
   })
 
   it('preflights the visible paste budget before any navigation', () => {
