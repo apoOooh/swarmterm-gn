@@ -91,8 +91,44 @@ export function registerSlash(mobile) {
     await field.fill('/diff')
     await button(page, 'Send').tap()
     await page.getByText('Command not sent. Review the pane before trying again.').waitFor()
+    Object.assign(f.snapshot.workspaces[0].panes[1], { status: 'working', action: 'later', slash: undefined })
+    await f.push(f.snapshot)
+    await button(page, 'Interrupt agent').waitFor()
+    Object.assign(f.snapshot.workspaces[0].panes[1], { status: 'idle', action: undefined, slash: 'ready-again' })
+    await f.push(f.snapshot)
+    await button(page, 'Interrupt agent').waitFor({ state: 'detached' })
     assert.equal(await field.inputValue(), '/diff')
     assert.equal(writes(f).length, 1)
+  }, snapshot('codex'))
+
+  mobile('slash loses a confirmed acknowledgement and requires new consent after reconnect', async f => {
+    const { page } = f
+    const field = await open(f)
+    const request = Promise.withResolvers()
+    f.respond = q => request.resolve(q)
+    const send = button(page, 'Send')
+    const confirm = button(page.getByRole('dialog'), 'Change mode')
+    await field.fill('/persistent')
+    await send.tap()
+    await confirm.tap()
+    const first = await request.promise
+    f.disconnect()
+    await page.getByText(/Connecting to PC/).waitFor()
+    f.snapshot.workspaces[0].panes[1].slash = 'fresh'
+    f.respond = () => ({})
+    await page.getByText('All tests passed.').waitFor()
+    await f.push({ id: first.id })
+    await page.getByText(/Send unconfirmed/).waitFor()
+    assert.equal(await field.inputValue(), '/persistent')
+    assert.equal(writes(f).length, 1)
+    await send.tap()
+    await confirm.waitFor()
+    assert.equal(writes(f).length, 1)
+    await confirm.tap()
+    await empty(page)
+    assert.deepEqual(writes(f).map(q => [q.op, q.text, q.confirmed, q.slash]), [
+      ['slash.send', '/persistent', true, 'ready'], ['slash.send', '/persistent', true, 'fresh'],
+    ])
   }, snapshot('codex'))
 
   mobile('slash never falls back to messages or held input on legacy and blocked panes', async f => {

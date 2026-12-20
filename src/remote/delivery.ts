@@ -149,16 +149,18 @@ export async function deliverInput(q: Request, { tid, spawn, current, consumeAns
         await send('\x1b[B')
         await redraw({ steps: steps - 1 })
       }
-      // Move the cursor beyond a bare command token to dismiss completion.
+      // Move beyond bare tokens to dismiss completion, except Codex /goal
+      // where a space opens the argument picker with "clear" highlighted.
       // Screen rows trim trailing spaces, so read back the canonical command.
-      const suffix = slash && !body.includes(' ') ? ' ' : ''
+      const bareGoal = q.agent === 'codex' && body === '/goal'
+      const suffix = slash && !bareGoal && !body.includes(' ') ? ' ' : ''
       await send('\x1b[200~' + body + suffix + '\x1b[201~')
       await redraw({ steps: 0, pasted: body })
       await send('\r', body)
       if (typing().inputRev[tid] === rev && typing().lastKeyAt[tid] === draftStamp)
         typing().clearTyping(tid)
     } else fail()
-    return { id, note: slash ? 'Sent to CLI. Check Live output for the result.' : 'Sent to pane' }
+    return { id, note: slash ? 'Sent to CLI. Check Live output. You may need to finish on your PC.' : 'Sent to pane' }
   } catch (error) {
     // A checked write can have reached its target even if IPC failed.
     // Never suggest a blind retry or let this become a phone-side wait.

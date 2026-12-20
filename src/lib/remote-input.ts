@@ -26,8 +26,15 @@ const CODEX_ANSWER = 'Type your answer (optional)'
 const CODEX_SUBMIT = /^enter to submit answer \| esc to interrupt$/i
 const SHORTCUTS = /^(?:\S+ for agents · )?\? for shortcuts(?:\s+(?:· )?\d{1,3}% context left)?$/i
 // Codex's context counter, alone or in Swarmterm's status line presets.
-const CONTEXT = /^(?:gpt-[\w.-]+(?: \w+)?\s+·\s+)?\d{1,3}% context left(?:\s+·\s+[^?]+)?$/i
-const MENU = /enter to |esc to (?:cancel|close)|allow command|trust the contents|tab to amend|permission|to navigate/i
+const CONTEXT = /^(?:gpt-[\w.-]+(?: \w+)?\s+·\s+)?(?:\d{1,3}% context left|context \d{1,3}% left)(?:\s+·\s+[^?]+)?$/i
+const MODEL_PATH = /^gpt-[\w.-]+(?: \w+)?\s+·\s+(?:[a-z]:\\|~[\\/])[^?]*$/i
+const RULE = /^─{3,}$/
+const CODEX_WARNING = /(?:^|\s+)⚠\s+\d+ warnings? · f2 to view$/i
+const CODEX_STATUS = /^(?:gpt-[\w.-]+(?: \w+)?|context \d{1,3}% left|\d{1,3}% context left|(?:5h|weekly) \d{1,3}%|\d+(?:\.\d+)?[km]? (?:used|in|out|window))$/i
+// Swarmterm packs whole segments on successive lines. Detailed adds a
+// braille blank, token bars and their legends below the main status.
+const CLAUDE_STATUS = /^(?:(?:opus|sonnet|haiku|claude|ctx|cache|agents|mcp|5h|7d|⎇|■)\s|(?:in|out|tools) [█░]|\u2800$)/i
+const MENU = /enter to |enter(?:\/esc)? (?:select|confirm)|esc back|esc to (?:cancel|close)|allow command|trust the contents|tab to amend|permission|to navigate/i
 const APPROVAL = /(?:allowcommand\?|doyouwanttoproceed\?|doyoutrustthecontentsofthisdirectory\?|\[y\/n\])$/
 const NUMBERED = /^\d+\.\s+\S/
 const DECISION = /^(?:\d+\.\s+)?(?:yes|no|allow|deny)\b/i
@@ -52,7 +59,7 @@ function highlightedMenu(rows: readonly string[], marker: number, verifiedPaste:
 function liveMenu(rows: readonly string[], marker?: number) {
   const below = rows.slice((marker ?? -1) + 1).map(row => row.trim()).filter(Boolean)
   const footer = below.slice(-5).join('').toLowerCase().replace(/\s/g, '')
-  if (/enterto(?:confirm|select|submitanswer|submitall|setasdefault)|esctocancel|tabtoamend|ctrl\+etoexplain/.test(footer))
+  if (/enter(?:to|\/esc)?(?:confirm|select|submitanswer|submitall|setasdefault)|esc(?:tocancel|back)|tabtoamend|ctrl\+etoexplain/.test(footer))
     return true
   return APPROVAL.test(footer) || (marker !== undefined && highlightedMenu(rows, marker, false))
 }
@@ -89,6 +96,26 @@ function matchesPrompt({ rows, plain }: RemoteScreen, start: number, end: number
   return matchesPastedRows(parts, pasted)
 }
 
+function codexFooter(rows: string[], pasted?: string) {
+  const last = rows.at(-1)?.replace(CODEX_WARNING, '') ?? ''
+  const shortcuts = SHORTCUTS.test(last)
+  if (shortcuts || !last) rows.pop()
+  if (!rows.length) return pasted !== undefined || shortcuts
+  return rows.every(row => !MENU.test(row) && (CONTEXT.test(row) || MODEL_PATH.test(row) ||
+    row.split(/\s+·\s+/).every(part => CODEX_STATUS.test(part))))
+}
+
+// Codex renders completions above the prompt, outside the footer. Only
+// allow a highlighted command or goal argument that exactly matches the
+// approved text. In particular, "/goal c" can highlight "clear".
+function conflictingCompletion(rows: string[], top: number, pasted: string) {
+  for (let i = top - 1; i >= 0 && rows[i].trim(); i--) {
+    const selected = rows[i].trim().match(/^[›»]\s+(\S+)/)?.[1]
+    if (selected) return selected !== pasted && '/goal ' + selected !== pasted
+  }
+  return false
+}
+
 function codexField(screen: RemoteScreen, pasted?: string) {
   const { rows, cursor } = screen
   let start = cursor
@@ -96,9 +123,7 @@ function codexField(screen: RemoteScreen, pasted?: string) {
   const prompt = rows[start]?.trim()
   if (!prompt || !/^[›»](?: |$)/.test(prompt) || !matchesPrompt(screen, start, cursor, pasted)) return
   const after = rows.slice(cursor + 1).map(row => row.trim()).filter(Boolean)
-  if (after.length > 1) return
-  const footer = after[0]
-  if (CODEX_SUBMIT.test(footer)) {
+  if (after.length === 1 && CODEX_SUBMIT.test(after[0])) {
     // Codex request_user_input also accepts pastes as *notes* on a selected
     // option. Enter would commit both. Only its single freeform layout has
     // this placeholder, progress line and plain Enter/interrupt footer.
@@ -112,19 +137,24 @@ function codexField(screen: RemoteScreen, pasted?: string) {
   // A numbered list is ordinary text only after matching the complete
   // non-dim paste through the cursor and ruling out approval controls.
   if (pasted !== undefined && highlightedMenu(rows, start, true)) return
-  // Codex can hide the shortcut hint as soon as the draft is non-empty.
-  if (footer ? !MENU.test(footer) && (SHORTCUTS.test(footer) || CONTEXT.test(footer)) : pasted !== undefined)
-    return { input: 'message' as const, context: prompt[0] }
+  // Newer Codex encloses the composer in rules. Pin that layout through
+  // the redraw even when the shortcut hint disappears after a paste.
+  const framed = RULE.test(rows[cursor + 1]?.trim() ?? '')
+  if (framed && !RULE.test(rows[start - 1]?.trim() ?? '')) return
+  if (pasted?.startsWith('/') && conflictingCompletion(rows, framed ? start - 1 : start, pasted)) return
+  if (codexFooter(framed ? after.slice(1) : after, pasted))
+    return { input: 'message' as const, context: framed ? 'box' + prompt[0] : prompt[0] }
 }
 
 function claudeField(screen: RemoteScreen, pasted?: string) {
   const { rows } = screen
-  const rules = rows.map(row => /^─{3,}$/.test(row.trim()))
+  const rules = rows.map(row => RULE.test(row.trim()))
   const bottom = rules.lastIndexOf(true)
   const top = rules.lastIndexOf(true, bottom - 1)
   if (top < 0 || bottom < top + 2) return
   const footer = rows.slice(bottom + 1).map(row => row.trim()).filter(Boolean)
-  if (footer.length > 2 || footer.at(-1) !== '? for shortcuts' || footer.some(row => MENU.test(row))) return
+  if (footer.pop() !== '? for shortcuts' || footer.some(row => MENU.test(row))) return
+  if (footer.length > 1 && !footer.every(row => CLAUDE_STATUS.test(row))) return
   const prompt = rows[top + 1].trim()
   if (!/^❯(?: |$)/.test(prompt)) return
   if (!matchesPrompt(screen, top + 1, bottom - 1, pasted)) return

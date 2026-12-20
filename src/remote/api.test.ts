@@ -2227,3 +2227,32 @@ test.each(['agent', 'token', 'working', 'blocked', 'dirty', 'unsafe', 'confirmat
     )
   },
 )
+test.each(['codex', 'claude-code'])('blocked %s sends ordinary text through framed prompts', async agent => {
+  mock.agent = agent
+  const rule = '────────────────────────────'
+  const draw = (reply = '') => agent === 'codex'
+    ? show([rule, '› ' + reply, rule, reply ? '' : '? for shortcuts'], 1)
+    : show([rule, '❯ ' + reply, rule, 'Opus 5.5 ctx 412k/1.0M 41%', 'mcp ✓', '? for shortcuts'], 1)
+  draw()
+  const q = await blockedRequest('Ordinary')
+  expect((await currentPane()).input).toBe('message')
+  mock.write.mockImplementationOnce(() => draw('Ordinary'))
+  await expect(execute(q, connected)).resolves.toEqual({ id: request.id, note: 'Sent to pane' })
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~Ordinary\x1b[201~', '\r'])
+})
+test.each([true, false])('slash bare Codex /goal avoids argument completion and verifies selection (%s)', async exact => {
+  const rule = '────────────────────────────'
+  show([rule, '› Explain this codebase', rule, 'GPT-6-Sol default · Context 100% left',
+    '← for agents · ? for shortcuts     ⚠ 1 warning · f2 to view'], 1)
+  const { generation, slash } = await currentPane()
+  mock.write.mockImplementationOnce(() => show([
+    exact ? '› /goal  use persistent mode for long-running tasks' : '› clear',
+    rule, '› /goal', rule, 'GPT-6-Sol default · Context 100% left', '⚠ 2 warnings · f2 to view',
+  ], 2))
+  const result = execute({
+    ...request, agent: 'codex', generation, slash, op: 'slash.send', text: '/goal', confirmed: true,
+  }, connected)
+  if (exact) await expect(result).resolves.toMatchObject({ id: request.id })
+  else await expect(result).rejects.toThrow('Enter was not sent')
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~/goal\x1b[201~', ...(exact ? ['\r'] : [])])
+})
