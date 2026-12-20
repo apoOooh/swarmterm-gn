@@ -80,11 +80,12 @@ export class Client {
   private requests = new Map<string, (r: Response) => void>()
   private timeout: number
   private closed = false
+  private disconnected: (code?: number) => void
   constructor(
     id: string,
     { key, invite }: Pairing,
     update: (value: Response) => void,
-    failed: (message: string, retry?: boolean) => void,
+    failed: (message: string, recovery: 'stop' | 'retry' | 'resume') => void,
   ) {
     const ws = (this.socket = new WebSocket('wss://' + location.host + '/ws/browser'))
     const timeout = invite ? Math.min(65000, invite.expires - Date.now()) : 65000
@@ -136,7 +137,7 @@ export class Client {
             } catch {
               if (!this.closed) {
                 this.close()
-                failed(storageAdvice, false)
+                failed(storageAdvice, 'stop')
               }
               return
             }
@@ -149,32 +150,39 @@ export class Client {
             receive(result)
           } else update(result)
         })
-        .catch(() => ws.close())
+        .catch(() => this.disconnected())
     }
-    ws.onclose = (e) => {
-      clearTimeout(this.timeout)
-      if (!this.closed && !ready && invite?.numbered) {
+    // On a failed access or channel check, clear the view immediately.
+    // Waiting for the WebSocket close handshake can leave controls active.
+    this.disconnected = (code) => {
+      if (this.closed) return
+      if (!ready && invite?.numbered) {
         try {
           cancelPair(id)
-          failed(setupStopped, false)
+          failed(setupStopped, 'stop')
         } catch {
-          failed(storageAdvice, false)
+          failed(storageAdvice, 'stop')
         }
-      } else if (!this.closed) {
+      } else {
         failed(
-          e.code === 4004 ? 'PC offline or already in use' : 'Disconnected. Check pairing or sign in again.',
+          code === 4004 ? 'PC offline or already in use' : 'Disconnected. Check pairing or sign in again.',
+          // A normal transport interruption can restore a verified view.
+          // Peer departures (4001), access errors and bad frames cannot.
+          ready && code !== undefined && [1000, 1001, 1005, 1006].includes(code) ? 'resume' : 'retry',
         )
       }
       this.close()
     }
+    ws.onclose = (e) => this.disconnected(e.code)
   }
   async checkConnection(pc: string) {
     if (this.closed || !this.link) return
     const response = await fetch('/api/devices', { cache: 'no-store' }).catch(() => undefined)
     const devices: Device[] | undefined = response?.ok ? await response.json().catch(() => undefined) : undefined
     if (this.closed) return
-    if (response?.status === 401 || (Array.isArray(devices) && !devices.some((d) => d.id === pc && d.online))) {
-      this.socket.close()
+    if (response?.status === 401 || response?.status === 403 ||
+      (Array.isArray(devices) && !devices.some((d) => d.id === pc && d.online))) {
+      this.disconnected()
     }
   }
   close() {
@@ -195,7 +203,7 @@ export class Client {
       this.requests.set(id, resolve)
       this.serial = this.serial
         .then(async () => this.socket.send(await this.link!.seal({ ...payload, id })))
-        .catch(() => this.socket.close())
+        .catch(() => this.disconnected())
       window.setTimeout(() => {
         if (this.requests.has(id)) this.socket.close()
       }, 20000)

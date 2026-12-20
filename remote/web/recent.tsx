@@ -1,15 +1,16 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ChevronRight, Eye, RefreshCw } from 'lucide-react'
 import {
   RECENT_SCAN_INTERVAL_MS, RECENT_TTL_MS, recentListRequest, recentRequest,
-  type Page, type Recent, type Workspace,
+  type Recent, type Workspace,
 } from '../../src/remote/protocol'
 import type { Client } from './client'
 import { AgentIcon, agentName } from './agent'
-import { Messages } from './messages'
+import { Thread, useHistory } from './thread'
 
 // The PC throttles scans across all workspaces, including after leaving this view.
 let nextScan = 0
+const stale = 'Session unavailable. Refresh recent sessions and try again.'
 
 // Only a user click mounts this view. Inventory changes never trigger a listing.
 export function RecentSessions({ client, workspace, close }: {
@@ -20,18 +21,23 @@ export function RecentSessions({ client, workspace, close }: {
   const workspaceId = workspace.id
   const [items, setItems] = useState<Recent[]>([])
   const [selected, select] = useState<Recent>()
-  const [page, show] = useState<Page>()
   const timer = useRef<number | undefined>(undefined)
   const [busy, lock] = useState(true)
   const [error, warn] = useState('')
-  const thread = useRef<HTMLDivElement>(null)
   const mounted = useRef(false)
   const expires = useRef(0)
+  const history = useHistory(async (before) => {
+    // The PC decides whether this already verified preview may continue
+    // beyond the list lifetime. Opening or resuming still requires a fresh list.
+    if (!selected) return { id: '', error: stale }
+    const r = await client.request(recentRequest('thread.get', workspaceId, selected.id, before))
+    return r.error || !r.page?.found ? { id: r.id, error: stale } : r
+  })
 
   function list() {
     lock(true)
     select(undefined)
-    show(undefined)
+    history.clear()
     setItems([])
     warn('')
     timer.current = window.setTimeout(scan, Math.max(0, Math.ceil(nextScan - performance.now())))
@@ -57,21 +63,17 @@ export function RecentSessions({ client, workspace, close }: {
     }
   }, [])
 
-  useLayoutEffect(() => {
-    if (thread.current) thread.current.scrollTop = thread.current.scrollHeight
-  }, [selected])
-
-  async function open(item: Recent, before?: string, resume = false) {
-    if (busy) return
-    if (resume && !confirm('Resume “' + item.name + '” on your PC?')) return
-    const stale = 'Session unavailable. Refresh recent sessions and try again.'
-    if (Date.now() >= expires.current) {
-      warn(stale)
-      return
-    }
+  function expired() {
+    if (Date.now() < expires.current) return false
+    warn(stale)
+    return true
+  }
+  async function open(item: Recent, resume = false) {
+    if (busy || expired()) return
+    if (resume && (!confirm('Resume “' + item.name + '” on your PC?') || expired())) return
     lock(true)
     const r = await client.request(
-      recentRequest(resume ? 'session.resume' : 'thread.get', workspaceId, item.id, before),
+      recentRequest(resume ? 'session.resume' : 'thread.get', workspaceId, item.id),
     )
     if (!mounted.current) return
     lock(false)
@@ -80,7 +82,7 @@ export function RecentSessions({ client, workspace, close }: {
     else if (!r.page?.found) warn('History unavailable. Refresh recent sessions to try again.')
     else {
       select(item)
-      show({ ...r.page, messages: [...r.page.messages, ...(before && page ? page.messages : [])] })
+      history.dispatch({ type: 'watch', page: r.page })
     }
   }
 
@@ -96,7 +98,7 @@ export function RecentSessions({ client, workspace, close }: {
             if (!selected || error) close()
             else {
               select(undefined)
-              show(undefined)
+              history.clear()
             }
           }}
         >
@@ -113,21 +115,12 @@ export function RecentSessions({ client, workspace, close }: {
       {busy && <div role="status">Waiting for PC…</div>}
       {error ? (
         <article><p role="alert">{error}</p></article>
-      ) : selected && page ? (
+      ) : selected ? (
         <>
-          <div className="thread" ref={thread}>
-            {page.older && (
-              <button className="earlier" disabled={busy} onClick={() => void open(selected, page.older)}>
-                Earlier messages
-              </button>
-            )}
-            {page.truncated && <p>Recent history only</p>}
-            {!page.messages.length && <p>No messages yet.</p>}
-            <Messages messages={page.messages} agent={selected.agent} />
-          </div>
+          <Thread history={history} agent={selected.agent} />
           <nav className="preview-controls" aria-label="Preview controls">
             <small><Eye size={16} aria-hidden="true" />Read only</small>
-            <button className="primary" disabled={busy} onClick={() => void open(selected, undefined, true)}>
+            <button className="primary" disabled={busy} onClick={() => void open(selected, true)}>
               Resume on PC
             </button>
           </nav>

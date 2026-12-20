@@ -32,6 +32,8 @@ footer {
 .thread {
   flex: 1;
   overflow: auto;
+  /* The shared transcript restores the visible row across prepends. */
+  overflow-anchor: none;
   overscroll-behavior: contain;
   padding: 14px clamp(14px, 3vw, 36px);
   line-height: 1.6;

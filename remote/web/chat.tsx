@@ -1,17 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDown, MessagesSquare, Square, SquareTerminal, X } from 'lucide-react'
-import { MAX_PROMPT_LENGTH, supported, type Page, type Pane, type PaneCommand } from '../../src/remote/protocol'
+import { MAX_PROMPT_LENGTH, supported, type Pane, type PaneCommand } from '../../src/remote/protocol'
 import { agentName } from './agent'
 import { MediaButton } from './media'
-import { Messages } from './messages'
+import { Thread, type useHistory } from './thread'
 
 type ChatProps = {
   pane: Pane
   saved: boolean
   readLive: boolean
   setMode: (live: boolean) => void
-  page?: Page
-  older?: Page
+  history: ReturnType<typeof useHistory>
   output: string
   contentError: string
   draft: string
@@ -21,41 +20,9 @@ type ChatProps = {
   act: (command: PaneCommand) => void
 }
 
-// Remounted on a pane, generation change. History reads must not
-// jump users back to the end of the conversation.
 export function Chat({
-  pane: p, saved, readLive, setMode, page, older, output, contentError, draft, sending, edit, busy, act,
+  pane: p, saved, readLive, setMode, history, output, contentError, draft, sending, edit, busy, act,
 }: ChatProps) {
-  const scroll = useRef<HTMLDivElement>(null)
-  const sticky = useRef(true)
-  const lastTop = useRef(0)
-  const [away, setAway] = useState(false)
-  function latest() {
-    sticky.current = true
-    setAway(false)
-  }
-  function followBottom() {
-    const el = scroll.current
-    if (!sticky.current || !el) return
-    el.scrollTop = el.scrollHeight
-    lastTop.current = el.scrollTop
-  }
-  useLayoutEffect(latest, [readLive])
-  useLayoutEffect(() => {
-    if (older) {
-      sticky.current = false
-      lastTop.current = scroll.current?.scrollTop ?? 0
-      setAway(true)
-    }
-  }, [older])
-  // Measure after Latest leaves the flex layout, not at its old height.
-  useLayoutEffect(followBottom, [away, page, output, readLive])
-  useEffect(() => {
-    if (!scroll.current) return
-    const resize = new ResizeObserver(followBottom)
-    resize.observe(scroll.current)
-    return () => resize.disconnect()
-  }, [])
   return (
     <>
       <nav className="session-controls" aria-label="Session controls">
@@ -91,53 +58,15 @@ export function Chat({
           </button>
         )}
       </nav>
-      <div
-        className="thread"
-        ref={scroll}
-        onScroll={(e) => {
-          const el = e.currentTarget
-          // WebKit can deliver a queued scroll after the viewport shrinks,
-          // before ResizeObserver. A larger gap alone is not a scroll up.
-          const movement = el.scrollTop - lastTop.current
-          lastTop.current = el.scrollTop
-          const gap = el.scrollHeight - el.clientHeight - el.scrollTop
-          if (movement < 0 && gap >= 48) {
-            sticky.current = false
-            setAway(true)
-          } else if (movement > 0 && gap < 48) {
-            latest()
-          }
-        }}
-      >
-        {contentError ? (
+      <Thread key={readLive ? 'live' : 'chat'} agent={p.agent} history={history}>
+        {contentError && !history.stale ? (
           <p role="alert">{contentError}</p>
         ) : saved && !p.history ? (
           <p>Restore this workspace to view its live panes.</p>
         ) : readLive ? (
           <pre className="output">{output || 'Waiting for output…'}</pre>
-        ) : (
-          <>
-            {(older ?? page)?.older && (
-              <button
-                className="earlier"
-                disabled={busy}
-                onClick={() => act({ op: 'thread.get', before: (older ?? page)?.older })}
-              >
-                Earlier messages
-              </button>
-            )}
-            {page?.truncated && <p>Recent history only</p>}
-            {page && !page.found && <p>History unavailable. Check live output.</p>}
-            {page?.found && !page.messages.length && <p>No messages yet.</p>}
-            {!page && <p>Reading conversation…</p>}
-            <Messages
-              agent={p.agent}
-              messages={[...(older?.messages ?? []), ...(page?.messages ?? [])]}
-            />
-          </>
-        )}
-      </div>
-      {away && <button className="latest" onClick={latest}>↓ Latest</button>}
+        ) : null}
+      </Thread>
       {!saved && supported(p.agent) && (
         <Composer pane={p} draft={draft} sending={sending} busy={busy} edit={edit} act={act} />
       )}
