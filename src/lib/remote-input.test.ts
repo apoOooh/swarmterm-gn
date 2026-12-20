@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { Terminal } from '@xterm/headless'
+import { draftRow } from './prompt-draft'
 import { canReadBack, remoteInput } from './remote-input'
 
 const rule = '────────────────────────────'
@@ -212,5 +214,54 @@ describe('remote framed prompts', () => {
       for (const extra of [['ent', 'er to confirm'], ['1. Yes', '2. No'], ['❯ Allow'], ['esc to close'], ['unknown']])
         expect(check([...extra, ...status], text).input).toBe('wait')
     }
+  })
+})
+describe('Claude 2.1.353 input', () => {
+  const auto = '⏵⏵ auto mode on (shift+tab to cycle)'
+  const check = (body: string, footer: string, pasted?: string) => {
+    const rows = [rule, '❯\u00a0' + body, rule, footer]
+    return remoteInput('claude-code', { rows, cursor: 0, cols: 100, plain: i => rows[i].trimEnd() }, pasted)
+  }
+
+  it('matches xterm cells with NBSP, an unpainted cell and a regular styled usage hint', async () => {
+    const term = new Terminal({ allowProposedApi: true, cols: 100, rows: 4 })
+    try {
+      const row = '❯\u00a0\x1b[36m/goal\x1b[0m\x1b[C \x1b[90m[<condition> | clear]\x1b[0m'
+      await new Promise<void>(resolve => term.write([rule, row, rule, auto].join('\r\n'), resolve))
+      const buffer = term.buffer.active
+      const rows = Array.from({ length: 4 }, (_, i) => buffer.getLine(i)!.translateToString(true))
+      const plain = (i: number) => draftRow(buffer.getLine(i)!, buffer.getNullCell()).text
+      expect(plain(1)).toBe('❯\u00a0/goal  [<condition> | clear]')
+      expect(remoteInput('claude-code', { rows, plain, cursor: 3, cols: 100 }, '/goal').input).toBe('message')
+    } finally {
+      term.dispose()
+    }
+  })
+
+  it('pins manual mode across shortcut changes and vetoes a switch to auto', () => {
+    const manual = '⏸ manual mode on'
+    const empty = check('', manual + ' · ? for shortcuts · ← for agents')
+    expect(empty.input).toBe('message')
+    expect(check('/goal  [<condition> | clear]', manual, '/goal')).toEqual(empty)
+    expect(check('test', manual, 'test')).toEqual(empty)
+    expect(check('test', auto, 'test').context).not.toBe(empty.context)
+    expect(check('test', manual + ' · esc to cancel', 'test').input).toBe('wait')
+  })
+
+  it('pins auto mode across the disappearing agents hint and matches only exact usage text', () => {
+    const empty = check('', auto + ' · ← for agents')
+    expect(empty.input).toBe('message')
+    for (const [command, hint] of [
+      ['/goal', '  [<condition> | clear]'], ['/context', '  [all]'], ['/cost', ''],
+      ['/goal clear', ''], ['/goal Check tests', ''], ['test', ''],
+    ]) {
+      expect(check(command + hint, auto, command)).toEqual(empty)
+      expect(check(command + hint, auto).input).toBe('wait')
+      expect(check(command + hint + ' other', auto, command).input).toBe('wait')
+      expect(check(command + hint, auto + ' · enter to confirm', command).input).toBe('wait')
+    }
+    expect(check('/goal  [all]', auto, '/goal').input).toBe('wait')
+    expect(check('/goal clear', auto, '/goal').input).toBe('wait')
+    expect(check('/goal clear', '? for shortcuts', '/goal clear').context).not.toBe(empty.context)
   })
 })

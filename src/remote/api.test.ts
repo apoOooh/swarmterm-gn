@@ -2256,3 +2256,20 @@ test.each([true, false])('slash bare Codex /goal avoids argument completion and 
   else await expect(result).rejects.toThrow('Enter was not sent')
   expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~/goal\x1b[201~', ...(exact ? ['\r'] : [])])
 })
+test.each([
+  ['/goal', '  [<condition> | clear]'], ['/context', '  [all]'], ['/cost', ''],
+  ['/goal clear', ''], ['/goal Check tests', ''],
+])('slash Claude auto mode reads back %s before Enter', async (text, hint) => {
+  mock.agent = 'claude-code'
+  const rule = '────────────────────────────'
+  const footer = '⏵⏵ auto mode on (shift+tab to cycle)'
+  show([rule, '❯', rule, footer + ' · ← for agents'])
+  const { generation, slash } = await currentPane()
+  mock.write.mockImplementationOnce(() => show([rule, '❯\u00a0' + text + hint, rule, footer]))
+  await execute({
+    ...request, agent: mock.agent, generation, slash, op: 'slash.send', text,
+    confirmed: text === '/goal clear' || undefined,
+  }, connected)
+  const suffix = text.includes(' ') ? '' : ' '
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~' + text + suffix + '\x1b[201~', '\r'])
+})

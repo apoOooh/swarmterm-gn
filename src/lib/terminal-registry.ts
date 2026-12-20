@@ -1,4 +1,4 @@
-import { Terminal, type IBufferCell, type IBufferLine, type ILink, type ILinkHandler, type ITheme } from '@xterm/xterm'
+import { Terminal, type ILink, type ILinkHandler, type ITheme } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { WebglAddon } from '@xterm/addon-webgl'
@@ -74,7 +74,7 @@ import {
   type SuppressState
 } from '@/lib/terminal-input-client'
 import { AgentStateDetector, type DetectorDeps } from '@/lib/agent-state/detector'
-import { promptBoxDraftText, promptBoxHasDraft, type DraftRow } from '@/lib/prompt-draft'
+import { draftRow, promptBoxDraftText, promptBoxHasDraft, type DraftRow } from '@/lib/prompt-draft'
 import { choiceFreeTextActive, choiceFreeTextFilled, type ChoiceQuestion } from '@/lib/choice-freetext'
 import { remoteInput, type RemoteInput } from '@/lib/remote-input'
 import { nextChoice } from '@/lib/choice-hook'
@@ -1625,19 +1625,6 @@ function choiceScreenRows(entry: Entry | undefined): string[] | undefined {
     rows.push(buffer.getLine(y)?.translateToString(true) ?? '')
   }
   return rows
-}
-
-function draftRow(line: IBufferLine, cell: IBufferCell): DraftRow {
-  let text = ''
-  let dim = false
-  for (let x = 0; x < line.length; x++) {
-    line.getCell(x, cell)
-    const ch = cell.getChars()
-    if (cell.getWidth() === 0) continue
-    if (cell.isDim() && ch !== '' && ch !== ' ') dim = true
-    text += ch === '' || cell.isDim() ? ' ' : ch
-  }
-  return { text: text.trimEnd(), dim }
 }
 
 /**

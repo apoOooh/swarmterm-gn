@@ -146,6 +146,17 @@ function codexField(screen: RemoteScreen, pasted?: string) {
     return { input: 'message' as const, context: framed ? 'box' + prompt[0] : prompt[0] }
 }
 
+// Claude hides the shortcut and agent hints during editing. Pin the mode
+// itself across readback so Enter cannot follow a permission mode change.
+function claudeFooter(footer: string[]) {
+  const hint = footer.pop()?.replace(/ · ← for agents$/, '')
+  if (footer.some(row => MENU.test(row))) return
+  if (footer.length > 1 && !footer.every(row => CLAUDE_STATUS.test(row))) return
+  if (hint === '? for shortcuts') return '❯'
+  if (hint === '⏸ manual mode on' || hint === '⏸ manual mode on · ? for shortcuts') return '❯ manual'
+  if (hint === '⏵⏵ auto mode on (shift+tab to cycle)') return '❯ auto'
+}
+
 function claudeField(screen: RemoteScreen, pasted?: string) {
   const { rows } = screen
   const rules = rows.map(row => RULE.test(row.trim()))
@@ -153,12 +164,15 @@ function claudeField(screen: RemoteScreen, pasted?: string) {
   const top = rules.lastIndexOf(true, bottom - 1)
   if (top < 0 || bottom < top + 2) return
   const footer = rows.slice(bottom + 1).map(row => row.trim()).filter(Boolean)
-  if (footer.pop() !== '? for shortcuts' || footer.some(row => MENU.test(row))) return
-  if (footer.length > 1 && !footer.every(row => CLAUDE_STATUS.test(row))) return
+  const context = claudeFooter(footer)
   const prompt = rows[top + 1].trim()
-  if (!/^❯(?: |$)/.test(prompt)) return
-  if (!matchesPrompt(screen, top + 1, bottom - 1, pasted)) return
-  return { input: 'message' as const, context: '❯' }
+  if (!context || !/^❯(?:[ \u00a0]|$)/.test(prompt)) return
+  // Ink paints these usage hints as regular non-dim cells. Verify the
+  // complete literal row including the hint, never a prefix match.
+  const usage = pasted === '/goal' ? '  [<condition> | clear]' : pasted === '/context' ? '  [all]' : undefined
+  if (!matchesPrompt(screen, top + 1, bottom - 1, pasted) &&
+      !(usage && bottom === top + 2 && matchesPrompt(screen, top + 1, bottom - 1, pasted + usage))) return
+  return { input: 'message' as const, context }
 }
 
 /** The same positive screen proof is needed twice, first empty and then

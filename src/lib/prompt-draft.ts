@@ -11,6 +11,7 @@
  * is recognised — two horizontal rules with a `>`/`❯` prompt line between —
  * any other layout answers false and the typing store stays the only guard.
  */
+import type { IBufferCell, IBufferLine } from '@xterm/xterm'
 import { isHorizontalRule, promptBoxBody } from '@/lib/agent-state/regions'
 
 const PROMPT_MARKERS = new Set(['>', '❯'])
@@ -34,6 +35,19 @@ export function promptBoxHasDraft(screen: string): boolean {
 export interface DraftRow {
   text: string
   dim: boolean
+}
+
+export function draftRow(line: IBufferLine, cell: IBufferCell): DraftRow {
+  let text = ''
+  let dim = false
+  for (let x = 0; x < line.length; x++) {
+    line.getCell(x, cell)
+    const ch = cell.getChars()
+    if (cell.getWidth() === 0) continue
+    if (cell.isDim() && ch !== '' && ch !== ' ') dim = true
+    text += ch === '' || cell.isDim() ? ' ' : ch
+  }
+  return { text: text.trimEnd(), dim }
 }
 
 /**
