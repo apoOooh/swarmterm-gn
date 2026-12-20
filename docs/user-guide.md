@@ -891,8 +891,11 @@ when a search hides the first. Names come from your pane label, a useful
 live title, verified CLI metadata or an early user prompt. A numbered label
 appears when the PC cannot find a suitable name.
 
-- Tap a pane to open it. This leaves the PC's selection alone. On a phone,
-  use the back arrow to return to the list. On wide screens you can switch
+- Tap a pane to open it without changing the PC's selection. Each chat
+  opens with its controls collapsed. Tap the chevron at the top (**Show
+  session controls**) to reveal **Back to workspaces**, **Live output**
+  for a live pane, **Resume** for a saved chat and other available actions.
+  Tap the chevron again to hide them. On wide screens you can also switch
   panes directly in the sidebar.
 - **Chat** shows recorded Claude Code or Codex messages when available.
   Scroll up to load more or tap **Earlier messages**. The phone reads pages
