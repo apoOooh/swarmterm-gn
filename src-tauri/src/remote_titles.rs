@@ -73,9 +73,6 @@ fn titles(targets: &[Target], accounts: &[crate::accounts::AgentAccount]) -> Vec
             continue;
         };
         if agent == "claude-code" {
-            let Some(root) = sessions::share::remote_root(root, account.is_none()) else {
-                continue;
-            };
             for i in group {
                 let t = &targets[i];
                 let path = root

@@ -6,8 +6,6 @@ export const MAX_WORKSPACES = 32
 export const MAX_PANES = 32
 /** Explicitly inspect and apply the workspace's split account policy. */
 export const WORKSPACE_ACCOUNT = 'workspace'
-export const MAX_PAGE_MESSAGES = 60
-export const MAX_PAGE_CHARS = 128000
 export const MEDIA_CHUNK_BYTES = 192 * 1024
 export const MEDIA_IMAGE_BYTES = 16 * 1024 * 1024
 export const MEDIA_VIDEO_BYTES = 64 * 1024 * 1024
@@ -144,39 +142,4 @@ export function fail(): never {
 export async function digest(text: string) {
   const bits = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
   return Array.from(new Uint8Array(bits), (b) => b.toString(16).padStart(2, '0')).join('')
-}
-
-// Bound the encoded page even for long pasted logs. Use content + occurrence
-// keys so polling a growing tail never duplicates the most recent response.
-export async function paginate(
-  thread: { messages: Omit<Message, 'key'>[]; found: boolean; truncated: boolean },
-  before?: string,
-): Promise<Page> {
-  const seen = new Map<string, number>()
-  const rows = thread.messages.map((m) => {
-    const value = JSON.stringify(m)
-    const index = seen.get(value) ?? 0
-    seen.set(value, index + 1)
-    return { m, value, index }
-  })
-  const key = (row: (typeof rows)[number]) => digest(row.index + ':' + row.value)
-  let end = rows.length
-  if (before) {
-    while (end > 0 && (await key(rows[end - 1])) !== before) end--
-    if (!end) fail()
-    end--
-  }
-  let size = 0
-  const messages: Message[] = []
-  for (let i = end - 1; i >= 0 && messages.length < MAX_PAGE_MESSAGES; i--) {
-    size += rows[i].value.length
-    if (size > MAX_PAGE_CHARS && messages.length) break
-    messages.unshift({ ...rows[i].m, key: await key(rows[i]) })
-  }
-  return {
-    found: thread.found,
-    truncated: thread.truncated,
-    messages,
-    older: end > messages.length ? messages[0]?.key : undefined,
-  }
 }

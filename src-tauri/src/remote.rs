@@ -1,7 +1,10 @@
 //! Only the main window may load this installation's remote credentials.
 pub(crate) mod pages;
 
-use crate::sessions::{self, thread};
+use crate::{
+    remote_catalog::{guard, guard_existing, open_plain},
+    sessions::{self, thread},
+};
 use pages::{Page, Pager, Request};
 use std::{
     fs::{File, Metadata},
@@ -17,9 +20,8 @@ use tauri::Manager;
 /// to the user's home, even when the account store cannot be read.
 #[derive(Debug, PartialEq)]
 pub(super) enum TranscriptStore {
-    DefaultClaude,
-    DefaultCodex,
-    Profile(PathBuf),
+    Claude(Option<PathBuf>),
+    Codex(Option<PathBuf>),
 }
 
 impl TranscriptStore {
@@ -28,13 +30,13 @@ impl TranscriptStore {
         account: Option<&str>,
         list: impl FnOnce() -> Result<Vec<crate::accounts::AgentAccount>, String>,
     ) -> Result<Self, String> {
-        let (default, subdir) = match agent {
-            "claude-code" => (Self::DefaultClaude, "projects"),
-            "codex" => (Self::DefaultCodex, "sessions"),
+        let store: fn(Option<PathBuf>) -> Self = match agent {
+            "claude-code" => Self::Claude,
+            "codex" => Self::Codex,
             _ => return Err("Remote thread unavailable".into()),
         };
         let Some(id) = account else {
-            return Ok(default);
+            return Ok(store(None));
         };
         let mut matches = list()?.into_iter().filter(|a| a.id == id);
         let account = matches.next().ok_or("Unknown account")?;
@@ -45,14 +47,19 @@ impl TranscriptStore {
         if !base.is_absolute() {
             return Err("Unknown account".into());
         }
-        Ok(Self::Profile(base.join(subdir)))
+        Ok(store(Some(base)))
     }
 
     pub(super) fn root(self) -> Option<PathBuf> {
+        // History, titles and the catalog must resolve the same store. Only
+        // the app's managed Claude junction may redirect a selected profile.
         match self {
-            Self::DefaultClaude => sessions::claude_projects_root(),
-            Self::DefaultCodex => sessions::codex_sessions_root(),
-            Self::Profile(root) => Some(root),
+            Self::Claude(None) => {
+                sessions::share::remote_root(sessions::claude_projects_root()?, true)
+            }
+            Self::Claude(Some(base)) => sessions::share::remote_root(base.join("projects"), false),
+            Self::Codex(None) => sessions::codex_sessions_root(),
+            Self::Codex(Some(base)) => Some(base.join("sessions")),
         }
     }
 }
@@ -172,6 +179,7 @@ fn locate(
     session: &str,
     now: Instant,
 ) -> Option<PathBuf> {
+    let _root = guard(&root)?;
     if let Some(last) = slot.as_ref() {
         let ttl = if last.path.is_some() { 60 } else { 3 };
         if last.root == root
@@ -278,18 +286,21 @@ fn update(
     };
     // Discovery supplies a candidate only. Do not reopen it between the
     // identity check, version calculation, cursor check and page read.
-    let file = match File::open(&path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return missing(previous, request),
-        Err(_) if path.is_dir() => return missing(previous, request),
-        Err(_) => return retry(previous),
+    let _parents = match path.parent().and_then(guard_existing) {
+        Some(Some(parents)) => parents,
+        Some(None) => return missing(previous, request),
+        None => return retry(previous),
+    };
+    let Some(file) = open_plain(&path, false) else {
+        return match std::fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing(previous, request),
+            Ok(meta) if meta.is_dir() => missing(previous, request),
+            _ => retry(previous),
+        };
     };
     let Ok(meta) = file.metadata() else {
         return retry(previous);
     };
-    if !meta.is_file() {
-        return missing(previous, request);
-    }
     snapshot(&file, meta, &path, agent, session, previous, request)
 }
 
@@ -391,10 +402,10 @@ mod tests {
     #[test]
     fn remote_store_defaults_are_agent_specific_and_never_list_accounts() {
         let select = |agent| TranscriptStore::select(agent, None, || panic!("unexpected lookup"));
-        assert_eq!(select("codex").unwrap(), TranscriptStore::DefaultCodex);
+        assert_eq!(select("codex").unwrap(), TranscriptStore::Codex(None));
         assert_eq!(
             select("claude-code").unwrap(),
-            TranscriptStore::DefaultClaude
+            TranscriptStore::Claude(None)
         );
         assert!(select("unsupported").is_err());
     }
@@ -462,6 +473,20 @@ mod tests {
             Request::default(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn remote_store_rechecks_cached_transcript_parents() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = write_claude(tmp.path(), "project", ID, "original");
+        let folder = path.parent().unwrap();
+        let other = tmp.path().join("different");
+        fs::rename(folder, &other).unwrap();
+        #[cfg(windows)]
+        junction::create(&other, folder).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&other, folder).unwrap();
+        assert!(update(Some(path), "claude-code", ID, None, Request::default()).is_err());
     }
 
     #[test]

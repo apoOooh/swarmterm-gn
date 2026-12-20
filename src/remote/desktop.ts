@@ -389,7 +389,8 @@ function connect() {
     if (requests.has(q.id) || requests.size >= 5000) throw Error()
     requests.add(q.id)
     if (q.op === 'watch') {
-      if (q.account !== undefined) return send(session, { id: q.id, error: 'Invalid watch request.' })
+      if (q.account !== undefined || q.before !== undefined || q.recentId !== undefined)
+        return send(session, { id: q.id, error: 'Invalid watch request.' })
       watch(session, q)
       return send(session, { id: q.id })
     }

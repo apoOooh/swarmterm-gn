@@ -1,12 +1,13 @@
 import { collectLeaves } from '@/lib/layout-tree'
+import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { useAppStore, type Workspace } from '@/store/app-store'
 import { remoteRecentSessions, remoteRecentThread, type RecentSession } from '@/tauri/remote'
-import { random } from './channel'
+import { random, valid as validCursor } from './channel'
 import { detachedConflicts, type DetachedConflict } from './detached'
+import { inferredTitle } from './titles'
 import {
   fail,
   MAX_WORKSPACES,
-  paginate,
   RECENT_SCAN_INTERVAL_MS,
   RECENT_TTL_MS,
   supported,
@@ -19,11 +20,11 @@ const app = useAppStore.getState
 const MAX_PROFILES = 4
 const MAX_RESULTS = 40
 const MAX_READS = 60
-const MAX_TITLE_LENGTH = 160
 
 type Profile = { agentId: string; accountId?: string }
 type ProfileSession = RecentSession & { profile: Profile }
 type RecentTarget = Profile & { sessionId: string }
+type Preview = { recentId: string; target: RecentTarget; older?: string }
 type RecentScope = {
   workspaceId: string
   cwd: string
@@ -31,7 +32,8 @@ type RecentScope = {
   expires: number
   reads: number
   handles: Map<string, RecentTarget>
-  excluded: Set<string>
+  scanning?: Set<string>
+  preview?: Preview
 }
 
 // There is only one authenticated peer. Drop its entire catalog on peer
@@ -44,34 +46,50 @@ export function clearRecent() {
 function recentSource(workspaces: readonly Workspace[], workspaceId: string) {
   const w = workspaces.find((item) => item.id === workspaceId)
   if (!w?.cwd) return
+  const { accounts } = useAgentAccountsStore.getState()
   const profiles = new Map<string, Profile>()
   for (const p of collectLeaves(w.layout)) {
     if (!p.agentId || !supported(p.agentId)) continue
     const profile = { agentId: p.agentId, accountId: p.accountId }
-    profiles.set(JSON.stringify(profile), profile)
+    // Profile IDs survive edits. A different store behind the same ID is
+    // a membership change, even if it is switched back during native IPC.
+    const config = p.accountId && accounts.find(a => a.id === p.accountId && a.agentId === p.agentId)?.configDir
+    profiles.set(JSON.stringify([profile, config]), profile)
   }
   return { cwd: w.cwd, profiles, membership: JSON.stringify([...profiles.keys()].sort()) }
 }
 
 function refreshRecent(scope: RecentScope, workspaces: readonly Workspace[]) {
   const source = recentSource(workspaces, scope.workspaceId)
-  if (Date.now() >= scope.expires || source?.cwd !== scope.cwd || source.membership !== scope.membership) {
+  if (source?.cwd !== scope.cwd || source.membership !== scope.membership) {
     clearRecent()
     return
   }
+  // An open preview can outlive the catalog. Retire *all* open/resume
+  // handles on expiry, including the preview's own handle.
+  if (Date.now() >= scope.expires) {
+    scope.handles.clear()
+    if (!scope.preview) return clearRecent()
+  }
   // An open then close between IPC calls must not make an old handle valid again.
+  // Remember IDs only until the initial scan has registered its rows.
+  const excluded = scope.scanning ?? new Set<string>()
   for (const w of workspaces) {
     for (const p of collectLeaves(w.layout)) {
-      if (p.sessionId) scope.excluded.add(p.sessionId)
-      if (p.resumeSessionId) scope.excluded.add(p.resumeSessionId)
+      if (p.sessionId) excluded.add(p.sessionId)
+      if (p.resumeSessionId) excluded.add(p.resumeSessionId)
     }
   }
   for (const [id, target] of scope.handles) {
-    if (scope.excluded.has(target.sessionId)) scope.handles.delete(id)
+    if (excluded.has(target.sessionId)) scope.handles.delete(id)
   }
+  if (scope.preview && excluded.has(scope.preview.target.sessionId)) delete scope.preview
 }
 useAppStore.subscribe((next, prev) => {
   if (catalog && next.workspaces !== prev.workspaces) refreshRecent(catalog, next.workspaces)
+})
+useAgentAccountsStore.subscribe((next, prev) => {
+  if (catalog && next.accounts !== prev.accounts) refreshRecent(catalog, app().workspaces)
 })
 
 function checkRecent(scope: RecentScope, active: () => boolean) {
@@ -92,7 +110,7 @@ export async function listRecent(id: string, workspaceId: string, active: () => 
     expires: now + RECENT_TTL_MS,
     reads: 0,
     handles: new Map(),
-    excluded: new Set(),
+    scanning: new Set(),
   }
   catalog = scope
   checkRecent(scope, active)
@@ -106,7 +124,9 @@ export async function listRecent(id: string, workspaceId: string, active: () => 
   }
   const conflicts = await detachedConflicts()
   checkRecent(scope, active)
-  return { id, recent: registerRows(scope, rows, conflicts) }
+  const recent = registerRows(scope, rows, conflicts)
+  delete scope.scanning
+  return { id, recent }
 }
 
 function registerRows(
@@ -118,13 +138,12 @@ function registerRows(
   const seen = new Set<string>()
   for (const { profile, sessionId, title, updatedAtMs } of rows.sort((a, b) => b.updatedAtMs - a.updatedAtMs)) {
     const key = JSON.stringify([profile.agentId, profile.accountId, sessionId])
-    if (!sessionId || scope.excluded.has(sessionId) || seen.has(key)) continue
+    if (!sessionId || scope.scanning?.has(sessionId) || seen.has(key)) continue
     if (conflicts(sessionId, profile.agentId, scope.cwd)) continue
     seen.add(key)
     const handle = random()
     scope.handles.set(handle, { ...profile, sessionId })
-    const privateTitle = [scope.cwd, profile.accountId, sessionId].some((value) => value && title.includes(value))
-    const name = privateTitle ? profile.agentId : title.trim().slice(0, MAX_TITLE_LENGTH) || profile.agentId
+    const name = inferredTitle(title, { ...profile, sessionId, cwd: scope.cwd }) ?? profile.agentId
     recent.push({ id: handle, name, agent: profile.agentId, updatedAtMs })
     if (recent.length === MAX_RESULTS) break
   }
@@ -132,27 +151,46 @@ function registerRows(
 }
 
 export async function executeRecent(q: Request, active: () => boolean): Promise<Response> {
-  const { id, recentId, workspaceId, op } = q
+  const { id, recentId, workspaceId, op, before } = q
   const scope = catalog ?? fail()
   if (!recentId || scope.workspaceId !== workspaceId || (op !== 'thread.get' && op !== 'session.resume')) fail()
   checkRecent(scope, active)
-  const target = scope.handles.get(recentId) ?? fail()
-  if (++scope.reads > MAX_READS) fail()
+  let target: RecentTarget
+  if (before !== undefined) {
+    const prior = scope.preview
+    if (op !== 'thread.get' || prior?.recentId !== recentId || prior.older !== before) fail()
+    target = prior.target
+  } else {
+    if (scope.reads >= MAX_READS) fail()
+    target = scope.handles.get(recentId) ?? fail()
+  }
+  scope.reads++
+  // Consume the exact next cursor *before* IPC. A fresh open supersedes
+  // even a read of the same handle. Only this object can publish its reply.
+  const read: Preview = { recentId, target }
+  scope.preview = read
   const { agentId, accountId, sessionId } = target
-  try {
-    const thread = await remoteRecentThread(scope.cwd, agentId, sessionId, accountId)
+  function guard() {
     checkRecent(scope, active)
-    if (!thread.found || !scope.handles.has(recentId)) fail()
+    if (scope.preview !== read || (before === undefined && !scope.handles.has(read.recentId))) fail()
+  }
+  try {
+    const page = await remoteRecentThread(scope.cwd, agentId, sessionId, accountId, before)
+    guard()
+    if (!page.found) fail()
     if (op === 'thread.get') {
-      const page = await paginate(thread, q.before)
-      checkRecent(scope, active)
-      if (!scope.handles.has(recentId)) fail()
+      if (page.older === undefined) delete scope.preview
+      else {
+        if (!validCursor(page.older) || page.older === before) fail()
+        read.older = page.older
+      }
       return { id, page }
     }
     const conflicts = await detachedConflicts()
-    checkRecent(scope, active)
-    if (!scope.handles.has(recentId) || app().workspaces.length >= MAX_WORKSPACES) fail()
+    guard()
+    if (app().workspaces.length >= MAX_WORKSPACES) fail()
     if (conflicts(sessionId, agentId, scope.cwd)) fail()
+    delete scope.preview
     scope.handles.delete(recentId)
     app().createWorkspace({
       background: true,
@@ -163,7 +201,10 @@ export async function executeRecent(q: Request, active: () => boolean): Promise<
     })
     return { id }
   } catch {
-    scope.handles.delete(recentId)
+    if (scope.preview === read) {
+      delete scope.preview
+      scope.handles.delete(recentId)
+    }
     fail()
   }
 }

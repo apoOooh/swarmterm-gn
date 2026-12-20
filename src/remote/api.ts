@@ -5,7 +5,6 @@ import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 import { useTerminalTitleStore } from '@/store/terminal-title-store'
 import { collectLeaves, findLeaf, type LeafNode } from '@/lib/layout-tree'
 import { savedLeaves } from '@/lib/saved-workspace-restore'
-import { readAgentThread } from '@/tauri/sessions'
 import { remoteThreadUpdate } from '@/tauri/remote'
 import {
   getTerminalSpawnId,
@@ -25,7 +24,6 @@ import {
   MAX_PANES,
   MAX_PROMPT_LENGTH,
   MAX_WORKSPACES,
-  paginate,
   supported,
   validWorkspaceName,
   type LaunchAgent,
@@ -36,7 +34,7 @@ import {
 import { detachedConflicts } from './detached'
 import { clearRecent, executeRecent, listRecent } from './recent'
 import { clearLaunch, inspectLaunch, launchOptions, resolveLaunch, sameLaunch } from './launch'
-import { random } from './channel'
+import { random, valid as validCursor } from './channel'
 import { createMediaIndex } from './media-index'
 import { clearTitles, inventoryTitles } from './titles'
 
@@ -229,8 +227,9 @@ export type Cursor = { version?: string }
 export async function execute(q: Request, active: () => boolean, cursor?: Cursor): Promise<Response> {
   const { id, op, workspaceId, paneId, generation, text } = q
   if (!active() || typeof id !== 'string' || id.length > 80) fail()
+  if (q.before !== undefined && (op !== 'thread.get' || cursor || !validCursor(q.before))) fail()
+  if (cursor && op !== 'thread.get' && op !== 'pane.read') fail()
   if (op === 'media.read') {
-    if (cursor) fail()
     return media.read(q, () => {
       if (!active()) fail()
       const w = app().workspaces.find(row => row.id === workspaceId)
@@ -242,7 +241,6 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   }
   if (q.mediaId !== undefined || q.offset !== undefined || q.version !== undefined) fail()
   if (op === 'workspace.create' || op === 'pane.create' || op === 'session.create') {
-    if (cursor) fail()
     return createSession(q, active)
   }
   if (q.account !== undefined) fail()
@@ -250,18 +248,22 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     if (cursor || !workspaceId || q.paneId !== undefined) fail()
     return q.recentId !== undefined ? executeRecent(q, active) : listRecent(id, workspaceId, active)
   }
-  async function thread(agentId: string, sessionId: string, accountId?: string): Promise<Response> {
-    try {
-      if (!cursor)
-        return { id, page: await paginate(await readAgentThread(agentId, sessionId, accountId), q.before) }
-      const [version, update] = await remoteThreadUpdate(agentId, sessionId, accountId, cursor.version)
-      cursor.version = version
-      return update ? { id, page: await paginate(update) } : { id }
-    } catch {
-      // Retry the full page even if the file did not change during the outage.
-      if (cursor) delete cursor.version
+  async function thread(
+    agentId: string, sessionId: string, accountId: string | undefined, guard: () => void,
+  ): Promise<Response> {
+    // Only commit a watch version after rechecking ownership. An error or
+    // superseded read must not suppress the next full page. Native also
+    // returns ['', null] on a racing append to silently retry the next poll.
+    const previous = cursor?.version
+    if (cursor) delete cursor.version
+    const update = await remoteThreadUpdate(agentId, sessionId, accountId, previous, q.before)
+      .catch(() => undefined)
+    guard()
+    if (!update)
       return { id, target: workspaceId + '/' + paneId, error: 'Transcript unavailable for this pane.' }
-    }
+    const [version, page] = update
+    if (cursor) cursor.version = version
+    return page ? { id, page } : { id }
   }
   const all = inventory()
   if (['workspace.list', 'pane.list', 'session.list'].includes(op)) return inventoryReply(id, all, launchOptions())
@@ -297,13 +299,10 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     const p = leaves[index]
     if (!p?.sessionId || !supported(p.agentId)) fail()
     if (op === 'thread.get') {
-      const result = await thread(p.agentId, p.sessionId, p.accountId)
-      // The desktop may forget, replace or restore the snapshot during IPC.
-      if (!stillSaved()) {
-        if (cursor) delete cursor.version
-        fail()
-      }
-      return result
+      return thread(p.agentId, p.sessionId, p.accountId, () => {
+        // The desktop may forget, replace or restore the snapshot during IPC.
+        if (!stillSaved()) fail()
+      })
     }
     if (op !== 'session.resume' || app().workspaces.length >= MAX_WORKSPACES) fail()
     const conflicts = await detachedConflicts()
@@ -355,8 +354,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   guard()
   if (op === 'thread.get') {
     if (!sid || !supported(agent)) fail()
-    const result = await thread(agent, sid, leaf.accountId)
-    guard()
+    const result = await thread(agent, sid, leaf.accountId, guard)
     return { ...result, generation }
   }
   if (op === 'pane.read') return { id, generation, output: readScreenText(tid, true).slice(-60000) }
