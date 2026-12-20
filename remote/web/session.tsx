@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { paneRequest, paneTarget, type Request, type Response, type Workspace } from '../../src/remote/protocol'
 import { Client, pairing, pendingPair, storageAdvice, type Device } from './client'
@@ -73,6 +73,11 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     selected: () => current.current === target && identity.current === p?.generation,
     paused: !ready || acting || !!creating || !!confirmation.dialog,
   })
+  // Questions and queued messages can insert InputContext while the editor
+  // stays focused. Match the compact layout before the next paint.
+  useLayoutEffect(() => {
+    makeRoomForEditor()
+  }, [makeRoomForEditor, p?.status, composer.waiting.length])
   const busy = acting || sending
   const draft = messages.active.text
   const readLive = live || !p?.history

@@ -43,6 +43,30 @@ async function hold(f, question) {
 }
 
 export function registerInput(mobile) {
+  mobile('chat header collapses when a question arrives during compact editing', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 320, height: 424 })
+    const field = await open(page)
+    await field.fill('Keep this draft')
+    await field.evaluate(el => el.setSelectionRange(2, 5))
+    assert.ok(await page.getByRole('button', { name: 'Hide session controls' }).isVisible())
+    assert.ok(await page.getByRole('button', { name: 'Live output' }).isVisible())
+    Object.assign(f.snapshot.workspaces[0].panes[1], { ...menu, question: 'Choose a plan?' })
+    await f.push(f.snapshot)
+    await page.getByText('Choose a plan?').waitFor()
+    const show = page.getByRole('button', { name: 'Show session controls' })
+    assert.ok(await show.isVisible())
+    assert.equal(await show.getAttribute('aria-expanded'), 'false')
+    assert.ok(await page.locator('.connection-header').isHidden())
+    assert.ok(await page.locator('.session-controls').isHidden())
+    assert.deepEqual(await field.evaluate(el =>
+      [document.activeElement === el, el.value, el.selectionStart, el.selectionEnd]), [true, 'Keep this draft', 2, 5])
+    await show.tap()
+    await page.getByRole('button', { name: 'Live output' }).click({ trial: true })
+    assert.ok(await page.locator('.connection-header').isVisible())
+  })
+
+
   for (const agent of ['codex', 'claude-code']) {
     mobile('blocked composer keeps focus and sends typed replies immediately in Chat and Live for ' + agent, async (f) => {
       const { page } = f
