@@ -199,6 +199,24 @@ export function registerMedia(mobile) {
     assert.equal(await page.evaluate(() => window.listeners.size), 0)
   }, { snapshot })
 
+  mobile('media separates retry and open touch targets on narrow tiles', async (f) => {
+    const { page } = f
+    await page.setViewportSize({ width: 320, height: 640 })
+    const dialog = await chat(f)
+    await failedTiles(f, dialog)
+    const open = button(dialog, screen.name)
+    const retry = button(dialog, 'Retry preview of shot.png')
+    const tile = await open.boundingBox()
+    const action = await retry.boundingBox()
+    assert.ok(action.y >= tile.y + tile.height && action.height >= 44 && tile.height >= 44)
+    const png = await page.evaluate(() => document.createElement('canvas').toDataURL().split(',')[1])
+    f.respond = () => ({ chunk: chunk(Buffer.from(png, 'base64')) })
+    await retry.tap()
+    await open.locator('img').evaluate((el) => el.decode())
+    await button(dialog, movie.name).tap()
+    await dialog.getByText('2 / 2').waitFor()
+  }, { snapshot })
+
   mobile('media keeps failed viewer idle across visibility changes until retry', async (f) => {
     const { page } = f
     const dialog = await chat(f)

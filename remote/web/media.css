@@ -19,8 +19,9 @@
 }
 .media-inline,
 .media-tile {
-  display: inline-block;
-  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  gap: 6px;
   min-width: 0;
   max-width: 100%;
   vertical-align: middle;
@@ -50,10 +51,19 @@
   display: grid;
   place-items: center;
   width: 100%;
-  aspect-ratio: 4 / 3;
   background: var(--bg);
   border-radius: 10px;
   overflow: hidden;
+}
+/* Reserve a 4:3 frame. On failure, trade part of that space for a
+   separate retry row so chat messages keep their height. */
+.media-thumb::before {
+  content: '';
+  width: 100%;
+  padding-top: 75%;
+}
+:where(.media-inline, .media-tile):has(.media-retry) .media-thumb::before {
+  padding-top: max(34px, 75% - 50px);
 }
 .media-thumb img {
   position: absolute;
@@ -78,10 +88,9 @@
   right: 6px;
 }
 .media-retry {
-  position: absolute;
-  top: 36%;
-  left: 50%;
-  transform: translate(-50%, -50%);
+  color: var(--accent);
+  min-height: 44px;
+  padding: 4px;
 }
 .media-dialog {
   inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
