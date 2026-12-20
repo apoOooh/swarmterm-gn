@@ -1,5 +1,7 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
+import { useAppStore, type Workspace } from '@/store/app-store'
+import { useTerminalTitleStore } from '@/store/terminal-title-store'
 import { clearTitles, inferredTitle, inventoryTitles } from './titles'
 
 const read = vi.hoisted(() => vi.fn())
@@ -20,9 +22,97 @@ function row(pane = target, title?: string) {
 }
 
 afterEach(() => {
+  useTerminalTitleStore.getState().clearTitle('alert-pane')
   clearTitles()
   read.mockReset()
   vi.restoreAllMocks()
+})
+
+const codex = { ...target, agentId: 'codex' }
+
+// Exercise the OSC listener too: it sees title frames before inventory polls.
+function osc(raw: string, pane: typeof target & { name?: string } = codex) {
+  const id = 'alert-pane'
+  useTerminalTitleStore.getState().setTitle(id, raw)
+  const snapshot = inventoryTitles()
+  const label = snapshot.label(pane, 'C:/Projects', 3, { id, raw })
+  snapshot.finish()
+  return label
+}
+
+test('Codex input alerts keep the useful OSC through animated, microphone and project-only frames', () => {
+  expect(osc('Review shortcuts')).toBe('Review shortcuts')
+  for (const raw of [
+    '[ ! ] Action Required', '[ . ] Action Required', '● [ ! ] Action Required | Design',
+    '[ . ] Action Required | codex | Design', '[ . ] Action Required | Design | codex',
+    '[ ! ] Action Required | ', 'Action Required', '⠙ Action Required',
+  ]) expect(osc(raw), raw).toBe('Review shortcuts')
+  expect(read).not.toHaveBeenCalled()
+})
+
+test('Codex input alerts show a real remainder without rewriting legitimate conversation names', () => {
+  expect(osc('[ ! ] Action Required | Review shortcuts')).toBe('Review shortcuts')
+  expect(osc('● [ . ] Action Required | Review shortcuts')).toBe('Review shortcuts')
+  expect(osc('[ ! ] Action Required | Shipping | Return labels')).toBe('Shipping | Return labels')
+  expect(osc('[ ! ] Action Required | Action Required')).toBe('Action Required')
+  expect(osc('Action Required for VAT')).toBe('Action Required for VAT')
+  expect(osc('[ ! ] Action Required for VAT')).toBe('[ ! ] Action Required for VAT')
+  expect(osc('[ ! ] Action Required', { ...codex, name: 'Action Required' })).toBe('Action Required')
+  expect(row(target, '[ ! ] Action Required')).toBe('[ ! ] Action Required')
+  expect(read).not.toHaveBeenCalled()
+})
+
+test('Codex input alerts with no useful remainder fall back to verified metadata, including a literal name', async () => {
+  read.mockResolvedValue(['Action Required'])
+  expect(osc('[ ! ] Action Required | Design')).toBe('codex · 3')
+  await Promise.resolve()
+  expect(osc('[ . ] Action Required')).toBe('Action Required')
+  expect(osc('[ ! ] Action Required | C:\\Private\\Design')).toBe('Action Required')
+  expect(read).toHaveBeenCalledOnce()
+})
+
+test.each(['before', 'after'])('Codex input alerts bind project-only frames when cwd changes %s the first poll', async when => {
+  const original = useAppStore.getState().workspaces
+  const workspace = (cwd: string): Workspace => ({
+    id: 'one', name: 'Test', cwd, focusedLeafId: 'pane',
+    broadcastActive: false, broadcastLeafIds: [], worktreeMode: false,
+    layout: { ...codex, type: 'leaf', id: 'pane', terminalId: 'alert-pane', cwd },
+  })
+  const next = { ...codex, cwd: 'C:/Other' }
+  const alert = '[ ! ] Action Required | Design'
+  read.mockResolvedValue(['New topic'])
+  try {
+    useAppStore.setState({ workspaces: [workspace(codex.cwd)] })
+    useTerminalTitleStore.getState().setTitle('alert-pane', alert)
+    if (when === 'after') {
+      expect(osc(alert)).toBe('codex · 3')
+      await Promise.resolve()
+    }
+    useAppStore.setState({ workspaces: [workspace(next.cwd)] })
+    expect(osc(alert, next)).toBe('codex · 3')
+    await Promise.resolve()
+    expect(osc('● [ . ] Action Required | Design', next)).toBe('New topic')
+    expect(osc(alert, next)).toBe('New topic')
+    expect(osc('Review changes', next)).toBe('Review changes')
+  } finally {
+    useAppStore.setState({ workspaces: original })
+  }
+})
+
+test.each([
+  { sessionId: codex.sessionId.slice(0, -1) + '0' },
+  { accountId: 'other' },
+  { cwd: 'C:/Other' },
+  { agentId: 'claude-code' },
+])('Codex input alerts cannot carry the previous OSC across %o', async change => {
+  const next = { ...codex, ...change }
+  read.mockResolvedValue(['Fresh topic'])
+  expect(osc('First conversation')).toBe('First conversation')
+  expect(osc('[ ! ] Action Required | First conversation', next)).toBe(next.agentId + ' · 3')
+  await Promise.resolve()
+  expect(osc('● [ . ] Action Required', next)).toBe('Fresh topic')
+  expect(osc('[ ! ] Action Required | First conversation', next)).toBe('Fresh topic')
+  expect(osc('Second conversation', next)).toBe('Second conversation')
 })
 
 test('conversation titles omit generic, synthetic, identifying and technical labels', () => {
