@@ -6,6 +6,7 @@ export function draftIdentity(target: string, generation?: string) {
 }
 
 export type Draft = {
+  files?: File[]
   origin?: string
   text: string
   status: 'draft' | 'pending' | 'unknown' | 'sent' | 'unsent'
@@ -15,6 +16,7 @@ type Hold = { key: number; agent: string; action: string }
 export type Waiting = Hold & { origin: string; text: string; pending?: symbol }
 type State = { active: Draft; previous: Draft[]; waiting: Waiting[] }
 type Action =
+  | { type: 'files'; origin: string; files: File[] }
   | { type: 'edit'; origin: string; text: string }
   | { type: 'navigate'; destination?: string }
   | { type: 'inventory'; rows: Workspace[] }
@@ -54,18 +56,22 @@ export function drafts(state: State, action: Action): State {
   const { active, previous, waiting } = state
   switch (action.type) {
     case 'edit':
-      if (active.pending) return state
+    case 'files': {
+      if (active.pending || (active.origin && action.origin !== active.origin)) return state
+      const text = action.type === 'edit' ? action.text : active.text
+      const files = action.type === 'files' ? action.files : active.files
       return {
-        ...state, active: action.text ? { text: action.text, origin: action.origin, status: 'draft' } : empty,
+        ...state, active: text || files?.length ? { text, files, origin: action.origin, status: 'draft' } : empty,
       }
+    }
     case 'navigate': {
       if (active.pending || (active.origin && active.origin === action.destination)) return state
       const parked = action.destination && previous.find((d) => d.origin === action.destination)
       const rest = parked ? previous.filter((d) => d !== parked) : previous
-      return stop({ active: parked || empty, previous: active.text ? [active, ...rest] : rest, waiting })
+      return stop({ active: parked || empty, previous: active.origin ? [active, ...rest] : rest, waiting })
     }
     case 'inventory': {
-      if (!active.text && !previous.length && !waiting.length) return state
+      if (!active.origin && !previous.length && !waiting.length) return state
       const valid = new Map(action.rows.filter((w) => !w.saved).flatMap((w) =>
         w.panes.map((p) => [draftIdentity(w.id + '/' + p.id, p.generation), p] as const),
       ))
@@ -77,7 +83,7 @@ export function drafts(state: State, action: Action): State {
       }
       const current = retain(active)
       const saved = previous.map(retain)
-      const next = current.text && !current.origin
+      const next = (current.text || current.files?.length) && !current.origin
         ? { active: empty, previous: [current, ...saved], waiting }
         : { active: current, previous: saved, waiting }
       const item = waiting[0]
@@ -89,14 +95,14 @@ export function drafts(state: State, action: Action): State {
       // Invalidate outstanding IDs now, before accepting any more results.
       const disconnected = stop(state)
       const lost = (d: Draft): Draft => d.pending
-        ? { text: d.text, origin: d.origin, status: 'unknown' } : d
+        ? { ...d, pending: undefined, status: 'unknown' } : d
       return { ...disconnected, active: lost(active), previous: disconnected.previous.map(lost) }
     }
     case 'cancel': {
       const { item } = action
       if (item.pending || !waiting.includes(item)) return state
       const rest = waiting.filter((m) => m !== item)
-      if (active.text) return { active, waiting: rest, previous: [recover(item), ...previous] }
+      if (active.origin) return { active, waiting: rest, previous: [recover(item), ...previous] }
       return { active: { text: item.text, origin: item.origin, status: 'draft' }, previous, waiting: rest }
     }
     case 'send': {
@@ -104,7 +110,7 @@ export function drafts(state: State, action: Action): State {
       if (active.pending || waiting[0]?.pending) return state
       if (item) return item === waiting[0]
         ? { ...state, waiting: [{ ...item, pending: id }, ...waiting.slice(1)] } : state
-      if (!active.text.trim()) return state
+      if (!active.text.trim() && !active.files?.length) return state
       return { ...state, active: { ...active, status: 'pending', pending: id } }
     }
     case 'result': {
@@ -123,7 +129,7 @@ export function drafts(state: State, action: Action): State {
         if (d.pending !== action.id) return d
         if (action.ok && action.waiting) return { text: d.text, status: 'unsent' }
         if (action.ok && d.origin) return empty
-        return { text: d.text, origin: d.origin, status: action.ok ? 'sent' : 'unknown' }
+        return { ...d, pending: undefined, status: action.ok ? 'sent' : 'unknown' }
       }
       return { ...next, active: resolve(active), previous: next.previous.map(resolve) }
     }

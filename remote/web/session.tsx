@@ -5,6 +5,7 @@ import { Client, pairing, pendingPair, storageAdvice, type Device } from './clie
 import { MediaScope, useMediaSeen } from './media'
 import { PaneAccounts } from './accounts'
 import { Chat } from './chat'
+import { RecoveredFile } from './file-picker'
 import { CreateDialog } from './create-dialog'
 import type { CreateIntent } from './create'
 import { Directory, useDirectoryView } from './directory'
@@ -285,7 +286,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     )
   }
   function leavePC(trigger: HTMLButtonElement) {
-    if (!draft && !messages.previous.length && !messages.waiting.length) return leave('')
+    if (!draft && !messages.active.files?.length && !messages.previous.length && !messages.waiting.length) return leave('')
     confirmation.ask({
       trigger, title: 'Discard messages and leave?', target: 'PC · ' + pc.slice(0, 8),
       detail: 'Leaving will delete all drafts and previous messages kept in this tab.',
@@ -387,6 +388,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                     m.status === 'unsent' ? 'Not sent · Previous message' :
                     m.status === 'sent' ? 'Sent to previous session' : 'Delivery unconfirmed'}
                 </summary>
+                {m.files?.map((file, i) => <RecoveredFile key={i} file={file} />)}
                 <textarea aria-label="Previous message" readOnly value={m.text} onFocus={(e) => e.target.select()} />
                 <button
                   disabled={busy}
@@ -419,14 +421,15 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                 <button onClick={cancelPairing}>Cancel pairing</button>
               </>
             )}
-            {draft && (
+            {(draft || messages.active.files?.length) ? (
               <>
                 <p>{connectionError
                   ? 'Copy your draft before pairing again.'
                   : 'Keep this tab open to retain your draft. Return here after signing in.'}</p>
+                {messages.active.files?.map((file, i) => <RecoveredFile key={i} file={file} />)}
                 <textarea aria-label="Unsent draft" readOnly value={draft} onFocus={(e) => e.target.select()} />
               </>
-            )}
+            ) : null}
             {connectionError ? (
               <button onClick={(e) => leavePC(e.currentTarget)}>Back to PCs</button>
             ) : (

@@ -1,0 +1,73 @@
+.paperclip {
+  width: 44px;
+  padding: 0;
+  color: var(--accent);
+  grid-area: stop;
+  justify-self: start;
+}
+@media (max-width: 640px) {
+  :root:not(.short-viewport) .expanded:has(.paperclip) :is(.interrupt, .slash-trigger) {
+    margin-left: 52px;
+  }
+}
+.composer .file-picker {
+  height: auto;
+  z-index: 1;
+  max-height: min(22rem, var(--height, 100dvh) * 0.44);
+}
+.file-picker button {
+  flex-wrap: nowrap;
+}
+.file-picker bdi {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.file-picker svg, .attachments svg {
+  flex: none;
+  color: var(--accent);
+}
+.file-picker [aria-current=true] {
+  background: #19332f;
+}
+.attachments {
+  display: flex;
+  align-items: center;
+  overflow-x: auto;
+  gap: 6px;
+  padding: 4px 10px;
+  background: var(--panel);
+  flex: none;
+}
+.attachments button {
+  flex: none;
+  max-width: 75%;
+  padding: 3px 8px;
+}
+.attachments bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.attachments small {
+  flex: none;
+  max-width: 55%;
+  color: var(--warn);
+}
+.recovered-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  overflow-wrap: anywhere;
+}
+.recovered-file img {
+  max-width: 32%;
+  max-height: 80px;
+  object-fit: contain;
+}
+.attachments img {
+  width: 36px;
+  height: 36px;
+  object-fit: cover;
+  border-radius: 6px;
+}
