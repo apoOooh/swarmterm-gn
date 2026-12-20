@@ -32,13 +32,12 @@ export function acceptsMessages(p: Pane) {
 }
 
 // Held text is a message for this conversation, never the answer to another
-// question. Idle normally has no token. Working and blocked always need one.
+// question. Only a manual Send may use a blocked pane's text field.
 export function canRelease(item: Waiting, w: Workspace, p: Pane) {
   if (item.pending || w.saved || !p.generation || p.agent !== item.agent || !acceptsMessages(p) ||
     item.origin !== draftIdentity(w.id + '/' + p.id, p.generation) ||
     p.action === item.action || p.question) return false
-  if (p.status === 'blocked') return !!p.action && p.input === 'message'
-  return !p.input && (p.status === 'idle' || !!p.action)
+  return !p.input && (p.status === 'idle' || (p.status === 'working' && !!p.action))
 }
 
 function recover({ text, pending }: Waiting): Draft {
@@ -111,9 +110,10 @@ export function drafts(state: State, action: Action): State {
     case 'result': {
       const release = waiting[0]?.pending === action.id
       if (release && action.ok && !action.waiting) return { ...state, waiting: waiting.slice(1) }
-      // Exactly one attempt for each held message. If the first one fails
-      // or finds another menu, do not send the rest out of order.
-      const next = release ? stop(state) : state
+      // An uncertain manual send may have left text in the desktop pane
+      // too. Keep all older messages for recovery instead of typing over it.
+      const failedManual = !action.ok && active.pending === action.id
+      const next = release || failedManual ? stop(state) : state
       if (action.ok && action.waiting && active.pending === action.id && active.origin) {
         const item = { ...action.waiting, origin: active.origin, text: active.text }
         return { active: empty, previous, waiting: [...waiting, item] }

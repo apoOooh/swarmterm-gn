@@ -18,6 +18,8 @@ export interface RemoteInput {
   steps: number
   cols: number
   question?: string
+  /** A live form can appear before the next detector tick. Local veto only. */
+  menu?: boolean
 }
 
 const CODEX_ANSWER = 'Type your answer (optional)'
@@ -26,6 +28,25 @@ const SHORTCUTS = /^(?:\S+ for agents · )?\? for shortcuts(?:\s+(?:· )?\d{1,3}
 // Codex's context counter, alone or in Swarmterm's status line presets.
 const CONTEXT = /^(?:gpt-[\w.-]+(?: \w+)?\s+·\s+)?\d{1,3}% context left(?:\s+·\s+[^?]+)?$/i
 const MENU = /enter to |esc to (?:cancel|close)|allow command|trust the contents|tab to amend|permission|to navigate/i
+
+// Inspect the controls below the latest prompt/highlight, not the agent's
+// transcript. A permission or trust menu may have only a numbered list
+// (no footer), and a narrow pane can split a shortcut across several rows.
+function liveMenu(rows: readonly string[], marker?: number) {
+  const below = rows.slice((marker ?? -1) + 1).map(row => row.trim()).filter(Boolean)
+  const footer = below.slice(-5).join('').toLowerCase().replace(/\s/g, '')
+  if (/enterto(?:confirm|select|submitanswer|submitall|setasdefault)|esctocancel|tabtoamend|ctrl\+etoexplain/.test(footer))
+    return true
+  if (/(?:allowcommand\?|doyouwanttoproceed\?|doyoutrustthecontentsofthisdirectory\?|\[y\/n\])$/.test(footer))
+    return true
+  if (marker === undefined) return false
+  const highlighted = rows[marker].trim().slice(1).trim()
+  const neighbors = [rows[marker - 1]?.trim() ?? '', ...below]
+  const numbered = /^\d+\.\s+\S/
+  const decision = /^(?:\d+\.\s+)?(?:yes|no|allow|deny)\b/i
+  if (numbered.test(highlighted)) return decision.test(highlighted) || neighbors.some(row => numbered.test(row))
+  return decision.test(highlighted) && neighbors.some(row => decision.test(row))
+}
 
 // Codex collapses pastes over 1000 characters. Its question overlay caps
 // the composer height, so reserve a row for word wrapping and leave space
@@ -113,5 +134,8 @@ export function remoteInput(agent: string, screen: RemoteScreen, pasted?: string
   // Even an unrecognised menu can change selection without a key from
   // this renderer. Retain marker positions only, never the draft.
   const markers = rows.map((row, i) => /^\s*[›»❯>]/.test(row) ? i : -1).filter(i => i >= 0)
-  return { input: 'wait', steps: 0, cols, context: markers.join(',') }
+  return {
+    input: 'wait', steps: 0, cols, context: markers.join(','),
+    menu: !!choice?.length || liveMenu(rows, markers.at(-1)),
+  }
 }

@@ -144,13 +144,15 @@ export function registerInput(mobile) {
     assert.equal(writes(f).length, 4)
     f.respond = () => ({})
     await f.push({ id: first.id })
-    await queue(page).waitFor({ state: 'detached' })
+    await queue(page).getByText('Waiting for chat', { exact: true }).waitFor()
+    assert.equal(writes(f).length, 4)
     await change(f, { status: 'idle' })
+    await queue(page).waitFor({ state: 'detached' })
     assert.equal(await field.inputValue(), 'Edited while sending')
     assert.deepEqual(writes(f).map(({ op, action, text }) => [op, action, text]), [
       ['prompt.send', 'choice', 'First message'], ['prompt.send', 'choice', 'Cancel this one'],
       ['prompt.send', 'choice', 'Last message'], ['prompt.send', 'fresh-task', 'First message'],
-      ['prompt.send', 'ordinary', 'Last message'],
+      ['prompt.send', undefined, 'Last message'],
     ])
     assert.equal(await page.getByRole('dialog').count(), 0)
   })
@@ -203,6 +205,26 @@ export function registerInput(mobile) {
     assert.deepEqual(writes(f).map(({ op, action, text }) => [op, action, text]), [
       ['prompt.send', 'choice', 'First message'], ['agent.answer', 'choice', question],
       ['prompt.send', 'current', 'First message'],
+    ])
+  })
+
+  mobile('waiting composer disarms a held message after a separate manual send fails', async (f) => {
+    const { page } = f
+    const field = await hold(f)
+    await change(f, { status: 'blocked', input: 'message', action: 'ordinary' })
+    await page.getByText('Send a message', { exact: true }).waitFor()
+    const error = 'Delivery uncertain. Check the conversation before retrying.'
+    f.respond = () => ({ error })
+    await field.fill('Second message')
+    await send(page).tap()
+    await page.getByText(error, { exact: true }).waitFor()
+    await change(f, { status: 'idle' })
+    await page.getByText('Not sent · Previous message').click()
+    assert.equal(await page.getByLabel('Previous message').inputValue(), 'First message')
+    assert.equal(await field.inputValue(), 'Second message')
+    assert.equal(await queue(page).count(), 0)
+    assert.deepEqual(writes(f).map(({ action, text }) => [action, text]), [
+      ['choice', 'First message'], ['ordinary', 'Second message'],
     ])
   })
 

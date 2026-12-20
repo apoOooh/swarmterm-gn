@@ -101,6 +101,14 @@ export async function deliverInput(q: Request, { tid, spawn, current, consumeAns
     if (data === undefined) return // no key, reset, draft or consumption for a wait
     if (op === 'prompt.send') {
       if (!getTerminalDraftInfo(tid)?.bracketed) stopDelivery('pasteMode')
+      // The detector is timer-driven. A newly drawn menu can still be
+      // labelled idle/working, even between paste and Enter. Re-read the
+      // live buffer after liveness, immediately before *each* ordinary write.
+      if (state !== 'blocked') {
+        const live = getRemoteInput(tid)
+        if (!live) stopDelivery('inactive')
+        if (live.menu || live.input === 'answer') stopDelivery('stale')
+      }
       if (data.startsWith('\x1b[200~')) {
         // Protect the pasted text before IPC, even if the phone leaves before Enter.
         resetTerminalInputSegment(tid)

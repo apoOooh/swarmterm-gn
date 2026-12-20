@@ -14,6 +14,21 @@ function codex(rows: string[], expected?: string, cursor = rows.map(row => /^\s*
 }
 
 describe('remote blocked input', () => {
+  it('vetoes live menu controls, including narrow wrapped footers, but not a transcript above a prompt', () => {
+    for (const rows of [
+      ['Allow command?'],
+      ['❯ 1. Accept', '  2. Cancel'],
+      ['  1. Accept', '❯ 2. Cancel'],
+      ['› 1. Yes', 'Press ent', 'er to conf', 'irm or esc to cancel'],
+      ['Do you want to proceed?', '❯ Yes', '  No'],
+      ['› Add notes', 'tab or esc to clear notes | enter to submit answer'],
+      ['❯ 1. Draft', '  2. Cancel', 'Enter to select · Esc to cancel'],
+    ]) {
+      expect(codex(rows).menu).toBe(true)
+      expect(codex([...rows, '› My message', '  95% context left']).menu).toBe(false)
+    }
+  })
+
   it('preflights the visible paste budget before any navigation', () => {
     const field = codex(freeform)
     expect(canReadBack(field, 'x'.repeat(360))).toBe(true)

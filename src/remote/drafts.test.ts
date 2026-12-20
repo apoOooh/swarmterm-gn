@@ -96,7 +96,7 @@ describe('mobile waiting drafts', () => {
     expect(canRelease(item, w, p)).toBe(true)
     expect(canRelease(item, w, { ...p, status: 'working', action: 'task' })).toBe(true)
     const blocked = { ...p, status: 'blocked', action: 'next' }
-    expect(canRelease(item, w, { ...blocked, input: 'message' })).toBe(true)
+    expect(canRelease(item, w, { ...blocked, input: 'message' })).toBe(false)
     for (const pane of [
       { ...p, status: 'unknown' }, { ...p, status: 'working' }, { ...p, question: 'Stale?' },
       { ...p, generation: 'new' }, { ...p, agent: 'claude-code' }, { ...p, id: 'other' },
@@ -105,6 +105,17 @@ describe('mobile waiting drafts', () => {
     ]) expect(canRelease(item, w, pane)).toBe(false)
     expect(canRelease(item, { ...w, saved: true }, p)).toBe(false)
     expect(canRelease(item, { ...w, id: 'other' }, p)).toBe(false)
+  })
+
+  it('disarms all waiting messages after a failed manual send while preserving both copies', () => {
+    const id = Symbol()
+    const manual = drafts(newer, { type: 'send', id })
+    expect(drafts(manual, { type: 'result', id: Symbol(), ok: false })).toEqual(manual)
+    const failed = drafts(manual, { type: 'result', id, ok: false })
+    expect(failed.active).toMatchObject({ text: 'Different draft', status: 'unknown' })
+    expect(failed.waiting).toEqual([])
+    expect(failed.previous).toEqual([{ text: 'Original', status: 'unsent' }])
+    expect(drafts(failed, { type: 'inventory', rows: inventory('first') })).toEqual(failed)
   })
 
   it('recovers unsent copies across disconnect, navigation, removal and replacement, including a late hold', () => {

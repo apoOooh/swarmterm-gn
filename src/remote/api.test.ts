@@ -1338,6 +1338,49 @@ function askClaude(selected: number, reply = 'Type something.', title = 'Which a
 function askCodex(reply = 'Type your answer (optional)') {
   show(['Question 1/1 (1 unanswered)', 'Share details.', '', '  › ' + reply, '', 'enter to submit answer | esc to interrupt'], 3)
 }
+
+for (const state of ['idle', 'working']) {
+  test.each(['Codex permission', 'Codex trust', 'Codex question', 'Claude permission', 'Claude choice'])(
+    'live menu veto protects ' + state + ' before paste and Enter for %s without waiting for a detector tick', async menu => {
+      mock.agent = menu.startsWith('Codex') ? 'codex' : 'claude-code'
+      mock.state = state
+      const { action, generation } = await currentPane()
+      const q = { ...request, generation, action }
+      const replace = () => {
+        if (menu === 'Codex permission') show(['Allow command?', '› 1. Yes', '  2. No', 'Press enter to confirm or esc to cancel'])
+        if (menu === 'Codex trust') show(['> You are in example', 'Do you trust the contents of this directory?', '› 1. Yes', '  2. No'])
+        if (menu === 'Codex question') askCodex()
+        if (menu === 'Claude permission') show(['Do you want to proceed?', '❯ 1. Yes', '  2. No', 'Enter to confirm · Esc to cancel'])
+        if (menu === 'Claude choice') askClaude(1)
+      }
+      mock.aliveCheck.mockImplementationOnce(async () => { replace(); return true })
+      await expect(execute(q, connected)).rejects.toThrow()
+      expect(mock.write).not.toHaveBeenCalled()
+      expect(mock.reset).not.toHaveBeenCalled()
+      mock.view = undefined
+      mock.write.mockImplementationOnce(replace)
+      await expect(execute(q, connected)).rejects.toThrow('Enter was not sent')
+      expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~Hi<ESC>[201~\x1b[201~'])
+      expect(typing.getState().dirty.secret).toBe(true)
+    },
+  )
+}
+
+test.each(['codex', 'claude-code'])('live menu veto ignores historical choices above a working %s composer', async agent => {
+  mock.agent = agent
+  mock.state = 'working'
+  const { action, generation } = await currentPane()
+  const transcript = ['Allow command?', '› 1. Yes', '  2. No', 'Press enter to confirm or esc to cancel',
+    'Do you want to proceed? [y/n]', '❯ 1. Yes', '  2. No', 'Enter to confirm · Esc to cancel']
+  const draw = (body: string) => {
+    if (agent === 'codex') show([...transcript, 'Working (3s · esc to interrupt)', '› ' + body, '  95% context left'], 9)
+    else show([...transcript, '─────────────────', '❯ ' + body, '─────────────────', '? for shortcuts'])
+  }
+  draw('')
+  mock.write.mockImplementationOnce(() => draw('Please continue.'))
+  await execute({ ...request, generation, action, text: 'Please continue.' }, connected)
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~Please continue.\x1b[201~', '\r'])
+})
 async function blockedRequest(text = 'my answer') {
   mock.state = 'blocked'
   const { action, generation } = await currentPane()
