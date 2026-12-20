@@ -7,7 +7,7 @@ import { CreateDialog } from './create-dialog'
 import type { CreateIntent } from './create'
 import { Directory, useDirectoryView } from './directory'
 import { SessionHeader } from './session-header'
-import { useSessionConfirmation } from './session-confirmation'
+import { recentScope, useSessionConfirmation } from './session-confirmation'
 import { PairingApproval } from './pairing-approval'
 import { draftIdentity, drafts, initialDrafts } from './drafts'
 import { RecentSessions } from './recent'
@@ -22,10 +22,6 @@ function onWidthChange(update: () => void) {
 function findPane(rows: Workspace[], target?: string) {
   const w = rows.find((x) => x.panes.some((p) => x.id + '/' + p.id === target))
   return { w, p: w?.panes.find((x) => w.id + '/' + x.id === target) }
-}
-
-function scope(w: Workspace) {
-  return JSON.stringify([w.id, w.name, w.saved, w.panes.map((p) => [p.id, p.agent, p.generation])])
 }
 
 export function Session({ pc, leave }: { pc: string; leave: (message: string) => void }) {
@@ -134,7 +130,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             browse((workspace) => {
               if (!workspace || workspace === 'expired') return workspace
               const updated = rows.find((x) => x.id === workspace.id)
-              return updated && scope(updated) === scope(workspace) ? updated : 'expired'
+              return updated && recentScope(updated) === recentScope(workspace) ? workspace : 'expired'
             })
             dispatch({ type: 'inventory', rows })
             const { p } = findPane(rows, current.current)

@@ -4,18 +4,26 @@ import { useConfirmation } from './confirmation'
 
 type Command = Omit<Request, 'id'>
 
-// Inventory refreshes replace every object, even when only output or media
-// changed. Pin membership and task tokens, plus the selected question and
-// status so a change of controls also withdraws consent.
-function matches(workspace: Workspace, paneId?: string) {
-  const generation = workspaceGeneration(workspace)
+export function recentScope(w: Workspace) {
+  return JSON.stringify([w.id, w.name, w.saved, w.panes.map((p) => [p.id, p.agent, p.generation])])
+}
+
+// Keep the label from the click. Titles can resolve asynchronously while
+// the same pane, conversation and task are still running. Only a workspace
+// operation needs every sibling's action token.
+function matches(workspace: Workspace, command?: Command) {
+  const paneId = command?.paneId
+  const scope = command ? workspaceGeneration : recentScope
+  const generation = paneId ? undefined : scope(workspace)
   const pane = workspace.panes.find((p) => p.id === paneId)
   return (rows: Workspace[]) => {
     const next = rows.find((w) => w.id === workspace.id)
-    if (!next || next.saved !== workspace.saved || workspaceGeneration(next) !== generation) return false
-    if (!paneId) return true
+    if (!next || next.saved !== workspace.saved || next.name !== workspace.name) return false
+    if (!paneId) return scope(next) === generation
+    if (command?.op === 'pane.close' && (next.panes.length === 1) !== (workspace.panes.length === 1)) return false
     const p = next.panes.find((candidate) => candidate.id === paneId)
-    return !!p && !!pane && p.agent === pane.agent && p.name === pane.name && p.number === pane.number &&
+    return !!p && !!pane && p.agent === pane.agent && p.generation === pane.generation &&
+      p.action === pane.action && p.number === pane.number &&
       p.status === pane.status && p.history === pane.history && p.question === pane.question
   }
 }
@@ -23,11 +31,11 @@ function matches(workspace: Workspace, paneId?: string) {
 export function useSessionConfirmation(rows: Workspace[], perform: (command: Command) => void) {
   const confirmation = useConfirmation<Workspace[]>()
 
-  function resume(trigger: HTMLButtonElement, workspace: Workspace, name: string, accept: () => void, paneId?: string) {
+  function resume(trigger: HTMLButtonElement, workspace: Workspace, name: string, accept: () => void, command?: Command) {
     confirmation.ask({
       trigger, title: 'Resume session?', action: 'Resume on PC', opensSession: true,
       target: name + ' · ' + workspace.name, detail: 'Open this session in a new background workspace on your PC.',
-      stillValid: matches(workspace, paneId), accept,
+      stillValid: matches(workspace, command), accept,
     })
   }
 
@@ -36,7 +44,7 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
     if (op === 'prompt.send' || op === 'workspace.rename') return perform(command)
     const workspace = rows.find((w) => w.id === workspaceId)
     if (!workspace) return
-    const request = { trigger, stillValid: matches(workspace, paneId), accept: () => perform(command) }
+    const request = { trigger, stillValid: matches(workspace, command), accept: () => perform(command) }
     const count = workspace.panes.length
     const panes = count + (count === 1 ? ' pane' : ' panes')
     if (op === 'workspace.close') {
@@ -64,7 +72,7 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
     const target = name + ' · ' + workspace.name
     switch (op) {
       case 'session.resume':
-        resume(trigger, workspace, name, request.accept, paneId)
+        resume(trigger, workspace, name, request.accept, command)
         break
       case 'pane.close':
         confirmation.ask({

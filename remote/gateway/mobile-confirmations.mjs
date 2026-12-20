@@ -81,6 +81,42 @@ export function registerConfirmations(mobile) {
     assert.equal(writes(f).length, 0)
   })
 
+  mobile('pane confirmations survive sibling activity and title updates but not a changed last-pane warning', async (f) => {
+    const { page } = f
+    const pane = await working(f)
+    const workspace = f.snapshot.workspaces[0]
+    const sibling = workspace.panes[0]
+    const interrupt = confirmation(page, 'Interrupt agent?')
+    await button(page, 'Interrupt agent').tap()
+    await interrupt.waitFor()
+    // Let a later watch prove each inventory has reached the browser.
+    async function update(text) {
+      await f.push(f.snapshot)
+      await f.push({ id: 'content', target: 'w/p', generation: 'g1', ...history(text, text) })
+      await page.getByText(text, { exact: true }).waitFor()
+    }
+    Object.assign(sibling, { status: 'working', action: 'other-task' })
+    await update('Sibling started')
+    assert.ok(await interrupt.isVisible())
+    pane.name = 'Resolved title'
+    await update('Title resolved')
+    assert.ok(await interrupt.isVisible())
+    f.respond = () => ({ note: 'Interrupted once' })
+    await button(interrupt, 'Interrupt').tap()
+    await page.getByText('Interrupted once').waitFor()
+    const close = confirmation(page, 'Close pane?')
+    await button(page, 'Close pane').tap()
+    await close.waitFor()
+    Object.assign(sibling, { status: 'idle', action: undefined })
+    await update('Sibling finished')
+    assert.ok(await close.isVisible())
+    workspace.panes.shift()
+    await f.push(f.snapshot)
+    await detached(close)
+    assert.deepEqual(writes(f).map((q) => [q.op, q.paneId, q.generation, q.action]),
+      [['agent.interrupt', 'p', 'g1', 'first']])
+  })
+
   mobile('interrupt confirmation cannot follow a restarted task, a replaced session or a disconnect', async (f) => {
     const { page } = f
     const pane = await working(f)
