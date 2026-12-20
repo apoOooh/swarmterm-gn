@@ -17,7 +17,64 @@ async function open({ page }) {
   return page.locator('.composer textarea')
 }
 
+function pasteImage(field, text) {
+  return field.evaluate(async (el, text) => {
+    const canvas = document.createElement('canvas')
+    const context = canvas.getContext('2d')
+    context.fillStyle = '#283456'
+    context.fillRect(0, 0, canvas.width, canvas.height)
+    context.fillStyle = '#83e2ba'
+    for (let i = 1; i < 6; i++) context.fillRect(100, i * 22, i * 17, 10)
+    const png = await new Promise(resolve => canvas.toBlob(resolve))
+    const data = new DataTransfer()
+    if (text) data.setData('text/plain', text)
+    data.items.add(new File([png], 'screen.png', { type: 'image/png' }))
+    const event = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'clipboardData', { value: data })
+    return el.dispatchEvent(event)
+  }, text)
+}
+
 export function registerFiles(mobile) {
+  mobile('file composer leaves mixed clipboard text to native paste', async f => {
+    const field = await open(f)
+    for (const draft of ['check', '/diff']) {
+      await field.fill(draft)
+      // Synthetic paste has no browser default. A true dispatch result
+      // verifies the textarea is free to insert the clipboard text.
+      assert.equal(await pasteImage(field, 'cell A\tcell B'), true)
+      assert.equal(await f.page.locator('.attachments').count(), 0)
+    }
+  }, supported())
+
+  mobile('file composer recovers a pasted screenshot after generation rotation during upload', async f => {
+    const { page } = f
+    const field = await open(f)
+    await pasteImage(field)
+    const request = Promise.withResolvers()
+    f.respond = q => {
+      if (q.op !== 'attachment.upload') return {}
+      request.resolve(q)
+    }
+    await button(page, 'Send').tap()
+    const chunk = await request.promise
+    f.snapshot.workspaces[0].panes[1].generation = 'replacement'
+    await f.push(f.snapshot)
+    await f.push({ id: chunk.id, handle: 'old' })
+    await page.locator('.previous summary').tap()
+    const link = page.getByRole('link', { name: 'Save screen.png' })
+    assert.equal(await link.getAttribute('download', { timeout: 3000 }), 'screen.png')
+    await link.locator('img').evaluate(img => img.decode())
+    const download = page.waitForEvent('download')
+    await link.tap()
+    const saved = await download
+    const bytes = []
+    for await (const part of await saved.createReadStream()) bytes.push(part)
+    assert.equal(Buffer.concat(bytes).toString('base64'), chunk.data)
+    assert.equal(await page.locator('.attachments').count(), 0)
+    assert.deepEqual(writes(f).map(q => q.op), ['attachment.upload'])
+  }, supported())
+
   mobile('file composer references at the caret by touch and keyboard', async f => {
     const { page } = f
     const field = await open(f)
@@ -54,20 +111,7 @@ export function registerFiles(mobile) {
     await button(page, 'Choose files').tap()
     await (await choosing).setFiles([notes, { ...notes, name: 'log.txt' }])
     await button(page, 'Remove log.txt').tap()
-    await field.evaluate(async el => {
-      const canvas = document.createElement('canvas')
-      const context = canvas.getContext('2d')
-      context.fillStyle = '#283456'
-      context.fillRect(0, 0, canvas.width, canvas.height)
-      context.fillStyle = '#83e2ba'
-      for (let i = 1; i < 6; i++) context.fillRect(100, i * 22, i * 17, 10)
-      const png = await new Promise(resolve => canvas.toBlob(resolve))
-      const data = new DataTransfer()
-      data.items.add(new File([png], 'screen.png', { type: 'image/png' }))
-      const event = new Event('paste', { bubbles: true, cancelable: true })
-      Object.defineProperty(event, 'clipboardData', { value: data })
-      el.dispatchEvent(event)
-    })
+    await pasteImage(field)
     await page.locator('.attachments img').evaluate(img => img.decode())
     await field.fill('Compare the screenshot and notes')
     await page.setViewportSize({ width: 320, height: 360 })

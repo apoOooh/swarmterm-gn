@@ -53,6 +53,18 @@
   max-width: 55%;
   color: var(--warn);
 }
+.recovered-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  overflow-wrap: anywhere;
+}
+.recovered-file img {
+  max-width: 32%;
+  max-height: 80px;
+  object-fit: contain;
+}
 .attachments img {
   width: 36px;
   height: 36px;

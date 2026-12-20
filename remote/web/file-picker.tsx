@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react'
+import { useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react'
 import { AtSign, ClipboardPaste, FilePlus2, Folder, FileText, Paperclip, X } from 'lucide-react'
 import { ATTACHMENT_EXTENSIONS, MAX_PROMPT_LENGTH, type Response } from '../../src/remote/protocol'
 import { fileProblem, referenceAt, replaceReference } from './composer-files'
@@ -7,14 +7,30 @@ import './file-picker.css'
 
 type Composer = ReturnType<typeof useComposer>['composer']
 
-function Preview({ file }: { file: File }) {
+function useLocalUrl(file: File, download: boolean) {
   const [src, set] = useState<string>()
-  useEffect(() => {
-    if (!/^image\/(png|jpeg|webp)$/.test(file.type)) return
-    const url = URL.createObjectURL(file)
+  useLayoutEffect(() => {
+    if (!download && !/^image\/(png|jpeg|webp)$/.test(file.type)) return set(undefined)
+    // Downloads must never render user-supplied active content in our origin.
+    const blob = download ? file.slice(0, file.size, 'application/octet-stream') : file
+    const url = URL.createObjectURL(blob)
     set(url)
     return () => URL.revokeObjectURL(url)
-  }, [file])
+  }, [file, download])
+  return src
+}
+
+export function RecoveredFile({ file }: { file: File }) {
+  const url = useLocalUrl(file, true)
+  return (
+    <a className="recovered-file" href={url} download={file.name}>
+      <Preview file={file} /><span>Save <bdi>{file.name}</bdi></span>
+    </a>
+  )
+}
+
+function Preview({ file }: { file: File }) {
+  const src = useLocalUrl(file, false)
   return src ? <img alt="" src={src} /> : <FileText size={18} />
 }
 
@@ -99,7 +115,9 @@ export function useFilePicker(composer: Composer, enabled: boolean, expanded: bo
     track(-1)
   }
   function paste(e: ClipboardEvent<HTMLTextAreaElement>) {
-    if (!e.clipboardData.files.length) return
+    // Spreadsheets often include an image alongside copied cells. Leave
+    // text to native paste. The menu explicitly requests the image instead.
+    if (!e.clipboardData.files.length || e.clipboardData.getData('text/plain')) return
     e.preventDefault()
     if (canAdd) add(Array.from(e.clipboardData.files))
     else notify('Paste images into a regular message on a supported desktop.')

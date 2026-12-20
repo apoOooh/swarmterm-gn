@@ -47,7 +47,9 @@ export function referenceAt(text: string, caret: number) {
   const quoted = match[1] !== undefined
   const start = caret - query.length - (quoted ? 2 : 1)
   const suffix = text.slice(caret)
-  const tail = quoted ? /^[^"\r\n]*"/.exec(suffix) : /^[^\s,;!?)]*/.exec(suffix)
+  // Never search beyond the current word for a closing quote. A later
+  // quote might instead open an unrelated phrase in the existing message.
+  const tail = quoted ? /^[^"\s]*"/.exec(suffix) : /^[^\s,;!?)]*/.exec(suffix)
   return { start, end: caret + (tail?.[0].length ?? 0), query }
 }
 
