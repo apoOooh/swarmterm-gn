@@ -63,7 +63,17 @@ const states: Record<string, string> = {
 
 export function PaneState({ pane }: { pane: Pane }) {
   const label = states[pane.status] ?? (supported(pane.agent) ? 'Unknown' : 'Read only')
-  return <span className="pane-state" data-state={pane.status}>{label}</span>
+  const status = <span className="pane-state" data-state={pane.status}>{label}</span>
+  const count = pane.subagents
+  if (pane.agent !== 'claude-code' || pane.status === 'saved' || !count || !Number.isSafeInteger(count) || count < 1)
+    return status
+  const agents = count + (count === 1 ? ' subagent' : ' subagents')
+  return (
+    <span className="pane-activity">
+      {status}
+      <span title={agents + ' running'}>{agents}</span>
+    </span>
+  )
 }
 
 function WorkspaceActions({ workspace, busy, act }: Pick<DirectoryProps, 'busy' | 'act'> & {
