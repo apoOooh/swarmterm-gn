@@ -37,6 +37,8 @@ describe('file composer', () => {
     const range = referenceAt(text, 10)!
     expect(range.query).toBe('src ')
     expect(replaceReference(text, range, 'other path')).toEqual({ text: 'See @"other path", please', caret: 17 })
+    const path = '@"src file.ts" next'
+    expect(replaceReference(path, referenceAt(path, 5)!, 'other.ts')).toEqual({ text: '@other.ts next', caret: 10 })
     const prose = '@"src explain "this"'
     expect(replaceReference(prose, referenceAt(prose, 5)!, 'a b').text).toBe('@"a b" explain "this"')
     const word = '(@src) and @ui'
