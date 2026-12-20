@@ -12,6 +12,7 @@ import { useAgentStateStore } from '@/store/agent-state-store'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 import { isTerminalAgentAlive, writeTerminalChecked } from '@/tauri/terminal'
 import { fail, MAX_PROMPT_LENGTH, type Pane, type Request, type Response } from './protocol'
+import { parseSlash } from './slash'
 import { stopDelivery } from './delivery-error'
 
 const typing = useTerminalTypingStore.getState
@@ -25,7 +26,7 @@ interface Destination {
   tid: string
   spawn: string
   /** Re-check consent, workspace, physical pane and conversation. */
-  current: () => Pick<Pane, 'action' | 'question' | 'input'>
+  current: () => Pick<Pane, 'action' | 'question' | 'input' | 'slash'>
   consumeAnswer: (sinceMs: number) => void
 }
 
@@ -36,8 +37,17 @@ function promptBody(text?: string) {
   return body
 }
 
+function slashBody(q: Request, field: ReturnType<typeof getRemoteInput>) {
+  const command = parseSlash(q.agent ?? '', q.text)
+  if (!command || !q.text || q.confirmed !== (command.confirm ? true : undefined) ||
+      field?.input !== 'message' || field.steps || !canReadBack(field, q.text)) stopDelivery('slash')
+  return q.text
+}
+
 export async function deliverInput(q: Request, { tid, spawn, current, consumeAnswer }: Destination): Promise<Response> {
   const { id, op, text } = q
+  const slash = op === 'slash.send'
+  const paste = slash || op === 'prompt.send'
   const interval = useAgentStateStore.getState().byId[tid] ?? fail()
   const state = interval.state
   const rev = typing().inputRev[tid]
@@ -50,12 +60,13 @@ export async function deliverInput(q: Request, { tid, spawn, current, consumeAns
     const issued = current()
     const now = useAgentStateStore.getState().byId[tid]
     const info = getTerminalDraftInfo(tid)
+    if (slash && (state !== 'idle' || !q.slash || q.slash !== issued.slash)) stopDelivery('stale')
     if (now?.state !== state || now.sinceMs !== interval.sinceMs) stopDelivery('stale')
     if (getTerminalStatus(tid).kind !== 'running' || !info) stopDelivery('inactive')
     if (info.composing) stopDelivery('composing')
     if (typing().inputRev[tid] !== rev) stopDelivery('input')
     if (draftStamp === undefined) {
-      if (typing().dirty[tid] || (op === 'prompt.send' && paneHasPromptDraft(tid))) stopDelivery('draft')
+      if (typing().dirty[tid] || (paste && paneHasPromptDraft(tid))) stopDelivery('draft')
     } else if (typing().lastKeyAt[tid] !== draftStamp) stopDelivery('input')
     return issued
   }
@@ -67,10 +78,9 @@ export async function deliverInput(q: Request, { tid, spawn, current, consumeAns
   }
   if (sending.has(tid)) stopDelivery('busy')
   const initial = checkAction()
-  const field = initial.input && initial.input !== 'wait' ? getRemoteInput(tid) : undefined
+  const field = slash || (initial.input && initial.input !== 'wait') ? getRemoteInput(tid) : undefined
 
-  function matches(expected: Step) {
-    const now = getRemoteInput(tid, expected.pasted)
+  function matches(expected: Step, now = getRemoteInput(tid, expected.pasted)) {
     return field && now && now.input === field.input && now.cols === field.cols &&
       now.context === field.context && now.steps === expected.steps
   }
@@ -85,7 +95,7 @@ export async function deliverInput(q: Request, { tid, spawn, current, consumeAns
       await delay(!attempt && next.pasted ? SUBMIT_DELAY_MS : 80)
       const issued = checkTarget()
       if (matches(next)) {
-        action = issued.action ?? fail()
+        if (!slash) action = issued.action ?? fail()
         step = next
         return
       }
@@ -97,9 +107,9 @@ export async function deliverInput(q: Request, { tid, spawn, current, consumeAns
   async function send(data?: string, pasted?: string) {
     if (!(await isTerminalAgentAlive(tid).catch(() => false))) stopDelivery('inactive')
     checkAction()
-    if (step && !matches(step)) fail()
+    if (!slash && step && !matches(step)) fail()
     if (data === undefined) return // no key, reset, draft or consumption for a wait
-    if (op === 'prompt.send') {
+    if (paste) {
       if (!getTerminalDraftInfo(tid)?.bracketed) stopDelivery('pasteMode')
       // The detector is timer-driven. A newly drawn menu can still be
       // labelled idle/working, even between paste and Enter. Re-read the
@@ -107,6 +117,7 @@ export async function deliverInput(q: Request, { tid, spawn, current, consumeAns
       if (state !== 'blocked') {
         const live = getRemoteInput(tid, pasted)
         if (!live) stopDelivery('inactive')
+        if (slash && (!matches(step ?? { steps: 0 }, live) || live.input !== 'message')) stopDelivery('slash')
         if (live.menu || live.input === 'answer') stopDelivery('stale')
       }
       if (data.startsWith('\x1b[200~')) {
@@ -127,8 +138,8 @@ export async function deliverInput(q: Request, { tid, spawn, current, consumeAns
   try {
     if (op === 'agent.interrupt' && state === 'working') await send('\x03')
     else if (op === 'agent.answer' && state === 'blocked') await send('\r')
-    else if (op === 'prompt.send' && (state === 'idle' || state === 'working' || state === 'blocked')) {
-      const body = promptBody(text)
+    else if (paste && (state === 'idle' || state === 'working' || state === 'blocked')) {
+      const body = slash ? slashBody(q, field) : promptBody(text)
       if (state === 'blocked' && (!field || !canReadBack(field, body))) {
         await send()
         return { id, waitingForInput: true }
@@ -138,13 +149,18 @@ export async function deliverInput(q: Request, { tid, spawn, current, consumeAns
         await send('\x1b[B')
         await redraw({ steps: steps - 1 })
       }
-      await send('\x1b[200~' + body + '\x1b[201~')
+      // Move beyond bare tokens to dismiss completion, except Codex /goal
+      // where a space opens the argument picker with "clear" highlighted.
+      // Screen rows trim trailing spaces, so read back the canonical command.
+      const bareGoal = q.agent === 'codex' && body === '/goal'
+      const suffix = slash && !bareGoal && !body.includes(' ') ? ' ' : ''
+      await send('\x1b[200~' + body + suffix + '\x1b[201~')
       await redraw({ steps: 0, pasted: body })
       await send('\r', body)
       if (typing().inputRev[tid] === rev && typing().lastKeyAt[tid] === draftStamp)
         typing().clearTyping(tid)
     } else fail()
-    return { id, note: 'Sent to pane' }
+    return { id, note: slash ? 'Sent to CLI. Check Live output. You may need to finish on your PC.' : 'Sent to pane' }
   } catch (error) {
     // A checked write can have reached its target even if IPC failed.
     // Never suggest a blind retry or let this become a phone-side wait.

@@ -44,6 +44,7 @@ export type Request = {
     | 'thread.get'
     | 'agent.status'
     | 'prompt.send'
+    | 'slash.send'
     | 'agent.answer'
     | 'agent.interrupt'
     | 'workspace.get'
@@ -56,6 +57,8 @@ export type Request = {
   action?: string
   /** pane.close must agree with the workspace consequence shown on the phone. */
   lastPane?: boolean
+  slash?: string
+  confirmed?: boolean
   text?: string
   agent?: string
   /** Opaque launch handle, or WORKSPACE_ACCOUNT on splits. Omission is legacy. */
@@ -96,6 +99,8 @@ export type Pane = {
   status: string
   generation?: string
   action?: string
+  /** Opaque capability for this idle interval. Absent on older desktops. */
+  slash?: string
   account?: PaneAccountState
   history: boolean
   /** While blocked, Send can use the chat, answer a text field or wait for one. */
@@ -157,6 +162,7 @@ export function paneTarget(workspaceId: string | undefined, pane: Pane | undefin
 export type PaneCommand =
   | { op: 'account.switch' | 'account.cancel'; agent: string; account: string; accountRevision: string }
   | { op: 'agent.answer' | 'prompt.send'; text: string }
+  | { op: 'slash.send'; text: string; agent: string; slash: string; confirmed?: true }
   | { op: 'agent.interrupt' | 'pane.close' | 'session.resume' }
   | { op: 'thread.get'; before?: string }
   | { op: 'watch'; text: 'chat' | 'live' }

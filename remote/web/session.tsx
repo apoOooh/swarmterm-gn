@@ -54,6 +54,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const confirmation = useSessionConfirmation(rows, act)
   const { messages, dispatch, sending, composer, update: updateDrafts } = useComposer({
     client: ref, workspace: w, pane: p, notify,
+    confirmSlash: (command, trigger, send) => confirmation.act(command, trigger, undefined, send),
     selected: () => current.current === target && identity.current === p?.generation,
     paused: !ready || acting || !!creating || !!confirmation.dialog,
   })

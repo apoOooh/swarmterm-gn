@@ -4,6 +4,7 @@ import { chromium, firefox, webkit } from '@playwright/test'
 import { phone, inventory, history } from './mobile-fixture.mjs'
 
 import { registerAccounts } from './mobile-accounts.mjs'
+import { registerSlash } from './mobile-slash.mjs'
 import { registerComposer } from './mobile-composer.mjs'
 import { registerInput } from './mobile-input.mjs'
 import { registerMedia } from './mobile-media.mjs'
@@ -26,6 +27,7 @@ function mobile(name, run, options) {
 
 registerAccounts(mobile)
 registerComposer(mobile)
+registerSlash(mobile)
 registerInput(mobile)
 registerFormat(mobile)
 registerMedia(mobile)

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDown, MessagesSquare, Square, SquareTerminal, X } from 'lucide-react'
 import { MAX_PROMPT_LENGTH, supported, type Pane, type PaneCommand } from '../../src/remote/protocol'
+import { parseSlash, slashOptions } from '../../src/remote/slash'
 import { agentName } from './agent'
 import { acceptsMessages } from './drafts'
 import type { useComposer } from './use-composer'
@@ -120,6 +121,23 @@ function Composer({ pane, composer: { draft, sending, edit, send }, busy, act }:
   // Keep the same editor, selection and IME through every live input state.
   const { agent, status } = pane
   const working = status === 'working'
+  const slash = draft.trimStart().startsWith('/')
+  const available = !!pane.slash && !!pane.generation && status === 'idle'
+  const command = slash && available && parseSlash(agent, draft)
+  const options = expanded && slash && available ? slashOptions(agent, draft) : []
+  function help() {
+    if (status !== 'idle') return 'Wait for an idle pane to send commands.'
+    if (!available) return 'Update the desktop for slash commands.'
+    if (command) return command.hint + ' · Check Live output. Availability varies by CLI.'
+    if (draft === '/goal ') return 'Type a one-line objective, then tap Send.'
+    if (!options.length) return 'Unknown or invalid command. Type / to see available commands.'
+    return 'Type to filter · Commands vary by CLI. Check Live output for results.'
+  }
+  function insert(text: string) {
+    edit(text.replace('<objective>', ''))
+    expand(true)
+    footer.current?.querySelector('textarea')?.focus()
+  }
   return (
     <footer
       className={expanded ? 'composer expanded' : 'composer'}
@@ -135,6 +153,10 @@ function Composer({ pane, composer: { draft, sending, edit, send }, busy, act }:
         if (e.target instanceof Element && e.target.closest('button')) e.preventDefault()
       }}
     >
+      {available && !draft && (
+        <button className="slash-trigger" aria-label="Slash commands" title="Slash commands"
+          disabled={sending} onClick={() => insert('/')}>/</button>
+      )}
       {working && (
         <button
           className="interrupt"
@@ -160,10 +182,24 @@ function Composer({ pane, composer: { draft, sending, edit, send }, busy, act }:
           }}
           maxLength={MAX_PROMPT_LENGTH}
           aria-label={'Message ' + agent}
-          aria-describedby={status === 'blocked' ? 'input-mode' : undefined}
+          autoCapitalize={slash ? 'none' : undefined}
+          autoCorrect={slash ? 'off' : undefined}
+          aria-describedby={slash && expanded ? 'command-help' : status === 'blocked' ? 'input-mode' : undefined}
           placeholder={(working ? 'Steer ' : 'Message ') + agentName(agent)}
         />
       </div>
+      {expanded && slash && (
+        <section className="slash-options" aria-label={agentName(agent) + ' commands'}>
+          <p id="command-help" role="status">
+            {help()}
+          </p>
+          {options.map(({ command, hint }) => (
+            <button key={command} disabled={sending} onClick={() => insert(command)}>
+              <code>{command}</code><span>{hint}</span>
+            </button>
+          ))}
+        </section>
+      )}
       {expanded && (
         <button
           className="collapse-editor"
@@ -176,8 +212,9 @@ function Composer({ pane, composer: { draft, sending, edit, send }, busy, act }:
       )}
       <button
         className="primary"
-        disabled={busy || !draft.trim()}
-        onClick={send}
+        disabled={busy || !draft.trim() || (slash && !command)}
+        aria-haspopup={command && command.confirm ? 'dialog' : undefined}
+        onClick={e => send(e.currentTarget)}
       >
         Send
       </button>

@@ -2189,3 +2189,87 @@ test('pane accounts refresh local Codex samples only on explicit request and sto
     useAgentAccountsStore.setState({ refreshStatus: original })
   }
 })
+test.each(['codex', 'claude-code'])('slash send reads back idle %s before Enter', async agent => {
+  mock.agent = agent
+  const prompt = (draft = '') => agent === 'codex'
+    ? show(['› ' + draft, '? for shortcuts'])
+    : show(['──────────', '❯ ' + draft, '──────────', '? for shortcuts'], 1)
+  prompt()
+  const { generation, slash } = await currentPane()
+  expect(slash).toBeTruthy()
+  mock.write.mockImplementationOnce(() => prompt('/goal clear'))
+  await execute({ ...request, generation, slash, agent, op: 'slash.send', text: '/goal clear', confirmed: true }, connected)
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~/goal clear\x1b[201~', '\r'])
+})
+test.each(['agent', 'token', 'working', 'blocked', 'dirty', 'unsafe', 'confirmation', 'stale', 'menu', 'echo', 'changed'])(
+  'slash send refuses %s without holding or committing any choice', async reason => {
+    show(['› Explain this codebase', '? for shortcuts'])
+    const { generation, slash } = await currentPane()
+    const command = {
+      ...request, generation, slash, op: 'slash.send' as const, agent: 'codex', text: '/persistent', confirmed: true,
+    }
+    if (reason === 'agent') command.agent = 'claude-code'
+    if (reason === 'token') command.slash = undefined
+    if (reason === 'working' || reason === 'blocked') mock.state = reason
+    if (reason === 'dirty') mock.draft = true
+    if (reason === 'unsafe') command.text = '/goal clear\r'
+    if (reason === 'confirmation') command.confirmed = false
+    if (reason === 'stale') mock.since++
+    if (reason === 'menu') mock.aliveCheck.mockImplementationOnce(async () => { askCodex(); return true })
+    if (reason === 'echo') mock.write.mockImplementationOnce(() => show(['› /permissions']))
+    if (reason === 'changed') {
+      mock.write.mockImplementationOnce(() => show(['› /persistent']))
+      mock.aliveCheck.mockResolvedValueOnce(true).mockImplementationOnce(async () => { askCodex(); return true })
+    }
+    await expect(execute(command, connected)).rejects.toThrow()
+    expect(mock.write.mock.calls.map(call => call[2])).toEqual(
+      reason === 'echo' || reason === 'changed' ? ['\x1b[200~/persistent \x1b[201~'] : [],
+    )
+  },
+)
+test.each(['codex', 'claude-code'])('blocked %s sends ordinary text through framed prompts', async agent => {
+  mock.agent = agent
+  const rule = '────────────────────────────'
+  const draw = (reply = '') => agent === 'codex'
+    ? show([rule, '› ' + reply, rule, reply ? '' : '? for shortcuts'], 1)
+    : show([rule, '❯ ' + reply, rule, 'Opus 5.5 ctx 412k/1.0M 41%', 'mcp ✓', '? for shortcuts'], 1)
+  draw()
+  const q = await blockedRequest('Ordinary')
+  expect((await currentPane()).input).toBe('message')
+  mock.write.mockImplementationOnce(() => draw('Ordinary'))
+  await expect(execute(q, connected)).resolves.toEqual({ id: request.id, note: 'Sent to pane' })
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~Ordinary\x1b[201~', '\r'])
+})
+test.each([true, false])('slash bare Codex /goal avoids argument completion and verifies selection (%s)', async exact => {
+  const rule = '────────────────────────────'
+  show([rule, '› Explain this codebase', rule, 'GPT-6-Sol default · Context 100% left',
+    '← for agents · ? for shortcuts     ⚠ 1 warning · f2 to view'], 1)
+  const { generation, slash } = await currentPane()
+  mock.write.mockImplementationOnce(() => show([
+    exact ? '› /goal  use persistent mode for long-running tasks' : '› clear',
+    rule, '› /goal', rule, 'GPT-6-Sol default · Context 100% left', '⚠ 2 warnings · f2 to view',
+  ], 2))
+  const result = execute({
+    ...request, agent: 'codex', generation, slash, op: 'slash.send', text: '/goal', confirmed: true,
+  }, connected)
+  if (exact) await expect(result).resolves.toMatchObject({ id: request.id })
+  else await expect(result).rejects.toThrow('Enter was not sent')
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~/goal\x1b[201~', ...(exact ? ['\r'] : [])])
+})
+test.each([
+  ['/goal', '  [<condition> | clear]'], ['/context', '  [all]'], ['/cost', ''],
+  ['/goal clear', ''], ['/goal Check tests', ''],
+])('slash Claude auto mode reads back %s before Enter', async (text, hint) => {
+  mock.agent = 'claude-code'
+  const rule = '────────────────────────────'
+  const footer = '⏵⏵ auto mode on (shift+tab to cycle)'
+  show([rule, '❯', rule, footer + ' · ← for agents'])
+  const { generation, slash } = await currentPane()
+  mock.write.mockImplementationOnce(() => show([rule, '❯\u00a0' + text + hint, rule, footer]))
+  await execute({
+    ...request, agent: mock.agent, generation, slash, op: 'slash.send', text,
+    confirmed: text === '/goal clear' || undefined,
+  }, connected)
+  const suffix = text.includes(' ') ? '' : ' '
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~' + text + suffix + '\x1b[201~', '\r'])
+})

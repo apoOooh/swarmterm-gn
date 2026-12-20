@@ -1,5 +1,6 @@
 import type { Request, Workspace } from '../../src/remote/protocol'
 import { workspaceGeneration } from '../../src/remote/close'
+import { parseSlash } from '../../src/remote/slash'
 import { useConfirmation } from './confirmation'
 
 type Command = Omit<Request, 'id'>
@@ -23,6 +24,7 @@ function matches(workspace: Workspace, command?: Command) {
     if (!paneId) return scope(next) === generation
     if (command?.op === 'pane.close' && (next.panes.length === 1) !== (workspace.panes.length === 1)) return false
     const p = next.panes.find((candidate) => candidate.id === paneId)
+    if (command?.op === 'slash.send' && p?.slash !== command.slash) return false
     if ((command?.op === 'account.switch' || command?.op === 'account.cancel') &&
         (!p?.account || p.account.revision !== command.accountRevision || p.name !== pane?.name)) return false
     return !!p && !!pane && p.agent === pane.agent && p.generation === pane.generation &&
@@ -42,7 +44,7 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
     })
   }
 
-  function act(command: Command, trigger: HTMLButtonElement, accountName?: string) {
+  function act(command: Command, trigger: HTMLButtonElement, accountName?: string, submit?: () => void) {
     const { op, workspaceId, paneId } = command
     if (op === 'workspace.rename') return perform(command)
     const workspace = rows.find((w) => w.id === workspaceId)
@@ -75,6 +77,11 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
     const name = duplicate ? pane.name + ' · ' + position : pane.name
     const target = name + ' · ' + workspace.name
     switch (op) {
+      case 'slash.send': {
+        const details = parseSlash(pane.agent, command.text)?.confirm
+        if (submit && details) confirmation.ask({ ...request, target, ...details, accept: submit })
+        break
+      }
       case 'account.switch':
       case 'account.cancel': {
         if (!accountName || !pane.account?.canSwitch) return

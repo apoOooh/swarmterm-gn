@@ -33,7 +33,7 @@ vi.mock('./api', () => ({
   clearPeerCatalogs: vi.fn(),
   execute: async (q: Request) => {
     native.calls.push(q.op)
-    if (q.op === 'prompt.send') native.prompt()
+    if (q.op === 'prompt.send' || q.op === 'slash.send') native.prompt()
     if (q.op === 'workspace.list')
       return { id: q.id, workspaces: [{ id: 'w', panes: [{ id: 'p', generation: 'new' }] }] }
     if (q.op === 'pane.read') return { id: q.id, output: 'live' }
@@ -215,7 +215,7 @@ test('local disconnect pauses access while network loss retries automatically', 
   }
 })
 
-test('desktop sends only fixed prompt failure reasons and never parks an error', async () => {
+test.each(['prompt.send', 'slash.send'] as const)('desktop sends only fixed %s failure reasons and never parks an error', async op => {
   vi.stubGlobal('WebSocket', FakeSocket)
   try {
     const secret = random()
@@ -229,14 +229,18 @@ test('desktop sends only fixed prompt failure reasons and never parks an error',
     native.prompt.mockImplementationOnce(() => stopDelivery('draft'))
       .mockImplementationOnce(() => { throw Error('private command or path') })
       .mockImplementationOnce(() => stopDelivery('submitted'))
-    for (const id of ['draft', 'other', 'uncertain'])
-      ws.message('data', await link.seal({ id, op: 'prompt.send' }))
-    await vi.waitFor(() => expect(ws.frames.length).toBe(5))
+      .mockImplementationOnce(() => stopDelivery('pasted'))
+      .mockImplementationOnce(() => stopDelivery('slash'))
+    for (const id of ['draft', 'other', 'uncertain', 'partial', 'invalid'])
+      ws.message('data', await link.seal({ id, op }))
+    await vi.waitFor(() => expect(ws.frames.length).toBe(7))
     expect(await link.open(ws.frames[2])).toEqual({ id: 'draft', error: expect.stringContaining('clear the draft') })
     expect(await link.open(ws.frames[3])).toEqual({
       id: 'other', error: 'The pane changed or is unavailable. Reopen it and check the conversation before retrying.',
     })
     expect(await link.open(ws.frames[4])).toEqual({ id: 'uncertain', error: expect.stringContaining('Delivery uncertain') })
+    expect(await link.open(ws.frames[5])).toEqual({ id: 'partial', error: expect.stringContaining('Enter was not sent') })
+    expect(await link.open(ws.frames[6])).toEqual({ id: 'invalid', error: expect.stringContaining('Check the command') })
   } finally {
     native.prompt.mockReset()
     native.calls = []

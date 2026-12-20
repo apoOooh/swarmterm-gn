@@ -89,6 +89,7 @@ type Target = {
   identity: string
   generation: string
   action?: { key: string; token: string }
+  slash?: { since: number; revision?: number; token: string }
 }
 const targets = new Map<string, Target>()
 const answered = new Map<string, number>()
@@ -139,7 +140,13 @@ function target(workspace: string, pane: LeafNode) {
     if (entry.action?.key !== key) entry.action = { key, token: random() }
   } else delete entry.action
   const account = paneAccount(pane, entry, state)
-  return { generation: entry.generation, input, question, action: entry.action?.token, account }
+  // Keep the ordinary idle action undefined for existing phones.
+  if (state?.state === 'idle' && supported(pane.agentId)) {
+    const revision = typing().inputRev[tid]
+    if (entry.slash?.since !== state.sinceMs || entry.slash.revision !== revision)
+      entry.slash = { since: state.sinceMs, revision, token: random() }
+  } else delete entry.slash
+  return { generation: entry.generation, input, question, action: entry.action?.token, account, slash: entry.slash?.token }
 }
 
 // Capture the generation when a path enters the strip, even if opening it
@@ -277,6 +284,7 @@ export type Cursor = { version?: string }
 export async function execute(q: Request, active: () => boolean, cursor?: Cursor): Promise<Response> {
   const { id, op, workspaceId, paneId, generation, text } = q
   if (!active() || typeof id !== 'string' || id.length > 80) fail()
+  if (op !== 'slash.send' && (q.slash !== undefined || q.confirmed !== undefined)) fail()
   if (q.lastPane !== undefined && op !== 'pane.close') fail()
   if (q.before !== undefined && (op !== 'thread.get' || cursor || !validCursor(q.before))) fail()
   if (cursor && op !== 'thread.get' && op !== 'pane.read') fail()
@@ -443,5 +451,6 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   }
   if (!supported(agent) || getTerminalAgentId(tid) !== agent) fail()
   if (changing) return switchAccount(q, leaf, leaf.cwd ?? w.cwd, item.panes[index].account ?? fail(), guard, active)
+  if (op === 'slash.send' && q.agent !== agent) fail()
   return deliverInput(q, { tid, spawn, current: guard, consumeAnswer: since => answered.set(tid, since) })
 }

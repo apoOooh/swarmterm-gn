@@ -8,6 +8,7 @@ const notices = {
   input: 'Not sent. The desktop input changed. Review it before sending again.',
   stale: 'Not sent. The task or selection changed. Review the conversation before sending again.',
   invalid: 'Not sent. Enter a message of up to 16,000 characters without a leading slash.',
+  slash: 'Not sent. Check the command and wait for an empty, idle CLI prompt on your PC.',
   pasteMode: 'Not sent. The agent has not enabled safe paste. Wait for its prompt and try again.',
   moved: 'No text sent. The selection may have moved. Check the current question before retrying.',
   pasted: 'Enter was not sent. Your text may be in the desktop input. Check it before retrying.',

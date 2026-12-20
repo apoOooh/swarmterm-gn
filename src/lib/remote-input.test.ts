@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { Terminal } from '@xterm/headless'
+import { draftRow } from './prompt-draft'
 import { canReadBack, remoteInput } from './remote-input'
 
 const rule = '────────────────────────────'
@@ -161,5 +163,140 @@ describe('remote blocked input', () => {
       dialog(3).map(row => row.replace('  1. JWT', '❯ 1. JWT')),
       dialog(3).map(row => row.replace('❯ 3.', '  3.').replace('  4.', '❯ 4.'))
     ]) expect(check(rows).input).toBe('wait')
+  })
+})
+describe('remote framed prompts', () => {
+  it('recognises Codex 0.179 paired rules, with the hint disappearing on paste', () => {
+    const empty = codex([rule, '› Explain this codebase', rule, '? for shortcuts'])
+    expect(empty.input).toBe('message')
+    const model = 'GPT-6-Sol default · Context 100% left'
+    expect(codex([rule, '› Explain this codebase', rule, model,
+      '← for agents · ? for shortcuts     ⚠ 1 warning · f2 to view'])).toEqual(empty)
+    expect(codex([rule, '›', rule, 'GPT-6-Sol default · G:\\fixture\\work', '← for agents · ? for shortcuts']))
+      .toEqual(empty)
+    const menu = codex(['Select a Model for Persistent Mode', '› 1. GPT-6.3-Astra', 'enter select · esc back'], undefined, 2)
+    expect(menu).toMatchObject({ input: 'wait', menu: true })
+    for (const footer of [[], [model, '⚠ 2 warnings · f2 to view'], [status], ['gpt-5.5 xhigh · 58% context left · dev', '5h 37% · weekly 59%']]) {
+      const rows = [rule, '› /persistent', rule, ...footer]
+      expect(codex(rows, '/persistent')).toEqual(empty)
+      expect(codex(rows).input).toBe('wait')
+      expect(codex(rows, '/goal').input).toBe('wait')
+    }
+    for (const rows of [
+      ['›', rule, '? for shortcuts'], [rule, '›', rule, 'enter to submit answer | esc to interrupt'],
+      [rule, '›', rule, '1. Yes', '2. No', '? for shortcuts'],
+      [rule, '›', rule, status, 'Press ent', 'er to confirm'],
+    ]) expect(codex(rows).input).toBe('wait')
+  })
+
+  it('rejects mismatched Codex completions above the composer', () => {
+    const check = (text: string, ...suggestions: string[]) =>
+      codex([...suggestions, rule, '› ' + text, rule], text).input
+    expect(check('/goal', '› /goal  use persistent mode for long-running tasks')).toBe('message')
+    expect(check('/goal clear', '› clear')).toBe('message')
+    expect(check('/goal pause', '› pause')).toBe('message')
+    expect(check('/goal', '› clear', '  edit', '  pause', '  resume')).toBe('wait')
+    expect(check('/goal c', '› clear')).toBe('wait')
+    expect(check('/goal', '› /clear')).toBe('wait')
+  })
+
+  it('allows wrapped and Detailed Claude status rows but refuses embedded menu controls', () => {
+    const status = ['Opus 5.5 high ███░░░░░ 412k/1.0M', '5h █████░░░ 63% | 7d ███░░░░░ 41%',
+      '⎇ dev | cache 91% (warm 4m left) | agents 2 (≈31k, ≈$0.84) | mcp ✓', '\u2800',
+      'in ████████ 125k | out ████████ 13k', 'tools ████████ 11k', '■ cached 80% ■ written 20%']
+    function check(footer: string[], text = '') {
+      const rows = [rule, '❯ ' + text, rule, ...footer, '? for shortcuts']
+      return remoteInput('claude-code', { rows, cursor: 1, cols: 80, plain: i => rows[i] }, text || undefined)
+    }
+    for (const text of ['', '/goal clear', 'normal message']) {
+      expect(check(status, text).input).toBe('message')
+      expect(check(status.slice(0, 2), text).input).toBe('message')
+      for (const extra of [['ent', 'er to confirm'], ['1. Yes', '2. No'], ['❯ Allow'], ['esc to close'], ['unknown']])
+        expect(check([...extra, ...status], text).input).toBe('wait')
+    }
+  })
+})
+describe('Claude 2.1.353 input', () => {
+  const auto = '⏵⏵ auto mode on (shift+tab to cycle)'
+  const check = (body: string, footer: string, pasted?: string) => {
+    const rows = [rule, '❯\u00a0' + body, rule, footer]
+    return remoteInput('claude-code', { rows, cursor: 0, cols: 100, plain: i => rows[i].trimEnd() }, pasted)
+  }
+
+  it('matches xterm cells with NBSP, an unpainted cell and a regular styled usage hint', async () => {
+    const term = new Terminal({ allowProposedApi: true, cols: 100, rows: 4 })
+    try {
+      const row = '❯\u00a0\x1b[36m/goal\x1b[0m\x1b[C \x1b[90m[<condition> | clear]\x1b[0m'
+      await new Promise<void>(resolve => term.write([rule, row, rule, auto].join('\r\n'), resolve))
+      const buffer = term.buffer.active
+      const rows = Array.from({ length: 4 }, (_, i) => buffer.getLine(i)!.translateToString(true))
+      const plain = (i: number) => draftRow(buffer.getLine(i)!, buffer.getNullCell()).text
+      expect(plain(1)).toBe('❯\u00a0/goal  [<condition> | clear]')
+      expect(remoteInput('claude-code', { rows, plain, cursor: 3, cols: 100 }, '/goal').input).toBe('message')
+    } finally {
+      term.dispose()
+    }
+  })
+
+  it('pins manual mode across shortcut changes and vetoes a switch to auto', () => {
+    const manual = '⏸ manual mode on'
+    const empty = check('', manual + ' · ? for shortcuts · ← for agents')
+    expect(empty.input).toBe('message')
+    expect(check('/goal  [<condition> | clear]', manual, '/goal')).toEqual(empty)
+    expect(check('test', manual, 'test')).toEqual(empty)
+    expect(check('test', auto, 'test').context).not.toBe(empty.context)
+    expect(check('test', manual + ' · esc to cancel', 'test').input).toBe('wait')
+  })
+
+  it('pins auto mode across the disappearing agents hint and matches only exact usage text', () => {
+    const empty = check('', auto + ' · ← for agents')
+    expect(empty.input).toBe('message')
+    for (const [command, hint] of [
+      ['/goal', '  [<condition> | clear]'], ['/context', '  [all]'], ['/cost', ''],
+      ['/goal clear', ''], ['/goal Check tests', ''], ['test', ''],
+    ]) {
+      expect(check(command + hint, auto, command)).toEqual(empty)
+      expect(check(command + hint, auto).input).toBe('wait')
+      expect(check(command + hint + ' other', auto, command).input).toBe('wait')
+      expect(check(command + hint, auto + ' · enter to confirm', command).input).toBe('wait')
+    }
+    expect(check('/goal  [all]', auto, '/goal').input).toBe('wait')
+    expect(check('/goal clear', auto, '/goal').input).toBe('wait')
+    expect(check('/goal clear', '? for shortcuts', '/goal clear').context).not.toBe(empty.context)
+  })
+})
+describe('ConPTY padding', () => {
+  it.each(['codex', 'claude-code'])('reads only exact %s messages through literal right padding', async agent => {
+    const term = new Terminal({ allowProposedApi: true, cols: 100, rows: 4 })
+    try {
+      const prefix = agent === 'codex' ? '› ' : '❯\u00a0'
+      const footer = agent === 'codex' ? 'GPT-6-Sol default · ~\\work' : '⏸ manual mode on'
+      for (const body of ['/goal clear', 'normal  message']) {
+        const row = prefix + body + '   '
+        await new Promise<void>(resolve => term.write('\x1b[H' + [rule, row, rule, footer].join('\r\n'), resolve))
+        const buffer = term.buffer.active
+        const rows = Array.from({ length: 4 }, (_, i) => buffer.getLine(i)!.translateToString(true))
+        const plain = (i: number) => draftRow(buffer.getLine(i)!, buffer.getNullCell()).text
+        expect(rows[1]).toBe(row)
+        expect(plain(1)).toBe(prefix + body)
+        const screen = { rows, plain, cursor: 1, cols: 100 }
+        expect(remoteInput(agent, screen, body).input).toBe('message')
+        expect(remoteInput(agent, screen, body.slice(0, -1)).input).toBe('wait')
+        expect(remoteInput(agent, { ...screen, plain: () => prefix }, body).input).toBe('wait')
+        expect(remoteInput(agent, { ...screen, rows: [...rows, 'enter to confirm'] }, body).input).toBe('wait')
+        rows[1] += '\u00a0'
+        expect(remoteInput(agent, screen, body).input).toBe('wait')
+      }
+    } finally {
+      term.dispose()
+    }
+  })
+
+  it('recognises fast mode but refuses queue hints during warmup', () => {
+    const model = 'GPT-6-Sol default fast · ~\\AppData\\Local\\Temp\\fixture\\work'
+    const rows = [rule, '› Explain this codebase', rule, model]
+    expect(codex(rows).input).toBe('message')
+    expect(codex([...rows, 'tab to queue message']).input).toBe('wait')
+    expect(codex([rule, '›', rule, 'GPT-6-Sol default fast · Context 100% left']).input).toBe('message')
   })
 })
