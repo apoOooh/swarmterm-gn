@@ -1,5 +1,5 @@
 import { useEffect, useReducer, useRef, useState, useSyncExternalStore } from 'react'
-import { paneRequest, paneTarget, type Page, type Request, type Response, type Workspace } from '../../src/remote/protocol'
+import { paneRequest, paneTarget, type Request, type Response, type Workspace } from '../../src/remote/protocol'
 import { Client, pairing, pendingPair, storageAdvice, type Device } from './client'
 import { MediaScope, useMediaSeen } from './media'
 import { Chat } from './chat'
@@ -10,6 +10,7 @@ import { SessionHeader } from './session-header'
 import { PairingApproval } from './pairing-approval'
 import { draftIdentity, drafts, initialDrafts } from './drafts'
 import { RecentSessions } from './recent'
+import { useHistory } from './thread'
 
 const wide = window.matchMedia('(min-width: 960px)')
 function onWidthChange(update: () => void) {
@@ -43,11 +44,9 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const [notice, notify] = useState('')
   const [busy, lock] = useState(false)
   const [creating, choose] = useState<CreateIntent>()
-  const [page, show] = useState<Page>()
   const [output, display] = useState('')
   const [messages, dispatch] = useReducer(drafts, initialDrafts)
   const draft = messages.active.text
-  const [older, history] = useState<Page>()
   const identity = useRef<string | undefined>(undefined)
   const { w, p } = findPane(rows, target)
   const [contentError, setContentError] = useState('')
@@ -56,6 +55,19 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   // Async callbacks need the latest selection even before React re-renders.
   const current = useRef(target)
   const revision = useRef(0)
+  const watching = useRef<'chat' | 'live' | undefined>(undefined)
+  const history = useHistory(async (before) => {
+    if (!ref.current || !w || !p || current.current !== target ||
+      identity.current !== p.generation || watching.current !== 'chat') return { id: '', error: 'Session changed.' }
+    return ref.current.request(paneRequest(w.id, p, { op: 'thread.get', before }))
+  })
+  function resetContent() {
+    revision.current++
+    watching.current = undefined
+    history.dispatch({ type: 'reset' })
+    display('')
+    setContentError('')
+  }
   useEffect(() => {
     let stopped = false
     let timer: number | undefined
@@ -114,14 +126,10 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             })
             dispatch({ type: 'inventory', rows })
             const { p } = findPane(rows, current.current)
-            if (current.current && (!p || p.generation !== identity.current)) {
-              revision.current++
+            if (current.current && (!p || p.generation !== identity.current || (watching.current === 'chat' && !p.history))) {
+              resetContent()
               choose(undefined)
               notify('Session changed. Check the conversation before sending.')
-              show(undefined)
-              history(undefined)
-              display('')
-              setContentError('')
               if (!p) {
                 current.current = undefined
                 pick(undefined)
@@ -130,24 +138,23 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             identity.current = p?.generation
             setInventory({ workspaces: rows, launch: r.launch, note: r.note })
           }
-          if (r.target && r.target === current.current && r.generation === identity.current) {
+          if (r.target && r.target === current.current && r.generation === identity.current && watching.current) {
+            const chat = watching.current === 'chat'
+            if (chat ? r.output !== undefined || r.event === 'pane.output.changed'
+              : r.page || r.event === 'thread.updated') return
             setContentError(r.error ?? '')
-            if (r.page) show(r.page)
+            if (chat) history.dispatch({ type: 'watch', page: r.page })
             if (r.output !== undefined) display(r.output)
           }
         },
         (message, retry = true) => {
           if (stopped) return
-          revision.current++
+          resetContent()
           browse((workspace) => workspace ? 'expired' : undefined)
           setPairingCode('')
           setReady(false)
-          setContentError('')
           choose(undefined)
           setInventory(undefined)
-          show(undefined)
-          display('')
-          history(undefined)
           if (!retry) {
             notify('')
             setConnectionError(message)
@@ -171,8 +178,9 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   useEffect(() => {
     if (!ready) return
     const requestedView = revision.current
+    watching.current = readLive ? 'live' : 'chat'
     void ref.current
-      ?.request({ op: 'watch', ...endpoint, text: readLive ? 'live' : 'chat' })
+      ?.request({ op: 'watch', ...endpoint, text: watching.current })
       .then((r) => {
         if (r.error && requestedView === revision.current) notify(r.error)
       })
@@ -185,21 +193,16 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     }
     browse(undefined)
     choose(undefined)
-    revision.current++
-    show(undefined)
-    history(undefined)
-    display('')
+    resetContent()
     notify('')
     setLive(output)
     current.current = value
     identity.current = generation
-    setContentError('')
     pick(value)
   }
   async function act(request: Omit<Request, 'id'>) {
     const { op } = request
     if (!ref.current || busy || current.current !== target || identity.current !== endpoint.generation) return
-    const requestedView = revision.current
     lock(true)
     notify('')
     const sending = op === 'prompt.send' ? Symbol() : undefined
@@ -208,13 +211,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     lock(false)
     if (sending) dispatch({ type: 'result', id: sending, ok: !r.error })
     if (current.current !== target || identity.current !== endpoint.generation) return
-    if (op === 'thread.get' && requestedView !== revision.current) return
     if (r.error) {
       notify(r.error)
-      return
-    }
-    if (r.page) {
-      history({ ...r.page, messages: [...r.page.messages, ...(older?.messages ?? [])] })
       return
     }
     if (r.note) notify(r.note)
@@ -388,8 +386,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
               saved={w.saved}
               readLive={readLive}
               setMode={(mode) => navigate(target, mode)}
-              page={page}
-              older={older}
+              history={history}
               output={output}
               contentError={contentError}
               draft={draft}

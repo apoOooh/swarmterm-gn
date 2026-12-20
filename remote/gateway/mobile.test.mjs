@@ -6,6 +6,7 @@ import { phone, inventory, history } from './mobile-fixture.mjs'
 import { registerComposer } from './mobile-composer.mjs'
 import { registerMedia } from './mobile-media.mjs'
 import { registerFormat } from './mobile-format.mjs'
+import { registerHistory } from './mobile-history.mjs'
 
 const engine = process.env.REMOTE_BROWSER ?? 'chromium'
 const browserType = [chromium, firefox, webkit].find((type) => type.name() === engine)
@@ -22,6 +23,7 @@ function mobile(name, run, options) {
 registerComposer(mobile)
 registerFormat(mobile)
 registerMedia(mobile)
+registerHistory(mobile)
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 const back = (page) => button(page, 'Back to workspaces').click()
