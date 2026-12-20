@@ -89,7 +89,7 @@ export type Activity =
   | {
       kind: 'subagent'
       action: 'spawn' | 'followup' | 'update'
-      state: 'requested' | 'started' | 'completed' | 'failed' | 'stopped'
+      state: 'requested' | 'started' | 'waiting' | 'completed' | 'failed' | 'stopped'
       name?: string
     }
 export type Message = {
