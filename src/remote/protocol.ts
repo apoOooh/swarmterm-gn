@@ -51,6 +51,8 @@ export type Request = {
   paneId?: string
   generation?: string
   action?: string
+  /** pane.close must agree with the workspace consequence shown on the phone. */
+  lastPane?: boolean
   text?: string
   agent?: string
   /** Opaque launch handle, or WORKSPACE_ACCOUNT on splits. Omission is legacy. */
@@ -78,7 +80,14 @@ export type Pane = {
   question?: string
   media?: MediaRef[]
 }
-export type Workspace = { id: string; name: string; saved: boolean; panes: Pane[] }
+export type Workspace = {
+  id: string
+  name: string
+  saved: boolean
+  panes: Pane[]
+  /** Opaque handle for this saved snapshot. Older inventories omit it. */
+  generation?: string
+}
 export type Message = { role: 'assistant' | 'user' | 'tool'; text: string; at?: string; key: string }
 export type Page = { messages: Message[]; older?: string; truncated: boolean; found: boolean }
 export type Recent = { id: string; name: string; agent: string; updatedAtMs: number }

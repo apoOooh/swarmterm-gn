@@ -169,7 +169,9 @@ export function registerConfirmations(mobile) {
     await close.tap()
     await button(dialog, 'Close pane').evaluate((el) => { el.click(); el.click() })
     const { id, ...request } = await sent.promise
-    assert.deepEqual(request, { op: 'pane.close', workspaceId: 'w', paneId: 'p', generation: 'g1', action: 'new-task' })
+    assert.deepEqual(request, {
+      op: 'pane.close', workspaceId: 'w', paneId: 'p', generation: 'g1', action: 'new-task', lastPane: false,
+    })
     for (const name of ['Interrupt agent', 'Close pane', 'Back to workspaces', 'Send'])
       assert.ok(await button(page, name).isDisabled())
     await f.push({ id, note: 'Closed once' })
@@ -190,6 +192,10 @@ export function registerConfirmations(mobile) {
     await dialog.getByText(/last pane.*closes the workspace/).waitFor()
     await button(dialog, 'Cancel').tap()
     assert.equal(writes(f).length, 0)
+    await button(page, 'Close pane').tap()
+    await button(dialog, 'Close pane').tap()
+    await page.getByRole('searchbox').waitFor()
+    assert.equal(writes(f)[0].lastPane, true)
   })
 
   mobile('workspace close confirmation includes filtered panes and expires on changes to them', async (f) => {
@@ -212,6 +218,26 @@ export function registerConfirmations(mobile) {
     }
     assert.equal(writes(f).length, 0)
   })
+
+  mobile('workspace restore confirmation pins the exact saved snapshot', async (f) => {
+    const { page } = f
+    await page.getByLabel(/^Workspace actions for /).tap()
+    const restore = button(page, 'Restore workspace')
+    const dialog = confirmation(page, 'Restore workspace?')
+    await restore.tap()
+    await dialog.waitFor()
+    f.snapshot.workspaces[0].generation = 'replacement'
+    await f.push({ ...f.snapshot, note: 'Inventory changed' })
+    await page.getByText('Inventory changed').waitFor()
+    assert.equal(await dialog.count(), 0)
+    assert.equal(writes(f).length, 0)
+    f.respond = () => ({ note: 'Restored snapshot' })
+    await restore.tap()
+    await button(dialog, 'Restore workspace').tap()
+    await page.getByText('Restored snapshot').waitFor()
+    assert.deepEqual(writes(f).map((q) => [q.op, q.workspaceId, q.generation]),
+      [['workspace.restore', 'w', 'replacement']])
+  }, { snapshot: inventory('saved', true) })
 
   mobile('saved session confirmation opens only the selected conversation after approval', async (f) => {
     const { page } = f

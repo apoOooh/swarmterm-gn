@@ -19,6 +19,7 @@ function matches(workspace: Workspace, command?: Command) {
   return (rows: Workspace[]) => {
     const next = rows.find((w) => w.id === workspace.id)
     if (!next || next.saved !== workspace.saved || next.name !== workspace.name) return false
+    if (next.generation !== workspace.generation) return false
     if (!paneId) return scope(next) === generation
     if (command?.op === 'pane.close' && (next.panes.length === 1) !== (workspace.panes.length === 1)) return false
     const p = next.panes.find((candidate) => candidate.id === paneId)
@@ -60,6 +61,7 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
       confirmation.ask({
         ...request, title: 'Restore workspace?', target: workspace.name, action: 'Restore workspace',
         opensSession: true, detail: 'Reopen ' + panes + ' on your PC, including saved sessions.',
+        accept: () => perform({ ...command, generation: workspace.generation }),
       })
       return
     }
@@ -77,6 +79,7 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
       case 'pane.close':
         confirmation.ask({
           ...request, target, title: 'Close pane?', action: 'Close pane',
+          accept: () => perform({ ...command, lastPane: count === 1 }),
           detail: count === 1
             ? 'Closing the last pane stops its processes and closes the workspace. Unsaved work may be lost.'
             : 'Stop the processes in this pane. Unsaved work may be lost.',
