@@ -7,11 +7,13 @@ type Read = { before: string; visited: string[] }
 export type History = {
   sections: Section[]
   pending?: Read
+  sparse?: string
   stale?: boolean
   error?: string
 }
 type Action =
   | { type: 'reset' }
+  | { type: 'suspend' }
   | { type: 'watch'; page?: Page }
   | { type: 'earlier'; before: string }
   | { type: 'reply'; read: Read; response: Response }
@@ -23,6 +25,8 @@ function unique(messages: Message[]) {
 }
 
 function join(left: Section, right: Section): Section | undefined {
+  // An exhausted all-filtered gap contains no replacement transcript.
+  if (!right.messages.length && !right.older) return { ...left, truncated: left.truncated || right.truncated }
   const keys = new Set(right.messages.map((m) => m.key))
   if (!left.messages.some((m) => keys.has(m.key))) return
   // Normally the left edge (and any pending read there) stays put. A gap
@@ -30,7 +34,7 @@ function join(left: Section, right: Section): Section | undefined {
   const start = right.messages.findIndex((m) => m.key === left.messages[0].key)
   const prefix = start > 0 ? right.messages.slice(0, start) : []
   const messages = unique([...prefix, ...left.messages, ...right.messages])
-  return { ...(start > 0 ? right : left), messages }
+  return { ...(start > 0 ? right : left), messages, truncated: left.truncated || right.truncated }
 }
 
 // A sparse scan can produce zero visible rows and a new cursor. Bound
@@ -50,13 +54,35 @@ function advance(state: History, visited: string[] = [], cursor?: string): Histo
 
 function watch(state: History, page?: Page): History {
   const tail = state.sections.at(-1)
-  if (!tail || (!tail.messages.length && (!state.pending || tail.older === page?.older))) {
-    if (!page) return initialHistory
-    return { ...state, sections: [{ ...page, messages: unique(page.messages) }] }
+  const sparse = page?.found && !page.messages.length ? page.older : undefined
+  if (!tail || (!tail.messages.length && !tail.older)) {
+    // A new session can appear in inventory before its first file write.
+    // Keep the new view empty through the same grace period as later reads.
+    if (!page?.found) return { ...initialHistory, stale: true }
+    return { ...state, stale: false, sparse, sections: [{ ...page, messages: unique(page.messages) }] }
   }
-  if (!page?.found || !page.messages.length) return { ...state, stale: true }
+  if (!page?.found) return { ...state, stale: true }
+  // An empty tail may consist entirely of filtered records. Only a new
+  // cursor can lead to unseen messages. Don't restart a completed or
+  // bounded scan on an unchanged watch, including after reconnecting.
+  if (!page.messages.length && (!sparse || state.sparse === sparse || state.sections.some((s) => s.older === sparse))) {
+    // Keep the same section references on a no-op. A redundant follow()
+    // can swallow a gesture before WebKit delivers its scroll event.
+    const fresh = state.stale ? { ...state, stale: false } : state
+    if (!page.truncated || tail.truncated) return advance(fresh)
+    return advance({ ...fresh, sections: [...state.sections.slice(0, -1), { ...tail, truncated: true }] })
+  }
   const sections = state.sections.slice()
-  const joined = join(tail, page)
+  if (!tail.messages.length) {
+    // Supersede an unfilled gap with the latest cursor. Its pending read
+    // still owns the single slot until the reply arrives.
+    page = { ...page, truncated: tail.truncated || page.truncated }
+    if (sections.length > 1) sections.pop()
+    else if (!state.pending || tail.older === page.older) {
+      return { ...state, stale: false, sparse, sections: [{ ...page, messages: unique(page.messages) }] }
+    }
+  }
+  const joined = join(sections[sections.length - 1], page)
   if (joined) {
     sections[sections.length - 1] = joined
   } else if (page.older) {
@@ -65,7 +91,7 @@ function watch(state: History, page?: Page): History {
     // An authoritative replacement with no continuation (e.g. a rewritten file).
     return { sections: [{ ...page, messages: unique(page.messages) }] }
   }
-  return advance({ ...state, sections, stale: false })
+  return advance({ ...state, sections, sparse, stale: false })
 }
 
 function prepend(state: History, read: Read, response: Response): History {
@@ -84,7 +110,7 @@ function prepend(state: History, read: Read, response: Response): History {
   const current = sections[index]
   const known = new Set(current.messages.map((m) => m.key))
   const added = unique(page.messages).filter((m) => !known.has(m.key))
-  sections[index] = { ...page, messages: [...added, ...current.messages] }
+  sections[index] = { ...page, truncated: current.truncated || page.truncated, messages: [...added, ...current.messages] }
   const gap = index
   while (index) {
     const joined = join(sections[index - 1], sections[index])
@@ -104,6 +130,14 @@ function prepend(state: History, read: Read, response: Response): History {
 export function history(state: History, action: Action): History {
   switch (action.type) {
     case 'reset': return initialHistory
+    case 'suspend':
+      // Discard the request identity. A fresh, verified watch can resume
+      // filling an interrupted gap, never a command or a user's old read.
+      return {
+        sections: state.sections.map((s, i) =>
+          i && s.older === state.pending?.before ? { ...s, fill: true } : s),
+        sparse: state.sparse,
+      }
     case 'watch': return watch(state, action.page)
     case 'earlier':
       if (state.pending || !state.sections.some((s) => s.older === action.before)) return state

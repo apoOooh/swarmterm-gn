@@ -37,7 +37,7 @@ export function RecentSessions({ client, workspace, close }: {
   function list() {
     lock(true)
     select(undefined)
-    history.dispatch({ type: 'reset' })
+    history.clear()
     setItems([])
     warn('')
     timer.current = window.setTimeout(scan, Math.max(0, Math.ceil(nextScan - performance.now())))
@@ -63,13 +63,14 @@ export function RecentSessions({ client, workspace, close }: {
     }
   }, [])
 
+  function expired() {
+    if (Date.now() < expires.current) return false
+    warn(stale)
+    return true
+  }
   async function open(item: Recent, resume = false) {
-    if (busy) return
-    if (resume && !confirm('Resume “' + item.name + '” on your PC?')) return
-    if (Date.now() >= expires.current) {
-      warn(stale)
-      return
-    }
+    if (busy || expired()) return
+    if (resume && (!confirm('Resume “' + item.name + '” on your PC?') || expired())) return
     lock(true)
     const r = await client.request(
       recentRequest(resume ? 'session.resume' : 'thread.get', workspaceId, item.id),
@@ -97,7 +98,7 @@ export function RecentSessions({ client, workspace, close }: {
             if (!selected || error) close()
             else {
               select(undefined)
-              history.dispatch({ type: 'reset' })
+              history.clear()
             }
           }}
         >

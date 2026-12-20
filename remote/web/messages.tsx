@@ -30,12 +30,12 @@ export const Messages = memo(function Messages({ sections, agent, pending, earli
 const Row = memo(function Row({ m, agent }: { m: Message; agent: string }) {
   return (
     m.role === 'tool' ? (
-      <details data-message="">
+      <details data-message={m.key}>
         <summary>Tool activity</summary>
         <pre>{m.text}</pre>
       </details>
     ) : (
-      <div className={m.role} data-message="">
+      <div className={m.role} data-message={m.key}>
         <small>
           {m.role === 'user' ? 'You' : <><AgentIcon agent={agent} />{agentName(agent)}</>}
         </small>
