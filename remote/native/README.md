@@ -72,7 +72,10 @@ Codex `/persistent` or Claude Code `/cost`. It cancels and then confirms
 `/goal clear` for both providers.
 The fixture expects only this fixed sequence. It checks the bracketed
 paste including autocomplete spacing, redraws the expected text and
-accepts one Enter per command. No command has an effect outside the test.
+accepts one Enter per command. Codex uses the 0.179 framed prompt with
+a dim placeholder, changing shortcut hint and highlighted completions.
+Claude uses a multiline Detailed status. The fixture checks delivery
+only. It never runs a command or chooses a model.
 
 For each agent the fixture accepts one idle prompt and emits an OSC title
 spinner recognized by the real state detector. The phone opens **Interrupt

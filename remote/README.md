@@ -167,8 +167,10 @@ uses a provider-specific list. It does not query CLI help or discover
 custom commands. Selection edits the draft. Only an explicit Send can
 request execution. The PC checks the command and empty prompt, sends a
 bracketed paste and verifies the visible text before writing Enter.
-Commands without arguments carry a trailing space to dismiss completion.
-Check Live output for the CLI response. Slash commands never queue.
+Commands without arguments carry a trailing space to dismiss completion
+except for Codex `/goal`, where a space can highlight `clear`. Codex
+`/goal` and `/persistent` can open a model picker. Check Live output and
+complete any required selection on the PC. Slash commands never queue.
 
 Ordinary Send and steering are immediate. For blocked panes the desktop recognizes
 specific empty chat and free-text fields. It checks the form after any

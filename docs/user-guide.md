@@ -1032,10 +1032,11 @@ is missing. Open **Live output** to see how the installed CLI responds.
 - Both agents offer `/goal` and `/goal clear`. To set an objective, try
   `/goal Review the latest changes`. Confirm before clearing it.
 - In Codex, search for `/persistence` and select `/persistent`. Check the
-  confirmation before sending it or `/goal` alone. Some versions treat
-  both as a persistent mode switch and may process a goal with text as
-  an ordinary message. You can also choose `/goal pause`, `/goal resume`,
-  `/compact` or `/diff`.
+  confirmation before sending it or `/goal` alone. Either command can
+  open a model picker for persistent mode. Check **Live output** and
+  finish the selection on the PC if needed. Some versions process a goal
+  with text as an ordinary message. You can also choose `/goal pause`,
+  `/goal resume`, `/compact` or `/diff`.
 - For Claude Code, try `/cost` or `/context`. Available features depend
   on the installed CLI and account.
 
