@@ -910,6 +910,17 @@ start it again after every change; remove the key at the end:
   1,500 rows using scrolling and the button. Check sparse pages, an omitted
   oversized line, a live append, a blank read and position on reconnect.
   Check Unicode, tool groups, subagent names and errors on iOS and Android.
+- Open live and saved chats on narrow and wide screens. Check only the
+  chevron remains in the header. Reveal Back, Live output or Resume,
+  collapse again and verify the reading position and draft survive.
+- In an isolated project, use `@` for a file with spaces and a directory.
+  Check the inserted paths, local ignore rules and exclusion of junctions.
+- On a phone, choose files, paste a screenshot in the editor and try
+  **Paste screenshot** with clipboard permission granted and denied.
+  Check removal and the four-file and 8 MiB limits. Send without text,
+  then with text. Verify exact bytes in temporary storage and one delivery.
+  Disconnect mid-upload, change tasks and type locally during separate
+  attempts. Check no automatic resend and verify cleanup on normal exit.
 - In an isolated offline session, type / and compare the two providers.
   Check that picking a command only edits the draft. Send a goal and
   verify the exact text and one Enter. Cancel and confirm clearing it.

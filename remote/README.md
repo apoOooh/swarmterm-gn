@@ -51,6 +51,10 @@ lifecycle updates. Live running counts are available for Claude Code.
 Activity rows omit raw arguments, private IDs and tool output. Ordinary
 chat and terminal text can still contain sensitive information.
 
+Live and saved chats open with one chevron above the thread. Expand it
+for navigation and session actions. Update the desktop and reload the web
+app for project search and file transfer. Older PCs omit the `files` flag.
+
 The phone opens a created pane only after the desktop returns its workspace
 and pane IDs and the matching live pane appears. Older peers can omit launch
 choices, creation IDs or media lists. Check Workspaces before retrying.
@@ -153,12 +157,42 @@ an uncertain send.
 | `thread.get`, `pane.read` | Page through a transcript using `before`, or read up to 60,000 characters of live screen text. |
 | `account.refresh` | Request a rate-limited read of local Codex usage. The watch carries updated percentages, sample times and resets on launch choices. |
 | `account.switch`, `account.cancel` | Include the live pane target, action, agent, opaque account handle and current `accountRevision`. Switches use the PC scheduler and may wait for a safe restart. |
+| `file.search` | Search by `text` on a live pane and receive relative `path` and `directory` pairs. |
+| `attachment.upload` | Send `name`, `size`, `offset` and base64 `data`. Echo the returned `handle` after the first chunk. Supply completed handles in `prompt.send.attachments`. |
 | `media.read` | Read one chunk using `workspaceId`, `paneId`, `generation`, `mediaId` and byte `offset`. Start at zero without a `version`. Include the returned `version` on each continuation. |
 | `workspace.create`, `workspace.rename`, `workspace.close`, `workspace.restore` | Create in an open workspace's folder, rename, close or restore a saved layout. Remote creation stops at 32 open workspaces. |
 | `pane.create`, `session.create`, `pane.close` | Both create operations split a live workspace, up to 32 panes. Closing uses desktop guards. |
 | `slash.send` | Send a supported single-line CLI command with the live pane target, agent and advertised `slash` value. Include `confirmed` for sensitive commands. |
 | `prompt.send`, `agent.answer`, `agent.interrupt` | Send up to 16,000 characters, confirm a highlighted answer or interrupt work. Echo the current action for working and blocked input. Paste and Enter each validate the target and task. |
 | Scoped `session.list`, `thread.get`, `session.resume` | Scan on request, preview or resume using `workspaceId` and the returned opaque `recentId`. A saved conversation uses its saved pane ID instead. Resume starts a background workspace. |
+
+### Project references and phone files
+
+Typing `@` sends a query of up to 128 characters to the paired PC. The
+desktop searches relative paths below the live pane's configured folder.
+It reads local `.gitignore` rules within a 128 KiB budget and skips linked,
+dot-prefixed, sensitive-looking and common generated entries. The scan
+stops at 40 matches, 12,000 entries or about two seconds. It descends
+up to 12 directory levels. Choosing a suggestion inserts an editable
+reference, quoting paths with spaces. The CLI interprets this text.
+
+The paperclip offers file selection and clipboard images for ordinary
+idle and working messages. A draft can hold up to four files, each
+nonempty and at most 8 MiB. Allowed extensions are PNG, JPG, JPEG, WebP,
+PDF, TXT, MD, CSV, JSON and LOG. The tab uploads on Send, including
+when there is no message text. Files cannot join a waiting reply or
+slash command. Changing input or losing the connection during upload
+can require a fresh send. There is no automatic retry.
+
+The desktop stages sequential 64 KiB chunks in memory with up to eight
+pending uploads. The last chunk may be shorter. Handles expire five
+minutes after the first chunk or on peer reset. They are scoped to the
+workspace, pane, generation, task or idle interval and local input revision.
+The PC consumes handles before saving and appends quoted paths to the
+prompt. Each copy uses a separate random folder under `%TEMP%` and a
+generated basename. Storage is refused when the temporary folder lies
+inside the pane project or 32 files are already held. Cleanup is attempted
+after one hour or on desktop exit. The CLI or its provider may retain data.
 
 ### Input and confirmation
 

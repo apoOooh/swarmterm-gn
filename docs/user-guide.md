@@ -1024,6 +1024,39 @@ workspace. The PC may also ask for local confirmation. Refresh the phone app
 after a desktop upgrade if close or restore fails. Update the PC for the
 new history, input and confirmation checks.
 
+### Reference a project file or attach a phone file
+
+Update the desktop and reload Remote on your phone. Open an **Idle** or
+**Working** Claude Code or Codex pane and use the message field. The
+paperclip (**Attachments and references**) opens the file menu.
+
+- **Reference project file** inserts `@`. You can also type `@` followed
+  by part of a name. The PC receives your search as you type. Tap a file
+  or folder to insert its relative path. For example, a file with spaces
+  appears as `@"Evidence/Field notes.txt"`. Suggestions come from a limited
+  search of the pane's project. Hidden, ignored or sensitive-looking names
+  and large build folders may be absent. The CLI interprets the reference.
+- **Choose files** adds files from your phone. Select up to four nonempty
+  files of at most 8 MiB each. Supported extensions are PNG, JPG, JPEG,
+  WebP, PDF, TXT, MD, CSV, JSON and LOG.
+- **Paste screenshot** asks your browser for clipboard images. Allow access
+  if prompted. You can also paste into the message field. If your mobile
+  browser cannot paste the image, save it and use **Choose files**.
+
+Review the attachments and tap any you want to remove. **Send** works
+with or without message text. Files are unavailable for slash commands
+and while the pane needs input. Sending uploads copies, including
+any embedded metadata, and adds quoted temporary PC paths to the prompt.
+The agent may read these files or send their contents to its provider.
+The PC attempts cleanup after one hour or when Swarmterm exits. Keep the
+originals on your phone.
+
+The tab keeps unsent attachments with the draft. Reloading loses them.
+An interrupted upload never resumes automatically. After reconnecting,
+check Live output before sending again, especially if delivery is uncertain.
+Recheck the pane and files first. A changed conversation may require you
+to select the files again.
+
 ### Use CLI commands from your phone
 
 In an **Idle** Claude Code or Codex pane, type `/` at the start of the

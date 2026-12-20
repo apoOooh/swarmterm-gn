@@ -5,6 +5,13 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
 ## 2026-12-20
 
+- **Keep chat controls behind one chevron on entry.** Opening a chat
+  leaves the conversation and composer visible. The top arrow reveals
+  navigation and pane actions.
+- **Reference project files and attach phone files in Remote.** Offer
+  `@` suggestions for files and folders in the pane's project. Let users
+  stage files and pasted screenshots locally until they send the message.
+
 - **Offer provider-specific slash commands in Remote.** Type `/` to see
   commands for the current agent. Choosing one fills the draft. Sending
   it requires a separate tap.

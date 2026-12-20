@@ -489,6 +489,22 @@ uses the desktop process environment. If the transcript is missing, the
 phone cannot restart the agent on the other account or force a switch.
 Chat renders Markdown without executing embedded HTML or loading remote images.
 
+Project search and attachment storage require a current Claude Code or
+Codex pane. The main WebView supplies a terminal and spawn identity. Rust
+checks the configured directory against that PTY. The search walks below
+it, skips reparse points, applies local ignore rules and omits selected
+sensitive names and private media folders. It returns relative names and
+directory flags. Filenames can still disclose information. These filters
+do not constrain what the agent itself may read.
+
+The PC binds staged uploads to the peer, pane generation, task or idle
+interval and desktop input revision. It consumes complete handles once
+and discards staged data on disconnect. Delivery rechecks the pane and
+input before writing. A failed operation can leave temporary copies.
+The PC generates paths outside the pane project and excludes these copies
+from Remote media. Extension and size checks cannot establish file safety.
+Treat attachments and their contents as untrusted input to the agent.
+
 Media requests identify a gallery entry by opaque handle. The desktop checks
 the live terminal, pane generation and access before and after each chunk
 read. The native reader checks the local gallery grant, file signature, size
