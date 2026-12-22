@@ -15,6 +15,8 @@ export interface SubagentEntry {
   generation: number
   count: number
   lastEdgeAt: number
+  /** A verified subscription StopFailure ended this generation's work. */
+  interrupted?: true
 }
 
 export interface SubagentEdge {
@@ -25,10 +27,13 @@ export interface SubagentEdge {
 export function applySubagentEdge(prev: SubagentEntry | undefined, e: SubagentEdge, now: number): SubagentEntry {
   const base = prev !== undefined && prev.generation === e.generation ? prev.count : 0
   const count = e.edge === 'start' ? base + 1 : Math.max(0, base - 1)
-  return { generation: e.generation, count, lastEdgeAt: now }
+  // Keep the raw balance for late Stop events. Once another Start arrives
+  // count conservatively again, so a late Stop cannot hide new work.
+  const interrupted = e.edge === 'stop' && prev?.generation === e.generation && prev.interrupted
+  return { generation: e.generation, count, lastEdgeAt: now, ...(interrupted ? { interrupted } : {}) }
 }
 
 export function runningSubagents(e: SubagentEntry | undefined, generation: number | undefined, now: number): number {
-  if (e === undefined || e.generation !== generation) return 0
+  if (e === undefined || e.generation !== generation || e.interrupted) return 0
   return now - e.lastEdgeAt >= SUBAGENT_STALE_MS ? 0 : e.count
 }

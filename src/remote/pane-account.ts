@@ -1,9 +1,13 @@
-import { cancelAccountSwitch, requestAccountSwitch } from '@/components/TerminalPane/account-switch-runtime'
+import { cancelAccountSwitch, confirmRemoteSwitch, requestAccountSwitch } from '@/components/TerminalPane/account-switch-runtime'
 import type { PendingSwitch } from '@/lib/account-switch'
 import { findLeaf, type LeafNode } from '@/lib/layout-tree'
 import {
-  getTerminalAccountId, getTerminalAgentId, getTerminalGeneration, getTerminalSpawnId, getTerminalStatus,
+  getTerminalDraftInfo, getRemoteInput, getTerminalAccountId, getTerminalAgentId, getTerminalGeneration, getTerminalSpawnId, getTerminalStatus,
 } from '@/lib/terminal-registry'
+import { useAgentStateStore } from '@/store/agent-state-store'
+import { useSubagentStore } from '@/store/subagent-store'
+import { useTerminalTypingStore } from '@/store/terminal-typing-store'
+import { TYPING_QUIET_MS } from '@/lib/war-room-nudge'
 import { useAppStore } from '@/store/app-store'
 import { usePendingSwitchStore } from '@/store/pending-switch-store'
 import { isTerminalAgentAlive } from '@/tauri/terminal'
@@ -14,6 +18,19 @@ import { panePool, pickedPool, poolHas, rotatePane } from './pools'
 import { fail, supported, switchReasons, type PaneAccountState, type Request } from './protocol'
 
 export type AccountStamp = { key: string; pending?: PendingSwitch; token: string }
+
+// Only manual picks with one of these two specific holds can be
+// confirmed. Bind consent to this input revision and this set of agents,
+// and check both again after the asynchronous session transfer.
+function forceBinding(tid: string, hold: string, state?: { state: string; sinceMs: number }) {
+  const typing = useTerminalTypingStore.getState()
+  const info = getTerminalDraftInfo(tid)
+  const last = typing.lastKeyAt[tid]
+  if (state?.state !== 'idle' || !info || info.composing || typing.dirty[tid] ||
+      (last !== undefined && Date.now() - last < TYPING_QUIET_MS)) return
+  const agents = useSubagentStore.getState().byId[tid]
+  return JSON.stringify([state.sinceMs, typing.inputRev[tid], agents, hold === 'draft' ? getRemoteInput(tid)?.composer?.text : undefined])
+}
 
 export function paneAccount(
   pane: LeafNode, entry: { accountStamp?: AccountStamp }, state?: { state: string; sinceMs: number },
@@ -33,7 +50,9 @@ export function paneAccount(
   const reason = hold[tid]
   const session = pane.sessionId ?? pane.resumeSessionId
   const generation = getTerminalGeneration(tid)
-  const key = JSON.stringify([current, poolId, generation, state?.state, state?.sinceMs, reason, pane.cwd])
+  const binding = pending?.source === 'user' && !pending.force && !pending.remote?.allowHold &&
+    (reason === 'draft' || reason === 'subagents') ? forceBinding(tid, reason, state) : undefined
+  const key = JSON.stringify([current, poolId, generation, state?.state, state?.sinceMs, reason, pane.cwd, binding])
   if (entry.accountStamp?.key !== key || entry.accountStamp.pending !== pending)
     entry.accountStamp = { key, pending, token: random() }
   if (pending && (pending.leafId !== pane.id || pending.generation !== generation || pending.agentId !== agentId ||
@@ -45,7 +64,7 @@ export function paneAccount(
     // scheduler holds. Never take that shortcut from a phone.
     canSwitch: !!session && generation !== undefined,
     failed: error[tid] ? true : undefined,
-    pending: pending && { target: handle(pending.to),
+    pending: pending && { target: handle(pending.to), canForce: binding ? true : undefined,
       hold: reason && Object.hasOwn(switchReasons, reason) ? reason : undefined },
   }
 }
@@ -100,20 +119,25 @@ export async function changePool(
 }
 
 /** Resolves both profile folders now, so nothing can fail after a pool change. */
-function remoteSwitch(leaf: LeafNode, to: string | undefined, allowed: () => boolean) {
+function approval(leaf: LeafNode, to: string | undefined, allowed: () => boolean) {
   const { terminalId: tid, agentId, accountId } = leaf
   const directory = (profile?: string) => profile === undefined ? null : profileDirectory(agentId ?? '', profile) || undefined
   const from = directory(accountId)
   const target = directory(to)
   if (from === undefined || target === undefined) fail()
   const profiles = { from, to: target }
-  return () => requestAccountSwitch(tid, to, {
+  return {
     profiles,
     // Renaming an account is fine. Removing or replacing its profile is not.
     authorized: () => allowed() && directory(accountId) === from && directory(to) === target &&
       getTerminalAccountId(tid) === accountId && getTerminalAgentId(tid) === agentId &&
       getTerminalStatus(tid).kind === 'running',
-  })
+  }
+}
+
+function remoteSwitch(leaf: LeafNode, to: string | undefined, allowed: () => boolean) {
+  const remote = approval(leaf, to, allowed)
+  return () => requestAccountSwitch(leaf.terminalId, to, remote)
 }
 
 export async function switchAccount(
@@ -121,17 +145,30 @@ export async function switchAccount(
 ) {
   const { agent, account, id } = q
   const { terminalId: tid } = leaf
-  if (!view.canSwitch || agent !== leaf.agentId || !valid(account) || Object.keys(q).some(k => !fields.has(k))) fail()
+  const force = q.op === 'account.force'
+  if (!view.canSwitch || agent !== leaf.agentId || !valid(account) ||
+      Object.keys(q).some(k => !fields.has(k) && !(force && k === 'confirmed'))) fail()
+  if (force && (!view.pending?.canForce || q.confirmed !== true)) fail()
   const target = resolveLaunch(agent, account)
   const source = resolveLaunch(agent, view.current)
   const to = target.profile?.accountId
   const cancel = q.op === 'account.cancel'
-  if (cancel ? view.pending?.target !== account : account === view.current || account === view.pending?.target) fail()
+  if (cancel || force ? view.pending?.target !== account : account === view.current || account === view.pending?.target) fail()
   if (!cancel) await Promise.all([inspectLaunch(cwd, source), inspectLaunch(cwd, target)])
   if (!await isTerminalAgentAlive(tid)) fail()
   guard()
   if (resolveLaunch(agent, account) !== target || resolveLaunch(agent, view.current) !== source) fail()
-  if (cancel) cancelAccountSwitch(tid)
+  if (force) {
+    const pending = usePendingSwitchStore.getState().byId[tid]
+    const hold = view.pending?.hold
+    if (!pending || pending.source !== 'user' || pending.to !== to || (hold !== 'draft' && hold !== 'subagents')) fail()
+    const catalog = launchOptions()
+    const current = () => forceBinding(tid, hold, useAgentStateStore.getState().byId[tid])
+    const binding = current() ?? fail()
+    const remote = approval(leaf, to, () => active() && launchOptions() === catalog &&
+      (!pending.remote || pending.remote.authorized()) && binding === current())
+    if (!confirmRemoteSwitch(pending, { ...remote, allowHold: hold })) fail()
+  } else if (cancel) cancelAccountSwitch(tid)
   else {
     const catalog = launchOptions()
     const move = remoteSwitch(leaf, to, () => active() && launchOptions() === catalog)

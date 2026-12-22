@@ -37,6 +37,7 @@ import { useAgentStateStore } from '@/store/agent-state-store'
 import { useAppStore } from '@/store/app-store'
 import { useNotificationCenterStore } from '@/store/notification-center-store'
 import { useNotificationPrefStore } from '@/store/notification-pref-store'
+import { useSubagentStore } from '@/store/subagent-store'
 import { usePendingSwitchStore } from '@/store/pending-switch-store'
 import { usePoolRotationStore } from '@/store/pool-rotation-store'
 import { useTerminalTitleStore } from '@/store/terminal-title-store'
@@ -289,6 +290,13 @@ function onSwitchOutcome(p: PendingSwitch, outcome: SwitchOutcome): void {
 function onLimit(e: AgentLimitEvent): void {
   const leaf = findLeaf(e.terminalId)
   if (leaf === undefined) return
+  // Rust matched a Claude subscription StopFailure to this pane's own
+  // active process. It can strand SubagentStart counts without matching
+  // stops, including on manual switches and accounts outside any pool.
+  const generation = getTerminalGeneration(e.terminalId)
+  if (leaf.agentId === 'claude-code' && generation !== undefined) {
+    useSubagentStore.getState().noteLimit(e.terminalId, generation, e.atMs)
+  }
   const now = Date.now()
   const account: MemberId = leaf.accountId ?? null
   const usage = useAccountUsageStore.getState().byAccount[accountUsageKey('claude-code', leaf.accountId)]
