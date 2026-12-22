@@ -73,7 +73,7 @@ export function registerCli(mobile) {
     const { page } = f
     await page.setViewportSize({ width: 412, height: 780 })
     const extra = Array.from({ length: 14 }, (_, i) => ({
-      name: 'Test model ' + i, value: 'model-' + i, efforts: ['medium'],
+      name: 'Test model ' + i + ' extended-model-with-a-long-name', value: 'model-extended-variant-' + i, efforts: ['medium'],
     }))
     const models = [...catalog.models, ...extra]
     f.respond = q => q.op === 'command.list' ? { catalog: { ...catalog, models } } : {}
@@ -82,6 +82,7 @@ export function registerCli(mobile) {
     await page.locator('.model-button').tap()
     const choices = page.locator('.model-choices')
     await choices.getByRole('button', { name: /Test model 13/ }).waitFor()
+    assert.ok(await choices.evaluate(el => el.scrollWidth <= el.clientWidth))
     await button(choices, 'high').tap()
     await choices.waitFor({ state: 'detached' })
     assert.deepEqual(sent(f, 'slash.send').map(q => q.text), ['/effort high'])
