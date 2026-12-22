@@ -5,6 +5,23 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
 ## 2026-12-22
 
+- **Remote controls the CLI through slash commands and menus (SWA-125).**
+  User: "I need a way to interact with the CLI like in the terminal to
+  switch all kinds of settings via slash. In general I need a way to
+  switch the model and effort and I need to see which model is currently
+  running." This replaces the fixed command list of 2026-12-20.
+  - The phone may send any valid one-line slash command to a supported,
+    idle agent pane, whether or not it is listed. The list comes from the
+    installed CLI where it can report one. Suggestions are never a filter.
+  - The chat header shows the current model and effort beside the pane
+    name. Unknown shows nothing. Tapping it changes them.
+  - A menu the CLI opened itself accepts a finite set of named keys and
+    one line of printable text. A menu never carries an agent's approval
+    request. Those keep their own confirmed answer.
+  - Commands that leave the conversation, exit, sign out or loosen
+    permissions, and menu choices about permissions, need a separate
+    confirmation. The PC enforces it.
+
 - **Upgrade remote-only PCs with the remote upgrade procedure.** When the user
   reaches a PC only through Swarmterm remote, install through
   `scripts/remote-upgrade/Upgrade-Swarmterm.ps1` ([docs/remote-upgrade.md](remote-upgrade.md)),

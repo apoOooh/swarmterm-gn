@@ -8,6 +8,9 @@ export interface RemoteScreen {
   cursor: number
   cols: number
   plain: (row: number) => string
+  /** The row with every cell in a non-default colour blanked. Typed text
+   * uses the default colour, Claude's argument hints do not. */
+  typed?: (row: number) => string
   choice?: readonly ChoiceQuestion[]
 }
 
@@ -22,18 +25,30 @@ export interface RemoteInput {
   menu?: boolean
 }
 
+/** A menu the CLI itself opened. Never a question or an approval. */
+export interface RemoteMenu {
+  /** Local comparison only: the rows a choice would be based on. */
+  view: string
+  /** The highlighted entry decides something or concerns permissions. */
+  confirm: boolean
+}
+
 const CODEX_ANSWER = 'Type your answer (optional)'
 const CODEX_SUBMIT = /^enter to submit answer \| esc to interrupt$/i
-const SHORTCUTS = /^(?:\S+ for agents · )?\? for shortcuts(?:\s+(?:· )?\d{1,3}% context left)?$/i
+const SHORTCUTS = /^(?:\S+ (?:for|\d+) agents? · )?\? for shortcuts(?:\s+(?:· )?\d{1,3}% context left)?$/i
 // Codex's context counter, alone or in Swarmterm's status line presets.
-const CONTEXT = /^(?:gpt-[\w.-]+(?: \w+)?(?: fast)?\s+·\s+)?(?:\d{1,3}% context left|context \d{1,3}% left)(?:\s+·\s+[^?]+)?$/i
-const MODEL_PATH = /^gpt-[\w.-]+(?: \w+)?(?: fast)?\s+·\s+(?:[a-z]:\\|~[\\/])[^?]*$/i
+const CONTEXT = /^(?:gpt-[\w.-]+(?: \w+){0,2}(?: fast)?\s+·\s+)?(?:\d{1,3}% context left|context \d{1,3}% left)(?:\s+·\s+[^?]+)?$/i
+const MODEL_PATH = /^gpt-[\w.-]+(?: \w+){0,2}(?: fast)?\s+·\s+(?:[a-z]:\\|~[\\/])[^?]*$/i
 const RULE = /^─{3,}$/
 const CODEX_WARNING = /(?:^|\s+)⚠\s+\d+ warnings? · f2 to view$/i
-const CODEX_STATUS = /^(?:gpt-[\w.-]+(?: \w+)?(?: fast)?|context \d{1,3}% left|\d{1,3}% context left|(?:5h|weekly) \d{1,3}%|\d+(?:\.\d+)?[km]? (?:used|in|out|window))$/i
+const CODEX_MODEL = /^(gpt-[\w.-]+(?: (?:terra|sol|luna|astra|codex|mini|nano|pro))?)(?: (none|minimal|low|medium|high|xhigh|max|ultra|persistent|default))?(?: fast)?$/i
+const CODEX_STATUS = /^(?:gpt-[\w.-]+(?: \w+){0,2}(?: fast)?|context \d{1,3}% left|\d{1,3}% context left|(?:5h|weekly) \d{1,3}%(?: left)?|\d+(?:\.\d+)?[km]? (?:used|in|out|window))$/i
 // Swarmterm packs whole segments on successive lines. Detailed adds a
 // braille blank, token bars and their legends below the main status.
-const CLAUDE_STATUS = /^(?:(?:opus|sonnet|haiku|claude|ctx|cache|agents|mcp|5h|7d|⎇|■)\s|(?:in|out|tools) [█░]|\u2800$)/i
+const CLAUDE_STATUS = /^(?:(?:opus|sonnet|haiku|fable|claude|ctx|cache|agents|mcp|5h|7d|⎇|■)\s|(?:in|out|tools) [█░]|\u2800$)/i
+// A status line names the model first or after a separator, followed by the
+// effort. Read only below a composer, never from prose.
+const CLAUDE_MODEL = /(?:^|[|·]\s)((?:Opus|Sonnet|Haiku|Fable) \d+(?:\.\d+)?)(?: \([^)]*\))?(?: (low|medium|high|xhigh|max))?(?=\s|$)/
 const MENU = /enter to |enter(?:\/esc)? (?:select|confirm)|esc back|esc to (?:cancel|close)|allow command|trust the contents|tab to amend|permission|to navigate/i
 const APPROVAL = /(?:allowcommand\?|doyouwanttoproceed\?|doyoutrustthecontentsofthisdirectory\?|\[y\/n\])$/
 const NUMBERED = /^\d+\.\s+\S/
@@ -59,7 +74,7 @@ function highlightedMenu(rows: readonly string[], marker: number, verifiedPaste:
 function liveMenu(rows: readonly string[], marker?: number) {
   const below = rows.slice((marker ?? -1) + 1).map(row => row.trim()).filter(Boolean)
   const footer = below.slice(-5).join('').toLowerCase().replace(/\s/g, '')
-  if (/enter(?:to|\/esc)?(?:confirm|select|submitanswer|submitall|setasdefault)|esc(?:tocancel|back)|tabtoamend|ctrl\+etoexplain/.test(footer))
+  if (/enter(?:to|\/esc)?(?:confirm|select|submitanswer|submitall|setasdefault|save)|esc(?:to(?:cancel|close|goback|exit|dismiss)|back)|tabtoamend|ctrl\+etoexplain/.test(footer))
     return true
   return APPROVAL.test(footer) || (marker !== undefined && highlightedMenu(rows, marker, false))
 }
@@ -114,7 +129,7 @@ function codexFooter(rows: string[], pasted?: string) {
 function conflictingCompletion(rows: string[], top: number, pasted: string) {
   for (let i = top - 1; i >= 0 && rows[i].trim(); i--) {
     const selected = rows[i].trim().match(/^[›»]\s+(\S+)/)?.[1]
-    if (selected) return selected !== pasted && '/goal ' + selected !== pasted
+    if (selected) return selected !== pasted && pasted.split(' ')[0] + ' ' + selected !== pasted
   }
   return false
 }
@@ -152,12 +167,22 @@ function codexField(screen: RemoteScreen, pasted?: string) {
 // Claude hides the shortcut and agent hints during editing. Pin the mode
 // itself across readback so Enter cannot follow a permission mode change.
 function claudeFooter(footer: string[]) {
-  const hint = footer.pop()?.replace(/ · ← for agents$/, '')
+  const hint = footer.pop()?.replace(/ · ← (?:for|\d+) agents?$/, '')
   if (footer.some(row => MENU.test(row))) return
   if (footer.length > 1 && !footer.every(row => CLAUDE_STATUS.test(row))) return
   if (hint === '? for shortcuts') return '❯'
-  if (hint === '⏸ manual mode on' || hint === '⏸ manual mode on · ? for shortcuts') return '❯ manual'
-  if (hint === '⏵⏵ auto mode on (shift+tab to cycle)') return '❯ auto'
+  const mode = /^(?:⏸|⏵⏵) ([a-z]+(?: [a-z]+)?)(?: mode)? on(?: \(shift\+tab to cycle\))?(?: · \? for shortcuts)?$/.exec(hint ?? '')
+  if (mode) return '❯ ' + mode[1].replace(/ mode$/, '')
+}
+
+// Any command can carry a coloured argument hint, also wrapped over several
+// rows. Text in the default colour behind the command was typed: no match.
+function hintedCommand({ rows, plain, typed }: RemoteScreen, start: number, end: number, pasted: string) {
+  const offset = rows[start].length - rows[start].trimStart().length + 2
+  if (!typed || !plain(start).slice(offset).startsWith(pasted + ' ')) return false
+  if (typed(start).slice(offset + pasted.length).trim()) return false
+  for (let i = start + 1; i <= end; i++) if (typed(i).trim()) return false
+  return true
 }
 
 function claudeField(screen: RemoteScreen, pasted?: string) {
@@ -174,7 +199,8 @@ function claudeField(screen: RemoteScreen, pasted?: string) {
   // complete literal row including the hint, never a prefix match.
   const usage = pasted === '/goal' ? '  [<condition> | clear]' : pasted === '/context' ? '  [all]' : undefined
   if (!matchesPrompt(screen, top + 1, bottom - 1, pasted) &&
-      !(usage && bottom === top + 2 && matchesPrompt(screen, top + 1, bottom - 1, pasted + usage))) return
+      !(usage && bottom === top + 2 && matchesPrompt(screen, top + 1, bottom - 1, pasted + usage)) &&
+      !(pasted?.startsWith('/') && hintedCommand(screen, top + 1, bottom - 1, pasted))) return
   return { input: 'message' as const, context }
 }
 
@@ -196,5 +222,68 @@ export function remoteInput(agent: string, screen: RemoteScreen, pasted?: string
   return {
     input: 'wait', steps: 0, cols, context: markers.join(','),
     menu: !!choice?.length || liveMenu(rows, markers.at(-1)),
+  }
+}
+
+// Requests that only an agent's turn or a startup check can raise. Their
+// wording vetoes menu keys wherever it is visible in the live menu.
+const REQUEST = /doyouwantto|wouldyouliketo(?:proceed|run|make|grant|allow)|claudewantsto|readytocode|doyoutrust|trustthisfolder|trustthecontents|allowcommand|waitingforpermission|allowthisconnection|tabtoamend|ctrl\+etoexplain|runadynamicworkflow|\[y\/n\]|tellcodexwhattodo|andtellclaude|newmcpserver|mcpserversfound|bypasspermissionsmode|yes,proceed|don[’']taskagain|confirmoresctocancel|entertosubmita(?:nswer|ll)|submit\|esc|allowthe\S{0,60}?(?:server|tool|app(?!ro))|torun(?:the)?tool|allowfor|alwaysallow/
+const SENSITIVE = /permission|full access|bypass|sandbox|approv|trust|auto mode/i
+
+/** Recognise an open CLI menu. The caller also has to prove from the pane's
+ * state that the menu cannot belong to a running turn. */
+export function remoteMenu(agent: string, screen: Pick<RemoteScreen, 'rows' | 'choice'>): RemoteMenu | undefined {
+  const { choice } = screen
+  if ((agent !== 'claude-code' && agent !== 'codex') || choice?.length) return
+  const all = screen.rows
+  const selected = all.map(row => /^\s*[›»❯>]/.test(row)).lastIndexOf(true)
+  const above = (test: (row: string) => boolean, from: number) => {
+    for (let i = from; i >= 0; i--) if (test(all[i].trim())) return i
+    return -1
+  }
+  const end = selected < 0 ? all.length - 1 : selected
+  // Claude draws its menus below a border of its own, or a plain rule.
+  // Codex draws them right below the transcript, which may quote anything:
+  // take the paragraph with the highlight and the title paragraph above it.
+  let start = above(row => /^▔{3}/.test(row), end) + 1
+  let request = start
+  if (agent === 'codex') {
+    const list = above(row => !row, end) + 1
+    const first = above(row => /^[›»❯>]?\s*1\.\s/.test(row), end)
+    start = list
+    // A row before item 1 is the title already.
+    if (first <= list) {
+      while (start > 0 && !all[start - 1].trim()) start--
+      while (start > 0 && all[start - 1].trim()) start--
+    }
+    request = start
+  } else if (!start) {
+    const rule = above(row => RULE.test(row), end)
+    start = rule + 1
+    // A form can have a rule inside. Its request may be in the part above.
+    request = above(row => RULE.test(row), rule - 1) + 1
+  }
+  const rows = all.slice(start)
+  if (!liveMenu(rows, selected < 0 ? undefined : selected - start)) return
+  if (REQUEST.test(all.slice(request).join('').toLowerCase().replace(/\s/g, ''))) return
+  // The title states what the choices are about.
+  const heading = rows.filter(row => row.trim()).slice(0, 2)
+  const label = selected < 0 ? '' : all[selected].trim().slice(1).trim()
+  return {
+    view: JSON.stringify(rows.map(row => row.trimEnd())),
+    confirm: DECISION.test(label) || SENSITIVE.test([...heading, label].join('\n')),
+  }
+}
+
+/** Model and effort as the CLI's own status line shows them right now. */
+export function screenModel(agent: string, rows: readonly string[]): { name: string; effort?: string } | undefined {
+  const rules = rows.flatMap((row, i) => RULE.test(row.trim()) ? [i] : [])
+  const [top, rule] = rules.slice(-2)
+  // Without a composer the text below a rule belongs to something else.
+  if (rule === undefined || !/^\s*[❯›]/.test(rows[top + 1])) return
+  for (const row of rows.slice(rule + 1)) {
+    const match = agent === 'codex' ? CODEX_MODEL.exec(row.trim().split(/\s+·\s+/)[0])
+      : agent === 'claude-code' ? CLAUDE_MODEL.exec(row.trim()) : undefined
+    if (match) return { name: match[1], effort: match[2]?.toLowerCase().replace('default', '') || undefined }
   }
 }

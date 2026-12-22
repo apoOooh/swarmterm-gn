@@ -1,4 +1,5 @@
 //! Only the main window may load this installation's remote credentials.
+pub(crate) mod model;
 pub(crate) mod pages;
 
 use crate::{

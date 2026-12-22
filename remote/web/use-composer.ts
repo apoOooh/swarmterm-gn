@@ -13,11 +13,13 @@ type Props = {
   paused: boolean
   notify: (message: string) => void
   confirmSlash: (command: ReturnType<typeof paneRequest>, trigger: HTMLButtonElement, send: () => void) => void
+  /** A command is on its way (true) and arrived or failed. It can open a menu. */
+  expectMenu: (pending: boolean, ok?: boolean) => void
 }
 
 // Session owns this hook so the tab can recover drafts even when the chat
 // unmounts. Only the current authenticated inventory can release a message.
-export function useComposer({ client, workspace, pane, selected, paused, notify, confirmSlash }: Props) {
+export function useComposer({ client, workspace, pane, selected, paused, notify, confirmSlash, expectMenu }: Props) {
   const [messages, dispatch] = useReducer(drafts, initialDrafts)
   const { active, previous, waiting } = messages
   const sending = !!active.pending || !!waiting[0]?.pending || previous.some((d) => d.pending)
@@ -75,6 +77,7 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
     inFlight.current = id
     dispatch({ type: 'send', id, item })
     notify('')
+    if (slash) expectMenu(true)
     let response: Response
     if (attached) {
       // The pane can change between chunks, even transiently. Never resume
@@ -110,6 +113,7 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
     const ok = !response.error && (!hold || !!waitingForInput)
     dispatch({ type: 'result', id, ok, waiting: waitingForInput })
     if (!currentPane()) return
+    if (slash) expectMenu(false, ok && !hold)
     if (response.error) notify(response.error)
     else if (slash && hold) notify('Command not sent. Review the pane before trying again.')
     else if (!hold && response.note) notify(response.note)

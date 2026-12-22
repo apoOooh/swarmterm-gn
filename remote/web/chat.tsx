@@ -1,13 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDown, MessagesSquare, Square, SquareTerminal, X } from 'lucide-react'
 import { MAX_PROMPT_LENGTH, supported, type Pane, type PaneCommand } from '../../src/remote/protocol'
-import { parseSlash, slashOptions } from '../../src/remote/slash'
+import { argumentOptions, parseSlash, slashOptions } from '../../src/remote/slash'
 import { agentName } from './agent'
 import { acceptsMessages } from './drafts'
 import type { useComposer } from './use-composer'
 import { allowsFiles } from './composer-files'
 import { AttachedFiles, useFilePicker } from './file-picker'
 import { InputContext } from './input-context'
+import { MenuControls, type Commands, type MenuInput } from './cli'
 import { MediaButton } from './media'
 import { Thread, type useHistory } from './thread'
 
@@ -23,10 +24,14 @@ type ChatProps = {
   composer: ReturnType<typeof useComposer>['composer']
   busy: boolean
   act: (command: PaneCommand, trigger: HTMLButtonElement) => void
+  commands: Commands
+  press: (input: MenuInput, trigger: HTMLButtonElement, done?: () => void) => void
+  pressing: boolean
 }
 
 export function Chat({
   accounts, pane: p, saved, readLive, setMode, history, output, contentError, composer, busy, act,
+  commands, press, pressing,
 }: ChatProps) {
   return (
     <>
@@ -73,20 +78,23 @@ export function Chat({
           <pre className="output">{output || 'Waiting for output…'}</pre>
         ) : null}
       </Thread>
-      {!saved && supported(p.agent) && (acceptsMessages(p) ? (
+      {!saved && supported(p.agent) && (p.menu ? (
+        <MenuControls key={p.menu.id} menu={p.menu} live={readLive} open={() => setMode(true)}
+          busy={busy} pending={pressing} press={press} />
+      ) : acceptsMessages(p) ? (
         <>
           <AttachedFiles composer={composer} enabled={allowsFiles(p) && !composer.draft.trimStart().startsWith('/')} />
           <InputContext pane={p} busy={busy} act={act} waiting={composer.waiting} cancel={composer.cancel} />
-          <Composer pane={p} composer={composer} busy={busy} act={act} />
+          <Composer pane={p} composer={composer} busy={busy} act={act} commands={commands} />
         </>
       ) : <footer><p>Check the live pane on your computer.</p></footer>)}
     </>
   )
 }
 
-type ComposerProps = Pick<ChatProps, 'pane' | 'composer' | 'busy' | 'act'>
+type ComposerProps = Pick<ChatProps, 'pane' | 'composer' | 'busy' | 'act' | 'commands'>
 
-function Composer({ pane, composer, busy, act }: ComposerProps) {
+function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
   const { draft, sending, edit, send, files } = composer
   const slash = draft.trimStart().startsWith('/')
   const enabled = allowsFiles(pane) && !slash
@@ -134,17 +142,32 @@ function Composer({ pane, composer, busy, act }: ComposerProps) {
   const working = status === 'working'
   const available = !!pane.slash && !!pane.generation && status === 'idle'
   const command = slash && available && parseSlash(agent, draft)
-  const options = expanded && slash && available ? slashOptions(agent, draft) : []
+  const listing = expanded && slash && available
+  const { catalog, loading, load } = commands
+  useEffect(() => {
+    if (listing) load()
+  }, [listing, load])
+  const options = listing
+    ? [...argumentOptions(catalog, draft), ...slashOptions(agent, draft, catalog?.commands)] : []
   function help() {
     if (status !== 'idle') return 'Wait for an idle pane to send commands.'
     if (!available) return 'Update the desktop for slash commands.'
-    if (command) return command.hint + ' · Check Live output. Availability varies by CLI.'
     if (draft === '/goal ') return 'Type a one-line objective, then tap Send.'
-    if (!options.length) return 'Unknown or invalid command. Type / to see available commands.'
-    return 'Type to filter · Commands vary by CLI. Check Live output for results.'
+    if (draft.length > 1 && !command) return 'Use one line: / and a command name, then any options.'
+    if (command) {
+      const name = draft.split(' ')[0]
+      const known = options.find(o => o.command === draft) ??
+        slashOptions(agent, '', catalog?.commands).find(o => o.command === name || o.aliases?.includes(name))
+      if (!known) return 'Not in the list. It is sent to the CLI as typed.'
+      return known.hint + ('args' in known && known.args ? ' · ' + known.args : '')
+    }
+    if (loading && !catalog) return 'Asking the CLI for its commands… You can type any command.'
+    if (agent === 'codex') return 'Suggestions and your skills. Codex does not report its commands. You can type any other.'
+    return catalog ? 'Type to search the CLI’s commands and your skills, or enter any other command.'
+      : 'Suggestions. The CLI did not report its commands. You can type any other.'
   }
   function insert(text: string) {
-    edit(text.replace('<objective>', ''))
+    edit(text.replace('<objective>', '') + (text.startsWith('$') ? ' ' : ''))
     expand(true)
     footer.current?.querySelector('textarea')?.focus()
   }

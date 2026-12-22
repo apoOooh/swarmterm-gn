@@ -399,7 +399,7 @@ function connect() {
     try {
       response = await execute(q, () => active(session))
     } catch (error) {
-      response = { id: q.id, error: q.op === 'prompt.send' || q.op === 'slash.send'
+      response = { id: q.id, error: ['prompt.send', 'slash.send', 'menu.key'].includes(q.op)
         ? deliveryError(error)
         : 'Action unavailable. Refresh and check the pane on your PC.' }
     }
