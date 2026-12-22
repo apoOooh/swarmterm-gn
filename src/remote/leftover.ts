@@ -3,7 +3,10 @@ import { holdsPaste } from '@/lib/remote-input'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 import { writeTerminalChecked } from '@/tauri/terminal'
 import { random } from './channel'
-import { accepted, checkAlive, delay, liveField, patience, readField, sending, unconfirmed, type PaneTarget } from './delivery'
+import { sleep } from './clock'
+import {
+  accepted, checkAlive, liveField, readField, requireDrawn, sending, unconfirmed, within, WRITE_MS, type PaneTarget,
+} from './delivery'
 import { DeliveryError, stopDelivery } from './delivery-error'
 import type { PaneDraft, Request, Response } from './protocol'
 
@@ -50,6 +53,7 @@ export async function finishDraft(q: Request, { tid, spawn, generation, guard }:
   if (sending.has(tid)) stopDelivery('busy')
   check()
   await checkAlive(tid)
+  await requireDrawn(tid)
   check()
   sending.add(tid)
   const rev = typing().inputRev[tid]
@@ -68,7 +72,7 @@ export async function finishDraft(q: Request, { tid, spawn, generation, guard }:
       // Where equal lines scroll in, a key can work and change nothing here.
       let unchanged = 0
       let key = '\x15'
-      const working = patience(12_000)
+      const working = within(WRITE_MS)
       for (let field = text(); !field.empty; field = text()) {
         guard()
         if (typing().inputRev[tid] !== rev) stopDelivery('input')
@@ -83,8 +87,9 @@ export async function finishDraft(q: Request, { tid, spawn, generation, guard }:
         written = true
         // Only Backspace leaves the CLI's empty shell field.
         await writeTerminalChecked(tid, spawn, field.text.trim() === '!' ? '\x7f' : key)
-        const drawing = patience(300)
-        do await delay(60); while (drawing() && text().text === last)
+        const drawing = within(300)
+        do await sleep(60); while (drawing() && text().text === last)
+        await requireDrawn(tid)
       }
     }
     unconfirmed.delete(tid)

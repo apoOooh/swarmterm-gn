@@ -4,10 +4,12 @@ import {
   getTerminalSpawnId,
   getTerminalStatus,
   resetTerminalInputSegment,
+  terminalDrawn,
 } from '@/lib/terminal-registry'
 import { canReadBack, holdsPaste, type Composer, type RemoteInput } from '@/lib/remote-input'
 import { sanitizePromptText } from '@/lib/prompt-sanitize'
 import { SUBMIT_DELAY_MS } from '@/lib/war-room-delivery'
+import { sleep } from './clock'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 import { isTerminalAgentAlive, writeTerminalChecked } from '@/tauri/terminal'
@@ -19,16 +21,26 @@ import { DeliveryError, stopDelivery, type Reason } from './delivery-error'
 import { reasonCode } from './reason'
 
 const typing = useTerminalTypingStore.getState
-export const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
-/** Bounds a wait for a redraw by time, not by rounds: a hidden window draws
- * output about a second late and may run timers that slowly too. */
-export function patience(ms: number) {
-  const end = performance.now() + (typeof document !== 'undefined' && document.hidden ? Math.max(ms, 2500) : ms)
+/** Bounds a wait by time. `within(ms)()` is true until it is over. */
+export function within(ms: number) {
+  const end = performance.now() + ms
   return () => performance.now() < end
 }
 
-/** The phone gives up after 20 seconds. Type nothing more after this long. */
-const REQUEST_MS = 12_000
+/** `lanes.ts` takes the pane away after 30 seconds. Type nothing after the
+ * first limit and press no Enter after the second. The difference covers the
+ * waits between them, the rest covers `SUBMIT_MS`. */
+const TYPE_MS = 12_000
+export const WRITE_MS = 20_000
+const DRAWN_MS = 3000
+
+/** Never judge a screen that still lacks output the PC already has. */
+export async function requireDrawn(tid: string) {
+  const drawn = await Promise.race([
+    terminalDrawn(tid).then(() => true, () => false), sleep(DRAWN_MS).then(() => false),
+  ])
+  if (!drawn) stopDelivery('inactive')
+}
 
 // Navigation does not mark a draft. Reserve the pane across redraws so a
 // concurrent Send or confirmation cannot use an interim selection.
@@ -56,8 +68,9 @@ const TYPING_MS = 1000
 const READ_MS = 80
 /** Long pastes take the CLI a moment. */
 const PASTE_MS = 4000
-const COVERED_MS = 600
-const REDRAW_MS = 600
+/** A hidden window draws output about a second late. */
+const COVERED_MS = 2500
+const REDRAW_MS = 2400
 const SUBMIT_MS = 3000
 type Step = { steps: number; pasted?: string }
 /** One pane as the phone sees it. `guard` re-checks consent and identity. */
@@ -98,9 +111,9 @@ function slashBody(q: Request, field: ReturnType<typeof getRemoteInput>) {
  * After a message (`strict`) only the field itself can show what happened. */
 export async function accepted(tid: string, holds: (live: RemoteInput) => boolean, strict = false) {
   let covered = false
-  const waiting = patience(SUBMIT_MS)
+  const waiting = within(SUBMIT_MS)
   do {
-    await delay(READ_MS)
+    await sleep(READ_MS)
     const read = getRemoteInput(tid)
     if (!read) stopDelivery('submitted')
     const live = { ...read, composer: read.composer ?? liveField(tid) }
@@ -147,7 +160,8 @@ const SENT = 'Sent to pane'
  * the field is there and empty, it shows our text, and Enter emptied it. */
 async function deliverMessage(q: Request, d: Destination): Promise<Response> {
   const { tid, spawn } = d
-  const inTime = patience(REQUEST_MS)
+  const canType = within(TYPE_MS)
+  const canSubmit = within(WRITE_MS)
   const rev = typing().inputRev[tid]
   let stamp: number | undefined
   let attempted: Reason | undefined
@@ -180,15 +194,17 @@ async function deliverMessage(q: Request, d: Destination): Promise<Response> {
   // A reference at the end opens a completion list, which would take Enter.
   const suffix = /(?:^|\s)[@$](?:"[^"]*"?|\S*)$/.test(body) ? ' ' : ''
   await checkAlive(tid)
+  await requireDrawn(tid)
   ready()
+  if (!canType()) stopDelivery('late')
   try {
     stamp = markPaste(tid)
     unconfirmed.set(tid, { spawn, body })
     attempted = 'pasted'
     await writeTerminalChecked(tid, spawn, '\x1b[200~' + body + suffix + '\x1b[201~')
-    await delay(SUBMIT_DELAY_MS)
-    const arriving = patience(PASTE_MS)
-    const covering = patience(COVERED_MS)
+    await sleep(SUBMIT_DELAY_MS)
+    const arriving = within(PASTE_MS)
+    const covering = within(COVERED_MS)
     for (;;) {
       try {
         if (holdsPaste(check(body), body)) break
@@ -197,10 +213,12 @@ async function deliverMessage(q: Request, d: Destination): Promise<Response> {
         if (!(error instanceof DeliveryError) || error.reason !== 'held' || !covering()) throw error
       }
       if (!arriving()) stopDelivery('draft')
-      await delay(READ_MS)
+      await sleep(READ_MS)
     }
     await checkAlive(tid)
-    if (!inTime() || !holdsPaste(check(body), body)) stopDelivery('draft')
+    await requireDrawn(tid)
+    if (!holdsPaste(check(body), body)) stopDelivery('draft')
+    if (!canSubmit()) stopDelivery('late')
     attempted = 'submitted'
     await writeTerminalChecked(tid, spawn, '\r')
     // Text typed on the PC right after our Enter is not ours.
@@ -243,7 +261,8 @@ async function deliverStrict(q: Request, { tid, spawn, current, consumeAnswer }:
   const interval = useAgentStateStore.getState().byId[tid] ?? stopDelivery('stale')
   const state = interval.state
   const rev = typing().inputRev[tid]
-  const inTime = patience(REQUEST_MS)
+  const canType = within(TYPE_MS)
+  const canSubmit = within(WRITE_MS)
   let action = q.action
   let step: Step | undefined
   let draftStamp: number | undefined
@@ -281,12 +300,12 @@ async function deliverStrict(q: Request, { tid, spawn, current, consumeAnswer }:
   // on the exact expected redraw. Poll only while the previous frame is
   // still intact, never retry a write or follow an unrelated screen.
   async function redraw(next: Step) {
-    if (!field) return delay(SUBMIT_DELAY_MS)
+    if (!field) return sleep(SUBMIT_DELAY_MS)
     const previous = step ?? { steps: field.steps }
-    const waiting = patience(REDRAW_MS)
-    if (next.pasted) await delay(SUBMIT_DELAY_MS - READ_MS)
+    const waiting = within(REDRAW_MS)
+    if (next.pasted) await sleep(SUBMIT_DELAY_MS - READ_MS)
     do {
-      await delay(READ_MS)
+      await sleep(READ_MS)
       const issued = checkTarget()
       if (matches(next)) {
         if (!slash) action = issued.action ?? stopDelivery('stale')
@@ -300,10 +319,12 @@ async function deliverStrict(q: Request, { tid, spawn, current, consumeAnswer }:
 
   async function send(data?: string, pasted?: string) {
     await checkAlive(tid)
+    // An interrupt confirms nothing and must not wait.
+    if (op !== 'agent.interrupt') await requireDrawn(tid)
     checkAction()
     if (!slash && step && !matches(step)) stopDelivery('stale')
     if (data === undefined) return // no key, reset, draft or consumption for a wait
-    if (!inTime()) stopDelivery('stale')
+    if (!(data === '\r' ? canSubmit : canType)()) stopDelivery('late')
     if (paste) {
       if (!getTerminalDraftInfo(tid)?.bracketed) stopDelivery('pasteMode')
       // The detector is timer-driven. A newly drawn menu can still be

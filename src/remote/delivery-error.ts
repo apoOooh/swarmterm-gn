@@ -11,6 +11,7 @@ const notices = {
   composing: 'Not sent. Finish composing text on the PC first.',
   input: 'Not sent. Somebody is typing on the PC. Try again in a moment.',
   stale: 'Not sent. The task or selection changed. Review the conversation before sending again.',
+  late: 'Not sent. The PC took too long. Try again.',
   invalid: 'Not sent. Enter a message of up to 16,000 characters without a leading slash.',
   slash: 'Not sent. Use one line with a valid command, short enough to fit the pane.',
   files: 'Not sent. The attached files could not be used. Attach them again.',

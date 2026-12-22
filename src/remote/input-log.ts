@@ -5,7 +5,8 @@ import { collectLeaves } from '@/lib/layout-tree'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import { useAppStore } from '@/store/app-store'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
-import { remoteInputLog, type InputLogValue } from '@/tauri/remote-input-log'
+import { appendInputLog } from '@/tauri/diagnostics'
+import { hidden } from './clock'
 import { DeliveryError } from './delivery-error'
 import { reasonCode } from './reason'
 import type { Request } from './protocol'
@@ -26,7 +27,7 @@ export function logRefusal(q: Request, error: unknown) {
     const leaf = useAppStore.getState().workspaces
       .flatMap(w => collectLeaves(w.layout)).find(p => p.id === q.paneId)
     const tid = leaf?.terminalId
-    const data: Record<string, InputLogValue> = { op: q.op, reason, check: check ?? null }
+    const data: Record<string, string | number | boolean | null> = { op: q.op, reason, check: check ?? null }
     if (typeof q.text === 'string') {
       data.length = q.text.length
       data.lines = q.text.split('\n').length
@@ -48,10 +49,10 @@ export function logRefusal(q: Request, error: unknown) {
         screen: getRemoteScreen(tid)?.held?.kind ?? null,
         dirty: !!typing.dirty[tid], keyMs: typing.lastKeyAt[tid] ? now - typing.lastKeyAt[tid] : null,
         composing: !!info?.composing, bracketed: !!info?.bracketed,
-        cols: input?.cols ?? null, hidden: document.hidden,
+        cols: input?.cols ?? null, hidden: hidden(),
       })
     }
-    remoteInputLog(data)
+    appendInputLog(JSON.stringify(data))
   } catch {
     // Diagnostics never change what the phone is told.
   }

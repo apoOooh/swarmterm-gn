@@ -601,3 +601,13 @@ describe('message field', () => {
     ]) expect(holds(text, body), text).toBe(false)
   })
 })
+
+// terminalDrawn in terminal-registry.ts relies on this order.
+it('an empty write calls back only after all earlier output is parsed', async () => {
+  const term = new Terminal({ cols: 20, rows: 4, allowProposedApi: true })
+  term.write('first ')
+  term.write('second')
+  await new Promise<void>(resolve => { term.write('', resolve) })
+  expect(term.buffer.active.getLine(0)?.translateToString(true)).toBe('first second')
+  term.dispose()
+})

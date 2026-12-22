@@ -1,7 +1,8 @@
 import { getRemoteInput, getRemoteScreen, getTerminalDraftInfo, getTerminalStatus } from '@/lib/terminal-registry'
 import { writeTerminalChecked } from '@/tauri/terminal'
 import { openMenu, screenText } from './cli'
-import { checkAlive, delay, patience, sending, type PaneTarget } from './delivery'
+import { hidden, sleep } from './clock'
+import { checkAlive, requireDrawn, sending, within, type PaneTarget } from './delivery'
 import { stopDelivery } from './delivery-error'
 import { MAX_MENU_TEXT, MENU_KEYS, NAVIGATION, type CliMenu, type MenuKey, type Request, type Response } from './protocol'
 
@@ -49,6 +50,7 @@ export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }
   try {
     check()
     await checkAlive(tid)
+    await requireDrawn(tid)
     const before = check().view
     try {
       const quit = q.key === 'escape' && getRemoteScreen(tid)?.held?.quit
@@ -58,9 +60,10 @@ export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }
     }
     // Answer with the redrawn menu so the next key needs no extra round.
     let menu: CliMenu | undefined
-    const drawing = patience(480)
+    // A hidden window draws terminal output only about once a second.
+    const drawing = within(hidden() ? 2500 : 480)
     do {
-      await delay(60)
+      await sleep(60)
       try {
         guard()
       } catch {

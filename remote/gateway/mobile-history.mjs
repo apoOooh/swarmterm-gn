@@ -196,6 +196,8 @@ export function registerHistory(mobile) {
         await dialog.getByRole('button', { name: 'Resume on PC' }).tap()
         await page.getByRole('searchbox').waitFor()
         assert.deepEqual(f.requests.filter((q) => q.op === 'session.resume').map((q) => q.action), ['second'])
+      } else if (reason === 'expired sign-in') {
+        await rows(page, 5, 46)
       } else {
         await rows(page, 27, 46)
         assert.equal(await page.locator('.latest').count(), 0)
@@ -205,8 +207,9 @@ export function registerHistory(mobile) {
 
   // Use one relay per outage. Forcing three foreground retries within one
   // second would exceed the real gateway's desktop frame budget.
-  for (const reason of ['peer change', 'generation change', 'expired sign-in', 'removed PC']) {
-    mobile('history scroll forgets loaded pages on ' + reason, async (f) => {
+  for (const reason of ['PC reconnect', 'generation change', 'expired sign-in', 'removed PC']) {
+    const keeps = reason === 'PC reconnect' || reason === 'expired sign-in'
+    mobile('history scroll ' + (keeps ? 'keeps' : 'forgets') + ' loaded pages on ' + reason, async (f) => {
       const { page } = f
       await open(f, range(21, 40))
       f.respond = () => ({ page: range(5, 20) })
@@ -218,7 +221,7 @@ export function registerHistory(mobile) {
         await page.route('**/api/devices', (route) => route.fulfill({ json: [] }), { times: 1 })
       }
       f.content = (_, data) => ({ ...data, page: range(22, 41) })
-      f.disconnect(reason === 'peer change' ? 4001 : undefined)
+      f.disconnect(reason === 'PC reconnect' ? 4001 : undefined)
       await page.getByText(/Connecting to PC/).waitFor()
       await foreground(page)
       if (f.expired || reason === 'removed PC') {
@@ -227,8 +230,8 @@ export function registerHistory(mobile) {
         await foreground(page)
       }
       await row(page, 41).waitFor()
-      await rows(page, 22, 41)
-      assert.equal(await page.locator('.latest').count(), 0)
+      await rows(page, keeps ? 5 : 22, 41)
+      if (!keeps) assert.equal(await page.locator('.latest').count(), 0)
     })
   }
 

@@ -9,8 +9,9 @@ import type { Request } from './protocol'
 const native = vi.hoisted(() => ({
   save: '',
   calls: [] as string[],
+  log: [] as Record<string, unknown>[],
   prompt: vi.fn(),
-  log: vi.fn(),
+  inputLog: vi.fn(),
   before: vi.fn<(_value?: string) => Promise<void>>(),
   catalog: vi.fn(),
   update: vi.fn(),
@@ -19,11 +20,15 @@ const native = vi.hoisted(() => ({
 }))
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (_command: string, args?: { save: string }) => {
-    if (_command === 'diagnostics_remote_input_log') return native.log(args)
+    if (_command === 'diagnostics_remote_input_log') return native.inputLog(args)
     if (_command === 'remote_catalog') return native.catalog(args)
     if (_command === 'remote_thread_update') return native.update(args)
     if (_command === 'remote_tool_detail') return native.tool(args)
     if (_command === 'remote_session_titles') return native.titles(args)
+    if (_command === 'diagnostics_remote_log') {
+      native.log.push(JSON.parse((args as unknown as { line: string }).line))
+      return
+    }
     const snapshot = native.save
     await native.before(args?.save)
     if (!args) return snapshot
@@ -240,7 +245,7 @@ test.each(['prompt.send', 'slash.send', 'menu.key', 'draft.send', 'draft.clear',
     for (const id of ['draft', 'other', 'uncertain', 'partial', 'invalid'])
       ws.message('data', await link.seal({ id, op, paneId: 'none', text: 'private words\nhere' }))
     await vi.waitFor(() => expect(ws.frames.length).toBe(7))
-    expect(native.log.mock.calls.map(([args]) => JSON.parse(args.line))).toEqual(
+    expect(native.inputLog.mock.calls.map(([args]) => JSON.parse(args.line))).toEqual(
       ['draft', 'gone', 'submitted', 'pasted', 'slash'].map(reason => ({
         op, reason, check: reason === 'gone' ? 'error' : null, length: 18, lines: 2,
       })))
@@ -253,7 +258,7 @@ test.each(['prompt.send', 'slash.send', 'menu.key', 'draft.send', 'draft.clear',
     expect(await link.open(ws.frames[6])).toEqual({ id: 'invalid', error: expect.stringContaining('valid command') })
   } finally {
     native.prompt.mockReset()
-    native.log.mockReset()
+    native.inputLog.mockReset()
     native.calls = []
     await disable()
     vi.unstubAllGlobals()
@@ -328,7 +333,10 @@ test.each(['blocked', 'bad JSON', 'invalid secret', 'invalid token'])(
       if (scenario === 'blocked') native.before.mockRejectedValueOnce(Error())
       await startRemote()
       expect(FakeSocket.latest).toBe(previous)
-      expect(useRemote.getState()).toMatchObject({ enabled: false, paired: false, status: 'Unavailable or blocked by administrator' })
+      expect(useRemote.getState()).toMatchObject({
+        enabled: false, paired: false,
+        status: scenario === 'blocked' ? 'Credentials unavailable · retrying' : 'Unavailable or blocked by administrator',
+      })
     } finally {
       await disable()
       vi.unstubAllGlobals()
