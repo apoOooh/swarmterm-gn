@@ -211,7 +211,7 @@ export function registerDelivery(mobile) {
     await dialog.waitFor()
     assert.equal(writes(f).length, 1)
     await button(dialog, 'Send Enter').tap()
-    await page.getByText('Answered').waitFor()
+    await page.getByText('Answered', { exact: true }).waitFor()
     assert.deepEqual(writes(f).map(q => [q.key, q.view, q.confirmed]), [
       ['down', 'v1', undefined], ['enter', 'v2', true],
     ])

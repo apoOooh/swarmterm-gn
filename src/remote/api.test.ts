@@ -2895,15 +2895,28 @@ test('a request raised during a turn rejects text and unconfirmed choices', asyn
 
 test.each(['claude-code', 'codex'])('%s trust request takes arrows and a confirmed Enter only on the current selection', async agent => {
   mock.agent = agent
-  mock.held = { kind: 'request', view: 'Trust? > Yes / No' }
+  function trust(first: boolean) {
+    const claude = agent === 'claude-code'
+    const marker = claude ? '❯' : '›'
+    show([
+      ...(claude ? ['Quick safety check:', 'Is this a project you', 'created or one you trust?']
+        : ['> You are in example', 'Do you trust the contents', 'of this directory?']),
+      (first ? marker : ' ') + (claude ? ' 1. Yes, I trust this' : ' 1. Yes, continue'),
+      ...(claude ? ['    folder'] : []),
+      (first ? ' ' : marker) + ' 2. No, exit',
+      'Enter to confirm · Esc to', 'cancel',
+    ])
+  }
+  trust(true)
+  expect((await currentPane()).menu).toMatchObject({ held: 'request', confirm: true })
   const enter = await menuRequest({ key: 'enter', confirmed: true })
   await expect(execute({ ...enter, confirmed: undefined }, connected)).rejects.toThrow('needs a confirmation')
-  mock.write.mockImplementationOnce(() => { mock.held = { kind: 'request', view: 'Trust? Yes / > No' } })
+  mock.write.mockImplementationOnce(() => trust(false))
   await execute(await menuRequest({ key: 'down' }), connected)
   await expect(execute(enter, connected)).rejects.toThrow('selection changed')
-  mock.write.mockImplementationOnce(() => { mock.held = { kind: 'request', view: 'Trust? > Yes / No' } })
+  mock.write.mockImplementationOnce(() => trust(true))
   await execute(await menuRequest({ key: 'up' }), connected)
-  mock.write.mockImplementationOnce(() => { mock.held = undefined })
+  mock.write.mockImplementationOnce(() => { mock.view = undefined })
   await execute(await menuRequest({ key: 'enter', confirmed: true }), connected)
   expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[B', '\x1b[A', '\r'])
 })
