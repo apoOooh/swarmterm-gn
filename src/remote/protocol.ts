@@ -37,6 +37,7 @@ export type Request = {
   op:
     | 'account.switch'
     | 'account.cancel'
+    | 'account.force'
     | 'account.refresh'
     | 'pool.join'
     | 'pool.leave'
@@ -219,7 +220,7 @@ export type PaneAccountState = {
   rotation?: PaneRotation
   canSwitch: boolean
   failed?: boolean
-  pending?: { target?: string; hold?: keyof typeof switchReasons }
+  pending?: { target?: string; hold?: keyof typeof switchReasons; canForce?: true }
 }
 export type LaunchAgent = {
   agent: 'codex' | 'claude-code'
@@ -347,6 +348,7 @@ export type ThreadRead = { op: 'thread.get'; before?: string } | { op: 'tool.get
 
 export type PaneCommand =
   | { op: 'pane.read'; offset: number }
+  | { op: 'account.force'; agent: string; account: string; accountRevision: string; confirmed?: true }
   | { op: 'account.switch' | 'account.cancel'; agent: string; account: string; accountRevision: string }
   | { op: 'pool.join'; agent: string; pool: string; poolRevision: string; accountRevision: string }
   | { op: 'pool.leave'; agent: string; accountRevision: string }
