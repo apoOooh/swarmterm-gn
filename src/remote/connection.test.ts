@@ -147,11 +147,38 @@ test('a stuck message loses its permission to act and never starts the ones the 
   expect(permitted()).toBe(true)
   await vi.advanceTimersByTimeAsync(30000)
   expect(permitted()).toBe(false)
-  expect(reply(await receive(3), 'stale')?.error).toMatch(/^Not started/)
+  expect(reply(await receive(3), 'stale')?.error).toMatch(/PC is busy/)
   await send({ id: 'next', op: 'prompt.send' })
   await receive(4)
   expect(started).toEqual(['stuck', 'next'])
   expect(ws.readyState).toBe(1)
+})
+
+test('work left behind by an answered request may finish until the phone leaves', async () => {
+  const { ws, send, receive } = await phone()
+  const left: (() => boolean)[] = []
+  native.execute.mockImplementation(async (q, live) => {
+    left.push(live)
+    return { id: q.id }
+  })
+  // A queued account switch, or a close that waits for a click on the PC.
+  await send({ id: 'switch', op: 'account.switch' })
+  await send({ id: 'close', op: 'pane.close' })
+  await receive(3)
+  await vi.advanceTimersByTimeAsync(60000)
+  ws.message('ping')
+  expect(left.map((live) => live())).toEqual([true, true])
+  ws.message('left')
+  expect(left.map((live) => live())).toEqual([false, false])
+})
+
+test('a request waiting for its turn is refused after 10 seconds, not when the lane is free', async () => {
+  const { send, receive } = await phone(false)
+  native.execute.mockImplementation((q) => q.id === 'slow' ? hang() : Promise.resolve({ id: q.id }))
+  await send({ id: 'slow', op: 'thread.get' })
+  await send({ id: 'next', op: 'tool.get' })
+  await vi.advanceTimersByTimeAsync(10000)
+  expect(reply(await receive(2), 'next')?.error).toMatch(/PC is busy/)
 })
 
 test('too many queued writes are refused one by one', async () => {
@@ -194,6 +221,67 @@ test('a transcript read that never returns leaves the inventory current and is r
   expect((await receive(5)).at(-1)).toMatchObject({ target: 'w/p', generation: 'g', error: expect.any(String) })
   expect(reads).toBe(1)
   expect(ws.readyState).toBe(1)
+  // It asks again now and then, but never piles up lost reads.
+  await vi.advanceTimersByTimeAsync(31000)
+  expect(reads).toBe(2)
+  await vi.advanceTimersByTimeAsync(300000)
+  expect(reads).toBe(3)
+})
+
+test('a transcript read recovers after one was lost, whose late answer is ignored', async () => {
+  const { send, receive } = await phone(false)
+  const reads: ((text: string) => void)[] = []
+  native.execute.mockImplementation((q) => {
+    if (q.op !== 'thread.get') return Promise.resolve({ id: q.id, workspaces: [{ id: 'w', name: 'w', saved: false, panes: [
+      { id: 'p', name: 'p', agent: 'codex', status: 'idle', generation: 'g', history: true },
+    ] }] })
+    return new Promise((resolve) => reads.push((text) =>
+      resolve({ id: q.id, page: { found: true, truncated: false, messages: [{ role: 'user', text, key: 'k' }] } })))
+  })
+  await send({ id: 'watch', op: 'watch', workspaceId: 'w', paneId: 'p', generation: 'g', text: 'chat' })
+  await receive(3)
+  await vi.advanceTimersByTimeAsync(62000)
+  expect(reads).toHaveLength(2)
+  reads[1]('new')
+  expect((await receive(5)).at(-1)?.page?.messages[0].text).toBe('new')
+  reads[0]('old')
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(JSON.stringify(await receive(5))).not.toContain('old')
+})
+
+test('content trouble is reported once while the inventory stays fine', async () => {
+  const { ws, send, receive } = await phone(false)
+  let version = 0
+  native.execute.mockImplementation(async (q) => q.op === 'thread.get'
+    ? { id: q.id, page: { found: true, truncated: false, messages: [{ role: 'user', text: ++version + 'x'.repeat(730001), key: 'k' }] } }
+    : { id: q.id, workspaces: [{ id: 'w', name: 'w', saved: false, panes: [
+      { id: 'p', name: 'p', agent: 'codex', status: 'idle', generation: 'g', history: true },
+    ] }] })
+  await send({ id: 'watch', op: 'watch', workspaceId: 'w', paneId: 'p', generation: 'g', text: 'chat' })
+  await receive(3)
+  await vi.advanceTimersByTimeAsync(12000)
+  await vi.waitFor(() => expect(version).toBeGreaterThan(2))
+  expect(native.log.filter((x) => x.event === 'watch_failed')).toEqual([expect.objectContaining({ part: 'content' })])
+  expect(ws.readyState).toBe(1)
+})
+
+test('a slow uplink that still moves keeps the connection, a stopped one ends it', async () => {
+  const { ws, send, receive } = await phone(false)
+  ws.bufferedAmount = 3000000
+  await send({ id: 'slow', op: 'pane.read' })
+  for (let i = 0; i < 6; i++) {
+    await vi.advanceTimersByTimeAsync(10000)
+    ws.bufferedAmount -= 200000
+  }
+  expect(ws.readyState).toBe(1)
+  ws.bufferedAmount = 0
+  await vi.advanceTimersByTimeAsync(200)
+  await receive(2)
+  ws.bufferedAmount = 3000000
+  await send({ id: 'stopped', op: 'pane.read' })
+  await vi.advanceTimersByTimeAsync(21000)
+  expect(ws.readyState).toBe(3)
+  expect(native.log).toContainEqual(expect.objectContaining({ event: 'restart', reason: 'slow_client' }))
 })
 
 test('an oversized reply fails that request only', async () => {
@@ -280,6 +368,23 @@ test('network return checks a live socket without replacing it', async () => {
   wakeRemote()
   await vi.advanceTimersByTimeAsync(12000)
   expect(sockets()).toBe(2)
+})
+
+test('network return replaces an attempt that began without a network', async () => {
+  await online()
+  latest().close()
+  await vi.advanceTimersByTimeAsync(1500)
+  expect(sockets()).toBe(2)
+  wakeRemote()
+  expect(sockets()).toBe(2)
+  await vi.advanceTimersByTimeAsync(3000)
+  wakeRemote()
+  expect(FakeSocket.all[1].readyState).toBe(3)
+  expect(sockets()).toBe(3)
+  latest().message('online', { beats: true })
+  latest().message('ping')
+  await vi.advanceTimersByTimeAsync(10000)
+  expect(sockets()).toBe(3)
 })
 
 test('a failed credential read at startup is retried', async () => {

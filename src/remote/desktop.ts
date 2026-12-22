@@ -4,6 +4,7 @@ import { openUrl } from '@/tauri/opener'
 import { create } from 'zustand'
 import { channel, importSecret, MessageTooLarge, random, valid, type Channel } from './channel'
 import { clearPeerCatalogs, execute, type Cursor } from './api'
+import { later, sleep } from './clock'
 import { deliveryError } from './delivery-error'
 import { createLanes, RUN_LIMIT_MS, type Outcome, type Timing } from './lanes'
 import { opName, remoteLog } from './log'
@@ -21,15 +22,21 @@ const pairingLifetime = 120000
 // The phone's user is away from the PC, so a short outage must stay short.
 const retryLimit = 15000
 const connectTimeout = 15000
+// On a returning network an attempt this old most likely began without one.
+const staleConnect = 3000
 // A gateway that announces heartbeats sends one every five seconds.
 const checkInterval = 5000
 const silenceLimit = 12000
 const replyLimit = 5000
 const slowRequest = 2000
 const requestHistory = 5000
+// A read that never returned may work again later. Ask rarely, and never
+// leave more than a few of them behind.
+const stuckRetry = 30000
+const stuckReads = 3
 const refusals = {
   superseded: 'A newer search replaced this one.',
-  busy: 'Not started. The PC is busy. Try again.',
+  busy: 'The PC is busy. Wait a moment.',
   timeout: 'The PC took too long. Check the pane before retrying.',
 }
 let enrollmentUntil = 0
@@ -278,34 +285,44 @@ function connect() {
   socket = ws
   retryNow = undefined
   const started = Date.now()
+  let over = false
   let heard: number | undefined
   let beats = false
   let probed: number | undefined
   probe = () => {
-    if (version !== epoch || !beats || probed || ws.readyState !== 1) return
+    if (version !== epoch) return
+    if (heard === undefined) {
+      // Registration has its own deadline and must not lose its only check.
+      if (enrollment || state.getState().checkingRegistration || Date.now() - started < staleConnect) return
+      lost('stale_connect')
+      retryNow?.()
+      return
+    }
+    if (!beats || probed || ws.readyState !== 1) return
     probed = Date.now()
     ws.send('{"kind":"ping"}')
   }
   // The browser can keep a dead socket open for minutes after sleep or a
   // network change. An older gateway sends no heartbeat and is not judged.
-  const watchdog = setInterval(() => {
-    if (version !== epoch) return clearInterval(watchdog)
+  let stopWatchdog = later(check, checkInterval)
+  function check() {
+    if (over || version !== epoch) return
+    stopWatchdog = later(check, checkInterval)
     const now = Date.now()
     if (heard === undefined) {
       if (now - started >= connectTimeout) lost('connect_timeout')
     } else if (probed !== undefined) {
       if (now - probed >= replyLimit) lost('silent')
     } else if (now - heard > silenceLimit) probe?.()
-  }, checkInterval)
+  }
   if (!enrollment && !state.getState().checkingRegistration) patch({ status: 'Connecting…' })
   ws.onopen = () => {
     if (version !== epoch) return
     if (enrollment && Date.now() >= enrollmentUntil) return expireEnrollment()
     ws.send(JSON.stringify({ id: d.id, token: d.token, enroll: enrollment }))
   }
-  let over = false
   function lost(reason: string, code?: number) {
-    clearInterval(watchdog)
+    stopWatchdog()
     lanes.reset()
     handshake = undefined
     if (over || version !== epoch) return
@@ -324,10 +341,10 @@ function connect() {
     }
     if (!enrollment) patch({ status: 'Offline · retrying' })
     const reconnect = () => {
-      clearTimeout(timer)
+      cancel()
       if (version === epoch) connect()
     }
-    const timer = setTimeout(reconnect, again)
+    const cancel = later(reconnect, again)
     retryNow = reconnect
     retry = Math.min(retry * 2, retryLimit)
   }
@@ -345,9 +362,15 @@ function connect() {
   // Wait for a slow uplink. Only a socket that takes nothing for 20 seconds,
   // or a channel that can no longer encrypt, ends the connection.
   async function transmit(session: number, message: Response) {
-    for (let i = 0; active(session) && ws.bufferedAmount > 1048576; i++) {
-      if (i >= 200) return restart('slow_client')
-      await new Promise(resolve => setTimeout(resolve, 100))
+    let least = ws.bufferedAmount
+    let progress = Date.now()
+    while (active(session) && ws.bufferedAmount > 1048576) {
+      if (ws.bufferedAmount < least) {
+        least = ws.bufferedAmount
+        progress = Date.now()
+      }
+      if (Date.now() - progress >= 20000) return restart('slow_client')
+      await sleep(100)
     }
     if (!active(session) || !link) return
     let frame: string
@@ -376,37 +399,43 @@ function connect() {
   function watch(session: number, q: Request) {
     const revision = ++subscription
     const watching = () => active(session) && revision === subscription
-    const cursor: Cursor = {}
+    let cursor: Cursor = {}
     const live = q.text === 'live'
     let previous = '',
       previousContent = '',
-      lastRead = 0,
-      failing = false
+      nextRead = 0,
+      unfinished = 0
     // A read that never returns must not stop the inventory as well.
-    let reading: { since: number; reported?: boolean } | undefined
+    let reading: { since: number } | undefined
     // One bad read or oversized update must not end the session either. The
-    // next round tries again.
-    function failed() {
-      delete cursor.version
-      if (!failing) remoteLog('watch_failed')
-      failing = true
+    // next round tries again. Log the start of each kind of trouble once.
+    const failing = { inventory: false, content: false }
+    function failed(part: keyof typeof failing) {
+      if (part === 'content') delete cursor.version
+      if (!failing[part]) remoteLog('watch_failed', { part })
+      failing[part] = true
     }
-    async function publish(target: string, generation: string | undefined, data: Response) {
+    async function publish(target: string, generation: string | undefined, data: Response, wanted = watching) {
       const content = JSON.stringify(data)
-      if (content === previousContent || !watching()) return
+      if (content === previousContent || !wanted()) return
       await send(session, { ...data, generation, target, event: live ? 'pane.output.changed' : 'thread.updated' })
       previousContent = content
     }
     async function read(target: string, generation?: string) {
-      lastRead = Date.now()
-      const mine = reading = { since: lastRead }
+      const mine = reading = { since: Date.now() }
+      nextRead = mine.since + (live ? 0 : 3000)
+      unfinished++
+      // An abandoned read can still return. Its result is out of date by then.
+      const wanted = () => watching() && reading === mine
       try {
-        const data = await execute({ ...q, id: 'content', op: live ? 'pane.read' : 'thread.get' }, watching, cursor)
+        const data = await execute({ ...q, id: 'content', op: live ? 'pane.read' : 'thread.get' }, wanted, cursor)
           .catch(() => undefined) // The target may have changed during the read. Keep inventory polling.
-        if (data && (data.error || data.page || data.output !== undefined)) await publish(target, generation, data)
+        if (data && (data.error || data.page || data.output !== undefined)) await publish(target, generation, data, wanted)
+        failing.content = false
       } catch {
-        failed()
+        failed('content')
       } finally {
+        unfinished--
         if (reading === mine) reading = undefined
       }
     }
@@ -424,18 +453,21 @@ function connect() {
         if (watching() && w && pane && pane.generation === q.generation && (live ? !w.saved : pane.history)) {
           const target = w.id + '/' + pane.id
           if (!reading) {
-            if (live || Date.now() - lastRead >= 3000) void read(target, pane.generation)
-          } else if (!reading.reported && Date.now() - reading.since > RUN_LIMIT_MS) {
-            reading.reported = true
-            remoteLog('watch_stuck')
+            if (Date.now() >= nextRead && unfinished < stuckReads) void read(target, pane.generation)
+          } else if (Date.now() - reading.since > RUN_LIMIT_MS) {
+            reading = undefined
+            // The late read may still write to its cursor.
+            cursor = {}
+            nextRead = Date.now() + stuckRetry
+            remoteLog('watch_stuck', { unfinished })
             await publish(target, pane.generation, { id: 'content', error: 'The PC cannot read this pane right now. Check it there.' })
           }
         }
-        failing = false
+        failing.inventory = false
       } catch {
-        failed()
+        failed('inventory')
       }
-      if (watching()) setTimeout(() => void tick(), 1000)
+      if (watching()) later(() => void tick(), 1000)
     }
     void tick()
   }
@@ -505,7 +537,7 @@ function connect() {
       watch(session, q)
       return void reply(session, { id: q.id })
     }
-    lanes.run(q.op, live => execute(q, () => live() && active(session)),
+    lanes.run(q.op, permitted => execute(q, () => permitted() && active(session)),
       (outcome, timing) => void reply(session, answer(q, outcome, timing)))
   }
   function answer(q: Request, outcome: Outcome<Response>, { waited, ran }: Timing): Response {
@@ -556,7 +588,7 @@ function connect() {
           nonce = random()
           ws.send(nonce)
           const session = peer
-          setTimeout(() => {
+          later(() => {
             if (active(session) && !authenticated) restart('auth_timeout')
           }, 60000)
         }

@@ -326,7 +326,9 @@ test.each(['blocked', 'bad JSON', 'invalid secret', 'invalid token'])(
       if (scenario === 'blocked') native.before.mockRejectedValueOnce(Error())
       await startRemote()
       expect(FakeSocket.latest).toBe(previous)
-      expect(useRemote.getState()).toMatchObject({ enabled: false, paired: false, status: scenario === 'blocked' ? 'Credentials unavailable · retrying' : 'Unavailable or blocked by administrator',
+      expect(useRemote.getState()).toMatchObject({
+        enabled: false, paired: false,
+        status: scenario === 'blocked' ? 'Credentials unavailable · retrying' : 'Unavailable or blocked by administrator',
       })
     } finally {
       await disable()
