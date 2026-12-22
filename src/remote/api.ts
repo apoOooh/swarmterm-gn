@@ -44,10 +44,11 @@ import {
 import { readToolDetail } from './tool-detail'
 import { detachedConflicts } from './detached'
 import { observeProfile } from './profile'
-import { paneAccount, switchAccount, type AccountStamp } from './pane-account'
+import { changePool, paneAccount, switchAccount, type AccountStamp } from './pane-account'
 import { usageCatalog, refreshUsage } from './usage'
 import { clearRecent, executeRecent, listRecent } from './recent'
-import { clearLaunch, inspectLaunch, launchOptions, resolveLaunch, sameLaunch } from './launch'
+import { clearLaunch, inspectLaunch, launchOptions, resolveLaunch, resolvePool, sameLaunch } from './launch'
+import { clearPools, managePools, pickedPool } from './pools'
 import { random, valid as validCursor } from './channel'
 import { createMediaIndex } from './media-index'
 import { workspaceGeneration } from './close'
@@ -59,6 +60,7 @@ export function clearPeerCatalogs({ keepSavedChats = false } = {}) {
   clearUploads()
   clearRecent()
   clearLaunch()
+  if (!keepSavedChats) clearPools()
   clearTitles()
   clearCli()
   clearDrafts()
@@ -318,6 +320,12 @@ function inventory(): Workspace[] {
   return rows
 }
 
+// The next inventory can be a second away. An editor opened until then would
+// show the old pool and have its changes refused.
+function withLaunch(reply: Response): Response {
+  return reply.error ? reply : { ...reply, launch: usageCatalog(launchOptions()) }
+}
+
 // Keep complete workspace rows in desktop order (open before saved). Reserve
 // room under the channel's 730,000-byte limit for the watch event and notice.
 function inventoryReply(id: string, rows: Workspace[], launch?: LaunchAgent[]): Response {
@@ -343,7 +351,8 @@ function placeSession(workspaceId: string, paneId: string) {
   return visible ? roomiestSplit(visible, paneId) : { leafId: paneId, direction: 'horizontal' as const }
 }
 
-const CREATE_FIELDS = new Set(['id', 'op', 'workspaceId', 'paneId', 'generation', 'action', 'text', 'agent', 'account'])
+const CREATE_FIELDS = new Set(['id', 'op', 'workspaceId', 'paneId', 'generation', 'action', 'text', 'agent', 'account',
+  'pool', 'poolRevision'])
 async function createSession(q: Request, active: () => boolean): Promise<Response> {
   const { id, workspaceId, paneId, generation, text } = q
   const newWorkspace = q.op === 'workspace.create'
@@ -351,7 +360,10 @@ async function createSession(q: Request, active: () => boolean): Promise<Respons
   if (typeof workspaceId !== 'string' || !workspaceId) fail()
   if (q.action !== undefined && (!paneId || typeof q.action !== 'string')) fail()
   if (text !== undefined && (!newWorkspace || !validWorkspaceName(text))) fail()
+  if (q.pool === undefined ? q.poolRevision !== undefined : q.account !== undefined) fail()
   const source = app().workspaces.find(w => w.id === workspaceId) ?? fail()
+  const resolve = (split?: Parameters<typeof resolveLaunch>[2]) =>
+    q.pool === undefined ? resolveLaunch(q.agent, q.account, split) : resolvePool(q.agent, pickedPool(q))
   function guard() {
     const state = app()
     const w = state.workspaces.find(row => row.id === workspaceId)
@@ -363,12 +375,12 @@ async function createSession(q: Request, active: () => boolean): Promise<Respons
       if (typeof paneId !== 'string' || !paneId || (!newWorkspace && w.drawerLeafIds?.includes(paneId))) fail()
       const leaf = findLeaf(w.layout, paneId) ?? fail()
       if (target(w, leaf).generation !== generation) fail()
-      if (!newWorkspace) return resolveLaunch(q.agent, q.account, { source: leaf, selections: w.accountSelections })
+      if (!newWorkspace) return resolve({ source: leaf, selections: w.accountSelections })
     }
-    return resolveLaunch(q.agent, q.account)
+    return resolve()
   }
   const choice = guard()
-  if (q.account !== undefined) {
+  if (q.account !== undefined || q.pool !== undefined) {
     await inspectLaunch(source.cwd, choice)
     if (!sameLaunch(choice, guard())) fail()
   }
@@ -379,6 +391,7 @@ async function createSession(q: Request, active: () => boolean): Promise<Respons
         background: true, cwd: source.cwd, terminalCount: 1, agentIds: [agentId],
         ...(text !== undefined ? { name: text.trim() } : {}),
         ...(profile?.accountId ? { accountIds: [profile.accountId] } : {}),
+        ...(profile?.poolId ? { poolIds: [profile.poolId] } : {}),
       })
     : app().splitPane(paneId!, place.direction, agentId, workspaceId, profile, place.leafId)
   if (!created) fail()
@@ -389,6 +402,11 @@ export type Cursor = { version?: string }
 export async function execute(q: Request, active: () => boolean, cursor?: Cursor): Promise<Response> {
   const { id, op, workspaceId, paneId, generation, text } = q
   if (!active() || typeof id !== 'string' || id.length > 80) fail()
+  if (op === 'pool.save' || op === 'pool.delete' || op === 'pool.unblock') return withLaunch(await managePools(q, active))
+  const poolChange = op === 'pool.join' || op === 'pool.leave' || op === 'pool.rotate'
+  const creates = op === 'workspace.create' || op === 'pane.create' || op === 'session.create'
+  if (!poolChange && !creates && (q.pool !== undefined || q.poolRevision !== undefined)) fail()
+  if ([q.members, q.threshold, q.whenExhausted].some(v => v !== undefined) || (!poolChange && q.rotate !== undefined)) fail()
   const finishing = op === 'draft.send' || op === 'draft.clear'
   if (op !== 'slash.send' && (q.slash !== undefined || (q.confirmed !== undefined && op !== 'menu.key' && op !== 'queue.steer' && !finishing && q.anyway === undefined))) fail()
   if (op !== 'queue.steer' && q.queue !== undefined) fail()
@@ -413,10 +431,8 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   }
   if (q.mediaId !== undefined || (q.offset !== undefined && op !== 'attachment.upload' &&
       (op !== 'pane.read' || cursor || !Number.isSafeInteger(q.offset) || q.offset < 0)) || q.version !== undefined || q.length !== undefined) fail()
-  if (op === 'workspace.create' || op === 'pane.create' || op === 'session.create') {
-    return createSession(q, active)
-  }
-  const changing = op === 'account.switch' || op === 'account.cancel'
+  if (creates) return createSession(q, active)
+  const changing = poolChange || op === 'account.switch' || op === 'account.cancel'
   if (!changing && (q.account !== undefined || q.accountRevision !== undefined)) fail()
   if (op === 'account.refresh') {
     if (Object.keys(q).some(k => k !== 'id' && k !== 'op')) fail()
@@ -595,7 +611,8 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     if (getTerminalStatus(tid).kind !== 'running') fail()
     return { id, matches }
   }
-  if (changing) return switchAccount(q, leaf, leaf.cwd ?? w.cwd, item.panes[index].account ?? fail(), guard, active)
+  if (changing) return (poolChange ? changePool : switchAccount)(
+    q, leaf, leaf.cwd ?? w.cwd, item.panes[index].account ?? fail(), guard, active)
   if (['slash.send', 'menu.key', 'command.list'].includes(op) && q.agent !== agent) fail()
   if (op === 'command.list') return { id, generation, ...commandList(agent, fileTarget, issued.generation, leaf.accountId) }
   if (op === 'queue.steer') return steerQueue(q, { tid, spawn, generation: issued.generation, guard })

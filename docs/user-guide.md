@@ -958,7 +958,8 @@ and require you to open the new pane yourself.
 
 ### Check usage and switch accounts
 
-Under the chat controls, tap the current Claude Code or Codex account to
+The bar at the top of a chat always shows its account, or the pool and
+account as **Pool › Account**. Tap it to
 see the percentage used over five hours and seven days, local reset times
 and the age of each sample. A dash means usage is unavailable. The same
 figures appear when choosing a profile for a new session. Codex reads
@@ -971,6 +972,27 @@ conversation and restart the agent. Keep the phone connected until the
 switch completes. If the PC cannot find the transcript, the pane stays
 on its current account. Tap **Cancel switch** in the account picker to stop a
 queued switch. Cancelling leaves the pane outside its former pool.
+
+### Use account pools from the phone
+
+The same list shows your [account pools](#account-pools) for Claude Code chats.
+Tap a pool and confirm **Use pool**. If the pane's account is in the pool,
+nothing restarts. Otherwise the PC switches to one of its accounts when safe,
+even if the phone disconnects. The switch needs a conversation to carry over.
+In a pool you can also **Switch
+now**, **Skip** the next account, **Pause rotation**, **Cancel wait** and
+**Leave pool**. The bar shows what the pool is doing, for example
+**Waiting for idle**.
+
+Tap **New pool**, or the pencil beside a pool, to set its name, accounts and
+their order, the percentage at which it moves on and what happens when every
+account is used up. **Clear limit** removes a reported limit that no longer
+applies. The first pool asks you to confirm the
+terms risk. If the pool changed on the PC meanwhile, saving is refused. Open it
+again to see the current version.
+
+A new session or workspace can start in a pool too. Pick **Pool:** and its name
+under **Account**. Adding or signing in to an account needs the PC.
 
 ### Read replies and preview media
 

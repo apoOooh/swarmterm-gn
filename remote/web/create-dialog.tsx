@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useState } from 'react'
-import { Check, ChevronDown, Folder, FolderPlus, MessageSquarePlus, UserRound, X } from 'lucide-react'
+import { Check, ChevronDown, Folder, FolderPlus, MessageSquarePlus, Repeat, UserRound, X } from 'lucide-react'
 import {
   MAX_WORKSPACE_NAME_LENGTH, WORKSPACE_ACCOUNT, validWorkspaceName,
-  type LaunchAgent, type Response, type Workspace,
+  type LaunchAgent, type RemotePool, type Response, type Workspace,
 } from '../../src/remote/protocol'
 import { Usage } from './accounts'
+import { poolSummary } from './pools'
 import { AgentIcon, agentName } from './agent'
 import type { Client } from './client'
 import { useDialog } from './dialog'
@@ -30,9 +31,10 @@ function labelFor(row: { name: string }, rows: { name: string }[]) {
   return duplicate ? row.name + ' · ' + (rows.indexOf(row) + 1) : row.name
 }
 
-function Accounts({ usageAvailable, accounts, session, value, select, busy }: {
+function Accounts({ usageAvailable, accounts, pools, session, value, select, busy }: {
   usageAvailable?: boolean
   accounts: LaunchAgent['accounts']
+  pools: RemotePool[]
   session: boolean
   value?: string
   select: (account?: string) => void
@@ -56,6 +58,13 @@ function Accounts({ usageAvailable, accounts, session, value, select, busy }: {
           </button>
         )
       })}
+      {pools.map(pool => (
+        <button key={pool.id} aria-pressed={value === pool.id} disabled={busy} onClick={() => select(pool.id)}>
+          <Repeat size={16} aria-hidden="true" />
+          <span>Pool: {pool.name}<small className="pool-summary">{poolSummary(pool, accounts)}</small></span>
+          {value === pool.id && <Check size={17} aria-hidden="true" />}
+        </button>
+      ))}
     </div>
   )
 }
@@ -78,12 +87,14 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
   const [agent, setAgent] = useState(agents[0]?.agent)
   const selected = agents.find((a) => a.agent === agent)
   const [account, setAccount] = useState(session ? undefined : selected?.accounts[0]?.id)
+  const pools = selected?.pools?.pools ?? []
+  const pool = pools.find(row => row.id === account)
   const [delivery, setDelivery] = useState<'sending' | 'unconfirmed' | 'timeout' | Response>()
   const response = typeof delivery === 'object' ? delivery : undefined
   const created = response?.error ? undefined : response?.created
   const busy = delivery === 'sending' || !!created
   const staleSource = !!source && sourceChanged(source, workspace)
-  const staleAccount = (!!agent && !selected) || (!!account && !selected?.accounts.some((a) => a.id === account))
+  const staleAccount = (!!agent && !selected) || (!!account && !pool && !selected?.accounts.some((a) => a.id === account))
   const problem = unavailable(op, workspaces, workspace) ??
     (launch && !agents.length ? 'No agents available. Check the agents on your PC.' : undefined)
   const badName = !session && !!name.trim() && !validWorkspaceName(name)
@@ -107,7 +118,8 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
       op, workspaceId: source.workspaceId, agent: selected.agent,
       ...(session && { paneId: source.paneId, generation: source.generation }),
       // Only launch-aware PCs can precheck the inherited account or pool.
-      ...(launch && { account: session ? account ?? WORKSPACE_ACCOUNT : account }),
+      ...(pool ? { pool: pool.id, poolRevision: pool.revision }
+        : launch && { account: session ? account ?? WORKSPACE_ACCOUNT : account }),
       ...(!session && launch && name.trim() && { text: name.trim() }),
     })
     // Only legacy success can omit the destination and return to Workspaces.
@@ -208,7 +220,7 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
           </div>
         )}
         {launch && selected && (
-          <Accounts usageAvailable={selected.usageAvailable} accounts={selected.accounts} session={session} value={account} busy={busy}
+          <Accounts usageAvailable={selected.usageAvailable} accounts={selected.accounts} pools={pools} session={session} value={account} busy={busy}
             select={(id) => { setAccount(id); setDelivery(undefined) }} />
         )}
         {!launch && <small>Your PC will choose the account.</small>}

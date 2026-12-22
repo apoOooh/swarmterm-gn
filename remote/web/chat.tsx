@@ -14,7 +14,6 @@ import { LiveOutput } from './live-output'
 import { Thread, type useHistory } from './thread'
 
 type ChatProps = {
-  accounts?: React.ReactNode
   pane: Pane
   saved: boolean
   readLive: boolean
@@ -32,7 +31,7 @@ type ChatProps = {
 }
 
 export function Chat({
-  accounts, pane: p, saved, readLive, setMode, history, output, earlierOutput, contentError, composer, busy, act,
+  pane: p, saved, readLive, setMode, history, output, earlierOutput, contentError, composer, busy, act,
   commands, press, pressing,
 }: ChatProps) {
   // Keys only fit a menu the CLI opened itself. InputContext covers the rest.
@@ -75,7 +74,6 @@ export function Chat({
             <span>Close pane</span>
           </button>
         )}
-        {accounts}
       </nav>
       {readLive && !saved && !contentError ? (
         <LiveOutput setReading={setReading} output={output} read={earlierOutput} pages={p.menu?.pages} disabled={busy || pressing} press={press} />

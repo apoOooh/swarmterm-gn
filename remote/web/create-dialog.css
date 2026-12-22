@@ -195,3 +195,8 @@
 .short-viewport .create-heading p {
   display: none;
 }
+.create-accounts .pool-summary {
+  display: block;
+  color: var(--muted);
+  font-weight: 400;
+}

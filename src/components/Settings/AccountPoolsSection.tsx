@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { liveBlocks, memberAvailability, type MemberAvailability } from '@/lib/account-pool'
-import { acknowledgePoolRisk, draftFromPool, newPoolDraft, poolRiskAcknowledged, type PoolDraft } from '@/lib/account-pool-edit'
+import { acknowledgePoolRisk, POOL_RISK_TEXT, draftFromPool, newPoolDraft, poolRiskAcknowledged, type PoolDraft } from '@/lib/account-pool-edit'
 import { accountLabel, defaultAccountLabel } from '@/lib/agent-accounts'
 import { MANAGED_LABEL } from '@/lib/policy'
 import { resumeTime } from '@/lib/pool-ui'
@@ -12,10 +12,6 @@ import { useAccountUsageStore } from '@/store/account-usage-store'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { useEdition, usePolicyStore } from '@/store/policy-store'
 import { PoolEditor } from './PoolEditor'
-
-/** Shown before the first pool and in the one-time confirmation. Keep in
- *  step with the user guide's "Account pools" terms paragraph. */
-const RISK_TEXT = "Anthropic's usage policy may treat using several accounts to get around usage limits as a violation and suspend the accounts involved. Swarmterm only switches between accounts you added yourself; the risk is yours. Usage outside Swarmterm (claude.ai, other machines) is not seen."
 
 const DOT: Record<MemberAvailability['state'] | 'missing', string> = {
   available: 'bg-emerald-500', unknown: 'bg-muted-foreground/40', unavailable: 'bg-red-500', missing: 'bg-red-500'
@@ -113,10 +109,10 @@ export function AccountPoolsSection({ onShowNotifications }: { onShowNotificatio
     {(error || failure) && <p role="alert" className="text-sm text-destructive">{failure ?? error}</p>}
     {pools.length === 0 && !editing && !confirmRisk && <div className="space-y-1 rounded border border-dashed border-border p-3 text-xs text-muted-foreground">
       <p>A pool is an ordered list of your Claude Code accounts. A pane in a pool asks the agent to wrap up when its account nears the 5-hour or weekly limit, then continues the same conversation on the next account once the agent is idle.</p>
-      <p className="text-amber-500">{RISK_TEXT}</p>
+      <p className="text-amber-500">{POOL_RISK_TEXT}</p>
     </div>}
     {confirmRisk && <div role="alertdialog" aria-label="Account pool terms risk" className="space-y-2 rounded border border-amber-500/60 p-3 text-sm">
-      <p>{RISK_TEXT}</p>
+      <p>{POOL_RISK_TEXT}</p>
       <div className="flex gap-2">
         <Button size="sm" onClick={() => { acknowledgePoolRisk(window.localStorage); setConfirmRisk(false); setEditing(newPoolDraft()) }}>I understand, create a pool</Button>
         <Button size="sm" variant="ghost" onClick={() => setConfirmRisk(false)}>Cancel</Button>

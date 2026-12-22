@@ -220,7 +220,7 @@ async function exercise({ page, mobile, cwd, id, bin, catalog, claude }) {
     step('open separate offline Claude workspace')
     await openFixture(page, bin, claude)
     assert.equal(await verdict(claude.id, claude.cwd), 'no input')
-    await checkClaude(mobile, claude, step)
+    await checkClaude(page, mobile, claude, step)
     await checkDelivery()
     assert.equal(await verdict(claude.id, claude.cwd), 'prompt and steering once')
     step('revoke phone and reject a new handshake')

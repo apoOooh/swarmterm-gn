@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from 'react'
 import './dialog.css'
 
-export function useDialog(trigger: HTMLButtonElement, initialFocus: 'h2' | 'button') {
+export function useDialog(trigger: HTMLButtonElement, initialFocus: 'h2' | 'button', fallback?: string) {
   const ref = useRef<HTMLDialogElement>(null)
   useLayoutEffect(() => {
     const dialog = ref.current!
@@ -26,8 +26,9 @@ export function useDialog(trigger: HTMLButtonElement, initialFocus: 'h2' | 'butt
       viewport?.removeEventListener('scroll', fit)
       dialog.close()
       // Touch activation doesn't always put focus on the invoking button.
-      if (trigger.isConnected) trigger.focus({ preventScroll: true })
+      const target = trigger.isConnected || !fallback ? trigger : document.querySelector<HTMLElement>(fallback)
+      target?.focus({ preventScroll: true })
     }
-  }, [trigger, initialFocus])
+  }, [trigger, initialFocus, fallback])
   return ref
 }

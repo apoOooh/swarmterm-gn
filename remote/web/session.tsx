@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
-import { NAVIGATION, notSent, paneRequest, paneTarget, type Request, type Response, type Workspace } from '../../src/remote/protocol'
+import { NAVIGATION, notSent, paneRequest, paneTarget, type RemotePool, type Request, type Response, type Workspace } from '../../src/remote/protocol'
 import {
   Client, keyProblem, KeyUnread, listDevices, noAnswer, pairing, pcOffline, pcReconnected, pendingPair, sessionExpired, type Recovery,
 } from './client'
 import { MediaScope, useMediaSeen } from './media'
 import { PaneAccounts } from './accounts'
+import { PoolDialog } from './pools'
 import { Chat } from './chat'
 import { useCommands, type MenuInput } from './cli'
 import { RecoveredFile } from './file-picker'
@@ -76,6 +77,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const [notice, notify] = useState('')
   const [acting, lock] = useState(false)
   const [creating, choose] = useState<CreateIntent>()
+  const [poolEdit, editPool] = useState<{ trigger: HTMLButtonElement; pool?: RemotePool }>()
   const [output, display] = useState('')
   const identity = useRef<string | undefined>(undefined)
   const { w, p } = findPane(rows, target)
@@ -471,17 +473,38 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     <section className={'remote-connection' + (showRail ? ' split-view' : '')}>
       <input ref={composer.fileInput} type="file" hidden multiple onChange={e => finishSelection(e.currentTarget)} />
       {confirmation.dialog}
+      {poolEdit && (
+        <PoolDialog key={poolEdit.pool?.id ?? 'new'} {...poolEdit}
+          options={ready ? inventory?.launch?.find(row => row.agent === 'claude-code') : undefined}
+          manage={async command => {
+            const reply = await ref.current?.request(command) ?? { id: '', error: pcOffline }
+            const { launch } = reply
+            if (launch) setInventory(now => now && { ...now, launch })
+            return reply
+          }}
+          close={() => editPool(open => open === poolEdit ? undefined : open)} />
+      )}
       {showRail && directory}
       <div className="chat-panel" onFocus={makeRoomForEditor}>
         {inChat && (
-          <button
-            className="session-toggle"
-            aria-expanded={controlsOpen}
-            aria-label={controlsOpen ? 'Hide session controls' : 'Show session controls'}
-            onClick={() => setControlsOpen(open => !open)}
-          >
-            {controlsOpen ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
-          </button>
+          <div className="session-bar">
+            {!w.saved && p.account && (
+              <PaneAccounts key={draftIdentity(target, p.generation)} pane={p} busy={busy} refresh={refresh}
+                options={inventory?.launch?.find(row => row.agent === p.agent)}
+                edit={(trigger, pool) => editPool({ trigger, pool })}
+                change={(change, trigger, name) => confirmation.act(paneRequest(w.id, p, {
+                  ...change, agent: p.agent, accountRevision: p.account!.revision,
+                }), trigger, name)} />
+            )}
+            <button
+              className="session-toggle"
+              aria-expanded={controlsOpen}
+              aria-label={controlsOpen ? 'Hide session controls' : 'Show session controls'}
+              onClick={() => setControlsOpen(open => !open)}
+            >
+              {controlsOpen ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
+            </button>
+          </div>
         )}
         <SessionHeader
           pc={pc}
@@ -621,14 +644,6 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           <MediaScope key={draftIdentity(target, p.generation)} client={ref.current!}
             workspace={w.id} pane={p} seen={seen}>
             <Chat
-              accounts={!w.saved && p.account && (
-                <PaneAccounts key={p.account.revision} pane={p} busy={busy} refresh={refresh}
-                  options={inventory?.launch?.find(row => row.agent === p.agent)}
-                  choose={(choice, cancel, trigger) => confirmation.act(paneRequest(w.id, p, {
-                    op: cancel ? 'account.cancel' : 'account.switch', agent: p.agent,
-                    account: choice.id, accountRevision: p.account!.revision,
-                  }), trigger, choice.name)} />
-              )}
               pane={p}
               saved={w.saved}
               readLive={readLive}

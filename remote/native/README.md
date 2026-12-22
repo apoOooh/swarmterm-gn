@@ -51,6 +51,10 @@ the synthetic shell identify these PTYs without launching an agent. The test
 monitors desktop focus and existing terminal identities through creation and
 closure.
 
+In the Claude pane the phone creates an account pool, joins, edits, leaves and
+deletes it. The harness reads each result from the native pool store and checks
+that the pane's process never restarts.
+
 The harness opens the collapsed header before switching to live output.
 Only the original Codex session in `run.mjs` gets a file-test marker.
 The phone selects a folder and a file with spaces via `@`, picks a tiny

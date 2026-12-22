@@ -8,6 +8,8 @@ export type FileMatch = { path: string; directory: boolean }
 export const MAX_PROMPT_LENGTH = 16000
 export const MAX_WORKSPACE_NAME_LENGTH = 80
 export const MAX_WORKSPACES = 32
+/** Longer names, and ones that look like a key or an ID, get a placeholder. */
+export const MAX_ALIAS_LENGTH = 48
 export const MAX_PANES = 32
 /** Explicitly inspect and apply the workspace's split account policy. */
 export const WORKSPACE_ACCOUNT = 'workspace'
@@ -36,6 +38,12 @@ export type Request = {
     | 'account.switch'
     | 'account.cancel'
     | 'account.refresh'
+    | 'pool.join'
+    | 'pool.leave'
+    | 'pool.rotate'
+    | 'pool.save'
+    | 'pool.delete'
+    | 'pool.unblock'
     | 'watch'
     | 'workspace.list'
     | 'workspace.create'
@@ -91,6 +99,14 @@ export type Request = {
   /** Opaque launch handle, or WORKSPACE_ACCOUNT on splits. Omission is legacy. */
   account?: string
   accountRevision?: string
+  /** Opaque pool handle and the exact content the phone showed. */
+  pool?: string
+  poolRevision?: string
+  /** Account handles in rotation order. */
+  members?: string[]
+  threshold?: number
+  whenExhausted?: RemotePool['whenExhausted']
+  rotate?: PoolRotate
   before?: string
   /** The opaque handle of one tool row, exactly as its page supplied it. */
   detail?: string
@@ -152,10 +168,52 @@ export const switchReasons = {
   subagents: 'Subagents running', draft: 'Draft on PC', typing: 'Typing on PC',
   settling: 'Settling', hidden: 'Pane hidden on PC',
 }
+export type PoolRotate = 'switch' | 'skip' | 'pause' | 'resume' | 'cancel-wait'
+/** An ordered list of accounts that a pane moves through. */
+export type RemotePool = {
+  id: string
+  revision: string
+  name: string
+  members: {
+    account: string
+    state: 'available' | 'unknown' | 'unavailable'
+    /** Epoch milliseconds when a used up account is free again. */
+    until?: number
+    /** A reported limit that the user can clear. */
+    blocked?: true
+  }[]
+  threshold: number
+  whenExhausted: 'resume' | 'notify'
+  /** Some accounts cannot be shown. The PC refuses to save it, but not to delete it. */
+  partial?: true
+}
+export type LaunchPools = {
+  pools: RemotePool[]
+  /** By account handle. Follows an account through renames and reconnects. */
+  keys?: Record<string, string>
+  /** An administrator turned pools off. */
+  locked?: true
+  /** The first pool needs a confirmation of the terms risk. */
+  risk?: true
+}
+/** What the pane's pool is doing, and what the PC would accept right now. */
+export type PaneRotation = {
+  status?: string
+  detail?: string
+  next?: string
+  noNext?: string
+  canSwitch?: true
+  canSkip?: true
+  paused?: true
+  waiting?: true
+}
 export type PaneAccountState = {
   current: string
   revision: string
   pooled: boolean
+  /** Absent on older desktops, or when the pool is unavailable. */
+  pool?: string
+  rotation?: PaneRotation
   canSwitch: boolean
   failed?: boolean
   pending?: { target?: string; hold?: keyof typeof switchReasons }
@@ -165,6 +223,8 @@ export type LaunchAgent = {
   /** The first choice is always this agent's actual default profile. */
   accounts: { id: string; name: string; usage?: RemoteUsage }[]
   usageAvailable?: boolean
+  /** Claude Code only. Older desktops omit it. */
+  pools?: LaunchPools
 }
 export type Pane = {
   id: string
@@ -283,6 +343,9 @@ export type ThreadRead = { op: 'thread.get'; before?: string } | { op: 'tool.get
 export type PaneCommand =
   | { op: 'pane.read'; offset: number }
   | { op: 'account.switch' | 'account.cancel'; agent: string; account: string; accountRevision: string }
+  | { op: 'pool.join'; agent: string; pool: string; poolRevision: string; accountRevision: string }
+  | { op: 'pool.leave'; agent: string; accountRevision: string }
+  | { op: 'pool.rotate'; agent: string; rotate: PoolRotate; account?: string; accountRevision: string }
   | { op: 'agent.answer'; text: string }
   | { op: 'prompt.send'; text: string; attachments?: string[]; anyway?: string; confirmed?: true }
   | { op: 'file.search'; text: string }
@@ -301,6 +364,12 @@ export type PaneCommand =
 export function paneRequest(workspaceId: string, pane: Pane, command: PaneCommand) {
   return { ...command, ...paneTarget(workspaceId, pane) } satisfies Omit<Request, 'id'>
 }
+
+export type PoolCommand =
+  | { op: 'pool.save'; pool?: string; poolRevision?: string; name: string; members: string[]; threshold: number
+      whenExhausted: RemotePool['whenExhausted']; confirmed?: true }
+  | { op: 'pool.delete'; pool: string; poolRevision: string }
+  | { op: 'pool.unblock'; pool: string; poolRevision: string; account: string }
 
 export function recentListRequest(workspaceId: string) {
   return { op: 'session.list', workspaceId } satisfies Omit<Request, 'id'>

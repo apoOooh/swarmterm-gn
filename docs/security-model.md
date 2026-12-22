@@ -588,6 +588,18 @@ catalog before copying and rebinding. Native transfer checks both named
 profile directories against the selection before copying. The default
 uses the desktop process environment. If the transcript is missing, the
 phone cannot restart the agent on the other account or force a switch.
+A paired phone can create, edit and delete account pools, clear a reported
+limit and steer a pane's rotation. It sees pool names, account labels and
+availability under temporary handles, never profile ids. Joining, editing,
+deleting and clearing a limit name the pool version that the phone showed and
+are refused after any other edit. Leaving and steering are bound to the
+pane's account revision like a switch. A confirmed join continues if the
+phone disconnects or is revoked, because a pool moves its panes without a phone.
+It stops if the pane leaves the pool, the pool loses the target account or the
+policy turns pools off. The
+native store validates members again. `DisableAccountPool` hides pools and
+refuses every change except leaving one. The first pool needs the same terms
+confirmation as on the PC.
 Chat renders Markdown without executing embedded HTML or loading remote images.
 
 Tool rows include a short summary, such as a command or file name. Opening

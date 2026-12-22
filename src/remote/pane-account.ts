@@ -1,6 +1,6 @@
 import { cancelAccountSwitch, requestAccountSwitch } from '@/components/TerminalPane/account-switch-runtime'
 import type { PendingSwitch } from '@/lib/account-switch'
-import type { LeafNode } from '@/lib/layout-tree'
+import { findLeaf, type LeafNode } from '@/lib/layout-tree'
 import {
   getTerminalAccountId, getTerminalAgentId, getTerminalGeneration, getTerminalSpawnId, getTerminalStatus,
 } from '@/lib/terminal-registry'
@@ -8,8 +8,9 @@ import { useAppStore } from '@/store/app-store'
 import { usePendingSwitchStore } from '@/store/pending-switch-store'
 import { isTerminalAgentAlive } from '@/tauri/terminal'
 import { random, valid } from './channel'
-import { inspectLaunch, launchOptions, resolveLaunch } from './launch'
+import { inspectLaunch, launchOptions, resolveLaunch, resolvePool, sameLaunch } from './launch'
 import { profileDirectory } from './profile'
+import { panePool, pickedPool, poolHas, rotatePane } from './pools'
 import { fail, supported, switchReasons, type PaneAccountState, type Request } from './protocol'
 
 export type AccountStamp = { key: string; pending?: PendingSwitch; token: string }
@@ -39,6 +40,7 @@ export function paneAccount(
       pending.sessionId !== session || pending.from !== accountId)) return
   return {
     current, revision: entry.accountStamp.token, pooled: poolId !== undefined,
+    ...panePool(pane),
     // Without a conversation the desktop restarts immediately, bypassing
     // scheduler holds. Never take that shortcut from a phone.
     canSwitch: !!session && generation !== undefined,
@@ -50,6 +52,70 @@ export function paneAccount(
 
 const fields = new Set(['id', 'op', 'workspaceId', 'paneId', 'generation', 'action', 'accountRevision', 'agent', 'account'])
 
+const poolFields: Partial<Record<Request['op'], string[]>> = {
+  'pool.join': ['pool', 'poolRevision'], 'pool.leave': [], 'pool.rotate': ['rotate', 'account'],
+}
+
+/** Join, leave or steer the pane's pool, as the desktop's account menu does. */
+export async function changePool(
+  q: Request, leaf: LeafNode, cwd: string, view: PaneAccountState, guard: () => void,
+) {
+  const { id, op, agent } = q
+  const extra = poolFields[op] ?? fail()
+  if (agent !== leaf.agentId || agent !== 'claude-code' ||
+      Object.keys(q).some(k => !extra.includes(k) && (k === 'account' || !fields.has(k)))) fail()
+  const { setPanePool } = useAppStore.getState()
+  if (op === 'pool.leave') {
+    if (!view.pooled || !setPanePool(leaf.id, undefined).joined) fail()
+    return { id }
+  }
+  if (op === 'pool.rotate') {
+    rotatePane(q, leaf)
+    return { id }
+  }
+  const poolId = pickedPool(q)
+  if (poolId === leaf.poolId) fail()
+  if (poolHas(poolId, leaf.accountId ?? null)) {
+    if (!setPanePool(leaf.id, poolId).joined) fail()
+    return { id }
+  }
+  // The pane has to move to one of the pool's accounts first.
+  if (!view.canSwitch) return { id, error: 'Send a first message, then choose this pool. The pane must change its account.' }
+  const picked = resolvePool(agent, poolId)
+  const source = resolveLaunch(agent, view.current)
+  await Promise.all([inspectLaunch(cwd, source), inspectLaunch(cwd, picked)])
+  if (!await isTerminalAgentAlive(leaf.terminalId)) fail()
+  guard()
+  // Usage can change which account is next. Only the inspected one may start.
+  if (pickedPool(q) !== poolId || resolveLaunch(agent, view.current) !== source ||
+      !sameLaunch(picked, resolvePool(agent, poolId))) fail()
+  // The pane belongs to the pool from here on, and a pool moves its panes
+  // without a phone. A lost connection must not strand it on another account.
+  const to = picked.profile?.accountId
+  const move = remoteSwitch(leaf, to, () => poolHas(poolId, to ?? null) &&
+    useAppStore.getState().workspaces.some(w => findLeaf(w.layout, leaf.id)?.poolId === poolId))
+  if (!setPanePool(leaf.id, poolId).joined) fail()
+  move()
+  return { id }
+}
+
+/** Resolves both profile folders now, so nothing can fail after a pool change. */
+function remoteSwitch(leaf: LeafNode, to: string | undefined, allowed: () => boolean) {
+  const { terminalId: tid, agentId, accountId } = leaf
+  const directory = (profile?: string) => profile === undefined ? null : profileDirectory(agentId ?? '', profile) || undefined
+  const from = directory(accountId)
+  const target = directory(to)
+  if (from === undefined || target === undefined) fail()
+  const profiles = { from, to: target }
+  return () => requestAccountSwitch(tid, to, {
+    profiles,
+    // Renaming an account is fine. Removing or replacing its profile is not.
+    authorized: () => allowed() && directory(accountId) === from && directory(to) === target &&
+      getTerminalAccountId(tid) === accountId && getTerminalAgentId(tid) === agentId &&
+      getTerminalStatus(tid).kind === 'running',
+  })
+}
+
 export async function switchAccount(
   q: Request, leaf: LeafNode, cwd: string, view: PaneAccountState, guard: () => void, active: () => boolean,
 ) {
@@ -59,9 +125,6 @@ export async function switchAccount(
   const target = resolveLaunch(agent, account)
   const source = resolveLaunch(agent, view.current)
   const to = target.profile?.accountId
-  const directory = (profile?: string) =>
-    profile === undefined ? null : profileDirectory(target.agentId, profile) || fail()
-  const profiles = { from: directory(leaf.accountId), to: directory(to) }
   const cancel = q.op === 'account.cancel'
   if (cancel ? view.pending?.target !== account : account === view.current || account === view.pending?.target) fail()
   if (!cancel) await Promise.all([inspectLaunch(cwd, source), inspectLaunch(cwd, target)])
@@ -70,14 +133,10 @@ export async function switchAccount(
   if (resolveLaunch(agent, account) !== target || resolveLaunch(agent, view.current) !== source) fail()
   if (cancel) cancelAccountSwitch(tid)
   else {
-    if (view.pooled && !useAppStore.getState().setPanePool(leaf.id, undefined).joined) fail()
     const catalog = launchOptions()
-    requestAccountSwitch(tid, to, {
-      profiles,
-      authorized: () => active() && launchOptions() === catalog &&
-        getTerminalAccountId(tid) === leaf.accountId && getTerminalAgentId(tid) === agent &&
-        getTerminalStatus(tid).kind === 'running',
-    })
+    const move = remoteSwitch(leaf, to, () => active() && launchOptions() === catalog)
+    if (view.pooled && !useAppStore.getState().setPanePool(leaf.id, undefined).joined) fail()
+    move()
   }
   return { id }
 }

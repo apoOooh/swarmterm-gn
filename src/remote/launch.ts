@@ -5,7 +5,7 @@ import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { useAgentAvailabilityStore } from '@/store/agent-availability-store'
 import { inspectSavedWorkspace } from '@/tauri/sessions'
 import { random, valid } from './channel'
-import { fail, supported, WORKSPACE_ACCOUNT, type LaunchAgent } from './protocol'
+import { fail, MAX_ALIAS_LENGTH, supported, WORKSPACE_ACCOUNT, type LaunchAgent } from './protocol'
 
 const agents = ['codex', 'claude-code'] as const
 const MAX_PROFILES = 32
@@ -13,7 +13,7 @@ type Split = { source: LeafNode; selections?: Record<string, AccountSelection> }
 type Choice = {
   agentId: LaunchAgent['agent']
   profile?: PaneAccount
-  inherited?: 'source' | AccountSelection['mode']
+  inherited?: 'source' | 'picked' | AccountSelection['mode']
   revision?: number
 }
 const handles = new Map<string, Choice>()
@@ -38,9 +38,9 @@ useAgentAvailabilityStore.subscribe((next, prev) => {
 
 // Only short user-assigned aliases are eligible. Never consult login status
 // (email, plan, usage) or use a profile path or identifier as a fallback.
-function alias(raw: string | undefined, ids: string[]): string | undefined {
+export function displayAlias(raw: string | undefined, ids: string[]): string | undefined {
   const name = raw?.normalize('NFKC').trim()
-  if (!name || name.length > 48 || !/^[\p{L}\p{N}][\p{L}\p{N}\p{M} ._()'-]*$/u.test(name)) return
+  if (!name || name.length > MAX_ALIAS_LENGTH || !/^[\p{L}\p{N}][\p{L}\p{N}\p{M} ._()'-]*$/u.test(name)) return
   if (/\b(?:bearer|password|secret|token|key)\b|\b(?:sk-|ghp_|github_pat_)|[a-z0-9_.-]{24}|(?:\d\D*){7}/i.test(name)) return
   if (ids.some(id => name.toLowerCase().includes(id))) return
   return name
@@ -62,11 +62,11 @@ export function launchOptions(): LaunchAgent[] {
       handles.set(id, { agentId: agent, profile: accountId === null ? {} : { accountId } })
       return { id, name }
     }
-    const label = alias(defaultNames[agent], ids)
+    const label = displayAlias(defaultNames[agent], ids)
     const first = register(null, label && label.toLowerCase() !== 'default' ? 'Default · ' + label : 'Default')
     used.add('default')
     const rows = accounts.filter(a => a.agentId === agent).slice(0, MAX_PROFILES)
-      .map((a, i) => register(a.id, alias(a.name, ids) ?? 'Profile ' + (i + 1)))
+      .map((a, i) => register(a.id, displayAlias(a.name, ids) ?? 'Profile ' + (i + 1)))
     return { agent, accounts: [first, ...rows] }
   })
   return options
@@ -92,6 +92,16 @@ function workspaceChoice(agentId: LaunchAgent['agent'], { source, selections }: 
     if (state.error !== null || !pool?.members.includes(profile.accountId ?? null)) fail()
   }
   return { agentId, profile, inherited: selection?.mode ?? 'source', revision }
+}
+
+/** A new pane in this pool, on the account the desktop would start it on. */
+export function resolvePool(agent: string | undefined, poolId: string): Choice {
+  if (agent !== 'claude-code' || useAgentAvailabilityStore.getState().availability[agent] === false) fail()
+  const start = pickPoolStart(poolId) ?? fail()
+  return {
+    agentId: agent, inherited: 'picked', revision,
+    profile: { ...(start.accountId ? { accountId: start.accountId } : {}), poolId },
+  }
 }
 
 export function resolveLaunch(agent?: string, account?: string, split?: Split): Choice {
