@@ -531,6 +531,16 @@ a question, a menu older than the phone's connection or an unknown screen.
 It needs the handle of that screen and a confirmation flag, because Esc can
 also decline a request or interrupt a turn. It can never approve anything.
 
+**Send anyway** gives up the proof of the message field, so that an unknown
+screen cannot block the phone out. The PC offers it with a random handle for
+one pane, session and process, and requires that handle and a confirmation
+flag. The phone shows the live screen before it asks. The PC refuses it while
+a permission hook is pending or the screen is a recognized approval, question
+or menu, before the paste and again before Enter. Escape never overrides a pending decision. A changed screen before the first write or a failed redraw invalidates confirmation. The agent's process must be alive, so the
+text never reaches a shell. An approval that neither a hook nor the screen
+check recognizes could take the Enter. The user's look at the screen is the
+only protection in that case.
+
 Every refused input leaves one line in `diagnostics\remote-input.log`
 (`src/remote/input-log.ts`, 256 KB, one old file), also one that waited or
 ran too long: operation, reason code,

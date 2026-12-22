@@ -29,6 +29,17 @@
   margin: 4px 0 0;
   font-size: 15px;
 }
+.confirm-content pre {
+  max-height: calc(var(--height, 100dvh) * 0.42);
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 12px 0 0;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  padding: 8px;
+  background: #090d13;
+  font: 11px/1.35 ui-monospace, monospace;
+}
 .confirm-actions {
   display: grid;
   flex: none;

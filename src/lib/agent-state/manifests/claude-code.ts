@@ -83,6 +83,17 @@ export const claudeCodeManifest: Manifest = {
       ]
     },
     {
+      // A draft taller than the field: its `❯` row is scrolled out of view.
+      id: 'scrolled_prompt_box',
+      state: 'idle',
+      priority: 950,
+      region: 'whole_recent',
+      visibleIdle: true,
+      regex: [
+        /^─{3,} ↑ [\d.,]+k? more ─+[^\S\n]*\n(?:(?: {2}[^\n]*|[^\S\n]*)\n)+─{3,}(?![\s\S]*(?:enter to (?:select|confirm)|esc to cancel|arrow keys|↑\/↓ to navigate))/im
+      ]
+    },
+    {
       id: 'model_picker_menu',
       state: 'unknown',
       priority: 900,

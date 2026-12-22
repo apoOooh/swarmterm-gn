@@ -30,7 +30,7 @@ export function registerDelivery(mobile) {
   mobile('delivery refusal keeps an editable message without claiming an unconfirmed send', async f => {
     const { page } = f
     const field = await open(f)
-    const error = 'Not sent. A menu or another screen covers the message field. Close it with Esc, then send again.'
+    const error = 'Not sent. A menu or dialog is open in this pane. Close it with Esc, then send again.'
     f.respond = () => ({ error })
     await field.fill('Keep me')
     await button(page, 'Send').tap()
@@ -42,7 +42,7 @@ export function registerDelivery(mobile) {
   mobile('delivery behind a dialog the CLI opened itself keeps the draft and leads back to the message field', async f => {
     const { page } = f
     const field = await open(f)
-    const error = 'Not sent. A menu or another screen covers the message field. Close it with Esc, then send again.'
+    const error = 'Not sent. A menu or dialog is open in this pane. Close it with Esc, then send again.'
     f.respond = q => {
       if (q.op === 'prompt.send' && !pane(f).answered) {
         pane(f).menu = { id: 'm1', view: 'v1', confirm: true, held: 'dialog' }
@@ -236,6 +236,87 @@ export function registerDelivery(mobile) {
     await page.waitForFunction(() => !document.querySelector('dialog'))
     assert.deepEqual(writes(f).map(q => [q.op, q.key, q.view, q.confirmed]), [
       ['prompt.send', undefined, undefined, undefined], ['menu.key', 'escape', 'v1', true],
+    ])
+  })
+
+  mobile('delivery sends anyway after a look at the live screen when the PC cannot read the message field', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 320, height: 640 })
+    const field = await open(f)
+    let output = 'first look'
+    f.respond = q => q.op === 'pane.read' ? { output } : { note: 'Sent to pane' }
+    await change(f, { menu: { id: 'm1', view: 'v1', confirm: true, held: 'other' }, anyway: { id: 'a1' } })
+    await page.getByText('The PC cannot read the message field.').waitFor()
+    assert.equal(await page.getByText(/menu or question is open/).count(), 0)
+    const send = button(page, 'Send anyway')
+    assert.ok(await send.isDisabled())
+    await field.fill('Go on')
+    await fits(page)
+    await send.tap()
+    const dialog = page.getByRole('dialog', { name: 'Send anyway?' })
+    await dialog.getByText('first look').waitFor()
+    output = 'second look'
+    await dialog.getByText('second look').waitFor()
+    await fits(page)
+    // A ticking screen keeps the consent, another offer ends it.
+    await change(f, { status: 'working', action: 'later', menu: { ...pane(f).menu, view: 'v2' } })
+    assert.ok(await dialog.isVisible())
+    await change(f, { anyway: { id: 'a2' } })
+    await dialog.waitFor({ state: 'detached' })
+    await send.tap()
+    await button(dialog, 'Send anyway').tap()
+    await page.waitForFunction(() => document.querySelector('.composer textarea').value === '')
+    assert.deepEqual(writes(f).filter(q => q.op !== 'pane.read').map(q => [q.op, q.text, q.anyway, q.confirmed]), [
+      ['prompt.send', 'Go on', 'a2', true],
+    ])
+  })
+
+  mobile('delivery only presses Enter for its own text and then drops the copy', async f => {
+    const { page } = f
+    const field = await open(f)
+    f.respond = q => {
+      if (q.op === 'pane.read') return { output: 'Mine' }
+      pane(f).anyway = q.op === 'prompt.send' ? { id: 'a1', own: true } : undefined
+      void f.push(f.snapshot)
+      return q.op === 'prompt.send' ? { error: 'Enter was not sent. The PC cannot read the message field.' } : { note: 'Sent to pane' }
+    }
+    await field.fill('Mine')
+    await button(page, 'Send').tap()
+    await button(page, 'Press Enter anyway').tap()
+    const dialog = page.getByRole('dialog', { name: 'Press Enter anyway?' })
+    await dialog.getByText(/already pasted, so this only presses Enter/).waitFor()
+    await button(dialog, 'Press Enter').tap()
+    await page.waitForFunction(() => document.querySelector('.composer textarea').value === '')
+    assert.deepEqual(writes(f).filter(q => q.op !== 'pane.read').map(q => [q.op, q.text, q.anyway, q.confirmed]), [
+      ['prompt.send', 'Mine', undefined, undefined], ['draft.send', undefined, 'a1', true],
+    ])
+  })
+
+  mobile('delivery offers to send anyway after a refusal, without a status and for a waiting message', async f => {
+    const { page } = f
+    const field = await open(f)
+    f.respond = q => q.op === 'pane.read' ? { output: 'x' } : q.anyway ? {} : { waitingForInput: true }
+    await change(f, { status: 'blocked', action: 'ask', input: 'wait' })
+    await field.fill('First')
+    await button(page, 'Send').tap()
+    await page.getByRole('region', { name: 'Waiting messages' }).getByText('First').waitFor()
+    await change(f, { anyway: { id: 'a1' } })
+    await button(page, 'Send anyway').tap()
+    await button(page.getByRole('dialog'), 'Send anyway').tap()
+    await page.getByRole('region', { name: 'Waiting messages' }).waitFor({ state: 'detached' })
+    await change(f, { status: 'unknown', action: undefined, input: undefined, anyway: { id: 'a2' } })
+    await field.fill('Second')
+    assert.ok(await button(page, 'Send').isDisabled())
+    await button(page, 'Send anyway').tap()
+    await button(page.getByRole('dialog'), 'Send anyway').tap()
+    await page.waitForFunction(() => document.querySelector('.composer textarea').value === '')
+    await change(f, { status: 'idle', anyway: { id: 'a3', refused: true } })
+    await page.getByText('Your last message was not sent.').waitFor()
+    // A menu that Esc did not change gives the message field back.
+    await change(f, { menu: { id: 'm1', view: 'v1' } })
+    assert.ok(await field.isVisible())
+    assert.deepEqual(writes(f).filter(q => q.op !== 'pane.read').map(q => [q.text, q.anyway]), [
+      ['First', undefined], ['First', 'a1'], ['Second', 'a2'],
     ])
   })
 }

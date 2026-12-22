@@ -12,14 +12,15 @@ type Props = {
   selected: () => boolean
   paused: boolean
   notify: (message: string) => void
-  confirmSlash: (command: ReturnType<typeof paneRequest>, trigger: HTMLButtonElement, send: () => void) => void
+  /** Ask first. The dialog fits the command. */
+  confirm: (command: ReturnType<typeof paneRequest>, trigger: HTMLButtonElement, send: () => void) => void
   /** A command is on its way (true) and arrived or failed. It can open a menu. */
   expectMenu: (pending: boolean, ok?: boolean) => void
 }
 
 // Session owns this hook so the tab can recover drafts even when the chat
 // unmounts. Only the current authenticated inventory can release a message.
-export function useComposer({ client, workspace, pane, selected, paused, notify, confirmSlash, expectMenu }: Props) {
+export function useComposer({ client, workspace, pane, selected, paused, notify, confirm, expectMenu }: Props) {
   const [messages, dispatch] = useReducer(drafts, initialDrafts)
   const { active, previous, waiting } = messages
   const sending = !!active.pending || !!waiting[0]?.pending || previous.some((d) => d.pending)
@@ -45,34 +46,39 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
     return pane && current?.panes.find((p) => p.id === pane.id && p.generation === pane.generation && p.agent === pane.agent)
   }
 
-  async function send(item?: Waiting, trigger?: HTMLButtonElement, confirmed = false) {
+  async function send(item?: Waiting, trigger?: HTMLButtonElement, confirmed = false, anyway?: string) {
     const draft = item ?? active
     const files = item ? undefined : active.files
     const attached = !!files?.length
     const current = currentPane()
     if (paused || sending || inFlight.current || !client.current || !workspace || workspace.saved ||
-      !pane || !acceptsMessages(pane) || !current ||
+      !pane || !(anyway ? current?.anyway?.id === anyway : acceptsMessages(pane)) || !current ||
       !origin || draft.origin !== origin || (!attached && !draft.text.trim())) return
     // Inventories are delivered before React updates the controls. A new title
     // or task is harmless: a message is for the conversation. A tap must never
     // transfer to a question, and a command only fits the idle prompt it saw.
     const slash = draft.text.trimStart().startsWith('/')
-    if (current.input !== pane.input || current.question !== pane.question || current.menu?.id !== pane.menu?.id ||
-      (pane.status === 'blocked' && current.action !== pane.action) || (slash && current.slash !== pane.slash)) {
+    // The offer to send anyway is tied to its own screen instead.
+    if (!anyway && (current.input !== pane.input || current.question !== pane.question || current.menu?.id !== pane.menu?.id ||
+      (pane.status === 'blocked' && current.action !== pane.action) || (slash && current.slash !== pane.slash))) {
       if (!item) notify('Not sent. The input changed. Review it and tap Send again.')
       return
     }
-    if (item && (item !== waiting[0] || !canRelease(item, workspace, current))) return
+    if (item && (item !== waiting[0] || !(anyway || canRelease(item, workspace, current)))) return
 
     if (attached && (slash || !allowsFiles(current) || !allowsFiles(pane))) return
     const option = slash && parseSlash(pane.agent, draft.text)
-    if (slash && (item || !option || !pane.slash || !pane.generation ||
+    if (slash && (item || anyway || !option || !pane.slash || !pane.generation ||
         pane.status !== 'idle' || current.slash !== pane.slash)) return
     const command = paneRequest(workspace.id, current, slash
       ? { op: 'slash.send', text: draft.text, agent: pane.agent, slash: pane.slash!, confirmed: confirmed || undefined }
-      : { op: 'prompt.send', text: draft.text })
+      : { op: 'prompt.send', text: draft.text, ...(anyway ? { anyway, confirmed: true as const } : {}) })
     if (option && option.confirm && !confirmed) {
-      if (trigger) confirmSlash(command, trigger, () => void send(undefined, trigger, true))
+      if (trigger) confirm(command, trigger, () => void send(undefined, trigger, true))
+      return
+    }
+    if (anyway && !confirmed) {
+      if (trigger) confirm(command, trigger, () => void send(item, trigger, true, anyway))
       return
     }
 
@@ -172,6 +178,11 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
         if (origin && currentPane()) dispatch({ type: 'edit', origin, text })
       },
       send: (trigger: HTMLButtonElement) => void send(undefined, trigger),
+      /** The message in the editor, or else the first one that waits. */
+      sendAnyway: (trigger: HTMLButtonElement) => {
+        const item = active.text.trim() || active.files?.length ? undefined : waiting[0]
+        void send(item, trigger, false, pane?.anyway?.id)
+      },
       cancel: (item: Waiting) => dispatch({ type: 'cancel', item }),
     },
   }

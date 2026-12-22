@@ -1035,8 +1035,16 @@ is in the way, the message stays in your field and the phone says why:
   **Clear it**. The phone asks first if the text did not come from it. Some
   numbered text looks like a list and can only be cleared.
 - **Somebody is typing on the PC.** Wait a moment and send again.
-- **The agent is starting** or **has exited.** You can go on writing, but
-  not send.
+- **The agent is starting.** You can go on writing and send in a moment.
+- **The agent has exited.** Start a new session.
+- **The PC cannot read the message field**, or your message was refused. Tap
+  **Send anyway**. Check the live screen in the dialog and confirm. The PC
+  pastes your message and presses Enter without checking the field. Text that
+  is already there is sent with it. If your own text may be there already, the
+  button is **Press Enter anyway** and nothing is pasted again.
+
+**Send anyway** does not appear while a menu, question or approval is open.
+Use **Close with Esc** or **Decline** first. A decision must close before a message can be sent.
 
 When a pane **Needs input**, check the hint beside the message field.
 

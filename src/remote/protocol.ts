@@ -82,6 +82,8 @@ export type Request = {
   key?: MenuKey
   /** The unsent text in the pane's message field, as advertised. */
   draft?: string
+  /** Deliver without proof of the message field, as advertised. */
+  anyway?: string
   text?: string
   agent?: string
   /** Opaque launch handle, or WORKSPACE_ACCOUNT on splits. Omission is legacy. */
@@ -121,6 +123,10 @@ export type CliMenu = {
  * was interrupted before its Enter. `list`: numbered text that could also be
  * a list of the CLI. It can only be cleared. */
 export type PaneDraft = { id: string; own?: true; list?: true }
+/** A confirmed send can go to this pane without proof of its message field,
+ * because the PC cannot read it or (`refused`) refused the last message.
+ * `own`: the phone's text may be there already and only needs an Enter. */
+export type PaneAnyway = { id: string; own?: true; refused?: true }
 /** Errors that prove the agent did not get the message. */
 export function notSent(error?: string) {
   return /^(?:Not sent|No text sent|Enter was not|Nothing changed)\b/.test(error ?? '')
@@ -171,6 +177,7 @@ export type Pane = {
   /** Something other than the message field has the pane. */
   menu?: CliMenu
   draft?: PaneDraft
+  anyway?: PaneAnyway
   /** Why the status is unknown. Older desktops omit it. */
   phase?: 'starting' | 'exited'
   /** Only when known. Older desktops omit it. */
@@ -269,13 +276,14 @@ export type ThreadRead = { op: 'thread.get'; before?: string } | { op: 'tool.get
 export type PaneCommand =
   | { op: 'account.switch' | 'account.cancel'; agent: string; account: string; accountRevision: string }
   | { op: 'agent.answer'; text: string }
-  | { op: 'prompt.send'; text: string; attachments?: string[] }
+  | { op: 'prompt.send'; text: string; attachments?: string[]; anyway?: string; confirmed?: true }
   | { op: 'file.search'; text: string }
   | { op: 'attachment.upload'; name: string; size: number; data: string; offset: number; handle?: string }
   | { op: 'slash.send'; text: string; agent: string; slash: string; confirmed?: true }
   | { op: 'command.list'; agent: string }
   | { op: 'menu.key'; agent: string; menu: string; view: string; key?: MenuKey; text?: string; confirmed?: true }
   | { op: 'draft.send' | 'draft.clear'; draft: string; confirmed?: true }
+  | { op: 'draft.send'; anyway: string }
   | { op: 'agent.interrupt' | 'pane.close' | 'session.resume' }
   | ThreadRead
   | { op: 'watch'; text: 'chat' | 'live' }

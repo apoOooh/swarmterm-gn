@@ -34,7 +34,9 @@ export function Chat({
   commands, press, pressing,
 }: ChatProps) {
   // Keys only fit a menu the CLI opened itself. InputContext covers the rest.
-  const menu = p.menu?.held ? undefined : p.menu
+  const menu = p.menu?.held || p.anyway ? undefined : p.menu
+  const canSendAnyway = composer.files?.length ? allowsFiles(p)
+    : composer.draft.trim() ? !composer.draft.trimStart().startsWith('/') : composer.waiting.length > 0
   return (
     <>
       <nav className="session-controls" aria-label="Session controls">
@@ -92,6 +94,7 @@ export function Chat({
         <>
           <AttachedFiles composer={composer} enabled={allowsFiles(p) && !composer.draft.trimStart().startsWith('/')} />
           <InputContext pane={p} live={readLive} busy={busy || pressing} act={act} waiting={composer.waiting} cancel={composer.cancel}
+            sendAnyway={canSendAnyway ? composer.sendAnyway : undefined}
             press={press} openLive={() => setMode(true)} />
           <Composer pane={p} composer={composer} busy={busy} act={act} commands={commands} />
         </>

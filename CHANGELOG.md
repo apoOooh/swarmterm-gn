@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Send anyway** in Remote. When the PC cannot read an agent's message field
+  or refused your message, look at the live screen on the phone, confirm, and
+  the message goes out. Text of yours that is already in the field only gets
+  the missing Enter.
+
+### Fixed
+
+- Remote recognizes a tall draft in a short pane whose lower edge is cut off,
+  and the status line of Codex in a narrow pane.
+- Remote says that a menu is open only when it recognized one.
+- An unfinished delivery no longer keeps a pane busy.
+
 ## [1.35.2] - 2026-12-22
 
 ### Fixed

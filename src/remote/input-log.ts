@@ -34,6 +34,7 @@ export function logRefusal(q: Request, error: unknown, lane?: Refusal) {
       data.length = q.text.length
       data.lines = q.text.split('\n').length
     }
+    if (q.anyway !== undefined) data.forced = true
     if (tid) {
       const now = Date.now()
       const state = useAgentStateStore.getState().byId[tid]

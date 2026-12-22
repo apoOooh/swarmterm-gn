@@ -1,7 +1,7 @@
-import { MORE_ABOVE, MORE_BELOW } from '@/lib/agent-state/regions'
 import { remoteChoice, type ChoiceQuestion } from '@/lib/choice-freetext'
 import { matchesPastedRows } from '@/lib/prompt-draft'
 import { BLOCKED_FIELD_MS } from '@/lib/agent-state/hook-signal'
+import { MORE_ABOVE, MORE_BELOW } from '@/lib/agent-state/regions'
 
 /** Read the live buffer, independent of where the desktop user scrolled.
  * Only candidate prompt rows need the more expensive DIM-cell scan. */
@@ -168,10 +168,17 @@ function matchesPrompt(screen: RemoteScreen, start: number, end: number, pasted?
 function codexFooter(rows: string[], pasted?: string) {
   const last = rows.at(-1)?.replace(CODEX_WARNING, '') ?? ''
   const shortcuts = SHORTCUTS.test(last)
-  if (shortcuts || !last) rows.pop()
+  // A narrow pane leaves out the shortcuts.
+  if (shortcuts || !last || last === '← for agents') rows.pop()
   if (!rows.length) return pasted !== undefined || shortcuts
-  return rows.every(row => !MENU.test(row) && (CONTEXT.test(row) || MODEL_PATH.test(row) ||
-    row.split(/\s+·\s+/).every(part => CODEX_STATUS.test(part))))
+  return rows.every(row => {
+    if (MENU.test(row)) return false
+    // A narrow pane wraps before a separator.
+    const parts = row.replace(/^·\s+/, '').split(/\s+·\s+/)
+    // A narrow pane cuts the last part off.
+    if (parts.length > 1 && parts[parts.length - 1].endsWith('…')) parts.pop()
+    return CONTEXT.test(row) || MODEL_PATH.test(row) || parts.every(part => CODEX_STATUS.test(part))
+  })
 }
 
 // Codex renders completions above the prompt, outside the footer. Only
@@ -215,7 +222,18 @@ function codexField(screen: RemoteScreen, pasted?: string) {
     return { input: 'message' as const, context: framed ? 'box' + prompt[0] : prompt[0] }
 }
 
-type Field = { scrolled?: boolean; hiddenBelow?: boolean; start: number; end: number; footer: string[] }
+type Field = {
+  start: number
+  end: number
+  footer: string[]
+  /** The draft is taller than the field and its marker row is out of view. */
+  scrolled?: boolean
+  /** Rows below the visible ones are out of view. */
+  hiddenBelow?: boolean
+  /** The pane ends inside the field: neither its lower rule nor keys of a
+   * dialog could be seen. */
+  cut?: boolean
+}
 // Text that starts with "!" is a shell command. The CLI moves that character
 // into the marker of its field.
 const SHELL = /^\s*!/
@@ -224,24 +242,33 @@ function field(rows: readonly string[], start: number, end: number): Field {
   return { start, end, footer: rows.slice(end + 1).map(row => row.trim()).filter(Boolean) }
 }
 
-function claudeFrame(rows: readonly string[]): Field | undefined {
+/** Claude indents every row of a draft but the first. A highlighted choice
+ * of a dialog has a marker. */
+const hangs = (row: string) => !row.trim() || (row.startsWith('  ') && !/^\s*[❯›]/.test(row))
+
+function claudeFrame({ rows, cursor }: Pick<RemoteScreen, 'rows' | 'cursor'>): Field | undefined {
+  /** `closed`: does a lower rule prove that the frame is complete? */
+  function inside(top: number, bottom: number, closed: boolean) {
+    const scrolled = MORE_ABOVE.test(rows[top].trim())
+    if (top >= bottom - 1 || !(scrolled ? rows.slice(top + 1, bottom).every(hangs)
+      : (closed ? /^\s*[❯!](?:[ \u00a0]|$)/ : /^❯[ \u00a0]/).test(rows[top + 1]))) return
+    return { ...field(rows, top + 1, bottom - 1), scrolled, hiddenBelow: closed && MORE_BELOW.test(rows[bottom].trim()) }
+  }
+  // In a short pane a tall draft pushes the lower rule out of view. Such a
+  // field reaches the last row and the CLI's cursor is in it.
+  const last = rows.reduce((found, row, i) => TOP_RULE.test(row.trim()) ? i : found, -1)
+  const open = last >= 0 && cursor > last && (rows[rows.length - 1].trim() || cursor === rows.length - 1)
+    ? inside(last, rows.length, false) : undefined
+  if (open && rows.slice(open.start + 1).every(hangs)) return { ...open, cut: true }
   // A status line below the field can draw rules of its own.
   for (let bottom = rows.length - 1; bottom > 1; bottom--) {
-    const hiddenBelow = MORE_BELOW.test(rows[bottom].trim())
-    if (!hiddenBelow && !RULE.test(rows[bottom].trim())) continue
+    const row = rows[bottom].trim()
+    if (!RULE.test(row) && !MORE_BELOW.test(row)) continue
     let top = bottom - 1
     while (top >= 0 && !TOP_RULE.test(rows[top].trim())) top--
     if (top < 0) return
-    // Claude replaces the prompt marker with a count in the top rule
-    // when the first row scrolls away. Only indented continuation rows
-    // belong here. Keep the entire first visible row for paste verification.
-    const scrolled = MORE_ABOVE.test(rows[top].trim())
-    if (top < bottom - 1 && (scrolled
-      ? rows.slice(top + 1, bottom).every(row => !row.trim() || row.startsWith('  '))
-      : /^\s*[❯!](?:[ \u00a0]|$)/.test(rows[top + 1]))) {
-      const found = field(rows, top + 1, bottom - 1)
-      found.scrolled = scrolled
-      found.hiddenBelow = hiddenBelow
+    const found = inside(top, bottom, true)
+    if (found) {
       found.footer.shift()
       return found
     }
@@ -270,7 +297,8 @@ function hintedCommand({ rows, plain, typed }: RemoteScreen, start: number, end:
 }
 
 function claudeField(screen: RemoteScreen, pasted?: string) {
-  const found = claudeFrame(screen.rows)
+  const found = claudeFrame(screen)
+  // Rows out of view cannot be compared.
   if (!found || found.scrolled || found.hiddenBelow || !composer('claude-code', screen, pasted)) return
   const { start, end, footer } = found
   if (SHELL.test(screen.rows[start])) return
@@ -329,13 +357,19 @@ function findField(agent: string, screen: RemoteScreen, pasted?: string): Compos
     const text: string[] = []
     for (let i = start; i <= end; i++) {
       // An empty shell field would run a message as a command. Keep its marker.
-      const shell = !scrolled && i === start && SHELL.test(rows[i]) ? '!' : ''
-      text.push(shell + (!scrolled && i === start ? fieldText(screen, i).trimEnd() : screen.plain(i)))
+      const first = i === start && !scrolled
+      const shell = first && SHELL.test(rows[i]) ? '!' : ''
+      text.push(shell + (first ? fieldText(screen, i).trimEnd() : screen.plain(i)))
     }
     return { empty: !scrolled && !hiddenBelow && !text.join('').trim(), text: text.join('\n') }
   }
   if (agent === 'claude-code') {
-    const frame = claudeFrame(rows)
+    const frame = claudeFrame(screen)
+    if (frame?.cut) {
+      const cut = read(frame)
+      const ours = pasted !== undefined && holdsPaste(cut, pasted)
+      return !frame.scrolled && highlightedMenu(rows, frame.start, ours) ? undefined : cut
+    }
     // Hints and custom status lines are fine. Keys of a form, numbered
     // choices or a highlighted row below the field could take the Enter.
     if (frame && !CONTROLS.test(squash(frame.footer.join(''))) &&
