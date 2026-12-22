@@ -1,5 +1,10 @@
 # Native remote smoke test on Windows x64
 
+The Claude checks include delayed transcript delivery, receipt reconciliation
+after switching from Live output to Chat and a confirmed in-place resume.
+They verify a new terminal process, the same pane and workspace, and separate
+recovery of the previous draft before revoking the test phone.
+
 Use Node 24+, Rust MSVC, WebView2, the root and remote/gateway npm dependencies,
 and Playwright Chromium. Run from the repository root in an isolated worktree.
 Use the workspace heavy queue for builds and each run.

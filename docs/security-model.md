@@ -526,7 +526,18 @@ These checks read the CLI's screen. They are best effort against a CLI that
 words a request in a new way. Approval requests keep the separately
 confirmed answer above, or have to be answered on the PC.
 
-Anything else that covers the message field accepts one key, Esc: a request,
+Reading earlier terminal lines uses a marker within the selected terminal
+and sends no keystrokes. For a clipped Claude decision, Page Up and Page Down
+require the exact menu and view. While the choices are off screen, the PC
+refuses other menu keys.
+
+The CLI queue uses a separate confirmation bound to the displayed queue,
+pane generation, turn and typing revision. The PC chooses a fixed shortcut
+only when the CLI advertises it. It checks again after waiting for the
+terminal to redraw. The shortcut can interrupt work and submit all queued
+messages. The PC refuses in-place resume and fallback Enter on a recognized queue.
+
+Other screens that cover the message field can accept Esc, including a request,
 a question, a menu older than the phone's connection or an unknown screen.
 It needs the handle of that screen and a confirmation flag, because Esc can
 also decline a request or interrupt a turn. It can never approve anything.
