@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { inventory } from './mobile-fixture.mjs'
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
-const writes = f => f.requests.filter(q => q.op !== 'watch' && q.op !== 'thread.get')
+const writes = f => f.requests.filter(q => q.op !== 'watch' && q.op !== 'command.list' && q.op !== 'thread.get')
 const notes = { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('local') }
 function supported() {
   const snapshot = inventory()

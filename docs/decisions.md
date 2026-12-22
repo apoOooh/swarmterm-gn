@@ -5,15 +5,29 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
 ## 2026-12-22
 
-- **Tool calls in Remote open to their content.** The paired phone may show
-  the recorded input and result of every tool call, formatted by kind. A page
-  carries only a short summary. The PC sends the content of one call when its
-  row is opened.
 - **Remote sends small previews and names what is missing.** The PC renders
   image previews for the phone. Originals load on tap and videos never load on
   their own. Recent sessions, attachments and previews state a fixed reason
   instead of an empty list or a general error. A new pane keeps its draft
   when its first session ID arrives.
+
+- **Remote controls the CLI through slash commands and menus (SWA-125).**
+  User: "I need a way to interact with the CLI like in the terminal to
+  switch all kinds of settings via slash. In general I need a way to
+  switch the model and effort and I need to see which model is currently
+  running." This replaces the fixed command list of 2026-12-20.
+  - The phone may send any valid one-line slash command to a supported,
+    idle agent pane, whether or not it is listed. The list comes from the
+    installed CLI where it can report one. Suggestions are never a filter.
+  - The chat header shows the current model and effort beside the pane
+    name. Unknown shows nothing. Tapping it changes them.
+  - A menu the CLI opened itself accepts a finite set of named keys and
+    one line of printable text. A menu never carries an agent's approval
+    request. Those keep their own confirmed answer.
+  - Commands that leave the conversation, exit, sign out or loosen
+    permissions, and menu choices about permissions, need a separate
+    confirmation. The PC enforces it.
+
 - **Upgrade remote-only PCs with the remote upgrade procedure.** When the user
   reaches a PC only through Swarmterm remote, install through
   `scripts/remote-upgrade/Upgrade-Swarmterm.ps1` ([docs/remote-upgrade.md](remote-upgrade.md)),
@@ -28,6 +42,11 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   A change to an app behaviour the script relies on (credential storage, reconnect, host keep deadline,
   silent installer, WebView2 process layout) updates the script and that page in
   the same change. First used for 1.33.0 → 1.34.1.
+
+- **Tool calls in Remote open to their content.** The paired phone may show
+  the recorded input and result of every tool call, formatted by kind. A page
+  carries only a short summary. The PC sends the content of one call when its
+  row is opened.
 
 ## 2026-12-20
 

@@ -186,7 +186,9 @@ an uncertain send.
 | `media.thumb` | Receive a small WebP preview of an image as `thumb` with `mime` and base64 `data`. Same target as `media.read`, without `offset`, `version` or `length`. |
 | `workspace.create`, `workspace.rename`, `workspace.close`, `workspace.restore` | Create in an open workspace's folder, rename, close or restore a saved layout. Remote creation stops at 32 open workspaces. |
 | `pane.create`, `session.create`, `pane.close` | Both create operations split a live workspace, up to 32 panes. Closing uses desktop guards. |
-| `slash.send` | Send a supported single-line CLI command with the live pane target, agent and advertised `slash` value. Include `confirmed` for sensitive commands. |
+| `slash.send` | Send any valid single-line CLI command with the live pane target, agent and advertised `slash` value. Include `confirmed` for sensitive commands. |
+| `command.list` | Ask what the installed CLI reports for this pane's folder and account. Returns `loading` at once while the CLI is being asked, then `catalog` with `commands` and `models`, or `null` if it cannot answer. |
+| `menu.key` | Press a named `key` or type `text` in the pane's advertised `menu`. Echo its `id` as `menu` and its `view`. Include `confirmed` where the menu asks for it. Returns the redrawn `output` and `menu`. |
 | `prompt.send`, `agent.answer`, `agent.interrupt` | Send up to 16,000 characters, confirm a highlighted answer or interrupt work. Echo the current action for working and blocked input. Paste and Enter each validate the target and task. |
 | Scoped `session.list`, `thread.get`, `session.resume` | Scan on request, preview or resume using `workspaceId` and the returned opaque `recentId`. A saved conversation uses its saved pane ID instead. Resume starts a background workspace. |
 
@@ -222,15 +224,40 @@ after one hour or on desktop exit. The CLI or its provider may retain data.
 
 ### Input and confirmation
 
-The desktop advertises slash commands for eligible idle panes. The picker
-uses a provider-specific list. It does not query CLI help or discover
-custom commands. Selection edits the draft. Only an explicit Send can
-request execution. The PC checks the command and empty prompt, sends a
-bracketed paste and verifies the visible text before writing Enter.
-Commands without arguments carry a trailing space to dismiss completion
-except for Codex `/goal`, where a space can highlight `clear`. Codex
-`/goal` and `/persistent` can open a model picker. Check Live output and
-complete any required selection on the PC. Slash commands never queue.
+The desktop advertises slash commands for eligible idle panes. The phone
+can send any command that fits the grammar in `src/remote/slash.ts`: one
+line, a slash, a name and optional arguments. The list only helps to find
+one. It starts with what the installed CLI reports, followed by maintained
+suggestions for commands the CLI does not report:
+
+- Claude Code reports commands, the user's own commands and skills, models
+  and effort levels. It omits commands that exist only in its terminal
+  interface, such as `/permissions`, and prompts of MCP servers.
+- Codex 0.179 reports skills, which it writes as `$name` in a message. It
+  cannot report slash commands, so those are suggestions.
+
+The PC keeps a list for two minutes per agent, account and folder, then
+shows the old one while it refreshes. A failure leaves the suggestions.
+Selection edits the draft. Only an explicit Send requests execution. The
+PC checks the empty prompt, sends a bracketed paste and verifies the
+visible text before writing Enter. Commands without arguments carry a
+trailing space to dismiss completion except for Codex `/goal`, where a
+space can highlight `clear`. Slash commands never queue.
+
+A pane advertises `menu` while its CLI shows a menu of its own, after the
+PC has seen its empty prompt. A menu that was already open when the phone
+first connected is not offered. The keys
+are `up`, `down`, `left`, `right`, `enter`, `escape`, `tab`, `space` and
+`backspace`. `up`, `down`, `tab` and `escape` need only the menu's
+`id`. The others need the current `view` as well, so a choice applies to
+the screen it was made on. Requests of the agent never appear as `menu`.
+The phone opens Live output by itself when a command it sent opens a menu.
+
+`model` on a pane holds the `name` and `effort` shown by the CLI's status
+line, or recorded last in its transcript. The desktop omits what it does
+not know. Older desktops omit `menu` and `model`, refuse the two new
+operations and refuse commands outside their fixed list. Older phones
+ignore the new fields and keep their own list.
 
 Ordinary Send and steering are immediate. For blocked panes the desktop recognizes
 specific empty chat and free-text fields. It checks the form after any

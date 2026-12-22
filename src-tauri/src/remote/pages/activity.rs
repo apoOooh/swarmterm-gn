@@ -180,7 +180,7 @@ fn flagged(v: &Value) -> bool {
 
 /// The recorded call or result behind a tool row. Metadata that is hidden
 /// from the conversation also keeps its input and output off the phone.
-pub(super) fn block<'a>(v: &'a Value, codex: bool, index: usize) -> Option<&'a Value> {
+pub(super) fn block(v: &Value, codex: bool, index: usize) -> Option<&Value> {
     let body = body(v, codex)?;
     let block = if codex {
         body

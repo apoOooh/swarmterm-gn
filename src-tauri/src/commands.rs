@@ -835,6 +835,48 @@ pub async fn remote_thread_update(
         .await
 }
 
+/// Current model and effort of a live conversation, from its own transcript.
+#[tauri::command]
+pub async fn remote_model(
+    window: tauri::WebviewWindow,
+    agent_id: String,
+    session_id: String,
+    account_id: Option<String>,
+) -> Result<Option<crate::remote::model::Model>, String> {
+    files_main_only(&window)?;
+    crate::remote::model::query(window, agent_id, session_id, account_id).await
+}
+
+/// Commands, skills and models the installed CLI reports for this pane's
+/// folder and account. Starts the CLI without a prompt (`remote_commands`).
+#[tauri::command]
+pub async fn remote_commands(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    terminal_id: String,
+    spawn_id: String,
+    expected_cwd: String,
+    agent_id: String,
+    account_id: Option<String>,
+) -> Result<Option<crate::remote_commands::Catalog>, String> {
+    files_main_only(&window)?;
+    let app = window.app_handle().clone();
+    let cwd = remote_project(&state, &terminal_id, &spawn_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        checked_project(&cwd, &expected_cwd)?;
+        let account = account_id
+            .map(|id| crate::accounts::resolve(&app, &id, Some(&agent_id)))
+            .transpose()?;
+        Ok(crate::remote_commands::query(
+            &agent_id,
+            &cwd,
+            account.as_ref(),
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Read-only conversation of one agent session (SWA-25). Fail-open: a missing
 /// or unreadable file is `found: false`, never an error.
 #[tauri::command]

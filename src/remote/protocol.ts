@@ -58,6 +58,8 @@ export type Request = {
     | 'agent.status'
     | 'prompt.send'
     | 'slash.send'
+    | 'command.list'
+    | 'menu.key'
     | 'agent.answer'
     | 'agent.interrupt'
     | 'workspace.get'
@@ -72,6 +74,10 @@ export type Request = {
   lastPane?: boolean
   slash?: string
   confirmed?: boolean
+  /** The open menu and the exact screen a choice was made on. */
+  menu?: string
+  view?: string
+  key?: MenuKey
   text?: string
   agent?: string
   /** Opaque launch handle, or WORKSPACE_ACCOUNT on splits. Omission is legacy. */
@@ -90,6 +96,25 @@ export type Request = {
   version?: string
   /** Bytes per media chunk. Omission is legacy and means MEDIA_CHUNK_BYTES. */
   length?: number
+}
+/** Every key a phone can press. The PC maps names to bytes. */
+export const MENU_KEYS = ['up', 'down', 'left', 'right', 'enter', 'escape', 'tab', 'space', 'backspace'] as const
+export type MenuKey = (typeof MENU_KEYS)[number]
+export const MAX_MENU_TEXT = 200
+/** Keys that only move or close. All others need the exact current view. */
+export const NAVIGATION: readonly MenuKey[] = ['up', 'down', 'tab', 'escape']
+export type CliMenu = {
+  id: string
+  view: string
+  /** The highlighted entry needs a separate confirmation. */
+  confirm?: true
+}
+export type CliModel = { name: string; effort?: string }
+export type CliCommand = { command: string; hint: string; args?: string; aliases?: string[] }
+/** What the installed CLI reported about itself for this folder and account. */
+export type CliCatalog = {
+  commands: CliCommand[]
+  models: { value: string; name: string; efforts: string[] }[]
 }
 export type RemoteWindow = { pct: number; resetsAt?: number }
 export type RemoteUsage = { at: number; fiveHour?: RemoteWindow; sevenDay?: RemoteWindow }
@@ -123,6 +148,10 @@ export type Pane = {
   action?: string
   /** Opaque capability for this idle interval. Absent on older desktops. */
   slash?: string
+  /** A menu of the CLI itself, never an agent's request. */
+  menu?: CliMenu
+  /** Only when known. Older desktops omit it. */
+  model?: CliModel
   account?: PaneAccountState
   files?: true
   history: boolean
@@ -191,6 +220,10 @@ export type Response = {
   page?: Page
   tool?: ToolDetail
   matches?: FileMatch[]
+  /** Absent with `loading` while the CLI is being asked. Null if it could not answer. */
+  catalog?: CliCatalog | null
+  loading?: boolean
+  menu?: CliMenu
   handle?: string
   chunk?: MediaChunk
   thumb?: { mime: string; data: string }
@@ -216,6 +249,8 @@ export type PaneCommand =
   | { op: 'file.search'; text: string }
   | { op: 'attachment.upload'; name: string; size: number; data: string; offset: number; handle?: string }
   | { op: 'slash.send'; text: string; agent: string; slash: string; confirmed?: true }
+  | { op: 'command.list'; agent: string }
+  | { op: 'menu.key'; agent: string; menu: string; view: string; key?: MenuKey; text?: string; confirmed?: true }
   | { op: 'agent.interrupt' | 'pane.close' | 'session.resume' }
   | ThreadRead
   | { op: 'watch'; text: 'chat' | 'live' }

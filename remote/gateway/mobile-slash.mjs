@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { inventory } from './mobile-fixture.mjs'
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
-const writes = f => f.requests.filter(q => q.op !== 'watch')
+const writes = f => f.requests.filter(q => q.op !== 'watch' && q.op !== 'command.list')
 const empty = page => page.waitForFunction(() => document.querySelector('.composer textarea').value === '')
 
 async function open(f) {
@@ -32,6 +32,7 @@ export function registerSlash(mobile) {
     await field.fill('/persistence')
     const options = page.locator('.slash-options code')
     assert.deepEqual(await options.allTextContents(), ['/persistent'])
+    await page.getByText('Change persistent mode').first().waitFor()
     await options.tap()
     assert.equal(await field.inputValue(), '/persistent')
     assert.equal(writes(f).length, 0)
@@ -55,19 +56,24 @@ export function registerSlash(mobile) {
     assert.equal(writes(f)[1].confirmed, undefined)
   }, snapshot('codex'))
 
-  mobile('slash Live output uses only Claude commands and disarms changed consent', async f => {
+  mobile('slash falls back to suggestions, sends any command and disarms changed consent', async f => {
     const { page } = f
     const field = await open(f)
     await button(page, 'Show session controls').click()
     await button(page, 'Live output').tap()
     await field.fill('/')
-    assert.deepEqual(await page.locator('.slash-options code').allTextContents(),
-      ['/goal <objective>', '/goal', '/goal clear', '/context', '/cost'])
+    await page.getByText(/The CLI did not report its commands/).waitFor()
+    const names = await page.locator('.slash-options code').allTextContents()
+    for (const name of ['/model', '/effort', '/permissions']) assert.ok(names.includes(name))
+    assert.ok(!names.includes('/persistent'))
     const send = button(page, 'Send')
-    for (const draft of ['/goal pause', '/persistent', '/goal clear\n', ' /cost', '/exit']) {
+    for (const draft of ['/', '/goal clear\n', ' /cost', '/a/b', '/-x']) {
       await field.fill(draft)
       assert.ok(await send.isDisabled())
     }
+    await field.fill('/exit')
+    await send.tap()
+    await button(page.getByRole('dialog', { name: 'Exit the CLI?' }), 'Cancel').tap()
     await field.fill('/goal clear')
     await send.tap()
     const dialog = page.getByRole('dialog', { name: 'Clear goal?' })
@@ -78,11 +84,12 @@ export function registerSlash(mobile) {
     await dialog.waitFor({ state: 'detached' })
     assert.equal(writes(f).length, 0)
     assert.equal(await field.inputValue(), '/goal clear')
-    await field.fill('/cost')
+    await field.fill('/brand-new --now')
+    await page.getByText('Not in the list. It is sent to the CLI as typed.').waitFor()
     await send.tap()
     await empty(page)
-    assert.equal(writes(f)[0].op, 'slash.send')
-    assert.equal(writes(f)[0].slash, 'changed')
+    assert.deepEqual([writes(f)[0].op, writes(f)[0].slash, writes(f)[0].text, writes(f)[0].confirmed],
+      ['slash.send', 'changed', '/brand-new --now', undefined])
   }, snapshot('claude-code'))
 
   mobile('slash keeps a draft after an unexpected hold response and never releases it', async f => {

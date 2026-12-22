@@ -22,7 +22,7 @@ const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 // Navigation does not mark a draft. Reserve the pane across redraws so a
 // concurrent Send or confirmation cannot use an interim selection.
-const sending = new Set<string>()
+export const sending = new Set<string>()
 type Step = { steps: number; pasted?: string }
 interface Destination {
   tid: string
@@ -43,7 +43,8 @@ function promptBody(text?: string, attached = false) {
 
 function slashBody(q: Request, field: ReturnType<typeof getRemoteInput>) {
   const command = parseSlash(q.agent ?? '', q.text)
-  if (!command || !q.text || q.confirmed !== (command.confirm ? true : undefined) ||
+  // An older phone can ask for consent where this desktop does not.
+  if (!command || !q.text || (command.confirm && q.confirmed !== true) ||
       field?.input !== 'message' || field.steps || !canReadBack(field, q.text)) stopDelivery('slash')
   return q.text
 }
@@ -170,7 +171,7 @@ export async function deliverInput(q: Request, { tid, spawn, fileTarget, fileSco
       if (typing().inputRev[tid] === rev && typing().lastKeyAt[tid] === draftStamp)
         typing().clearTyping(tid)
     } else fail()
-    return { id, note: slash ? 'Sent to CLI. Check Live output. You may need to finish on your PC.' : 'Sent to pane' }
+    return { id, note: slash ? 'Sent to CLI. Check Live output for the result.' : 'Sent to pane' }
   } catch (error) {
     // A checked write can have reached its target even if IPC failed.
     // Never suggest a blind retry or let this become a phone-side wait.

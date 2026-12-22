@@ -27,6 +27,7 @@ function matches(workspace: Workspace, command?: Command) {
     if (command?.op === 'slash.send' && p?.slash !== command.slash) return false
     if ((command?.op === 'account.switch' || command?.op === 'account.cancel') &&
         (!p?.account || p.account.revision !== command.accountRevision || p.name !== pane?.name)) return false
+    if (command?.op === 'menu.key' && (p?.menu?.id !== command.menu || p?.menu?.view !== command.view)) return false
     return !!p && !!pane && p.agent === pane.agent && p.generation === pane.generation &&
       p.action === pane.action && p.number === pane.number &&
       p.status === pane.status && p.history === pane.history && p.question === pane.question && p.input === pane.input
@@ -82,6 +83,13 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
         if (submit && details) confirmation.ask({ ...request, target, ...details, accept: submit })
         break
       }
+      case 'menu.key':
+        if (submit) confirmation.ask({
+          ...request, target, title: 'Confirm this choice?', action: 'Send to menu', accept: submit,
+          detail: 'The highlighted entry answers a yes or no question or concerns permissions. ' +
+            'It can let the agent do more without asking you.',
+        })
+        break
       case 'account.switch':
       case 'account.cancel': {
         if (!accountName || !pane.account?.canSwitch) return

@@ -1,0 +1,326 @@
+//! The model and effort of one live conversation, read from the end of its
+//! own transcript. Only two short labels leave this module.
+use super::{guard_existing, locate, sessions, try_open_plain, Location, TranscriptStore};
+use serde::Serialize;
+use serde_json::Value;
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::{Read, Seek, SeekFrom},
+    sync::Mutex,
+    time::Instant,
+};
+use tauri::Manager;
+
+const TAIL: u64 = 512 * 1024;
+const MAX_LOCATIONS: usize = 64;
+
+/// One entry per conversation. Sharing the thread view's single slot would
+/// make both search the profile again on every poll.
+static LOCATIONS: Mutex<Option<HashMap<String, Option<Location>>>> = Mutex::new(None);
+
+/// A missing model means the CLI switched to something this reader cannot
+/// name. The phone then shows nothing rather than the previous model.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct Model {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+fn label(value: &str) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty()
+        && value.len() <= 48
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" .-_[]".contains(&b)))
+    .then(|| value.to_owned())
+}
+
+fn field(value: Option<&Value>) -> Option<String> {
+    label(value?.as_str()?)
+}
+
+/// Drop SGR colours and the backticks newer CLIs put around names.
+fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => {
+                for c in chars.by_ref() {
+                    if c.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            '`' => {}
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// What a local `/model` or `/effort` reported. The outer option says whether
+/// this is such a record at all.
+enum Change {
+    Model(Option<String>, Option<String>),
+    Effort(Option<String>),
+}
+
+fn local_change(record: &Value) -> Option<Change> {
+    let text = record.pointer("/message/content")?.as_str()?;
+    let text = plain(text.strip_prefix("<local-command-stdout>")?);
+    for prefix in ["Set effort level to ", "Effort level set to "] {
+        if let Some(rest) = text.strip_prefix(prefix) {
+            let word: String = rest.chars().take_while(char::is_ascii_lowercase).collect();
+            return Some(Change::Effort(label(&word).filter(|w| w != "auto")));
+        }
+    }
+    for prefix in ["Set model to ", "Kept model as "] {
+        let Some(rest) = text.strip_prefix(prefix) else {
+            continue;
+        };
+        let rest = rest.split("</local-command-stdout>").next().unwrap_or("");
+        let effort = rest.split_once(" with ").and_then(|(_, tail)| {
+            let (word, _) = tail.split_once(" effort")?;
+            label(word)
+        });
+        let words: Vec<&str> = rest.split_whitespace().collect();
+        let name = match words.as_slice() {
+            [id, ..] if id.starts_with("claude-") => label(id),
+            [family, version, ..]
+                if ["Opus", "Sonnet", "Haiku", "Fable"].contains(family)
+                    && version.starts_with(|c: char| c.is_ascii_digit()) =>
+            {
+                let version = version.trim_end_matches(|c: char| !c.is_ascii_digit());
+                label(&format!("{family} {version}"))
+            }
+            _ => None,
+        };
+        return Some(Change::Model(name, effort));
+    }
+    None
+}
+
+fn claude(text: &str) -> Option<Model> {
+    // The newest record wins for each field. A later local command overrides
+    // the last answer until the next one confirms it.
+    let mut effort: Option<Option<String>> = None;
+    for line in text.lines().rev() {
+        let answer = line.contains("\"assistant\"");
+        if !answer && !line.contains("<local-command-stdout>") {
+            continue;
+        }
+        let Ok(record) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if record.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        match record.get("type").and_then(Value::as_str) {
+            Some("assistant") => {
+                let Some(model) = field(record.pointer("/message/model")) else {
+                    continue; // "<synthetic>" notices name no model
+                };
+                return Some(Model {
+                    model: Some(model),
+                    effort: effort.unwrap_or_else(|| field(record.get("effort"))),
+                });
+            }
+            Some("user") => match local_change(&record) {
+                Some(Change::Effort(value)) if effort.is_none() => effort = Some(value),
+                Some(Change::Model(model, own)) => {
+                    return Some(Model {
+                        model,
+                        effort: effort.unwrap_or(own),
+                    })
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    None
+}
+
+fn codex(text: &str) -> Option<Model> {
+    text.lines().rev().find_map(|line| {
+        if !line.contains("\"turn_context\"") {
+            return None;
+        }
+        let record: Value = serde_json::from_str(line).ok()?;
+        if record.get("type")?.as_str()? != "turn_context" {
+            return None;
+        }
+        Some(Model {
+            model: Some(field(record.pointer("/payload/model"))?),
+            effort: field(record.pointer("/payload/effort")),
+        })
+    })
+}
+
+fn tail(mut file: &File) -> Option<String> {
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(TAIL))).ok()?;
+    let mut bytes = Vec::new();
+    file.take(TAIL).read_to_end(&mut bytes).ok()?;
+    // The first line can start inside a record. The parsers skip it.
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+pub(crate) async fn query(
+    window: tauri::WebviewWindow,
+    agent_id: String,
+    session_id: String,
+    account_id: Option<String>,
+) -> Result<Option<Model>, String> {
+    window
+        .state::<crate::pty::AppState>()
+        .admin_policy
+        .check(crate::policy::Lock::RemoteControl)?;
+    if !sessions::is_uuid(&session_id) {
+        return Err("Remote thread unavailable".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = TranscriptStore::select(&agent_id, account_id.as_deref(), || {
+            crate::accounts::list(window.app_handle())
+        })?;
+        let Some(root) = store.root() else {
+            return Ok(None);
+        };
+        let path = {
+            let mut slots = LOCATIONS.lock().map_err(|_| "Remote thread unavailable")?;
+            let slots = slots.get_or_insert_default();
+            if slots.len() >= MAX_LOCATIONS && !slots.contains_key(&session_id) {
+                slots.clear();
+            }
+            let slot = slots.entry(session_id.clone()).or_default();
+            locate(slot, root, &agent_id, &session_id, Instant::now())
+        };
+        let Ok(Some(path)) = path else {
+            return Ok(None);
+        };
+        let Some(Some(_parents)) = path.parent().and_then(guard_existing) else {
+            return Ok(None);
+        };
+        let Ok(Some(file)) = try_open_plain(&path, false) else {
+            return Ok(None);
+        };
+        let is_codex = agent_id == "codex";
+        if is_codex && !sessions::codex::rollout_matches(&file, &session_id) {
+            return Ok(None);
+        }
+        let Some(text) = tail(&file) else {
+            return Ok(None);
+        };
+        Ok(if is_codex {
+            codex(&text)
+        } else {
+            claude(&text)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn text(rows: &[Value]) -> String {
+        // A cut first record must never matter.
+        let rows: Vec<String> = rows.iter().map(Value::to_string).collect();
+        format!("ut\":\"assistant\"}}\n{}\n", rows.join("\n"))
+    }
+    fn answer(model: &str, effort: &str) -> Value {
+        json!({"type":"assistant","effort":effort,"message":{"role":"assistant","model":model}})
+    }
+    fn local(out: &str) -> Value {
+        json!({"type":"user","message":{"role":"user",
+            "content":format!("<local-command-stdout>{out}</local-command-stdout>")}})
+    }
+    fn found(model: Option<&str>, effort: Option<&str>) -> Option<Model> {
+        Some(Model {
+            model: model.map(str::to_owned),
+            effort: effort.map(str::to_owned),
+        })
+    }
+
+    #[test]
+    fn remote_model_claude_follows_the_last_answer_and_later_local_commands() {
+        let first = answer("claude-opus-5-6", "medium");
+        let id = Some("claude-opus-5-6");
+        assert_eq!(
+            claude(&text(std::slice::from_ref(&first))),
+            found(id, Some("medium"))
+        );
+        let effort = local("Set effort level to high (saved as your default for new sessions): x");
+        assert_eq!(
+            claude(&text(&[first.clone(), effort.clone()])),
+            found(id, Some("high"))
+        );
+        let model = local("Set model to \u{1b}[1mSonnet 5.6\u{1b}[22m with low effort");
+        assert_eq!(
+            claude(&text(&[first.clone(), effort.clone(), model.clone()])),
+            found(Some("Sonnet 5.6"), Some("low"))
+        );
+        assert_eq!(
+            claude(&text(&[first.clone(), model, effort])),
+            found(Some("Sonnet 5.6"), Some("high"))
+        );
+        assert_eq!(
+            claude(&text(&[first.clone(), local("Kept model as `Opus 5.6`")])),
+            found(Some("Opus 5.6"), None)
+        );
+        assert_eq!(
+            claude(&text(&[first, local("Set model to something new")])),
+            found(None, None)
+        );
+        assert_eq!(claude(&text(&[local("Set effort level to auto")])), None);
+    }
+
+    #[test]
+    fn remote_model_claude_ignores_sidechains_synthetic_notices_and_quotes() {
+        let mut side = answer("claude-haiku-5-5", "low");
+        side["isSidechain"] = json!(true);
+        let quote = json!({"type":"user","message":{"content":"say Set model to Opus 5.5"}});
+        let rows = [
+            answer("claude-opus-5-6", "high"),
+            side,
+            answer("<synthetic>", "low"),
+            quote,
+        ];
+        assert_eq!(
+            claude(&text(&rows)),
+            found(Some("claude-opus-5-6"), Some("high"))
+        );
+        assert_eq!(claude("garbage\n"), None);
+    }
+
+    #[test]
+    fn remote_model_codex_uses_the_last_turn_context_only() {
+        let turn = |model: &str, effort: Value| json!({"type":"turn_context","payload":{"model":model,"effort":effort}});
+        let rows = [
+            turn("gpt-6-sol", json!("high")),
+            turn("gpt-6.3-astra", Value::Null),
+            json!({"type":"response_item","payload":{"text":"\"turn_context\""}}),
+        ];
+        assert_eq!(codex(&text(&rows)), found(Some("gpt-6.3-astra"), None));
+        assert_eq!(codex(&text(&rows[2..])), None);
+        assert_eq!(codex(&text(&[turn("C:\\private", json!("low"))])), None);
+    }
+
+    #[test]
+    fn remote_model_reads_only_the_end_of_a_large_transcript() {
+        use std::io::Write;
+        let mut file = tempfile::tempfile().unwrap();
+        writeln!(file, "{}", answer("claude-opus-5-5", "low")).unwrap();
+        file.write_all(&vec![b'x'; TAIL as usize]).unwrap();
+        writeln!(file, "\n{}", answer("claude-opus-5-6", "max")).unwrap();
+        let end = tail(&file).unwrap();
+        assert!(end.len() <= TAIL as usize && !end.contains("opus-5-5"));
+        assert_eq!(claude(&end), found(Some("claude-opus-5-6"), Some("max")));
+    }
+}

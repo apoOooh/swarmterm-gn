@@ -106,7 +106,7 @@ fn is_result(block: &Value, codex: bool, id: &str) -> bool {
 }
 
 /// The visible block of one record that `test` accepts.
-fn find<'a>(v: &'a Value, codex: bool, test: impl Fn(&Value) -> bool) -> Option<&'a Value> {
+fn find(v: &Value, codex: bool, test: impl Fn(&Value) -> bool) -> Option<&Value> {
     let kind = v["type"].as_str()?;
     if !(if codex {
         kind == "response_item"
