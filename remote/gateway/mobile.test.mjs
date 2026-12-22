@@ -1123,7 +1123,7 @@ mobile('unknown status suspends input without discarding the draft', async (f) =
   await updatePane(f, { status: 'unknown', phase: 'starting' })
   await page.getByText('The agent is starting. You can write, but not send yet.').waitFor()
   await updatePane(f, { status: 'unknown', phase: 'exited' })
-  await page.getByText('The agent has exited. Messages cannot be sent.').waitFor()
+  await page.getByText('The agent has exited. Start a new session to go on.').waitFor()
   assert.equal(await button(page, 'Confirm highlighted answer').count(), 0)
   await updatePane(f, { status: 'idle', phase: undefined })
   assert.equal(await composer.inputValue(), 'Hold this')
