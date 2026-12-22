@@ -69,6 +69,24 @@ export function registerCli(mobile) {
     assert.deepEqual(sent(f, 'slash.send').map(q => q.text), ['/model haiku'])
   }, options())
 
+  mobile('cli model choices keep effort reachable after a long model list', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 412, height: 780 })
+    const extra = Array.from({ length: 14 }, (_, i) => ({
+      name: 'Test model ' + i, value: 'model-' + i, efforts: ['medium'],
+    }))
+    const models = [...catalog.models, ...extra]
+    f.respond = q => q.op === 'command.list' ? { catalog: { ...catalog, models } } : {}
+    await open(f)
+    await button(page, 'Show session controls').tap()
+    await page.locator('.model-button').tap()
+    const choices = page.locator('.model-choices')
+    await choices.getByRole('button', { name: /Test model 13/ }).waitFor()
+    await button(choices, 'high').tap()
+    await choices.waitFor({ state: 'detached' })
+    assert.deepEqual(sent(f, 'slash.send').map(q => q.text), ['/effort high'])
+  }, options())
+
   mobile('cli model and effort stay readable beside the name, follow changes and can be changed', async f => {
     const { page } = f
     await page.setViewportSize({ width: 320, height: 640 })
