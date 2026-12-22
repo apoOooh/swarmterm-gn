@@ -52,7 +52,7 @@ export function registerCli(mobile) {
     await shot(page, 'model-picker')
     // Playwright tap auto-scrolls. Check the original layout before any action.
     const layout = await choices.evaluate(el => {
-      const effort = el.querySelector('.effort-row').getBoundingClientRect()
+      const effort = el.querySelector('[aria-label="Effort"]').getBoundingClientRect()
       const models = el.querySelector('[aria-label="Models"]').getBoundingClientRect()
       return { gap: effort.top - models.bottom, overflow: effort.bottom - el.getBoundingClientRect().bottom }
     })
