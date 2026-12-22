@@ -151,12 +151,15 @@ export async function phone(t, browser, options = {}) {
   const state = {
     requests: [],
     connections: 0,
+    events: [],
     snapshot: inventory(),
     respond: () => ({}),
     ...options,
   }
   const user = { owner: 'test', expires: Number.MAX_SAFE_INTEGER }
-  const api = gateway({ origin, filename: ':memory:', authenticate: () => user })
+  const api = gateway({
+    origin, filename: ':memory:', authenticate: () => user, log: (event) => state.events.push(event),
+  })
   api.listen(0, '127.0.0.1')
   await once(api, 'listening')
   const host = '127.0.0.1:' + api.address().port
@@ -229,7 +232,8 @@ export async function phone(t, browser, options = {}) {
     })
     back.on('open', () => pending.forEach((data) => back.send(data)))
     back.on('message', (data) => {
-      if (!dead) front.send(state.rewrite?.(data.toString()) ?? data.toString())
+      const text = state.rewrite?.(data.toString()) ?? data.toString()
+      if (!dead && text) front.send(text)
     })
     front.onClose(() => { if (!dead) back.close() })
     // Playwright's synthetic CloseEvent otherwise defaults to code 0,

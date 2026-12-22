@@ -71,6 +71,84 @@ export function registerConnection(mobile) {
     await other.getByText(/opened in another tab/).waitFor()
   }, { fast: true })
 
+  mobile('connection treats a duplicated tab as another one, but not a reload', async (f) => {
+    const { page } = f
+    await chat(page)
+    const tab = await page.evaluate(() => sessionStorage.getItem('tab'))
+    // Browsers copy the session storage into a duplicate.
+    const copy = await page.context().newPage()
+    await copy.addInitScript((id) => {
+      if (!sessionStorage.getItem('tab')) sessionStorage.setItem('tab', id)
+    }, tab)
+    await copy.goto(page.url())
+    await copy.getByText('In use elsewhere').waitFor()
+    assert.notEqual(await copy.evaluate(() => sessionStorage.getItem('tab')), tab)
+    assert.equal(await page.getByText('All tests passed.').count(), 1)
+    await copy.close()
+    await page.reload()
+    await page.getByText('Remote access', { exact: true }).waitFor()
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('tab')), tab)
+  }, { fast: true })
+
+  mobile('connection survives browser storage that does not answer for a while', async (f) => {
+    const { page } = f
+    await chat(page)
+    await page.getByLabel('Message codex').fill('Still here')
+    await page.evaluate(() => {
+      const open = IDBFactory.prototype.open
+      IDBFactory.prototype.open = () => ({})
+      setTimeout(() => { IDBFactory.prototype.open = open }, 5500)
+    })
+    f.disconnect()
+    await page.getByText(/Cannot read this browser/).waitFor({ timeout: 8000 })
+    assert.equal(await page.getByLabel('Unsent draft').inputValue(), 'Still here')
+    await page.getByText('All tests passed.').waitFor({ timeout: 12000 })
+    assert.equal(await page.getByLabel('Message codex').inputValue(), 'Still here')
+  }, { fast: true })
+
+  mobile('connection waits longer for an answer while a large reply is on its way', async (f) => {
+    const { page } = f
+    await chat(page)
+    f.respond = (q) => q.op === 'thread.get' ? undefined : {}
+    await button(page, 'Earlier messages').click()
+    for (let i = 0; i < 50 && !sent(f, 'thread.get').length; i++) await page.waitForTimeout(50)
+    f.rewrite = () => ''
+    await foreground(page)
+    await page.waitForTimeout(6000)
+    assert.equal(await page.getByText('All tests passed.').count(), 1)
+    f.rewrite = undefined
+    await page.getByText(/Connection lost/).waitFor({ timeout: 6000 })
+  })
+
+  mobile('connection reports the first cause of an outage and the attempts since', async (f) => {
+    const { page } = f
+    await chat(page)
+    f.rejectPair = true
+    f.disconnect(4008)
+    await page.waitForTimeout(4000)
+    f.rejectPair = false
+    await page.getByText('All tests passed.').waitFor({ timeout: 8000 })
+    const [report, ...more] = f.events.filter((e) => e.event === 'phone_closed')
+    assert.equal(report.code, 4008)
+    assert.ok(report.attempts >= 3, String(report.attempts))
+    assert.deepEqual(more, [])
+  }, { fast: true })
+
+  mobile('connection finds a dead network behind a gateway without heartbeats', async (f) => {
+    const { page } = f
+    await chat(page)
+    f.cut()
+    f.rewrite = undefined
+    await page.getByLabel('Message codex').fill('Lost')
+    await button(page, 'Send').tap()
+    await page.clock.fastForward(46000)
+    await page.getByText('All tests passed.').waitFor()
+    assert.equal(f.connections, 2)
+  }, {
+    fast: true, beforePair: (page) => page.clock.install(),
+    rewrite: (text) => text.startsWith('{"kind":"joined"') ? '{"kind":"joined"}' : text,
+  })
+
   mobile('connection says when the session expired and restores the chat after sign-in', async (f) => {
     const { page } = f
     await chat(page)
@@ -93,7 +171,6 @@ export function registerConnection(mobile) {
     f.respond = (q) => { if (q.op === 'prompt.send') request = q; else return {} }
     await page.getByLabel('Message codex').fill('Unconfirmed')
     await button(page, 'Send').tap()
-    await page.waitForFunction(() => document.querySelector('.composer textarea')?.disabled !== undefined)
     for (let i = 0; i < 50 && !request; i++) await page.waitForTimeout(50)
     await page.clock.fastForward(46000)
     await page.getByText(/Delivery unknown/).waitFor()

@@ -17,8 +17,20 @@ export async function post(url: string, id = '') {
 export const storageAdvice =
   'Browser key unavailable. Enable site storage, revoke this phone on the PC and pair again.'
 
+/** Shown while a saved key cannot be read, which can pass by itself. */
+export const storageRetry = 'Cannot read this browser’s key. Enable site storage if this stays. Trying again…'
+// A browser can leave storage unanswered after the tab was suspended.
+const STORAGE_MS = 5000
+
 function keyStore(id: string, key?: CryptoKey | null) {
-  return new Promise<CryptoKey | undefined>((resolve, reject) => {
+  return new Promise<CryptoKey | undefined>((settle, fail) => {
+    let late = false
+    const timer = window.setTimeout(() => {
+      late = true
+      fail(new Error('Storage timeout'))
+    }, STORAGE_MS)
+    const resolve = (value?: CryptoKey) => { clearTimeout(timer); settle(value) }
+    const reject = (error: unknown) => { clearTimeout(timer); fail(error) }
     const db = indexedDB.open('remote-v1', 1)
     db.onupgradeneeded = () => db.result.createObjectStore('phones')
     db.onerror = () => reject(db.error)
@@ -28,6 +40,7 @@ function keyStore(id: string, key?: CryptoKey | null) {
     }
     db.onsuccess = () => {
       const connection = db.result
+      if (late) return connection.close()
       try {
         const tx = connection.transaction('phones', key === undefined ? 'readonly' : 'readwrite')
         const store = tx.objectStore('phones')
@@ -76,17 +89,31 @@ export async function pairing(id: string): Promise<Pairing | undefined> {
 }
 // Identifies this tab to the gateway, which can then replace the tab's own
 // dead socket at once. It grants nothing: sign-in and the key still decide.
-function tabId() {
+// A duplicated tab starts with a copy of the ID. The lock shows that the
+// original still uses it.
+async function claimTab() {
   try {
     const saved = sessionStorage.getItem('tab')
-    if (valid(saved)) return saved
+    if (valid(saved) && await holdTab(saved)) return saved
     const id = random()
     sessionStorage.setItem('tab', id)
+    void holdTab(id)
     return id
   } catch {
     return undefined
   }
 }
+function holdTab(id: string) {
+  return new Promise<boolean>((resolve) => {
+    if (!navigator.locks) return resolve(true)
+    // A reloaded page can start before its predecessor has let go.
+    navigator.locks.request('tab-' + id, { signal: AbortSignal.timeout(1000) }, () => {
+      resolve(true)
+      return new Promise(() => {}) // Held until the tab closes.
+    }).catch((error) => resolve(error?.name !== 'TimeoutError' && error?.name !== 'AbortError'))
+  })
+}
+const tabId = claimTab()
 
 /**
  * What the view may keep and do next. `resume` reconnects and restores a
@@ -99,9 +126,11 @@ type Trigger = 'socket' | 'silent' | 'handshake' | 'frame' | 'foreground' | 'net
 const PING = '{"kind":"ping"}'
 const IDLE_MS = 8000
 const REPLY_MS = 8000
-// One large media frame can delay the answer on a slow connection.
+// One large frame can delay the answer on a slow connection.
+const large = ['media.read', 'media.thumb', 'thread.get', 'tool.get']
 const BUSY_REPLY_MS = 20000
 const FOREGROUND_MS = 4000
+const BUSY_FOREGROUND_MS = 10000
 const HANDSHAKE_MS = 20000
 const PC_QUIET_MS = 20000
 
@@ -112,7 +141,8 @@ const reads: Record<string, number> = {
   'media.read': 60000, 'media.thumb': 60000, 'command.list': REQUEST_MS, 'account.refresh': REQUEST_MS, watch: REQUEST_MS,
 }
 
-// The previous drop of this tab, for the gateway's connection log.
+// Why this tab lost its last working connection, and how many attempts it
+// has made since, for the gateway's connection log.
 let lastClose: object | undefined
 let attempts = 0
 
@@ -143,7 +173,10 @@ export class Client {
     attempts++
     const timeout = invite ? Math.min(65000, invite.expires - Date.now()) : HANDSHAKE_MS
     this.timeout = window.setTimeout(() => this.disconnected('handshake'), timeout)
-    ws.onopen = () => ws.send(JSON.stringify({ id, tab: tabId(), beats: true, ...(take && { take }) }))
+    ws.onopen = async () => {
+      const tab = await tabId
+      if (!this.closed) ws.send(JSON.stringify({ id, tab, beats: true, ...(take && { take }) }))
+    }
     const local = random()
     const replacement = random()
     let ready = false
@@ -202,7 +235,9 @@ export class Client {
             } catch {
               if (!this.closed) {
                 this.close()
-                failed(storageAdvice, 'stop')
+                // Only a new key is lost when it cannot be saved.
+                if (invite) failed(storageAdvice, 'stop')
+                else failed(storageRetry, 'resume')
               }
               return
             }
@@ -220,7 +255,7 @@ export class Client {
     // Waiting for the WebSocket close handshake can leave controls active.
     this.disconnected = (trigger, code) => {
       if (this.closed) return
-      lastClose = {
+      lastClose ??= {
         trigger, code, visible: document.visibilityState === 'visible', online: navigator.onLine,
         quiet_ms: Date.now() - this.heard, ready_s: this.readyAt && Math.round((Date.now() - this.readyAt) / 1000),
       }
@@ -259,7 +294,7 @@ export class Client {
     clearTimeout(this.beat)
     this.beat = window.setTimeout(() => this.ping(), IDLE_MS)
   }
-  private ping(limit?: number, trigger: Trigger = 'silent') {
+  private ping(trigger: Trigger = 'silent') {
     if (!this.beats || this.closed) return
     clearTimeout(this.beat)
     // Save the battery in the background. Returning checks the socket anyway.
@@ -267,13 +302,13 @@ export class Client {
       this.beat = window.setTimeout(() => this.ping(), IDLE_MS)
       return
     }
-    const busy = [...this.requests.values()].some(({ op }) => op.startsWith('media.'))
-    const wait = limit ?? (busy ? BUSY_REPLY_MS : REPLY_MS)
+    const busy = [...this.requests.values()].some(({ op }) => large.includes(op))
+    const wait = trigger === 'silent' ? (busy ? BUSY_REPLY_MS : REPLY_MS) : (busy ? BUSY_FOREGROUND_MS : FOREGROUND_MS)
     const due = Date.now() + wait
     this.socket.send(PING)
     this.beat = window.setTimeout(() => {
       // The tab was suspended while waiting. The answer may be queued.
-      if (Date.now() - due > 2000) this.ping(FOREGROUND_MS, trigger)
+      if (Date.now() - due > 2000) this.ping('foreground')
       else this.disconnected(trigger)
     }, wait)
   }
@@ -285,7 +320,7 @@ export class Client {
       if (!pendingPair(pc) && Date.now() - this.heard > FOREGROUND_MS) this.disconnected(trigger)
       return
     }
-    this.ping(FOREGROUND_MS, trigger)
+    this.ping(trigger)
     const { status, devices } = await listDevices()
     if (this.closed) return
     if (status === 401 || status === 403) this.disconnected(trigger, 4007)
@@ -306,11 +341,14 @@ export class Client {
         return
       }
       const { op } = payload
+      const asked = Date.now()
       // Only this request fails. Heartbeats decide whether the socket is dead.
       const timer = window.setTimeout(() => {
         this.abandoned.add(id)
         settle({ id, error: Object.hasOwn(reads, op) ? noAnswer : unknownDelivery })
-        this.ping()
+        // An older gateway has no heartbeat. Complete silence is all there is.
+        if (!this.beats && this.heard < asked) this.disconnected('silent')
+        else this.ping()
       }, reads[op] ?? REQUEST_MS)
       const settle = (r: Response) => {
         clearTimeout(timer)
