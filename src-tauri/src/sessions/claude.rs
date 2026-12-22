@@ -86,7 +86,11 @@ mod tests {
         let meta = serde_json::json!({"type":"user","isMeta":true,"message":{"content":"ignore"}});
         for content in [
             serde_json::json!(paste),
-            serde_json::json!([{"type":"text","text":paste}]),
+            serde_json::json!([
+                {"type":"text","isMeta":true,"text":"ignore metadata"},
+                {"type":"text","isSidechain":true,"text":"ignore sidechain"},
+                {"type":"text","text":paste}
+            ]),
         ] {
             let user = serde_json::json!({"type":"user","message":{"content":content}});
             assert_eq!(extract_title(&format!("{meta}\n{user}")).as_deref(), Some("Trace an issue"));

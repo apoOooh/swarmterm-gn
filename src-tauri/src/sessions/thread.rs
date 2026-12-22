@@ -115,15 +115,18 @@ fn claude_text(v: &Value, role: Role, text: &str) -> Option<ThreadMessage> {
     message(v, role, &plain)
 }
 
+fn hidden_claude_entry(v: &Value) -> bool {
+    v.get("isSidechain").and_then(Value::as_bool) == Some(true)
+        || v.get("isMeta").and_then(Value::as_bool) == Some(true)
+}
+
 fn claude_content(v: &Value) -> Option<(Role, &Value)> {
     let role = match v.get("type")?.as_str()? {
         "user" => Role::User,
         "assistant" => Role::Assistant,
         _ => return None,
     };
-    if v.get("isSidechain").and_then(Value::as_bool) == Some(true)
-        || v.get("isMeta").and_then(Value::as_bool) == Some(true)
-    {
+    if hidden_claude_entry(v) {
         return None;
     }
     Some((role, v.get("message")?.get("content")?))
@@ -190,6 +193,7 @@ pub(crate) fn messages(
                         };
                         message(v, Role::Tool, label)
                     }
+                    (false, Role::User, Some("text")) if hidden_claude_entry(block) => None,
                     (false, _, Some("text")) => claude_text(v, role, block.get("text")?.as_str()?),
                     (true, _, Some("input_text" | "output_text")) => {
                         message(v, role, block.get("text")?.as_str()?)
