@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
-import { NAVIGATION, paneRequest, paneTarget, type Request, type Response, type Workspace } from '../../src/remote/protocol'
+import { NAVIGATION, notSent, paneRequest, paneTarget, type Request, type Response, type Workspace } from '../../src/remote/protocol'
 import { Client, pairing, pendingPair, storageAdvice, type Device } from './client'
 import { MediaScope, useMediaSeen } from './media'
 import { PaneAccounts } from './accounts'
@@ -303,8 +303,14 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     lock(true)
     notify('')
     if (op === 'slash.send') expectMenu(true)
+    const own = !!p?.draft?.own && p.draft.id === request.draft
     const r = await ref.current.request(request)
     lock(false)
+    // Other text than the phone's says nothing about the copy kept here.
+    if ((op === 'draft.send' || op === 'draft.clear') && target && !(r.error && (op === 'draft.clear' || notSent(r.error)))) dispatch({
+      type: 'leftover', origin: draftIdentity(target, endpoint.generation),
+      result: op === 'draft.clear' || !own ? 'kept' : r.error ? 'unknown' : 'sent',
+    })
     if (current.current !== target || identity.current !== endpoint.generation) return
     if (op === 'slash.send') expectMenu(false, !r.error)
     if (r.error) {
@@ -312,8 +318,6 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       return
     }
     if (r.note) notify(r.note)
-    if ((op === 'draft.send' || op === 'draft.clear') && target)
-      dispatch({ type: 'leftover', origin: draftIdentity(target, endpoint.generation), sent: op === 'draft.send' })
     if (['session.resume', 'workspace.restore', 'pane.close'].includes(op)) navigate()
   }
   function create(intent: CreateIntent) {

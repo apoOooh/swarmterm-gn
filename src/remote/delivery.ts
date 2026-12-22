@@ -1,6 +1,7 @@
 import {
   getRemoteInput,
   getTerminalDraftInfo,
+  getTerminalSpawnId,
   getTerminalStatus,
   resetTerminalInputSegment,
 } from '@/lib/terminal-registry'
@@ -18,7 +19,9 @@ import { DeliveryError, stopDelivery, type Reason } from './delivery-error'
 import { reasonCode } from './reason'
 
 const typing = useTerminalTypingStore.getState
-const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+export const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+/** A hidden window draws new output about a second late. Read it more often. */
+export const reads = (visible: number) => typeof document !== 'undefined' && document.hidden ? Math.max(visible, 32) : visible
 
 // Navigation does not mark a draft. Reserve the pane across redraws so a
 // concurrent Send or confirmation cannot use an interim selection.
@@ -28,14 +31,29 @@ export const sending = new Set<string>()
  * the phone finish or remove exactly this text after an interruption. */
 export const unconfirmed = new Map<string, { spawn: string; body: string }>()
 
+/** The message field while it shows the text we left there. */
+export function ownField(tid: string) {
+  const paste = unconfirmed.get(tid)
+  const field = paste?.spawn === getTerminalSpawnId(tid) ? getRemoteInput(tid, paste?.body)?.composer : undefined
+  return field && !field.empty ? field : undefined
+}
+
+/** The message field. Our own text is looked for first: a list of the CLI
+ * and a numbered message look alike. */
+export function liveField(tid: string) {
+  return ownField(tid) ?? getRemoteInput(tid)?.composer
+}
+
 /** A key this fresh may not be drawn yet, so an empty field proves nothing. */
 const TYPING_MS = 1000
 const READ_MS = 80
 /** Long pastes take the CLI a moment. */
 const PASTE_MS = 4000
-const COVERED_MS = 600
+const COVERED_READS = 8
 const SUBMIT_MS = 3000
 type Step = { steps: number; pasted?: string }
+/** One pane as the phone sees it. `guard` re-checks consent and identity. */
+export type PaneTarget = { tid: string; spawn: string; generation: string; guard: () => void }
 interface Destination {
   tid: string
   spawn: string
@@ -74,8 +92,9 @@ export async function accepted(tid: string, holds: (live: RemoteInput) => boolea
   let covered = false
   for (let waited = 0; waited < SUBMIT_MS; waited += READ_MS) {
     await delay(READ_MS)
-    const live = getRemoteInput(tid)
-    if (!live) stopDelivery('submitted')
+    const read = getRemoteInput(tid)
+    if (!read) stopDelivery('submitted')
+    const live = { ...read, composer: read.composer ?? liveField(tid) }
     // One frame without the field can be a redraw. Two are another screen.
     if (!holds(live) && (live.composer || (covered && !strict))) return
     covered = !live.composer
@@ -90,7 +109,7 @@ export function readField(tid: string, pasted?: string): Composer {
   const live = getRemoteInput(tid, pasted)
   if (getTerminalStatus(tid).kind !== 'running' || !info || !live) stopDelivery('inactive')
   if (info.composing) stopDelivery('composing')
-  return live.composer ?? stopDelivery('held')
+  return live.composer ?? (pasted === undefined ? liveField(tid) : undefined) ?? stopDelivery('held')
 }
 
 export function typedJustNow(tid: string) {
@@ -111,7 +130,11 @@ async function deliverMessage(q: Request, d: Destination): Promise<Response> {
   let stamp: number | undefined
   let attempted: Reason | undefined
   function check(pasted?: string) {
-    d.current()
+    try {
+      d.current()
+    } catch {
+      stopDelivery('gone')
+    }
     if (typing().inputRev[tid] !== rev || (stamp !== undefined && typing().lastKeyAt[tid] !== stamp)) stopDelivery('input')
     if (!getTerminalDraftInfo(tid)?.bracketed) stopDelivery('pasteMode')
     return readField(tid, pasted)
@@ -133,7 +156,7 @@ async function deliverMessage(q: Request, d: Destination): Promise<Response> {
     body = body.trim() ? body + ' ' + paths : paths
   }
   // A reference at the end opens a completion list, which would take Enter.
-  const suffix = /(?:^|\s)[@$][^\s]*$/.test(body) ? ' ' : ''
+  const suffix = /(?:^|\s)[@$](?:"[^"]*"?|\S*)$/.test(body) ? ' ' : ''
   await checkAlive(tid)
   ready()
   try {
@@ -149,7 +172,7 @@ async function deliverMessage(q: Request, d: Destination): Promise<Response> {
         if (holdsPaste(check(body), body)) break
       } catch (error) {
         // The field can be missing for a moment while a long paste arrives.
-        if (!(error instanceof DeliveryError) || error.reason !== 'held' || waited >= COVERED_MS) throw error
+        if (!(error instanceof DeliveryError) || error.reason !== 'held' || waited >= reads(COVERED_READS) * READ_MS) throw error
       }
       if (waited >= PASTE_MS) stopDelivery('draft')
       await delay(READ_MS)
@@ -237,7 +260,7 @@ async function deliverStrict(q: Request, { tid, spawn, current, consumeAnswer }:
   async function redraw(next: Step) {
     if (!field) return delay(SUBMIT_DELAY_MS)
     const previous = step ?? { steps: field.steps }
-    for (let attempt = 0; attempt < 6; attempt++) {
+    for (let attempt = 0; attempt < reads(6); attempt++) {
       await delay(!attempt && next.pasted ? SUBMIT_DELAY_MS : 80)
       const issued = checkTarget()
       if (matches(next)) {
@@ -269,11 +292,9 @@ async function deliverStrict(q: Request, { tid, spawn, current, consumeAnswer }:
         // Protect the pasted text before IPC, even if the phone leaves before Enter.
         resetTerminalInputSegment(tid)
         draftStamp = typing().markDraft(tid, Date.now())
-        attempted = 'pasted'
-      } else {
-        attempted = data === '\r' ? 'submitted' : 'moved'
       }
     }
+    attempted = data.startsWith('\x1b[200~') ? 'pasted' : paste && data !== '\r' ? 'moved' : 'submitted'
     if (op === 'agent.answer' || (data === '\r' && field?.input === 'answer'))
       consumeAnswer(interval.sinceMs)
     await writeTerminalChecked(tid, spawn, data)

@@ -16,6 +16,11 @@ import type { Manifest } from '@/lib/agent-state/types'
 const LIVE_COMPOSER =
   /(?:^|\n)›(?![^\S\n]+\d+\.)(?:[^\S\n][^\n]*)?(?:\n(?!\s*(?:[›❯]|\d+\.\s))(?![^\n]*(?:\[y\/n\]|\([yn]\)|enter to|esc to cancel))[^\n]*){0,14}\s*$/i
 
+/** The same for text that starts with a number. It needs Codex's status line
+ *  below it, which no list has. */
+const NUMBERED_COMPOSER =
+  /(?:^|\n)›[^\S\n]+\d+\.\s(?!\s*(?:yes|no)\b)[^\n]*(?:\n(?!\s*(?:[›❯]|\d+\.\s+(?:yes|no)\b))(?![^\n]*(?:\[y\/n\]|\([yn]\)|enter to|esc to cancel))[^\n]*){0,14}\n(?![^\n]*(?:enter to|esc to cancel))[^\n]*(?:\? for shortcuts|\d% (?:context )?left|gpt-[^\n]* · )[^\n]*\s*$/i
+
 const CODEX_SPINNER = /(?:^| )[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏](?: |$)/
 
 export const codexManifest: Manifest = {
@@ -82,7 +87,7 @@ export const codexManifest: Manifest = {
         { contains: ['do you want to'], any: [{ contains: ['yes'] }, { contains: ['❯'] }] },
         { contains: ['would you like to'], any: [{ contains: ['yes'] }, { contains: ['❯'] }] }
       ],
-      not: [{ regex: [LIVE_COMPOSER] }]
+      not: [{ regex: [LIVE_COMPOSER] }, { regex: [NUMBERED_COMPOSER] }]
     },
     {
       id: 'screen_working_fallback',

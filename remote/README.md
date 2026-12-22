@@ -256,7 +256,9 @@ the screen it was made on.
 the message field, whatever the pane's status says and maybe before the
 phone connected. `request` is an approval of the agent, `dialog` a menu,
 question or form, `other` a screen the PC does not know. All of them accept
-only `escape`, with the menu's `id` and `confirmed`. The phone opens Live output by itself when a command it sent opens a menu.
+only `escape`, with the menu's `id` and `confirmed`. In Codex's transcript
+view the PC presses `q` instead, because Esc starts an edit there. The phone
+opens Live output by itself when a command it sent opens a menu.
 
 `model` on a pane holds the `name` and `effort` shown by the CLI's status
 line, or recorded last in its transcript. The desktop omits what it does
@@ -278,7 +280,7 @@ before submitting.
 Errors have fixed texts. `Not sent`, `No text sent` and `Enter was not` at
 the start prove that the agent did not get the message, so the phone keeps an
 ordinary draft. After `Enter was not` the text is still in the field on the
-PC. Everything else counts as unconfirmed. Unsent text in the field appears
+PC. `Nothing changed` refuses a stale `draft`. Everything else counts as unconfirmed. Unsent text in the field appears
 as `draft` on the pane, with `own` if the phone put it there. If
 delivery must wait, `waitingForInput` acknowledges that no input was sent.
 The tab can release waiting messages only to the same conversation when

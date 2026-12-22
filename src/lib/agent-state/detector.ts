@@ -56,8 +56,8 @@ export class AgentStateDetector {
   /** Latest Claude Code hook edge (`agent:hook`). Hooks are exact — Claude
    *  itself reported the turn ending or a permission prompt — whereas the
    *  scrape is a guess over a redraw, so a live mark overrules the scrape
-   *  (`resolveHookState`). Only its TTL retires it: Claude fires no Stop on
-   *  an Esc interrupt, so nothing else ever would. */
+   *  (`resolveHookState`). Its TTL retires it, because Claude fires no Stop
+   *  on an Esc interrupt. A `blocked` mark also ends with `fieldSince`. */
   private hook: HookMark | null = null
   /** Since when the message field has contradicted a `blocked` mark. */
   private fieldSince: number | null = null

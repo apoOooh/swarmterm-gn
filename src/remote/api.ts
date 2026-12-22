@@ -106,6 +106,7 @@ type Target = {
   generation: string
   action?: { key: string; token: string }
   slash?: { since: number; revision?: number; token: string }
+  unknownSince?: number
   /** Recent action tokens of intervals in which the chat itself was open. */
   chat?: string[]
 }
@@ -153,6 +154,12 @@ useAppStore.subscribe((next, prev) => {
   for (const tid of removed) answered.delete(tid)
 })
 
+/** Does the expected agent run in this pane? */
+function isRunning({ terminalId: tid, agentId }: LeafNode) {
+  return supported(agentId) && getTerminalAgentId(tid) === agentId &&
+    !!getTerminalSpawnId(tid) && getTerminalStatus(tid).kind === 'running'
+}
+
 function target(workspace: Project, pane: LeafNode) {
   const tid = pane.terminalId
   const state = useAgentStateStore.getState().byId[tid]
@@ -162,8 +169,7 @@ function target(workspace: Project, pane: LeafNode) {
   const last = answered.get(tid)
   // A second dialog can follow without a gap that the detector would see.
   if (!blocked || last?.since !== state.sinceMs || last.questions !== getRemoteQuestions(tid)) answered.delete(tid)
-  const running = supported(pane.agentId) && getTerminalAgentId(tid) === pane.agentId &&
-    !!getTerminalSpawnId(tid) && getTerminalStatus(tid).kind === 'running'
+  const running = isRunning(pane)
   const live = blocked && running
   const unknown = running && (!state || state.state === 'unknown')
   const field = (live && !answered.has(tid)) || unknown ? getRemoteInput(tid) : undefined
@@ -178,6 +184,7 @@ function target(workspace: Project, pane: LeafNode) {
     entry = { ...observed, generation: random() }
     targets.set(tid, entry)
   }
+  entry.unknownSince = !state || state.state === 'unknown' ? entry.unknownSince ?? Date.now() : undefined
   // A task can end and another start during a single watch polling interval.
   // Rotate just the action token so this conversation's scrollback stays valid.
   if (state && (live || state.state === 'working')) {
@@ -204,9 +211,7 @@ const media = createMediaIndex((tid) => {
   for (const w of app().workspaces) {
     const pane = collectLeaves(w.layout).find(p => p.terminalId === tid)
     if (!pane) continue
-    if (supported(pane.agentId) && getTerminalAgentId(tid) === pane.agentId &&
-        getTerminalSpawnId(tid) && getTerminalStatus(tid).kind === 'running')
-      return target(w, pane).generation
+    if (isRunning(pane)) return target(w, pane).generation
     break
   }
   return undefined
@@ -222,11 +227,15 @@ function liveSubagents({ terminalId: tid, agentId, sessionId }: LeafNode) {
   return runningSubagents(byId[tid], getTerminalGeneration(tid), Date.now()) || undefined
 }
 
+/** An agent without a status for longer than this is not just starting. */
+const START_MS = 15_000
 /** Why there is no status yet, or none any more. */
 function phase(tid: string) {
   if (status(tid) !== 'unknown') return
   const { kind } = getTerminalStatus(tid)
-  return kind === 'exited' || kind === 'error' ? 'exited' as const : 'starting' as const
+  if (kind === 'exited' || kind === 'error') return 'exited' as const
+  const since = targets.get(tid)?.unknownSince ?? 0
+  return kind !== 'running' || Date.now() - since < START_MS ? 'starting' as const : undefined
 }
 
 function inventory(): Workspace[] {
@@ -245,8 +254,7 @@ function inventory(): Workspace[] {
         panes: collectLeaves(w.layout).map((p, i) => {
           const number = numbers.get(p.id) ?? null
           const current = target(w, p)
-          const running = supported(p.agentId) && getTerminalAgentId(p.terminalId) === p.agentId &&
-            !!getTerminalSpawnId(p.terminalId) && getTerminalStatus(p.terminalId).kind === 'running'
+          const running = isRunning(p)
           return {
             id: p.id,
             number,

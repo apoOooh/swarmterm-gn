@@ -92,7 +92,7 @@ export function registerDelivery(mobile) {
       if (q.op === 'prompt.send') {
         pane(f).draft = { id: 'd1', own: true }
         void f.push(f.snapshot)
-        return { error: 'Enter was not sent. Your text may be in the message field on the PC. Send or clear it there.' }
+        return { error: 'Enter was not sent. Your text may be in the message field on the PC. Send or clear it below, or on the PC.' }
       }
       delete pane(f).draft
       void f.push(f.snapshot)
@@ -109,6 +109,27 @@ export function registerDelivery(mobile) {
     assert.deepEqual(writes(f).map(q => [q.op, q.draft, q.confirmed]), [
       ['prompt.send', undefined, undefined], ['draft.send', 'd1', undefined],
     ])
+  })
+
+  for (const [name, own, reply, unconfirmed] of [
+    ['sending other text from the PC', undefined, { note: 'Sent to pane' }, false],
+    ['an unconfirmed send of the text on the PC', true, { error: 'Delivery uncertain. Check the conversation before retrying.' }, true],
+  ]) mobile('delivery keeps the phone\u2019s own copy after ' + name, async f => {
+    const { page } = f
+    const field = await open(f)
+    f.respond = q => {
+      pane(f).draft = q.op === 'prompt.send' ? { id: 'd1', own } : undefined
+      void f.push(f.snapshot)
+      return q.op === 'prompt.send' ? { error: 'Enter was not sent. Your text may be in the message field on the PC.' } : reply
+    }
+    await field.fill('Mine')
+    await button(page, 'Send').tap()
+    const bar = page.getByRole('region', { name: 'Unsent text on the PC' })
+    await button(bar, 'Send it').tap()
+    if (!own) await button(page.getByRole('dialog', { name: 'Send the text on the PC?' }), 'Send it').tap()
+    await bar.waitFor({ state: 'detached' })
+    assert.equal(await field.inputValue(), 'Mine')
+    await page.waitForFunction(shown => /Send unconfirmed/.test(document.body.innerText) === shown, unconfirmed)
   })
 
   mobile('delivery asks before it sends or clears text typed on the PC', async f => {

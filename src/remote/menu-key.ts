@@ -1,7 +1,7 @@
-import { getRemoteInput, getTerminalDraftInfo, getTerminalStatus } from '@/lib/terminal-registry'
-import { isTerminalAgentAlive, writeTerminalChecked } from '@/tauri/terminal'
+import { getRemoteInput, getRemoteScreen, getTerminalDraftInfo, getTerminalStatus } from '@/lib/terminal-registry'
+import { writeTerminalChecked } from '@/tauri/terminal'
 import { openMenu, screenText } from './cli'
-import { sending } from './delivery'
+import { checkAlive, delay, reads, sending, type PaneTarget } from './delivery'
 import { stopDelivery } from './delivery-error'
 import { MAX_MENU_TEXT, MENU_KEYS, NAVIGATION, type CliMenu, type MenuKey, type Request, type Response } from './protocol'
 
@@ -20,12 +20,10 @@ function input({ key, text }: Request) {
   return text
 }
 
-type Destination = { tid: string; spawn: string; generation: string; guard: () => void }
-
 /** Write one key to a menu the CLI opened itself. Anything else that took the
  * place of the message field, including an agent's request, only takes a
  * confirmed Esc: every other key could approve something. */
-export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }: Destination): Promise<Response> {
+export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }: PaneTarget): Promise<Response> {
   const data = input(q)
   const moves = q.key !== undefined && NAVIGATION.includes(q.key)
   function check() {
@@ -50,17 +48,18 @@ export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }
   sending.add(tid)
   try {
     check()
-    if (!(await isTerminalAgentAlive(tid).catch(() => false))) stopDelivery('inactive')
+    await checkAlive(tid)
     const before = check().view
     try {
-      await writeTerminalChecked(tid, spawn, data)
+      const quit = q.key === 'escape' && getRemoteScreen(tid)?.held?.quit
+      await writeTerminalChecked(tid, spawn, quit ? 'q' : data)
     } catch {
       stopDelivery('key')
     }
     // Answer with the redrawn menu so the next key needs no extra round.
     let menu: CliMenu | undefined
-    for (let i = 0; i < 8; i++) {
-      await new Promise(resolve => setTimeout(resolve, 60))
+    for (let i = 0; i < reads(8); i++) {
+      await delay(60)
       try {
         guard()
       } catch {

@@ -166,11 +166,12 @@ describe('codex manifest', () => {
     const quote = ['• Do you want to ship it? If yes, I will merge.', '  Continue? [y/n]', '']
     for (const composer of [
       ['› Ask Codex to do anything', '', '  my own status line'],
-      ['›', '', '  ? for shortcuts'], ['› Do you want to rename it? yes', '  would you like to test it too?', '', '  status'],
+      ['›', '', '  ? for shortcuts'], ['› 1. Fix a', '  2. Fix b', '', '  gpt-6-sol high · ~\\work'], ['› Do you want to rename it? yes', '  would you like to test it too?', '', '  status'],
     ]) expect(evaluateManifest(codexManifest, input([...quote, ...composer].join('\n'))).state).toBe('idle')
     for (const prompt of [
       ['› do it', '', 'Would you like to run it?', '› 1. Yes, proceed (y)', '  2. No'],
       ['› do it', '', 'Would you like to run it?', '  1. Yes, proceed (y)', '› 2. No'],
+      ['Would you like to run it?', '› 1. Yes, proceed (y)', '  2. No', '', '  gpt-6-sol high · ~\\work'], ['› 1. do it', '', 'Continue? [y/n]', '  gpt-6-sol high · ~\\work'],
       ['› do it', '', 'Continue? [y/n]'], ['Do you want to continue? yes / no'],
     ]) expect(evaluateManifest(codexManifest, input(prompt.join('\n'))).state, prompt.join()).toBe('blocked')
   })

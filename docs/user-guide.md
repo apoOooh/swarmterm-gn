@@ -1048,7 +1048,8 @@ When a pane **Needs input**, check the hint beside the message field.
   delivery failure stops automatic delivery. Check previous messages for
   unsent or unconfirmed copies. Copy important text before leaving the tab.
 
-Use the PC for shell input.
+A message that starts with **!** runs as a shell command in the agent's
+folder, as on the PC. Use the PC for panes without an agent.
 Use **Close pane** in chat or the workspace menu to **Rename** or **Close**
 a workspace. Check the target before confirming. The last pane closes its
 workspace. The PC may also ask for local confirmation. Refresh the phone app

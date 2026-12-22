@@ -76,7 +76,7 @@ import {
 import { AgentStateDetector, type DetectorDeps } from '@/lib/agent-state/detector'
 import { draftRow, promptBoxDraftText, promptBoxHasDraft, type DraftRow } from '@/lib/prompt-draft'
 import { choiceFreeTextActive, choiceFreeTextFilled, type ChoiceQuestion } from '@/lib/choice-freetext'
-import { heldScreen, remoteInput, remoteMenu, screenModel, type RemoteInput, type RemoteScreen } from '@/lib/remote-input'
+import { beforeDialog, heldScreen, remoteInput, remoteMenu, screenModel, type RemoteInput, type RemoteScreen } from '@/lib/remote-input'
 import { nextChoice } from '@/lib/choice-hook'
 import { manifestForAgent } from '@/lib/agent-state/manifests'
 import { acceptsAgentHooks } from '@/lib/agent-state/hook-signal'
@@ -187,6 +187,9 @@ interface Entry {
   choice?: ChoiceQuestion[]
   /** A hook reported a permission prompt or question. Ends like `choice`. */
   requested?: boolean
+  /** When the hook last reported one, until its next signal. Unlike
+   * `requested` it survives a screen that still shows the running turn. */
+  requestedAt?: number
   /** Question dialogs the hook reported so far: tells a second one apart. */
   questions?: number
   /**
@@ -503,7 +506,7 @@ function refreshDetector(id: string, entry: Entry): void {
     },
     isPaneWatched: () =>
       document.hasFocus() && selectFocusedTerminalId(useAppStore.getState()) === id,
-    messageFieldVisible: () => !!getRemoteInput(id)?.composer,
+    messageFieldVisible: () => !!readRemoteInput(id)?.composer,
     publish: (state, opts) => {
       // SWA-107: a dialog shape lives only as long as the pane stays blocked.
       // Esc (no Stop hook) or any other way out ends it, so a later dialog
@@ -1934,6 +1937,7 @@ export function noteAgentHook(id: string, signal: AgentHookSignal, choice?: Choi
   if (!e || !acceptsAgentHooks(e.detectorManifestId)) return
   e.choice = nextChoice(e.choice, signal, choice)
   if (choice?.length) e.questions = (e.questions ?? 0) + 1
+  e.requestedAt = signal === 'blocked' ? Date.now() : undefined
   if (signal === 'blocked') e.requested = true
   else if (signal === 'forget') e.requested = false
   e.detector?.noteHook(signal)
@@ -2166,10 +2170,16 @@ function remoteScreen(entry: Entry): RemoteScreen {
   }
 }
 
-export function getRemoteInput(id: string, pasted?: string): RemoteInput | undefined {
+function readRemoteInput(id: string, pasted?: string): RemoteInput | undefined {
   const entry = entries.get(id)
   if (!entry?.opened || !entry.config.agentId) return
   return remoteInput(entry.config.agentId, remoteScreen(entry), pasted)
+}
+
+/** What the phone may enter right now, judged by the live screen. */
+export function getRemoteInput(id: string, pasted?: string): RemoteInput | undefined {
+  const live = readRemoteInput(id, pasted)
+  return live && beforeDialog(live, entries.get(id)?.requestedAt, Date.now())
 }
 
 /** Grows with every question dialog the agent's hook reports. */
@@ -2185,9 +2195,10 @@ export function getRemoteScreen(id: string) {
   if (!entry?.opened || !agent) return
   const screen = remoteScreen(entry)
   const { rows } = screen
+  const held = heldScreen(agent, screen, entry.requested)
   return {
-    menu: entry.requested ? undefined : remoteMenu(agent, screen),
-    held: heldScreen(agent, screen, entry.requested),
+    menu: entry.requested || !held ? undefined : remoteMenu(agent, screen),
+    held,
     model: screenModel(agent, rows),
   }
 }

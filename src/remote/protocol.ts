@@ -122,7 +122,7 @@ export type CliMenu = {
 export type PaneDraft = { id: string; own?: true }
 /** Errors that prove the agent did not get the message. */
 export function notSent(error?: string) {
-  return /^(?:Not sent|No text sent|Enter was not)\b/.test(error ?? '')
+  return /^(?:Not sent|No text sent|Enter was not|Nothing changed)\b/.test(error ?? '')
 }
 /** The same, but the text is still in the field on the PC. */
 export function leftOnPc(error?: string) {

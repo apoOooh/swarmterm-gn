@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { Terminal } from '@xterm/headless'
 import { draftRow } from './prompt-draft'
-import { canReadBack, heldScreen, holdsPaste, remoteInput as readInput, remoteMenu, screenModel } from './remote-input'
+import { BLOCKED_FIELD_MS } from './agent-state/hook-signal'
+import { beforeDialog, canReadBack, heldScreen, holdsPaste, remoteInput as readInput, remoteMenu, screenModel } from './remote-input'
 
 // The message field has its own tests below.
 function remoteInput(...args: Parameters<typeof readInput>) {
@@ -505,6 +506,54 @@ describe('message field', () => {
     expect(readInput('claude-code', { rows: shell(''), cols: 80, cursor: 1, plain: i => shell('')[i] }).input).toBe('wait')
     const codex = ['› earlier', '', '! ls', '', '  ? for shortcuts']
     expect(read('codex', codex, '!ls', { cursor: 2 })).toMatchObject({ empty: false, text: '! ls' })
+  })
+
+  it('keeps every typed character when the marker is dim, which Codex only does for a disabled field', () => {
+    for (const text of ['', 'y', 'yes, go on']) {
+      const rows = claude(text, '⏵⏵ auto mode on')
+      const dim = (i: number) => i === 1 ? '  ' + text : rows[i]
+      expect(read('claude-code', rows, undefined, { plain: dim })).toMatchObject({ empty: !text })
+      if (text) expect(read('claude-code', rows, text, { plain: dim })?.text.trim()).toBe(text)
+      const codex = ['› ' + text, '', '  ? for shortcuts']
+      expect(read('codex', codex, undefined, { plain: i => i ? codex[i] : '  ' + text })).toBeUndefined()
+      expect(read('codex', codex)?.empty).toBe(!text)
+    }
+  })
+
+  it('takes a Codex status line with any path or branch, and a numbered draft above it', () => {
+    for (const status of ['GPT-6-Sol default · ~\\work\\permission-service', 'gpt-6-sol high · fix-permissions · 3 agents']) {
+      expect(read('codex', ['› Explain this codebase', '', '  ' + status])?.empty).toBe(true)
+      expect(readInput('codex', { rows: ['›', '', status], cols: 80, cursor: 0, plain: i => ['›', '', status][i] }).composer?.empty).toBe(true)
+    }
+    const list = ['› 1. Fix a', '  2. Fix b', '']
+    expect(read('codex', [...list, '  GPT-6-Sol default · ~\\work'], undefined, { cursor: 1 })).toMatchObject({ empty: false })
+    expect(read('codex', [...list, '  unknown'], undefined, { cursor: 1 })).toBeUndefined()
+    expect(read('codex', [...list, '  press enter to confirm'], undefined, { cursor: 1 })).toBeUndefined()
+    const approval = ['› 1. Yes, proceed', '  2. No', '', '  GPT-6-Sol default · ~\\work']
+    expect(read('codex', approval, undefined, { cursor: 1 })).toBeUndefined()
+  })
+
+  it('never reads old prompts in the transcript of Codex as the message field', () => {
+    const rows = ['› old prompt', '', '• old answer', '', ' ↑/↓ to scroll   pgup/pgdn to page   home/end to jump',
+      ' q to quit   esc to edit prev']
+    for (const cursor of [0, 2, 5]) {
+      expect(read('codex', rows, undefined, { cursor })).toBeUndefined()
+      expect(heldScreen('codex', { rows, cols: 80, cursor, plain: i => rows[i] })).toMatchObject({ kind: 'other', quit: true })
+    }
+    // Some other view without known keys.
+    expect(read('codex', ['› old prompt', '', '• old answer', '', '  footer'], undefined, { cursor: 2 })).toBeUndefined()
+  })
+
+  it('does not take ordinary words in a status line for keys of a form', () => {
+    expect(read('claude-code', claude('', 'desc backend | dev', '⏸ plan mode on'))?.empty).toBe(true)
+    expect(read('claude-code', claude('', 'Enter to select · Esc back'))).toBeUndefined()
+  })
+
+  it('is gone for a moment after an approval was reported, before its dialog is drawn', () => {
+    const live = readInput('claude-code', { rows: claude(''), cols: 80, cursor: 1, plain: i => claude('')[i] })
+    expect(beforeDialog(live, undefined, 9000)).toBe(live)
+    expect(beforeDialog(live, 9000 - BLOCKED_FIELD_MS, 9000)).toBe(live)
+    expect(beforeDialog(live, 8999, 9000)).toMatchObject({ input: 'wait', composer: undefined })
   })
 
   it('is absent below a dialog border even without any key hint', () => {

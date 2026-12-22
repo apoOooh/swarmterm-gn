@@ -461,7 +461,9 @@ and Enter. Before a message the PC must see the agent's own message field on
 the live screen, empty. It reads the pasted text back before Enter and
 checks that Enter emptied the field. A long paste that the CLI collapses is
 recognized by its placeholder. The detected agent state is never enough,
-because an unknown dialog looks idle. A message is bound to the conversation,
+because an unknown dialog looks idle. For three seconds after an agent
+reports an approval nothing is typed, even if the field is still drawn.
+Text that starts with `!` runs as a shell command, as on the PC. A message is bound to the conversation,
 not to one task: a token issued for a question cannot send into the chat.
 Free-text answers stay bound to the exact question. Only a separate
 confirmed action submits a highlighted choice. A waiting reply authorizes
@@ -510,8 +512,9 @@ also decline a request or interrupt a turn. It can never approve anything.
 
 Every refused input leaves one line in `diagnostics\remote-input.log`
 (`src/remote/input-log.ts`, 256 KB, one old file): operation, reason code,
-agent, state and age, screen kind, flags and the length and line count of
-the text. It never holds text, paths, titles, tokens or addresses.
+first 8 characters of the random pane ID, agent, state and age, screen kind,
+column count, window visibility, other flags and the length and line count
+of the text. It never holds text, paths, titles, tokens or addresses.
 
 To list commands the PC starts the installed CLI in the pane's folder with
 its account, when the phone asks. It sends no prompt. Claude Code runs

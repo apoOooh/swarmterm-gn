@@ -25,8 +25,9 @@ type Action =
   | { type: 'send'; id: symbol; item?: Waiting }
   /** `unsent`: the PC proved that the agent did not get the text. */
   | { type: 'result'; id: symbol; ok: boolean; waiting?: Hold; unsent?: boolean; left?: boolean }
-  /** The text left on the PC was sent or removed there. */
-  | { type: 'leftover'; origin: string; sent: boolean }
+  /** The text on the PC was dealt with. `sent`: it was this copy.
+   * `kept`: it was removed, or was other text. `unknown`: maybe sent. */
+  | { type: 'leftover'; origin: string; result: 'sent' | 'kept' | 'unknown' }
   | { type: 'cancel'; item: Waiting }
   | { type: 'stop' }
   | { type: 'discard'; draft: Draft }
@@ -143,7 +144,8 @@ export function drafts(state: State, action: Action): State {
     }
     case 'leftover': {
       const finish = (d: Draft): Draft => !d.left || d.pending || d.origin !== action.origin ? d
-        : action.sent ? empty : { ...d, left: undefined }
+        : action.result === 'sent' ? empty
+        : { ...d, left: undefined, ...(action.result === 'unknown' ? { status: 'unknown' as const } : {}) }
       return { ...state, active: finish(active), previous: previous.map(finish).filter(d => d !== empty) }
     }
     case 'discard':

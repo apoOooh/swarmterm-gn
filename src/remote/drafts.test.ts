@@ -90,18 +90,19 @@ describe('mobile refused drafts', () => {
   it('drops the copy once the text left on the PC was sent, and keeps it when it was cleared', () => {
     const left = drafts(pending, { type: 'result', id, ok: false, unsent: true, left: true })
     expect(left.active).toMatchObject({ text: 'Original', status: 'draft', left: true })
-    expect(drafts(left, { type: 'leftover', origin, sent: true })).toEqual(initialDrafts)
-    const cleared = drafts(left, { type: 'leftover', origin, sent: false })
-    expect(cleared.active.text).toBe('Original')
-    expect(drafts(cleared, { type: 'leftover', origin, sent: true }).active.text).toBe('Original')
+    expect(drafts(left, { type: 'leftover', origin, result: 'sent' })).toEqual(initialDrafts)
+    const cleared = drafts(left, { type: 'leftover', origin, result: 'kept' })
+    expect(cleared.active).toMatchObject({ text: 'Original', status: 'draft' })
+    expect(drafts(cleared, { type: 'leftover', origin, result: 'sent' }).active.text).toBe('Original')
+    expect(drafts(left, { type: 'leftover', origin, result: 'unknown' }).active).toMatchObject({ text: 'Original', status: 'unknown' })
     // Another pane, or an edit since then, is another message.
-    expect(drafts(left, { type: 'leftover', origin: 'other', sent: true })).toEqual(left)
+    expect(drafts(left, { type: 'leftover', origin: 'other', result: 'sent' })).toEqual(left)
     const edited = drafts(left, { ...edit, text: 'Original and more' })
-    expect(drafts(edited, { type: 'leftover', origin, sent: true })).toEqual(edited)
+    expect(drafts(edited, { type: 'leftover', origin, result: 'sent' })).toEqual(edited)
   })
 
   it('reads the PC’s fixed answers', () => {
-    expect(['Not sent. A menu', 'No text sent. The', 'Enter was not sent. Your'].map(notSent)).toEqual([true, true, true])
+    expect(['Not sent. A menu', 'No text sent. The', 'Enter was not sent. Your', 'Nothing changed. The'].map(notSent)).toEqual([true, true, true, true])
     expect(['Delivery uncertain.', 'Action unavailable.', undefined].map(notSent)).toEqual([false, false, false])
     expect(['Enter was not accepted.', 'Not sent.'].map(leftOnPc)).toEqual([true, false])
   })

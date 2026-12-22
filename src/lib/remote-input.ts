@@ -1,5 +1,6 @@
 import { remoteChoice, type ChoiceQuestion } from '@/lib/choice-freetext'
 import { matchesPastedRows } from '@/lib/prompt-draft'
+import { BLOCKED_FIELD_MS } from '@/lib/agent-state/hook-signal'
 
 /** Read the live buffer, independent of where the desktop user scrolled.
  * Only candidate prompt rows need the more expensive DIM-cell scan. */
@@ -36,6 +37,13 @@ export interface Composer {
   text: string
 }
 
+/** An agent reports an approval before its dialog is drawn. For that moment
+ * the field on screen proves nothing: an Enter would answer the dialog. */
+export function beforeDialog(live: RemoteInput, requestedAt: number | undefined, now: number): RemoteInput {
+  if (!live.composer || requestedAt === undefined || now - requestedAt >= BLOCKED_FIELD_MS) return live
+  return { ...live, input: 'wait', composer: undefined }
+}
+
 /** Something other than the message field has the pane.
  * request: an agent waits for an approval. dialog: a menu, form or question.
  * other: nothing this version knows, for example a viewer. */
@@ -43,6 +51,8 @@ export interface HeldScreen {
   kind: 'request' | 'dialog' | 'other'
   /** Local comparison only: the rows a choice would be based on. */
   view: string
+  /** Codex's transcript view closes with q. There Esc starts an edit. */
+  quit?: true
 }
 
 /** A menu the CLI itself opened. Never a question or an approval. */
@@ -68,9 +78,9 @@ const CODEX_STATUS = /^(?:gpt-[\w.-]+(?: \w+){0,2}(?: fast)?|context \d{1,3}% le
 // A status line names the model first or after a separator, followed by the
 // effort. Read only below a composer, never from prose.
 const CLAUDE_MODEL = /(?:^|[|·]\s)((?:Opus|Sonnet|Haiku|Fable) \d+(?:\.\d+)?)(?: \([^)]*\))?(?: (low|medium|high|xhigh|max))?(?=\s|$)/
-const MENU = /enter to |enter(?:\/esc)? (?:select|confirm)|esc back|esc to (?:cancel|close)|allow command|trust the contents|tab to amend|permission|to navigate/i
+const MENU = /enter to |enter(?:\/esc)? (?:select|confirm)|esc back|esc to (?:cancel|close)|allow command|trust the contents|tab to amend|to navigate/i
 // Footers of forms and menus, without spaces: a narrow pane wraps them.
-const CONTROLS = /enter(?:to|\/esc)?(?:confirm|select|submitanswer|submitall|setasdefault|save)|esc(?:to(?:cancel|close|goback|exit|dismiss)|back)|tabtoamend|ctrl\+etoexplain/
+const CONTROLS = /enter(?:to|\/esc)?(?:confirm|select|submitanswer|submitall|setasdefault|save)|escto(?:cancel|close|goback|exit|dismiss)|(?<!d)escback|tabtoamend|ctrl\+etoexplain/
 const APPROVAL = /(?:allowcommand\?|doyouwanttoproceed\?|doyoutrustthecontentsofthisdirectory\?|\[y\/n\])$/
 const NUMBERED = /^\d+\.\s+\S/
 const DECISION = /^(?:\d+\.\s+)?(?:yes|no|allow|deny)\b/i
@@ -119,23 +129,27 @@ export function canReadBack(field: RemoteInput, body: string): boolean {
 
 const squash = (text: string) => text.toLowerCase().replace(/\s/g, '')
 
-/** A prompt row without its placeholder. A CLI that draws its own cursor
- * inverts the first placeholder cell, which therefore is not DIM. */
-function fieldRow({ rows, plain, drawnCursor }: RemoteScreen, row: number) {
-  const text = plain(row)
-  const at = drawnCursor?.(row)
-  if (at === undefined || text.slice(at + 1).trim() || !rows[row].slice(at + 1).trim()) return text
-  const before = text.slice(0, at)
-  return /^\s*[›»❯>]\s*$/.test(before) ? before : text
+const markerAt = (row: string) => row.length - row.trimStart().length
+
+/** The text behind the marker of a prompt row, without its placeholder. The
+ * marker is found in the full row: it can be dim. A CLI that draws its own
+ * cursor inverts the first placeholder cell, which therefore is not DIM. */
+function fieldText({ rows, plain, drawnCursor }: RemoteScreen, row: number) {
+  const start = markerAt(rows[row]) + 1
+  const text = plain(row).slice(start)
+  const at = (drawnCursor?.(row) ?? -1) - start
+  const placeholder = at >= 0 && !text.slice(0, at).trim() && !text.slice(at + 1).trim() &&
+    !!rows[row].slice(start + at + 1).trim()
+  return placeholder ? '' : text
 }
 
 function matchesPrompt(screen: RemoteScreen, start: number, end: number, pasted?: string) {
   const { rows, plain } = screen
   const first = rows[start]
-  const offset = first.length - first.trimStart().length
+  const offset = markerAt(first)
   // The disabled composer also dims its marker. A typed placeholder or a
   // draft surviving host reattach must never look like an empty field.
-  if (pasted === undefined) return end === start && fieldRow(screen, start).trim() === first[offset]
+  if (pasted === undefined) return end === start && plain(start)[offset] === first[offset] && !fieldText(screen, start).trim()
   const parts: string[] = []
   for (let i = start; i <= end; i++) {
     // ConPTY can paint literal spaces through the cursor or right edge.
@@ -182,7 +196,7 @@ function codexField(screen: RemoteScreen, pasted?: string) {
     const header = rows.map(row => row.trim()).lastIndexOf('Question 1/1 (1 unanswered)')
     if (header < 0 || header >= start) return
     const question = rows.slice(header + 1, start).filter(row => row.trim())
-    if (!question.length || question.some(row => /^\s*(?:[›»❯>]|\d+\.)/.test(row) || MENU.test(row))) return
+    if (!question.length || question.some(row => /^\s*(?:[›»❯>]|\d+\.)/.test(row) || MENU.test(row) || /permission/i.test(row))) return
     return { input: 'answer' as const, context: JSON.stringify(question) }
   }
   // A numbered list is ordinary text only after matching the complete
@@ -235,7 +249,7 @@ function claudeMode(footer: readonly string[]) {
 // Any command can carry a coloured argument hint, also wrapped over several
 // rows. Text in the default colour behind the command was typed: no match.
 function hintedCommand({ rows, plain, typed }: RemoteScreen, start: number, end: number, pasted: string) {
-  const offset = rows[start].length - rows[start].trimStart().length + 2
+  const offset = markerAt(rows[start]) + 2
   if (!typed || !plain(start).slice(offset).startsWith(pasted + ' ')) return false
   if (typed(start).slice(offset + pasted.length).trim()) return false
   for (let i = start + 1; i <= end; i++) if (typed(i).trim()) return false
@@ -280,8 +294,9 @@ function codexFrame({ rows, cursor }: RemoteScreen, marker = /^\s*[›»]/): Fie
   let { start, end } = found
   while (continues(rows, start, end + 1)) end++
   // A draft can contain empty lines. The cursor is inside the field unless
-  // only the footer is left below it.
-  if (cursor > end && rows.slice(cursor + 1).some(row => row.trim())) end = cursor
+  // only the footer is left below it. Unindented rows are the transcript.
+  if (cursor > end && rows.slice(cursor + 1).some(row => row.trim()) &&
+      rows.slice(end + 1, cursor + 1).every((row, i) => !row.trim() || continues(rows, start, end + 1 + i))) end = cursor
   return field(rows, start, end)
 }
 
@@ -290,9 +305,9 @@ function composer(agent: string, screen: RemoteScreen, pasted?: string): Compose
   const read = ({ start, end }: Field): Composer => {
     const text: string[] = []
     for (let i = start; i <= end; i++) {
-      const row = i === start ? fieldRow(screen, i).trim() : screen.plain(i)
       // An empty shell field would run a message as a command. Keep its marker.
-      text.push(i === start && !SHELL.test(row) ? row.slice(1) : row)
+      const shell = i === start && SHELL.test(rows[i]) ? '!' : ''
+      text.push(shell + (i === start ? fieldText(screen, i).trimEnd() : screen.plain(i)))
     }
     return { empty: !text.join('').trim(), text: text.join('\n') }
   }
@@ -308,18 +323,30 @@ function composer(agent: string, screen: RemoteScreen, pasted?: string): Compose
   else if (codexField(screen, pasted)?.input === 'message') return { empty: pasted === undefined, text: pasted ?? '' }
   const found = agent === 'codex' ? codexFrame(screen, pasted?.startsWith('!') ? /^\s*[›»!]/ : undefined) : openField(rows, /^\s{0,2}❯(?:[ \u00a0]|$)/)
   if (!found) return
-  const { start, footer } = found
+  const { start, end, footer } = found
   const live = read(found)
   const ours = pasted !== undefined && holdsPaste(live, pasted)
+  let typed = ours
+  if (agent === 'codex') {
+    // Codex dims the marker of a field that takes no input.
+    if (screen.plain(start)[markerAt(rows[start])] !== rows[start].trim()[0]) return
+    const inside = screen.cursor >= start && screen.cursor <= end
+    if (VIEWER.test(squash(footer.join(''))) || (!live.empty && !inside)) return
+    // Its status line and a list never share the screen.
+    typed = ours ? screen.cursor === end : codexFooter(footer.filter(row => !RULE.test(row)))
+  }
   const below = squash(footer.join(''))
   // Codex names every key of a list in its footer. Its own prompt has none.
   if (CONTROLS.test(below) || APPROVAL.test(below) ||
       (agent === 'codex' && footer.some(row => MENU.test(row) || NUMBERED.test(row)))) return
-  // A list is only ordinary text when it is ours up to the cursor.
-  if (highlightedMenu(rows, start, ours && (agent !== 'codex' || screen.cursor === found.end))) return
+  // Numbered lines are ordinary text only with proof that they were typed.
+  if (highlightedMenu(rows, start, typed)) return
   if (agent === 'claude-code' && !live.empty && !ours) return
   return live
 }
+
+// Codex's transcript view repeats old prompts with their marker.
+const VIEWER = /toscroll.*qtoquit|esc(?:\/←)?toeditprev/
 
 const TOKEN = /\[(?:pasted(?:text|content)|image|\.\.\.truncatedtext)[^\]]*\]/g
 const letters = (text: string) => text.replace(/[^\p{L}\p{N}]/gu, '')
@@ -391,7 +418,8 @@ export function heldScreen(agent: string, screen: RemoteScreen, requested = fals
     : question || border >= 0 || liveMenu(rows, markers.at(-1)) ? 'dialog' : 'other'
   // The transcript above a dialog can go on changing. The choice cannot.
   const shown = kind === 'other' ? rows : rows.slice(start)
-  return { kind, view: JSON.stringify(shown.map(row => row.trimEnd())) }
+  const quit = agent === 'codex' && kind === 'other' && VIEWER.test(squash(rows.slice(-5).join('')))
+  return { kind, view: JSON.stringify(shown.map(row => row.trimEnd())), ...(quit ? { quit: true as const } : {}) }
 }
 
 /** Recognise an open CLI menu. The caller also has to prove from the pane's

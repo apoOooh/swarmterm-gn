@@ -5,6 +5,7 @@ import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 import { remoteCommands, remoteModel, type TranscriptModel } from '@/tauri/remote-commands'
 import type { FileTarget } from '@/tauri/remote-files'
 import { random } from './channel'
+import { ownField } from './delivery'
 import type { CliCatalog, CliMenu, CliModel } from './protocol'
 
 // What the CLI in a pane shows and offers beyond its conversation: an open
@@ -21,6 +22,7 @@ useAgentStateStore.subscribe((next, prev) => {
     const state = next.byId[id]?.state
     if (state !== 'idle' && state !== 'blocked') settled.delete(id)
   }
+  for (const id of unknownSince.keys()) if (!next.byId[id]) unknownSince.delete(id)
 })
 
 /** A redraw can hide the field for a frame. Wait before calling an unknown
@@ -134,10 +136,12 @@ function currentMenu(tid: string, generation: string, live: ReturnType<typeof ge
   let open = menus.get(tid)
   // Only a menu that followed an empty prompt is known to be the CLI's own.
   const settledHere = settled.get(tid) === generation && (state === 'idle' || state === 'blocked')
-  const own = settledHere ? live?.menu : undefined
+  // Our own numbered text can look like a list.
+  const shown = live && (live.menu || live.held) && !ownField(tid) ? live : undefined
+  const own = settledHere ? shown?.menu : undefined
   // Once a turn started, the same picture is no redraw. It can be a request
   // of the agent and loses the menu keys at once.
-  const held = heldKind(tid, own ? undefined : live?.held, settledHere && !!open?.own && open.key === base, state)
+  const held = heldKind(tid, own ? undefined : shown?.held, settledHere && !!open?.own && open.key === base, state)
   if (!own && !held) {
     // A half-drawn frame is not the end of the menu. The message field is.
     if (open && getRemoteInput(tid)?.composer) menus.delete(tid)

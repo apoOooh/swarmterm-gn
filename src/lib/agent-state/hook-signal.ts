@@ -9,8 +9,8 @@ import type { AgentEngineState, Verdict } from '@/lib/agent-state/types'
  *
  * Hooks carry a TTL because the stream of edges is incomplete: an **Esc**
  * interrupt fires no Stop, so a `working` mark would otherwise pin the dot
- * yellow forever on a pane that is actually idle. The TTL is the ONLY thing
- * that retires a mark; every arriving hook overwrites the previous one.
+ * yellow forever on a pane that is actually idle. Only the TTL retires a
+ * mark, and `BLOCKED_FIELD_MS`; every arriving hook overwrites the previous one.
  * `forget` (SessionEnd) is not a mark — the detector nulls its hook instead.
  *
  * Pure and timer-free like `pending-idle.ts`: the detector passes `now`.
@@ -29,8 +29,9 @@ export const TTL_IDLE_MS = 5_000
 /** Esc on a dialog fires no hook either, so a `blocked` mark would outlive its
  *  dialog by the whole TTL. The agent's own message field and an open dialog
  *  never share the screen: once the field has been back this long, the mark
- *  is over. The delay covers a hook that arrives before its dialog is drawn. */
-export const BLOCKED_FIELD_MS = 1_500
+ *  is over. The delay covers a hook that arrives before its dialog is drawn:
+ *  in a hidden window xterm parses output about a second late. */
+export const BLOCKED_FIELD_MS = 3_000
 
 export type HookSignal = 'working' | 'blocked' | 'idle'
 
