@@ -45,7 +45,7 @@ async function checkCommands(mobile, claude, input, send, output, step) {
   if (claude) {
     step('send /model through Claude suggestions and select Opus in the live menu')
     await output.filter({ hasText: 'auto mode on' }).waitFor()
-    await input.fill('/model')
+    await input.pressSequentially('/model', { delay: 150 })
     await send.click()
     const menu = mobile.locator('.menu-keys')
     for (const [highlight, key] of [
@@ -76,7 +76,8 @@ export async function checkSteering(mobile, agent, step, cwd) {
   await checkCommands(mobile, claude, input, send, output, step)
 
   step('send idle ' + name + ' prompt and check live ConPTY acknowledgement')
-  await input.fill(claude ? 'claude ping' : 'offline ping')
+  if (claude) await input.pressSequentially('claude ping', { delay: 120 })
+  else await input.fill('offline ping')
   await send.click()
   await output.filter({ hasText: (claude ? 'Claude' : 'Native') + ' fixture acknowledged' }).waitFor()
   await mobile.waitForFunction(() => document.querySelector('.composer textarea')?.value === '')
