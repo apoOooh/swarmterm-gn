@@ -1,14 +1,17 @@
 import { fileName, MEDIA_GALLERY_MAX, type MediaItem } from '@/lib/media-gallery'
 import { useMediaStore } from '@/store/media-store'
-import { readRemoteMediaChunk } from '@/tauri/files'
+import { readRemoteImage, readRemoteMediaChunk } from '@/tauri/files'
 import { isTerminalAgentAlive } from '@/tauri/terminal'
 import { random, valid } from './channel'
+import { refuse } from './reason'
+import { thumbnail } from './thumbnail'
 import {
-  fail, MEDIA_CHUNK_BYTES, MEDIA_IMAGE_BYTES, MEDIA_PER_PANE, MEDIA_VERSION, MEDIA_VIDEO_BYTES,
+  fail, MEDIA_CHUNK_BYTES, MEDIA_IMAGE_BYTES, MEDIA_PER_PANE, MEDIA_SMALL_CHUNK_BYTES, MEDIA_VERSION, MEDIA_VIDEO_BYTES,
   type MediaRef, type Request, type Response,
 } from './protocol'
 
-const fields = new Set(['id', 'op', 'workspaceId', 'paneId', 'generation', 'mediaId', 'offset', 'version'])
+const target = ['id', 'op', 'workspaceId', 'paneId', 'generation', 'mediaId']
+const fields = new Set([...target, 'offset', 'version', 'length'])
 const limit = (kind: MediaItem['kind']) => kind === 'image' ? MEDIA_IMAGE_BYTES : MEDIA_VIDEO_BYTES
 
 type Entry = {
@@ -18,6 +21,8 @@ type Entry = {
   /** File identity survives reconnects. Permission to continue a read does not. */
   version?: string
   started?: boolean
+  /** Small preview of this file version, kept across reconnects. */
+  thumb?: string
 }
 
 function describe({ path, terminalId, label, kind, shownAt, version }: MediaItem): MediaRef | undefined {
@@ -30,7 +35,7 @@ function describe({ path, terminalId, label, kind, shownAt, version }: MediaItem
   if (typeof version !== 'string' || !/^\d{1,20}:[1-9]\d{0,7}$/.test(version)) return
   const bytes = Number(version.split(':')[1])
   if (bytes > limit(kind)) return
-  return { id: random(), name, kind, shownAt, bytes }
+  return { id: random(), name, kind, shownAt, bytes, small: true }
 }
 
 export function createMediaIndex(generationOf: (terminal: string) => string | undefined) {
@@ -80,42 +85,71 @@ export function createMediaIndex(generationOf: (terminal: string) => string | un
     return rows.length ? rows : undefined
   }
 
-  async function read(q: Request, guard: () => string): Promise<Response> {
-    const { id, generation, mediaId, offset, version } = q
-    if (Object.keys(q).some(k => !fields.has(k)) || !valid(mediaId) || !valid(generation) ||
-        typeof q.workspaceId !== 'string' || typeof q.paneId !== 'string' ||
-        typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset % MEDIA_CHUNK_BYTES ||
-        (offset === 0 ? version !== undefined : typeof version !== 'string' || !MEDIA_VERSION.test(version))) fail()
-
+  // Resolve one handle, then keep checking around the slow work that the
+  // same peer may still see the same file in the same running pane.
+  function open({ generation, mediaId, workspaceId, paneId }: Request, guard: () => string) {
+    if (!valid(mediaId) || !valid(generation) || typeof workspaceId !== 'string' || typeof paneId !== 'string') fail()
     const tid = guard()
     const entry = entries.find(e => e.generation === generation && e.ref?.id === mediaId) ?? fail()
+    if (entry.item.terminalId !== tid) fail()
+    async function check() {
+      if (!await isTerminalAgentAlive(tid)) fail()
+      if (guard() !== tid || !entries.includes(entry) || entry.ref?.id !== mediaId) fail()
+    }
+    async function whileOpen<T>(work: () => Promise<T>) {
+      await check()
+      const result = await work()
+      await check()
+      return result
+    }
+    return { entry, whileOpen }
+  }
+
+  async function read(q: Request, guard: () => string): Promise<Response> {
+    const { id, offset, version, length } = q
+    const unit = length === undefined ? MEDIA_CHUNK_BYTES : MEDIA_SMALL_CHUNK_BYTES
+    if (Object.keys(q).some(k => !fields.has(k)) ||
+        (length !== undefined && length !== MEDIA_CHUNK_BYTES && length !== MEDIA_SMALL_CHUNK_BYTES) ||
+        typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset % unit ||
+        (offset === 0 ? version !== undefined : typeof version !== 'string' || !MEDIA_VERSION.test(version))) fail()
+
+    const { entry, whileOpen } = open(q, guard)
     const { item } = entry
-    if (item.terminalId !== tid || offset >= (entry.ref?.bytes ?? limit(item.kind)) ||
+    if (offset >= (entry.ref?.bytes ?? limit(item.kind)) ||
         (offset && (!entry.started || entry.version !== version))) fail()
 
-    function check() {
-      if (guard() !== tid || !entries.includes(entry) || entry.ref?.id !== mediaId ||
-          (offset && entry.version !== version)) fail()
-    }
-
     try {
-      if (!await isTerminalAgentAlive(tid)) fail()
-      check()
-      const chunk = await readRemoteMediaChunk(item.path, offset, version ?? entry.version ?? item.version)
-      check()
-      if (!await isTerminalAgentAlive(tid)) fail()
-      check()
+      const chunk = await whileOpen(() =>
+        readRemoteMediaChunk(item.path, offset, version ?? entry.version ?? item.version, length))
+      if (offset && entry.version !== version) fail()
       const { mime, size, data } = chunk
       if (!MEDIA_VERSION.test(chunk.version) || !chunk.version.startsWith(item.version + ':') ||
           size !== entry.ref?.bytes || (entry.version && entry.version !== chunk.version) ||
-          size > limit(item.kind) || size <= offset || data.length > MEDIA_CHUNK_BYTES * 4 / 3) fail()
+          size > limit(item.kind) || size <= offset || data.length > Math.ceil((length ?? MEDIA_CHUNK_BYTES) / 3) * 4) fail()
       entry.version = chunk.version
       entry.started = true
       return { id, chunk: { mime, size, version: chunk.version, data } }
     } catch {
-      return fail()
+      return refuse('media')
     }
   }
 
-  return { list, read, reset }
+  /** A small preview made on this PC. The original stays here. */
+  async function thumb(q: Request, guard: () => string): Promise<Response> {
+    if (Object.keys(q).some(k => !target.includes(k))) fail()
+    const { entry, whileOpen } = open(q, guard)
+    const { item } = entry
+    const { version } = item
+    if (item.kind !== 'image' || !version) fail()
+    try {
+      const data = entry.thumb ?? await whileOpen(async () => thumbnail(await readRemoteImage(item.path, version)))
+      if (!data) fail()
+      entry.thumb = data
+      return { id: q.id, thumb: { mime: 'image/webp', data } }
+    } catch {
+      return refuse('media')
+    }
+  }
+
+  return { list, read, thumb, reset }
 }

@@ -174,6 +174,7 @@ pub async fn media_read_remote_chunk(
     path: String,
     offset: u64,
     version: Option<String>,
+    length: Option<u64>,
 ) -> Result<crate::files::media::remote::Chunk, String> {
     files_main_only(&window)?;
     state
@@ -181,7 +182,38 @@ pub async fn media_read_remote_chunk(
         .check(crate::policy::Lock::RemoteControl)?;
     let service = service.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        crate::files::media::remote::read_chunk(&service, &path, offset, version.as_deref())
+        crate::files::media::remote::read_chunk(
+            &service,
+            &path,
+            offset,
+            version.as_deref(),
+            length,
+        )
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or_else(|| "Media unavailable".to_owned())
+}
+
+/// Same checks as for a chunk. The bytes stay in this renderer, which sends
+/// the phone only a small preview made from them.
+#[tauri::command]
+pub async fn media_read_remote_image(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    service: State<'_, std::sync::Arc<crate::files::FileService>>,
+    path: String,
+    version: String,
+) -> Result<tauri::ipc::Response, String> {
+    files_main_only(&window)?;
+    state
+        .admin_policy
+        .check(crate::policy::Lock::RemoteControl)?;
+    let service = service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::files::media::remote::read_image(&service, &path, &version)
+            .map(tauri::ipc::Response::new)
     })
     .await
     .ok()

@@ -65,9 +65,10 @@ Before pairing, a blank Playwright Chromium page generates a 384 x 320 PNG and
 a short 160 x 96 VP8 WebM using canvas and MediaRecorder. Both files stay in
 the temporary workspace. After steering, the Codex fixture prints their names
 through ConPTY. The test checks the desktop gallery's terminal association,
-opens **Media** and checks automatic gallery and inline chat thumbnails.
-The relay counts frames over 64 KiB without retaining payloads. It expects
-none before opening the gallery and at least two for the PNG thumbnail.
+opens **Media** and checks the PNG preview that the desktop renders and that
+the video does not load on its own. The relay counts frames over 64 KiB
+without retaining payloads. It expects none before opening the gallery, at
+most one for the preview and at least two for the opened PNG.
 The test checks decoded dimensions, both arrow buttons, video playback
 and removal of the video when the connection drops. This run uses Chromium
 with mobile emulation and requires VP8 support. Android device checks are

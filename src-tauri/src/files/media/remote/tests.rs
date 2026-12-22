@@ -1,4 +1,4 @@
-use super::{read_chunk, FileService};
+use super::{read_image, Chunk, FileService, SMALL_CHUNK_BYTES};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::fs;
 use tempfile::TempDir;
@@ -7,6 +7,15 @@ const PNG: &[u8] = include_bytes!("../../../../icons/32x32.png");
 const MP4: &[u8] = b"\0\0\0\x18ftypisom\0\0\x02\0isommp42";
 const MOV: &[u8] = b"\0\0\0\x14ftypqt  \0\0\x02\0qt  ";
 const WEBM: &[u8] = b"\x1a\x45\xdf\xa3\x8b\x42\x86\x81\x01\x42\x82\x84webm";
+
+fn read_chunk(
+    service: &FileService,
+    path: &str,
+    offset: u64,
+    version: Option<&str>,
+) -> Option<Chunk> {
+    super::read_chunk(service, path, offset, version, None)
+}
 
 fn registered(name: &str, data: &[u8]) -> (TempDir, FileService, String) {
     let dir = tempfile::tempdir().unwrap();
@@ -261,4 +270,33 @@ fn enforces_inclusive_image_and_video_size_caps_before_reading() {
         resize(limit + 1);
         assert!(read_chunk(&service, &path, 0, None).is_none());
     }
+}
+
+#[test]
+fn small_chunks_and_the_whole_image_pass_the_same_checks() {
+    let mut data = PNG.to_vec();
+    data.resize(SMALL_CHUNK_BYTES as usize + 5, 7);
+    let (_dir, service, path) = registered("shot.png", &data);
+    let small = |offset, version: Option<&str>| {
+        super::read_chunk(&service, &path, offset, version, Some(SMALL_CHUNK_BYTES))
+    };
+    let first = small(0, None).unwrap();
+    let rest = small(SMALL_CHUNK_BYTES, Some(&first.version)).unwrap();
+    let mut joined = STANDARD.decode(first.data).unwrap();
+    assert_eq!(joined.len() as u64, SMALL_CHUNK_BYTES);
+    joined.extend(STANDARD.decode(rest.data).unwrap());
+    assert_eq!(joined, data);
+    for length in [0, 1, SMALL_CHUNK_BYTES + 1, u64::MAX] {
+        assert!(super::read_chunk(&service, &path, 0, None, Some(length)).is_none());
+    }
+
+    let gallery = first.version.rsplit_once(':').unwrap().0;
+    assert_eq!(read_image(&service, &path, gallery).unwrap(), data);
+    assert!(read_image(&service, &path, "1:2").is_none());
+    service.unregister_media(&[path.clone().into()]);
+    assert!(read_image(&service, &path, gallery).is_none());
+
+    let (_dir, service, path) = registered("clip.mp4", MP4);
+    let version = read_chunk(&service, &path, 0, None).unwrap().version;
+    assert!(read_image(&service, &path, &version).is_none());
 }

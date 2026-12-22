@@ -1,5 +1,5 @@
 import {
-  MEDIA_CHUNK_BYTES, MEDIA_IMAGE_BYTES, MEDIA_VIDEO_BYTES, MEDIA_VERSION,
+  MEDIA_CHUNK_BYTES, MEDIA_IMAGE_BYTES, MEDIA_SMALL_CHUNK_BYTES, MEDIA_THUMB_BYTES, MEDIA_VIDEO_BYTES, MEDIA_VERSION,
   type MediaChunk, type MediaRef, type Request, type Response,
 } from '../../src/remote/protocol'
 import type { Client } from './client'
@@ -9,7 +9,16 @@ const formats = {
   video: ['video/mp4', 'video/quicktime', 'video/webm'],
 }
 
-function decode(item: MediaRef, chunk: MediaChunk, offset: number, previous?: MediaChunk) {
+function binary(data: unknown, length?: number) {
+  if (typeof data !== 'string' || (length !== undefined && data.length !== Math.ceil(length / 3) * 4)) {
+    throw Error('Invalid chunk length')
+  }
+  const raw = atob(data)
+  if ((length !== undefined && raw.length !== length) || btoa(raw) !== data) throw Error('Invalid media encoding')
+  return Uint8Array.from(raw, (char) => char.charCodeAt(0))
+}
+
+function decode(item: MediaRef, chunk: MediaChunk, offset: number, length: number, previous?: MediaChunk) {
   const { size, version, mime, data } = chunk
   const limit = item.kind === 'image' ? MEDIA_IMAGE_BYTES : MEDIA_VIDEO_BYTES
   if (!formats[item.kind].includes(mime) || !Number.isSafeInteger(size) || size <= offset || size > limit ||
@@ -18,28 +27,45 @@ function decode(item: MediaRef, chunk: MediaChunk, offset: number, previous?: Me
       (previous && (previous.version !== version || previous.mime !== mime || previous.size !== size))) {
     throw Error('Invalid media metadata')
   }
-  const length = Math.min(size - offset, MEDIA_CHUNK_BYTES)
-  if (typeof data !== 'string' || data.length !== Math.ceil(length / 3) * 4) throw Error('Invalid chunk length')
-  const binary = atob(data)
-  if (binary.length !== length || btoa(binary) !== data) throw Error('Invalid media encoding')
-  return Uint8Array.from(binary, (char) => char.charCodeAt(0))
+  return binary(data, Math.min(size - offset, length))
 }
 
 // A cancelled request still has a reply in flight. Serialize across dialog
-// lifetimes without retaining any response in the queue.
+// lifetimes without retaining any response in the queue. A lost reply holds
+// up the next item no longer than its own patience.
 const pending = new WeakMap<Client, Promise<void>>()
+// Give up on this item only, before the connection counts as unresponsive.
+const PATIENCE_MS = 15000
 function request(client: Client, payload: Omit<Request, 'id'>, signal: AbortSignal) {
-  const reply = (pending.get(client) ?? Promise.resolve()).then(() => {
-    signal.throwIfAborted()
-    return client.request(payload)
+  let timer: number | undefined
+  let sent = () => {}
+  const late = new Promise<never>((_, reject) => {
+    sent = () => { timer = window.setTimeout(() => reject(Error('Media timed out')), PATIENCE_MS) }
   })
+  const reply = Promise.race([late, (pending.get(client) ?? Promise.resolve()).then(() => {
+    signal.throwIfAborted()
+    sent()
+    return client.request(payload)
+  })]).finally(() => clearTimeout(timer))
   pending.set(client, reply.then(() => new Promise<void>((resolve) => window.setTimeout(resolve, 55)), () => {}))
   return reply
 }
 
+type Target = { workspaceId: string; paneId: string; generation: string }
+
+/** The small preview a PC makes of an image. */
+export async function readThumbnail(client: Client, target: Target, item: MediaRef, signal: AbortSignal) {
+  const { error, thumb } = await request(client, { op: 'media.thumb', ...target, mediaId: item.id }, signal)
+  signal.throwIfAborted()
+  if (error !== undefined || thumb?.mime !== 'image/webp') throw Error('Preview unavailable')
+  const bytes = binary(thumb.data)
+  if (!bytes.length || bytes.length > MEDIA_THUMB_BYTES) throw Error('Invalid preview size')
+  return new Blob([bytes], { type: thumb.mime })
+}
+
 export async function readMedia(
-  client: Client, target: { workspaceId: string; paneId: string; generation: string },
-  item: MediaRef, signal: AbortSignal, progress: (fraction: number) => void,
+  client: Client, target: Target, item: MediaRef, signal: AbortSignal,
+  progress: (fraction: number) => void, limit = Infinity,
 ) {
   const parts: BlobPart[] = []
   const clear = () => { parts.length = 0 }
@@ -47,18 +73,24 @@ export async function readMedia(
   try {
     let offset = 0
     let previous: MediaChunk | undefined
+    // A large chunk holds up messages behind it. Use it only on a link that
+    // returned the last one within a second.
+    let length = item.small ? MEDIA_SMALL_CHUNK_BYTES : MEDIA_CHUNK_BYTES
     do {
+      const started = performance.now()
       const { error, chunk }: Response = await request(client, {
-        op: 'media.read', ...target, mediaId: item.id, offset,
+        op: 'media.read', ...target, mediaId: item.id, offset, ...(item.small && { length }),
         ...(previous && { version: previous.version }),
       }, signal)
       signal.throwIfAborted()
       if (error !== undefined || !chunk) throw Error('Media unavailable')
-      const bytes = decode(item, chunk, offset, previous)
+      if (chunk.size > limit) throw Error('Too large to load unasked')
+      const bytes = decode(item, chunk, offset, length, previous)
       parts.push(bytes)
       offset += bytes.length
       progress(offset / chunk.size)
       previous = chunk
+      if (item.small) length = performance.now() - started < 1000 ? MEDIA_CHUNK_BYTES : MEDIA_SMALL_CHUNK_BYTES
     } while (offset < previous.size)
     return new Blob(parts, { type: previous.mime })
   } finally {
