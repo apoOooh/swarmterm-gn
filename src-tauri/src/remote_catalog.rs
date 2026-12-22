@@ -38,10 +38,29 @@ pub enum Response {
 #[derive(Default, Serialize)]
 pub struct Listing {
     sessions: Vec<Recent>,
-    /// Sessions of this folder that could not be verified.
-    omitted: usize,
-    /// Older files exist that were not looked at.
+    /// Sessions of this folder that could not be verified. The renderer
+    /// drops the ones that are open and tells the phone only how many remain.
+    omitted: Vec<String>,
+    /// A limit was reached, or a file could not be assigned to any folder.
     partial: bool,
+}
+
+/// Why a file is not in the list.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Skip {
+    /// Another folder's file, a subagent's or a session without a prompt.
+    Unrelated,
+    /// A session of this folder that failed a check.
+    Unverified,
+    /// Nobody can say, for lack of access or budget.
+    Unknown,
+}
+
+/// Bytes left to read in one scan.
+struct Budget {
+    sessions: u64,
+    /// Records read only to learn whether a file belongs to the folder.
+    probes: u64,
 }
 
 #[derive(Serialize)]
@@ -239,9 +258,12 @@ fn scan(
         &mut WALK_LIMIT.clone(),
         &mut paths,
     )?;
+    let mut list = Listing::default();
     let mut candidates: Vec<_> = paths
         .into_iter()
         .filter_map(|(id, entry)| {
+            // Two files claim this ID. Neither may be opened or resumed.
+            list.partial |= entry.is_none();
             let (time, path) = entry?;
             let stem = path.file_stem()?.to_str()?;
             let valid = if codex {
@@ -256,15 +278,17 @@ fn scan(
     // The index is display metadata only. It cannot admit a rollout, bypass
     // transcript verification or change which file a continuation reads.
     let mut names = (codex && wanted.is_none()).then(|| codex_index(root));
-    let mut budget = 2 * FILE_LIMIT;
-    let mut list = Listing::default();
+    let mut budget = Budget {
+        sessions: 2 * FILE_LIMIT,
+        probes: 2 * FILE_LIMIT,
+    };
     let mut checked = 0;
     for (index, (updated_at_ms, session_id, path)) in candidates.into_iter().enumerate() {
         if index == CANDIDATES || checked == SESSIONS || list.sessions.len() == ROWS {
             list.partial = true;
             break;
         }
-        let mut member = false;
+        let mut skip = Skip::Unrelated;
         let verified = verify(
             &path,
             &session_id,
@@ -272,11 +296,15 @@ fn scan(
             codex,
             &mut budget,
             wanted.map(|_| request),
-            &mut member,
+            &mut skip,
         );
-        checked += usize::from(member);
+        checked += usize::from(verified.is_some() || skip == Skip::Unverified);
         let Some((title, view)) = verified else {
-            list.omitted += usize::from(member);
+            match skip {
+                Skip::Unrelated => {}
+                Skip::Unverified => list.omitted.push(session_id),
+                Skip::Unknown => list.partial = true,
+            }
             continue;
         };
         if wanted.is_some() {
@@ -367,19 +395,23 @@ fn in_folder(value: &serde_json::Value, folder: &str, alias: &mut Option<String>
 
 // Verify and render the same open file. Full validation deliberately excludes
 // oversized or mixed-scope transcripts instead of trusting an unchecked middle.
-// "member" tells a session of this folder that failed a check from a file
-// that never belonged in the list, like another folder's or a subagent's.
+// Without a result, "skip" holds the reason.
 fn verify(
     path: &Path,
     id: &str,
     folder: &str,
     codex: bool,
-    budget: &mut u64,
+    budget: &mut Budget,
     request: Option<Request<'_>>,
-    member: &mut bool,
+    skip: &mut Skip,
 ) -> Option<(String, Response)> {
-    // The checks below rely on it: only this call may admit the file.
-    *member = false;
+    // Claude files sit in the folder's own directory. A rollout that cannot
+    // be opened could be any folder's.
+    *skip = if codex {
+        Skip::Unknown
+    } else {
+        Skip::Unverified
+    };
     let _parents = guard(path.parent()?)?;
     let file = open_plain(path, false)?;
     let meta = file.metadata().ok()?;
@@ -389,14 +421,20 @@ fn verify(
         Some(request) if request.detail.is_none() => Some(pager(request)?.preview()),
         _ => None,
     };
-    // Only a file known to belong to this folder counts against the budget.
-    let mut admit = |member: &mut bool| {
-        *member = true;
+    *skip = Skip::Unrelated;
+    let mut admitted = false;
+    // Only a file known to belong to this folder counts as a session of it.
+    let admit = |sessions: &mut u64, skip: &mut Skip| {
+        *skip = Skip::Unverified;
         if len > FILE_LIMIT {
             return None;
         }
-        *budget = budget.checked_sub(len)?;
-        Some(())
+        let Some(left) = sessions.checked_sub(len) else {
+            *skip = Skip::Unknown;
+            return None;
+        };
+        *sessions = left;
+        Some(true)
     };
     let mut reader = BufReader::new((&file).take(len.min(FILE_LIMIT)));
     let mut line = String::new();
@@ -427,8 +465,17 @@ fn verify(
             }
             // Still require a valid prompt even if the file has a title.
             // A session without one was never used and is no omission.
-            *member &= title.is_some();
+            if title.is_none() {
+                *skip = Skip::Unrelated;
+            }
             return Some((renamed.resolve().unwrap_or(title?), result));
+        }
+        if !admitted {
+            let Some(left) = budget.probes.checked_sub(size as u64) else {
+                *skip = Skip::Unknown;
+                return None;
+            };
+            budget.probes = left;
         }
         if size as u64 > LINE_LIMIT {
             return None;
@@ -451,7 +498,7 @@ fn verify(
                 {
                     return None;
                 }
-                admit(member)?;
+                admitted = admit(&mut budget.sessions, skip)?;
             } else if kind == "session_meta"
                 || p.get("cwd")
                     .is_some_and(|cwd| !in_folder(cwd, folder, &mut alias))
@@ -461,7 +508,7 @@ fn verify(
         } else {
             let turn = matches!(kind, "user" | "assistant");
             if turn && v["isSidechain"] == true {
-                *member = false;
+                *skip = Skip::Unrelated;
                 return None;
             }
             if v.get("sessionId").map_or(turn, |s| s != id) {
@@ -470,11 +517,11 @@ fn verify(
             match v.get("cwd") {
                 // Two folders can share a store. The first record that names
                 // one must name exactly this workspace's folder.
-                Some(cwd) if !*member => {
+                Some(cwd) if !admitted => {
                     if !same_folder(cwd, folder, &mut alias) {
                         return None;
                     }
-                    admit(member)?;
+                    admitted = admit(&mut budget.sessions, skip)?;
                 }
                 Some(cwd) if !in_folder(cwd, folder, &mut alias) => return None,
                 None if turn => return None,
@@ -646,13 +693,13 @@ mod tests {
                 title: "Hello".into(),
                 updated_at_ms: 42,
             }],
-            omitted: 2,
+            omitted: vec![ID.into()],
             partial: true,
         });
         assert_eq!(
             serde_json::to_value(list).unwrap(),
             json!({"sessions": [{"sessionId": ID, "title": "Hello", "updatedAtMs": 42}],
-                "omitted": 2, "partial": true})
+                "omitted": [ID], "partial": true})
         );
         let preview = Response::Preview(Page {
             found: true,
@@ -854,7 +901,7 @@ mod tests {
         let Some(Response::List(list)) = scan(root, folder, codex, None, Request::default()) else {
             panic!("expected a catalog")
         };
-        (list.sessions.len(), list.omitted, list.partial)
+        (list.sessions.len(), list.omitted.len(), list.partial)
     }
 
     #[test]
@@ -931,6 +978,59 @@ mod tests {
         assert_eq!(listing(root, folder, false), (0, 1, false));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn remote_catalog_reports_locked_and_ambiguous_files() {
+        use std::os::windows::fs::OpenOptionsExt;
+        for codex in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            let folder = root.to_str().unwrap();
+            let path = if codex {
+                root.join(format!("2026/12/18/rollout-a-{ID}.jsonl"))
+            } else {
+                root.join(sessions::claude::encode_project_dir(folder))
+                    .join(format!("{ID}.jsonl"))
+            };
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, claude(folder)).unwrap();
+            let lock = File::options()
+                .read(true)
+                .share_mode(0)
+                .open(&path)
+                .unwrap();
+            // A rollout may be another folder's, so it is not counted.
+            let expected = if codex { (0, 0, true) } else { (0, 1, false) };
+            assert_eq!(listing(root, folder, codex), expected);
+            drop(lock);
+            if codex {
+                fs::copy(&path, path.with_file_name(format!("rollout-b-{ID}.jsonl"))).unwrap();
+                assert_eq!(listing(root, folder, codex), (0, 0, true));
+            }
+        }
+    }
+
+    #[test]
+    fn remote_catalog_bounds_reads_before_and_after_a_file_is_admitted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(format!("{ID}.jsonl"));
+        let folder = tmp.path().to_str().unwrap();
+        let foreign = json!({"type":"system","sessionId":ID});
+        fs::write(&path, format!("{foreign}\n{}", claude(folder))).unwrap();
+        let len = fs::metadata(&path).unwrap().len();
+        let check = |sessions, probes| {
+            let mut skip = Skip::Unrelated;
+            let mut budget = Budget { sessions, probes };
+            let ok = verify(&path, ID, folder, false, &mut budget, None, &mut skip).is_some();
+            (ok, skip)
+        };
+        assert!(check(len, len).0);
+        // Running out of budget says nothing about the session.
+        for (sessions, probes) in [(len - 1, len), (len, 10)] {
+            assert_eq!(check(sessions, probes), (false, Skip::Unknown));
+        }
+    }
+
     #[test]
     fn remote_catalog_other_folders_do_not_use_up_the_scan() {
         let tmp = tempfile::tempdir().unwrap();
@@ -979,10 +1079,11 @@ mod tests {
         let data = format!("{}\n{reply}", claude(folder));
         fs::write(&path, &data).unwrap();
         let len = data.len() as u64;
-        let mut member = false;
-        assert!(verify(&path, ID, folder, false, &mut (len - 1), None, &mut member).is_none());
-        assert!(member);
-        let mut budget = len;
+        let mut skip = Skip::Unrelated;
+        let mut budget = Budget {
+            sessions: len,
+            probes: len,
+        };
         let (title, preview) = verify(
             &path,
             ID,
@@ -990,10 +1091,10 @@ mod tests {
             false,
             &mut budget,
             Some(Request::default()),
-            &mut member,
+            &mut skip,
         )
         .unwrap();
-        assert_eq!(budget, 0);
+        assert_eq!(budget.sessions, 0);
         assert_eq!(title, "Hello");
         let Response::Preview(preview) = preview else {
             panic!("expected a page")

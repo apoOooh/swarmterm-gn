@@ -2216,9 +2216,12 @@ pub async fn remote_attachment(
     file: crate::remote_files::Attachment,
 ) -> Result<String, String> {
     files_main_only(&window)?;
-    let cwd = remote_project(&state, &terminal_id, &spawn_id)?;
+    // The renderer turns exactly this text into its own notice.
+    let moved = |_| "attachment-target".to_owned();
+    let cwd = remote_project(&state, &terminal_id, &spawn_id).map_err(moved)?;
     tauri::async_runtime::spawn_blocking(move || {
-        crate::remote_files::save(&checked_project(&cwd, &expected_cwd)?, file)
+        let project = checked_project(&cwd, &expected_cwd).map_err(moved)?;
+        crate::remote_files::save(&project, file)
     })
     .await
     .map_err(|e| e.to_string())?

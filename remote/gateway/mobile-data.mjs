@@ -73,42 +73,44 @@ export function registerData(mobile) {
     assert.deepEqual(media(f), [])
   })
 
-  mobile('data reads originals in small chunks first and grows them on a fast link', async (f) => {
-    const { page } = f
-    const png = Buffer.from(await picture(page, 'image/png'), 'base64')
-    const bytes = Buffer.concat([png, Buffer.alloc(SMALL + LARGE)])
-    f.snapshot = withMedia({ ...shot, bytes: bytes.length })
-    await f.push(f.snapshot)
-    f.respond = (q) => q.op === 'media.thumb' ? { error: 'Unavailable' } : { chunk: {
-      mime: 'image/png', size: bytes.length, version: '10:' + bytes.length + ':' + 'a'.repeat(64),
-      data: bytes.subarray(q.offset, q.offset + q.length).toString('base64'),
-    } }
-    const dialog = await gallery(f, 1)
-    await button(dialog, 'Retry preview of shot.png').waitFor()
-    await button(dialog, shot.name).click()
-    await dialog.getByAltText(shot.name).evaluate((el) => el.decode())
-    const chunks = media(f).filter((q) => q.op === 'media.read').map((q) => [q.offset, q.length])
-    assert.deepEqual(chunks[0], [0, SMALL])
-    assert.deepEqual(chunks[1], [SMALL, LARGE])
-  })
+  for (const [link, ms, lengths] of [['fast', 0, [SMALL, LARGE]], ['slow', 2000, [SMALL, SMALL]]]) {
+    mobile('data starts with small chunks of an original and uses large ones only on a fast link: ' + link, async (f) => {
+      const { page } = f
+      const png = Buffer.from(await picture(page, 'image/png'), 'base64')
+      const bytes = Buffer.concat([png, Buffer.alloc(SMALL + LARGE)])
+      f.snapshot = withMedia({ ...shot, bytes: bytes.length })
+      await f.push(f.snapshot)
+      f.respond = (q) => q.op === 'media.thumb' ? { error: 'Unavailable' } : { chunk: {
+        mime: 'image/png', size: bytes.length, version: '10:' + bytes.length + ':' + 'a'.repeat(64),
+        data: bytes.subarray(q.offset, q.offset + q.length).toString('base64'),
+      } }
+      const dialog = await gallery(f, 1)
+      await button(dialog, 'Retry preview of shot.png').waitFor()
+      // Every look at the clock takes this long, however busy the test PC is.
+      await page.evaluate((ms) => {
+        let now = performance.now()
+        performance.now = () => (now += ms)
+      }, ms)
+      await button(dialog, shot.name).click()
+      await dialog.getByAltText(shot.name).evaluate((el) => el.decode())
+      const chunks = media(f).filter((q) => q.op === 'media.read')
+      let offset = 0
+      for (const q of chunks) {
+        assert.equal(q.offset, offset)
+        offset += q.length
+      }
+      assert.deepEqual(chunks.map((q) => q.length).slice(0, 2), lengths)
+      assert.equal(chunks.length, link === 'fast' ? 3 : 5)
+    })
+  }
 
-  mobile('data fails only the preview that got no answer', async (f) => {
-    const { page } = f
-    await page.clock.install()
-    const webp = await picture(page, 'image/webp')
-    f.respond = () => {}
+  mobile('data fails only the preview that the PC refused', async (f) => {
+    const webp = await picture(f.page, 'image/webp')
+    f.respond = (q) => q.mediaId === shot.id && media(f).length === 1
+      ? { error: 'Unavailable' } : { thumb: { mime: 'image/webp', data: webp } }
     const dialog = await gallery(f, 2)
-    while (!media(f).length) await page.waitForTimeout(20)
-    const [lost] = media(f)
-    f.respond = () => ({ thumb: { mime: 'image/webp', data: webp } })
-    await page.clock.fastForward(15100)
-    await button(dialog, 'Retry preview of shot.png').waitFor()
-    // The next image loads on the same connection. A late answer changes nothing.
-    await page.clock.fastForward(100)
     await button(dialog, 'other.png').locator('img').waitFor()
-    await f.push({ id: lost.id, error: 'Unavailable' })
     await button(dialog, 'Retry preview of shot.png').click()
-    await page.clock.fastForward(100)
     await button(dialog, shot.name).locator('img').waitFor()
     assert.equal(f.connections, 1)
   }, { snapshot: withMedia(shot, { ...shot, id: 'media3', name: 'other.png', shownAt: 9 }) })

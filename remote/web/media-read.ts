@@ -31,22 +31,14 @@ function decode(item: MediaRef, chunk: MediaChunk, offset: number, length: numbe
 }
 
 // A cancelled request still has a reply in flight. Serialize across dialog
-// lifetimes without retaining any response in the queue. A lost reply holds
-// up the next item no longer than its own patience.
+// lifetimes without retaining any response in the queue. The client decides
+// how long to wait for a reply.
 const pending = new WeakMap<Client, Promise<void>>()
-// Give up on this item only, before the connection counts as unresponsive.
-const PATIENCE_MS = 15000
 function request(client: Client, payload: Omit<Request, 'id'>, signal: AbortSignal) {
-  let timer: number | undefined
-  let sent = () => {}
-  const late = new Promise<never>((_, reject) => {
-    sent = () => { timer = window.setTimeout(() => reject(Error('Media timed out')), PATIENCE_MS) }
-  })
-  const reply = Promise.race([late, (pending.get(client) ?? Promise.resolve()).then(() => {
+  const reply = (pending.get(client) ?? Promise.resolve()).then(() => {
     signal.throwIfAborted()
-    sent()
     return client.request(payload)
-  })]).finally(() => clearTimeout(timer))
+  })
   pending.set(client, reply.then(() => new Promise<void>((resolve) => window.setTimeout(resolve, 55)), () => {}))
   return reply
 }

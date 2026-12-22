@@ -482,7 +482,7 @@ test('catalog wrappers request one profile and use untagged list and preview res
   const before = 'a'.repeat(64)
   const preview = { found: true, truncated: false, older: 'b'.repeat(64),
     messages: [{ role: 'user', text: 'Hello', key: 'c'.repeat(64) }] }
-  const listing = { sessions: [row], omitted: 0, partial: false }
+  const listing = { sessions: [row], omitted: [], partial: false }
   native.catalog.mockResolvedValueOnce(listing).mockResolvedValueOnce(preview)
   expect(await remoteRecentSessions(folder, agentId, accountId)).toEqual(listing)
   expect(native.catalog).toHaveBeenLastCalledWith({ folder, agentId, accountId })

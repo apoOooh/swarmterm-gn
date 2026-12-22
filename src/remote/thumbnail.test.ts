@@ -13,7 +13,7 @@ const decode = vi.fn(), encode = vi.fn(), close = vi.fn(), sizes: number[][] = [
 vi.stubGlobal('createImageBitmap', decode)
 vi.stubGlobal('OffscreenCanvas', class {
   constructor(width: number, height: number) { sizes.push([width, height]) }
-  getContext() { return { drawImage: vi.fn() } }
+  getContext() { return sizes.length < 4 ? { drawImage: vi.fn() } : null }
   convertToBlob = encode
 })
 afterEach(() => {
@@ -48,5 +48,8 @@ test('a preview is bounded in pixels and bytes and frees the decoded image', asy
   await expect(thumbnail(png(8, 4))).rejects.toThrow()
   expect(decode).toHaveBeenLastCalledWith(expect.any(Blob), undefined)
   expect(sizes.at(-1)).toEqual([8, 4])
-  expect(close).toHaveBeenCalledTimes(3)
+  // Without a canvas a blank image must not pass for a preview.
+  expect(await thumbnail(png(8, 4))).toBeUndefined()
+  expect(encode).toHaveBeenCalledTimes(6)
+  expect(close).toHaveBeenCalledTimes(4)
 })

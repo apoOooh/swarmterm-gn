@@ -80,7 +80,8 @@ export async function resolveAttachments(q: Request, target: FileTarget, scope: 
     check()
     if (expires <= Date.now()) refuse('uploadLost')
     const path = await saveAttachment(target, { extension, chunks })
-      .catch(error => refuse(error === 'attachment-limit' ? 'uploadLimit' : 'uploadStorage'))
+      .catch(error => refuse(error === 'attachment-limit' ? 'uploadLimit'
+        : error === 'attachment-target' ? 'uploadChanged' : 'uploadStorage'))
     if (!path || /[\p{C}"\p{Zl}\p{Zp}]/u.test(path)) fail()
     paths.push('"' + path + '"')
   }

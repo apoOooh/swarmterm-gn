@@ -28,8 +28,9 @@ Remote control is optional and requires a Rudelbruder account.
   between local agent profiles.
   Account display names and gallery filenames can identify people or projects.
   The phone receives these labels, media types, display times and available
-  sizes before you open a preview. Visible chat links and gallery items
-  can download complete files automatically to generate local thumbnails.
+  sizes before you open a preview. For visible chat links and gallery items
+  the PC sends small image previews automatically. An older PC sends complete
+  images of up to 512 KiB instead. Other originals transfer when you open them.
   Screenshots and videos may contain personal data.
   Copying code puts it on the phone's clipboard. Chat does not fetch external
   Markdown images. Following a link connects your browser to that site.

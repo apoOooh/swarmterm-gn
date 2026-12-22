@@ -21,7 +21,9 @@ export async function thumbnail(original: ArrayBuffer): Promise<string | undefin
     const scale = Math.min(1, SIDE / Math.max(bitmap.width, bitmap.height))
     const canvas = new OffscreenCanvas(
       Math.max(1, Math.round(bitmap.width * scale)), Math.max(1, Math.round(bitmap.height * scale)))
-    canvas.getContext('2d')?.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
     for (const quality of [0.8, 0.5, 0.2]) {
       const blob = await canvas.convertToBlob({ type: 'image/webp', quality })
       if (blob.type !== 'image/webp') return

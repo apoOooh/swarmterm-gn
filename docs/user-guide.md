@@ -922,9 +922,9 @@ appears when the PC cannot find a suitable name.
   Select an inactive conversation for a read-only preview. Choose **Resume
   on PC** and confirm to start a new workspace. The scan lists up to 40
   results across four profiles in the workspace folder. A note says when
-  sessions could not be listed, for example because one is too large or in
-  use, or when only the newest are shown. Sessions that are already open
-  are not listed. Use **Refresh** after two
+  the list is not complete, for example because a session is too large or
+  another program is using its file. Sessions that are already open are
+  not listed. Use **Refresh** after two
   minutes or a workspace change to resume. You can keep reading older
   pages of an open preview while the PC can still verify it. Check open
   panes before retrying a resume.

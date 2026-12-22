@@ -25,7 +25,7 @@ vi.mock('@/store/app-store', () => ({
 vi.mock('@/tauri/remote', () => ({
   remoteRecentSessions: async (...args: unknown[]) => {
     const rows = await fake.list(...args)
-    return Array.isArray(rows) ? { sessions: rows, omitted: 0, partial: false } : rows
+    return Array.isArray(rows) ? { sessions: rows, omitted: [], partial: false } : rows
   },
   remoteRecentThread: fake.read,
   remoteRecentToolDetail: fake.tool,
@@ -65,10 +65,12 @@ test('refresh at the cooldown boundary replaces the previous catalog', async () 
 
 test('an incomplete list says so instead of looking empty', async () => {
   await setup()
+  fake.detached.mockResolvedValue((id: string) => id === 'detached')
   const cases = [
     [[], undefined],
-    [{ sessions: [], omitted: 1, partial: false }, /^1 session is not listed/],
-    [{ sessions: [], omitted: 3, partial: true }, /^3 sessions are not listed.*newest/],
+    [{ sessions: [], omitted: ['private'], partial: false }, /^1 session could not be checked/],
+    [{ sessions: [], omitted: ['private', 'b', 'c'], partial: true }, /^3 sessions could not be checked.*not complete/],
+    [{ sessions: [], omitted: ['detached'], partial: false }, undefined],
     [Error('private path'), /could not be read/],
   ] as const
   for (const [result, note] of cases) {
@@ -80,6 +82,14 @@ test('an incomplete list says so instead of looking empty', async () => {
     if (note) expect(reply.note).toMatch(note)
     else expect(reply.note).toBeUndefined()
     expect(JSON.stringify(reply)).not.toContain('private')
+  }
+  for (const count of [40, 41]) {
+    now += RECENT_SCAN_INTERVAL_MS
+    fake.list.mockResolvedValueOnce(Array.from({ length: 41 }, (_, n) => ({ sessionId: 's' + n, title: '', updatedAtMs: n })))
+    fake.detached.mockResolvedValue((id: string) => count === 40 && id === 's0')
+    const reply = await listRecent('scan', 'w', active)
+    expect(reply.recent).toHaveLength(40)
+    expect(reply.note ?? '').toMatch(count === 40 ? /^$/ : /not complete/)
   }
 })
 

@@ -87,8 +87,7 @@ in memory per file version. Videos never load on their own. An older PC omits
 Viewer selections request sequential encrypted transfers of up to 192 KiB
 of file data each. With `small` the browser starts at 64 KiB and grows only
 after a reply within a second, so messages are not held up on a slow link.
-A request without a reply for 15 seconds fails that item only. Continuations
-must match the file version. The total limit per image is 16 MiB and per
+A failed request fails that item only. Continuations must match the file version. The total limit per image is 16 MiB and per
 video is 64 MiB. The browser assembles the file before playback. It can
 reuse a recent original of an older PC. The viewer supports previous and next buttons, swipes and arrow
 keys. Zooming an image reserves gestures for panning.
@@ -254,11 +253,13 @@ capabilities. Pairing and SSO are unchanged.
 Only an explicit list request with an open workspace ID starts a scan. The PC
 checks its folder and up to four Claude Code or Codex profiles represented by
 its panes. Each profile walk is limited to 32,768 entries, 512 candidates, 64
-sessions of the folder, 64 MiB of transcript reads and 20 results. Files over
+sessions of the folder and 20 results. It reads up to 64 MiB of transcripts
+of the folder and up to 64 MiB to tell which files belong to it. Files over
 32 MiB, lines over 8 MiB, ambiguous identities and mismatched metadata are
 excluded. A session must start in the workspace folder and may continue in
-its subfolders. The reply carries a `note` if sessions of the folder were left
-out, older files were not checked or a store could not be read. Recent previews
+its subfolders. The reply carries a `note` if sessions of the folder could not be
+checked, a limit was reached, an ID was ambiguous or a store could not be
+read. Sessions that are already open are not counted. Recent previews
 use this verified reader for every page.
 
 The desktop returns up to 40 results, excluding open and potentially detached

@@ -474,10 +474,13 @@ after deferred desktop approval. Refresh older clients after upgrading.
 A pane keeps its generation when the desktop first learns its process or
 session ID. Any change of a known value, including its removal, issues a new
 one, also between two inventory reads. The account, folder and agent have no
-such exception.
+such exception. A pane that Swarmterm started to continue or pick an earlier
+conversation gets a new generation with its first ID. If someone at the PC
+types a resume command into a pane whose ID was never reported, the phone's
+draft and generation stay valid for the resumed conversation.
 Recent sessions must start in the workspace folder. Later records may name a
 subfolder of it, never a path with parent segments or another folder. The
-phone learns how many sessions of the folder were left out, not which.
+phone learns how many sessions of the folder could not be checked, not which.
 Failure reasons sent to the phone are fixed texts without paths or causes.
 A recent preview can continue only with its last issued older cursor.
 Every continuation rechecks the transcript and scope. Reading further

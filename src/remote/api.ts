@@ -95,6 +95,8 @@ type Target = {
   session?: string
   spawn?: string
   boundAgent?: string
+  /** Started to continue some earlier conversation, not a new one. */
+  continues?: boolean
   generation: string
   action?: { key: string; token: string }
   slash?: { since: number; revision?: number; token: string }
@@ -105,18 +107,22 @@ type Project = { id: string; cwd: string }
 function layoutIdentity(workspace: Project, pane: LeafNode) {
   return JSON.stringify([workspace.id, pane.id, pane.cwd ?? workspace.cwd, pane.agentId, pane.accountId])
 }
-const sessionOf = (pane: LeafNode) => pane.sessionId ?? pane.resumeSessionId
+const sessionOf = (pane: LeafNode) => ({
+  session: pane.sessionId ?? pane.resumeSessionId, continues: pane.continueSession !== undefined,
+})
 
 // A new pane reports its process and then its session ID only after it was
 // shown. Learning a value for the first time does not replace the target, so
 // a draft for the pane stays with it. Any change of a known value does,
-// including to nothing. Record each observation: the next one is compared
+// including to nothing. A pane that was told to continue an earlier
+// conversation is no new one: its first ID replaces the target. Record each observation: the next one is compared
 // with it, even if no poll ran in between.
-function sameTarget(entry: Target, now: Pick<Target, 'layout' | 'session' | 'spawn' | 'boundAgent'>) {
+function sameTarget(entry: Target, now: Pick<Target, 'layout' | 'session' | 'spawn' | 'boundAgent' | 'continues'>) {
   if (entry.layout !== now.layout) return false
   for (const key of ['session', 'spawn', 'boundAgent'] as const) {
     if (entry[key] && entry[key] !== now[key]) return false
   }
+  if (now.continues && entry.session !== now.session) return false
   Object.assign(entry, now)
   return true
 }
@@ -130,7 +136,7 @@ useAppStore.subscribe((next, prev) => {
     for (const pane of collectLeaves(w.layout)) {
       removed.delete(pane.terminalId)
       const entry = targets.get(pane.terminalId)
-      if (entry && sameTarget(entry, { ...entry, layout: layoutIdentity(w, pane), session: sessionOf(pane) }))
+      if (entry && sameTarget(entry, { ...entry, layout: layoutIdentity(w, pane), ...sessionOf(pane) }))
         remaining.delete(pane.terminalId)
     }
   }
@@ -151,7 +157,7 @@ function target(workspace: Project, pane: LeafNode) {
   const input = live ? field?.input ?? 'wait' : undefined
   const question = field?.question
   const observed = {
-    layout: layoutIdentity(workspace, pane), session: sessionOf(pane),
+    layout: layoutIdentity(workspace, pane), ...sessionOf(pane),
     spawn: getTerminalSpawnId(tid), boundAgent: getTerminalAgentId(tid) ?? undefined,
   }
   let entry = targets.get(tid)
@@ -346,6 +352,11 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     if (cursor || !workspaceId || q.paneId !== undefined) fail()
     return q.recentId !== undefined ? executeRecent(q, active) : listRecent(id, workspaceId, active)
   }
+  // A saved or resumed conversation had messages. Without its file they are
+  // unavailable, not missing.
+  function resumed(result: Response): Response {
+    return result.page?.absent ? { ...result, page: { ...result.page, absent: undefined } } : result
+  }
   async function thread(
     agentId: string, sessionId: string, accountId: string | undefined, guard: () => void,
   ): Promise<Response> {
@@ -409,9 +420,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     // The desktop may forget, replace or restore the snapshot during IPC.
     const guard = () => { if (!stillSaved()) fail() }
     if (op === 'thread.get') {
-      const result = await thread(p.agentId, p.sessionId, p.accountId, guard)
-      // A saved conversation had messages. Without its file they are unavailable.
-      return result.page?.absent ? { ...result, page: { ...result.page, absent: undefined } } : result
+      return resumed(await thread(p.agentId, p.sessionId, p.accountId, guard))
     }
     if (op === 'tool.get') return readToolDetail(q, { ...p, agentId: p.agentId, sessionId: p.sessionId }, guard)
     if (op !== 'session.resume' || !q.action || q.action !== item.panes[index].action ||
@@ -480,7 +489,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   if (op === 'thread.get') {
     if (!sid || !supported(agent)) fail()
     const result = await thread(agent, sid, leaf.accountId, guard)
-    return { ...result, generation }
+    return { ...(sid === leaf.resumeSessionId ? resumed(result) : result), generation }
   }
   if (op === 'pane.read') return { id, generation, output: readScreenText(tid, true).slice(-60000) }
   if (!spawn) fail()

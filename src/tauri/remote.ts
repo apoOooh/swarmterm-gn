@@ -27,9 +27,9 @@ export function remoteToolDetail(
 export type RecentSession = { sessionId: string; title: string; updatedAtMs: number }
 export type RecentListing = {
   sessions: RecentSession[]
-  /** Sessions of this folder that could not be verified. */
-  omitted: number
-  /** Older files exist that were not looked at. */
+  /** IDs of sessions of this folder that could not be verified. */
+  omitted: string[]
+  /** A limit was reached or a file could not be assigned to any folder. */
   partial: boolean
 }
 

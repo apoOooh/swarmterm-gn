@@ -254,29 +254,37 @@ const MAX_FILES: usize = 32;
 /// The renderer turns exactly this text into its own notice.
 const FULL: &str = "attachment-limit";
 
-fn make_room(files: &mut Vec<Stored>, now: Instant) -> Result<(), String> {
-    // Files are stored in order of arrival.
-    while files.len() >= MAX_FILES {
-        if now.saturating_duration_since(files[0].saved) < KEEP {
-            return Err(FULL.into());
-        }
-        files.remove(0);
+// Files are stored in order of arrival.
+fn has_room(files: &[Stored], now: Instant) -> Result<(), String> {
+    if files.len() >= MAX_FILES && now.saturating_duration_since(files[0].saved) < KEEP {
+        return Err(FULL.into());
     }
     Ok(())
+}
+
+// Only a stored file may push out an old one.
+fn add(files: &mut Vec<Stored>, file: Stored) {
+    files.push(file);
+    if files.len() > MAX_FILES {
+        files.remove(0);
+    }
 }
 
 pub fn save(root: &Path, file: Attachment) -> Result<String, String> {
     let mut store = FILES.lock().map_err(|_| "Attachment storage unavailable")?;
     let files = store.as_mut().ok_or("Shutting down")?;
-    make_room(files, Instant::now())?;
+    has_room(files, Instant::now())?;
     let temp = canonical(&std::env::temp_dir())?;
     let _guard = guard(&temp).ok_or("Unavailable temporary folder")?;
     let (dir, path) = write_file(root, &temp, file).map_err(|_| "Attachment unavailable")?;
     let folder = dir.path().to_owned();
-    files.push(Stored {
-        dir,
-        saved: Instant::now(),
-    });
+    add(
+        files,
+        Stored {
+            dir,
+            saved: Instant::now(),
+        },
+    );
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(3600)).await;
         if let Ok(mut store) = FILES.lock() {
@@ -345,19 +353,22 @@ mod tests {
     #[test]
     fn phone_files_replace_the_oldest_copy_only_after_the_agent_had_time() {
         let start = Instant::now();
-        let mut files: Vec<_> = (0..MAX_FILES)
-            .map(|n| Stored {
-                dir: tempfile::tempdir().unwrap(),
-                saved: start + Duration::from_secs(n as u64),
-            })
-            .collect();
+        let stored = |n| Stored {
+            dir: tempfile::tempdir().unwrap(),
+            saved: start + Duration::from_secs(n as u64),
+        };
+        let mut files = Vec::new();
+        for n in 0..MAX_FILES {
+            has_room(&files, start).unwrap();
+            add(&mut files, stored(n));
+        }
         let oldest = files[0].dir.path().to_owned();
-        assert_eq!(make_room(&mut files, start).unwrap_err(), FULL);
+        assert_eq!(has_room(&files, start).unwrap_err(), FULL);
+        has_room(&files, start + KEEP).unwrap();
+        // Still there until the new file is stored.
         assert!(oldest.exists() && files.len() == MAX_FILES);
-        make_room(&mut files, start + KEEP).unwrap();
-        assert!(!oldest.exists() && files.len() == MAX_FILES - 1);
-        make_room(&mut files, start).unwrap();
-        assert_eq!(files.len(), MAX_FILES - 1);
+        add(&mut files, stored(MAX_FILES));
+        assert!(!oldest.exists() && files.len() == MAX_FILES);
     }
 
     #[test]

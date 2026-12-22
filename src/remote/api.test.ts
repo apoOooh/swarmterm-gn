@@ -57,6 +57,7 @@ const mock = vi.hoisted(() => ({
   draft: false,
   detached: vi.fn(),
   mixed: false,
+  continues: undefined as 'pick' | 'last' | undefined,
 }))
 function profilePane(accountId: string) {
   return { type: 'leaf', agentId: 'codex', accountId, id: accountId, terminalId: accountId }
@@ -92,6 +93,7 @@ vi.mock('@/store/app-store', async (importOriginal) => ({
             terminalId: 'secret',
             accountId: mock.account,
             resumeSessionId: mock.session,
+            continueSession: mock.continues,
             agentId: mock.agent,
           },
         },
@@ -125,7 +127,7 @@ vi.mock('@/tauri/remote', () => ({
   remoteRecentToolDetail: mock.recentTool,
   remoteRecentSessions: async (...args: unknown[]) => {
     const rows = await mock.listRecent(...args)
-    return Array.isArray(rows) ? { sessions: rows, omitted: 0, partial: false } : rows
+    return Array.isArray(rows) ? { sessions: rows, omitted: [], partial: false } : rows
   },
   remoteRecentThread: mock.readRecent,
 }))
@@ -192,6 +194,7 @@ beforeEach(async () => {
   mock.composing = false
   mock.draft = false
   mock.mixed = false
+  mock.continues = undefined
   mock.detached.mockReset().mockResolvedValue([])
   mock.agent = 'codex'
   mock.account = 'private'
@@ -1250,13 +1253,32 @@ test.each(['next', '', 'polled'])('a session after the captured one never inheri
   expect(mock.write).not.toHaveBeenCalled()
 })
 
+test.each(['pick', 'last'] as const)('an earlier conversation continued by %s replaces the target of the pane', async (how) => {
+  mock.continues = how
+  const first = await generation()
+  expect(await generation()).toBe(first)
+  mock.session = 'earlier'
+  const next = await generation()
+  expect(next).not.toBe(first)
+  expect(await generation()).toBe(next)
+  await expect(execute({ ...request, generation: first }, connected)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+})
+
 test('a live conversation without a transcript is told apart from an unreadable one', async () => {
   historyProfile()
   const absent = { ...page, found: false, absent: true, messages: [] }
   mock.read.mockResolvedValue(['absent', absent])
-  mock.session = 'first'
-  const live = await execute({ ...request, op: 'thread.get', generation: await generation() }, connected)
-  expect(live.page).toMatchObject({ found: false, absent: true })
+  const w = snapshot()
+  if (w.layout.type !== 'leaf') throw Error('expected one pane')
+  for (const [ids, expected] of [
+    [{ sessionId: 'new' }, true], [{ resumeSessionId: 'old' }, undefined],
+    [{ sessionId: 'old', resumeSessionId: 'old' }, undefined], [{ sessionId: 'new', resumeSessionId: 'old' }, true],
+  ] as const) {
+    mock.workspaces = [{ ...w, layout: { ...w.layout, ...ids } }]
+    const live = await execute({ ...request, op: 'thread.get', generation: await generation() }, connected)
+    expect(live.page).toMatchObject({ found: false, absent: expected })
+  }
   // A saved conversation had messages. Missing now means unavailable.
   mock.workspaces = []
   historyProfile('private saved')
@@ -2517,7 +2539,7 @@ test('phone files bound staging and reject handles after a workspace directory c
 })
 
 test.each([
-  ['attachment-limit', '32 files'], ['C:/private path/x denied', 'could not store'],
+  ['attachment-limit', '32 files'], ['attachment-target', 'pane changed'], ['C:/private path/x denied', 'could not store'],
 ])('phone files explain why the PC refused a copy: %s', async (cause, text) => {
   const { handle } = await execute(uploadRequest(), connected)
   phone.save.mockRejectedValueOnce(cause)

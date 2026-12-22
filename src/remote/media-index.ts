@@ -142,7 +142,7 @@ export function createMediaIndex(generationOf: (terminal: string) => string | un
     const { version } = item
     if (item.kind !== 'image' || !version) fail()
     try {
-      const data = entry.thumb ?? await whileOpen(async () => thumbnail(await readRemoteImage(item.path, version)))
+      const data = await whileOpen(async () => entry.thumb ?? thumbnail(await readRemoteImage(item.path, version)))
       if (!data) fail()
       entry.thumb = data
       return { id: q.id, thumb: { mime: 'image/webp', data } }
