@@ -251,6 +251,7 @@ an uncertain send.
 | `menu.key` | Press a named `key` or type `text` in the pane's advertised `menu`. Echo its `id` as `menu` and its `view`. Include `confirmed` where the menu asks for it. Returns the redrawn `output` and `menu`. |
 | `prompt.send`, `agent.answer`, `agent.interrupt` | Send up to 16,000 characters, confirm a highlighted answer or interrupt work. Echo the last seen `action`. A message accepts the action of any recent chat interval, answers and interrupts only the current one. |
 | `draft.send`, `draft.clear` | Submit or remove the unsent text that the pane advertises as `draft`. Echo its `id` as `draft`. Include `confirmed` unless it is `own`. |
+| Pane-scoped `session.list`, `thread.get`, `pane.resume` | Select **Resume session** on an idle pane, search its recent conversations and preview one. Confirm **Resume here** to stop that pane's agent and restart it with the chosen transcript, keeping its account, folder and launch mode. |
 | Scoped `session.list`, `thread.get`, `session.resume` | Scan on request, preview or resume using `workspaceId` and the returned opaque `recentId`. A saved conversation uses its saved pane ID instead. Resume starts a background workspace. |
 
 ### Project references and phone files
@@ -406,6 +407,13 @@ This never extends resume rights. A new scan, peer change or change to the
 workspace folder or profile set invalidates the old handles. Preview and
 resume revalidate membership. Resume consumes its handle and checks for detached
 conflicts again. Reopen Recent sessions after a disconnect.
+
+A pane-scoped scan uses just that pane's agent, account and folder. Search
+filters the returned titles on the phone. The PC checks the preview handle,
+pane generation and idle token again after reading the transcript. A menu,
+local draft, pending account switch, active subagent or changed target prevents
+replacement. The old process loses input access before the restart. Phone
+drafts from that generation remain in **Previous draft** for manual recovery.
 
 ## Security review before production
 

@@ -18,6 +18,7 @@ type ChatProps = {
   saved: boolean
   readLive: boolean
   setMode: (live: boolean) => void
+  resumeHere: () => void
   history: ReturnType<typeof useHistory>
   output: string
   earlierOutput: (offset: number) => Promise<Response>
@@ -32,7 +33,7 @@ type ChatProps = {
 
 export function Chat({
   pane: p, saved, readLive, setMode, history, output, earlierOutput, contentError, composer, busy, act,
-  commands, press, pressing,
+  commands, press, pressing, resumeHere,
 }: ChatProps) {
   // Keys only fit a menu the CLI opened itself. InputContext covers the rest.
   const [reading, setReading] = useState(false)
@@ -56,6 +57,9 @@ export function Chat({
           </button>
         )}
         {!saved && <MediaButton />}
+        {!saved && p.resumeHere && (
+          <button disabled={busy || pressing} onClick={resumeHere}>Resume session</button>
+        )}
         {saved ? (
           p.history && (
             <button className="primary" disabled={busy} aria-haspopup="dialog"

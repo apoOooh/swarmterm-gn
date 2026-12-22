@@ -261,6 +261,7 @@ export interface AppActions {
   /** Pin the mode a pane spawned under without respawning it (no-op when set). */
   seedPaneLaunchMode: (leafId: string, modeId: string) => void
   pickPaneSession: (leafId: string) => void
+  resumePaneSession: (workspaceId: string, leafId: string, sessionId: string) => void
   setPaneShell: (leafId: string, shellId: ShellId) => void
   /** Name a pane of the active workspace (BUZ-5); blank clears it. Never respawns. */
   renamePane: (leafId: string, name: string) => void
@@ -877,6 +878,20 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
         return { ...w, layout: updateLeaf(w.layout, leafId, { launchMode: modeId }) }
       })
     })),
+
+  // Remote may target a background workspace. Like the desktop picker,
+  // keep the pane's launch mode and never replay a startup command or brief.
+  resumePaneSession: (workspaceId, leafId, sessionId) => set(s => ({
+    workspaces: s.workspaces.map(w => {
+      if (w.id !== workspaceId) return w
+      const leaf = findLeaf(w.layout, leafId)
+      if (!leaf?.agentId || !isValidSessionId(leaf.agentId, sessionId)) return w
+      return { ...w, layout: updateLeaf(w.layout, leafId, {
+        sessionId, resumeSessionId: sessionId, continueSession: undefined,
+        initialPrompt: undefined, startupCommand: undefined,
+      }) }
+    }),
+  })),
 
   // Respawn into the CLI's own session picker (current launch mode kept), so
   // an older chat can be taken over in this pane.

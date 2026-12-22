@@ -26,6 +26,9 @@ function matches(workspace: Workspace, command?: Command) {
     if (command?.op === 'pane.close' && (next.panes.length === 1) !== (workspace.panes.length === 1)) return false
     const p = next.panes.find((candidate) => candidate.id === paneId)
     if (command?.op === 'queue.steer' && (!p?.cliQueue?.steer || p.cliQueue.id !== command.queue)) return false
+    if (command?.op === 'pane.resume')
+      return !!p && p.generation === command.generation && p.resumeHere === command.action &&
+        p.name === pane?.name && p.number === pane.number && p.status === 'idle'
     if (command?.op === 'slash.send' && p?.slash !== command.slash) return false
     if ((command?.op.startsWith('pool.') || command?.op === 'account.switch' || command?.op === 'account.cancel') &&
         (!p?.account || p.account.revision !== command.accountRevision || p.name !== pane?.name)) return false
@@ -47,6 +50,17 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
   const confirmation = useConfirmation<Workspace[]>()
 
   function resume(trigger: HTMLButtonElement, workspace: Workspace, name: string, accept: () => void, command?: Command) {
+    if (command?.op === 'pane.resume') {
+      const pane = workspace.panes.find(p => p.id === command.paneId)
+      if (!pane) return
+      confirmation.ask({
+        trigger, title: 'Replace session in this pane?', action: 'Resume here',
+        target: name + ' · ' + workspace.name,
+        detail: 'Stop the idle agent in “' + pane.name + '” and restart it with this conversation. The pane keeps its account and launch mode.',
+        stillValid: matches(workspace, command), accept,
+      })
+      return
+    }
     confirmation.ask({
       trigger, title: 'Resume session?', action: 'Resume on PC', opensSession: true,
       target: name + ' · ' + workspace.name, detail: 'Open this session in a new background workspace on your PC.',

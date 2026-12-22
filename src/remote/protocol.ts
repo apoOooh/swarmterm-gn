@@ -58,6 +58,7 @@ export type Request = {
     | 'attachment.upload'
     | 'pane.create'
     | 'pane.close'
+    | 'pane.resume'
     | 'session.list'
     | 'session.resume'
     | 'session.create'
@@ -237,6 +238,8 @@ export type Pane = {
   action?: string
   /** Opaque capability for this idle interval. Absent on older desktops. */
   slash?: string
+  /** Current idle interval eligible for confirmed in-place resume. */
+  resumeHere?: string
   /** Something other than the message field has the pane. */
   menu?: CliMenu
   cliQueue?: { id: string; count?: number; steer?: true }
