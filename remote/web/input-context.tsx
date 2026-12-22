@@ -74,13 +74,23 @@ function Leftover({ pane, busy, act }: Pick<Props, 'pane' | 'busy' | 'act'>) {
 }
 
 export function InputContext({ pane, live, busy, act, press, sendAnyway, openLive, waiting, cancel }: Props) {
-  const { question, menu, status, anyway } = pane
+  const { question, menu, status, anyway, cliQueue } = pane
   const held = menu?.held
   const asks = status === 'blocked' || held || anyway || !acceptsMessages(pane)
-  if (!asks && !waiting.length && !pane.draft) return null
+  if (!cliQueue && !asks && !waiting.length && !pane.draft) return null
   return (
     <div className="input-context">
       <WaitingList waiting={waiting} cancel={cancel} />
+      {cliQueue && (
+        <div className="question-actions" role="region" aria-label="CLI queue">
+          <small aria-live="polite">{cliQueue.count ? cliQueue.count + ' queued in the CLI' : 'Queued in the CLI'}</small>
+          {!live && <button onClick={openLive}>Show screen</button>}
+          {cliQueue.steer && (
+            <button disabled={busy} aria-haspopup="dialog"
+              onClick={e => act({ op: 'queue.steer', queue: cliQueue.id }, e.currentTarget)}>Send now</button>
+          )}
+        </div>
+      )}
       <Leftover pane={pane} busy={busy} act={act} />
       {asks && (
         <div className="question">

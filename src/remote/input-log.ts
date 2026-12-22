@@ -14,7 +14,7 @@ import type { Request } from './protocol'
 
 /** Requests that enter something into a pane. Their refusals always name a
  * fixed reason to the phone and leave one line in the diagnostics folder. */
-const INPUT_OPS = ['prompt.send', 'slash.send', 'menu.key', 'draft.send', 'draft.clear', 'agent.interrupt', 'agent.answer',
+const INPUT_OPS = ['prompt.send', 'slash.send', 'menu.key', 'queue.steer', 'draft.send', 'draft.clear', 'agent.interrupt', 'agent.answer',
   'attachment.upload'] as const
 type InputOp = typeof INPUT_OPS[number]
 export const isInput = (op: string): op is InputOp => (INPUT_OPS as readonly string[]).includes(op)

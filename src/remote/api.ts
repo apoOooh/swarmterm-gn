@@ -23,6 +23,7 @@ import {
 import { searchProject } from '@/tauri/remote-files'
 import { clearUploads, upload } from './attachments'
 import { clearCli, cliState, commandList } from './cli'
+import { clearQueues, paneQueue, steerQueue } from './cli-queue'
 import { pressMenuKey } from './menu-key'
 import { deliverInput, type Destination } from './delivery'
 import { clearForce, deliverForced, honest, paneForce } from './force'
@@ -61,6 +62,7 @@ export function clearPeerCatalogs({ keepSavedChats = false } = {}) {
   clearCli()
   clearDrafts()
   clearForce()
+  clearQueues()
   // Keep the reading position on a transport retry, never an approval.
   if (keepSavedChats) {
     for (const target of savedTargets.values()) target.generation = random()
@@ -272,9 +274,11 @@ function inventory(): Workspace[] {
           const running = isRunning(p)
           const why = phase(p.terminalId)
           const draft = running ? paneDraft(p.terminalId, current.generation) : undefined
+          const cliQueue = running ? paneQueue(p.terminalId, current.generation) : undefined
           return {
             id: p.id,
             number,
+            cliQueue,
             name: label(p, w.cwd, number ?? 'parked ' + (i + 1), { id: p.terminalId, raw: titles[p.terminalId] }),
             agent: p.agentId || 'terminal',
             status: status(p.terminalId),
@@ -283,7 +287,7 @@ function inventory(): Workspace[] {
             history: !!(p.sessionId || p.resumeSessionId) && supported(p.agentId),
             ...current,
             draft,
-            anyway: running ? paneForce(p.terminalId, current.generation, why === 'starting') : undefined,
+            anyway: running && !cliQueue ? paneForce(p.terminalId, current.generation, why === 'starting') : undefined,
             phase: why,
             ...(running && cliState({
               tid: p.terminalId, generation: current.generation, agent: p.agentId!,
@@ -385,7 +389,8 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   const { id, op, workspaceId, paneId, generation, text } = q
   if (!active() || typeof id !== 'string' || id.length > 80) fail()
   const finishing = op === 'draft.send' || op === 'draft.clear'
-  if (op !== 'slash.send' && (q.slash !== undefined || (q.confirmed !== undefined && op !== 'menu.key' && !finishing && q.anyway === undefined))) fail()
+  if (op !== 'slash.send' && (q.slash !== undefined || (q.confirmed !== undefined && op !== 'menu.key' && op !== 'queue.steer' && !finishing && q.anyway === undefined))) fail()
+  if (op !== 'queue.steer' && q.queue !== undefined) fail()
   if (!finishing && q.draft !== undefined) fail()
   if (q.anyway !== undefined && op !== 'prompt.send' && op !== 'draft.send') fail()
   if (op !== 'menu.key' && [q.menu, q.view, q.key].some(v => v !== undefined)) fail()
@@ -586,6 +591,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   if (changing) return switchAccount(q, leaf, leaf.cwd ?? w.cwd, item.panes[index].account ?? fail(), guard, active)
   if (['slash.send', 'menu.key', 'command.list'].includes(op) && q.agent !== agent) fail()
   if (op === 'command.list') return { id, generation, ...commandList(agent, fileTarget, issued.generation, leaf.accountId) }
+  if (op === 'queue.steer') return steerQueue(q, { tid, spawn, generation: issued.generation, guard })
   if (op === 'menu.key') return pressMenuKey(q, { tid, spawn, generation: issued.generation, guard })
   if (finishing && q.anyway === undefined)
     return honest(q, tid, () => finishDraft(q, { tid, spawn, generation: issued.generation, guard }))

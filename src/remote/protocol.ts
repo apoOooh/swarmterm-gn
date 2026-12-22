@@ -60,6 +60,7 @@ export type Request = {
     | 'slash.send'
     | 'command.list'
     | 'menu.key'
+    | 'queue.steer'
     | 'draft.send'
     | 'draft.clear'
     | 'agent.answer'
@@ -81,6 +82,7 @@ export type Request = {
   view?: string
   key?: MenuKey
   /** The unsent text in the pane's message field, as advertised. */
+  queue?: string
   draft?: string
   /** Deliver without proof of the message field, as advertised. */
   anyway?: string
@@ -176,6 +178,7 @@ export type Pane = {
   slash?: string
   /** Something other than the message field has the pane. */
   menu?: CliMenu
+  cliQueue?: { id: string; count?: number; steer?: true }
   draft?: PaneDraft
   anyway?: PaneAnyway
   /** Why the status is unknown. Older desktops omit it. */
@@ -244,6 +247,7 @@ export type Response = {
   error?: string
   /** The PC accepted no input. Only this explicit response allows the phone to hold the text. */
   waitingForInput?: boolean
+  queued?: true
   workspaces?: Workspace[]
   launch?: LaunchAgent[]
   created?: { workspaceId: string; paneId: string }
@@ -282,6 +286,7 @@ export type PaneCommand =
   | { op: 'slash.send'; text: string; agent: string; slash: string; confirmed?: true }
   | { op: 'command.list'; agent: string }
   | { op: 'menu.key'; agent: string; menu: string; view: string; key?: MenuKey; text?: string; confirmed?: true }
+  | { op: 'queue.steer'; queue: string }
   | { op: 'draft.send' | 'draft.clear'; draft: string; confirmed?: true }
   | { op: 'draft.send'; anyway: string }
   | { op: 'agent.interrupt' | 'pane.close' | 'session.resume' }

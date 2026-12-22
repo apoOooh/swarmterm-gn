@@ -25,6 +25,7 @@ function matches(workspace: Workspace, command?: Command) {
     if (!paneId) return scope(next) === generation
     if (command?.op === 'pane.close' && (next.panes.length === 1) !== (workspace.panes.length === 1)) return false
     const p = next.panes.find((candidate) => candidate.id === paneId)
+    if (command?.op === 'queue.steer' && (!p?.cliQueue?.steer || p.cliQueue.id !== command.queue)) return false
     if (command?.op === 'slash.send' && p?.slash !== command.slash) return false
     if ((command?.op === 'account.switch' || command?.op === 'account.cancel') &&
         (!p?.account || p.account.revision !== command.accountRevision || p.name !== pane?.name)) return false
@@ -165,6 +166,13 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
         })
         break
       }
+      case 'queue.steer':
+        confirmation.ask({
+          ...request, target, title: 'Send queued messages now?', action: 'Send now',
+          detail: 'This can interrupt the current task and submit all messages queued in this CLI, including ones typed on the PC.',
+          accept: () => perform({ ...command, confirmed: true }),
+        })
+        break
       case 'agent.interrupt':
         confirmation.ask({
           ...request, target, title: 'Interrupt agent?', action: 'Interrupt',

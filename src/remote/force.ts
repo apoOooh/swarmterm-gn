@@ -158,9 +158,15 @@ const REFUSED: readonly Reason[] = [
  * remembers a refusal so that the phone can offer to send anyway. */
 export async function honest(q: Request, tid: string, run: () => Promise<Response>): Promise<Response> {
   const message = q.op === 'prompt.send' || q.op === 'draft.send' || q.op === 'draft.clear'
+  const submitting = q.op === 'prompt.send' || q.op === 'draft.send'
+  const previous = submitting ? getRemoteInput(tid)?.queue?.view : undefined
   try {
     const reply = await run()
     if (message && !reply.waitingForInput) refusals.delete(tid)
+    if (submitting && !reply.waitingForInput && !reply.error) {
+      const queued = getRemoteInput(tid)?.queue
+      if (queued && queued.view !== previous) return { ...reply, queued: true, note: 'Queued in the CLI.' }
+    }
     return reply
   } catch (error) {
     if (!(error instanceof DeliveryError)) throw error

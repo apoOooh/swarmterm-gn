@@ -27,6 +27,30 @@ function dialogOpen(status) {
 }
 
 export function registerDelivery(mobile) {
+  mobile('delivery CLI queue requires confirmation on the current queue and never resends text', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 320, height: 640 })
+    await open(f)
+    const cliQueue = { id: 'q1', count: 2, steer: true }
+    await change(f, { status: 'working', action: 'task', cliQueue })
+    const region = page.getByRole('region', { name: 'CLI queue' })
+    await region.getByText('2 queued in the CLI').waitFor()
+    await fits(page)
+    await button(region, 'Send now').tap()
+    const dialog = page.getByRole('dialog', { name: 'Send queued messages now?' })
+    await dialog.waitFor()
+    await change(f, { cliQueue: { ...cliQueue, id: 'q2' } })
+    await dialog.waitFor({ state: 'detached' })
+    assert.equal(writes(f).length, 0)
+    await button(region, 'Send now').tap()
+    f.respond = () => ({ note: 'Shortcut delivered' })
+    await button(dialog, 'Send now').tap()
+    await page.getByText('Shortcut delivered').waitFor()
+    assert.deepEqual(writes(f).map(q => [q.op, q.queue, q.confirmed, q.text]), [['queue.steer', 'q2', true, undefined]])
+    await change(f, { cliQueue: { id: 'q3' } })
+    await button(region, 'Send now').waitFor({ state: 'detached' })
+  })
+
   mobile('delivery refusal keeps an editable message without claiming an unconfirmed send', async f => {
     const { page } = f
     const field = await open(f)
