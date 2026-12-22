@@ -292,7 +292,12 @@ fn main() {
     }
     check_commands(&mut bytes, &verdict, agent);
     expect_paste(&mut bytes, &verdict, expected);
-    command_screen(agent, "Received /goal clear", expected);
+    let status = if agent == "claude" {
+        "Selected model Opus"
+    } else {
+        "Received /goal clear"
+    };
+    command_screen(agent, status, expected);
     expect_enter(&mut bytes);
     // Both agent manifests recognize this OSC title spinner. Remain busy
     // until the second framed message arrives, without a timer or interrupt.
