@@ -4,7 +4,7 @@ import { openUrl } from '@/tauri/opener'
 import { create } from 'zustand'
 import { channel, importSecret, MessageTooLarge, random, valid, type Channel } from './channel'
 import { clearPeerCatalogs, execute, type Cursor } from './api'
-import { later, sleep } from './clock'
+import { hidden, later, sleep } from './clock'
 import { deliveryError } from './delivery-error'
 import { createLanes, RUN_LIMIT_MS, type Outcome, type Timing } from './lanes'
 import { opName, remoteLog } from './log'
@@ -266,8 +266,6 @@ export function pair() {
 export function confirmPhone(verification: string) {
   if (verification && verification === state.getState().verification) approve?.()
 }
-
-const hidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
 
 /** The network is back. Reconnect now, or check that the old socket survived. */
 export function wakeRemote() {

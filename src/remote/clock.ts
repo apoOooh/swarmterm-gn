@@ -40,4 +40,7 @@ export function later(run: () => void, ms: number) {
   return cancel
 }
 
+/** The window is minimized, covered or in the tray. */
+export const hidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
+
 export const sleep = (ms: number) => new Promise<void>(resolve => { later(resolve, ms) })

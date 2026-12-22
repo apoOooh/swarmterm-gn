@@ -141,7 +141,13 @@ vi.mock('@/tauri/remote', () => ({
 }))
 vi.mock('@/tauri/remote-commands', () => ({ remoteCommands: mock.commands, remoteModel: mock.transcript }))
 vi.mock('@/tauri/sessions', () => ({ inspectSavedWorkspace: mock.inspect }))
+import { sleep } from './clock'
 import { useTerminalTypingStore as typing } from '@/store/terminal-typing-store'
+// The waits of a send must not use the page's own timers, see clock.ts.
+vi.mock('./clock', async (importOriginal) => {
+  const clock = await importOriginal<typeof import('./clock')>()
+  return { ...clock, sleep: vi.fn(clock.sleep) }
+})
 vi.mock('@/lib/terminal-registry', () => ({
   resetTerminalInputSegment: mock.reset,
   getTerminalSpawnId: () => mock.generation,
@@ -2375,6 +2381,17 @@ test.each(['codex', 'claude-code'])('slash send reads back idle %s before Enter'
   await execute({ ...request, generation, slash, agent, op: 'slash.send', text: '/goal clear', confirmed: true }, connected)
   expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~/goal clear\x1b[201~', '\r'])
 })
+test('a send in a hidden window waits for the late redraw before Enter', async () => {
+  mock.agent = 'codex'
+  const prompt = (draft = '') => show(['› ' + draft, '? for shortcuts'])
+  prompt()
+  const { generation, slash } = await currentPane()
+  vi.mocked(sleep).mockClear()
+  mock.write.mockImplementationOnce(() => { setTimeout(() => prompt('/goal clear'), 1100) })
+  await execute({ ...request, generation, slash, agent: 'codex', op: 'slash.send', text: '/goal clear', confirmed: true }, connected)
+  expect(mock.write.mock.lastCall?.[2]).toBe('\r')
+  expect(vi.mocked(sleep).mock.calls.length).toBeGreaterThan(6)
+})
 test.each(['agent', 'token', 'working', 'blocked', 'dirty', 'unsafe', 'confirmation', 'stale', 'menu', 'echo', 'changed'])(
   'slash send refuses %s without holding or committing any choice', async reason => {
     show(['› Explain this codebase', '? for shortcuts'])
@@ -2624,7 +2641,9 @@ test('menu keys are named, reach only an open menu and answer with the redrawn s
   mock.menu = { view: 'first', confirm: false }
   mock.write.mockImplementation(async () => { mock.menu = { view: 'second', confirm: false } })
   const request = await menuRequest({ key: 'down' })
+  vi.mocked(sleep).mockClear()
   const reply = await execute(request, () => true)
+  expect(sleep).toHaveBeenCalledExactlyOnceWith(60)
   expect(mock.write).toHaveBeenLastCalledWith('secret', 'run1', '\x1b[B')
   expect(reply).toMatchObject({ output: 'visible', menu: { id: request.menu } })
   expect(reply.menu!.view).not.toBe(request.view)
