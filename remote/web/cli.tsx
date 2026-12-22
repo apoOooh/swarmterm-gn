@@ -95,17 +95,6 @@ function ModelPicker({ pane, commands, busy, trigger, close, send }: ModelProps 
       <div className="model-choices">
         <p>Now {model ? model.name + (model.effort ? ' · ' + model.effort : '') : 'unknown'}</p>
         {!available && <p role="status">Wait until the agent is idle to change this.</p>}
-        {efforts.length > 0 && (
-          <section aria-label="Effort">
-            <h3>Effort</h3>
-            <div className="effort-row">
-              {efforts.map(effort => (
-                <button key={effort} disabled={!available} aria-pressed={effort === model?.effort}
-                  onClick={() => send('/effort ' + effort)}>{effort}</button>
-              ))}
-            </div>
-          </section>
-        )}
         {models.length > 0 && (
           <section aria-label="Models">
             <h3>Model</h3>
@@ -115,6 +104,17 @@ function ModelPicker({ pane, commands, busy, trigger, close, send }: ModelProps 
                 <bdi>{row.name || row.value}</bdi><code>{row.value}</code>
               </button>
             ))}
+          </section>
+        )}
+        {efforts.length > 0 && (
+          <section aria-label="Effort">
+            <h3>Effort</h3>
+            <div className="effort-row">
+              {efforts.map(effort => (
+                <button key={effort} disabled={!available} aria-pressed={effort === model?.effort}
+                  onClick={() => send('/effort ' + effort)}>{effort}</button>
+              ))}
+            </div>
           </section>
         )}
         {!codex && !models.length && commands.loading && <p role="status">Asking the CLI for its models…</p>}

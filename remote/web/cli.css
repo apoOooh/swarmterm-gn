@@ -67,6 +67,12 @@
   overflow: auto;
   padding: 0 var(--gutter) 16px;
 }
+/* Only the app shell needs a full viewport per section. The dialog
+   scrolls its groups together, sized to their contents. */
+.model-choices > section {
+  height: auto;
+  padding-inline: 0;
+}
 .model-choices p {
   margin: 4px 0;
   color: var(--muted);

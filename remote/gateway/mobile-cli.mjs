@@ -39,6 +39,55 @@ async function open(f) {
 }
 
 export function registerCli(mobile) {
+  mobile('cli model choices appear directly above effort and scroll in a short viewport', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 412, height: 780 })
+    f.respond = q => q.op === 'command.list' ? { catalog } : {}
+    await open(f)
+    await button(page, 'Show session controls').tap()
+    await page.locator('.model-button').tap()
+    const choices = page.locator('.model-choices')
+    const haiku = choices.getByRole('button', { name: /Haiku 5.5/ })
+    await haiku.waitFor()
+    await shot(page, 'model-picker')
+    // Playwright tap auto-scrolls. Check the original layout before any action.
+    const layout = await choices.evaluate(el => {
+      const effort = el.querySelector('[aria-label="Effort"]').getBoundingClientRect()
+      const models = el.querySelector('[aria-label="Models"]').getBoundingClientRect()
+      return { gap: effort.top - models.bottom, overflow: effort.bottom - el.getBoundingClientRect().bottom }
+    })
+    assert.ok(layout.gap >= 0 && layout.gap < 32 && layout.overflow <= 0, JSON.stringify(layout))
+    await page.setViewportSize({ width: 412, height: 320 })
+    await page.waitForFunction(() => {
+      const el = document.querySelector('.model-choices')
+      return el.scrollHeight > el.clientHeight
+    })
+    await button(choices, 'Open the CLI’s effort menu').scrollIntoViewIfNeeded()
+    assert.ok(await choices.evaluate(el => el.scrollTop > 0 && el.scrollWidth <= el.clientWidth))
+    await haiku.tap()
+    await choices.waitFor({ state: 'detached' })
+    assert.deepEqual(sent(f, 'slash.send').map(q => q.text), ['/model haiku'])
+  }, options())
+
+  mobile('cli model choices keep effort reachable after a long model list', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 412, height: 780 })
+    const extra = Array.from({ length: 14 }, (_, i) => ({
+      name: 'Test model ' + i + ' extended-model-with-a-long-name', value: 'model-extended-variant-' + i, efforts: ['medium'],
+    }))
+    const models = [...catalog.models, ...extra]
+    f.respond = q => q.op === 'command.list' ? { catalog: { ...catalog, models } } : {}
+    await open(f)
+    await button(page, 'Show session controls').tap()
+    await page.locator('.model-button').tap()
+    const choices = page.locator('.model-choices')
+    await choices.getByRole('button', { name: /Test model 13/ }).waitFor()
+    assert.ok(await choices.evaluate(el => el.scrollWidth <= el.clientWidth))
+    await button(choices, 'high').tap()
+    await choices.waitFor({ state: 'detached' })
+    assert.deepEqual(sent(f, 'slash.send').map(q => q.text), ['/effort high'])
+  }, options())
+
   mobile('cli model and effort stay readable beside the name, follow changes and can be changed', async f => {
     const { page } = f
     await page.setViewportSize({ width: 320, height: 640 })
