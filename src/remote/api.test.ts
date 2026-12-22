@@ -13,11 +13,18 @@ import { useTerminalTitleStore } from '@/store/terminal-title-store'
 import { useSubagentStore } from '@/store/subagent-store'
 import { SUBAGENT_STALE_MS } from '@/lib/subagent-count'
 import { paneLayoutFor, splitLeaf } from '@/lib/layout-tree'
-import { remoteInput, type RemoteScreen } from '@/lib/remote-input'
+import { remoteInput, type RemoteMenu, type RemoteScreen } from '@/lib/remote-input'
 import { MAX_PANES, MAX_PROMPT_LENGTH, MAX_WORKSPACE_NAME_LENGTH, MAX_WORKSPACES } from './protocol'
 
 type WorkspaceListener = Parameters<typeof useAppStore.subscribe>[0]
+type States = { byId: Record<string, { state: string }> }
+type StateListener = (next: States, prev: States) => void
 const mock = vi.hoisted(() => ({
+  stateListener: undefined as StateListener | undefined,
+  menu: undefined as RemoteMenu | undefined,
+  model: undefined as { name: string; effort?: string } | undefined,
+  commands: vi.fn(),
+  transcript: vi.fn(),
   bound: 'private-id',
   switch: vi.fn(),
   cancel: vi.fn(),
@@ -39,6 +46,8 @@ const mock = vi.hoisted(() => ({
   // The subscription outlives Vitest's per-test mock call history.
   listeners: new Set<WorkspaceListener>(),
   read: vi.fn(),
+  tool: vi.fn(),
+  recentTool: vi.fn(),
   titles: vi.fn(),
   listRecent: vi.fn(),
   readRecent: vi.fn(),
@@ -99,6 +108,7 @@ vi.mock('@/store/app-store', async (importOriginal) => ({
 }))
 vi.mock('@/store/agent-state-store', () => ({
   useAgentStateStore: {
+    subscribe: (listener: StateListener) => { mock.stateListener = listener },
     getState: () => ({
       byId: { secret: { state: mock.question ? 'blocked' : mock.state, sinceMs: mock.since } },
     }),
@@ -119,9 +129,12 @@ vi.mock('@/tauri/terminal-host', () => ({ getDetachedPanes: mock.detached }))
 vi.mock('@/tauri/remote-titles', () => ({ remoteSessionTitles: mock.titles }))
 vi.mock('@/tauri/remote', () => ({
   remoteThreadUpdate: mock.read,
+  remoteToolDetail: mock.tool,
+  remoteRecentToolDetail: mock.recentTool,
   remoteRecentSessions: mock.listRecent,
   remoteRecentThread: mock.readRecent,
 }))
+vi.mock('@/tauri/remote-commands', () => ({ remoteCommands: mock.commands, remoteModel: mock.transcript }))
 vi.mock('@/tauri/sessions', () => ({ inspectSavedWorkspace: mock.inspect }))
 import { useTerminalTypingStore as typing } from '@/store/terminal-typing-store'
 vi.mock('@/lib/terminal-registry', () => ({
@@ -134,6 +147,7 @@ vi.mock('@/lib/terminal-registry', () => ({
   getRemoteInput: (_: string, pasted?: string) => mock.view ? remoteInput(mock.agent, mock.view, pasted)
     : { input: 'wait', steps: 0, cols: 80, context: '', question: mock.question || undefined },
   readScreenText: mock.screen,
+  getRemoteScreen: () => ({ menu: mock.menu, model: mock.model }),
   getTerminalDraftInfo: () => ({ bracketed: mock.bracketed, composing: mock.composing }),
   paneHasPromptDraft: () => mock.draft,
 }))
@@ -172,6 +186,10 @@ beforeEach(async () => {
   mock.inspect.mockReset().mockResolvedValue({
     rootAvailable: true, panes: [{ directoryAvailable: true, accountAvailable: true }],
   })
+  mock.menu = undefined
+  mock.model = undefined
+  mock.commands.mockReset().mockResolvedValue(null)
+  mock.transcript.mockReset().mockResolvedValue(null)
   mock.workspaces = undefined
   mock.switch.mockReset()
   mock.cancel.mockReset()
@@ -1148,6 +1166,40 @@ test('native pages retain their keys, sparse continuations and explicit read err
   expect(error.target).toBe('one/pane')
   expect(error.error).toBeTruthy()
   expect(JSON.stringify(error)).not.toContain('private')
+})
+
+const handle = 'e'.repeat(64)
+const tool = { name: 'Bash', input: [{ kind: 'command', text: 'ls' }], state: 'ok', result: [] }
+
+test('a tool row is read with the exact session and scope of its live or saved page', async () => {
+  historyProfile()
+  mock.session = 'first'
+  mock.tool.mockReset().mockResolvedValueOnce(tool).mockRejectedValueOnce(Error('private path'))
+  const q = { ...request, op: 'tool.get' as const, detail: handle, generation: await generation() }
+  expect(await execute(q, connected)).toEqual({ id: request.id, tool })
+  expect(mock.tool).toHaveBeenLastCalledWith('codex', 'first', 'private', handle)
+  const failed = await execute(q, connected)
+  expect(failed.error).toBeTruthy()
+  expect(JSON.stringify(failed)).not.toContain('private')
+  await expect(execute({ ...q, generation: 'old' }, connected)).rejects.toThrow()
+  await expect(execute(q, connected, {})).rejects.toThrow()
+  for (const detail of [undefined, '', handle + '0', handle.toUpperCase(), 'C:/private', null])
+    await expect(execute({ ...q, detail: detail as string }, connected)).rejects.toThrow()
+  for (const op of ['thread.get', 'pane.read', 'prompt.send', 'workspace.list'] as const)
+    await expect(execute({ ...q, op }, connected)).rejects.toThrow()
+  expect(mock.tool).toHaveBeenCalledTimes(2)
+  // The conversation can change while the PC reads the file.
+  mock.tool.mockImplementationOnce(async () => { mock.session = 'second'; return tool })
+  await expect(execute(q, connected)).rejects.toThrow()
+
+  historyProfile('private saved')
+  const savedPane = await savedTarget()
+  mock.tool.mockResolvedValueOnce(tool)
+  expect((await execute({ ...savedPane, op: 'tool.get', detail: handle }, connected)).tool).toEqual(tool)
+  expect(mock.tool).toHaveBeenLastCalledWith('codex', 'second', 'private saved', handle)
+  let active = true
+  mock.tool.mockImplementationOnce(async () => { active = false; return tool })
+  await expect(execute({ ...savedPane, op: 'tool.get', detail: handle }, () => active)).rejects.toThrow()
 })
 
 test('native pages reject malformed or misplaced continuations before IPC or side effects', async () => {
@@ -2403,3 +2455,179 @@ for (const change of ['new turn', 'desktop input']) {
     clearPeerCatalogs()
   })
 }
+
+/** Publish a detector state the way the store does. */
+function publish(state: string) {
+  const prev = { byId: { secret: { state: mock.state } } }
+  mock.state = state
+  mock.since++
+  mock.stateListener!({ byId: { secret: { state } } }, prev)
+}
+/** Let the desktop see the empty prompt, as it does before any command. */
+async function seePrompt() {
+  const rows = ['───', mock.agent === 'codex' ? '›' : '❯', '───', '? for shortcuts']
+  mock.view = { rows, plain: i => rows[i], cursor: 1, cols: 80 }
+  publish('idle')
+  await currentPane()
+}
+async function menuRequest(fields: object) {
+  const { generation, menu } = await currentPane()
+  return { id: 'k', op: 'menu.key' as const, workspaceId: 'one', paneId: 'pane', generation,
+    agent: mock.agent, menu: menu?.id, view: menu?.view, ...fields }
+}
+
+test('menu keys are named, reach only an open menu and answer with the redrawn screen', async () => {
+  await seePrompt()
+  expect((await currentPane()).menu).toBeUndefined()
+  await expect(execute(await menuRequest({ key: 'down', menu: 'guess', view: 'guess' }), () => true)).rejects.toThrow('No key sent')
+  mock.menu = { view: 'first', confirm: false }
+  mock.write.mockImplementation(async () => { mock.menu = { view: 'second', confirm: false } })
+  const request = await menuRequest({ key: 'down' })
+  const reply = await execute(request, () => true)
+  expect(mock.write).toHaveBeenLastCalledWith('secret', 'run1', '\x1b[B')
+  expect(reply).toMatchObject({ output: 'visible', menu: { id: request.menu } })
+  expect(reply.menu!.view).not.toBe(request.view)
+  // Moving on needs only the same menu, a choice the screen it was made on.
+  await execute({ ...request, key: 'up' }, () => true)
+  await expect(execute({ ...request, key: 'enter' }, () => true)).rejects.toThrow('selection changed')
+  expect(mock.write).toHaveBeenCalledTimes(2)
+  await execute({ ...request, key: 'enter', view: reply.menu!.view }, () => true)
+  expect(mock.write).toHaveBeenLastCalledWith('secret', 'run1', '\r')
+  await execute(await menuRequest({ text: 's' }), () => true)
+  expect(mock.write).toHaveBeenLastCalledWith('secret', 'run1', 's')
+  for (const fields of [{}, { key: '\r' }, { key: 'enter', text: 'x' }, { key: 'toString' }, { text: '' },
+    { text: 'a\x1b[B' }, { text: 'a\rb' }, { text: 'a\u202eb' }, { text: 'x'.repeat(201) }])
+    await expect(execute({ ...(await menuRequest({})), ...fields } as never, () => true)).rejects.toThrow()
+  await expect(execute(await menuRequest({ key: 'up', agent: 'claude-code' }), () => true)).rejects.toThrow()
+  expect(mock.write).toHaveBeenCalledTimes(4)
+})
+
+test('menu keys never reach a request that a turn raised', async () => {
+  mock.menu = { view: 'menu', confirm: false }
+  publish('unknown')
+  publish('idle')
+  // Idle also covers unknown screens. Only the prompt itself counts.
+  expect((await currentPane()).menu).toBeUndefined()
+  mock.menu = undefined
+  await seePrompt()
+  mock.menu = { view: 'menu', confirm: false }
+  publish('blocked')
+  const request = await menuRequest({ key: 'enter' })
+  expect(request.menu).toBeTruthy()
+  // The same picture after a turn could be an approval.
+  for (const state of ['working', 'unknown']) {
+    publish(state)
+    expect((await currentPane()).menu).toBeUndefined()
+    publish('idle')
+    expect((await currentPane()).menu).toBeUndefined()
+    publish('blocked')
+    expect((await currentPane()).menu).toBeUndefined()
+    await expect(execute(request, () => true)).rejects.toThrow('No key sent')
+    await expect(execute({ ...request, key: 'escape' }, () => true)).rejects.toThrow('No key sent')
+  }
+  expect(mock.write).not.toHaveBeenCalled()
+})
+
+test('menu choices about permissions need separate consent, and desktop input revokes the menu', async () => {
+  await seePrompt()
+  mock.menu = { view: 'permissions', confirm: true }
+  for (const input of [{ key: 'enter' }, { key: 'space' }, { key: 'right' }, { text: '3' }])
+    await expect(execute(await menuRequest(input), () => true)).rejects.toThrow('selection changed')
+  await execute(await menuRequest({ key: 'down' }), () => true)
+  expect((await currentPane()).menu).toMatchObject({ confirm: true })
+  const request = await menuRequest({ key: 'enter', confirmed: true })
+  typing.getState().markDraft('secret', Date.now())
+  await expect(execute(request, () => true)).rejects.toThrow()
+  typing.getState().clearTyping('secret')
+  typing.setState({ inputRev: { secret: 77 } })
+  expect((await currentPane()).menu?.id).not.toBe(request.menu)
+  await expect(execute(request, () => true)).rejects.toThrow('No key sent')
+  mock.composing = true
+  await expect(execute(await menuRequest({ key: 'down' }), () => true)).rejects.toThrow('composing')
+  mock.composing = false
+  await execute(await menuRequest({ key: 'enter', confirmed: true }), () => true)
+  expect(mock.write).toHaveBeenCalledTimes(2)
+  // A choice can replace the session. The key still arrived.
+  mock.write.mockImplementation(async () => { mock.generation = 'run2' })
+  expect(await execute(await menuRequest({ key: 'enter', confirmed: true }), () => true)).toEqual({ id: 'k' })
+  mock.generation = 'run1'
+  mock.menu = undefined
+  await seePrompt()
+  mock.menu = { view: 'permissions', confirm: true }
+  mock.write.mockRejectedValue(Error('private ipc'))
+  await expect(execute(await menuRequest({ key: 'down' }), () => true)).rejects.toThrow('uncertain')
+  await expect(execute({ ...request, op: 'prompt.send' }, () => true)).rejects.toThrow()
+})
+
+test('command lists come from the CLI in the background and survive a failed refresh', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  try {
+    publish('unknown')
+    publish('idle')
+    const request = { ...(await menuRequest({})), op: 'command.list' as const, menu: undefined, view: undefined }
+    const list = () => execute(request, () => true)
+    // Never start a CLI in a folder before this pane got to its prompt.
+    expect(await list()).toMatchObject({ catalog: null })
+    expect(mock.commands).not.toHaveBeenCalled()
+    await seePrompt()
+    const catalog = { commands: [{ command: '/mine', hint: 'Mine' }], models: [] }
+    let answer = (_: unknown) => {}
+    mock.commands.mockImplementation(() => new Promise(resolve => { answer = resolve }))
+    expect(await list()).toMatchObject({ loading: true })
+    expect(await list()).toMatchObject({ loading: true })
+    expect(mock.commands).toHaveBeenCalledTimes(1)
+    expect(mock.commands).toHaveBeenCalledWith(
+      { terminalId: 'secret', spawnId: 'run1', expectedCwd: 'private path' }, 'codex', 'private')
+    answer(catalog)
+    await new Promise(resolve => setTimeout(resolve))
+    expect(await list()).toMatchObject({ catalog })
+    vi.setSystemTime(Date.now() + 200_000)
+    mock.commands.mockRejectedValue(Error('private failure'))
+    expect(await list()).toMatchObject({ catalog })
+    await new Promise(resolve => setTimeout(resolve))
+    expect(await list()).toMatchObject({ catalog })
+    expect(mock.commands).toHaveBeenCalledTimes(2)
+    mock.account = 'other'
+    mock.commands.mockResolvedValue(null)
+    await seePrompt()
+    const other = { ...request, generation: await generation() }
+    await execute(other, () => true)
+    await new Promise(resolve => setTimeout(resolve))
+    expect(await execute(other, () => true)).toMatchObject({ catalog: null })
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('model follows the status line first, then a changed transcript, and is never guessed', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  try {
+    mock.agent = 'claude-code'
+    const { layout } = snapshot()
+    if (layout.type !== 'leaf') throw Error()
+    layout.sessionId = 'session'
+    const model = async () => {
+      vi.setSystemTime(Date.now() + 11_000)
+      await currentPane()
+      await new Promise(resolve => setTimeout(resolve))
+      return (await currentPane()).model
+    }
+    expect(await model()).toBeUndefined()
+    mock.transcript.mockResolvedValue({ model: 'claude-opus-5-6', effort: 'high' })
+    expect(await model()).toEqual({ name: 'Opus 5.6', effort: 'high' })
+    mock.model = { name: 'Sonnet 5.6', effort: 'low' }
+    expect(await model()).toEqual({ name: 'Sonnet 5.6', effort: 'low' })
+    // A menu hides the status line. The old transcript entry is no news.
+    mock.model = undefined
+    expect(await model()).toEqual({ name: 'Sonnet 5.6', effort: 'low' })
+    expect(await model()).toEqual({ name: 'Sonnet 5.6', effort: 'low' })
+    mock.transcript.mockResolvedValue({ model: 'claude-haiku-5-5-20261001', effort: null })
+    expect(await model()).toEqual({ name: 'Haiku 5.5' })
+    mock.transcript.mockResolvedValue({ model: null, effort: null })
+    expect(await model()).toBeUndefined()
+    mock.model = { name: 'Opus 5.6' }
+    expect(await model()).toEqual({ name: 'Opus 5.6' })
+  } finally {
+    vi.useRealTimers()
+  }
+})

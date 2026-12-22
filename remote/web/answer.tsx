@@ -55,7 +55,12 @@ function highlight(source: string) {
   return [...parts, source.slice(offset)]
 }
 
-function CodeBlock({ source, language }: { source: string; language: string }) {
+export function CodeBlock({ source, language, children }: {
+  source: string
+  language: string
+  /** Replaces the lexical colours, e.g. for output or a diff. */
+  children?: ReactNode
+}) {
   const [feedback, setFeedback] = useState('')
   useEffect(() => {
     if (!feedback) return
@@ -74,9 +79,9 @@ function CodeBlock({ source, language }: { source: string; language: string }) {
     <div className="snippet">
       <div className="snippet-bar">
         <span>{language || 'Code'}</span>
-        <button type="button" onClick={copy} aria-live="polite">{feedback || 'Copy code'}</button>
+        <button type="button" onClick={copy} aria-live="polite">{feedback || (children ? 'Copy' : 'Copy code')}</button>
       </div>
-      <pre tabIndex={0} aria-label="Code"><code>{highlight(source)}</code></pre>
+      <pre tabIndex={0} aria-label={language || 'Code'}><code>{children ?? highlight(source)}</code></pre>
     </div>
   )
 }

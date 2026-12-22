@@ -481,11 +481,45 @@ writes. For blocked input the PC checks the live empty field and reads
 back the paste in the same form before Enter. Only a separate confirmed
 action submits a highlighted choice. A waiting reply authorizes no keys.
 
-Remote slash commands use a separate operation. The PC validates the
-agent-specific command, the live idle pane and its empty input field,
-then checks the exact redraw before Enter. Sensitive commands require a
-confirmation flag. The paired browser is trusted to obtain that consent.
-The installed CLI determines what an accepted command does.
+Remote slash commands use a separate operation. The paired phone can send
+any single-line command with a valid name to an idle Claude Code or Codex
+pane, including commands the desktop does not know. It can therefore
+change every setting the CLI exposes. The PC checks the grammar, the live
+idle pane and its empty input field, then the exact redraw before Enter.
+Commands are neither queued nor retried. The PC requires a confirmation
+flag for commands known to leave the conversation, exit, sign out or
+loosen permissions (`src/remote/slash.ts`). This list works by name: a
+custom command or a new CLI version can do the same without the prompt.
+An unlisted command is not a safe one. The paired browser is trusted to
+obtain consent.
+
+Menu keys are a finite set of names that the PC maps to bytes, or up to 200
+printable characters. Raw input is never accepted. The PC accepts them
+only while it recognizes a menu that the CLI opened itself:
+
+- The PC saw the pane's empty prompt and no working or unknown state since.
+  A tool approval always follows a turn. The state "idle" alone does not
+  count, because it also covers screens the detector does not recognize.
+- No permission or question hook is open, and the visible menu carries no
+  wording of an approval, question, plan or startup trust request.
+- The phone names the current menu. Local typing or a new session ends it.
+  Every key except Up, Down, Tab and Esc also names the exact screen.
+- A highlighted yes or no decision, or a menu about permissions, needs a
+  confirmation flag for every key that can commit a choice.
+
+These checks read the CLI's screen. They are best effort against a CLI that
+words a request in a new way. Approval requests keep the separately
+confirmed answer above, or have to be answered on the PC.
+
+To list commands the PC starts the installed CLI in the pane's folder with
+its account, when the phone asks. It sends no prompt. Claude Code runs
+without hooks, MCP servers or session files, Codex as its app server with
+the user's configuration. The PC starts neither before it has seen the
+pane's prompt, so a pending folder trust question is never skipped.
+Pane identifiers are removed from the environment. Only command and skill
+names, descriptions, models and efforts leave the native reader. Account
+data in the same reply is dropped. The model comes from the visible status
+line or the last 512 KiB of the pane's own transcript, as two short labels.
 
 Close and restore require current snapshots. The PC checks task identity
 and last-pane status before closing a pane and repeats relevant checks
@@ -507,6 +541,17 @@ profile directories against the selection before copying. The default
 uses the desktop process environment. If the transcript is missing, the
 phone cannot restart the agent on the other account or force a switch.
 Chat renders Markdown without executing embedded HTML or loading remote images.
+
+Tool rows include a short summary, such as a command or file name. Opening
+a row sends the recorded input and result of that one call to the phone.
+This can include file contents, command output and secrets that a tool read
+or printed. There is no redaction. The request carries only an opaque handle
+issued with the row. The native reader binds it to the transcript, session,
+account and exact record, and repeats the checks of a page read. Records
+hidden from the conversation stay hidden. The phone receives plain text of
+limited size. Terminal sequences are removed from printed output and made
+visible and inert in inputs. Images and recognized binary data become
+placeholders.
 
 Project search and attachment storage require a current Claude Code or
 Codex pane. The main WebView supplies a terminal and spawn identity. Rust

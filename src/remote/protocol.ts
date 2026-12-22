@@ -49,9 +49,12 @@ export type Request = {
     | 'session.resume'
     | 'session.create'
     | 'thread.get'
+    | 'tool.get'
     | 'agent.status'
     | 'prompt.send'
     | 'slash.send'
+    | 'command.list'
+    | 'menu.key'
     | 'agent.answer'
     | 'agent.interrupt'
     | 'workspace.get'
@@ -66,12 +69,18 @@ export type Request = {
   lastPane?: boolean
   slash?: string
   confirmed?: boolean
+  /** The open menu and the exact screen a choice was made on. */
+  menu?: string
+  view?: string
+  key?: MenuKey
   text?: string
   agent?: string
   /** Opaque launch handle, or WORKSPACE_ACCOUNT on splits. Omission is legacy. */
   account?: string
   accountRevision?: string
   before?: string
+  /** The opaque handle of one tool row, exactly as its page supplied it. */
+  detail?: string
   name?: string
   size?: number
   data?: string
@@ -80,6 +89,25 @@ export type Request = {
   mediaId?: string
   offset?: number
   version?: string
+}
+/** Every key a phone can press. The PC maps names to bytes. */
+export const MENU_KEYS = ['up', 'down', 'left', 'right', 'enter', 'escape', 'tab', 'space', 'backspace'] as const
+export type MenuKey = (typeof MENU_KEYS)[number]
+export const MAX_MENU_TEXT = 200
+/** Keys that only move or close. All others need the exact current view. */
+export const NAVIGATION: readonly MenuKey[] = ['up', 'down', 'tab', 'escape']
+export type CliMenu = {
+  id: string
+  view: string
+  /** The highlighted entry needs a separate confirmation. */
+  confirm?: true
+}
+export type CliModel = { name: string; effort?: string }
+export type CliCommand = { command: string; hint: string; args?: string; aliases?: string[] }
+/** What the installed CLI reported about itself for this folder and account. */
+export type CliCatalog = {
+  commands: CliCommand[]
+  models: { value: string; name: string; efforts: string[] }[]
 }
 export type RemoteWindow = { pct: number; resetsAt?: number }
 export type RemoteUsage = { at: number; fiveHour?: RemoteWindow; sevenDay?: RemoteWindow }
@@ -113,6 +141,10 @@ export type Pane = {
   action?: string
   /** Opaque capability for this idle interval. Absent on older desktops. */
   slash?: string
+  /** A menu of the CLI itself, never an agent's request. */
+  menu?: CliMenu
+  /** Only when known. Older desktops omit it. */
+  model?: CliModel
   account?: PaneAccountState
   files?: true
   history: boolean
@@ -131,9 +163,29 @@ export type Workspace = {
   /** Opaque handle for this saved snapshot. Older inventories omit it. */
   generation?: string
 }
-/** Metadata for tool rows only. A request does not establish that an agent started. */
+/** One piece of a tool's input or result. Always inert text, whatever its kind. */
+export type ToolBlock = {
+  kind: 'command' | 'output' | 'code' | 'diff' | 'json' | 'field' | 'note'
+  label?: string
+  text: string
+  /** Characters the PC left out. */
+  omitted?: number
+}
+export type ToolDetail = {
+  name?: string
+  /** Absent when the PC could not identify the call of a result. */
+  input?: ToolBlock[]
+  /** Pending: nothing recorded yet. Missing: not found within the PC's search limit. */
+  state: 'ok' | 'error' | 'pending' | 'missing'
+  result: ToolBlock[]
+  truncated?: boolean
+}
+/**
+ * Metadata for tool rows only. A request does not establish that an agent started.
+ * Older desktops send neither a summary nor a detail handle.
+ */
 export type Activity =
-  | { kind: 'tool'; action: 'call' | 'result' | 'error'; name?: string }
+  | { kind: 'tool'; action: 'call' | 'result' | 'error'; name?: string; summary?: string; detail?: string }
   | {
       kind: 'subagent'
       action: 'spawn' | 'followup' | 'update'
@@ -159,7 +211,12 @@ export type Response = {
   created?: { workspaceId: string; paneId: string }
   recent?: Recent[]
   page?: Page
+  tool?: ToolDetail
   matches?: FileMatch[]
+  /** Absent with `loading` while the CLI is being asked. Null if it could not answer. */
+  catalog?: CliCatalog | null
+  loading?: boolean
+  menu?: CliMenu
   handle?: string
   chunk?: MediaChunk
   output?: string
@@ -174,6 +231,9 @@ export function paneTarget(workspaceId: string | undefined, pane: Pane | undefin
   return { workspaceId, paneId: pane?.id, generation: pane?.generation, action: pane?.action }
 }
 
+/** Both transcript reads. They never take the phone's action lock. */
+export type ThreadRead = { op: 'thread.get'; before?: string } | { op: 'tool.get'; detail: string }
+
 export type PaneCommand =
   | { op: 'account.switch' | 'account.cancel'; agent: string; account: string; accountRevision: string }
   | { op: 'agent.answer'; text: string }
@@ -181,8 +241,10 @@ export type PaneCommand =
   | { op: 'file.search'; text: string }
   | { op: 'attachment.upload'; name: string; size: number; data: string; offset: number; handle?: string }
   | { op: 'slash.send'; text: string; agent: string; slash: string; confirmed?: true }
+  | { op: 'command.list'; agent: string }
+  | { op: 'menu.key'; agent: string; menu: string; view: string; key?: MenuKey; text?: string; confirmed?: true }
   | { op: 'agent.interrupt' | 'pane.close' | 'session.resume' }
-  | { op: 'thread.get'; before?: string }
+  | ThreadRead
   | { op: 'watch'; text: 'chat' | 'live' }
   | { op: 'session.create' | 'pane.create'; agent: string; account?: string }
 
@@ -201,6 +263,10 @@ export function recentRequest(
   before?: string,
 ) {
   return { op, workspaceId, recentId, before } satisfies Omit<Request, 'id'>
+}
+
+export function recentToolRequest(workspaceId: string, recentId: string, detail: string) {
+  return { op: 'tool.get', workspaceId, recentId, detail } satisfies Omit<Request, 'id'>
 }
 
 export function validWorkspaceName(value: unknown): value is string {

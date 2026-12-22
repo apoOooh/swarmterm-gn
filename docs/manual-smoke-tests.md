@@ -910,6 +910,12 @@ start it again after every change; remove the key at the end:
   1,500 rows using scrolling and the button. Check sparse pages, an omitted
   oversized line, a live append, a blank read and position on reconnect.
   Check Unicode, tool groups, subagent names and errors on iOS and Android.
+- In live, saved and recent Claude Code and Codex chats, open a tool group
+  and then a shell command, a file edit, a search, a failed call and a call
+  that is still running. Check the summary, the command with its output, the
+  diff, the error and that the running call fills in. Scroll up for earlier
+  pages and wait for new replies: open entries must stay open and in place.
+  Check a long output on a narrow phone and with a screen reader.
 - Open live and saved chats on narrow and wide screens. Check only the
   chevron remains in the header. Reveal Back, Live output or Resume,
   collapse again and verify the reading position and draft survive.
@@ -921,6 +927,17 @@ start it again after every change; remove the key at the end:
   then with text. Verify exact bytes in temporary storage and one delivery.
   Disconnect mid-upload, change tasks and type locally during separate
   attempts. Check no automatic resend and verify cleanup on normal exit.
+- In idle Claude Code and Codex panes, reveal the header and compare the
+  model and effort with the CLI. Change them on the PC and check the phone
+  follows. Change them from the header. Check a pane without a status line.
+- Type / with a custom command and skill in the profile. Check both are
+  listed for Claude Code, search works and an unlisted command is sent.
+  Open /model, /effort, /config and /permissions. Check the phone moves
+  to Live output, every key works and Esc returns to the message field.
+  Check that permission choices ask first. Type on the PC while a menu is
+  open and verify the next phone key is refused.
+- Trigger a tool approval, a question and a plan approval. Check that no
+  menu keys appear for any of them, also after opening a menu before.
 - In an isolated offline session, type / and compare the two providers.
   Check that picking a command only edits the draft. Send a goal and
   verify the exact text and one Enter. Cancel and confirm clearing it.

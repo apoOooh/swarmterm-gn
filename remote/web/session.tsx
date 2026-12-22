@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
-import { paneRequest, paneTarget, type Request, type Response, type Workspace } from '../../src/remote/protocol'
+import { NAVIGATION, paneRequest, paneTarget, type Request, type Response, type Workspace } from '../../src/remote/protocol'
 import {
   Client, listDevices, noAnswer, pairing, pcOffline, pcReconnected, pendingPair, sessionExpired, storageAdvice, type Recovery,
 } from './client'
 import { MediaScope, useMediaSeen } from './media'
 import { PaneAccounts } from './accounts'
 import { Chat } from './chat'
+import { useCommands, type MenuInput } from './cli'
 import { RecoveredFile } from './file-picker'
 import { CreateDialog } from './create-dialog'
 import type { CreateIntent } from './create'
@@ -44,6 +45,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const [ready, setReady] = useState(false)
   const [inventory, setInventory] = useState<Pick<Response, 'workspaces' | 'launch' | 'note'>>()
   const rows = inventory?.workspaces ?? []
+  const received = useRef<Workspace[]>(undefined)
   const [recent, browse] = useState<Workspace | 'expired'>()
   const [target, pick] = useState<string>()
   const [controlsOpen, setControlsOpen] = useState(false)
@@ -81,8 +83,18 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   // Async callbacks need the latest selection even before React re-renders.
   const current = useRef(target)
   const confirmation = useSessionConfirmation(rows, act)
+  const commands = useCommands(ref, w, p)
+  // A sent command can open a menu shortly after. Bring the user there once.
+  // The menu can arrive before the acknowledgement of its command.
+  const menuUntil = useRef(0)
+  function expectMenu(pending: boolean, ok = false) {
+    if (pending) menuUntil.current = Date.now() + 30000
+    else if (!ok) menuUntil.current = 0
+    else if (menuUntil.current) menuUntil.current = Date.now() + 10000
+  }
+  const [pressing, setPressing] = useState(0)
   const { messages, dispatch, sending, composer, update: updateDrafts } = useComposer({
-    client: ref, workspace: w, pane: p, notify,
+    client: ref, workspace: w, pane: p, notify, expectMenu,
     confirmSlash: (command, trigger, send) => confirmation.act(command, trigger, undefined, send),
     selected: () => current.current === target && identity.current === p?.generation,
     paused: !ready || acting || !!creating || !!confirmation.dialog,
@@ -98,13 +110,14 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const revision = useRef(0)
   const watching = useRef<'chat' | 'live' | undefined>(undefined)
   const suspended = useRef(false)
-  const history = useHistory(async (before) => {
+  const history = useHistory(async (read) => {
     if (!ref.current || !w || !p || current.current !== target ||
       identity.current !== p.generation || watching.current !== 'chat') return { id: '', error: 'Session changed.' }
-    return ref.current.request(paneRequest(w.id, p, { op: 'thread.get', before }))
+    return ref.current.request(paneRequest(w.id, p, read))
   })
   function resetContent(resume = false) {
     confirmation.cancel()
+    menuUntil.current = 0
     revision.current++
     // Several attempts can fail before the PC is back. Keep the first decision.
     suspended.current = resume && (suspended.current || watching.current === 'chat') && !!current.current
@@ -195,7 +208,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             notify('')
           }
           if (r.workspaces) {
-            const rows = r.workspaces
+            const rows = received.current = r.workspaces
             confirmation.update(rows)
             browse((workspace) => {
               if (!workspace || workspace === 'expired') return workspace
@@ -242,6 +255,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           setPairingCode('')
           setReady(false)
           choose(undefined)
+          received.current = undefined
           setInventory(undefined)
           if (recovery === 'stop') {
             notify('')
@@ -305,6 +319,42 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     identity.current = generation
     pick(value)
   }
+  const menuId = p?.menu?.id
+  useEffect(() => {
+    if (!menuId || Date.now() > menuUntil.current) return
+    menuUntil.current = 0
+    navigate(target, true)
+  }, [menuId])
+  function press(input: MenuInput, trigger: HTMLButtonElement, done?: () => void) {
+    if (!w || !p?.menu) return
+    const { id: menu, view, confirm } = p.menu
+    const command = paneRequest(w.id, p, { op: 'menu.key', agent: p.agent, menu, view, ...input })
+    const moves = 'key' in input && NAVIGATION.includes(input.key)
+    if (confirm && !moves) confirmation.act(command, trigger, undefined, () => void sendKey({ ...command, confirmed: true }, done))
+    else void sendKey(command, done)
+  }
+  async function sendKey(command: Omit<Request, 'id'>, done?: () => void) {
+    // The desktop closes a connection that queues too many requests.
+    if (!ready || !ref.current || busy || pressing >= 4 || current.current !== target ||
+      identity.current !== command.generation) return
+    setPressing(n => n + 1)
+    const r = await ref.current.request(command)
+    setPressing(n => n - 1)
+    if (current.current !== target || identity.current !== command.generation) return
+    notify(r.error ?? '')
+    if (r.error) return
+    done?.()
+    if (r.output !== undefined && watching.current === 'live') display(r.output)
+    // Show the redrawn menu now instead of at the next inventory. Consent
+    // is checked against the same rows.
+    const updated = received.current?.map(row => row.id !== command.workspaceId ? row : {
+      ...row, panes: row.panes.map(pane => pane.id === command.paneId ? { ...pane, menu: r.menu } : pane),
+    })
+    if (!updated) return
+    received.current = updated
+    confirmation.update(updated)
+    setInventory(old => old && { ...old, workspaces: updated })
+  }
   async function act(request: Omit<Request, 'id'>) {
     const { op } = request
     if (!ready || !inventory || !ref.current || busy || current.current !== target ||
@@ -312,9 +362,11 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     confirmation.cancel()
     lock(true)
     notify('')
+    if (op === 'slash.send') expectMenu(true)
     const r = await ref.current.request(request)
     lock(false)
     if (current.current !== target || identity.current !== endpoint.generation) return
+    if (op === 'slash.send') expectMenu(false, !r.error)
     if (r.error) {
       notify(r.error)
       return
@@ -405,6 +457,10 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           create={create}
           back={target ? () => navigate() : undefined}
           leave={leavePC}
+          commands={commands}
+          sendCommand={text => {
+            if (w && p?.slash) void act(paneRequest(w.id, p, { op: 'slash.send', text, agent: p.agent, slash: p.slash }))
+          }}
         />
         {creating && ready && ref.current && (
           <CreateDialog
@@ -547,6 +603,9 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
               contentError={contentError}
               composer={composer}
               busy={busy}
+              commands={commands}
+              press={press}
+              pressing={pressing > 0}
               act={(command, trigger) => confirmation.act(paneRequest(w.id, p, command), trigger)}
             />
           </MediaScope>

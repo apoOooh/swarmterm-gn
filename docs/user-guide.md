@@ -903,10 +903,16 @@ appears when the PC cannot find a suitable name.
   of up to 60 messages from the transcript. A message shows up to 20,000
   characters. An oversized record can leave a gap. Keep scrolling to see
   earlier messages. Tap **Latest** to return to new replies.
-- Expand a group of tool calls to see names, results counted together and
-  individual errors. Subagent names and status come from the parent chat.
-  **Requested** means the agent asked for help. The live count in Claude Code
-  reflects activity the PC has observed. Child transcripts are separate.
+- Expand a group of tool calls to see each call with its command or
+  file, results counted together and individual errors. Tap an entry to
+  see what the agent ran and what came back: commands with their output,
+  file edits as a diff, searches with path and pattern. Tap it again to
+  close it. Open entries stay open while the chat updates. Long content
+  is shortened with a note, and images appear as a placeholder. If the
+  entries do not open, update the desktop and reload the web app.
+  Subagent names and status come from the parent chat. **Requested**
+  means the agent asked for help. The live count in Claude Code reflects
+  activity the PC has observed. Child transcripts are separate.
 - **Live output** can show terminal updates before Chat. Other agents and
   shells provide read-only output.
 - Under **Saved**, preview a recorded chat and choose **Resume** to open it
@@ -1067,21 +1073,35 @@ uncertain. Recheck the pane and select the files again if needed.
 ### Use CLI commands from your phone
 
 In an **Idle** Claude Code or Codex pane, type `/` at the start of the
-message or tap **Slash commands**. Choose a command, review the draft,
-add any required text and tap **Send**. Only the commands offered for
-that agent are available. Update the PC and reload Remote if the picker
-is missing. Open **Live output** to see how the installed CLI responds.
+message or tap **Slash commands**. Keep typing to search. Choose a
+command, add any text it needs and tap **Send**. You can also type and
+send a command that is not in the list. Update the PC and reload Remote
+if commands are missing or refused.
 
-- Both agents offer `/goal` and `/goal clear`. To set an objective, try
-  `/goal Review the latest changes`. Confirm before clearing it.
-- In Codex, search for `/persistence` and select `/persistent`. Check the
-  confirmation before sending it or `/goal` alone. Either command can
-  open a model picker for persistent mode. Check **Live output** and
-  finish the selection on the PC if needed. Some versions process a goal
-  with text as an ordinary message. You can also choose `/goal pause`,
-  `/goal resume`, `/compact` or `/diff`.
-- For Claude Code, try `/cost` or `/context`. Available features depend
-  on the installed CLI and account.
+- **Claude Code** lists its own commands, your commands and skills, and
+  the values for `/model` and `/effort`. The first time takes a few
+  seconds. You don't have to wait for the list to send a command.
+- **Codex** does not report its commands. You see suggestions for common
+  ones and your skills. A skill starts with `$` and joins your message.
+
+Remote asks first when a command leaves the conversation, exits the CLI,
+signs out or can loosen permissions, for example `/clear`, `/exit`,
+`/logout` or `/permissions`. Other commands are sent as typed. Check what
+an unfamiliar command does before you send it.
+
+**Use a menu.** When a command such as `/model` or `/config` opens a menu,
+the phone switches to **Live output** and shows keys in place of the message
+field: arrows, **Enter**, **Esc**, **Tab**, **Space** and **Backspace**. The
+keyboard button types text into the menu, for a search or a letter
+shortcut. Remote asks again before a choice about permissions or a
+yes or no question. A menu opened on the PC shows **Open menu**.
+Permission requests from the agent never show these keys. Answer them as
+described above.
+
+**Switch model or effort.** Reveal the header with the top arrow. The
+model and effort appear beside the pane name when the PC knows them. Tap
+them to pick another one in Claude Code, or to open the menu in Codex.
+Claude Code may also save the choice as the default for new sessions.
 
 Keep commands to one line. They never join **Waiting for chat**. If the
 PC cannot verify the input field, check the desktop prompt before trying
@@ -1127,5 +1147,15 @@ output before retrying. Delivery to a pane does not confirm agent completion.
   the registration, open **Your computers → Manage access → Revoke PC**.
   Do this if credential removal fails or the PC is unavailable. Signing out
   alone leaves the pairing in place.
+
+### Upgrade a PC you only reach remotely
+
+Installing a new version restarts the app. The link drops until the app is
+back, and the phone then reconnects with the same pairing. A failed upgrade
+can lock you out, so if nobody can reach the PC any other way, use the [remote upgrade
+procedure](remote-upgrade.md). It installs from a scheduled task, checks that
+the link and your panes come back, waits for a message from your phone, and
+restores the previous version if anything fails. Save every workspace whose
+panes you want to keep first.
 
 See the [gateway and protocol guide](../remote/README.md).

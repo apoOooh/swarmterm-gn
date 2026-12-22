@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ChevronRight, Eye, RefreshCw } from 'lucide-react'
 import {
-  RECENT_SCAN_INTERVAL_MS, RECENT_TTL_MS, recentListRequest, recentRequest,
+  RECENT_SCAN_INTERVAL_MS, RECENT_TTL_MS, recentListRequest, recentRequest, recentToolRequest,
   type Recent, type Workspace,
 } from '../../src/remote/protocol'
 import type { Client } from './client'
@@ -28,11 +28,12 @@ export function RecentSessions({ client, workspace, confirmResume, close }: {
   const [error, warn] = useState('')
   const mounted = useRef(false)
   const expires = useRef(0)
-  const history = useHistory(async (before) => {
+  const history = useHistory(async (read) => {
     // The PC decides whether this already verified preview may continue
     // beyond the list lifetime. Opening or resuming still requires a fresh list.
     if (!selected) return { id: '', error: stale }
-    const r = await client.request(recentRequest('thread.get', workspaceId, selected.id, before))
+    if (read.op === 'tool.get') return client.request(recentToolRequest(workspaceId, selected.id, read.detail))
+    const r = await client.request(recentRequest(read.op, workspaceId, selected.id, read.before))
     return r.error || !r.page?.found ? { id: r.id, error: stale } : r
   })
 

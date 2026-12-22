@@ -500,7 +500,7 @@ function connect() {
     if (requests.size >= requestHistory) requests.delete(requests.values().next().value!)
     requests.add(q.id)
     if (q.op === 'watch') {
-      if (q.account !== undefined || q.accountRevision !== undefined || q.before !== undefined || q.recentId !== undefined)
+      if (q.account !== undefined || q.accountRevision !== undefined || q.before !== undefined || q.detail !== undefined || q.recentId !== undefined)
         return void reply(session, { id: q.id, error: 'Invalid watch request.' })
       watch(session, q)
       return void reply(session, { id: q.id })
@@ -514,7 +514,7 @@ function connect() {
     })
     if ('value' in outcome) return outcome.value
     if ('refused' in outcome) return { id: q.id, error: refusals[outcome.refused] }
-    return { id: q.id, error: q.op === 'prompt.send' || q.op === 'slash.send'
+    return { id: q.id, error: ['prompt.send', 'slash.send', 'menu.key'].includes(q.op)
       ? deliveryError(outcome.error)
       : 'Action unavailable. Refresh and check the pane on your PC.' }
   }

@@ -6,6 +6,7 @@ import { phone, inventory, history } from './mobile-fixture.mjs'
 import { registerAccounts } from './mobile-accounts.mjs'
 import { registerFiles } from './mobile-files.mjs'
 import { registerSlash } from './mobile-slash.mjs'
+import { registerCli } from './mobile-cli.mjs'
 import { registerComposer } from './mobile-composer.mjs'
 import { registerInput } from './mobile-input.mjs'
 import { registerMedia } from './mobile-media.mjs'
@@ -14,6 +15,7 @@ import { registerHistory } from './mobile-history.mjs'
 import { confirmation, registerConfirmations } from './mobile-confirmations.mjs'
 import { registerActivity } from './mobile-activity.mjs'
 import { registerConnection } from './mobile-connection.mjs'
+import { registerTools } from './mobile-tools.mjs'
 
 const engine = process.env.REMOTE_BROWSER ?? 'chromium'
 const browserType = [chromium, firefox, webkit].find((type) => type.name() === engine)
@@ -30,6 +32,7 @@ function mobile(name, run, options) {
 registerAccounts(mobile)
 registerComposer(mobile)
 registerSlash(mobile)
+registerCli(mobile)
 registerFiles(mobile)
 registerInput(mobile)
 registerFormat(mobile)
@@ -38,6 +41,7 @@ registerHistory(mobile)
 registerConfirmations(mobile)
 registerActivity(mobile)
 registerConnection(mobile)
+registerTools(mobile)
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 const back = (page) => button(page, 'Back to workspaces').click()

@@ -19,6 +19,8 @@ import {
 } from '@/lib/terminal-registry'
 import { searchProject } from '@/tauri/remote-files'
 import { clearUploads, upload } from './attachments'
+import { clearCli, cliState, commandList } from './cli'
+import { pressMenuKey } from './menu-key'
 import { deliverInput } from './delivery'
 import {
   fail,
@@ -32,6 +34,7 @@ import {
   type Response,
   type Workspace,
 } from './protocol'
+import { readToolDetail } from './tool-detail'
 import { detachedConflicts } from './detached'
 import { observeProfile } from './profile'
 import { paneAccount, switchAccount, type AccountStamp } from './pane-account'
@@ -49,6 +52,7 @@ export function clearPeerCatalogs({ keepSavedChats = false } = {}) {
   clearRecent()
   clearLaunch()
   clearTitles()
+  clearCli()
   // Keep the reading position on a transport retry, never an approval.
   if (keepSavedChats) {
     for (const target of savedTargets.values()) target.generation = random()
@@ -204,6 +208,8 @@ function inventory(): Workspace[] {
         panes: collectLeaves(w.layout).map((p, i) => readable(p, () => {
           const number = numbers.get(p.id) ?? null
           const current = target(w, p)
+          const running = supported(p.agentId) && getTerminalAgentId(p.terminalId) === p.agentId &&
+            !!getTerminalSpawnId(p.terminalId) && getTerminalStatus(p.terminalId).kind === 'running'
           return {
             id: p.id,
             number,
@@ -211,11 +217,13 @@ function inventory(): Workspace[] {
             agent: p.agentId || 'terminal',
             status: status(p.terminalId),
             subagents: liveSubagents(p),
-            files: supported(p.agentId) && getTerminalAgentId(p.terminalId) === p.agentId &&
-              !!getTerminalSpawnId(p.terminalId) && getTerminalStatus(p.terminalId).kind === 'running'
-              ? true as const : undefined,
+            files: running ? true as const : undefined,
             history: !!(p.sessionId || p.resumeSessionId) && supported(p.agentId),
             ...current,
+            ...(running && cliState({
+              tid: p.terminalId, generation: current.generation, agent: p.agentId!,
+              sessionId: p.sessionId, accountId: p.accountId,
+            })),
             media: getTerminalStatus(p.terminalId).kind === 'running' ? media.list(current.generation) : undefined,
           }
         })),
@@ -302,9 +310,11 @@ export type Cursor = { version?: string }
 export async function execute(q: Request, active: () => boolean, cursor?: Cursor): Promise<Response> {
   const { id, op, workspaceId, paneId, generation, text } = q
   if (!active() || typeof id !== 'string' || id.length > 80) fail()
-  if (op !== 'slash.send' && (q.slash !== undefined || q.confirmed !== undefined)) fail()
+  if (op !== 'slash.send' && (q.slash !== undefined || (q.confirmed !== undefined && op !== 'menu.key'))) fail()
+  if (op !== 'menu.key' && [q.menu, q.view, q.key].some(v => v !== undefined)) fail()
   if (q.lastPane !== undefined && op !== 'pane.close') fail()
   if (q.before !== undefined && (op !== 'thread.get' || cursor || !validCursor(q.before))) fail()
+  if ((q.detail !== undefined) !== (op === 'tool.get') || (op === 'tool.get' && !validCursor(q.detail))) fail()
   if (cursor && op !== 'thread.get' && op !== 'pane.read') fail()
   if (q.attachments !== undefined && op !== 'prompt.send') fail()
   if (op !== 'attachment.upload' && [q.name, q.size, q.data, q.handle].some(v => v !== undefined)) fail()
@@ -393,12 +403,10 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     }
     const p = leaves[index]
     if (!p?.sessionId || !supported(p.agentId)) fail()
-    if (op === 'thread.get') {
-      return thread(p.agentId, p.sessionId, p.accountId, () => {
-        // The desktop may forget, replace or restore the snapshot during IPC.
-        if (!stillSaved()) fail()
-      })
-    }
+    // The desktop may forget, replace or restore the snapshot during IPC.
+    const guard = () => { if (!stillSaved()) fail() }
+    if (op === 'thread.get') return thread(p.agentId, p.sessionId, p.accountId, guard)
+    if (op === 'tool.get') return readToolDetail(q, { ...p, agentId: p.agentId, sessionId: p.sessionId }, guard)
     if (op !== 'session.resume' || !q.action || q.action !== item.panes[index].action ||
         app().workspaces.length >= MAX_WORKSPACES) fail()
     const conflicts = await detachedConflicts()
@@ -458,6 +466,10 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   const stillCurrent = () => currentTarget() !== undefined
   const guard = () => currentTarget() ?? fail()
   const issued = guard()
+  if (op === 'tool.get') {
+    if (!sid || !supported(agent)) fail()
+    return readToolDetail(q, { agentId: agent, sessionId: sid, accountId: leaf.accountId }, guard)
+  }
   if (op === 'thread.get') {
     if (!sid || !supported(agent)) fail()
     const result = await thread(agent, sid, leaf.accountId, guard)
@@ -489,6 +501,8 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     return { id, matches }
   }
   if (changing) return switchAccount(q, leaf, leaf.cwd ?? w.cwd, item.panes[index].account ?? fail(), guard, active)
-  if (op === 'slash.send' && q.agent !== agent) fail()
+  if (['slash.send', 'menu.key', 'command.list'].includes(op) && q.agent !== agent) fail()
+  if (op === 'command.list') return { id, generation, ...commandList(agent, fileTarget, issued.generation, leaf.accountId) }
+  if (op === 'menu.key') return pressMenuKey(q, { tid, spawn, generation: issued.generation, guard })
   return deliverInput(q, { tid, spawn, fileTarget, fileScope, current: guard, consumeAnswer: since => answered.set(tid, since) })
 }
