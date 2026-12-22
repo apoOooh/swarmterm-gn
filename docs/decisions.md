@@ -6,8 +6,9 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
 ## 2026-12-22
 
 - **Remote sign-in lasts as long as it is used, at most 12 hours.** A
-  browser session ends 60 minutes after its last use, and an open live
-  connection counts as use. It never outlives 12 hours from sign-in. The
+  browser session ends 60 minutes after its last use. A live connection to
+  a PC and a tap that registers or revokes one count as use. A page left
+  open does not, even though it keeps asking for the PC list. It never outlives 12 hours from sign-in. The
   ID token only proves the sign-in, its expiry is not a session length.
   Trade-off: a removed group membership can keep access for up to 12 hours.
   Revoke the PC for urgent removal.

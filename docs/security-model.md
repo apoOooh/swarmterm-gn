@@ -454,8 +454,9 @@ remote thread updates. The Corp edition always applies it. Local processes,
 the main WebView, the gateway web deployment and the paired browser are
 trusted. See the [pilot protocol and review checklist](../remote/README.md).
 
-A browser session on the gateway ends 60 minutes after its last use, where
-an open live connection counts as use, and at most 12 hours after sign-in.
+A browser session on the gateway ends 60 minutes after its last use and at
+most 12 hours after sign-in. A live connection to a PC, registering and
+revoking count as use. A page that only polls the PC list does not.
 Group membership is checked at sign-in only. Someone removed from the group
 can therefore keep access for up to 12 hours. Revoke the PC to end access
 at once. The session cookie lives as long as the cap, but the gateway alone
