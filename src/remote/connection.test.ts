@@ -155,7 +155,7 @@ test('a stuck message loses its permission to act and never starts the ones the 
 })
 
 test('work left behind by an answered request may finish until the phone leaves', async () => {
-  const { ws, send, receive } = await phone()
+  const { ws, send, receive } = await phone(false)
   const left: (() => boolean)[] = []
   native.execute.mockImplementation(async (q, live) => {
     left.push(live)
@@ -166,7 +166,6 @@ test('work left behind by an answered request may finish until the phone leaves'
   await send({ id: 'close', op: 'pane.close' })
   await receive(3)
   await vi.advanceTimersByTimeAsync(60000)
-  ws.message('ping')
   expect(left.map((live) => live())).toEqual([true, true])
   ws.message('left')
   expect(left.map((live) => live())).toEqual([false, false])
@@ -177,8 +176,11 @@ test('a request waiting for its turn is refused after 10 seconds, not when the l
   native.execute.mockImplementation((q) => q.id === 'slow' ? hang() : Promise.resolve({ id: q.id }))
   await send({ id: 'slow', op: 'thread.get' })
   await send({ id: 'next', op: 'tool.get' })
+  // Requests are decrypted in order, so its answer proves the others arrived.
+  await send({ id: 'marker', op: 'file.search' })
+  await receive(2)
   await vi.advanceTimersByTimeAsync(10000)
-  expect(reply(await receive(2), 'next')?.error).toMatch(/PC is busy/)
+  expect(reply(await receive(3), 'next')?.error).toMatch(/PC is busy/)
 })
 
 test('too many queued writes are refused one by one', async () => {
@@ -240,7 +242,9 @@ test('a transcript read recovers after one was lost, whose late answer is ignore
   })
   await send({ id: 'watch', op: 'watch', workspaceId: 'w', paneId: 'p', generation: 'g', text: 'chat' })
   await receive(3)
-  await vi.advanceTimersByTimeAsync(62000)
+  await vi.advanceTimersByTimeAsync(33000)
+  expect((await receive(4)).at(-1)?.error).toBeTruthy()
+  await vi.advanceTimersByTimeAsync(33000)
   expect(reads).toHaveLength(2)
   reads[1]('new')
   expect((await receive(5)).at(-1)?.page?.messages[0].text).toBe('new')
@@ -268,7 +272,10 @@ test('content trouble is reported once while the inventory stays fine', async ()
 test('a slow uplink that still moves keeps the connection, a stopped one ends it', async () => {
   const { ws, send, receive } = await phone(false)
   ws.bufferedAmount = 3000000
+  const started = (id: string) =>
+    vi.waitFor(() => expect(native.execute).toHaveBeenCalledWith(expect.objectContaining({ id }), expect.anything()))
   await send({ id: 'slow', op: 'pane.read' })
+  await started('slow')
   for (let i = 0; i < 6; i++) {
     await vi.advanceTimersByTimeAsync(10000)
     ws.bufferedAmount -= 200000
@@ -279,6 +286,7 @@ test('a slow uplink that still moves keeps the connection, a stopped one ends it
   await receive(2)
   ws.bufferedAmount = 3000000
   await send({ id: 'stopped', op: 'pane.read' })
+  await started('stopped')
   await vi.advanceTimersByTimeAsync(21000)
   expect(ws.readyState).toBe(3)
   expect(native.log).toContainEqual(expect.objectContaining({ event: 'restart', reason: 'slow_client' }))

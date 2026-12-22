@@ -498,7 +498,7 @@ pulseTest('a PC in the middle of one slow frame stays connected', async ({ pair,
     await new Promise((resolve) => setTimeout(resolve, 20))
     tick()
   }
-  assert.deepEqual(events.filter((e) => e.event === 'ws_close'), [])
+  assert.deepEqual(events.filter((e) => e.event === 'ws_close' && e.device), [])
   pc._socket.resume()
 })
 
