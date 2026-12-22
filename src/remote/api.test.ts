@@ -2740,6 +2740,27 @@ function queuedScreen(agent: string, text = 'First request', key = true) {
   mock.view!.cols = 49
 }
 
+test('CLI queue accepts a scrolled Claude attachment in a named branch without the unreadable-field fallback', async () => {
+  mock.agent = 'claude-code'
+  mock.state = 'working'
+  mock.stuck = true
+  const { action, generation } = await currentPane()
+  const path = 'C:/Users/Test/AppData/Local/Temp/swarmterm-phone-123/attachment.jpg'
+  phone.save.mockResolvedValue(path)
+  const { handle } = await execute({ id: 'upload', workspaceId: 'one', paneId: 'pane', generation, op: 'attachment.upload',
+    name: 'screenshot.jpg', size: 1, data: 'QQ==', offset: 0 }, connected)
+  const text = 'Review the attachment and identify the issue. '.repeat(4).trim()
+  mock.write.mockImplementationOnce(() => {
+    show(['✶ Working…', '─── ↑ 4 more ────────────── continue (Branch 4) ─', '  the issue.',
+      '  "' + path.slice(0, 45), '  ' + path.slice(45) + '" ', '─'.repeat(49), '  ⏵⏵ auto mode on (shift+tab to cycle)'], 4)
+    mock.view!.cols = 49
+  }).mockImplementationOnce(() => queuedScreen(mock.agent))
+  const reply = await execute({ ...request, text, action, generation, attachments: [handle!] }, connected)
+  expect(reply.queued).toBe(true)
+  expect((await currentPane()).anyway).toBeUndefined()
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~' + text + ' "' + path + '"\x1b[201~', '\r'])
+})
+
 test.each(['claude-code', 'codex'])('CLI queue %s acknowledges the cleared field after Enter and offers a guarded shortcut', async agent => {
   mock.agent = agent
   mock.state = 'working'
