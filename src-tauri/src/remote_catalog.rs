@@ -15,15 +15,33 @@ use std::{
 use tauri::Manager;
 
 const FILE_LIMIT: u64 = 32 * 1024 * 1024;
-const LINE_LIMIT: u64 = 1024 * 1024;
+// As much as the pager reads per record. A pasted image alone passes 1 MiB.
+const LINE_LIMIT: u64 = 8 * 1024 * 1024;
+const WALK_LIMIT: usize = 32_768;
+// Rollouts of every folder share one store. Checking whether one belongs
+// here reads a single record, so look past the others, but not forever.
+const CANDIDATES: usize = 512;
+const SESSIONS: usize = 64;
+const ROWS: usize = 20;
 const UNAVAILABLE: &str = "Recent sessions unavailable";
 
 #[derive(Serialize)]
 #[serde(untagged)]
 pub enum Response {
-    List(Vec<Recent>),
+    List(Listing),
     Preview(Page),
     Tool(ToolDetail),
+}
+
+/// Says what the list leaves out. An empty list must not look like proof
+/// that this folder has no sessions.
+#[derive(Default, Serialize)]
+pub struct Listing {
+    sessions: Vec<Recent>,
+    /// Sessions of this folder that could not be verified.
+    omitted: usize,
+    /// Older files exist that were not looked at.
+    partial: bool,
 }
 
 #[derive(Serialize)]
@@ -212,10 +230,15 @@ fn scan(
         root.join(sessions::claude::encode_project_dir(folder))
     };
     let Some(_profile) = guard_existing(&dir)? else {
-        return unavailable(wanted, request, Vec::new());
+        return unavailable(wanted, request, Listing::default());
     };
     let mut paths = Candidates::new();
-    walk(&dir, if codex { 3 } else { 0 }, &mut 8192, &mut paths)?;
+    walk(
+        &dir,
+        if codex { 3 } else { 0 },
+        &mut WALK_LIMIT.clone(),
+        &mut paths,
+    )?;
     let mut candidates: Vec<_> = paths
         .into_iter()
         .filter_map(|(id, entry)| {
@@ -234,39 +257,47 @@ fn scan(
     // transcript verification or change which file a continuation reads.
     let mut names = (codex && wanted.is_none()).then(|| codex_index(root));
     let mut budget = 2 * FILE_LIMIT;
-    let mut rows = Vec::new();
-    for (updated_at_ms, session_id, path) in candidates.into_iter().take(64) {
-        if let Some((title, view)) = verify(
+    let mut list = Listing::default();
+    let mut checked = 0;
+    for (index, (updated_at_ms, session_id, path)) in candidates.into_iter().enumerate() {
+        if index == CANDIDATES || checked == SESSIONS || list.sessions.len() == ROWS {
+            list.partial = true;
+            break;
+        }
+        let mut member = false;
+        let verified = verify(
             &path,
             &session_id,
             folder,
             codex,
             &mut budget,
             wanted.map(|_| request),
-        ) {
-            if wanted.is_some() {
-                return Some(view);
-            }
-            let title = names
-                .as_mut()
-                .and_then(|index| index.remove(&session_id))
-                .unwrap_or(title);
-            rows.push(Recent {
-                session_id,
-                title,
-                updated_at_ms,
-            });
-            if rows.len() == 20 {
-                break;
-            }
+            &mut member,
+        );
+        checked += usize::from(member);
+        let Some((title, view)) = verified else {
+            list.omitted += usize::from(member);
+            continue;
+        };
+        if wanted.is_some() {
+            return Some(view);
         }
+        let title = names
+            .as_mut()
+            .and_then(|index| index.remove(&session_id))
+            .unwrap_or(title);
+        list.sessions.push(Recent {
+            session_id,
+            title,
+            updated_at_ms,
+        });
     }
-    unavailable(wanted, request, rows)
+    unavailable(wanted, request, list)
 }
 
-fn unavailable(wanted: Option<&str>, request: Request<'_>, rows: Vec<Recent>) -> Option<Response> {
+fn unavailable(wanted: Option<&str>, request: Request<'_>, list: Listing) -> Option<Response> {
     match (wanted, request.continues()) {
-        (None, _) => Some(Response::List(rows)),
+        (None, _) => Some(Response::List(list)),
         (Some(_), false) => Some(Response::Preview(Page::default())),
         (Some(_), true) => None,
     }
@@ -305,8 +336,39 @@ pub(crate) fn same_folder(
     false
 }
 
+/// An agent can change into a subfolder during a session. Compare the exact
+/// spelling of the verified folder: another case can be another directory.
+fn in_folder(value: &serde_json::Value, folder: &str, alias: &mut Option<String>) -> bool {
+    use std::path::{Component, MAIN_SEPARATOR};
+    if same_folder(value, folder, alias) {
+        return true;
+    }
+    let plain = |s: &str| {
+        if cfg!(windows) {
+            s.replace('/', "\\")
+        } else {
+            s.to_owned()
+        }
+    };
+    let Some(path) = value.as_str().map(plain) else {
+        return false;
+    };
+    !Path::new(&path)
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+        && [Some(folder), alias.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|base| {
+                path.strip_prefix(plain(base).trim_end_matches(MAIN_SEPARATOR))
+                    .is_some_and(|rest| rest.starts_with(MAIN_SEPARATOR))
+            })
+}
+
 // Verify and render the same open file. Full validation deliberately excludes
 // oversized or mixed-scope transcripts instead of trusting an unchecked middle.
+// "member" tells a session of this folder that failed a check from a file
+// that never belonged in the list, like another folder's or a subagent's.
 fn verify(
     path: &Path,
     id: &str,
@@ -314,21 +376,29 @@ fn verify(
     codex: bool,
     budget: &mut u64,
     request: Option<Request<'_>>,
+    member: &mut bool,
 ) -> Option<(String, Response)> {
+    // The checks below rely on it: only this call may admit the file.
+    *member = false;
     let _parents = guard(path.parent()?)?;
     let file = open_plain(path, false)?;
     let meta = file.metadata().ok()?;
     let len = meta.len();
-    if len > FILE_LIMIT {
-        return None;
-    }
-    *budget = budget.checked_sub(len)?;
     let pager = |request| Pager::new(&file, &meta, path, codex, id, Some(folder), request);
     let mut preview = match request {
         Some(request) if request.detail.is_none() => Some(pager(request)?.preview()),
         _ => None,
     };
-    let mut reader = BufReader::new((&file).take(len));
+    // Only a file known to belong to this folder counts against the budget.
+    let mut admit = |member: &mut bool| {
+        *member = true;
+        if len > FILE_LIMIT {
+            return None;
+        }
+        *budget = budget.checked_sub(len)?;
+        Some(())
+    };
+    let mut reader = BufReader::new((&file).take(len.min(FILE_LIMIT)));
     let mut line = String::new();
     let mut alias = None;
     let mut title = None;
@@ -356,6 +426,8 @@ fn verify(
                 return None;
             }
             // Still require a valid prompt even if the file has a title.
+            // A session without one was never used and is no omission.
+            *member &= title.is_some();
             return Some((renamed.resolve().unwrap_or(title?), result));
         }
         if size as u64 > LINE_LIMIT {
@@ -379,23 +451,38 @@ fn verify(
                 {
                     return None;
                 }
+                admit(member)?;
             } else if kind == "session_meta"
                 || p.get("cwd")
-                    .is_some_and(|cwd| !same_folder(cwd, folder, &mut alias))
+                    .is_some_and(|cwd| !in_folder(cwd, folder, &mut alias))
             {
                 return None;
             }
-        } else if v.get("sessionId").is_some_and(|s| s != id)
-            || v.get("cwd")
-                .is_some_and(|cwd| !same_folder(cwd, folder, &mut alias))
-            || (matches!(kind, "user" | "assistant")
-                && (v["sessionId"] != id
-                    || !same_folder(&v["cwd"], folder, &mut alias)
-                    || v["isSidechain"] == true))
-        {
-            return None;
-        } else if request.is_none() {
-            observe_claude_title(&v, id, &mut renamed);
+        } else {
+            let turn = matches!(kind, "user" | "assistant");
+            if turn && v["isSidechain"] == true {
+                *member = false;
+                return None;
+            }
+            if v.get("sessionId").map_or(turn, |s| s != id) {
+                return None;
+            }
+            match v.get("cwd") {
+                // Two folders can share a store. The first record that names
+                // one must name exactly this workspace's folder.
+                Some(cwd) if !*member => {
+                    if !same_folder(cwd, folder, &mut alias) {
+                        return None;
+                    }
+                    admit(member)?;
+                }
+                Some(cwd) if !in_folder(cwd, folder, &mut alias) => return None,
+                None if turn => return None,
+                _ => {}
+            }
+            if request.is_none() {
+                observe_claude_title(&v, id, &mut renamed);
+            }
         }
         if title.is_none() {
             title = thread::messages(&v, codex, usize::MAX)
@@ -427,10 +514,10 @@ mod tests {
     }
 
     fn listed_titles(root: &Path, folder: &str, codex: bool) -> Vec<String> {
-        let Some(Response::List(rows)) = scan(root, folder, codex, None, Request::default()) else {
+        let Some(Response::List(list)) = scan(root, folder, codex, None, Request::default()) else {
             panic!("expected a catalog")
         };
-        rows.into_iter().map(|row| row.title).collect()
+        list.sessions.into_iter().map(|row| row.title).collect()
     }
 
     #[test]
@@ -504,7 +591,7 @@ mod tests {
         .unwrap();
         assert_eq!(listed_titles(&root, folder, true), ["Updated"]);
         assert_eq!(listed_titles(&other, folder, true), ["Hello"]);
-        let conflict = json!({"type":"turn_context","payload":{"cwd":other}});
+        let conflict = json!({"type":"turn_context","payload":{"cwd":tmp.path().parent()}});
         for bad in [
             meta.to_string(),
             format!("{body}\n{conflict}"),
@@ -553,17 +640,23 @@ mod tests {
 
     #[test]
     fn remote_catalog_matches_renderer_contract() {
-        let list = Response::List(vec![Recent {
-            session_id: ID.into(),
-            title: "Hello".into(),
-            updated_at_ms: 42,
-        }]);
+        let list = Response::List(Listing {
+            sessions: vec![Recent {
+                session_id: ID.into(),
+                title: "Hello".into(),
+                updated_at_ms: 42,
+            }],
+            omitted: 2,
+            partial: true,
+        });
         assert_eq!(
             serde_json::to_value(list).unwrap(),
-            json!([{"sessionId": ID, "title": "Hello", "updatedAtMs": 42}])
+            json!({"sessions": [{"sessionId": ID, "title": "Hello", "updatedAtMs": 42}],
+                "omitted": 2, "partial": true})
         );
         let preview = Response::Preview(Page {
             found: true,
+            absent: false,
             truncated: false,
             older: Some("cursor".into()),
             messages: vec![crate::remote::pages::Message {
@@ -593,7 +686,9 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         let path = dir.join(format!("{ID}.jsonl"));
         fs::write(&path, claude(folder)).unwrap();
-        let Some(Response::List(rows)) = scan(root, folder, false, None, Request::default()) else {
+        let Some(Response::List(Listing { sessions: rows, .. })) =
+            scan(root, folder, false, None, Request::default())
+        else {
             panic!()
         };
         assert_eq!(rows.len(), 1);
@@ -636,7 +731,7 @@ mod tests {
             ),
             format!(
                 "{text}\n{}",
-                json!({"type":"turn_context","payload":{"cwd":dir}})
+                json!({"type":"turn_context","payload":{"cwd":root.parent()}})
             ),
         ] {
             fs::write(&path, bad).unwrap();
@@ -688,7 +783,7 @@ mod tests {
             (tmp.path(), false),
         ] {
             assert!(
-                matches!(scan(dir, folder, codex, None, Request::default()), Some(Response::List(rows)) if rows.is_empty())
+                matches!(scan(dir, folder, codex, None, Request::default()), Some(Response::List(list)) if list.sessions.is_empty())
             );
             assert!(
                 matches!(scan(dir, folder, codex, Some(ID), Request::default()), Some(Response::Preview(t)) if !t.found)
@@ -744,15 +839,130 @@ mod tests {
             sidechain.to_string(),
             oversized.to_string(),
             json!({"type":"metadata","sessionId":"other"}).to_string(),
-            json!({"type":"metadata","cwd":dir}).to_string(),
+            json!({"type":"metadata","cwd":root.parent()}).to_string(),
             "malformed".to_owned(),
         ] {
             fs::write(&path, format!("{prompt}\n{bad}\n{prompt}")).unwrap();
             assert!(!found(root, folder, false));
             assert!(
-                matches!(scan(root, folder, false, None, Request::default()), Some(Response::List(rows)) if rows.is_empty())
+                matches!(scan(root, folder, false, None, Request::default()), Some(Response::List(list)) if list.sessions.is_empty())
             );
         }
+    }
+
+    fn listing(root: &Path, folder: &str, codex: bool) -> (usize, usize, bool) {
+        let Some(Response::List(list)) = scan(root, folder, codex, None, Request::default()) else {
+            panic!("expected a catalog")
+        };
+        (list.sessions.len(), list.omitted, list.partial)
+    }
+
+    #[test]
+    fn remote_catalog_accepts_subfolders_and_large_records() {
+        for codex in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            let folder = root.join("project");
+            let sub = folder.join("src");
+            fs::create_dir_all(&sub).unwrap();
+            let folder = folder.to_str().unwrap();
+            let big = "x".repeat(2 * 1024 * 1024);
+            let (path, first, later): (_, _, Box<dyn Fn(&Path) -> String>) = if codex {
+                let meta =
+                    json!({"type":"session_meta","payload":{"id":ID,"cwd":folder,"source":"cli"}});
+                let prompt = json!({"type":"response_item","payload":{"type":"message","role":"user",
+                    "content":[{"type":"input_text","text":"Hello"}]}});
+                (
+                    root.join(format!("2026/12/18/rollout-a-{ID}.jsonl")),
+                    format!("{meta}\n{prompt}"),
+                    Box::new(|cwd| {
+                        json!({"type":"turn_context","payload":{"cwd":cwd,"note":big}}).to_string()
+                    }),
+                )
+            } else {
+                (
+                    root.join(sessions::claude::encode_project_dir(folder))
+                        .join(format!("{ID}.jsonl")),
+                    claude(folder),
+                    Box::new(|cwd| {
+                        json!({"type":"user","sessionId":ID,"cwd":cwd,"message":{"content":big}})
+                            .to_string()
+                    }),
+                )
+            };
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, format!("{first}\n{}", later(&sub))).unwrap();
+            assert_eq!(listing(root, folder, codex), (1, 0, false));
+            assert!(found(root, folder, codex));
+            // A sibling with the same prefix and a way out are not inside.
+            for outside in [root.join("project-2"), sub.join("..\\..").join("other")] {
+                fs::write(&path, format!("{first}\n{}", later(&outside))).unwrap();
+                assert_eq!(listing(root, folder, codex), (0, 1, false), "{outside:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn remote_catalog_reports_only_sessions_of_this_folder_as_omitted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let folder = root.to_str().unwrap();
+        let dir = root.join(sessions::claude::encode_project_dir(folder));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join(format!("{ID}.jsonl"));
+        let side = json!({"type":"user","sessionId":ID,"cwd":folder,"isSidechain":true,
+            "message":{"content":"Hello"}});
+        let unused = json!({"type":"system","sessionId":ID,"cwd":folder});
+        for unrelated in [
+            claude(root.parent().unwrap().to_str().unwrap()),
+            side.to_string(),
+            unused.to_string(),
+        ] {
+            fs::write(&path, unrelated).unwrap();
+            assert_eq!(listing(root, folder, false), (0, 0, false));
+        }
+        fs::write(&path, format!("{}\n", claude(folder))).unwrap();
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(FILE_LIMIT + 1)
+            .unwrap();
+        assert_eq!(listing(root, folder, false), (0, 1, false));
+    }
+
+    #[test]
+    fn remote_catalog_other_folders_do_not_use_up_the_scan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let folder = root.to_str().unwrap();
+        let dir = root.join("2026/12/18");
+        fs::create_dir_all(&dir).unwrap();
+        let write = |n: usize, cwd: &str| {
+            let id = format!("018f3b2a-7c1d-4e0a-9b2f-{n:012x}");
+            let meta = json!({"type":"session_meta","payload":{"id":id,"cwd":cwd,"source":"cli"}});
+            let prompt = json!({"type":"response_item","payload":{"type":"message","role":"user",
+                "content":[{"type":"input_text","text":"Hello"}]}});
+            let path = dir.join(format!("rollout-a-{id}.jsonl"));
+            fs::write(&path, format!("{meta}\n{prompt}")).unwrap();
+            path
+        };
+        let old = write(0, folder);
+        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        File::options()
+            .write(true)
+            .open(old)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+        for n in 1..=SESSIONS + 1 {
+            write(n, "C:\\elsewhere");
+        }
+        assert_eq!(listing(root, folder, true), (1, 0, false));
+        for n in 1..=ROWS {
+            write(n, folder);
+        }
+        assert_eq!(listing(root, folder, true), (ROWS, 0, true));
     }
 
     #[test]
@@ -769,7 +979,9 @@ mod tests {
         let data = format!("{}\n{reply}", claude(folder));
         fs::write(&path, &data).unwrap();
         let len = data.len() as u64;
-        assert!(verify(&path, ID, folder, false, &mut (len - 1), None).is_none());
+        let mut member = false;
+        assert!(verify(&path, ID, folder, false, &mut (len - 1), None, &mut member).is_none());
+        assert!(member);
         let mut budget = len;
         let (title, preview) = verify(
             &path,
@@ -778,6 +990,7 @@ mod tests {
             false,
             &mut budget,
             Some(Request::default()),
+            &mut member,
         )
         .unwrap();
         assert_eq!(budget, 0);
@@ -853,7 +1066,7 @@ mod tests {
         assert_eq!(tool["input"][0]["text"], "ls");
         assert_eq!(tool["result"][0]["text"], "done");
         assert!(scan(root, folder, true, None, request).is_none());
-        let foreign = json!({"type":"turn_context","payload":{"cwd":dir}});
+        let foreign = json!({"type":"turn_context","payload":{"cwd":root.parent()}});
         fs::write(&path, format!("{valid}\n{foreign}")).unwrap();
         assert!(scan(root, folder, true, Some(ID), request).is_none());
         fs::remove_file(&path).unwrap();
@@ -891,7 +1104,7 @@ mod tests {
         assert_eq!(older.messages.len(), 1);
         assert_eq!(older.messages[0].content.text, "Hello");
         assert!(older.older.is_none());
-        let foreign = json!({"type":"turn_context","payload":{"cwd":dir}});
+        let foreign = json!({"type":"turn_context","payload":{"cwd":root.parent()}});
         fs::write(&path, format!("{valid}{foreign}")).unwrap();
         assert!(preview().is_none());
         fs::write(&path, &valid).unwrap();

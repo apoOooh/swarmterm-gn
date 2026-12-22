@@ -25,12 +25,19 @@ export function remoteToolDetail(
 }
 
 export type RecentSession = { sessionId: string; title: string; updatedAtMs: number }
+export type RecentListing = {
+  sessions: RecentSession[]
+  /** Sessions of this folder that could not be verified. */
+  omitted: number
+  /** Older files exist that were not looked at. */
+  partial: boolean
+}
 
 export function remoteRecentSessions(
   folder: string,
   agentId: string,
   accountId?: string,
-): Promise<RecentSession[]> {
+): Promise<RecentListing> {
   return invoke('remote_catalog', { folder, agentId, accountId })
 }
 

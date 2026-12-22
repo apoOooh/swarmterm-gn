@@ -118,18 +118,33 @@ export async function listRecent(id: string, workspaceId: string, active: () => 
   catalog = scope
   checkRecent(scope, active)
   const rows: ProfileSession[] = []
+  let omitted = 0
+  let partial = source.profiles.size > MAX_PROFILES
+  let failed = false
   for (const profile of [...source.profiles.values()].slice(0, MAX_PROFILES)) {
     // A profile may have no history directory yet. Always check the scope
     // after its lookup, including on failure, before starting another one.
-    const sessions = await remoteRecentSessions(scope.cwd, profile.agentId, profile.accountId).catch(() => [])
+    const listing = await remoteRecentSessions(scope.cwd, profile.agentId, profile.accountId).catch(() => undefined)
     checkRecent(scope, active)
-    for (const session of sessions.slice(0, MAX_RESULTS)) rows.push({ ...session, profile })
+    if (!listing) {
+      failed = true
+      continue
+    }
+    omitted += listing.omitted
+    partial ||= listing.partial
+    for (const session of listing.sessions.slice(0, MAX_RESULTS)) rows.push({ ...session, profile })
   }
   const conflicts = await detachedConflicts()
   checkRecent(scope, active)
   const recent = registerRows(scope, rows, conflicts)
   delete scope.scanning
-  return { id, recent }
+  const note = [
+    failed && 'Some session folders could not be read on your PC. Refresh to try again.',
+    omitted === 1 && '1 session is not listed. It is too large, in use or left its folder. Open it on your PC.',
+    omitted > 1 && omitted + ' sessions are not listed. They are too large, in use or left their folder. Open them on your PC.',
+    partial && 'Only the newest sessions are listed.',
+  ].filter(Boolean).join(' ')
+  return note ? { id, recent, note } : { id, recent }
 }
 
 function registerRows(

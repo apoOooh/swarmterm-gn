@@ -23,7 +23,10 @@ vi.mock('@/store/app-store', () => ({
   },
 }))
 vi.mock('@/tauri/remote', () => ({
-  remoteRecentSessions: fake.list,
+  remoteRecentSessions: async (...args: unknown[]) => {
+    const rows = await fake.list(...args)
+    return Array.isArray(rows) ? { sessions: rows, omitted: 0, partial: false } : rows
+  },
   remoteRecentThread: fake.read,
   remoteRecentToolDetail: fake.tool,
 }))
@@ -58,6 +61,26 @@ test('refresh at the cooldown boundary replaces the previous catalog', async () 
   const q = { id: 'read', ...recentRequest('thread.get', 'w', original) }
   await expect(executeRecent(q, active)).rejects.toThrow()
   expect(fake.read).not.toHaveBeenCalled()
+})
+
+test('an incomplete list says so instead of looking empty', async () => {
+  await setup()
+  const cases = [
+    [[], undefined],
+    [{ sessions: [], omitted: 1, partial: false }, /^1 session is not listed/],
+    [{ sessions: [], omitted: 3, partial: true }, /^3 sessions are not listed.*newest/],
+    [Error('private path'), /could not be read/],
+  ] as const
+  for (const [result, note] of cases) {
+    now += RECENT_SCAN_INTERVAL_MS
+    if (result instanceof Error) fake.list.mockRejectedValueOnce(result)
+    else fake.list.mockResolvedValueOnce(result)
+    const reply = await listRecent('scan', 'w', active)
+    expect(reply.recent).toEqual([])
+    if (note) expect(reply.note).toMatch(note)
+    else expect(reply.note).toBeUndefined()
+    expect(JSON.stringify(reply)).not.toContain('private')
+  }
 })
 
 test('a handle remains readable up to but excluding its expiration instant', async () => {
