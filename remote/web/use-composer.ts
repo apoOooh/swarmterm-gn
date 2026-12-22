@@ -142,7 +142,7 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
     if (slash) expectMenu(false, ok && !hold)
     if (response.error) notify(response.error)
     else if (slash && hold) notify('Command not sent. Review the pane before trying again.')
-    else if (!hold && response.note) notify(response.note)
+    else if (!hold && response.note && !response.queued) notify(response.note)
   }
 
   useLayoutEffect(() => {

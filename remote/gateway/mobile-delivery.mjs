@@ -27,6 +27,22 @@ function dialogOpen(status) {
 }
 
 export function registerDelivery(mobile) {
+  mobile('receipt replaces the empty state while the first transcript is delayed', async f => {
+    const { page } = f
+    await page.getByText('Remote access', { exact: true }).tap()
+    await page.getByText('No messages yet.').waitFor()
+    await page.getByLabel('Message codex').fill('My first message')
+    await button(page, 'Send').tap()
+    const thread = page.locator('.thread')
+    await thread.getByLabel('Sent to pane').waitFor()
+    assert.equal(await thread.getByText('No messages yet.').count(), 0)
+    await f.push({ id: 'content', target: 'w/p', generation: 'g1', page: {
+      found: true, messages: [{ role: 'user', text: 'My first message', key: 'first' }],
+    } })
+    await thread.getByLabel('In conversation').waitFor()
+    assert.equal(await thread.locator('.user').count(), 1)
+  }, { content: (_, data) => ({ ...data, page: { found: false, absent: true, messages: [] } }) })
+
   mobile('receipt binds queued text to the original generation through Send now and a delayed history page', async f => {
     const { page } = f
     await page.setViewportSize({ width: 360, height: 666 })

@@ -300,6 +300,7 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
   render() {
     const { history: { sections, pending, absent, delayed, error }, agent, children } = this.props
     const first = sections[0]
+    const outgoing = this.props.receipts?.some(receipt => !receipt.matched)
     return (
       <>
         <div
@@ -331,8 +332,8 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
                 </button>
               )}
               {sections.some((s) => s.truncated) && <p>Some messages are unavailable.</p>}
-              {first?.found && !first.messages.length && !first.older && <p>No messages yet.</p>}
-              {!first && (absent ? <p>No messages yet.</p> : delayed ? <p role="alert">History unavailable. Check the conversation on your PC.</p>
+              {!outgoing && first?.found && !first.messages.length && !first.older && <p>No messages yet.</p>}
+              {!first && (!outgoing || delayed) && (absent ? <p>No messages yet.</p> : delayed ? <p role="alert">History unavailable. Check the conversation on your PC.</p>
                 : <p>Reading conversation…</p>)}
               <ToolDetails.Provider value={this.currentTools()}>
                 <Messages sections={this.props.history.rows} agent={agent} pending={sections.length > 1 && !!pending}
