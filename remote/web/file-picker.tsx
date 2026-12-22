@@ -64,7 +64,6 @@ async function clipboardImages() {
 export function useFilePicker(composer: Composer, enabled: boolean, expanded: boolean) {
   const { files = [], setFiles, draft, sending, notify, edit, search } = composer
   const editor = useRef<HTMLTextAreaElement>(null)
-  const input = useRef<HTMLInputElement>(null)
   const [menu, open] = useState(false)
   const dismissed = useRef<number>(undefined)
   const pending = useRef<number>(undefined)
@@ -137,11 +136,12 @@ export function useFilePicker(composer: Composer, enabled: boolean, expanded: bo
       open(true)
     }
   }
-  function choose(images: boolean) {
+  function pickFiles(images: boolean) {
     dismiss()
-    const field = input.current
+    const field = composer.fileInput.current
     if (!field) return
     field.accept = images ? 'image/*' : ATTACHMENT_EXTENSIONS.map(x => '.' + x).join(',')
+    composer.beginSelection()
     field.click()
   }
   useLayoutEffect(() => {
@@ -205,22 +205,12 @@ export function useFilePicker(composer: Composer, enabled: boolean, expanded: bo
           <button className="paperclip" disabled={!canAdd} aria-label="Attachments and references"
             aria-expanded={menu} onClick={() => open(!menu)}><Paperclip size={19} /></button>
         ))}
-        {/* Keep the native chooser attached while the same pane changes status.
-            Only local staging is allowed until the pane accepts files again. */}
-        <input ref={input} hidden type="file" multiple
-          onChange={e => {
-            if (e.target.files?.length) {
-              if (sending || reading) notify('Could not attach while busy. Choose the file again.')
-              else add(Array.from(e.target.files))
-            }
-            e.target.value = ''
-          }} />
       </>
     ),
     popup: menu ? (
       <div className="slash-options file-picker">
-        <button onClick={() => choose(false)}><FilePlus2 size={18} />Choose files</button>
-        <button onClick={() => choose(true)}><ImagePlus size={18} />Choose screenshot</button>
+        <button onClick={() => pickFiles(false)}><FilePlus2 size={18} />Choose files</button>
+        <button onClick={() => pickFiles(true)}><ImagePlus size={18} />Choose screenshot</button>
         <button onClick={fromClipboard}><ClipboardPaste size={18} />Paste screenshot</button>
         <button onClick={mention}><AtSign size={18} />Reference project file</button>
       </div>

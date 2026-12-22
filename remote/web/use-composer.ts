@@ -1,7 +1,7 @@
 import { useLayoutEffect, useReducer, useRef, type RefObject } from 'react'
 import { leftOnPc, notSent, paneRequest, type Pane, type Workspace, type Response } from '../../src/remote/protocol'
 import { parseSlash } from '../../src/remote/slash'
-import { allowsFiles, uploadFiles } from './composer-files'
+import { allowsFiles, fileProblem, uploadFiles } from './composer-files'
 import type { Client } from './client'
 import { acceptsMessages, canRelease, draftIdentity, drafts, initialDrafts, type Waiting } from './drafts'
 
@@ -26,6 +26,8 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
   const latest = useRef<Workspace[]>(undefined)
   const inFlight = useRef<symbol>(undefined)
   const uploading = useRef<(() => boolean) | undefined>(undefined)
+  const fileInput = useRef<HTMLInputElement>(null)
+  const selection = useRef<{ origin: string; selected: () => boolean }>(undefined)
   const sequence = useRef(0)
   const origin = workspace && pane && draftIdentity(workspace.id + '/' + pane.id, pane.generation)
 
@@ -132,7 +134,29 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
 
   return {
     messages, dispatch, sending, update,
+    finishSelection(field: HTMLInputElement) {
+      const owner = selection.current
+      selection.current = undefined
+      const picked = Array.from(field.files ?? [])
+      field.value = ''
+      if (!picked.length) return
+      // The editor can unmount on disconnect while the OS chooser is open.
+      // Stage locally only against the original pane and generation. Inventory
+      // will park the draft if that generation disappeared while offline.
+      if (!owner?.selected() || active.pending || (active.origin && active.origin !== owner.origin)) {
+        notify('The draft changed. Choose the files again.')
+        return
+      }
+      const files = [...active.files ?? [], ...picked]
+      const problem = fileProblem(files)
+      if (problem) notify(problem)
+      else dispatch({ type: 'files', origin: owner.origin, files })
+    },
     composer: {
+      fileInput,
+      beginSelection() {
+        selection.current = origin ? { origin, selected } : undefined
+      },
       files: active.files,
       setFiles(files: File[]) {
         if (origin && currentPane()) dispatch({ type: 'files', origin, files })
