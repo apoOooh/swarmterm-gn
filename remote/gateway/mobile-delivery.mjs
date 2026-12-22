@@ -27,6 +27,89 @@ function dialogOpen(status) {
 }
 
 export function registerDelivery(mobile) {
+  mobile('receipt uses the closest boundary when a repeated send reaches history first', async f => {
+    const field = await open(f)
+    const thread = f.page.locator('.thread')
+    const messages = [
+      { role: 'user', text: 'Run the tests.', key: '1' },
+      { role: 'assistant', text: 'All tests passed.', key: '2' },
+    ]
+    const update = () => f.push({ id: 'content', target: 'w/p', generation: 'g1', page: { found: true, messages } })
+    for (const response of ['Still working', 'Retry received']) {
+      await field.fill('Retry')
+      await button(f.page, 'Send').tap()
+      await thread.locator('.user').last().getByLabel('Sent to pane').waitFor()
+      if (response === 'Retry received') messages.push({ role: 'user', text: 'Retry', key: '4' })
+      messages.push({ role: 'assistant', text: response, key: response })
+      await update()
+      await thread.getByText(response).waitFor()
+    }
+    const repeats = thread.locator('.user').filter({ hasText: 'Retry' })
+    assert.equal(await repeats.count(), 2)
+    assert.equal(await repeats.first().getByLabel('Sent to pane').count(), 1)
+    assert.equal(await repeats.last().getByLabel('In conversation').count(), 1)
+  })
+
+  mobile('receipt leaves a long Claude answer visible before a second send', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 844, height: 390 })
+    await page.getByText('Remote access', { exact: true }).tap()
+    await page.getByText('All tests passed.').waitFor()
+    await page.getByLabel('Message claude-code').fill('Status overview')
+    await button(page, 'Send').tap()
+    const thread = page.locator('.thread')
+    await thread.getByLabel('Sent to pane').waitFor()
+    const messages = [
+      { role: 'user', text: 'Run the tests.', key: '1' },
+      { role: 'assistant', text: 'All tests passed.', key: '2' },
+      { role: 'assistant', text: 'Overview follows', key: '4' },
+      { role: 'assistant', text: 'Detailed status. '.repeat(165) + 'End of overview.', key: '5' },
+    ]
+    await f.push({ id: 'content', target: 'w/p', generation: 'g1', page: { found: true, messages } })
+    const answer = thread.locator('[data-message="5"]')
+    await answer.waitFor()
+    const state = await thread.evaluate(el => {
+      const row = el.querySelector('[data-message="5"]')
+      const prompt = el.querySelector('[data-message^="outgoing-"]')
+      return { answerBottom: row.getBoundingClientRect().bottom - el.getBoundingClientRect().top,
+        visibleHeight: el.clientHeight, promptBeforeAnswer: !!(prompt.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING) }
+    })
+    assert.ok(state.promptBeforeAnswer && state.answerBottom > 0 && state.answerBottom <= state.visibleHeight + 1,
+      JSON.stringify(state))
+    assert.equal(writes(f).length, 1)
+  }, { snapshot: (() => {
+    const snapshot = inventory()
+    snapshot.workspaces[0].panes[1].agent = 'claude-code'
+    return snapshot
+  })() })
+
+  mobile('receipt keeps a missing queued prompt ahead of the next confirmed send', async f => {
+    const field = await open(f)
+    const thread = f.page.locator('.thread')
+    const first = 'Status overview'
+    const second = 'Give me a status overview'
+    for (const text of [first, second]) {
+      await field.fill(text)
+      await button(f.page, 'Send').tap()
+      await thread.locator('.user').filter({ hasText: text }).getByLabel('Sent to pane').waitFor()
+    }
+    const messages = [
+      { role: 'user', text: 'Run the tests.', key: '1' },
+      { role: 'assistant', text: 'All tests passed.', key: '2' },
+      { role: 'user', text: second, key: '5' },
+    ]
+    const update = () => f.push({ id: 'content', target: 'w/p', generation: 'g1', page: { found: true, messages } })
+    await update()
+    await thread.getByLabel('In conversation').waitFor()
+    const order = () => thread.locator('.user > div').allTextContents()
+    assert.deepEqual(await order(), ['Run the tests.', first, second])
+    messages.splice(2, 0, { role: 'user', text: first, key: '3' },
+      { role: 'assistant', text: 'Overview follows', key: '4' })
+    await update()
+    await thread.getByLabel('In conversation').nth(1).waitFor({ timeout: 3000 })
+    assert.deepEqual(await order(), ['Run the tests.', first, second])
+  })
+
   mobile('receipt replaces the empty state while the first transcript is delayed', async f => {
     const { page } = f
     await page.getByText('Remote access', { exact: true }).tap()

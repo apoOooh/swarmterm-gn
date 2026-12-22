@@ -403,3 +403,59 @@ fn remote_activity_excludes_hidden_records_and_unsafe_names_from_metadata_and_fa
         assert!(follow[0]["activity"].get("name").is_none());
     }
 }
+
+#[test]
+fn queued_human_prompt_keeps_transcript_order_without_queue_metadata() {
+    let queued = json!({"type":"attachment","timestamp":"2026-12-22T22:44:22.397Z",
+        "attachment":{"type":"queued_command", "prompt":"Status overview",
+            "source_uuid":"private", "commandMode":"prompt", "origin":{"kind":"human"}, "humanTurn":true}});
+    let mut timeline = Vec::new();
+    for record in [
+        json!({"type":"queue-operation","operation":"enqueue","content":"Status overview"}),
+        json!({"type":"queue-operation","operation":"remove","content":"Status overview"}),
+        queued.clone(),
+        json!({"type":"assistant","message":{"content":"Overview follows"}}),
+        json!({"type":"user","message":{"content":"Give me a status overview"}}),
+    ] {
+        timeline.extend(messages(&record, false, usize::MAX).map(|(_, row)| row.content.text));
+    }
+    assert_eq!(
+        timeline,
+        [
+            "Status overview",
+            "Overview follows",
+            "Give me a status overview"
+        ]
+    );
+    assert_eq!(rows(&queued, false)[0]["content"]["role"], "user");
+    assert_eq!(
+        messages(&queued, false, 1)
+            .next()
+            .unwrap()
+            .1
+            .content
+            .at
+            .as_deref(),
+        Some("2026-12-22T22:44:22.397Z")
+    );
+    assert!(messages(&queued, false, 0).next().is_none());
+    assert!(rows(&queued, true).is_empty());
+    let mut hidden = queued.clone();
+    hidden["role"] = json!("developer");
+    assert!(thread::messages(&hidden, false, 1).next().is_none());
+    hidden = queued.clone();
+    hidden["attachment"]["isMeta"] = Value::Null;
+    assert!(thread::messages(&hidden, false, 1).next().is_none());
+    for (field, value) in [
+        ("type", json!("other")),
+        ("humanTurn", json!(false)),
+        ("isMeta", json!(true)),
+        ("origin", json!({"kind":"agent"})),
+        ("commandMode", json!("system")),
+        ("prompt", json!([{"type":"text","text":"private"}])),
+    ] {
+        let mut hidden = queued.clone();
+        hidden["attachment"][field] = value;
+        assert!(rows(&hidden, false).is_empty());
+    }
+}

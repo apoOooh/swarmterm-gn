@@ -34,8 +34,19 @@ function join(left: Section, right: Section): Section | undefined {
   // Normally the left edge (and any pending read there) stays put. A gap
   // read can span an entire short window and reach even further back.
   const start = right.messages.findIndex((m) => m.key === left.messages[0].key)
-  const prefix = start > 0 ? right.messages.slice(0, start) : []
-  const messages = unique([...prefix, ...left.messages, ...right.messages])
+  // A later scan can fill a hole between shared rows. Insert each new
+  // group before its next shared key instead of appending it after the tail.
+  const positions = new Map(left.messages.map((m, i) => [m.key, i]))
+  const messages: Message[] = []
+  let from = 0, pending = 0
+  for (const [i, row] of right.messages.entries()) {
+    const at = positions.get(row.key)
+    if (at === undefined || at < from) continue
+    messages.push(...left.messages.slice(from, at), ...right.messages.slice(pending, i + 1))
+    from = at + 1
+    pending = i + 1
+  }
+  messages.push(...left.messages.slice(from), ...right.messages.slice(pending))
   return { ...(start > 0 ? right : left), messages, truncated: left.truncated || right.truncated }
 }
 

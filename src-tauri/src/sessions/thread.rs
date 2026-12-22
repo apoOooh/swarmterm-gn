@@ -124,15 +124,39 @@ fn hidden_claude_entry(v: &Value) -> bool {
         || v.get("isMeta").and_then(Value::as_bool) == Some(true)
 }
 
+pub(crate) fn queued_human_prompt(v: &Value) -> Option<&Value> {
+    let item = v.get("attachment")?;
+    if v.get("type")? != "attachment"
+        || item.get("type")? != "queued_command"
+        || item.get("commandMode")? != "prompt"
+        || item.get("humanTurn")? != true
+        || item.get("origin")?.get("kind")? != "human"
+        || [v, item].iter().any(|entry| {
+            entry.get("role").is_some_and(|role| role != "user")
+                || ["isMeta", "isSidechain"]
+                    .iter()
+                    .any(|key| entry.get(key).is_some_and(|flag| flag != false))
+        })
+    {
+        return None;
+    }
+    let prompt = item.get("prompt")?;
+    prompt.is_string().then_some(prompt)
+}
+
 fn claude_content(v: &Value) -> Option<(Role, &Value)> {
-    let role = match v.get("type")?.as_str()? {
-        "user" => Role::User,
-        "assistant" => Role::Assistant,
-        _ => return None,
-    };
     if hidden_claude_entry(v) {
         return None;
     }
+    let role = match v.get("type")?.as_str()? {
+        "user" => Role::User,
+        "assistant" => Role::Assistant,
+        // Claude can deliver a human follow-up mid-turn as an attachment.
+        // Queue operations are transient and may be cancelled. Only this
+        // delivered record belongs in history, once, at its file position.
+        "attachment" => return Some((Role::User, queued_human_prompt(v)?)),
+        _ => return None,
+    };
     Some((role, v.get("message")?.get("content")?))
 }
 

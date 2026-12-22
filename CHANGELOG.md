@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [1.35.7] - 2026-12-23
+
+### Fixed
+
+- Remote now shows Claude Code follow-ups delivered during a running turn. Previously, a queued prompt could stay at one check and appear below its own answer.
+- When history arrives in stages, Remote keeps outgoing messages in send order and inserts late transcript rows where they belong. Repeated messages use their own send boundaries when matching delivery checks.
+
 ## [1.35.6] - 2026-12-22
 
 This release includes the local builds from 1.35.1 through 1.35.6.

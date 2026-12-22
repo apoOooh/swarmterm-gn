@@ -13,12 +13,13 @@ type Receipt = {
   status: Status
   matched?: string
   started: number
+  after?: string
 }
 type Action =
   | { type: 'start'; item: Receipt }
   | { type: 'reply'; id: symbol; status?: Status }
   | { type: 'stop' }
-  | { type: 'page'; origin: string; messages: Message[]; tail?: string }
+  | { type: 'page'; origin: string; messages: Message[] }
 
 const normalize = (s: string) => s.replace(/\r\n?/g, '\n').trim()
 
@@ -41,14 +42,24 @@ function reduce(rows: Receipt[], action: Action): Receipt[] {
     })
     case 'page': {
       if (!rows.some(r => r.origin === action.origin && !r.matched)) return rows
-      const start = action.messages.findIndex(m => m.key === action.tail)
+      const positions = new Map(action.messages.map((m, i) => [m.key, i]))
       let next = rows
-      for (const message of action.messages.slice(start + 1)) {
+      for (const [index, message] of action.messages.entries()) {
         if (message.role !== 'user' || next.some(r => r.origin === action.origin && r.matched === message.key)) continue
         const at = Date.parse(message.at ?? '')
-        const hit = next.find(r => r.origin === action.origin && !r.matched &&
-          (start >= 0 || action.tail === '' || (Number.isFinite(at) && at >= r.started - 2000)) &&
-          matches(r, normalize(message.text)))
+        // Where identical sends straddle different transcript boundaries,
+        // prefer the closest preceding one. Keep FIFO for equal boundaries.
+        const text = normalize(message.text)
+        let hit: Receipt | undefined
+        let closest = -2
+        for (const r of next) {
+          if (r.origin !== action.origin || r.matched) continue
+          const anchor = r.after === '' ? -1 : positions.get(r.after ?? '')
+          if (anchor === undefined ? !Number.isFinite(at) || at < r.started - 2000 : index <= anchor) continue
+          if ((anchor ?? -1) <= closest || !matches(r, text)) continue
+          closest = anchor ?? -1
+          hit = r
+        }
         if (hit) next = next.map(r => r === hit ? { ...r, matched: message.key, status: 'In conversation' } : r)
       }
       return next
@@ -61,10 +72,17 @@ export function useReceipts(origin?: string) {
   const tails = useRef(new Map<string, string>())
   const receipts = useMemo(() => rows.filter(r => r.origin === origin), [origin, rows])
   return {
-    receipts, record,
+    receipts,
+    // Preserve the boundary at send time. An intervening watch can contain
+    // a later turn before this prompt has appeared in the transcript.
+    record(action: Exclude<Action, { type: 'page' }>) {
+      record(action.type === 'start'
+        ? { ...action, item: { ...action.item, after: tails.current.get(action.item.origin) } }
+        : action)
+    },
     observe(origin: string, messages: Message[]) {
       const known = tails.current
-      record({ type: 'page', origin, messages, tail: known.get(origin) })
+      record({ type: 'page', origin, messages })
       // An empty watch can be a transient scan of filtered records.
       // Retain the previous boundary so an old repeat cannot count again.
       const tail = messages.at(-1)?.key ?? known.get(origin) ?? ''
