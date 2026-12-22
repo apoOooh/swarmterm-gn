@@ -921,8 +921,10 @@ appears when the PC cannot find a suitable name.
 - The history button beside an open workspace opens **Recent sessions**.
   Select an inactive conversation for a read-only preview. Choose **Resume
   on PC** and confirm to start a new workspace. The scan lists up to 40
-  results across four profiles in the workspace folder. Large, unverifiable
-  or already running sessions may be absent. Use **Refresh** after two
+  results across four profiles in the workspace folder. A note says when
+  sessions could not be listed, for example because one is too large or in
+  use, or when only the newest are shown. Sessions that are already open
+  are not listed. Use **Refresh** after two
   minutes or a workspace change to resume. You can keep reading older
   pages of an open preview while the PC can still verify it. Check open
   panes before retrying a resume.
@@ -974,9 +976,14 @@ block to copy it to your phone's clipboard. Code can include syntax colours.
 Large or complex replies can appear as plain text. Markdown images show a
 label without contacting the image host. Opening a web link visits that site.
 
-Tap **Media** to browse the gallery. Visible gallery tiles and matching
-local links in chat can download entire files automatically to create
-thumbnails on your phone. This can use mobile data. Tap a thumbnail or
+A new session shows **No messages yet** until its first message is recorded.
+**History unavailable** means that the PC could not read a conversation.
+
+Tap **Media** to browse the gallery. For visible images and matching local
+links in chat, the PC sends a small preview of at most 64 KiB. The original
+downloads only when you tap it. Videos show a film icon until you open them.
+An older PC sends whole images instead, so only those up to 512 KiB load on
+their own. If one preview fails, tap its retry button. Tap a thumbnail or
 matching link to open the viewer. The phone lists up to 12 recent items detected
 from this live agent pane and registered in the PC's Media gallery. Names
 longer than 96 characters, files added only by Ctrl+click, clipboard items,
@@ -1057,11 +1064,14 @@ with or without message text. Files are unavailable for slash commands
 and while the pane needs input. Sending uploads copies, including
 any embedded metadata, and adds quoted temporary PC paths to the prompt.
 The agent may read these files or send their contents to its provider.
-The PC attempts cleanup after one hour or when Swarmterm exits. Keep the
-originals on your phone.
+The PC attempts cleanup after one hour or when Swarmterm exits. It keeps
+at most 32 files. When that is reached, a new file replaces the oldest one
+that is at least 15 minutes old. If all are newer, nothing is sent and the
+phone says so. Keep the originals on your phone.
 
 The tab keeps unsent attachments with the draft. While disconnected,
 you can copy the draft text and tap **Save [filename]** for each file.
+The draft also stays when a new session records its first message.
 If the pane restarts, expand the previous message under **Previous draft**
 or **Delivery unconfirmed** and tap **Save [filename]**. Save any files
 you need before reloading, leaving the PC view or discarding the message.

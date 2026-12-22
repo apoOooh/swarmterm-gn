@@ -471,6 +471,14 @@ The installed CLI determines what an accepted command does.
 Close and restore require current snapshots. The PC checks task identity
 and last-pane status before closing a pane and repeats relevant checks
 after deferred desktop approval. Refresh older clients after upgrading.
+A pane keeps its generation when the desktop first learns its process or
+session ID. Any change of a known value, including its removal, issues a new
+one, also between two inventory reads. The account, folder and agent have no
+such exception.
+Recent sessions must start in the workspace folder. Later records may name a
+subfolder of it, never a path with parent segments or another folder. The
+phone learns how many sessions of the folder were left out, not which.
+Failure reasons sent to the phone are fixed texts without paths or causes.
 A recent preview can continue only with its last issued older cursor.
 Every continuation rechecks the transcript and scope. Reading further
 does not extend resume authority.
@@ -512,7 +520,8 @@ The PC binds staged uploads to the peer, pane generation, task or idle
 interval and desktop input revision. It consumes complete handles once
 and discards staged data on disconnect. Delivery rechecks the pane and
 input before writing. A failed operation can leave temporary copies.
-The PC generates paths outside the pane project and excludes these copies
+The PC holds at most 32 copies and replaces the oldest once it is 15 minutes
+old. The PC generates paths outside the pane project and excludes these copies
 from Remote media. Extension and size checks cannot establish file safety.
 Treat attachments and their contents as untrusted input to the agent.
 
@@ -521,8 +530,11 @@ the live terminal, pane generation and access before and after each chunk
 read. The native reader checks the local gallery grant, file signature, size
 and version. Only registered agent detections with a version stamp qualify.
 Ctrl+click alone, clipboard files and private temporary files including
-annotations do not grant remote access. Visible gallery and chat previews
-can trigger the same guarded reads automatically. The viewer
+annotations do not grant remote access. Visible gallery and chat images
+request a small preview automatically. The same guarded reader hands the
+image to the main WebView only, which refuses to decode more than 40 megapixels
+and sends the phone a re-encoded WebP of at most 64 KiB. Images of up to
+512 KiB from an older PC, and every file that is opened, use chunk reads. The viewer
 uses local blob URLs and releases them on dismissal. A paired browser can
 request eligible files without further PC approval. Revocation stops further
 access but cannot recall data already received.

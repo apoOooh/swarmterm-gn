@@ -9,6 +9,11 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   the recorded input and result of every tool call, formatted by kind. A page
   carries only a short summary. The PC sends the content of one call when its
   row is opened.
+- **Remote sends small previews and names what is missing.** The PC renders
+  image previews for the phone. Originals load on tap and videos never load on
+  their own. Recent sessions, attachments and previews state a fixed reason
+  instead of an empty list or a general error. A new pane keeps its draft
+  when its first session ID arrives.
 - **Upgrade remote-only PCs with the remote upgrade procedure.** When the user
   reaches a PC only through Swarmterm remote, install through
   `scripts/remote-upgrade/Upgrade-Swarmterm.ps1` ([docs/remote-upgrade.md](remote-upgrade.md)),

@@ -78,12 +78,19 @@ choices, creation IDs or media lists. Check Workspaces before retrying.
 Pane updates can include up to 12 agent-detected gallery items per live pane,
 newest first. Each must be registered with a file version stamp. References
 carry a basename of up to 96 characters, type, display time and size.
-Visible tiles, unique local chat matches and viewer selections can request
-sequential encrypted transfers of up to 192 KiB
-of file data each. Continuations must match the file version. The total
-limit per image is 16 MiB and per video is 64 MiB. The browser assembles
-the file before playback or thumbnail generation. It can reuse a recent
-original. The viewer supports previous and next buttons, swipes and arrow
+Visible image tiles and unique local chat matches request `media.thumb`, a
+WebP of up to 420 pixels per side and 64 KiB that the PC renders and keeps
+in memory per file version. Videos never load on their own. An older PC omits
+`small` on its references. The browser then downloads images of up to
+512 KiB and scales them itself.
+
+Viewer selections request sequential encrypted transfers of up to 192 KiB
+of file data each. With `small` the browser starts at 64 KiB and grows only
+after a reply within a second, so messages are not held up on a slow link.
+A request without a reply for 15 seconds fails that item only. Continuations
+must match the file version. The total limit per image is 16 MiB and per
+video is 64 MiB. The browser assembles the file before playback. It can
+reuse a recent original of an older PC. The viewer supports previous and next buttons, swipes and arrow
 keys. Zooming an image reserves gestures for panning.
 
 ## Source map
@@ -170,12 +177,13 @@ an uncertain send.
 | --- | --- |
 | `workspace.list`, `pane.list`, unscoped `session.list` | Return open and saved inventory. `workspace.get` narrows it to a workspace. `pane.get`, `session.get` and `agent.status` select one pane. |
 | `watch` | Replace the subscription. Supply workspace, pane, generation and `text` of `chat` or `live` for content. `workspace.changed`, `thread.updated` and `pane.output.changed` carry replacement snapshots. |
-| `thread.get`, `pane.read` | Page through a transcript using `before`, or read up to 60,000 characters of live screen text. |
+| `thread.get`, `pane.read` | Page through a transcript using `before`, or read up to 60,000 characters of live screen text. A page with `found: false` and `absent` belongs to a live conversation without a transcript yet. Without `absent` it is unavailable. |
 | `account.refresh` | Request a rate-limited read of local Codex usage. The watch carries updated percentages, sample times and resets on launch choices. |
 | `account.switch`, `account.cancel` | Include the live pane target, action, agent, opaque account handle and current `accountRevision`. Switches use the PC scheduler and may wait for a safe restart. |
 | `file.search` | Search by `text` on a live pane and receive relative `path` and `directory` pairs. |
 | `attachment.upload` | Send `name`, `size`, `offset` and base64 `data`. Echo the returned `handle` after the first chunk. Supply completed handles in `prompt.send.attachments`. |
-| `media.read` | Read one chunk using `workspaceId`, `paneId`, `generation`, `mediaId` and byte `offset`. Start at zero without a `version`. Include the returned `version` on each continuation. |
+| `media.read` | Read one chunk using `workspaceId`, `paneId`, `generation`, `mediaId` and byte `offset`. Start at zero without a `version`. Include the returned `version` on each continuation. If the reference has `small`, an optional `length` of 65,536 or 196,608 sets the chunk size and `offset` can be any multiple of 65,536. |
+| `media.thumb` | Receive a small WebP preview of an image as `thumb` with `mime` and base64 `data`. Same target as `media.read`, without `offset`, `version` or `length`. |
 | `workspace.create`, `workspace.rename`, `workspace.close`, `workspace.restore` | Create in an open workspace's folder, rename, close or restore a saved layout. Remote creation stops at 32 open workspaces. |
 | `pane.create`, `session.create`, `pane.close` | Both create operations split a live workspace, up to 32 panes. Closing uses desktop guards. |
 | `slash.send` | Send a supported single-line CLI command with the live pane target, agent and advertised `slash` value. Include `confirmed` for sensitive commands. |
@@ -186,7 +194,8 @@ an uncertain send.
 
 Typing `@` sends a query of up to 128 characters to the paired PC. The
 desktop searches relative paths below the live pane's configured folder.
-It reads local `.gitignore` rules within a 128 KiB budget and skips linked,
+It reads local `.gitignore` rules within a 128 KiB budget, ignores lines
+it cannot parse and skips linked,
 dot-prefixed, sensitive-looking and common generated entries. The scan
 stops at 40 matches, 12,000 entries or about two seconds. It descends
 up to 12 directory levels. Choosing a suggestion inserts an editable
@@ -201,13 +210,14 @@ slash command. Changing input or losing the connection during upload
 can require a fresh send. There is no automatic retry.
 
 The desktop stages sequential 64 KiB chunks in memory with up to eight
-pending uploads. The last chunk may be shorter. Handles expire five
+pending uploads. A further upload replaces the oldest. The last chunk may be shorter. Handles expire five
 minutes after the first chunk or on peer reset. They are scoped to the
 workspace, pane, generation, task or idle interval and local input revision.
 The PC consumes handles before saving and appends quoted paths to the
 prompt. Each copy uses a separate random folder under `%TEMP%` and a
 generated basename. Storage is refused when the temporary folder lies
-inside the pane project or 32 files are already held. Cleanup is attempted
+inside the pane project. At 32 files a new one replaces the oldest that is
+at least 15 minutes old, and is refused if there is none. Cleanup is attempted
 after one hour or on desktop exit. The CLI or its provider may retain data.
 
 ### Input and confirmation
@@ -243,11 +253,13 @@ capabilities. Pairing and SSO are unchanged.
 
 Only an explicit list request with an open workspace ID starts a scan. The PC
 checks its folder and up to four Claude Code or Codex profiles represented by
-its panes. Each profile walk is limited to 8,192 entries, 64 candidates, 64 MiB
-of transcript reads and 20 results. Files over 32 MiB, lines over 1 MiB,
-ambiguous identities and mismatched metadata are excluded. The scan can return
-an empty list for an inaccessible store. Recent previews use this verified
-reader for every page.
+its panes. Each profile walk is limited to 32,768 entries, 512 candidates, 64
+sessions of the folder, 64 MiB of transcript reads and 20 results. Files over
+32 MiB, lines over 8 MiB, ambiguous identities and mismatched metadata are
+excluded. A session must start in the workspace folder and may continue in
+its subfolders. The reply carries a `note` if sessions of the folder were left
+out, older files were not checked or a store could not be read. Recent previews
+use this verified reader for every page.
 
 The desktop returns up to 40 results, excluding open and potentially detached
 sessions. Scans are spaced at least three seconds apart. A list expires after
