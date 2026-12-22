@@ -1,7 +1,7 @@
 //! Explicit, file-only desktop catalog. Never take a path or session ID from
 //! the phone. The renderer resolves its connection-local handles before IPC.
 use crate::{
-    remote::pages::{Page, Pager, Request, MAX_TIMESTAMP},
+    remote::pages::{Page, Pager, Request, ToolDetail, MAX_TIMESTAMP},
     remote_titles::{codex_index, first_prompt, observe_claude_title, ClaudeTitles},
     sessions::{self, thread},
 };
@@ -23,6 +23,7 @@ const UNAVAILABLE: &str = "Recent sessions unavailable";
 pub enum Response {
     List(Vec<Recent>),
     Preview(Page),
+    Tool(ToolDetail),
 }
 
 #[derive(Serialize)]
@@ -40,6 +41,7 @@ pub async fn query(
     account: Option<String>,
     session: Option<String>,
     before: Option<String>,
+    detail: Option<String>,
 ) -> Result<Response, String> {
     window
         .state::<crate::pty::AppState>()
@@ -59,6 +61,7 @@ pub async fn query(
             Request {
                 account: account.as_deref(),
                 before: before.as_deref(),
+                detail: detail.as_deref(),
             },
         )
     })
@@ -198,8 +201,7 @@ fn scan(
     wanted: Option<&str>,
     request: Request<'_>,
 ) -> Option<Response> {
-    if wanted.is_some_and(|id| !sessions::is_uuid(id))
-        || (wanted.is_none() && request.before.is_some())
+    if wanted.is_some_and(|id| !sessions::is_uuid(id)) || (wanted.is_none() && request.continues())
     {
         return None;
     }
@@ -234,7 +236,7 @@ fn scan(
     let mut budget = 2 * FILE_LIMIT;
     let mut rows = Vec::new();
     for (updated_at_ms, session_id, path) in candidates.into_iter().take(64) {
-        if let Some((title, thread)) = verify(
+        if let Some((title, view)) = verify(
             &path,
             &session_id,
             folder,
@@ -243,7 +245,7 @@ fn scan(
             wanted.map(|_| request),
         ) {
             if wanted.is_some() {
-                return Some(Response::Preview(thread));
+                return Some(view);
             }
             let title = names
                 .as_mut()
@@ -263,10 +265,10 @@ fn scan(
 }
 
 fn unavailable(wanted: Option<&str>, request: Request<'_>, rows: Vec<Recent>) -> Option<Response> {
-    match (wanted, request.before) {
+    match (wanted, request.continues()) {
         (None, _) => Some(Response::List(rows)),
-        (Some(_), None) => Some(Response::Preview(Page::default())),
-        (Some(_), Some(_)) => None,
+        (Some(_), false) => Some(Response::Preview(Page::default())),
+        (Some(_), true) => None,
     }
 }
 
@@ -312,7 +314,7 @@ fn verify(
     codex: bool,
     budget: &mut u64,
     request: Option<Request<'_>>,
-) -> Option<(String, Page)> {
+) -> Option<(String, Response)> {
     let _parents = guard(path.parent()?)?;
     let file = open_plain(path, false)?;
     let meta = file.metadata().ok()?;
@@ -321,11 +323,10 @@ fn verify(
         return None;
     }
     *budget = budget.checked_sub(len)?;
+    let pager = |request| Pager::new(&file, &meta, path, codex, id, Some(folder), request);
     let mut preview = match request {
-        Some(request) => {
-            Some(Pager::new(&file, &meta, path, codex, id, Some(folder), request)?.preview())
-        }
-        None => None,
+        Some(request) if request.detail.is_none() => Some(pager(request)?.preview()),
+        _ => None,
     };
     let mut reader = BufReader::new((&file).take(len));
     let mut line = String::new();
@@ -341,9 +342,11 @@ fn verify(
             .read_line(&mut line)
             .ok()?;
         if size == 0 {
-            let result = match preview {
-                Some(preview) => preview.finish()?,
-                None => Page::default(),
+            // A tool row is read only after the whole file passed the checks.
+            let result = match (preview, request.and_then(|r| r.detail)) {
+                (Some(preview), _) => Response::Preview(preview.finish()?),
+                (None, Some(handle)) => Response::Tool(pager(request?)?.detail(handle)?),
+                (None, None) => Response::Preview(Page::default()),
             };
             let after = file.metadata().ok()?;
             if offset != len
@@ -779,6 +782,9 @@ mod tests {
         .unwrap();
         assert_eq!(budget, 0);
         assert_eq!(title, "Hello");
+        let Response::Preview(preview) = preview else {
+            panic!("expected a page")
+        };
         assert!(preview.found && !preview.truncated);
         assert_eq!(preview.messages.len(), 60);
         assert!(preview.messages.iter().all(|m| m.content.text == "reply"));
@@ -810,6 +816,48 @@ mod tests {
         }
         assert_eq!(keys.len(), 1501);
         assert_eq!(page.messages[0].content.text, "Hello");
+    }
+
+    #[test]
+    fn remote_tool_details_in_the_catalog_reverify_the_whole_transcript() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let folder = root.to_str().unwrap();
+        let dir = root.join("2026/12/18");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("rollout-first-{ID}.jsonl"));
+        let item = |payload| json!({"type":"response_item","payload":payload});
+        let valid = [
+            json!({"type":"session_meta","payload":{"id":ID,"cwd":folder,"source":"cli"}}),
+            item(json!({"type":"message","role":"user","content":[{"type":"input_text","text":"Hello"}]})),
+            item(json!({"type":"function_call","name":"shell","call_id":"call_1","arguments":"{\"command\":\"ls\"}"})),
+            item(json!({"type":"function_call_output","call_id":"call_1","output":"done"})),
+        ]
+        .map(|v| v.to_string())
+        .join("\n");
+        fs::write(&path, &valid).unwrap();
+        let Some(Response::Preview(page)) = scan(root, folder, true, Some(ID), Request::default())
+        else {
+            panic!("preview rejected")
+        };
+        let page = serde_json::to_value(page).unwrap();
+        let handle = page["messages"][1]["activity"]["detail"].as_str().unwrap();
+        let request = Request {
+            detail: Some(handle),
+            ..Request::default()
+        };
+        let Some(Response::Tool(tool)) = scan(root, folder, true, Some(ID), request) else {
+            panic!("tool row rejected")
+        };
+        let tool = serde_json::to_value(tool).unwrap();
+        assert_eq!(tool["input"][0]["text"], "ls");
+        assert_eq!(tool["result"][0]["text"], "done");
+        assert!(scan(root, folder, true, None, request).is_none());
+        let foreign = json!({"type":"turn_context","payload":{"cwd":dir}});
+        fs::write(&path, format!("{valid}\n{foreign}")).unwrap();
+        assert!(scan(root, folder, true, Some(ID), request).is_none());
+        fs::remove_file(&path).unwrap();
+        assert!(scan(root, folder, true, Some(ID), request).is_none());
     }
 
     #[test]

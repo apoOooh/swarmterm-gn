@@ -489,6 +489,17 @@ uses the desktop process environment. If the transcript is missing, the
 phone cannot restart the agent on the other account or force a switch.
 Chat renders Markdown without executing embedded HTML or loading remote images.
 
+Tool rows include a short summary, such as a command or file name. Opening
+a row sends the recorded input and result of that one call to the phone.
+This can include file contents, command output and secrets that a tool read
+or printed. There is no redaction. The request carries only an opaque handle
+issued with the row. The native reader binds it to the transcript, session,
+account and exact record, and repeats the checks of a page read. Records
+hidden from the conversation stay hidden. The phone receives plain text of
+limited size. Terminal sequences are removed from printed output and made
+visible and inert in inputs. Images and recognized binary data become
+placeholders.
+
 Project search and attachment storage require a current Claude Code or
 Codex pane. The main WebView supplies a terminal and spawn identity. Rust
 checks the configured directory against that PTY. The search walks below
