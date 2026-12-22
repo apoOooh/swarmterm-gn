@@ -3,7 +3,7 @@ import {
   ArrowDownLeft, ArrowUpRight, ChevronDown, CircleCheck, CircleStop, Clock3,
   GitFork, Play, TriangleAlert, Wrench,
 } from 'lucide-react'
-import { anonymousResult, MAX_PREVIEW_NAMES, sameRun, type Item, type Subagent, type ToolRun } from './activity'
+import { anonymousResult, MAX_PREVIEW_NAMES, sameEvent, sameRun, type Item, type Subagent, type ToolRun } from './activity'
 import { ToolEntry } from './tool-entry'
 import './activity.css'
 
@@ -30,7 +30,7 @@ export const SubagentEvent = memo(function SubagentEvent({ id, event }: { id: st
       </div>
     </div>
   )
-})
+}, (previous, next) => previous.id === next.id && sameEvent(previous.event, next.event))
 
 export type ToggleTools = (el: HTMLDetailsElement, run: ToolRun) => void
 

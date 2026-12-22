@@ -8,6 +8,7 @@ import { later, sleep } from './clock'
 import { deliveryError } from './delivery-error'
 import { createLanes, RUN_LIMIT_MS, type Outcome, type Timing } from './lanes'
 import { opName, remoteLog } from './log'
+import { reason } from './reason'
 import { type Request, type Response } from './protocol'
 import { setupNumber } from './setup'
 
@@ -546,9 +547,9 @@ function connect() {
     })
     if ('value' in outcome) return outcome.value
     if ('refused' in outcome) return { id: q.id, error: refusals[outcome.refused] }
-    return { id: q.id, error: ['prompt.send', 'slash.send', 'menu.key'].includes(q.op)
+    return { id: q.id, error: reason(outcome.error) ?? (['prompt.send', 'slash.send', 'menu.key'].includes(q.op)
       ? deliveryError(outcome.error)
-      : 'Action unavailable. Refresh and check the pane on your PC.' }
+      : 'Action unavailable. Refresh and check the pane on your PC.') }
   }
   ws.onmessage = (e) => {
     if (version !== epoch || socket !== ws || ws.readyState !== 1) return

@@ -45,6 +45,7 @@ import { random, valid as validCursor } from './channel'
 import { createMediaIndex } from './media-index'
 import { workspaceGeneration } from './close'
 import { clearTitles, inventoryTitles } from './titles'
+import { refuse } from './reason'
 
 /** Revoke every selection issued only to the departing controller. */
 export function clearPeerCatalogs({ keepSavedChats = false } = {}) {
@@ -94,7 +95,12 @@ function savedInventory(entries: SavedWorkspace[]) {
 type Target = {
   accountStamp?: AccountStamp
   layout: string
-  identity: string
+  /** The conversation and process, each unknown until first reported. */
+  session?: string
+  spawn?: string
+  boundAgent?: string
+  /** Started to continue some earlier conversation, not a new one. */
+  continues?: boolean
   generation: string
   action?: { key: string; token: string }
   slash?: { since: number; revision?: number; token: string }
@@ -103,7 +109,26 @@ const targets = new Map<string, Target>()
 const answered = new Map<string, number>()
 type Project = { id: string; cwd: string }
 function layoutIdentity(workspace: Project, pane: LeafNode) {
-  return JSON.stringify([workspace.id, pane.id, pane.cwd ?? workspace.cwd, pane.agentId, pane.accountId, pane.sessionId ?? pane.resumeSessionId])
+  return JSON.stringify([workspace.id, pane.id, pane.cwd ?? workspace.cwd, pane.agentId, pane.accountId])
+}
+const sessionOf = (pane: LeafNode) => ({
+  session: pane.sessionId ?? pane.resumeSessionId, continues: pane.continueSession !== undefined,
+})
+
+// A new pane reports its process and then its session ID only after it was
+// shown. Learning a value for the first time does not replace the target, so
+// a draft for the pane stays with it. Any change of a known value does,
+// including to nothing. A pane told to continue an earlier conversation is
+// not new: its first ID replaces the target. Record each observation: the
+// next one is compared with it, even if no poll ran in between.
+function sameTarget(entry: Target, now: Pick<Target, 'layout' | 'session' | 'spawn' | 'boundAgent' | 'continues'>) {
+  if (entry.layout !== now.layout) return false
+  for (const key of ['session', 'spawn', 'boundAgent'] as const) {
+    if (entry[key] && entry[key] !== now[key]) return false
+  }
+  if (now.continues && entry.session !== now.session) return false
+  Object.assign(entry, now)
+  return true
 }
 
 // Invalidate even a switch away and back between two inventory polls.
@@ -115,7 +140,8 @@ useAppStore.subscribe((next, prev) => {
     for (const pane of collectLeaves(w.layout)) {
       removed.delete(pane.terminalId)
       const entry = targets.get(pane.terminalId)
-      if (entry && entry.layout === layoutIdentity(w, pane)) remaining.delete(pane.terminalId)
+      if (entry && sameTarget(entry, { ...entry, layout: layoutIdentity(w, pane), ...sessionOf(pane) }))
+        remaining.delete(pane.terminalId)
     }
   }
   for (const tid of remaining) targets.delete(tid)
@@ -134,11 +160,13 @@ function target(workspace: Project, pane: LeafNode) {
   const field = live && !answered.has(tid) ? getRemoteInput(tid) : undefined
   const input = live ? field?.input ?? 'wait' : undefined
   const question = field?.question
-  const layout = layoutIdentity(workspace, pane)
-  const identity = JSON.stringify([getTerminalSpawnId(tid), getTerminalAgentId(tid)])
+  const observed = {
+    layout: layoutIdentity(workspace, pane), ...sessionOf(pane),
+    spawn: getTerminalSpawnId(tid), boundAgent: getTerminalAgentId(tid) ?? undefined,
+  }
   let entry = targets.get(tid)
-  if (entry?.identity !== identity || entry.layout !== layout) {
-    entry = { layout, identity, generation: random() }
+  if (!entry || !sameTarget(entry, observed)) {
+    entry = { ...observed, generation: random() }
     targets.set(tid, entry)
   }
   // A task can end and another start during a single watch polling interval.
@@ -318,8 +346,8 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   if (cursor && op !== 'thread.get' && op !== 'pane.read') fail()
   if (q.attachments !== undefined && op !== 'prompt.send') fail()
   if (op !== 'attachment.upload' && [q.name, q.size, q.data, q.handle].some(v => v !== undefined)) fail()
-  if (op === 'media.read') {
-    return media.read(q, () => {
+  if (op === 'media.read' || op === 'media.thumb') {
+    return media[op === 'media.read' ? 'read' : 'thumb'](q, () => {
       if (!active()) fail()
       const w = app().workspaces.find(row => row.id === workspaceId)
       const pane = w && findLeaf(w.layout, paneId ?? '')
@@ -328,7 +356,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
       return pane.terminalId
     })
   }
-  if (q.mediaId !== undefined || (q.offset !== undefined && op !== 'attachment.upload') || q.version !== undefined) fail()
+  if (q.mediaId !== undefined || (q.offset !== undefined && op !== 'attachment.upload') || q.version !== undefined || q.length !== undefined) fail()
   if (op === 'workspace.create' || op === 'pane.create' || op === 'session.create') {
     return createSession(q, active)
   }
@@ -342,6 +370,11 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   if (q.recentId !== undefined || (op === 'session.list' && workspaceId !== undefined)) {
     if (cursor || !workspaceId || q.paneId !== undefined) fail()
     return q.recentId !== undefined ? executeRecent(q, active) : listRecent(id, workspaceId, active)
+  }
+  // A saved or resumed conversation had messages. Without its file they are
+  // unavailable, not missing.
+  function resumed(result: Response): Response {
+    return result.page?.absent ? { ...result, page: { ...result.page, absent: undefined } } : result
   }
   async function thread(
     agentId: string, sessionId: string, accountId: string | undefined, guard: () => void,
@@ -405,7 +438,9 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     if (!p?.sessionId || !supported(p.agentId)) fail()
     // The desktop may forget, replace or restore the snapshot during IPC.
     const guard = () => { if (!stillSaved()) fail() }
-    if (op === 'thread.get') return thread(p.agentId, p.sessionId, p.accountId, guard)
+    if (op === 'thread.get') {
+      return resumed(await thread(p.agentId, p.sessionId, p.accountId, guard))
+    }
     if (op === 'tool.get') return readToolDetail(q, { ...p, agentId: p.agentId, sessionId: p.sessionId }, guard)
     if (op !== 'session.resume' || !q.action || q.action !== item.panes[index].action ||
         app().workspaces.length >= MAX_WORKSPACES) fail()
@@ -473,7 +508,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   if (op === 'thread.get') {
     if (!sid || !supported(agent)) fail()
     const result = await thread(agent, sid, leaf.accountId, guard)
-    return { ...result, generation }
+    return { ...(sid === leaf.resumeSessionId ? resumed(result) : result), generation }
   }
   if (op === 'pane.read') return { id, generation, output: readScreenText(tid, true).slice(-60000) }
   if (!spawn) fail()
@@ -490,14 +525,16 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   ])
   const fileScope = scopeFor(issued)
   if (op === 'file.search' || op === 'attachment.upload') {
-    if (!item.panes[index]?.files || issued.action !== q.action) fail()
+    if (!item.panes[index]?.files) fail()
     if (op === 'attachment.upload') {
-      if (!['idle', 'working'].includes(status(tid))) fail()
+      if (issued.action !== q.action || !['idle', 'working'].includes(status(tid))) refuse('uploadChanged')
       return upload(q, fileScope)
     }
     if (typeof text !== 'string' || text.length > 128) fail()
     const matches = await searchProject(fileTarget, text)
-    if (scopeFor(guard()) !== fileScope || getTerminalStatus(tid).kind !== 'running') fail()
+    // Names in a folder do not depend on what the agent is doing meanwhile.
+    guard()
+    if (getTerminalStatus(tid).kind !== 'running') fail()
     return { id, matches }
   }
   if (changing) return switchAccount(q, leaf, leaf.cwd ?? w.cwd, item.panes[index].account ?? fail(), guard, active)

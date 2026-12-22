@@ -8,8 +8,9 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
 - **Remote sign-in lasts as long as it is used, at most 12 hours.** A
   browser session ends 60 minutes after its last use. A live connection to
   a PC and a tap that registers or revokes one count as use. A page left
-  open does not, even though it keeps asking for the PC list. It never outlives 12 hours from sign-in. The
-  ID token only proves the sign-in, its expiry is not a session length.
+  open does not, even though it keeps asking for the PC list. A session
+  never outlives 12 hours from sign-in. The ID token only proves the
+  sign-in, its expiry is not a session length.
   Trade-off: a removed group membership can keep access for up to 12 hours.
   Revoke the PC for urgent removal.
 - **A phone recovers its own place, another one must ask.** The same tab
@@ -17,6 +18,12 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   **In use elsewhere** and takes over only with **Use here**.
 - **A slow or failed remote request fails alone.** Only a dead socket or a
   failed channel check ends the connection.
+
+- **Remote sends small previews and names what is missing.** The PC renders
+  image previews for the phone. Originals load on tap and videos never load on
+  their own. Recent sessions, attachments and previews state a fixed reason
+  instead of an empty list or a general error. A new pane keeps its draft
+  when its first session ID arrives.
 
 - **Remote controls the CLI through slash commands and menus (SWA-125).**
   User: "I need a way to interact with the CLI like in the terminal to

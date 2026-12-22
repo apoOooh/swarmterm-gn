@@ -118,39 +118,57 @@ export async function listRecent(id: string, workspaceId: string, active: () => 
   catalog = scope
   checkRecent(scope, active)
   const rows: ProfileSession[] = []
+  const unverified: ProfileSession[] = []
+  let partial = source.profiles.size > MAX_PROFILES
+  let failed = false
   for (const profile of [...source.profiles.values()].slice(0, MAX_PROFILES)) {
     // A profile may have no history directory yet. Always check the scope
     // after its lookup, including on failure, before starting another one.
-    const sessions = await remoteRecentSessions(scope.cwd, profile.agentId, profile.accountId).catch(() => [])
+    const listing = await remoteRecentSessions(scope.cwd, profile.agentId, profile.accountId).catch(() => undefined)
     checkRecent(scope, active)
-    for (const session of sessions.slice(0, MAX_RESULTS)) rows.push({ ...session, profile })
+    if (!listing) {
+      failed = true
+      continue
+    }
+    for (const sessionId of listing.omitted) unverified.push({ sessionId, title: '', updatedAtMs: 0, profile })
+    partial ||= listing.partial
+    for (const session of listing.sessions) rows.push({ ...session, profile })
   }
   const conflicts = await detachedConflicts()
   checkRecent(scope, active)
-  const recent = registerRows(scope, rows, conflicts)
+  const { recent, more } = registerRows(scope, rows, conflicts)
+  // The phone can reach an open session through its pane.
+  const omitted = unverified.filter(({ sessionId, profile }) =>
+    !scope.scanning?.has(sessionId) && !conflicts(sessionId, profile.agentId, scope.cwd)).length
   delete scope.scanning
-  return { id, recent }
+  const note = [
+    failed && 'Some session folders could not be read. Open those sessions on your PC.',
+    omitted === 1 && '1 session could not be checked. Open it on your PC.',
+    omitted > 1 && omitted + ' sessions could not be checked. Open them on your PC.',
+    (partial || more) && 'This list is not complete. Open missing sessions on your PC.',
+  ].filter(Boolean).join(' ')
+  return note ? { id, recent, note } : { id, recent }
 }
 
 function registerRows(
   scope: RecentScope,
   rows: ProfileSession[],
   conflicts: DetachedConflict,
-): Recent[] {
+): { recent: Recent[]; more: boolean } {
   const recent: Recent[] = []
   const seen = new Set<string>()
   for (const { profile, sessionId, title, updatedAtMs } of rows.sort((a, b) => b.updatedAtMs - a.updatedAtMs)) {
     const key = JSON.stringify([profile.agentId, profile.accountId, sessionId])
     if (!sessionId || scope.scanning?.has(sessionId) || seen.has(key)) continue
     if (conflicts(sessionId, profile.agentId, scope.cwd)) continue
+    if (recent.length === MAX_RESULTS) return { recent, more: true }
     seen.add(key)
     const handle = random()
     scope.handles.set(handle, { ...profile, sessionId })
     const name = inferredTitle(title, { ...profile, sessionId, cwd: scope.cwd }) ?? profile.agentId
     recent.push({ id: handle, name, agent: profile.agentId, updatedAtMs })
-    if (recent.length === MAX_RESULTS) break
   }
-  return recent
+  return { recent, more: false }
 }
 
 // Tool rows belong to the open preview, for as long as it stays open. They
