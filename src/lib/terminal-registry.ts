@@ -1,3 +1,4 @@
+import { readBufferHistory } from './terminal-scrollback'
 import { Terminal, type ILink, type ILinkHandler, type ITheme } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
@@ -1912,6 +1913,10 @@ export function readScreenText(id: string, followLive = false): string {
   return out.join('\n').replace(/\s+$/, '')
 }
 
+export function readScrollback(id: string, offset: number) {
+  return readBufferHistory(entries.get(id)?.term, offset)
+}
+
 export function readTerminalText(id: string, lines = 40): string {
   const buffer = entries.get(id)?.term.buffer.active
   if (!buffer) return ''
@@ -2239,6 +2244,7 @@ export function getRemoteScreen(id: string) {
     held,
     /** When the agent reported an approval that is still open. */
     requestedAt: entry.requested || fresh ? entry.requestedAt ?? 0 : undefined,
+    pages: agent === 'claude-code' && rows.filter(row => row.trim()).slice(-5).some(row => /^\s*[↑↓] *[\d.,]+k? more lines?\b/i.test(row)),
     model: screenModel(agent, rows),
   }
 }

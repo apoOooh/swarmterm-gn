@@ -419,3 +419,10 @@ footer p {
   color: var(--muted);
   font-size: 14px;
 }
+
+.dialog-pages {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  padding: 4px;
+}

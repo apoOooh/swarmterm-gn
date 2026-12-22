@@ -8,6 +8,7 @@ import { MAX_MENU_TEXT, MENU_KEYS, NAVIGATION, type CliMenu, type MenuKey, type 
 
 // The only place that turns a name from the phone into terminal input.
 const bytes: Record<MenuKey, string> = {
+  pageUp: '\x1b[5~', pageDown: '\x1b[6~',
   up: '\x1b[A', down: '\x1b[B', right: '\x1b[C', left: '\x1b[D',
   enter: '\r', escape: '\x1b', tab: '\t', space: ' ', backspace: '\x7f',
 }
@@ -33,6 +34,11 @@ export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }
     if (info.composing) stopDelivery('composing')
     const menu = openMenu(tid, generation)
     if (!menu || !q.menu || q.menu !== menu.id) stopDelivery('menu')
+    if (q.key === 'pageUp' || q.key === 'pageDown') {
+      if (!menu.pages) stopDelivery('request')
+      if (q.view !== menu.view) stopDelivery('view')
+      return menu
+    }
     // No exact view for Esc: a screen that keeps changing must stay closable.
     if (menu.held) {
       if (q.key !== 'escape') {

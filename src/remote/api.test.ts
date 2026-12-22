@@ -187,11 +187,13 @@ vi.mock('@/lib/terminal-registry', () => ({
   getRemoteInput: (_: string, pasted?: string) => beforeDialog(liveInput(pasted), mock.requestedAt, Date.now()),
   getRemoteQuestions: () => mock.questions,
   readScreenText: mock.screen,
+  readScrollback: (_: string, offset: number) => offset ? undefined : { scrollback: 'older', olderOutput: 7 },
   getRemoteScreen: () => mock.view && !mock.menu && !mock.held ? {
     menu: heldScreen(mock.agent, mock.view) && remoteMenu(mock.agent, mock.view),
     model: mock.model, held: heldScreen(mock.agent, mock.view, mock.requested), requestedAt: requestedAt(),
   } : ({
     requestedAt: requestedAt(),
+    pages: mock.held?.view === 'clipped',
     menu: mock.menu, model: mock.model, held: mock.held ?? (mock.menu && { kind: 'dialog', view: mock.menu.view }),
   }),
   getTerminalDraftInfo: () => ({ bracketed: mock.bracketed, composing: mock.composing }),
@@ -921,6 +923,15 @@ test('live output is bounded and stale generations cannot read or close the next
   await expect(execute({ ...request, op: 'pane.close', lastPane: true }, connected)).rejects.toThrow()
   expect(mock.screen).toHaveBeenCalledTimes(1)
   expect(mock.closePane).not.toHaveBeenCalled()
+})
+
+test('scrollback requires a valid page and current terminal generation', async () => {
+  const read = { ...request, op: 'pane.read' as const, offset: 0 }
+  expect(await execute(read, connected)).toMatchObject({ scrollback: 'older', olderOutput: 7 })
+  for (const offset of [-1, 0.5, 15]) await expect(execute({ ...read, offset }, connected)).rejects.toThrow()
+  mock.generation = 'next'
+  await expect(execute(read, connected)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
 })
 
 const older = 'a'.repeat(64)
@@ -2918,6 +2929,21 @@ test('a menu key is judged against output that was still waiting to be drawn', a
   mock.drawn.mockImplementationOnce(async () => { mock.menu = { view: 'second', confirm: false } })
   await expect(execute(request, () => true)).rejects.toThrow('selection changed')
   expect(mock.write).not.toHaveBeenCalled()
+})
+
+test('scrollback page keys require a clipped dialog and the exact view', async () => {
+  mock.agent = 'claude-code'
+  mock.held = { kind: 'request', view: 'plain' }
+  await expect(execute(await menuRequest({ key: 'pageUp' }), connected)).rejects.toThrow()
+  mock.held = { kind: 'request', view: 'clipped' }
+  await expect(execute(await menuRequest({ key: 'pageDown', view: 'old' }), connected)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+  for (const key of ['pageUp', 'pageDown']) {
+    mock.held = { kind: 'request', view: 'clipped' }
+    mock.write.mockImplementationOnce(() => { mock.held = { kind: 'request', view: 'next' } })
+    await execute(await menuRequest({ key }), connected)
+  }
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[5~', '\x1b[6~'])
 })
 
 test('a request raised during a turn rejects text and unconfirmed choices', async () => {

@@ -104,12 +104,13 @@ export type Request = {
   length?: number
 }
 /** Every key a phone can press. The PC maps names to bytes. */
-export const MENU_KEYS = ['up', 'down', 'left', 'right', 'enter', 'escape', 'tab', 'space', 'backspace'] as const
+export const MENU_KEYS = ['up', 'down', 'left', 'right', 'enter', 'escape', 'tab', 'space', 'backspace', 'pageUp', 'pageDown'] as const
 export type MenuKey = (typeof MENU_KEYS)[number]
 export const MAX_MENU_TEXT = 200
 /** Keys that only move or close. All others need the exact current view. */
-export const NAVIGATION: readonly MenuKey[] = ['up', 'down', 'tab', 'escape']
+export const NAVIGATION: readonly MenuKey[] = ['up', 'down', 'tab', 'escape', 'pageUp', 'pageDown']
 export type CliMenu = {
+  pages?: true
   id: string
   view: string
   /** The highlighted entry needs a separate confirmation. */
@@ -259,6 +260,8 @@ export type Response = {
   chunk?: MediaChunk
   thumb?: { mime: string; data: string }
   output?: string
+  scrollback?: string
+  olderOutput?: number
   event?: string
   target?: string
   generation?: string
@@ -274,6 +277,7 @@ export function paneTarget(workspaceId: string | undefined, pane: Pane | undefin
 export type ThreadRead = { op: 'thread.get'; before?: string } | { op: 'tool.get'; detail: string }
 
 export type PaneCommand =
+  | { op: 'pane.read'; offset: number }
   | { op: 'account.switch' | 'account.cancel'; agent: string; account: string; accountRevision: string }
   | { op: 'agent.answer'; text: string }
   | { op: 'prompt.send'; text: string; attachments?: string[]; anyway?: string; confirmed?: true }

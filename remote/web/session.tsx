@@ -631,6 +631,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
               setMode={(mode) => navigate(target, mode)}
               history={history}
               output={output}
+              earlierOutput={offset => ref.current!.request(paneRequest(w.id, p, { op: 'pane.read', offset }))}
               contentError={contentError}
               composer={composer}
               busy={busy}
