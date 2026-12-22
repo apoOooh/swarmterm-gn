@@ -463,8 +463,9 @@ checks that Enter emptied the field. A long paste that the CLI collapses is
 recognized by its placeholder. The detected agent state is never enough,
 because an unknown dialog looks idle. For three seconds after an agent
 reports an approval nothing is typed, even if the field is still drawn.
-Text that starts with `!` runs as a shell command, as on the PC. A message is bound to the conversation,
-not to one task: a token issued for a question cannot send into the chat.
+Text that starts with `!` runs as a shell command, as on the PC. A message
+is bound to the conversation, not to one task: a token issued for a question
+cannot send into the chat.
 Free-text answers stay bound to the exact question. Only a separate
 confirmed action submits a highlighted choice. A waiting reply authorizes
 no keys.

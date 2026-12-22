@@ -61,8 +61,9 @@ function Leftover({ pane, busy, act }: Pick<Props, 'pane' | 'busy' | 'act'>) {
   const popup = draft.own ? undefined : 'dialog'
   return (
     <div className="question-actions leftover" role="region" aria-label="Unsent text on the PC">
-      <small>{draft.own ? 'Your last message is still unsent on the PC.' : 'Unsent text in the message field on the PC.'}</small>
-      <button disabled={busy} aria-haspopup={popup} onClick={finish('draft.send')}>Send it</button>
+      <small>{draft.own ? 'Your last message is still unsent on the PC.'
+        : draft.list ? 'A list, or unsent numbered text on the PC.' : 'Unsent text in the message field on the PC.'}</small>
+      {!draft.list && <button disabled={busy} aria-haspopup={popup} onClick={finish('draft.send')}>Send it</button>}
       <button disabled={busy} aria-haspopup={popup} onClick={finish('draft.clear')}>Clear it</button>
     </div>
   )

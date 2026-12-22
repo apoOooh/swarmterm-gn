@@ -29,6 +29,9 @@ export interface RemoteInput {
   /** The agent's own message field, when the screen proves that it is there.
    * Independent of the detector: without it something else has the pane. */
   composer?: Composer
+  /** Codex only: numbered text at the cursor that could also be a list. It
+   * may be cleared, never sent. */
+  list?: Composer
 }
 
 export interface Composer {
@@ -40,8 +43,8 @@ export interface Composer {
 /** An agent reports an approval before its dialog is drawn. For that moment
  * the field on screen proves nothing: an Enter would answer the dialog. */
 export function beforeDialog(live: RemoteInput, requestedAt: number | undefined, now: number): RemoteInput {
-  if (!live.composer || requestedAt === undefined || now - requestedAt >= BLOCKED_FIELD_MS) return live
-  return { ...live, input: 'wait', composer: undefined }
+  if ((!live.composer && !live.list) || requestedAt === undefined || now - requestedAt >= BLOCKED_FIELD_MS) return live
+  return { ...live, input: 'wait', composer: undefined, list: undefined }
 }
 
 /** Something other than the message field has the pane.
@@ -288,7 +291,8 @@ function openField(rows: readonly string[], marker: RegExp): Field | undefined {
   return field(rows, start, end)
 }
 
-function codexFrame({ rows, cursor }: RemoteScreen, marker = /^\s*[›»]/): Field | undefined {
+function codexFrame(screen: RemoteScreen, marker = /^\s*[›»!]/): Field | undefined {
+  const { rows, cursor } = screen
   const found = openField(rows.slice(0, cursor + 1), marker) ?? openField(rows, marker)
   if (!found) return
   let { start, end } = found
@@ -297,10 +301,18 @@ function codexFrame({ rows, cursor }: RemoteScreen, marker = /^\s*[›»]/): Fie
   // only the footer is left below it. Unindented rows are the transcript.
   if (cursor > end && rows.slice(cursor + 1).some(row => row.trim()) &&
       rows.slice(end + 1, cursor + 1).every((row, i) => !row.trim() || continues(rows, start, end + 1 + i))) end = cursor
+  // A shell command has its own marker, but so may a line of output.
+  if (SHELL.test(rows[start]) && (cursor < start || cursor > end)) return codexFrame(screen, /^\s*[›»]/)
   return field(rows, start, end)
 }
 
 function composer(agent: string, screen: RemoteScreen, pasted?: string): Composer | undefined {
+  const found = findField(agent, screen, pasted)
+  return found?.list ? undefined : found
+}
+
+/** `list`: see RemoteInput. Not proven to be the message field. */
+function findField(agent: string, screen: RemoteScreen, pasted?: string): Composer & { list?: true } | undefined {
   const { rows } = screen
   const read = ({ start, end }: Field): Composer => {
     const text: string[] = []
@@ -321,7 +333,7 @@ function composer(agent: string, screen: RemoteScreen, pasted?: string): Compose
   } else if (agent !== 'codex') return
   // A layout known in every detail needs no weaker proof.
   else if (codexField(screen, pasted)?.input === 'message') return { empty: pasted === undefined, text: pasted ?? '' }
-  const found = agent === 'codex' ? codexFrame(screen, pasted?.startsWith('!') ? /^\s*[›»!]/ : undefined) : openField(rows, /^\s{0,2}❯(?:[ \u00a0]|$)/)
+  const found = agent === 'codex' ? codexFrame(screen) : openField(rows, /^\s{0,2}❯(?:[ \u00a0]|$)/)
   if (!found) return
   const { start, end, footer } = found
   const live = read(found)
@@ -340,13 +352,16 @@ function composer(agent: string, screen: RemoteScreen, pasted?: string): Compose
   if (CONTROLS.test(below) || APPROVAL.test(below) ||
       (agent === 'codex' && footer.some(row => MENU.test(row) || NUMBERED.test(row)))) return
   // Numbered lines are ordinary text only with proof that they were typed.
-  if (highlightedMenu(rows, start, typed)) return
+  if (highlightedMenu(rows, start, typed))
+    return agent === 'codex' && !live.empty && !highlightedMenu(rows, start, true) ? { ...live, list: true } : undefined
   if (agent === 'claude-code' && !live.empty && !ours) return
   return live
 }
 
 // Codex's transcript view repeats old prompts with their marker.
-const VIEWER = /toscroll.*qtoquit|esc(?:\/←)?toeditprev/
+const VIEWER = /toscroll.*qtoquit/
+const isViewer = (agent: string, rows: readonly string[]) =>
+  agent === 'codex' && VIEWER.test(squash(rows.filter(row => row.trim()).slice(-5).join('')))
 
 const TOKEN = /\[(?:pasted(?:text|content)|image|\.\.\.truncatedtext)[^\]]*\]/g
 const letters = (text: string) => text.replace(/[^\p{L}\p{N}]/gu, '')
@@ -386,8 +401,10 @@ export function remoteInput(agent: string, screen: RemoteScreen, pasted?: string
   // Even an unrecognised menu can change selection without a key from
   // this renderer. Retain marker positions only, never the draft.
   const markers = rows.map((row, i) => /^\s*[›»❯>]/.test(row) ? i : -1).filter(i => i >= 0)
+  const found = own ? undefined : findField(agent, screen, pasted)
   return {
     input: 'wait', steps: 0, cols, context: markers.join(','), composer: own,
+    ...(found ? { list: { empty: found.empty, text: found.text } } : {}),
     menu: !own && (!!choice?.length || liveMenu(rows, markers.at(-1))),
   }
 }
@@ -406,6 +423,8 @@ export function heldScreen(agent: string, screen: RemoteScreen, requested = fals
   const { rows, choice } = screen
   if ((agent !== 'claude-code' && agent !== 'codex') || !rows.some(row => row.trim())) return
   if (composer(agent, screen)) return
+  // Its old messages can look like a list or an approval.
+  if (isViewer(agent, rows)) return { kind: 'other', view: JSON.stringify(rows.map(row => row.trimEnd())), quit: true }
   // Judge the dialog, not the transcript above it: from Claude's border or
   // the last two rules on, otherwise from the paragraphs near the end.
   const border = rows.map(row => /^▔{3}/.test(row.trim())).lastIndexOf(true)
@@ -418,16 +437,15 @@ export function heldScreen(agent: string, screen: RemoteScreen, requested = fals
     : question || border >= 0 || liveMenu(rows, markers.at(-1)) ? 'dialog' : 'other'
   // The transcript above a dialog can go on changing. The choice cannot.
   const shown = kind === 'other' ? rows : rows.slice(start)
-  const quit = agent === 'codex' && kind === 'other' && VIEWER.test(squash(rows.slice(-5).join('')))
-  return { kind, view: JSON.stringify(shown.map(row => row.trimEnd())), ...(quit ? { quit: true as const } : {}) }
+  return { kind, view: JSON.stringify(shown.map(row => row.trimEnd())) }
 }
 
 /** Recognise an open CLI menu. The caller also has to prove from the pane's
  * state that the menu cannot belong to a running turn. */
 export function remoteMenu(agent: string, screen: Pick<RemoteScreen, 'rows' | 'choice'>): RemoteMenu | undefined {
   const { choice } = screen
-  if ((agent !== 'claude-code' && agent !== 'codex') || choice?.length) return
   const all = screen.rows
+  if ((agent !== 'claude-code' && agent !== 'codex') || choice?.length || isViewer(agent, all)) return
   const selected = all.map(row => /^\s*[›»❯>]/.test(row)).lastIndexOf(true)
   const above = (test: (row: string) => boolean, from: number) => {
     for (let i = from; i >= 0; i--) if (test(all[i].trim())) return i

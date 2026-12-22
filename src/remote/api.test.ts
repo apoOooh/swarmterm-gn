@@ -1507,6 +1507,7 @@ test('reports a menu before the paste, after it and behind Enter, and an ignored
   await expect(execute(request, connected)).rejects.toThrow('Enter was not sent. A menu opened')
   expect(mock.write).toHaveBeenCalledTimes(1)
   mock.held = undefined
+  typing.getState().clearTyping('secret')
   mock.write.mockReset()
   mock.write.mockImplementation((_id, _spawn, data: string) => {
     if (data === '\r') mock.held = { kind: 'dialog', view: 'offer' }
@@ -2922,6 +2923,7 @@ test('no Enter goes out once an approval is reported, even while the field with 
   await expect(execute(steer, connected)).rejects.toThrow('Enter was not sent. A menu opened')
   // The same between the readback and the last check.
   mock.requestedAt = undefined
+  typing.getState().clearTyping('secret')
   mock.write.mockReset()
   mock.aliveCheck.mockResolvedValueOnce(true).mockImplementationOnce(async () => {
     mock.requestedAt = Date.now()
@@ -2972,6 +2974,19 @@ test('a numbered message left in Codex stays ours and can be sent from the phone
   expect(menu).toBeUndefined()
   await execute({ ...request, text: undefined, op: 'draft.send', draft: draft!.id }, connected)
   expect(mock.write).toHaveBeenLastCalledWith('secret', 'run1', '\r')
+})
+
+test('numbered text in Codex that could be a list can be cleared, never sent', async () => {
+  show(['› 1. Fix a', '  2. Fix b', '', '  my own status'], 1)
+  const { draft } = await currentPane()
+  expect(draft).toEqual({ id: expect.any(String), list: true })
+  const q = { ...request, text: undefined, draft: draft!.id, confirmed: true as const }
+  await expect(execute({ ...q, op: 'draft.send' }, connected)).rejects.toThrow('Not sent. A menu')
+  expect(mock.write).not.toHaveBeenCalled()
+  mock.write.mockImplementationOnce(() => show(['› 1. Fix a', '', '  my own status']))
+    .mockImplementationOnce(() => show(['› ', '', '  my own status']))
+  await execute({ ...q, op: 'draft.clear' }, connected)
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x15', '\x15'])
 })
 
 test.each(['agent.answer', 'agent.interrupt'] as const)('a failed write of %s is never called unsent', async op => {

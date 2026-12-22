@@ -77,7 +77,7 @@ import { AgentStateDetector, type DetectorDeps } from '@/lib/agent-state/detecto
 import { draftRow, promptBoxDraftText, promptBoxHasDraft, type DraftRow } from '@/lib/prompt-draft'
 import { choiceFreeTextActive, choiceFreeTextFilled, type ChoiceQuestion } from '@/lib/choice-freetext'
 import { beforeDialog, heldScreen, remoteInput, remoteMenu, screenModel, type RemoteInput, type RemoteScreen } from '@/lib/remote-input'
-import { nextChoice } from '@/lib/choice-hook'
+import { nextChoice, nextRequest } from '@/lib/choice-hook'
 import { manifestForAgent } from '@/lib/agent-state/manifests'
 import { acceptsAgentHooks } from '@/lib/agent-state/hook-signal'
 import { useAgentStateStore } from '@/store/agent-state-store'
@@ -187,8 +187,7 @@ interface Entry {
   choice?: ChoiceQuestion[]
   /** A hook reported a permission prompt or question. Ends like `choice`. */
   requested?: boolean
-  /** When the hook last reported one, until its next signal. Unlike
-   * `requested` it survives a screen that still shows the running turn. */
+  /** When the hook last reported one (`nextRequest`). */
   requestedAt?: number
   /** Question dialogs the hook reported so far: tells a second one apart. */
   questions?: number
@@ -1718,6 +1717,7 @@ export function retryTerminal(id: string): void {
   // The dialog shape belonged to the dead pty too (SWA-107).
   entry.choice = undefined
   entry.requested = false
+  entry.requestedAt = undefined
   safeFit(entry)
   entry.session.retry({ ...entry.config, cols: entry.term.cols, rows: entry.term.rows })
 }
@@ -1770,6 +1770,7 @@ export function respawnTerminal(id: string, config: AttachConfig): void {
   // The dialog shape belonged to the dead pty too (SWA-107).
   entry.choice = undefined
   entry.requested = false
+  entry.requestedAt = undefined
   safeFit(entry)
   entry.session.respawn({ ...entry.config, cols: entry.term.cols, rows: entry.term.rows })
 }
@@ -1937,7 +1938,7 @@ export function noteAgentHook(id: string, signal: AgentHookSignal, choice?: Choi
   if (!e || !acceptsAgentHooks(e.detectorManifestId)) return
   e.choice = nextChoice(e.choice, signal, choice)
   if (choice?.length) e.questions = (e.questions ?? 0) + 1
-  e.requestedAt = signal === 'blocked' ? Date.now() : undefined
+  e.requestedAt = nextRequest(e.requestedAt, signal, Date.now())
   if (signal === 'blocked') e.requested = true
   else if (signal === 'forget') e.requested = false
   e.detector?.noteHook(signal)
@@ -2197,7 +2198,7 @@ export function getRemoteScreen(id: string) {
   const { rows } = screen
   const held = heldScreen(agent, screen, entry.requested)
   return {
-    menu: entry.requested || !held ? undefined : remoteMenu(agent, screen),
+    menu: entry.requested || !held || remoteInput(agent, screen).list ? undefined : remoteMenu(agent, screen),
     held,
     model: screenModel(agent, rows),
   }

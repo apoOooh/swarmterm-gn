@@ -1026,7 +1026,8 @@ is in the way, the message stays in your field and the phone says why:
   read it and **Close with Esc** to get the message field back. The phone
   asks first, because Esc can also decline a request or interrupt the agent.
 - **Unsent text in the message field on the PC.** Tap **Send it** or
-  **Clear it**. The phone asks first if the text did not come from it.
+  **Clear it**. The phone asks first if the text did not come from it. Some
+  numbered text looks like a list and can only be cleared.
 - **Somebody is typing on the PC.** Wait a moment and send again.
 - **The agent is starting** or **has exited.** You can go on writing, but
   not send.

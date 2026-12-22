@@ -280,8 +280,10 @@ before submitting.
 Errors have fixed texts. `Not sent`, `No text sent` and `Enter was not` at
 the start prove that the agent did not get the message, so the phone keeps an
 ordinary draft. After `Enter was not` the text is still in the field on the
-PC. `Nothing changed` refuses a stale `draft`. Everything else counts as unconfirmed. Unsent text in the field appears
-as `draft` on the pane, with `own` if the phone put it there. If
+PC. `Nothing changed` refuses a stale `draft`. Everything else counts as
+unconfirmed. Unsent text in the field appears as `draft` on the pane, with
+`own` if the phone put it there. `list` marks numbered text in Codex that
+could also be a list. It accepts only `draft.clear`. If
 delivery must wait, `waitingForInput` acknowledges that no input was sent.
 The tab can release waiting messages only to the same conversation when
 ordinary chat returns. Navigation, failure or disconnect disarms automatic

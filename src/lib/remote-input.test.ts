@@ -506,6 +506,9 @@ describe('message field', () => {
     expect(readInput('claude-code', { rows: shell(''), cols: 80, cursor: 1, plain: i => shell('')[i] }).input).toBe('wait')
     const codex = ['› earlier', '', '! ls', '', '  ? for shortcuts']
     expect(read('codex', codex, '!ls', { cursor: 2 })).toMatchObject({ empty: false, text: '! ls' })
+    expect(read('codex', codex, undefined, { cursor: 2 })).toMatchObject({ empty: false, text: '! ls' })
+    expect(read('codex', ['› earlier', '', '!', '', '  ? for shortcuts'], undefined, { cursor: 2 })).toEqual({ empty: false, text: '!' })
+    expect(read('codex', ['! output', '', '› ', '', '  ? for shortcuts'], undefined, { cursor: 2 })?.empty).toBe(true)
   })
 
   it('keeps every typed character when the marker is dim, which Codex only does for a disabled field', () => {
@@ -528,6 +531,11 @@ describe('message field', () => {
     const list = ['› 1. Fix a', '  2. Fix b', '']
     expect(read('codex', [...list, '  GPT-6-Sol default · ~\\work'], undefined, { cursor: 1 })).toMatchObject({ empty: false })
     expect(read('codex', [...list, '  unknown'], undefined, { cursor: 1 })).toBeUndefined()
+    const maybe = (footer: string, first = list) => readInput('codex',
+      { rows: [...first, footer], cols: 80, cursor: 1, plain: i => [...first, footer][i] }).list
+    expect(maybe('  unknown')).toMatchObject({ empty: false })
+    expect(maybe('  press enter to confirm')).toBeUndefined()
+    expect(maybe('  unknown', ['› 1. Yes, proceed', '  2. No', ''])).toBeUndefined()
     expect(read('codex', [...list, '  press enter to confirm'], undefined, { cursor: 1 })).toBeUndefined()
     const approval = ['› 1. Yes, proceed', '  2. No', '', '  GPT-6-Sol default · ~\\work']
     expect(read('codex', approval, undefined, { cursor: 1 })).toBeUndefined()
@@ -540,6 +548,15 @@ describe('message field', () => {
       expect(read('codex', rows, undefined, { cursor })).toBeUndefined()
       expect(heldScreen('codex', { rows, cols: 80, cursor, plain: i => rows[i] })).toMatchObject({ kind: 'other', quit: true })
     }
+    // Old messages that look like a list or an approval change nothing.
+    const footer = rows.slice(-2)
+    for (const old of [['› 1. Fix a', '  2. Fix b', ''], [rule, 'Do you want to proceed?', rule, '› yes', '']]) {
+      const view = { rows: [...old, ...footer], cols: 80, cursor: 0, plain: (i: number) => [...old, ...footer][i] }
+      expect(heldScreen('codex', view)).toMatchObject({ kind: 'other', quit: true })
+      expect(remoteMenu('codex', view)).toBeUndefined()
+    }
+    // The shortcut help below the prompt is not the view.
+    expect(read('codex', ['› ', '', '  esc esc to edit previous message   ctrl + t to view transcript'], undefined, { cursor: 0 })?.empty).toBe(true)
     // Some other view without known keys.
     expect(read('codex', ['› old prompt', '', '• old answer', '', '  footer'], undefined, { cursor: 2 })).toBeUndefined()
   })

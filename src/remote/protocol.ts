@@ -118,8 +118,9 @@ export type CliMenu = {
   held?: 'dialog' | 'request' | 'other'
 }
 /** Unsent text in the pane's message field. `own` came from the phone and
- * was interrupted before its Enter. */
-export type PaneDraft = { id: string; own?: true }
+ * was interrupted before its Enter. `list`: numbered text that could also be
+ * a list of the CLI. It can only be cleared. */
+export type PaneDraft = { id: string; own?: true; list?: true }
 /** Errors that prove the agent did not get the message. */
 export function notSent(error?: string) {
   return /^(?:Not sent|No text sent|Enter was not|Nothing changed)\b/.test(error ?? '')

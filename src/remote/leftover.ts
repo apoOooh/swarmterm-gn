@@ -1,9 +1,9 @@
-import { getTerminalSpawnId } from '@/lib/terminal-registry'
+import { getRemoteInput, getTerminalSpawnId } from '@/lib/terminal-registry'
 import { holdsPaste } from '@/lib/remote-input'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 import { writeTerminalChecked } from '@/tauri/terminal'
 import { random } from './channel'
-import { accepted, checkAlive, delay, liveField, readField, reads, sending, unconfirmed, type PaneTarget } from './delivery'
+import { accepted, checkAlive, delay, liveField, patience, readField, sending, unconfirmed, type PaneTarget } from './delivery'
 import { DeliveryError, stopDelivery } from './delivery-error'
 import type { PaneDraft, Request, Response } from './protocol'
 
@@ -16,7 +16,8 @@ const WRITING_MS = 3000
 const drafts = new Map<string, { key: string; id: string }>()
 
 export function paneDraft(tid: string, generation: string): PaneDraft | undefined {
-  const field = sending.has(tid) ? undefined : liveField(tid)
+  const known = liveField(tid)
+  const field = sending.has(tid) ? undefined : known ?? getRemoteInput(tid)?.list
   const writing = typing().dirty[tid] && Date.now() - (typing().lastKeyAt[tid] ?? 0) < WRITING_MS && !unconfirmed.has(tid)
   if (field?.empty) unconfirmed.delete(tid)
   if (!field || field.empty || writing) {
@@ -28,7 +29,7 @@ export function paneDraft(tid: string, generation: string): PaneDraft | undefine
   if (draft?.key !== key) drafts.set(tid, draft = { key, id: random() })
   const paste = unconfirmed.get(tid)
   const own = !!paste && paste.spawn === getTerminalSpawnId(tid) && holdsPaste(field, paste.body)
-  return { id: draft.id, ...(own ? { own: true as const } : {}) }
+  return { id: draft.id, ...(own ? { own: true as const } : {}), ...(known ? {} : { list: true as const }) }
 }
 
 export function clearDrafts() {
@@ -37,11 +38,14 @@ export function clearDrafts() {
 
 /** Send or clear exactly the text the phone was told about. */
 export async function finishDraft(q: Request, { tid, spawn, generation, guard }: PaneTarget): Promise<Response> {
+  // Ctrl+U and Ctrl+K choose nothing in a list.
+  const text = () => (q.op === 'draft.clear' && !liveField(tid) && getRemoteInput(tid)?.list) || readField(tid)
   function check() {
     guard()
-    readField(tid)
+    text()
     const draft = paneDraft(tid, generation)
     if (!draft || q.draft !== draft.id) stopDelivery('left')
+    if (draft.list && q.op === 'draft.send') stopDelivery('held')
     if (!draft.own && q.confirmed !== true) stopDelivery('left')
   }
   if (sending.has(tid)) stopDelivery('busy')
@@ -65,7 +69,8 @@ export async function finishDraft(q: Request, { tid, spawn, generation, guard }:
       // Where equal lines scroll in, a key can work and change nothing here.
       let unchanged = 0
       let key = '\x15'
-      for (let field = readField(tid), presses = 0; !field.empty; field = readField(tid)) {
+      const working = patience(12_000)
+      for (let field = text(); !field.empty; field = text()) {
         guard()
         if (typing().inputRev[tid] !== rev) stopDelivery('input')
         unchanged = field.text === last ? unchanged + 1 : 0
@@ -74,12 +79,13 @@ export async function finishDraft(q: Request, { tid, spawn, generation, guard }:
           key = '\x0b'
           unchanged = 0
         }
-        if (++presses > 200) stopDelivery('uncleared')
+        if (!working()) stopDelivery('uncleared')
         last = field.text
         written = true
         // Only Backspace leaves the CLI's empty shell field.
         await writeTerminalChecked(tid, spawn, field.text.trim() === '!' ? '\x7f' : key)
-        for (let i = 0; i < reads(4) && readField(tid).text === last; i++) await delay(80)
+        const drawing = patience(300)
+        do await delay(60); while (drawing() && text().text === last)
       }
     }
     unconfirmed.delete(tid)

@@ -20,8 +20,13 @@ import { reasonCode } from './reason'
 
 const typing = useTerminalTypingStore.getState
 export const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
-/** A hidden window draws new output about a second late. Read it more often. */
-export const reads = (visible: number) => typeof document !== 'undefined' && document.hidden ? Math.max(visible, 32) : visible
+/** Bounds a wait for a redraw by time, not by rounds: a hidden window draws
+ * output about a second late and may run timers that slowly too. The phone
+ * gives up after 20 seconds, so no request may add up to more. */
+export function patience(ms: number) {
+  const end = performance.now() + (typeof document !== 'undefined' && document.hidden ? Math.max(ms, 2500) : ms)
+  return () => performance.now() < end
+}
 
 // Navigation does not mark a draft. Reserve the pane across redraws so a
 // concurrent Send or confirmation cannot use an interim selection.
@@ -49,7 +54,8 @@ const TYPING_MS = 1000
 const READ_MS = 80
 /** Long pastes take the CLI a moment. */
 const PASTE_MS = 4000
-const COVERED_READS = 8
+const COVERED_MS = 600
+const REDRAW_MS = 600
 const SUBMIT_MS = 3000
 type Step = { steps: number; pasted?: string }
 /** One pane as the phone sees it. `guard` re-checks consent and identity. */
@@ -90,7 +96,8 @@ function slashBody(q: Request, field: ReturnType<typeof getRemoteInput>) {
  * After a message (`strict`) only the field itself can show what happened. */
 export async function accepted(tid: string, holds: (live: RemoteInput) => boolean, strict = false) {
   let covered = false
-  for (let waited = 0; waited < SUBMIT_MS; waited += READ_MS) {
+  const waiting = patience(SUBMIT_MS)
+  do {
     await delay(READ_MS)
     const read = getRemoteInput(tid)
     if (!read) stopDelivery('submitted')
@@ -98,7 +105,7 @@ export async function accepted(tid: string, holds: (live: RemoteInput) => boolea
     // One frame without the field can be a redraw. Two are another screen.
     if (!holds(live) && (live.composer || (covered && !strict))) return
     covered = !live.composer
-  }
+  } while (waiting())
   stopDelivery(covered ? 'hidden' : 'unsubmitted')
 }
 
@@ -167,14 +174,16 @@ async function deliverMessage(q: Request, d: Destination): Promise<Response> {
     attempted = 'pasted'
     await writeTerminalChecked(tid, spawn, '\x1b[200~' + body + suffix + '\x1b[201~')
     await delay(SUBMIT_DELAY_MS)
-    for (let waited = 0; ; waited += READ_MS) {
+    const arriving = patience(PASTE_MS)
+    const covering = patience(COVERED_MS)
+    for (;;) {
       try {
         if (holdsPaste(check(body), body)) break
       } catch (error) {
         // The field can be missing for a moment while a long paste arrives.
-        if (!(error instanceof DeliveryError) || error.reason !== 'held' || waited >= reads(COVERED_READS) * READ_MS) throw error
+        if (!(error instanceof DeliveryError) || error.reason !== 'held' || !covering()) throw error
       }
-      if (waited >= PASTE_MS) stopDelivery('draft')
+      if (!arriving()) stopDelivery('draft')
       await delay(READ_MS)
     }
     await checkAlive(tid)
@@ -260,8 +269,10 @@ async function deliverStrict(q: Request, { tid, spawn, current, consumeAnswer }:
   async function redraw(next: Step) {
     if (!field) return delay(SUBMIT_DELAY_MS)
     const previous = step ?? { steps: field.steps }
-    for (let attempt = 0; attempt < reads(6); attempt++) {
-      await delay(!attempt && next.pasted ? SUBMIT_DELAY_MS : 80)
+    const waiting = patience(REDRAW_MS)
+    if (next.pasted) await delay(SUBMIT_DELAY_MS - READ_MS)
+    do {
+      await delay(READ_MS)
       const issued = checkTarget()
       if (matches(next)) {
         if (!slash) action = issued.action ?? stopDelivery('stale')
@@ -269,7 +280,7 @@ async function deliverStrict(q: Request, { tid, spawn, current, consumeAnswer }:
         return
       }
       if (issued.action !== action || !matches(previous)) stopDelivery('stale')
-    }
+    } while (waiting())
     stopDelivery('stale')
   }
 

@@ -136,8 +136,11 @@ export function registerDelivery(mobile) {
     const { page } = f
     const field = await open(f)
     await field.fill('Mine')
-    await change(f, { draft: { id: 'd1' } })
     const bar = page.getByRole('region', { name: 'Unsent text on the PC' })
+    await change(f, { draft: { id: 'd0', list: true } })
+    await button(bar, 'Clear it').waitFor()
+    assert.equal(await button(bar, 'Send it').count(), 0)
+    await change(f, { draft: { id: 'd1' } })
     await button(bar, 'Clear it').tap()
     const dialog = page.getByRole('dialog', { name: 'Clear the text on the PC?' })
     await dialog.waitFor()

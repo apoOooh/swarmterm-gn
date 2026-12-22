@@ -24,3 +24,12 @@ export function nextChoice(
   if (choice === undefined) return current
   return choice.length > 0 ? choice : undefined
 }
+
+/**
+ * When the last approval or question was reported. Remote input waits a
+ * moment after it, because the dialog may not be drawn yet. Only time ends
+ * that wait: a parallel tool's edge says nothing about the dialog.
+ */
+export function nextRequest(at: number | undefined, signal: AgentHookSignal, now: number): number | undefined {
+  return signal === 'blocked' ? now : signal === 'forget' ? undefined : at
+}

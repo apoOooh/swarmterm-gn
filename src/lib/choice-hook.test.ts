@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { nextChoice } from './choice-hook'
+import { nextChoice, nextRequest } from './choice-hook'
 
 const shape = [{ options: 2, multiSelect: false }]
+
+describe('nextRequest', () => {
+  it('outlives every other edge except the end of the session', () => {
+    expect(nextRequest(undefined, 'blocked', 5)).toBe(5)
+    expect(nextRequest(5, 'blocked', 9)).toBe(9)
+    // PostToolUse of a parallel tool, before the dialog is drawn.
+    for (const signal of ['working', 'idle'] as const) expect(nextRequest(5, signal, 9)).toBe(5)
+    expect(nextRequest(5, 'forget', 9)).toBeUndefined()
+  })
+})
 
 describe('nextChoice', () => {
   it('opens on a blocked edge with a shape', () => {

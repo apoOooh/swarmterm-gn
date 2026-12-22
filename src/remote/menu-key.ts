@@ -1,7 +1,7 @@
 import { getRemoteInput, getRemoteScreen, getTerminalDraftInfo, getTerminalStatus } from '@/lib/terminal-registry'
 import { writeTerminalChecked } from '@/tauri/terminal'
 import { openMenu, screenText } from './cli'
-import { checkAlive, delay, reads, sending, type PaneTarget } from './delivery'
+import { checkAlive, delay, patience, sending, type PaneTarget } from './delivery'
 import { stopDelivery } from './delivery-error'
 import { MAX_MENU_TEXT, MENU_KEYS, NAVIGATION, type CliMenu, type MenuKey, type Request, type Response } from './protocol'
 
@@ -58,7 +58,8 @@ export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }
     }
     // Answer with the redrawn menu so the next key needs no extra round.
     let menu: CliMenu | undefined
-    for (let i = 0; i < reads(8); i++) {
+    const drawing = patience(480)
+    do {
       await delay(60)
       try {
         guard()
@@ -68,7 +69,7 @@ export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }
       }
       menu = openMenu(tid, generation)
       if (menu ? menu.view !== before : getRemoteInput(tid)?.composer) break
-    }
+    } while (drawing())
     return { id: q.id, generation, output: screenText(tid), menu }
   } finally {
     sending.delete(tid)
