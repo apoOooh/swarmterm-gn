@@ -136,7 +136,12 @@ export function remoteChoice(rows: readonly string[], choice?: readonly ChoiceQu
   if (screen.length > 16000 || rows.some((row) => /[\r\n\u202a-\u202e\u2066-\u2069]/.test(row))) return
 
   const visible = rows.filter((row) => row.trim())
-  if (!REMOTE_FOOTER.test(visible.pop()?.trim() ?? '')) return
+  const wrapped = !!rows[rows.lastIndexOf(visible[visible.length - 1]) - 1]?.trim()
+  let footer = visible.pop()?.trim() ?? ''
+  // A narrow pane wraps it onto the next row. Both together must be exactly
+  // the footer.
+  if (wrapped && !REMOTE_FOOTER.test(footer)) footer = (visible.pop()?.trim() ?? '') + ' ' + footer
+  if (!REMOTE_FOOTER.test(footer)) return
   let questionVisible = false
   let numbered = 0
   let selected = 0

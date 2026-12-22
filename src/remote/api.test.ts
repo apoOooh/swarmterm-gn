@@ -12,7 +12,7 @@ import { useSavedWorkspacesStore } from '@/store/saved-workspaces-store'
 import { useTerminalTitleStore } from '@/store/terminal-title-store'
 import { useSubagentStore } from '@/store/subagent-store'
 import { SUBAGENT_STALE_MS } from '@/lib/subagent-count'
-import { paneLayoutFor, splitLeaf } from '@/lib/layout-tree'
+import { paneLayoutFor, splitLeaf, type LeafNode } from '@/lib/layout-tree'
 import { BLOCKED_FIELD_MS } from '@/lib/agent-state/hook-signal'
 import { beforeDialog, heldScreen, remoteInput, remoteMenu, type HeldScreen, type RemoteInput, type RemoteMenu, type RemoteScreen } from '@/lib/remote-input'
 import { MAX_PANES, MAX_PROMPT_LENGTH, MAX_WORKSPACE_NAME_LENGTH, MAX_WORKSPACES } from './protocol'
@@ -590,7 +590,7 @@ test.each(['pane.create', 'session.create'] as const)('%s forwards explicit Defa
   for (const account of [defaultHandle, named]) {
     expect(await execute({ ...q, account }, connected)).toEqual({ id: q.id, created })
     expect(mock.split).toHaveBeenLastCalledWith('pane', 'horizontal', 'codex', 'one',
-      account === defaultHandle ? {} : { accountId: 'private-id' })
+      account === defaultHandle ? {} : { accountId: 'private-id' }, 'pane')
   }
 })
 
@@ -606,7 +606,7 @@ test('Workspace setting inspects and pins the same-agent source, a fixed overrid
   mock.split.mockReturnValue(created)
   expect(await execute(q, connected)).toEqual({ id: q.id, created })
   expect(mock.inspect).toHaveBeenLastCalledWith(w.cwd, [{ cwd: w.cwd, agentId: 'codex', accountId: 'private-id' }])
-  expect(mock.split).toHaveBeenLastCalledWith('pane', 'horizontal', 'codex', w.id, { accountId: 'private-id' })
+  expect(mock.split).toHaveBeenLastCalledWith('pane', 'horizontal', 'codex', w.id, { accountId: 'private-id' }, 'pane')
   useAgentAccountsStore.setState({ accounts: [
     ...useAgentAccountsStore.getState().accounts,
     { id: 'fixed', name: 'Another', agentId: 'codex', configDir: 'other-dir' },
@@ -614,10 +614,10 @@ test('Workspace setting inspects and pins the same-agent source, a fixed overrid
   mock.workspaces = [{ ...w, accountSelections: { codex: { mode: 'fixed', accountId: 'fixed' } } }]
   await execute(q, connected)
   expect(mock.inspect).toHaveBeenLastCalledWith(w.cwd, [{ cwd: w.cwd, agentId: 'codex', accountId: 'fixed' }])
-  expect(mock.split).toHaveBeenLastCalledWith('pane', 'horizontal', 'codex', w.id, { accountId: 'fixed' })
+  expect(mock.split).toHaveBeenLastCalledWith('pane', 'horizontal', 'codex', w.id, { accountId: 'fixed' }, 'pane')
   await execute({ ...q, op: 'pane.create', agent: 'claude-code' }, connected)
   expect(mock.inspect).toHaveBeenLastCalledWith(w.cwd, [{ cwd: w.cwd, agentId: 'claude-code', accountId: undefined }])
-  expect(mock.split).toHaveBeenLastCalledWith('pane', 'horizontal', 'claude-code', w.id, {})
+  expect(mock.split).toHaveBeenLastCalledWith('pane', 'horizontal', 'claude-code', w.id, {}, 'pane')
 })
 
 test('Workspace setting rejects deleted source and fixed profiles, even if another account is usable', async () => {
@@ -679,7 +679,7 @@ test.each(['workspace', 'source'])('Workspace setting pins the %s pool, includin
   mock.split.mockReturnValue(created)
   expect(await execute(q, connected)).toEqual({ id: q.id, created })
   expect(mock.inspect).toHaveBeenCalledWith(w.cwd, [{ cwd: w.cwd, agentId: 'claude-code', accountId: 'member' }])
-  expect(mock.split).toHaveBeenCalledWith('pane', 'horizontal', 'claude-code', w.id, { accountId: 'member', poolId: pool.id })
+  expect(mock.split).toHaveBeenCalledWith('pane', 'horizontal', 'claude-code', w.id, { accountId: 'member', poolId: pool.id }, 'pane')
   useAccountPoolStore.setState({ refresh: async () => {
     useAccountPoolStore.setState({ pools: [{ ...pool, members: [null] }] })
   } })
@@ -833,6 +833,27 @@ test.each(['pane.close', 'workspace.close'] as const)('%s reports desktop confir
   expect(close).toHaveBeenCalledTimes(2)
 })
 
+test('a new session divides the roomiest visible pane and keeps the account of the requested one', async () => {
+  mock.account = 'private-id'
+  const w = snapshot()
+  const pane = (id: string): LeafNode => ({ type: 'leaf', id, terminalId: id })
+  // Side by side: half, quarter, eighth, eighth. The phone names the last.
+  const layout = splitLeaf(splitLeaf(splitLeaf(pane('a'), 'a', 'horizontal', pane('b'), '1'),
+    'b', 'horizontal', pane('c'), '2'), 'c', 'horizontal', w.layout as LeafNode, '3')
+  const q = { ...workspaceSplit(), generation: await generation() }
+  const created = { workspaceId: 'one', paneId: 'new' }
+  mock.split.mockReturnValue(created)
+  for (const [state, direction, at] of [
+    [{}, 'vertical', 'a'],
+    [{ drawerLeafIds: ['a'] }, 'vertical', 'b'],
+    [{ floating: [{ leafId: 'a', x: 0, y: 0, w: 1, h: 1 }] }, 'vertical', 'b'],
+  ] as const) {
+    mock.workspaces = [{ ...w, layout, ...state } as unknown as Workspace]
+    expect(await execute(q, connected)).toEqual({ id: q.id, created })
+    expect(mock.split).toHaveBeenLastCalledWith('pane', direction, 'codex', w.id, { accountId: 'private-id' }, at)
+  }
+})
+
 test.each(['pane.create', 'session.create'] as const)('%s targets one pane and checks that the split took effect', async (op) => {
   const w = snapshot()
   const q = { ...request, op, agent: 'claude-code', text: undefined }
@@ -848,7 +869,7 @@ test.each(['pane.create', 'session.create'] as const)('%s targets one pane and c
     return created
   })
   await expect(execute(q, connected)).resolves.toEqual({ id: request.id, created })
-  expect(mock.split).toHaveBeenLastCalledWith('pane', 'horizontal', 'claude-code', 'one', undefined)
+  expect(mock.split).toHaveBeenLastCalledWith('pane', 'horizontal', 'claude-code', 'one', undefined, 'pane')
   const query = { ...q, paneId: 'new' }
   const full = await execute({ ...query, op: 'workspace.get' }, connected)
   expect(full.workspaces?.[0].panes.map((p) => p.id)).toEqual(['pane', 'new'])

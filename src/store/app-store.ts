@@ -201,9 +201,11 @@ export interface AppActions {
   /** `agentId` is the resolved split agent (lib/agent-pref resolveSplitAgent);
    *  absent or 'terminal' ⇒ a plain shell. A targeted split preserves desktop
    *  focus. Profile omitted = inherit, {} = explicitly use Default.
-   *  A pinned pool member must start on the inspected account. */
+   *  A pinned pool member must start on the inspected account.
+   *  `at` is the pane to divide when it is not `leafId`, which then only
+   *  decides the inherited account. */
   splitPane: (
-    leafId: string, direction: Direction, agentId?: string, workspaceId?: string, profile?: PaneAccount
+    leafId: string, direction: Direction, agentId?: string, workspaceId?: string, profile?: PaneAccount, at?: string
   ) => CreatedPane | undefined
   /** Account/agent handoff (SWA-22): split `leafId` into a new pane running
    *  `agentId` with `accountId` in `cwd`. The source pane is left untouched.
@@ -514,12 +516,12 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
 
   setDropTarget: (terminalId) => set({ dropTargetTerminalId: terminalId }),
 
-  splitPane: (leafId, direction, agentId, workspaceId, profile) => {
+  splitPane: (leafId, direction, agentId, workspaceId, profile, at = leafId) => {
     let created: CreatedPane | undefined
     set((s) =>
       mapActive(workspaceId ? { ...s, activeWorkspaceId: workspaceId } : s, (w) => {
         const source = findLeaf(w.layout, leafId)
-        if (!source || isDrawered(w, leafId)) return w
+        if (!source || isDrawered(w, leafId) || !findLeaf(w.layout, at) || isDrawered(w, at)) return w
         // Plain shells keep agentId absent (the layout-tree convention). The
         // split pane spawns at the workspace cwd, never in a fresh worktree:
         // a branch per click would litter <repo>.worktrees; agents that need
@@ -533,7 +535,7 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
         created = { workspaceId: w.id, paneId: newLeaf.id }
         return {
           ...w,
-          layout: splitLeaf(w.layout, leafId, direction, newLeaf, uid()),
+          layout: splitLeaf(w.layout, at, direction, newLeaf, uid()),
           focusedLeafId: workspaceId ? w.focusedLeafId : newLeaf.id,
           // Even a background split needs to mount so its PTY can start.
           zoomedLeafId: undefined

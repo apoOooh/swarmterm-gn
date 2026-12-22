@@ -456,6 +456,19 @@ describe('splitPane', () => {
       expect(store.getState().splitPane(focusedLeafId, 'horizontal', 'claude-code', foreground.id)).toBeUndefined()
     })
 
+    it('can divide another pane while the account comes from the given one', () => {
+      const store = storeWithWorkspace({ ...SINGLE_TERMINAL, agentIds: ['claude-code'], accountIds: ['claude-a'] })
+      const { id, focusedLeafId } = activeWorkspace(store)
+      const other = store.getState().splitPane(focusedLeafId, 'horizontal', undefined, id, {})!
+      const created = store.getState().splitPane(focusedLeafId, 'vertical', 'claude-code', id, undefined, other.paneId)!
+      const { layout } = store.getState().workspaces.find(w => w.id === id)!
+      expect(findLeaf(layout, created.paneId)?.accountId).toBe('claude-a')
+      expect(layout).toMatchObject({ direction: 'horizontal', children: [
+        { id: focusedLeafId }, { direction: 'vertical', children: [{ id: other.paneId }, { id: created.paneId }] },
+      ] })
+      expect(store.getState().splitPane(focusedLeafId, 'vertical', 'claude-code', id, undefined, 'gone')).toBeUndefined()
+    })
+
     it('an explicit Default also bypasses the workspace fixed profile', () => {
       const store = storeWithWorkspace({
         ...SINGLE_TERMINAL, accountSelections: { 'claude-code': { mode: 'fixed', accountId: 'claude-b' } },

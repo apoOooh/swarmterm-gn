@@ -14,6 +14,7 @@ add('/project/photo.png', 'image fixture')
 for (let i = 0; i < 2000; i++) add(`/project/many/file-${i}.ts`, `export const n = ${i}\n`)
 const contexts = new Map<string, string>()
 const terminals = new Map<string, { cwd: string; channel: unknown }>()
+const sizes = new Map<string, [number, number]>()
 const counters = { created: 0, killed: 0, spawns: [] as Record<string, any>[], writes: [] as string[], unknown: [] as string[], watched: 0, mediaStats: 0, openedMedia: [] as string[], marktext: [] as string[], sessionFolders: [] as string[], gitFolders: [] as string[], accountReads: 0, agentReads: 0, transfers: [] as string[] }
 const missingSessions = new Set<string>()
 const unavailableAgents = new Set<string>()
@@ -59,7 +60,8 @@ mockIPC(async (command, raw) => {
   if (command === 'kill_terminal') { counters.killed++; terminals.delete(args.id); return }
   if (command === 'plugin:dialog|message') return
   if (command === 'write_terminal') { counters.writes.push(args.data); return }
-  if (command === 'resize_terminal' || command === 'report_agent_state') return
+  if (command === 'resize_terminal') { sizes.set(args.id, [args.cols, args.rows]); return }
+  if (command === 'report_agent_state') return
   if (command === 'files_open_context') { const t = terminals.get(args.terminalId); if (!t) throw new Error('Terminal is not ready'); const id = t.cwd === '/worktree' ? 'worktree' : 'project'; contexts.set(id, t.cwd); return { id, root: t.cwd } }
   if (command === 'files_watch') { counters.watched++; return }
   if (command === 'files_unwatch') { counters.watched--; return }
@@ -109,7 +111,14 @@ const { useAppearanceStore } = await import('../../src/store/appearance-store')
 const { applyVisualStyle } = await import('../../src/lib/theme-adapter')
 applyVisualStyle(useAppearanceStore.getState().style)
 if (!new URLSearchParams(location.search).has('welcome')) useAppStore.getState().createWorkspace({ cwd: '/project', terminalCount: 2, agentIds: ['terminal', 'terminal'], paneWorktrees: [null, { path: '/worktree', branch: 'feature' }] })
-Object.assign(window, { fixture: { counters, accounts, mcpConfigurations, mcpWrites, files, missingSessions, unavailableAgents, unavailableAccountDirs, emit, useAppStore, useAgentAccountsStore, useDocumentStore, useExplorerStore, useAppearanceStore,
+/** Output of a pane, or with `replay` the history of one that survived at that size (`decodePtyOut`). */
+function output(id: string, text: string, replay?: { cols: number; rows: number }): void {
+  const body = new TextEncoder().encode(text)
+  const header = replay ? new TextEncoder().encode(JSON.stringify({ ...replay, truncated: false })) : new Uint8Array()
+  const frame = new Uint8Array([...body, ...header, header.length & 255, header.length >> 8, replay ? 1 : 0])
+  ;(terminals.get(id)!.channel as { onmessage: (raw: ArrayBuffer) => void }).onmessage(frame.buffer)
+}
+Object.assign(window, { fixture: { output, sizes, counters, accounts, mcpConfigurations, mcpWrites, files, missingSessions, unavailableAgents, unavailableAccountDirs, emit, useAppStore, useAgentAccountsStore, useDocumentStore, useExplorerStore, useAppearanceStore,
   change: async (path: string, content: string) => { const e = files[path]; e.content = content; e.version!++; await changes(path.startsWith('/worktree/') ? 'worktree' : 'project', [path]) },
   setNativeFiles: (paths: string[]) => { nativeFiles = paths }, textClipboard: () => textClipboard } })
 const { default: App } = await import('../../src/App')

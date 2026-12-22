@@ -5,7 +5,9 @@ import { runningSubagents } from '@/lib/subagent-count'
 import { useSavedWorkspacesStore } from '@/store/saved-workspaces-store'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 import { useTerminalTitleStore } from '@/store/terminal-title-store'
-import { collectLeaves, findLeaf, type LeafNode } from '@/lib/layout-tree'
+import { collectLeaves, findLeaf, roomiestSplit, type LeafNode } from '@/lib/layout-tree'
+import { hiddenLeafIds } from '@/lib/floating-panes'
+import { visibleLayout } from '@/lib/pane-drawer'
 import { savedLeaves } from '@/lib/saved-workspace-restore'
 import type { SavedWorkspace } from '@/lib/saved-workspaces'
 import { remoteThreadUpdate } from '@/tauri/remote'
@@ -323,6 +325,14 @@ function inventoryReply(id: string, rows: Workspace[], launch?: LaunchAgent[]): 
   return { id, workspaces, launch, note: 'Some workspaces are too large to show. Check your PC.' }
 }
 
+/** Nobody at the PC chose a place for a session started from the phone. The
+ * requested pane only decides the workspace and the account. */
+function placeSession(workspaceId: string, paneId: string) {
+  const w = app().workspaces.find(row => row.id === workspaceId) ?? fail()
+  const visible = visibleLayout(w.layout, hiddenLeafIds(w.drawerLeafIds ?? [], w.floating ?? []))
+  return visible ? roomiestSplit(visible, paneId) : { leafId: paneId, direction: 'horizontal' as const }
+}
+
 const CREATE_FIELDS = new Set(['id', 'op', 'workspaceId', 'paneId', 'generation', 'action', 'text', 'agent', 'account'])
 async function createSession(q: Request, active: () => boolean): Promise<Response> {
   const { id, workspaceId, paneId, generation, text } = q
@@ -353,13 +363,14 @@ async function createSession(q: Request, active: () => boolean): Promise<Respons
     if (!sameLaunch(choice, guard())) fail()
   }
   const { agentId, profile } = choice
-  const created = newWorkspace
+  const place = newWorkspace ? undefined : placeSession(workspaceId, paneId!)
+  const created = !place
     ? app().createWorkspace({
         background: true, cwd: source.cwd, terminalCount: 1, agentIds: [agentId],
         ...(text !== undefined ? { name: text.trim() } : {}),
         ...(profile?.accountId ? { accountIds: [profile.accountId] } : {}),
       })
-    : app().splitPane(paneId!, 'horizontal', agentId, workspaceId, profile)
+    : app().splitPane(paneId!, place.direction, agentId, workspaceId, profile, place.leafId)
   if (!created) fail()
   return { id, created: { workspaceId: created.workspaceId, paneId: created.paneId } }
 }

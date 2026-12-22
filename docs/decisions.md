@@ -5,6 +5,16 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
 ## 2026-12-22
 
+- **An agent never draws smaller than 44 columns and 10 rows.** A smaller
+  pane cuts off the right side and the top. At a few columns no message field
+  is recognisable, and Remote rightly refuses what it cannot prove. 44 is the
+  narrowest width at which all known fields and answerable questions are
+  recognised. Plain shells still follow the pane.
+
+- **A session started from the phone goes where the most space is.** The
+  selected pane decides the workspace and the account, not the place. Existing
+  panes are not rearranged.
+
 - **Remote sign-in lasts as long as it is used, at most 12 hours.** A
   browser session ends 60 minutes after its last use. A live connection to
   a PC and a tap that registers or revokes one count as use. A page left

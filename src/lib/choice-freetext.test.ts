@@ -150,6 +150,15 @@ describe('remoteChoiceScreen', () => {
     }
   })
 
+  it('accepts the footer wrapped over two rows, but nothing else in them', () => {
+    const wrapped = (...footer: string[]) => [...dialog(1).slice(0, -1), ...footer]
+    const rows = wrapped('Enter to select · ↑/↓ to navigate · Esc to', 'cancel')
+    expect(check(rows)).toBe(rows.join('\n'))
+    for (const footer of [['Enter to select · ↑/↓ to navigate', 'Esc to cancel'], ['Allow? Enter to select · ↑/↓ to navigate · Esc to', 'cancel'],
+      ['Enter to select · ↑/↓', 'to navigate · Esc to', 'cancel'],
+      ['Enter to select · ↑/↓ to navigate · Esc to', '', 'cancel']]) expect(check(wrapped(...footer))).toBeUndefined()
+  })
+
   it('requires a single hook-confirmed single-select shape matching the screen', () => {
     for (const invalid of [undefined, [], [...shape, ...shape], [{ options: 2, multiSelect: true }],
       [{ options: 3, multiSelect: false }], [{ options: NaN, multiSelect: false }]]) {

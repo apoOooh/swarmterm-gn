@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Changed
+
+- A session started from Remote takes half of the pane with the most space
+  instead of halving the selected pane again and again.
+
+### Fixed
+
+- Remote no longer refuses every message to a very narrow or low agent pane.
+  Agents always draw at 44 columns and 10 rows or more, and a smaller pane
+  cuts off the rest. Panes already squeezed recover when the app starts.
+
 ## [1.35.0] - 2026-12-22
 
 ### Added
