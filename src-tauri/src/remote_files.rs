@@ -78,6 +78,7 @@ fn visible(name: &str) -> bool {
 
 // Local rules only. Bound the total bytes parsed and fail closed on unreadable,
 // oversized or linked ignore files. No global user configuration or Git process.
+// Like Git, skip a pattern that does not parse. One typo must not hide a folder.
 fn add_rules(dir: &Path, rules: &mut Vec<Gitignore>, budget: &mut u64) -> Result<(), ()> {
     let path = dir.join(".gitignore");
     let meta = match fs::symlink_metadata(&path) {
@@ -96,7 +97,7 @@ fn add_rules(dir: &Path, rules: &mut Vec<Gitignore>, budget: &mut u64) -> Result
     *budget = budget.checked_sub(text.len() as u64).ok_or(())?;
     let mut builder = GitignoreBuilder::new(dir);
     for line in text.trim_start_matches('\u{feff}').lines() {
-        builder.add_line(None, line).map_err(|_| ())?;
+        let _ = builder.add_line(None, line);
     }
     rules.push(builder.build().map_err(|_| ())?);
     Ok(())
@@ -196,8 +197,11 @@ pub struct Attachment {
 const CHUNK: usize = 65536;
 const MAX_CHUNKS: usize = 128;
 // Limit outstanding files across controller changes, including failed sends.
-static FILES: std::sync::Mutex<Option<Vec<tempfile::TempDir>>> =
-    std::sync::Mutex::new(Some(Vec::new()));
+struct Stored {
+    dir: tempfile::TempDir,
+    saved: Instant,
+}
+static FILES: std::sync::Mutex<Option<Vec<Stored>>> = std::sync::Mutex::new(Some(Vec::new()));
 
 pub fn shutdown() {
     if let Ok(mut files) = FILES.lock() {
@@ -243,22 +247,41 @@ fn write_file(
     Ok((dir, path.to_str().ok_or(())?.to_owned()))
 }
 
+// An agent normally opens a file right after its message. Free the oldest
+// place after this long, and refuse only a burst of new files.
+const KEEP: Duration = Duration::from_secs(15 * 60);
+const MAX_FILES: usize = 32;
+/// The renderer turns exactly this text into its own notice.
+const FULL: &str = "attachment-limit";
+
+fn make_room(files: &mut Vec<Stored>, now: Instant) -> Result<(), String> {
+    // Files are stored in order of arrival.
+    while files.len() >= MAX_FILES {
+        if now.saturating_duration_since(files[0].saved) < KEEP {
+            return Err(FULL.into());
+        }
+        files.remove(0);
+    }
+    Ok(())
+}
+
 pub fn save(root: &Path, file: Attachment) -> Result<String, String> {
     let mut store = FILES.lock().map_err(|_| "Attachment storage unavailable")?;
     let files = store.as_mut().ok_or("Shutting down")?;
-    if files.len() >= 32 {
-        return Err("Attachment limit reached".into());
-    }
+    make_room(files, Instant::now())?;
     let temp = canonical(&std::env::temp_dir())?;
     let _guard = guard(&temp).ok_or("Unavailable temporary folder")?;
     let (dir, path) = write_file(root, &temp, file).map_err(|_| "Attachment unavailable")?;
     let folder = dir.path().to_owned();
-    files.push(dir);
+    files.push(Stored {
+        dir,
+        saved: Instant::now(),
+    });
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(3600)).await;
         if let Ok(mut store) = FILES.lock() {
             if let Some(files) = store.as_mut() {
-                files.retain(|dir| dir.path() != folder);
+                files.retain(|file| file.dir.path() != folder);
             }
         }
     });
@@ -317,6 +340,40 @@ mod tests {
         let filtered = search(root, "MAIN").unwrap();
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].path, "src/Main.rs");
+    }
+
+    #[test]
+    fn phone_files_replace_the_oldest_copy_only_after_the_agent_had_time() {
+        let start = Instant::now();
+        let mut files: Vec<_> = (0..MAX_FILES)
+            .map(|n| Stored {
+                dir: tempfile::tempdir().unwrap(),
+                saved: start + Duration::from_secs(n as u64),
+            })
+            .collect();
+        let oldest = files[0].dir.path().to_owned();
+        assert_eq!(make_room(&mut files, start).unwrap_err(), FULL);
+        assert!(oldest.exists() && files.len() == MAX_FILES);
+        make_room(&mut files, start + KEEP).unwrap();
+        assert!(!oldest.exists() && files.len() == MAX_FILES - 1);
+        make_room(&mut files, start).unwrap();
+        assert_eq!(files.len(), MAX_FILES - 1);
+    }
+
+    #[test]
+    fn phone_files_skip_a_malformed_ignore_pattern_only() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        for name in ["kept.txt", "ignored.txt"] {
+            fs::write(root.join(name), "").unwrap();
+        }
+        fs::write(root.join(".gitignore"), "a[z-\n{a,b\nignored.txt\n").unwrap();
+        let names: Vec<_> = search(root, "")
+            .unwrap()
+            .into_iter()
+            .map(|m| m.path)
+            .collect();
+        assert_eq!(names, ["kept.txt"]);
     }
 
     #[test]
