@@ -1,3 +1,5 @@
+import { useSubagentStore } from '@/store/subagent-store'
+import { runningSubagents } from './subagent-count'
 import { describe, expect, it, vi } from 'vitest'
 import { runSwitch, type SwitchDeps } from './account-switch-runner'
 import { LIMITED_HOLD_MAX_MS, SWITCH_IDLE_DWELL_MS, type PendingSwitch, type SwitchSnapshot } from './account-switch'
@@ -202,4 +204,49 @@ it('pane accounts drop stale remote picks before transfer and again before rebin
   d.transfer = async () => { valid = false; return true }
   expect(await runSwitch(p, d)).toEqual({ kind: 'dropped', reason: 'target-unavailable' })
   expect(d.apply).not.toHaveBeenCalled()
+})
+
+describe('manual switch after a Claude subscription failure', () => {
+  it('releases the three stale agents for this generation only and respects a fresh start', async () => {
+    const store = useSubagentStore.getState()
+    const tid = pending.terminalId
+    const generation = pending.generation!
+    for (let n = 0; n < 3; n++) store.note(tid, { generation, edge: 'start' }, NOW - 100)
+    const count = () => runningSubagents(useSubagentStore.getState().byId[tid], generation, NOW)
+    const d = deps({ snapshot: () => ({ ...idle, subagents: count() }) })
+    expect(count()).toBe(3)
+    store.noteLimit(tid, generation - 1, NOW)
+    store.noteLimit(tid, generation, NOW - 200)
+    expect(await runSwitch(pending, d)).toEqual({ kind: 'held', hold: 'subagents' })
+    store.noteLimit(tid, generation, NOW)
+    expect(count()).toBe(0)
+    expect(await runSwitch(pending, d)).toEqual({ kind: 'switched' })
+    store.note(tid, { generation, edge: 'stop' }, NOW)
+    expect(count()).toBe(0)
+    store.note(tid, { generation, edge: 'start' }, NOW)
+    store.note(tid, { generation, edge: 'stop' }, NOW)
+    expect(await runSwitch(pending, d)).toEqual({ kind: 'held', hold: 'subagents' })
+  })
+
+  it('confirms one hold only and still stops for typing, turns, drafts and new work', async () => {
+    const pick = (allowHold: 'draft' | 'subagents') => ({ ...pending, remote: {
+      allowHold, authorized: () => true, profiles: { from: 'a', to: 'b' },
+    } })
+    for (const allow of ['draft', 'subagents'] as const) {
+      const confirmed = pick(allow)
+      const held = { ...idle, draft: allow === 'draft', subagents: allow === 'draft' ? 0 : 3 }
+      expect(await runSwitch(confirmed, deps({ snapshot: () => held }))).toEqual({ kind: 'switched' })
+      for (const more of [{ dirty: true }, { mounted: false }, { focused: true, lastKeyAt: NOW },
+        { agentState: 'working' }, { agentState: 'blocked' }, { subagents: 1, draft: true }] as const) {
+        let checked = false
+        const d = deps({ snapshot: () => {
+          if (checked) return { ...held, ...more }
+          checked = true
+          return held
+        } })
+        expect(await runSwitch(confirmed, d)).toMatchObject({ kind: 'held' })
+        expect(d.apply).not.toHaveBeenCalled()
+      }
+    }
+  })
 })

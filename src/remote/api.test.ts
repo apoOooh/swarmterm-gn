@@ -38,6 +38,7 @@ const mock = vi.hoisted(() => ({
   transcript: vi.fn(),
   bound: 'private-id',
   switch: vi.fn(),
+  confirmSwitch: vi.fn(),
   cancel: vi.fn(),
   pool: vi.fn(),
   generation: 'run1',
@@ -209,7 +210,7 @@ vi.mock('@/tauri/terminal', () => ({
   writeTerminalChecked: mock.write,
 }))
 vi.mock('@/components/TerminalPane/account-switch-runtime', () => ({
-  requestAccountSwitch: mock.switch, cancelAccountSwitch: mock.cancel,
+  requestAccountSwitch: mock.switch, cancelAccountSwitch: mock.cancel, confirmRemoteSwitch: mock.confirmSwitch,
 }))
 import { usePendingSwitchStore } from '@/store/pending-switch-store'
 import { useAccountUsageStore } from '@/store/account-usage-store'
@@ -258,6 +259,7 @@ beforeEach(async () => {
   mock.transcript.mockReset().mockResolvedValue(null)
   mock.workspaces = undefined
   mock.switch.mockReset()
+  mock.confirmSwitch.mockReset().mockReturnValue(true)
   mock.cancel.mockReset()
   mock.pool.mockReset().mockReturnValue({ joined: true })
   mock.titles.mockReset().mockResolvedValue([])
@@ -2587,6 +2589,101 @@ test('pane accounts queue busy manual switches and cancel only the exact pending
   await execute({ ...await accountRequest(), op: 'account.cancel' }, () => true)
   expect(mock.cancel).toHaveBeenCalledWith('secret')
   store.drop('secret')
+})
+
+function queuedPick() {
+  mock.account = 'private-id'
+  mock.session = 'conversation'
+  return { terminalId: 'secret', leafId: 'pane', agentId: 'codex', generation: 1,
+    from: mock.account, to: undefined, sessionId: mock.session, source: 'user' as const, queuedAt: Date.now() }
+}
+
+test.each(['subagents', 'draft'] as const)('pane accounts confirm exactly one manual %s hold', async hold => {
+  const pending = queuedPick()
+  mock.draft = hold === 'draft'
+  const store = usePendingSwitchStore.getState()
+  store.queue(pending, hold)
+  try {
+    expect((await currentPane()).account?.pending?.canForce).toBe(true)
+    const q = { ...await accountRequest(), op: 'account.force' as const }
+    await expect(execute(q, connected)).rejects.toThrow()
+    await expect(execute({ ...q, confirmed: true, account: 'wrong' }, connected)).rejects.toThrow()
+    expect(mock.confirmSwitch).not.toHaveBeenCalled()
+    await execute({ ...q, confirmed: true }, connected)
+    expect(mock.confirmSwitch).toHaveBeenCalledWith(pending, {
+      allowHold: hold, authorized: expect.any(Function), profiles: { from: 'private-dir', to: null },
+    })
+    const { authorized } = mock.confirmSwitch.mock.calls[0][1]
+    expect(authorized()).toBe(true)
+    typing.getState().noteInput('secret', 'a')
+    expect(authorized()).toBe(false)
+    expect((await currentPane()).account?.pending?.canForce).toBeUndefined()
+    expect(mock.switch).not.toHaveBeenCalled()
+  } finally { store.drop('secret') }
+})
+
+test('pane accounts never force pool picks or another hold, and invalidate replaced consent', async () => {
+  const pending = queuedPick()
+  const store = usePendingSwitchStore.getState()
+  try {
+    for (const hold of ['agent-working', 'agent-blocked', 'settling', 'typing', 'hidden', null] as const) {
+      store.queue(pending, hold)
+      expect((await currentPane()).account?.pending?.canForce).toBeUndefined()
+      await expect(execute({ ...await accountRequest(), op: 'account.force', confirmed: true }, connected)).rejects.toThrow()
+    }
+    store.queue({ ...pending, source: 'pool' }, 'subagents')
+    await expect(execute({ ...await accountRequest(), op: 'account.force', confirmed: true }, connected)).rejects.toThrow()
+    store.queue(pending, 'subagents')
+    const stale = { ...await accountRequest(), op: 'account.force' as const, confirmed: true as const }
+    mock.aliveCheck.mockImplementationOnce(async () => { store.queue({ ...pending }, 'subagents'); return true })
+    await expect(execute(stale, connected)).rejects.toThrow()
+    const typed = { ...await accountRequest(), op: 'account.force' as const, confirmed: true as const }
+    typing.getState().clearTyping('secret')
+    await expect(execute(typed, connected)).rejects.toThrow()
+    mock.state = 'working'
+    expect((await currentPane()).account?.pending?.canForce).toBeUndefined()
+    mock.state = 'idle'
+    mock.composing = true
+    expect((await currentPane()).account?.pending?.canForce).toBeUndefined()
+    expect(mock.confirmSwitch).not.toHaveBeenCalled()
+  } finally { store.drop('secret') }
+})
+
+test('pane accounts never force an unreadable draft or a question on an idle screen', async () => {
+  const pending = queuedPick()
+  const store = usePendingSwitchStore.getState()
+  store.queue(pending, 'draft')
+  try {
+    expect((await currentPane()).account?.pending?.canForce).toBeUndefined()
+    mock.draft = true
+    const force = { ...await accountRequest(), op: 'account.force' as const, confirmed: true as const }
+    mock.held = { kind: 'request', view: 'Trust this directory?' }
+    await expect(execute(force, connected)).rejects.toThrow()
+    mock.held = undefined
+    mock.requestedAt = Date.now()
+    mock.requested = true
+    expect((await currentPane()).account?.pending?.canForce).toBeUndefined()
+    mock.requested = false
+    mock.requestedAt = undefined
+    await execute({ ...await accountRequest(), op: 'account.force', confirmed: true }, connected)
+    const { authorized } = mock.confirmSwitch.mock.calls[0][1]
+    expect(authorized()).toBe(true)
+    mock.draft = false
+    expect(authorized()).toBe(false)
+  } finally { store.drop('secret') }
+})
+
+test('pane accounts invalidate subagent consent when more work starts during the copy', async () => {
+  const pending = queuedPick()
+  const store = usePendingSwitchStore.getState()
+  store.queue(pending, 'subagents')
+  try {
+    await execute({ ...await accountRequest(), op: 'account.force', confirmed: true }, connected)
+    const { authorized } = mock.confirmSwitch.mock.calls[0][1]
+    expect(authorized()).toBe(true)
+    useSubagentStore.getState().note('secret', { generation: 1, edge: 'start' }, Date.now())
+    expect(authorized()).toBe(false)
+  } finally { store.drop('secret') }
 })
 
 test('pane accounts leave a Claude pool only on a verified fixed pick and bind the queue to this catalog', async () => {
