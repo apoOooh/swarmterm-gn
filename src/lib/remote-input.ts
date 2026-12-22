@@ -22,6 +22,8 @@ export interface RemoteInput {
   input: 'wait' | 'message' | 'answer'
   /** Local comparison only. Never include the context or positions on the wire. */
   context: string
+  /** Claude's verified argument suggestions replace the permission-mode footer. */
+  modeCovered?: true
   steps: number
   cols: number
   question?: string
@@ -296,6 +298,16 @@ function hintedCommand({ rows, plain, typed }: RemoteScreen, start: number, end:
   return true
 }
 
+// After a trailing space Claude shows candidates instead of the mode.
+// Require the command's own completion list, not just a missing status line.
+function argumentList(footer: readonly string[], pasted?: string) {
+  if (!footer.length || !pasted) return false
+  const command = pasted.split(' ', 1)[0]
+  if (command === '/model') return /^(?:default|opus|sonnet|haiku|fable|claude-[\w.-]+)(?:\s|$)/i.test(footer[0])
+  if (command === '/effort') return /^(?:low|medium|high|xhigh|max|auto)(?:\s|$)/i.test(footer[0])
+  return false
+}
+
 function claudeField(screen: RemoteScreen, pasted?: string) {
   const found = claudeFrame(screen)
   // Rows out of view cannot be compared.
@@ -304,12 +316,17 @@ function claudeField(screen: RemoteScreen, pasted?: string) {
   if (SHELL.test(screen.rows[start])) return
   // Ink paints these usage hints as regular non-dim cells. Verify the
   // complete literal row including the hint, never a prefix match.
-  const usage = pasted === '/goal' ? '  [<condition> | clear]' : pasted === '/context' ? '  [all]' : undefined
+  const suggestions = argumentList(footer, pasted)
+  const usage = pasted === '/goal' ? '  [<condition> | clear]' : pasted === '/context' ? '  [all]'
+    : suggestions && pasted === '/model' ? '  [model]'
+    : suggestions && pasted === '/effort' ? '  [low|medium|high|xhigh|max|auto]' : undefined
   if (!matchesPrompt(screen, start, end, pasted) &&
       !(usage && start === end && matchesPrompt(screen, start, end, pasted + usage)) &&
       !(pasted?.startsWith('/') && hintedCommand(screen, start, end, pasted))) return
   // Pin the mode across readback so Enter cannot follow a mode change.
-  return { input: 'message' as const, context: ('❯ ' + claudeMode(footer)).trim() }
+  const mode = claudeMode(footer)
+  return { input: 'message' as const, context: ('❯ ' + mode).trim(),
+    ...(!mode && suggestions ? { modeCovered: true as const } : {}) }
 }
 
 // Rows of one message hang below its marker.

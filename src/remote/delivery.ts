@@ -328,7 +328,8 @@ async function deliverStrict(q: Request, { tid, spawn, current, consumeAnswer }:
 
   function matches(expected: Step, now = getRemoteInput(tid, expected.pasted)) {
     return field && now && now.input === field.input && now.cols === field.cols &&
-      now.context === field.context && now.steps === expected.steps
+      now.steps === expected.steps && (now.context === field.context ||
+        (slash && !!expected.pasted && !!now.modeCovered && field.context.startsWith('❯ ')))
   }
 
   // Our own Down or paste changes the public action. Pin a successor only

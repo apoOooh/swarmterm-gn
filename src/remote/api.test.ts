@@ -2652,6 +2652,56 @@ test.each([
   expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~' + text + suffix + '\x1b[201~', '\r'])
 })
 
+const claudeCommand = (text: string, ...footer: string[]) => {
+  const rule = '─'.repeat(49)
+  show(['─'.repeat(27) + ' continue (Branch 2) ─', '❯\u00a0' + text, rule, ...footer], 1)
+  mock.view!.cols = 49
+}
+const models = ['    default     Opus 5.6 · For complex…', '    opus        For complex work…', '    sonnet      Most efficient…']
+const selectModel = () => show(['▔'.repeat(49), 'Select model', '❯ 1. Default', '  2. Opus', '←/→ to adjust · enter to save · esc to cancel'])
+
+test.each([
+  ['/model', '  [model]', models],
+  ['/model opus', '', [models[1]]],
+  ['/effort', '  [low|medium|high|xhigh|max|auto]', ['    low     Less reasoning']],
+  ['/effort high', '', ['    high     More reasoning']],
+] as const)('slash Claude reads %s when completion covers the mode and opens the CLI menu', async (text, hint, options) => {
+  mock.agent = 'claude-code'
+  claudeCommand('', '⏵⏵ auto mode on (shift+tab to cycle)')
+  const { generation, slash } = await currentPane()
+  mock.write.mockImplementationOnce(() => claudeCommand(text + hint, ...options))
+    .mockImplementationOnce(selectModel)
+  await execute({ ...request, agent: mock.agent, generation, slash, op: 'slash.send', text }, connected)
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~' + text + (hint ? ' ' : '') + '\x1b[201~', '\r'])
+  expect((await currentPane()).menu?.id).toBeTruthy()
+})
+
+test.each([
+  ['/model  [model] extra', models],
+  ['/model  [model]', ['⏸ plan mode on', ...models]],
+  ['/model  [model]', ['unrelated footer']],
+  ['/model  [model]', ['Enter to confirm · Esc to cancel']],
+] as const)('slash Claude refuses changed command or mode: %s %j', async (row, footer) => {
+  mock.agent = 'claude-code'
+  claudeCommand('', '⏵⏵ auto mode on')
+  const { generation, slash } = await currentPane()
+  mock.write.mockImplementationOnce(() => claudeCommand(row, ...footer))
+  await expect(execute({ ...request, agent: mock.agent, generation, slash, op: 'slash.send', text: '/model' }, connected)).rejects.toThrow()
+  expect(mock.write).toHaveBeenCalledTimes(1)
+})
+
+test('slash Claude recovers a stranded /model via a confirmed Send it without another paste', async () => {
+  mock.agent = 'claude-code'
+  claudeCommand('/model  [model]', ...models)
+  const { generation, draft } = await currentPane()
+  const send = { id: 'recover', op: 'draft.send' as const, workspaceId: 'one', paneId: 'pane', generation, draft: draft!.id }
+  await expect(execute(send, connected)).rejects.toThrow()
+  mock.write.mockImplementationOnce(selectModel)
+  await execute({ ...send, confirmed: true }, connected)
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\r'])
+  expect((await currentPane()).menu?.id).toBeTruthy()
+})
+
 test('phone files advertise only live agent panes', async () => {
   expect((await currentPane()).files).toBe(true)
   mock.alive = false
