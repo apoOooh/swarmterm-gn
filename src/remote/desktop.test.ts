@@ -7,6 +7,7 @@ import type { Request } from './protocol'
 const native = vi.hoisted(() => ({
   save: '',
   calls: [] as string[],
+  log: [] as Record<string, unknown>[],
   prompt: vi.fn(),
   before: vi.fn<(_value?: string) => Promise<void>>(),
   catalog: vi.fn(),
@@ -18,6 +19,10 @@ vi.mock('@tauri-apps/api/core', () => ({
     if (_command === 'remote_catalog') return native.catalog(args)
     if (_command === 'remote_thread_update') return native.update(args)
     if (_command === 'remote_session_titles') return native.titles(args)
+    if (_command === 'diagnostics_remote_log') {
+      native.log.push(JSON.parse((args as unknown as { line: string }).line))
+      return
+    }
     const snapshot = native.save
     await native.before(args?.save)
     if (!args) return snapshot
@@ -317,7 +322,8 @@ test.each(['blocked', 'bad JSON', 'invalid secret', 'invalid token'])(
       if (scenario === 'blocked') native.before.mockRejectedValueOnce(Error())
       await startRemote()
       expect(FakeSocket.latest).toBe(previous)
-      expect(useRemote.getState()).toMatchObject({ enabled: false, paired: false, status: 'Unavailable or blocked by administrator' })
+      expect(useRemote.getState()).toMatchObject({ enabled: false, paired: false, status: scenario === 'blocked' ? 'Credentials unavailable · retrying' : 'Unavailable or blocked by administrator',
+      })
     } finally {
       await disable()
       vi.unstubAllGlobals()

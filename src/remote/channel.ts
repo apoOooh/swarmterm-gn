@@ -10,6 +10,8 @@ export function importSecret(secret: string) {
   if (!valid(secret)) throw Error('Invalid pairing code')
   return crypto.subtle.importKey('raw', enc.encode(secret), 'HKDF', false, ['deriveKey'])
 }
+/** Thrown before a counter is used, so the channel stays usable. */
+export class MessageTooLarge extends Error {}
 export async function channel(secret: CryptoKey, pc: string, phone: string, desktop: boolean) {
   if (!valid(pc) || !valid(phone) || pc === phone) throw Error('Bad hello')
   const derive = (direction: string) =>
@@ -38,7 +40,7 @@ export async function channel(secret: CryptoKey, pc: string, phone: string, desk
   return {
     async seal(value: unknown) {
       const data = enc.encode(JSON.stringify(value))
-      if (data.length > 730000) throw Error('Message too large')
+      if (data.length > 730000) throw new MessageTooLarge()
       const bytes = new Uint8Array(await crypto.subtle.encrypt(params(sent++), desktop ? down : up, data))
       let raw = ''
       for (let i = 0; i < bytes.length; i += 8192) raw += String.fromCharCode(...bytes.subarray(i, i + 8192))
