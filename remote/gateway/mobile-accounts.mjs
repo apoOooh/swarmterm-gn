@@ -113,6 +113,34 @@ export function registerAccounts(mobile) {
     assert.equal(f.requests.filter(q => q.op === 'prompt.send').length, 1)
   })
 
+  mobile('pane accounts confirm only the displayed queued switch at 320px', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 320, height: 680 })
+    const pane = await open(f, 'claude-code')
+    pane.account = { revision: 'hold', current: 'a', canSwitch: true,
+      pending: { target: 'b', hold: 'subagents', canForce: true } }
+    await f.push(f.snapshot)
+    const bar = page.locator('.pane-account')
+    await bar.getByText(/Subagents/).click()
+    await button(page, 'Switch now').click({ timeout: 3000 })
+    await page.getByText(/unsent PC input/).waitFor()
+    pane.account.revision = 'new'
+    pane.account.pending.hold = 'draft'
+    await f.push(f.snapshot)
+    await page.getByText(/unsent PC input/).waitFor({ state: 'hidden' })
+    assert.equal(f.requests.some(q => q.op === 'account.force'), false)
+    await bar.click()
+    await button(page, 'Switch now').click()
+    const confirmed = Promise.withResolvers()
+    f.respond = q => { confirmed.resolve(q); return {} }
+    await button(page, 'Switch now').click()
+    const q = await confirmed.promise
+    assert.equal(q.op, 'account.force')
+    assert.equal(q.confirmed, true)
+    assert.equal(q.accountRevision, 'new')
+    assert.equal(q.account, 'b')
+  })
+
   mobile('pane accounts explain Claude holds and guard cancellation', async f => {
     const { page } = f
     const pane = await open(f, 'claude-code')
@@ -124,6 +152,7 @@ export function registerAccounts(mobile) {
     await f.push(f.snapshot)
     await page.locator('.pane-account').getByText('Queued').click()
     await page.getByText(/Queued · Personal · Agent working/).waitFor()
+    assert.equal(await button(page, 'Switch now').count(), 0)
     await button(page, 'Cancel switch').click()
     await page.getByText('Cancel queued switch?').waitFor()
     const confirmed = Promise.withResolvers()

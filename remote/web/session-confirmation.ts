@@ -30,7 +30,7 @@ function matches(workspace: Workspace, command?: Command) {
       return !!p && p.generation === command.generation && p.resumeHere === command.action &&
         p.name === pane?.name && p.number === pane.number && p.status === 'idle'
     if (command?.op === 'slash.send' && p?.slash !== command.slash) return false
-    if ((command?.op.startsWith('pool.') || command?.op === 'account.switch' || command?.op === 'account.cancel') &&
+    if ((command?.op.startsWith('pool.') || command?.op === 'account.switch' || command?.op === 'account.cancel' || command?.op === 'account.force') &&
         (!p?.account || p.account.revision !== command.accountRevision || p.name !== pane?.name)) return false
     if (command?.anyway !== undefined)
       return !!pane && p?.agent === pane.agent && p.generation === pane.generation && p.anyway?.id === command.anyway
@@ -134,6 +134,16 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
           ...request, target, title: 'Confirm this choice?', action: 'Send to menu', accept: submit,
           detail: 'The highlighted entry answers a yes or no question or concerns permissions. ' +
             'It can let the agent do more without asking you.',
+        })
+        break
+      case 'account.force':
+        if (!accountName || !pane.account?.canSwitch || !pane.account.pending?.canForce ||
+            pane.account.pending.target !== command.account) return
+        confirmation.ask({
+          ...request, target: accountName + ' · ' + target, opensSession: true,
+          title: 'Switch account now?', action: 'Switch now',
+          detail: 'Restart this pane on the queued account. Running subagents may stop and unsent PC input may be lost. Stay connected until it switches.',
+          accept: () => perform({ ...command, confirmed: true }),
         })
         break
       case 'account.switch':

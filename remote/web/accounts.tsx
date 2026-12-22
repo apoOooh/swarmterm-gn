@@ -40,7 +40,7 @@ export function Usage({ usage }: { usage?: RemoteUsage }) {
 }
 
 type PaneChange =
-  | { op: 'account.switch' | 'account.cancel'; account: string }
+  | { op: 'account.switch' | 'account.cancel' | 'account.force'; account: string }
   | { op: 'pool.join'; pool: string; poolRevision: string }
   | { op: 'pool.leave' }
   | { op: 'pool.rotate'; rotate: PoolRotate; account?: string }
@@ -73,7 +73,7 @@ export function PaneAccounts({ pane, options, busy, refresh, change, edit }: Pro
   const usage = current.usage
   const age = usage && usageAge(usage.at, Date.now())
   const pool = options.pools?.pools.find(row => row.id === view.pool)
-  const status = view.pending ? 'Queued' : view.failed ? 'Failed' : view.rotation?.status
+  const status = view.pending ? (view.pending.hold ? 'Queued · ' + switchReasons[view.pending.hold] : 'Queued') : view.failed ? 'Failed' : view.rotation?.status
   return (
     <>
       <button className="pane-account" aria-haspopup="dialog" title="Change account or pool" disabled={busy}
@@ -123,6 +123,8 @@ function AccountPicker({ trigger, close, options, view, busy, change, edit }: {
       <div className="account-list">
         {view.pending && <div className="account-pending">
           Queued · {pending?.name ?? 'Check PC'}{hold && ' · ' + switchReasons[hold]}
+          {pending && view.canSwitch && view.pending.canForce && <button disabled={busy}
+            onClick={() => change({ op: 'account.force', account: pending.id }, pending.name)}>Switch now</button>}
           {pending && view.canSwitch && <button disabled={busy}
             onClick={() => change({ op: 'account.cancel', account: pending.id }, pending.name)}>Cancel switch</button>}
         </div>}

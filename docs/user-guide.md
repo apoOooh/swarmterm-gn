@@ -983,6 +983,13 @@ switch completes. If the PC cannot find the transcript, the pane stays
 on its current account. Tap **Cancel switch** in the account picker to stop a
 queued switch. Cancelling leaves the pane outside its former pool.
 
+If **Queued** stays visible, tap the account to see the destination and
+what the PC is waiting for. After Claude stops at a confirmed usage limit,
+finished subagents can no longer hold up a manual switch. If the PC still
+reports subagents or a draft, **Switch now** lets you confirm a restart
+that may stop those subagents or discard unsent PC input. Check the named
+account first. Active turns and unanswered prompts still have to finish.
+
 ### Use account pools from the phone
 
 The same list shows your [account pools](#account-pools) for Claude Code chats.

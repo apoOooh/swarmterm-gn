@@ -603,6 +603,9 @@ catalog before copying and rebinding. Native transfer checks both named
 profile directories against the selection before copying. The default
 uses the desktop process environment. If the transcript is missing, the
 phone cannot restart the agent on the other account or force a switch.
+A separate confirmation can override a manual switch held for subagents
+or a PC draft. It binds the pending target and account revision and cannot
+bypass an active turn or an unanswered question.
 A paired phone can create, edit and delete account pools, clear a reported
 limit and steer a pane's rotation. It sees pool names, account labels and
 availability under temporary handles, never profile ids. Joining, editing,
