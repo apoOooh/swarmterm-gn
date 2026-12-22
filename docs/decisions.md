@@ -22,6 +22,25 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
     permissions, and menu choices about permissions, need a separate
     confirmation. The PC enforces it.
 
+- **Remote input needs proof from the screen, and always offers a way out.**
+  User: "At some point I cannot chat to any of the sessions. So I send
+  messages, there's no responses and nothing happens." and "the app tells me
+  to check the PC, so I cannot type to the agents". Lead decision while the
+  user was away:
+  - A message goes only into a message field the PC sees, empty. It is read
+    back before Enter, and Enter must empty the field. The detected state,
+    a remembered draft flag or a list of known dialogs is never the proof.
+  - Every refusal names its reason and what to do from the phone. No state
+    may lock a pane until somebody is at the PC.
+  - Whatever covers the message field can be closed with a confirmed Esc from
+    the phone, also if it was open before the phone connected. All other keys
+    keep the stricter proof above. Approving an agent's request stays on the
+    PC, the phone can only decline it.
+  - Unsent text on the PC can be sent or cleared from the phone.
+  - A message belongs to the conversation and survives a change of task.
+    Commands and answers stay bound to the exact prompt they were made for.
+  - Refusals are logged locally as reason codes, never with text.
+
 - **Upgrade remote-only PCs with the remote upgrade procedure.** When the user
   reaches a PC only through Swarmterm remote, install through
   `scripts/remote-upgrade/Upgrade-Swarmterm.ps1` ([docs/remote-upgrade.md](remote-upgrade.md)),

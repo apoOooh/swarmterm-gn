@@ -1,3 +1,30 @@
+/** An animation frame, or a timer while the window is hidden: a hidden window
+ * gets no frames, and a pane opened from the phone must still start. */
+export function frameOrTimer(ms: number): {
+  request: (callback: () => void) => number
+  cancel: (handle: number) => void
+} {
+  const timers = new Map<number, ReturnType<typeof setTimeout>>()
+  const cancel = (frame: number): void => {
+    clearTimeout(timers.get(frame))
+    timers.delete(frame)
+    cancelAnimationFrame(frame)
+  }
+  return {
+    cancel,
+    request: callback => {
+      const run = (): void => {
+        if (!timers.has(frame)) return
+        cancel(frame)
+        callback()
+      }
+      const frame = requestAnimationFrame(run)
+      timers.set(frame, setTimeout(run, ms))
+      return frame
+    }
+  }
+}
+
 /** Run at most one keyed task per animation frame, yielding between tasks. */
 export function createFrameTaskQueue(
   requestFrame: (callback: () => void) => number,

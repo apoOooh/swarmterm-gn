@@ -1,34 +1,47 @@
 // Only these fixed messages may cross the channel. IPC errors can include
 // command arguments, paths or terminal content and are never forwarded.
+// `notSent` in protocol.ts reads the first words: they decide whether the
+// phone may offer the text again without a warning.
 const notices = {
   busy: 'Not sent. Another delivery is in progress in this pane.',
+  gone: 'Not sent. The pane changed or was closed. Reopen it and try again.',
   inactive: 'Not sent. The PC could not verify a running agent in this pane.',
-  draft: 'Not sent. Finish or clear the draft in the desktop pane first.',
+  draft: 'Not sent. There is unsent text in the message field on the PC. Send or clear it first.',
+  held: 'Not sent. A menu or another screen covers the message field. Close it with Esc, then send again.',
   composing: 'Not sent. Finish composing text on the PC first.',
-  input: 'Not sent. The desktop input changed. Review it before sending again.',
+  input: 'Not sent. Somebody is typing on the PC. Try again in a moment.',
   stale: 'Not sent. The task or selection changed. Review the conversation before sending again.',
   invalid: 'Not sent. Enter a message of up to 16,000 characters without a leading slash.',
-  slash: 'Not sent. Check the command and wait for an empty, idle CLI prompt on your PC.',
+  slash: 'Not sent. Use one line with a valid command, short enough to fit the pane.',
+  files: 'Not sent. The attached files could not be used. Attach them again.',
   menu: 'No key sent. The menu closed or changed. Check the live screen.',
   view: 'No key sent. The selection changed. Review it and tap again.',
+  request: 'No key sent. Answer this on the PC. From here you can only close it with Esc.',
+  consent: 'No key sent. Esc needs a confirmation here. Reload this page and try again.',
   key: 'Key delivery uncertain. Check the live screen before tapping again.',
+  left: 'Nothing changed. The text in the message field is different now. Review it and tap again.',
+  uncleared: 'Could not clear the message field. Check Live output.',
   pasteMode: 'Not sent. The agent has not enabled safe paste. Wait for its prompt and try again.',
   moved: 'No text sent. The selection may have moved. Check the current question before retrying.',
-  pasted: 'Enter was not sent. Your text may be in the desktop input. Check it before retrying.',
+  pasted: 'Enter was not sent. Your text may be in the message field on the PC. Send or clear it there.',
+  covered: 'Enter was not sent. A menu opened in this pane. Close it with Esc, then check the message field.',
+  unsubmitted: 'Enter was not accepted. Your text is still in the message field on the PC. Send or clear it there.',
   submitted: 'Delivery uncertain. Check the conversation before retrying.',
 }
 
-class DeliveryError extends Error {
-  constructor(readonly reason: keyof typeof notices) {
+export type Reason = keyof typeof notices
+
+export class DeliveryError extends Error {
+  /** `check` is the check that failed first, for the diagnostics log only. */
+  constructor(readonly reason: Reason, readonly check: Reason | undefined = undefined) {
     super(notices[reason])
   }
 }
 
-export function stopDelivery(reason: keyof typeof notices): never {
-  throw new DeliveryError(reason)
+export function stopDelivery(reason: Reason, check?: Reason): never {
+  throw new DeliveryError(reason, check)
 }
 
 export function deliveryError(error: unknown) {
-  return error instanceof DeliveryError ? notices[error.reason] :
-    'The pane changed or is unavailable. Reopen it and check the conversation before retrying.'
+  return notices[error instanceof DeliveryError ? error.reason : 'gone']
 }

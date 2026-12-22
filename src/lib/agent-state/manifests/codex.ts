@@ -10,6 +10,12 @@
  */
 import type { Manifest } from '@/lib/agent-state/types'
 
+/** Codex's own composer as the last thing on screen: a prompt line that is no
+ *  numbered option, followed only by wrapped text and a status line. Approval
+ *  wording above it is transcript, or the user's own message in it. */
+const LIVE_COMPOSER =
+  /(?:^|\n)›(?![^\S\n]+\d+\.)(?:[^\S\n][^\n]*)?(?:\n(?!\s*(?:[›❯]|\d+\.\s))(?![^\n]*(?:\[y\/n\]|\([yn]\)|enter to|esc to cancel))[^\n]*){0,14}\s*$/i
+
 const CODEX_SPINNER = /(?:^| )[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏](?: |$)/
 
 export const codexManifest: Manifest = {
@@ -75,7 +81,8 @@ export const codexManifest: Manifest = {
         { contains: ['yes (y)'] },
         { contains: ['do you want to'], any: [{ contains: ['yes'] }, { contains: ['❯'] }] },
         { contains: ['would you like to'], any: [{ contains: ['yes'] }, { contains: ['❯'] }] }
-      ]
+      ],
+      not: [{ regex: [LIVE_COMPOSER] }]
     },
     {
       id: 'screen_working_fallback',

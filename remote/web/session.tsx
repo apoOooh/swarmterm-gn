@@ -267,10 +267,10 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   }, [menuId])
   function press(input: MenuInput, trigger: HTMLButtonElement, done?: () => void) {
     if (!w || !p?.menu) return
-    const { id: menu, view, confirm } = p.menu
+    const { id: menu, view, confirm, held } = p.menu
     const command = paneRequest(w.id, p, { op: 'menu.key', agent: p.agent, menu, view, ...input })
     const moves = 'key' in input && NAVIGATION.includes(input.key)
-    if (confirm && !moves) confirmation.act(command, trigger, undefined, () => void sendKey({ ...command, confirmed: true }, done))
+    if (confirm && (!moves || held)) confirmation.act(command, trigger, undefined, () => void sendKey({ ...command, confirmed: true }, done))
     else void sendKey(command, done)
   }
   async function sendKey(command: Omit<Request, 'id'>, done?: () => void) {
@@ -312,6 +312,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       return
     }
     if (r.note) notify(r.note)
+    if ((op === 'draft.send' || op === 'draft.clear') && target)
+      dispatch({ type: 'leftover', origin: draftIdentity(target, endpoint.generation), sent: op === 'draft.send' })
     if (['session.resume', 'workspace.restore', 'pane.close'].includes(op)) navigate()
   }
   function create(intent: CreateIntent) {

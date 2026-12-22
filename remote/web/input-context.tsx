@@ -1,51 +1,97 @@
-import type { Pane } from '../../src/remote/protocol'
-import type { Waiting } from './drafts'
+import type { Pane, PaneCommand } from '../../src/remote/protocol'
+import { acceptsMessages, type Waiting } from './drafts'
 
-type Props = {
-  pane: Pane
-  busy: boolean
-  act: (command: { op: 'agent.answer'; text: string }, trigger: HTMLButtonElement) => void
+type WaitingProps = {
   waiting: Waiting[]
   cancel: (item: Waiting) => void
+}
+type Props = WaitingProps & {
+  pane: Pane
+  live: boolean
+  busy: boolean
+  act: (command: PaneCommand, trigger: HTMLButtonElement) => void
+  /** Close what covers the message field with Esc, after a confirmation. */
+  escape: (trigger: HTMLButtonElement) => void
+  openLive: () => void
 }
 
 const modes = {
   message: 'Send a message',
   answer: 'Send a text answer',
-  wait: 'Messages wait for a choice on the PC',
+  wait: 'Messages wait until this is answered',
 }
 
-export function InputContext({ pane, busy, act, waiting, cancel }: Props) {
-  const { question, input, status } = pane
-  if (status !== 'blocked' && !waiting.length) return null
+function mode({ status, phase, input, question, menu }: Pane) {
+  if (menu?.held === 'request') return 'Approve this on the PC. From here you can only decline it.'
+  if (menu?.held === 'other') return 'Another screen covers the message field.'
+  if (menu?.held && !question && input !== 'answer') return 'A menu or question is open in this pane.'
+  if (status === 'blocked') return input ? modes[input] : 'Check input on the PC'
+  if (phase === 'starting') return 'The agent is starting. You can write, but not send yet.'
+  if (phase === 'exited') return 'The agent has exited. Messages cannot be sent.'
+  return 'No agent status yet. Check Live output.'
+}
+
+export function WaitingList({ waiting, cancel }: WaitingProps) {
+  if (!waiting.length) return null
+  return (
+    <div className="waiting-list" role="region" aria-label="Waiting messages" aria-live="polite">
+      {waiting.map((item, index) => (
+        <div className="waiting-message" key={item.key}>
+          <div>
+            <small>
+              {item.pending ? 'Sending…' : 'Waiting for chat'}
+              {waiting.length > 1 && ' · ' + (index + 1) + ' of ' + waiting.length}
+            </small>
+            <pre tabIndex={0}>{item.text}</pre>
+          </div>
+          <button disabled={!!item.pending} aria-label="Cancel waiting message"
+            onClick={() => cancel(item)}>Cancel</button>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** Unsent text on the PC blocks every message. Nobody has to walk there. */
+function Leftover({ pane, busy, act }: Pick<Props, 'pane' | 'busy' | 'act'>) {
+  const { draft } = pane
+  if (!draft) return null
+  const finish = (op: 'draft.send' | 'draft.clear') => (e: React.MouseEvent<HTMLButtonElement>) =>
+    act({ op, draft: draft.id }, e.currentTarget)
+  const popup = draft.own ? undefined : 'dialog'
+  return (
+    <div className="question-actions leftover" role="region" aria-label="Unsent text on the PC">
+      <small>{draft.own ? 'Your last message is still unsent on the PC.' : 'Unsent text in the message field on the PC.'}</small>
+      <button disabled={busy} aria-haspopup={popup} onClick={finish('draft.send')}>Send it</button>
+      <button disabled={busy} aria-haspopup={popup} onClick={finish('draft.clear')}>Clear it</button>
+    </div>
+  )
+}
+
+export function InputContext({ pane, live, busy, act, escape, openLive, waiting, cancel }: Props) {
+  const { question, menu, status } = pane
+  const held = menu?.held
+  const asks = status === 'blocked' || held || !acceptsMessages(pane)
+  if (!asks && !waiting.length && !pane.draft) return null
   return (
     <div className="input-context">
-      {waiting.length > 0 && (
-        <div className="waiting-list" role="region" aria-label="Waiting messages" aria-live="polite">
-          {waiting.map((item, index) => (
-            <div className="waiting-message" key={item.key}>
-              <div>
-                <small>
-                  {item.pending ? 'Sending…' : 'Waiting for chat'}
-                  {waiting.length > 1 && ' · ' + (index + 1) + ' of ' + waiting.length}
-                </small>
-                <pre tabIndex={0}>{item.text}</pre>
-              </div>
-              <button disabled={!!item.pending} aria-label="Cancel waiting message"
-                onClick={() => cancel(item)}>Cancel</button>
-            </div>
-          ))}
-        </div>
-      )}
-      {status === 'blocked' && (
+      <WaitingList waiting={waiting} cancel={cancel} />
+      <Leftover pane={pane} busy={busy} act={act} />
+      {asks && (
         <div className="question">
           {question && <pre tabIndex={0} aria-label="Current question">{question}</pre>}
           <div className="question-actions">
-            <small id="input-mode" aria-live="polite">{input ? modes[input] : 'Check input on the PC'}</small>
+            <small id="input-mode" aria-live="polite">{mode(pane)}</small>
             {question && (
               <button disabled={busy || !pane.action} aria-haspopup="dialog"
                 onClick={(e) => act({ op: 'agent.answer', text: question }, e.currentTarget)}>
                 Confirm highlighted answer
+              </button>
+            )}
+            {held && !live && <button onClick={openLive}>Show screen</button>}
+            {held && (
+              <button disabled={busy} aria-haspopup="dialog" onClick={e => escape(e.currentTarget)}>
+                {held === 'request' ? 'Decline' : 'Close with Esc'}
               </button>
             )}
           </div>

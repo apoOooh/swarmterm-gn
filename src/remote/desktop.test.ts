@@ -8,6 +8,7 @@ const native = vi.hoisted(() => ({
   save: '',
   calls: [] as string[],
   prompt: vi.fn(),
+  log: vi.fn(),
   before: vi.fn<(_value?: string) => Promise<void>>(),
   catalog: vi.fn(),
   update: vi.fn(),
@@ -15,6 +16,7 @@ const native = vi.hoisted(() => ({
 }))
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (_command: string, args?: { save: string }) => {
+    if (_command === 'diagnostics_remote_input_log') return native.log(args)
     if (_command === 'remote_catalog') return native.catalog(args)
     if (_command === 'remote_thread_update') return native.update(args)
     if (_command === 'remote_session_titles') return native.titles(args)
@@ -33,7 +35,7 @@ vi.mock('./api', () => ({
   clearPeerCatalogs: vi.fn(),
   execute: async (q: Request) => {
     native.calls.push(q.op)
-    if (q.op === 'prompt.send' || q.op === 'slash.send') native.prompt()
+    if (/^(?:prompt|slash|menu|draft|agent)\.(?!status)/.test(q.op)) native.prompt()
     if (q.op === 'workspace.list')
       return { id: q.id, workspaces: [{ id: 'w', panes: [{ id: 'p', generation: 'new' }] }] }
     if (q.op === 'pane.read') return { id: q.id, output: 'live' }
@@ -215,7 +217,7 @@ test('local disconnect pauses access while network loss retries automatically', 
   }
 })
 
-test.each(['prompt.send', 'slash.send'] as const)('desktop sends only fixed %s failure reasons and never parks an error', async op => {
+test.each(['prompt.send', 'slash.send', 'menu.key', 'draft.send', 'draft.clear', 'agent.interrupt', 'agent.answer'] as const)('desktop sends only fixed %s failure reasons and never parks an error', async op => {
   vi.stubGlobal('WebSocket', FakeSocket)
   try {
     const secret = random()
@@ -232,17 +234,22 @@ test.each(['prompt.send', 'slash.send'] as const)('desktop sends only fixed %s f
       .mockImplementationOnce(() => stopDelivery('pasted'))
       .mockImplementationOnce(() => stopDelivery('slash'))
     for (const id of ['draft', 'other', 'uncertain', 'partial', 'invalid'])
-      ws.message('data', await link.seal({ id, op }))
+      ws.message('data', await link.seal({ id, op, paneId: 'none', text: 'private words\nhere' }))
     await vi.waitFor(() => expect(ws.frames.length).toBe(7))
-    expect(await link.open(ws.frames[2])).toEqual({ id: 'draft', error: expect.stringContaining('clear the draft') })
+    expect(native.log.mock.calls.map(([args]) => JSON.parse(args.line))).toEqual(
+      ['draft', 'gone', 'submitted', 'pasted', 'slash'].map(reason => ({
+        op, reason, check: reason === 'gone' ? 'error' : null, length: 18, lines: 2,
+      })))
+    expect(await link.open(ws.frames[2])).toEqual({ id: 'draft', error: expect.stringContaining('unsent text') })
     expect(await link.open(ws.frames[3])).toEqual({
-      id: 'other', error: 'The pane changed or is unavailable. Reopen it and check the conversation before retrying.',
+      id: 'other', error: 'Not sent. The pane changed or was closed. Reopen it and try again.',
     })
     expect(await link.open(ws.frames[4])).toEqual({ id: 'uncertain', error: expect.stringContaining('Delivery uncertain') })
     expect(await link.open(ws.frames[5])).toEqual({ id: 'partial', error: expect.stringContaining('Enter was not sent') })
-    expect(await link.open(ws.frames[6])).toEqual({ id: 'invalid', error: expect.stringContaining('Check the command') })
+    expect(await link.open(ws.frames[6])).toEqual({ id: 'invalid', error: expect.stringContaining('valid command') })
   } finally {
     native.prompt.mockReset()
+    native.log.mockReset()
     native.calls = []
     await disable()
     vi.unstubAllGlobals()

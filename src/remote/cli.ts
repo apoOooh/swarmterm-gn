@@ -1,4 +1,5 @@
 import { getRemoteInput, getRemoteScreen, readScreenText } from '@/lib/terminal-registry'
+import type { HeldScreen } from '@/lib/remote-input'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 import { remoteCommands, remoteModel, type TranscriptModel } from '@/tauri/remote-commands'
@@ -22,6 +23,25 @@ useAgentStateStore.subscribe((next, prev) => {
   }
 })
 
+/** A redraw can hide the field for a frame. Wait before calling an unknown
+ * screen a dead end. */
+const UNKNOWN_MS = 1500
+const unknownSince = new Map<string, number>()
+
+/** What else has the pane. Based on the screen alone: the detector calls
+ * every dialog it does not know idle, and it may be older than the phone's
+ * connection. `redraw`: it can be a menu that is only half drawn. */
+function heldKind(tid: string, held: HeldScreen | undefined, redraw: boolean, state?: string) {
+  if (!held || (held.kind !== 'other' && !redraw)) {
+    unknownSince.delete(tid)
+    return held?.kind
+  }
+  if (held.kind === 'other' && (!state || state === 'unknown')) return // still starting
+  const since = unknownSince.get(tid) ?? Date.now()
+  unknownSince.set(tid, since)
+  return Date.now() - since >= UNKNOWN_MS ? held.kind : undefined
+}
+
 /** The live prompt is empty and ready, so no menu or request is open. */
 export function atPrompt(tid: string) {
   if (useAgentStateStore.getState().byId[tid]?.state !== 'idle') return false
@@ -29,7 +49,7 @@ export function atPrompt(tid: string) {
   return field?.input === 'message' && !field.menu && !field.question
 }
 
-type Open = { key: string; id: string; view: string; token: string }
+type Open = { key: string; own: boolean; id: string; view: string; token: string }
 const menus = new Map<string, Open>()
 
 type Known = {
@@ -110,25 +130,26 @@ function currentModel(source: Source, screen?: CliModel) {
 
 function currentMenu(tid: string, generation: string, live: ReturnType<typeof getRemoteScreen>): CliMenu | undefined {
   const state = useAgentStateStore.getState().byId[tid]?.state
-  if (settled.get(tid) !== generation || (state !== 'idle' && state !== 'blocked')) {
-    menus.delete(tid)
+  const base = JSON.stringify([generation, useTerminalTypingStore.getState().inputRev[tid]])
+  let open = menus.get(tid)
+  // Only a menu that followed an empty prompt is known to be the CLI's own.
+  const own = settled.get(tid) === generation && (state === 'idle' || state === 'blocked') ? live?.menu : undefined
+  const held = own ? undefined : heldKind(tid, live?.held, !!open?.own && open.key.startsWith(base), state)
+  if (!own && !held) {
+    // A half-drawn frame is not the end of the menu. The message field is.
+    if (open && getRemoteInput(tid)?.composer) menus.delete(tid)
     return
   }
-  // A half-drawn frame is not the end of the menu. An empty prompt is.
-  if (!live?.menu) return
-  const key = JSON.stringify([generation, useTerminalTypingStore.getState().inputRev[tid]])
-  let open = menus.get(tid)
-  if (open?.key !== key) menus.set(tid, open = { key, id: random(), view: live.menu.view, token: random() })
-  else if (open.view !== live.menu.view) Object.assign(open, { view: live.menu.view, token: random() })
-  return { id: open.id, view: open.token, ...(live.menu.confirm ? { confirm: true as const } : {}) }
+  const view = own?.view ?? live!.held!.view
+  const key = base + (held ?? '')
+  if (open?.key !== key) menus.set(tid, open = { key, own: !!own, id: random(), view, token: random() })
+  else if (open.view !== view) Object.assign(open, { view, token: random() })
+  return { id: open.id, view: open.token, ...(held || own?.confirm ? { confirm: true as const } : {}), ...(held ? { held } : {}) }
 }
 
 export function cliState(source: Source): { menu?: CliMenu; model?: CliModel } {
   const live = getRemoteScreen(source.tid)
-  if (!live?.menu && atPrompt(source.tid)) {
-    settled.set(source.tid, source.generation)
-    menus.delete(source.tid)
-  }
+  if (!live?.menu && atPrompt(source.tid)) settled.set(source.tid, source.generation)
   return { menu: currentMenu(source.tid, source.generation, live), model: currentModel(source, live?.model) }
 }
 
@@ -178,6 +199,7 @@ export function commandList(agent: string, target: FileTarget, generation: strin
 /** Forget what was issued to a departing controller. */
 export function clearCli() {
   menus.clear()
+  unknownSince.clear()
   models.clear()
   waiting.clear()
 }

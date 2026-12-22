@@ -10,7 +10,7 @@ import { useAppearanceStore } from '@/store/appearance-store'
 import '@xterm/xterm/css/xterm.css'
 import { ackOutput, createTerminal, releaseOutput, killTerminal, resizeTerminal, writeTerminal } from '@/tauri/terminal'
 import { TerminalSession, type TerminalStatus } from '@/lib/terminal-session'
-import { createFrameTaskQueue } from '@/lib/frame-task-queue'
+import { createFrameTaskQueue, frameOrTimer } from '@/lib/frame-task-queue'
 import { describeFocusedElement, OVERLAY_SELECTOR, shouldReturnFocus } from '@/lib/terminal-focus'
 import { useTerminalTextStore } from '@/store/terminal-text-store'
 import { useTerminalTitleStore } from '@/store/terminal-title-store'
@@ -76,7 +76,7 @@ import {
 import { AgentStateDetector, type DetectorDeps } from '@/lib/agent-state/detector'
 import { draftRow, promptBoxDraftText, promptBoxHasDraft, type DraftRow } from '@/lib/prompt-draft'
 import { choiceFreeTextActive, choiceFreeTextFilled, type ChoiceQuestion } from '@/lib/choice-freetext'
-import { remoteInput, remoteMenu, screenModel, type RemoteInput } from '@/lib/remote-input'
+import { heldScreen, remoteInput, remoteMenu, screenModel, type RemoteInput, type RemoteScreen } from '@/lib/remote-input'
 import { nextChoice } from '@/lib/choice-hook'
 import { manifestForAgent } from '@/lib/agent-state/manifests'
 import { acceptsAgentHooks } from '@/lib/agent-state/hook-signal'
@@ -187,6 +187,8 @@ interface Entry {
   choice?: ChoiceQuestion[]
   /** A hook reported a permission prompt or question. Ends like `choice`. */
   requested?: boolean
+  /** Question dialogs the hook reported so far: tells a second one apart. */
+  questions?: number
   /**
    * Clears the IME input segment's `committed` baseline and the textarea it
    * tracks. Exists on `Entry` — rather than staying a closure private to
@@ -256,10 +258,8 @@ function recordExit(id: string, exitCode: number): void {
     at: Date.now()
   })
 }
-const terminalInitializers = createFrameTaskQueue(
-  callback => requestAnimationFrame(callback),
-  handle => cancelAnimationFrame(handle)
-)
+const initializerFrames = frameOrTimer(1000)
+const terminalInitializers = createFrameTaskQueue(initializerFrames.request, initializerFrames.cancel)
 
 /**
  * One activity tracker for every terminal. `notify(id)` fires on each decoded
@@ -503,6 +503,7 @@ function refreshDetector(id: string, entry: Entry): void {
     },
     isPaneWatched: () =>
       document.hasFocus() && selectFocusedTerminalId(useAppStore.getState()) === id,
+    messageFieldVisible: () => !!getRemoteInput(id)?.composer,
     publish: (state, opts) => {
       // SWA-107: a dialog shape lives only as long as the pane stays blocked.
       // Esc (no Stop hook) or any other way out ends it, so a later dialog
@@ -1932,6 +1933,7 @@ export function noteAgentHook(id: string, signal: AgentHookSignal, choice?: Choi
   const e = entries.get(id)
   if (!e || !acceptsAgentHooks(e.detectorManifestId)) return
   e.choice = nextChoice(e.choice, signal, choice)
+  if (choice?.length) e.questions = (e.questions ?? 0) + 1
   if (signal === 'blocked') e.requested = true
   else if (signal === 'forget') e.requested = false
   e.detector?.noteHook(signal)
@@ -2132,11 +2134,9 @@ function liveRows(entry: Entry): string[] {
 }
 
 // A scrolled viewport must never make an old, empty composer look live.
-export function getRemoteInput(id: string, pasted?: string): RemoteInput | undefined {
-  const entry = entries.get(id)
-  if (!entry?.opened || !entry.config.agentId) return
+function remoteScreen(entry: Entry): RemoteScreen {
   const buffer = entry.term.buffer.active
-  return remoteInput(entry.config.agentId, {
+  return {
     rows: liveRows(entry), cols: entry.term.cols, cursor: buffer.cursorY, choice: entry.choice,
     plain: i => {
       const line = buffer.getLine(buffer.baseY + i)
@@ -2151,8 +2151,30 @@ export function getRemoteInput(id: string, pasted?: string): RemoteInput | undef
         if (cell.getWidth()) text += (cell.isFgDefault() && cell.getChars()) || ' '
       }
       return text.trimEnd()
+    },
+    drawnCursor: i => {
+      const line = buffer.getLine(buffer.baseY + i)
+      const cell = buffer.getNullCell()
+      let found: number | undefined
+      for (let x = 0; line && x < line.length; x++) {
+        if (!line.getCell(x, cell)?.isInverse()) continue
+        if (found !== undefined) return undefined
+        found = x
+      }
+      return found
     }
-  }, pasted)
+  }
+}
+
+export function getRemoteInput(id: string, pasted?: string): RemoteInput | undefined {
+  const entry = entries.get(id)
+  if (!entry?.opened || !entry.config.agentId) return
+  return remoteInput(entry.config.agentId, remoteScreen(entry), pasted)
+}
+
+/** Grows with every question dialog the agent's hook reports. */
+export function getRemoteQuestions(id: string): number {
+  return entries.get(id)?.questions ?? 0
 }
 
 /** The live menu and status line for Remote. A pending permission hook always
@@ -2161,9 +2183,11 @@ export function getRemoteScreen(id: string) {
   const entry = entries.get(id)
   const agent = entry?.config.agentId
   if (!entry?.opened || !agent) return
-  const rows = liveRows(entry)
+  const screen = remoteScreen(entry)
+  const { rows } = screen
   return {
-    menu: entry.requested ? undefined : remoteMenu(agent, { rows, choice: entry.choice }),
+    menu: entry.requested ? undefined : remoteMenu(agent, screen),
+    held: heldScreen(agent, screen, entry.requested),
     model: screenModel(agent, rows),
   }
 }

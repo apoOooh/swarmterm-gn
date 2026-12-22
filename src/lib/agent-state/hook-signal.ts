@@ -26,6 +26,12 @@ export const TTL_BLOCKED_MS = 600_000
  *  cannot flicker the pane back to `working` on Claude's final frame. */
 export const TTL_IDLE_MS = 5_000
 
+/** Esc on a dialog fires no hook either, so a `blocked` mark would outlive its
+ *  dialog by the whole TTL. The agent's own message field and an open dialog
+ *  never share the screen: once the field has been back this long, the mark
+ *  is over. The delay covers a hook that arrives before its dialog is drawn. */
+export const BLOCKED_FIELD_MS = 1_500
+
 export type HookSignal = 'working' | 'blocked' | 'idle'
 
 /**

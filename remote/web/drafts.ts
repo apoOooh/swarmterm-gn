@@ -11,6 +11,8 @@ export type Draft = {
   text: string
   status: 'draft' | 'pending' | 'unknown' | 'sent' | 'unsent'
   pending?: symbol
+  /** A copy of this text is still in the message field on the PC. */
+  left?: true
 }
 type Hold = { key: number; agent: string; action: string }
 export type Waiting = Hold & { origin: string; text: string; pending?: symbol }
@@ -21,7 +23,10 @@ type Action =
   | { type: 'navigate'; destination?: string }
   | { type: 'inventory'; rows: Workspace[] }
   | { type: 'send'; id: symbol; item?: Waiting }
-  | { type: 'result'; id: symbol; ok: boolean; waiting?: Hold }
+  /** `unsent`: the PC proved that the agent did not get the text. */
+  | { type: 'result'; id: symbol; ok: boolean; waiting?: Hold; unsent?: boolean; left?: boolean }
+  /** The text left on the PC was sent or removed there. */
+  | { type: 'leftover'; origin: string; sent: boolean }
   | { type: 'cancel'; item: Waiting }
   | { type: 'stop' }
   | { type: 'discard'; draft: Draft }
@@ -30,7 +35,9 @@ const empty: Draft = { text: '', status: 'draft' }
 export const initialDrafts: State = { active: empty, previous: [], waiting: [] }
 
 export function acceptsMessages(p: Pane) {
-  return supported(p.agent) && (p.status === 'idle' || p.status === 'working' || p.status === 'blocked')
+  return supported(p.agent) && (p.status === 'idle' || p.status === 'working' || p.status === 'blocked' ||
+    // No status yet, but the PC sees the empty message field.
+    (p.status === 'unknown' && p.input === 'message'))
 }
 
 // Held text is a message for this conversation, never the answer to another
@@ -38,7 +45,7 @@ export function acceptsMessages(p: Pane) {
 export function canRelease(item: Waiting, w: Workspace, p: Pane) {
   if (item.pending || w.saved || !p.generation || p.agent !== item.agent || !acceptsMessages(p) ||
     item.origin !== draftIdentity(w.id + '/' + p.id, p.generation) ||
-    p.action === item.action || p.question) return false
+    p.action === item.action || p.question || p.menu || p.draft) return false
   return !p.input && (p.status === 'idle' || (p.status === 'working' && !!p.action))
 }
 
@@ -118,7 +125,7 @@ export function drafts(state: State, action: Action): State {
       if (release && action.ok && !action.waiting) return { ...state, waiting: waiting.slice(1) }
       // An uncertain manual send may have left text in the desktop pane
       // too. Keep all older messages for recovery instead of typing over it.
-      const failedManual = !action.ok && active.pending === action.id
+      const failedManual = !action.ok && active.pending === action.id && !(action.unsent && !action.left)
       const next = release || failedManual ? stop(state) : state
       if (action.ok && action.waiting && active.pending === action.id && active.origin) {
         const item = { ...action.waiting, origin: active.origin, text: active.text }
@@ -129,9 +136,15 @@ export function drafts(state: State, action: Action): State {
         if (d.pending !== action.id) return d
         if (action.ok && action.waiting) return { text: d.text, status: 'unsent' }
         if (action.ok && d.origin) return empty
-        return { ...d, pending: undefined, status: action.ok ? 'sent' : 'unknown' }
+        const status = action.ok ? 'sent' : !action.unsent ? 'unknown' : d.origin ? 'draft' : 'unsent'
+        return { ...d, pending: undefined, status, ...(action.left ? { left: true as const } : {}) }
       }
       return { ...next, active: resolve(active), previous: next.previous.map(resolve) }
+    }
+    case 'leftover': {
+      const finish = (d: Draft): Draft => !d.left || d.pending || d.origin !== action.origin ? d
+        : action.sent ? empty : { ...d, left: undefined }
+      return { ...state, active: finish(active), previous: previous.map(finish).filter(d => d !== empty) }
     }
     case 'discard':
       return { ...state, previous: previous.filter((d) => d !== action.draft) }

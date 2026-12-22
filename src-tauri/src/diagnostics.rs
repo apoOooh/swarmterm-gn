@@ -146,10 +146,14 @@ pub fn pool_log_line(unix_ms: u64, line: &str) -> String {
     format!("{unix_ms} {clean}\n")
 }
 
-/// Renderer → `diagnostics/pool-rotation.log` (release builds too): queued,
-/// held (changes), switched, dropped, failed, bound reached.
-#[tauri::command]
-pub async fn diagnostics_pool_log(app: AppHandle, line: String) -> Result<(), String> {
+/// Appends one capped, time-stamped renderer line to a small log in the
+/// diagnostics folder.
+async fn renderer_log(
+    app: AppHandle,
+    name: &'static str,
+    old_name: &'static str,
+    line: String,
+) -> Result<(), String> {
     let dir = app
         .path()
         .app_local_data_dir()
@@ -160,16 +164,24 @@ pub async fn diagnostics_pool_log(app: AppHandle, line: String) -> Result<(), St
         .map_or(0, |d| d.as_millis() as u64);
     let text = pool_log_line(unix, &line);
     tauri::async_runtime::spawn_blocking(move || {
-        append_capped(
-            &dir,
-            "pool-rotation.log",
-            "pool-rotation.old.log",
-            POOL_LOG_CAP,
-            &text,
-        )
+        append_capped(&dir, name, old_name, POOL_LOG_CAP, &text)
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+/// Renderer → `diagnostics/pool-rotation.log` (release builds too): queued,
+/// held (changes), switched, dropped, failed, bound reached.
+#[tauri::command]
+pub async fn diagnostics_pool_log(app: AppHandle, line: String) -> Result<(), String> {
+    renderer_log(app, "pool-rotation.log", "pool-rotation.old.log", line).await
+}
+
+/// Renderer → `diagnostics/remote-input.log`: why a phone's input was refused
+/// (`src/remote/input-log.ts`). Reason codes and flags, never text.
+#[tauri::command]
+pub async fn diagnostics_remote_input_log(app: AppHandle, line: String) -> Result<(), String> {
+    renderer_log(app, "remote-input.log", "remote-input.old.log", line).await
 }
 
 /// Testlab only (debug builds): blocks the UI thread for `ms` so the

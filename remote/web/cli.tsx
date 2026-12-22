@@ -137,6 +137,8 @@ type MenuProps = {
   pending: boolean
   busy: boolean
   live: boolean
+  /** Unsent text waits behind the menu. */
+  draft: boolean
   open: () => void
   press: (input: MenuInput, trigger: HTMLButtonElement, done?: () => void) => void
 }
@@ -148,7 +150,7 @@ const keys: [key: MenuKey, name: string, icon?: typeof ArrowUp][] = [
 ]
 
 /** Takes the place of the message field while the CLI has a menu open. */
-export function MenuControls({ menu, pending, busy, live, open, press }: MenuProps) {
+export function MenuControls({ menu, pending, busy, live, draft, open, press }: MenuProps) {
   const [typing, type] = useState(false)
   const [text, edit] = useState('')
   const field = useRef<HTMLInputElement>(null)
@@ -157,7 +159,9 @@ export function MenuControls({ menu, pending, busy, live, open, press }: MenuPro
   }, [typing])
   if (!live) return (
     <footer className="menu-controls">
-      <p>The CLI has a menu open.</p>
+      <p>
+        The CLI has a menu open.{draft && ' Your message is kept.'}
+      </p>
       <button className="primary" onClick={open}>Open menu</button>
     </footer>
   )

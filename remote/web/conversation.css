@@ -171,6 +171,10 @@ footer p {
   max-width: 54%;
   color: var(--warn);
 }
+.question-actions.leftover small {
+  flex: 1;
+  color: var(--warn);
+}
 /* Let the transcript keep a strip of space even when a notice or Latest
    uses part of the keyboard-reduced visual viewport. */
 .composer {

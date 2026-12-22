@@ -1001,8 +1001,22 @@ A confirmed send clears and shrinks the field. Start typing to expand it again.
 While the agent works, send a follow-up to guide it. The CLI decides when
 to process it. Sending and steering take effect without a confirmation.
 The square stop icon (**Interrupt agent**) asks for confirmation first.
-Changing the agent's task while a message is in flight can prevent submission.
-Check the pane on the PC before retrying a message in that case.
+A message belongs to the conversation: the agent may start or finish a task
+while you send it.
+
+The PC sends a message only when it sees the agent's empty message field. It
+then checks that your text arrived and that **Enter** took it. If something
+is in the way, the message stays in your field and the phone says why:
+
+- **A menu or question is open in this pane**, or another screen covers the
+  message field, maybe since before you connected. Tap **Show screen** to
+  read it and **Close with Esc** to get the message field back. The phone
+  asks first, because Esc can also decline a request or interrupt the agent.
+- **Unsent text in the message field on the PC.** Tap **Send it** or
+  **Clear it**. The phone asks first if the text did not come from it.
+- **Somebody is typing on the PC.** Wait a moment and send again.
+- **The agent is starting** or **has exited.** You can go on writing, but
+  not send.
 
 When a pane **Needs input**, check the hint beside the message field.
 
@@ -1010,15 +1024,18 @@ When a pane **Needs input**, check the hint beside the message field.
   question. **Send a message** uses a visible empty chat prompt.
 - If the PC sees a choice or permission menu, or cannot verify the text
   will fit, **Send** can leave the message **Waiting for chat** in this
-  tab. Resolve the choice on the PC. Only **Confirm highlighted answer**
-  submits a supported highlighted choice after a separate confirmation.
+  tab. **Confirm highlighted answer** submits a supported highlighted choice
+  after a separate confirmation. Answer other questions on the PC, or close
+  them with Esc and reply with a message.
+- Approve permission requests on the PC. From the phone you can only
+  **Decline** them, after a confirmation. **Show screen** opens the request.
 - Waiting messages send in order when ordinary chat returns in the same
   pane. **Cancel** returns the text to an empty editor or keeps a separate
   copy if you are typing. Switching panes, losing the connection or a
   delivery failure stops automatic delivery. Check previous messages for
   unsent or unconfirmed copies. Copy important text before leaving the tab.
 
-Use the PC for shell input or an existing desktop draft.
+Use the PC for shell input.
 Use **Close pane** in chat or the workspace menu to **Rename** or **Close**
 a workspace. Check the target before confirming. The last pane closes its
 workspace. The PC may also ask for local confirmation. Refresh the phone app
@@ -1089,7 +1106,8 @@ field: arrows, **Enter**, **Esc**, **Tab**, **Space** and **Backspace**. The
 keyboard button types text into the menu, for a search or a letter
 shortcut. Remote asks again before a choice about permissions or a
 yes or no question. A menu opened on the PC shows **Open menu**.
-Permission requests from the agent never show these keys. Answer them as
+Permission requests from the agent, questions, and menus that were open
+before the phone connected never show these keys. You can close them as
 described above.
 
 **Switch model or effort.** Reveal the header with the top arrow. The
@@ -1115,7 +1133,8 @@ new tab**.
 Drafts stay in memory while switching panes on one PC. Reopen the same pane
 to continue. If the pane closes or restarts, copy or discard the previous
 message. Copy important drafts before reloading, leaving the PC view or
-pairing again. **Send unconfirmed** means you should check Chat and Live
+pairing again. **Not sent** means the agent did not get the message, and
+you can send it again. **Send unconfirmed** means you should check Chat and Live
 output before retrying. Delivery to a pane does not confirm agent completion.
 
 ### Pause, revoke or change phones
