@@ -2600,6 +2600,7 @@ function queuedPick() {
 
 test.each(['subagents', 'draft'] as const)('pane accounts confirm exactly one manual %s hold', async hold => {
   const pending = queuedPick()
+  mock.draft = hold === 'draft'
   const store = usePendingSwitchStore.getState()
   store.queue(pending, hold)
   try {
@@ -2645,6 +2646,30 @@ test('pane accounts never force pool picks or another hold, and invalidate repla
     mock.composing = true
     expect((await currentPane()).account?.pending?.canForce).toBeUndefined()
     expect(mock.confirmSwitch).not.toHaveBeenCalled()
+  } finally { store.drop('secret') }
+})
+
+test('pane accounts never force an unreadable draft or a question on an idle screen', async () => {
+  const pending = queuedPick()
+  const store = usePendingSwitchStore.getState()
+  store.queue(pending, 'draft')
+  try {
+    expect((await currentPane()).account?.pending?.canForce).toBeUndefined()
+    mock.draft = true
+    const force = { ...await accountRequest(), op: 'account.force' as const, confirmed: true as const }
+    mock.held = { kind: 'request', view: 'Trust this directory?' }
+    await expect(execute(force, connected)).rejects.toThrow()
+    mock.held = undefined
+    mock.requestedAt = Date.now()
+    mock.requested = true
+    expect((await currentPane()).account?.pending?.canForce).toBeUndefined()
+    mock.requested = false
+    mock.requestedAt = undefined
+    await execute({ ...await accountRequest(), op: 'account.force', confirmed: true }, connected)
+    const { authorized } = mock.confirmSwitch.mock.calls[0][1]
+    expect(authorized()).toBe(true)
+    mock.draft = false
+    expect(authorized()).toBe(false)
   } finally { store.drop('secret') }
 })
 

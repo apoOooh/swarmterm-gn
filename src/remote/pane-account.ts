@@ -2,7 +2,7 @@ import { cancelAccountSwitch, confirmRemoteSwitch, requestAccountSwitch } from '
 import type { PendingSwitch } from '@/lib/account-switch'
 import { findLeaf, type LeafNode } from '@/lib/layout-tree'
 import {
-  getTerminalDraftInfo, getRemoteInput, getTerminalAccountId, getTerminalAgentId, getTerminalGeneration, getTerminalSpawnId, getTerminalStatus,
+  getTerminalDraftInfo, getRemoteInput, getRemoteScreen, getTerminalAccountId, getTerminalAgentId, getTerminalGeneration, getTerminalSpawnId, getTerminalStatus,
 } from '@/lib/terminal-registry'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import { useSubagentStore } from '@/store/subagent-store'
@@ -28,8 +28,14 @@ function forceBinding(tid: string, hold: string, state?: { state: string; sinceM
   const last = typing.lastKeyAt[tid]
   if (state?.state !== 'idle' || !info || info.composing || typing.dirty[tid] ||
       (last !== undefined && Date.now() - last < TYPING_QUIET_MS)) return
+  const screen = getRemoteScreen(tid)
+  const input = getRemoteInput(tid)
+  if (!screen || screen.held || screen.menu || screen.requestedAt !== undefined || !input?.composer ||
+      input.question || input.menu || input.queue || input.list || input.input === 'answer') return
+  const { empty, text } = input.composer
+  if (hold === 'draft' ? empty || !text.trim() : !empty) return
   const agents = useSubagentStore.getState().byId[tid]
-  return JSON.stringify([state.sinceMs, typing.inputRev[tid], agents, hold === 'draft' ? getRemoteInput(tid)?.composer?.text : undefined])
+  return JSON.stringify([state.sinceMs, typing.inputRev[tid], agents, text])
 }
 
 export function paneAccount(
