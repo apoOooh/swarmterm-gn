@@ -4,15 +4,13 @@ import { findLeaf, type LeafNode } from '@/lib/layout-tree'
 import {
   getTerminalAccountId, getTerminalAgentId, getTerminalGeneration, getTerminalSpawnId, getTerminalStatus,
 } from '@/lib/terminal-registry'
-import { useAccountPoolStore } from '@/store/account-pool-store'
-import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { useAppStore } from '@/store/app-store'
 import { usePendingSwitchStore } from '@/store/pending-switch-store'
 import { isTerminalAgentAlive } from '@/tauri/terminal'
 import { random, valid } from './channel'
 import { inspectLaunch, launchOptions, resolveLaunch, resolvePool, sameLaunch } from './launch'
 import { profileDirectory } from './profile'
-import { panePool, pickedPool, rotatePane } from './pools'
+import { panePool, pickedPool, poolHas, rotatePane } from './pools'
 import { fail, supported, switchReasons, type PaneAccountState, type Request } from './protocol'
 
 export type AccountStamp = { key: string; pending?: PendingSwitch; token: string }
@@ -77,9 +75,7 @@ export async function changePool(
   }
   const poolId = pickedPool(q)
   if (poolId === leaf.poolId) fail()
-  const inside = () => useAccountPoolStore.getState().pools
-    .find(p => p.id === poolId)?.members.includes(leaf.accountId ?? null)
-  if (inside()) {
+  if (poolHas(poolId, leaf.accountId ?? null)) {
     if (!setPanePool(leaf.id, poolId).joined) fail()
     return { id }
   }
@@ -95,9 +91,8 @@ export async function changePool(
       !sameLaunch(picked, resolvePool(agent, poolId))) fail()
   // The pane belongs to the pool from here on, and a pool moves its panes
   // without a phone. A lost connection must not strand it on another account.
-  const { accounts } = useAgentAccountsStore.getState()
-  const move = remoteSwitch(leaf, picked.profile?.accountId, () =>
-    useAgentAccountsStore.getState().accounts === accounts &&
+  const to = picked.profile?.accountId
+  const move = remoteSwitch(leaf, to, () => poolHas(poolId, to ?? null) &&
     useAppStore.getState().workspaces.some(w => findLeaf(w.layout, leaf.id)?.poolId === poolId))
   if (!setPanePool(leaf.id, poolId).joined) fail()
   move()
@@ -107,12 +102,15 @@ export async function changePool(
 /** Resolves both profile folders now, so nothing can fail after a pool change. */
 function remoteSwitch(leaf: LeafNode, to: string | undefined, allowed: () => boolean) {
   const { terminalId: tid, agentId, accountId } = leaf
-  const directory = (profile?: string) =>
-    profile === undefined ? null : profileDirectory(agentId ?? '', profile) || fail()
-  const profiles = { from: directory(accountId), to: directory(to) }
+  const directory = (profile?: string) => profile === undefined ? null : profileDirectory(agentId ?? '', profile) || undefined
+  const from = directory(accountId)
+  const target = directory(to)
+  if (from === undefined || target === undefined) fail()
+  const profiles = { from, to: target }
   return () => requestAccountSwitch(tid, to, {
     profiles,
-    authorized: () => allowed() &&
+    // Renaming an account is fine. Removing or replacing its profile is not.
+    authorized: () => allowed() && directory(accountId) === from && directory(to) === target &&
       getTerminalAccountId(tid) === accountId && getTerminalAgentId(tid) === agentId &&
       getTerminalStatus(tid).kind === 'running',
   })

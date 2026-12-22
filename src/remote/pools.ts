@@ -20,11 +20,26 @@ import { fail, MAX_ALIAS_LENGTH, type LaunchPools, type PaneRotation, type Reque
 const AGENT = 'claude-code'
 type Entry = { handle: string; revision: string; content: string }
 const entries = new Map<string, Entry>()
+const memberKeys = new Map<PoolMember, string>()
+
+// Account handles change with every rename and connection, and a rename can
+// give one account's old name to another. An open editor needs neither.
+function memberKey(member: PoolMember) {
+  const key = memberKeys.get(member) ?? random()
+  memberKeys.set(member, key)
+  return key
+}
 
 /** Another phone must not reuse what an earlier one was shown. The same phone
  * keeps its handles over a reconnect, so an open editor can still be saved. */
 export function clearPools() {
   entries.clear()
+  memberKeys.clear()
+}
+
+/** Still allowed, and still a pool of this account. */
+export function poolHas(id: string, member: PoolMember) {
+  return !!current().find(p => p.id === id)?.members.includes(member)
 }
 
 function current(): AccountPool[] {
@@ -85,7 +100,8 @@ export function poolCatalog(): LaunchPools | undefined {
       partial: members.length !== pool.members.length || undefined,
     }
   })
-  return { pools, risk: (!pools.length && !poolRiskAcknowledged(localStorage)) || undefined }
+  const keys = Object.fromEntries([...handles].map(([member, { id }]) => [id, memberKey(member)]))
+  return { pools, keys, risk: (!pools.length && !poolRiskAcknowledged(localStorage)) || undefined }
 }
 
 /** Same rules as the desktop's pane menu, with handles for the phone. */

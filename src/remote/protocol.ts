@@ -186,6 +186,8 @@ export type RemotePool = {
 }
 export type LaunchPools = {
   pools: RemotePool[]
+  /** By account handle. Follows an account through renames and reconnects. */
+  keys?: Record<string, string>
   /** An administrator turned pools off. */
   locked?: true
   /** The first pool needs a confirmation of the terms risk. */

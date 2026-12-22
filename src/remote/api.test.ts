@@ -3669,6 +3669,20 @@ test('joining a pool of other accounts switches through the guarded scheduler', 
   // The pool keeps moving the pane when the phone is gone.
   clearPeerCatalogs({ keepSavedChats: true })
   expect(authorized()).toBe(true)
+  // An unrelated rename keeps the join. Losing the target or the policy ends it.
+  const { accounts: profiles } = useAgentAccountsStore.getState()
+  useAgentAccountsStore.setState({ accounts: profiles.map(a => ({ ...a, name: a.name + ' new' })) })
+  expect(authorized()).toBe(true)
+  useAgentAccountsStore.setState({ accounts: profiles.filter(a => a.id !== 'second-id') })
+  expect(authorized()).toBe(false)
+  useAgentAccountsStore.setState({ accounts: profiles })
+  useAccountPoolStore.setState({ pools: [poolOf([null])] })
+  expect(authorized()).toBe(false)
+  useAccountPoolStore.setState({ pools: [poolOf(['second-id'])] })
+  usePolicyStore.setState(s => ({ policy: { ...s.policy, disableAccountPool: true } }))
+  expect(authorized()).toBe(false)
+  usePolicyStore.setState(usePolicyStore.getInitialState())
+  expect(authorized()).toBe(true)
   if (w.layout.type === 'leaf') w.layout.poolId = undefined
   expect(authorized()).toBe(false)
   if (w.layout.type === 'leaf') Object.assign(w.layout, { sessionId: undefined, resumeSessionId: undefined })
@@ -3677,6 +3691,22 @@ test('joining a pool of other accounts switches through the guarded scheduler', 
   const reply = await execute({ ...fresh.base, op: 'pool.join', pool: pool.id, poolRevision: pool.revision }, connected)
   expect(reply.error).toMatch(/first message/)
   expect(mock.pool).not.toHaveBeenCalled()
+})
+
+test('member keys follow an account through renames and reconnects, not to another phone', async () => {
+  const { view } = await pooled([poolOf(['private-id'])])
+  const keys = async () => {
+    const { catalog, accounts } = await view()
+    return Object.fromEntries(accounts.map(a => [a.name, catalog.keys![a.id]]))
+  }
+  const before = await keys()
+  useAgentAccountsStore.setState(s => ({ accounts: s.accounts.map(a =>
+    ({ ...a, name: a.id === 'private-id' ? 'Old' : a.id === 'second-id' ? 'Work' : a.name })) }))
+  clearPeerCatalogs({ keepSavedChats: true })
+  const after = await keys()
+  expect([after.Old, after.Work]).toEqual([before.Work, before.Second])
+  clearPeerCatalogs()
+  expect((await keys()).Old).not.toBe(after.Old)
 })
 
 test('a join stops if usage picks another account than the inspected one', async () => {
@@ -3759,7 +3789,7 @@ test('pools are saved, unblocked and deleted only from the version the phone sho
 test('the first pool needs the terms confirmation, and a policy lock hides and refuses pools', async () => {
   const { view, save } = await pooled([])
   const { catalog, accounts } = await view()
-  expect(catalog).toEqual({ pools: [], risk: true })
+  expect(catalog).toEqual({ pools: [], keys: expect.any(Object), risk: true })
   const create = { id: 'new', op: 'pool.save' as const, name: 'Night', threshold: 90, whenExhausted: 'resume' as const,
     members: [accounts[1].id] }
   await expect(execute(create, connected)).rejects.toThrow()

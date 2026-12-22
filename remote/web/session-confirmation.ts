@@ -141,7 +141,7 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
           ...request, target: accountName + ' · ' + target, title: 'Use this account pool?', action: 'Use pool',
           opensSession: true,
           detail: 'The pane moves to the pool’s next account when a usage limit is near and continues the conversation there. ' +
-            'If its account is not in the pool, it switches when safe. Stay connected until then.' +
+            'If its account is not in the pool, the PC switches it when safe, even if the phone disconnects.' +
             (pane.account?.pooled ? ' It leaves its current pool.' : ''),
         })
         break

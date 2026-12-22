@@ -145,6 +145,7 @@ export function registerAccounts(mobile) {
     const pane = await open(f, 'claude-code')
     pane.account = { revision: 'r', current: 'a', canSwitch: true, pooled: false }
     f.snapshot.launch[0].pools = structuredClone(catalog)
+    f.snapshot.launch[0].pools.keys = { a: 'ka', b: 'kb', c: 'kc' }
     await f.push(f.snapshot)
     return pane
   }
@@ -283,9 +284,13 @@ export function registerAccounts(mobile) {
     await page.getByLabel('Name').fill('Evening')
     const connections = f.connections
     f.hold = true
-    // The PC hands out new account handles to every connection.
+    // The PC hands out new account handles to every connection, and a rename
+    // gives another account the old name.
     const [{ accounts }] = f.snapshot.launch
     for (const row of accounts) row.id = 'new-' + row.id
+    f.snapshot.launch[0].pools.keys = { 'new-a': 'ka', 'new-b': 'kb', 'new-c': 'kc' }
+    accounts[0].name = 'Old work'
+    accounts[2].name = 'Work'
     for (const pool of f.snapshot.launch[0].pools.pools) for (const m of pool.members) m.account = 'new-' + m.account
     Object.assign(pane, { generation: 'restarted' })
     Object.assign(pane.account, { current: 'new-a', revision: 'later' })
@@ -295,10 +300,22 @@ export function registerAccounts(mobile) {
     await page.getByText('Reconnecting. Your changes are kept here.').waitFor({ state: 'detached' })
     assert.ok(f.connections > connections)
     assert.equal(await page.getByLabel('Name').inputValue(), 'Evening')
+    await button(page, 'Remove Old work').waitFor()
+    // An account removed on the PC blocks the save until it is taken out.
+    const removed = accounts.splice(1, 1)
+    await f.push(f.snapshot)
+    await page.getByText('No longer available', { exact: true }).waitFor()
+    await button(page, 'Save pool').tap()
+    await page.getByRole('alert').filter({ hasText: 'Personal is no longer available' }).waitFor()
+    assert.deepEqual(changes(f), [])
+    accounts.splice(1, 0, ...removed)
+    await f.push(f.snapshot)
+    await page.getByText('No longer available', { exact: true }).waitFor({ state: 'detached' })
     await button(page, 'Save pool').tap()
     await page.getByRole('dialog').waitFor({ state: 'detached' })
     assert.deepEqual(changes(f), [{ op: 'pool.save', pool: 'p1', poolRevision: 'v1', name: 'Evening',
       members: ['new-a', 'new-b'], threshold: 90, whenExhausted: 'resume' }])
+    assert.ok(await page.locator('.pane-account').evaluate(el => el === document.activeElement))
   })
 
   mobile('a late save never closes another pool’s editor', async f => {

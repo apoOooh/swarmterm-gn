@@ -594,7 +594,9 @@ availability under temporary handles, never profile ids. Joining, editing,
 deleting and clearing a limit name the pool version that the phone showed and
 are refused after any other edit. Leaving and steering are bound to the
 pane's account revision like a switch. A confirmed join continues if the
-phone disconnects, because a pool moves its panes without a phone. The
+phone disconnects or is revoked, because a pool moves its panes without a phone.
+It stops if the pane leaves the pool, the pool loses the target account or the
+policy turns pools off. The
 native store validates members again. `DisableAccountPool` hides pools and
 refuses every change except leaving one. The first pool needs the same terms
 confirmation as on the PC.

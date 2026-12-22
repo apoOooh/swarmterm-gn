@@ -30,25 +30,30 @@ type Props = {
 }
 
 /** One pool. It outlives panes and connections, so nothing typed is lost.
- * Handles change with every connection. Account names are unique, so the
- * form keeps those. */
+ * Account handles and names can change meanwhile, so the form holds the
+ * PC's member keys. */
 export function PoolDialog({ trigger, pool, options, manage, close }: Props) {
-  const dialog = useDialog(trigger, 'h2')
+  const dialog = useDialog(trigger, 'h2', '.pane-account')
   const latest = options?.pools?.pools.find(row => row.id === pool?.id)
   const seen = useRef<LaunchAgent>(options)
   if (options) seen.current = options
   const accounts = seen.current?.accounts ?? []
-  const nameOf = (id: string) => accounts.find(a => a.id === id)?.name ?? 'Unavailable account'
+  const keyOf = (id: string) => seen.current?.pools?.keys?.[id] ?? id
+  const accountOf = (key: PoolMember) => accounts.find(a => keyOf(a.id) === key)
+  // A removed account keeps the name it was last shown with.
+  const names = useRef(new Map<PoolMember, string>())
+  for (const a of accounts) names.current.set(keyOf(a.id), a.name)
+  const nameOf = (key: PoolMember) => names.current.get(key) ?? 'Unavailable account'
   const [risk] = useState(!pool && !!options?.pools?.risk)
   const [name, rename] = useState(pool?.name ?? '')
-  const [members, order] = useState<PoolMember[]>(() => pool?.members.map(m => nameOf(m.account)) ?? [])
+  const [members, order] = useState<PoolMember[]>(() => pool?.members.map(m => keyOf(m.account)) ?? [])
   const [threshold, limit] = useState(String(pool?.threshold ?? POOL_THRESHOLD_DEFAULT))
   const [whenExhausted, exhausted] = useState(pool?.whenExhausted ?? 'resume')
   const [accepted, accept] = useState(false)
   const [deleting, askDelete] = useState(false)
   const [busy, lock] = useState(false)
   const [error, fail] = useState('')
-  const profiles = accounts.map(a => ({ id: a.name, agentId: 'claude-code' }))
+  const profiles = accounts.map(a => ({ id: keyOf(a.id), agentId: 'claude-code' }))
   const draft = { name, members, threshold: Number(threshold), whenExhausted }
 
   async function run(command: PoolCommand, finish = close) {
@@ -62,15 +67,16 @@ export function PoolDialog({ trigger, pool, options, manage, close }: Props) {
       ? 'The PC did not confirm this. Check the list of pools before you try again.' : result.error)
   }
   function save() {
-    const problem = validateDraft(draft, profiles) ?? (risk && !accepted ? 'Confirm the terms risk first.' : null)
+    const gone = members.find(m => !accountOf(m))
+    const problem = gone !== undefined ? nameOf(gone) + ' is no longer available. Remove it from the pool.' : validateDraft(draft, profiles) ?? (risk && !accepted ? 'Confirm the terms risk first.' : null)
     if (problem) return fail(problem)
     void run({
       op: 'pool.save', ...target, ...draft, name: name.trim(),
-      members: members.map(m => accounts.find(a => a.name === m)!.id), ...(risk && { confirmed: true as const }),
+      members: members.flatMap(m => accountOf(m)?.id ?? []), ...(risk && { confirmed: true as const }),
     })
   }
   const locked = busy || !options
-  const free = accounts.filter(a => !members.includes(a.name))
+  const free = accounts.filter(a => !members.includes(keyOf(a.id)))
   const target = pool && { pool: pool.id, poolRevision: pool.revision }
   return (
     <dialog ref={dialog} className="remote-dialog account-picker" aria-labelledby="pool-title" onClose={close}>
@@ -89,12 +95,13 @@ export function PoolDialog({ trigger, pool, options, manage, close }: Props) {
           <span>Accounts, in rotation order</span>
           <ol>
             {members.map((member, i) => {
-              const label = member ?? ''
-              const account = accounts.find(a => a.name === member)?.id
+              const label = nameOf(member)
+              const account = accountOf(member)?.id
               const now = latest?.members.find(m => m.account === account)
               return (
-                <li key={label}>
+                <li key={member}>
                   <span><bdi>{label}</bdi>
+                    {!account && <small>No longer available</small>}
                     {now?.state === 'unavailable' && <small>Used up{now.until
                       ? ' until ' + until.format(now.until) : ' or signed out'}</small>}
                   </span>
@@ -115,7 +122,7 @@ export function PoolDialog({ trigger, pool, options, manage, close }: Props) {
           {free.length > 0 && (
             <select aria-label="Add account" value="" disabled={busy} onChange={e => order(addMember(members, e.target.value))}>
               <option value="" disabled>Add account…</option>
-              {free.map(a => <option key={a.id} value={a.name}>{a.name}</option>)}
+              {free.map(a => <option key={a.id} value={keyOf(a.id)}>{a.name}</option>)}
             </select>
           )}
         </div>
