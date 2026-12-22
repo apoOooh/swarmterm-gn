@@ -168,11 +168,13 @@ function matchesPrompt(screen: RemoteScreen, start: number, end: number, pasted?
 function codexFooter(rows: string[], pasted?: string) {
   const last = rows.at(-1)?.replace(CODEX_WARNING, '') ?? ''
   const shortcuts = SHORTCUTS.test(last)
-  if (shortcuts || !last) rows.pop()
+  // A narrow pane leaves out the shortcuts.
+  if (shortcuts || !last || last === '← for agents') rows.pop()
   if (!rows.length) return pasted !== undefined || shortcuts
   return rows.every(row => {
     if (MENU.test(row)) return false
-    const parts = row.split(/\s+·\s+/)
+    // A narrow pane wraps before a separator.
+    const parts = row.replace(/^·\s+/, '').split(/\s+·\s+/)
     // A narrow pane cuts the last part off.
     if (parts.length > 1 && parts[parts.length - 1].endsWith('…')) parts.pop()
     return CONTEXT.test(row) || MODEL_PATH.test(row) || parts.every(part => CODEX_STATUS.test(part))
@@ -226,6 +228,8 @@ type Field = {
   footer: string[]
   /** The draft is taller than the field and its marker row is out of view. */
   scrolled?: boolean
+  /** Rows below the visible ones are out of view. */
+  hiddenBelow?: boolean
   /** The pane ends inside the field: neither its lower rule nor keys of a
    * dialog could be seen. */
   cut?: boolean
@@ -248,7 +252,7 @@ function claudeFrame({ rows, cursor }: Pick<RemoteScreen, 'rows' | 'cursor'>): F
     const scrolled = MORE_ABOVE.test(rows[top].trim())
     if (top >= bottom - 1 || !(scrolled ? rows.slice(top + 1, bottom).every(hangs)
       : (closed ? /^\s*[❯!](?:[ \u00a0]|$)/ : /^❯[ \u00a0]/).test(rows[top + 1]))) return
-    return { ...field(rows, top + 1, bottom - 1), ...(scrolled ? { scrolled } : {}) }
+    return { ...field(rows, top + 1, bottom - 1), scrolled, hiddenBelow: closed && MORE_BELOW.test(rows[bottom].trim()) }
   }
   // In a short pane a tall draft pushes the lower rule out of view. Such a
   // field reaches the last row and the CLI's cursor is in it.
@@ -295,7 +299,7 @@ function hintedCommand({ rows, plain, typed }: RemoteScreen, start: number, end:
 function claudeField(screen: RemoteScreen, pasted?: string) {
   const found = claudeFrame(screen)
   // Rows out of view cannot be compared.
-  if (!found || found.scrolled || !composer('claude-code', screen, pasted)) return
+  if (!found || found.scrolled || found.hiddenBelow || !composer('claude-code', screen, pasted)) return
   const { start, end, footer } = found
   if (SHELL.test(screen.rows[start])) return
   // Ink paints these usage hints as regular non-dim cells. Verify the
@@ -349,7 +353,7 @@ function composer(agent: string, screen: RemoteScreen, pasted?: string): Compose
 /** `list`: see RemoteInput. Not proven to be the message field. */
 function findField(agent: string, screen: RemoteScreen, pasted?: string): Composer & { list?: true } | undefined {
   const { rows } = screen
-  const read = ({ start, end, scrolled }: Field): Composer => {
+  const read = ({ start, end, scrolled, hiddenBelow }: Field): Composer => {
     const text: string[] = []
     for (let i = start; i <= end; i++) {
       // An empty shell field would run a message as a command. Keep its marker.
@@ -357,7 +361,7 @@ function findField(agent: string, screen: RemoteScreen, pasted?: string): Compos
       const shell = first && SHELL.test(rows[i]) ? '!' : ''
       text.push(shell + (first ? fieldText(screen, i).trimEnd() : screen.plain(i)))
     }
-    return { empty: !text.join('').trim(), text: text.join('\n') }
+    return { empty: !scrolled && !hiddenBelow && !text.join('').trim(), text: text.join('\n') }
   }
   if (agent === 'claude-code') {
     const frame = claudeFrame(screen)
