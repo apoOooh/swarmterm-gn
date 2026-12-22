@@ -49,6 +49,7 @@ export type Request = {
     | 'session.resume'
     | 'session.create'
     | 'thread.get'
+    | 'tool.get'
     | 'agent.status'
     | 'prompt.send'
     | 'slash.send'
@@ -72,6 +73,8 @@ export type Request = {
   account?: string
   accountRevision?: string
   before?: string
+  /** The opaque handle of one tool row, exactly as its page supplied it. */
+  detail?: string
   name?: string
   size?: number
   data?: string
@@ -131,9 +134,29 @@ export type Workspace = {
   /** Opaque handle for this saved snapshot. Older inventories omit it. */
   generation?: string
 }
-/** Metadata for tool rows only. A request does not establish that an agent started. */
+/** One piece of a tool's input or result. Always inert text, whatever its kind. */
+export type ToolBlock = {
+  kind: 'command' | 'output' | 'code' | 'diff' | 'json' | 'field' | 'note'
+  label?: string
+  text: string
+  /** Characters the PC left out. */
+  omitted?: number
+}
+export type ToolDetail = {
+  name?: string
+  /** Absent when the PC could not identify the call of a result. */
+  input?: ToolBlock[]
+  /** Pending: nothing recorded yet. Missing: not found within the PC's search limit. */
+  state: 'ok' | 'error' | 'pending' | 'missing'
+  result: ToolBlock[]
+  truncated?: boolean
+}
+/**
+ * Metadata for tool rows only. A request does not establish that an agent started.
+ * Older desktops send neither a summary nor a detail handle.
+ */
 export type Activity =
-  | { kind: 'tool'; action: 'call' | 'result' | 'error'; name?: string }
+  | { kind: 'tool'; action: 'call' | 'result' | 'error'; name?: string; summary?: string; detail?: string }
   | {
       kind: 'subagent'
       action: 'spawn' | 'followup' | 'update'
@@ -159,6 +182,7 @@ export type Response = {
   created?: { workspaceId: string; paneId: string }
   recent?: Recent[]
   page?: Page
+  tool?: ToolDetail
   matches?: FileMatch[]
   handle?: string
   chunk?: MediaChunk
@@ -174,6 +198,9 @@ export function paneTarget(workspaceId: string | undefined, pane: Pane | undefin
   return { workspaceId, paneId: pane?.id, generation: pane?.generation, action: pane?.action }
 }
 
+/** Both transcript reads. They never take the phone's action lock. */
+export type ThreadRead = { op: 'thread.get'; before?: string } | { op: 'tool.get'; detail: string }
+
 export type PaneCommand =
   | { op: 'account.switch' | 'account.cancel'; agent: string; account: string; accountRevision: string }
   | { op: 'agent.answer'; text: string }
@@ -182,7 +209,7 @@ export type PaneCommand =
   | { op: 'attachment.upload'; name: string; size: number; data: string; offset: number; handle?: string }
   | { op: 'slash.send'; text: string; agent: string; slash: string; confirmed?: true }
   | { op: 'agent.interrupt' | 'pane.close' | 'session.resume' }
-  | { op: 'thread.get'; before?: string }
+  | ThreadRead
   | { op: 'watch'; text: 'chat' | 'live' }
   | { op: 'session.create' | 'pane.create'; agent: string; account?: string }
 
@@ -201,6 +228,10 @@ export function recentRequest(
   before?: string,
 ) {
   return { op, workspaceId, recentId, before } satisfies Omit<Request, 'id'>
+}
+
+export function recentToolRequest(workspaceId: string, recentId: string, detail: string) {
+  return { op: 'tool.get', workspaceId, recentId, detail } satisfies Omit<Request, 'id'>
 }
 
 export function validWorkspaceName(value: unknown): value is string {

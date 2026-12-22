@@ -62,6 +62,8 @@ pub(super) fn tool(v: &Value, index: usize) -> Option<Activity> {
             ToolAction::Result
         },
         name: None,
+        summary: None,
+        detail: None,
     })
 }
 

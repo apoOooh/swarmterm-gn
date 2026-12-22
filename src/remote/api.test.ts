@@ -39,6 +39,8 @@ const mock = vi.hoisted(() => ({
   // The subscription outlives Vitest's per-test mock call history.
   listeners: new Set<WorkspaceListener>(),
   read: vi.fn(),
+  tool: vi.fn(),
+  recentTool: vi.fn(),
   titles: vi.fn(),
   listRecent: vi.fn(),
   readRecent: vi.fn(),
@@ -119,6 +121,8 @@ vi.mock('@/tauri/terminal-host', () => ({ getDetachedPanes: mock.detached }))
 vi.mock('@/tauri/remote-titles', () => ({ remoteSessionTitles: mock.titles }))
 vi.mock('@/tauri/remote', () => ({
   remoteThreadUpdate: mock.read,
+  remoteToolDetail: mock.tool,
+  remoteRecentToolDetail: mock.recentTool,
   remoteRecentSessions: mock.listRecent,
   remoteRecentThread: mock.readRecent,
 }))
@@ -1148,6 +1152,40 @@ test('native pages retain their keys, sparse continuations and explicit read err
   expect(error.target).toBe('one/pane')
   expect(error.error).toBeTruthy()
   expect(JSON.stringify(error)).not.toContain('private')
+})
+
+const handle = 'e'.repeat(64)
+const tool = { name: 'Bash', input: [{ kind: 'command', text: 'ls' }], state: 'ok', result: [] }
+
+test('a tool row is read with the exact session and scope of its live or saved page', async () => {
+  historyProfile()
+  mock.session = 'first'
+  mock.tool.mockReset().mockResolvedValueOnce(tool).mockRejectedValueOnce(Error('private path'))
+  const q = { ...request, op: 'tool.get' as const, detail: handle, generation: await generation() }
+  expect(await execute(q, connected)).toEqual({ id: request.id, tool })
+  expect(mock.tool).toHaveBeenLastCalledWith('codex', 'first', 'private', handle)
+  const failed = await execute(q, connected)
+  expect(failed.error).toBeTruthy()
+  expect(JSON.stringify(failed)).not.toContain('private')
+  await expect(execute({ ...q, generation: 'old' }, connected)).rejects.toThrow()
+  await expect(execute(q, connected, {})).rejects.toThrow()
+  for (const detail of [undefined, '', handle + '0', handle.toUpperCase(), 'C:/private', null])
+    await expect(execute({ ...q, detail: detail as string }, connected)).rejects.toThrow()
+  for (const op of ['thread.get', 'pane.read', 'prompt.send', 'workspace.list'] as const)
+    await expect(execute({ ...q, op }, connected)).rejects.toThrow()
+  expect(mock.tool).toHaveBeenCalledTimes(2)
+  // The conversation can change while the PC reads the file.
+  mock.tool.mockImplementationOnce(async () => { mock.session = 'second'; return tool })
+  await expect(execute(q, connected)).rejects.toThrow()
+
+  historyProfile('private saved')
+  const savedPane = await savedTarget()
+  mock.tool.mockResolvedValueOnce(tool)
+  expect((await execute({ ...savedPane, op: 'tool.get', detail: handle }, connected)).tool).toEqual(tool)
+  expect(mock.tool).toHaveBeenLastCalledWith('codex', 'second', 'private saved', handle)
+  let active = true
+  mock.tool.mockImplementationOnce(async () => { active = false; return tool })
+  await expect(execute({ ...savedPane, op: 'tool.get', detail: handle }, () => active)).rejects.toThrow()
 })
 
 test('native pages reject malformed or misplaced continuations before IPC or side effects', async () => {

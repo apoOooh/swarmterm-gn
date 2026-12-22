@@ -910,6 +910,12 @@ start it again after every change; remove the key at the end:
   1,500 rows using scrolling and the button. Check sparse pages, an omitted
   oversized line, a live append, a blank read and position on reconnect.
   Check Unicode, tool groups, subagent names and errors on iOS and Android.
+- In live, saved and recent Claude Code and Codex chats, open a tool group
+  and then a shell command, a file edit, a search, a failed call and a call
+  that is still running. Check the summary, the command with its output, the
+  diff, the error and that the running call fills in. Scroll up for earlier
+  pages and wait for new replies: open entries must stay open and in place.
+  Check a long output on a narrow phone and with a screen reader.
 - Open live and saved chats on narrow and wide screens. Check only the
   chevron remains in the header. Reveal Back, Live output or Resume,
   collapse again and verify the reading position and draft survive.

@@ -272,6 +272,7 @@ fn remote_pages_reject_invalid_cross_scope_replaced_and_rewritten_cursors() {
             Request {
                 account,
                 before: Some(before),
+                ..Request::default()
             },
         )
         .is_ok()

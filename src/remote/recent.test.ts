@@ -1,10 +1,11 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { clearRecent, executeRecent, listRecent } from './recent'
-import { RECENT_SCAN_INTERVAL_MS, RECENT_TTL_MS, recentRequest } from './protocol'
+import { RECENT_SCAN_INTERVAL_MS, RECENT_TTL_MS, recentRequest, recentToolRequest } from './protocol'
 
 const fake = vi.hoisted(() => ({
   list: vi.fn(),
   read: vi.fn(),
+  tool: vi.fn(),
   create: vi.fn(),
   detached: vi.fn(),
 }))
@@ -24,6 +25,7 @@ vi.mock('@/store/app-store', () => ({
 vi.mock('@/tauri/remote', () => ({
   remoteRecentSessions: fake.list,
   remoteRecentThread: fake.read,
+  remoteRecentToolDetail: fake.tool,
 }))
 vi.mock('./detached', () => ({ detachedConflicts: fake.detached }))
 
@@ -183,4 +185,42 @@ test('a continuation is single-flight and superseded responses cannot revive it 
   await expect(executeRecent(read(second, token(3)), active)).rejects.toThrow()
   expect((await executeRecent(read(first, token(4)), active)).page?.found).toBe(true)
   expect(fake.read).toHaveBeenCalledTimes(5)
+})
+
+test('tool rows stay readable for the open preview only and never extend its rights', async () => {
+  const [first, second] = await twoSessions()
+  const tool = { state: 'ok', result: [] }
+  fake.tool.mockReset().mockResolvedValue(tool)
+  const detail = (id: string) => ({ id: 'tool', ...recentToolRequest('w', id, token(9)) })
+  await expect(executeRecent(detail(first), active)).rejects.toThrow()
+  expect(fake.tool).not.toHaveBeenCalled()
+  // A preview without earlier pages keeps its rows after the list expires.
+  await executeRecent(read(first), active)
+  now += RECENT_TTL_MS
+  expect(await executeRecent(detail(first), active)).toEqual({ id: 'tool', tool })
+  expect(fake.tool).toHaveBeenLastCalledWith('local', 'codex', 'one', undefined, token(9))
+  for (const q of [read(first), detail(second), { ...detail(first), workspaceId: 'x' },
+    { ...read(first), op: 'session.resume' as const }]) await expect(executeRecent(q, active)).rejects.toThrow()
+  fake.tool.mockRejectedValueOnce(Error('private'))
+  const failed = await executeRecent(detail(first), active)
+  expect(failed.error).toBeTruthy()
+  expect(failed.error).not.toContain('private')
+  expect((await executeRecent(detail(first), active)).tool).toEqual(tool)
+  let finish!: (value: typeof tool) => void
+  fake.tool.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const pending = executeRecent(detail(first), active)
+  await expect(executeRecent(detail(first), active)).rejects.toThrow()
+  finish(tool)
+  expect((await pending).tool).toEqual(tool)
+  fake.tool.mockImplementationOnce(async () => { clearRecent(); return tool })
+  await expect(executeRecent(detail(first), active)).rejects.toThrow()
+})
+
+test('reading a tool row does not consume the next page of its preview', async () => {
+  const id = await setup()
+  fake.read.mockResolvedValueOnce(page(1)).mockResolvedValueOnce(page(2))
+  fake.tool.mockReset().mockResolvedValue({ state: 'ok', result: [] })
+  await executeRecent(read(id), active)
+  await executeRecent({ id: 'tool', ...recentToolRequest('w', id, token(9)) }, active)
+  expect((await executeRecent(read(id, token(1)), active)).page).toEqual(page(2))
 })

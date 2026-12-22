@@ -3,6 +3,13 @@
 Decisions made by the maintainer that every contributor follows. Newest
 first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
+## 2026-12-22
+
+- **Tool calls in Remote open to their content.** The paired phone may show
+  the recorded input and result of every tool call, formatted by kind. A page
+  carries only a short summary. The PC sends the content of one call when its
+  row is opened.
+
 ## 2026-12-20
 
 - **Keep chat controls behind one chevron on entry.** Opening a chat
