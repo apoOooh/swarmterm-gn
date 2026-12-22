@@ -315,14 +315,14 @@ function inventory(): Workspace[] {
   return rows
 }
 
-// Keep complete workspace rows in desktop order (open before saved). Reserve
-// room under the channel's 730,000-byte limit for the watch event and notice.
 // The next inventory can be a second away. An editor opened until then would
 // show the old pool and have its changes refused.
 function withLaunch(reply: Response): Response {
   return reply.error ? reply : { ...reply, launch: usageCatalog(launchOptions()) }
 }
 
+// Keep complete workspace rows in desktop order (open before saved). Reserve
+// room under the channel's 730,000-byte limit for the watch event and notice.
 function inventoryReply(id: string, rows: Workspace[], launch?: LaunchAgent[]): Response {
   const enc = new TextEncoder()
   const size = (value: unknown) => enc.encode(JSON.stringify(value)).length
