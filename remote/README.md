@@ -19,9 +19,9 @@ in memory. It pairs connections by OIDC issuer, subject and computer ID. One
 browser at a time can attach. A gateway restart requires browser SSO and
 desktop reconnection. Browser sessions end 60 minutes after their last use and
 at most 12 hours after sign-in. A live socket and the enroll and revoke calls
-count as use, polling `/api/devices` does not. The Authentik
-application group controls issuance. For urgent removal, revoke the PC too. A
-group change alone does not kill a live socket.
+count as use, polling `/api/devices` does not. The Authentik application group
+controls issuance. For urgent removal, revoke the PC too. A group change alone
+does not kill a live socket.
 
 The desktop polls state once per second while subscribed. It checks transcript
 metadata about every three seconds. Live and saved reads page backwards
@@ -168,12 +168,13 @@ The gateway drops a PC after 18 seconds without a sign of life and a phone after
 30. Any received byte counts, so a large frame on a slow connection is safe. The
 phone asks after eight idle seconds and waits eight more, or four after returning
 to the foreground. While history or media is loading it waits 20 and 10 seconds.
-Behind a gateway without heartbeats, a request that ends in complete silence closes
-the phone's socket. The PC checks after 12 quiet seconds and reconnects five later.
+Behind a gateway without heartbeats, a request that ends after 20 seconds of
+complete silence closes the phone's socket. The PC checks after 12 quiet seconds and reconnects five later.
 It retries within 18 seconds during an outage. When Windows reports a network it
 retries at once and abandons an attempt older than three seconds. An
 unauthenticated socket is dropped after 8 seconds. The PC's timers run in a worker
-(`src/remote/clock.ts`), because Chromium slows those of a hidden window.
+(`src/remote/clock.ts`), because Chromium slows those of a hidden window. Terminal
+output is still drawn there about once a second, so waits for a redraw allow for it.
 
 | Close code | Reason |
 | --- | --- |

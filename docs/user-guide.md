@@ -1126,11 +1126,11 @@ draft come back when the same PC and pane reconnect. A temporary blank
 read keeps the last page visible while the PC retries. **The PC is not
 responding** means the PC is connected but its window hangs.
 
-Browser sign-in ends after an hour without a connected PC, and 12 hours after sign-in at
-the latest. Choose **Sign in again** in the disconnected view, finish in the
-new tab and return to the original tab. If blocked, use **Open sign-in in a
-new tab**. The chat returns where you left it. Signing in with a different
-account clears it.
+Browser sign-in ends after an hour without a connected PC, and 12 hours after
+sign-in at the latest. Choose **Sign in again** in the disconnected view,
+finish in the new tab and return to the original tab. If blocked, use
+**Open sign-in in a new tab**. The chat returns where you left it. Signing in
+with a different account clears it.
 
 **In use elsewhere** means another tab or phone is connected to this PC. Tap
 **Use here** to take over. The other one then shows the same message.
