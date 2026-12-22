@@ -76,6 +76,14 @@ function Leftover({ pane, busy, act }: Pick<Props, 'pane' | 'busy' | 'act'>) {
 export function InputContext({ pane, live, busy, act, press, sendAnyway, openLive, waiting, cancel }: Props) {
   const { question, menu, status, anyway, cliQueue } = pane
   const held = menu?.held
+  if (menu?.review) return (
+    <div className="input-context">
+      <div className="question-actions">
+        <small id="input-mode">Page down to return to the pending answer.</small>
+        {!live && <button onClick={openLive}>Show screen</button>}
+      </div>
+    </div>
+  )
   const asks = status === 'blocked' || held || anyway || !acceptsMessages(pane)
   if (!cliQueue && !asks && !waiting.length && !pane.draft) return null
   return (

@@ -61,6 +61,8 @@ export interface HeldScreen {
   view: string
   /** Codex's transcript view closes with q. There Esc starts an edit. */
   quit?: true
+  /** Claude scrolled above the active dialog. Only page keys are safe. */
+  review?: true
 }
 
 /** A menu the CLI itself opened. Never a question or an approval. */
@@ -491,6 +493,7 @@ function cliQueue(agent: string, screen: RemoteScreen): RemoteInput['queue'] {
  * with exactly our paste. A detector's blocked flag alone proves neither. */
 export function remoteInput(agent: string, screen: RemoteScreen, pasted?: string): RemoteInput {
   const { rows, choice, cols } = screen
+  if (reviewing(agent, rows)) return { input: 'wait', steps: 0, cols, context: '' }
   const own = composer(agent, screen, pasted)
   const queue = own?.empty && !choice?.length ? cliQueue(agent, screen) : undefined
   if (agent === 'claude-code' && choice) {
@@ -512,6 +515,14 @@ export function remoteInput(agent: string, screen: RemoteScreen, pasted?: string
   }
 }
 
+// Claude's Page Up replaces the entire dialog with scrollback. Any input
+// fields or highlighted choices above this footer belong to old output.
+function reviewing(agent: string, rows: readonly string[]) {
+  if (agent !== 'claude-code') return false
+  const footer = rows.slice(-5).join('').replace(/\s/g, '').toLowerCase()
+  return footer.endsWith('waitingforyouranswer(ctrl+end)↓')
+}
+
 // Requests that only an agent's turn or a startup check can raise. Their
 // wording vetoes menu keys wherever it is visible in the live menu.
 const REQUEST = /doyouwantto|wouldyouliketo(?:proceed|run|make|grant|allow)|claudewantsto|readytocode|doyoutrust|trustthisfolder|trustthecontents|allowcommand|waitingforpermission|allowthisconnection|tabtoamend|ctrl\+etoexplain|runadynamicworkflow|\[y\/n\]|tellcodexwhattodo|andtellclaude|newmcpserver|mcpserversfound|bypasspermissionsmode|yes,proceed|don[’']taskagain|confirmoresctocancel|entertosubmita(?:nswer|ll)|submit\|esc|allowthe\S{0,60}?(?:server|tool|app(?!ro))|torun(?:the)?tool|allowfor|alwaysallow/
@@ -525,6 +536,7 @@ const AGENT_QUESTION = /entertosubmita(?:nswer|ll)/
 export function heldScreen(agent: string, screen: RemoteScreen, requested = false): HeldScreen | undefined {
   const { rows, choice } = screen
   if ((agent !== 'claude-code' && agent !== 'codex') || !rows.some(row => row.trim())) return
+  if (reviewing(agent, rows)) return { kind: 'request', review: true, view: JSON.stringify(rows) }
   if (composer(agent, screen)) return
   // Its old messages can look like a list or an approval.
   if (isViewer(agent, rows)) return { kind: 'other', view: JSON.stringify(rows.map(row => row.trimEnd())), quit: true }
@@ -548,7 +560,7 @@ export function heldScreen(agent: string, screen: RemoteScreen, requested = fals
 export function remoteMenu(agent: string, screen: Pick<RemoteScreen, 'rows' | 'choice'>): RemoteMenu | undefined {
   const { choice } = screen
   const all = screen.rows
-  if ((agent !== 'claude-code' && agent !== 'codex') || choice?.length || isViewer(agent, all)) return
+  if ((agent !== 'claude-code' && agent !== 'codex') || choice?.length || reviewing(agent, all) || isViewer(agent, all)) return
   const selected = all.map(row => /^\s*[›»❯>]/.test(row)).lastIndexOf(true)
   const above = (test: (row: string) => boolean, from: number) => {
     for (let i = from; i >= 0; i--) if (test(all[i].trim())) return i

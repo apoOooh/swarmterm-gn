@@ -131,6 +131,7 @@ export const MAX_MENU_TEXT = 200
 export const NAVIGATION: readonly MenuKey[] = ['up', 'down', 'tab', 'escape', 'pageUp', 'pageDown']
 export type CliMenu = {
   pages?: true
+  review?: true
   id: string
   view: string
   /** The highlighted entry needs a separate confirmation. */

@@ -124,12 +124,16 @@ export function registerDelivery(mobile) {
     await f.push({ id: 'content', target: 'w/p', generation: 'g1', output: end })
     await page.getByText(/115 more lines/).waitFor()
     f.respond = q => q.key === 'pageUp'
-      ? { menu: { ...menu, view: 'v2' }, output: 'Earlier explanation\n↓ 15 more lines' }
+      ? { menu: { ...menu, review: true, view: 'v2' }, output: 'Earlier explanation\nWaiting for your answer (ctrl+end) ↓' }
       : { menu: { ...menu, view: 'v3' }, output: end }
     await button(page, 'Page up').tap()
     await page.getByText(/Earlier explanation/).waitFor()
+    assert.equal(await button(page, 'Enter').count(), 0)
+    assert.equal(await button(page, 'Decline').count(), 0)
+    assert.ok(await button(page, 'Page up').isEnabled())
     await button(page, 'Page down').tap()
     await page.getByText(/115 more lines/).waitFor()
+    await button(page, 'Enter').waitFor()
     await fits(page)
     assert.deepEqual(writes(f).map(q => [q.key, q.view, q.confirmed]), [
       ['pageUp', 'v1', undefined], ['pageDown', 'v2', undefined],
