@@ -58,7 +58,7 @@ export function clearPeerCatalogs({ keepSavedChats = false } = {}) {
   clearUploads()
   clearRecent()
   clearLaunch()
-  clearPools()
+  if (!keepSavedChats) clearPools()
   clearTitles()
   clearCli()
   clearDrafts()

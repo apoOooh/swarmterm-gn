@@ -1,9 +1,15 @@
 import { useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, X } from 'lucide-react'
 import {
-  POOL_NAME_MAX, POOL_THRESHOLD_DEFAULT, POOL_THRESHOLD_MAX, POOL_THRESHOLD_MIN,
+  POOL_RISK_TEXT, POOL_THRESHOLD_DEFAULT, addMember, moveMember, removeMember, validateDraft, type PoolMember,
 } from '../../src/lib/account-pool-edit'
-import type { LaunchAgent, PoolCommand, RemotePool, Response } from '../../src/remote/protocol'
+import {
+  MAX_ALIAS_LENGTH, type LaunchAgent, type PoolCommand, type RemotePool, type Response,
+} from '../../src/remote/protocol'
+import { unknownDelivery } from './client'
+import { useDialog } from './dialog'
+import './accounts.css'
+import './pools.css'
 
 type Accounts = LaunchAgent['accounts']
 export type ManagePool = (command: PoolCommand) => Promise<Response>
@@ -14,132 +20,137 @@ export function poolSummary(pool: RemotePool, accounts: Accounts) {
   return pool.members.map(m => accounts.find(a => a.id === m.account)?.name ?? 'Account').join(' → ') || 'No accounts'
 }
 
-/** Keep in step with the desktop's Settings → Accounts → Pools. */
-const RISK = 'Anthropic’s usage policy may treat using several accounts to get around usage limits as a violation ' +
-  'and suspend the accounts involved. The risk is yours.'
-
 type Props = {
+  trigger: HTMLButtonElement
   pool?: RemotePool
-  accounts: Accounts
-  risk: boolean
+  /** The latest catalog. Absent while the phone reconnects. */
+  options?: LaunchAgent
   manage: ManagePool
   close: () => void
 }
 
-/** One pool. Mounted per edit, so a poll never overwrites what was typed. */
-export function PoolEditor({ pool: shown, accounts, risk, manage, close }: Props) {
-  // Saving names the exact version that this form started from.
-  const [pool] = useState(shown)
+/** One pool. It outlives panes and connections, so nothing typed is lost.
+ * Handles change with every connection. Account names are unique, so the
+ * form keeps those. */
+export function PoolDialog({ trigger, pool, options, manage, close }: Props) {
+  const dialog = useDialog(trigger, 'h2')
+  const latest = options?.pools?.pools.find(row => row.id === pool?.id)
+  const seen = useRef<LaunchAgent>(options)
+  if (options) seen.current = options
+  const accounts = seen.current?.accounts ?? []
+  const nameOf = (id: string) => accounts.find(a => a.id === id)?.name ?? 'Unavailable account'
+  const [risk] = useState(!pool && !!options?.pools?.risk)
   const [name, rename] = useState(pool?.name ?? '')
-  const [members, order] = useState(() => pool?.members.map(m => m.account) ?? [])
+  const [members, order] = useState<PoolMember[]>(() => pool?.members.map(m => nameOf(m.account)) ?? [])
   const [threshold, limit] = useState(String(pool?.threshold ?? POOL_THRESHOLD_DEFAULT))
   const [whenExhausted, exhausted] = useState(pool?.whenExhausted ?? 'resume')
   const [accepted, accept] = useState(false)
   const [deleting, askDelete] = useState(false)
   const [busy, lock] = useState(false)
   const [error, fail] = useState('')
-  const running = useRef(false)
-  const label = (id: string) => accounts.find(a => a.id === id)?.name ?? 'Unavailable account'
-  const percent = Number(threshold)
-  const problem = !name.trim() ? 'Give the pool a name.' : !members.length ? 'Add at least one account.'
-    : !Number.isInteger(percent) || percent < POOL_THRESHOLD_MIN || percent > POOL_THRESHOLD_MAX
-      ? 'Use a whole number from ' + POOL_THRESHOLD_MIN + ' to ' + POOL_THRESHOLD_MAX + ' percent.'
-      : risk && !accepted ? 'Confirm the terms risk first.' : ''
+  const profiles = accounts.map(a => ({ id: a.name, agentId: 'claude-code' }))
+  const draft = { name, members, threshold: Number(threshold), whenExhausted }
 
-  async function run(command: PoolCommand, finish?: () => void) {
-    if (running.current) return
-    running.current = true
+  async function run(command: PoolCommand, finish = close) {
+    if (busy) return
     lock(true)
     fail('')
     const result = await manage(command)
-    running.current = false
     lock(false)
-    if (result.error) fail(result.error + ' If the pool changed on the PC, go back and open it again.')
-    else (finish ?? close)()
+    if (!result.error) finish()
+    else fail(result.error === unknownDelivery
+      ? 'The PC did not confirm this. Check the list of pools before you try again.' : result.error)
   }
-  function move(index: number, by: number) {
-    const next = [...members]
-    ;[next[index], next[index + by]] = [next[index + by], next[index]]
-    order(next)
+  function save() {
+    const problem = validateDraft(draft, profiles) ?? (risk && !accepted ? 'Confirm the terms risk first.' : null)
+    if (problem) return fail(problem)
+    void run({
+      op: 'pool.save', ...target, ...draft, name: name.trim(),
+      members: members.map(m => accounts.find(a => a.name === m)!.id), ...(risk && { confirmed: true as const }),
+    })
   }
-  const free = accounts.filter(a => !members.includes(a.id))
+  const locked = busy || !options
+  const free = accounts.filter(a => !members.includes(a.name))
   const target = pool && { pool: pool.id, poolRevision: pool.revision }
   return (
-    <form className="pool-editor" onChange={() => fail('')} onSubmit={e => {
-      e.preventDefault()
-      if (problem) fail(problem)
-      else void run({
-        op: 'pool.save', ...target, name: name.trim(), members, threshold: percent, whenExhausted,
-        ...(risk && { confirmed: true as const }),
-      })
-    }}>
-      <label>Name
-        <input value={name} maxLength={POOL_NAME_MAX} autoComplete="off" disabled={busy}
-          onChange={e => rename(e.target.value)} />
-      </label>
-      <div role="group" aria-label="Accounts in rotation order">
-        <span>Accounts, in rotation order</span>
-        <ol>
-          {members.map((id, i) => {
-            const member = shown?.members.find(m => m.account === id)
-            return (
-              <li key={id}>
-                <span><bdi>{label(id)}</bdi>
-                  {member?.state === 'unavailable' && <small>Used up{member.until
-                    ? ' until ' + until.format(member.until) : ' or signed out'}</small>}
-                </span>
-                {member?.blocked && target && (
-                  <button type="button" disabled={busy} aria-label={'Clear limit of ' + label(id)}
-                    onClick={() => void run({ op: 'pool.unblock', ...target, account: id }, () => {})}>Clear limit</button>
-                )}
-                <button type="button" disabled={busy || !i} aria-label={'Move ' + label(id) + ' up'}
-                  onClick={() => move(i, -1)}><ArrowUp size={17} /></button>
-                <button type="button" disabled={busy || i === members.length - 1} aria-label={'Move ' + label(id) + ' down'}
-                  onClick={() => move(i, 1)}><ArrowDown size={17} /></button>
-                <button type="button" disabled={busy} aria-label={'Remove ' + label(id)}
-                  onClick={() => order(members.filter(m => m !== id))}><X size={17} /></button>
-              </li>
-            )
-          })}
-        </ol>
-        {free.length > 0 && (
-          <select aria-label="Add account" value="" disabled={busy} onChange={e => order([...members, e.target.value])}>
-            <option value="" disabled>Add account…</option>
-            {free.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
-          </select>
-        )}
+    <dialog ref={dialog} className="remote-dialog account-picker" aria-labelledby="pool-title" onClose={close}>
+      <div className="account-heading">
+        <h2 tabIndex={-1} id="pool-title">{pool ? 'Edit account pool' : 'New account pool'}</h2>
+        <button aria-label="Close pool" onClick={close}><X size={20} /></button>
       </div>
-      <label>Move on at percent used
-        <input inputMode="numeric" value={threshold} disabled={busy} maxLength={2}
-          onChange={e => limit(e.target.value)} />
-      </label>
-      <label>When every account is used up
-        <select value={whenExhausted} disabled={busy}
-          onChange={e => exhausted(e.target.value === 'notify' ? 'notify' : 'resume')}>
-          <option value="resume">Wait for the reset and continue</option>
-          <option value="notify">Notify me only</option>
-        </select>
-      </label>
-      {risk && (
-        <label className="pool-risk">
-          <input type="checkbox" checked={accepted} disabled={busy} onChange={e => accept(e.target.checked)} />
-          <span>{RISK} I understand.</span>
+      <form className="pool-editor" onChange={() => fail('')} onSubmit={e => { e.preventDefault(); save() }}>
+        {!options && <p role="status">Reconnecting. Your changes are kept here.</p>}
+        {pool?.partial && <p>The phone cannot show every account of this pool. Edit it on the PC.</p>}
+        <label>Name
+          <input value={name} maxLength={MAX_ALIAS_LENGTH} autoComplete="off" disabled={busy}
+            onChange={e => rename(e.target.value)} />
         </label>
-      )}
-      {error && <p role="alert">{error}</p>}
-      {deleting && target ? (
-        <div className="pool-actions">
-          <p>Delete this pool? Its panes stay on their current account.</p>
-          <button type="button" disabled={busy} onClick={() => askDelete(false)}>Keep</button>
-          <button type="button" className="danger" disabled={busy}
-            onClick={() => void run({ op: 'pool.delete', ...target })}>Delete pool</button>
+        <div role="group" aria-label="Accounts in rotation order">
+          <span>Accounts, in rotation order</span>
+          <ol>
+            {members.map((member, i) => {
+              const label = member ?? ''
+              const account = accounts.find(a => a.name === member)?.id
+              const now = latest?.members.find(m => m.account === account)
+              return (
+                <li key={label}>
+                  <span><bdi>{label}</bdi>
+                    {now?.state === 'unavailable' && <small>Used up{now.until
+                      ? ' until ' + until.format(now.until) : ' or signed out'}</small>}
+                  </span>
+                  {now?.blocked && target && account && (
+                    <button type="button" disabled={locked} aria-label={'Clear limit of ' + label}
+                      onClick={() => void run({ op: 'pool.unblock', ...target, account }, () => {})}>Clear limit</button>
+                  )}
+                  <button type="button" disabled={busy || !i} aria-label={'Move ' + label + ' up'}
+                    onClick={() => order(moveMember(members, i, -1))}><ArrowUp size={17} /></button>
+                  <button type="button" disabled={busy || i === members.length - 1} aria-label={'Move ' + label + ' down'}
+                    onClick={() => order(moveMember(members, i, 1))}><ArrowDown size={17} /></button>
+                  <button type="button" disabled={busy} aria-label={'Remove ' + label}
+                    onClick={() => order(removeMember(members, i))}><X size={17} /></button>
+                </li>
+              )
+            })}
+          </ol>
+          {free.length > 0 && (
+            <select aria-label="Add account" value="" disabled={busy} onChange={e => order(addMember(members, e.target.value))}>
+              <option value="" disabled>Add account…</option>
+              {free.map(a => <option key={a.id} value={a.name}>{a.name}</option>)}
+            </select>
+          )}
         </div>
-      ) : (
-        <div className="pool-actions">
-          {target && <button type="button" disabled={busy} onClick={() => askDelete(true)}>Delete</button>}
-          <button type="submit" className="primary" disabled={busy}>{busy ? 'Saving…' : 'Save pool'}</button>
-        </div>
-      )}
-    </form>
+        <label>Move on at percent used
+          <input inputMode="numeric" value={threshold} disabled={busy} maxLength={2}
+            onChange={e => limit(e.target.value)} />
+        </label>
+        <label>When every account is used up
+          <select value={whenExhausted} disabled={busy}
+            onChange={e => exhausted(e.target.value === 'notify' ? 'notify' : 'resume')}>
+            <option value="resume">Wait for the reset and continue</option>
+            <option value="notify">Notify me only</option>
+          </select>
+        </label>
+        {risk && (
+          <label className="pool-risk">
+            <input type="checkbox" checked={accepted} disabled={busy} onChange={e => accept(e.target.checked)} />
+            <span>{POOL_RISK_TEXT} I understand.</span>
+          </label>
+        )}
+        {error && <p role="alert">{error}</p>}
+        {deleting && target ? (
+          <div className="pool-actions">
+            <p>Delete this pool? Its panes stay on their current account.</p>
+            <button type="button" disabled={busy} onClick={() => askDelete(false)}>Keep</button>
+            <button type="button" className="danger" disabled={locked}
+              onClick={() => void run({ op: 'pool.delete', ...target })}>Delete pool</button>
+          </div>
+        ) : (
+          <div className="pool-actions">
+            {target && <button type="button" disabled={busy} onClick={() => askDelete(true)}>Delete</button>}
+            <button type="submit" className="primary" disabled={locked || pool?.partial}>{busy ? 'Saving…' : 'Save pool'}</button>
+          </div>
+        )}
+      </form>
+    </dialog>
   )
 }

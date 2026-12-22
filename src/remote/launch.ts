@@ -5,7 +5,7 @@ import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { useAgentAvailabilityStore } from '@/store/agent-availability-store'
 import { inspectSavedWorkspace } from '@/tauri/sessions'
 import { random, valid } from './channel'
-import { fail, supported, WORKSPACE_ACCOUNT, type LaunchAgent } from './protocol'
+import { fail, MAX_ALIAS_LENGTH, supported, WORKSPACE_ACCOUNT, type LaunchAgent } from './protocol'
 
 const agents = ['codex', 'claude-code'] as const
 const MAX_PROFILES = 32
@@ -40,7 +40,7 @@ useAgentAvailabilityStore.subscribe((next, prev) => {
 // (email, plan, usage) or use a profile path or identifier as a fallback.
 export function displayAlias(raw: string | undefined, ids: string[]): string | undefined {
   const name = raw?.normalize('NFKC').trim()
-  if (!name || name.length > 48 || !/^[\p{L}\p{N}][\p{L}\p{N}\p{M} ._()'-]*$/u.test(name)) return
+  if (!name || name.length > MAX_ALIAS_LENGTH || !/^[\p{L}\p{N}][\p{L}\p{N}\p{M} ._()'-]*$/u.test(name)) return
   if (/\b(?:bearer|password|secret|token|key)\b|\b(?:sk-|ghp_|github_pat_)|[a-z0-9_.-]{24}|(?:\d\D*){7}/i.test(name)) return
   if (ids.some(id => name.toLowerCase().includes(id))) return
   return name

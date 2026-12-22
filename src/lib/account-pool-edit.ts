@@ -83,6 +83,10 @@ export function validateDraft(draft: PoolDraft, accounts: readonly { id: string;
   return null
 }
 
+/** Shown before the first pool on the PC and the phone. Keep in step with the
+ *  user guide's "Account pools" terms paragraph. */
+export const POOL_RISK_TEXT = "Anthropic's usage policy may treat using several accounts to get around usage limits as a violation and suspend the accounts involved. Swarmterm only switches between accounts you added yourself; the risk is yours. Usage outside Swarmterm (claude.ai, other machines) is not seen."
+
 /** localStorage key of the one-time terms-risk confirmation (first pool). */
 export const POOL_RISK_ACK_KEY = 'swarmterm.accountPoolRiskAck'
 

@@ -213,28 +213,29 @@ export function registerAccounts(mobile) {
     await button(page, 'Remove Work').tap()
     await page.getByLabel('Move on at percent used').fill('20')
     await button(page, 'Save pool').tap()
-    await page.getByText('Use a whole number from 50 to 99 percent.').waitFor()
+    await page.getByRole('alert').filter({ hasText: /50.*99/ }).waitFor()
     assert.deepEqual(changes(f), [])
     await page.getByLabel('Move on at percent used').fill('85')
     await page.getByLabel('When every account is used up').selectOption('notify')
     const shot = process.env.REMOTE_ACCOUNT_SCREEN
     if (shot) await page.screenshot({ path: shot + '-editor.png' })
     assert.ok(await page.getByRole('dialog').evaluate(el => el.scrollWidth <= el.clientWidth))
-    f.respond = q => q.op === 'pool.save' ? { error: 'Unavailable or stale target.' } : {}
+    f.respond = q => q.op === 'pool.save' ? { error: 'The pool changed.' } : {}
     await button(page, 'Save pool').tap()
-    await page.getByText(/open it again/).waitFor()
+    await page.getByText('The pool changed.').waitFor()
     assert.equal(await name.inputValue(), 'Day')
     f.respond = () => ({})
     await button(page, 'Clear limit of Personal').tap()
     await button(page, 'Save pool').tap()
-    await button(page, 'New pool').waitFor()
+    await page.getByRole('dialog').waitFor({ state: 'detached' })
     const saved = { op: 'pool.save', pool: 'p1', poolRevision: 'v1', name: 'Day', members: ['b', 'c'], threshold: 85,
       whenExhausted: 'notify' }
     assert.deepEqual(changes(f), [saved, { op: 'pool.unblock', pool: 'p1', poolRevision: 'v1', account: 'b' }, saved])
+    await page.locator('.pane-account').tap()
     await button(page, 'Edit Night').tap()
     await button(page, 'Delete').tap()
     await button(page, 'Delete pool').tap()
-    await button(page, 'New pool').waitFor()
+    await page.getByRole('dialog').waitFor({ state: 'detached' })
     assert.deepEqual(changes(f).at(-1), { op: 'pool.delete', pool: 'p2', poolRevision: 'v2' })
   })
 
@@ -245,16 +246,17 @@ export function registerAccounts(mobile) {
     await bar.tap()
     await button(page, 'New pool').tap()
     await page.getByLabel('Name').fill('Night')
-    await page.getByLabel('Add account').selectOption('a')
+    await page.getByLabel('Add account').selectOption({ label: 'Work' })
     await button(page, 'Save pool').tap()
     await page.getByText('Confirm the terms risk first.').waitFor()
     await page.getByRole('checkbox').check()
     await button(page, 'Save pool').tap()
-    await button(page, 'New pool').waitFor()
+    await page.getByRole('dialog').waitFor({ state: 'detached' })
     assert.deepEqual(changes(f), [{ op: 'pool.save', name: 'Night', members: ['a'], threshold: 90,
       whenExhausted: 'resume', confirmed: true }])
     f.snapshot.launch[0].pools = { pools: [], locked: true }
     await f.push(f.snapshot)
+    await bar.tap()
     await page.getByText('Your organisation turned account pools off.').waitFor()
     assert.equal(await button(page, 'New pool').count(), 0)
   })
@@ -271,5 +273,62 @@ export function registerAccounts(mobile) {
     const [q] = changes(f)
     assert.equal(q.op, 'session.create')
     assert.deepEqual([q.pool, q.poolRevision, q.account], ['p1', 'v1', undefined])
+  })
+
+  mobile('a pool editor survives a lost connection and a restarted pane, then saves with new handles', async f => {
+    const { page } = f
+    const pane = await openPools(f)
+    await page.locator('.pane-account').tap()
+    await button(page, 'Edit Rotation').tap()
+    await page.getByLabel('Name').fill('Evening')
+    const connections = f.connections
+    f.hold = true
+    // The PC hands out new account handles to every connection.
+    const [{ accounts }] = f.snapshot.launch
+    for (const row of accounts) row.id = 'new-' + row.id
+    for (const pool of f.snapshot.launch[0].pools.pools) for (const m of pool.members) m.account = 'new-' + m.account
+    Object.assign(pane, { generation: 'restarted' })
+    Object.assign(pane.account, { current: 'new-a', revision: 'later' })
+    f.disconnect(4000)
+    await page.getByText('Reconnecting. Your changes are kept here.').waitFor()
+    assert.ok(await button(page, 'Save pool').isDisabled())
+    await page.getByText('Reconnecting. Your changes are kept here.').waitFor({ state: 'detached' })
+    assert.ok(f.connections > connections)
+    assert.equal(await page.getByLabel('Name').inputValue(), 'Evening')
+    await button(page, 'Save pool').tap()
+    await page.getByRole('dialog').waitFor({ state: 'detached' })
+    assert.deepEqual(changes(f), [{ op: 'pool.save', pool: 'p1', poolRevision: 'v1', name: 'Evening',
+      members: ['new-a', 'new-b'], threshold: 90, whenExhausted: 'resume' }])
+  })
+
+  mobile('a late save never closes another pool’s editor', async f => {
+    const { page } = f
+    await openPools(f)
+    const saving = Promise.withResolvers()
+    f.respond = q => {
+      if (q.op !== 'pool.save') return {}
+      saving.resolve(q)
+    }
+    await page.locator('.pane-account').tap()
+    await button(page, 'Edit Rotation').tap()
+    await button(page, 'Save pool').tap()
+    const { id } = await saving.promise
+    await button(page, 'Close pool').tap()
+    await page.locator('.pane-account').tap()
+    await button(page, 'Edit Night').tap()
+    await page.getByLabel('Name').fill('Kept')
+    await f.push({ id })
+    await f.push(f.snapshot)
+    await page.waitForTimeout(200)
+    assert.equal(await page.getByLabel('Name').inputValue(), 'Kept')
+  })
+
+  mobile('a PC without pool support still offers its accounts', async f => {
+    const { page } = f
+    await open(f, 'claude-code')
+    await page.locator('.pane-account').tap()
+    await page.getByRole('dialog').getByText('Personal').waitFor()
+    assert.equal(await page.getByText('Account pools').count(), 0)
+    assert.equal(await button(page, 'New pool').count(), 0)
   })
 }

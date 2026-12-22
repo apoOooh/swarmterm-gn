@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
-import { NAVIGATION, notSent, paneRequest, paneTarget, type Request, type Response, type Workspace } from '../../src/remote/protocol'
+import { NAVIGATION, notSent, paneRequest, paneTarget, type RemotePool, type Request, type Response, type Workspace } from '../../src/remote/protocol'
 import {
   Client, keyProblem, KeyUnread, listDevices, noAnswer, pairing, pcOffline, pcReconnected, pendingPair, sessionExpired, type Recovery,
 } from './client'
 import { MediaScope, useMediaSeen } from './media'
 import { PaneAccounts } from './accounts'
+import { PoolDialog } from './pools'
 import { Chat } from './chat'
 import { useCommands, type MenuInput } from './cli'
 import { RecoveredFile } from './file-picker'
@@ -76,6 +77,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const [notice, notify] = useState('')
   const [acting, lock] = useState(false)
   const [creating, choose] = useState<CreateIntent>()
+  const [poolEdit, editPool] = useState<{ trigger: HTMLButtonElement; pool?: RemotePool }>()
   const [output, display] = useState('')
   const identity = useRef<string | undefined>(undefined)
   const { w, p } = findPane(rows, target)
@@ -467,6 +469,12 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     <section className={'remote-connection' + (showRail ? ' split-view' : '')}>
       <input ref={composer.fileInput} type="file" hidden multiple onChange={e => finishSelection(e.currentTarget)} />
       {confirmation.dialog}
+      {poolEdit && (
+        <PoolDialog key={poolEdit.pool?.id ?? 'new'} {...poolEdit}
+          options={ready ? inventory?.launch?.find(row => row.agent === 'claude-code') : undefined}
+          manage={async command => ref.current?.request(command) ?? { id: '', error: pcOffline }}
+          close={() => editPool(open => open === poolEdit ? undefined : open)} />
+      )}
       {showRail && directory}
       <div className="chat-panel" onFocus={makeRoomForEditor}>
         {inChat && (
@@ -474,7 +482,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             {!w.saved && p.account && (
               <PaneAccounts key={draftIdentity(target, p.generation)} pane={p} busy={busy} refresh={refresh}
                 options={inventory?.launch?.find(row => row.agent === p.agent)}
-                manage={command => ref.current?.request(command) ?? Promise.resolve({ id: '', error: pcOffline })}
+                edit={(trigger, pool) => editPool({ trigger, pool })}
                 change={(change, trigger, name) => confirmation.act(paneRequest(w.id, p, {
                   ...change, agent: p.agent, accountRevision: p.account!.revision,
                 }), trigger, name)} />

@@ -8,6 +8,8 @@ export type FileMatch = { path: string; directory: boolean }
 export const MAX_PROMPT_LENGTH = 16000
 export const MAX_WORKSPACE_NAME_LENGTH = 80
 export const MAX_WORKSPACES = 32
+/** Longer names, and ones that look like a key or an ID, get a placeholder. */
+export const MAX_ALIAS_LENGTH = 48
 export const MAX_PANES = 32
 /** Explicitly inspect and apply the workspace's split account policy. */
 export const WORKSPACE_ACCOUNT = 'workspace'
@@ -179,7 +181,7 @@ export type RemotePool = {
   }[]
   threshold: number
   whenExhausted: 'resume' | 'notify'
-  /** Some accounts cannot be shown, so only the PC can edit it. */
+  /** Some accounts cannot be shown. The PC refuses to save it, but not to delete it. */
   partial?: true
 }
 export type LaunchPools = {

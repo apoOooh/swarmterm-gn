@@ -1,15 +1,16 @@
 import { cancelAccountSwitch, requestAccountSwitch } from '@/components/TerminalPane/account-switch-runtime'
 import type { PendingSwitch } from '@/lib/account-switch'
-import type { LeafNode } from '@/lib/layout-tree'
+import { findLeaf, type LeafNode } from '@/lib/layout-tree'
 import {
   getTerminalAccountId, getTerminalAgentId, getTerminalGeneration, getTerminalSpawnId, getTerminalStatus,
 } from '@/lib/terminal-registry'
 import { useAccountPoolStore } from '@/store/account-pool-store'
+import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { useAppStore } from '@/store/app-store'
 import { usePendingSwitchStore } from '@/store/pending-switch-store'
 import { isTerminalAgentAlive } from '@/tauri/terminal'
 import { random, valid } from './channel'
-import { inspectLaunch, launchOptions, resolveLaunch, resolvePool } from './launch'
+import { inspectLaunch, launchOptions, resolveLaunch, resolvePool, sameLaunch } from './launch'
 import { profileDirectory } from './profile'
 import { panePool, pickedPool, rotatePane } from './pools'
 import { fail, supported, switchReasons, type PaneAccountState, type Request } from './protocol'
@@ -59,7 +60,7 @@ const poolFields: Partial<Record<Request['op'], string[]>> = {
 
 /** Join, leave or steer the pane's pool, as the desktop's account menu does. */
 export async function changePool(
-  q: Request, leaf: LeafNode, cwd: string, view: PaneAccountState, guard: () => void, active: () => boolean,
+  q: Request, leaf: LeafNode, cwd: string, view: PaneAccountState, guard: () => void,
 ) {
   const { id, op, agent } = q
   const extra = poolFields[op] ?? fail()
@@ -89,22 +90,29 @@ export async function changePool(
   await Promise.all([inspectLaunch(cwd, source), inspectLaunch(cwd, picked)])
   if (!await isTerminalAgentAlive(leaf.terminalId)) fail()
   guard()
-  if (pickedPool(q) !== poolId || resolveLaunch(agent, view.current) !== source) fail()
-  const joined = setPanePool(leaf.id, poolId)
-  if (!joined.joined) fail()
-  // Rankings can change until here. The store's own pick counts.
-  if (joined.switchTo) requestRemoteSwitch(leaf, joined.switchTo.accountId, active)
+  // Usage can change which account is next. Only the inspected one may start.
+  if (pickedPool(q) !== poolId || resolveLaunch(agent, view.current) !== source ||
+      !sameLaunch(picked, resolvePool(agent, poolId))) fail()
+  // The pane belongs to the pool from here on, and a pool moves its panes
+  // without a phone. A lost connection must not strand it on another account.
+  const { accounts } = useAgentAccountsStore.getState()
+  const move = remoteSwitch(leaf, picked.profile?.accountId, () =>
+    useAgentAccountsStore.getState().accounts === accounts &&
+    useAppStore.getState().workspaces.some(w => findLeaf(w.layout, leaf.id)?.poolId === poolId))
+  if (!setPanePool(leaf.id, poolId).joined) fail()
+  move()
   return { id }
 }
 
-function requestRemoteSwitch(leaf: LeafNode, to: string | undefined, active: () => boolean) {
+/** Resolves both profile folders now, so nothing can fail after a pool change. */
+function remoteSwitch(leaf: LeafNode, to: string | undefined, allowed: () => boolean) {
   const { terminalId: tid, agentId, accountId } = leaf
   const directory = (profile?: string) =>
     profile === undefined ? null : profileDirectory(agentId ?? '', profile) || fail()
-  const catalog = launchOptions()
-  requestAccountSwitch(tid, to, {
-    profiles: { from: directory(accountId), to: directory(to) },
-    authorized: () => active() && launchOptions() === catalog &&
+  const profiles = { from: directory(accountId), to: directory(to) }
+  return () => requestAccountSwitch(tid, to, {
+    profiles,
+    authorized: () => allowed() &&
       getTerminalAccountId(tid) === accountId && getTerminalAgentId(tid) === agentId &&
       getTerminalStatus(tid).kind === 'running',
   })
@@ -127,8 +135,10 @@ export async function switchAccount(
   if (resolveLaunch(agent, account) !== target || resolveLaunch(agent, view.current) !== source) fail()
   if (cancel) cancelAccountSwitch(tid)
   else {
+    const catalog = launchOptions()
+    const move = remoteSwitch(leaf, to, () => active() && launchOptions() === catalog)
     if (view.pooled && !useAppStore.getState().setPanePool(leaf.id, undefined).joined) fail()
-    requestRemoteSwitch(leaf, to, active)
+    move()
   }
   return { id }
 }

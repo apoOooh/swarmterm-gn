@@ -376,7 +376,7 @@ export class Client {
   }
 }
 
-const unknownDelivery = 'Delivery unknown. Check the conversation before retrying.'
+export const unknownDelivery = 'Delivery unknown. Check the conversation before retrying.'
 export const sessionExpired = 'Session expired. Sign in again to continue where you left off.'
 export const pcReconnected = 'The PC reconnected. Restoring the view…'
 export const pcOffline = 'PC offline. Reconnecting when it is back.'

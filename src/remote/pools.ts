@@ -15,13 +15,14 @@ import { useSubagentStore } from '@/store/subagent-store'
 import type { AccountPool } from '@/tauri/accounts'
 import { random, valid } from './channel'
 import { displayAlias, launchOptions, resolveLaunch } from './launch'
-import { fail, type LaunchPools, type PaneRotation, type Request, type Response } from './protocol'
+import { fail, MAX_ALIAS_LENGTH, type LaunchPools, type PaneRotation, type Request, type Response } from './protocol'
 
 const AGENT = 'claude-code'
 type Entry = { handle: string; revision: string; content: string }
 const entries = new Map<string, Entry>()
 
-/** A new phone must not reuse what an earlier one was shown. */
+/** Another phone must not reuse what an earlier one was shown. The same phone
+ * keeps its handles over a reconnect, so an open editor can still be saved. */
 export function clearPools() {
   entries.clear()
 }
@@ -170,18 +171,24 @@ const FIELDS: Partial<Record<Request['op'], string[]>> = {
   'pool.unblock': ['pool', 'poolRevision', 'account'],
 }
 
+const CHANGED = 'The pool or an account changed on the PC. Go back and open the pool again.'
+
 /** Settings → Accounts → Pools. Rust checks the policy and the pool again. */
 export async function managePools(q: Request, active: () => boolean): Promise<Response> {
   const { id, op } = q
   const allowed = FIELDS[op] ?? fail()
   if (Object.keys(q).some(k => k !== 'id' && k !== 'op' && !allowed.includes(k))) fail()
   if (usePolicyStore.getState().policy.disableAccountPool || useAccountPoolStore.getState().error !== null) fail()
-  if (op !== 'pool.save' || q.pool !== undefined) pickedPool(q)
-  else if (q.poolRevision !== undefined) fail()
+  const names = q.pool !== undefined || q.poolRevision !== undefined
+  if (names ? !valid(q.pool) || !valid(q.poolRevision) : op !== 'pool.save') fail()
   await Promise.all([useAccountPoolStore.getState().refresh(), useAgentAccountsStore.getState().refresh()])
   if (!active()) fail()
   // Look again: the PC may have changed the pool meanwhile.
-  const pool = q.pool === undefined ? undefined : find(q.pool, q.poolRevision)
+  const pool = names ? current().find(p => {
+    const { handle, revision } = entryFor(p)
+    return handle === q.pool && revision === q.poolRevision
+  }) : undefined
+  if (names && !pool) return { id, error: CHANGED }
   const store = useAccountPoolStore.getState()
   const members = new Map([...accountHandles()].map(([member, row]) => [row.id, member] as const))
   if (op === 'pool.delete') {
@@ -196,17 +203,16 @@ export async function managePools(q: Request, active: () => boolean): Promise<Re
   }
   if (!Array.isArray(q.members) || typeof q.name !== 'string') fail()
   const { accounts } = useAgentAccountsStore.getState()
-  const chosen = q.members.map(handle => {
-    const member = members.get(handle)
-    return member === undefined ? fail() : member
-  })
+  const chosen = q.members.flatMap(handle => members.has(handle) ? [members.get(handle)!] : [])
+  if (chosen.length !== q.members.length) return { id, error: CHANGED }
   // Saving would silently drop an account that the phone was not shown.
   if (pool?.members.some(m => ![...members.values()].includes(m))) fail()
   // A name the phone cannot see in full comes back as its placeholder.
   const shown = pool && shownName(pool, current().indexOf(pool))
   const name = pool && q.name === shown ? pool.name : q.name.trim()
   if (name !== pool?.name && displayAlias(name, []) === undefined)
-    return { id, error: 'Use a short pool name with letters and numbers.' }
+    return { id, error: 'Use at most ' + MAX_ALIAS_LENGTH + ' letters, numbers, spaces and . _ ( ) \' - in the name, ' +
+      'starting with a letter or number. It must not look like a key or an ID.' }
   const draft = {
     id: pool?.id, name, members: chosen, threshold: q.threshold as number, whenExhausted: q.whenExhausted!,
   }

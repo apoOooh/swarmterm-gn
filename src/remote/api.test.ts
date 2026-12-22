@@ -3629,6 +3629,8 @@ test('account pools reach the phone as handles, without ids, and only for Claude
   const [after] = (await view()).catalog.pools
   expect(after.id).toBe(before.id)
   expect(after.revision).not.toBe(before.revision)
+  clearPeerCatalogs({ keepSavedChats: true })
+  expect((await view()).catalog.pools[0]).toMatchObject({ id: after.id, revision: after.revision })
   clearPeerCatalogs()
   expect((await view()).catalog.pools[0].id).not.toBe(before.id)
 })
@@ -3661,13 +3663,30 @@ test('joining a pool of other accounts switches through the guarded scheduler', 
     authorized: expect.any(Function), profiles: { from: 'private-dir', to: 'second-dir' },
   })
   const { authorized } = mock.switch.mock.calls[0][2]
-  expect(authorized()).toBe(true)
   const [w] = mock.workspaces!
+  if (w.layout.type === 'leaf') w.layout.poolId = 'private-pool'
+  expect(authorized()).toBe(true)
+  // The pool keeps moving the pane when the phone is gone.
+  clearPeerCatalogs({ keepSavedChats: true })
+  expect(authorized()).toBe(true)
+  if (w.layout.type === 'leaf') w.layout.poolId = undefined
+  expect(authorized()).toBe(false)
   if (w.layout.type === 'leaf') Object.assign(w.layout, { sessionId: undefined, resumeSessionId: undefined })
   mock.pool.mockClear()
   const fresh = await view()
   const reply = await execute({ ...fresh.base, op: 'pool.join', pool: pool.id, poolRevision: pool.revision }, connected)
   expect(reply.error).toMatch(/first message/)
+  expect(mock.pool).not.toHaveBeenCalled()
+})
+
+test('a join stops if usage picks another account than the inspected one', async () => {
+  const { view } = await pooled([poolOf(['second-id', null])])
+  const { catalog: { pools: [pool] }, base } = await view()
+  mock.aliveCheck.mockImplementationOnce(async () => {
+    useAccountPoolStore.setState({ blocks: { 'second-id': Date.now() + 3600000 } })
+    return true
+  })
+  await expect(execute({ ...base, op: 'pool.join', pool: pool.id, poolRevision: pool.revision }, connected)).rejects.toThrow()
   expect(mock.pool).not.toHaveBeenCalled()
 })
 
@@ -3715,12 +3734,14 @@ test('pools are saved, unblocked and deleted only from the version the phone sho
   const edit = { ...target, op: 'pool.save' as const, name: 'Rotation', threshold: 75, whenExhausted: 'notify' as const,
     members: [accounts[2].id, accounts[0].id] }
   const codex = (await view()).data.launch!.find(row => row.agent === 'codex')!.accounts[1].id
-  for (const extra of [{ members: ['second-id'] }, { members: [codex] }, { poolRevision: 'old' }, { poolRevision: undefined },
+  for (const extra of [{ members: ['second-id'] }, { members: [codex] }, { poolRevision: '0'.repeat(64) }])
+    expect((await execute({ ...edit, ...extra }, connected)).error).toMatch(/changed on the PC/)
+  for (const extra of [{ poolRevision: 'old' }, { poolRevision: undefined }, { pool: undefined },
     { members: undefined }, { name: undefined }, { workspaceId: 'one' }, { account: accounts[0].id }])
     await expect(execute({ ...edit, ...extra }, connected)).rejects.toThrow()
   const wrong: [Partial<typeof edit>, RegExp][] = [
     [{ threshold: 20 }, /threshold/], [{ members: [] }, /at least one/],
-    [{ members: [accounts[0].id, accounts[0].id] }, /twice/], [{ name: 'C:\\secret' }, /short pool name/],
+    [{ members: [accounts[0].id, accounts[0].id] }, /twice/], [{ name: 'C:\\secret' }, /at most 48 letters/],
   ]
   for (const [extra, message] of wrong) expect((await execute({ ...edit, ...extra }, connected)).error).toMatch(message)
   expect(save).not.toHaveBeenCalled()
