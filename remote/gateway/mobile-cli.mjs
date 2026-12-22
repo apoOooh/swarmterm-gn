@@ -42,7 +42,11 @@ export function registerCli(mobile) {
   mobile('cli model choices appear directly above effort and scroll in a short viewport', async f => {
     const { page } = f
     await page.setViewportSize({ width: 412, height: 780 })
-    f.respond = q => q.op === 'command.list' ? { catalog } : {}
+    const submitted = Promise.withResolvers()
+    f.respond = q => {
+      if (q.op === 'slash.send') submitted.resolve()
+      return q.op === 'command.list' ? { catalog } : {}
+    }
     await open(f)
     await button(page, 'Show session controls').tap()
     await page.locator('.model-button').tap()
@@ -66,6 +70,7 @@ export function registerCli(mobile) {
     assert.ok(await choices.evaluate(el => el.scrollTop > 0 && el.scrollWidth <= el.clientWidth))
     await haiku.tap()
     await choices.waitFor({ state: 'detached' })
+    await submitted.promise
     assert.deepEqual(sent(f, 'slash.send').map(q => q.text), ['/model haiku'])
   }, options())
 

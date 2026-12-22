@@ -155,6 +155,14 @@ export function registerAccounts(mobile) {
 
   mobile('account pools can be joined, steered and left from the top bar at 320px', async f => {
     const { page } = f
+    // Closing a dialog precedes encrypted delivery to the fixture.
+    const joined = Promise.withResolvers()
+    const left = Promise.withResolvers()
+    f.respond = q => {
+      if (q.op === 'pool.join') joined.resolve()
+      if (q.op === 'pool.leave') left.resolve()
+      return {}
+    }
     await page.setViewportSize({ width: 320, height: 680 })
     const pane = await openPools(f)
     const bar = page.locator('.pane-account')
@@ -168,6 +176,7 @@ export function registerAccounts(mobile) {
     await picker.getByText('Rotation', { exact: true }).tap()
     await button(page, 'Use pool').tap()
     await picker.waitFor({ state: 'detached' })
+    await joined.promise
     assert.deepEqual(changes(f), [{ ...target, op: 'pool.join', pool: 'p1', poolRevision: 'v1' }])
 
     Object.assign(pane.account, { pooled: true, pool: 'p1', rotation: {
@@ -189,6 +198,7 @@ export function registerAccounts(mobile) {
     await page.getByText('Leave account pool?').waitFor()
     await button(page, 'Leave pool').tap()
     await picker.waitFor({ state: 'detached' })
+    await left.promise
     assert.deepEqual(changes(f).slice(1), [
       { ...target, op: 'pool.rotate', rotate: 'switch', account: 'b' },
       { ...target, op: 'pool.rotate', rotate: 'skip', account: 'b' },

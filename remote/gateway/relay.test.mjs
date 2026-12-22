@@ -445,14 +445,17 @@ relayTest('heartbeats reach peers that asked for them and report a hung PC', asy
   const next = await join(pc, device.id, { beats: true, take: true })
   next.send('{"kind":"ping"}')
   assert.deepEqual(await msg(next), { kind: 'pong' })
+  // Measure from the PC's heartbeat, excluding scheduler latency before
+  // the test sees its reply.
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
   pc.send('{"kind":"pong"}')
   pc.send('{"kind":"ping"}')
   assert.deepEqual(await until(pc, 'pong'), { kind: 'pong' })
-  const later = Date.now() + 30000
-  t.mock.method(Date, 'now', () => later)
+  now += 30000
   next.send('{"kind":"ping"}')
   const { quiet } = await msg(next)
-  assert.ok(quiet > 25000 && quiet <= 30000)
+  assert.equal(quiet, 30000)
 })
 
 // Tests of the pulse own the clock, so they build their fixture themselves.
