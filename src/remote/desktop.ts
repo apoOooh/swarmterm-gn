@@ -548,10 +548,12 @@ function connect() {
       op: opName(q.op), waited_ms: waited, ran_ms: ran, result: 'refused' in outcome ? outcome.refused : 'done',
     })
     if ('value' in outcome) return outcome.value
-    if ('refused' in outcome) return { id: q.id, error: refusal(q.op, outcome.refused) }
-    logRefusal(q, outcome.error)
-    return { id: q.id, error: reason(outcome.error) ?? (isInput(q.op)
-      ? deliveryError(outcome.error)
+    const refused = 'refused' in outcome ? outcome.refused : undefined
+    const error = 'error' in outcome ? outcome.error : undefined
+    logRefusal(q, error, refused)
+    if (refused) return { id: q.id, error: refusal(q.op, refused) }
+    return { id: q.id, error: reason(error) ?? (isInput(q.op)
+      ? deliveryError(error)
       : 'Action unavailable. Refresh and check the pane on your PC.') }
   }
   ws.onmessage = (e) => {

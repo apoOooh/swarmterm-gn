@@ -28,8 +28,8 @@ export function within(ms: number) {
 }
 
 /** `lanes.ts` takes the pane away after 30 seconds. Type nothing after the
- * first limit and press no Enter after the second. The difference covers the
- * waits between them, the rest covers `SUBMIT_MS`. */
+ * first limit and press nothing after the second. The difference covers the
+ * waits between them, the rest `accepted`. */
 const TYPE_MS = 12_000
 export const WRITE_MS = 20_000
 const DRAWN_MS = 3000
@@ -111,16 +111,24 @@ function slashBody(q: Request, field: ReturnType<typeof getRemoteInput>) {
  * After a message (`strict`) only the field itself can show what happened. */
 export async function accepted(tid: string, holds: (live: RemoteInput) => boolean, strict = false) {
   let covered = false
-  const waiting = within(SUBMIT_MS)
-  do {
-    await sleep(READ_MS)
+  function taken() {
     const read = getRemoteInput(tid)
     if (!read) stopDelivery('submitted')
     const live = { ...read, composer: read.composer ?? liveField(tid) }
     // One frame without the field can be a redraw. Two are another screen.
-    if (!holds(live) && (live.composer || (covered && !strict))) return
+    if (!holds(live) && (live.composer || (covered && !strict))) return true
     covered = !live.composer
+    return false
+  }
+  const waiting = within(SUBMIT_MS)
+  do {
+    await sleep(READ_MS)
+    if (taken()) return
   } while (waiting())
+  // An old screen must not claim that the text is still there: the phone
+  // would offer it again.
+  await requireDrawn(tid).catch(() => stopDelivery('submitted'))
+  if (taken()) return
   stopDelivery(covered ? 'hidden' : 'unsubmitted')
 }
 

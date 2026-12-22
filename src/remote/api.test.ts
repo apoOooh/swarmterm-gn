@@ -3042,7 +3042,7 @@ test('a numbered message left in Codex stays ours and can be sent from the phone
   expect(mock.write).toHaveBeenLastCalledWith('secret', 'run1', '\r')
 })
 
-test('an answer that needs too long gives up before the phone does, without another key', async () => {
+test('an answer that needs too long gives up before its lane does, without another key', async () => {
   const now = vi.spyOn(performance, 'now')
   try {
     mock.agent = 'claude-code'
@@ -3086,6 +3086,27 @@ test('a paste that a hidden window draws late still gets its Enter', async () =>
   })
   expect((await execute({ ...request, text: 'hello' }, connected)).note).toBe('Sent to pane')
   expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~hello\x1b[201~', '\r'])
+})
+
+test.each([
+  ['drawn late', /^Sent to pane$/], ['never drawn', /^Delivery uncertain/], ['really still there', /^Enter was not accepted/],
+] as const)('text that still shows after Enter is judged by a current screen: %s', async (state, expected) => {
+  const start = performance.now()
+  const now = vi.spyOn(performance, 'now')
+  mock.stuck = true
+  mock.write.mockResolvedValueOnce(undefined).mockImplementationOnce(() => {
+    let passed = 0
+    now.mockImplementation(() => start + (passed += 2000))
+    if (state === 'drawn late') mock.drawn.mockImplementationOnce(async () => { mock.stuck = false })
+    if (state === 'never drawn') mock.drawn.mockRejectedValueOnce(Error('no terminal'))
+  })
+  try {
+    const result = await execute({ ...request, text: 'hello' }, connected).then(r => r.note, (e: Error) => e.message)
+    expect(result).toMatch(expected)
+    expect(mock.write).toHaveBeenCalledTimes(2)
+  } finally {
+    now.mockRestore()
+  }
 })
 
 test('a message types nothing and presses no Enter once its time is over', async () => {

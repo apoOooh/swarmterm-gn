@@ -1,16 +1,18 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { channel, importSecret, random } from './channel'
-import type { Request, Response } from './protocol'
+import { notSent, type Request, type Response } from './protocol'
 
 const native = vi.hoisted(() => ({
   save: '',
   read: vi.fn<() => void>(),
   log: [] as { event: string; [key: string]: unknown }[],
+  input: [] as Record<string, unknown>[],
   execute: vi.fn<(q: Request, live: () => boolean) => Promise<Response>>(),
 }))
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (command: string, args?: { save?: string; line?: string }) => {
     if (command === 'diagnostics_remote_log') return void native.log.push(JSON.parse(args!.line!))
+    if (command === 'diagnostics_remote_input_log') return void native.input.push(JSON.parse(args!.line!))
     if (args?.save !== undefined) native.save = args.save
     else native.read()
     return native.save
@@ -52,6 +54,7 @@ beforeEach(() => {
   vi.stubGlobal('WebSocket', FakeSocket)
   FakeSocket.all = []
   native.log = []
+  native.input = []
   native.read.mockReset()
   native.execute.mockReset().mockImplementation(async (q) => q.op === 'workspace.list' ? inventory : { id: q.id })
 })
@@ -143,13 +146,24 @@ test('a stuck message loses its permission to act and never starts the ones the 
   })
   await send({ id: 'stuck', op: 'prompt.send' })
   await send({ id: 'stale', op: 'prompt.send' })
+  await send({ id: 'key', op: 'menu.key' })
   await vi.waitFor(() => expect(started).toEqual(['stuck']))
   expect(permitted()).toBe(true)
   await vi.advanceTimersByTimeAsync(30000)
   expect(permitted()).toBe(false)
-  expect(reply(await receive(3), 'stale')?.error).toMatch(/PC is busy/)
+  const replies = await receive(4)
+  // Only what never started is proven unsent.
+  expect(reply(replies, 'stale')?.error).toMatch(/^Not sent\. The PC is busy/)
+  expect(reply(replies, 'key')?.error).toMatch(/^No key sent\. The PC is busy/)
+  expect(notSent(reply(replies, 'stale')?.error)).toBe(true)
+  expect(reply(replies, 'stuck')?.error).toMatch(/took too long/)
+  expect(notSent(reply(replies, 'stuck')?.error)).toBe(false)
+  expect(native.input).toEqual([
+    { op: 'prompt.send', reason: 'lane', check: 'busy' }, { op: 'menu.key', reason: 'lane', check: 'busy' },
+    { op: 'prompt.send', reason: 'lane', check: 'timeout' },
+  ])
   await send({ id: 'next', op: 'prompt.send' })
-  await receive(4)
+  await receive(5)
   expect(started).toEqual(['stuck', 'next'])
   expect(ws.readyState).toBe(1)
 })

@@ -50,11 +50,13 @@ export async function finishDraft(q: Request, { tid, spawn, generation, guard }:
     if (!draft || q.draft !== draft.id) stopDelivery('left')
     if (!draft.own && q.confirmed !== true) stopDelivery('left')
   }
+  const inTime = within(WRITE_MS)
   if (sending.has(tid)) stopDelivery('busy')
   check()
   await checkAlive(tid)
   await requireDrawn(tid)
   check()
+  if (!inTime()) stopDelivery('late')
   sending.add(tid)
   const rev = typing().inputRev[tid]
   let written = false
@@ -72,7 +74,6 @@ export async function finishDraft(q: Request, { tid, spawn, generation, guard }:
       // Where equal lines scroll in, a key can work and change nothing here.
       let unchanged = 0
       let key = '\x15'
-      const working = within(WRITE_MS)
       for (let field = text(); !field.empty; field = text()) {
         guard()
         if (typing().inputRev[tid] !== rev) stopDelivery('input')
@@ -82,7 +83,7 @@ export async function finishDraft(q: Request, { tid, spawn, generation, guard }:
           key = '\x0b'
           unchanged = 0
         }
-        if (!working()) stopDelivery('uncleared')
+        if (!inTime()) stopDelivery('uncleared')
         last = field.text
         written = true
         // Only Backspace leaves the CLI's empty shell field.

@@ -175,7 +175,8 @@ Windows reports a network it retries at once and abandons an attempt older than
 three seconds. An unauthenticated socket is dropped after 8 seconds. The PC's
 timers run in a worker (`src/remote/clock.ts`), because Chromium slows those of a
 hidden window. Terminal output is still drawn there about once a second. Waits
-for a redraw allow for it, and no key is sent before all received output is drawn.
+for a redraw allow for it, and no key except an interrupt is sent before all
+received output is drawn.
 
 | Close code | Reason |
 | --- | --- |

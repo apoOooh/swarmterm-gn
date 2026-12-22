@@ -8,6 +8,7 @@ import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 import { appendInputLog } from '@/tauri/diagnostics'
 import { hidden } from './clock'
 import { DeliveryError } from './delivery-error'
+import type { Refusal } from './lanes'
 import { reasonCode } from './reason'
 import type { Request } from './protocol'
 
@@ -18,11 +19,12 @@ const INPUT_OPS = ['prompt.send', 'slash.send', 'menu.key', 'draft.send', 'draft
 type InputOp = typeof INPUT_OPS[number]
 export const isInput = (op: string): op is InputOp => (INPUT_OPS as readonly string[]).includes(op)
 
-/** Reason codes, counts and flags only: never text, paths, titles or tokens. */
-export function logRefusal(q: Request, error: unknown) {
+/** `lane`: the request never started or ran out of time (`lanes.ts`).
+ * Reason codes, counts and flags only: never text, paths, titles or tokens. */
+export function logRefusal(q: Request, error: unknown, lane?: Refusal) {
   try {
     if (!isInput(q.op)) return
-    const { reason, check } = error instanceof DeliveryError ? error
+    const { reason, check } = lane ? { reason: 'lane', check: lane } : error instanceof DeliveryError ? error
       : { reason: reasonCode(error) ?? 'gone', check: reasonCode(error) ? undefined : 'error' }
     const leaf = useAppStore.getState().workspaces
       .flatMap(w => collectLeaves(w.layout)).find(p => p.id === q.paneId)

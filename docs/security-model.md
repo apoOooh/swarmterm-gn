@@ -532,7 +532,8 @@ It needs the handle of that screen and a confirmation flag, because Esc can
 also decline a request or interrupt a turn. It can never approve anything.
 
 Every refused input leaves one line in `diagnostics\remote-input.log`
-(`src/remote/input-log.ts`, 256 KB, one old file): operation, reason code,
+(`src/remote/input-log.ts`, 256 KB, one old file), also one that waited or
+ran too long: operation, reason code,
 first 8 characters of the random pane ID, agent, state and age, screen kind,
 column count, window visibility, other flags and the length and line count
 of the text. It never holds text, paths, titles, tokens or addresses.
