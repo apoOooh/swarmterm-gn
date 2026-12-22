@@ -35,13 +35,18 @@ type Props = {
 export function PoolDialog({ trigger, pool, options, manage, close }: Props) {
   const dialog = useDialog(trigger, 'h2', '.pane-account')
   const latest = options?.pools?.pools.find(row => row.id === pool?.id)
-  const seen = useRef<LaunchAgent>(options)
-  if (options) seen.current = options
+  const names = useRef(new Map<PoolMember, string>())
+  // Without keys the PC has no pools to offer now: locked, or not readable.
+  const keys = Object.values(options?.pools?.keys ?? {})
+  // After Remote restarts on the PC no key is known. Never match by name.
+  const restarted = !!keys.length && !!names.current.size && !keys.some(key => names.current.has(key))
+  const usable = !!keys.length && !restarted
+  const seen = useRef<LaunchAgent>(undefined)
+  if (usable) seen.current = options
   const accounts = seen.current?.accounts ?? []
   const keyOf = (id: string) => seen.current?.pools?.keys?.[id] ?? id
   const accountOf = (key: PoolMember) => accounts.find(a => keyOf(a.id) === key)
   // A removed account keeps the name it was last shown with.
-  const names = useRef(new Map<PoolMember, string>())
   for (const a of accounts) names.current.set(keyOf(a.id), a.name)
   const nameOf = (key: PoolMember) => names.current.get(key) ?? 'Unavailable account'
   const [risk] = useState(!pool && !!options?.pools?.risk)
@@ -75,7 +80,11 @@ export function PoolDialog({ trigger, pool, options, manage, close }: Props) {
       members: members.flatMap(m => accountOf(m)?.id ?? []), ...(risk && { confirmed: true as const }),
     })
   }
-  const locked = busy || !options
+  const locked = busy || !usable
+  const notice = !options ? 'Reconnecting. Your changes are kept here.'
+    : restarted ? 'Remote was restarted on the PC. Close this and open it again.'
+      : options.pools?.locked ? 'Your organisation turned account pools off.'
+        : !usable && 'Account pools are not available on the PC right now.'
   const free = accounts.filter(a => !members.includes(keyOf(a.id)))
   const target = pool && { pool: pool.id, poolRevision: pool.revision }
   return (
@@ -85,7 +94,7 @@ export function PoolDialog({ trigger, pool, options, manage, close }: Props) {
         <button aria-label="Close pool" onClick={close}><X size={20} /></button>
       </div>
       <form className="pool-editor" onChange={() => fail('')} onSubmit={e => { e.preventDefault(); save() }}>
-        {!options && <p role="status">Reconnecting. Your changes are kept here.</p>}
+        {notice && <p role="status">{notice}</p>}
         {pool?.partial && <p>The phone cannot show every account of this pool. Edit it on the PC.</p>}
         <label>Name
           <input value={name} maxLength={MAX_ALIAS_LENGTH} autoComplete="off" disabled={busy}

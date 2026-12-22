@@ -348,4 +348,34 @@ export function registerAccounts(mobile) {
     assert.equal(await page.getByText('Account pools').count(), 0)
     assert.equal(await button(page, 'New pool').count(), 0)
   })
+
+  mobile('an open pool editor waits while the PC offers no pools and never matches accounts by name', async f => {
+    const { page } = f
+    await openPools(f)
+    await page.locator('.pane-account').tap()
+    await button(page, 'New pool').tap()
+    await page.getByLabel('Name').fill('Night')
+    await page.getByLabel('Add account').selectOption({ label: 'Work' })
+    const save = button(page, 'Save pool')
+    const [launch] = f.snapshot.launch
+    const catalog = launch.pools
+    for (const [state, text] of [
+      [{ pools: [], locked: true }, 'Your organisation turned account pools off.'],
+      [undefined, 'Account pools are not available on the PC right now.'],
+      [{ ...catalog, keys: { a: 'xa', b: 'xb', c: 'xc' } }, 'Remote was restarted on the PC. Close this and open it again.'],
+    ]) {
+      launch.pools = state
+      await f.push(f.snapshot)
+      await page.getByRole('status').filter({ hasText: text }).waitFor()
+      assert.ok(await save.isDisabled())
+      await button(page, 'Remove Work').waitFor()
+      assert.equal(await page.getByText('No longer available').count(), 0)
+      launch.pools = catalog
+      await f.push(f.snapshot)
+      await page.getByText(text).waitFor({ state: 'detached' })
+    }
+    await save.tap()
+    await page.getByRole('dialog').waitFor({ state: 'detached' })
+    assert.deepEqual(changes(f).map(q => q.members), [['a']])
+  })
 }

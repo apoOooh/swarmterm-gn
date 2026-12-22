@@ -978,8 +978,8 @@ queued switch. Cancelling leaves the pane outside its former pool.
 The same list shows your [account pools](#account-pools) for Claude Code chats.
 Tap a pool and confirm **Use pool**. If the pane's account is in the pool,
 nothing restarts. Otherwise the PC switches to one of its accounts when safe,
-even if the phone disconnects,
-which needs a conversation to carry over. In a pool you can also **Switch
+even if the phone disconnects. The switch needs a conversation to carry over.
+In a pool you can also **Switch
 now**, **Skip** the next account, **Pause rotation**, **Cancel wait** and
 **Leave pool**. The bar shows what the pool is doing, for example
 **Waiting for idle**.
