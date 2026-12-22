@@ -3433,24 +3433,30 @@ describe('a message is never blocked for good', () => {
     expect(written()).toEqual([pasted])
   })
 
-  test('a menu that Esc does not change was none, a new approval still is one', async () => {
+  test('repeated Esc cannot authorize a still-visible menu or pending approval', async () => {
     show(SETUP)
-    expect(await offered(9000)).toBeUndefined()
-    await execute(await menuRequest({ key: 'escape', confirmed: true }), connected)
-    expect(await offered()).toEqual({ id: expect.any(String) })
-    mock.requested = true
-    mock.requestedAt = Date.now()
-    expect(await offered(9000)).toBeUndefined()
-    // Esc declines it, even if the report of it stays.
-    await execute(await menuRequest({ key: 'escape', confirmed: true }), connected)
-    expect(await offered()).toEqual({ id: expect.any(String) })
+    for (const requested of [false, false, true]) {
+      mock.requested = requested
+      mock.requestedAt = requested ? Date.now() : undefined
+      await execute(await menuRequest({ key: 'escape', confirmed: true }), connected)
+      expect(await offered(9000)).toBeUndefined()
+    }
+  })
+
+  test('refuses a changed view or a failed redraw before writing', async () => {
+    await offered()
+    mock.drawn.mockImplementationOnce(async () => { mock.screen.mockReturnValue('different') })
+    await expect(anyway()).rejects.toThrow('selection changed')
+    await offered()
+    mock.drawn.mockRejectedValueOnce(new Error('no draw'))
+    await expect(anyway()).rejects.toThrow('could not verify')
+    expect(mock.write).not.toHaveBeenCalled()
   })
 
   test.each([
     ['text on the PC', () => field('typed on the PC'), 'unsent text'],
     ['somebody typing', () => typing.getState().noteInput('secret', 'x'), 'typing on the PC'],
     ['a composition', () => { mock.composing = true }, 'composing'],
-    ['a window that does not draw', () => { mock.drawn.mockRejectedValue(new Error()) }, 'could not verify'],
     ['no safe paste', () => { mock.bracketed = false }, 'safe paste'],
   ])('gets past %s', async (_, block, error) => {
     field()

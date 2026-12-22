@@ -1,5 +1,5 @@
 import {
-  getRemoteInput, getRemoteScreen, getTerminalDraftInfo, getTerminalSpawnId, getTerminalStatus,
+  getRemoteInput, getRemoteScreen, getTerminalDraftInfo, getTerminalSpawnId, getTerminalStatus, readScreenText,
 } from '@/lib/terminal-registry'
 import { holdsPaste } from '@/lib/remote-input'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
@@ -23,32 +23,14 @@ import type { PaneAnyway, Request, Response } from './protocol'
 const typing = useTerminalTypingStore.getState
 /** A redraw can hide the field for a frame. */
 const UNREAD_MS = 1500
-const offers = new Map<string, PaneAnyway & { key: string; since: number }>()
+const offers = new Map<string, PaneAnyway & { key: string; since: number; view: string }>()
 /** Panes whose last message was refused, by process. */
 const refusals = new Map<string, string>()
-/** Esc from the phone since a message field was last seen. */
-const escapes = new Map<string, { spawn?: string; at: number; count: number; view?: string }>()
-
-export function noteEscape(tid: string) {
-  const spawn = getTerminalSpawnId(tid)
-  const last = escapes.get(tid)
-  escapes.set(tid, {
-    spawn, at: Date.now(), count: last?.spawn === spawn ? last!.count + 1 : 1, view: getRemoteScreen(tid)?.held?.view,
-  })
-}
-
-/** Is a menu, question or approval open? An Enter could decide it. One that
- * stays as it is after Esc was not recognised correctly. A second Esc also
- * settles this, for a screen that keeps changing. */
+/** Escape is a keypress, never evidence that a decision has closed. */
 function decisionOpen(tid: string) {
   const screen = getRemoteScreen(tid)
-  if (!screen) return true
-  const { held, requestedAt } = screen
-  if (requestedAt === undefined && (!held || (held.kind === 'other' && !held.quit))) return false
-  const esc = escapes.get(tid)
-  if (!esc || esc.spawn !== getTerminalSpawnId(tid) || Date.now() - esc.at < UNREAD_MS) return true
-  if (requestedAt !== undefined && requestedAt > esc.at) return true
-  return esc.count < 2 && !(held && held.view === esc.view)
+  if (!screen || screen.requestedAt !== undefined || screen.menu) return true
+  return !!screen.held && (screen.held.kind !== 'other' || !!screen.held.quit)
 }
 
 export function paneForce(tid: string, generation: string, starting: boolean): PaneAnyway | undefined {
@@ -56,7 +38,6 @@ export function paneForce(tid: string, generation: string, starting: boolean): P
   if (isSending(tid)) return
   const spawn = getTerminalSpawnId(tid)
   const field = liveField(tid)
-  if (field) escapes.delete(tid)
   const refused = !!spawn && refusals.get(tid) === spawn
   if ((field || starting) && !refused || getTerminalStatus(tid).kind !== 'running' || decisionOpen(tid)) {
     offers.delete(tid)
@@ -65,8 +46,13 @@ export function paneForce(tid: string, generation: string, starting: boolean): P
   const paste = unconfirmed.get(tid)
   const own = paste?.spawn === spawn && !paste?.entered && (!field || !!ownField(tid))
   const key = JSON.stringify([generation, spawn, own])
+  const view = readScreenText(tid, true)
+  if (!view.trim()) {
+    offers.delete(tid)
+    return
+  }
   let offer = offers.get(tid)
-  if (offer?.key !== key) offers.set(tid, offer = { key, id: random(), since: Date.now() })
+  if (offer?.key !== key || offer.view !== view) offers.set(tid, offer = { key, view, id: random(), since: Date.now() })
   if (!refused && Date.now() - offer.since < UNREAD_MS) return
   if (own) offer.own = true
   return { id: offer.id, ...(own ? { own } : {}), ...(field ? { refused: true as const } : {}) }
@@ -74,6 +60,7 @@ export function paneForce(tid: string, generation: string, starting: boolean): P
 
 export function clearForce() {
   offers.clear()
+  refusals.clear()
 }
 
 /** Paste and press Enter without proof of the field, after the user saw the
@@ -88,8 +75,6 @@ export async function deliverForced(q: Request, d: Destination): Promise<Respons
   const rev = typing().inputRev[tid]
   let stamp: number | undefined
   let attempted: Reason | undefined
-  const dialog = () => getRemoteScreen(tid)?.held?.kind === 'dialog'
-  const wasDialog = dialog()
   const shows = (body: string) => {
     const field = getRemoteInput(tid, body)?.composer
     return !!field && holdsPaste(field, body)
@@ -101,6 +86,7 @@ export async function deliverForced(q: Request, d: Destination): Promise<Respons
       stopDelivery('gone')
     }
     if (decisionOpen(tid)) stopDelivery('held')
+    if (offers.get(tid) !== offer || (!attempted && readScreenText(tid, true) !== offer!.view)) stopDelivery('stale')
     if (getTerminalStatus(tid).kind !== 'running') stopDelivery('inactive')
     if (typing().inputRev[tid] !== rev || (stamp !== undefined && typing().lastKeyAt[tid] !== stamp)) stopDelivery('input')
     if (!inTime()) stopDelivery('late')
@@ -108,8 +94,7 @@ export async function deliverForced(q: Request, d: Destination): Promise<Respons
   async function settle() {
     // Text for an agent must never reach the shell behind it.
     await checkAlive(tid)
-    // A window that does not draw is no reason to refuse here.
-    await requireDrawn(tid).catch(() => {})
+    await requireDrawn(tid)
     check()
   }
   try {
@@ -135,8 +120,6 @@ export async function deliverForced(q: Request, d: Destination): Promise<Respons
         const drawing = within(1500)
         do await sleep(80); while (drawing() && !shows(body))
         await settle()
-        // The user has not seen this one.
-        if (dialog() && !wasDialog && !shows(body)) stopDelivery('held')
       }
     }
     attempted = 'submitted'

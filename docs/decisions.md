@@ -82,10 +82,9 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
     process, and never to the shell behind an agent that has exited.
   - Text that may already be in the field only gets an Enter. The same text is
     never pasted twice.
-  - A recognized menu or approval is never typed into. The way out is Esc, then
-    send. If Esc does not change that screen, or after a second Esc, it was not
-    recognized correctly and **Send anyway** appears. A newer approval reported
-    by the agent's hook takes the offer away again.
+  - A recognized menu or approval is never typed into. Escape alone
+    cannot confirm dismissal. Recheck the live screen before the first write
+    and require a successful redraw before both paste and Enter.
   - The phone says that a menu is open only if one was recognized.
   - Check new CLI versions against real screens: real text, several sizes. The
     fixtures in `src/lib/fixtures/composer-screens.json` came from such a run.

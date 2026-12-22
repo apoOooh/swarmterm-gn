@@ -1041,8 +1041,7 @@ is in the way, the message stays in your field and the phone says why:
   button is **Press Enter anyway** and nothing is pasted again.
 
 **Send anyway** does not appear while a menu, question or approval is open.
-Use **Close with Esc** or **Decline** first. If the same screen is still
-there, **Send anyway** appears a moment later.
+Use **Close with Esc** or **Decline** first. A decision must close before a message can be sent.
 
 When a pane **Needs input**, check the hint beside the message field.
 

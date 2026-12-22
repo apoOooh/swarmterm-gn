@@ -536,9 +536,7 @@ screen cannot block the phone out. The PC offers it with a random handle for
 one pane, session and process, and requires that handle and a confirmation
 flag. The phone shows the live screen before it asks. The PC refuses it while
 a permission hook is pending or the screen is a recognized approval, question
-or menu, before the paste and again before Enter. Only a confirmed Esc lifts
-this, and only if the screen stays the same or after a second Esc. A hook that
-arrives after the Esc counts again. The agent's process must be alive, so the
+or menu, before the paste and again before Enter. Escape never overrides a pending decision. A changed screen before the first write or a failed redraw invalidates confirmation. The agent's process must be alive, so the
 text never reaches a shell. An approval that neither a hook nor the screen
 check recognizes could take the Enter. The user's look at the screen is the
 only protection in that case.

@@ -4,7 +4,6 @@ import { openMenu, screenText } from './cli'
 import { hidden, sleep } from './clock'
 import { checkAlive, claim, requireDrawn, within, type PaneTarget } from './delivery'
 import { stopDelivery } from './delivery-error'
-import { noteEscape } from './force'
 import { MAX_MENU_TEXT, MENU_KEYS, NAVIGATION, type CliMenu, type MenuKey, type Request, type Response } from './protocol'
 
 // The only place that turns a name from the phone into terminal input.
@@ -54,7 +53,6 @@ export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }
     const before = check().view
     try {
       const quit = q.key === 'escape' && getRemoteScreen(tid)?.held?.quit
-      if (q.key === 'escape') noteEscape(tid)
       await writeTerminalChecked(tid, spawn, quit ? 'q' : data)
     } catch {
       stopDelivery('key')
