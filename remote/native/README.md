@@ -3,7 +3,9 @@
 The Claude checks include delayed transcript delivery, receipt reconciliation
 after switching from Live output to Chat and a confirmed in-place resume.
 They verify a new terminal process, the same pane and workspace, and separate
-recovery of the previous draft before revoking the test phone.
+recovery of the previous draft. A synthetic subagent start holds a phone-requested
+account switch. The phone confirms Switch now and the test checks a new process,
+the selected account, and a byte-identical transcript in its isolated profile.
 
 Use Node 24+, Rust MSVC, WebView2, the root and remote/gateway npm dependencies,
 and Playwright Chromium. Run from the repository root in an isolated worktree.
