@@ -55,9 +55,10 @@ export async function finishDraft(q: Request, { tid, spawn, generation, guard }:
   let written = false
   try {
     if (q.op === 'draft.send') {
+      const command = readField(tid).text.trim().startsWith('/')
       written = true
       await writeTerminalChecked(tid, spawn, '\r')
-      await accepted(tid, ({ composer }) => !!composer && !composer.empty && typing().inputRev[tid] === rev)
+      await accepted(tid, ({ composer }) => !!composer && !composer.empty && typing().inputRev[tid] === rev, !command)
     } else {
       // Ctrl+U removes up to the start of a line, then the line break before
       // it. Ctrl+K does the same behind the cursor. Neither interrupts a turn
@@ -74,7 +75,8 @@ export async function finishDraft(q: Request, { tid, spawn, generation, guard }:
         if (++presses > 200) stopDelivery('uncleared')
         last = field.text
         written = true
-        await writeTerminalChecked(tid, spawn, key)
+        // Only Backspace leaves the CLI's empty shell field.
+        await writeTerminalChecked(tid, spawn, field.text.trim() === '!' ? '\x7f' : key)
         for (let i = 0; i < 5 && readField(tid).text === last; i++) await new Promise(resolve => setTimeout(resolve, 60))
       }
     }

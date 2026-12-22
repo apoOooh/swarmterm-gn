@@ -256,7 +256,8 @@ ignore the new fields and keep their own list.
 
 Ordinary Send and steering are immediate. The desktop needs to see the
 agent's message field, empty, before it pastes. It waits until the field
-shows the text, sends Enter and waits until the field is empty again. This
+shows the text, sends Enter and waits until the field is empty again. If a
+menu covers the field after Enter, the delivery counts as unconfirmed. This
 does not depend on the detected status. A pane with status `unknown`
 advertises `input: message` while its empty field is visible, and
 `phase` says whether the agent is `starting` or has `exited`. For a blocked

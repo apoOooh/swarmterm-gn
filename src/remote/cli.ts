@@ -30,13 +30,13 @@ const unknownSince = new Map<string, number>()
 
 /** What else has the pane. Based on the screen alone: the detector calls
  * every dialog it does not know idle, and it may be older than the phone's
- * connection. `redraw`: it can be a menu that is only half drawn. */
+ * connection. `redraw`: the CLI's own menu can be only half drawn. */
 function heldKind(tid: string, held: HeldScreen | undefined, redraw: boolean, state?: string) {
-  if (!held || (held.kind !== 'other' && !redraw)) {
+  const starting = !state || state === 'unknown'
+  if (!held || held.kind === 'request' || (held.kind === 'dialog' && !redraw) || (held.kind === 'other' && starting)) {
     unknownSince.delete(tid)
-    return held?.kind
+    return held?.kind === 'other' ? undefined : held?.kind
   }
-  if (held.kind === 'other' && (!state || state === 'unknown')) return // still starting
   const since = unknownSince.get(tid) ?? Date.now()
   unknownSince.set(tid, since)
   return Date.now() - since >= UNKNOWN_MS ? held.kind : undefined
@@ -133,8 +133,11 @@ function currentMenu(tid: string, generation: string, live: ReturnType<typeof ge
   const base = JSON.stringify([generation, useTerminalTypingStore.getState().inputRev[tid]])
   let open = menus.get(tid)
   // Only a menu that followed an empty prompt is known to be the CLI's own.
-  const own = settled.get(tid) === generation && (state === 'idle' || state === 'blocked') ? live?.menu : undefined
-  const held = own ? undefined : heldKind(tid, live?.held, !!open?.own && open.key.startsWith(base), state)
+  const settledHere = settled.get(tid) === generation && (state === 'idle' || state === 'blocked')
+  const own = settledHere ? live?.menu : undefined
+  // Once a turn started, the same picture is no redraw. It can be a request
+  // of the agent and loses the menu keys at once.
+  const held = heldKind(tid, own ? undefined : live?.held, settledHere && !!open?.own && open.key === base, state)
   if (!own && !held) {
     // A half-drawn frame is not the end of the menu. The message field is.
     if (open && getRemoteInput(tid)?.composer) menus.delete(tid)

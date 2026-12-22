@@ -497,6 +497,20 @@ describe('message field', () => {
     expect(heldScreen('codex', { rows, cols: 80, cursor: 1, plain: i => rows[i] })?.kind).toBe('request')
   })
 
+  it('reads back a shell command behind its own marker, and never takes the empty shell field for a prompt', () => {
+    const shell = (text: string) => [rule, '! ' + text, rule, '! for shell mode']
+    expect(read('claude-code', shell('git status'), '!git status')).toEqual({ empty: false, text: '! git status' })
+    expect(read('claude-code', shell('git status'))?.empty).toBe(false)
+    expect(read('claude-code', shell(''))?.empty).toBe(false)
+    expect(readInput('claude-code', { rows: shell(''), cols: 80, cursor: 1, plain: i => shell('')[i] }).input).toBe('wait')
+    const codex = ['› earlier', '', '! ls', '', '  ? for shortcuts']
+    expect(read('codex', codex, '!ls', { cursor: 2 })).toMatchObject({ empty: false, text: '! ls' })
+  })
+
+  it('is absent below a dialog border even without any key hint', () => {
+    expect(read('claude-code', [...claude(''), '▔'.repeat(30), '  Loading…'])).toBeUndefined()
+  })
+
   it('accepts a field without its frame only while it is empty or shows our paste', () => {
     expect(read('claude-code', ['Output', '', '❯ ', '', '  some new footer'])?.empty).toBe(true)
     expect(read('claude-code', ['Output', '', '❯ hello', '', '  footer'])).toBeUndefined()

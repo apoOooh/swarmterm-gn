@@ -198,6 +198,9 @@ function codexField(screen: RemoteScreen, pasted?: string) {
 }
 
 type Field = { start: number; end: number; footer: string[] }
+// Text that starts with "!" is a shell command. The CLI moves that character
+// into the marker of its field.
+const SHELL = /^\s*!/
 
 function field(rows: readonly string[], start: number, end: number): Field {
   return { start, end, footer: rows.slice(end + 1).map(row => row.trim()).filter(Boolean) }
@@ -210,7 +213,7 @@ function claudeFrame(rows: readonly string[]): Field | undefined {
     let top = bottom - 1
     while (top >= 0 && !TOP_RULE.test(rows[top].trim())) top--
     if (top < 0) return
-    if (top < bottom - 1 && /^\s*❯(?:[ \u00a0]|$)/.test(rows[top + 1])) {
+    if (top < bottom - 1 && /^\s*[❯!](?:[ \u00a0]|$)/.test(rows[top + 1])) {
       const found = field(rows, top + 1, bottom - 1)
       found.footer.shift()
       return found
@@ -243,6 +246,7 @@ function claudeField(screen: RemoteScreen, pasted?: string) {
   const found = claudeFrame(screen.rows)
   if (!found || !composer('claude-code', screen, pasted)) return
   const { start, end, footer } = found
+  if (SHELL.test(screen.rows[start])) return
   // Ink paints these usage hints as regular non-dim cells. Verify the
   // complete literal row including the hint, never a prefix match.
   const usage = pasted === '/goal' ? '  [<condition> | clear]' : pasted === '/context' ? '  [all]' : undefined
@@ -270,8 +274,8 @@ function openField(rows: readonly string[], marker: RegExp): Field | undefined {
   return field(rows, start, end)
 }
 
-function codexFrame({ rows, cursor }: RemoteScreen): Field | undefined {
-  const found = openField(rows.slice(0, cursor + 1), /^\s*[›»]/) ?? openField(rows, /^\s*[›»]/)
+function codexFrame({ rows, cursor }: RemoteScreen, marker = /^\s*[›»]/): Field | undefined {
+  const found = openField(rows.slice(0, cursor + 1), marker) ?? openField(rows, marker)
   if (!found) return
   let { start, end } = found
   while (continues(rows, start, end + 1)) end++
@@ -285,7 +289,11 @@ function composer(agent: string, screen: RemoteScreen, pasted?: string): Compose
   const { rows } = screen
   const read = ({ start, end }: Field): Composer => {
     const text: string[] = []
-    for (let i = start; i <= end; i++) text.push(i === start ? fieldRow(screen, i).trim().slice(1) : screen.plain(i))
+    for (let i = start; i <= end; i++) {
+      const row = i === start ? fieldRow(screen, i).trim() : screen.plain(i)
+      // An empty shell field would run a message as a command. Keep its marker.
+      text.push(i === start && !SHELL.test(row) ? row.slice(1) : row)
+    }
     return { empty: !text.join('').trim(), text: text.join('\n') }
   }
   if (agent === 'claude-code') {
@@ -293,12 +301,12 @@ function composer(agent: string, screen: RemoteScreen, pasted?: string): Compose
     // Hints and custom status lines are fine. Keys of a form, numbered
     // choices or a highlighted row below the field could take the Enter.
     if (frame && !CONTROLS.test(squash(frame.footer.join(''))) &&
-        !frame.footer.some(row => NUMBERED.test(row) || /^[❯›]/.test(row))) return read(frame)
+        !frame.footer.some(row => NUMBERED.test(row) || /^(?:[❯›]|▔{3})/.test(row))) return read(frame)
     if (frame || rows.some(row => /^▔{3}/.test(row.trim()))) return
   } else if (agent !== 'codex') return
   // A layout known in every detail needs no weaker proof.
   else if (codexField(screen, pasted)?.input === 'message') return { empty: pasted === undefined, text: pasted ?? '' }
-  const found = agent === 'codex' ? codexFrame(screen) : openField(rows, /^\s{0,2}❯(?:[ \u00a0]|$)/)
+  const found = agent === 'codex' ? codexFrame(screen, pasted?.startsWith('!') ? /^\s*[›»!]/ : undefined) : openField(rows, /^\s{0,2}❯(?:[ \u00a0]|$)/)
   if (!found) return
   const { start, footer } = found
   const live = read(found)

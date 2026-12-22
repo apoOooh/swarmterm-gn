@@ -67,18 +67,19 @@ function slashBody(q: Request, field: ReturnType<typeof getRemoteInput>) {
 }
 
 /** Wait for the CLI to take an Enter. It empties the field, or opens
- * something else in its place. */
-export async function accepted(tid: string, holds: (live: RemoteInput) => boolean) {
+ * something else in its place. For a command that is the expected result.
+ * After a message (`strict`) only the field itself can show what happened. */
+export async function accepted(tid: string, holds: (live: RemoteInput) => boolean, strict = false) {
   let covered = false
   for (let waited = 0; waited < SUBMIT_MS; waited += READ_MS) {
     await delay(READ_MS)
     const live = getRemoteInput(tid)
     if (!live) stopDelivery('submitted')
     // One frame without the field can be a redraw. Two are another screen.
-    if (!holds(live) && (live.composer || covered)) return live
+    if (!holds(live) && (live.composer || (covered && !strict))) return
     covered = !live.composer
   }
-  stopDelivery('unsubmitted')
+  stopDelivery(covered ? 'hidden' : 'unsubmitted')
 }
 
 /** Is the field usable right now? Every write depends on the live screen,
@@ -100,7 +101,6 @@ export async function checkAlive(tid: string) {
 }
 
 const SENT = 'Sent to pane'
-const COVERED = 'Sent to pane. A menu opened there and may need an answer first.'
 
 /** Put a message into the agent's own field. Positive proof at each step:
  * the field is there and empty, it shows our text, and Enter emptied it. */
@@ -158,14 +158,14 @@ async function deliverMessage(q: Request, d: Destination): Promise<Response> {
     attempted = 'submitted'
     await writeTerminalChecked(tid, spawn, '\r')
     // Text typed on the PC right after our Enter is not ours.
-    const live = await accepted(tid, ({ composer }) => !!composer && !composer.empty &&
-      (typing().inputRev[tid] === rev || holdsPaste(composer, body)))
+    await accepted(tid, ({ composer }) => !!composer && !composer.empty &&
+      (typing().inputRev[tid] === rev || holdsPaste(composer, body)), true)
     unconfirmed.delete(tid)
     if (typing().inputRev[tid] === rev && typing().lastKeyAt[tid] === stamp) typing().clearTyping(tid)
-    return { id: q.id, note: live.composer ? SENT : COVERED }
+    return { id: q.id, note: SENT }
   } catch (error) {
     const reason = error instanceof DeliveryError ? error.reason : 'gone'
-    if (reason === 'unsubmitted' || !attempted) throw error
+    if (reason === 'unsubmitted' || reason === 'hidden' || !attempted) throw error
     stopDelivery(attempted === 'pasted' && reason === 'held' ? 'covered' : attempted, reason)
   }
 }
@@ -318,7 +318,7 @@ async function deliverStrict(q: Request, { tid, spawn, current, consumeAnswer }:
     // A checked write can have reached its target even if IPC failed.
     // Never suggest a blind retry or let this become a phone-side wait.
     const reason = error instanceof DeliveryError ? error.reason : 'gone'
-    if (attempted && reason !== 'unsubmitted') stopDelivery(attempted, reason)
+    if (attempted && reason !== 'unsubmitted' && reason !== 'hidden') stopDelivery(attempted, reason)
     throw error
   }
 }

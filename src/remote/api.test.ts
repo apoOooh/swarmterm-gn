@@ -13,7 +13,7 @@ import { useTerminalTitleStore } from '@/store/terminal-title-store'
 import { useSubagentStore } from '@/store/subagent-store'
 import { SUBAGENT_STALE_MS } from '@/lib/subagent-count'
 import { paneLayoutFor, splitLeaf } from '@/lib/layout-tree'
-import { remoteInput, type HeldScreen, type RemoteInput, type RemoteMenu, type RemoteScreen } from '@/lib/remote-input'
+import { heldScreen, remoteInput, remoteMenu, type HeldScreen, type RemoteInput, type RemoteMenu, type RemoteScreen } from '@/lib/remote-input'
 import { MAX_PANES, MAX_PROMPT_LENGTH, MAX_WORKSPACE_NAME_LENGTH, MAX_WORKSPACES } from './protocol'
 
 type WorkspaceListener = Parameters<typeof useAppStore.subscribe>[0]
@@ -167,7 +167,9 @@ vi.mock('@/lib/terminal-registry', () => ({
   getRemoteInput: (_: string, pasted?: string) => liveInput(pasted),
   getRemoteQuestions: () => mock.questions,
   readScreenText: mock.screen,
-  getRemoteScreen: () => ({
+  getRemoteScreen: () => mock.view && !mock.menu && !mock.held ? {
+    menu: remoteMenu(mock.agent, mock.view), model: mock.model, held: heldScreen(mock.agent, mock.view),
+  } : ({
     menu: mock.menu, model: mock.model, held: mock.held ?? (mock.menu && { kind: 'dialog', view: mock.menu.view }),
   }),
   getTerminalDraftInfo: () => ({ bracketed: mock.bracketed, composing: mock.composing }),
@@ -1436,7 +1438,8 @@ test('reports a menu before the paste, after it and behind Enter, and an ignored
   mock.write.mockImplementation((_id, _spawn, data: string) => {
     if (data === '\r') mock.held = { kind: 'dialog', view: 'offer' }
   })
-  expect((await execute(request, connected)).note).toContain('A menu opened')
+  // Nobody can see where that Enter went, so nothing is claimed.
+  await expect(execute(request, connected)).rejects.toThrow('Delivery uncertain. A menu opened')
   mock.held = undefined
   mock.write.mockReset()
   mock.stuck = true
@@ -1474,6 +1477,16 @@ test('text left in the field can be sent or cleared from the phone, but only tha
   mock.write.mock.calls.length = 0
   expect(await execute({ ...clear, confirmed: true }, connected)).toEqual({ id: 'a', note: 'Message field cleared' })
   expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x15'])
+})
+
+test('clearing a shell command also leaves the empty shell field', async () => {
+  const at = (row: string) => show(['─────', row, '─────', '? for shortcuts'])
+  at('! ls')
+  mock.agent = 'claude-code'
+  const { generation, draft } = await currentPane()
+  mock.write.mockImplementation((_id, _spawn, data: string) => at(data === '\x7f' ? '❯' : '!'))
+  await execute({ ...request, generation, text: undefined, op: 'draft.clear', draft: draft!.id, confirmed: true }, connected)
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x15', '\x7f'])
 })
 
 test('a field that cannot be cleared is reported, never claimed', async () => {
@@ -2691,6 +2704,70 @@ test.each(['idle', 'working'])('a dialog older than the connection locks nothing
   expect((await execute(await menuRequest({ key: 'escape', confirmed: true }), connected)).menu).toBeUndefined()
   await execute(send, connected)
   expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b', '\x1b[200~Hi<ESC>[201~\x1b[201~', '\r'])
+})
+
+// The incident: the CLI opened its own setup dialog in an idle pane, took
+// the message as keys of that dialog and the phone read "Sent to pane".
+const prompt = (text = '') => ['─────', '❯ ' + text, '─────', '⏵⏵ auto mode on (shift+tab to cycle)']
+const SETUP = ['▔'.repeat(40), '  Teach auto mode about your environment?', '', '  ❯ Also scan shell history     on',
+  '    Continue', '', '  ↑/↓ to navigate · space to toggle · esc to cancel']
+test.each(['before the phone connected', 'after the phone saw the prompt'])(
+  'a setup dialog the CLI opened %s takes no message, only Esc, and then the message arrives', async when => {
+    mock.agent = 'claude-code'
+    mock.generation = 'incident ' + when
+    clearPeerCatalogs()
+    const seen = when.startsWith('after')
+    if (seen) await seePrompt()
+    show(SETUP)
+    const pane = await currentPane()
+    expect(pane.status).toBe('idle')
+    expect(pane.menu).toMatchObject(seen ? { confirm: true } : { confirm: true, held: 'dialog' })
+    const send = { ...request, generation: pane.generation, text: 'Fix the tests' }
+    await expect(execute(send, connected)).rejects.toThrow(/^Not sent\. A menu .*Close it with Esc/)
+    // Nothing here can start the scan or change a setting by accident.
+    for (const input of [{ key: 'enter' }, { key: 'space' }, { text: 'y' }])
+      await expect(execute(await menuRequest(input), connected)).rejects.toThrow('No key sent')
+    expect(mock.write).not.toHaveBeenCalled()
+    mock.write.mockImplementationOnce(() => show(prompt()))
+      .mockImplementationOnce(() => show(prompt('Fix the tests')))
+    const closed = await execute(await menuRequest({ key: 'escape', confirmed: seen ? undefined : true }), connected)
+    expect(closed.menu).toBeUndefined()
+    expect(await execute(send, connected)).toMatchObject({ note: 'Sent to pane' })
+    expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b', '\x1b[200~Fix the tests\x1b[201~', '\r'])
+  })
+
+test('a half-drawn menu of the CLI keeps its keys back for a moment, a request never waits', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  try {
+    await seePrompt()
+    mock.view = undefined
+    mock.menu = { view: 'menu', confirm: false }
+    const { menu } = await currentPane()
+    for (let i = 0; i < 2; i++) {
+      mock.menu = undefined
+      mock.held = { kind: 'dialog', view: 'half' }
+      expect((await currentPane()).menu).toBeUndefined()
+      await expect(execute(await menuRequest({ key: 'enter', menu: menu!.id, view: menu!.view }), connected)).rejects.toThrow('No key sent')
+      mock.held = undefined
+      mock.menu = { view: 'menu', confirm: false }
+      expect((await currentPane()).menu).toEqual(menu)
+      vi.advanceTimersByTime(1500) // the next redraw starts a new wait
+    }
+    mock.menu = undefined
+    mock.held = { kind: 'dialog', view: 'half' }
+    await currentPane()
+    vi.advanceTimersByTime(1500)
+    expect((await currentPane()).menu).toMatchObject({ held: 'dialog' })
+    mock.held = undefined
+    mock.menu = { view: 'menu', confirm: false }
+    await currentPane()
+    mock.menu = undefined
+    mock.held = { kind: 'request', view: 'approval' }
+    expect((await currentPane()).menu).toMatchObject({ held: 'request' })
+    expect(mock.write).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 test('a second question in the same blocked interval can be answered too', async () => {

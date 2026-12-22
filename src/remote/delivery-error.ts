@@ -27,6 +27,7 @@ const notices = {
   covered: 'Enter was not sent. A menu opened in this pane. Close it with Esc, then check the message field.',
   unsubmitted: 'Enter was not accepted. Your text is still in the message field on the PC. Send or clear it there.',
   submitted: 'Delivery uncertain. Check the conversation before retrying.',
+  hidden: 'Delivery uncertain. A menu opened in this pane right after Enter. Check the conversation before retrying.',
 }
 
 export type Reason = keyof typeof notices

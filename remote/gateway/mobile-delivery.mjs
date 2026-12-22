@@ -39,6 +39,38 @@ export function registerDelivery(mobile) {
     assert.equal(await page.getByText(/Send unconfirmed/).count(), 0)
   })
 
+  mobile('delivery behind a dialog the CLI opened itself keeps the draft and leads back to the message field', async f => {
+    const { page } = f
+    const field = await open(f)
+    const error = 'Not sent. A menu or another screen covers the message field. Close it with Esc, then send again.'
+    f.respond = q => {
+      if (q.op === 'prompt.send' && !pane(f).answered) {
+        pane(f).menu = { id: 'm1', view: 'v1', confirm: true, held: 'dialog' }
+        void f.push(f.snapshot)
+        return { error }
+      }
+      if (q.op === 'menu.key') {
+        delete pane(f).menu
+        pane(f).answered = true
+        void f.push(f.snapshot)
+      }
+      return {}
+    }
+    await field.fill('Keep me')
+    await button(page, 'Send').tap()
+    await page.getByText(error).waitFor()
+    assert.equal(await field.inputValue(), 'Keep me')
+    await button(page, 'Close with Esc').tap()
+    await button(page.getByRole('dialog', { name: 'Press Esc in this pane?' }), 'Press Esc').tap()
+    await button(page, 'Close with Esc').waitFor({ state: 'detached' })
+    assert.equal(await field.inputValue(), 'Keep me')
+    await button(page, 'Send').tap()
+    await page.waitForFunction(() => document.querySelector('.composer textarea').value === '')
+    assert.deepEqual(writes(f).map(q => [q.op, q.key ?? q.text]), [
+      ['prompt.send', 'Keep me'], ['menu.key', 'escape'], ['prompt.send', 'Keep me'],
+    ])
+  })
+
   mobile('delivery survives a new task between the last inventory and the tap', async f => {
     const { page } = f
     const field = await open(f)

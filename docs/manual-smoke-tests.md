@@ -944,8 +944,8 @@ start it again after every change; remove the key at the end:
   is idle, then while it works, once before the phone connects. Check the
   phone shows it, offers only **Close with Esc**, asks first and then sends.
 - Send from the phone in every permission mode, in a narrow pane, with and
-  without a status line, one line, ten lines and a message ending in @file.
-  Check each arrives once.
+  without a status line, one line, ten lines, a message ending in @file and
+  a harmless shell command such as !echo hi. Check each arrives once.
 - Leave text in the message field on the PC. Check the phone offers **Send
   it** and **Clear it**, asks first and does what it says. Break the
   connection during a send and finish the text from the phone.
