@@ -1,5 +1,6 @@
 //! Presentation metadata belongs to Remote. The desktop reader still owns
 //! ordinary message filtering, timestamps, text caps and original block numbers.
+use super::tool;
 use crate::sessions::thread::{self, Role, ThreadMessage};
 use serde::Serialize;
 use serde_json::Value;
@@ -12,6 +13,8 @@ mod tests;
 pub(super) struct Row {
     pub content: ThreadMessage,
     pub activity: Option<Activity>,
+    /// The phone may ask for the recorded input and result of this row.
+    pub open: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -21,6 +24,12 @@ pub(crate) enum Activity {
         action: ToolAction,
         #[serde(skip_serializing_if = "Option::is_none")]
         name: Option<String>,
+        /// The command, file or first error line, capped for one short row.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+        /// Opaque handle for this one row. The pager issues and checks it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
     Subagent {
         action: AgentAction,
@@ -78,16 +87,23 @@ fn label(raw: &str) -> Option<&str> {
     Some(name)
 }
 
+pub(super) fn tool_name(raw: &str) -> Option<String> {
+    label(raw)
+        .filter(|s| s.chars().all(|c| c.is_alphanumeric() || "_-.".contains(c)))
+        .map(str::to_owned)
+}
+
 impl Activity {
     fn call(block: &Value, fallback: &str) -> Self {
         let name = block["name"]
             .as_str()
-            .and_then(label)
-            .filter(|s| s.chars().all(|c| c.is_alphanumeric() || "_-.".contains(c)))
-            .unwrap_or(fallback);
+            .and_then(tool_name)
+            .unwrap_or_else(|| fallback.into());
         Self::Tool {
             action: ToolAction::Call,
-            name: Some(name.into()),
+            name: Some(name),
+            summary: None,
+            detail: None,
         }
     }
 
@@ -103,7 +119,7 @@ impl Activity {
     // drive both representations. Never use provider text as a fallback.
     fn row(self, at: Option<String>) -> Row {
         let text = match &self {
-            Self::Tool { action, name } => match action {
+            Self::Tool { action, name, .. } => match action {
                 ToolAction::Call => format!("→ {}", name.as_deref().unwrap_or("tool")),
                 ToolAction::Result => "← tool result".into(),
                 ToolAction::Error => "← tool error".into(),
@@ -137,6 +153,7 @@ impl Activity {
                 at: at.filter(|s| is_timestamp(s)),
             },
             activity: Some(self),
+            open: false,
         }
     }
 }
@@ -152,10 +169,54 @@ fn is_timestamp(s: &str) -> bool {
 }
 
 fn hidden(v: &Value) -> bool {
-    matches!(v["role"].as_str(), Some("system" | "developer"))
-        || ["isMeta", "isSidechain"]
-            .iter()
-            .any(|key| v.get(key).is_some_and(|flag| flag != false))
+    matches!(v["role"].as_str(), Some("system" | "developer")) || flagged(v)
+}
+
+fn flagged(v: &Value) -> bool {
+    ["isMeta", "isSidechain"]
+        .iter()
+        .any(|key| v.get(key).is_some_and(|flag| flag != false))
+}
+
+/// The recorded call or result behind a tool row. Metadata that is hidden
+/// from the conversation also keeps its input and output off the phone.
+pub(super) fn block<'a>(v: &'a Value, codex: bool, index: usize) -> Option<&'a Value> {
+    let body = body(v, codex)?;
+    let block = if codex {
+        body
+    } else {
+        &body["content"].as_array()?[index]
+    };
+    // An ordinary argument can be called "role". Only the provider's own
+    // flags hide an input or the metadata of a result.
+    let private = hidden(block) || flagged(&block["input"]) || flagged(&v["toolUseResult"]);
+    (!private).then_some(block)
+}
+
+pub(super) fn body(v: &Value, codex: bool) -> Option<&Value> {
+    let body = if codex { &v["payload"] } else { &v["message"] };
+    let wrong_role = !codex && body.get("role").is_some_and(|role| role != &v["type"]);
+    (!hidden(v) && !hidden(body) && !wrong_role).then_some(body)
+}
+
+fn describe(row: &mut Row, block: &Value, codex: bool) {
+    let Some(Activity::Tool {
+        action, summary, ..
+    }) = &mut row.activity
+    else {
+        return;
+    };
+    row.open = true;
+    *summary = match action {
+        ToolAction::Call if codex => tool::Call::codex(block),
+        ToolAction::Call => tool::Call::claude(block),
+        ToolAction::Error => {
+            *summary = tool::error_summary(block);
+            return;
+        }
+        ToolAction::Result => None,
+    }
+    .and_then(|call| call.summary());
 }
 
 /// Activity is local to one parent record. Never join by proximity or mutate
@@ -166,10 +227,8 @@ pub(super) fn messages(
     codex: bool,
     before: usize,
 ) -> impl DoubleEndedIterator<Item = (usize, Row)> + '_ {
-    let body = if codex { &v["payload"] } else { &v["message"] };
-    let wrong_role = !codex && body.get("role").is_some_and(|role| role != &v["type"]);
-    let visible = before > 0 && !hidden(v) && !hidden(body) && !wrong_role;
-    visible.then_some(body).into_iter().flat_map(move |body| {
+    let visible = body(v, codex).filter(|_| before > 0);
+    visible.into_iter().flat_map(move |body| {
         let ordinary = thread::messages(v, codex, before).filter_map(move |(index, content)| {
             // Check each original block before using its label or text. Filtering
             // after enumeration preserves indices used by an older-page cursor.
@@ -182,11 +241,16 @@ pub(super) fn messages(
                 } else {
                     claude::tool(v, index)?
                 };
-                activity.row(content.at)
+                let mut row = activity.row(content.at);
+                if let Some(block) = block(v, codex, index) {
+                    describe(&mut row, block, codex);
+                }
+                row
             } else {
                 Row {
                     content,
                     activity: None,
+                    open: false,
                 }
             };
             Some((index, row))

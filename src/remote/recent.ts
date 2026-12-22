@@ -1,11 +1,12 @@
 import { collectLeaves } from '@/lib/layout-tree'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { useAppStore, type Workspace } from '@/store/app-store'
-import { remoteRecentSessions, remoteRecentThread, type RecentSession } from '@/tauri/remote'
+import { remoteRecentSessions, remoteRecentThread, remoteRecentToolDetail, type RecentSession } from '@/tauri/remote'
 import { random, valid as validCursor } from './channel'
 import { detachedConflicts, type DetachedConflict } from './detached'
 import { profileDirectory } from './profile'
 import { inferredTitle } from './titles'
+import { DETAIL_UNAVAILABLE } from './tool-detail'
 import {
   fail,
   MAX_WORKSPACES,
@@ -35,6 +36,7 @@ type RecentScope = {
   handles: Map<string, RecentTarget>
   scanning?: Set<string>
   preview?: Preview
+  readingTool?: boolean
 }
 
 // There is only one authenticated peer. Drop its entire catalog on peer
@@ -151,8 +153,32 @@ function registerRows(
   return recent
 }
 
+// Tool rows belong to the open preview, for as long as it stays open. They
+// neither consume its continuation nor extend any right to open or resume.
+async function recentTool(q: Request, active: () => boolean): Promise<Response> {
+  const { id, recentId, workspaceId, detail } = q
+  const scope = catalog ?? fail()
+  function preview() {
+    checkRecent(scope, active)
+    const current = scope.preview
+    if (!recentId || scope.workspaceId !== workspaceId || current?.recentId !== recentId) fail()
+    return current.target
+  }
+  const target = preview()
+  // Each read verifies the whole transcript again. Never run two at once.
+  if (scope.readingTool) fail()
+  scope.readingTool = true
+  const tool = await remoteRecentToolDetail(
+    scope.cwd, target.agentId, target.sessionId, target.accountId, detail ?? fail(),
+  ).catch(() => undefined)
+  scope.readingTool = false
+  if (preview() !== target) fail()
+  return tool ? { id, tool } : { id, error: DETAIL_UNAVAILABLE }
+}
+
 export async function executeRecent(q: Request, active: () => boolean): Promise<Response> {
   const { id, recentId, workspaceId, op, before } = q
+  if (op === 'tool.get') return recentTool(q, active)
   const scope = catalog ?? fail()
   if (!recentId || scope.workspaceId !== workspaceId || (op !== 'thread.get' && op !== 'session.resume')) fail()
   checkRecent(scope, active)
@@ -180,8 +206,8 @@ export async function executeRecent(q: Request, active: () => boolean): Promise<
     guard()
     if (!page.found) fail()
     if (op === 'thread.get') {
-      if (page.older === undefined) delete scope.preview
-      else {
+      // Without a cursor the preview allows no further page, only its tool rows.
+      if (page.older !== undefined) {
         if (!validCursor(page.older) || page.older === before) fail()
         read.older = page.older
       }

@@ -5,7 +5,7 @@ use crate::{
     remote_catalog::{guard, guard_existing, open_plain, try_open_plain},
     sessions,
 };
-use pages::{Page, Pager, Request};
+use pages::{Page, Pager, Request, ToolDetail};
 use std::{
     fs::{File, Metadata},
     io::Seek,
@@ -287,7 +287,7 @@ fn retry(previous: Option<&str>) -> Result<Update, String> {
 }
 
 fn missing(previous: Option<&str>, request: Request<'_>) -> Result<Update, String> {
-    if request.before.is_some() {
+    if request.continues() {
         return Err("Remote thread unavailable".into());
     }
     Ok((
@@ -390,15 +390,7 @@ pub(crate) async fn remote_thread_update(
         return Err("Remote thread unavailable".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let store = TranscriptStore::select(&agent_id, account_id.as_deref(), || {
-            crate::accounts::list(window.app_handle())
-        })?;
-        let path = if let Some(root) = store.root() {
-            let mut slot = LAST.lock().map_err(|_| "Remote thread unavailable")?;
-            locate(&mut slot, root, &agent_id, &session_id, Instant::now())
-        } else {
-            Ok(None)
-        };
+        let path = transcript(&window, &agent_id, &session_id, account_id.as_deref())?;
         update(
             path,
             &agent_id,
@@ -407,8 +399,74 @@ pub(crate) async fn remote_thread_update(
             Request {
                 account: account_id.as_deref(),
                 before: before.as_deref(),
+                detail: None,
             },
         )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn transcript(
+    window: &tauri::WebviewWindow,
+    agent: &str,
+    session: &str,
+    account: Option<&str>,
+) -> Result<Lookup, String> {
+    let store = TranscriptStore::select(agent, account, || {
+        crate::accounts::list(window.app_handle())
+    })?;
+    let Some(root) = store.root() else {
+        return Ok(Ok(None));
+    };
+    let mut slot = LAST.lock().map_err(|_| "Remote thread unavailable")?;
+    Ok(locate(&mut slot, root, agent, session, Instant::now()))
+}
+
+/// One tool row, from the same guarded file as the page that listed it.
+fn tool_detail(
+    path: &Path,
+    agent: &str,
+    session: &str,
+    request: Request<'_>,
+) -> Option<ToolDetail> {
+    let codex = match agent {
+        "codex" => true,
+        "claude-code" => false,
+        _ => return None,
+    };
+    let _parents = guard(path.parent()?)?;
+    let file = open_plain(path, false)?;
+    if codex && !sessions::codex::rollout_matches(&file, session) {
+        return None;
+    }
+    let meta = file.metadata().ok()?;
+    Pager::new(&file, &meta, path, codex, session, None, request)?.detail(request.detail?)
+}
+
+pub(crate) async fn remote_tool_detail(
+    window: tauri::WebviewWindow,
+    agent_id: String,
+    session_id: String,
+    account_id: Option<String>,
+    detail: String,
+) -> Result<ToolDetail, String> {
+    window
+        .state::<crate::pty::AppState>()
+        .admin_policy
+        .check(crate::policy::Lock::RemoteControl)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let account = account_id.as_deref();
+        let request = Request {
+            account,
+            before: None,
+            detail: Some(&detail),
+        };
+        transcript(&window, &agent_id, &session_id, account)?
+            .ok()
+            .flatten()
+            .and_then(|path| tool_detail(&path, &agent_id, &session_id, request))
+            .ok_or_else(|| "Remote tool details unavailable".to_owned())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -640,6 +698,7 @@ mod tests {
             let request = Request {
                 before: older.then_some(cursor.as_str()),
                 account: None,
+                ..Request::default()
             };
             let file = File::open(&path).unwrap();
             let meta = file.metadata().unwrap();
@@ -872,5 +931,33 @@ mod tests {
         assert!(!result.unwrap().found);
         assert!(latest(find(9), "codex", ID, Some(missing)).1.is_none());
         assert!(!latest(Some(dir), "codex", ID, None).1.unwrap().found);
+    }
+
+    #[test]
+    fn remote_tool_details_require_the_same_agent_session_and_account() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("rollout.jsonl");
+        let meta = json!({"type":"session_meta","payload":{"id":ID}});
+        let call = json!({"type":"response_item","payload":{"type":"function_call","name":"shell",
+            "call_id":"call_1","arguments":"{\"command\":\"ls\"}"}});
+        fs::write(&path, format!("{meta}\n{call}\n")).unwrap();
+        let location = || Ok(Some(path.clone()));
+        let (_, page) = update(location(), "codex", ID, None, Request::default()).unwrap();
+        let page = serde_json::to_value(page.unwrap()).unwrap();
+        let handle = page["messages"][0]["activity"]["detail"].as_str().unwrap();
+        let read = |agent, session, account| {
+            let request = Request {
+                account,
+                before: None,
+                detail: Some(handle),
+            };
+            tool_detail(&path, agent, session, request)
+        };
+        assert!(read("codex", ID, None).is_some());
+        assert!(read("codex", OTHER, None).is_none());
+        assert!(read("codex", ID, Some("other")).is_none());
+        assert!(read("claude-code", ID, None).is_none());
+        assert!(read("terminal", ID, None).is_none());
+        assert!(tool_detail(&path, "codex", ID, Request::default()).is_none());
     }
 }

@@ -48,8 +48,24 @@ The PC extracts tool and subagent activity from supported parent records.
 The phone groups consecutive calls and counts anonymous receipts without
 guessing which call returned them. Requests are distinct from observed
 lifecycle updates. Live running counts are available for Claude Code.
-Activity rows omit raw arguments, private IDs and tool output. Ordinary
-chat and terminal text can still contain sensitive information.
+A tool row carries its name, a summary of up to 120 characters (the command,
+file name or first error line) and an opaque handle. Its input and output
+stay on the PC until the user opens the row. Provider IDs are never sent as
+fields. Tool text, chat and terminal output can contain sensitive information.
+
+`tool.get` reads one row with its handle under the same scope and guards as
+`thread.get`. The handle names a block of a page this desktop process
+issued. It is bound to the file, session, account and exact record, and is
+not a page cursor. The PC pairs a call and its result only by the provider's
+call ID, searching up to 8 MiB or 32,768 records in one direction, and reports
+a missing match. It converts both into labelled blocks of inert text (command,
+output, code, diff, JSON, field, note). Terminal sequences are removed from
+printed output. Elsewhere their escape character becomes a visible `␛`, so
+that no part of an input disappears. A placeholder replaces images and other
+recognized binary data. A block holds up to
+20,000 characters and a reply about 120,000 serialized bytes. The phone reads
+one row at a time and shows what was left out. Older desktops send no handle,
+so their rows do not expand. Older phones ignore the added fields.
 
 Live and saved chats open with one chevron above the thread. Expand it
 for navigation and session actions. Update the desktop and reload the web
