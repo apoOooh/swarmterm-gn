@@ -1067,21 +1067,35 @@ uncertain. Recheck the pane and select the files again if needed.
 ### Use CLI commands from your phone
 
 In an **Idle** Claude Code or Codex pane, type `/` at the start of the
-message or tap **Slash commands**. Choose a command, review the draft,
-add any required text and tap **Send**. Only the commands offered for
-that agent are available. Update the PC and reload Remote if the picker
-is missing. Open **Live output** to see how the installed CLI responds.
+message or tap **Slash commands**. Keep typing to search. Choose a
+command, add any text it needs and tap **Send**. You can also type and
+send a command that is not in the list. Update the PC and reload Remote
+if commands are missing or refused.
 
-- Both agents offer `/goal` and `/goal clear`. To set an objective, try
-  `/goal Review the latest changes`. Confirm before clearing it.
-- In Codex, search for `/persistence` and select `/persistent`. Check the
-  confirmation before sending it or `/goal` alone. Either command can
-  open a model picker for persistent mode. Check **Live output** and
-  finish the selection on the PC if needed. Some versions process a goal
-  with text as an ordinary message. You can also choose `/goal pause`,
-  `/goal resume`, `/compact` or `/diff`.
-- For Claude Code, try `/cost` or `/context`. Available features depend
-  on the installed CLI and account.
+- **Claude Code** lists its own commands, your commands and skills, and
+  the values for `/model` and `/effort`. The first time takes a few
+  seconds. You don't have to wait for the list to send a command.
+- **Codex** does not report its commands. You see suggestions for common
+  ones and your skills. A skill starts with `$` and joins your message.
+
+Remote asks first when a command leaves the conversation, exits the CLI,
+signs out or can loosen permissions, for example `/clear`, `/exit`,
+`/logout` or `/permissions`. Other commands are sent as typed. Check what
+an unfamiliar command does before you send it.
+
+**Use a menu.** When a command such as `/model` or `/config` opens a menu,
+the phone switches to **Live output** and shows keys in place of the message
+field: arrows, **Enter**, **Esc**, **Tab**, **Space** and **Backspace**. The
+keyboard button types text into the menu, for a search or a letter
+shortcut. Remote asks again before a choice about permissions or a
+yes or no question. A menu opened on the PC shows **Open menu**.
+Permission requests from the agent never show these keys. Answer them as
+described above.
+
+**Switch model or effort.** Reveal the header with the top arrow. The
+model and effort appear beside the pane name when the PC knows them. Tap
+them to pick another one in Claude Code, or to open the menu in Codex.
+Claude Code may also save the choice as the default for new sessions.
 
 Keep commands to one line. They never join **Waiting for chat**. If the
 PC cannot verify the input field, check the desktop prompt before trying

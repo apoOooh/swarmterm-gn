@@ -8,6 +8,7 @@ mod child_priority;
 mod claude_mod;
 mod clipboard_media;
 mod commands;
+mod contained;
 mod dev_defer;
 mod dev_window;
 mod devlog;
@@ -34,6 +35,7 @@ mod prof;
 mod pty;
 mod remote;
 mod remote_catalog;
+mod remote_commands;
 mod remote_files;
 mod remote_titles;
 mod resubmit;
@@ -283,6 +285,8 @@ pub fn run() {
             commands::remote_session_titles,
             commands::remote_secret,
             commands::remote_thread_update,
+            commands::remote_model,
+            commands::remote_commands,
             commands::remote_catalog,
             commands::remote_file_search,
             commands::remote_attachment,

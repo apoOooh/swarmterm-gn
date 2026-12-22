@@ -921,6 +921,17 @@ start it again after every change; remove the key at the end:
   then with text. Verify exact bytes in temporary storage and one delivery.
   Disconnect mid-upload, change tasks and type locally during separate
   attempts. Check no automatic resend and verify cleanup on normal exit.
+- In idle Claude Code and Codex panes, reveal the header and compare the
+  model and effort with the CLI. Change them on the PC and check the phone
+  follows. Change them from the header. Check a pane without a status line.
+- Type / with a custom command and skill in the profile. Check both are
+  listed for Claude Code, search works and an unlisted command is sent.
+  Open /model, /effort, /config and /permissions. Check the phone moves
+  to Live output, every key works and Esc returns to the message field.
+  Check that permission choices ask first. Type on the PC while a menu is
+  open and verify the next phone key is refused.
+- Trigger a tool approval, a question and a plan approval. Check that no
+  menu keys appear for any of them, also after opening a menu before.
 - In an isolated offline session, type / and compare the two providers.
   Check that picking a command only edits the draft. Send a goal and
   verify the exact text and one Enter. Cancel and confirm clearing it.

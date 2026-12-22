@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { Terminal } from '@xterm/headless'
 import { draftRow } from './prompt-draft'
-import { canReadBack, remoteInput } from './remote-input'
+import { canReadBack, remoteInput, remoteMenu, screenModel } from './remote-input'
 
 const rule = '────────────────────────────'
 const placeholder = 'Type your answer (optional)'
@@ -298,5 +298,117 @@ describe('ConPTY padding', () => {
     expect(codex(rows).input).toBe('message')
     expect(codex([...rows, 'tab to queue message']).input).toBe('wait')
     expect(codex([rule, '›', rule, 'GPT-6-Sol default fast · Context 100% left']).input).toBe('message')
+  })
+})
+describe('CLI menus', () => {
+  const top = '▔'.repeat(40)
+  const menu = (agent: string, rows: string[]) => remoteMenu(agent, { rows })
+  const codexMenu = (title: string, ...rows: string[]) =>
+    ['• Do you want to continue? Allow command?', '', '  ' + title, '', ...rows, '', '  enter select · esc back']
+
+  it('recognises menus the CLI opens, whatever the transcript above says', () => {
+    for (const footer of [
+      '↑/↓ to navigate · s to use this session only · enter to save · esc to cancel',
+      '←/→ to adjust · s to use this session only · enter to save · esc to cancel',
+      '↓ to navigate · ↑ to switch tabs · esc to go back', '↑/↓ to navigate · space to toggle · / to search · esc to close',
+    ]) expect(menu('claude-code', ['Do you want to proceed?', top, '  Select model', '❯ 1. Opus', '  2. Haiku', footer]))
+      .toMatchObject({ confirm: false })
+    const rows = codexMenu('Select Model and Effort', '› 1. GPT-6.3-Astra (current)', '  2. GPT-6.2-Sol')
+    const first = menu('codex', rows)
+    expect(first).toMatchObject({ confirm: false })
+    const moved = rows.map(row => row.replace('› 1', '  1').replace('  2', '› 2'))
+    expect(menu('codex', moved)!.view).not.toBe(first!.view)
+  })
+
+  it('asks for consent on permission menus and yes or no decisions', () => {
+    expect(menu('codex', codexMenu('Update Model Permissions', '  1. Ask for approval', '› 3. Full Access')))
+      .toMatchObject({ confirm: true })
+    expect(menu('codex', codexMenu('Enable full access?', '› 1. Yes, continue anyway', '  2. Go back')))
+      .toMatchObject({ confirm: true })
+    const config = (row: string) => menu('claude-code', [top, '  Settings  Status   Config', row, '  Dynamic workflows   off', 'space to toggle · esc to close'])
+    expect(config('❯ Default permission mode   Auto mode')).toMatchObject({ confirm: true })
+    expect(config('❯ Theme   Dark')).toMatchObject({ confirm: false })
+    expect(menu('claude-code', [top, 'Switch model?', '❯ 1. Yes, switch', '  2. No, go back', 'Enter to confirm · Esc to cancel']))
+      .toMatchObject({ confirm: true })
+  })
+
+  it('finds the title below a plain rule and above an unnumbered list', () => {
+    expect(menu('claude-code', ['Would you like to proceed?', rule, 'old', rule, '  Permissions', '❯ 1. Add a new rule…', 'esc to cancel']))
+      .toMatchObject({ confirm: true })
+    const theme = menu('claude-code', ['clock 1', rule, '  Theme', '❯ Dark', 'enter to select · esc to cancel'])
+    expect(theme).toMatchObject({ confirm: false })
+    expect(menu('claude-code', ['clock 2', rule, '  Theme', '❯ Dark', 'enter to select · esc to cancel'])).toEqual(theme)
+    expect(menu('claude-code', [rule, 'Do you want to proceed?', rule, '❯ 1. Run', 'esc to cancel'])).toBeUndefined()
+    expect(menu('codex', ['permission is fine', '', '  Sandbox mode', '', '› Read only', '  Other', '', 'enter select · esc back']))
+      .toMatchObject({ confirm: true })
+  })
+
+  it('keeps the Codex title for every highlighted row, apart from lists in the transcript', () => {
+    for (const list of [['› Read only', '  Other'], ['  Read only', '› Other']])
+      for (const above of [[], ['1. Do this', '2. Do that', '']])
+        expect(menu('codex', [...above, '  Sandbox mode', '', ...list, '', 'enter select · esc back'])).toMatchObject({ confirm: true })
+    expect(menu('codex', ['Allow command?', '', 'Select a model', '  1. Astra', '› 2. Sol', 'enter select · esc back']))
+      .toMatchObject({ confirm: false })
+  })
+
+  it('is never an agent request, a question, a startup check or an ordinary prompt', () => {
+    for (const rows of [
+      ['Would you like to run the following command?', '$ rm x', '› 1. Yes, proceed (y)', 'Press enter to confirm or esc to cancel'],
+      ['Reason', ...Array(30).fill('  long command'), '› 1. Yes, proceed (y)', '  2. No', 'Press enter to confirm or esc to cancel'],
+      ['Do you trust the contents of this directory?', '› 1. Yes, continue', 'Press enter to continue · esc to exit'],
+      ['Question 1/1', '› 1. JWT', 'enter to submit answer | esc to interrupt'],
+      ['› Ask Codex', status],
+      ['Allow the files MCP server to run tool "write"?', '', '› 1. Allow', '  2. Always allow', 'enter to submit | esc to cancel'],
+    ]) expect(menu('codex', rows), rows[0]).toBeUndefined()
+    for (const rows of [
+      [rule, 'Bash command', 'Do you want to proceed?', '❯ 1. Yes', '  2. No', 'Esc to cancel · Tab to amend · ctrl+e to explain'],
+      ['Do you want to', ' make this edit?', '❯ 1. Yes', 'Esc to cancel'],
+      ['Ready to code?', 'Would you like to proceed?', '❯ 1. Yes, and use auto mode', 'esc to cancel'],
+      ['New MCP server found in this project: x', '❯ 1. Use this', 'Enter to confirm · Esc to cancel'],
+      [rule, '❯ ', rule, '? for shortcuts'],
+    ]) expect(menu('claude-code', rows), rows[1]).toBeUndefined()
+    const open = [top, '❯ 1. A', 'Enter to select · Esc to cancel']
+    expect(remoteMenu('claude-code', { rows: open, choice: [{ options: 2, multiSelect: false }] })).toBeUndefined()
+    expect(menu('terminal', open)).toBeUndefined()
+  })
+})
+describe('CLI status', () => {
+  it('reads model and effort only from the row below the composer', () => {
+    const model = (agent: string, ...footer: string[]) => screenModel(agent, ['Opus 4.1 low', rule, '❯', rule, ...footer])
+    expect(model('codex', '  GPT-6.3-Astra low · weekly 76% left · 0 in · 0 out')).toEqual({ name: 'GPT-6.3-Astra', effort: 'low' })
+    expect(model('codex', 'gpt-6.1 Terra xhigh fast · dev')).toEqual({ name: 'gpt-6.1 Terra', effort: 'xhigh' })
+    expect(model('codex', 'GPT-6-Sol default · ~\\work')).toEqual({ name: 'GPT-6-Sol', effort: undefined })
+    expect(model('codex', 'dev · 5h 37%')).toBeUndefined()
+    expect(model('claude-code', '  Opus 5.6 medium ░░░░ 0/1.0M')).toEqual({ name: 'Opus 5.6', effort: 'medium' })
+    expect(model('claude-code', '5h █░ 13% | 7d ██ 81% | Fable 5.2 (1M) high ░░')).toEqual({ name: 'Fable 5.2', effort: 'high' })
+    expect(model('claude-code', 'Haiku 5.5 ░░░')).toEqual({ name: 'Haiku 5.5', effort: undefined })
+    expect(model('claude-code', 'ask Opus 5.6 high about it', '? for shortcuts')).toBeUndefined()
+    expect(screenModel('claude-code', ['Opus 5.6 high'])).toBeUndefined()
+    expect(screenModel('claude-code', [rule, 'Select model', rule, 'Opus 5.6 is faster'])).toBeUndefined()
+  })
+
+  it('accepts any coloured argument hint behind a pasted command, but no typed text', async () => {
+    const check = async (row: string, pasted: string) => {
+      const term = new Terminal({ allowProposedApi: true, cols: 80, rows: 5 })
+      try {
+        await new Promise<void>(resolve => term.write(
+          [rule, '❯\u00a0' + row, rule, '⏵⏵ auto mode on (shift+tab to cycle) · ← 5 agents'].join('\r\n'), resolve))
+        const buffer = term.buffer.active
+        const rows = Array.from({ length: 5 }, (_, i) => buffer.getLine(i)!.translateToString(true))
+        const plain = (i: number) => draftRow(buffer.getLine(i)!, buffer.getNullCell()).text
+        const typed = (i: number) => Array.from(plain(i), (ch, x) =>
+          buffer.getLine(i)!.getCell(x)!.isFgDefault() ? ch : ' ').join('')
+        return remoteInput('claude-code', { rows, plain, typed, cursor: 1, cols: 80 }, pasted).input
+      } finally {
+        term.dispose()
+      }
+    }
+    const command = '\x1b[36m/effort\x1b[0m'
+    const hint = '\x1b[38;2;168;168;168m[low|medium|high|xhigh|max|auto]\x1b[0m'
+    expect(await check(command + '  ' + hint, '/effort')).toBe('message')
+    expect(await check(command + '  ' + hint, '/model')).toBe('wait')
+    expect(await check(command + '  high', '/effort')).toBe('wait')
+    expect(await check(command + '  ' + hint + ' x', '/effort')).toBe('wait')
+    expect(await check(command + ' high', '/effort high')).toBe('message')
   })
 })

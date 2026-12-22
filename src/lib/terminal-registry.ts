@@ -76,7 +76,7 @@ import {
 import { AgentStateDetector, type DetectorDeps } from '@/lib/agent-state/detector'
 import { draftRow, promptBoxDraftText, promptBoxHasDraft, type DraftRow } from '@/lib/prompt-draft'
 import { choiceFreeTextActive, choiceFreeTextFilled, type ChoiceQuestion } from '@/lib/choice-freetext'
-import { remoteInput, type RemoteInput } from '@/lib/remote-input'
+import { remoteInput, remoteMenu, screenModel, type RemoteInput } from '@/lib/remote-input'
 import { nextChoice } from '@/lib/choice-hook'
 import { manifestForAgent } from '@/lib/agent-state/manifests'
 import { acceptsAgentHooks } from '@/lib/agent-state/hook-signal'
@@ -185,6 +185,8 @@ interface Entry {
   /** SWA-107: the open AskUserQuestion dialog's shape from Claude's hook
    *  (`nextChoice`); memory only, dies with the entry. */
   choice?: ChoiceQuestion[]
+  /** A hook reported a permission prompt or question. Ends like `choice`. */
+  requested?: boolean
   /**
    * Clears the IME input segment's `committed` baseline and the textarea it
    * tracks. Exists on `Entry` — rather than staying a closure private to
@@ -507,7 +509,10 @@ function refreshDetector(id: string, entry: Entry): void {
       // is never matched against a stale shape.
       if (state !== 'blocked') {
         const e = entries.get(id)
-        if (e) e.choice = undefined
+        if (e) {
+          e.choice = undefined
+          e.requested = false
+        }
       }
       useAgentStateStore.getState().publish(id, state, opts)
     },
@@ -1708,6 +1713,7 @@ export function retryTerminal(id: string): void {
   entry.detector?.reset()
   // The dialog shape belonged to the dead pty too (SWA-107).
   entry.choice = undefined
+  entry.requested = false
   safeFit(entry)
   entry.session.retry({ ...entry.config, cols: entry.term.cols, rows: entry.term.rows })
 }
@@ -1759,6 +1765,7 @@ export function respawnTerminal(id: string, config: AttachConfig): void {
   entry.detector?.reset()
   // The dialog shape belonged to the dead pty too (SWA-107).
   entry.choice = undefined
+  entry.requested = false
   safeFit(entry)
   entry.session.respawn({ ...entry.config, cols: entry.term.cols, rows: entry.term.rows })
 }
@@ -1925,6 +1932,8 @@ export function noteAgentHook(id: string, signal: AgentHookSignal, choice?: Choi
   const e = entries.get(id)
   if (!e || !acceptsAgentHooks(e.detectorManifestId)) return
   e.choice = nextChoice(e.choice, signal, choice)
+  if (signal === 'blocked') e.requested = true
+  else if (signal === 'forget') e.requested = false
   e.detector?.noteHook(signal)
 }
 
@@ -2116,18 +2125,45 @@ useAppearanceStore.subscribe((state, previous) => {
   void document.fonts.ready.then(() => refitAttachedTerminals())
 })
 
+function liveRows(entry: Entry): string[] {
+  const buffer = entry.term.buffer.active
+  return Array.from({ length: entry.term.rows }, (_, i) =>
+    buffer.getLine(buffer.baseY + i)?.translateToString(true) ?? '')
+}
+
 // A scrolled viewport must never make an old, empty composer look live.
 export function getRemoteInput(id: string, pasted?: string): RemoteInput | undefined {
   const entry = entries.get(id)
   if (!entry?.opened || !entry.config.agentId) return
   const buffer = entry.term.buffer.active
-  const rows = Array.from({ length: entry.term.rows }, (_, i) =>
-    buffer.getLine(buffer.baseY + i)?.translateToString(true) ?? '')
   return remoteInput(entry.config.agentId, {
-    rows, cols: entry.term.cols, cursor: buffer.cursorY, choice: entry.choice,
+    rows: liveRows(entry), cols: entry.term.cols, cursor: buffer.cursorY, choice: entry.choice,
     plain: i => {
       const line = buffer.getLine(buffer.baseY + i)
       return line ? draftRow(line, buffer.getNullCell()).text : ''
+    },
+    typed: i => {
+      const line = buffer.getLine(buffer.baseY + i)
+      const cell = buffer.getNullCell()
+      let text = ''
+      for (let x = 0; line && x < line.length; x++) {
+        line.getCell(x, cell)
+        if (cell.getWidth()) text += (cell.isFgDefault() && cell.getChars()) || ' '
+      }
+      return text.trimEnd()
     }
   }, pasted)
+}
+
+/** The live menu and status line for Remote. A pending permission hook always
+ * wins over what the screen seems to show. */
+export function getRemoteScreen(id: string) {
+  const entry = entries.get(id)
+  const agent = entry?.config.agentId
+  if (!entry?.opened || !agent) return
+  const rows = liveRows(entry)
+  return {
+    menu: entry.requested ? undefined : remoteMenu(agent, { rows, choice: entry.choice }),
+    model: screenModel(agent, rows),
+  }
 }
