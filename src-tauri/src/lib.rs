@@ -283,6 +283,7 @@ pub fn run() {
             commands::remote_session_titles,
             commands::remote_secret,
             commands::remote_thread_update,
+            commands::remote_tool_detail,
             commands::remote_catalog,
             commands::remote_file_search,
             commands::remote_attachment,

@@ -2,8 +2,15 @@ use super::*;
 use serde_json::json;
 
 fn rows(v: &Value, codex: bool) -> Vec<Value> {
+    // Summaries deliberately show tool input. Everything else on the row,
+    // including the fallback text for older phones, must still omit it.
     let rows: Vec<_> = messages(v, codex, usize::MAX)
-        .map(|(index, row)| json!({"index":index, "content":row.content, "activity":row.activity}))
+        .map(|(index, mut row)| {
+            if let Some(Activity::Tool { summary, .. }) = &mut row.activity {
+                *summary = None;
+            }
+            json!({"index":index, "content":row.content, "activity":row.activity})
+        })
         .collect();
     let wire = serde_json::to_string(&rows).unwrap();
     for forbidden in ["private", "/root/", "toolu_", "call_", "018f3b2a"] {

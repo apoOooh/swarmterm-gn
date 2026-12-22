@@ -1,4 +1,6 @@
-import { remoteRecentSessions, remoteRecentThread, remoteThreadUpdate } from '@/tauri/remote'
+import {
+  remoteRecentSessions, remoteRecentThread, remoteRecentToolDetail, remoteThreadUpdate, remoteToolDetail,
+} from '@/tauri/remote'
 import { remoteSessionTitles } from '@/tauri/remote-titles'
 import { test, vi, expect, describe, beforeEach, afterEach } from 'vitest'
 import { channel, importSecret, random } from './channel'
@@ -11,12 +13,14 @@ const native = vi.hoisted(() => ({
   before: vi.fn<(_value?: string) => Promise<void>>(),
   catalog: vi.fn(),
   update: vi.fn(),
+  tool: vi.fn(),
   titles: vi.fn(),
 }))
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (_command: string, args?: { save: string }) => {
     if (_command === 'remote_catalog') return native.catalog(args)
     if (_command === 'remote_thread_update') return native.update(args)
+    if (_command === 'remote_tool_detail') return native.tool(args)
     if (_command === 'remote_session_titles') return native.titles(args)
     const snapshot = native.save
     await native.before(args?.save)
@@ -488,6 +492,14 @@ test('catalog wrappers request one profile and use untagged list and preview res
   expect(native.update).toHaveBeenLastCalledWith({ agentId, sessionId, accountId, before })
   expect(await remoteThreadUpdate(agentId, sessionId, accountId, 'version')).toEqual(['version', null])
   expect(native.update).toHaveBeenLastCalledWith({ agentId, sessionId, accountId, previous: 'version' })
+  const detail = 'd'.repeat(64)
+  const tool = { state: 'pending', input: [], result: [] }
+  native.tool.mockResolvedValueOnce(tool)
+  expect(await remoteToolDetail(agentId, sessionId, accountId, detail)).toEqual(tool)
+  expect(native.tool).toHaveBeenLastCalledWith({ agentId, sessionId, accountId, detail })
+  native.catalog.mockResolvedValueOnce(tool)
+  expect(await remoteRecentToolDetail(folder, agentId, sessionId, accountId, detail)).toEqual(tool)
+  expect(native.catalog).toHaveBeenLastCalledWith({ folder, agentId, sessionId, accountId, detail })
   const targets = [
     { agentId, accountId, sessionId, cwd: folder },
     { agentId: 'claude-code', sessionId, cwd: 'other' },
