@@ -182,13 +182,7 @@ pub async fn media_read_remote_chunk(
         .check(crate::policy::Lock::RemoteControl)?;
     let service = service.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        crate::files::media::remote::read_chunk(
-            &service,
-            &path,
-            offset,
-            version.as_deref(),
-            length,
-        )
+        crate::files::media::remote::read_chunk(&service, &path, offset, version.as_deref(), length)
     })
     .await
     .ok()

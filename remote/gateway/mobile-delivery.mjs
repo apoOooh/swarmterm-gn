@@ -1,0 +1,216 @@
+import assert from 'node:assert/strict'
+import { inventory } from './mobile-fixture.mjs'
+
+const button = (page, name) => page.getByRole('button', { name, exact: true })
+const pane = f => f.snapshot.workspaces[0].panes[1]
+const writes = f => f.requests.filter(q => q.op !== 'watch')
+
+async function open(f) {
+  await f.page.getByText('Remote access', { exact: true }).tap()
+  await f.page.getByText('All tests passed.').waitFor()
+  return f.page.getByLabel('Message codex')
+}
+async function change(f, update) {
+  Object.assign(pane(f), update)
+  await f.push(f.snapshot)
+}
+async function fits(page) {
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+}
+
+function dialogOpen(status) {
+  const snapshot = inventory()
+  Object.assign(snapshot.workspaces[0].panes[1], {
+    status, action: 'turn', menu: { id: 'm1', view: 'v1', confirm: true, held: 'dialog' },
+  })
+  return { snapshot }
+}
+
+export function registerDelivery(mobile) {
+  mobile('delivery refusal keeps an editable message without claiming an unconfirmed send', async f => {
+    const { page } = f
+    const field = await open(f)
+    const error = 'Not sent. A menu or another screen covers the message field. Close it with Esc, then send again.'
+    f.respond = () => ({ error })
+    await field.fill('Keep me')
+    await button(page, 'Send').tap()
+    await page.getByText(error).waitFor()
+    assert.equal(await field.inputValue(), 'Keep me')
+    assert.equal(await page.getByText(/Send unconfirmed/).count(), 0)
+  })
+
+  mobile('delivery behind a dialog the CLI opened itself keeps the draft and leads back to the message field', async f => {
+    const { page } = f
+    const field = await open(f)
+    const error = 'Not sent. A menu or another screen covers the message field. Close it with Esc, then send again.'
+    f.respond = q => {
+      if (q.op === 'prompt.send' && !pane(f).answered) {
+        pane(f).menu = { id: 'm1', view: 'v1', confirm: true, held: 'dialog' }
+        void f.push(f.snapshot)
+        return { error }
+      }
+      if (q.op === 'menu.key') {
+        delete pane(f).menu
+        pane(f).answered = true
+        void f.push(f.snapshot)
+      }
+      return {}
+    }
+    await field.fill('Keep me')
+    await button(page, 'Send').tap()
+    await page.getByText(error).waitFor()
+    assert.equal(await field.inputValue(), 'Keep me')
+    await button(page, 'Close with Esc').tap()
+    await button(page.getByRole('dialog', { name: 'Press Esc in this pane?' }), 'Press Esc').tap()
+    await button(page, 'Close with Esc').waitFor({ state: 'detached' })
+    assert.equal(await field.inputValue(), 'Keep me')
+    await button(page, 'Send').tap()
+    await page.waitForFunction(() => document.querySelector('.composer textarea').value === '')
+    assert.deepEqual(writes(f).map(q => [q.op, q.key ?? q.text]), [
+      ['prompt.send', 'Keep me'], ['menu.key', 'escape'], ['prompt.send', 'Keep me'],
+    ])
+  })
+
+  mobile('delivery survives a new task between the last inventory and the tap', async f => {
+    const { page } = f
+    const field = await open(f)
+    await change(f, { status: 'working', action: 'first' })
+    await button(page, 'Interrupt agent').waitFor()
+    await field.fill('Go on')
+    // Both arrive in one batch: the tap still belongs to this conversation.
+    await change(f, { status: 'working', action: 'second' })
+    await button(page, 'Send').tap()
+    await page.waitForFunction(() => document.querySelector('.composer textarea').value === '')
+    assert.deepEqual(writes(f).map(q => [q.op, q.text]), [['prompt.send', 'Go on']])
+  })
+
+  mobile('delivery offers to finish the phone’s own text left on the PC and drops the copy', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 320, height: 640 })
+    const field = await open(f)
+    f.respond = q => {
+      if (q.op === 'prompt.send') {
+        pane(f).draft = { id: 'd1', own: true }
+        void f.push(f.snapshot)
+        return { error: 'Enter was not sent. Your text may be in the message field on the PC. Send or clear it below, or on the PC.' }
+      }
+      delete pane(f).draft
+      void f.push(f.snapshot)
+      return { note: 'Sent to pane' }
+    }
+    await field.fill('Interrupted')
+    await button(page, 'Send').tap()
+    const bar = page.getByRole('region', { name: 'Unsent text on the PC' })
+    await bar.getByText('Your last message is still unsent on the PC.').waitFor()
+    await fits(page)
+    await button(bar, 'Send it').tap()
+    await bar.waitFor({ state: 'detached' })
+    await page.waitForFunction(() => document.querySelector('.composer textarea').value === '')
+    assert.deepEqual(writes(f).map(q => [q.op, q.draft, q.confirmed]), [
+      ['prompt.send', undefined, undefined], ['draft.send', 'd1', undefined],
+    ])
+  })
+
+  for (const [name, own, reply, unconfirmed] of [
+    ['sending other text from the PC', undefined, { note: 'Sent to pane' }, false],
+    ['an unconfirmed send of the text on the PC', true, { error: 'Delivery uncertain. Check the conversation before retrying.' }, true],
+  ]) mobile('delivery keeps the phone\u2019s own copy after ' + name, async f => {
+    const { page } = f
+    const field = await open(f)
+    f.respond = q => {
+      pane(f).draft = q.op === 'prompt.send' ? { id: 'd1', own } : undefined
+      void f.push(f.snapshot)
+      return q.op === 'prompt.send' ? { error: 'Enter was not sent. Your text may be in the message field on the PC.' } : reply
+    }
+    await field.fill('Mine')
+    await button(page, 'Send').tap()
+    const bar = page.getByRole('region', { name: 'Unsent text on the PC' })
+    await button(bar, 'Send it').tap()
+    if (!own) await button(page.getByRole('dialog', { name: 'Send the text on the PC?' }), 'Send it').tap()
+    await bar.waitFor({ state: 'detached' })
+    assert.equal(await field.inputValue(), 'Mine')
+    await page.waitForFunction(shown => /Send unconfirmed/.test(document.body.innerText) === shown, unconfirmed)
+  })
+
+  mobile('delivery asks before it sends or clears text typed on the PC', async f => {
+    const { page } = f
+    const field = await open(f)
+    await field.fill('Mine')
+    const bar = page.getByRole('region', { name: 'Unsent text on the PC' })
+    await change(f, { draft: { id: 'd0', list: true } })
+    await button(bar, 'Clear it').waitFor()
+    assert.equal(await button(bar, 'Send it').count(), 0)
+    await change(f, { draft: { id: 'd1' } })
+    await button(bar, 'Clear it').tap()
+    const dialog = page.getByRole('dialog', { name: 'Clear the text on the PC?' })
+    await dialog.waitFor()
+    // Other text needs another decision.
+    await change(f, { draft: { id: 'd2' } })
+    await dialog.waitFor({ state: 'detached' })
+    await button(bar, 'Clear it').tap()
+    await button(dialog, 'Clear it').tap()
+    await page.waitForFunction(() => !document.querySelector('dialog'))
+    assert.deepEqual(writes(f).map(q => [q.op, q.draft, q.confirmed]), [['draft.clear', 'd2', true]])
+    assert.equal(await field.inputValue(), 'Mine')
+  })
+
+  for (const status of ['idle', 'working']) {
+    mobile('delivery leaves a dialog opened before the phone connected with a confirmed Esc while ' + status, async f => {
+      const { page } = f
+      await page.setViewportSize({ width: 320, height: 640 })
+      const field = await open(f)
+      assert.ok(await field.isVisible())
+      await page.getByText('A menu or question is open in this pane.').waitFor()
+      await field.fill('Behind the menu')
+      assert.equal(await button(page, 'Enter').count(), 0)
+      await fits(page)
+      await button(page, 'Show screen').tap()
+      await page.getByText('12 passed').waitFor()
+      await button(page, 'Close with Esc').tap()
+      const dialog = page.getByRole('dialog', { name: 'Press Esc in this pane?' })
+      await dialog.getByText(/decline a request or interrupt the agent/).waitFor()
+      // A ticking screen or status keeps the consent, another dialog ends it.
+      await change(f, { action: 'later', menu: { ...pane(f).menu, view: 'v2' } })
+      assert.ok(await dialog.isVisible())
+      await change(f, { menu: { ...pane(f).menu, id: 'm2' } })
+      await dialog.waitFor({ state: 'detached' })
+      f.respond = q => {
+        if (q.op === 'menu.key') {
+          delete pane(f).menu
+          void f.push(f.snapshot)
+        }
+        return {}
+      }
+      await button(page, 'Close with Esc').tap()
+      await button(dialog, 'Press Esc').tap()
+      await page.getByText('A menu or question is open in this pane.').waitFor({ state: 'detached' })
+      await button(page, 'Send').tap()
+      await page.waitForFunction(() => document.querySelector('.composer textarea').value === '')
+      assert.deepEqual(writes(f).map(q => [q.op, q.key ?? q.text, q.menu, q.confirmed]), [
+        ['menu.key', 'escape', 'm2', true], ['prompt.send', 'Behind the menu', undefined, undefined],
+      ])
+    }, dialogOpen(status))
+  }
+
+  mobile('delivery only declines an approval request, after a confirmation, and still queues messages', async f => {
+    const { page } = f
+    const field = await open(f)
+    await change(f, {
+      status: 'blocked', action: 'ask', input: 'wait', menu: { id: 'm1', view: 'v1', confirm: true, held: 'request' },
+    })
+    await page.getByText('Approve this on the PC. From here you can only decline it.').waitFor()
+    f.respond = q => q.op === 'prompt.send' ? { waitingForInput: true } : {}
+    await field.fill('Later')
+    await button(page, 'Send').tap()
+    await page.getByRole('region', { name: 'Waiting messages' }).getByText('Later').waitFor()
+    await button(page, 'Show screen').tap()
+    await page.getByText('12 passed').waitFor()
+    assert.equal(await button(page, 'Enter').count(), 0)
+    await button(page, 'Decline').tap()
+    await button(page.getByRole('dialog', { name: 'Decline this request?' }), 'Decline').tap()
+    await page.waitForFunction(() => !document.querySelector('dialog'))
+    assert.deepEqual(writes(f).map(q => [q.op, q.key, q.view, q.confirmed]), [
+      ['prompt.send', undefined, undefined, undefined], ['menu.key', 'escape', 'v1', true],
+    ])
+  })
+}

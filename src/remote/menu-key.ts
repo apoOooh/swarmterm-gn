@@ -1,9 +1,8 @@
-import { getTerminalDraftInfo, getTerminalStatus } from '@/lib/terminal-registry'
-import { useTerminalTypingStore } from '@/store/terminal-typing-store'
-import { isTerminalAgentAlive, writeTerminalChecked } from '@/tauri/terminal'
-import { atPrompt, openMenu, screenText } from './cli'
+import { getRemoteInput, getRemoteScreen, getTerminalDraftInfo, getTerminalStatus } from '@/lib/terminal-registry'
+import { writeTerminalChecked } from '@/tauri/terminal'
+import { openMenu, screenText } from './cli'
 import { hidden, sleep } from './clock'
-import { requireDrawn, sending } from './delivery'
+import { checkAlive, requireDrawn, sending, within, type PaneTarget } from './delivery'
 import { stopDelivery } from './delivery-error'
 import { MAX_MENU_TEXT, MENU_KEYS, NAVIGATION, type CliMenu, type MenuKey, type Request, type Response } from './protocol'
 
@@ -22,22 +21,25 @@ function input({ key, text }: Request) {
   return text
 }
 
-type Destination = { tid: string; spawn: string; generation: string; guard: () => void }
-
-/** Write one key to a menu the CLI opened itself. Requests that an agent
- * raised are never such a menu (`openMenu`) and keep their own flow. */
-export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }: Destination): Promise<Response> {
+/** Write one key to a menu the CLI opened itself. Anything else that took the
+ * place of the message field, including an agent's request, only takes a
+ * confirmed Esc: every other key could approve something. */
+export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }: PaneTarget): Promise<Response> {
   const data = input(q)
-  const typing = useTerminalTypingStore.getState
   const moves = q.key !== undefined && NAVIGATION.includes(q.key)
   function check() {
     guard()
     const info = getTerminalDraftInfo(tid)
     if (getTerminalStatus(tid).kind !== 'running' || !info) stopDelivery('inactive')
     if (info.composing) stopDelivery('composing')
-    if (typing().dirty[tid]) stopDelivery('draft')
     const menu = openMenu(tid, generation)
     if (!menu || !q.menu || q.menu !== menu.id) stopDelivery('menu')
+    // No exact view for Esc: a screen that keeps changing must stay closable.
+    if (menu.held) {
+      if (q.key !== 'escape') stopDelivery('request')
+      if (q.confirmed !== true) stopDelivery('consent')
+      return menu
+    }
     // A choice needs the exact screen it was made on, and separate consent
     // where the menu decides about permissions.
     if (!moves && (q.view !== menu.view || (menu.confirm && q.confirmed !== true))) stopDelivery('view')
@@ -47,19 +49,20 @@ export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }
   sending.add(tid)
   try {
     check()
-    if (!(await isTerminalAgentAlive(tid).catch(() => false))) stopDelivery('inactive')
+    await checkAlive(tid)
     await requireDrawn(tid)
     const before = check().view
     try {
-      await writeTerminalChecked(tid, spawn, data)
+      const quit = q.key === 'escape' && getRemoteScreen(tid)?.held?.quit
+      await writeTerminalChecked(tid, spawn, quit ? 'q' : data)
     } catch {
       stopDelivery('key')
     }
     // Answer with the redrawn menu so the next key needs no extra round.
     let menu: CliMenu | undefined
     // A hidden window draws terminal output only about once a second.
-    const reads = hidden() ? 30 : 8
-    for (let i = 0; i < reads; i++) {
+    const drawing = within(hidden() ? 2500 : 480)
+    do {
       await sleep(60)
       try {
         guard()
@@ -68,8 +71,8 @@ export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }
         return { id: q.id }
       }
       menu = openMenu(tid, generation)
-      if (menu ? menu.view !== before : atPrompt(tid)) break
-    }
+      if (menu ? menu.view !== before : getRemoteInput(tid)?.composer) break
+    } while (drawing())
     return { id: q.id, generation, output: screenText(tid), menu }
   } finally {
     sending.delete(tid)

@@ -124,11 +124,11 @@ pub fn append_capped(dir: &Path, name: &str, old_name: &str, cap: u64, text: &st
     }
 }
 
-/// The renderer's trails (`pool-rotation.log`, `remote-connection.log`),
-/// rotated like the stall log.
+/// The renderer's trails (`pool-rotation.log`, `remote-connection.log`,
+/// `remote-input.log`), rotated like the stall log.
 pub const TRAIL_CAP: u64 = 256 * 1024;
 /// Longest accepted line; the renderer sends short JSON (`lib/pool-log`,
-/// `remote/log`).
+/// `remote/log`, `remote/input-log`).
 pub const TRAIL_LINE_MAX: usize = 512;
 
 /// `<unix ms> <line>\n`, one line whatever the input: newlines become
@@ -148,6 +148,8 @@ pub fn trail_line(unix_ms: u64, line: &str) -> String {
     format!("{unix_ms} {clean}\n")
 }
 
+/// Appends one capped, time-stamped renderer line to a small log in the
+/// diagnostics folder.
 async fn append_trail(
     app: AppHandle,
     name: &'static str,
@@ -175,6 +177,13 @@ async fn append_trail(
 #[tauri::command]
 pub async fn diagnostics_pool_log(app: AppHandle, line: String) -> Result<(), String> {
     append_trail(app, "pool-rotation.log", "pool-rotation.old.log", line).await
+}
+
+/// Renderer → `diagnostics/remote-input.log`: why a phone's input was refused
+/// (`src/remote/input-log.ts`). Reason codes and flags, never text.
+#[tauri::command]
+pub async fn diagnostics_remote_input_log(app: AppHandle, line: String) -> Result<(), String> {
+    append_trail(app, "remote-input.log", "remote-input.old.log", line).await
 }
 
 /// Renderer → `diagnostics/remote-connection.log` (release builds too): why

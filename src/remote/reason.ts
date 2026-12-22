@@ -10,13 +10,22 @@ const reasons = {
   uploadStorage: 'Not sent. Your PC could not store the file. Check its free space and temporary folder.',
 }
 
-class RemoteReason extends Error {}
+class RemoteReason extends Error {
+  constructor(readonly code: keyof typeof reasons) {
+    super(reasons[code])
+  }
+}
 
 export function refuse(name: keyof typeof reasons): never {
-  throw new RemoteReason(reasons[name])
+  throw new RemoteReason(name)
 }
 
 /** The fixed text of a known reason, for the phone. */
 export function reason(error: unknown) {
   return error instanceof RemoteReason ? error.message : undefined
+}
+
+/** Its name, for the diagnostics log. */
+export function reasonCode(error: unknown) {
+  return error instanceof RemoteReason ? error.code : undefined
 }

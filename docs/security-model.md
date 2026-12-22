@@ -477,10 +477,24 @@ addresses, tokens, titles, paths or content.
 The desktop adapter exposes a finite set of operations. It resolves paths and
 agent accounts locally. Remote input bypasses broadcast, checks the active
 agent process and generation, and uses separately checked writes for paste
-and Enter. Steering also checks that the current task is the same at both
-writes. For blocked input the PC checks the live empty field and reads
-back the paste in the same form before Enter. Only a separate confirmed
-action submits a highlighted choice. A waiting reply authorizes no keys.
+and Enter. Before a message the PC must see the agent's own message field on
+the live screen, empty. It reads the pasted text back before Enter and
+checks that Enter emptied the field. A long paste that the CLI collapses is
+recognized by its placeholder. The detected agent state is never enough,
+because an unknown dialog looks idle. For three seconds after an agent
+reports an approval nothing is typed, even if the field is still drawn.
+Text that starts with `!` runs as a shell command, as on the PC. A message
+is bound to the conversation, not to one task: a token issued for a question
+cannot send into the chat.
+Free-text answers stay bound to the exact question. Only a separate
+confirmed action submits a highlighted choice. A waiting reply authorizes
+no keys.
+
+Unsent text in the message field can be sent or cleared from the phone
+(`src/remote/leftover.ts`). The phone names the exact text by an opaque
+handle that changes with the text and the session. Text that did not come
+from the phone needs a confirmation flag and is not offered while somebody
+types on the PC. The text itself is not part of the inventory.
 
 Remote slash commands use a separate operation. The paired phone can send
 any single-line command with a valid name to an idle Claude Code or Codex
@@ -511,6 +525,18 @@ only while it recognizes a menu that the CLI opened itself:
 These checks read the CLI's screen. They are best effort against a CLI that
 words a request in a new way. Approval requests keep the separately
 confirmed answer above, or have to be answered on the PC.
+
+Anything else that covers the message field accepts one key, Esc: a request,
+a question, a menu older than the phone's connection or an unknown screen.
+It needs the handle of that screen and a confirmation flag, because Esc can
+also decline a request or interrupt a turn. It can never approve anything.
+
+Every refused input leaves one line in `diagnostics\remote-input.log`
+(`src/remote/input-log.ts`, 256 KB, one old file), also one that waited or
+ran too long: operation, reason code,
+first 8 characters of the random pane ID, agent, state and age, screen kind,
+column count, window visibility, other flags and the length and line count
+of the text. It never holds text, paths, titles, tokens or addresses.
 
 To list commands the PC starts the installed CLI in the pane's folder with
 its account, when the phone asks. It sends no prompt. Claude Code runs

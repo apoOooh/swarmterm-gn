@@ -175,7 +175,8 @@ Windows reports a network it retries at once and abandons an attempt older than
 three seconds. An unauthenticated socket is dropped after 8 seconds. The PC's
 timers run in a worker (`src/remote/clock.ts`), because Chromium slows those of a
 hidden window. Terminal output is still drawn there about once a second. Waits
-for a redraw allow for it, and no key is sent before all received output is drawn.
+for a redraw allow for it, and no key except an interrupt is sent before all
+received output is drawn.
 
 | Close code | Reason |
 | --- | --- |
@@ -246,7 +247,8 @@ an uncertain send.
 | `slash.send` | Send any valid single-line CLI command with the live pane target, agent and advertised `slash` value. Include `confirmed` for sensitive commands. |
 | `command.list` | Ask what the installed CLI reports for this pane's folder and account. Returns `loading` at once while the CLI is being asked, then `catalog` with `commands` and `models`, or `null` if it cannot answer. |
 | `menu.key` | Press a named `key` or type `text` in the pane's advertised `menu`. Echo its `id` as `menu` and its `view`. Include `confirmed` where the menu asks for it. Returns the redrawn `output` and `menu`. |
-| `prompt.send`, `agent.answer`, `agent.interrupt` | Send up to 16,000 characters, confirm a highlighted answer or interrupt work. Echo the current action for working and blocked input. Paste and Enter each validate the target and task. |
+| `prompt.send`, `agent.answer`, `agent.interrupt` | Send up to 16,000 characters, confirm a highlighted answer or interrupt work. Echo the last seen `action`. A message accepts the action of any recent chat interval, answers and interrupts only the current one. |
+| `draft.send`, `draft.clear` | Submit or remove the unsent text that the pane advertises as `draft`. Echo its `id` as `draft`. Include `confirmed` unless it is `own`. |
 | Scoped `session.list`, `thread.get`, `session.resume` | Scan on request, preview or resume using `workspaceId` and the returned opaque `recentId`. A saved conversation uses its saved pane ID instead. Resume starts a background workspace. |
 
 ### Project references and phone files
@@ -265,13 +267,13 @@ idle and working messages. A draft can hold up to four files, each
 nonempty and at most 8 MiB. Allowed extensions are PNG, JPG, JPEG, WebP,
 PDF, TXT, MD, CSV, JSON and LOG. The tab uploads on Send, including
 when there is no message text. Files cannot join a waiting reply or
-slash command. Changing input or losing the connection during upload
+slash command. A question in the pane or a lost connection during upload
 can require a fresh send. There is no automatic retry.
 
 The desktop stages sequential 64 KiB chunks in memory with up to eight
 pending uploads. A further upload replaces the oldest. The last chunk may be shorter. Handles expire five
 minutes after the first chunk or on peer reset. They are scoped to the
-workspace, pane, generation, task or idle interval and local input revision.
+workspace, pane and generation. The message itself checks the field again.
 The PC consumes handles before saving and appends quoted paths to the
 prompt. Each copy uses a separate random folder under `%TEMP%` and a
 generated basename. Storage is refused when the temporary folder lies
@@ -302,13 +304,19 @@ trailing space to dismiss completion except for Codex `/goal`, where a
 space can highlight `clear`. Slash commands never queue.
 
 A pane advertises `menu` while its CLI shows a menu of its own, after the
-PC has seen its empty prompt. A menu that was already open when the phone
-first connected is not offered. The keys
+PC has seen its empty prompt. The keys
 are `up`, `down`, `left`, `right`, `enter`, `escape`, `tab`, `space` and
 `backspace`. `up`, `down`, `tab` and `escape` need only the menu's
 `id`. The others need the current `view` as well, so a choice applies to
-the screen it was made on. Requests of the agent never appear as `menu`.
-The phone opens Live output by itself when a command it sent opens a menu.
+the screen it was made on.
+
+`held` marks a `menu` without that proof: something has taken the place of
+the message field, whatever the pane's status says and maybe before the
+phone connected. `request` is an approval of the agent, `dialog` a menu,
+question or form, `other` a screen the PC does not know. All of them accept
+only `escape`, with the menu's `id` and `confirmed`. In Codex's transcript
+view the PC presses `q` instead, because Esc starts an edit there. The phone
+opens Live output by itself when a command it sent opens a menu.
 
 `model` on a pane holds the `name` and `effort` shown by the CLI's status
 line, or recorded last in its transcript. The desktop omits what it does
@@ -316,9 +324,27 @@ not know. Older desktops omit `menu` and `model`, refuse the two new
 operations and refuse commands outside their fixed list. Older phones
 ignore the new fields and keep their own list.
 
-Ordinary Send and steering are immediate. For blocked panes the desktop recognizes
-specific empty chat and free-text fields. It checks the form after any
-required navigation and verifies the pasted text before submitting. If
+Ordinary Send and steering are immediate. The desktop needs to see the
+agent's message field, empty, before it pastes. It waits until the field
+shows the text, sends Enter and waits until the field is empty again. Before
+every key except an interrupt it waits up to three seconds until all received
+output is drawn. It types nothing 12 seconds after the start and presses
+nothing after 20, so it ends before the lane does. If a
+menu covers the field after Enter, the delivery counts as unconfirmed. This
+does not depend on the detected status. A pane with status `unknown`
+advertises `input: message` while its empty field is visible, and
+`phase` says whether the agent is `starting` or has `exited`. For a blocked
+pane without that field the desktop recognizes specific free-text questions,
+checks the form after any required navigation and verifies the pasted text
+before submitting.
+
+Errors have fixed texts. `Not sent`, `No text sent` and `Enter was not` at
+the start prove that the agent did not get the message, so the phone keeps an
+ordinary draft. After `Enter was not` the text is still in the field on the
+PC. `Nothing changed` refuses a stale `draft`. Everything else counts as
+unconfirmed. Unsent text in the field appears as `draft` on the pane, with
+`own` if the phone put it there. `list` marks numbered text in Codex that
+could also be a list. It accepts only `draft.clear`. If
 delivery must wait, `waitingForInput` acknowledges that no input was sent.
 The tab can release waiting messages only to the same conversation when
 ordinary chat returns. Navigation, failure or disconnect disarms automatic

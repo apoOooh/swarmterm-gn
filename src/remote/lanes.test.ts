@@ -57,6 +57,16 @@ test('a leaving phone revokes what runs, drops what waits and answers neither', 
   for (const job of [read, write, waiting]) expect(job.settled).not.toHaveBeenCalled()
 })
 
+test.each(['draft.send', 'draft.clear', 'menu.key', 'agent.interrupt'])('%s never runs beside a message', async (op) => {
+  const lanes = createLanes()
+  const message = start(lanes, 'prompt.send')
+  const other = start(lanes, op)
+  expect(other.started()).toBe(false)
+  message.end('done')
+  await vi.advanceTimersByTimeAsync(0)
+  expect(other.started()).toBe(true)
+})
+
 test('a waiting request is refused on time and never started later', async () => {
   const lanes = createLanes()
   const first = start(lanes, 'thread.get')

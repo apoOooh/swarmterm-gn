@@ -936,8 +936,22 @@ start it again after every change; remove the key at the end:
   to Live output, every key works and Esc returns to the message field.
   Check that permission choices ask first. Type on the PC while a menu is
   open and verify the next phone key is refused.
-- Trigger a tool approval, a question and a plan approval. Check that no
-  menu keys appear for any of them, also after opening a menu before.
+- Trigger a tool approval and a plan approval. Check that the phone only
+  offers **Decline**, asks first, and that no other key arrives, also after
+  opening a menu before. Trigger a question with several parts and close it
+  from the phone.
+- Open a dialog on the PC (for example /config or Rewind) while the agent
+  is idle, then while it works, once before the phone connects. Check the
+  phone shows it, offers only **Close with Esc**, asks first and then sends.
+- Send from the phone in every permission mode, in a narrow pane, with and
+  without a status line, one line, ten lines, a message ending in @file and
+  a harmless shell command such as !echo hi. Check each arrives once. Also
+  send a single letter while the agent works.
+  Repeat one message, **Send it**, **Clear it** and one menu key with the
+  window closed to the tray for more than five minutes.
+- Leave text in the message field on the PC. Check the phone offers **Send
+  it** and **Clear it**, asks first and does what it says. Break the
+  connection during a send and finish the text from the phone.
 - In an isolated offline session, type / and compare the two providers.
   Check that picking a command only edits the draft. Send a goal and
   verify the exact text and one Enter. Cancel and confirm clearing it.

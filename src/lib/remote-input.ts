@@ -1,5 +1,6 @@
 import { remoteChoice, type ChoiceQuestion } from '@/lib/choice-freetext'
 import { matchesPastedRows } from '@/lib/prompt-draft'
+import { BLOCKED_FIELD_MS } from '@/lib/agent-state/hook-signal'
 
 /** Read the live buffer, independent of where the desktop user scrolled.
  * Only candidate prompt rows need the more expensive DIM-cell scan. */
@@ -11,6 +12,8 @@ export interface RemoteScreen {
   /** The row with every cell in a non-default colour blanked. Typed text
    * uses the default colour, Claude's argument hints do not. */
   typed?: (row: number) => string
+  /** Column of the only inverse cell in the row: a cursor the CLI drew itself. */
+  drawnCursor?: (row: number) => number | undefined
   choice?: readonly ChoiceQuestion[]
 }
 
@@ -23,6 +26,36 @@ export interface RemoteInput {
   question?: string
   /** A live form can appear before the next detector tick. Local veto only. */
   menu?: boolean
+  /** The agent's own message field, when the screen proves that it is there.
+   * Independent of the detector: without it something else has the pane. */
+  composer?: Composer
+  /** Codex only: numbered text at the cursor that could also be a list. It
+   * may be cleared, never sent. */
+  list?: Composer
+}
+
+export interface Composer {
+  empty: boolean
+  /** Local comparison only: the visible text without placeholders. */
+  text: string
+}
+
+/** An agent reports an approval before its dialog is drawn. For that moment
+ * the field on screen proves nothing: an Enter would answer the dialog. */
+export function beforeDialog(live: RemoteInput, requestedAt: number | undefined, now: number): RemoteInput {
+  if ((!live.composer && !live.list) || requestedAt === undefined || now - requestedAt >= BLOCKED_FIELD_MS) return live
+  return { ...live, input: 'wait', composer: undefined, list: undefined }
+}
+
+/** Something other than the message field has the pane.
+ * request: an agent waits for an approval. dialog: a menu, form or question.
+ * other: nothing this version knows, for example a viewer. */
+export interface HeldScreen {
+  kind: 'request' | 'dialog' | 'other'
+  /** Local comparison only: the rows a choice would be based on. */
+  view: string
+  /** Codex's transcript view closes with q. There Esc starts an edit. */
+  quit?: true
 }
 
 /** A menu the CLI itself opened. Never a question or an approval. */
@@ -40,16 +73,17 @@ const SHORTCUTS = /^(?:\S+ (?:for|\d+) agents? · )?\? for shortcuts(?:\s+(?:· 
 const CONTEXT = /^(?:gpt-[\w.-]+(?: \w+){0,2}(?: fast)?\s+·\s+)?(?:\d{1,3}% context left|context \d{1,3}% left)(?:\s+·\s+[^?]+)?$/i
 const MODEL_PATH = /^gpt-[\w.-]+(?: \w+){0,2}(?: fast)?\s+·\s+(?:[a-z]:\\|~[\\/])[^?]*$/i
 const RULE = /^─{3,}$/
+// Claude can print a label into the rule above its message field.
+const TOP_RULE = /^─{3,}(?:$|.*─$)/
 const CODEX_WARNING = /(?:^|\s+)⚠\s+\d+ warnings? · f2 to view$/i
 const CODEX_MODEL = /^(gpt-[\w.-]+(?: (?:terra|sol|luna|astra|codex|mini|nano|pro))?)(?: (none|minimal|low|medium|high|xhigh|max|ultra|persistent|default))?(?: fast)?$/i
 const CODEX_STATUS = /^(?:gpt-[\w.-]+(?: \w+){0,2}(?: fast)?|context \d{1,3}% left|\d{1,3}% context left|(?:5h|weekly) \d{1,3}%(?: left)?|\d+(?:\.\d+)?[km]? (?:used|in|out|window))$/i
-// Swarmterm packs whole segments on successive lines. Detailed adds a
-// braille blank, token bars and their legends below the main status.
-const CLAUDE_STATUS = /^(?:(?:opus|sonnet|haiku|fable|claude|ctx|cache|agents|mcp|5h|7d|⎇|■)\s|(?:in|out|tools) [█░]|\u2800$)/i
 // A status line names the model first or after a separator, followed by the
 // effort. Read only below a composer, never from prose.
 const CLAUDE_MODEL = /(?:^|[|·]\s)((?:Opus|Sonnet|Haiku|Fable) \d+(?:\.\d+)?)(?: \([^)]*\))?(?: (low|medium|high|xhigh|max))?(?=\s|$)/
-const MENU = /enter to |enter(?:\/esc)? (?:select|confirm)|esc back|esc to (?:cancel|close)|allow command|trust the contents|tab to amend|permission|to navigate/i
+const MENU = /enter to |enter(?:\/esc)? (?:select|confirm)|esc back|esc to (?:cancel|close)|allow command|trust the contents|tab to amend|to navigate/i
+// Footers of forms and menus, without spaces: a narrow pane wraps them.
+const CONTROLS = /enter(?:to|\/esc)?(?:confirm|select|submitanswer|submitall|setasdefault|save)|escto(?:cancel|close|goback|exit|dismiss)|(?<!d)escback|tabtoamend|ctrl\+etoexplain/
 const APPROVAL = /(?:allowcommand\?|doyouwanttoproceed\?|doyoutrustthecontentsofthisdirectory\?|\[y\/n\])$/
 const NUMBERED = /^\d+\.\s+\S/
 const DECISION = /^(?:\d+\.\s+)?(?:yes|no|allow|deny)\b/i
@@ -74,8 +108,7 @@ function highlightedMenu(rows: readonly string[], marker: number, verifiedPaste:
 function liveMenu(rows: readonly string[], marker?: number) {
   const below = rows.slice((marker ?? -1) + 1).map(row => row.trim()).filter(Boolean)
   const footer = below.slice(-5).join('').toLowerCase().replace(/\s/g, '')
-  if (/enter(?:to|\/esc)?(?:confirm|select|submitanswer|submitall|setasdefault|save)|esc(?:to(?:cancel|close|goback|exit|dismiss)|back)|tabtoamend|ctrl\+etoexplain/.test(footer))
-    return true
+  if (CONTROLS.test(footer)) return true
   return APPROVAL.test(footer) || (marker !== undefined && highlightedMenu(rows, marker, false))
 }
 
@@ -97,12 +130,29 @@ export function canReadBack(field: RemoteInput, body: string): boolean {
   return lines <= 4
 }
 
-function matchesPrompt({ rows, plain }: RemoteScreen, start: number, end: number, pasted?: string) {
+const squash = (text: string) => text.toLowerCase().replace(/\s/g, '')
+
+const markerAt = (row: string) => row.length - row.trimStart().length
+
+/** The text behind the marker of a prompt row, without its placeholder. The
+ * marker is found in the full row: it can be dim. A CLI that draws its own
+ * cursor inverts the first placeholder cell, which therefore is not DIM. */
+function fieldText({ rows, plain, drawnCursor }: RemoteScreen, row: number) {
+  const start = markerAt(rows[row]) + 1
+  const text = plain(row).slice(start)
+  const at = (drawnCursor?.(row) ?? -1) - start
+  const placeholder = at >= 0 && !text.slice(0, at).trim() && !text.slice(at + 1).trim() &&
+    !!rows[row].slice(start + at + 1).trim()
+  return placeholder ? '' : text
+}
+
+function matchesPrompt(screen: RemoteScreen, start: number, end: number, pasted?: string) {
+  const { rows, plain } = screen
   const first = rows[start]
-  const offset = first.length - first.trimStart().length
+  const offset = markerAt(first)
   // The disabled composer also dims its marker. A typed placeholder or a
   // draft surviving host reattach must never look like an empty field.
-  if (pasted === undefined) return end === start && plain(start).trim() === first[offset]
+  if (pasted === undefined) return end === start && plain(start)[offset] === first[offset] && !fieldText(screen, start).trim()
   const parts: string[] = []
   for (let i = start; i <= end; i++) {
     // ConPTY can paint literal spaces through the cursor or right edge.
@@ -149,7 +199,7 @@ function codexField(screen: RemoteScreen, pasted?: string) {
     const header = rows.map(row => row.trim()).lastIndexOf('Question 1/1 (1 unanswered)')
     if (header < 0 || header >= start) return
     const question = rows.slice(header + 1, start).filter(row => row.trim())
-    if (!question.length || question.some(row => /^\s*(?:[›»❯>]|\d+\.)/.test(row) || MENU.test(row))) return
+    if (!question.length || question.some(row => /^\s*(?:[›»❯>]|\d+\.)/.test(row) || MENU.test(row) || /permission/i.test(row))) return
     return { input: 'answer' as const, context: JSON.stringify(question) }
   }
   // A numbered list is ordinary text only after matching the complete
@@ -164,21 +214,45 @@ function codexField(screen: RemoteScreen, pasted?: string) {
     return { input: 'message' as const, context: framed ? 'box' + prompt[0] : prompt[0] }
 }
 
-// Claude hides the shortcut and agent hints during editing. Pin the mode
-// itself across readback so Enter cannot follow a permission mode change.
-function claudeFooter(footer: string[]) {
-  const hint = footer.pop()?.replace(/ · ← (?:for|\d+) agents?$/, '')
-  if (footer.some(row => MENU.test(row))) return
-  if (footer.length > 1 && !footer.every(row => CLAUDE_STATUS.test(row))) return
-  if (hint === '? for shortcuts') return '❯'
-  const mode = /^(?:⏸|⏵⏵) ([a-z]+(?: [a-z]+)?)(?: mode)? on(?: \(shift\+tab to cycle\))?(?: · \? for shortcuts)?$/.exec(hint ?? '')
-  if (mode) return '❯ ' + mode[1].replace(/ mode$/, '')
+type Field = { start: number; end: number; footer: string[] }
+// Text that starts with "!" is a shell command. The CLI moves that character
+// into the marker of its field.
+const SHELL = /^\s*!/
+
+function field(rows: readonly string[], start: number, end: number): Field {
+  return { start, end, footer: rows.slice(end + 1).map(row => row.trim()).filter(Boolean) }
+}
+
+function claudeFrame(rows: readonly string[]): Field | undefined {
+  // A status line below the field can draw rules of its own.
+  for (let bottom = rows.length - 1; bottom > 1; bottom--) {
+    if (!RULE.test(rows[bottom].trim())) continue
+    let top = bottom - 1
+    while (top >= 0 && !TOP_RULE.test(rows[top].trim())) top--
+    if (top < 0) return
+    if (top < bottom - 1 && /^\s*[❯!](?:[ \u00a0]|$)/.test(rows[top + 1])) {
+      const found = field(rows, top + 1, bottom - 1)
+      found.footer.shift()
+      return found
+    }
+  }
+}
+
+// The permission mode, for as long as the footer shows it. Editing hides the
+// shortcut hint, a collapsed paste replaces the whole row. Hints and custom
+// status lines around it say nothing about the field.
+function claudeMode(footer: readonly string[]) {
+  for (const row of footer) {
+    const mode = /(?:^|\s)(?:⏸|⏵⏵) ?([a-z][a-z ]*?)(?: mode)? on(?=\s|$)/.exec(row)
+    if (mode) return mode[1]
+  }
+  return ''
 }
 
 // Any command can carry a coloured argument hint, also wrapped over several
 // rows. Text in the default colour behind the command was typed: no match.
 function hintedCommand({ rows, plain, typed }: RemoteScreen, start: number, end: number, pasted: string) {
-  const offset = rows[start].length - rows[start].trimStart().length + 2
+  const offset = markerAt(rows[start]) + 2
   if (!typed || !plain(start).slice(offset).startsWith(pasted + ' ')) return false
   if (typed(start).slice(offset + pasted.length).trim()) return false
   for (let i = start + 1; i <= end; i++) if (typed(i).trim()) return false
@@ -186,42 +260,153 @@ function hintedCommand({ rows, plain, typed }: RemoteScreen, start: number, end:
 }
 
 function claudeField(screen: RemoteScreen, pasted?: string) {
-  const { rows } = screen
-  const rules = rows.map(row => RULE.test(row.trim()))
-  const bottom = rules.lastIndexOf(true)
-  const top = rules.lastIndexOf(true, bottom - 1)
-  if (top < 0 || bottom < top + 2) return
-  const footer = rows.slice(bottom + 1).map(row => row.trim()).filter(Boolean)
-  const context = claudeFooter(footer)
-  const prompt = rows[top + 1].trim()
-  if (!context || !/^❯(?:[ \u00a0]|$)/.test(prompt)) return
+  const found = claudeFrame(screen.rows)
+  if (!found || !composer('claude-code', screen, pasted)) return
+  const { start, end, footer } = found
+  if (SHELL.test(screen.rows[start])) return
   // Ink paints these usage hints as regular non-dim cells. Verify the
   // complete literal row including the hint, never a prefix match.
   const usage = pasted === '/goal' ? '  [<condition> | clear]' : pasted === '/context' ? '  [all]' : undefined
-  if (!matchesPrompt(screen, top + 1, bottom - 1, pasted) &&
-      !(usage && bottom === top + 2 && matchesPrompt(screen, top + 1, bottom - 1, pasted + usage)) &&
-      !(pasted?.startsWith('/') && hintedCommand(screen, top + 1, bottom - 1, pasted))) return
-  return { input: 'message' as const, context }
+  if (!matchesPrompt(screen, start, end, pasted) &&
+      !(usage && start === end && matchesPrompt(screen, start, end, pasted + usage)) &&
+      !(pasted?.startsWith('/') && hintedCommand(screen, start, end, pasted))) return
+  // Pin the mode across readback so Enter cannot follow a mode change.
+  return { input: 'message' as const, context: ('❯ ' + claudeMode(footer)).trim() }
+}
+
+// Rows of one message hang below its marker.
+function continues(rows: readonly string[], start: number, row: number) {
+  return row < rows.length && !!rows[row].trim() && !RULE.test(rows[row].trim()) &&
+    rows[row].search(/\S/) >= rows[start].search(/\S/) + 2
+}
+
+// A message field without its frame: the last marker and what hangs below.
+// Only trusted while it is empty or shows exactly what was just pasted.
+function openField(rows: readonly string[], marker: RegExp): Field | undefined {
+  let start = rows.length - 1
+  while (start >= 0 && !marker.test(rows[start])) start--
+  if (start < 0) return
+  let end = start
+  while (continues(rows, start, end + 1)) end++
+  return field(rows, start, end)
+}
+
+function codexFrame(screen: RemoteScreen, marker = /^(?:\s*[›»]|!)/): Field | undefined {
+  const { rows, cursor } = screen
+  const found = openField(rows.slice(0, cursor + 1), marker) ?? openField(rows, marker)
+  if (!found) return
+  let { start, end } = found
+  while (continues(rows, start, end + 1)) end++
+  // A draft can contain empty lines. The cursor is inside the field unless
+  // only the footer is left below it. Unindented rows are the transcript.
+  if (cursor > end && rows.slice(cursor + 1).some(row => row.trim()) &&
+      rows.slice(end + 1, cursor + 1).every((row, i) => !row.trim() || continues(rows, start, end + 1 + i))) end = cursor
+  // A shell command has its own marker, but so may a line of output. Later
+  // lines of a message are indented.
+  if (rows[start].startsWith('!') && (cursor < start || cursor > end)) return codexFrame(screen, /^\s*[›»]/)
+  return field(rows, start, end)
+}
+
+function composer(agent: string, screen: RemoteScreen, pasted?: string): Composer | undefined {
+  const found = findField(agent, screen, pasted)
+  return found?.list ? undefined : found
+}
+
+/** `list`: see RemoteInput. Not proven to be the message field. */
+function findField(agent: string, screen: RemoteScreen, pasted?: string): Composer & { list?: true } | undefined {
+  const { rows } = screen
+  const read = ({ start, end }: Field): Composer => {
+    const text: string[] = []
+    for (let i = start; i <= end; i++) {
+      // An empty shell field would run a message as a command. Keep its marker.
+      const shell = i === start && SHELL.test(rows[i]) ? '!' : ''
+      text.push(shell + (i === start ? fieldText(screen, i).trimEnd() : screen.plain(i)))
+    }
+    return { empty: !text.join('').trim(), text: text.join('\n') }
+  }
+  if (agent === 'claude-code') {
+    const frame = claudeFrame(rows)
+    // Hints and custom status lines are fine. Keys of a form, numbered
+    // choices or a highlighted row below the field could take the Enter.
+    if (frame && !CONTROLS.test(squash(frame.footer.join(''))) &&
+        !frame.footer.some(row => NUMBERED.test(row) || /^(?:[❯›]|▔{3})/.test(row))) return read(frame)
+    if (frame || rows.some(row => /^▔{3}/.test(row.trim()))) return
+  } else if (agent !== 'codex') return
+  // A layout known in every detail needs no weaker proof.
+  else if (codexField(screen, pasted)?.input === 'message') return { empty: pasted === undefined, text: pasted ?? '' }
+  const found = agent === 'codex' ? codexFrame(screen) : openField(rows, /^\s{0,2}❯(?:[ \u00a0]|$)/)
+  if (!found) return
+  const { start, end, footer } = found
+  const live = read(found)
+  const ours = pasted !== undefined && holdsPaste(live, pasted)
+  let typed = ours
+  if (agent === 'codex') {
+    // Codex dims the marker of a field that takes no input.
+    if (screen.plain(start)[markerAt(rows[start])] !== rows[start].trim()[0]) return
+    const inside = screen.cursor >= start && screen.cursor <= end
+    if (VIEWER.test(squash(footer.join(''))) || (!live.empty && !inside)) return
+    // Its status line and a list never share the screen.
+    typed = ours ? screen.cursor === end : codexFooter(footer.filter(row => !RULE.test(row)))
+  }
+  const below = squash(footer.join(''))
+  // Codex names every key of a list in its footer. Its own prompt has none.
+  if (CONTROLS.test(below) || APPROVAL.test(below) ||
+      (agent === 'codex' && footer.some(row => MENU.test(row) || NUMBERED.test(row)))) return
+  // Numbered lines are ordinary text only with proof that they were typed.
+  if (highlightedMenu(rows, start, typed))
+    return agent === 'codex' && !live.empty && !highlightedMenu(rows, start, true) ? { ...live, list: true } : undefined
+  if (agent === 'claude-code' && !live.empty && !ours) return
+  return live
+}
+
+// Codex's transcript view repeats old prompts with their marker.
+const VIEWER = /toscroll.*qtoquit/
+const isViewer = (agent: string, rows: readonly string[]) =>
+  agent === 'codex' && VIEWER.test(squash(rows.filter(row => row.trim()).slice(-5).join('')))
+
+const TOKEN = /\[(?:pasted(?:text|content)|image|\.\.\.truncatedtext)[^\]]*\]/g
+const letters = (text: string) => text.replace(/[^\p{L}\p{N}]/gu, '')
+
+/** Does the field show our paste? It started empty and nobody typed since,
+ * so this only has to tell our text from another screen. CLIs collapse long
+ * pastes ("[Pasted text #1 +3 lines]"), scroll them and repaint symbols. */
+export function holdsPaste({ empty, text }: Composer, body: string) {
+  if (empty) return false
+  const whole = letters(squash(body))
+  const shown = squash(text)
+  const parts = shown.split(TOKEN).map(letters)
+  if (!whole) return true
+  let at = 0
+  for (const part of parts) {
+    const found = whole.indexOf(part, at)
+    if (found < 0) return false
+    at = found + part.length
+  }
+  // Without a token the end must be visible, or the paste is still arriving.
+  return parts.length > 1 || (parts[0] !== '' && whole.endsWith(parts[0]))
 }
 
 /** The same positive screen proof is needed twice, first empty and then
  * with exactly our paste. A detector's blocked flag alone proves neither. */
 export function remoteInput(agent: string, screen: RemoteScreen, pasted?: string): RemoteInput {
   const { rows, choice, cols } = screen
+  const own = composer(agent, screen, pasted)
   if (agent === 'claude-code' && choice) {
     const dialog = remoteChoice(rows, choice, pasted)
     if (dialog) return { input: 'answer', cols, ...dialog }
   } else {
     const field = agent === 'codex' ? codexField(screen, pasted)
       : agent === 'claude-code' ? claudeField(screen, pasted) : undefined
-    if (field) return { ...field, cols, steps: 0 }
+    if (field) return { ...field, cols, steps: 0, ...(field.input === 'message' ? { composer: own } : {}) }
   }
   // Even an unrecognised menu can change selection without a key from
   // this renderer. Retain marker positions only, never the draft.
   const markers = rows.map((row, i) => /^\s*[›»❯>]/.test(row) ? i : -1).filter(i => i >= 0)
+  const found = own ? undefined : findField(agent, screen, pasted)
   return {
-    input: 'wait', steps: 0, cols, context: markers.join(','),
-    menu: !!choice?.length || liveMenu(rows, markers.at(-1)),
+    input: 'wait', steps: 0, cols, context: markers.join(','), composer: own,
+    ...(found ? { list: { empty: found.empty, text: found.text } } : {}),
+    menu: !own && (!!choice?.length || liveMenu(rows, markers.at(-1))),
   }
 }
 
@@ -230,12 +415,38 @@ export function remoteInput(agent: string, screen: RemoteScreen, pasted?: string
 const REQUEST = /doyouwantto|wouldyouliketo(?:proceed|run|make|grant|allow)|claudewantsto|readytocode|doyoutrust|trustthisfolder|trustthecontents|allowcommand|waitingforpermission|allowthisconnection|tabtoamend|ctrl\+etoexplain|runadynamicworkflow|\[y\/n\]|tellcodexwhattodo|andtellclaude|newmcpserver|mcpserversfound|bypasspermissionsmode|yes,proceed|don[’']taskagain|confirmoresctocancel|entertosubmita(?:nswer|ll)|submit\|esc|allowthe\S{0,60}?(?:server|tool|app(?!ro))|torun(?:the)?tool|allowfor|alwaysallow/
 const SENSITIVE = /permission|full access|bypass|sandbox|approv|trust|auto mode/i
 
+// The same without questions, which anyone may answer from the phone.
+const AGENT_QUESTION = /entertosubmita(?:nswer|ll)/
+
+/** What has the pane while its message field is gone? `requested` is the
+ * agent's own report of an open permission prompt. */
+export function heldScreen(agent: string, screen: RemoteScreen, requested = false): HeldScreen | undefined {
+  const { rows, choice } = screen
+  if ((agent !== 'claude-code' && agent !== 'codex') || !rows.some(row => row.trim())) return
+  if (composer(agent, screen)) return
+  // Its old messages can look like a list or an approval.
+  if (isViewer(agent, rows)) return { kind: 'other', view: JSON.stringify(rows.map(row => row.trimEnd())), quit: true }
+  // Judge the dialog, not the transcript above it: from Claude's border or
+  // the last two rules on, otherwise from the paragraphs near the end.
+  const border = rows.map(row => /^▔{3}/.test(row.trim())).lastIndexOf(true)
+  const rules = rows.map((row, i) => TOP_RULE.test(row.trim()) ? i : -1).filter(i => i >= 0)
+  const start = border >= 0 ? border : rules.at(-2) ?? rules.at(-1) ?? 0
+  const own = squash(rows.slice(start).join(''))
+  const markers = rows.map((row, i) => /^\s*[›»❯>]/.test(row) ? i : -1).filter(i => i >= 0)
+  const question = !!choice?.length || AGENT_QUESTION.test(own.slice(-200))
+  const kind = !question && (requested || REQUEST.test(own)) ? 'request'
+    : question || border >= 0 || liveMenu(rows, markers.at(-1)) ? 'dialog' : 'other'
+  // The transcript above a dialog can go on changing. The choice cannot.
+  const shown = kind === 'other' ? rows : rows.slice(start)
+  return { kind, view: JSON.stringify(shown.map(row => row.trimEnd())) }
+}
+
 /** Recognise an open CLI menu. The caller also has to prove from the pane's
  * state that the menu cannot belong to a running turn. */
 export function remoteMenu(agent: string, screen: Pick<RemoteScreen, 'rows' | 'choice'>): RemoteMenu | undefined {
   const { choice } = screen
-  if ((agent !== 'claude-code' && agent !== 'codex') || choice?.length) return
   const all = screen.rows
+  if ((agent !== 'claude-code' && agent !== 'codex') || choice?.length || isViewer(agent, all)) return
   const selected = all.map(row => /^\s*[›»❯>]/.test(row)).lastIndexOf(true)
   const above = (test: (row: string) => boolean, from: number) => {
     for (let i = from; i >= 0; i--) if (test(all[i].trim())) return i

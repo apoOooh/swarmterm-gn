@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { AgentStateDetector, type DetectorDeps } from '@/lib/agent-state/detector'
 import { SPAWN_GRACE_MS, TICK_MS } from '@/lib/agent-state/detect-schedule'
-import { TTL_WORKING_MS } from '@/lib/agent-state/hook-signal'
+import { BLOCKED_FIELD_MS, TTL_WORKING_MS } from '@/lib/agent-state/hook-signal'
 import type { AgentEngineState, Manifest } from '@/lib/agent-state/types'
 
 const manifest: Manifest = {
@@ -22,6 +22,7 @@ interface Harness {
   /** How many times the detector materialized the screen (a real scan). */
   scans(): number
   setScreen(text: string): void
+  setField(visible: boolean): void
   /** Advance the manual clock and fire the single pending timer. */
   tick(ms?: number): void
 }
@@ -31,6 +32,7 @@ function makeHarness(): Harness {
   let now = 0
   let pending: { fn: () => void } | null = null
   let scans = 0
+  let field = false
   const published: AgentEngineState[] = []
   const deps: DetectorDeps = {
     getView: () => {
@@ -38,6 +40,7 @@ function makeHarness(): Harness {
       return { rows: 24, length: 1, line: () => screen }
     },
     isPaneWatched: () => false,
+    messageFieldVisible: () => field,
     publish: (state) => published.push(state),
     now: () => now,
     setTimer: (fn) => {
@@ -53,6 +56,9 @@ function makeHarness(): Harness {
     detector,
     published,
     scans: () => scans,
+    setField: (visible) => {
+      field = visible
+    },
     setScreen: (text) => {
       screen = text
       detector.noteOutput()
@@ -254,6 +260,35 @@ describe('AgentStateDetector — hook signals', () => {
     expect(h.published).toEqual([]) // grace still holds detection back
     h.tick(SPAWN_GRACE_MS)
     expect(h.published).toEqual(['blocked']) // no leading idle
+  })
+
+  it('a blocked hook ends once the message field is back for good (Esc fires no hook)', () => {
+    const h = afterGrace()
+    h.setScreen('❯ ')
+    h.detector.noteHook('blocked')
+    h.tick(0)
+    h.tick(BLOCKED_FIELD_MS * 2)
+    expect(h.published).toEqual(['idle', 'blocked']) // a prompt marker alone proves nothing
+    h.setField(true)
+    h.tick()
+    h.tick(BLOCKED_FIELD_MS - 1)
+    h.setField(false)
+    h.tick()
+    h.setField(true)
+    h.tick()
+    h.tick(BLOCKED_FIELD_MS - 1)
+    expect(h.published).toEqual(['idle', 'blocked']) // the dialog came in between
+    h.tick(1)
+    for (let i = 0; i < 4; i++) h.tick(100)
+    expect(h.published).toEqual(['idle', 'blocked', 'idle'])
+    // A new report starts over, and a recognised dialog always counts.
+    h.detector.noteHook('blocked')
+    h.tick(0)
+    expect(h.published.at(-1)).toBe('blocked')
+    h.setScreen('do you want to proceed?')
+    h.tick(BLOCKED_FIELD_MS * 2)
+    h.tick()
+    expect(h.published.at(-1)).toBe('blocked')
   })
 
   it('hook blocked while the screen scrapes working stays working (approved tool still spinning)', () => {

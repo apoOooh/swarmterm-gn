@@ -26,3 +26,8 @@ export function poolLog(terminalId: string, event: PoolLogEvent, data?: Record<s
 export function appendRemoteLog(line: string): void {
   void invoke('diagnostics_remote_log', { line }).catch(() => undefined)
 }
+
+/** Appends one refused phone input (`remote/input-log`), best effort. */
+export function appendInputLog(line: string): void {
+  void invoke('diagnostics_remote_input_log', { line }).catch(() => undefined)
+}

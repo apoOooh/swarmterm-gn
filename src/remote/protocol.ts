@@ -60,6 +60,8 @@ export type Request = {
     | 'slash.send'
     | 'command.list'
     | 'menu.key'
+    | 'draft.send'
+    | 'draft.clear'
     | 'agent.answer'
     | 'agent.interrupt'
     | 'workspace.get'
@@ -78,6 +80,8 @@ export type Request = {
   menu?: string
   view?: string
   key?: MenuKey
+  /** The unsent text in the pane's message field, as advertised. */
+  draft?: string
   text?: string
   agent?: string
   /** Opaque launch handle, or WORKSPACE_ACCOUNT on splits. Omission is legacy. */
@@ -108,6 +112,22 @@ export type CliMenu = {
   view: string
   /** The highlighted entry needs a separate confirmation. */
   confirm?: true
+  /** Something else has replaced the message field, maybe before the phone
+   * connected. Only a confirmed Esc is accepted. dialog: a menu, question or
+   * form. request: an agent waits for an approval. other: an unknown screen. */
+  held?: 'dialog' | 'request' | 'other'
+}
+/** Unsent text in the pane's message field. `own` came from the phone and
+ * was interrupted before its Enter. `list`: numbered text that could also be
+ * a list of the CLI. It can only be cleared. */
+export type PaneDraft = { id: string; own?: true; list?: true }
+/** Errors that prove the agent did not get the message. */
+export function notSent(error?: string) {
+  return /^(?:Not sent|No text sent|Enter was not|Nothing changed)\b/.test(error ?? '')
+}
+/** The same, but the text is still in the field on the PC. */
+export function leftOnPc(error?: string) {
+  return /^Enter was not\b/.test(error ?? '')
 }
 export type CliModel = { name: string; effort?: string }
 export type CliCommand = { command: string; hint: string; args?: string; aliases?: string[] }
@@ -148,14 +168,18 @@ export type Pane = {
   action?: string
   /** Opaque capability for this idle interval. Absent on older desktops. */
   slash?: string
-  /** A menu of the CLI itself, never an agent's request. */
+  /** Something other than the message field has the pane. */
   menu?: CliMenu
+  draft?: PaneDraft
+  /** Why the status is unknown. Older desktops omit it. */
+  phase?: 'starting' | 'exited'
   /** Only when known. Older desktops omit it. */
   model?: CliModel
   account?: PaneAccountState
   files?: true
   history: boolean
-  /** While blocked, Send can use the chat, answer a text field or wait for one. */
+  /** While blocked, Send can use the chat, answer a text field or wait for one.
+   * With an unknown status, message means the empty field is on screen. */
   input?: 'message' | 'answer' | 'wait'
   question?: string
   /** Current positive Claude hook count for this pane and session, when known. */
@@ -251,6 +275,7 @@ export type PaneCommand =
   | { op: 'slash.send'; text: string; agent: string; slash: string; confirmed?: true }
   | { op: 'command.list'; agent: string }
   | { op: 'menu.key'; agent: string; menu: string; view: string; key?: MenuKey; text?: string; confirmed?: true }
+  | { op: 'draft.send' | 'draft.clear'; draft: string; confirmed?: true }
   | { op: 'agent.interrupt' | 'pane.close' | 'session.resume' }
   | ThreadRead
   | { op: 'watch'; text: 'chat' | 'live' }

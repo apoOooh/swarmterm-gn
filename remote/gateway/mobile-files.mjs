@@ -172,7 +172,7 @@ export function registerFiles(mobile) {
     Object.assign(pane, { status: 'blocked', input: 'wait', action: 'later' })
     await f.push(f.snapshot)
     await f.push({ id: chunk.id, handle: 'old' })
-    await page.getByText(/Input changed/).waitFor()
+    await page.getByText(/^Not sent\. The input changed/).waitFor()
     assert.ok(await send.isDisabled())
     Object.assign(pane, { status: 'idle', input: undefined, action: undefined })
     await f.push(f.snapshot)

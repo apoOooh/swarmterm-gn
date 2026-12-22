@@ -16,12 +16,14 @@ import {
   getTerminalAgentId,
   readScreenText,
   getRemoteInput,
+  getRemoteQuestions,
 } from '@/lib/terminal-registry'
 import { searchProject } from '@/tauri/remote-files'
 import { clearUploads, upload } from './attachments'
 import { clearCli, cliState, commandList } from './cli'
 import { pressMenuKey } from './menu-key'
 import { deliverInput } from './delivery'
+import { clearDrafts, finishDraft, paneDraft } from './leftover'
 import {
   fail,
   MAX_PANES,
@@ -54,6 +56,7 @@ export function clearPeerCatalogs({ keepSavedChats = false } = {}) {
   clearLaunch()
   clearTitles()
   clearCli()
+  clearDrafts()
   // Keep the reading position on a transport retry, never an approval.
   if (keepSavedChats) {
     for (const target of savedTargets.values()) target.generation = random()
@@ -104,9 +107,13 @@ type Target = {
   generation: string
   action?: { key: string; token: string }
   slash?: { since: number; revision?: number; token: string }
+  unknownSince?: number
+  /** Recent action tokens of intervals in which the chat itself was open. */
+  chat?: string[]
 }
+const RECENT_CHAT = 20
 const targets = new Map<string, Target>()
-const answered = new Map<string, number>()
+const answered = new Map<string, { since: number; questions: number }>()
 type Project = { id: string; cwd: string }
 function layoutIdentity(workspace: Project, pane: LeafNode) {
   return JSON.stringify([workspace.id, pane.id, pane.cwd ?? workspace.cwd, pane.agentId, pane.accountId])
@@ -148,18 +155,27 @@ useAppStore.subscribe((next, prev) => {
   for (const tid of removed) answered.delete(tid)
 })
 
+/** Does the expected agent run in this pane? */
+function isRunning({ terminalId: tid, agentId }: LeafNode) {
+  return supported(agentId) && getTerminalAgentId(tid) === agentId &&
+    !!getTerminalSpawnId(tid) && getTerminalStatus(tid).kind === 'running'
+}
+
 function target(workspace: Project, pane: LeafNode) {
   const tid = pane.terminalId
   const state = useAgentStateStore.getState().byId[tid]
   // The screen includes unrelated status lines. A redraw can invalidate a
   // pending selection, but cannot prove a second question has arrived.
   const blocked = state?.state === 'blocked'
-  if (!blocked || answered.get(tid) !== state.sinceMs) answered.delete(tid)
-  const live = blocked && supported(pane.agentId) && getTerminalAgentId(tid) === pane.agentId &&
-    !!getTerminalSpawnId(tid) && getTerminalStatus(tid).kind === 'running'
-  const field = live && !answered.has(tid) ? getRemoteInput(tid) : undefined
-  const input = live ? field?.input ?? 'wait' : undefined
-  const question = field?.question
+  const last = answered.get(tid)
+  // A second dialog can follow without a gap that the detector would see.
+  if (!blocked || last?.since !== state.sinceMs || last.questions !== getRemoteQuestions(tid)) answered.delete(tid)
+  const running = isRunning(pane)
+  const live = blocked && running
+  const unknown = running && (!state || state.state === 'unknown')
+  const field = (live && !answered.has(tid)) || unknown ? getRemoteInput(tid) : undefined
+  const input = live ? field?.input ?? 'wait' : unknown && field?.composer?.empty ? 'message' as const : undefined
+  const question = live ? field?.question : undefined
   const observed = {
     layout: layoutIdentity(workspace, pane), ...sessionOf(pane),
     spawn: getTerminalSpawnId(tid), boundAgent: getTerminalAgentId(tid) ?? undefined,
@@ -169,12 +185,16 @@ function target(workspace: Project, pane: LeafNode) {
     entry = { ...observed, generation: random() }
     targets.set(tid, entry)
   }
+  entry.unknownSince = !state || state.state === 'unknown' ? entry.unknownSince ?? Date.now() : undefined
   // A task can end and another start during a single watch polling interval.
   // Rotate just the action token so this conversation's scrollback stays valid.
   if (state && (live || state.state === 'working')) {
     const key = JSON.stringify([state.state, state.sinceMs, live ? typing().inputRev[tid] : undefined,
       input, question, field?.context, field?.steps, field?.cols])
     if (entry.action?.key !== key) entry.action = { key, token: random() }
+    const { token } = entry.action
+    if ((state.state === 'working' || field?.composer) && !entry.chat?.includes(token))
+      entry.chat = [...(entry.chat ?? []), token].slice(-RECENT_CHAT)
   } else delete entry.action
   const account = paneAccount(pane, entry, state)
   // Keep the ordinary idle action undefined for existing phones.
@@ -192,9 +212,7 @@ const media = createMediaIndex((tid) => {
   for (const w of app().workspaces) {
     const pane = collectLeaves(w.layout).find(p => p.terminalId === tid)
     if (!pane) continue
-    if (supported(pane.agentId) && getTerminalAgentId(tid) === pane.agentId &&
-        getTerminalSpawnId(tid) && getTerminalStatus(tid).kind === 'running')
-      return target(w, pane).generation
+    if (isRunning(pane)) return target(w, pane).generation
     break
   }
   return undefined
@@ -208,6 +226,17 @@ function liveSubagents({ terminalId: tid, agentId, sessionId }: LeafNode) {
   const { sessions, byId } = useSubagentStore.getState()
   if (sessions[tid] !== sessionId) return
   return runningSubagents(byId[tid], getTerminalGeneration(tid), Date.now()) || undefined
+}
+
+/** An agent without a status for longer than this is not just starting. */
+const START_MS = 15_000
+/** Why there is no status yet, or none any more. */
+function phase(tid: string) {
+  if (status(tid) !== 'unknown') return
+  const { kind } = getTerminalStatus(tid)
+  if (kind === 'exited' || kind === 'error') return 'exited' as const
+  const since = targets.get(tid)?.unknownSince ?? 0
+  return kind !== 'running' || Date.now() - since < START_MS ? 'starting' as const : undefined
 }
 
 // One pane that cannot be read must not hide every other pane. Without a
@@ -236,8 +265,7 @@ function inventory(): Workspace[] {
         panes: collectLeaves(w.layout).map((p, i) => readable(p, () => {
           const number = numbers.get(p.id) ?? null
           const current = target(w, p)
-          const running = supported(p.agentId) && getTerminalAgentId(p.terminalId) === p.agentId &&
-            !!getTerminalSpawnId(p.terminalId) && getTerminalStatus(p.terminalId).kind === 'running'
+          const running = isRunning(p)
           return {
             id: p.id,
             number,
@@ -248,6 +276,8 @@ function inventory(): Workspace[] {
             files: running ? true as const : undefined,
             history: !!(p.sessionId || p.resumeSessionId) && supported(p.agentId),
             ...current,
+            draft: running ? paneDraft(p.terminalId, current.generation) : undefined,
+            phase: phase(p.terminalId),
             ...(running && cliState({
               tid: p.terminalId, generation: current.generation, agent: p.agentId!,
               sessionId: p.sessionId, accountId: p.accountId,
@@ -338,7 +368,9 @@ export type Cursor = { version?: string }
 export async function execute(q: Request, active: () => boolean, cursor?: Cursor): Promise<Response> {
   const { id, op, workspaceId, paneId, generation, text } = q
   if (!active() || typeof id !== 'string' || id.length > 80) fail()
-  if (op !== 'slash.send' && (q.slash !== undefined || (q.confirmed !== undefined && op !== 'menu.key'))) fail()
+  const finishing = op === 'draft.send' || op === 'draft.clear'
+  if (op !== 'slash.send' && (q.slash !== undefined || (q.confirmed !== undefined && op !== 'menu.key' && !finishing))) fail()
+  if (!finishing && q.draft !== undefined) fail()
   if (op !== 'menu.key' && [q.menu, q.view, q.key].some(v => v !== undefined)) fail()
   if (q.lastPane !== undefined && op !== 'pane.close') fail()
   if (q.before !== undefined && (op !== 'thread.get' || cursor || !validCursor(q.before))) fail()
@@ -518,16 +550,13 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   }
   if (!supported(agent) || getTerminalAgentId(tid) !== agent) fail()
   const fileTarget = { terminalId: tid, spawnId: spawn, expectedCwd: leaf.cwd ?? w.cwd }
-  // Idle has no ordinary action. Its slash token already rotates on each
-  // idle interval and desktop input. Also pin the revision while working.
-  const scopeFor = (target: typeof issued) => JSON.stringify([
-    w.id, leaf.id, target.generation, target.action, target.slash, typing().inputRev[tid],
-  ])
-  const fileScope = scopeFor(issued)
+  // Files belong to this conversation. An upload takes longer than many
+  // tasks, and the message checks the field itself before it uses them.
+  const fileScope = JSON.stringify([w.id, leaf.id, issued.generation])
   if (op === 'file.search' || op === 'attachment.upload') {
     if (!item.panes[index]?.files) fail()
     if (op === 'attachment.upload') {
-      if (issued.action !== q.action || !['idle', 'working'].includes(status(tid))) refuse('uploadChanged')
+      if (issued.input && issued.input !== 'message') refuse('uploadChanged')
       return upload(q, fileScope)
     }
     if (typeof text !== 'string' || text.length > 128) fail()
@@ -541,5 +570,10 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   if (['slash.send', 'menu.key', 'command.list'].includes(op) && q.agent !== agent) fail()
   if (op === 'command.list') return { id, generation, ...commandList(agent, fileTarget, issued.generation, leaf.accountId) }
   if (op === 'menu.key') return pressMenuKey(q, { tid, spawn, generation: issued.generation, guard })
-  return deliverInput(q, { tid, spawn, fileTarget, fileScope, current: guard, consumeAnswer: since => answered.set(tid, since) })
+  if (finishing) return finishDraft(q, { tid, spawn, generation: issued.generation, guard })
+  return deliverInput(q, {
+    tid, spawn, fileTarget, fileScope, current: guard,
+    sawChat: () => q.action === undefined || !!targets.get(tid)?.chat?.includes(q.action),
+    consumeAnswer: since => answered.set(tid, { since, questions: getRemoteQuestions(tid) }),
+  })
 }

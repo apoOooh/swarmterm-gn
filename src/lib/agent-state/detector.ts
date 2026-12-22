@@ -1,6 +1,7 @@
 import { evaluateManifest } from '@/lib/agent-state/engine'
 import { inSpawnGrace, shouldSkipScreenScan, TICK_MS } from '@/lib/agent-state/detect-schedule'
 import {
+  BLOCKED_FIELD_MS,
   isHookLive,
   resolveHookState,
   type HookMark,
@@ -21,6 +22,8 @@ const sanitizeOsc = (raw: string): string =>
 export interface DetectorDeps {
   getView(): BufferView | null
   isPaneWatched(): boolean
+  /** Is the agent's own message field on screen, and no dialog? */
+  messageFieldVisible?(): boolean
   publish(state: AgentEngineState, opts: { paneWatched: boolean; nowMs: number }): void
   now(): number
   setTimer(fn: () => void, ms: number): unknown
@@ -53,9 +56,11 @@ export class AgentStateDetector {
   /** Latest Claude Code hook edge (`agent:hook`). Hooks are exact — Claude
    *  itself reported the turn ending or a permission prompt — whereas the
    *  scrape is a guess over a redraw, so a live mark overrules the scrape
-   *  (`resolveHookState`). Only its TTL retires it: Claude fires no Stop on
-   *  an Esc interrupt, so nothing else ever would. */
+   *  (`resolveHookState`). Its TTL retires it, because Claude fires no Stop
+   *  on an Esc interrupt. A `blocked` mark also ends with `fieldSince`. */
   private hook: HookMark | null = null
+  /** Since when the message field has contradicted a `blocked` mark. */
+  private fieldSince: number | null = null
   private timer: unknown = null
   private exited = false
   private disposed = false
@@ -98,6 +103,7 @@ export class AgentStateDetector {
   noteHook(signal: HookSignal | 'forget'): void {
     if (this.disposed || this.exited) return
     this.hook = signal === 'forget' ? null : { signal, atMs: this.deps.now() }
+    this.fieldSince = null
     // A hook change is a verdict input like output: bump the seq so the
     // unchanged-seq skip (idle or working) cannot swallow it — `forget` in
     // particular leaves no live mark behind to disable the skip.
@@ -206,6 +212,10 @@ export class AgentStateDetector {
       this.lastScannedSeq = seq
       this.lastScanAt = now
       if (!verdict.skip) {
+        if (this.hook?.signal === 'blocked' && verdict.state === 'idle' && this.deps.messageFieldVisible?.()) {
+          this.fieldSince ??= now
+          if (now - this.fieldSince >= BLOCKED_FIELD_MS) this.hook = null
+        } else this.fieldSince = null
         // Hook precedence runs BEFORE the idle hold: the hold exists to
         // confirm a scraped idle over three quiet rechecks, and a Stop hook
         // IS that confirmation — so it publishes idle on this very tick.

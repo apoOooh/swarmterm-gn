@@ -7,7 +7,7 @@ import { acceptsMessages } from './drafts'
 import type { useComposer } from './use-composer'
 import { allowsFiles } from './composer-files'
 import { AttachedFiles, useFilePicker } from './file-picker'
-import { InputContext } from './input-context'
+import { InputContext, WaitingList } from './input-context'
 import { MenuControls, type Commands, type MenuInput } from './cli'
 import { MediaButton } from './media'
 import { Thread, type useHistory } from './thread'
@@ -33,6 +33,8 @@ export function Chat({
   accounts, pane: p, saved, readLive, setMode, history, output, contentError, composer, busy, act,
   commands, press, pressing,
 }: ChatProps) {
+  // Keys only fit a menu the CLI opened itself. InputContext covers the rest.
+  const menu = p.menu?.held ? undefined : p.menu
   return (
     <>
       <nav className="session-controls" aria-label="Session controls">
@@ -78,16 +80,22 @@ export function Chat({
           <pre className="output">{output || 'Waiting for output…'}</pre>
         ) : null}
       </Thread>
-      {!saved && supported(p.agent) && (p.menu ? (
-        <MenuControls key={p.menu.id} menu={p.menu} live={readLive} open={() => setMode(true)}
-          busy={busy} pending={pressing} press={press} />
-      ) : acceptsMessages(p) ? (
+      {!saved && supported(p.agent) && (menu ? (
+        <>
+          {composer.waiting.length > 0 && (
+            <div className="input-context"><WaitingList waiting={composer.waiting} cancel={composer.cancel} /></div>
+          )}
+          <MenuControls key={menu.id} menu={menu} live={readLive} open={() => setMode(true)}
+            draft={!!composer.draft || !!composer.files?.length} busy={busy} pending={pressing} press={press} />
+        </>
+      ) : (
         <>
           <AttachedFiles composer={composer} enabled={allowsFiles(p) && !composer.draft.trimStart().startsWith('/')} />
-          <InputContext pane={p} busy={busy} act={act} waiting={composer.waiting} cancel={composer.cancel} />
+          <InputContext pane={p} live={readLive} busy={busy} act={act} waiting={composer.waiting} cancel={composer.cancel}
+            escape={trigger => press({ key: 'escape' }, trigger)} openLive={() => setMode(true)} />
           <Composer pane={p} composer={composer} busy={busy} act={act} commands={commands} />
         </>
-      ) : <footer><p>Check the live pane on your computer.</p></footer>)}
+      ))}
     </>
   )
 }
@@ -140,6 +148,7 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
   // Keep the same editor, selection and IME through every live input state.
   const { agent, status } = pane
   const working = status === 'working'
+  const ready = acceptsMessages(pane)
   const available = !!pane.slash && !!pane.generation && status === 'idle'
   const command = slash && available && parseSlash(agent, draft)
   const listing = expanded && slash && available
@@ -227,7 +236,7 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
           aria-label={'Message ' + agent}
           autoCapitalize={slash ? 'none' : undefined}
           autoCorrect={slash ? 'off' : undefined}
-          aria-describedby={slash && expanded ? 'command-help' : status === 'blocked' ? 'input-mode' : undefined}
+          aria-describedby={slash && expanded ? 'command-help' : status === 'blocked' || !ready ? 'input-mode' : undefined}
           placeholder={(working ? 'Steer ' : 'Message ') + agentName(agent)}
         />
       </div>
@@ -255,7 +264,7 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
       )}
       <button
         className="primary"
-        disabled={busy || picker.reading || (files?.length ? !enabled : !draft.trim() || (slash && !command))}
+        disabled={busy || !ready || picker.reading || (files?.length ? !enabled : !draft.trim() || (slash && !command))}
         aria-haspopup={command && command.confirm ? 'dialog' : undefined}
         onClick={e => send(e.currentTarget)}
       >

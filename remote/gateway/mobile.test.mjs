@@ -9,6 +9,7 @@ import { registerSlash } from './mobile-slash.mjs'
 import { registerCli } from './mobile-cli.mjs'
 import { registerComposer } from './mobile-composer.mjs'
 import { registerInput } from './mobile-input.mjs'
+import { registerDelivery } from './mobile-delivery.mjs'
 import { registerMedia } from './mobile-media.mjs'
 import { registerData } from './mobile-data.mjs'
 import { registerFormat } from './mobile-format.mjs'
@@ -36,6 +37,7 @@ registerSlash(mobile)
 registerCli(mobile)
 registerFiles(mobile)
 registerInput(mobile)
+registerDelivery(mobile)
 registerFormat(mobile)
 registerMedia(mobile)
 registerData(mobile)
@@ -1114,11 +1116,18 @@ mobile('unknown status suspends input without discarding the draft', async (f) =
   await composer.fill('Hold this')
   await updatePane(f, { status: 'unknown' })
   await page.locator('header [data-state="unknown"]').waitFor()
-  assert.equal(await composer.count(), 0)
-  await noSendControls(page)
-  assert.equal(await button(page, 'Confirm highlighted answer').count(), 0)
-  await updatePane(f, { status: 'idle' })
+  // Still readable and editable, with the reason why it cannot go out.
   assert.equal(await composer.inputValue(), 'Hold this')
+  assert.ok(await button(page, 'Send').isDisabled())
+  await page.getByText('No agent status yet. Check Live output.').waitFor()
+  await updatePane(f, { status: 'unknown', phase: 'starting' })
+  await page.getByText('The agent is starting. You can write, but not send yet.').waitFor()
+  await updatePane(f, { status: 'unknown', phase: 'exited' })
+  await page.getByText('The agent has exited. Messages cannot be sent.').waitFor()
+  assert.equal(await button(page, 'Confirm highlighted answer').count(), 0)
+  await updatePane(f, { status: 'idle', phase: undefined })
+  assert.equal(await composer.inputValue(), 'Hold this')
+  assert.ok(await button(page, 'Send').isEnabled())
   assert.ok(f.requests.every((q) => q.op === 'watch'))
 })
 

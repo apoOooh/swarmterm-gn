@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { canRelease, draftIdentity, drafts, initialDrafts } from '../../remote/web/drafts'
-import type { Workspace } from './protocol'
+import { leftOnPc, notSent, type Workspace } from './protocol'
 
 const inventory = (generation: string): Workspace[] => [{
   id: 'w', name: 'Workspace', saved: false,
@@ -76,6 +76,38 @@ describe('mobile drafts', () => {
   })
 })
 
+describe('mobile refused drafts', () => {
+  const id = Symbol()
+  const pending = drafts(written, { type: 'send', id })
+
+  it('keeps a definitely unsent message as an ordinary draft, also after its pane changed', () => {
+    const refused = { type: 'result', id, ok: false, unsent: true } as const
+    expect(drafts(pending, refused).active).toMatchObject({ text: 'Original', status: 'draft' })
+    const moved = drafts(pending, { type: 'inventory', rows: inventory('second') })
+    expect(drafts(moved, refused).previous).toMatchObject([{ text: 'Original', status: 'unsent' }])
+  })
+
+  it('drops the copy once the text left on the PC was sent, and keeps it when it was cleared', () => {
+    const left = drafts(pending, { type: 'result', id, ok: false, unsent: true, left: true })
+    expect(left.active).toMatchObject({ text: 'Original', status: 'draft', left: true })
+    expect(drafts(left, { type: 'leftover', origin, result: 'sent' })).toEqual(initialDrafts)
+    const cleared = drafts(left, { type: 'leftover', origin, result: 'kept' })
+    expect(cleared.active).toMatchObject({ text: 'Original', status: 'draft' })
+    expect(drafts(cleared, { type: 'leftover', origin, result: 'sent' }).active.text).toBe('Original')
+    expect(drafts(left, { type: 'leftover', origin, result: 'unknown' }).active).toMatchObject({ text: 'Original', status: 'unknown' })
+    // Another pane, or an edit since then, is another message.
+    expect(drafts(left, { type: 'leftover', origin: 'other', result: 'sent' })).toEqual(left)
+    const edited = drafts(left, { ...edit, text: 'Original and more' })
+    expect(drafts(edited, { type: 'leftover', origin, result: 'sent' })).toEqual(edited)
+  })
+
+  it('reads the PC’s fixed answers', () => {
+    expect(['Not sent. A menu', 'No text sent. The', 'Enter was not sent. Your', 'Nothing changed. The'].map(notSent)).toEqual([true, true, true, true])
+    expect(['Delivery uncertain.', 'Action unavailable.', undefined].map(notSent)).toEqual([false, false, false])
+    expect(['Enter was not accepted.', 'Not sent.'].map(leftOnPc)).toEqual([true, false])
+  })
+})
+
 describe('mobile waiting drafts', () => {
   const first = Symbol()
   const pending = drafts(written, { type: 'send', id: first })
@@ -102,6 +134,7 @@ describe('mobile waiting drafts', () => {
       { ...p, generation: 'new' }, { ...p, agent: 'claude-code' }, { ...p, id: 'other' },
       blocked, { ...blocked, input: 'answer' as const }, { ...blocked, input: 'wait' as const },
       { ...blocked, input: 'message' as const, action: 'choice' },
+      { ...p, menu: { id: 'm', view: 'v', held: 'dialog' as const } }, { ...p, draft: { id: 'left' } },
     ]) expect(canRelease(item, w, pane)).toBe(false)
     expect(canRelease(item, { ...w, saved: true }, p)).toBe(false)
     expect(canRelease(item, { ...w, id: 'other' }, p)).toBe(false)
@@ -116,6 +149,10 @@ describe('mobile waiting drafts', () => {
     expect(failed.waiting).toEqual([])
     expect(failed.previous).toEqual([{ text: 'Original', status: 'unsent' }])
     expect(drafts(failed, { type: 'inventory', rows: inventory('first') })).toEqual(failed)
+    // A refusal proves nothing was typed: the others may go on waiting.
+    const refused = drafts(manual, { type: 'result', id, ok: false, unsent: true })
+    expect(refused).toMatchObject({ active: { text: 'Different draft', status: 'draft' }, waiting: held.waiting })
+    expect(drafts(manual, { type: 'result', id, ok: false, unsent: true, left: true }).waiting).toEqual([])
   })
 
   it('recovers unsent copies across disconnect, navigation, removal and replacement, including a late hold', () => {

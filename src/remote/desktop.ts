@@ -6,7 +6,8 @@ import { channel, importSecret, MessageTooLarge, random, valid, type Channel } f
 import { clearPeerCatalogs, execute, type Cursor } from './api'
 import { hidden, later, sleep } from './clock'
 import { deliveryError } from './delivery-error'
-import { createLanes, RUN_LIMIT_MS, type Outcome, type Timing } from './lanes'
+import { isInput, logRefusal } from './input-log'
+import { createLanes, RUN_LIMIT_MS, type Outcome, type Refusal, type Timing } from './lanes'
 import { opName, remoteLog } from './log'
 import { reason } from './reason'
 import { type Request, type Response } from './protocol'
@@ -40,6 +41,9 @@ const refusals = {
   busy: 'The PC is busy. Wait a moment.',
   timeout: 'The PC took too long. Check the pane before retrying.',
 }
+/** An input that never started proves that nothing was sent. */
+const refusal = (op: string, refused: Refusal) =>
+  (refused !== 'busy' || !isInput(op) ? '' : op === 'menu.key' ? 'No key sent. ' : 'Not sent. ') + refusals[refused]
 let enrollmentUntil = 0
 let signInAttempt = 0
 let enrollmentTimer: ReturnType<typeof setTimeout> | undefined
@@ -544,9 +548,12 @@ function connect() {
       op: opName(q.op), waited_ms: waited, ran_ms: ran, result: 'refused' in outcome ? outcome.refused : 'done',
     })
     if ('value' in outcome) return outcome.value
-    if ('refused' in outcome) return { id: q.id, error: refusals[outcome.refused] }
-    return { id: q.id, error: reason(outcome.error) ?? (['prompt.send', 'slash.send', 'menu.key'].includes(q.op)
-      ? deliveryError(outcome.error)
+    const refused = 'refused' in outcome ? outcome.refused : undefined
+    const error = 'error' in outcome ? outcome.error : undefined
+    logRefusal(q, error, refused)
+    if (refused) return { id: q.id, error: refusal(q.op, refused) }
+    return { id: q.id, error: reason(error) ?? (isInput(q.op)
+      ? deliveryError(error)
       : 'Action unavailable. Refresh and check the pane on your PC.') }
   }
   ws.onmessage = (e) => {
