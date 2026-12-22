@@ -1,6 +1,7 @@
 import { Component, createRef, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import type { Response, ThreadRead } from '../../src/remote/protocol'
 import { history, initialHistory } from './history'
+import { Outgoing, type Receipts } from './receipts'
 import { Messages } from './messages'
 import { anonymousResult, timeline, toggleRun } from './activity'
 import type { ToggleTools } from './activity-rows'
@@ -45,6 +46,7 @@ export function useHistory(request: (read: ThreadRead) => Promise<Response>) {
 }
 
 type Props = {
+  receipts?: Receipts
   agent: string
   history: ReturnType<typeof useHistory>
   children?: ReactNode
@@ -125,7 +127,7 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
   }
   getSnapshotBeforeUpdate(previous: Props) {
     const { sections, tools } = this.props.history
-    if (previous.history.sections === sections && previous.history.tools.open === tools.open) return null
+    if (previous.receipts === this.props.receipts && previous.history.sections === sections && previous.history.tools.open === tools.open) return null
     const el = this.scroll.current!
     const group = document.activeElement?.closest('.tool-entry[data-tool], details[data-message]')
     return {
@@ -165,7 +167,7 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
     // title is in view, otherwise treat it as live content and follow it.
     if (before !== open && [...open].some(([key, entry]) =>
       entry.content !== before.get(key)?.content && this.inView(key))) return this.settle()
-    if (before !== open || state.away !== this.state.away ||
+    if (before !== open || state.away !== this.state.away || previous.receipts !== this.props.receipts ||
       previous.history.sections !== this.props.history.sections || previous.children !== this.props.children) {
       this.follow()
       this.remember()
@@ -298,6 +300,7 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
   render() {
     const { history: { sections, pending, absent, delayed, error }, agent, children } = this.props
     const first = sections[0]
+    const outgoing = this.props.receipts?.some(receipt => !receipt.matched)
     return (
       <>
         <div
@@ -329,13 +332,14 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
                 </button>
               )}
               {sections.some((s) => s.truncated) && <p>Some messages are unavailable.</p>}
-              {first?.found && !first.messages.length && !first.older && <p>No messages yet.</p>}
-              {!first && (absent ? <p>No messages yet.</p> : delayed ? <p role="alert">History unavailable. Check the conversation on your PC.</p>
+              {!outgoing && first?.found && !first.messages.length && !first.older && <p>No messages yet.</p>}
+              {!first && (!outgoing || delayed) && (absent ? <p>No messages yet.</p> : delayed ? <p role="alert">History unavailable. Check the conversation on your PC.</p>
                 : <p>Reading conversation…</p>)}
               <ToolDetails.Provider value={this.currentTools()}>
                 <Messages sections={this.props.history.rows} agent={agent} pending={sections.length > 1 && !!pending}
-                  earlier={this.earlier} toggle={this.toggleTools} />
+                  earlier={this.earlier} toggle={this.toggleTools} receipts={this.props.receipts} />
               </ToolDetails.Provider>
+              {this.props.receipts && <Outgoing receipts={this.props.receipts} />}
             </>
           )}
         </div>

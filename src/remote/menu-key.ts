@@ -1,13 +1,14 @@
 import { getRemoteInput, getRemoteScreen, getTerminalDraftInfo, getTerminalStatus } from '@/lib/terminal-registry'
 import { writeTerminalChecked } from '@/tauri/terminal'
-import { openMenu, screenText } from './cli'
+import { openMenu, liveOutput } from './cli'
 import { hidden, sleep } from './clock'
-import { checkAlive, requireDrawn, sending, within, type PaneTarget } from './delivery'
+import { checkAlive, claim, requireDrawn, within, type PaneTarget } from './delivery'
 import { stopDelivery } from './delivery-error'
 import { MAX_MENU_TEXT, MENU_KEYS, NAVIGATION, type CliMenu, type MenuKey, type Request, type Response } from './protocol'
 
 // The only place that turns a name from the phone into terminal input.
 const bytes: Record<MenuKey, string> = {
+  pageUp: '\x1b[5~', pageDown: '\x1b[6~',
   up: '\x1b[A', down: '\x1b[B', right: '\x1b[C', left: '\x1b[D',
   enter: '\r', escape: '\x1b', tab: '\t', space: ' ', backspace: '\x7f',
 }
@@ -21,9 +22,8 @@ function input({ key, text }: Request) {
   return text
 }
 
-/** Write one key to a menu the CLI opened itself. Anything else that took the
- * place of the message field, including an agent's request, only takes a
- * confirmed Esc: every other key could approve something. */
+/** Dialogs and requests allow only selection movement and explicit confirmation.
+ * Unknown screens still take only a confirmed Esc. */
 export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }: PaneTarget): Promise<Response> {
   const data = input(q)
   const moves = q.key !== undefined && NAVIGATION.includes(q.key)
@@ -34,9 +34,19 @@ export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }
     if (info.composing) stopDelivery('composing')
     const menu = openMenu(tid, generation)
     if (!menu || !q.menu || q.menu !== menu.id) stopDelivery('menu')
+    if (q.key === 'pageUp' || q.key === 'pageDown') {
+      if (!menu.pages) stopDelivery('request')
+      if (q.view !== menu.view) stopDelivery('view')
+      return menu
+    }
+    if (menu.review) stopDelivery('request')
     // No exact view for Esc: a screen that keeps changing must stay closable.
     if (menu.held) {
-      if (q.key !== 'escape') stopDelivery('request')
+      if (q.key !== 'escape') {
+        if (menu.held === 'other' || !['up', 'down', 'enter'].includes(q.key ?? '')) stopDelivery('request')
+        if (q.view !== menu.view) stopDelivery('view')
+        if (q.key !== 'enter') return menu
+      }
       if (q.confirmed !== true) stopDelivery('consent')
       return menu
     }
@@ -45,8 +55,7 @@ export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }
     if (!moves && (q.view !== menu.view || (menu.confirm && q.confirmed !== true))) stopDelivery('view')
     return menu
   }
-  if (sending.has(tid)) stopDelivery('busy')
-  sending.add(tid)
+  const release = claim(tid)
   try {
     check()
     await checkAlive(tid)
@@ -73,8 +82,8 @@ export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }
       menu = openMenu(tid, generation)
       if (menu ? menu.view !== before : getRemoteInput(tid)?.composer) break
     } while (drawing())
-    return { id: q.id, generation, output: screenText(tid), menu }
+    return { id: q.id, generation, ...liveOutput(tid), menu }
   } finally {
-    sending.delete(tid)
+    release()
   }
 }

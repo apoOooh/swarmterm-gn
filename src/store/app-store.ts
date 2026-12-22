@@ -201,9 +201,11 @@ export interface AppActions {
   /** `agentId` is the resolved split agent (lib/agent-pref resolveSplitAgent);
    *  absent or 'terminal' ⇒ a plain shell. A targeted split preserves desktop
    *  focus. Profile omitted = inherit, {} = explicitly use Default.
-   *  A pinned pool member must start on the inspected account. */
+   *  A pinned pool member must start on the inspected account.
+   *  `at` is the pane to divide when it is not `leafId`, which then only
+   *  decides the inherited account. */
   splitPane: (
-    leafId: string, direction: Direction, agentId?: string, workspaceId?: string, profile?: PaneAccount
+    leafId: string, direction: Direction, agentId?: string, workspaceId?: string, profile?: PaneAccount, at?: string
   ) => CreatedPane | undefined
   /** Account/agent handoff (SWA-22): split `leafId` into a new pane running
    *  `agentId` with `accountId` in `cwd`. The source pane is left untouched.
@@ -259,6 +261,7 @@ export interface AppActions {
   /** Pin the mode a pane spawned under without respawning it (no-op when set). */
   seedPaneLaunchMode: (leafId: string, modeId: string) => void
   pickPaneSession: (leafId: string) => void
+  resumePaneSession: (workspaceId: string, leafId: string, sessionId: string) => void
   setPaneShell: (leafId: string, shellId: ShellId) => void
   /** Name a pane of the active workspace (BUZ-5); blank clears it. Never respawns. */
   renamePane: (leafId: string, name: string) => void
@@ -514,12 +517,12 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
 
   setDropTarget: (terminalId) => set({ dropTargetTerminalId: terminalId }),
 
-  splitPane: (leafId, direction, agentId, workspaceId, profile) => {
+  splitPane: (leafId, direction, agentId, workspaceId, profile, at = leafId) => {
     let created: CreatedPane | undefined
     set((s) =>
       mapActive(workspaceId ? { ...s, activeWorkspaceId: workspaceId } : s, (w) => {
         const source = findLeaf(w.layout, leafId)
-        if (!source || isDrawered(w, leafId)) return w
+        if (!source || isDrawered(w, leafId) || !findLeaf(w.layout, at) || isDrawered(w, at)) return w
         // Plain shells keep agentId absent (the layout-tree convention). The
         // split pane spawns at the workspace cwd, never in a fresh worktree:
         // a branch per click would litter <repo>.worktrees; agents that need
@@ -533,7 +536,7 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
         created = { workspaceId: w.id, paneId: newLeaf.id }
         return {
           ...w,
-          layout: splitLeaf(w.layout, leafId, direction, newLeaf, uid()),
+          layout: splitLeaf(w.layout, at, direction, newLeaf, uid()),
           focusedLeafId: workspaceId ? w.focusedLeafId : newLeaf.id,
           // Even a background split needs to mount so its PTY can start.
           zoomedLeafId: undefined
@@ -875,6 +878,20 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
         return { ...w, layout: updateLeaf(w.layout, leafId, { launchMode: modeId }) }
       })
     })),
+
+  // Remote may target a background workspace. Like the desktop picker,
+  // keep the pane's launch mode and never replay a startup command or brief.
+  resumePaneSession: (workspaceId, leafId, sessionId) => set(s => ({
+    workspaces: s.workspaces.map(w => {
+      if (w.id !== workspaceId) return w
+      const leaf = findLeaf(w.layout, leafId)
+      if (!leaf?.agentId || !isValidSessionId(leaf.agentId, sessionId)) return w
+      return { ...w, layout: updateLeaf(w.layout, leafId, {
+        sessionId, resumeSessionId: sessionId, continueSession: undefined,
+        initialPrompt: undefined, startupCommand: undefined,
+      }) }
+    }),
+  })),
 
   // Respawn into the CLI's own session picker (current launch mode kept), so
   // an older chat can be taken over in this pane.

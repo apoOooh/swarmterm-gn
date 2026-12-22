@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { CircleAlert, Play } from 'lucide-react'
 import { useDialog } from './dialog'
 import './confirmation.css'
@@ -9,6 +9,8 @@ type Details = {
   detail: string
   action: string
   opensSession?: boolean
+  /** What the decision is about, below the text. */
+  content?: ReactNode
 }
 
 type Confirmation<T> = Details & {
@@ -46,7 +48,7 @@ export function useConfirmation<T>() {
   return { ask, update, cancel, dialog: shown && <ConfirmationDialog {...shown} finish={finish} /> }
 }
 
-function ConfirmationDialog({ trigger, title, target, detail, action, opensSession, finish }: Details & {
+function ConfirmationDialog({ trigger, title, target, detail, action, opensSession, content, finish }: Details & {
   trigger: HTMLButtonElement
   finish: (approved: boolean) => void
 }) {
@@ -72,6 +74,7 @@ function ConfirmationDialog({ trigger, title, target, detail, action, opensSessi
         </h2>
         <bdi id="confirm-target">{target}</bdi>
         <p id="confirm-detail">{detail}</p>
+        {content}
       </div>
       <div className="confirm-actions">
         <button onClick={() => finish(false)}>Cancel</button>

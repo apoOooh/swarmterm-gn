@@ -419,3 +419,18 @@ footer p {
   color: var(--muted);
   font-size: 14px;
 }
+.thread .receipt {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  font-weight: 500;
+}
+
+.dialog-pages {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  padding: 4px;
+}

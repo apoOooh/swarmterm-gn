@@ -22,9 +22,12 @@ Remote control is optional and requires a Rudelbruder account.
   subagent names and live screen text, including sensitive agent output.
   Tool activity includes a short command, file name or error per call.
   Opening an entry sends that call's recorded input and result.
-  The tab keeps loaded history, drafts and waiting messages in memory.
+  On request the PC also sends earlier lines retained in the terminal.
+  The tab keeps loaded history, terminal pages, drafts, waiting messages
+  and up to 100 recent outgoing messages with delivery checks in memory.
   The paired browser can see usage percentages, reset times, sample ages
-  and pending account switches. A confirmed switch can copy a conversation
+  and pending account switches. It also sees account pools: their names, the
+  order of account names, settings and whether each account is available. A confirmed switch can copy a conversation
   between local agent profiles.
   Account display names and gallery filenames can identify people or projects.
   The phone receives these labels, media types, display times and available

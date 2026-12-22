@@ -1,3 +1,4 @@
+import { clippedDialog, liveBoundary, readBufferHistory } from './terminal-scrollback'
 import { Terminal, type ILink, type ILinkHandler, type ITheme } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
@@ -23,6 +24,7 @@ import { clampZoomOffset, paneFontSize, wheelZoomSteps } from '@/lib/terminal-zo
 import { decideClipboardAction, isMacPlatform } from '@/lib/terminal-clipboard'
 import { isWindowsPlatform } from '@/lib/platform'
 import { windowsPtyOption } from '@/lib/windows-pty'
+import { terminalSize } from '@/lib/terminal-size'
 import { createResizeDebouncer, type ResizeDebouncer } from '@/lib/resize-debounce'
 import { getWindowsBuildNumber } from '@/tauri/shell'
 import { matchConfiguredShortcut } from '@/store/shortcut-store'
@@ -79,7 +81,7 @@ import { choiceFreeTextActive, choiceFreeTextFilled, type ChoiceQuestion } from 
 import { beforeDialog, heldScreen, remoteInput, remoteMenu, screenModel, type RemoteInput, type RemoteScreen } from '@/lib/remote-input'
 import { nextChoice, nextRequest } from '@/lib/choice-hook'
 import { manifestForAgent } from '@/lib/agent-state/manifests'
-import { acceptsAgentHooks } from '@/lib/agent-state/hook-signal'
+import { acceptsAgentHooks, BLOCKED_FIELD_MS } from '@/lib/agent-state/hook-signal'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import type { BufferView } from '@/lib/agent-state/snapshot'
 import type { AgentHookSignal } from '@/tauri/agent-state'
@@ -427,13 +429,31 @@ function disposeWebgl(entry: Entry): void {
   }
 }
 
-/** Fit the terminal to its host, skipping when the host has no laid-out size. */
+/**
+ * Fit the terminal to its host. The only place that sizes a terminal, apart
+ * from a replay, which ends here too. An agent pane never gets smaller than
+ * `terminalSize` allows: the host clips the rest, on the right and at the top,
+ * because an agent's message field is at the bottom left. Without a laid-out
+ * host (hidden workspace) the terminal keeps its size, but a size below the
+ * minimum, taken over from a surviving pty, is raised there as well.
+ * True when the host was measured or the size changed.
+ */
 function safeFit(entry: Entry): boolean {
-  const { host, fit } = entry
-  if (host.clientWidth === 0 || host.clientHeight === 0) return false
+  const { host, mount, fit, term } = entry
+  const measured = host.clientWidth !== 0 && host.clientHeight !== 0
   try {
-    fit.fit()
-    return true
+    const { cols, rows } = term
+    const room = measured ? fit.proposeDimensions() : undefined
+    const size = terminalSize(room, { cols, rows }, entry.config.agentId)
+    if (measured) {
+      const cut = room !== undefined && size.rows > room.rows
+      mount.style.display = cut ? 'flex' : ''
+      mount.style.flexDirection = cut ? 'column' : ''
+      mount.style.justifyContent = cut ? 'flex-end' : ''
+    }
+    if (size.cols === room?.cols && size.rows === room.rows) fit.fit()
+    else if (size.cols !== cols || size.rows !== rows) term.resize(size.cols, size.rows)
+    return measured || term.cols !== cols || term.rows !== rows
   } catch {
     return false
   }
@@ -470,7 +490,7 @@ function refitEntry(entry: Entry): void {
  * afterwards, the ResizeObserver stays silent and the pane wraps at 2 columns
  * forever. Re-measuring on "the user came back" makes any such bogus fit
  * transient instead of permanent. Cheap: fit() is a no-op when dims match, and
- * hidden hosts are skipped by the zero-size guard in safeFit.
+ * hidden hosts are not measured (safeFit).
  */
 export function refitAttachedTerminals(): void {
   for (const entry of entries.values()) {
@@ -585,6 +605,10 @@ function getOrCreate(id: string): Entry {
   // filling the container despite the padding.
   host.style.boxSizing = 'border-box'
   host.style.padding = '6px 8px'
+  // Cuts off a terminal kept at its minimum size (safeFit). `clip`, not
+  // `hidden`: the browser scrolls a hidden overflow to the caret while typing,
+  // which would shift the visible part and never move it back.
+  host.style.overflow = 'clip'
   // xterm opens into this padding-free child, never into the host itself. The
   // FitAddon sizes rows from getComputedStyle(parent).height, and for a
   // border-box element WebView2 reports that INCLUDING padding — so with the
@@ -1889,6 +1913,14 @@ export function readScreenText(id: string, followLive = false): string {
   return out.join('\n').replace(/\s+$/, '')
 }
 
+export function outputBoundary(id: string) {
+  return liveBoundary(entries.get(id)?.term)
+}
+
+export function readScrollback(id: string, offset: number) {
+  return readBufferHistory(entries.get(id)?.term, offset)
+}
+
 export function readTerminalText(id: string, lines = 40): string {
   const buffer = entries.get(id)?.term.buffer.active
   if (!buffer) return ''
@@ -2210,9 +2242,13 @@ export function getRemoteScreen(id: string) {
   const screen = remoteScreen(entry)
   const { rows } = screen
   const held = heldScreen(agent, screen, entry.requested)
+  const fresh = entry.requestedAt !== undefined && Date.now() - entry.requestedAt < BLOCKED_FIELD_MS
   return {
     menu: entry.requested || !held || remoteInput(agent, screen).list ? undefined : remoteMenu(agent, screen),
     held,
+    /** When the agent reported an approval that is still open. */
+    requestedAt: entry.requested || fresh ? entry.requestedAt ?? 0 : undefined,
+    pages: clippedDialog(agent, rows),
     model: screenModel(agent, rows),
   }
 }

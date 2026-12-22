@@ -1,4 +1,4 @@
-import { getRemoteInput, getRemoteScreen, readScreenText } from '@/lib/terminal-registry'
+import { getRemoteInput, getRemoteScreen, outputBoundary, readScreenText } from '@/lib/terminal-registry'
 import type { HeldScreen } from '@/lib/remote-input'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
@@ -151,7 +151,12 @@ function currentMenu(tid: string, generation: string, live: ReturnType<typeof ge
   const key = base + (held ?? '')
   if (open?.key !== key) menus.set(tid, open = { key, own: !!own, id: random(), view, token: random() })
   else if (open.view !== view) Object.assign(open, { view, token: random() })
-  return { id: open.id, view: open.token, ...(held || own?.confirm ? { confirm: true as const } : {}), ...(held ? { held } : {}) }
+  return {
+    id: open.id, view: open.token,
+    ...(live?.held?.review ? { pages: true, review: true } : live?.pages ? { pages: true } : {}),
+    ...(held || own?.confirm ? { confirm: true } : {}),
+    ...(held ? { held } : {}),
+  }
 }
 
 export function cliState(source: Source): { menu?: CliMenu; model?: CliModel } {
@@ -165,8 +170,11 @@ export function openMenu(tid: string, generation: string) {
   return currentMenu(tid, generation, getRemoteScreen(tid))
 }
 
-export function screenText(tid: string) {
-  return readScreenText(tid, true).slice(-60000)
+export function liveOutput(tid: string) {
+  const text = readScreenText(tid, true)
+  // A truncated viewport no longer begins at the buffer marker.
+  const olderOutput = text.length <= 60000 ? outputBoundary(tid) : undefined
+  return { output: text.slice(-60000), ...(olderOutput ? { olderOutput } : {}) }
 }
 
 type Listing = { catalog?: CliCatalog | null; checked: number; pending?: boolean }

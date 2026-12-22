@@ -15,18 +15,17 @@
 }
 .session-toggle {
   flex: none;
-  align-self: center;
-  margin-top: env(safe-area-inset-top);
-  width: 72px;
+  margin-inline: auto;
+  width: 60px;
   padding: 0;
   background: transparent;
   color: var(--accent);
   outline-offset: -3px;
 }
-.session-toggle + .connection-header {
+.session-bar + .connection-header {
   padding-top: 0;
 }
-.session-toggle[aria-expanded='false'] ~ :is(.connection-header, .session-controls) {
+.session-bar:has(.session-toggle[aria-expanded='false']) ~ :is(.connection-header, .session-controls) {
   display: none;
 }
 .connection-back,

@@ -1,4 +1,4 @@
-import { test, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest'
 import { useMediaStore } from '@/store/media-store'
 import { readRemoteImage, readRemoteMediaChunk } from '@/tauri/files'
 import { MEDIA_CHUNK_BYTES, MEDIA_SMALL_CHUNK_BYTES } from './protocol'
@@ -8,11 +8,13 @@ import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { useAgentAvailabilityStore } from '@/store/agent-availability-store'
 import { useAccountPoolStore } from '@/store/account-pool-store'
 import type { AccountPool } from '@/tauri/accounts'
+import { usePolicyStore } from '@/store/policy-store'
+import { usePoolRotationStore } from '@/store/pool-rotation-store'
 import { useSavedWorkspacesStore } from '@/store/saved-workspaces-store'
 import { useTerminalTitleStore } from '@/store/terminal-title-store'
 import { useSubagentStore } from '@/store/subagent-store'
 import { SUBAGENT_STALE_MS } from '@/lib/subagent-count'
-import { paneLayoutFor, splitLeaf } from '@/lib/layout-tree'
+import { paneLayoutFor, splitLeaf, type LeafNode } from '@/lib/layout-tree'
 import { BLOCKED_FIELD_MS } from '@/lib/agent-state/hook-signal'
 import { beforeDialog, heldScreen, remoteInput, remoteMenu, type HeldScreen, type RemoteInput, type RemoteMenu, type RemoteScreen } from '@/lib/remote-input'
 import { MAX_PANES, MAX_PROMPT_LENGTH, MAX_WORKSPACE_NAME_LENGTH, MAX_WORKSPACES } from './protocol'
@@ -27,6 +29,8 @@ const mock = vi.hoisted(() => ({
   questions: 0,
   /** When a hook reported an approval. */
   requestedAt: undefined as number | undefined,
+  /** It is still open. */
+  requested: false,
   /** The CLI ignores Enter. */
   stuck: false,
   model: undefined as { name: string; effort?: string } | undefined,
@@ -34,6 +38,7 @@ const mock = vi.hoisted(() => ({
   transcript: vi.fn(),
   bound: 'private-id',
   switch: vi.fn(),
+  confirmSwitch: vi.fn(),
   cancel: vi.fn(),
   pool: vi.fn(),
   generation: 'run1',
@@ -60,6 +65,7 @@ const mock = vi.hoisted(() => ({
   listRecent: vi.fn(),
   readRecent: vi.fn(),
   create: vi.fn(),
+  resumePane: vi.fn(),
   inspect: vi.fn(),
   workspaces: undefined as Workspace[] | undefined,
   rename: vi.fn(),
@@ -90,6 +96,9 @@ function liveInput(pasted?: string): RemoteInput {
     return data === '\x15' || (data === '\r' && !mock.stuck) ? '' : text
   }, mock.draft ? 'typed on the PC' : ''))
 }
+function requestedAt() {
+  return mock.requested || Date.now() - (mock.requestedAt ?? -Infinity) < BLOCKED_FIELD_MS ? mock.requestedAt : undefined
+}
 function profilePane(accountId: string) {
   return { type: 'leaf', agentId: 'codex', accountId, id: accountId, terminalId: accountId }
 }
@@ -103,6 +112,7 @@ vi.mock('@/store/app-store', async (importOriginal) => ({
     getState: () => ({
       setPanePool: mock.pool,
       createWorkspace: mock.create,
+      resumePaneSession: mock.resumePane,
       renameWorkspace: mock.rename,
       splitPane: mock.split,
       closeWorkspace: mock.closeWorkspace,
@@ -182,10 +192,14 @@ vi.mock('@/lib/terminal-registry', () => ({
   getRemoteInput: (_: string, pasted?: string) => beforeDialog(liveInput(pasted), mock.requestedAt, Date.now()),
   getRemoteQuestions: () => mock.questions,
   readScreenText: mock.screen,
+  outputBoundary: () => 99,
+  readScrollback: (_: string, offset: number) => offset !== 99 ? undefined : { scrollback: 'older', olderOutput: 7 },
   getRemoteScreen: () => mock.view && !mock.menu && !mock.held ? {
     menu: heldScreen(mock.agent, mock.view) && remoteMenu(mock.agent, mock.view),
-    model: mock.model, held: heldScreen(mock.agent, mock.view),
+    model: mock.model, held: heldScreen(mock.agent, mock.view, mock.requested), requestedAt: requestedAt(),
   } : ({
+    requestedAt: requestedAt(),
+    pages: mock.held?.view === 'clipped',
     menu: mock.menu, model: mock.model, held: mock.held ?? (mock.menu && { kind: 'dialog', view: mock.menu.view }),
   }),
   getTerminalDraftInfo: () => ({ bracketed: mock.bracketed, composing: mock.composing }),
@@ -196,7 +210,7 @@ vi.mock('@/tauri/terminal', () => ({
   writeTerminalChecked: mock.write,
 }))
 vi.mock('@/components/TerminalPane/account-switch-runtime', () => ({
-  requestAccountSwitch: mock.switch, cancelAccountSwitch: mock.cancel,
+  requestAccountSwitch: mock.switch, cancelAccountSwitch: mock.cancel, confirmRemoteSwitch: mock.confirmSwitch,
 }))
 import { usePendingSwitchStore } from '@/store/pending-switch-store'
 import { useAccountUsageStore } from '@/store/account-usage-store'
@@ -217,7 +231,13 @@ async function currentPane() {
 async function generation() {
   return (await currentPane()).generation!
 }
+const stored = new Map<string, string>()
 beforeEach(async () => {
+  stored.clear()
+  // Per test: some restore every global afterwards.
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => stored.set(key, value),
+  })
   useAccountPoolStore.setState({ pools: [], blocks: {}, error: null, refresh: vi.fn(async () => {}) })
   useAgentAccountsStore.setState({
     accounts: [{ id: 'private-id', name: 'Work', agentId: 'codex', configDir: 'private-dir' }],
@@ -231,6 +251,7 @@ beforeEach(async () => {
   mock.held = undefined
   mock.questions = 0
   mock.requestedAt = undefined
+  mock.requested = false
   mock.stuck = false
   mock.model = undefined
   mock.drawn.mockReset().mockResolvedValue(undefined)
@@ -238,6 +259,7 @@ beforeEach(async () => {
   mock.transcript.mockReset().mockResolvedValue(null)
   mock.workspaces = undefined
   mock.switch.mockReset()
+  mock.confirmSwitch.mockReset().mockReturnValue(true)
   mock.cancel.mockReset()
   mock.pool.mockReset().mockReturnValue({ joined: true })
   mock.titles.mockReset().mockResolvedValue([])
@@ -590,7 +612,7 @@ test.each(['pane.create', 'session.create'] as const)('%s forwards explicit Defa
   for (const account of [defaultHandle, named]) {
     expect(await execute({ ...q, account }, connected)).toEqual({ id: q.id, created })
     expect(mock.split).toHaveBeenLastCalledWith('pane', 'horizontal', 'codex', 'one',
-      account === defaultHandle ? {} : { accountId: 'private-id' })
+      account === defaultHandle ? {} : { accountId: 'private-id' }, 'pane')
   }
 })
 
@@ -606,7 +628,7 @@ test('Workspace setting inspects and pins the same-agent source, a fixed overrid
   mock.split.mockReturnValue(created)
   expect(await execute(q, connected)).toEqual({ id: q.id, created })
   expect(mock.inspect).toHaveBeenLastCalledWith(w.cwd, [{ cwd: w.cwd, agentId: 'codex', accountId: 'private-id' }])
-  expect(mock.split).toHaveBeenLastCalledWith('pane', 'horizontal', 'codex', w.id, { accountId: 'private-id' })
+  expect(mock.split).toHaveBeenLastCalledWith('pane', 'horizontal', 'codex', w.id, { accountId: 'private-id' }, 'pane')
   useAgentAccountsStore.setState({ accounts: [
     ...useAgentAccountsStore.getState().accounts,
     { id: 'fixed', name: 'Another', agentId: 'codex', configDir: 'other-dir' },
@@ -614,10 +636,10 @@ test('Workspace setting inspects and pins the same-agent source, a fixed overrid
   mock.workspaces = [{ ...w, accountSelections: { codex: { mode: 'fixed', accountId: 'fixed' } } }]
   await execute(q, connected)
   expect(mock.inspect).toHaveBeenLastCalledWith(w.cwd, [{ cwd: w.cwd, agentId: 'codex', accountId: 'fixed' }])
-  expect(mock.split).toHaveBeenLastCalledWith('pane', 'horizontal', 'codex', w.id, { accountId: 'fixed' })
+  expect(mock.split).toHaveBeenLastCalledWith('pane', 'horizontal', 'codex', w.id, { accountId: 'fixed' }, 'pane')
   await execute({ ...q, op: 'pane.create', agent: 'claude-code' }, connected)
   expect(mock.inspect).toHaveBeenLastCalledWith(w.cwd, [{ cwd: w.cwd, agentId: 'claude-code', accountId: undefined }])
-  expect(mock.split).toHaveBeenLastCalledWith('pane', 'horizontal', 'claude-code', w.id, {})
+  expect(mock.split).toHaveBeenLastCalledWith('pane', 'horizontal', 'claude-code', w.id, {}, 'pane')
 })
 
 test('Workspace setting rejects deleted source and fixed profiles, even if another account is usable', async () => {
@@ -679,7 +701,7 @@ test.each(['workspace', 'source'])('Workspace setting pins the %s pool, includin
   mock.split.mockReturnValue(created)
   expect(await execute(q, connected)).toEqual({ id: q.id, created })
   expect(mock.inspect).toHaveBeenCalledWith(w.cwd, [{ cwd: w.cwd, agentId: 'claude-code', accountId: 'member' }])
-  expect(mock.split).toHaveBeenCalledWith('pane', 'horizontal', 'claude-code', w.id, { accountId: 'member', poolId: pool.id })
+  expect(mock.split).toHaveBeenCalledWith('pane', 'horizontal', 'claude-code', w.id, { accountId: 'member', poolId: pool.id }, 'pane')
   useAccountPoolStore.setState({ refresh: async () => {
     useAccountPoolStore.setState({ pools: [{ ...pool, members: [null] }] })
   } })
@@ -833,6 +855,27 @@ test.each(['pane.close', 'workspace.close'] as const)('%s reports desktop confir
   expect(close).toHaveBeenCalledTimes(2)
 })
 
+test('a new session divides the roomiest visible pane and keeps the account of the requested one', async () => {
+  mock.account = 'private-id'
+  const w = snapshot()
+  const pane = (id: string): LeafNode => ({ type: 'leaf', id, terminalId: id })
+  // Side by side: half, quarter, eighth, eighth. The phone names the last.
+  const layout = splitLeaf(splitLeaf(splitLeaf(pane('a'), 'a', 'horizontal', pane('b'), '1'),
+    'b', 'horizontal', pane('c'), '2'), 'c', 'horizontal', w.layout as LeafNode, '3')
+  const q = { ...workspaceSplit(), generation: await generation() }
+  const created = { workspaceId: 'one', paneId: 'new' }
+  mock.split.mockReturnValue(created)
+  for (const [state, direction, at] of [
+    [{}, 'vertical', 'a'],
+    [{ drawerLeafIds: ['a'] }, 'vertical', 'b'],
+    [{ floating: [{ leafId: 'a', x: 0, y: 0, w: 1, h: 1 }] }, 'vertical', 'b'],
+  ] as const) {
+    mock.workspaces = [{ ...w, layout, ...state } as unknown as Workspace]
+    expect(await execute(q, connected)).toEqual({ id: q.id, created })
+    expect(mock.split).toHaveBeenLastCalledWith('pane', direction, 'codex', w.id, { accountId: 'private-id' }, at)
+  }
+})
+
 test.each(['pane.create', 'session.create'] as const)('%s targets one pane and checks that the split took effect', async (op) => {
   const w = snapshot()
   const q = { ...request, op, agent: 'claude-code', text: undefined }
@@ -848,7 +891,7 @@ test.each(['pane.create', 'session.create'] as const)('%s targets one pane and c
     return created
   })
   await expect(execute(q, connected)).resolves.toEqual({ id: request.id, created })
-  expect(mock.split).toHaveBeenLastCalledWith('pane', 'horizontal', 'claude-code', 'one', undefined)
+  expect(mock.split).toHaveBeenLastCalledWith('pane', 'horizontal', 'claude-code', 'one', undefined, 'pane')
   const query = { ...q, paneId: 'new' }
   const full = await execute({ ...query, op: 'workspace.get' }, connected)
   expect(full.workspaces?.[0].panes.map((p) => p.id)).toEqual(['pane', 'new'])
@@ -893,6 +936,15 @@ test('live output is bounded and stale generations cannot read or close the next
   await expect(execute({ ...request, op: 'pane.close', lastPane: true }, connected)).rejects.toThrow()
   expect(mock.screen).toHaveBeenCalledTimes(1)
   expect(mock.closePane).not.toHaveBeenCalled()
+})
+
+test('scrollback requires a valid page and current terminal generation', async () => {
+  const read = { ...request, op: 'pane.read' as const, offset: 99 }
+  expect(await execute(read, connected)).toMatchObject({ scrollback: 'older', olderOutput: 7 })
+  for (const offset of [-1, 0, 0.5, 15]) await expect(execute({ ...read, offset }, connected)).rejects.toThrow()
+  mock.generation = 'next'
+  await expect(execute(read, connected)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
 })
 
 const older = 'a'.repeat(64)
@@ -1482,7 +1534,7 @@ test('an unknown status accepts a message only into the visible empty field', as
   mock.state = 'unknown'
   expect(await currentPane()).toMatchObject({ phase: 'starting' })
   expect((await currentPane()).input).toBeUndefined()
-  await expect(execute(request, connected)).rejects.toThrow('A menu or another screen covers')
+  await expect(execute(request, connected)).rejects.toThrow('The PC cannot read the message field')
   expect(mock.write).not.toHaveBeenCalled()
   show(['› Explain this codebase', '', '  my status'])
   expect((await currentPane()).input).toBe('message')
@@ -1981,6 +2033,60 @@ async function listOne() {
   const data = await execute(list, () => true)
   return { ...list, op: 'thread.get' as const, recentId: data.recent![0].id }
 }
+test.each(['success', 'draft', 'busy', 'queued', 'turn', 'profile', 'spawn', 'missing confirmation', 'no preview'])(
+  'resume in pane validates the preview and the same idle target after IPC: %s', async reason => {
+    clock += 300000
+    vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    const sessionId = '01a50c20-b435-7012-a900-1a944890c006'
+    mock.resumePane.mockReset()
+    mock.account = mock.bound = 'private-id'
+    mock.listRecent.mockResolvedValue([{ ...recent, sessionId }])
+    mock.readRecent.mockResolvedValue(thread)
+    const p = await currentPane()
+    const destination = { ...list, paneId: p.id, generation: p.generation, action: p.resumeHere }
+    expect(destination.action).toBeTruthy()
+    const data = await execute(destination, connected)
+    expect(mock.listRecent).toHaveBeenCalledWith('private path', 'codex', 'private-id')
+    const recentId = data.recent![0].id
+    if (reason !== 'no preview') await execute({ ...list, op: 'thread.get', recentId }, connected)
+    const resume = { ...destination, op: 'pane.resume' as const, recentId, confirmed: reason !== 'missing confirmation' }
+    mock.detached.mockImplementationOnce(async () => {
+      if (reason === 'draft') mock.draft = true
+      if (reason === 'queued') queuedScreen('codex')
+      if (reason === 'busy') mock.state = 'working'
+      if (reason === 'turn') mock.since++
+      if (reason === 'profile') mock.bound = 'other'
+      if (reason === 'spawn') mock.generation = 'run2'
+      return []
+    })
+    try {
+      if (reason === 'success') {
+        await execute(resume, connected)
+        expect(mock.resumePane).toHaveBeenCalledWith('one', 'pane', sessionId)
+        // The first conversation ID normally keeps the draft identity. An
+        // explicit resume must retire it before the renderer restarts.
+        mock.session = sessionId
+        expect((await currentPane()).generation).toBeUndefined()
+        await expect(execute({ ...request, op: 'slash.send', slash: p.slash, agent: 'codex', text: '/model' },
+          connected)).rejects.toThrow()
+        expect(mock.write).not.toHaveBeenCalled()
+        mock.generation = 'run2'
+        const restarted = await currentPane()
+        expect(restarted.generation).toBeTruthy()
+        expect(restarted.generation).not.toEqual(p.generation)
+        await expect(execute(resume, connected)).rejects.toThrow()
+        expect(mock.resumePane).toHaveBeenCalledTimes(1)
+      } else {
+        await expect(execute(resume, connected)).rejects.toThrow()
+        expect(mock.resumePane).not.toHaveBeenCalled()
+      }
+      expect(mock.create).not.toHaveBeenCalled()
+    } finally {
+      mock.bound = 'private-id'
+    }
+  },
+)
+
 test('only explicit scoped lists scan, hide open sessions and private fields, and throttle refreshes', async () => {
   clock += 300000
   vi.spyOn(Date, 'now').mockImplementation(() => clock)
@@ -2485,6 +2591,101 @@ test('pane accounts queue busy manual switches and cancel only the exact pending
   store.drop('secret')
 })
 
+function queuedPick() {
+  mock.account = 'private-id'
+  mock.session = 'conversation'
+  return { terminalId: 'secret', leafId: 'pane', agentId: 'codex', generation: 1,
+    from: mock.account, to: undefined, sessionId: mock.session, source: 'user' as const, queuedAt: Date.now() }
+}
+
+test.each(['subagents', 'draft'] as const)('pane accounts confirm exactly one manual %s hold', async hold => {
+  const pending = queuedPick()
+  mock.draft = hold === 'draft'
+  const store = usePendingSwitchStore.getState()
+  store.queue(pending, hold)
+  try {
+    expect((await currentPane()).account?.pending?.canForce).toBe(true)
+    const q = { ...await accountRequest(), op: 'account.force' as const }
+    await expect(execute(q, connected)).rejects.toThrow()
+    await expect(execute({ ...q, confirmed: true, account: 'wrong' }, connected)).rejects.toThrow()
+    expect(mock.confirmSwitch).not.toHaveBeenCalled()
+    await execute({ ...q, confirmed: true }, connected)
+    expect(mock.confirmSwitch).toHaveBeenCalledWith(pending, {
+      allowHold: hold, authorized: expect.any(Function), profiles: { from: 'private-dir', to: null },
+    })
+    const { authorized } = mock.confirmSwitch.mock.calls[0][1]
+    expect(authorized()).toBe(true)
+    typing.getState().noteInput('secret', 'a')
+    expect(authorized()).toBe(false)
+    expect((await currentPane()).account?.pending?.canForce).toBeUndefined()
+    expect(mock.switch).not.toHaveBeenCalled()
+  } finally { store.drop('secret') }
+})
+
+test('pane accounts never force pool picks or another hold, and invalidate replaced consent', async () => {
+  const pending = queuedPick()
+  const store = usePendingSwitchStore.getState()
+  try {
+    for (const hold of ['agent-working', 'agent-blocked', 'settling', 'typing', 'hidden', null] as const) {
+      store.queue(pending, hold)
+      expect((await currentPane()).account?.pending?.canForce).toBeUndefined()
+      await expect(execute({ ...await accountRequest(), op: 'account.force', confirmed: true }, connected)).rejects.toThrow()
+    }
+    store.queue({ ...pending, source: 'pool' }, 'subagents')
+    await expect(execute({ ...await accountRequest(), op: 'account.force', confirmed: true }, connected)).rejects.toThrow()
+    store.queue(pending, 'subagents')
+    const stale = { ...await accountRequest(), op: 'account.force' as const, confirmed: true as const }
+    mock.aliveCheck.mockImplementationOnce(async () => { store.queue({ ...pending }, 'subagents'); return true })
+    await expect(execute(stale, connected)).rejects.toThrow()
+    const typed = { ...await accountRequest(), op: 'account.force' as const, confirmed: true as const }
+    typing.getState().clearTyping('secret')
+    await expect(execute(typed, connected)).rejects.toThrow()
+    mock.state = 'working'
+    expect((await currentPane()).account?.pending?.canForce).toBeUndefined()
+    mock.state = 'idle'
+    mock.composing = true
+    expect((await currentPane()).account?.pending?.canForce).toBeUndefined()
+    expect(mock.confirmSwitch).not.toHaveBeenCalled()
+  } finally { store.drop('secret') }
+})
+
+test('pane accounts never force an unreadable draft or a question on an idle screen', async () => {
+  const pending = queuedPick()
+  const store = usePendingSwitchStore.getState()
+  store.queue(pending, 'draft')
+  try {
+    expect((await currentPane()).account?.pending?.canForce).toBeUndefined()
+    mock.draft = true
+    const force = { ...await accountRequest(), op: 'account.force' as const, confirmed: true as const }
+    mock.held = { kind: 'request', view: 'Trust this directory?' }
+    await expect(execute(force, connected)).rejects.toThrow()
+    mock.held = undefined
+    mock.requestedAt = Date.now()
+    mock.requested = true
+    expect((await currentPane()).account?.pending?.canForce).toBeUndefined()
+    mock.requested = false
+    mock.requestedAt = undefined
+    await execute({ ...await accountRequest(), op: 'account.force', confirmed: true }, connected)
+    const { authorized } = mock.confirmSwitch.mock.calls[0][1]
+    expect(authorized()).toBe(true)
+    mock.draft = false
+    expect(authorized()).toBe(false)
+  } finally { store.drop('secret') }
+})
+
+test('pane accounts invalidate subagent consent when more work starts during the copy', async () => {
+  const pending = queuedPick()
+  const store = usePendingSwitchStore.getState()
+  store.queue(pending, 'subagents')
+  try {
+    await execute({ ...await accountRequest(), op: 'account.force', confirmed: true }, connected)
+    const { authorized } = mock.confirmSwitch.mock.calls[0][1]
+    expect(authorized()).toBe(true)
+    useSubagentStore.getState().note('secret', { generation: 1, edge: 'start' }, Date.now())
+    expect(authorized()).toBe(false)
+  } finally { store.drop('secret') }
+})
+
 test('pane accounts leave a Claude pool only on a verified fixed pick and bind the queue to this catalog', async () => {
   mock.agent = 'claude-code'
   mock.account = 'private-id'
@@ -2622,6 +2823,137 @@ test.each([
   }, connected)
   const suffix = text.includes(' ') ? '' : ' '
   expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~' + text + suffix + '\x1b[201~', '\r'])
+})
+
+test.each(['codex', 'claude-code'])('idle pane cannot replace a session with queued work in %s', async agent => {
+  mock.agent = agent
+  queuedScreen(agent)
+  const pane = await currentPane()
+  expect(pane.cliQueue).toBeDefined()
+  expect(pane.resumeHere).toBeUndefined()
+})
+
+function queuedScreen(agent: string, text = 'First request', key = true) {
+  const rule = '─'.repeat(49)
+  if (agent === 'claude-code') {
+    show(['❯ ' + text, '  ⎿  Queued' + (key ? ' · ctrl+x ctrl+s to send now' : ''), '', '✶ Working…', '',
+      rule, '❯\u00a0Press up to edit queued messages', rule, '  ⏵⏵ auto mode on · esc to interrupt'], 6)
+    mock.view!.plain = i => i === 6 ? '❯\u00a0' : mock.view!.rows[i]
+  } else {
+    show(['• Working (4s • esc to interrupt)', '', '• Messages to be submitted after next tool call',
+      key ? '  (press esc to interrupt and send immediately)' : '', '  ↳ ' + text, rule, '› Explain this codebase', rule,
+      '  gpt-5 default · ~\\work'], 6)
+  }
+  mock.view!.cols = 49
+}
+
+test('CLI queue accepts a scrolled Claude attachment in a named branch without the unreadable-field fallback', async () => {
+  mock.agent = 'claude-code'
+  mock.state = 'working'
+  mock.stuck = true
+  const { action, generation } = await currentPane()
+  const path = 'C:/Users/Test/AppData/Local/Temp/swarmterm-phone-123/attachment.jpg'
+  phone.save.mockResolvedValueOnce(path)
+  const { handle } = await execute({ id: 'upload', workspaceId: 'one', paneId: 'pane', generation, op: 'attachment.upload',
+    name: 'screenshot.jpg', size: 1, data: 'QQ==', offset: 0 }, connected)
+  const text = 'Review the attachment and identify the issue. '.repeat(4).trim()
+  mock.write.mockImplementationOnce(() => {
+    show(['✶ Working…', '─── ↑ 4 more ────────────── continue (Branch 4) ─', '  the issue.',
+      '  "' + path.slice(0, 45), '  ' + path.slice(45) + '" ', '─'.repeat(49), '  ⏵⏵ auto mode on (shift+tab to cycle)'], 4)
+    mock.view!.cols = 49
+  }).mockImplementationOnce(() => queuedScreen(mock.agent))
+  const reply = await execute({ ...request, text, action, generation, attachments: [handle!] }, connected)
+  expect(reply.queued).toBe(true)
+  expect((await currentPane()).anyway).toBeUndefined()
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~' + text + ' "' + path + '"\x1b[201~', '\r'])
+})
+
+test.each(['claude-code', 'codex'])('CLI queue %s acknowledges the cleared field after Enter and offers a guarded shortcut', async agent => {
+  mock.agent = agent
+  mock.state = 'working'
+  mock.stuck = true
+  const { action, generation } = await currentPane()
+  mock.write.mockImplementationOnce(() => {}).mockImplementationOnce(() => queuedScreen(agent))
+  const reply = await execute({ ...request, text: 'First request', action, generation }, connected)
+  expect(reply).toMatchObject({ queued: true })
+  const pane = await currentPane()
+  expect(pane.cliQueue?.steer).toBe(true)
+  expect(pane.anyway).toBeUndefined()
+  expect(JSON.stringify(pane)).not.toContain('First request')
+  const steer = { ...request, action, generation, text: undefined, op: 'queue.steer' as const, queue: pane.cliQueue!.id }
+  await expect(execute(steer, connected)).rejects.toThrow()
+  await execute({ ...steer, confirmed: true }, connected)
+  await expect(execute({ ...steer, confirmed: true }, connected)).rejects.toThrow()
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~First request\x1b[201~', '\r', agent === 'codex' ? '\x1b' : '\x18\x13'])
+})
+
+test.each(['claude-code', 'codex'])('CLI queue %s invalidates consent after a change, never guesses a shortcut or answers a dialog', async agent => {
+  mock.agent = agent
+  mock.state = 'working'
+  queuedScreen(agent)
+  const { action, generation, cliQueue } = await currentPane()
+  const steer = { ...request, action, generation, text: undefined, op: 'queue.steer' as const, queue: cliQueue!.id, confirmed: true }
+  queuedScreen(agent, 'Another request')
+  await expect(execute(steer, connected)).rejects.toThrow()
+  queuedScreen(agent, 'Another request', false)
+  const noKey = (await currentPane()).cliQueue
+  expect(noKey?.steer).toBeUndefined()
+  await expect(execute({ ...steer, queue: noKey!.id }, connected)).rejects.toThrow()
+  queuedScreen(agent)
+  const latest = (await currentPane()).cliQueue!
+  mock.aliveCheck.mockImplementationOnce(async () => { mock.requestedAt = Date.now(); mock.requested = true; return true })
+  await expect(execute({ ...steer, queue: latest.id }, connected)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+})
+
+const claudeCommand = (text: string, ...footer: string[]) => {
+  const rule = '─'.repeat(49)
+  show(['─'.repeat(27) + ' continue (Branch 2) ─', '❯\u00a0' + text, rule, ...footer], 1)
+  mock.view!.cols = 49
+}
+const models = ['    default     Opus 5.6 · For complex…', '    opus        For complex work…', '    sonnet      Most efficient…']
+const selectModel = () => show(['▔'.repeat(49), 'Select model', '❯ 1. Default', '  2. Opus', '←/→ to adjust · enter to save · esc to cancel'])
+
+test.each([
+  ['/model', '  [model]', models],
+  ['/model opus', '', [models[1]]],
+  ['/effort', '  [low|medium|high|xhigh|max|auto]', ['    low     Less reasoning']],
+  ['/effort high', '', ['    high     More reasoning']],
+] as const)('slash Claude reads %s when completion covers the mode and opens the CLI menu', async (text, hint, options) => {
+  mock.agent = 'claude-code'
+  claudeCommand('', '⏵⏵ auto mode on (shift+tab to cycle)')
+  const { generation, slash } = await currentPane()
+  mock.write.mockImplementationOnce(() => claudeCommand(text + hint, ...options))
+    .mockImplementationOnce(selectModel)
+  await execute({ ...request, agent: mock.agent, generation, slash, op: 'slash.send', text }, connected)
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~' + text + (hint ? ' ' : '') + '\x1b[201~', '\r'])
+  expect((await currentPane()).menu?.id).toBeTruthy()
+})
+
+test.each([
+  ['/model  [model] extra', models],
+  ['/model  [model]', ['⏸ plan mode on', ...models]],
+  ['/model  [model]', ['unrelated footer']],
+  ['/model  [model]', ['Enter to confirm · Esc to cancel']],
+] as const)('slash Claude refuses changed command or mode: %s %j', async (row, footer) => {
+  mock.agent = 'claude-code'
+  claudeCommand('', '⏵⏵ auto mode on')
+  const { generation, slash } = await currentPane()
+  mock.write.mockImplementationOnce(() => claudeCommand(row, ...footer))
+  await expect(execute({ ...request, agent: mock.agent, generation, slash, op: 'slash.send', text: '/model' }, connected)).rejects.toThrow()
+  expect(mock.write).toHaveBeenCalledTimes(1)
+})
+
+test('slash Claude recovers a stranded /model via a confirmed Send it without another paste', async () => {
+  mock.agent = 'claude-code'
+  claudeCommand('/model  [model]', ...models)
+  const { generation, draft } = await currentPane()
+  const send = { id: 'recover', op: 'draft.send' as const, workspaceId: 'one', paneId: 'pane', generation, draft: draft!.id }
+  await expect(execute(send, connected)).rejects.toThrow()
+  mock.write.mockImplementationOnce(selectModel)
+  await execute({ ...send, confirmed: true }, connected)
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\r'])
+  expect((await currentPane()).menu?.id).toBeTruthy()
 })
 
 test('phone files advertise only live agent panes', async () => {
@@ -2842,7 +3174,41 @@ test('a menu key is judged against output that was still waiting to be drawn', a
   expect(mock.write).not.toHaveBeenCalled()
 })
 
-test('menu keys never reach a request that a turn raised', async () => {
+test('scrollback Claude review stays pageable without an active choice or draft', async () => {
+  mock.agent = 'claude-code'
+  const rows = ['─────', '❯ old text', '─────', '    Waiting for your answer (ctrl+end) ↓ ']
+  mock.view = { rows, plain: i => rows[i], cursor: 1, cols: 44 }
+  expect(remoteInput(mock.agent, mock.view).input).toBe('wait')
+  expect((await currentPane()).menu).toMatchObject({ pages: true, review: true })
+  for (const key of ['enter', 'escape', 'up', 'down']) {
+    await expect(execute(await menuRequest({ key, confirmed: true }), connected)).rejects.toThrow()
+  }
+  expect(mock.write).not.toHaveBeenCalled()
+  mock.write.mockImplementationOnce(() => {
+    mock.view = undefined
+    mock.held = { kind: 'request', view: 'clipped' }
+  })
+  const result = await execute(await menuRequest({ key: 'pageDown' }), connected)
+  expect(result.menu?.review).toBeUndefined()
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[6~'])
+})
+
+test('scrollback page keys require a clipped dialog and the exact view', async () => {
+  mock.agent = 'claude-code'
+  mock.held = { kind: 'request', view: 'plain' }
+  await expect(execute(await menuRequest({ key: 'pageUp' }), connected)).rejects.toThrow()
+  mock.held = { kind: 'request', view: 'clipped' }
+  await expect(execute(await menuRequest({ key: 'pageDown', view: 'old' }), connected)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+  for (const key of ['pageUp', 'pageDown']) {
+    mock.held = { kind: 'request', view: 'clipped' }
+    mock.write.mockImplementationOnce(() => { mock.held = { kind: 'request', view: 'next' } })
+    await execute(await menuRequest({ key }), connected)
+  }
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[5~', '\x1b[6~'])
+})
+
+test('a request raised during a turn rejects text and unconfirmed choices', async () => {
   mock.menu = { view: 'menu', confirm: false }
   publish('unknown')
   publish('idle')
@@ -2863,13 +3229,41 @@ test('menu keys never reach a request that a turn raised', async () => {
   }
   mock.held = { kind: 'request', view: 'approval' }
   expect((await currentPane()).menu).toMatchObject({ held: 'request', confirm: true })
-  for (const input of [{ key: 'enter' }, { key: 'down' }, { key: 'tab' }, { text: '1' }, { key: 'space' }])
-    await expect(execute(await menuRequest({ ...input, confirmed: true }), () => true)).rejects.toThrow('only close it with Esc')
+  for (const input of [{ key: 'tab' }, { text: '1' }, { key: 'space' }])
+    await expect(execute(await menuRequest({ ...input, confirmed: true }), () => true)).rejects.toThrow('does not accept that key')
   await expect(execute(await menuRequest({ key: 'escape' }), () => true)).rejects.toThrow('needs a confirmation')
   await expect(execute(await menuRequest({ key: 'escape', confirmed: true, menu: 'old' }), () => true)).rejects.toThrow('No key sent')
   expect(mock.write).not.toHaveBeenCalled()
   await execute(await menuRequest({ key: 'escape', confirmed: true }), () => true)
   expect(mock.write).toHaveBeenCalledWith('secret', 'run1', '\x1b')
+})
+
+test.each(['claude-code', 'codex'])('%s trust request takes arrows and a confirmed Enter only on the current selection', async agent => {
+  mock.agent = agent
+  function trust(first: boolean) {
+    const claude = agent === 'claude-code'
+    const marker = claude ? '❯' : '›'
+    show([
+      ...(claude ? ['Quick safety check:', 'Is this a project you', 'created or one you trust?']
+        : ['> You are in example', 'Do you trust the contents', 'of this directory?']),
+      (first ? marker : ' ') + (claude ? ' 1. Yes, I trust this' : ' 1. Yes, continue'),
+      ...(claude ? ['    folder'] : []),
+      (first ? ' ' : marker) + ' 2. No, exit',
+      'Enter to confirm · Esc to', 'cancel',
+    ])
+  }
+  trust(true)
+  expect((await currentPane()).menu).toMatchObject({ held: 'request', confirm: true })
+  const enter = await menuRequest({ key: 'enter', confirmed: true })
+  await expect(execute({ ...enter, confirmed: undefined }, connected)).rejects.toThrow('needs a confirmation')
+  mock.write.mockImplementationOnce(() => trust(false))
+  await execute(await menuRequest({ key: 'down' }), connected)
+  await expect(execute(enter, connected)).rejects.toThrow('selection changed')
+  mock.write.mockImplementationOnce(() => trust(true))
+  await execute(await menuRequest({ key: 'up' }), connected)
+  mock.write.mockImplementationOnce(() => { mock.view = undefined })
+  await execute(await menuRequest({ key: 'enter', confirmed: true }), connected)
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[B', '\x1b[A', '\r'])
 })
 
 test('any dialog and a lasting unknown screen can be left from the phone, whatever the status says', async () => {
@@ -2908,9 +3302,9 @@ test.each(['idle', 'working'])('a dialog older than the connection locks nothing
   const pane = await currentPane()
   expect(pane.menu).toEqual({ id: expect.any(String), view: expect.any(String), held: 'dialog', confirm: true })
   const send = { ...request, generation: pane.generation, action: pane.action }
-  await expect(execute(send, connected)).rejects.toThrow('Not sent. A menu or another screen covers')
-  for (const input of [{ key: 'enter' }, { key: 'down' }, { key: 'tab' }, { text: '1' }])
-    await expect(execute(await menuRequest({ ...input, confirmed: true }), connected)).rejects.toThrow('only close it with Esc')
+  await expect(execute(send, connected)).rejects.toThrow('Not sent. A menu or dialog is open')
+  for (const input of [{ key: 'tab' }, { text: '1' }])
+    await expect(execute(await menuRequest({ ...input, confirmed: true }), connected)).rejects.toThrow('does not accept that key')
   await expect(execute(await menuRequest({ key: 'escape' }), connected)).rejects.toThrow('needs a confirmation')
   expect(mock.write).not.toHaveBeenCalled()
   mock.write.mockImplementationOnce(() => { mock.held = mock.menu = undefined })
@@ -2925,7 +3319,7 @@ const prompt = (text = '') => ['─────', '❯ ' + text, '────�
 const SETUP = ['▔'.repeat(40), '  Teach auto mode about your environment?', '', '  ❯ Also scan shell history     on',
   '    Continue', '', '  ↑/↓ to navigate · space to toggle · esc to cancel']
 test.each(['before the phone connected', 'after the phone saw the prompt'])(
-  'a setup dialog the CLI opened %s takes no message, only Esc, and then the message arrives', async when => {
+  'a setup dialog the CLI opened %s blocks messages until Esc, and then the message arrives', async when => {
     mock.agent = 'claude-code'
     mock.generation = 'incident ' + when
     clearPeerCatalogs()
@@ -3302,4 +3696,436 @@ test('model follows the status line first, then a changed transcript, and is nev
   } finally {
     vi.useRealTimers()
   }
+})
+
+test.each(['draft.send', 'draft.clear'] as const)('a scrolled draft surviving restart allows %s from Remote', async op => {
+  mock.agent = 'claude-code'
+  show(['─── ↑ 15 more ─────', '  with some words.', '  Checking the message', '──────────────────', '  ⏵⏵ auto mode on'], 2)
+  const { generation, draft } = await currentPane()
+  expect(draft).toEqual({ id: expect.any(String) })
+  const q = { ...request, generation, text: undefined, op, draft: draft!.id }
+  await expect(execute(q, connected)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+  mock.write.mockImplementationOnce(() => show(['─────────', '❯ ', '─────────', '? for shortcuts'], 1))
+  await execute({ ...q, confirmed: true }, connected)
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual([op === 'draft.send' ? '\r' : '\x15'])
+  expect((await currentPane()).draft).toBeUndefined()
+})
+
+describe('a message is never blocked for good', () => {
+  const screen = (text = 'drawn by a newer CLI') => show(['some output', '┃ ' + text + ' ┃', 'my status'])
+  const field = (text = '') => show(['─────────', '❯ ' + text, '─────────', '? for shortcuts'], 1)
+  const written = () => mock.write.mock.calls.map(call => call[2])
+  const text = 'Go on please'
+  const pasted = '\x1b[200~' + text + '\x1b[201~'
+  async function offered(ms = 1500) {
+    for (let i = 0; i < 2; i++) {
+      await currentPane()
+      vi.advanceTimersByTime(ms)
+    }
+    return (await currentPane()).anyway
+  }
+  async function anyway(change: Record<string, unknown> = {}) {
+    const pane = await currentPane()
+    const own = pane.anyway?.own
+    return execute({
+      ...request, generation: pane.generation, op: own ? 'draft.send' : 'prompt.send', text: own ? undefined : text,
+      anyway: pane.anyway?.id, confirmed: true, ...change,
+    }, connected)
+  }
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance'] })
+    vi.mocked(sleep).mockImplementation(async ms => { vi.advanceTimersByTime(ms) })
+    mock.agent = 'claude-code'
+    mock.generation = 'anyway ' + expect.getState().currentTestName
+    clearPeerCatalogs()
+    screen()
+  })
+  afterEach(async () => {
+    vi.useRealTimers()
+    const { sleep: real } = await vi.importActual<typeof import('./clock')>('./clock')
+    vi.mocked(sleep).mockImplementation(real)
+  })
+
+  test('sends into a screen it cannot read after a confirmation, and names no menu', async () => {
+    await expect(anyway()).rejects.toThrow('stale target')
+    expect(await offered(700)).toBeUndefined()
+    expect(await offered()).toEqual({ id: expect.any(String) })
+    await expect(anyway({ anyway: undefined, confirmed: undefined })).rejects.toThrow('Not sent. The PC cannot read the message field')
+    await expect(anyway({ confirmed: undefined })).rejects.toThrow('selection changed')
+    await expect(anyway({ anyway: 'other' })).rejects.toThrow('selection changed')
+    expect(mock.write).not.toHaveBeenCalled()
+    mock.write.mockImplementationOnce(() => screen('other look')).mockImplementationOnce(() => field())
+    expect(await anyway()).toMatchObject({ note: 'Sent to pane' })
+    expect(written()).toEqual([pasted, '\r'])
+    expect((await currentPane()).anyway).toBeUndefined()
+  })
+
+  test('only presses Enter when its own text may be there already, and never pastes it twice', async () => {
+    mock.stuck = true
+    field()
+    mock.write.mockImplementationOnce(() => screen(text))
+    await expect(execute({ ...request, generation: await generation(), text }, connected))
+      .rejects.toThrow('Enter was not sent. The PC cannot read the message field')
+    expect(await offered()).toEqual({ id: expect.any(String), own: true })
+    await expect(anyway({ op: 'prompt.send', text })).rejects.toThrow('selection changed')
+    await expect(anyway()).rejects.toThrow('Delivery uncertain. The PC cannot read')
+    // Still unreadable. The same text only gets another Enter.
+    expect(await offered()).toEqual({ id: expect.any(String) })
+    await expect(anyway()).rejects.toThrow('Delivery uncertain')
+    expect(written()).toEqual([pasted, '\r', '\r'])
+    await offered()
+    await expect(anyway({ text: 'Another one' })).rejects.toThrow('Delivery uncertain')
+    expect(written().slice(3)).toEqual(['\x1b[200~Another one\x1b[201~', '\r'])
+  })
+
+  test('a CLI queue after a forced paste vetoes Enter even with a confirmed fallback', async () => {
+    await offered()
+    mock.write.mockImplementationOnce(() => queuedScreen(mock.agent))
+    await expect(anyway()).rejects.toThrow('Delivery uncertain')
+    expect(written()).toEqual([pasted])
+    expect((await currentPane()).anyway).toBeUndefined()
+  })
+
+  test('a CLI queue invalidates a fallback before the paste', async () => {
+    await offered()
+    mock.drawn.mockImplementationOnce(async () => queuedScreen(mock.agent))
+    await expect(anyway()).rejects.toThrow('selection changed')
+    expect(written()).toEqual([])
+  })
+
+  test('never types into an approval, a menu or one that opens after the paste', async () => {
+    await offered()
+    const { anyway: old, generation } = await currentPane()
+    const send = { ...request, generation, text, anyway: old!.id, confirmed: true }
+    mock.requested = true
+    mock.requestedAt = Date.now()
+    await expect(execute(send, connected)).rejects.toThrow('selection changed')
+    expect((await currentPane()).anyway).toBeUndefined()
+    mock.requested = false
+    mock.requestedAt = undefined
+    show(SETUP)
+    expect(await offered(9000)).toBeUndefined()
+    expect(mock.write).not.toHaveBeenCalled()
+    screen()
+    await offered()
+    mock.write.mockImplementationOnce(() => show(SETUP))
+    await expect(anyway()).rejects.toThrow('Enter was not sent. A menu opened')
+    expect(written()).toEqual([pasted])
+  })
+
+  test('repeated Esc cannot authorize a still-visible menu or pending approval', async () => {
+    show(SETUP)
+    for (const requested of [false, false, true]) {
+      mock.requested = requested
+      mock.requestedAt = requested ? Date.now() : undefined
+      await execute(await menuRequest({ key: 'escape', confirmed: true }), connected)
+      expect(await offered(9000)).toBeUndefined()
+    }
+  })
+
+  test('refuses a changed view or a failed redraw before writing', async () => {
+    await offered()
+    mock.drawn.mockImplementationOnce(async () => { mock.screen.mockReturnValue('different') })
+    await expect(anyway()).rejects.toThrow('selection changed')
+    await offered()
+    mock.drawn.mockRejectedValueOnce(new Error('no draw'))
+    await expect(anyway()).rejects.toThrow('could not verify')
+    expect(mock.write).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    ['text on the PC', () => field('typed on the PC'), 'unsent text'],
+    ['somebody typing', () => typing.getState().noteInput('secret', 'x'), 'typing on the PC'],
+    ['a composition', () => { mock.composing = true }, 'composing'],
+    ['no safe paste', () => { mock.bracketed = false }, 'safe paste'],
+  ])('gets past %s', async (_, block, error) => {
+    field()
+    block()
+    const send = { ...request, generation: await generation(), text: 'One\ntwo' }
+    expect((await currentPane()).anyway).toBeUndefined()
+    await expect(execute(send, connected)).rejects.toThrow(error)
+    expect((await currentPane()).anyway).toEqual({ id: expect.any(String), refused: true })
+    mock.write.mockImplementationOnce(() => {}).mockImplementationOnce(() => field())
+    await anyway({ text: send.text })
+    expect(written()).toEqual([mock.bracketed ? '\x1b[200~One\rtwo\x1b[201~' : 'One two', '\r'])
+    mock.composing = false
+    mock.bracketed = true
+    expect((await currentPane()).anyway).toBeUndefined()
+  })
+
+  test('never types into the shell behind an agent that is gone', async () => {
+    await offered()
+    mock.aliveCheck.mockResolvedValue(false)
+    await expect(anyway()).rejects.toThrow('start a new session')
+    expect(mock.write).not.toHaveBeenCalled()
+  })
+
+  test('a delivery that never returns frees the pane', async () => {
+    field()
+    const send = { ...request, generation: await generation(), text }
+    let hanging = true
+    mock.write.mockImplementationOnce(() => new Promise(() => {}))
+    void execute(send, () => hanging)
+    await vi.waitFor(() => expect(mock.write).toHaveBeenCalledTimes(1))
+    await expect(execute(send, connected)).rejects.toThrow('Another delivery')
+    hanging = false
+    vi.advanceTimersByTime(35_000)
+    mock.write.mockImplementationOnce(() => field(text)).mockImplementationOnce(() => field())
+    await execute(send, connected)
+    expect(written()).toEqual([pasted, pasted, '\r'])
+  })
+})
+
+const poolOf = (members: (string | null)[], id = 'private-pool', name = 'Rotation'): AccountPool =>
+  ({ id, name, provider: 'claude-code', members, threshold: 90, whenExhausted: 'resume' })
+async function pooled(pools: AccountPool[], poolId?: string) {
+  mock.agent = 'claude-code'
+  mock.account = 'private-id'
+  mock.session = 'conversation'
+  const w = snapshot()
+  if (w.layout.type !== 'leaf') throw Error('expected single pane')
+  w.layout.poolId = poolId
+  mock.workspaces = [w]
+  const remove = vi.fn(async () => {})
+  const save = vi.fn(async () => pools[0])
+  const setBlock = vi.fn(async () => {})
+  useAgentAccountsStore.setState({ accounts: [
+    { id: 'private-id', name: 'Work', agentId: 'claude-code', configDir: 'private-dir' },
+    { id: 'second-id', name: 'Second', agentId: 'claude-code', configDir: 'second-dir' },
+    { id: 'codex-id', name: 'Other', agentId: 'codex', configDir: 'codex-dir' },
+  ] })
+  useAccountPoolStore.setState({ pools, save, remove, setBlock })
+  async function view() {
+    const data = await execute({ id: 'list', op: 'workspace.list' }, connected)
+    const pane = data.workspaces![0].panes[0]
+    const { pools, accounts } = data.launch!.find(row => row.agent === 'claude-code')!
+    const base = { id: 'pick', workspaceId: w.id, paneId: pane.id, generation: pane.generation, action: pane.action,
+      agent: 'claude-code', accountRevision: pane.account!.revision }
+    return { pane, catalog: pools!, accounts, base, data }
+  }
+  return { view, save, remove, setBlock }
+}
+afterEach(() => {
+  usePolicyStore.setState(usePolicyStore.getInitialState())
+  usePoolRotationStore.setState({ byId: {} })
+})
+
+test('account pools reach the phone as handles, without ids, and only for Claude Code', async () => {
+  const { view } = await pooled([poolOf(['private-id', null])], 'private-pool')
+  const { pane, catalog, accounts, data } = await view()
+  expect(catalog.pools).toMatchObject([{ name: 'Rotation', threshold: 90, whenExhausted: 'resume',
+    members: [{ account: accounts[1].id }, { account: accounts[0].id }] }])
+  expect(pane.account).toMatchObject({ pooled: true, pool: catalog.pools[0].id })
+  expect(data.launch!.find(row => row.agent === 'codex')).not.toHaveProperty('pools')
+  expect(JSON.stringify(data)).not.toMatch(/private-pool|private-id|second-id/)
+  const before = catalog.pools[0]
+  useAccountPoolStore.setState({ pools: [{ ...poolOf(['private-id', null]), threshold: 80 }] })
+  const [after] = (await view()).catalog.pools
+  expect(after.id).toBe(before.id)
+  expect(after.revision).not.toBe(before.revision)
+  clearPeerCatalogs({ keepSavedChats: true })
+  expect((await view()).catalog.pools[0]).toMatchObject({ id: after.id, revision: after.revision })
+  clearPeerCatalogs()
+  expect((await view()).catalog.pools[0].id).not.toBe(before.id)
+})
+
+test('a pane joins a pool that has its account without a restart, and leaves it again', async () => {
+  const { view } = await pooled([poolOf(['private-id', 'second-id'])])
+  const { catalog: { pools: [pool] }, base, accounts } = await view()
+  const join = { ...base, op: 'pool.join' as const, pool: pool.id, poolRevision: pool.revision }
+  for (const extra of [{ poolRevision: 'old' }, { poolRevision: undefined }, { pool: 'private-pool' }, { agent: 'codex' },
+    { accountRevision: 'old' }, { account: accounts[0].id }, { rotate: 'pause' as const }, { members: [] }, { text: 'x' }])
+    await expect(execute({ ...join, ...extra }, connected)).rejects.toThrow()
+  await expect(execute({ ...base, op: 'pool.leave' }, connected)).rejects.toThrow()
+  expect(mock.pool).not.toHaveBeenCalled()
+  await execute(join, connected)
+  expect(mock.pool).toHaveBeenCalledWith('pane', 'private-pool')
+  expect(mock.switch).not.toHaveBeenCalled()
+
+  const inside = await pooled([poolOf(['private-id', 'second-id'])], 'private-pool')
+  await execute({ ...(await inside.view()).base, op: 'pool.leave' }, connected)
+  expect(mock.pool).toHaveBeenLastCalledWith('pane', undefined)
+})
+
+test('joining a pool of other accounts switches through the guarded scheduler', async () => {
+  const { view } = await pooled([poolOf(['second-id'])])
+  mock.pool.mockReturnValue({ joined: true, switchTo: { accountId: 'second-id' } })
+  const { catalog: { pools: [pool] }, base } = await view()
+  await execute({ ...base, op: 'pool.join', pool: pool.id, poolRevision: pool.revision }, connected)
+  expect(mock.inspect).toHaveBeenCalledTimes(2)
+  expect(mock.switch).toHaveBeenCalledWith('secret', 'second-id', {
+    authorized: expect.any(Function), profiles: { from: 'private-dir', to: 'second-dir' },
+  })
+  const { authorized } = mock.switch.mock.calls[0][2]
+  const [w] = mock.workspaces!
+  if (w.layout.type === 'leaf') w.layout.poolId = 'private-pool'
+  expect(authorized()).toBe(true)
+  // The pool keeps moving the pane when the phone is gone.
+  clearPeerCatalogs({ keepSavedChats: true })
+  expect(authorized()).toBe(true)
+  // An unrelated rename keeps the join. Losing the target or the policy ends it.
+  const { accounts: profiles } = useAgentAccountsStore.getState()
+  useAgentAccountsStore.setState({ accounts: profiles.map(a => ({ ...a, name: a.name + ' new' })) })
+  expect(authorized()).toBe(true)
+  useAgentAccountsStore.setState({ accounts: profiles.filter(a => a.id !== 'second-id') })
+  expect(authorized()).toBe(false)
+  useAgentAccountsStore.setState({ accounts: profiles })
+  useAccountPoolStore.setState({ pools: [poolOf([null])] })
+  expect(authorized()).toBe(false)
+  useAccountPoolStore.setState({ pools: [poolOf(['second-id'])] })
+  usePolicyStore.setState(s => ({ policy: { ...s.policy, disableAccountPool: true } }))
+  expect(authorized()).toBe(false)
+  usePolicyStore.setState(usePolicyStore.getInitialState())
+  expect(authorized()).toBe(true)
+  if (w.layout.type === 'leaf') w.layout.poolId = undefined
+  expect(authorized()).toBe(false)
+  if (w.layout.type === 'leaf') Object.assign(w.layout, { sessionId: undefined, resumeSessionId: undefined })
+  mock.pool.mockClear()
+  const fresh = await view()
+  const reply = await execute({ ...fresh.base, op: 'pool.join', pool: pool.id, poolRevision: pool.revision }, connected)
+  expect(reply.error).toMatch(/first message/)
+  expect(mock.pool).not.toHaveBeenCalled()
+})
+
+test('member keys follow an account through renames and reconnects, not to another phone', async () => {
+  const { view } = await pooled([poolOf(['private-id'])])
+  const keys = async () => {
+    const { catalog, accounts } = await view()
+    return Object.fromEntries(accounts.map(a => [a.name, catalog.keys![a.id]]))
+  }
+  const before = await keys()
+  useAgentAccountsStore.setState(s => ({ accounts: s.accounts.map(a =>
+    ({ ...a, name: a.id === 'private-id' ? 'Old' : a.id === 'second-id' ? 'Work' : a.name })) }))
+  clearPeerCatalogs({ keepSavedChats: true })
+  const after = await keys()
+  expect([after.Old, after.Work]).toEqual([before.Work, before.Second])
+  clearPeerCatalogs()
+  expect((await keys()).Old).not.toBe(after.Old)
+})
+
+test('a join stops if usage picks another account than the inspected one', async () => {
+  const { view } = await pooled([poolOf(['second-id', null])])
+  const { catalog: { pools: [pool] }, base } = await view()
+  mock.aliveCheck.mockImplementationOnce(async () => {
+    useAccountPoolStore.setState({ blocks: { 'second-id': Date.now() + 3600000 } })
+    return true
+  })
+  await expect(execute({ ...base, op: 'pool.join', pool: pool.id, poolRevision: pool.revision }, connected)).rejects.toThrow()
+  expect(mock.pool).not.toHaveBeenCalled()
+})
+
+test('a pool that changes during the check is not joined', async () => {
+  const { view } = await pooled([poolOf(['second-id'])])
+  const { catalog: { pools: [pool] }, base } = await view()
+  mock.aliveCheck.mockImplementationOnce(async () => {
+    useAccountPoolStore.setState({ pools: [poolOf(['second-id', null])] })
+    return true
+  })
+  await expect(execute({ ...base, op: 'pool.join', pool: pool.id, poolRevision: pool.revision }, connected)).rejects.toThrow()
+  expect(mock.pool).not.toHaveBeenCalled()
+})
+
+test('the phone steers a rotation only as the PC would offer it', async () => {
+  const { view } = await pooled([poolOf(['private-id', 'second-id'])], 'private-pool')
+  const switchNow = vi.fn()
+  const cancelWait = vi.fn()
+  usePoolRotationStore.getState().setHandlers({ switchNow, cancelWait })
+  usePoolRotationStore.getState().ensure('secret', 'private-pool', 'private-id')
+  const { pane, base, accounts } = await view()
+  const second = accounts.find(a => a.name === 'Second')!.id
+  expect(pane.account?.rotation).toMatchObject({ next: second, canSwitch: true, canSkip: true })
+  const rotate = { ...base, op: 'pool.rotate' as const }
+  for (const extra of [{}, { rotate: 'switch' as const }, { rotate: 'switch' as const, account: accounts[0].id },
+    { rotate: 'resume' as const }, { rotate: 'cancel-wait' as const }, { rotate: 'pause' as const, account: second }])
+    await expect(execute({ ...rotate, ...extra }, connected)).rejects.toThrow()
+  await execute({ ...rotate, rotate: 'switch', account: second }, connected)
+  expect(switchNow).toHaveBeenCalledWith('secret')
+  await execute({ ...rotate, rotate: 'pause' }, connected)
+  expect((await view()).pane.account?.rotation).toMatchObject({ paused: true, status: 'Paused' })
+  await execute({ ...rotate, rotate: 'resume' }, connected)
+  await execute({ ...rotate, rotate: 'skip', account: second }, connected)
+  expect(usePoolRotationStore.getState().byId.secret.skipped).toEqual(['second-id'])
+  expect((await view()).pane.account?.rotation?.noNext).toBe('Second skipped this cycle')
+  usePoolRotationStore.getState().patch('secret', { phase: 'waiting-reset' })
+  await execute({ ...rotate, rotate: 'cancel-wait' }, connected)
+  expect(cancelWait).toHaveBeenCalledWith('secret')
+})
+
+test('pools are saved, unblocked and deleted only from the version the phone showed', async () => {
+  const { view, save, remove, setBlock } = await pooled([poolOf(['private-id'])])
+  const { catalog: { pools: [pool] }, accounts } = await view()
+  const target = { id: 'edit', pool: pool.id, poolRevision: pool.revision }
+  const edit = { ...target, op: 'pool.save' as const, name: 'Rotation', threshold: 75, whenExhausted: 'notify' as const,
+    members: [accounts[2].id, accounts[0].id] }
+  const codex = (await view()).data.launch!.find(row => row.agent === 'codex')!.accounts[1].id
+  for (const extra of [{ members: ['second-id'] }, { members: [codex] }, { poolRevision: '0'.repeat(64) }])
+    expect((await execute({ ...edit, ...extra }, connected)).error).toMatch(/changed on the PC/)
+  for (const extra of [{ poolRevision: 'old' }, { poolRevision: undefined }, { pool: undefined },
+    { members: undefined }, { name: undefined }, { workspaceId: 'one' }, { account: accounts[0].id }])
+    await expect(execute({ ...edit, ...extra }, connected)).rejects.toThrow()
+  const wrong: [Partial<typeof edit>, RegExp][] = [
+    [{ threshold: 20 }, /threshold/], [{ members: [] }, /at least one/],
+    [{ members: [accounts[0].id, accounts[0].id] }, /twice/], [{ name: 'C:\\secret' }, /at most 48 letters/],
+  ]
+  for (const [extra, message] of wrong) expect((await execute({ ...edit, ...extra }, connected)).error).toMatch(message)
+  expect(save).not.toHaveBeenCalled()
+  save.mockImplementationOnce(async () => {
+    const next = { ...poolOf(['second-id', null]), threshold: 75 }
+    useAccountPoolStore.setState({ pools: [next] })
+    return next
+  })
+  // The answer already has the new version, so the next edit is not refused.
+  const { launch } = await execute(edit, connected)
+  const [saved] = launch!.find(row => row.agent === 'claude-code')!.pools!.pools
+  expect(saved).toMatchObject({ id: pool.id, threshold: 75 })
+  expect(saved.revision).not.toBe(pool.revision)
+  useAccountPoolStore.setState({ pools: [poolOf(['private-id'])] })
+  Object.assign(target, { poolRevision: (await view()).catalog.pools[0].revision })
+  expect(save).toHaveBeenCalledWith({ id: 'private-pool', name: 'Rotation', provider: 'claude-code',
+    members: ['second-id', null], threshold: 75, whenExhausted: 'notify' })
+  await expect(execute({ ...target, op: 'pool.unblock', account: accounts[2].id }, connected)).rejects.toThrow()
+  await execute({ ...target, op: 'pool.unblock', account: accounts[1].id }, connected)
+  expect(setBlock).toHaveBeenCalledWith('private-id', undefined)
+  await expect(execute({ ...target, op: 'pool.delete' }, () => false)).rejects.toThrow()
+  await execute({ ...target, op: 'pool.delete' }, connected)
+  expect(remove).toHaveBeenCalledExactlyOnceWith('private-pool')
+})
+
+test('the first pool needs the terms confirmation, and a policy lock hides and refuses pools', async () => {
+  const { view, save } = await pooled([])
+  const { catalog, accounts } = await view()
+  expect(catalog).toEqual({ pools: [], keys: expect.any(Object), risk: true })
+  const create = { id: 'new', op: 'pool.save' as const, name: 'Night', threshold: 90, whenExhausted: 'resume' as const,
+    members: [accounts[1].id] }
+  await expect(execute(create, connected)).rejects.toThrow()
+  await execute({ ...create, confirmed: true }, connected)
+  expect(save).toHaveBeenCalledOnce()
+  expect((await view()).catalog.risk).toBeUndefined()
+
+  const locked = await pooled([poolOf(['private-id'])], 'private-pool')
+  const { catalog: { pools: [pool] } } = await locked.view()
+  usePolicyStore.setState(s => ({ policy: { ...s.policy, disableAccountPool: true } }))
+  const now = await locked.view()
+  expect(now.catalog).toEqual({ pools: [], locked: true })
+  expect(now.pane.account?.pool).toBeUndefined()
+  await expect(execute({ id: 'd', op: 'pool.delete', pool: pool.id, poolRevision: pool.revision }, connected)).rejects.toThrow()
+  await execute({ ...now.base, op: 'pool.leave' }, connected)
+  expect(mock.pool).toHaveBeenLastCalledWith('pane', undefined)
+})
+
+test('a new session or workspace starts in the chosen pool', async () => {
+  const { view } = await pooled([poolOf(['second-id', null])])
+  const { catalog: { pools: [pool] }, base, accounts } = await view()
+  const q = { id: 'new', agent: 'claude-code', workspaceId: base.workspaceId, pool: pool.id, poolRevision: pool.revision }
+  const split = { ...q, op: 'session.create' as const, paneId: base.paneId, generation: base.generation }
+  for (const extra of [{ account: accounts[0].id }, { agent: 'codex' }, { poolRevision: 'old' }, { pool: undefined }])
+    await expect(execute({ ...split, ...extra }, connected)).rejects.toThrow()
+  const created = { workspaceId: base.workspaceId, paneId: 'new' }
+  mock.split.mockReturnValue(created)
+  expect(await execute(split, connected)).toEqual({ id: q.id, created })
+  expect(mock.split.mock.calls[0][4]).toEqual({ accountId: 'second-id', poolId: 'private-pool' })
+  mock.create.mockReturnValue(created)
+  await execute({ ...q, op: 'workspace.create' }, connected)
+  expect(mock.create).toHaveBeenCalledWith(expect.objectContaining({ accountIds: ['second-id'], poolIds: ['private-pool'] }))
 })

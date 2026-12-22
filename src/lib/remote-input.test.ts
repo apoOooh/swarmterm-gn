@@ -430,6 +430,20 @@ describe('message field', () => {
   const claude = (text: string | string[], ...footer: string[]) =>
     [rule, ...[text].flat().map((row, i) => (i ? '  ' : '❯\u00a0') + row), rule, ...footer]
 
+  it('recovers scrolled drafts without losing the first visible word or mistaking one for an empty field', () => {
+    const top = '─── ↑ 15 more ──────────'
+    const bottom = '─── ↓ 2 more ──────────'
+    const rows = [top, '  some words', '  at the end', rule, '  ⏵⏵ auto mode on']
+    const draft = read('claude-code', rows)!
+    expect(draft).toEqual({ empty: false, text: '  some words\n  at the end' })
+    expect(holdsPaste(draft, 'A long message with some words at the end')).toBe(true)
+    expect(holdsPaste(draft, 'A different message at the end')).toBe(false)
+    expect(read('claude-code', [top, '', rule])?.empty).toBe(false)
+    expect(read('claude-code', [rule, '❯ ', bottom])?.empty).toBe(false)
+    expect(read('claude-code', [...rows, 'Enter to confirm · Esc to cancel'])).toBeUndefined()
+    expect(read('claude-code', [top, '❯ 1. Yes', '  2. No', rule])).toBeUndefined()
+  })
+
   it('finds the empty Claude field in every mode, hint and status line, also in a narrow pane', () => {
     const cycle = '(shift+tab to cycle)'
     for (const footer of [
@@ -610,4 +624,35 @@ it('an empty write calls back only after all earlier output is parsed', async ()
   await new Promise<void>(resolve => { term.write('', resolve) })
   expect(term.buffer.active.getLine(0)?.translateToString(true)).toBe('first second')
   term.dispose()
+})
+
+describe('CLI queues in a narrow pane', () => {
+  it('only treats Claude’s dim prompt as a queue, including wrapped instructions', () => {
+    const rows = ['❯ Follow up', '  ⎿  Queued · ctrl+x ctrl+s', '     to send now', '', '✶ Working…', '',
+      rule, '❯ Press up to edit queued', '  messages', rule, '  ⏵⏵ auto mode on']
+    const screen = { rows, cursor: 7, cols: 28, plain: (i: number) => i === 7 ? '❯' : i === 8 ? '' : rows[i] }
+    expect(readInput('claude-code', screen).queue?.shortcut).toBe('claude')
+    expect(readInput('claude-code', { ...screen, plain: i => rows[i] }).queue).toBeUndefined()
+    rows.push('Enter to confirm · Esc to cancel')
+    expect(readInput('claude-code', screen).queue).toBeUndefined()
+  })
+
+  it('recognises the single spacer below an 80-column Codex queue but rejects extra content or a partial hint', () => {
+    const queue = ['• Messages to be submitted after next tool call (press esc to interrupt and send',
+      '  immediately)', '  ↳ A correction.']
+    const prompt = ['─'.repeat(80), '› Explain this codebase', '─'.repeat(80), status]
+    expect(codex([...queue, '', ...prompt]).queue).toMatchObject({ shortcut: 'codex', count: 1 })
+    for (const extra of [['', ''], ['  unrelated text'], ['• An intervening answer'], ['  1. Yes']])
+      expect(codex([...queue, ...extra, ...prompt]).queue).toBeUndefined()
+    expect(codex([...queue.slice(1), '', ...prompt]).queue).toBeUndefined()
+    expect(codex([queue[0] + '…', queue[2], '', ...prompt]).queue).toBeUndefined()
+  })
+
+  it('accepts Codex’s exact interruption hint and never a quoted example above another turn', () => {
+    const rows = ['• Messages to be submitted', '  after next tool call', '  (press esc to interrupt',
+      '  and send immediately)', '  ↳ First', '  ↳ Second', rule, '›', rule, status]
+    expect(codex(rows).queue).toMatchObject({ shortcut: 'codex', count: 2 })
+    rows.splice(6, 0, '• Output after the example')
+    expect(codex(rows).queue).toBeUndefined()
+  })
 })

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react'
-import { AtSign, ClipboardPaste, FilePlus2, Folder, FileText, Paperclip, X } from 'lucide-react'
+import { AtSign, ClipboardPaste, ImagePlus, FilePlus2, Folder, FileText, Paperclip, X } from 'lucide-react'
 import { ATTACHMENT_EXTENSIONS, MAX_PROMPT_LENGTH, type Response } from '../../src/remote/protocol'
 import { fileProblem, latestOnly, referenceAt, replaceReference } from './composer-files'
 import type { useComposer } from './use-composer'
@@ -39,6 +39,7 @@ export function AttachedFiles({ composer, enabled }: { composer: Composer; enabl
   if (!files?.length) return null
   return (
     <div className="attachments" role="group" aria-label="Attachments">
+      {enabled && !sending && <small role="status">Ready to upload on Send</small>}
       {!enabled && <small>Remove files or return to a regular message.</small>}
       {sending && <small role="status">Sending…</small>}
       {files.map((file, i) => (
@@ -63,7 +64,6 @@ async function clipboardImages() {
 export function useFilePicker(composer: Composer, enabled: boolean, expanded: boolean) {
   const { files = [], setFiles, draft, sending, notify, edit, search } = composer
   const editor = useRef<HTMLTextAreaElement>(null)
-  const input = useRef<HTMLInputElement>(null)
   const [menu, open] = useState(false)
   const dismissed = useRef<number>(undefined)
   const pending = useRef<number>(undefined)
@@ -126,11 +126,23 @@ export function useFilePicker(composer: Composer, enabled: boolean, expanded: bo
     const id = Symbol()
     clipboardRequest.current = id
     read(true)
-    const pictures = await clipboardImages().catch(() => [])
+    const pictures = await clipboardImages().catch(() => undefined)
     if (clipboardRequest.current !== id) return
     read(false)
-    if (pictures.length) add(pictures)
-    else notify('No image available. Paste in the message field or choose a saved screenshot.')
+    if (pictures?.length) add(pictures)
+    else {
+      notify(pictures ? 'No image on the clipboard. Choose a saved screenshot.'
+        : 'Clipboard access unavailable. Choose a saved screenshot or paste into the message.')
+      open(true)
+    }
+  }
+  function pickFiles(images: boolean) {
+    dismiss()
+    const field = composer.fileInput.current
+    if (!field) return
+    field.accept = images ? 'image/*' : ATTACHMENT_EXTENSIONS.map(x => '.' + x).join(',')
+    composer.beginSelection()
+    field.click()
   }
   useLayoutEffect(() => {
     const position = pending.current
@@ -182,9 +194,9 @@ export function useFilePicker(composer: Composer, enabled: boolean, expanded: bo
 
   return {
     menu, reading, editor, selection, key, paste, dismiss,
-    trigger: enabled && (
+    trigger: (
       <>
-        {reading ? (
+        {enabled && (reading ? (
           <button className="paperclip" aria-label="Cancel paste" onClick={() => {
             clipboardRequest.current = undefined
             read(false)
@@ -192,17 +204,13 @@ export function useFilePicker(composer: Composer, enabled: boolean, expanded: bo
         ) : (
           <button className="paperclip" disabled={!canAdd} aria-label="Attachments and references"
             aria-expanded={menu} onClick={() => open(!menu)}><Paperclip size={19} /></button>
-        )}
-        <input ref={input} hidden type="file" multiple accept={ATTACHMENT_EXTENSIONS.map(x => '.' + x).join(',')}
-          onChange={e => {
-            if (canAdd && e.target.files?.length) add(Array.from(e.target.files))
-            e.target.value = ''
-          }} />
+        ))}
       </>
     ),
     popup: menu ? (
       <div className="slash-options file-picker">
-        <button onClick={() => { dismiss(); input.current?.click() }}><FilePlus2 size={18} />Choose files</button>
+        <button onClick={() => pickFiles(false)}><FilePlus2 size={18} />Choose files</button>
+        <button onClick={() => pickFiles(true)}><ImagePlus size={18} />Choose screenshot</button>
         <button onClick={fromClipboard}><ClipboardPaste size={18} />Paste screenshot</button>
         <button onClick={mention}><AtSign size={18} />Reference project file</button>
       </div>

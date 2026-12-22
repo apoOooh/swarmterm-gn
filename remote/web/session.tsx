@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
-import { NAVIGATION, notSent, paneRequest, paneTarget, type Request, type Response, type Workspace } from '../../src/remote/protocol'
+import { NAVIGATION, notSent, paneRequest, paneTarget, type Pane, type RemotePool, type Request, type Response, type Workspace } from '../../src/remote/protocol'
 import {
   Client, keyProblem, KeyUnread, listDevices, noAnswer, pairing, pcOffline, pcReconnected, pendingPair, sessionExpired, type Recovery,
 } from './client'
 import { MediaScope, useMediaSeen } from './media'
 import { PaneAccounts } from './accounts'
+import { PoolDialog } from './pools'
 import { Chat } from './chat'
 import { useCommands, type MenuInput } from './cli'
 import { RecoveredFile } from './file-picker'
@@ -19,6 +20,7 @@ import { draftIdentity } from './drafts'
 import { useComposer } from './use-composer'
 import { RecentSessions } from './recent'
 import { useHistory } from './thread'
+import { LiveScreen } from './live-screen'
 
 const wide = window.matchMedia('(min-width: 960px)')
 function onWidthChange(update: () => void) {
@@ -46,7 +48,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const [inventory, setInventory] = useState<Pick<Response, 'workspaces' | 'launch' | 'note'>>()
   const rows = inventory?.workspaces ?? []
   const received = useRef<Workspace[]>(undefined)
-  const [recent, browse] = useState<Workspace | 'expired'>()
+  const [recent, browse] = useState<(Workspace & { destination?: Pane }) | 'expired'>()
   const [target, pick] = useState<string>()
   const [controlsOpen, setControlsOpen] = useState(false)
   // The keyboard may already be open when editing starts, or shrink only
@@ -75,7 +77,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const [notice, notify] = useState('')
   const [acting, lock] = useState(false)
   const [creating, choose] = useState<CreateIntent>()
-  const [output, display] = useState('')
+  const [poolEdit, editPool] = useState<{ trigger: HTMLButtonElement; pool?: RemotePool }>()
+  const [output, display] = useState<{ output?: string; olderOutput?: number }>({})
   const identity = useRef<string | undefined>(undefined)
   const { w, p } = findPane(rows, target)
   const [contentError, setContentError] = useState('')
@@ -84,6 +87,13 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const current = useRef(target)
   const confirmation = useSessionConfirmation(rows, act)
   const commands = useCommands(ref, w, p)
+  // The screen a decision to send anyway is based on.
+  function screen({ anyway, workspaceId, paneId, generation }: Omit<Request, 'id'>) {
+    return anyway === undefined ? undefined : <LiveScreen read={async () => {
+      if (!ref.current || identity.current !== generation) return { id: '' }
+      return ref.current.request({ op: 'pane.read', workspaceId, paneId, generation })
+    }} />
+  }
   // A sent command can open a menu shortly after. Bring the user there once.
   // The menu can arrive before the acknowledgement of its command.
   const menuUntil = useRef(0)
@@ -93,9 +103,9 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     else if (menuUntil.current) menuUntil.current = Date.now() + 10000
   }
   const [pressing, setPressing] = useState(0)
-  const { messages, dispatch, sending, composer, update: updateDrafts } = useComposer({
+  const { messages, dispatch, sending, composer, finishSelection, update: updateDrafts, observe } = useComposer({
     client: ref, workspace: w, pane: p, notify, expectMenu,
-    confirmSlash: (command, trigger, send) => confirmation.act(command, trigger, undefined, send),
+    confirm: (command, trigger, send) => confirmation.act(command, trigger, undefined, send, screen(command)),
     selected: () => current.current === target && identity.current === p?.generation,
     paused: !ready || acting || !!creating || !!confirmation.dialog,
   })
@@ -103,7 +113,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   // stays focused. Match the compact layout before the next paint.
   useLayoutEffect(() => {
     makeRoomForEditor()
-  }, [makeRoomForEditor, p?.status, composer.waiting.length])
+  }, [makeRoomForEditor, p?.status, p?.cliQueue?.id, composer.waiting.length])
   const busy = acting || sending
   const draft = messages.active.text
   const readLive = live || !p?.history
@@ -124,7 +134,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     watching.current = undefined
     if (suspended.current) history.dispatch({ type: 'suspend' })
     else history.clear()
-    display('')
+    display({})
     setContentError('')
   }
   useEffect(() => {
@@ -228,6 +238,13 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             browse((workspace) => {
               if (!workspace || workspace === 'expired') return workspace
               const updated = rows.find((x) => x.id === workspace.id)
+              if (workspace.destination) {
+                const pane = updated?.panes.find(p => p.id === workspace.destination?.id)
+                if (pane?.resumeHere !== workspace.destination.resumeHere ||
+                    pane?.generation !== workspace.destination.generation || pane?.name !== workspace.destination.name ||
+                    updated?.name !== workspace.name) return 'expired'
+                return workspace
+              }
               return updated && recentScope(updated) === recentScope(workspace) ? workspace : 'expired'
             })
             updateDrafts(rows)
@@ -253,8 +270,12 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             if (chat ? r.output !== undefined || r.event === 'pane.output.changed'
               : r.page || r.event === 'thread.updated') return
             setContentError(r.error ?? '')
-            if (chat) history.dispatch({ type: 'watch', page: r.error ? undefined : r.page })
-            if (r.output !== undefined) display(r.output)
+            if (chat) {
+              if (!r.error && r.page && (r.page.found || r.page.absent))
+                observe(draftIdentity(r.target, r.generation), r.page.messages)
+              history.dispatch({ type: 'watch', page: r.error ? undefined : r.page })
+            }
+            if (r.output !== undefined) display({ output: r.output, olderOutput: r.olderOutput })
           }
         },
         (message, recovery: Recovery) => {
@@ -346,7 +367,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     const { id: menu, view, confirm, held } = p.menu
     const command = paneRequest(w.id, p, { op: 'menu.key', agent: p.agent, menu, view, ...input })
     const moves = 'key' in input && NAVIGATION.includes(input.key)
-    if (confirm && (!moves || held)) confirmation.act(command, trigger, undefined, () => void sendKey({ ...command, confirmed: true }, done))
+    if (confirm && (!moves || (held && 'key' in input && input.key === 'escape'))) confirmation.act(command, trigger, undefined, () => void sendKey({ ...command, confirmed: true }, done))
     else void sendKey(command, done)
   }
   async function sendKey(command: Omit<Request, 'id'>, done?: () => void) {
@@ -360,7 +381,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     notify(r.error ?? '')
     if (r.error) return
     done?.()
-    if (r.output !== undefined && watching.current === 'live') display(r.output)
+    if (r.output !== undefined && watching.current === 'live') display({ output: r.output, olderOutput: r.olderOutput })
     // Show the redrawn menu now instead of at the next inventory. Consent
     // is checked against the same rows.
     const updated = received.current?.map(row => row.id !== command.workspaceId ? row : {
@@ -379,7 +400,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     lock(true)
     notify('')
     if (op === 'slash.send') expectMenu(true)
-    const own = !!p?.draft?.own && p.draft.id === request.draft
+    const own = request.anyway !== undefined || (!!p?.draft?.own && p.draft.id === request.draft)
     const r = await ref.current.request(request)
     lock(false)
     // Other text than the phone's says nothing about the copy kept here.
@@ -408,6 +429,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
         <RecentSessions
           client={ref.current}
           workspace={recent}
+          destination={recent.destination}
           confirmResume={confirmation.resume}
           close={(message) => {
             confirmation.cancel()
@@ -457,18 +479,40 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const showRail = desktop && inChat
   return (
     <section className={'remote-connection' + (showRail ? ' split-view' : '')}>
+      <input ref={composer.fileInput} type="file" hidden multiple onChange={e => finishSelection(e.currentTarget)} />
       {confirmation.dialog}
+      {poolEdit && (
+        <PoolDialog key={poolEdit.pool?.id ?? 'new'} {...poolEdit}
+          options={ready ? inventory?.launch?.find(row => row.agent === 'claude-code') : undefined}
+          manage={async command => {
+            const reply = await ref.current?.request(command) ?? { id: '', error: pcOffline }
+            const { launch } = reply
+            if (launch) setInventory(now => now && { ...now, launch })
+            return reply
+          }}
+          close={() => editPool(open => open === poolEdit ? undefined : open)} />
+      )}
       {showRail && directory}
       <div className="chat-panel" onFocus={makeRoomForEditor}>
         {inChat && (
-          <button
-            className="session-toggle"
-            aria-expanded={controlsOpen}
-            aria-label={controlsOpen ? 'Hide session controls' : 'Show session controls'}
-            onClick={() => setControlsOpen(open => !open)}
-          >
-            {controlsOpen ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
-          </button>
+          <div className="session-bar">
+            {!w.saved && p.account && (
+              <PaneAccounts key={draftIdentity(target, p.generation)} pane={p} busy={busy} refresh={refresh}
+                options={inventory?.launch?.find(row => row.agent === p.agent)}
+                edit={(trigger, pool) => editPool({ trigger, pool })}
+                change={(change, trigger, name) => confirmation.act(paneRequest(w.id, p, {
+                  ...change, agent: p.agent, accountRevision: p.account!.revision,
+                }), trigger, name)} />
+            )}
+            <button
+              className="session-toggle"
+              aria-expanded={controlsOpen}
+              aria-label={controlsOpen ? 'Hide session controls' : 'Show session controls'}
+              onClick={() => setControlsOpen(open => !open)}
+            >
+              {controlsOpen ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
+            </button>
+          </div>
         )}
         <SessionHeader
           pc={pc}
@@ -608,27 +652,30 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           <MediaScope key={draftIdentity(target, p.generation)} client={ref.current!}
             workspace={w.id} pane={p} seen={seen}>
             <Chat
-              accounts={!w.saved && p.account && (
-                <PaneAccounts key={p.account.revision} pane={p} busy={busy} refresh={refresh}
-                  options={inventory?.launch?.find(row => row.agent === p.agent)}
-                  choose={(choice, cancel, trigger) => confirmation.act(paneRequest(w.id, p, {
-                    op: cancel ? 'account.cancel' : 'account.switch', agent: p.agent,
-                    account: choice.id, accountRevision: p.account!.revision,
-                  }), trigger, choice.name)} />
-              )}
               pane={p}
+              resumeHere={() => {
+                confirmation.cancel()
+                notify('')
+                browse({ ...w, destination: p })
+              }}
               saved={w.saved}
               readLive={readLive}
               setMode={(mode) => navigate(target, mode)}
               history={history}
-              output={output}
+              output={output.output ?? ''}
+              boundary={output.olderOutput}
+              earlierOutput={offset => ref.current!.request(paneRequest(w.id, p, { op: 'pane.read', offset }))}
               contentError={contentError}
               composer={composer}
               busy={busy}
               commands={commands}
               press={press}
               pressing={pressing > 0}
-              act={(command, trigger) => confirmation.act(paneRequest(w.id, p, command), trigger)}
+              act={(command, trigger) => {
+                const request: Omit<Request, 'id'> = paneRequest(w.id, p, command)
+                if (request.anyway !== undefined) request.confirmed = true
+                confirmation.act(request, trigger, undefined, undefined, screen(request))
+              }}
             />
           </MediaScope>
         )}

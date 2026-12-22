@@ -47,6 +47,12 @@ export function isHorizontalRule(line: string): boolean {
   return run === t.length || run >= 3
 }
 
+/** Claude scrolls a draft that is taller than its field. The rule on that side
+ *  then says how many rows are out of view, and the `❯` row can be one of them. */
+// A named session prints its title in this same upper rule.
+export const MORE_ABOVE = /^─{3,} ↑ [\d.,]+k? more ─+(?: .+ ─+)?$/
+export const MORE_BELOW = /^─{3,} ↓ [\d.,]+k? more ─+$/
+
 export function afterLastHorizontalRule(content: string): string {
   const lines = content.split('\n')
   for (let i = lines.length - 1; i >= 0; i--) {

@@ -456,6 +456,19 @@ describe('splitPane', () => {
       expect(store.getState().splitPane(focusedLeafId, 'horizontal', 'claude-code', foreground.id)).toBeUndefined()
     })
 
+    it('can divide another pane while the account comes from the given one', () => {
+      const store = storeWithWorkspace({ ...SINGLE_TERMINAL, agentIds: ['claude-code'], accountIds: ['claude-a'] })
+      const { id, focusedLeafId } = activeWorkspace(store)
+      const other = store.getState().splitPane(focusedLeafId, 'horizontal', undefined, id, {})!
+      const created = store.getState().splitPane(focusedLeafId, 'vertical', 'claude-code', id, undefined, other.paneId)!
+      const { layout } = store.getState().workspaces.find(w => w.id === id)!
+      expect(findLeaf(layout, created.paneId)?.accountId).toBe('claude-a')
+      expect(layout).toMatchObject({ direction: 'horizontal', children: [
+        { id: focusedLeafId }, { direction: 'vertical', children: [{ id: other.paneId }, { id: created.paneId }] },
+      ] })
+      expect(store.getState().splitPane(focusedLeafId, 'vertical', 'claude-code', id, undefined, 'gone')).toBeUndefined()
+    })
+
     it('an explicit Default also bypasses the workspace fixed profile', () => {
       const store = storeWithWorkspace({
         ...SINGLE_TERMINAL, accountSelections: { 'claude-code': { mode: 'fixed', accountId: 'claude-b' } },
@@ -877,6 +890,23 @@ describe('setPaneLaunchMode', () => {
     const leaf = collectLeaves(activeWorkspace(store).layout).find((l) => l.id === leafId)
     expect(leaf?.launchMode).toBe('yolo')
     expect(leaf?.continueSession).toBe('last')
+  })
+
+  it('resumes a specific session in a background pane without moving focus or changing mode', () => {
+    const store = storeWithWorkspace()
+    const { id, focusedLeafId } = activeWorkspace(store)
+    const sid = '01a50c20-b435-7012-a900-1a944890c006'
+    store.getState().setPaneAgent(focusedLeafId, 'codex')
+    store.getState().setPaneLaunchMode(focusedLeafId, 'safe')
+    store.getState().createWorkspace({ cwd: 'other', terminalCount: 1, agentIds: ['codex'] })
+    const active = activeWorkspace(store).id
+    expect(active).not.toBe(id)
+    store.getState().resumePaneSession(id, focusedLeafId, sid)
+    expect(activeWorkspace(store).id).toBe(active)
+    const w = store.getState().workspaces.find(row => row.id === id)!
+    const pane = collectLeaves(w.layout).find(p => p.id === focusedLeafId)
+    expect(pane).toMatchObject({ agentId: 'codex', launchMode: 'safe', resumeSessionId: sid, sessionId: sid })
+    expect(pane?.continueSession).toBeUndefined()
   })
 
   it('pickPaneSession opens the CLI picker and keeps the mode', () => {

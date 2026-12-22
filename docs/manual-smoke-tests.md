@@ -919,6 +919,15 @@ start it again after every change; remove the key at the end:
 - Open live and saved chats on narrow and wide screens. Check only the
   chevron remains in the header. Reveal Back, Live output or Resume,
   collapse again and verify the reading position and draft survive.
+- Scroll through several screens of live terminal history as output arrives.
+  Check the first retained row, Latest, and paging in a clipped Claude dialog.
+  The selected option must stay unchanged while paging.
+- Send identical messages with delayed transcript writes. Check the clock,
+  one check and two checks, with one bubble per send. Check phone-held and
+  CLI queues separately. Change the queue before confirming **Send now**.
+  Verify the old confirmation expires and no text is pasted twice.
+- Preview a recent session from an idle pane and resume it there. Verify the
+  terminal restarts in place and the prior draft stays separate.
 - In an isolated project, use `@` for a file with spaces and a directory.
   Check the inserted paths, local ignore rules and exclusion of junctions.
 - On a phone, choose files, paste a screenshot in the editor and try
@@ -936,13 +945,14 @@ start it again after every change; remove the key at the end:
   to Live output, every key works and Esc returns to the message field.
   Check that permission choices ask first. Type on the PC while a menu is
   open and verify the next phone key is refused.
-- Trigger a tool approval and a plan approval. Check that the phone only
-  offers **Decline**, asks first, and that no other key arrives, also after
-  opening a menu before. Trigger a question with several parts and close it
-  from the phone.
+- Trigger a tool approval and a plan approval. Open **Show screen** and
+  check **Down** and **Up** move the selection. Tap **Enter**, change the
+  selection on the PC and verify the phone cannot confirm the old choice.
+  Check both Enter and **Decline** ask first. Repeat with a repository
+  trust request open before the phone connects.
 - Open a dialog on the PC (for example /config or Rewind) while the agent
   is idle, then while it works, once before the phone connects. Check the
-  phone shows it, offers only **Close with Esc**, asks first and then sends.
+  phone shows it, offers **Close with Esc**, asks first and then sends.
 - Send from the phone in every permission mode, in a narrow pane, with and
   without a status line, one line, ten lines, a message ending in @file and
   a harmless shell command such as !echo hi. Check each arrives once. Also

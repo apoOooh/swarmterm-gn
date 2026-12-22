@@ -27,10 +27,196 @@ function dialogOpen(status) {
 }
 
 export function registerDelivery(mobile) {
+  mobile('receipt replaces the empty state while the first transcript is delayed', async f => {
+    const { page } = f
+    await page.getByText('Remote access', { exact: true }).tap()
+    await page.getByText('No messages yet.').waitFor()
+    await page.getByLabel('Message codex').fill('My first message')
+    await button(page, 'Send').tap()
+    const thread = page.locator('.thread')
+    await thread.getByLabel('Sent to pane').waitFor()
+    assert.equal(await thread.getByText('No messages yet.').count(), 0)
+    await f.push({ id: 'content', target: 'w/p', generation: 'g1', page: {
+      found: true, messages: [{ role: 'user', text: 'My first message', key: 'first' }],
+    } })
+    await thread.getByLabel('In conversation').waitFor()
+    assert.equal(await thread.locator('.user').count(), 1)
+  }, { content: (_, data) => ({ ...data, page: { found: false, absent: true, messages: [] } }) })
+
+  mobile('receipt binds queued text to the original generation through Send now and a delayed history page', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 360, height: 666 })
+    const field = await open(f)
+    await change(f, { status: 'working', action: 'current' })
+    const text = 'Could you check this first?'
+    f.respond = q => q.op === 'prompt.send' ? { queued: true } : {}
+    await field.fill(text)
+    await button(page, 'Send').tap()
+    const bubble = page.locator('.thread .user').filter({ hasText: text })
+    await bubble.getByLabel('Queued in CLI').waitFor()
+    await change(f, { cliQueue: { id: 'my-queue', steer: true } })
+    const now = button(page, 'Send now')
+    await now.waitFor()
+    if (process.env.REMOTE_RECEIPT_SCREEN) await page.screenshot({ path: process.env.REMOTE_RECEIPT_SCREEN })
+    await now.tap()
+    await button(page.getByRole('dialog'), 'Send now').tap()
+    await page.getByRole('dialog').waitFor({ state: 'detached' })
+    await change(f, { cliQueue: undefined })
+    await f.push({ id: 'content', target: 'w/p', generation: 'g1', page: {
+      found: true, messages: [
+        { role: 'assistant', text: 'All tests passed.', key: '2' },
+        { role: 'user', text, key: '3' },
+      ],
+    } })
+    await bubble.getByLabel('In conversation').waitFor()
+    assert.equal(await bubble.count(), 1)
+    assert.deepEqual(writes(f).map(q => [q.op, q.text]), [['prompt.send', text], ['queue.steer', undefined]])
+    await change(f, { generation: 'other' })
+    await bubble.waitFor({ state: 'detached' })
+  })
+
+  mobile('receipt shows immediately, distinguishes queued and matches only the new identical turn', async f => {
+    const { page } = f
+    const field = await open(f)
+    const pending = Promise.withResolvers()
+    f.respond = () => pending.promise
+    await field.fill('Run the tests.')
+    await button(page, 'Send').tap()
+    const bubbles = page.locator('.thread .user')
+    try {
+      await bubbles.getByLabel('Sending', { exact: true }).waitFor({ timeout: 2000 })
+      assert.equal(await bubbles.count(), 2)
+    } finally { pending.resolve({ queued: true }) }
+    await bubbles.getByLabel('Queued in CLI').waitFor()
+    const messages = [
+      { role: 'user', text: 'Run the tests.', key: '1' },
+      { role: 'assistant', text: 'All tests passed.', key: '2' },
+      { role: 'user', text: 'Run the tests.', key: '3' },
+    ]
+    await f.push({ id: 'content', target: 'w/p', generation: 'g1', page: { found: true, messages } })
+    await bubbles.last().getByLabel('In conversation').waitFor()
+    assert.equal(await bubbles.count(), 2)
+    assert.equal(await bubbles.first().locator('.receipt').count(), 0)
+  })
+
+  mobile('receipt survives delayed history, vanishes on refusal', async f => {
+    const field = await open(f)
+    await field.fill('First')
+    await button(f.page, 'Send').tap()
+    await f.page.locator('.thread').getByLabel('Sent to pane').waitFor()
+    f.respond = () => ({ error: 'Not sent. Review this message.' })
+    await field.fill('Second')
+    await button(f.page, 'Send').tap()
+    await f.page.getByText('Not sent. Review this message.').waitFor()
+    assert.equal(await f.page.locator('.thread .user').count(), 2)
+    assert.equal(await field.inputValue(), 'Second')
+  })
+
+  mobile('receipt ignores a repeated user message after an empty watch', async f => {
+    const field = await open(f)
+    const watch = messages => f.push({ id: 'content', target: 'w/p', generation: 'g1', page: { found: true, messages } })
+    await watch([])
+    await field.fill('Run the tests.')
+    await button(f.page, 'Send').tap()
+    const thread = f.page.locator('.thread')
+    await thread.getByLabel('Sent to pane').waitFor()
+    await watch([
+      { role: 'user', text: 'Run the tests.', key: '1' },
+      { role: 'assistant', text: 'All tests passed.', key: '2' },
+      { role: 'assistant', text: 'Another result', key: '3' },
+    ])
+    await thread.getByText('Another result').waitFor()
+    assert.equal(await thread.getByLabel('Sent to pane').count(), 1)
+    assert.equal(await thread.getByLabel('In conversation').count(), 0)
+  })
+
+  mobile('scrollback reads earlier terminal rows without sending keys and holds position until Latest', async f => {
+    const { page } = f
+    await open(f)
+    await button(page, 'Show session controls').tap()
+    await button(page, 'Live output').tap()
+    await page.getByText('12 passed').waitFor()
+    await f.push({ id: 'content', target: 'w/p', generation: 'g1', output: 'A\nB\nC\nD', olderOutput: 77 })
+    const rows = prefix => Array.from({ length: 120 }, (_, i) => prefix + ' ' + i).join('\n')
+    f.respond = q => q.offset === 77 ? { scrollback: rows('recent'), olderOutput: 88 } : { scrollback: rows('early') }
+    await button(page, 'Earlier output').tap()
+    const box = page.locator('.thread')
+    await box.getByText(/recent 119/).waitFor()
+    await box.evaluate(el => { el.scrollTop = 100 })
+    const before = await box.evaluate(el => el.scrollTop)
+    await f.push({ id: 'content', target: 'w/p', generation: 'g1', output: 'newest output' })
+    await box.evaluate(el => {
+      el.scrollTop = 0
+      for (const [type, y] of [['touchstart', 100], ['touchmove', 150]]) {
+        const event = new Event(type, { bubbles: true })
+        Object.defineProperty(event, 'touches', { value: [{ clientY: y }] })
+        el.dispatchEvent(event)
+      }
+    })
+    await box.getByText(/early 119/).waitFor()
+    assert.ok(await box.evaluate(el => el.scrollTop) > before)
+    assert.equal(await box.getByText('newest output').count(), 0)
+    await button(page, '↓ Latest').tap()
+    await box.getByText('newest output').waitFor()
+    assert.deepEqual(writes(f).map(q => [q.op, q.offset]), [['pane.read', 77], ['pane.read', 88]])
+  })
+
+  mobile('scrollback pages a clipped Claude dialog without moving the selection or confirming', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 412, height: 780 })
+    await open(f)
+    const menu = { id: 'm1', view: 'v1', confirm: true, pages: true, held: 'request' }
+    await change(f, { agent: 'claude-code', status: 'blocked', action: 'ask', input: 'wait', menu })
+    await button(page, 'Show screen').tap()
+    await page.getByText('12 passed').waitFor()
+    const end = 'Looks good — save it\n❯ Discard and exit\n↑ 115 more lines\nenter to confirm · esc to cancel'
+    await f.push({ id: 'content', target: 'w/p', generation: 'g1', output: end })
+    await page.getByText(/115 more lines/).waitFor()
+    f.respond = q => q.key === 'pageUp'
+      ? { menu: { ...menu, review: true, view: 'v2' }, output: 'Earlier explanation\nWaiting for your answer (ctrl+end) ↓' }
+      : { menu: { ...menu, view: 'v3' }, output: end }
+    await button(page, 'Page up').tap()
+    await page.getByText(/Earlier explanation/).waitFor()
+    assert.equal(await button(page, 'Enter').count(), 0)
+    assert.equal(await button(page, 'Decline').count(), 0)
+    assert.ok(await button(page, 'Page up').isEnabled())
+    await button(page, 'Page down').tap()
+    await page.getByText(/115 more lines/).waitFor()
+    await button(page, 'Enter').waitFor()
+    await fits(page)
+    assert.deepEqual(writes(f).map(q => [q.key, q.view, q.confirmed]), [
+      ['pageUp', 'v1', undefined], ['pageDown', 'v2', undefined],
+    ])
+  })
+
+  mobile('delivery CLI queue requires confirmation on the current queue and never resends text', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 320, height: 640 })
+    await open(f)
+    const cliQueue = { id: 'q1', count: 2, steer: true }
+    await change(f, { status: 'working', action: 'task', cliQueue })
+    const region = page.getByRole('region', { name: 'CLI queue' })
+    await region.getByText('2 queued in the CLI').waitFor()
+    await fits(page)
+    await button(region, 'Send now').tap()
+    const dialog = page.getByRole('dialog', { name: 'Send queued messages now?' })
+    await dialog.waitFor()
+    await change(f, { cliQueue: { ...cliQueue, id: 'q2' } })
+    await dialog.waitFor({ state: 'detached' })
+    assert.equal(writes(f).length, 0)
+    await button(region, 'Send now').tap()
+    f.respond = () => ({ note: 'Shortcut delivered' })
+    await button(dialog, 'Send now').tap()
+    await page.getByText('Shortcut delivered').waitFor()
+    assert.deepEqual(writes(f).map(q => [q.op, q.queue, q.confirmed, q.text]), [['queue.steer', 'q2', true, undefined]])
+    await change(f, { cliQueue: { id: 'q3' } })
+    await button(region, 'Send now').waitFor({ state: 'detached' })
+  })
+
   mobile('delivery refusal keeps an editable message without claiming an unconfirmed send', async f => {
     const { page } = f
     const field = await open(f)
-    const error = 'Not sent. A menu or another screen covers the message field. Close it with Esc, then send again.'
+    const error = 'Not sent. A menu or dialog is open in this pane. Close it with Esc, then send again.'
     f.respond = () => ({ error })
     await field.fill('Keep me')
     await button(page, 'Send').tap()
@@ -42,7 +228,7 @@ export function registerDelivery(mobile) {
   mobile('delivery behind a dialog the CLI opened itself keeps the draft and leads back to the message field', async f => {
     const { page } = f
     const field = await open(f)
-    const error = 'Not sent. A menu or another screen covers the message field. Close it with Esc, then send again.'
+    const error = 'Not sent. A menu or dialog is open in this pane. Close it with Esc, then send again.'
     f.respond = q => {
       if (q.op === 'prompt.send' && !pane(f).answered) {
         pane(f).menu = { id: 'm1', view: 'v1', confirm: true, held: 'dialog' }
@@ -192,25 +378,131 @@ export function registerDelivery(mobile) {
     }, dialogOpen(status))
   }
 
-  mobile('delivery only declines an approval request, after a confirmation, and still queues messages', async f => {
+  mobile('delivery navigates a trust request and confirms the current answer', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 320, height: 640 })
+    await open(f)
+    const menu = { id: 'm1', view: 'v1', confirm: true, held: 'request' }
+    await change(f, { status: 'blocked', action: 'ask', input: 'wait', menu })
+    await button(page, 'Show screen').tap()
+    await page.getByText('12 passed').waitFor()
+    await fits(page)
+    f.respond = q => q.key === 'down'
+      ? { menu: { ...menu, view: 'v2' }, output: 'Trust this folder? Yes / > No' }
+      : { output: 'Answered' }
+    await button(page, 'Down').tap()
+    await page.getByText('Trust this folder? Yes / > No').waitFor()
+    await button(page, 'Enter').tap()
+    const dialog = page.getByRole('dialog', { name: 'Send Enter?' })
+    await dialog.waitFor()
+    assert.equal(writes(f).length, 1)
+    await button(dialog, 'Send Enter').tap()
+    await page.getByText('Answered', { exact: true }).waitFor()
+    assert.deepEqual(writes(f).map(q => [q.key, q.view, q.confirmed]), [
+      ['down', 'v1', undefined], ['enter', 'v2', true],
+    ])
+  })
+
+  mobile('delivery declines an approval request, after a confirmation, and still queues messages', async f => {
     const { page } = f
     const field = await open(f)
     await change(f, {
       status: 'blocked', action: 'ask', input: 'wait', menu: { id: 'm1', view: 'v1', confirm: true, held: 'request' },
     })
-    await page.getByText('Approve this on the PC. From here you can only decline it.').waitFor()
+    await page.getByText('Review the request in Live output.').waitFor()
     f.respond = q => q.op === 'prompt.send' ? { waitingForInput: true } : {}
     await field.fill('Later')
     await button(page, 'Send').tap()
     await page.getByRole('region', { name: 'Waiting messages' }).getByText('Later').waitFor()
     await button(page, 'Show screen').tap()
     await page.getByText('12 passed').waitFor()
-    assert.equal(await button(page, 'Enter').count(), 0)
+    await button(page, 'Enter').waitFor()
     await button(page, 'Decline').tap()
     await button(page.getByRole('dialog', { name: 'Decline this request?' }), 'Decline').tap()
     await page.waitForFunction(() => !document.querySelector('dialog'))
     assert.deepEqual(writes(f).map(q => [q.op, q.key, q.view, q.confirmed]), [
       ['prompt.send', undefined, undefined, undefined], ['menu.key', 'escape', 'v1', true],
+    ])
+  })
+
+  mobile('delivery sends anyway after a look at the live screen when the PC cannot read the message field', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 320, height: 640 })
+    const field = await open(f)
+    let output = 'first look'
+    f.respond = q => q.op === 'pane.read' ? { output } : { note: 'Sent to pane' }
+    await change(f, { menu: { id: 'm1', view: 'v1', confirm: true, held: 'other' }, anyway: { id: 'a1' } })
+    await page.getByText('The PC cannot read the message field.').waitFor()
+    assert.equal(await page.getByText(/menu or question is open/).count(), 0)
+    const send = button(page, 'Send anyway')
+    assert.ok(await send.isDisabled())
+    await field.fill('Go on')
+    await fits(page)
+    await send.tap()
+    const dialog = page.getByRole('dialog', { name: 'Send anyway?' })
+    await dialog.getByText('first look').waitFor()
+    output = 'second look'
+    await dialog.getByText('second look').waitFor()
+    await fits(page)
+    // A ticking screen keeps the consent, another offer ends it.
+    await change(f, { status: 'working', action: 'later', menu: { ...pane(f).menu, view: 'v2' } })
+    assert.ok(await dialog.isVisible())
+    await change(f, { anyway: { id: 'a2' } })
+    await dialog.waitFor({ state: 'detached' })
+    await send.tap()
+    await button(dialog, 'Send anyway').tap()
+    await page.waitForFunction(() => document.querySelector('.composer textarea').value === '')
+    assert.deepEqual(writes(f).filter(q => q.op !== 'pane.read').map(q => [q.op, q.text, q.anyway, q.confirmed]), [
+      ['prompt.send', 'Go on', 'a2', true],
+    ])
+  })
+
+  mobile('delivery only presses Enter for its own text and then drops the copy', async f => {
+    const { page } = f
+    const field = await open(f)
+    f.respond = q => {
+      if (q.op === 'pane.read') return { output: 'Mine' }
+      pane(f).anyway = q.op === 'prompt.send' ? { id: 'a1', own: true } : undefined
+      void f.push(f.snapshot)
+      return q.op === 'prompt.send' ? { error: 'Enter was not sent. The PC cannot read the message field.' } : { note: 'Sent to pane' }
+    }
+    await field.fill('Mine')
+    await button(page, 'Send').tap()
+    await button(page, 'Press Enter anyway').tap()
+    const dialog = page.getByRole('dialog', { name: 'Press Enter anyway?' })
+    await dialog.getByText(/already pasted, so this only presses Enter/).waitFor()
+    await button(dialog, 'Press Enter').tap()
+    await page.waitForFunction(() => document.querySelector('.composer textarea').value === '')
+    assert.deepEqual(writes(f).filter(q => q.op !== 'pane.read').map(q => [q.op, q.text, q.anyway, q.confirmed]), [
+      ['prompt.send', 'Mine', undefined, undefined], ['draft.send', undefined, 'a1', true],
+    ])
+  })
+
+  mobile('delivery offers to send anyway after a refusal, without a status and for a waiting message', async f => {
+    const { page } = f
+    const field = await open(f)
+    f.respond = q => q.op === 'pane.read' ? { output: 'x' } : q.anyway ? {} : { waitingForInput: true }
+    await change(f, { status: 'blocked', action: 'ask', input: 'wait' })
+    await field.fill('First')
+    await button(page, 'Send').tap()
+    await page.getByRole('region', { name: 'Waiting messages' }).getByText('First').waitFor()
+    await change(f, { anyway: { id: 'a1' } })
+    await button(page, 'Send anyway').tap()
+    await button(page.getByRole('dialog'), 'Send anyway').tap()
+    await page.getByRole('region', { name: 'Waiting messages' }).waitFor({ state: 'detached' })
+    await change(f, { status: 'unknown', action: undefined, input: undefined, anyway: { id: 'a2' } })
+    await field.fill('Second')
+    assert.ok(await button(page, 'Send').isDisabled())
+    await button(page, 'Send anyway').tap()
+    await button(page.getByRole('dialog'), 'Send anyway').tap()
+    await page.waitForFunction(() => document.querySelector('.composer textarea').value === '')
+    await change(f, { status: 'idle', anyway: { id: 'a3', refused: true } })
+    await page.getByText('Your last message was not sent.').waitFor()
+    // A menu that Esc did not change gives the message field back.
+    await change(f, { menu: { id: 'm1', view: 'v1' } })
+    assert.ok(await field.isVisible())
+    assert.deepEqual(writes(f).filter(q => q.op !== 'pane.read').map(q => [q.text, q.anyway]), [
+      ['First', undefined], ['First', 'a1'], ['Second', 'a2'],
     ])
   })
 }

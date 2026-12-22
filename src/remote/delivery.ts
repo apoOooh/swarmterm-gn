@@ -44,11 +44,34 @@ export async function requireDrawn(tid: string) {
 
 // Navigation does not mark a draft. Reserve the pane across redraws so a
 // concurrent Send or confirmation cannot use an interim selection.
-export const sending = new Set<string>()
+const deliveries = new Map<string, { since: number }>()
+/** `lanes.ts` has withdrawn the permission to write by then. A call to the
+ * terminal that never returns must not lock the pane for good. */
+const STUCK_MS = 35_000
+
+export function isSending(tid: string) {
+  const running = deliveries.get(tid)
+  return !!running && performance.now() - running.since < STUCK_MS
+}
+
+/** Reserve the pane, or refuse. Returns what releases it again. */
+export function claim(tid: string) {
+  if (isSending(tid)) stopDelivery('busy')
+  const mine = { since: performance.now() }
+  deliveries.set(tid, mine)
+  return () => {
+    if (deliveries.get(tid) === mine) deliveries.delete(tid)
+  }
+}
 
 /** Our last paste per pane until its Enter is confirmed. Local only: it lets
  * the phone finish or remove exactly this text after an interruption. */
-export const unconfirmed = new Map<string, { spawn: string; body: string }>()
+export const unconfirmed = new Map<string, {
+  spawn: string
+  body: string
+  /** Enter was pressed without proof that the CLI took it. */
+  entered?: true
+}>()
 
 /** The message field while it shows the text we left there. */
 export function ownField(tid: string) {
@@ -75,7 +98,7 @@ const SUBMIT_MS = 3000
 type Step = { steps: number; pasted?: string }
 /** One pane as the phone sees it. `guard` re-checks consent and identity. */
 export type PaneTarget = { tid: string; spawn: string; generation: string; guard: () => void }
-interface Destination {
+export interface Destination {
   tid: string
   spawn: string
   fileTarget: FileTarget
@@ -147,7 +170,7 @@ export function readField(tid: string, pasted?: string, list = false): Composer 
 const pastedAt = new Map<string, number>()
 
 /** Protect the pasted text before IPC, even if the phone leaves before Enter. */
-function markPaste(tid: string) {
+export function markPaste(tid: string) {
   resetTerminalInputSegment(tid)
   const stamp = typing().markDraft(tid, Date.now())
   pastedAt.set(tid, stamp)
@@ -162,7 +185,23 @@ export async function checkAlive(tid: string) {
   if (!(await isTerminalAgentAlive(tid).catch(() => false))) stopDelivery('inactive')
 }
 
-const SENT = 'Sent to pane'
+export const SENT = 'Sent to pane'
+
+/** The text to paste, with the files it refers to. */
+export async function messageBody(q: Request, d: Destination, ready: () => void) {
+  const attached = q.attachments !== undefined
+  let body = promptBody(q.text, attached)
+  ready()
+  if (attached) {
+    const paths = await resolveAttachments(q, d.fileTarget, d.fileScope, ready).catch(error => {
+      if (error instanceof DeliveryError || reasonCode(error)) throw error
+      return stopDelivery('files')
+    })
+    body = body.trim() ? body + ' ' + paths : paths
+  }
+  // A reference at the end opens a completion list, which would take Enter.
+  return { body, suffix: /(?:^|\s)[@$](?:"[^"]*"?|\S*)$/.test(body) ? ' ' : '' }
+}
 
 /** Put a message into the agent's own field. Positive proof at each step:
  * the field is there and empty, it shows our text, and Enter emptied it. */
@@ -189,18 +228,7 @@ async function deliverMessage(q: Request, d: Destination): Promise<Response> {
     if (!field.empty) stopDelivery('draft')
     if (typedJustNow(tid)) stopDelivery('input')
   }
-  const attached = q.attachments !== undefined
-  let body = promptBody(q.text, attached)
-  ready()
-  if (attached) {
-    const paths = await resolveAttachments(q, d.fileTarget, d.fileScope, ready).catch(error => {
-      if (error instanceof DeliveryError || reasonCode(error)) throw error
-      return stopDelivery('files')
-    })
-    body = body.trim() ? body + ' ' + paths : paths
-  }
-  // A reference at the end opens a completion list, which would take Enter.
-  const suffix = /(?:^|\s)[@$](?:"[^"]*"?|\S*)$/.test(body) ? ' ' : ''
+  const { body, suffix } = await messageBody(q, d, ready)
   await checkAlive(tid)
   await requireDrawn(tid)
   ready()
@@ -245,8 +273,7 @@ async function deliverMessage(q: Request, d: Destination): Promise<Response> {
 /** Everything the phone can enter. Refusals always carry a fixed reason. */
 export async function deliverInput(q: Request, destination: Destination): Promise<Response> {
   const { tid } = destination
-  if (sending.has(tid)) stopDelivery('busy')
-  sending.add(tid)
+  const release = claim(tid)
   try {
     const live = q.op === 'prompt.send' ? getRemoteInput(tid) : undefined
     const blocked = useAgentStateStore.getState().byId[tid]?.state === 'blocked'
@@ -257,7 +284,7 @@ export async function deliverInput(q: Request, destination: Destination): Promis
     if (error instanceof DeliveryError || reasonCode(error)) throw error
     stopDelivery('gone')
   } finally {
-    sending.delete(tid)
+    release()
   }
 }
 
@@ -301,7 +328,8 @@ async function deliverStrict(q: Request, { tid, spawn, current, consumeAnswer }:
 
   function matches(expected: Step, now = getRemoteInput(tid, expected.pasted)) {
     return field && now && now.input === field.input && now.cols === field.cols &&
-      now.context === field.context && now.steps === expected.steps
+      now.steps === expected.steps && (now.context === field.context ||
+        (slash && !!expected.pasted && !!now.modeCovered && field.context.startsWith('❯ ')))
   }
 
   // Our own Down or paste changes the public action. Pin a successor only

@@ -526,10 +526,31 @@ These checks read the CLI's screen. They are best effort against a CLI that
 words a request in a new way. Approval requests keep the separately
 confirmed answer above, or have to be answered on the PC.
 
-Anything else that covers the message field accepts one key, Esc: a request,
+Reading earlier terminal lines uses a marker within the selected terminal
+and sends no keystrokes. For a clipped Claude decision, Page Up and Page Down
+require the exact menu and view. While the choices are off screen, the PC
+refuses other menu keys.
+
+The CLI queue uses a separate confirmation bound to the displayed queue,
+pane generation, turn and typing revision. The PC chooses a fixed shortcut
+only when the CLI advertises it. It checks again after waiting for the
+terminal to redraw. The shortcut can interrupt work and submit all queued
+messages. The PC refuses in-place resume and fallback Enter on a recognized queue.
+
+Other screens that cover the message field can accept Esc, including a request,
 a question, a menu older than the phone's connection or an unknown screen.
 It needs the handle of that screen and a confirmation flag, because Esc can
 also decline a request or interrupt a turn. It can never approve anything.
+
+**Send anyway** gives up the proof of the message field, so that an unknown
+screen cannot block the phone out. The PC offers it with a random handle for
+one pane, session and process, and requires that handle and a confirmation
+flag. The phone shows the live screen before it asks. The PC refuses it while
+a permission hook is pending or the screen is a recognized approval, question
+or menu, before the paste and again before Enter. Escape never overrides a pending decision. A changed screen before the first write or a failed redraw invalidates confirmation. The agent's process must be alive, so the
+text never reaches a shell. An approval that neither a hook nor the screen
+check recognizes could take the Enter. The user's look at the screen is the
+only protection in that case.
 
 Every refused input leaves one line in `diagnostics\remote-input.log`
 (`src/remote/input-log.ts`, 256 KB, one old file), also one that waited or
@@ -558,7 +579,11 @@ such exception. A pane that Swarmterm started to continue or pick an earlier
 conversation gets a new generation with its first ID. If a resume command is
 typed at the PC or sent from the phone in a pane whose ID was never reported,
 the phone's draft and generation stay valid for the resumed conversation.
-Recent sessions must start in the workspace folder. Later records may name a
+An explicit **Resume here** always retires the old generation, even for
+a pane with no reported session ID. It blocks input to the retiring process
+until the renderer has a different spawn ID.
+Recent sessions must start in the workspace folder or, for a pane-scoped
+list, that pane's own folder. Later records may name a
 subfolder of it, never a path with parent segments or another folder. The
 phone learns how many sessions of the folder could not be checked, not which.
 Failure reasons sent to the phone are fixed texts without paths or causes.
@@ -578,6 +603,21 @@ catalog before copying and rebinding. Native transfer checks both named
 profile directories against the selection before copying. The default
 uses the desktop process environment. If the transcript is missing, the
 phone cannot restart the agent on the other account or force a switch.
+A separate confirmation can override a manual switch held for subagents
+or a PC draft. It binds the pending target and account revision and cannot
+bypass an active turn or an unanswered question.
+A paired phone can create, edit and delete account pools, clear a reported
+limit and steer a pane's rotation. It sees pool names, account labels and
+availability under temporary handles, never profile ids. Joining, editing,
+deleting and clearing a limit name the pool version that the phone showed and
+are refused after any other edit. Leaving and steering are bound to the
+pane's account revision like a switch. A confirmed join continues if the
+phone disconnects or is revoked, because a pool moves its panes without a phone.
+It stops if the pane leaves the pool, the pool loses the target account or the
+policy turns pools off. The
+native store validates members again. `DisableAccountPool` hides pools and
+refuses every change except leaving one. The first pool needs the same terms
+confirmation as on the PC.
 Chat renders Markdown without executing embedded HTML or loading remote images.
 
 Tool rows include a short summary, such as a command or file name. Opening

@@ -5,6 +5,25 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
 ## 2026-12-22
 
+- **Remote conversation controls.** Make retained terminal output readable
+  from the phone, including paging through long Claude reviews. Offer a
+  searchable choice of sessions to resume in the current pane. Show outgoing
+  messages immediately, distinguish CLI queues from messages still waiting
+  on the phone and support immediate submission when the CLI offers it.
+  The phone shows one check for delivery to the pane and two for a matching
+  transcript entry. Replacing an idle session and interrupting work to
+  submit the queue require confirmation.
+
+- **An agent never draws smaller than 44 columns and 10 rows.** A smaller
+  pane cuts off the right side and the top. At a few columns no message field
+  is recognisable, and Remote rightly refuses what it cannot prove. 44 is the
+  narrowest width at which all known fields and answerable questions are
+  recognised. Plain shells still follow the pane.
+
+- **A session started from the phone goes where the most space is.** The
+  selected pane decides the workspace and the account, not the place. Existing
+  panes are not rearranged.
+
 - **Remote sign-in lasts as long as it is used, at most 12 hours.** A
   browser session ends 60 minutes after its last use. A live connection to
   a PC and a tap that registers or revokes one count as use. A page left
@@ -55,13 +74,29 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   - Every refusal names its reason and what to do from the phone. No state
     may lock a pane until somebody is at the PC.
   - Whatever covers the message field can be closed with a confirmed Esc from
-    the phone, also if it was open before the phone connected. All other keys
-    keep the stricter proof above. Approving an agent's request stays on the
-    PC, the phone can only decline it.
+    the phone, also if it was open before the phone connected. A recognised
+    dialog or request also allows Up, Down and a separately confirmed Enter
+    bound to the exact view. Unknown screens still accept only confirmed Esc.
   - Unsent text on the PC can be sent or cleared from the phone.
   - A message belongs to the conversation and survives a change of task.
     Commands and answers stay bound to the exact prompt they were made for.
   - Refusals are logged locally as reason codes, never with text.
+
+- **No state may block the phone out of a pane.** User (2026-12-22): "I always
+  need to have the possibility to send messages. No use case can ever block
+  me out." The screen proof above stays the normal way. When it fails:
+  - The phone offers **Send anyway** when the PC cannot read the message field
+    or refused a message. It shows the live screen and needs a confirmation.
+  - It goes without proof of the field, but only to the same pane, session and
+    process, and never to the shell behind an agent that has exited.
+  - Text that may already be in the field only gets an Enter. The same text is
+    never pasted twice.
+  - A recognized menu or approval is never typed into. Escape alone
+    cannot confirm dismissal. Recheck the live screen before the first write
+    and require a successful redraw before both paste and Enter.
+  - The phone says that a menu is open only if one was recognized.
+  - Check new CLI versions against real screens: real text, several sizes. The
+    fixtures in `src/lib/fixtures/composer-screens.json` came from such a run.
 
 - **Upgrade remote-only PCs with the remote upgrade procedure.** When the user
   reaches a PC only through Swarmterm remote, install through
@@ -518,3 +553,7 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   unattended runs driven over CDP. Release builds never read the variable
   and keep showing the window in front. Tray "Show" and a second launch
   still bring the window forward in every build.
+- **Account pools on the phone** (user, 2026-12-22). The Remote app offers the
+  desktop's account and pool controls: pick an account or pool from a bar that
+  stays visible at the top of a chat, steer the rotation, configure pools, and
+  start sessions in a pool. Signing in to accounts stays on the PC.

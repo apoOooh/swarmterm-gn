@@ -1,8 +1,9 @@
 import { useLayoutEffect, useReducer, useRef, type RefObject } from 'react'
 import { leftOnPc, notSent, paneRequest, type Pane, type Workspace, type Response } from '../../src/remote/protocol'
 import { parseSlash } from '../../src/remote/slash'
-import { allowsFiles, uploadFiles } from './composer-files'
+import { allowsFiles, fileProblem, uploadFiles } from './composer-files'
 import type { Client } from './client'
+import { useReceipts } from './receipts'
 import { acceptsMessages, canRelease, draftIdentity, drafts, initialDrafts, type Waiting } from './drafts'
 
 type Props = {
@@ -12,28 +13,33 @@ type Props = {
   selected: () => boolean
   paused: boolean
   notify: (message: string) => void
-  confirmSlash: (command: ReturnType<typeof paneRequest>, trigger: HTMLButtonElement, send: () => void) => void
+  /** Ask first. The dialog fits the command. */
+  confirm: (command: ReturnType<typeof paneRequest>, trigger: HTMLButtonElement, send: () => void) => void
   /** A command is on its way (true) and arrived or failed. It can open a menu. */
   expectMenu: (pending: boolean, ok?: boolean) => void
 }
 
 // Session owns this hook so the tab can recover drafts even when the chat
 // unmounts. Only the current authenticated inventory can release a message.
-export function useComposer({ client, workspace, pane, selected, paused, notify, confirmSlash, expectMenu }: Props) {
+export function useComposer({ client, workspace, pane, selected, paused, notify, confirm, expectMenu }: Props) {
   const [messages, dispatch] = useReducer(drafts, initialDrafts)
   const { active, previous, waiting } = messages
   const sending = !!active.pending || !!waiting[0]?.pending || previous.some((d) => d.pending)
   const latest = useRef<Workspace[]>(undefined)
   const inFlight = useRef<symbol>(undefined)
   const uploading = useRef<(() => boolean) | undefined>(undefined)
+  const fileInput = useRef<HTMLInputElement>(null)
+  const selection = useRef<{ origin: string; selected: () => boolean }>(undefined)
   const sequence = useRef(0)
   const origin = workspace && pane && draftIdentity(workspace.id + '/' + pane.id, pane.generation)
+  const { receipts, record, observe } = useReceipts(origin)
 
   function update(rows?: Workspace[]) {
     // Disarm on every disconnect, even if React batches it with a reconnect.
     latest.current = rows
     if (!uploading.current?.()) uploading.current = undefined
     if (!rows) inFlight.current = undefined
+    if (!rows) record({ type: 'stop' })
     dispatch(rows ? { type: 'inventory', rows } : { type: 'stop' })
   }
 
@@ -43,40 +49,49 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
     return pane && current?.panes.find((p) => p.id === pane.id && p.generation === pane.generation && p.agent === pane.agent)
   }
 
-  async function send(item?: Waiting, trigger?: HTMLButtonElement, confirmed = false) {
+  async function send(item?: Waiting, trigger?: HTMLButtonElement, confirmed = false, anyway?: string) {
     const draft = item ?? active
     const files = item ? undefined : active.files
     const attached = !!files?.length
     const current = currentPane()
     if (paused || sending || inFlight.current || !client.current || !workspace || workspace.saved ||
-      !pane || !acceptsMessages(pane) || !current ||
+      !pane || !(anyway ? current?.anyway?.id === anyway : acceptsMessages(pane)) || !current ||
       !origin || draft.origin !== origin || (!attached && !draft.text.trim())) return
     // Inventories are delivered before React updates the controls. A new title
     // or task is harmless: a message is for the conversation. A tap must never
     // transfer to a question, and a command only fits the idle prompt it saw.
     const slash = draft.text.trimStart().startsWith('/')
-    if (current.input !== pane.input || current.question !== pane.question || current.menu?.id !== pane.menu?.id ||
-      (pane.status === 'blocked' && current.action !== pane.action) || (slash && current.slash !== pane.slash)) {
+    // The offer to send anyway is tied to its own screen instead.
+    if (!anyway && (current.input !== pane.input || current.question !== pane.question || current.menu?.id !== pane.menu?.id ||
+      (pane.status === 'blocked' && current.action !== pane.action) || (slash && current.slash !== pane.slash))) {
       if (!item) notify('Not sent. The input changed. Review it and tap Send again.')
       return
     }
-    if (item && (item !== waiting[0] || !canRelease(item, workspace, current))) return
+    if (item && (item !== waiting[0] || !(anyway || canRelease(item, workspace, current)))) return
 
     if (attached && (slash || !allowsFiles(current) || !allowsFiles(pane))) return
     const option = slash && parseSlash(pane.agent, draft.text)
-    if (slash && (item || !option || !pane.slash || !pane.generation ||
+    if (slash && (item || anyway || !option || !pane.slash || !pane.generation ||
         pane.status !== 'idle' || current.slash !== pane.slash)) return
     const command = paneRequest(workspace.id, current, slash
       ? { op: 'slash.send', text: draft.text, agent: pane.agent, slash: pane.slash!, confirmed: confirmed || undefined }
-      : { op: 'prompt.send', text: draft.text })
+      : { op: 'prompt.send', text: draft.text, ...(anyway ? { anyway, confirmed: true as const } : {}) })
     if (option && option.confirm && !confirmed) {
-      if (trigger) confirmSlash(command, trigger, () => void send(undefined, trigger, true))
+      if (trigger) confirm(command, trigger, () => void send(undefined, trigger, true))
+      return
+    }
+    if (anyway && !confirmed) {
+      if (trigger) confirm(command, trigger, () => void send(item, trigger, true, anyway))
       return
     }
 
     const id = Symbol()
     inFlight.current = id
     dispatch({ type: 'send', id, item })
+    if (!slash) record({ type: 'start', item: {
+      id, origin, key: ++sequence.current, status: 'Sending', started: Date.now(),
+      text: draft.text, files: files?.map(f => f.name) ?? [],
+    } })
     notify('')
     if (slash) expectMenu(true)
     let response: Response
@@ -113,6 +128,12 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
       hold && !slash && !attached && pane.action && pane.generation && pane.status === 'blocked'
         ? { key: ++sequence.current, agent: pane.agent, action: pane.action } : undefined
     const ok = !response.error && (!hold || !!waitingForInput)
+    if (!slash) record({
+      type: 'reply', id,
+      status: hold || refused || notSent(response.error) ? undefined
+        : !ok ? 'Delivery unknown'
+        : response.queued ? 'Queued in CLI' : 'Sent to pane',
+    })
     dispatch({
       type: 'result', id, ok, waiting: waitingForInput,
       unsent: !ok && (refused || hold || notSent(response.error)), left: leftOnPc(response.error),
@@ -121,7 +142,7 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
     if (slash) expectMenu(false, ok && !hold)
     if (response.error) notify(response.error)
     else if (slash && hold) notify('Command not sent. Review the pane before trying again.')
-    else if (!hold && response.note) notify(response.note)
+    else if (!hold && response.note && !response.queued) notify(response.note)
   }
 
   useLayoutEffect(() => {
@@ -131,11 +152,35 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
   }, [waiting, sending, paused, workspace, pane])
 
   return {
-    messages, dispatch, sending, update,
+    messages, dispatch, sending, update, observe,
+    finishSelection(field: HTMLInputElement) {
+      const owner = selection.current
+      selection.current = undefined
+      const picked = Array.from(field.files ?? [])
+      field.value = ''
+      if (!picked.length) return
+      // The editor can unmount on disconnect while the OS chooser is open.
+      // Stage locally only against the original pane and generation. Inventory
+      // will park the draft if that generation disappeared while offline.
+      if (!owner?.selected() || active.pending || (active.origin && active.origin !== owner.origin)) {
+        notify('The draft changed. Choose the files again.')
+        return
+      }
+      const files = [...active.files ?? [], ...picked]
+      const problem = fileProblem(files)
+      if (problem) notify(problem)
+      else dispatch({ type: 'files', origin: owner.origin, files })
+    },
     composer: {
+      receipts,
+      fileInput,
+      beginSelection() {
+        selection.current = origin ? { origin, selected } : undefined
+      },
       files: active.files,
       setFiles(files: File[]) {
         if (origin && currentPane()) dispatch({ type: 'files', origin, files })
+        else notify('The pane changed. Review attachments and try again.')
       },
       notify,
       async search(text: string): Promise<Response> {
@@ -147,6 +192,11 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
         if (origin && currentPane()) dispatch({ type: 'edit', origin, text })
       },
       send: (trigger: HTMLButtonElement) => void send(undefined, trigger),
+      /** The message in the editor, or else the first one that waits. */
+      sendAnyway: (trigger: HTMLButtonElement) => {
+        const item = active.text.trim() || active.files?.length ? undefined : waiting[0]
+        void send(item, trigger, false, pane?.anyway?.id)
+      },
       cancel: (item: Waiting) => dispatch({ type: 'cancel', item }),
     },
   }

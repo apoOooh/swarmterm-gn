@@ -373,6 +373,68 @@ function recentItem(id) {
 }
 const recentButton = (page) => page.getByRole('button', { name: /^Recent sessions for SwarmTerm GN / })
 
+function resumeSnapshot() {
+  const snapshot = inventory()
+  snapshot.workspaces[0].panes[1].resumeHere = 'idle-token'
+  return snapshot
+}
+
+mobile('resume in pane searches, previews and confirms the selected conversation', async f => {
+  const { page } = f
+  await page.setViewportSize({ width: 320, height: 640 })
+  f.respond = q => {
+    if (q.op === 'session.list') return { recent: [recentItem('chosen'), { ...recentItem('other'), name: 'Unrelated' }] }
+    if (q.op === 'thread.get') return history('Preview of earlier work', 'preview')
+    return {}
+  }
+  await chat(page)
+  await button(page, 'Show session controls').click()
+  await page.getByLabel('Message codex').fill('My old draft')
+  await button(page, 'Resume session').waitFor()
+  assert.ok(await page.locator('.session-controls').evaluate(el => el.scrollWidth <= el.clientWidth))
+  await button(page, 'Resume session').click()
+  await page.getByText('Unrelated', { exact: true }).waitFor()
+  await page.getByLabel('Search recent sessions').fill('EARLIER')
+  assert.ok(await page.locator('.recent-view').evaluate(el => el.scrollWidth <= el.clientWidth))
+  assert.equal(await page.getByText('Unrelated', { exact: true }).count(), 0)
+  await page.getByText('Earlier project', { exact: true }).click()
+  await page.getByText('Preview of earlier work').waitFor()
+  const prompt = confirmation(page, 'Replace session in this pane?')
+  await button(page, 'Resume here').click()
+  await button(prompt, 'Cancel').click()
+  assert.equal(requests(f, 'pane.resume').length, 0)
+  await button(page, 'Resume here').click()
+  await button(prompt, 'Resume here').click()
+  await page.getByText('Restarting this pane with the selected session.').waitFor()
+  const [resume] = requests(f, 'pane.resume')
+  assert.equal(requests(f, 'pane.resume').length, 1)
+  assert.deepEqual([resume.workspaceId, resume.paneId, resume.generation, resume.action, resume.recentId, resume.confirmed],
+    ['w', 'p', 'g1', 'idle-token', 'chosen', true])
+  assert.equal(requests(f, 'session.resume').length, 0)
+  f.snapshot.workspaces[0].panes[1].generation = 'restarted'
+  await f.push(f.snapshot)
+  await page.getByText('Previous draft', { exact: true }).click()
+  assert.equal(await page.getByLabel('Previous message').inputValue(), 'My old draft')
+  assert.equal(await page.getByLabel('Message codex').inputValue(), '')
+}, { snapshot: resumeSnapshot() })
+
+mobile('resume in pane cancels stale consent when desktop input changes', async f => {
+  const { page } = f
+  f.respond = q => q.op === 'session.list' ? { recent: [recentItem('chosen')] } : history('Preview', 'preview')
+  await chat(page)
+  await button(page, 'Show session controls').click()
+  await button(page, 'Resume session').click()
+  await page.getByText('Earlier project', { exact: true }).click()
+  await button(page, 'Resume here').click()
+  const prompt = confirmation(page, 'Replace session in this pane?')
+  await prompt.waitFor()
+  delete f.snapshot.workspaces[0].panes[1].resumeHere
+  await f.push(f.snapshot)
+  await prompt.waitFor({ state: 'detached' })
+  await page.getByLabel('Message codex').waitFor()
+  assert.equal(requests(f, 'pane.resume').length, 0)
+}, { snapshot: resumeSnapshot() })
+
 mobile('recent sessions respect the three-second throttle, refresh stale handles and resume with consent', async (f) => {
   const { page } = f
   let listed = 0, nextScan = 0
@@ -1123,7 +1185,7 @@ mobile('unknown status suspends input without discarding the draft', async (f) =
   await updatePane(f, { status: 'unknown', phase: 'starting' })
   await page.getByText('The agent is starting. You can write, but not send yet.').waitFor()
   await updatePane(f, { status: 'unknown', phase: 'exited' })
-  await page.getByText('The agent has exited. Messages cannot be sent.').waitFor()
+  await page.getByText('The agent has exited. Start a new session to go on.').waitFor()
   assert.equal(await button(page, 'Confirm highlighted answer').count(), 0)
   await updatePane(f, { status: 'idle', phase: undefined })
   assert.equal(await composer.inputValue(), 'Hold this')

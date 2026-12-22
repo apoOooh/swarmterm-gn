@@ -1,28 +1,33 @@
 import { useAppStore, visibleLeaves } from '@/store/app-store'
+import { usePendingSwitchStore } from '@/store/pending-switch-store'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import { useSubagentStore } from '@/store/subagent-store'
 import { runningSubagents } from '@/lib/subagent-count'
 import { useSavedWorkspacesStore } from '@/store/saved-workspaces-store'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 import { useTerminalTitleStore } from '@/store/terminal-title-store'
-import { collectLeaves, findLeaf, type LeafNode } from '@/lib/layout-tree'
+import { collectLeaves, findLeaf, roomiestSplit, type LeafNode } from '@/lib/layout-tree'
+import { hiddenLeafIds } from '@/lib/floating-panes'
+import { visibleLayout } from '@/lib/pane-drawer'
 import { savedLeaves } from '@/lib/saved-workspace-restore'
 import type { SavedWorkspace } from '@/lib/saved-workspaces'
 import { remoteThreadUpdate } from '@/tauri/remote'
 import {
-  getTerminalSpawnId,
+  getTerminalSpawnId, getTerminalAccountId, getTerminalDraftInfo, getRemoteScreen,
   getTerminalGeneration,
   getTerminalStatus,
   getTerminalAgentId,
-  readScreenText,
+  readScrollback,
   getRemoteInput,
   getRemoteQuestions,
 } from '@/lib/terminal-registry'
 import { searchProject } from '@/tauri/remote-files'
 import { clearUploads, upload } from './attachments'
-import { clearCli, cliState, commandList } from './cli'
+import { clearCli, cliState, commandList, liveOutput } from './cli'
+import { clearQueues, paneQueue, steerQueue } from './cli-queue'
 import { pressMenuKey } from './menu-key'
-import { deliverInput } from './delivery'
+import { checkAlive, isSending, requireDrawn, typedJustNow, deliverInput, type Destination } from './delivery'
+import { clearForce, deliverForced, honest, paneForce } from './force'
 import { clearDrafts, finishDraft, paneDraft } from './leftover'
 import {
   fail,
@@ -39,10 +44,11 @@ import {
 import { readToolDetail } from './tool-detail'
 import { detachedConflicts } from './detached'
 import { observeProfile } from './profile'
-import { paneAccount, switchAccount, type AccountStamp } from './pane-account'
+import { changePool, paneAccount, switchAccount, type AccountStamp } from './pane-account'
 import { usageCatalog, refreshUsage } from './usage'
 import { clearRecent, executeRecent, listRecent } from './recent'
-import { clearLaunch, inspectLaunch, launchOptions, resolveLaunch, sameLaunch } from './launch'
+import { clearLaunch, inspectLaunch, launchOptions, resolveLaunch, resolvePool, sameLaunch } from './launch'
+import { clearPools, managePools, pickedPool } from './pools'
 import { random, valid as validCursor } from './channel'
 import { createMediaIndex } from './media-index'
 import { workspaceGeneration } from './close'
@@ -54,9 +60,12 @@ export function clearPeerCatalogs({ keepSavedChats = false } = {}) {
   clearUploads()
   clearRecent()
   clearLaunch()
+  if (!keepSavedChats) clearPools()
   clearTitles()
   clearCli()
   clearDrafts()
+  clearForce()
+  clearQueues()
   // Keep the reading position on a transport retry, never an approval.
   if (keepSavedChats) {
     for (const target of savedTargets.values()) target.generation = random()
@@ -113,6 +122,9 @@ type Target = {
 }
 const RECENT_CHAT = 20
 const targets = new Map<string, Target>()
+// The store changes synchronously but the renderer respawns the PTY later.
+// Keep this barrier through peer changes, even for an unnamed first session.
+const retiring = new Map<string, string>()
 const answered = new Map<string, { since: number; questions: number }>()
 type Project = { id: string; cwd: string }
 function layoutIdentity(workspace: Project, pane: LeafNode) {
@@ -140,9 +152,9 @@ function sameTarget(entry: Target, now: Pick<Target, 'layout' | 'session' | 'spa
 
 // Invalidate even a switch away and back between two inventory polls.
 useAppStore.subscribe((next, prev) => {
-  if ((!targets.size && !answered.size) || next.workspaces === prev.workspaces) return
+  if ((!targets.size && !answered.size && !retiring.size) || next.workspaces === prev.workspaces) return
   const remaining = new Set(targets.keys())
-  const removed = new Set(answered.keys())
+  const removed = new Set([...answered.keys(), ...retiring.keys()])
   for (const w of next.workspaces) {
     for (const pane of collectLeaves(w.layout)) {
       removed.delete(pane.terminalId)
@@ -152,7 +164,10 @@ useAppStore.subscribe((next, prev) => {
     }
   }
   for (const tid of remaining) targets.delete(tid)
-  for (const tid of removed) answered.delete(tid)
+  for (const tid of removed) {
+    answered.delete(tid)
+    retiring.delete(tid)
+  }
 })
 
 /** Does the expected agent run in this pane? */
@@ -163,6 +178,14 @@ function isRunning({ terminalId: tid, agentId }: LeafNode) {
 
 function target(workspace: Project, pane: LeafNode) {
   const tid = pane.terminalId
+  const old = retiring.get(tid)
+  if (old) {
+    const next = getTerminalSpawnId(tid)
+    // A failed launch has no spawn ID. Expose its terminal error and
+    // history normally, while writes still require a live process.
+    if (next === old || (!next && !['error', 'exited'].includes(getTerminalStatus(tid).kind))) fail()
+    retiring.delete(tid)
+  }
   const state = useAgentStateStore.getState().byId[tid]
   // The screen includes unrelated status lines. A redraw can invalidate a
   // pending selection, but cannot prove a second question has arrived.
@@ -212,7 +235,7 @@ const media = createMediaIndex((tid) => {
   for (const w of app().workspaces) {
     const pane = collectLeaves(w.layout).find(p => p.terminalId === tid)
     if (!pane) continue
-    if (isRunning(pane)) return target(w, pane).generation
+    if (isRunning(pane) && !retiring.has(tid)) return target(w, pane).generation
     break
   }
   return undefined
@@ -249,6 +272,21 @@ function readable(pane: { id: string; agentId?: string }, read: () => Pane): Pan
   }
 }
 
+// The slash token pins the idle interval and the desktop input revision.
+// Never stop an active process, a pending account switch or a local draft.
+function resumeHere(p: LeafNode, idle?: string) {
+  const tid = p.terminalId
+  if (!idle || !isRunning(p) || p.accountId !== getTerminalAccountId(tid) ||
+      usePendingSwitchStore.getState().byId[tid] || liveSubagents(p) || isSending(tid) || typedJustNow(tid) ||
+      getTerminalDraftInfo(tid)?.composing !== false) return
+  const field = getRemoteInput(tid)
+  // An empty composer can coexist with queued work, even during an idle
+  // transition. Recheck after the asynchronous transcript and host reads.
+  if (!field?.composer?.empty || field.queue) return
+  const screen = getRemoteScreen(tid)
+  if (screen && !screen.menu && !screen.held && screen.requestedAt === undefined) return idle
+}
+
 function inventory(): Workspace[] {
   const open = app().workspaces
   const snapshots = savedInventory(saved().entries.filter((w) => !open.some((o) => o.savedId === w.id)))
@@ -266,9 +304,13 @@ function inventory(): Workspace[] {
           const number = numbers.get(p.id) ?? null
           const current = target(w, p)
           const running = isRunning(p)
+          const why = phase(p.terminalId)
+          const draft = running ? paneDraft(p.terminalId, current.generation) : undefined
+          const cliQueue = running ? paneQueue(p.terminalId, current.generation) : undefined
           return {
             id: p.id,
             number,
+            cliQueue,
             name: label(p, w.cwd, number ?? 'parked ' + (i + 1), { id: p.terminalId, raw: titles[p.terminalId] }),
             agent: p.agentId || 'terminal',
             status: status(p.terminalId),
@@ -276,8 +318,10 @@ function inventory(): Workspace[] {
             files: running ? true as const : undefined,
             history: !!(p.sessionId || p.resumeSessionId) && supported(p.agentId),
             ...current,
-            draft: running ? paneDraft(p.terminalId, current.generation) : undefined,
-            phase: phase(p.terminalId),
+            resumeHere: resumeHere(p, current.slash),
+            draft,
+            anyway: running && !cliQueue ? paneForce(p.terminalId, current.generation, why === 'starting') : undefined,
+            phase: why,
             ...(running && cliState({
               tid: p.terminalId, generation: current.generation, agent: p.agentId!,
               sessionId: p.sessionId, accountId: p.accountId,
@@ -306,6 +350,12 @@ function inventory(): Workspace[] {
   return rows
 }
 
+// The next inventory can be a second away. An editor opened until then would
+// show the old pool and have its changes refused.
+function withLaunch(reply: Response): Response {
+  return reply.error ? reply : { ...reply, launch: usageCatalog(launchOptions()) }
+}
+
 // Keep complete workspace rows in desktop order (open before saved). Reserve
 // room under the channel's 730,000-byte limit for the watch event and notice.
 function inventoryReply(id: string, rows: Workspace[], launch?: LaunchAgent[]): Response {
@@ -323,7 +373,16 @@ function inventoryReply(id: string, rows: Workspace[], launch?: LaunchAgent[]): 
   return { id, workspaces, launch, note: 'Some workspaces are too large to show. Check your PC.' }
 }
 
-const CREATE_FIELDS = new Set(['id', 'op', 'workspaceId', 'paneId', 'generation', 'action', 'text', 'agent', 'account'])
+/** Nobody at the PC chose a place for a session started from the phone. The
+ * requested pane only decides the workspace and the account. */
+function placeSession(workspaceId: string, paneId: string) {
+  const w = app().workspaces.find(row => row.id === workspaceId) ?? fail()
+  const visible = visibleLayout(w.layout, hiddenLeafIds(w.drawerLeafIds ?? [], w.floating ?? []))
+  return visible ? roomiestSplit(visible, paneId) : { leafId: paneId, direction: 'horizontal' as const }
+}
+
+const CREATE_FIELDS = new Set(['id', 'op', 'workspaceId', 'paneId', 'generation', 'action', 'text', 'agent', 'account',
+  'pool', 'poolRevision'])
 async function createSession(q: Request, active: () => boolean): Promise<Response> {
   const { id, workspaceId, paneId, generation, text } = q
   const newWorkspace = q.op === 'workspace.create'
@@ -331,7 +390,10 @@ async function createSession(q: Request, active: () => boolean): Promise<Respons
   if (typeof workspaceId !== 'string' || !workspaceId) fail()
   if (q.action !== undefined && (!paneId || typeof q.action !== 'string')) fail()
   if (text !== undefined && (!newWorkspace || !validWorkspaceName(text))) fail()
+  if (q.pool === undefined ? q.poolRevision !== undefined : q.account !== undefined) fail()
   const source = app().workspaces.find(w => w.id === workspaceId) ?? fail()
+  const resolve = (split?: Parameters<typeof resolveLaunch>[2]) =>
+    q.pool === undefined ? resolveLaunch(q.agent, q.account, split) : resolvePool(q.agent, pickedPool(q))
   function guard() {
     const state = app()
     const w = state.workspaces.find(row => row.id === workspaceId)
@@ -343,23 +405,25 @@ async function createSession(q: Request, active: () => boolean): Promise<Respons
       if (typeof paneId !== 'string' || !paneId || (!newWorkspace && w.drawerLeafIds?.includes(paneId))) fail()
       const leaf = findLeaf(w.layout, paneId) ?? fail()
       if (target(w, leaf).generation !== generation) fail()
-      if (!newWorkspace) return resolveLaunch(q.agent, q.account, { source: leaf, selections: w.accountSelections })
+      if (!newWorkspace) return resolve({ source: leaf, selections: w.accountSelections })
     }
-    return resolveLaunch(q.agent, q.account)
+    return resolve()
   }
   const choice = guard()
-  if (q.account !== undefined) {
+  if (q.account !== undefined || q.pool !== undefined) {
     await inspectLaunch(source.cwd, choice)
     if (!sameLaunch(choice, guard())) fail()
   }
   const { agentId, profile } = choice
-  const created = newWorkspace
+  const place = newWorkspace ? undefined : placeSession(workspaceId, paneId!)
+  const created = !place
     ? app().createWorkspace({
         background: true, cwd: source.cwd, terminalCount: 1, agentIds: [agentId],
         ...(text !== undefined ? { name: text.trim() } : {}),
         ...(profile?.accountId ? { accountIds: [profile.accountId] } : {}),
+        ...(profile?.poolId ? { poolIds: [profile.poolId] } : {}),
       })
-    : app().splitPane(paneId!, 'horizontal', agentId, workspaceId, profile)
+    : app().splitPane(paneId!, place.direction, agentId, workspaceId, profile, place.leafId)
   if (!created) fail()
   return { id, created: { workspaceId: created.workspaceId, paneId: created.paneId } }
 }
@@ -368,9 +432,16 @@ export type Cursor = { version?: string }
 export async function execute(q: Request, active: () => boolean, cursor?: Cursor): Promise<Response> {
   const { id, op, workspaceId, paneId, generation, text } = q
   if (!active() || typeof id !== 'string' || id.length > 80) fail()
+  if (op === 'pool.save' || op === 'pool.delete' || op === 'pool.unblock') return withLaunch(await managePools(q, active))
+  const poolChange = op === 'pool.join' || op === 'pool.leave' || op === 'pool.rotate'
+  const creates = op === 'workspace.create' || op === 'pane.create' || op === 'session.create'
+  if (!poolChange && !creates && (q.pool !== undefined || q.poolRevision !== undefined)) fail()
+  if ([q.members, q.threshold, q.whenExhausted].some(v => v !== undefined) || (!poolChange && q.rotate !== undefined)) fail()
   const finishing = op === 'draft.send' || op === 'draft.clear'
-  if (op !== 'slash.send' && (q.slash !== undefined || (q.confirmed !== undefined && op !== 'menu.key' && !finishing))) fail()
+  if (op !== 'slash.send' && (q.slash !== undefined || (q.confirmed !== undefined && op !== 'pane.resume' && op !== 'account.force' && op !== 'menu.key' && op !== 'queue.steer' && !finishing && q.anyway === undefined))) fail()
+  if (op !== 'queue.steer' && q.queue !== undefined) fail()
   if (!finishing && q.draft !== undefined) fail()
+  if (q.anyway !== undefined && op !== 'prompt.send' && op !== 'draft.send') fail()
   if (op !== 'menu.key' && [q.menu, q.view, q.key].some(v => v !== undefined)) fail()
   if (q.lastPane !== undefined && op !== 'pane.close') fail()
   if (q.before !== undefined && (op !== 'thread.get' || cursor || !validCursor(q.before))) fail()
@@ -388,16 +459,41 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
       return pane.terminalId
     })
   }
-  if (q.mediaId !== undefined || (q.offset !== undefined && op !== 'attachment.upload') || q.version !== undefined || q.length !== undefined) fail()
-  if (op === 'workspace.create' || op === 'pane.create' || op === 'session.create') {
-    return createSession(q, active)
-  }
-  const changing = op === 'account.switch' || op === 'account.cancel'
+  if (q.mediaId !== undefined || (q.offset !== undefined && op !== 'attachment.upload' &&
+      (op !== 'pane.read' || cursor || !Number.isSafeInteger(q.offset) || q.offset <= 0)) || q.version !== undefined || q.length !== undefined) fail()
+  if (creates) return createSession(q, active)
+  const changing = poolChange || op === 'account.switch' || op === 'account.cancel' || op === 'account.force'
   if (!changing && (q.account !== undefined || q.accountRevision !== undefined)) fail()
   if (op === 'account.refresh') {
     if (Object.keys(q).some(k => k !== 'id' && k !== 'op')) fail()
     refreshUsage(active)
     return { id }
+  }
+  if (op === 'pane.resume' || (op === 'session.list' && paneId !== undefined)) {
+    const action = q.action
+    if (!workspaceId || !paneId || !generation || !action || cursor || !active()) fail()
+    function verify() {
+      const w = app().workspaces.find(row => row.id === workspaceId) ?? fail()
+      const p = findLeaf(w.layout, paneId!) ?? fail()
+      const issued = target(w, p)
+      if (!active() || issued.generation !== generation || resumeHere(p, issued.slash) !== action) fail()
+      return p.terminalId
+    }
+    const tid = verify()
+    if (op === 'session.list') {
+      if (q.recentId !== undefined) fail()
+      return listRecent(id, workspaceId, active, { paneId, generation, action })
+    }
+    if (q.confirmed !== true || !q.recentId) fail()
+    await checkAlive(tid)
+    await requireDrawn(tid)
+    verify()
+    return executeRecent(q, active, () => {
+      verify()
+      retiring.set(tid, getTerminalSpawnId(tid) ?? fail())
+      targets.delete(tid)
+      answered.delete(tid)
+    })
   }
   if (q.recentId !== undefined || (op === 'session.list' && workspaceId !== undefined)) {
     if (cursor || !workspaceId || q.paneId !== undefined) fail()
@@ -542,7 +638,12 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     const result = await thread(agent, sid, leaf.accountId, guard)
     return { ...(sid === leaf.resumeSessionId ? resumed(result) : result), generation }
   }
-  if (op === 'pane.read') return { id, generation, output: readScreenText(tid, true).slice(-60000) }
+  if (op === 'pane.read' && q.offset !== undefined) {
+    const page = readScrollback(tid, q.offset)
+    if (!page) fail()
+    return { id, generation, ...page }
+  }
+  if (op === 'pane.read') return { id, generation, ...liveOutput(tid) }
   if (!spawn) fail()
   if (op === 'pane.close') {
     app().closePane(leaf.id, stillCurrent)
@@ -566,14 +667,18 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     if (getTerminalStatus(tid).kind !== 'running') fail()
     return { id, matches }
   }
-  if (changing) return switchAccount(q, leaf, leaf.cwd ?? w.cwd, item.panes[index].account ?? fail(), guard, active)
+  if (changing) return (poolChange ? changePool : switchAccount)(
+    q, leaf, leaf.cwd ?? w.cwd, item.panes[index].account ?? fail(), guard, active)
   if (['slash.send', 'menu.key', 'command.list'].includes(op) && q.agent !== agent) fail()
   if (op === 'command.list') return { id, generation, ...commandList(agent, fileTarget, issued.generation, leaf.accountId) }
+  if (op === 'queue.steer') return steerQueue(q, { tid, spawn, generation: issued.generation, guard })
   if (op === 'menu.key') return pressMenuKey(q, { tid, spawn, generation: issued.generation, guard })
-  if (finishing) return finishDraft(q, { tid, spawn, generation: issued.generation, guard })
-  return deliverInput(q, {
+  if (finishing && q.anyway === undefined)
+    return honest(q, tid, () => finishDraft(q, { tid, spawn, generation: issued.generation, guard }))
+  const destination: Destination = {
     tid, spawn, fileTarget, fileScope, current: guard,
     sawChat: () => q.action === undefined || !!targets.get(tid)?.chat?.includes(q.action),
     consumeAnswer: since => answered.set(tid, { since, questions: getRemoteQuestions(tid) }),
-  })
+  }
+  return honest(q, tid, () => (q.anyway === undefined ? deliverInput : deliverForced)(q, destination))
 }

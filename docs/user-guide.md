@@ -59,6 +59,7 @@ Every **Browse** / **Choose path** button opens Swarmterm's own folder picker in
 - **Drawer:** the archive button in the pane header (or `⌘/Ctrl + Shift + D`) parks a pane for later. It leaves the screen like a close and the other panes fill the gap, but the shell, agent session, scrollback and any preview keep running. Parked panes are listed under **Drawer** at the bottom of the sidebar's terminal list (dimmed, state dots still live) and the workspace row shows how many are parked; one click on a row puts the pane back in its original spot. Jumping to a pane that needs attention restores it too. Drawers are not kept across restarts.
 - The left navbar lists workspaces (add, rename, reorder) and the current workspace's terminals — click one to jump to it. `⌘/Ctrl + B` hides the sidebar. While it is hidden, rest the mouse on the left edge of the window to slide it in over the workspace; move away and it slides out again. Turn this off under **Settings → Appearance → Peek sidebar on left edge** (on by default). Peek is mouse-only; from the keyboard use `⌘/Ctrl + B`. The right panel (Preview, Git, War Room) peeks the same way: while it is closed, rest the mouse on the right edge. The pin button docks it; Preview needs the docked panel. Turn it off under **Settings → Appearance → Peek right panel on right edge**.
 - A pane can switch to a different agent, shell or folder from its header menu — note this restarts the shell.
+- **Small agent panes:** an agent always draws at 44 columns and 24 rows or more, so its message field stays intact and Remote can reach it. A smaller pane cuts off the right side and the top. Enlarge or maximize it to see everything. Plain terminals wrap at the size of the pane.
 - **Narrow panes:** by default the agent icon and mode, title and folder stay in the header, and maximize and ✕ always do (see *Customize the title bar* below). When the pane is too narrow for the rest, a `⋯` button appears and the less important controls (by default shell, worktree, context %, actions…) move out of the row. Hover the header to drop them in a second row over the terminal, or click `⋯` to keep that row open until you click `⋯` again or click elsewhere. From the keyboard, `Enter` on `⋯` moves focus into the row and `Esc` closes it; an `Esc` typed into the terminal always goes to the shell.
 - **Customize the title bar:** in **Settings → Title bar** you can drag the header controls (or use the arrow buttons) into any order, and set each one to **Core** (always stays in the bar), **Can hide** (moves to the `⋯` row when space runs out; once you reorder, the lowest in the list go first), **⋯ only** (never in the bar, always in the `⋯` row — hover the header or click `⋯`) or **Off** (not shown at all; its keyboard shortcut, if it has one, still works). The title is always core; maximize and ✕ always stay at the right. **Reset to defaults** restores the original layout. Changes apply to every pane at once and are remembered.
 
@@ -914,7 +915,17 @@ appears when the PC cannot find a suitable name.
   means the agent asked for help. The live count in Claude Code reflects
   activity the PC has observed. Child transcripts are separate.
 - **Live output** can show terminal updates before Chat. Other agents and
-  shells provide read-only output.
+  shells provide read-only output. Scroll toward the top to review earlier lines.
+  At the top, pull down or tap **Earlier output** to read more of the PC's
+  retained terminal buffer. Tap **Latest** to return to the changing screen.
+  A full-screen app can keep its own history. In a recognized Claude dialog
+  with hidden lines, use **Page up** and **Page down** to scroll the dialog.
+  Rows discarded by the terminal or never drawn by the CLI are unavailable.
+- To switch conversations in an existing idle Claude Code or Codex pane,
+  clear the CLI input and open **Resume session** in the session controls.
+  Search by name, preview the conversation, tap **Resume here** and confirm.
+  This restarts the agent in the same pane. Choices are limited to inactive
+  sessions for the same folder, agent and account.
 - Under **Saved**, preview a recorded chat and choose **Resume** to open it
   in a new workspace. To reopen the whole layout, open the workspace's
   three-dot menu and choose **Restore workspace**.
@@ -947,6 +958,8 @@ selected. In chat you can switch between both actions in the dialog.
 3. Tap **Start session** or **Create workspace**. The PC starts it in the
    background without taking focus. Keep the dialog open until the PC
    confirms creation and the new pane appears. The phone opens that pane.
+   A new session takes half of the pane with the most space on the PC.
+   Other panes stay where they are.
 
 Closing the dialog after sending does not cancel creation. If confirmation
 takes too long or the connection drops, check **Workspaces** on the PC
@@ -955,7 +968,8 @@ and require you to open the new pane yourself.
 
 ### Check usage and switch accounts
 
-Under the chat controls, tap the current Claude Code or Codex account to
+The bar at the top of a chat always shows its account, or the pool and
+account as **Pool › Account**. Tap it to
 see the percentage used over five hours and seven days, local reset times
 and the age of each sample. A dash means usage is unavailable. The same
 figures appear when choosing a profile for a new session. Codex reads
@@ -968,6 +982,34 @@ conversation and restart the agent. Keep the phone connected until the
 switch completes. If the PC cannot find the transcript, the pane stays
 on its current account. Tap **Cancel switch** in the account picker to stop a
 queued switch. Cancelling leaves the pane outside its former pool.
+
+If **Queued** stays visible, tap the account to see the destination and
+what the PC is waiting for. After Claude stops at a confirmed usage limit,
+finished subagents can no longer hold up a manual switch. If the PC still
+reports subagents or a draft, **Switch now** lets you confirm a restart
+that may stop those subagents or discard unsent PC input. Check the named
+account first. Active turns and unanswered prompts still have to finish.
+
+### Use account pools from the phone
+
+The same list shows your [account pools](#account-pools) for Claude Code chats.
+Tap a pool and confirm **Use pool**. If the pane's account is in the pool,
+nothing restarts. Otherwise the PC switches to one of its accounts when safe,
+even if the phone disconnects. The switch needs a conversation to carry over.
+In a pool you can also **Switch
+now**, **Skip** the next account, **Pause rotation**, **Cancel wait** and
+**Leave pool**. The bar shows what the pool is doing, for example
+**Waiting for idle**.
+
+Tap **New pool**, or the pencil beside a pool, to set its name, accounts and
+their order, the percentage at which it moves on and what happens when every
+account is used up. **Clear limit** removes a reported limit that no longer
+applies. The first pool asks you to confirm the
+terms risk. If the pool changed on the PC meanwhile, saving is refused. Open it
+again to see the current version.
+
+A new session or workspace can start in a pool too. Pick **Pool:** and its name
+under **Account**. Adding or signing in to an account needs the PC.
 
 ### Read replies and preview media
 
@@ -1011,6 +1053,17 @@ A confirmed send clears and shrinks the field. Start typing to expand it again.
 ### Steer a running agent
 
 **Send** accepts up to 16,000 characters in a Claude Code or Codex pane.
+In **Chat**, your message appears as soon as you send it. A clock means
+the phone is waiting for the PC. One check means the PC sent the message to
+the pane. Two checks mean the message appeared in the conversation. Neither
+check means the agent finished the work. If delivery is unknown, check the
+pane before sending again. Reloading clears the temporary indicators.
+
+**Queued in CLI** means the CLI reported a queue. When it offers an immediate
+shortcut, tap **Send now** and confirm. This can interrupt work and submit
+all queued messages, including ones entered on the PC. **Waiting for chat**
+means the phone is holding a message until the CLI can accept it.
+
 While the agent works, send a follow-up to guide it. The CLI decides when
 to process it. Sending and steering take effect without a confirmation.
 The square stop icon (**Interrupt agent**) asks for confirmation first.
@@ -1023,14 +1076,25 @@ is in the way, the message stays in your field and the phone says why:
 
 - **A menu or question is open in this pane**, or another screen covers the
   message field, maybe since before you connected. Tap **Show screen** to
-  read it and **Close with Esc** to get the message field back. The phone
+  read it. For recognised questions and requests use **Up** and **Down**,
+  then **Enter** and **Send Enter** to choose the highlighted answer. Check
+  the selection carefully before granting permissions. Use **Close with Esc**
+  or **Decline** to dismiss the prompt. The phone
   asks first, because Esc can also decline a request or interrupt the agent.
 - **Unsent text in the message field on the PC.** Tap **Send it** or
   **Clear it**. The phone asks first if the text did not come from it. Some
   numbered text looks like a list and can only be cleared.
 - **Somebody is typing on the PC.** Wait a moment and send again.
-- **The agent is starting** or **has exited.** You can go on writing, but
-  not send.
+- **The agent is starting.** You can go on writing and send in a moment.
+- **The agent has exited.** Start a new session.
+- **The PC cannot read the message field**, or your message was refused. Tap
+  **Send anyway**. Check the live screen in the dialog and confirm. The PC
+  pastes your message and presses Enter without checking the field. Text that
+  is already there is sent with it. If your own text may be there already, the
+  button is **Press Enter anyway** and nothing is pasted again.
+
+**Send anyway** does not appear while a menu, question or approval is open.
+Use **Close with Esc** or **Decline** first. A decision must close before a message can be sent.
 
 When a pane **Needs input**, check the hint beside the message field.
 
@@ -1039,10 +1103,11 @@ When a pane **Needs input**, check the hint beside the message field.
 - If the PC sees a choice or permission menu, or cannot verify the text
   will fit, **Send** can leave the message **Waiting for chat** in this
   tab. **Confirm highlighted answer** submits a supported highlighted choice
-  after a separate confirmation. Answer other questions on the PC, or close
-  them with Esc and reply with a message.
-- Approve permission requests on the PC. From the phone you can only
-  **Decline** them, after a confirmation. **Show screen** opens the request.
+  after a separate confirmation.
+- For permission requests, tap **Show screen**, review the choices, and use
+  **Up** or **Down** in Live output. **Enter** asks for confirmation before
+  submitting. **Decline** asks before sending Esc. If only Esc is available,
+  the PC could not identify the dialog. Check the PC before continuing.
 - Waiting messages send in order when ordinary chat returns in the same
   pane. **Cancel** returns the text to an empty editor or keeps a separate
   copy if you are typing. Switching panes, losing the connection or a
@@ -1072,11 +1137,12 @@ paperclip (**Attachments and references**) opens the file menu.
 - **Choose files** adds files from your phone. Select up to four nonempty
   files of at most 8 MiB each. Supported extensions are PNG, JPG, JPEG,
   WebP, PDF, TXT, MD, CSV, JSON and LOG.
+- **Choose screenshot** opens the saved image picker. Files marked ready upload when you tap **Send**.
 - **Paste screenshot** asks your browser for clipboard images. Allow access
   if prompted. You can also paste directly into the message field. If
   the clipboard contains both text and an image, the field pastes the
   text. Choose **Paste screenshot** to attach the image. If your browser
-  cannot paste it, save the screenshot and use **Choose files**.
+  cannot paste it, use **Choose screenshot**.
 
 Review the attachments and tap any you want to remove. **Send** works
 with or without message text. Files are unavailable for slash commands
@@ -1124,13 +1190,13 @@ field: arrows, **Enter**, **Esc**, **Tab**, **Space** and **Backspace**. The
 keyboard button types text into the menu, for a search or a letter
 shortcut. Remote asks again before a choice about permissions or a
 yes or no question. A menu opened on the PC shows **Open menu**.
-Permission requests from the agent, questions, and menus that were open
-before the phone connected never show these keys. You can close them as
-described above.
+For a recognized permission request or question, review **Live output**
+and use **Up**, **Down**, then **Enter** and **Send Enter**.
 
 **Switch model or effort.** Reveal the header with the top arrow. The
 model and effort appear beside the pane name when the PC knows them. Tap
-them to pick another one in Claude Code, or to open the menu in Codex.
+them to see the available Claude models, then scroll down for effort
+settings and CLI menus. In Codex, open the CLI menu to choose a model.
 Claude Code may also save the choice as the default for new sessions.
 
 Keep commands to one line. They never join **Waiting for chat**. If the

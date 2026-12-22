@@ -21,7 +21,8 @@ fn expect_literal(bytes: &mut impl Iterator<Item = io::Result<u8>>, text: &str) 
 // fixed frame. Never open a path from the terminal or echo its contents.
 fn expect_files(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &str) {
     std::fs::write(verdict, "awaiting files").unwrap();
-    expect_literal(bytes, "\x1b[200~Check @Evidence @\"Evidence/Field notes.txt\" now");
+    let mut draft = String::from(r#"Check @Evidence @"Evidence/Field notes.txt" now"#);
+    expect_literal(bytes, &format!("\x1b[200~{draft}"));
     let temp = std::env::current_dir()
         .unwrap()
         .parent()
@@ -40,10 +41,14 @@ fn expect_files(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &str)
             assert!(b.is_ascii_alphanumeric());
             name.push(char::from(b));
         }
+        draft.push_str(&format!(r#" "{root}\swarmterm-phone-{name}\attachment.{extension}""#));
         names.push(name);
         expect_literal(bytes, &format!("\\attachment.{extension}\""));
     }
     expect_literal(bytes, "\x1b[201~");
+    // Reconstruct from the harness directory and validated IDs, never raw input.
+    assert!(!root.chars().any(char::is_control));
+    command_screen("codex", "Native fixture ready for files", &draft);
     expect_enter(bytes);
     std::fs::File::create_new("files-received.txt")
         .unwrap()
@@ -86,7 +91,6 @@ fn command_screen(agent: &str, status: &str, text: &str) {
             "/goal clear" => "› clear",
             _ => "",
         };
-        let row = if completion.is_empty() { 3 } else { 4 };
         if !completion.is_empty() {
             print!("{completion}\r\n");
         }
@@ -94,15 +98,27 @@ fn command_screen(agent: &str, status: &str, text: &str) {
         if text.is_empty() {
             print!("\x1b[2mAsk Codex to do anything\x1b[0m");
         } else {
-            print!("{text}");
+            // Codex indents continuation rows to align with the message.
+            for (i, ch) in text.chars().enumerate() {
+                if i > 0 && i % 60 == 0 {
+                    print!("\r\n  ");
+                }
+                print!("{ch}");
+            }
         }
+        // Retain the actual cursor row across wrapped attachment paths.
+        print!("\x1b7");
         print!("\r\n{rule}\r\n  GPT-6-Sol default · Context 100% left");
         if text.is_empty() {
             print!("\r\n  ← for agents · ? for shortcuts    ⚠ 1 warning · f2 to view");
         } else if completion.is_empty() {
             print!("\r\n  ⚠ 2 warnings · f2 to view");
         }
-        print!("\x1b[{row};{}H", 3 + text.len());
+        if text.is_empty() {
+            print!("\x1b[3;3H");
+        } else {
+            print!("\x1b8");
+        }
     }
     io::stdout().flush().unwrap();
 }
@@ -121,8 +137,54 @@ fn check_commands(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &st
         command_screen(agent, &status, command);
         expect_enter(bytes);
         status = format!("Received {}", command.trim_end());
-        command_screen(agent, &status, "");
+        if agent == "claude" && command == "/goal clear" {
+            check_model(bytes, verdict, &status);
+        } else {
+            command_screen(agent, &status, "");
+        }
     }
+}
+
+// Reproduce the phone screenshot. Completing /model covers the mode footer
+// with suggestions, leaving the cursor before the argument hint.
+fn check_model(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &str, status: &str) {
+    let frame = format!("\x1b[2J\x1b[H{status}\r\n{} continue (Branch 2) ─\r\n❯\u{a0}", "─".repeat(25));
+    let rule = "─".repeat(47);
+    print!("{frame}\r\n{rule}\r\n⏵⏵ auto mode on (shift+tab to cycle)\x1b[3;3H");
+    io::stdout().flush().unwrap();
+    expect_paste(bytes, verdict, "/model ");
+    print!("{frame}/model  [model]\r\n{rule}");
+    for row in [
+        "default            Opus 5.6 · For complex …",
+        "opus               For complex work and ev…",
+        "sonnet             Most efficient for simp…",
+        "fable              For your toughest chall…",
+        "haiku              Fastest for quick answe…",
+        "claude-opus-5-5    For complex work and ev…",
+        "claude-sonnet-5-5  Most efficient for simp…",
+        "claude-fable-5-1   For your toughest chall…",
+        "claude-haiku-4-5…  Fastest for quick answe…",
+        "claude-sonnet-5    Most efficient for simp…",
+        "claude-opus-5      For complex work and ev…",
+        "claude-fable-5     For your toughest chall…",
+    ] {
+        print!("\r\n    {row}");
+    }
+    print!("\x1b[3;10H");
+    io::stdout().flush().unwrap();
+    expect_enter(bytes);
+
+    for (selected, key) in [(0, "\x1b[B"), (1, "\x1b[A"), (0, "\x1b[B"), (1, "\r")] {
+        print!("\x1b[2J\x1b[H{}\r\nSelect model", "▔".repeat(47));
+        for (index, label) in ["1. Default", "2. Opus"].iter().enumerate() {
+            let marker = if index == selected { "❯" } else { " " };
+            print!("\r\n{marker} {label}");
+        }
+        print!("\r\n←/→ to adjust · enter to save · esc to cancel");
+        io::stdout().flush().unwrap();
+        expect_literal(bytes, key);
+    }
+    command_screen("claude", "Selected model Opus", "");
 }
 
 fn codex_question(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &str) {
@@ -210,10 +272,10 @@ fn main() {
         .write_all(b"no input")
         .unwrap();
     // SAFETY: this test process has a real console. Enable VT input (including
-    // bracketed paste), VT output and processed output; disable cooked echo.
+    // bracketed paste), VT output, wrapping and processed output; disable cooked echo.
     unsafe {
         assert_ne!(SetConsoleMode(GetStdHandle(-10i32 as u32), 0x200), 0);
-        assert_ne!(SetConsoleMode(GetStdHandle(-11i32 as u32), 0x5), 0);
+        assert_ne!(SetConsoleMode(GetStdHandle(-11i32 as u32), 0x7), 0);
     }
     // Exercise the real idle detector and Claude's empty draft box.
     let (title, expected, acknowledgement) = if agent == "claude" {
@@ -230,23 +292,38 @@ fn main() {
     }
     check_commands(&mut bytes, &verdict, agent);
     expect_paste(&mut bytes, &verdict, expected);
+    let status = if agent == "claude" {
+        "Selected model Opus"
+    } else {
+        "Received /goal clear"
+    };
+    command_screen(agent, status, expected);
     expect_enter(&mut bytes);
     // Both agent manifests recognize this OSC title spinner. Remain busy
     // until the second framed message arrives, without a timer or interrupt.
-    println!("\x1b]0;⠋ {agent}\x07\x1b[2J\x1b[H{acknowledgement}");
-    io::stdout().flush().unwrap();
-    expect_paste(&mut bytes, &verdict, &format!("{agent} steer"));
+    print!("\x1b]0;\u{280b} {agent}\x07");
+    command_screen(agent, acknowledgement, "");
+    let steering = format!("{agent} steer");
+    expect_paste(&mut bytes, &verdict, &steering);
+    command_screen(agent, acknowledgement, &steering);
     expect_enter(&mut bytes);
     if agent == "codex" {
+        // The agent clears the composer before a later turn opens a question.
+        command_screen(agent, acknowledgement, "");
+        let start = std::time::Instant::now();
+        while !std::path::Path::new("ask-question.test").exists() {
+            assert!(start.elapsed().as_secs() < 30);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         codex_question(&mut bytes, &verdict);
     }
     std::fs::write(&verdict, "prompt and steering once").unwrap();
+    let mut status = format!("{agent} steering acknowledged");
     if agent == "codex" {
-        println!("offline-screen.png");
-        println!("offline-clip.webm");
+        status.push_str("\r\noffline-screen.png\r\noffline-clip.webm");
     }
-    println!("\x1b]0;{title}\x07{agent} steering acknowledged");
-    io::stdout().flush().unwrap();
+    print!("\x1b]0;{title}\x07");
+    command_screen(agent, &status, "");
     // Keep an independent verdict even if a duplicate arrives while the
     // phone has no inventory or output subscription. Never log input.
     if bytes.next().is_some() {

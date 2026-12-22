@@ -8,6 +8,8 @@ export type FileMatch = { path: string; directory: boolean }
 export const MAX_PROMPT_LENGTH = 16000
 export const MAX_WORKSPACE_NAME_LENGTH = 80
 export const MAX_WORKSPACES = 32
+/** Longer names, and ones that look like a key or an ID, get a placeholder. */
+export const MAX_ALIAS_LENGTH = 48
 export const MAX_PANES = 32
 /** Explicitly inspect and apply the workspace's split account policy. */
 export const WORKSPACE_ACCOUNT = 'workspace'
@@ -35,7 +37,14 @@ export type Request = {
   op:
     | 'account.switch'
     | 'account.cancel'
+    | 'account.force'
     | 'account.refresh'
+    | 'pool.join'
+    | 'pool.leave'
+    | 'pool.rotate'
+    | 'pool.save'
+    | 'pool.delete'
+    | 'pool.unblock'
     | 'watch'
     | 'workspace.list'
     | 'workspace.create'
@@ -50,6 +59,7 @@ export type Request = {
     | 'attachment.upload'
     | 'pane.create'
     | 'pane.close'
+    | 'pane.resume'
     | 'session.list'
     | 'session.resume'
     | 'session.create'
@@ -60,6 +70,7 @@ export type Request = {
     | 'slash.send'
     | 'command.list'
     | 'menu.key'
+    | 'queue.steer'
     | 'draft.send'
     | 'draft.clear'
     | 'agent.answer'
@@ -80,13 +91,25 @@ export type Request = {
   menu?: string
   view?: string
   key?: MenuKey
+  /** Opaque identity of the CLI queue, never the keyboard shortcut. */
+  queue?: string
   /** The unsent text in the pane's message field, as advertised. */
   draft?: string
+  /** Deliver without proof of the message field, as advertised. */
+  anyway?: string
   text?: string
   agent?: string
   /** Opaque launch handle, or WORKSPACE_ACCOUNT on splits. Omission is legacy. */
   account?: string
   accountRevision?: string
+  /** Opaque pool handle and the exact content the phone showed. */
+  pool?: string
+  poolRevision?: string
+  /** Account handles in rotation order. */
+  members?: string[]
+  threshold?: number
+  whenExhausted?: RemotePool['whenExhausted']
+  rotate?: PoolRotate
   before?: string
   /** The opaque handle of one tool row, exactly as its page supplied it. */
   detail?: string
@@ -102,18 +125,20 @@ export type Request = {
   length?: number
 }
 /** Every key a phone can press. The PC maps names to bytes. */
-export const MENU_KEYS = ['up', 'down', 'left', 'right', 'enter', 'escape', 'tab', 'space', 'backspace'] as const
+export const MENU_KEYS = ['up', 'down', 'left', 'right', 'enter', 'escape', 'tab', 'space', 'backspace', 'pageUp', 'pageDown'] as const
 export type MenuKey = (typeof MENU_KEYS)[number]
 export const MAX_MENU_TEXT = 200
 /** Keys that only move or close. All others need the exact current view. */
-export const NAVIGATION: readonly MenuKey[] = ['up', 'down', 'tab', 'escape']
+export const NAVIGATION: readonly MenuKey[] = ['up', 'down', 'tab', 'escape', 'pageUp', 'pageDown']
 export type CliMenu = {
+  pages?: true
+  review?: true
   id: string
   view: string
   /** The highlighted entry needs a separate confirmation. */
   confirm?: true
   /** Something else has replaced the message field, maybe before the phone
-   * connected. Only a confirmed Esc is accepted. dialog: a menu, question or
+   * connected. Only Up, Down and confirmed Enter or Esc. Unknown screens take confirmed Esc only. dialog: a menu, question or
    * form. request: an agent waits for an approval. other: an unknown screen. */
   held?: 'dialog' | 'request' | 'other'
 }
@@ -121,6 +146,10 @@ export type CliMenu = {
  * was interrupted before its Enter. `list`: numbered text that could also be
  * a list of the CLI. It can only be cleared. */
 export type PaneDraft = { id: string; own?: true; list?: true }
+/** A confirmed send can go to this pane without proof of its message field,
+ * because the PC cannot read it or (`refused`) refused the last message.
+ * `own`: the phone's text may be there already and only needs an Enter. */
+export type PaneAnyway = { id: string; own?: true; refused?: true }
 /** Errors that prove the agent did not get the message. */
 export function notSent(error?: string) {
   return /^(?:Not sent|No text sent|Enter was not|Nothing changed)\b/.test(error ?? '')
@@ -143,19 +172,63 @@ export const switchReasons = {
   subagents: 'Subagents running', draft: 'Draft on PC', typing: 'Typing on PC',
   settling: 'Settling', hidden: 'Pane hidden on PC',
 }
+export type PoolRotate = 'switch' | 'skip' | 'pause' | 'resume' | 'cancel-wait'
+/** An ordered list of accounts that a pane moves through. */
+export type RemotePool = {
+  id: string
+  revision: string
+  name: string
+  members: {
+    account: string
+    state: 'available' | 'unknown' | 'unavailable'
+    /** Epoch milliseconds when a used up account is free again. */
+    until?: number
+    /** A reported limit that the user can clear. */
+    blocked?: true
+  }[]
+  threshold: number
+  whenExhausted: 'resume' | 'notify'
+  /** Some accounts cannot be shown. The PC refuses to save it, but not to delete it. */
+  partial?: true
+}
+export type LaunchPools = {
+  pools: RemotePool[]
+  /** By account handle. Follows an account through renames and reconnects. */
+  keys?: Record<string, string>
+  /** An administrator turned pools off. */
+  locked?: true
+  /** The first pool needs a confirmation of the terms risk. */
+  risk?: true
+}
+/** What the pane's pool is doing, and what the PC would accept right now. */
+export type PaneRotation = {
+  status?: string
+  detail?: string
+  next?: string
+  noNext?: string
+  canSwitch?: true
+  canSkip?: true
+  paused?: true
+  waiting?: true
+}
 export type PaneAccountState = {
   current: string
   revision: string
   pooled: boolean
+  /** Absent on older desktops, or when the pool is unavailable. */
+  pool?: string
+  rotation?: PaneRotation
   canSwitch: boolean
   failed?: boolean
-  pending?: { target?: string; hold?: keyof typeof switchReasons }
+  pending?: { target?: string; hold?: keyof typeof switchReasons; canForce?: true }
 }
 export type LaunchAgent = {
   agent: 'codex' | 'claude-code'
   /** The first choice is always this agent's actual default profile. */
   accounts: { id: string; name: string; usage?: RemoteUsage }[]
   usageAvailable?: boolean
+  /** Claude Code only. Older desktops omit it. */
+  pools?: LaunchPools
 }
 export type Pane = {
   id: string
@@ -168,9 +241,13 @@ export type Pane = {
   action?: string
   /** Opaque capability for this idle interval. Absent on older desktops. */
   slash?: string
+  /** Current idle interval eligible for confirmed in-place resume. */
+  resumeHere?: string
   /** Something other than the message field has the pane. */
   menu?: CliMenu
+  cliQueue?: { id: string; count?: number; steer?: true }
   draft?: PaneDraft
+  anyway?: PaneAnyway
   /** Why the status is unknown. Older desktops omit it. */
   phase?: 'starting' | 'exited'
   /** Only when known. Older desktops omit it. */
@@ -237,6 +314,7 @@ export type Response = {
   error?: string
   /** The PC accepted no input. Only this explicit response allows the phone to hold the text. */
   waitingForInput?: boolean
+  queued?: true
   workspaces?: Workspace[]
   launch?: LaunchAgent[]
   created?: { workspaceId: string; paneId: string }
@@ -252,6 +330,8 @@ export type Response = {
   chunk?: MediaChunk
   thumb?: { mime: string; data: string }
   output?: string
+  scrollback?: string
+  olderOutput?: number
   event?: string
   target?: string
   generation?: string
@@ -267,15 +347,22 @@ export function paneTarget(workspaceId: string | undefined, pane: Pane | undefin
 export type ThreadRead = { op: 'thread.get'; before?: string } | { op: 'tool.get'; detail: string }
 
 export type PaneCommand =
+  | { op: 'pane.read'; offset: number }
+  | { op: 'account.force'; agent: string; account: string; accountRevision: string; confirmed?: true }
   | { op: 'account.switch' | 'account.cancel'; agent: string; account: string; accountRevision: string }
+  | { op: 'pool.join'; agent: string; pool: string; poolRevision: string; accountRevision: string }
+  | { op: 'pool.leave'; agent: string; accountRevision: string }
+  | { op: 'pool.rotate'; agent: string; rotate: PoolRotate; account?: string; accountRevision: string }
   | { op: 'agent.answer'; text: string }
-  | { op: 'prompt.send'; text: string; attachments?: string[] }
+  | { op: 'prompt.send'; text: string; attachments?: string[]; anyway?: string; confirmed?: true }
   | { op: 'file.search'; text: string }
   | { op: 'attachment.upload'; name: string; size: number; data: string; offset: number; handle?: string }
   | { op: 'slash.send'; text: string; agent: string; slash: string; confirmed?: true }
   | { op: 'command.list'; agent: string }
   | { op: 'menu.key'; agent: string; menu: string; view: string; key?: MenuKey; text?: string; confirmed?: true }
+  | { op: 'queue.steer'; queue: string }
   | { op: 'draft.send' | 'draft.clear'; draft: string; confirmed?: true }
+  | { op: 'draft.send'; anyway: string }
   | { op: 'agent.interrupt' | 'pane.close' | 'session.resume' }
   | ThreadRead
   | { op: 'watch'; text: 'chat' | 'live' }
@@ -284,6 +371,12 @@ export type PaneCommand =
 export function paneRequest(workspaceId: string, pane: Pane, command: PaneCommand) {
   return { ...command, ...paneTarget(workspaceId, pane) } satisfies Omit<Request, 'id'>
 }
+
+export type PoolCommand =
+  | { op: 'pool.save'; pool?: string; poolRevision?: string; name: string; members: string[]; threshold: number
+      whenExhausted: RemotePool['whenExhausted']; confirmed?: true }
+  | { op: 'pool.delete'; pool: string; poolRevision: string }
+  | { op: 'pool.unblock'; pool: string; poolRevision: string; account: string }
 
 export function recentListRequest(workspaceId: string) {
   return { op: 'session.list', workspaceId } satisfies Omit<Request, 'id'>

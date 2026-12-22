@@ -206,6 +206,35 @@ export function splitLeaf(
   }
 }
 
+/** Assumed width of a workspace relative to its height. */
+const LANDSCAPE = 1.6
+
+/**
+ * Where a new pane gets the most usable space: the split whose halves have the
+ * longest shorter side. That divides a large pane along its longer side and
+ * leaves slivers alone. Between equals `preferredId` wins, then layout order.
+ * Pass the visible layout, hidden panes take no space.
+ */
+export function roomiestSplit(tree: LayoutNode, preferredId: string): { leafId: string; direction: Direction } {
+  let best = { leafId: preferredId, direction: 'horizontal' as Direction, side: 0 }
+  const walk = (node: LayoutNode, width: number, height: number): void => {
+    if (node.type === 'split') {
+      const share = node.sizes[0] / (node.sizes[0] + node.sizes[1])
+      const across = node.direction === 'horizontal'
+      walk(node.children[0], across ? width * share : width, across ? height : height * share)
+      walk(node.children[1], across ? width * (1 - share) : width, across ? height : height * (1 - share))
+      return
+    }
+    const direction: Direction = width >= height ? 'horizontal' : 'vertical'
+    const side = direction === 'horizontal' ? Math.min(width / 2, height) : Math.min(width, height / 2)
+    // Shares are rounded, so equal panes can differ in the last digits.
+    const ahead = side - best.side
+    if (ahead > 1e-6 || (ahead > -1e-6 && node.id === preferredId)) best = { leafId: node.id, direction, side }
+  }
+  walk(tree, LANDSCAPE, 1)
+  return { leafId: best.leafId, direction: best.direction }
+}
+
 /** Which edge of a target pane a dragged pane docks onto. */
 export type DockSide = 'left' | 'right' | 'top' | 'bottom'
 

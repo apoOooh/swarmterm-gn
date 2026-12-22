@@ -10,8 +10,9 @@ type Props = WaitingProps & {
   live: boolean
   busy: boolean
   act: (command: PaneCommand, trigger: HTMLButtonElement) => void
-  /** Close what covers the message field with Esc, after a confirmation. */
-  escape: (trigger: HTMLButtonElement) => void
+  press: (input: { key: 'up' | 'down' | 'enter' | 'escape' }, trigger: HTMLButtonElement) => void
+  /** Send without proof of the message field. Undefined with nothing to send. */
+  sendAnyway?: (trigger: HTMLButtonElement) => void
   openLive: () => void
 }
 
@@ -21,13 +22,16 @@ const modes = {
   wait: 'Messages wait until this is answered',
 }
 
-function mode({ status, phase, input, question, menu }: Pane) {
-  if (menu?.held === 'request') return 'Approve this on the PC. From here you can only decline it.'
-  if (menu?.held === 'other') return 'Another screen covers the message field.'
+function mode({ status, phase, input, question, menu, anyway }: Pane) {
+  if (anyway?.own) return 'Your message may be in the message field. The PC cannot read it.'
+  if (menu?.held === 'request') return 'Review the request in Live output.'
+  if (menu?.held === 'other') return 'The PC cannot read the message field.'
   if (menu?.held && !question && input !== 'answer') return 'A menu or question is open in this pane.'
   if (status === 'blocked') return input ? modes[input] : 'Check input on the PC'
+  if (anyway?.refused) return 'Your last message was not sent.'
+  if (anyway) return 'The PC cannot read the message field.'
   if (phase === 'starting') return 'The agent is starting. You can write, but not send yet.'
-  if (phase === 'exited') return 'The agent has exited. Messages cannot be sent.'
+  if (phase === 'exited') return 'The agent has exited. Start a new session to go on.'
   return 'No agent status yet. Check Live output.'
 }
 
@@ -69,14 +73,32 @@ function Leftover({ pane, busy, act }: Pick<Props, 'pane' | 'busy' | 'act'>) {
   )
 }
 
-export function InputContext({ pane, live, busy, act, escape, openLive, waiting, cancel }: Props) {
-  const { question, menu, status } = pane
+export function InputContext({ pane, live, busy, act, press, sendAnyway, openLive, waiting, cancel }: Props) {
+  const { question, menu, status, anyway, cliQueue } = pane
   const held = menu?.held
-  const asks = status === 'blocked' || held || !acceptsMessages(pane)
-  if (!asks && !waiting.length && !pane.draft) return null
+  if (menu?.review) return (
+    <div className="input-context">
+      <div className="question-actions">
+        <small id="input-mode">Page down to return to the pending answer.</small>
+        {!live && <button onClick={openLive}>Show screen</button>}
+      </div>
+    </div>
+  )
+  const asks = status === 'blocked' || held || anyway || !acceptsMessages(pane)
+  if (!cliQueue && !asks && !waiting.length && !pane.draft) return null
   return (
     <div className="input-context">
       <WaitingList waiting={waiting} cancel={cancel} />
+      {cliQueue && (
+        <div className="question-actions" role="region" aria-label="CLI queue">
+          <small aria-live="polite">{cliQueue.count ? cliQueue.count + ' queued in the CLI' : 'Queued in the CLI'}</small>
+          {!live && <button onClick={openLive}>Show screen</button>}
+          {cliQueue.steer && (
+            <button disabled={busy} aria-haspopup="dialog"
+              onClick={e => act({ op: 'queue.steer', queue: cliQueue.id }, e.currentTarget)}>Send now</button>
+          )}
+        </div>
+      )}
       <Leftover pane={pane} busy={busy} act={act} />
       {asks && (
         <div className="question">
@@ -89,10 +111,24 @@ export function InputContext({ pane, live, busy, act, escape, openLive, waiting,
                 Confirm highlighted answer
               </button>
             )}
-            {held && !live && <button onClick={openLive}>Show screen</button>}
+            {(held || anyway) && !live && <button onClick={openLive}>Show screen</button>}
+            {held && held !== 'other' && live && (
+              <>
+                <button disabled={busy} onClick={e => press({ key: 'up' }, e.currentTarget)}>Up</button>
+                <button disabled={busy} onClick={e => press({ key: 'down' }, e.currentTarget)}>Down</button>
+                <button disabled={busy} aria-haspopup="dialog" onClick={e => press({ key: 'enter' }, e.currentTarget)}>Enter</button>
+              </>
+            )}
             {held && (
-              <button disabled={busy} aria-haspopup="dialog" onClick={e => escape(e.currentTarget)}>
+              <button disabled={busy} aria-haspopup="dialog" onClick={e => press({ key: 'escape' }, e.currentTarget)}>
                 {held === 'request' ? 'Decline' : 'Close with Esc'}
+              </button>
+            )}
+            {anyway && (
+              <button disabled={busy || (!anyway.own && !sendAnyway)} aria-haspopup="dialog"
+                onClick={e => anyway.own ? act({ op: 'draft.send', anyway: anyway.id }, e.currentTarget)
+                  : sendAnyway?.(e.currentTarget)}>
+                {anyway.own ? 'Press Enter anyway' : 'Send anyway'}
               </button>
             )}
           </div>

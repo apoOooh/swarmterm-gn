@@ -1,3 +1,4 @@
+import { isValidSessionId } from '@/lib/resume-command'
 import { collectLeaves } from '@/lib/layout-tree'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { useAppStore, type Workspace } from '@/store/app-store'
@@ -27,7 +28,9 @@ type Profile = { agentId: string; accountId?: string }
 type ProfileSession = RecentSession & { profile: Profile }
 type RecentTarget = Profile & { sessionId: string }
 type Preview = { recentId: string; target: RecentTarget; older?: string }
+export type ResumeDestination = { paneId: string; generation: string; action: string }
 type RecentScope = {
+  destination?: ResumeDestination
   workspaceId: string
   cwd: string
   membership: string
@@ -46,11 +49,14 @@ let nextScan = 0
 export function clearRecent() {
   catalog = undefined
 }
-function recentSource(workspaces: readonly Workspace[], workspaceId: string) {
+function recentSource(workspaces: readonly Workspace[], workspaceId: string, destination?: ResumeDestination) {
   const w = workspaces.find((item) => item.id === workspaceId)
   if (!w?.cwd) return
   const profiles = new Map<string, Profile>()
-  for (const p of collectLeaves(w.layout)) {
+  const leaves = collectLeaves(w.layout)
+  const pane = destination && leaves.find(p => p.id === destination.paneId)
+  if (destination && !pane) return
+  for (const p of pane ? [pane] : leaves) {
     if (!p.agentId || !supported(p.agentId)) continue
     const profile = { agentId: p.agentId, accountId: p.accountId }
     // Profile IDs survive edits. A different store behind the same ID is
@@ -58,11 +64,11 @@ function recentSource(workspaces: readonly Workspace[], workspaceId: string) {
     const config = profileDirectory(p.agentId, p.accountId)
     profiles.set(JSON.stringify([profile, config]), profile)
   }
-  return { cwd: w.cwd, profiles, membership: JSON.stringify([...profiles.keys()].sort()) }
+  return { cwd: pane?.cwd ?? w.cwd, profiles, membership: JSON.stringify([...profiles.keys()].sort()) }
 }
 
 function refreshRecent(scope: RecentScope, workspaces: readonly Workspace[]) {
-  const source = recentSource(workspaces, scope.workspaceId)
+  const source = recentSource(workspaces, scope.workspaceId, scope.destination)
   if (source?.cwd !== scope.cwd || source.membership !== scope.membership) {
     clearRecent()
     return
@@ -101,13 +107,13 @@ function checkRecent(scope: RecentScope, active: () => boolean) {
   if (catalog !== scope) fail()
 }
 
-export async function listRecent(id: string, workspaceId: string, active: () => boolean): Promise<Response> {
-  const source = recentSource(app().workspaces, workspaceId) ?? fail()
+export async function listRecent(id: string, workspaceId: string, active: () => boolean, destination?: ResumeDestination): Promise<Response> {
+  const source = recentSource(app().workspaces, workspaceId, destination) ?? fail()
   const now = Date.now()
   if (now < nextScan) fail()
   nextScan = now + RECENT_SCAN_INTERVAL_MS
   const scope: RecentScope = {
-    workspaceId,
+    workspaceId, destination,
     cwd: source.cwd,
     membership: source.membership,
     expires: now + RECENT_TTL_MS,
@@ -194,11 +200,18 @@ async function recentTool(q: Request, active: () => boolean): Promise<Response> 
   return tool ? { id, tool } : { id, error: DETAIL_UNAVAILABLE }
 }
 
-export async function executeRecent(q: Request, active: () => boolean): Promise<Response> {
+export async function executeRecent(
+  q: Request, active: () => boolean, checkPane?: () => void,
+): Promise<Response> {
   const { id, recentId, workspaceId, op, before } = q
   if (op === 'tool.get') return recentTool(q, active)
   const scope = catalog ?? fail()
-  if (!recentId || scope.workspaceId !== workspaceId || (op !== 'thread.get' && op !== 'session.resume')) fail()
+  if (!recentId || scope.workspaceId !== workspaceId || (op !== 'thread.get' && op !== 'session.resume' && op !== 'pane.resume')) fail()
+  if (op === 'pane.resume') {
+    const dest = scope.destination
+    if (!dest || !checkPane || !q.confirmed || scope.preview?.recentId !== recentId ||
+        q.paneId !== dest.paneId || q.generation !== dest.generation || q.action !== dest.action) fail()
+  } else if (op === 'session.resume' && scope.destination) fail()
   checkRecent(scope, active)
   let target: RecentTarget
   if (before !== undefined) {
@@ -233,6 +246,13 @@ export async function executeRecent(q: Request, active: () => boolean): Promise<
     }
     const conflicts = await detachedConflicts()
     guard()
+    if (op === 'pane.resume') {
+      if (!isValidSessionId(agentId, sessionId) || conflicts(sessionId, agentId, scope.cwd)) fail()
+      checkPane!()
+      clearRecent()
+      app().resumePaneSession(scope.workspaceId, scope.destination!.paneId, sessionId)
+      return { id }
+    }
     if (app().workspaces.length >= MAX_WORKSPACES) fail()
     if (conflicts(sessionId, agentId, scope.cwd)) fail()
     delete scope.preview

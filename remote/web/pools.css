@@ -1,0 +1,104 @@
+.account-list h3 {
+  margin: 4px 0 0;
+  font-size: 14px;
+  color: var(--muted);
+}
+.pool-row {
+  display: flex;
+  gap: 8px;
+}
+.pool-row .account-row {
+  flex: 1;
+  min-width: 0;
+}
+.pool-row > button:last-child:not(.account-row) {
+  flex: none;
+}
+.account-row .pool-members {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+.pool-state {
+  display: grid;
+  gap: 8px;
+}
+.pool-state p,
+.pool-editor p {
+  margin: 0;
+  font-size: 14px;
+}
+.pool-buttons,
+.pool-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pool-actions p {
+  flex: 1 1 100%;
+}
+.pool-actions .primary {
+  flex: 1;
+}
+.pool-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  padding: var(--gutter);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.pool-editor label,
+.pool-editor [role='group'] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  font-size: 14px;
+}
+.pool-editor :is(input:not([type='checkbox']), select) {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  background: var(--raised);
+  color: var(--text);
+  font-size: 16px;
+}
+.pool-editor ol {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pool-editor li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 4px 4px 10px;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+}
+.pool-editor li > span {
+  flex: 1 1 90px;
+  min-width: 0;
+}
+.pool-editor li small {
+  display: block;
+  color: var(--warn);
+}
+.pool-editor li button {
+  min-width: 44px;
+  padding: 0 6px;
+}
+.pool-editor .pool-risk {
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  color: var(--warn);
+}
+.pool-risk input {
+  width: 22px;
+  height: 22px;
+}

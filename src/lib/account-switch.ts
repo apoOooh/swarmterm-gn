@@ -34,7 +34,7 @@ export interface PendingSwitch {
   from: string | undefined
   to: string | undefined
   /** A remote pick remains bound to its controller and profile catalog. */
-  remote?: { authorized: () => boolean; profiles: TransferProfiles }
+  remote?: { authorized: () => boolean; profiles: TransferProfiles; allowHold?: 'subagents' | 'draft' }
   source: SwitchSource
   /** SWA-111: sent once the resumed session is up. */
   continuePrompt?: string

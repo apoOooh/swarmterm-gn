@@ -42,9 +42,25 @@ async function checkCommands(mobile, claude, input, send, output, step) {
   await option('/goal clear').click()
   await approve(mobile, send, 'Clear goal?', target, 'Cancel')
   await submit('/goal clear', 'Clear goal?', 'Clear goal')
+  if (claude) {
+    step('send /model through Claude suggestions and select Opus in the live menu')
+    await output.filter({ hasText: 'auto mode on' }).waitFor()
+    await input.pressSequentially('/model', { delay: 150 })
+    await send.click()
+    const menu = mobile.locator('.menu-keys')
+    for (const [highlight, key] of [
+      ['❯ 1. Default', 'Down'], ['❯ 2. Opus', 'Up'],
+      ['❯ 1. Default', 'Down'], ['❯ 2. Opus', 'Enter'],
+    ]) {
+      await output.filter({ hasText: highlight }).waitFor()
+      await button(menu, key).click()
+    }
+    await output.filter({ hasText: 'Selected model Opus' }).waitFor()
+    await menu.waitFor({ state: 'hidden' })
+  }
 }
 
-export async function checkSteering(mobile, agent, step) {
+export async function checkSteering(mobile, agent, step, cwd) {
   const claude = agent === 'claude-code'
   const name = claude ? 'claude' : 'codex'
   const output = mobile.locator('.thread pre')
@@ -60,7 +76,8 @@ export async function checkSteering(mobile, agent, step) {
   await checkCommands(mobile, claude, input, send, output, step)
 
   step('send idle ' + name + ' prompt and check live ConPTY acknowledgement')
-  await input.fill(claude ? 'claude ping' : 'offline ping')
+  if (claude) await input.pressSequentially('claude ping', { delay: 120 })
+  else await input.fill('offline ping')
   await send.click()
   await output.filter({ hasText: (claude ? 'Claude' : 'Native') + ' fixture acknowledged' }).waitFor()
   await mobile.waitForFunction(() => document.querySelector('.composer textarea')?.value === '')
@@ -77,6 +94,8 @@ export async function checkSteering(mobile, agent, step) {
   assert(await interrupt.isEnabled() && await send.isEnabled())
   await send.click()
   if (!claude) {
+    await mobile.waitForFunction(() => document.querySelector('.composer textarea')?.value === '')
+    await writeFile(join(cwd, 'ask-question.test'), '', { flag: 'wx' })
     step('answer a single Codex free-text question during Needs input')
     await mobile.getByText('Send a text answer', { exact: true }).waitFor()
     await mobile.waitForFunction(() => document.querySelector('.composer textarea')?.value === '')

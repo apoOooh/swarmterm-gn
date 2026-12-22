@@ -148,11 +148,57 @@ export function registerFiles(mobile) {
     await clip.tap()
     assert.equal(await page.evaluate(() => window.reads), 0)
     await paste.tap()
-    await page.getByText(/No image available/).waitFor()
-    await clip.tap()
+    await page.getByText(/Clipboard access unavailable/).waitFor()
+    await button(page, 'Choose screenshot').waitFor()
     await paste.tap()
     await button(page, 'Remove screenshot.png').waitFor()
     assert.deepEqual(writes(f), [])
+  }, supported())
+
+  mobile('file composer keeps the phone picker alive through status changes', async f => {
+    const { page } = f
+    await open(f)
+    await button(page, 'Attachments and references').tap()
+    const choosing = page.waitForEvent('filechooser')
+    await button(page, 'Choose screenshot').tap()
+    const chooser = await choosing
+    assert.equal(await chooser.element().getAttribute('accept'), 'image/*')
+    const pane = f.snapshot.workspaces[0].panes[1]
+    Object.assign(pane, { status: 'blocked', input: 'wait', action: 'later' })
+    await f.push(f.snapshot)
+    await button(page, 'Attachments and references').waitFor({ state: 'detached' })
+    await chooser.setFiles({ name: 'capture.png', mimeType: 'image/png', buffer: notes.buffer })
+    await button(page, 'Remove capture.png').waitFor()
+    assert.deepEqual(writes(f), [])
+    Object.assign(pane, { status: 'idle', input: undefined, action: undefined })
+    await f.push(f.snapshot)
+    await page.getByText('Ready to upload on Send').waitFor()
+  }, supported())
+
+  mobile('file composer keeps local files through a picker disconnect', async f => {
+    const { page } = f
+    await open(f)
+    await button(page, 'Attachments and references').tap()
+    const choosing = page.waitForEvent('filechooser')
+    await button(page, 'Choose files').tap()
+    const chooser = await choosing
+    f.disconnect()
+    await page.locator('.composer').waitFor({ state: 'detached' })
+    await chooser.setFiles(notes)
+    await button(page, 'Remove notes.txt').waitFor()
+    assert.deepEqual(writes(f), [])
+    await button(page, 'Attachments and references').tap()
+    const next = page.waitForEvent('filechooser')
+    await button(page, 'Choose files').tap()
+    const late = await next
+    await page.setViewportSize({ width: 390, height: 844 })
+    await button(page, 'Show session controls').click()
+    await button(page, 'Back to workspaces').click()
+    await late.setFiles({ ...notes, name: 'late.txt' })
+    await page.getByText('The draft changed. Choose the files again.').waitFor()
+    await page.getByText('Remote access', { exact: true }).tap()
+    await button(page, 'Remove notes.txt').waitFor()
+    assert.equal(await button(page, 'Remove late.txt').count(), 0)
   }, supported())
 
   mobile('file composer stops an upload when the pane blocks and never retries', async f => {
@@ -160,7 +206,10 @@ export function registerFiles(mobile) {
     const field = await open(f)
     const pane = f.snapshot.workspaces[0].panes[1]
     await field.fill('review')
-    await page.locator('.composer input').setInputFiles(notes)
+    await button(page, 'Attachments and references').tap()
+    const choosing = page.waitForEvent('filechooser')
+    await button(page, 'Choose files').tap()
+    await (await choosing).setFiles(notes)
     const request = Promise.withResolvers()
     f.respond = q => {
       if (q.op === 'thread.get') return {}

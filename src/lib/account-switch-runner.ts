@@ -62,7 +62,12 @@ function gate(p: PendingSwitch, deps: SwitchDeps): SwitchOutcome | null {
   if (p.source === 'pool' && deps.targetOk !== undefined && !deps.targetOk(p)) return { kind: 'dropped', reason: 'target-unavailable' }
   const now = deps.now()
   const limited = p.source === 'pool' && deps.limited !== undefined && deps.limited(p)
-  const raw = deps.snapshot(p.terminalId)
+  const snapshot = deps.snapshot(p.terminalId)
+  // Consent to one specific loss never overrides typing, a new turn,
+  // another hold or the requirement that the pane is mounted.
+  const allowed = p.source === 'user' && p.remote?.allowHold
+  const raw = allowed === 'subagents' ? { ...snapshot, subagents: 0 }
+    : allowed === 'draft' ? { ...snapshot, draft: false } : snapshot
   const waitedMs = now - p.queuedAt
   const hold = switchHold(waiveHolds(raw, { force: p.force === true, limited, waitedMs }), now)
   if (limited && waitedMs >= LIMITED_HOLD_MAX_MS && deps.boundWaived !== undefined) {

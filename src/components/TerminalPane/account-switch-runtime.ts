@@ -341,6 +341,18 @@ export function switchNowForced(terminalId: string): void {
   tickAccountSwitches()
 }
 
+// A phone may override exactly the hold displayed when it confirmed the
+// existing manual pick. Do not use the wider desktop force flag.
+export function confirmRemoteSwitch(p: PendingSwitch, remote: NonNullable<PendingSwitch['remote']>): boolean {
+  const store = usePendingSwitchStore.getState()
+  if (store.byId[p.terminalId] !== p || p.source !== 'user' || p.force ||
+      !remote.allowHold || store.hold[p.terminalId] !== remote.allowHold ||
+      (p.remote && !p.remote.authorized()) || !remote.authorized()) return false
+  store.queue({ ...p, remote }, remote.allowHold)
+  tickAccountSwitches()
+  return true
+}
+
 /** Mount once in App: subagent edges in, and a re-check of every queued
  *  switch on a short timer and whenever an agent changes state. */
 export function useAccountSwitchScheduler(): void {
@@ -348,7 +360,14 @@ export function useAccountSwitchScheduler(): void {
     const unlisten = onAgentSubagent((e) => {
       const generation = getTerminalGeneration(e.terminalId)
       if (generation === undefined) return
-      useSubagentStore.getState().note(e.terminalId, { generation, edge: e.edge }, Date.now())
+      useSubagentStore.getState().note(e.terminalId, { generation, edge: e.edge }, e.atMs)
+    })
+    // Release a queued pick as soon as the last agent stops or the pane
+    // reports a verified hard limit. Both transfer gates still apply.
+    const unsubscribeSubagents = useSubagentStore.subscribe((cur, prev) => {
+      for (const p of Object.values(usePendingSwitchStore.getState().byId)) {
+        if (cur.byId[p.terminalId] !== prev.byId[p.terminalId]) void attempt(p)
+      }
     })
     // Only a different session ends the old one's subagents (subagent-store).
     const unlistenSession = onAgentSession((e) => useSubagentStore.getState().noteSession(e.terminalId, e.sessionId))
@@ -363,6 +382,7 @@ export function useAccountSwitchScheduler(): void {
     return () => {
       window.clearInterval(timer)
       unsubscribe()
+      unsubscribeSubagents()
       void unlisten.then((fn) => fn())
       void unlistenSession.then((fn) => fn())
     }

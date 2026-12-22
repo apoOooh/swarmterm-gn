@@ -52,19 +52,11 @@ export const claudeCodeManifest: Manifest = {
       priority: 980,
       region: 'after_last_horizontal_rule',
       visibleBlocker: true,
-      contains: ['esc to cancel'],
+      // `\s+`: a pane at its minimum width wraps the footer anywhere.
+      regex: [/esc\s+to\s+cancel/i],
       any: [
-        { contains: ['enter to confirm'] },
-        {
-          contains: ['enter to select'],
-          any: [
-            { contains: ['tab/arrow keys to navigate'] },
-            { contains: ['arrow keys to navigate'] },
-            { contains: ['arrows to navigate'] },
-            { contains: ['↑/↓ to navigate'] },
-            { contains: ['↑↓ to navigate'] }
-          ]
-        }
+        { regex: [/enter\s+to\s+confirm/i] },
+        { regex: [/enter\s+to\s+select/i, /(?:arrow\s+keys|arrows|↑\/?↓)\s+to\s+navigate/i] }
       ]
     },
     {
@@ -88,6 +80,17 @@ export const claudeCodeManifest: Manifest = {
         { contains: ['tab/arrow keys'] },
         { contains: ['arrow keys to navigate'] },
         { contains: ['↑/↓ to navigate'] }
+      ]
+    },
+    {
+      // A draft taller than the field: its `❯` row is scrolled out of view.
+      id: 'scrolled_prompt_box',
+      state: 'idle',
+      priority: 950,
+      region: 'whole_recent',
+      visibleIdle: true,
+      regex: [
+        /^─{3,} ↑ [\d.,]+k? more ─+[^\S\n]*\n(?:(?: {2}[^\n]*|[^\S\n]*)\n)+─{3,}(?![\s\S]*(?:enter to (?:select|confirm)|esc to cancel|arrow keys|↑\/↓ to navigate))/im
       ]
     },
     {

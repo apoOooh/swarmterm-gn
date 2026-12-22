@@ -17,7 +17,8 @@ import {
   layoutSummary,
   moveLeafBeside,
   tidyLayout,
-  equalizeSplit
+  equalizeSplit,
+  roomiestSplit
 } from './layout-tree'
 
 // --- helpers ---------------------------------------------------------------
@@ -47,6 +48,38 @@ function nestedTree(): SplitNode {
     split('S2', 'vertical', [leaf('B'), leaf('C')], [60, 40])
   ])
 }
+
+// --- roomiestSplit ---------------------------------------------------------
+
+describe('roomiestSplit', () => {
+  it('grows one pane into a grid instead of slivers', () => {
+    let tree: LayoutNode = leaf('p0')
+    let last = 'p0'
+    const area: number[] = []
+    for (let n = 1; n < 12; n++) {
+      const { leafId, direction } = roomiestSplit(tree, last)
+      last = 'p' + n
+      tree = splitLeaf(tree, leafId, direction, leaf(last), 's' + n)
+    }
+    const walk = (node: LayoutNode, w: number, h: number): void => {
+      if (node.type === 'leaf') { expect(Math.min(w, h)).toBeGreaterThanOrEqual(0.25); area.push(w * h); return }
+      const across = node.direction === 'horizontal'
+      node.children.forEach((c, i) => walk(c, across ? w * node.sizes[i] / 100 : w, across ? h : h * node.sizes[i] / 100))
+    }
+    walk(tree, 1, 1)
+    expect(area).toHaveLength(12)
+    expect(Math.min(...area)).toBeGreaterThan(0.06)
+  })
+
+  it('leaves slivers alone and prefers the given pane only between equals', () => {
+    const rows = split('s', 'horizontal', [leaf('A'), split('t', 'horizontal', [leaf('B'), leaf('C')])], [70, 30])
+    expect(roomiestSplit(rows, 'C')).toEqual({ leafId: 'A', direction: 'horizontal' })
+    const even = split('s', 'horizontal', [leaf('A'), split('t', 'horizontal', [leaf('B'), leaf('C')])], [33.4, 66.6])
+    expect(roomiestSplit(tidyLayout(even), 'B')).toEqual({ leafId: 'B', direction: 'vertical' })
+    expect(roomiestSplit(tidyLayout(even), 'gone')).toEqual({ leafId: 'A', direction: 'vertical' })
+    expect(roomiestSplit(leaf('A'), 'A')).toEqual({ leafId: 'A', direction: 'horizontal' })
+  })
+})
 
 // --- findLeaf --------------------------------------------------------------
 

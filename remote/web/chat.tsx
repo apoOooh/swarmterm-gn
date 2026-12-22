@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDown, MessagesSquare, Square, SquareTerminal, X } from 'lucide-react'
-import { MAX_PROMPT_LENGTH, supported, type Pane, type PaneCommand } from '../../src/remote/protocol'
+import { MAX_PROMPT_LENGTH, supported, type Pane, type PaneCommand, type Response } from '../../src/remote/protocol'
 import { argumentOptions, parseSlash, slashOptions } from '../../src/remote/slash'
 import { agentName } from './agent'
 import { acceptsMessages } from './drafts'
@@ -10,16 +10,19 @@ import { AttachedFiles, useFilePicker } from './file-picker'
 import { InputContext, WaitingList } from './input-context'
 import { MenuControls, type Commands, type MenuInput } from './cli'
 import { MediaButton } from './media'
+import { LiveOutput } from './live-output'
 import { Thread, type useHistory } from './thread'
 
 type ChatProps = {
-  accounts?: React.ReactNode
   pane: Pane
   saved: boolean
   readLive: boolean
   setMode: (live: boolean) => void
+  resumeHere: () => void
   history: ReturnType<typeof useHistory>
   output: string
+  boundary?: number
+  earlierOutput: (offset: number) => Promise<Response>
   contentError: string
   composer: ReturnType<typeof useComposer>['composer']
   busy: boolean
@@ -30,11 +33,15 @@ type ChatProps = {
 }
 
 export function Chat({
-  accounts, pane: p, saved, readLive, setMode, history, output, contentError, composer, busy, act,
-  commands, press, pressing,
+  pane: p, saved, readLive, setMode, history, output, boundary, earlierOutput, contentError, composer, busy, act,
+  commands, press, pressing, resumeHere,
 }: ChatProps) {
   // Keys only fit a menu the CLI opened itself. InputContext covers the rest.
-  const menu = p.menu?.held ? undefined : p.menu
+  const [reading, setReading] = useState(false)
+  const reviewing = readLive && reading
+  const menu = p.menu?.held || p.anyway ? undefined : p.menu
+  const canSendAnyway = composer.files?.length ? allowsFiles(p)
+    : composer.draft.trim() ? !composer.draft.trimStart().startsWith('/') : composer.waiting.length > 0
   return (
     <>
       <nav className="session-controls" aria-label="Session controls">
@@ -51,6 +58,9 @@ export function Chat({
           </button>
         )}
         {!saved && <MediaButton />}
+        {!saved && p.resumeHere && (
+          <button disabled={busy || pressing} onClick={resumeHere}>Resume session</button>
+        )}
         {saved ? (
           p.history && (
             <button className="primary" disabled={busy} aria-haspopup="dialog"
@@ -69,30 +79,32 @@ export function Chat({
             <span>Close pane</span>
           </button>
         )}
-        {accounts}
       </nav>
-      <Thread key={readLive ? 'live' : 'chat'} agent={p.agent} history={history}>
-        {contentError && !history.stale ? (
-          <p role="alert">{contentError}</p>
-        ) : saved && !p.history ? (
-          <p>Restore this workspace to view its live panes.</p>
-        ) : readLive ? (
-          <pre className="output">{output || 'Waiting for output…'}</pre>
-        ) : null}
-      </Thread>
+      {readLive && !saved && !contentError ? (
+        <LiveOutput setReading={setReading} boundary={boundary} output={output} read={earlierOutput} pages={p.menu?.pages} disabled={busy || pressing} press={press} />
+      ) : (
+        <Thread agent={p.agent} history={history} receipts={composer.receipts}>
+          {contentError && !history.stale ? (
+            <p role="alert">{contentError}</p>
+          ) : saved && !p.history ? (
+            <p>Restore this workspace to view its live panes.</p>
+          ) : null}
+        </Thread>
+      )}
       {!saved && supported(p.agent) && (menu ? (
         <>
           {composer.waiting.length > 0 && (
             <div className="input-context"><WaitingList waiting={composer.waiting} cancel={composer.cancel} /></div>
           )}
           <MenuControls key={menu.id} menu={menu} live={readLive} open={() => setMode(true)}
-            draft={!!composer.draft || !!composer.files?.length} busy={busy} pending={pressing} press={press} />
+            draft={!!composer.draft || !!composer.files?.length} busy={busy || reviewing} pending={pressing} press={press} />
         </>
       ) : (
         <>
           <AttachedFiles composer={composer} enabled={allowsFiles(p) && !composer.draft.trimStart().startsWith('/')} />
-          <InputContext pane={p} live={readLive} busy={busy} act={act} waiting={composer.waiting} cancel={composer.cancel}
-            escape={trigger => press({ key: 'escape' }, trigger)} openLive={() => setMode(true)} />
+          <InputContext pane={p} live={readLive} busy={busy || pressing || reviewing} act={act} waiting={composer.waiting} cancel={composer.cancel}
+            sendAnyway={canSendAnyway ? composer.sendAnyway : undefined}
+            press={press} openLive={() => setMode(true)} />
           <Composer pane={p} composer={composer} busy={busy} act={act} commands={commands} />
         </>
       ))}

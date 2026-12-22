@@ -237,7 +237,10 @@ an uncertain send.
 | `watch` | Replace the subscription. Supply workspace, pane, generation and `text` of `chat` or `live` for content. `workspace.changed`, `thread.updated` and `pane.output.changed` carry replacement snapshots. |
 | `thread.get`, `pane.read` | Page through a transcript using `before`, or read up to 60,000 characters of live screen text. A page with `found: false` and `absent` belongs to a live conversation without a transcript yet. Without `absent` it is unavailable. |
 | `account.refresh` | Request a rate-limited read of local Codex usage. The watch carries updated percentages, sample times and resets on launch choices. |
+| `account.force` | Same target and revision as a queued manual switch. Requires `pending.canForce` and explicit `confirmed: true` to override a subagent or draft hold. |
 | `account.switch`, `account.cancel` | Include the live pane target, action, agent, opaque account handle and current `accountRevision`. Switches use the PC scheduler and may wait for a safe restart. |
+| `pool.join`, `pool.leave`, `pool.rotate` | Same live target and `accountRevision` as an account switch, for Claude Code. Joining names `pool` and `poolRevision` from the `pools` of the launch choices. `rotate` is `switch`, `skip`, `pause`, `resume` or `cancel-wait`. The first two name the offered `account`. |
+| `pool.save`, `pool.delete`, `pool.unblock` | Manage pools without a pane. `pool` and `poolRevision` bind the change to the version shown. Omit both to create a pool. Save sends `name`, `members` (account handles in order), `threshold` and `whenExhausted`, plus `confirmed` when `pools.risk` is set. |
 | `file.search` | Search by `text` on a live pane and receive relative `path` and `directory` pairs. |
 | `attachment.upload` | Send `name`, `size`, `offset` and base64 `data`. Echo the returned `handle` after the first chunk. Supply completed handles in `prompt.send.attachments`. |
 | `media.read` | Read one chunk using `workspaceId`, `paneId`, `generation`, `mediaId` and byte `offset`. Start at zero without a `version`. Include the returned `version` on each continuation. If the reference has `small`, an optional `length` of 65,536 or 196,608 sets the chunk size and `offset` can be any multiple of 65,536. |
@@ -249,6 +252,7 @@ an uncertain send.
 | `menu.key` | Press a named `key` or type `text` in the pane's advertised `menu`. Echo its `id` as `menu` and its `view`. Include `confirmed` where the menu asks for it. Returns the redrawn `output` and `menu`. |
 | `prompt.send`, `agent.answer`, `agent.interrupt` | Send up to 16,000 characters, confirm a highlighted answer or interrupt work. Echo the last seen `action`. A message accepts the action of any recent chat interval, answers and interrupts only the current one. |
 | `draft.send`, `draft.clear` | Submit or remove the unsent text that the pane advertises as `draft`. Echo its `id` as `draft`. Include `confirmed` unless it is `own`. |
+| Pane-scoped `session.list`, `thread.get`, `pane.resume` | Select **Resume session** on an idle pane, search its recent conversations and preview one. Confirm **Resume here** to stop that pane's agent and restart it with the chosen transcript, keeping its account, folder and launch mode. |
 | Scoped `session.list`, `thread.get`, `session.resume` | Scan on request, preview or resume using `workspaceId` and the returned opaque `recentId`. A saved conversation uses its saved pane ID instead. Resume starts a background workspace. |
 
 ### Project references and phone files
@@ -303,6 +307,21 @@ visible text before writing Enter. Commands without arguments carry a
 trailing space to dismiss completion except for Codex `/goal`, where a
 space can highlight `clear`. Slash commands never queue.
 
+In Live output, swipe down at the top or tap Earlier output to read rows
+the terminal still retains. These reads use `pane.read` with the
+`olderOutput` marker of the displayed viewport or preceding page as `offset`. They send
+no keys and do not move the PC viewport. The phone holds the displayed
+screen while reading. Latest returns to live updates. Expired markers,
+cleared history and full-screen programs using the alternate buffer can
+limit what is available. Remote does not save terminal output to disk.
+
+When Claude shows a clipped dialog with a “more lines” count, Page up
+and Page down send the CLI its own paging keys (`pageUp` and `pageDown`).
+Both require a current menu ID, exact view and `pages` capability.
+Claude replaces the choices with “Waiting for your answer” when paged up.
+Only paging keys are available there. Page down to see the choices again. A CLI
+that ignores these keys cannot reveal unrendered rows through scrollback.
+
 A pane advertises `menu` while its CLI shows a menu of its own, after the
 PC has seen its empty prompt. The keys
 are `up`, `down`, `left`, `right`, `enter`, `escape`, `tab`, `space` and
@@ -313,8 +332,9 @@ the screen it was made on.
 `held` marks a `menu` without that proof: something has taken the place of
 the message field, whatever the pane's status says and maybe before the
 phone connected. `request` is an approval of the agent, `dialog` a menu,
-question or form, `other` a screen the PC does not know. All of them accept
-only `escape`, with the menu's `id` and `confirmed`. In Codex's transcript
+question or form, `other` a screen the PC does not know. Recognised requests
+and dialogs allow `up`, `down` and separately confirmed `enter` with the
+current menu ID and exact view. All three screen types accept `escape` with the menu's `id` and `confirmed`. In Codex's transcript
 view the PC presses `q` instead, because Esc starts an edit there. The phone
 opens Live output by itself when a command it sent opens a menu.
 
@@ -337,6 +357,32 @@ advertises `input: message` while its empty field is visible, and
 pane without that field the desktop recognizes specific free-text questions,
 checks the form after any required navigation and verifies the pasted text
 before submitting.
+
+Chat shows outgoing messages immediately. A clock marks a pending request,
+one check means the PC sent it to the pane, and two checks mean matching
+text appeared in the conversation. These are delivery indicators and do
+not imply the agent read or finished a task. A separate label shows when
+the CLI reports a queued message. A message held on the phone stays in
+the waiting list. An unknown delivery never triggers an automatic resend.
+The tab keeps up to 100 recent receipts in memory, scoped to each pane
+generation. Reloading clears those indicators and restores saved history.
+
+The CLI can take the message but queue it until its next step. A newly
+observed queue with a cleared message field sets `queued: true` on the
+response. `cliQueue` on the pane advertises an opaque ID and, when shown,
+the visible count. This is separate from a waiting message still on the
+phone. With an active task and an explicit shortcut, **Send now** asks
+before interrupting the task to submit the CLI queue. `queue.steer`
+requires the same pane, task, queue ID, empty field and confirmation.
+Claude Code advertises Ctrl+X then Ctrl+S. Codex advertises Esc for messages
+scheduled after the next tool call. A queue with no recognised shortcut
+is read-only. This action never pastes another copy or presses Enter.
+
+For an attachment, the phone uploads the file on Send and the PC adds a
+quoted path to the text. An unreadable field after paste cannot prove that
+the CLI queued anything. Check **Show screen** before using **Press Enter
+anyway**. This fallback requires separate confirmation on the current
+screen and is unavailable for recognised dialogs, menus or an active queue.
 
 Errors have fixed texts. `Not sent`, `No text sent` and `Enter was not` at
 the start prove that the agent did not get the message, so the phone keeps an
@@ -381,6 +427,13 @@ This never extends resume rights. A new scan, peer change or change to the
 workspace folder or profile set invalidates the old handles. Preview and
 resume revalidate membership. Resume consumes its handle and checks for detached
 conflicts again. Reopen Recent sessions after a disconnect.
+
+A pane-scoped scan uses just that pane's agent, account and folder. Search
+filters the returned titles on the phone. The PC checks the preview handle,
+pane generation and idle token again after reading the transcript. A menu,
+local draft, pending account switch, active subagent or changed target prevents
+replacement. The old process loses input access before the restart. Phone
+drafts from that generation remain in **Previous draft** for manual recovery.
 
 ## Security review before production
 

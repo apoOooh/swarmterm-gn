@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ChevronRight, Eye, RefreshCw } from 'lucide-react'
 import {
   RECENT_SCAN_INTERVAL_MS, RECENT_TTL_MS, recentListRequest, recentRequest, recentToolRequest,
-  type Recent, type Workspace,
+  type Pane, type Recent, type Workspace,
 } from '../../src/remote/protocol'
 import type { Client } from './client'
 import { AgentIcon, agentName } from './agent'
@@ -14,14 +14,21 @@ let nextScan = 0
 const stale = 'Session unavailable. Refresh recent sessions and try again.'
 
 // Only a user click mounts this view. Inventory changes never trigger a listing.
-export function RecentSessions({ client, workspace, confirmResume, close }: {
+export function RecentSessions({ client, workspace, destination, confirmResume, close }: {
   client: Client
   workspace: Workspace
+  destination?: Pane
   confirmResume: ReturnType<typeof useSessionConfirmation>['resume']
   close: (notice?: string) => void
 }) {
   const workspaceId = workspace.id
   const [items, setItems] = useState<Recent[]>([])
+  const [query, search] = useState('')
+  const visible = items.filter(item => item.name.toLowerCase().includes(query.trim().toLowerCase()))
+  const pane = destination && { paneId: destination.id, generation: destination.generation, action: destination.resumeHere }
+  const resumeCommand = (item: Recent) => pane
+    ? { op: 'pane.resume' as const, workspaceId, ...pane, recentId: item.id, confirmed: true }
+    : recentRequest('session.resume', workspaceId, item.id)
   const [selected, select] = useState<Recent>()
   const timer = useRef<number | undefined>(undefined)
   const [busy, lock] = useState(true)
@@ -51,7 +58,7 @@ export function RecentSessions({ client, workspace, confirmResume, close }: {
     if (!mounted.current) return
     nextScan = performance.now() + RECENT_SCAN_INTERVAL_MS
     expires.current = Date.now() + RECENT_TTL_MS
-    const r = await client.request(recentListRequest(workspaceId))
+    const r = await client.request({ ...recentListRequest(workspaceId), ...pane })
     // Count from receipt so network latency can't shorten the server's interval.
     nextScan = performance.now() + RECENT_SCAN_INTERVAL_MS
     if (!mounted.current) return
@@ -80,12 +87,12 @@ export function RecentSessions({ client, workspace, confirmResume, close }: {
     if (busy || expired()) return
     lock(true)
     const r = await client.request(
-      recentRequest(resume ? 'session.resume' : 'thread.get', workspaceId, item.id),
+      resume ? resumeCommand(item) : recentRequest('thread.get', workspaceId, item.id),
     )
     if (!mounted.current) return
     lock(false)
     if (r.error) warn(stale)
-    else if (resume) close('Session resumed on PC.')
+    else if (resume) close(pane ? 'Restarting this pane with the selected session.' : 'Session resumed on PC.')
     else if (!r.page?.found) warn('History unavailable. Refresh recent sessions to try again.')
     else {
       select(item)
@@ -93,7 +100,7 @@ export function RecentSessions({ client, workspace, confirmResume, close }: {
     }
   }
 
-  const back = selected && !error ? 'Back to recent sessions' : 'Back to workspaces'
+  const back = selected && !error ? 'Back to recent sessions' : pane ? 'Back to pane' : 'Back to workspaces'
   return (
     <section className="recent-view">
       <header>
@@ -130,18 +137,24 @@ export function RecentSessions({ client, workspace, confirmResume, close }: {
             <button className="primary" disabled={busy} aria-haspopup="dialog"
               onClick={(e) => {
                 if (busy || expired()) return
-                confirmResume(e.currentTarget, workspace, selected.name, () => void open(selected, true))
+                confirmResume(e.currentTarget, workspace, selected.name, () => void open(selected, true),
+                  pane ? resumeCommand(selected) : undefined)
               }}>
-              Resume on PC
+              {pane ? 'Resume here' : 'Resume on PC'}
             </button>
           </nav>
         </>
       ) : (
         <article>
           <h1>Recent sessions</h1>
-          <p>Preview an inactive session before resuming it on your PC.</p>
+          <p>{destination
+            ? 'Choose a conversation from this folder and account to resume in “' + destination.name + '”.'
+            : 'Preview an inactive session before resuming it on your PC.'}</p>
+          {!!items.length && <input type="search" aria-label="Search recent sessions" placeholder="Search recent sessions"
+            value={query} onChange={event => search(event.target.value)} />}
+          {!!items.length && !visible.length && <p>No matching sessions.</p>}
           {!busy && !items.length && !note && <p>No inactive sessions found.</p>}
-          {items.map((item) => (
+          {visible.map((item) => (
             <button className="row recent" key={item.id} disabled={busy} onClick={() => void open(item)}>
               <AgentIcon agent={item.agent} />
               <span className="recent-label">

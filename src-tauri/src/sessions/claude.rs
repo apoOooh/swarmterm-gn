@@ -5,7 +5,7 @@
 //! best-effort per line — an unreadable line is skipped, an unreadable file
 //! contributes nothing.
 
-use super::{cached_head_title, clean_title, is_uuid, mtime_ms, SessionEntry};
+use super::{cached_head_title, clean_title, is_uuid, mtime_ms, thread, SessionEntry};
 use serde_json::Value;
 use std::path::Path;
 
@@ -29,24 +29,12 @@ fn extract_title(head: &str) -> Option<String> {
         if v.get("type").and_then(Value::as_str) != Some("user") {
             continue;
         }
-        if v.get("isSidechain").and_then(Value::as_bool) == Some(true) {
-            continue;
-        }
-        let Some(content) = v.get("message").and_then(|m| m.get("content")) else {
-            continue;
-        };
-        let raw = match content {
-            Value::String(s) => Some(s.clone()),
-            Value::Array(blocks) => blocks.iter().find_map(|b| {
-                (b.get("type").and_then(Value::as_str) == Some("text"))
-                    .then(|| b.get("text").and_then(Value::as_str))
-                    .flatten()
-                    .map(str::to_owned)
-            }),
-            _ => None,
-        };
-        if let Some(title) = raw.as_deref().and_then(clean_title) {
-            return Some(title);
+        for (_, message) in thread::messages(&v, false, usize::MAX) {
+            if message.role == thread::Role::User {
+                if let Some(title) = clean_title(&message.text) {
+                    return Some(title);
+                }
+            }
         }
     }
     None
@@ -91,6 +79,26 @@ pub fn scan(projects_root: &Path, folder: &str) -> Vec<SessionEntry> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn title_uses_pasted_prompt_after_meta_entries() {
+        let paste = r#"<pasted_content id="abcd">Trace an issue</pasted_content id="abcd">"#;
+        let meta = serde_json::json!({"type":"user","isMeta":true,"message":{"content":"ignore"}});
+        for content in [
+            serde_json::json!(paste),
+            serde_json::json!([
+                {"type":"text","isMeta":true,"text":"ignore metadata"},
+                {"type":"text","isSidechain":true,"text":"ignore sidechain"},
+                {"type":"text","text":paste}
+            ]),
+        ] {
+            let user = serde_json::json!({"type":"user","message":{"content":content}});
+            assert_eq!(
+                extract_title(&format!("{meta}\n{user}")).as_deref(),
+                Some("Trace an issue")
+            );
+        }
+    }
 
     #[test]
     fn encode_replaces_every_non_alphanumeric_with_dash() {

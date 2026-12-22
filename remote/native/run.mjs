@@ -8,6 +8,7 @@ import { activeTitle, button, checkCatalog, checkHistory } from './catalog.mjs'
 import { checkControls, checkSteering, seedProfile } from './controls.mjs'
 import { checkMedia, seedMedia } from './media.mjs'
 import { checkFiles, seedFiles } from './files.mjs'
+import { checkPaneResume } from './resume.mjs'
 import { checkClaude } from './claude.mjs'
 import { localRelay } from './relay.mjs'
 import { copiedFragment, readQr } from './enrollment.mjs'
@@ -197,7 +198,7 @@ async function exercise({ page, mobile, cwd, id, bin, catalog, claude }) {
     await catalog.appendTurn()
     await text(mobile, 'Offline history updated').waitFor()
     await checkFiles(mobile, cwd, step, until)
-    const ack = await checkSteering(mobile, 'codex', step)
+    const ack = await checkSteering(mobile, 'codex', step, cwd)
     const preview = await checkMedia({ page, mobile, tid, until, step, relay })
     step('disconnect and reconnect using saved key')
     const before = relay.joins
@@ -220,9 +221,10 @@ async function exercise({ page, mobile, cwd, id, bin, catalog, claude }) {
     step('open separate offline Claude workspace')
     await openFixture(page, bin, claude)
     assert.equal(await verdict(claude.id, claude.cwd), 'no input')
-    await checkClaude(mobile, claude, step)
+    await checkClaude(page, mobile, claude, step)
     await checkDelivery()
     assert.equal(await verdict(claude.id, claude.cwd), 'prompt and steering once')
+    await checkPaneResume({ page, mobile, claude, step, until })
     step('revoke phone and reject a new handshake')
     await openRemote(page)
     const connected = relay.joins
@@ -259,7 +261,7 @@ try {
   await run(process.argv[2], hosted, step, exercise)
   console.log('native remote passed')
 } catch (error) {
-  const line = error?.stack?.match(/\/native\/((?:environment|run|relay|catalog|claude|controls|media|files|enrollment)\.mjs:\d+:\d+)/)?.[1] ?? ''
+  const line = error?.stack?.match(/\/native\/((?:environment|run|relay|catalog|claude|resume|switch|controls|media|files|enrollment)\.mjs:\d+:\d+)/)?.[1] ?? ''
   const kind = ['Error', 'TypeError', 'AssertionError', 'TimeoutError'].find((name) => name === error?.name)
   console.error('native remote failed during ' + stage, kind ?? 'failure', line)
   process.exitCode = 1

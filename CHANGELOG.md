@@ -2,6 +2,33 @@
 
 ## [Unreleased]
 
+## [1.35.6] - 2026-12-22
+
+This release includes the local builds from 1.35.1 through 1.35.6.
+[Compare all changes since 1.35.0](https://github.com/apoOooh/swarmterm-gn/compare/v1.35.0...v1.35.6).
+
+### Added
+
+- In Remote, scroll through retained terminal output and page through long Claude dialogs. Use **Up**, **Down** and **Enter** to answer recognized Claude Code and Codex prompts, including permission requests.
+- Search and preview inactive sessions for the same folder, agent and account. **Resume here** opens the selected conversation in the current idle pane.
+- Outgoing messages appear immediately. One check means the PC sent the message to the pane. Two mean it appeared in the conversation. Remote distinguishes messages waiting on the phone from those queued in the CLI.
+- **Send now** can interrupt a turn and submit the entire CLI queue when the agent offers that shortcut. **Send anyway** lets you review the screen and confirm a refused message or finish sending text already in the field.
+- Manage account pools from the phone. Create, edit, join or leave a pool, start a session in one, skip an account, pause rotation, clear a reported limit or cancel a wait.
+- The account button shows why a switch is queued. **Switch now** can override an eligible subagent or draft hold after confirmation. This can stop subagents or discard unsent PC input.
+
+### Changed
+
+- Choose a saved screenshot or paste a clipboard image. The phone shows staged files before uploading them on **Send**. Selections survive brief disconnects and stay bound to the original pane.
+- Remote shows model choices before effort options in one scrolling list. New sessions split the pane with the most space.
+- Agent terminals reserve at least 44 columns and 24 rows so controls remain usable in small panes.
+
+### Fixed
+
+- A confirmed Claude usage-limit stop clears stale subagent counts that could leave a manual account switch waiting.
+- Claude pastes now appear in history and can supply conversation titles. Remote recognizes wrapped questions and model or effort suggestions that cover the mode indicator.
+- Remote recognizes narrow Codex status lines and long, partially hidden Claude drafts. After reconnecting, send or clear a pending draft. An unfinished delivery no longer keeps the pane busy.
+- Remote checks for an open menu before reporting one and prevents a session replacement while the CLI still has queued work.
+
 ## [1.35.0] - 2026-12-22
 
 ### Added

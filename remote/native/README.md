@@ -1,5 +1,12 @@
 # Native remote smoke test on Windows x64
 
+The Claude checks include delayed transcript delivery, receipt reconciliation
+after switching from Live output to Chat and a confirmed in-place resume.
+They verify a new terminal process, the same pane and workspace, and separate
+recovery of the previous draft. A synthetic subagent start holds a phone-requested
+account switch. The phone confirms Switch now and the test checks a new process,
+the selected account, and a byte-identical transcript in its isolated profile.
+
 Use Node 24+, Rust MSVC, WebView2, the root and remote/gateway npm dependencies,
 and Playwright Chromium. Run from the repository root in an isolated worktree.
 Use the workspace heavy queue for builds and each run.
@@ -50,6 +57,10 @@ new PTY automatically by reading its unique live output. One-use markers let
 the synthetic shell identify these PTYs without launching an agent. The test
 monitors desktop focus and existing terminal identities through creation and
 closure.
+
+In the Claude pane the phone creates an account pool, joins, edits, leaves and
+deletes it. The harness reads each result from the native pool store and checks
+that the pane's process never restarts.
 
 The harness opens the collapsed header before switching to live output.
 Only the original Codex session in `run.mjs` gets a file-test marker.
