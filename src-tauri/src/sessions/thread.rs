@@ -99,7 +99,11 @@ fn claude_text(v: &Value, role: Role, text: &str) -> Option<ThreadMessage> {
     let mut plain = String::from(parts.next()?);
     for part in parts {
         let pair = part.split_once("\">").and_then(|(id, rest)| {
-            if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            if id.is_empty()
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
                 return None;
             }
             rest.split_once(&format!("</pasted_content id=\"{id}\">"))
@@ -349,17 +353,26 @@ line</pasted_content id="ab12">"#;
         let visible: Vec<_> = messages(&blocks, false, usize::MAX)
             .map(|(i, m)| (i, m.text))
             .collect();
-        assert_eq!(visible, vec![
-            (1, "Check first\nline and second please".to_owned()),
-            (2, "first\nlinesecond".to_owned()),
-        ]);
+        assert_eq!(
+            visible,
+            vec![
+                (1, "Check first\nline and second please".to_owned()),
+                (2, "first\nlinesecond".to_owned()),
+            ]
+        );
     }
 
     #[test]
     fn claude_paste_does_not_expose_metadata_or_change_other_roles() {
         let paste = r#"<pasted_content id="ab12">test</pasted_content id="ab12">"#;
-        let malformed = paste.replace("</pasted_content id=\"ab12\"", "</pasted_content id=\"abcd\"");
-        for text in [malformed, format!("<command-name>/clear</command-name>{paste}")] {
+        let malformed = paste.replace(
+            "</pasted_content id=\"ab12\"",
+            "</pasted_content id=\"abcd\"",
+        );
+        for text in [
+            malformed,
+            format!("<command-name>/clear</command-name>{paste}"),
+        ] {
             let v = serde_json::json!({"type":"user","message":{"content":text}});
             assert!(claude(&[&v.to_string()]).is_empty());
         }

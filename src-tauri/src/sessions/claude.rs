@@ -93,7 +93,10 @@ mod tests {
             ]),
         ] {
             let user = serde_json::json!({"type":"user","message":{"content":content}});
-            assert_eq!(extract_title(&format!("{meta}\n{user}")).as_deref(), Some("Trace an issue"));
+            assert_eq!(
+                extract_title(&format!("{meta}\n{user}")).as_deref(),
+                Some("Trace an issue")
+            );
         }
     }
 
