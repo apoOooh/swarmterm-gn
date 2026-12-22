@@ -41,7 +41,7 @@ fn expect_files(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &str)
             assert!(b.is_ascii_alphanumeric());
             name.push(char::from(b));
         }
-        draft.push_str(&format!(r#" "{root}\\swarmterm-phone-{name}\\attachment.{extension}""#));
+        draft.push_str(&format!(r#" "{root}\swarmterm-phone-{name}\attachment.{extension}""#));
         names.push(name);
         expect_literal(bytes, &format!("\\attachment.{extension}\""));
     }
