@@ -73,7 +73,7 @@ export function Chat({
         )}
         {accounts}
       </nav>
-      <Thread key={readLive ? 'live' : 'chat'} agent={p.agent} history={history}>
+      <Thread key={readLive ? 'live' : 'chat'} agent={p.agent} history={history} receipts={readLive ? undefined : composer.receipts}>
         {contentError && !history.stale ? (
           <p role="alert">{contentError}</p>
         ) : saved && !p.history ? (

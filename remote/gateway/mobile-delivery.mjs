@@ -27,6 +27,61 @@ function dialogOpen(status) {
 }
 
 export function registerDelivery(mobile) {
+  mobile('receipt shows immediately, distinguishes queued and matches only the new identical turn', async f => {
+    const { page } = f
+    const field = await open(f)
+    const pending = Promise.withResolvers()
+    f.respond = () => pending.promise
+    await field.fill('Run the tests.')
+    await button(page, 'Send').tap()
+    const bubbles = page.locator('.thread .user')
+    try {
+      await bubbles.getByLabel('Sending', { exact: true }).waitFor({ timeout: 2000 })
+      assert.equal(await bubbles.count(), 2)
+    } finally { pending.resolve({ queued: true }) }
+    await bubbles.getByLabel('Queued in CLI').waitFor()
+    const messages = [
+      { role: 'user', text: 'Run the tests.', key: '1' },
+      { role: 'assistant', text: 'All tests passed.', key: '2' },
+      { role: 'user', text: 'Run the tests.', key: '3' },
+    ]
+    await f.push({ id: 'content', target: 'w/p', generation: 'g1', page: { found: true, messages } })
+    await bubbles.last().getByLabel('In conversation').waitFor()
+    assert.equal(await bubbles.count(), 2)
+    assert.equal(await bubbles.first().locator('.receipt').count(), 0)
+  })
+
+  mobile('receipt survives delayed history, vanishes on refusal', async f => {
+    const field = await open(f)
+    await field.fill('First')
+    await button(f.page, 'Send').tap()
+    await f.page.locator('.thread').getByLabel('Sent to pane').waitFor()
+    f.respond = () => ({ error: 'Not sent. Review this message.' })
+    await field.fill('Second')
+    await button(f.page, 'Send').tap()
+    await f.page.getByText('Not sent. Review this message.').waitFor()
+    assert.equal(await f.page.locator('.thread .user').count(), 2)
+    assert.equal(await field.inputValue(), 'Second')
+  })
+
+  mobile('receipt ignores a repeated user message after an empty watch', async f => {
+    const field = await open(f)
+    const watch = messages => f.push({ id: 'content', target: 'w/p', generation: 'g1', page: { found: true, messages } })
+    await watch([])
+    await field.fill('Run the tests.')
+    await button(f.page, 'Send').tap()
+    const thread = f.page.locator('.thread')
+    await thread.getByLabel('Sent to pane').waitFor()
+    await watch([
+      { role: 'user', text: 'Run the tests.', key: '1' },
+      { role: 'assistant', text: 'All tests passed.', key: '2' },
+      { role: 'assistant', text: 'Another result', key: '3' },
+    ])
+    await thread.getByText('Another result').waitFor()
+    assert.equal(await thread.getByLabel('Sent to pane').count(), 1)
+    assert.equal(await thread.getByLabel('In conversation').count(), 0)
+  })
+
   mobile('delivery refusal keeps an editable message without claiming an unconfirmed send', async f => {
     const { page } = f
     const field = await open(f)

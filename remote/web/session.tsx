@@ -101,7 +101,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     else if (menuUntil.current) menuUntil.current = Date.now() + 10000
   }
   const [pressing, setPressing] = useState(0)
-  const { messages, dispatch, sending, composer, finishSelection, update: updateDrafts } = useComposer({
+  const { messages, dispatch, sending, composer, finishSelection, update: updateDrafts, observe } = useComposer({
     client: ref, workspace: w, pane: p, notify, expectMenu,
     confirm: (command, trigger, send) => confirmation.act(command, trigger, undefined, send, screen(command)),
     selected: () => current.current === target && identity.current === p?.generation,
@@ -261,7 +261,11 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             if (chat ? r.output !== undefined || r.event === 'pane.output.changed'
               : r.page || r.event === 'thread.updated') return
             setContentError(r.error ?? '')
-            if (chat) history.dispatch({ type: 'watch', page: r.error ? undefined : r.page })
+            if (chat) {
+              if (!r.error && r.page && (r.page.found || r.page.absent))
+                observe(draftIdentity(r.target, r.generation), r.page.messages)
+              history.dispatch({ type: 'watch', page: r.error ? undefined : r.page })
+            }
             if (r.output !== undefined) display(r.output)
           }
         },

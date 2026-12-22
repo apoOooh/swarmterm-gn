@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { button, card } from './catalog.mjs'
 import { checkSteering } from './controls.mjs'
@@ -32,7 +32,7 @@ export async function seedClaude(home) {
   ]
   const lines = records.map((record) => JSON.stringify({ ...record, sessionId: id, cwd }))
   await writeFile(join(dir, id + '.jsonl'), lines.join('\n') + '\n', { flag: 'wx' })
-  return { cwd, id, agentId: 'claude-code', name: 'Offline Claude' }
+  return { cwd, id, transcript: join(dir, id + '.jsonl'), agentId: 'claude-code', name: 'Offline Claude' }
 }
 
 export async function checkClaude(mobile, claude, step) {
@@ -54,4 +54,14 @@ export async function checkClaude(mobile, claude, step) {
   assert.equal(await tools.locator('.tool-summary').filter({ hasText: 'sample.txt' }).count(), 10)
   assert(!/private-marker|toolu_private/.test(await thread.textContent()))
   await checkSteering(mobile, claude.agentId, step)
+  step('reconcile phone receipts with delayed Claude history after switching from live output')
+  await button(mobile, 'Chat').click()
+  const pending = thread.locator('.user').filter({ hasText: 'claude ping' })
+  await pending.getByLabel('Sent to pane').waitFor()
+  await appendFile(claude.transcript, JSON.stringify({
+    type: 'user', sessionId: claude.id, cwd: claude.cwd,
+    message: { role: 'user', content: 'claude ping' },
+  }) + '\n')
+  await pending.getByLabel('In conversation').waitFor()
+  assert.equal(await pending.count(), 1)
 }

@@ -5,10 +5,12 @@ import { SubagentEvent, ToolGroup, type ToggleTools } from './activity-rows'
 import { AgentIcon, agentName } from './agent'
 import { Answer } from './answer'
 import './conversation.css'
+import { ReceiptMark, type Receipts } from './receipts'
 
 // Keep a single list of keyed siblings: when a gap closes neither side
 // should remount, lose an expanded tool, or invalidate the scroll anchor.
-export const Messages = memo(function Messages({ sections, agent, pending, earlier, toggle }: {
+export const Messages = memo(function Messages({ sections, agent, pending, earlier, toggle, receipts }: {
+  receipts?: Receipts
   sections: ReturnType<typeof timeline>
   agent: string
   pending: boolean
@@ -16,6 +18,7 @@ export const Messages = memo(function Messages({ sections, agent, pending, earli
   toggle: ToggleTools
 }) {
   const rows: ReactNode[] = []
+  const acknowledged = new Set(receipts?.map(r => r.matched))
   for (const [index, section] of sections.entries()) {
     const { older } = section
     if (index && older) {
@@ -31,20 +34,22 @@ export const Messages = memo(function Messages({ sections, agent, pending, earli
       } else if (row.kind === 'subagent') {
         rows.push(<SubagentEvent key={row.key} id={row.key} event={row.event} />)
       } else {
-        rows.push(<Row key={row.message.key} m={row.message} agent={agent} />)
+        rows.push(<Row key={row.message.key} m={row.message} agent={agent} acknowledged={acknowledged.has(row.message.key)} />)
       }
     }
   }
   return rows
 })
 
-const Row = memo(function Row({ m, agent }: { m: Message; agent: string }) {
+const Row = memo(function Row({ m, agent, acknowledged }: { m: Message; agent: string; acknowledged: boolean }) {
   return (
     <div className={m.role} data-message={m.key}>
       <small>
         {m.role === 'user' ? 'You' : <><AgentIcon agent={agent} />{agentName(agent)}</>}
+        {acknowledged && <ReceiptMark status="In conversation" />}
       </small>
       {m.role === 'assistant' ? <Answer text={m.text} /> : <div>{m.text}</div>}
     </div>
   )
-}, (previous, next) => previous.agent === next.agent && sameMessage(previous.m, next.m))
+}, (previous, next) => previous.acknowledged === next.acknowledged &&
+  previous.agent === next.agent && sameMessage(previous.m, next.m))

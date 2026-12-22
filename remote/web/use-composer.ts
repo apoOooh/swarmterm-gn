@@ -3,6 +3,7 @@ import { leftOnPc, notSent, paneRequest, type Pane, type Workspace, type Respons
 import { parseSlash } from '../../src/remote/slash'
 import { allowsFiles, fileProblem, uploadFiles } from './composer-files'
 import type { Client } from './client'
+import { useReceipts } from './receipts'
 import { acceptsMessages, canRelease, draftIdentity, drafts, initialDrafts, type Waiting } from './drafts'
 
 type Props = {
@@ -31,12 +32,14 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
   const selection = useRef<{ origin: string; selected: () => boolean }>(undefined)
   const sequence = useRef(0)
   const origin = workspace && pane && draftIdentity(workspace.id + '/' + pane.id, pane.generation)
+  const { receipts, record, observe } = useReceipts(origin)
 
   function update(rows?: Workspace[]) {
     // Disarm on every disconnect, even if React batches it with a reconnect.
     latest.current = rows
     if (!uploading.current?.()) uploading.current = undefined
     if (!rows) inFlight.current = undefined
+    if (!rows) record({ type: 'stop' })
     dispatch(rows ? { type: 'inventory', rows } : { type: 'stop' })
   }
 
@@ -85,6 +88,10 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
     const id = Symbol()
     inFlight.current = id
     dispatch({ type: 'send', id, item })
+    if (!slash) record({ type: 'start', item: {
+      id, origin, key: ++sequence.current, status: 'Sending', started: Date.now(),
+      text: draft.text, files: files?.map(f => f.name) ?? [],
+    } })
     notify('')
     if (slash) expectMenu(true)
     let response: Response
@@ -121,6 +128,12 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
       hold && !slash && !attached && pane.action && pane.generation && pane.status === 'blocked'
         ? { key: ++sequence.current, agent: pane.agent, action: pane.action } : undefined
     const ok = !response.error && (!hold || !!waitingForInput)
+    if (!slash) record({
+      type: 'reply', id,
+      status: hold || refused || notSent(response.error) ? undefined
+        : !ok ? 'Delivery unknown'
+        : 'queued' in response && response.queued ? 'Queued in CLI' : 'Sent to pane',
+    })
     dispatch({
       type: 'result', id, ok, waiting: waitingForInput,
       unsent: !ok && (refused || hold || notSent(response.error)), left: leftOnPc(response.error),
@@ -139,7 +152,7 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
   }, [waiting, sending, paused, workspace, pane])
 
   return {
-    messages, dispatch, sending, update,
+    messages, dispatch, sending, update, observe,
     finishSelection(field: HTMLInputElement) {
       const owner = selection.current
       selection.current = undefined
@@ -159,6 +172,7 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
       else dispatch({ type: 'files', origin: owner.origin, files })
     },
     composer: {
+      receipts,
       fileInput,
       beginSelection() {
         selection.current = origin ? { origin, selected } : undefined

@@ -339,6 +339,15 @@ pane without that field the desktop recognizes specific free-text questions,
 checks the form after any required navigation and verifies the pasted text
 before submitting.
 
+Chat shows outgoing messages immediately. A clock marks a pending request,
+one check means the PC sent it to the pane, and two checks mean matching
+text appeared in the conversation. These are delivery indicators and do
+not imply the agent read or finished a task. A separate label shows when
+the CLI reports a queued message. A message held on the phone stays in
+the waiting list. An unknown delivery never triggers an automatic resend.
+The tab keeps up to 100 recent receipts in memory, scoped to each pane
+generation. Reloading clears those indicators and restores saved history.
+
 Errors have fixed texts. `Not sent`, `No text sent` and `Enter was not` at
 the start prove that the agent did not get the message, so the phone keeps an
 ordinary draft. After `Enter was not` the text is still in the field on the
