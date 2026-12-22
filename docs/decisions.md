@@ -9,6 +9,20 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   the recorded input and result of every tool call, formatted by kind. A page
   carries only a short summary. The PC sends the content of one call when its
   row is opened.
+- **Upgrade remote-only PCs with the remote upgrade procedure.** When the user
+  reaches a PC only through Swarmterm remote, install through
+  `scripts/remote-upgrade/Upgrade-Swarmterm.ps1` ([docs/remote-upgrade.md](remote-upgrade.md)),
+  never by running the installer from a pane. The procedure:
+  - runs a dry run first;
+  - briefs the user and waits for an explicit go;
+  - installs from a scheduled task;
+  - checks the link and the panes;
+  - waits for the user's confirmation from the phone;
+  - rolls back on its own.
+
+  A change to an app behaviour the script relies on (credential storage, reconnect, host keep deadline,
+  silent installer, WebView2 process layout) updates the script and that page in
+  the same change. First used for 1.33.0 → 1.34.1.
 
 ## 2026-12-20
 

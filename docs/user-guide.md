@@ -1124,4 +1124,14 @@ output before retrying. Delivery to a pane does not confirm agent completion.
   Do this if credential removal fails or the PC is unavailable. Signing out
   alone leaves the pairing in place.
 
+### Upgrade a PC you only reach remotely
+
+Installing a new version restarts the app. The link drops until the app is
+back, and the phone then reconnects with the same pairing. A failed upgrade
+can lock you out, so if nobody can reach the PC any other way, use the [remote upgrade
+procedure](remote-upgrade.md). It installs from a scheduled task, checks that
+the link and your panes come back, waits for a message from your phone, and
+restores the previous version if anything fails. Save every workspace whose
+panes you want to keep first.
+
 See the [gateway and protocol guide](../remote/README.md).
