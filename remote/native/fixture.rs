@@ -137,8 +137,54 @@ fn check_commands(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &st
         command_screen(agent, &status, command);
         expect_enter(bytes);
         status = format!("Received {}", command.trim_end());
-        command_screen(agent, &status, "");
+        if agent == "claude" && command == "/goal clear" {
+            check_model(bytes, verdict, &status);
+        } else {
+            command_screen(agent, &status, "");
+        }
     }
+}
+
+// Reproduce the phone screenshot. Completing /model covers the mode footer
+// with suggestions, leaving the cursor before the argument hint.
+fn check_model(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &str, status: &str) {
+    let frame = format!("\x1b[2J\x1b[H{status}\r\n{} continue (Branch 2) ─\r\n❯\u{a0}", "─".repeat(25));
+    let rule = "─".repeat(47);
+    print!("{frame}\r\n{rule}\r\n⏵⏵ auto mode on (shift+tab to cycle)\x1b[3;3H");
+    io::stdout().flush().unwrap();
+    expect_paste(bytes, verdict, "/model ");
+    print!("{frame}/model  [model]\r\n{rule}");
+    for row in [
+        "default            Opus 5.6 · For complex …",
+        "opus               For complex work and ev…",
+        "sonnet             Most efficient for simp…",
+        "fable              For your toughest chall…",
+        "haiku              Fastest for quick answe…",
+        "claude-opus-5-5    For complex work and ev…",
+        "claude-sonnet-5-5  Most efficient for simp…",
+        "claude-fable-5-1   For your toughest chall…",
+        "claude-haiku-4-5…  Fastest for quick answe…",
+        "claude-sonnet-5    Most efficient for simp…",
+        "claude-opus-5      For complex work and ev…",
+        "claude-fable-5     For your toughest chall…",
+    ] {
+        print!("\r\n    {row}");
+    }
+    print!("\x1b[3;10H");
+    io::stdout().flush().unwrap();
+    expect_enter(bytes);
+
+    for (selected, key) in [(0, "\x1b[B"), (1, "\x1b[A"), (0, "\x1b[B"), (1, "\r")] {
+        print!("\x1b[2J\x1b[H{}\r\nSelect model", "▔".repeat(47));
+        for (index, label) in ["1. Default", "2. Opus"].iter().enumerate() {
+            let marker = if index == selected { "❯" } else { " " };
+            print!("\r\n{marker} {label}");
+        }
+        print!("\r\n←/→ to adjust · enter to save · esc to cancel");
+        io::stdout().flush().unwrap();
+        expect_literal(bytes, key);
+    }
+    command_screen("claude", "Selected model Opus", "");
 }
 
 fn codex_question(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &str) {

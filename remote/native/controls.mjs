@@ -42,6 +42,22 @@ async function checkCommands(mobile, claude, input, send, output, step) {
   await option('/goal clear').click()
   await approve(mobile, send, 'Clear goal?', target, 'Cancel')
   await submit('/goal clear', 'Clear goal?', 'Clear goal')
+  if (claude) {
+    step('send /model through Claude suggestions and select Opus in the live menu')
+    await output.filter({ hasText: 'auto mode on' }).waitFor()
+    await input.fill('/model')
+    await send.click()
+    const menu = mobile.locator('.menu-keys')
+    for (const [highlight, key] of [
+      ['❯ 1. Default', 'Down'], ['❯ 2. Opus', 'Up'],
+      ['❯ 1. Default', 'Down'], ['❯ 2. Opus', 'Enter'],
+    ]) {
+      await output.filter({ hasText: highlight }).waitFor()
+      await button(menu, key).click()
+    }
+    await output.filter({ hasText: 'Selected model Opus' }).waitFor()
+    await menu.waitFor({ state: 'hidden' })
+  }
 }
 
 export async function checkSteering(mobile, agent, step, cwd) {
