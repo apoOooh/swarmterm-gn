@@ -151,6 +151,41 @@ export function registerConnection(mobile) {
     await page.getByText('Remote access', { exact: true }).waitFor({ timeout: 8000 })
   }, { fast: true })
 
+  async function displaced(f) {
+    const { page } = f
+    await chat(page)
+    const other = await page.context().newPage()
+    await other.goto(page.url())
+    await button(other, 'Use here').click()
+    await other.getByText('Remote access', { exact: true }).waitFor()
+    await page.getByText('In use elsewhere').waitFor()
+    return page
+  }
+
+  mobile('connection still takes over when the key is read only at the second attempt', async (f) => {
+    const page = await displaced(f)
+    await page.evaluate(() => {
+      const { get } = IDBObjectStore.prototype
+      IDBObjectStore.prototype.get = () => {
+        IDBObjectStore.prototype.get = get
+        throw new DOMException('Busy')
+      }
+    })
+    await button(page, 'Use here').click()
+    await page.getByText('All tests passed.').waitFor({ timeout: 6000 })
+  }, { fast: true })
+
+  mobile('connection names an expired pairing code instead of a lost key', async (f) => {
+    const page = await displaced(f)
+    await page.goto('about:blank')
+    await f.retryPair()
+    await page.getByText('In use elsewhere').waitFor()
+    await page.evaluate(() => sessionStorage.setItem('invitationExpires', '1'))
+    await button(page, 'Use here').click()
+    await page.getByText(/Link expired or invalid/).waitFor()
+    assert.equal(await page.getByText(/revoke this phone/).count(), 0)
+  }, { fast: true })
+
   mobile('connection keeps an idle PC behind an old gateway while a search takes long', async (f) => {
     const { page } = f
     await chat(page)

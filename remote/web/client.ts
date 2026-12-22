@@ -1,7 +1,9 @@
 import { random, channel, importSecret, valid, type Channel } from '../../src/remote/channel'
 import type { Request, Response } from '../../src/remote/protocol'
 import { setupNumber } from '../../src/remote/setup'
-import { clearInvitation, consumeInvitation, discardCredentials, pendingCredentials, setupStopped } from './invitation'
+import {
+  clearInvitation, consumeInvitation, discardCredentials, invalidLink, isInvalid, pendingCredentials, setupStopped,
+} from './invitation'
 
 export async function post(url: string, id = '') {
   const r = await fetch('/api/' + url, {
@@ -18,8 +20,12 @@ export const storageAdvice =
   'Browser key unavailable. Enable site storage, revoke this phone on the PC and pair again.'
 
 /** The key may well be there. Only a successful read can tell that it is not. */
-export class KeyUnread extends Error {
-  message = 'Cannot read this browser’s key. Try again. Enable site storage if this stays.'
+export class KeyUnread extends Error {}
+
+/** What to do after `pairing` failed. */
+export function keyProblem(error?: unknown) {
+  if (error instanceof KeyUnread) return 'Cannot read this browser’s key. Try again. Enable site storage if this stays.'
+  return isInvalid(error) ? invalidLink : storageAdvice
 }
 // A browser can leave storage unanswered after the tab was suspended.
 const STORAGE_MS = 5000

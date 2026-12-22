@@ -169,12 +169,13 @@ The gateway drops a PC after 18 seconds without a sign of life and a phone after
 phone asks after eight idle seconds and waits eight more, or four after returning
 to the foreground. While history or media is loading it waits 20 and 10 seconds.
 Behind a gateway without heartbeats, a request that ends after 20 seconds of
-complete silence closes the phone's socket. The PC checks after 12 quiet seconds and reconnects five later.
-It retries within 18 seconds during an outage. When Windows reports a network it
-retries at once and abandons an attempt older than three seconds. An
-unauthenticated socket is dropped after 8 seconds. The PC's timers run in a worker
-(`src/remote/clock.ts`), because Chromium slows those of a hidden window. Terminal
-output is still drawn there about once a second, so waits for a redraw allow for it.
+complete silence closes the phone's socket. The PC checks after 12 quiet seconds
+and reconnects five later. It retries within 18 seconds during an outage. When
+Windows reports a network it retries at once and abandons an attempt older than
+three seconds. An unauthenticated socket is dropped after 8 seconds. The PC's
+timers run in a worker (`src/remote/clock.ts`), because Chromium slows those of a
+hidden window. Terminal output is still drawn there about once a second. Waits
+for a redraw allow for it, and no key is sent before all received output is drawn.
 
 | Close code | Reason |
 | --- | --- |

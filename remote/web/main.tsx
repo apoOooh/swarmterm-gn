@@ -2,7 +2,7 @@ import './style.css'
 import { createRoot } from 'react-dom/client'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, LogOut, Monitor, MonitorSmartphone, SquareTerminal } from 'lucide-react'
-import { KeyUnread, listDevices, post, pairing, forget, pendingPair, storageAdvice, type Device } from './client'
+import { keyProblem, listDevices, post, pairing, forget, pendingPair, storageAdvice, type Device } from './client'
 import {
   beginPairing, clearInvitation, discardCredentials, invalidLink, openInvitation,
   setupInProgress, setupStopped, takeRegistration, type Invitation,
@@ -106,7 +106,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
         select(id)
       } else warn('Open Settings → Remote control on the PC and scan its QR code.')
     } catch (error) {
-      if (attempt === revision.current) warn(error instanceof KeyUnread ? error.message : storageAdvice)
+      if (attempt === revision.current) warn(keyProblem(error))
     }
   }
 

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { NAVIGATION, paneRequest, paneTarget, type Request, type Response, type Workspace } from '../../src/remote/protocol'
 import {
-  Client, KeyUnread, listDevices, noAnswer, pairing, pcOffline, pcReconnected, pendingPair, sessionExpired, storageAdvice, type Recovery,
+  Client, keyProblem, KeyUnread, listDevices, noAnswer, pairing, pcOffline, pcReconnected, pendingPair, sessionExpired, type Recovery,
 } from './client'
 import { MediaScope, useMediaSeen } from './media'
 import { PaneAccounts } from './accounts'
@@ -178,24 +178,28 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     }
     const foreground = () => wake('foreground')
     const networkBack = () => wake('network')
-    async function start(take = false) {
+    // A tap on "Use here" also covers a retry right after it.
+    let takeUntil = 0
+    async function start() {
+      let problem = keyProblem()
       let key: Awaited<ReturnType<typeof pairing>>
       try {
         key = await pairing(pc)
       } catch (error) {
         if (stopped) return
         if (error instanceof KeyUnread) {
-          notify(error.message)
+          notify('Cannot read this browser’s key. Enable site storage if this stays. Trying again…')
           retryLater()
           return
         }
+        problem = keyProblem(error)
       }
       if (stopped) return
       if (!key || key.invite) resetContent()
       if (!key) {
         notify('')
         setPairingCode('')
-        setConnectionError(storageAdvice)
+        setConnectionError(problem)
         return
       }
       const client = ref.current = new Client(
@@ -209,6 +213,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           if (r.id === 'quiet' || r.id === 'awake') setPcQuiet(r.id === 'quiet')
           if (r.id === 'ready') {
             rejected = 0
+            takeUntil = 0
             setProblem(undefined)
             confirmation.update()
             showFallback(false)
@@ -278,13 +283,14 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           if (pendingPair(pc) || recovery === 'inUse') return
           retryLater()
         },
-        take,
+        Date.now() < takeUntil,
       )
     }
     takeOver.current = () => {
       setProblem(undefined)
       notify('')
-      void start(true)
+      takeUntil = Date.now() + 30000
+      void start()
     }
     document.addEventListener('visibilitychange', foreground)
     window.addEventListener('online', networkBack)
