@@ -10,6 +10,8 @@ export type History = {
   sparse?: string
   queuedSparse?: string
   stale?: boolean
+  /** The PC looked and the conversation has no transcript yet. */
+  absent?: boolean
   error?: string
   errorBefore?: string
 }
@@ -93,8 +95,9 @@ function watch(state: History, page?: Page): History {
   if (!tail || (!tail.messages.length && !tail.older)) {
     // A new session can appear in inventory before its first file write.
     // Keep the new view empty through the same grace period as later reads.
-    if (!page?.found) return { ...initialHistory, stale: true }
-    return { ...state, stale: false, sparse, sections: [{ ...page, messages: unique(page.messages) }] }
+    // A newer PC confirms that nothing was written so far.
+    if (!page?.found) return page?.absent ? { ...initialHistory, absent: true } : { ...initialHistory, stale: true }
+    return { ...state, stale: false, absent: false, sparse, sections: [{ ...page, messages: unique(page.messages) }] }
   }
   if (!page?.found) return { ...state, stale: true }
   // An empty tail may consist entirely of filtered records. Only a new

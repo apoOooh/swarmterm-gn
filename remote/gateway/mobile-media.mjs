@@ -24,7 +24,9 @@ async function chat({ page }) {
 async function failedTiles(f, dialog) {
   f.respond = () => ({ error: 'Unavailable' })
   await button(f.page, 'Open media, 2 new of 2').click()
-  await dialog.locator('.media-retry').nth(1).waitFor()
+  // A video never loads on its own, so its tile cannot fail either.
+  await dialog.locator('.media-retry').waitFor()
+  assert.deepEqual(reads(f).map((q) => q.mediaId), [screen.id])
 }
 
 export function registerMedia(mobile) {
@@ -195,7 +197,9 @@ export function registerMedia(mobile) {
     }
     await button(page, 'Open media, 2 new of 2').click()
     await button(dialog, screen.name).locator('img').evaluate((el) => el.decode())
-    await button(dialog, 'Retry preview of clip.webm').waitFor()
+    assert.equal(reads(f).length, 2)
+    await button(dialog, movie.name).click()
+    await button(dialog, 'Retry').waitFor()
     assert.equal(reads(f).length, 4)
     assert.equal(await page.evaluate(() => window.listeners.size), 0)
   }, { snapshot })
@@ -233,10 +237,10 @@ export function registerMedia(mobile) {
       }, hidden)
       await page.waitForTimeout(150)
     }
-    assert.equal(reads(f).length, 3)
+    assert.equal(reads(f).length, 2)
     await button(dialog, 'Retry').click()
     await dialog.getByAltText(screen.name).evaluate((el) => el.decode())
-    assert.equal(reads(f).length, 4)
+    assert.equal(reads(f).length, 3)
   }, { snapshot })
 
   // Chromium ships both the VP8 encoder and decoder. Other browser builds
@@ -279,7 +283,8 @@ export function registerMedia(mobile) {
         ? { chunk: { ...chunk(Buffer.from(bytes), q.offset), mime: 'video/webm' } }
         : { chunk: chunk(Buffer.from(png, 'base64')) }
       await button(page, 'Open media, 2 new of 2').click()
-      await button(dialog, movie.name).locator('img').evaluate((el) => el.decode())
+      await button(dialog, screen.name).locator('img').evaluate((el) => el.decode())
+      assert.equal(await button(dialog, movie.name).locator('img').count(), 0)
       assert.equal(await dialog.locator('strong').count(), 2)
       await button(dialog, movie.name).click()
       const video = dialog.locator('video[controls][playsinline]')
@@ -326,7 +331,7 @@ export function registerMedia(mobile) {
     f.respond = () => ({ chunk: { ...chunk(bytes), size, version: '10:' + size + ':' + 'a'.repeat(64) } })
     await button(dialog, screen.name).click()
     await button(dialog, 'Retry').waitFor()
-    assert.equal(reads(f).length, 3)
+    assert.equal(reads(f).length, 2)
     f.respond = ({ offset }) => {
       const part = chunk(bytes, offset)
       if (offset) part.version = part.version.replace(/^10:/, '11:')
@@ -334,7 +339,7 @@ export function registerMedia(mobile) {
     }
     await button(dialog, 'Retry').click()
     await button(dialog, 'Retry').waitFor()
-    assert.deepEqual(reads(f).slice(2).map((q) => q.offset), [0, 0, 192 * 1024])
+    assert.deepEqual(reads(f).slice(1).map((q) => q.offset), [0, 0, 192 * 1024])
     assert.equal(await page.evaluate(() => window.created), 0)
   }, { snapshot })
 
@@ -359,7 +364,7 @@ export function registerMedia(mobile) {
       }
       await dialog.waitFor({ state: 'detached' })
       await page.waitForTimeout(200)
-      assert.equal(reads(f).length, 3)
+      assert.equal(reads(f).length, 2)
       assert.equal(await page.locator('img,video,progress').count(), 0)
     }, { snapshot })
   }
@@ -387,7 +392,7 @@ export function registerMedia(mobile) {
       } else await button(dialog, 'Cancel').click()
       await f.push({ id: q.id, chunk: chunk(Buffer.alloc(200000)) })
       await button(dialog, 'shot.png').waitFor()
-      await dialog.locator('.media-retry').nth(1).waitFor()
+      await dialog.locator('.media-retry').waitFor()
       assert.ok(reads(f).every((q) => q.offset === 0))
       assert.equal(await dialog.locator('img,progress').count(), 0)
     }

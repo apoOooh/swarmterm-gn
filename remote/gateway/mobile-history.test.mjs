@@ -20,6 +20,22 @@ test('mobile history ignores a superseded request even at the same cursor', () =
   assert.deepEqual(keys(reply(view, ['first'])), ['first', 'new'])
 })
 
+test('mobile history tells a conversation without a transcript from an unreadable one', () => {
+  const none = { messages: [], found: false, truncated: false }
+  const read = (state, page) => history(state, { type: 'watch', page })
+  const fresh = read(initialHistory, { ...none, absent: true })
+  assert.ok(fresh.absent && !fresh.stale)
+  // Older desktops send no reason.
+  assert.ok(read(fresh, none).stale && !read(fresh, none).absent)
+  const started = watch(fresh, ['first'])
+  assert.ok(!started.absent)
+  // Messages that were shown before are kept. The file is gone, not new.
+  const lost = read(started, { ...none, absent: true })
+  assert.ok(lost.stale && !lost.absent)
+  assert.deepEqual(keys(lost), ['first'])
+  assert.ok(!history(fresh, { type: 'suspend' }).absent)
+})
+
 test('mobile history bounds automatic sparse reads and allows another deliberate attempt', () => {
   let state = earlier(watch(initialHistory, [], '0'))
   for (let i = 1; i <= 8; i++) {

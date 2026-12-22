@@ -5,6 +5,7 @@ import { create } from 'zustand'
 import { channel, importSecret, random, valid, type Channel } from './channel'
 import { clearPeerCatalogs, execute } from './api'
 import { deliveryError } from './delivery-error'
+import { reason } from './reason'
 import { type Request, type Response } from './protocol'
 import { setupNumber } from './setup'
 
@@ -399,9 +400,9 @@ function connect() {
     try {
       response = await execute(q, () => active(session))
     } catch (error) {
-      response = { id: q.id, error: ['prompt.send', 'slash.send', 'menu.key'].includes(q.op)
+      response = { id: q.id, error: reason(error) ?? (['prompt.send', 'slash.send', 'menu.key'].includes(q.op)
         ? deliveryError(error)
-        : 'Action unavailable. Refresh and check the pane on your PC.' }
+        : 'Action unavailable. Refresh and check the pane on your PC.') }
     }
     return send(session, response)
   }

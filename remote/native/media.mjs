@@ -70,15 +70,16 @@ export async function checkMedia({ page, mobile, tid, until, step, relay }) {
 
   const dialog = mobile.getByRole('dialog')
   const open = mobile.getByRole('button', { name: /^Open media/ })
-  step('request a multi-chunk screenshot and decode the assembled blob')
+  step('show a small preview made by the desktop and leave the video alone')
   assert.equal(relay.largeFrames, 0)
   await open.click()
-  for (const name of [screen, clip]) {
-    const thumb = button(dialog, name).locator('img')
-    await thumb.waitFor()
-    await until(() => thumb.evaluate(img => img.currentSrc.startsWith('blob:') && img.naturalWidth > 0))
-  }
-  assert(relay.largeFrames >= 2)
+  const thumb = button(dialog, screen).locator('img')
+  await thumb.waitFor()
+  await until(() => thumb.evaluate(img => img.currentSrc.startsWith('blob:') &&
+    img.naturalWidth === 384 && img.naturalHeight === 320))
+  assert.equal(await button(dialog, clip).locator('img').count(), 0)
+  assert(relay.largeFrames <= 1)
+  step('request a multi-chunk screenshot and decode the assembled blob')
   await button(dialog, screen).click()
   const image = dialog.getByAltText(screen, { exact: true })
   await image.waitFor()
@@ -96,6 +97,7 @@ export async function checkMedia({ page, mobile, tid, until, step, relay }) {
       clearTimeout(timer)
     }
   }))
+  assert(relay.largeFrames >= 2)
   step('navigate between decoded gallery items in both directions')
   const video = dialog.locator('video[controls]')
   await button(dialog, 'Previous media').click()
@@ -105,12 +107,10 @@ export async function checkMedia({ page, mobile, tid, until, step, relay }) {
   await button(dialog, 'Close media').click()
   await image.waitFor({ state: 'detached' })
 
-  step('open the matching inline chat thumbnail')
+  step('open the matching inline chat link')
   await button(mobile, 'Chat').click()
   const link = button(mobile.locator('.thread'), 'Offline clip')
   await link.scrollIntoViewIfNeeded()
-  await link.locator('img').waitFor()
-  await until(() => link.locator('img').evaluate(img => img.naturalWidth > 0))
   await link.click()
   await video.waitFor()
   await button(dialog, 'Close media').click()

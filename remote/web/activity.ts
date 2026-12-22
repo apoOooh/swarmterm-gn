@@ -35,6 +35,15 @@ export function sameRun(a: ToolRun, b: ToolRun) {
     })
 }
 
+// The same applies to rows that are not tools.
+export function sameMessage(a: Message, b: Message) {
+  return a.key === b.key && a.role === b.role && a.text === b.text && a.at === b.at
+}
+
+export function sameEvent(a: Subagent, b: Subagent) {
+  return a.action === b.action && a.state === b.state && a.name === b.name
+}
+
 // Older desktops sent only these exact markers. Never interpret a tool's
 // text as Markdown or infer subagent activity from a name like "Agent".
 function item({ key, text, activity }: Message): Item {
