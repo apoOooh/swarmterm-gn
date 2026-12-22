@@ -1045,10 +1045,11 @@ When a pane **Needs input**, check the hint beside the message field.
 - If the PC sees a choice or permission menu, or cannot verify the text
   will fit, **Send** can leave the message **Waiting for chat** in this
   tab. **Confirm highlighted answer** submits a supported highlighted choice
-  after a separate confirmation. Answer other questions on the PC, or close
-  them with Esc and reply with a message.
-- Approve permission requests on the PC. From the phone you can only
-  **Decline** them, after a confirmation. **Show screen** opens the request.
+  after a separate confirmation.
+- For permission requests, tap **Show screen**, review the choices, and use
+  **Up** or **Down** in Live output. **Enter** asks for confirmation before
+  submitting. **Decline** asks before sending Esc. If only Esc is available,
+  the PC could not identify the dialog. Check the PC before continuing.
 - Waiting messages send in order when ordinary chat returns in the same
   pane. **Cancel** returns the text to an empty editor or keeps a separate
   copy if you are typing. Switching panes, losing the connection or a
