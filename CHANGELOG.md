@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Remote
+
+- The account of a chat stays visible at the top. Tap it to pick an account
+  or an account pool.
+- Join and leave account pools, switch now, skip an account, pause a rotation
+  and cancel a wait from the phone.
+- Create, edit and delete account pools and clear a reported limit from the
+  phone. New sessions and workspaces can start in a pool.
+
 ## [1.35.4] - 2026-12-22
 
 ### Fixed
