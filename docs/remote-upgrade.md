@@ -105,7 +105,7 @@ script and this page in the same change.
   data folder, which the installer does not touch. Only disable, revoke or a gateway `revoked`
   frame deletes it (`src/remote/desktop.ts`).
 - **Reconnect on start.** `startRemote()` runs right after render, independent of the setup
-  wizard, with a 1 s backoff doubling to 60 s.
+  wizard, with a 1 s backoff doubling to 15 s (±20 %).
 - **The gateway drops an unauthenticated desktop socket within 8 s** (`remote/gateway/relay.mjs`).
   A socket that stays up longer was accepted.
 - **Silent NSIS install.** Kills every `swarmterm.exe` of the user by name and overwrites in
