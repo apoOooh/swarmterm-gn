@@ -5,6 +5,15 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
 ## 2026-12-22
 
+- **Remote conversation controls.** Make retained terminal output readable
+  from the phone, including paging through long Claude reviews. Offer a
+  searchable choice of sessions to resume in the current pane. Show outgoing
+  messages immediately, distinguish CLI queues from messages still waiting
+  on the phone and support immediate submission when the CLI offers it.
+  The phone shows one check for delivery to the pane and two for a matching
+  transcript entry. Replacing an idle session and interrupting work to
+  submit the queue require confirmation.
+
 - **An agent never draws smaller than 44 columns and 10 rows.** A smaller
   pane cuts off the right side and the top. At a few columns no message field
   is recognisable, and Remote rightly refuses what it cannot prove. 44 is the
