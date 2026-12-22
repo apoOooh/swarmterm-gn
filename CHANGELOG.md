@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [1.35.3] - 2026-12-22
+
+### Remote
+
+- Navigate a Claude or Codex request in Live output with Up and Down. Confirm Enter to choose the highlighted answer.
+- Choose a saved screenshot directly or paste a clipboard image. The phone shows staged files and uploads them on Send.
+- Preserve file selection across temporary connection loss and reject selections for a different pane.
+
 ### Added
 
 - **Send anyway** in Remote. When the PC cannot read an agent's message field

@@ -1087,11 +1087,12 @@ paperclip (**Attachments and references**) opens the file menu.
 - **Choose files** adds files from your phone. Select up to four nonempty
   files of at most 8 MiB each. Supported extensions are PNG, JPG, JPEG,
   WebP, PDF, TXT, MD, CSV, JSON and LOG.
+- **Choose screenshot** opens the saved image picker. Files marked ready upload when you tap **Send**.
 - **Paste screenshot** asks your browser for clipboard images. Allow access
   if prompted. You can also paste directly into the message field. If
   the clipboard contains both text and an image, the field pastes the
   text. Choose **Paste screenshot** to attach the image. If your browser
-  cannot paste it, save the screenshot and use **Choose files**.
+  cannot paste it, use **Choose screenshot**.
 
 Review the attachments and tap any you want to remove. **Send** works
 with or without message text. Files are unavailable for slash commands
