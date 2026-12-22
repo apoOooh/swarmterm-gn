@@ -1,4 +1,4 @@
-import { random, channel, importSecret, type Channel } from '../../src/remote/channel'
+import { random, channel, importSecret, valid, type Channel } from '../../src/remote/channel'
 import type { Request, Response } from '../../src/remote/protocol'
 import { setupNumber } from '../../src/remote/setup'
 import { clearInvitation, consumeInvitation, discardCredentials, pendingCredentials, setupStopped } from './invitation'
@@ -8,6 +8,7 @@ export async function post(url: string, id = '') {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ id }),
+    signal: AbortSignal.timeout(15000),
   })
   if (!r.ok) throw Error('Request expired or unavailable')
   return r
@@ -73,34 +74,96 @@ export async function pairing(id: string): Promise<Pairing | undefined> {
   const key = await keyStore(id)
   if (key) return { key }
 }
+// Identifies this tab to the gateway, which can then replace the tab's own
+// dead socket at once. It grants nothing: sign-in and the key still decide.
+function tabId() {
+  try {
+    const saved = sessionStorage.getItem('tab')
+    if (valid(saved)) return saved
+    const id = random()
+    sessionStorage.setItem('tab', id)
+    return id
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * What the view may keep and do next. `resume` reconnects and restores a
+ * verified view, `expired` does so after sign-in, `inUse` after a tap.
+ * `retry` reconnects without the old view and `stop` needs a new pairing.
+ */
+export type Recovery = 'stop' | 'retry' | 'resume' | 'expired' | 'inUse'
+type Trigger = 'socket' | 'silent' | 'handshake' | 'frame' | 'foreground' | 'network'
+
+const PING = '{"kind":"ping"}'
+const IDLE_MS = 8000
+const REPLY_MS = 8000
+// One large media frame can delay the answer on a slow connection.
+const BUSY_REPLY_MS = 20000
+const FOREGROUND_MS = 4000
+const HANDSHAKE_MS = 20000
+const PC_QUIET_MS = 20000
+
+export const noAnswer = 'The PC did not answer. Try again.'
+const REQUEST_MS = 45000
+const reads: Record<string, number> = {
+  'file.search': 10000, 'session.list': 75000, 'thread.get': REQUEST_MS, 'tool.get': REQUEST_MS,
+  'media.read': 60000, 'media.thumb': 60000, 'command.list': REQUEST_MS, 'account.refresh': REQUEST_MS, watch: REQUEST_MS,
+}
+
+// The previous drop of this tab, for the gateway's connection log.
+let lastClose: object | undefined
+let attempts = 0
+
+type Pending = { op: string; settle: (r: Response) => void }
+
 export class Client {
   private link?: Channel
   private socket: WebSocket
   private serial = Promise.resolve()
-  private requests = new Map<string, (r: Response) => void>()
+  private requests = new Map<string, Pending>()
+  private abandoned = new Set<string>()
   private timeout: number
+  private beats = false
+  private beat?: number
+  private heard = Date.now()
+  private readyAt = 0
+  private quiet = false
   private closed = false
-  private disconnected: (code?: number) => void
+  private disconnected: (trigger: Trigger, code?: number) => void
   constructor(
     id: string,
     { key, invite }: Pairing,
-    update: (value: Response) => void,
-    failed: (message: string, recovery: 'stop' | 'retry' | 'resume') => void,
+    private update: (value: Response) => void,
+    failed: (message: string, recovery: Recovery) => void,
+    take = false,
   ) {
     const ws = (this.socket = new WebSocket('wss://' + location.host + '/ws/browser'))
-    const timeout = invite ? Math.min(65000, invite.expires - Date.now()) : 65000
-    this.timeout = window.setTimeout(() => ws.close(), timeout)
-    ws.onopen = () => ws.send(JSON.stringify({ id }))
+    attempts++
+    const timeout = invite ? Math.min(65000, invite.expires - Date.now()) : HANDSHAKE_MS
+    this.timeout = window.setTimeout(() => this.disconnected('handshake'), timeout)
+    ws.onopen = () => ws.send(JSON.stringify({ id, tab: tabId(), beats: true, ...(take && { take }) }))
     const local = random()
     const replacement = random()
     let ready = false
     ws.onmessage = (e) => {
+      this.alive()
       this.serial = this.serial
         .then(async () => {
           if (this.closed) return
           const msg = JSON.parse(e.data)
+          if (msg.kind === 'pong') {
+            this.setQuiet(msg.quiet > PC_QUIET_MS)
+            return
+          }
           if (msg.kind === 'joined') {
+            // Older gateways would pass a heartbeat on to the PC.
+            this.beats = msg.beats === true
             ws.send(local)
+            if (this.beats && lastClose) ws.send(JSON.stringify({ kind: 'closed', ...lastClose, attempts }))
+            lastClose = undefined
+            this.alive()
             return
           }
           if (msg.kind !== 'data') throw Error()
@@ -134,6 +197,8 @@ export class Client {
               clearInvitation()
               clearTimeout(this.timeout)
               ready = true
+              this.readyAt = Date.now()
+              attempts = 0
             } catch {
               if (!this.closed) {
                 this.close()
@@ -144,18 +209,21 @@ export class Client {
             update({ id: 'ready' })
             return
           }
+          this.setQuiet(false)
           const receive = this.requests.get(result.id)
-          if (receive) {
-            this.requests.delete(result.id)
-            receive(result)
-          } else update(result)
+          if (receive) receive.settle(result)
+          else if (!this.abandoned.delete(result.id)) update(result)
         })
-        .catch(() => this.disconnected())
+        .catch(() => this.disconnected('frame'))
     }
     // On a failed access or channel check, clear the view immediately.
     // Waiting for the WebSocket close handshake can leave controls active.
-    this.disconnected = (code) => {
+    this.disconnected = (trigger, code) => {
       if (this.closed) return
+      lastClose = {
+        trigger, code, visible: document.visibilityState === 'visible', online: navigator.onLine,
+        quiet_ms: Date.now() - this.heard, ready_s: this.readyAt && Math.round((Date.now() - this.readyAt) / 1000),
+      }
       if (!ready && invite?.numbered) {
         try {
           cancelPair(id)
@@ -163,35 +231,72 @@ export class Client {
         } catch {
           failed(storageAdvice, 'stop')
         }
+      } else if (!ready && invite && code !== 4005) {
+        failed('Pairing interrupted. Scan a fresh QR code on the PC to start again.', 'retry')
+      } else if (trigger === 'frame') {
+        // Never carry a view across a channel that failed verification.
+        failed('Could not verify the connection to the PC. Reconnecting…', 'retry')
       } else {
-        failed(
-          code === 4004 ? 'PC offline or already in use' : 'Disconnected. Check pairing or sign in again.',
-          // A normal transport interruption can restore a verified view.
-          // Peer departures (4001), access errors and bad frames cannot.
-          ready && code !== undefined && [1000, 1001, 1005, 1006].includes(code) ? 'resume' : 'retry',
-        )
+        const [message, recovery] = closures[code ?? 0] ?? ['Connection lost. Reconnecting…', 'resume']
+        failed(message, recovery)
       }
       this.close()
     }
-    ws.onclose = (e) => this.disconnected(e.code)
+    ws.onclose = (e) => this.disconnected('socket', e.code)
   }
-  async checkConnection(pc: string) {
-    if (this.closed || !this.link) return
-    const response = await fetch('/api/devices', { cache: 'no-store' }).catch(() => undefined)
-    const devices: Device[] | undefined = response?.ok ? await response.json().catch(() => undefined) : undefined
-    if (this.closed) return
-    if (response?.status === 401 || response?.status === 403 ||
-      (Array.isArray(devices) && !devices.some((d) => d.id === pc && d.online))) {
-      this.disconnected()
+  /** How long the PC was reachable, to tell a stable connection from a loop. */
+  get readyMs() {
+    return this.readyAt ? Date.now() - this.readyAt : 0
+  }
+  private setQuiet(quiet: boolean) {
+    if (quiet === this.quiet) return
+    this.quiet = quiet
+    this.update({ id: quiet ? 'quiet' : 'awake' })
+  }
+  private alive() {
+    this.heard = Date.now()
+    if (!this.beats || this.closed) return
+    clearTimeout(this.beat)
+    this.beat = window.setTimeout(() => this.ping(), IDLE_MS)
+  }
+  private ping(limit?: number, trigger: Trigger = 'silent') {
+    if (!this.beats || this.closed) return
+    clearTimeout(this.beat)
+    // Save the battery in the background. Returning checks the socket anyway.
+    if (document.visibilityState !== 'visible') {
+      this.beat = window.setTimeout(() => this.ping(), IDLE_MS)
+      return
     }
+    const busy = [...this.requests.values()].some(({ op }) => op.startsWith('media.'))
+    const wait = limit ?? (busy ? BUSY_REPLY_MS : REPLY_MS)
+    const due = Date.now() + wait
+    this.socket.send(PING)
+    this.beat = window.setTimeout(() => {
+      // The tab was suspended while waiting. The answer may be queued.
+      if (Date.now() - due > 2000) this.ping(FOREGROUND_MS, trigger)
+      else this.disconnected(trigger)
+    }, wait)
+  }
+  /** The app or the network came back. Find a dead socket within seconds. */
+  async checkConnection(pc: string, trigger: 'foreground' | 'network' = 'foreground') {
+    if (this.closed) return
+    if (!this.link) {
+      // An attempt from before the interruption can hang until its timeout.
+      if (!pendingPair(pc) && Date.now() - this.heard > FOREGROUND_MS) this.disconnected(trigger)
+      return
+    }
+    this.ping(FOREGROUND_MS, trigger)
+    const { status, devices } = await listDevices()
+    if (this.closed) return
+    if (status === 401 || status === 403) this.disconnected(trigger, 4007)
+    else if (devices && !devices.some((d) => d.id === pc && d.online)) this.disconnected(trigger, 4004)
   }
   close() {
     clearTimeout(this.timeout)
+    clearTimeout(this.beat)
     this.closed = true
     this.socket.close()
-    for (const resolve of this.requests.values())
-      resolve({ id: '', error: 'Delivery unknown. Check the conversation before retrying.' })
-    this.requests.clear()
+    for (const { settle } of this.requests.values()) settle({ id: '', error: unknownDelivery })
   }
   request(payload: Omit<Request, 'id'>): Promise<Response> {
     const id = random()
@@ -200,15 +305,54 @@ export class Client {
         resolve({ id, error: 'Offline' })
         return
       }
-      this.requests.set(id, resolve)
+      const { op } = payload
+      // Only this request fails. Heartbeats decide whether the socket is dead.
+      const timer = window.setTimeout(() => {
+        this.abandoned.add(id)
+        settle({ id, error: Object.hasOwn(reads, op) ? noAnswer : unknownDelivery })
+        this.ping()
+      }, reads[op] ?? REQUEST_MS)
+      const settle = (r: Response) => {
+        clearTimeout(timer)
+        this.requests.delete(id)
+        resolve(r)
+      }
+      this.requests.set(id, { op, settle })
       this.serial = this.serial
         .then(async () => this.socket.send(await this.link!.seal({ ...payload, id })))
-        .catch(() => this.disconnected())
-      window.setTimeout(() => {
-        if (this.requests.has(id)) this.socket.close()
-      }, 20000)
+        .catch(() => this.disconnected('frame'))
     })
   }
 }
 
+const unknownDelivery = 'Delivery unknown. Check the conversation before retrying.'
+export const sessionExpired = 'Session expired. Sign in again to continue where you left off.'
+export const pcReconnected = 'The PC reconnected. Restoring the view…'
+export const pcOffline = 'PC offline. Reconnecting when it is back.'
+const closures: Record<number, [string, Recovery]> = {
+  4001: [pcReconnected, 'resume'],
+  4004: [pcOffline, 'resume'],
+  4005: ['This PC is in use in another tab or on another phone.', 'inUse'],
+  4006: ['This PC was opened in another tab or on another phone.', 'inUse'],
+  4007: [sessionExpired, 'expired'],
+}
+
 export type Device = { id: string; online: boolean; seen: number }
+
+/** The request can hang after a network switch, so it always has a deadline. */
+export async function listDevices(signal?: AbortSignal): Promise<{ status?: number; devices?: Device[] }> {
+  const stop = new AbortController()
+  const abort = () => stop.abort()
+  signal?.addEventListener('abort', abort, { once: true })
+  const timer = window.setTimeout(abort, 6000)
+  try {
+    const response = await fetch('/api/devices', { cache: 'no-store', signal: stop.signal })
+    const rows = response.ok ? await response.json() : undefined
+    return { status: response.status, devices: Array.isArray(rows) ? rows : undefined }
+  } catch {
+    return {}
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', abort)
+  }
+}

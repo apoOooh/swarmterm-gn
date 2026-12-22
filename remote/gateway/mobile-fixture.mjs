@@ -113,6 +113,12 @@ async function serve(route, host, state) {
     return route.fulfill({ contentType: 'text/html', body: '<script>location.replace("/")</script>' })
   }
   if (path === '/api/devices') {
+    // The phone retries at once. Hold its first look after a disconnect, so a
+    // test can inspect the disconnected view. Foregrounding asks again.
+    if (state.hold) {
+      state.hold = false
+      await new Promise((resolve) => setTimeout(resolve, 4000))
+    }
     if (state.expired) return route.fulfill({ status: 401 })
     const response = await route.fetch({ url: 'http://' + host + path, maxRedirects: 0 })
     await state.listed?.(response)
@@ -208,15 +214,27 @@ export async function phone(t, browser, options = {}) {
     if (state.rejectPair || front.url() !== 'wss://remote.invalid/ws/browser') return front.close()
     state.connections++
     const back = open('browser', origin)
-    state.disconnect = (code) => back.close(code)
+    state.disconnect = (code) => {
+      state.hold = !state.fast
+      back.close(code)
+    }
     const pending = []
-    front.onMessage((data) => (back.readyState === WebSocket.OPEN ? back.send(data) : pending.push(data)))
+    // A dead network: nothing passes and neither side learns of a close.
+    let dead = false
+    state.cut = () => { dead = true }
+    front.onMessage((data) => {
+      if (dead) return
+      if (back.readyState === WebSocket.OPEN) back.send(data)
+      else pending.push(data)
+    })
     back.on('open', () => pending.forEach((data) => back.send(data)))
-    back.on('message', (data) => front.send(data.toString()))
-    front.onClose(() => back.close())
+    back.on('message', (data) => {
+      if (!dead) front.send(state.rewrite?.(data.toString()) ?? data.toString())
+    })
+    front.onClose(() => { if (!dead) back.close() })
     // Playwright's synthetic CloseEvent otherwise defaults to code 0,
     // hiding the distinction between transport and peer disconnects.
-    back.on('close', (code) => front.close({ code }))
+    back.on('close', (code) => { if (!dead) front.close({ code }) })
   })
   const page = await context.newPage()
   const pair = (key) => page.goto(origin + '/#pair=' + id + '.' + key)

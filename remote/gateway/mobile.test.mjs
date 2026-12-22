@@ -13,6 +13,7 @@ import { registerFormat } from './mobile-format.mjs'
 import { registerHistory } from './mobile-history.mjs'
 import { confirmation, registerConfirmations } from './mobile-confirmations.mjs'
 import { registerActivity } from './mobile-activity.mjs'
+import { registerConnection } from './mobile-connection.mjs'
 
 const engine = process.env.REMOTE_BROWSER ?? 'chromium'
 const browserType = [chromium, firefox, webkit].find((type) => type.name() === engine)
@@ -36,6 +37,7 @@ registerMedia(mobile)
 registerHistory(mobile)
 registerConfirmations(mobile)
 registerActivity(mobile)
+registerConnection(mobile)
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 const back = (page) => button(page, 'Back to workspaces').click()
@@ -1041,7 +1043,7 @@ mobile('cancelling failed pairing preserves the previously saved key', async (f)
   await page.goto('about:blank')
   f.rejectPair = true
   await f.retryPair()
-  await page.getByText(/Disconnected/).waitFor()
+  await page.getByText(/Pairing interrupted/).waitFor()
   await page.getByText('Cancel pairing').click()
   assert.equal(await page.evaluate(() => sessionStorage.hasOwnProperty('pair')), false)
   f.rejectPair = false

@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react'
 import { AtSign, ClipboardPaste, FilePlus2, Folder, FileText, Paperclip, X } from 'lucide-react'
 import { ATTACHMENT_EXTENSIONS, MAX_PROMPT_LENGTH, type Response } from '../../src/remote/protocol'
-import { fileProblem, referenceAt, replaceReference } from './composer-files'
+import { fileProblem, latestOnly, referenceAt, replaceReference } from './composer-files'
 import type { useComposer } from './use-composer'
 import './file-picker.css'
 
@@ -77,6 +77,9 @@ export function useFilePicker(composer: Composer, enabled: boolean, expanded: bo
   const matches = result?.matches ?? []
   const active = useRef<HTMLButtonElement>(null)
   const clipboardRequest = useRef<symbol>(undefined)
+  const ask = useRef(search)
+  ask.current = search
+  const [lookup] = useState(() => latestOnly((text: string) => ask.current(text), receive))
   useLayoutEffect(() => {
     // A delayed permission response must never restore a removed file,
     // modify another draft, or attach to a command.
@@ -92,12 +95,8 @@ export function useFilePicker(composer: Composer, enabled: boolean, expanded: bo
     receive(undefined)
     highlight(0)
     if (query === undefined) return
-    let cancelled = false
-    const timer = setTimeout(async () => {
-      const response = await search(query)
-      if (!cancelled) receive(response)
-    }, 160)
-    return () => { cancelled = true; clearTimeout(timer) }
+    const timer = setTimeout(() => lookup.want(query), 160)
+    return () => { clearTimeout(timer); lookup.cancel() }
   }, [query])
   useLayoutEffect(() => {
     active.current?.scrollIntoView({ block: 'nearest' })

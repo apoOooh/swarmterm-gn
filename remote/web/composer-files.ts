@@ -39,6 +39,30 @@ export async function uploadFiles(files: File[], request: (command: PaneCommand)
   return { handles }
 }
 
+// Typing outruns a search in a large project. Keep one request in flight
+// and afterwards ask only for the text that is current by then.
+export function latestOnly<Q, R>(ask: (query: Q) => Promise<R>, show: (result: R) => void) {
+  let wanted: { query: Q } | undefined
+  let asking = false
+  async function run() {
+    if (asking || !wanted) return
+    asking = true
+    const asked = wanted
+    const result = await ask(asked.query).catch(() => undefined)
+    asking = false
+    if (wanted !== asked) return run()
+    wanted = undefined
+    if (result !== undefined) show(result)
+  }
+  return {
+    want(query: Q) {
+      wanted = { query }
+      void run()
+    },
+    cancel() { wanted = undefined },
+  }
+}
+
 const separator = /[\s,;:!?)\]}…]/
 
 function referenceTail(suffix: string, quoted: boolean) {
