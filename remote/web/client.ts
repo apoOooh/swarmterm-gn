@@ -17,8 +17,10 @@ export async function post(url: string, id = '') {
 export const storageAdvice =
   'Browser key unavailable. Enable site storage, revoke this phone on the PC and pair again.'
 
-/** Shown while a saved key cannot be read, which can pass by itself. */
-export const storageRetry = 'Cannot read this browser’s key. Enable site storage if this stays. Trying again…'
+/** The key may well be there. Only a successful read can tell that it is not. */
+export class KeyUnread extends Error {
+  message = 'Cannot read this browser’s key. Try again. Enable site storage if this stays.'
+}
 // A browser can leave storage unanswered after the tab was suspended.
 const STORAGE_MS = 5000
 
@@ -84,7 +86,7 @@ export async function pairing(id: string): Promise<Pairing | undefined> {
     const { numbered, expires } = pair
     return { key: await importSecret(pair.secret), invite: { numbered, expires } }
   }
-  const key = await keyStore(id)
+  const key = await keyStore(id).catch(() => { throw new KeyUnread() })
   if (key) return { key }
 }
 // Identifies this tab to the gateway, which can then replace the tab's own
@@ -127,12 +129,14 @@ const PING = '{"kind":"ping"}'
 const IDLE_MS = 8000
 const REPLY_MS = 8000
 // One large frame can delay the answer on a slow connection.
-const large = ['media.read', 'media.thumb', 'thread.get', 'tool.get']
+const large = ['media.read', 'media.thumb', 'thread.get', 'tool.get', 'attachment.upload']
 const BUSY_REPLY_MS = 20000
 const FOREGROUND_MS = 4000
 const BUSY_FOREGROUND_MS = 10000
 const HANDSHAKE_MS = 20000
 const PC_QUIET_MS = 20000
+// Without heartbeats an idle PC is silent too. Do not judge it by a short search.
+const SILENCE_MS = 20000
 
 export const noAnswer = 'The PC did not answer. Try again.'
 const REQUEST_MS = 45000
@@ -218,16 +222,21 @@ export class Client {
             try {
               // Desktop approval consumes the QR even if importing or storing
               // the replacement key fails. Never offer the spent code again.
-              if (result.id === 'paired') {
+              if (invite) {
                 consumeInvitation()
                 key = await importSecret(replacement)
+                if (this.closed) return
+                await keyStore(id, key)
+                if (this.closed) return
               }
-              if (this.closed) return
-              await keyStore(id, key)
-              if (this.closed) return
-              localStorage.setItem('pc', id)
-              if (localStorage.getItem('pc') !== id) throw new DOMException('Storage unavailable')
-              clearInvitation()
+              try {
+                localStorage.setItem('pc', id)
+                if (localStorage.getItem('pc') !== id) throw new DOMException('Storage unavailable')
+                clearInvitation()
+              } catch (error) {
+                // A saved key works without remembering this PC as the last one.
+                if (invite) throw error
+              }
               clearTimeout(this.timeout)
               ready = true
               this.readyAt = Date.now()
@@ -235,9 +244,7 @@ export class Client {
             } catch {
               if (!this.closed) {
                 this.close()
-                // Only a new key is lost when it cannot be saved.
-                if (invite) failed(storageAdvice, 'stop')
-                else failed(storageRetry, 'resume')
+                failed(storageAdvice, 'stop')
               }
               return
             }
@@ -347,7 +354,7 @@ export class Client {
         this.abandoned.add(id)
         settle({ id, error: Object.hasOwn(reads, op) ? noAnswer : unknownDelivery })
         // An older gateway has no heartbeat. Complete silence is all there is.
-        if (!this.beats && this.heard < asked) this.disconnected('silent')
+        if (!this.beats && this.heard < asked && Date.now() - this.heard >= SILENCE_MS) this.disconnected('silent')
         else this.ping()
       }, reads[op] ?? REQUEST_MS)
       const settle = (r: Response) => {

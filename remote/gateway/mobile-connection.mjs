@@ -13,6 +13,9 @@ async function chat(page) {
 }
 
 export function registerConnection(mobile) {
+  const files = inventory()
+  Object.assign(files.workspaces[0].panes[1], { files: true, slash: 'ready' })
+
   mobile('connection notices a dead network and takes its own place back', async (f) => {
     const { page } = f
     await chat(page)
@@ -90,7 +93,7 @@ export function registerConnection(mobile) {
     assert.equal(await page.evaluate(() => sessionStorage.getItem('tab')), tab)
   }, { fast: true })
 
-  mobile('connection survives browser storage that does not answer for a while', async (f) => {
+  mobile('connection survives a browser key that does not answer for a while', async (f) => {
     const { page } = f
     await chat(page)
     await page.getByLabel('Message codex').fill('Still here')
@@ -133,6 +136,33 @@ export function registerConnection(mobile) {
     assert.ok(report.attempts >= 3, String(report.attempts))
     assert.deepEqual(more, [])
   }, { fast: true })
+
+  mobile('connection reads a slow browser key after a reload instead of asking to pair again', async (f) => {
+    const { page } = f
+    await chat(page)
+    await page.addInitScript(() => {
+      const open = IDBFactory.prototype.open
+      let calls = 0
+      // The home page finds the key, the chat's first read gets no answer.
+      IDBFactory.prototype.open = function (...args) { return ++calls === 2 ? {} : open.apply(this, args) }
+    })
+    await page.reload()
+    await page.getByText(/Cannot read this browser/).waitFor({ timeout: 8000 })
+    await page.getByText('Remote access', { exact: true }).waitFor({ timeout: 8000 })
+  }, { fast: true })
+
+  mobile('connection keeps an idle PC behind an old gateway while a search takes long', async (f) => {
+    const { page } = f
+    await chat(page)
+    f.respond = () => undefined
+    await page.getByLabel('Message codex').fill('@long')
+    for (let i = 0; i < 50 && !sent(f, 'file.search').length; i++) await page.waitForTimeout(50)
+    await page.waitForTimeout(11500)
+    assert.equal(f.connections, 1)
+    assert.equal(await page.getByText('All tests passed.').count(), 1)
+  }, {
+    snapshot: files, rewrite: (text) => text.startsWith('{"kind":"joined"') ? '{"kind":"joined"}' : text,
+  })
 
   mobile('connection finds a dead network behind a gateway without heartbeats', async (f) => {
     const { page } = f
@@ -193,8 +223,6 @@ export function registerConnection(mobile) {
     assert.equal(f.connections, 1)
   })
 
-  const files = inventory()
-  Object.assign(files.workspaces[0].panes[1], { files: true, slash: 'ready' })
   mobile('connection carries one file search at a time and ends on the latest text', async (f) => {
     const { page } = f
     await chat(page)

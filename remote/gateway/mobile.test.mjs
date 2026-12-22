@@ -1245,22 +1245,51 @@ mobile('denied web storage cannot strand a pairing fragment in the address bar',
   assert.equal(await page.evaluate(() => location.hash.length), 0)
 })
 
-for (const operation of ['get', 'put']) {
-  mobile('blocked browser key ' + operation + ' stops reconnect without losing the draft', async (f) => {
-    const { page } = f
-    await chat(page)
-    await page.getByLabel('Message codex').fill('Keep this text')
-    const watches = requests(f, 'watch').length
-    await page.evaluate((method) => {
-      IDBObjectStore.prototype[method] = () => { throw new DOMException('Denied') }
-    }, operation)
-    f.disconnect()
-    await page.getByText(/Enable site storage/).waitFor()
-    assert.equal(await page.getByLabel('Unsent draft').inputValue(), 'Keep this text')
-    assert.equal(requests(f, 'watch').length, watches)
-    assert.equal(requests(f, 'prompt.send').length, 0)
+mobile('unreadable browser key keeps the draft and never sends', async (f) => {
+  const { page } = f
+  await chat(page)
+  await page.getByLabel('Message codex').fill('Keep this text')
+  const watches = requests(f, 'watch').length
+  await page.evaluate(() => {
+    IDBObjectStore.prototype.get = () => { throw new DOMException('Denied') }
   })
-}
+  f.disconnect()
+  await page.getByText(/Enable site storage/).waitFor()
+  assert.equal(await page.getByLabel('Unsent draft').inputValue(), 'Keep this text')
+  assert.equal(await page.getByText(/pair again/).count(), 0)
+  assert.equal(requests(f, 'watch').length, watches)
+  assert.equal(requests(f, 'prompt.send').length, 0)
+})
+
+mobile('missing browser key asks for a new pairing', async (f) => {
+  const { page } = f
+  await chat(page)
+  await page.evaluate(() => new Promise((resolve, reject) => {
+    const db = indexedDB.open('remote-v1', 1)
+    db.onerror = reject
+    db.onsuccess = () => {
+      const tx = db.result.transaction('phones', 'readwrite')
+      tx.objectStore('phones').clear()
+      tx.oncomplete = () => { db.result.close(); resolve() }
+    }
+  }))
+  f.disconnect()
+  await page.getByText(/revoke this phone on the PC and pair again/).waitFor()
+})
+
+mobile('storage that refuses writes does not end a paired connection', async (f) => {
+  const { page } = f
+  await chat(page)
+  await page.getByLabel('Message codex').fill('Keep this text')
+  await page.evaluate(() => {
+    IDBObjectStore.prototype.put = () => { throw new DOMException('Full') }
+    Storage.prototype.setItem = () => { throw new DOMException('Full') }
+  })
+  f.disconnect()
+  await page.getByText('All tests passed.').waitFor({ timeout: 8000 })
+  assert.equal(await page.getByLabel('Message codex').inputValue(), 'Keep this text')
+  assert.equal(f.connections, 2)
+})
 
 mobile('blocked sign-in offers a link and foregrounding resumes the original draft', async (f) => {
   const { page } = f

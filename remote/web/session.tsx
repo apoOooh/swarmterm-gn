@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { NAVIGATION, paneRequest, paneTarget, type Request, type Response, type Workspace } from '../../src/remote/protocol'
 import {
-  Client, listDevices, noAnswer, pairing, pcOffline, pcReconnected, pendingPair, sessionExpired, storageAdvice, storageRetry, type Recovery,
+  Client, KeyUnread, listDevices, noAnswer, pairing, pcOffline, pcReconnected, pendingPair, sessionExpired, storageAdvice, type Recovery,
 } from './client'
 import { MediaScope, useMediaSeen } from './media'
 import { PaneAccounts } from './accounts'
@@ -135,8 +135,6 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     let waiting = false
     let tries = 0
     let rejected = 0
-    // Once this tab has used its key, a failed read is a passing problem.
-    let proven = false
     function retryLater() {
       attempt = undefined
       if (document.visibilityState !== 'visible') {
@@ -184,10 +182,10 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       let key: Awaited<ReturnType<typeof pairing>>
       try {
         key = await pairing(pc)
-      } catch {
+      } catch (error) {
         if (stopped) return
-        if (proven) {
-          notify(storageRetry)
+        if (error instanceof KeyUnread) {
+          notify(error.message)
           retryLater()
           return
         }
@@ -211,7 +209,6 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           if (r.id === 'quiet' || r.id === 'awake') setPcQuiet(r.id === 'quiet')
           if (r.id === 'ready') {
             rejected = 0
-            proven = true
             setProblem(undefined)
             confirmation.update()
             showFallback(false)
