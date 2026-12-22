@@ -2,6 +2,7 @@ import type { Request, Workspace } from '../../src/remote/protocol'
 import { workspaceGeneration } from '../../src/remote/close'
 import { parseSlash } from '../../src/remote/slash'
 import { useConfirmation } from './confirmation'
+import type { ReactNode } from 'react'
 
 type Command = Omit<Request, 'id'>
 
@@ -27,6 +28,8 @@ function matches(workspace: Workspace, command?: Command) {
     if (command?.op === 'slash.send' && p?.slash !== command.slash) return false
     if ((command?.op === 'account.switch' || command?.op === 'account.cancel') &&
         (!p?.account || p.account.revision !== command.accountRevision || p.name !== pane?.name)) return false
+    if (command?.anyway !== undefined)
+      return !!pane && p?.agent === pane.agent && p.generation === pane.generation && p.anyway?.id === command.anyway
     // The text or screen itself is pinned. The agent's status may flap.
     const leftover = command?.op === 'draft.send' || command?.op === 'draft.clear'
     if (leftover || (command?.op === 'menu.key' && p?.menu?.held))
@@ -50,7 +53,7 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
     })
   }
 
-  function act(command: Command, trigger: HTMLButtonElement, accountName?: string, submit?: () => void) {
+  function act(command: Command, trigger: HTMLButtonElement, accountName?: string, submit?: () => void, screen?: ReactNode) {
     const { op, workspaceId, paneId } = command
     if (op === 'workspace.rename') return perform(command)
     const workspace = rows.find((w) => w.id === workspaceId)
@@ -82,6 +85,16 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
     const position = pane.number == null ? 'List item ' + (workspace.panes.indexOf(pane) + 1) : 'Pane ' + pane.number
     const name = duplicate ? pane.name + ' · ' + position : pane.name
     const target = name + ' · ' + workspace.name
+    if (command.anyway !== undefined) {
+      const own = op === 'draft.send'
+      confirmation.ask({
+        ...request, target, content: screen, title: own ? 'Press Enter anyway?' : 'Send anyway?',
+        action: own ? 'Press Enter' : 'Send anyway', accept: submit ?? request.accept,
+        detail: 'The PC cannot read the message field. Check the screen below. If a menu is open, cancel and close it first. ' +
+          (own ? 'Your text was already pasted, so this only presses Enter.' : 'This pastes your message and presses Enter.'),
+      })
+      return
+    }
     switch (op) {
       case 'slash.send': {
         const details = parseSlash(pane.agent, command.text)?.confirm

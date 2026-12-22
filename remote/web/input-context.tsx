@@ -12,6 +12,8 @@ type Props = WaitingProps & {
   act: (command: PaneCommand, trigger: HTMLButtonElement) => void
   /** Close what covers the message field with Esc, after a confirmation. */
   escape: (trigger: HTMLButtonElement) => void
+  /** Send without proof of the message field. Undefined with nothing to send. */
+  sendAnyway?: (trigger: HTMLButtonElement) => void
   openLive: () => void
 }
 
@@ -21,11 +23,13 @@ const modes = {
   wait: 'Messages wait until this is answered',
 }
 
-function mode({ status, phase, input, question, menu }: Pane) {
+function mode({ status, phase, input, question, menu, anyway }: Pane) {
+  if (anyway?.own) return 'Your message may be in the message field. The PC cannot read it.'
   if (menu?.held === 'request') return 'Approve this on the PC. From here you can only decline it.'
-  if (menu?.held === 'other') return 'Another screen covers the message field.'
+  if (menu?.held === 'other') return 'The PC cannot read the message field.'
   if (menu?.held && !question && input !== 'answer') return 'A menu or question is open in this pane.'
   if (status === 'blocked') return input ? modes[input] : 'Check input on the PC'
+  if (anyway) return 'The PC cannot read the message field.'
   if (phase === 'starting') return 'The agent is starting. You can write, but not send yet.'
   if (phase === 'exited') return 'The agent has exited. Messages cannot be sent.'
   return 'No agent status yet. Check Live output.'
@@ -69,10 +73,10 @@ function Leftover({ pane, busy, act }: Pick<Props, 'pane' | 'busy' | 'act'>) {
   )
 }
 
-export function InputContext({ pane, live, busy, act, escape, openLive, waiting, cancel }: Props) {
-  const { question, menu, status } = pane
+export function InputContext({ pane, live, busy, act, escape, sendAnyway, openLive, waiting, cancel }: Props) {
+  const { question, menu, status, anyway } = pane
   const held = menu?.held
-  const asks = status === 'blocked' || held || !acceptsMessages(pane)
+  const asks = status === 'blocked' || held || anyway || !acceptsMessages(pane)
   if (!asks && !waiting.length && !pane.draft) return null
   return (
     <div className="input-context">
@@ -89,10 +93,17 @@ export function InputContext({ pane, live, busy, act, escape, openLive, waiting,
                 Confirm highlighted answer
               </button>
             )}
-            {held && !live && <button onClick={openLive}>Show screen</button>}
+            {(held || anyway) && !live && <button onClick={openLive}>Show screen</button>}
             {held && (
               <button disabled={busy} aria-haspopup="dialog" onClick={e => escape(e.currentTarget)}>
                 {held === 'request' ? 'Decline' : 'Close with Esc'}
+              </button>
+            )}
+            {anyway && (
+              <button disabled={busy || (!anyway.own && !sendAnyway)} aria-haspopup="dialog"
+                onClick={e => anyway.own ? act({ op: 'draft.send', anyway: anyway.id }, e.currentTarget)
+                  : sendAnyway?.(e.currentTarget)}>
+                {anyway.own ? 'Press Enter anyway' : 'Send anyway'}
               </button>
             )}
           </div>

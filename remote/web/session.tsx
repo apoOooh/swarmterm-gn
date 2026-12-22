@@ -19,6 +19,7 @@ import { draftIdentity } from './drafts'
 import { useComposer } from './use-composer'
 import { RecentSessions } from './recent'
 import { useHistory } from './thread'
+import { LiveScreen } from './live-screen'
 
 const wide = window.matchMedia('(min-width: 960px)')
 function onWidthChange(update: () => void) {
@@ -84,6 +85,13 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const current = useRef(target)
   const confirmation = useSessionConfirmation(rows, act)
   const commands = useCommands(ref, w, p)
+  // The screen a decision to send anyway is based on.
+  function screen({ anyway, workspaceId, paneId, generation }: Omit<Request, 'id'>) {
+    return anyway === undefined ? undefined : <LiveScreen read={async () => {
+      if (!ref.current || identity.current !== generation) return { id: '' }
+      return ref.current.request({ op: 'pane.read', workspaceId, paneId, generation })
+    }} />
+  }
   // A sent command can open a menu shortly after. Bring the user there once.
   // The menu can arrive before the acknowledgement of its command.
   const menuUntil = useRef(0)
@@ -95,7 +103,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const [pressing, setPressing] = useState(0)
   const { messages, dispatch, sending, composer, update: updateDrafts } = useComposer({
     client: ref, workspace: w, pane: p, notify, expectMenu,
-    confirmSlash: (command, trigger, send) => confirmation.act(command, trigger, undefined, send),
+    confirm: (command, trigger, send) => confirmation.act(command, trigger, undefined, send, screen(command)),
     selected: () => current.current === target && identity.current === p?.generation,
     paused: !ready || acting || !!creating || !!confirmation.dialog,
   })
@@ -379,7 +387,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     lock(true)
     notify('')
     if (op === 'slash.send') expectMenu(true)
-    const own = !!p?.draft?.own && p.draft.id === request.draft
+    const own = request.anyway !== undefined || (!!p?.draft?.own && p.draft.id === request.draft)
     const r = await ref.current.request(request)
     lock(false)
     // Other text than the phone's says nothing about the copy kept here.
@@ -628,7 +636,11 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
               commands={commands}
               press={press}
               pressing={pressing > 0}
-              act={(command, trigger) => confirmation.act(paneRequest(w.id, p, command), trigger)}
+              act={(command, trigger) => {
+                const request: Omit<Request, 'id'> = paneRequest(w.id, p, command)
+                if (request.anyway !== undefined) request.confirmed = true
+                confirmation.act(request, trigger, undefined, undefined, screen(request))
+              }}
             />
           </MediaScope>
         )}

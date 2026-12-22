@@ -24,7 +24,8 @@ import { searchProject } from '@/tauri/remote-files'
 import { clearUploads, upload } from './attachments'
 import { clearCli, cliState, commandList } from './cli'
 import { pressMenuKey } from './menu-key'
-import { deliverInput } from './delivery'
+import { deliverInput, type Destination } from './delivery'
+import { clearForce, deliverForced, honest, paneForce } from './force'
 import { clearDrafts, finishDraft, paneDraft } from './leftover'
 import {
   fail,
@@ -59,6 +60,7 @@ export function clearPeerCatalogs({ keepSavedChats = false } = {}) {
   clearTitles()
   clearCli()
   clearDrafts()
+  clearForce()
   // Keep the reading position on a transport retry, never an approval.
   if (keepSavedChats) {
     for (const target of savedTargets.values()) target.generation = random()
@@ -268,6 +270,8 @@ function inventory(): Workspace[] {
           const number = numbers.get(p.id) ?? null
           const current = target(w, p)
           const running = isRunning(p)
+          const why = phase(p.terminalId)
+          const draft = running ? paneDraft(p.terminalId, current.generation) : undefined
           return {
             id: p.id,
             number,
@@ -278,8 +282,9 @@ function inventory(): Workspace[] {
             files: running ? true as const : undefined,
             history: !!(p.sessionId || p.resumeSessionId) && supported(p.agentId),
             ...current,
-            draft: running ? paneDraft(p.terminalId, current.generation) : undefined,
-            phase: phase(p.terminalId),
+            draft,
+            anyway: running && !draft ? paneForce(p.terminalId, current.generation, why === 'starting') : undefined,
+            phase: why,
             ...(running && cliState({
               tid: p.terminalId, generation: current.generation, agent: p.agentId!,
               sessionId: p.sessionId, accountId: p.accountId,
@@ -380,8 +385,9 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   const { id, op, workspaceId, paneId, generation, text } = q
   if (!active() || typeof id !== 'string' || id.length > 80) fail()
   const finishing = op === 'draft.send' || op === 'draft.clear'
-  if (op !== 'slash.send' && (q.slash !== undefined || (q.confirmed !== undefined && op !== 'menu.key' && !finishing))) fail()
+  if (op !== 'slash.send' && (q.slash !== undefined || (q.confirmed !== undefined && op !== 'menu.key' && !finishing && q.anyway === undefined))) fail()
   if (!finishing && q.draft !== undefined) fail()
+  if (q.anyway !== undefined && op !== 'prompt.send' && op !== 'draft.send') fail()
   if (op !== 'menu.key' && [q.menu, q.view, q.key].some(v => v !== undefined)) fail()
   if (q.lastPane !== undefined && op !== 'pane.close') fail()
   if (q.before !== undefined && (op !== 'thread.get' || cursor || !validCursor(q.before))) fail()
@@ -581,10 +587,12 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   if (['slash.send', 'menu.key', 'command.list'].includes(op) && q.agent !== agent) fail()
   if (op === 'command.list') return { id, generation, ...commandList(agent, fileTarget, issued.generation, leaf.accountId) }
   if (op === 'menu.key') return pressMenuKey(q, { tid, spawn, generation: issued.generation, guard })
-  if (finishing) return finishDraft(q, { tid, spawn, generation: issued.generation, guard })
-  return deliverInput(q, {
+  if (finishing && q.anyway === undefined)
+    return honest(tid, () => finishDraft(q, { tid, spawn, generation: issued.generation, guard }))
+  const destination: Destination = {
     tid, spawn, fileTarget, fileScope, current: guard,
     sawChat: () => q.action === undefined || !!targets.get(tid)?.chat?.includes(q.action),
     consumeAnswer: since => answered.set(tid, { since, questions: getRemoteQuestions(tid) }),
-  })
+  }
+  return honest(tid, () => (q.anyway === undefined ? deliverInput : deliverForced)(q, destination))
 }

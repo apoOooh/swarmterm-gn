@@ -1,6 +1,7 @@
 import { remoteChoice, type ChoiceQuestion } from '@/lib/choice-freetext'
 import { matchesPastedRows } from '@/lib/prompt-draft'
 import { BLOCKED_FIELD_MS } from '@/lib/agent-state/hook-signal'
+import { MORE_ABOVE, MORE_BELOW } from '@/lib/agent-state/regions'
 
 /** Read the live buffer, independent of where the desktop user scrolled.
  * Only candidate prompt rows need the more expensive DIM-cell scan. */
@@ -169,8 +170,13 @@ function codexFooter(rows: string[], pasted?: string) {
   const shortcuts = SHORTCUTS.test(last)
   if (shortcuts || !last) rows.pop()
   if (!rows.length) return pasted !== undefined || shortcuts
-  return rows.every(row => !MENU.test(row) && (CONTEXT.test(row) || MODEL_PATH.test(row) ||
-    row.split(/\s+·\s+/).every(part => CODEX_STATUS.test(part))))
+  return rows.every(row => {
+    if (MENU.test(row)) return false
+    const parts = row.split(/\s+·\s+/)
+    // A narrow pane cuts the last part off.
+    if (parts.length > 1 && parts[parts.length - 1].endsWith('…')) parts.pop()
+    return CONTEXT.test(row) || MODEL_PATH.test(row) || parts.every(part => CODEX_STATUS.test(part))
+  })
 }
 
 // Codex renders completions above the prompt, outside the footer. Only
@@ -214,7 +220,16 @@ function codexField(screen: RemoteScreen, pasted?: string) {
     return { input: 'message' as const, context: framed ? 'box' + prompt[0] : prompt[0] }
 }
 
-type Field = { start: number; end: number; footer: string[] }
+type Field = {
+  start: number
+  end: number
+  footer: string[]
+  /** The draft is taller than the field and its marker row is out of view. */
+  scrolled?: boolean
+  /** The pane ends inside the field: neither its lower rule nor keys of a
+   * dialog could be seen. */
+  cut?: boolean
+}
 // Text that starts with "!" is a shell command. The CLI moves that character
 // into the marker of its field.
 const SHELL = /^\s*!/
@@ -223,15 +238,33 @@ function field(rows: readonly string[], start: number, end: number): Field {
   return { start, end, footer: rows.slice(end + 1).map(row => row.trim()).filter(Boolean) }
 }
 
-function claudeFrame(rows: readonly string[]): Field | undefined {
+/** Claude indents every row of a draft but the first. A highlighted choice
+ * of a dialog has a marker. */
+const hangs = (row: string) => !row.trim() || (row.startsWith('  ') && !/^\s*[❯›]/.test(row))
+
+function claudeFrame({ rows, cursor }: Pick<RemoteScreen, 'rows' | 'cursor'>): Field | undefined {
+  /** `closed`: does a lower rule prove that the frame is complete? */
+  function inside(top: number, bottom: number, closed: boolean) {
+    const scrolled = MORE_ABOVE.test(rows[top].trim())
+    if (top >= bottom - 1 || !(scrolled ? rows.slice(top + 1, bottom).every(hangs)
+      : (closed ? /^\s*[❯!](?:[ \u00a0]|$)/ : /^❯[ \u00a0]/).test(rows[top + 1]))) return
+    return { ...field(rows, top + 1, bottom - 1), ...(scrolled ? { scrolled } : {}) }
+  }
+  // In a short pane a tall draft pushes the lower rule out of view. Such a
+  // field reaches the last row and the CLI's cursor is in it.
+  const last = rows.reduce((found, row, i) => TOP_RULE.test(row.trim()) ? i : found, -1)
+  const open = last >= 0 && cursor > last && (rows[rows.length - 1].trim() || cursor === rows.length - 1)
+    ? inside(last, rows.length, false) : undefined
+  if (open && rows.slice(open.start + 1).every(hangs)) return { ...open, cut: true }
   // A status line below the field can draw rules of its own.
   for (let bottom = rows.length - 1; bottom > 1; bottom--) {
-    if (!RULE.test(rows[bottom].trim())) continue
+    const row = rows[bottom].trim()
+    if (!RULE.test(row) && !MORE_BELOW.test(row)) continue
     let top = bottom - 1
     while (top >= 0 && !TOP_RULE.test(rows[top].trim())) top--
     if (top < 0) return
-    if (top < bottom - 1 && /^\s*[❯!](?:[ \u00a0]|$)/.test(rows[top + 1])) {
-      const found = field(rows, top + 1, bottom - 1)
+    const found = inside(top, bottom, true)
+    if (found) {
       found.footer.shift()
       return found
     }
@@ -260,8 +293,9 @@ function hintedCommand({ rows, plain, typed }: RemoteScreen, start: number, end:
 }
 
 function claudeField(screen: RemoteScreen, pasted?: string) {
-  const found = claudeFrame(screen.rows)
-  if (!found || !composer('claude-code', screen, pasted)) return
+  const found = claudeFrame(screen)
+  // Rows out of view cannot be compared.
+  if (!found || found.scrolled || !composer('claude-code', screen, pasted)) return
   const { start, end, footer } = found
   if (SHELL.test(screen.rows[start])) return
   // Ink paints these usage hints as regular non-dim cells. Verify the
@@ -315,17 +349,23 @@ function composer(agent: string, screen: RemoteScreen, pasted?: string): Compose
 /** `list`: see RemoteInput. Not proven to be the message field. */
 function findField(agent: string, screen: RemoteScreen, pasted?: string): Composer & { list?: true } | undefined {
   const { rows } = screen
-  const read = ({ start, end }: Field): Composer => {
+  const read = ({ start, end, scrolled }: Field): Composer => {
     const text: string[] = []
     for (let i = start; i <= end; i++) {
       // An empty shell field would run a message as a command. Keep its marker.
-      const shell = i === start && SHELL.test(rows[i]) ? '!' : ''
-      text.push(shell + (i === start ? fieldText(screen, i).trimEnd() : screen.plain(i)))
+      const first = i === start && !scrolled
+      const shell = first && SHELL.test(rows[i]) ? '!' : ''
+      text.push(shell + (first ? fieldText(screen, i).trimEnd() : screen.plain(i)))
     }
     return { empty: !text.join('').trim(), text: text.join('\n') }
   }
   if (agent === 'claude-code') {
-    const frame = claudeFrame(rows)
+    const frame = claudeFrame(screen)
+    if (frame?.cut) {
+      const cut = read(frame)
+      const ours = pasted !== undefined && holdsPaste(cut, pasted)
+      return !frame.scrolled && highlightedMenu(rows, frame.start, ours) ? undefined : cut
+    }
     // Hints and custom status lines are fine. Keys of a form, numbered
     // choices or a highlighted row below the field could take the Enter.
     if (frame && !CONTROLS.test(squash(frame.footer.join(''))) &&

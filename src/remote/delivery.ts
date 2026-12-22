@@ -48,7 +48,12 @@ export const sending = new Set<string>()
 
 /** Our last paste per pane until its Enter is confirmed. Local only: it lets
  * the phone finish or remove exactly this text after an interruption. */
-export const unconfirmed = new Map<string, { spawn: string; body: string }>()
+export const unconfirmed = new Map<string, {
+  spawn: string
+  body: string
+  /** Enter was pressed without proof that the CLI took it. */
+  entered?: true
+}>()
 
 /** The message field while it shows the text we left there. */
 export function ownField(tid: string) {
@@ -75,7 +80,7 @@ const SUBMIT_MS = 3000
 type Step = { steps: number; pasted?: string }
 /** One pane as the phone sees it. `guard` re-checks consent and identity. */
 export type PaneTarget = { tid: string; spawn: string; generation: string; guard: () => void }
-interface Destination {
+export interface Destination {
   tid: string
   spawn: string
   fileTarget: FileTarget
@@ -147,7 +152,7 @@ export function readField(tid: string, pasted?: string, list = false): Composer 
 const pastedAt = new Map<string, number>()
 
 /** Protect the pasted text before IPC, even if the phone leaves before Enter. */
-function markPaste(tid: string) {
+export function markPaste(tid: string) {
   resetTerminalInputSegment(tid)
   const stamp = typing().markDraft(tid, Date.now())
   pastedAt.set(tid, stamp)
@@ -162,7 +167,23 @@ export async function checkAlive(tid: string) {
   if (!(await isTerminalAgentAlive(tid).catch(() => false))) stopDelivery('inactive')
 }
 
-const SENT = 'Sent to pane'
+export const SENT = 'Sent to pane'
+
+/** The text to paste, with the files it refers to. */
+export async function messageBody(q: Request, d: Destination, ready: () => void) {
+  const attached = q.attachments !== undefined
+  let body = promptBody(q.text, attached)
+  ready()
+  if (attached) {
+    const paths = await resolveAttachments(q, d.fileTarget, d.fileScope, ready).catch(error => {
+      if (error instanceof DeliveryError || reasonCode(error)) throw error
+      return stopDelivery('files')
+    })
+    body = body.trim() ? body + ' ' + paths : paths
+  }
+  // A reference at the end opens a completion list, which would take Enter.
+  return { body, suffix: /(?:^|\s)[@$](?:"[^"]*"?|\S*)$/.test(body) ? ' ' : '' }
+}
 
 /** Put a message into the agent's own field. Positive proof at each step:
  * the field is there and empty, it shows our text, and Enter emptied it. */
@@ -189,18 +210,7 @@ async function deliverMessage(q: Request, d: Destination): Promise<Response> {
     if (!field.empty) stopDelivery('draft')
     if (typedJustNow(tid)) stopDelivery('input')
   }
-  const attached = q.attachments !== undefined
-  let body = promptBody(q.text, attached)
-  ready()
-  if (attached) {
-    const paths = await resolveAttachments(q, d.fileTarget, d.fileScope, ready).catch(error => {
-      if (error instanceof DeliveryError || reasonCode(error)) throw error
-      return stopDelivery('files')
-    })
-    body = body.trim() ? body + ' ' + paths : paths
-  }
-  // A reference at the end opens a completion list, which would take Enter.
-  const suffix = /(?:^|\s)[@$](?:"[^"]*"?|\S*)$/.test(body) ? ' ' : ''
+  const { body, suffix } = await messageBody(q, d, ready)
   await checkAlive(tid)
   await requireDrawn(tid)
   ready()

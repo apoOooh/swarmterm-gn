@@ -80,7 +80,7 @@ import { choiceFreeTextActive, choiceFreeTextFilled, type ChoiceQuestion } from 
 import { beforeDialog, heldScreen, remoteInput, remoteMenu, screenModel, type RemoteInput, type RemoteScreen } from '@/lib/remote-input'
 import { nextChoice, nextRequest } from '@/lib/choice-hook'
 import { manifestForAgent } from '@/lib/agent-state/manifests'
-import { acceptsAgentHooks } from '@/lib/agent-state/hook-signal'
+import { acceptsAgentHooks, BLOCKED_FIELD_MS } from '@/lib/agent-state/hook-signal'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import type { BufferView } from '@/lib/agent-state/snapshot'
 import type { AgentHookSignal } from '@/tauri/agent-state'
@@ -2233,9 +2233,12 @@ export function getRemoteScreen(id: string) {
   const screen = remoteScreen(entry)
   const { rows } = screen
   const held = heldScreen(agent, screen, entry.requested)
+  const fresh = entry.requestedAt !== undefined && Date.now() - entry.requestedAt < BLOCKED_FIELD_MS
   return {
     menu: entry.requested || !held || remoteInput(agent, screen).list ? undefined : remoteMenu(agent, screen),
     held,
+    /** An approval was reported, or a question is on screen. */
+    approval: !!entry.requested || fresh || (!!entry.choice?.length && held?.kind === 'dialog'),
     model: screenModel(agent, rows),
   }
 }

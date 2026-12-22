@@ -30,7 +30,7 @@ export function registerDelivery(mobile) {
   mobile('delivery refusal keeps an editable message without claiming an unconfirmed send', async f => {
     const { page } = f
     const field = await open(f)
-    const error = 'Not sent. A menu or another screen covers the message field. Close it with Esc, then send again.'
+    const error = 'Not sent. A menu or dialog is open in this pane. Close it with Esc, then send again.'
     f.respond = () => ({ error })
     await field.fill('Keep me')
     await button(page, 'Send').tap()
@@ -42,7 +42,7 @@ export function registerDelivery(mobile) {
   mobile('delivery behind a dialog the CLI opened itself keeps the draft and leads back to the message field', async f => {
     const { page } = f
     const field = await open(f)
-    const error = 'Not sent. A menu or another screen covers the message field. Close it with Esc, then send again.'
+    const error = 'Not sent. A menu or dialog is open in this pane. Close it with Esc, then send again.'
     f.respond = q => {
       if (q.op === 'prompt.send' && !pane(f).answered) {
         pane(f).menu = { id: 'm1', view: 'v1', confirm: true, held: 'dialog' }

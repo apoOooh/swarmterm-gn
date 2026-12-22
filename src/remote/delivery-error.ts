@@ -7,7 +7,8 @@ const notices = {
   gone: 'Not sent. The pane changed or was closed. Reopen it and try again.',
   inactive: 'Not sent. The PC could not verify a running agent in this pane.',
   draft: 'Not sent. There is unsent text in the message field on the PC. Send or clear it first.',
-  held: 'Not sent. A menu or another screen covers the message field. Close it with Esc, then send again.',
+  held: 'Not sent. A menu or dialog is open in this pane. Close it with Esc, then send again.',
+  unread: 'Not sent. The PC cannot read the message field. Check Live output. You can still use Send anyway for a message.',
   composing: 'Not sent. Finish composing text on the PC first.',
   input: 'Not sent. Somebody is typing on the PC. Try again in a moment.',
   stale: 'Not sent. The task or selection changed. Review the conversation before sending again.',
@@ -26,8 +27,10 @@ const notices = {
   moved: 'No text sent. The selection may have moved. Check the current question before retrying.',
   pasted: 'Enter was not sent. Your text may be in the message field on the PC. Send or clear it below, or on the PC.',
   covered: 'Enter was not sent. A menu opened in this pane. Close it with Esc, then check the message field.',
+  unproven: 'Enter was not sent. The PC cannot read the message field, and your text may be in it. Check Live output, then use Press Enter anyway.',
   unsubmitted: 'Enter was not accepted. Your text is still in the message field on the PC. Send or clear it below, or on the PC.',
   submitted: 'Delivery uncertain. Check the conversation before retrying.',
+  unseen: 'Delivery uncertain. The PC cannot read the message field. Check the conversation before retrying.',
   hidden: 'Delivery uncertain. A menu opened in this pane right after Enter. Check the conversation before retrying.',
 }
 
