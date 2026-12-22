@@ -919,6 +919,15 @@ start it again after every change; remove the key at the end:
 - Open live and saved chats on narrow and wide screens. Check only the
   chevron remains in the header. Reveal Back, Live output or Resume,
   collapse again and verify the reading position and draft survive.
+- Scroll through several screens of live terminal history as output arrives.
+  Check the first retained row, Latest, and paging in a clipped Claude dialog.
+  The selected option must stay unchanged while paging.
+- Send identical messages with delayed transcript writes. Check the clock,
+  one check and two checks, with one bubble per send. Check phone-held and
+  CLI queues separately. Change the queue before confirming **Send now**.
+  Verify the old confirmation expires and no text is pasted twice.
+- Preview a recent session from an idle pane and resume it there. Verify the
+  terminal restarts in place and the prior draft stays separate.
 - In an isolated project, use `@` for a file with spaces and a directory.
   Check the inserted paths, local ignore rules and exclusion of junctions.
 - On a phone, choose files, paste a screenshot in the editor and try

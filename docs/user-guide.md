@@ -915,7 +915,17 @@ appears when the PC cannot find a suitable name.
   means the agent asked for help. The live count in Claude Code reflects
   activity the PC has observed. Child transcripts are separate.
 - **Live output** can show terminal updates before Chat. Other agents and
-  shells provide read-only output.
+  shells provide read-only output. Swipe up through the output to review it.
+  At the top, pull down or tap **Earlier output** to read more of the PC's
+  retained terminal buffer. Tap **Latest** to return to the changing screen.
+  A full-screen app can keep its own history. In a recognized Claude dialog
+  with hidden lines, use **Page up** and **Page down** to scroll the dialog.
+  Rows discarded by the terminal or never drawn by the CLI are unavailable.
+- To switch conversations in an existing idle Claude Code or Codex pane,
+  clear the CLI input and open **Resume session** in the session controls.
+  Search by name, preview the conversation, tap **Resume here** and confirm.
+  This restarts the agent in the same pane. Choices are limited to inactive
+  sessions for the same folder, agent and account.
 - Under **Saved**, preview a recorded chat and choose **Resume** to open it
   in a new workspace. To reopen the whole layout, open the workspace's
   three-dot menu and choose **Restore workspace**.
@@ -1036,6 +1046,17 @@ A confirmed send clears and shrinks the field. Start typing to expand it again.
 ### Steer a running agent
 
 **Send** accepts up to 16,000 characters in a Claude Code or Codex pane.
+In **Chat**, your message appears as soon as you send it. A clock means
+the phone is waiting for the PC. One check means the PC sent the message to
+the pane. Two checks mean the message appeared in the conversation. Neither
+check means the agent finished the work. If delivery is unknown, check the
+pane before sending again. Reloading clears the temporary indicators.
+
+**Queued in CLI** means the CLI reported a queue. When it offers an immediate
+shortcut, tap **Send now** and confirm. This can interrupt work and submit
+all queued messages, including ones entered on the PC. **Waiting for chat**
+means the phone is holding a message until the CLI can accept it.
+
 While the agent works, send a follow-up to guide it. The CLI decides when
 to process it. Sending and steering take effect without a confirmation.
 The square stop icon (**Interrupt agent**) asks for confirmation first.
