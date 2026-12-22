@@ -155,7 +155,8 @@ describe('remoteChoiceScreen', () => {
     const rows = wrapped('Enter to select · ↑/↓ to navigate · Esc to', 'cancel')
     expect(check(rows)).toBe(rows.join('\n'))
     for (const footer of [['Enter to select · ↑/↓ to navigate', 'Esc to cancel'], ['Allow? Enter to select · ↑/↓ to navigate · Esc to', 'cancel'],
-      ['Enter to select · ↑/↓', 'to navigate · Esc to', 'cancel']]) expect(check(wrapped(...footer))).toBeUndefined()
+      ['Enter to select · ↑/↓', 'to navigate · Esc to', 'cancel'],
+      ['Enter to select · ↑/↓ to navigate · Esc to', '', 'cancel']]) expect(check(wrapped(...footer))).toBeUndefined()
   })
 
   it('requires a single hook-confirmed single-select shape matching the screen', () => {

@@ -489,7 +489,7 @@ function refitEntry(entry: Entry): void {
  * afterwards, the ResizeObserver stays silent and the pane wraps at 2 columns
  * forever. Re-measuring on "the user came back" makes any such bogus fit
  * transient instead of permanent. Cheap: fit() is a no-op when dims match, and
- * hidden hosts are skipped by the zero-size guard in safeFit.
+ * hidden hosts are not measured (safeFit).
  */
 export function refitAttachedTerminals(): void {
   for (const entry of entries.values()) {

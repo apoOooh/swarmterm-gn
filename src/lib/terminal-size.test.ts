@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { Terminal } from '@xterm/headless'
+import { evaluateManifest } from './agent-state/engine'
+import { claudeCodeManifest } from './agent-state/manifests/claude-code'
 import { draftRow } from './prompt-draft'
 import { canReadBack, heldScreen, holdsPaste, remoteInput, type RemoteScreen } from './remote-input'
 import { MIN_AGENT_COLS, MIN_AGENT_ROWS, terminalSize } from './terminal-size'
@@ -109,6 +111,9 @@ describe('agents at the minimum size', () => {
       const choice = [{ options: 2, multiSelect: false }]
       const empty = remoteInput('claude-code', await draw(dialog('Type something.'), cols, 12, 5, choice))
       expect(empty, footer).toMatchObject({ input: 'answer', steps: 0 })
+      // The detector ends the question as soon as it reads the pane as idle.
+      for (const text of [dialog('Type something.'), dialog('Type something.').map(row => ' ' + row)])
+        expect(evaluateManifest(claudeCodeManifest, { screen: text.join('\n'), oscTitle: '', oscProgress: '' }).state).toBe('blocked')
       expect(remoteInput('claude-code', await draw(dialog('both'), cols, 12, 5, choice), 'both')).toEqual(empty)
     }
   })

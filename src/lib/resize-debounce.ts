@@ -1,6 +1,7 @@
 /**
  * Trailing debounce for pty resizes. xterm itself is re-fitted on every
- * ResizeObserver tick (the pane must never paint clipped), but the pty only
+ * ResizeObserver tick (only a pane below terminal-size.ts's minimum paints
+ * clipped), but the pty only
  * hears the size once the drag settles: each pushed size makes ConPTY
  * repaint and the TUI (Claude Code, Codex) redraw for it, and a burst of
  * redraws racing xterm's own reflow is what leaves stale fragments behind.

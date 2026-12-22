@@ -325,7 +325,6 @@ function inventoryReply(id: string, rows: Workspace[], launch?: LaunchAgent[]): 
   return { id, workspaces, launch, note: 'Some workspaces are too large to show. Check your PC.' }
 }
 
-const CREATE_FIELDS = new Set(['id', 'op', 'workspaceId', 'paneId', 'generation', 'action', 'text', 'agent', 'account'])
 /** Nobody at the PC chose a place for a session started from the phone. The
  * requested pane only decides the workspace and the account. */
 function placeSession(workspaceId: string, paneId: string) {
@@ -334,6 +333,7 @@ function placeSession(workspaceId: string, paneId: string) {
   return visible ? roomiestSplit(visible, paneId) : { leafId: paneId, direction: 'horizontal' as const }
 }
 
+const CREATE_FIELDS = new Set(['id', 'op', 'workspaceId', 'paneId', 'generation', 'action', 'text', 'agent', 'account'])
 async function createSession(q: Request, active: () => boolean): Promise<Response> {
   const { id, workspaceId, paneId, generation, text } = q
   const newWorkspace = q.op === 'workspace.create'
