@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [1.35.4] - 2026-12-22
+
+### Fixed
+
+- Remote shows model choices first and keeps effort controls within the same scrolling list on small screens.
+- Claude Code can show argument suggestions in place of its mode indicator. Remote now recognizes those suggestions when verifying a model or effort command before pressing Enter.
+- Pasted Claude messages appear in chat history and can supply the session title, including pastes already saved in earlier conversations.
+
 ## [1.35.3] - 2026-12-22
 
 ### Remote

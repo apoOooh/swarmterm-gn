@@ -1140,13 +1140,13 @@ field: arrows, **Enter**, **Esc**, **Tab**, **Space** and **Backspace**. The
 keyboard button types text into the menu, for a search or a letter
 shortcut. Remote asks again before a choice about permissions or a
 yes or no question. A menu opened on the PC shows **Open menu**.
-Permission requests from the agent, questions, and menus that were open
-before the phone connected never show these keys. You can close them as
-described above.
+For a recognized permission request or question, review **Live output**
+and use **Up**, **Down**, then **Enter** and **Send Enter**.
 
 **Switch model or effort.** Reveal the header with the top arrow. The
 model and effort appear beside the pane name when the PC knows them. Tap
-them to pick another one in Claude Code, or to open the menu in Codex.
+them to see the available Claude models, then scroll down for effort
+settings and CLI menus. In Codex, open the CLI menu to choose a model.
 Claude Code may also save the choice as the default for new sessions.
 
 Keep commands to one line. They never join **Waiting for chat**. If the
