@@ -37,6 +37,11 @@
 - Recent sessions, previews and uploads name what is missing or refused. A new
   session keeps its draft.
 
+### Security
+
+- The Markdown preview uses parse5 8.1.1, which fixes a denial of service
+  (GHSA-wp8c-jm64-5g84).
+
 ## [1.34.1] - 2026-12-20
 
 ### Added

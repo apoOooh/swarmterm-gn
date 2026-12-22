@@ -906,6 +906,7 @@ mod tests {
 
     #[test]
     fn remote_catalog_accepts_subfolders_and_large_records() {
+        type Record<'a> = Box<dyn Fn(&Path) -> String + 'a>;
         for codex in [false, true] {
             let tmp = tempfile::tempdir().unwrap();
             let root = tmp.path();
@@ -914,7 +915,7 @@ mod tests {
             fs::create_dir_all(&sub).unwrap();
             let folder = folder.to_str().unwrap();
             let big = "x".repeat(2 * 1024 * 1024);
-            let (path, first, later): (_, _, Box<dyn Fn(&Path) -> String>) = if codex {
+            let (path, first, later): (_, _, Record) = if codex {
                 let meta =
                     json!({"type":"session_meta","payload":{"id":ID,"cwd":folder,"source":"cli"}});
                 let prompt = json!({"type":"response_item","payload":{"type":"message","role":"user",
