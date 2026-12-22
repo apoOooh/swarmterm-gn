@@ -27,6 +27,38 @@ function dialogOpen(status) {
 }
 
 export function registerDelivery(mobile) {
+  mobile('receipt binds queued text to the original generation through Send now and a delayed history page', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 360, height: 666 })
+    const field = await open(f)
+    await change(f, { status: 'working', action: 'current' })
+    const text = 'Could you check this first?'
+    f.respond = q => q.op === 'prompt.send' ? { queued: true } : {}
+    await field.fill(text)
+    await button(page, 'Send').tap()
+    const bubble = page.locator('.thread .user').filter({ hasText: text })
+    await bubble.getByLabel('Queued in CLI').waitFor()
+    await change(f, { cliQueue: { id: 'my-queue', steer: true } })
+    const now = button(page, 'Send now')
+    await now.waitFor()
+    if (process.env.REMOTE_RECEIPT_SCREEN) await page.screenshot({ path: process.env.REMOTE_RECEIPT_SCREEN })
+    await now.tap()
+    await button(page.getByRole('dialog'), 'Send now').tap()
+    await page.getByRole('dialog').waitFor({ state: 'detached' })
+    await change(f, { cliQueue: undefined })
+    await f.push({ id: 'content', target: 'w/p', generation: 'g1', page: {
+      found: true, messages: [
+        { role: 'assistant', text: 'All tests passed.', key: '2' },
+        { role: 'user', text, key: '3' },
+      ],
+    } })
+    await bubble.getByLabel('In conversation').waitFor()
+    assert.equal(await bubble.count(), 1)
+    assert.deepEqual(writes(f).map(q => [q.op, q.text]), [['prompt.send', text], ['queue.steer', undefined]])
+    await change(f, { generation: 'other' })
+    await bubble.waitFor({ state: 'detached' })
+  })
+
   mobile('receipt shows immediately, distinguishes queued and matches only the new identical turn', async f => {
     const { page } = f
     const field = await open(f)
