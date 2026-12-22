@@ -112,14 +112,17 @@ async function signedIn(t, lifetime) {
 
 for (const lifetime of [60, 86400]) {
   test(`signed PKCE login ends an hour after its last use, whatever the token lifetime (${lifetime}s)`, async (t) => {
-    const { authenticate, callback, events, response, req } = await signedIn(t, lifetime)
+    const { authenticate, renew, callback, events, response, req } = await signedIn(t, lifetime)
     assert.deepEqual(events, [{ event: 'session_created', idle_s: 3600, cap_s: 43200, id_token_ttl_s: lifetime }])
     await expectFailure(callback(), response)
     t.mock.timers.tick(IDLE_MS - 1)
-    assert.equal(authenticate(req).owner, JSON.stringify([issuer, 'alice']))
+    const user = authenticate(req)
+    assert.equal(user.owner, JSON.stringify([issuer, 'alice']))
+    renew(user)
     t.mock.timers.tick(IDLE_MS - 1)
+    // Checking the cookie, as an open page does by itself, is not a use.
     assert.ok(authenticate(req))
-    t.mock.timers.tick(IDLE_MS)
+    t.mock.timers.tick(1)
     assert.equal(authenticate(req), undefined)
   })
 }

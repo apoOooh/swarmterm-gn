@@ -35,8 +35,24 @@ function closedReport(text) {
 }
 
 /**
- * `renew` extends the session of a phone whose socket is alive. `log` receives
- * one flat object per event: never content, tokens or addresses.
+ * For events anyone on the internet can cause. Logs the first of a kind, then
+ * at most one per minute with the number left out, so that a scanner cannot
+ * push the useful lines out of the log.
+ */
+export function sparse(log) {
+  const kinds = new Map()
+  return (event) => {
+    const kind = [event.event, event.role, event.status, event.reason].join()
+    const last = kinds.get(kind)
+    if (last && Date.now() - last.at < 60000) return void last.skipped++
+    kinds.set(kind, { at: Date.now(), skipped: 0 })
+    log(last?.skipped ? { ...event, skipped: last.skipped } : event)
+  }
+}
+
+/**
+ * `renew` extends a session on use: a live phone connection or an action.
+ * `log` receives one flat object per event: never content, tokens or addresses.
  */
 export function gateway({ origin, filename, authenticate, oidc, renew = () => {}, log = () => {} }) {
   const db = new DatabaseSync(filename)
@@ -47,6 +63,7 @@ export function gateway({ origin, filename, authenticate, oidc, renew = () => {}
     pending = new Map(),
     browsers = new Set()
   const lookup = (id) => db.prepare('SELECT * FROM devices WHERE id=?').get(id)
+  const logStranger = sparse(log)
   const send = (ws, frame) => ws.send(JSON.stringify(frame))
   const age = (since) => (since ? Math.round((Date.now() - since) / 1000) : undefined)
   function detach(ws, code = CLOSE.peer) {
@@ -112,6 +129,8 @@ export function gateway({ origin, filename, authenticate, oidc, renew = () => {}
       const { id } = JSON.parse(body)
       if (!valid(id)) return respond(400)
       if (user.expires <= Date.now()) return respond(401)
+      // An open page asks for the PC list by itself. Only an action is a use.
+      renew(user)
       if (req.url === '/api/enroll') {
         const p = pending.get(id)
         if (
@@ -139,7 +158,7 @@ export function gateway({ origin, filename, authenticate, oidc, renew = () => {}
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024, perMessageDeflate: false })
   api.on('upgrade', (req, socket, head) => {
     const reject = (status) => {
-      log({ event: 'upgrade_rejected', role: req.url === '/ws/desktop' ? 'desktop' : 'browser', status })
+      logStranger({ event: 'upgrade_rejected', role: req.url === '/ws/desktop' ? 'desktop' : 'browser', status })
       socket.on('error', () => socket.destroy())
       socket.end(
         `HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
@@ -161,7 +180,9 @@ export function gateway({ origin, filename, authenticate, oidc, renew = () => {}
       ws.opened = ws.heard = Date.now()
       ws.received = ws.sent = 0
       ws.on('error', () => drop(ws, 'socket_error'))
-      ws.on('pong', () => (ws.heard = Date.now()))
+      // Part of a large frame is a sign of life too. On a slow connection the
+      // answer to a ping has to wait until the whole frame is through.
+      socket.on('data', () => (ws.heard = Date.now()))
       if (!desktop) browsers.add(ws)
       const timeout = setTimeout(() => drop(ws, 'handshake_timeout'), 8000)
       ws.on('close', (code) => {
@@ -173,10 +194,11 @@ export function gateway({ origin, filename, authenticate, oidc, renew = () => {}
           devices.delete(ws.id)
           db.prepare('UPDATE devices SET seen=? WHERE id=?').run(Date.now(), ws.id)
         }
-        log({
+        const record = ws.id ? log : logStranger
+        record({
           event: 'ws_close', conn: ws.conn, role: role(ws), device: short(ws.id), reason: ws.reason ?? 'socket', code,
           age_s: age(ws.opened), frames_in: ws.received, frames_out: ws.sent, buffered,
-          heard_ms: Date.now() - ws.heard, session_left_s: user && Math.round((user.expires - Date.now()) / 1000),
+          heard_ms: Date.now() - ws.heard, session_left_s: user && Math.max(0, Math.round((user.expires - Date.now()) / 1000)),
         })
       })
       let next = Date.now() + 1000,
@@ -184,7 +206,6 @@ export function gateway({ origin, filename, authenticate, oidc, renew = () => {}
       ws.on('message', (bytes, binary) => {
         if (ws.done) return
         try {
-          ws.heard = Date.now()
           ws.received++
           if (Date.now() > next) {
             next = Date.now() + 1000
@@ -202,7 +223,7 @@ export function gateway({ origin, filename, authenticate, oidc, renew = () => {}
             return log({ event: 'phone_closed', conn: ws.conn, device: short(ws.id), ...closedReport(text) })
           }
           if (!ws.peer) return
-          if (ws.peer.bufferedAmount > 2097152) return shut(ws, 'peer_buffer', CLOSE.slow)
+          if (ws.peer.bufferedAmount > 2097152) return shut(ws, 'pc_buffer', CLOSE.slow)
           forward(ws.peer, text)
         } catch {
           drop(ws, 'bad_frame')
@@ -231,7 +252,7 @@ export function gateway({ origin, filename, authenticate, oidc, renew = () => {}
     // The phone may have left while this frame was on its way.
     if (ws.owed || !peer) return
     if (expired(peer)) return shut(peer, 'session_expired', CLOSE.expired)
-    if (peer.bufferedAmount > 2097152) return shut(peer, 'peer_buffer', CLOSE.slow)
+    if (peer.bufferedAmount > 2097152) return shut(peer, 'phone_buffer', CLOSE.slow)
     forward(peer, text)
   }
   function hello(ws, bytes, timeout) {
@@ -287,6 +308,7 @@ export function gateway({ origin, filename, authenticate, oidc, renew = () => {}
     pc.peer = ws
     ws.peer = pc
     pc.owed++
+    renew(ws.user)
     send(pc, { kind: 'joined' })
     send(ws, ws.beats ? { kind: 'joined', beats: true } : { kind: 'joined' })
     log({

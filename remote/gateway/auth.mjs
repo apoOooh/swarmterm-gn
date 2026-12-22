@@ -1,5 +1,5 @@
 import * as oidc from 'openid-client'
-import { random } from './relay.mjs'
+import { random, sparse } from './relay.mjs'
 
 // A session ends an hour after its last use and never outlives the cap. The
 // ID token only proves the sign-in. Its own expiry is not a session length.
@@ -8,6 +8,7 @@ export const CAP_MS = 12 * 60 * 60 * 1000
 
 export function createAuth(origin, config, log = () => {}) {
   oidc.enableNonRepudiationChecks(config)
+  const logStranger = sparse(log)
   const sessions = new Map(),
     flows = new Map()
   const cookie = (req, name) =>
@@ -17,16 +18,15 @@ export function createAuth(origin, config, log = () => {}) {
       ?.split('=')[1]
   const set = (name, value, age) =>
     name + '=' + value + '; Secure; HttpOnly; Path=/; SameSite=Lax; Max-Age=' + age
-  // Never revive a session that has ended or was signed out.
+  // The gateway calls this for a use of the session. Never revive one that
+  // has ended or was signed out.
   function renew(user) {
     const now = Date.now()
     if (user.expires > now) user.expires = Math.min(now + IDLE_MS, user.cap)
   }
   function authenticate(req) {
     const user = sessions.get(cookie(req, '__Host-remote'))
-    if (!(user?.expires > Date.now())) return
-    renew(user)
-    return user
+    if (user?.expires > Date.now()) return user
   }
   const sweep = setInterval(() => {
     for (const map of [sessions, flows]) for (const [id, v] of map) if (v.expires <= Date.now()) map.delete(id)
@@ -87,7 +87,7 @@ export function createAuth(origin, config, log = () => {}) {
     try {
       await login(req, res)
     } catch {
-      log({ event: 'sign_in_failed' })
+      logStranger({ event: 'sign_in_failed' })
       // Keep provider errors and callback parameters out of the landing page.
       if (!res.headersSent) res.writeHead(303, { Location: '/sign-in-failed.html' })
       res.end()
