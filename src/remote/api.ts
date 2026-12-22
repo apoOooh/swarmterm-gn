@@ -29,6 +29,7 @@ import {
   supported,
   validWorkspaceName,
   type LaunchAgent,
+  type Pane,
   type Request,
   type Response,
   type Workspace,
@@ -209,6 +210,16 @@ function liveSubagents({ terminalId: tid, agentId, sessionId }: LeafNode) {
   return runningSubagents(byId[tid], getTerminalGeneration(tid), Date.now()) || undefined
 }
 
+// One pane that cannot be read must not hide every other pane. Without a
+// generation the phone can see this row but not act on it.
+function readable(pane: { id: string; agentId?: string }, read: () => Pane): Pane {
+  try {
+    return read()
+  } catch {
+    return { id: pane.id, name: 'Unavailable pane', agent: pane.agentId || 'terminal', status: 'unknown', history: false }
+  }
+}
+
 function inventory(): Workspace[] {
   const open = app().workspaces
   const snapshots = savedInventory(saved().entries.filter((w) => !open.some((o) => o.savedId === w.id)))
@@ -222,7 +233,7 @@ function inventory(): Workspace[] {
         id: w.id,
         name: w.name,
         saved: false,
-        panes: collectLeaves(w.layout).map((p, i) => {
+        panes: collectLeaves(w.layout).map((p, i) => readable(p, () => {
           const number = numbers.get(p.id) ?? null
           const current = target(w, p)
           const running = supported(p.agentId) && getTerminalAgentId(p.terminalId) === p.agentId &&
@@ -243,7 +254,7 @@ function inventory(): Workspace[] {
             })),
             media: getTerminalStatus(p.terminalId).kind === 'running' ? media.list(current.generation) : undefined,
           }
-        }),
+        })),
       }
     }),
     ...snapshots.map(({ workspace: w, identity, generation }) => ({

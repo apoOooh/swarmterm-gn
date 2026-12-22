@@ -2,7 +2,7 @@ import './style.css'
 import { createRoot } from 'react-dom/client'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, LogOut, Monitor, MonitorSmartphone, SquareTerminal } from 'lucide-react'
-import { post, pairing, forget, pendingPair, storageAdvice, type Device } from './client'
+import { keyProblem, listDevices, post, pairing, forget, pendingPair, storageAdvice, type Device } from './client'
 import {
   beginPairing, clearInvitation, discardCredentials, invalidLink, openInvitation,
   setupInProgress, setupStopped, takeRegistration, type Invitation,
@@ -105,8 +105,8 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
         warn('')
         select(id)
       } else warn('Open Settings → Remote control on the PC and scan its QR code.')
-    } catch {
-      if (attempt === revision.current) warn(storageAdvice)
+    } catch (error) {
+      if (attempt === revision.current) warn(keyProblem(error))
     }
   }
 
@@ -187,17 +187,15 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
       const attempt = revision.current
       const stale = () => !alive || attempt !== revision.current
       try {
-        const r = await fetch('/api/devices', { cache: 'no-store' })
+        const { status, devices: rows } = await listDevices()
         if (stale()) return
-        if (r.status === 401) {
+        if (status === 401) {
           confirmation.update()
           if (auto.current || setupInProgress()) signIn()
           else warn('Session expired. Reload to sign in again.')
           return
         }
-        if (!r.ok) throw Error()
-        const rows: Device[] = await r.json()
-        if (stale()) return
+        if (!rows) throw Error()
         confirmation.update(rows)
         set(rows)
         show(true)

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { NAVIGATION, paneRequest, paneTarget, type Request, type Response, type Workspace } from '../../src/remote/protocol'
-import { Client, pairing, pendingPair, storageAdvice, type Device } from './client'
+import {
+  Client, keyProblem, KeyUnread, listDevices, noAnswer, pairing, pcOffline, pcReconnected, pendingPair, sessionExpired, type Recovery,
+} from './client'
 import { MediaScope, useMediaSeen } from './media'
 import { PaneAccounts } from './accounts'
 import { Chat } from './chat'
@@ -23,6 +25,14 @@ function onWidthChange(update: () => void) {
   wide.addEventListener('change', update)
   return () => wide.removeEventListener('change', update)
 }
+
+// Most drops are over at once. Slow down only while they are not.
+const RETRY_MS = [500, 1000, 2000, 3000, 5000]
+const STABLE_MS = 10000
+// The PC drops a phone whose key it no longer accepts, and restarts its own
+// connection each time. Ask rarely once that is the likely cause.
+const REJECTED_MS = 15000
+const REJECTIONS = 4
 
 function findPane(rows: Workspace[], target?: string) {
   const w = rows.find((x) => x.panes.some((p) => x.id + '/' + p.id === target))
@@ -57,6 +67,9 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const directoryView = useDirectoryView()
   const desktop = useSyncExternalStore(onWidthChange, () => wide.matches)
   const [connectionError, setConnectionError] = useState('')
+  const [problem, setProblem] = useState<'expired' | 'inUse'>()
+  const [pcQuiet, setPcQuiet] = useState(false)
+  const takeOver = useRef(() => {})
   const [pairingCode, setPairingCode] = useState('')
   const [fallback, showFallback] = useState(false)
   const [notice, notify] = useState('')
@@ -106,7 +119,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     confirmation.cancel()
     menuUntil.current = 0
     revision.current++
-    suspended.current = resume && watching.current === 'chat' && !!current.current
+    // Several attempts can fail before the PC is back. Keep the first decision.
+    suspended.current = resume && (suspended.current || watching.current === 'chat') && !!current.current
     watching.current = undefined
     if (suspended.current) history.dispatch({ type: 'suspend' })
     else history.clear()
@@ -116,42 +130,79 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   useEffect(() => {
     let stopped = false
     let timer: number | undefined
+    let attempt: AbortController | undefined
+    // Set while a retry waits for this tab to be visible again.
+    let waiting = false
+    let tries = 0
+    let rejected = 0
+    function retryLater() {
+      attempt = undefined
+      if (document.visibilityState !== 'visible') {
+        waiting = true
+        return
+      }
+      timer = window.setTimeout(reconnect, rejected >= REJECTIONS ? REJECTED_MS
+        : RETRY_MS[Math.min(tries++, RETRY_MS.length - 1)])
+    }
     async function reconnect() {
+      clearTimeout(timer)
       timer = undefined
-      const r = await fetch('/api/devices', { cache: 'no-store' }).catch(() => undefined)
-      const devices: Device[] | undefined = r?.ok ? await r.json().catch(() => undefined) : undefined
-      if (stopped) return
-      const device = Array.isArray(devices) && devices.find((d) => d.id === pc)
-      if (device) {
-        if (!device.online) resetContent()
+      waiting = false
+      attempt?.abort()
+      const mine = attempt = new AbortController()
+      const { status, devices } = await listDevices(mine.signal)
+      if (stopped || attempt !== mine) return
+      const device = devices?.find((d) => d.id === pc)
+      if (device?.online) {
+        attempt = undefined
         void start()
         return
       }
-      if (r?.status === 401 || r?.status === 403 || r?.ok) resetContent()
-      if (r?.status === 401 || r?.status === 403) notify('Session expired. Sign in again.')
-      else if (devices) notify('Sign in with the account that owns this PC.')
-      timer = window.setTimeout(reconnect, 5000)
+      const signedOut = status === 401 || status === 403
+      setProblem(signedOut ? 'expired' : undefined)
+      if (signedOut) notify(sessionExpired)
+      else if (device) notify(pcOffline)
+      else if (devices) {
+        // Another account signed in, or the PC was removed.
+        resetContent()
+        notify('Sign in with the account that owns this PC.')
+        setProblem('expired')
+      } else notify('No connection. Reconnecting…')
+      retryLater()
     }
-    function foreground() {
+    function wake(trigger: 'foreground' | 'network') {
       if (document.visibilityState !== 'visible' || stopped) return
-      if (timer !== undefined) {
-        clearTimeout(timer)
-        void reconnect()
-      } else {
-        void ref.current?.checkConnection(pc)
-      }
+      // A request from before the interruption can hang. Start a fresh one.
+      if (timer !== undefined || attempt || waiting) void reconnect()
+      else void ref.current?.checkConnection(pc, trigger)
     }
+    const foreground = () => wake('foreground')
+    const networkBack = () => wake('network')
+    // A tap on "Use here" also covers a retry right after it.
+    let takeUntil = 0
     async function start() {
-      const key = await pairing(pc).catch(() => undefined)
+      let problem = keyProblem()
+      let key: Awaited<ReturnType<typeof pairing>>
+      try {
+        key = await pairing(pc)
+      } catch (error) {
+        if (stopped) return
+        if (error instanceof KeyUnread) {
+          notify('Cannot read this browser’s key. Enable site storage if this stays. Trying again…')
+          retryLater()
+          return
+        }
+        problem = keyProblem(error)
+      }
       if (stopped) return
       if (!key || key.invite) resetContent()
       if (!key) {
         notify('')
         setPairingCode('')
-        setConnectionError(storageAdvice)
+        setConnectionError(problem)
         return
       }
-      ref.current = new Client(
+      const client = ref.current = new Client(
         pc,
         key,
         (r: Response) => {
@@ -159,7 +210,11 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             notify('')
             setPairingCode(r.note ?? '')
           }
+          if (r.id === 'quiet' || r.id === 'awake') setPcQuiet(r.id === 'quiet')
           if (r.id === 'ready') {
+            rejected = 0
+            takeUntil = 0
+            setProblem(undefined)
             confirmation.update()
             showFallback(false)
             setPairingCode('')
@@ -202,11 +257,15 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             if (r.output !== undefined) display(r.output)
           }
         },
-        (message, recovery) => {
+        (message, recovery: Recovery) => {
           if (stopped) return
+          if (client.readyMs >= STABLE_MS) tries = 0
+          rejected = !client.readyMs && message === pcReconnected ? rejected + 1 : 0
+          setPcQuiet(false)
+          setProblem(recovery === 'expired' || recovery === 'inUse' ? recovery : undefined)
           updateDrafts()
           confirmation.update()
-          resetContent(recovery === 'resume')
+          resetContent(recovery !== 'stop' && recovery !== 'retry')
           browse((workspace) => workspace ? 'expired' : undefined)
           setPairingCode('')
           setReady(false)
@@ -218,17 +277,29 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             setConnectionError(message)
             return
           }
-          notify(message)
-          if (pendingPair(pc)) return
-          timer = window.setTimeout(reconnect, 5000)
+          notify(rejected >= REJECTIONS
+            ? 'The PC does not accept this phone. Check on the PC that it is still paired.' : message)
+          // Two open tabs must not take the PC from each other in a loop.
+          if (pendingPair(pc) || recovery === 'inUse') return
+          retryLater()
         },
+        Date.now() < takeUntil,
       )
     }
+    takeOver.current = () => {
+      setProblem(undefined)
+      notify('')
+      takeUntil = Date.now() + 30000
+      void start()
+    }
     document.addEventListener('visibilitychange', foreground)
+    window.addEventListener('online', networkBack)
     void start()
     return () => {
       document.removeEventListener('visibilitychange', foreground)
+      window.removeEventListener('online', networkBack)
       stopped = true
+      attempt?.abort()
       clearTimeout(timer)
       ref.current?.close()
     }
@@ -237,11 +308,16 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     if (!ready) return
     const requestedView = revision.current
     watching.current = readLive ? 'live' : 'chat'
-    void ref.current
-      ?.request({ op: 'watch', ...endpoint, text: watching.current })
-      .then((r) => {
-        if (r.error && requestedView === revision.current) notify(r.error)
-      })
+    const client = ref.current
+    const watch = { op: 'watch' as const, ...endpoint, text: watching.current }
+    async function subscribe() {
+      const r = await client?.request(watch)
+      if (!r?.error || requestedView !== revision.current || client !== ref.current) return
+      // Without a subscription the view would stay frozen on old content.
+      if (r.error === noAnswer) return void subscribe()
+      notify(r.error)
+    }
+    void subscribe()
   }, [ready, target, readLive, w?.id, p?.id, p?.generation])
   function navigate(value?: string, output = false) {
     if (value === target && (live === output || !p?.history)) return
@@ -274,7 +350,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     else void sendKey(command, done)
   }
   async function sendKey(command: Omit<Request, 'id'>, done?: () => void) {
-    // The desktop closes a connection that queues too many requests.
+    // The PC refuses requests once too many wait.
     if (!ready || !ref.current || busy || pressing >= 4 || current.current !== target ||
       identity.current !== command.generation) return
     setPressing(n => n + 1)
@@ -390,7 +466,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
         )}
         <SessionHeader
           pc={pc}
-          connection={connectionError ? 'Offline' : ready ? 'Online' : 'Connecting'}
+          connection={connectionError || problem ? 'Offline' : ready && !pcQuiet ? 'Online' : 'Connecting'}
           workspace={w?.name}
           pane={p}
           busy={busy}
@@ -423,6 +499,11 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
               navigate(workspaceId + '/' + paneId)
             }}
           />
+        )}
+        {ready && pcQuiet && (
+          <div className="session-notices">
+            <div role="status">The PC is not responding. What you see may be out of date.</div>
+          </div>
         )}
         {(notice || messages.active.status === 'unknown') && (
           <div className="session-notices">
@@ -469,7 +550,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             {connectionError ? (
               <p role="alert">{connectionError}</p>
             ) : (
-              <h2>Connecting to PC · {pc.slice(0, 8)}</h2>
+              <h2>{problem === 'inUse' ? 'In use elsewhere' : problem === 'expired' ? 'Signed out' :
+                'Connecting to PC'} · {pc.slice(0, 8)}</h2>
             )}
             {!connectionError && pendingPair(pc) && (
               <>
@@ -481,14 +563,17 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
               <>
                 <p>{connectionError
                   ? 'Copy your draft before pairing again.'
-                  : 'Keep this tab open to retain your draft. Return here after signing in.'}</p>
+                  : problem === 'expired' ? 'Keep this tab open to retain your draft. Return here after signing in.'
+                    : 'Your draft is kept in this tab.'}</p>
                 {messages.active.files?.map((file, i) => <RecoveredFile key={i} file={file} />)}
                 <textarea aria-label="Unsent draft" readOnly value={draft} onFocus={(e) => e.target.select()} />
               </>
             ) : null}
             {connectionError ? (
               <button onClick={(e) => leavePC(e.currentTarget)}>Back to PCs</button>
-            ) : (
+            ) : problem === 'inUse' ? (
+              <button className="primary" onClick={() => takeOver.current()}>Use here</button>
+            ) : problem === 'expired' && (
               <button
                 onClick={() => {
                   // noopener can return null even when the new tab opens.
@@ -503,10 +588,11 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                 Sign in again
               </button>
             )}
-            {!connectionError && fallback && (
+            {problem === 'expired' && fallback && (
               <p>
                 If the sign-in tab was blocked, allow pop-ups or use this link.{' '}
-                <a href="/#reauth" target="_blank" rel="noopener">Open sign-in in a new tab</a>
+                <a href="/#reauth" target="_blank" rel="noopener">Open sign-in in a new tab</a>{' '}
+                Still signed out here? Copy your draft, then{' '}<a href="/auth/login">sign in in this tab</a>.
               </p>
             )}
           </article>

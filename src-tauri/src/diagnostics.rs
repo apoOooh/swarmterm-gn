@@ -107,7 +107,7 @@ pub async fn diagnostics_set(app: AppHandle, hang_dumps: bool) -> Result<Diagnos
 
 /// Appends `text` to `dir/name`, first moving a file past `cap` bytes to
 /// `dir/old_name` (one old file kept). The one small-log writer of the
-/// diagnostics folder: the UI stall log and the pool rotation trail.
+/// diagnostics folder: the UI stall log and the renderer's trails.
 pub fn append_capped(dir: &Path, name: &str, old_name: &str, cap: u64, text: &str) {
     use std::io::Write;
     let _ = std::fs::create_dir_all(dir);
@@ -124,20 +124,22 @@ pub fn append_capped(dir: &Path, name: &str, old_name: &str, cap: u64, text: &st
     }
 }
 
-/// Pool rotation trail (`pool-rotation.log`), rotated like the stall log.
-pub const POOL_LOG_CAP: u64 = 256 * 1024;
-/// Longest accepted line; the renderer sends short JSON (`lib/pool-log`).
-pub const POOL_LINE_MAX: usize = 512;
+/// The renderer's trails (`pool-rotation.log`, `remote-connection.log`),
+/// rotated like the stall log.
+pub const TRAIL_CAP: u64 = 256 * 1024;
+/// Longest accepted line; the renderer sends short JSON (`lib/pool-log`,
+/// `remote/log`).
+pub const TRAIL_LINE_MAX: usize = 512;
 
 /// `<unix ms> <line>\n`, one line whatever the input: newlines become
-/// spaces and the line is cut at `POOL_LINE_MAX` bytes (char boundary).
-pub fn pool_log_line(unix_ms: u64, line: &str) -> String {
+/// spaces and the line is cut at `TRAIL_LINE_MAX` bytes (char boundary).
+pub fn trail_line(unix_ms: u64, line: &str) -> String {
     let mut clean: String = line
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    if clean.len() > POOL_LINE_MAX {
-        let mut end = POOL_LINE_MAX;
+    if clean.len() > TRAIL_LINE_MAX {
+        let mut end = TRAIL_LINE_MAX;
         while !clean.is_char_boundary(end) {
             end -= 1;
         }
@@ -146,10 +148,12 @@ pub fn pool_log_line(unix_ms: u64, line: &str) -> String {
     format!("{unix_ms} {clean}\n")
 }
 
-/// Renderer → `diagnostics/pool-rotation.log` (release builds too): queued,
-/// held (changes), switched, dropped, failed, bound reached.
-#[tauri::command]
-pub async fn diagnostics_pool_log(app: AppHandle, line: String) -> Result<(), String> {
+async fn append_trail(
+    app: AppHandle,
+    name: &'static str,
+    old_name: &'static str,
+    line: String,
+) -> Result<(), String> {
     let dir = app
         .path()
         .app_local_data_dir()
@@ -158,18 +162,32 @@ pub async fn diagnostics_pool_log(app: AppHandle, line: String) -> Result<(), St
     let unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
-    let text = pool_log_line(unix, &line);
+    let text = trail_line(unix, &line);
     tauri::async_runtime::spawn_blocking(move || {
-        append_capped(
-            &dir,
-            "pool-rotation.log",
-            "pool-rotation.old.log",
-            POOL_LOG_CAP,
-            &text,
-        )
+        append_capped(&dir, name, old_name, TRAIL_CAP, &text)
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+/// Renderer → `diagnostics/pool-rotation.log` (release builds too): queued,
+/// held (changes), switched, dropped, failed, bound reached.
+#[tauri::command]
+pub async fn diagnostics_pool_log(app: AppHandle, line: String) -> Result<(), String> {
+    append_trail(app, "pool-rotation.log", "pool-rotation.old.log", line).await
+}
+
+/// Renderer → `diagnostics/remote-connection.log` (release builds too): why
+/// the remote connection closed or restarted, and slow phone requests.
+#[tauri::command]
+pub async fn diagnostics_remote_log(app: AppHandle, line: String) -> Result<(), String> {
+    append_trail(
+        app,
+        "remote-connection.log",
+        "remote-connection.old.log",
+        line,
+    )
+    .await
 }
 
 /// Testlab only (debug builds): blocks the UI thread for `ms` so the
@@ -189,11 +207,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pool_log_line_is_one_capped_line() {
-        assert_eq!(pool_log_line(5, "a\nb\r"), "5 a b \n");
+    fn trail_line_is_one_capped_line() {
+        assert_eq!(trail_line(5, "a\nb\r"), "5 a b \n");
         let long = "é".repeat(400);
-        let line = pool_log_line(1, &long);
-        assert!(line.len() <= POOL_LINE_MAX + 4);
+        let line = trail_line(1, &long);
+        assert!(line.len() <= TRAIL_LINE_MAX + 4);
         assert!(line.ends_with('\n'));
     }
 

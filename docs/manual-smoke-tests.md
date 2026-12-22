@@ -982,6 +982,20 @@ start it again after every change; remove the key at the end:
   Exactly one agent should receive the prompt. Confirm focus stays on the PC.
   Type locally during delivery, then repeat during a respawn. The delayed
   Enter must never land in a replacement process.
+- Open the same PC in a second tab and duplicate the first one. Both show
+  **In use elsewhere** and connect only after **Use here**. The first tab
+  then shows the same message and does not take the PC back by itself.
+- Leave a chat with a draft, sign out in another tab or wait an hour with
+  the PC off. Check **Signed out** appears, sign in again and verify that the
+  chat, its position and the draft return.
+- Put the PC to sleep for a few minutes with a chat open on the phone and wake
+  it. The phone must come back within about 20 seconds without a tap. Repeat
+  with Wi-Fi to mobile data on the phone and with a cable pulled on the PC.
+- Keep the PC window in the tray for ten minutes with a chat open on the
+  phone. Messages and output must still arrive within seconds.
+- Switch a pane's account from the phone, once idle and once while the agent
+  works. Check the switch really happens on the PC. Close a workspace that
+  asks on the PC, confirm there and check it closes.
 - Change networks, restart the gateway, hide to tray, lock and wake the PC.
   Verify reauthentication and that no prompt is automatically sent twice.
   Test revocation from each side and confirm desktop sessions stay alive.

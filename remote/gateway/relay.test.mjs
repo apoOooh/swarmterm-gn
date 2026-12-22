@@ -3,13 +3,25 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { connect } from 'node:net'
 import { WebSocket, WebSocketServer } from 'ws'
-import { gateway, random } from './relay.mjs'
+import { CLOSE, gateway, PULSE_MS, random, sparse } from './relay.mjs'
 
 const origin = 'https://remote.invalid'
 const msg = (ws) => once(ws, 'message').then(([data]) => JSON.parse(data))
+function until(ws, kind) {
+  return new Promise((resolve) => {
+    ws.on('message', function check(data) {
+      const frame = JSON.parse(data)
+      if (frame.kind !== kind) return
+      ws.off('message', check)
+      resolve(frame)
+    })
+  })
+}
 const credentials = () => ({ id: random(), token: random(), enroll: random() })
 
 async function fixture(t) {
+  const events = []
+  const renewed = []
   const users = {
     a: { owner: 'first', expires: Date.now() + 600000 },
     b: { owner: 'second', expires: Date.now() + 600000 },
@@ -21,6 +33,8 @@ async function fixture(t) {
       const user = users[req.headers.cookie]
       if (user?.expires > Date.now()) return user
     },
+    renew: (user) => renewed.push(user),
+    log: (event) => events.push(event),
   })
   api.listen(0, '127.0.0.1')
   await once(api, 'listening')
@@ -76,15 +90,19 @@ async function fixture(t) {
   async function online({ id, token }) {
     const pc = await open('desktop')
     pc.send(JSON.stringify({ id, token }))
-    assert.deepEqual(await msg(pc), { kind: 'online' })
+    assert.deepEqual(await msg(pc), { kind: 'online', beats: true })
     return pc
   }
-  async function join(pc, id) {
+  // Like the real peers: the PC answers every join with one handshake value.
+  async function join(pc, id, hello = {}) {
     const phone = await open('browser')
-    const joined = msg(pc)
-    phone.send(JSON.stringify({ id }))
-    assert.deepEqual(await msg(phone), { kind: 'joined' })
-    assert.deepEqual(await joined, { kind: 'joined' })
+    const joined = until(pc, 'joined')
+    phone.send(JSON.stringify({ id, ...hello }))
+    assert.equal((await msg(phone)).kind, 'joined')
+    await joined
+    const nonce = random()
+    pc.send(nonce)
+    assert.deepEqual(await msg(phone), { kind: 'data', value: nonce })
     return phone
   }
   async function pair() {
@@ -92,7 +110,7 @@ async function fixture(t) {
     const pc = await online(device)
     return { device, pc, phone: await join(pc, device.id) }
   }
-  return { users, open, http, register, enroll, online, join, pair }
+  return { users, events, renewed, open, http, register, enroll, online, join, pair }
 }
 
 function relayTest(name, run) {
@@ -194,7 +212,7 @@ relayTest('foreign owner and second browser cannot displace a linked phone', asy
   assert.deepEqual(await msg(phone), { kind: 'data', value: 'reply' })
 })
 
-relayTest('logout ends browser access and leaves the desktop available', async ({ pair, http }) => {
+relayTest('logout ends browser access and leaves the desktop available', async ({ pair, http, events }) => {
   const { pc, phone } = await pair()
   const closed = once(phone, 'close')
   const left = msg(pc)
@@ -204,6 +222,7 @@ relayTest('logout ends browser access and leaves the desktop available', async (
   await closed
   assert.deepEqual(await left, { kind: 'left' })
   assert.equal((await http('devices')).status, 401)
+  assert.equal(events.find((e) => e.reason === 'logout').session_left_s, 0)
 })
 
 relayTest('revocation detaches both peers and rejects old credentials', async ({ pair, http, open }) => {
@@ -294,7 +313,7 @@ relayTest('rate limit resets after one second and drops frame 36', async ({ pair
   assert.deepEqual(await msg(pc), { kind: 'left' })
 })
 
-relayTest('a congested desktop detaches its sender and can accept another phone', async ({ pair, join }, t) => {
+relayTest('a congested desktop detaches its sender and can accept another phone', async ({ pair, join, events }, t) => {
   const upgrade = t.mock.method(WebSocketServer.prototype, 'handleUpgrade')
   const { pc, phone, device } = await pair()
   const clients = upgrade.mock.calls[0].this.clients
@@ -306,6 +325,7 @@ relayTest('a congested desktop detaches its sender and can accept another phone'
   const next = await join(pc, device.id)
   next.send('recovered')
   assert.equal((await msg(pc)).value, 'recovered')
+  assert.equal(events.find((e) => e.event === 'ws_close' && e.role === 'browser').reason, 'pc_buffer')
 })
 
 test('rejected upgrade releases the server socket even when the client stays open', { timeout: 5000 }, async (t) => {
@@ -338,4 +358,216 @@ test('rejected upgrade releases the server socket even when the client stays ope
   assert.match(response, /^HTTP\/1\.1 401 Unauthorized\r\n/)
   await released
   assert.equal(client.writable, true)
+})
+
+const closed = (ws) => once(ws, 'close').then(([code]) => code)
+
+relayTest('the same tab replaces its own dead socket at once, another tab must ask', async ({ pair, open, join }) => {
+  const { pc, device: { id }, phone: anonymous } = await pair()
+  const gone = closed(anonymous)
+  const tab = random()
+  const first = await join(pc, id, { tab, beats: true, take: true })
+  assert.equal(await gone, CLOSE.replaced)
+  for (const hello of [{ beats: true }, { tab: random(), beats: true }, { tab: 'x', beats: true }, { tab: random() }]) {
+    const other = await open('browser')
+    other.send(JSON.stringify({ id, ...hello }))
+    assert.equal(await closed(other), hello.beats ? CLOSE.inUse : CLOSE.offline)
+  }
+  const left = until(pc, 'left')
+  const replaced = closed(first)
+  const again = await join(pc, id, { tab, beats: true })
+  await left
+  assert.equal(await replaced, CLOSE.replaced)
+  again.send('still works')
+  assert.equal((await until(pc, 'data')).value, 'still works')
+})
+
+relayTest('nobody but the owner can take over a phone', async ({ pair, open }) => {
+  const { pc, phone, device: { id } } = await pair()
+  const other = await open('browser', 'b')
+  other.send(JSON.stringify({ id, take: true, beats: true }))
+  assert.equal(await closed(other), CLOSE.offline)
+  phone.send('mine')
+  assert.equal((await msg(pc)).value, 'mine')
+})
+
+relayTest('frames for an earlier phone never reach its successor', async ({ pair, open }) => {
+  const { pc, device: { id } } = await pair()
+  const next = await open('browser')
+  const received = []
+  next.on('message', (data) => received.push(JSON.parse(data)))
+  const joined = until(pc, 'joined')
+  next.send(JSON.stringify({ id, take: true }))
+  await joined
+  // The PC learns of both changes only after sending for earlier phones.
+  const third = await open('browser')
+  const frames = []
+  third.on('message', (data) => frames.push(JSON.parse(data)))
+  const joinedAgain = until(pc, 'joined')
+  third.send(JSON.stringify({ id, take: true }))
+  await joinedAgain
+  const nonces = [random(), random()]
+  for (const frame of ['sealed for the first', nonces[0], 'sealed for the second', nonces[1], 'sealed for the third'])
+    pc.send(frame)
+  while (frames.length < 3) await once(third, 'message')
+  assert.deepEqual(received, [{ kind: 'joined' }])
+  assert.deepEqual(frames.map((f) => f.value), [undefined, nonces[1], 'sealed for the third'])
+})
+
+relayTest('a late frame after the phone left keeps the PC online', async ({ pair, join }) => {
+  const { pc, phone, device } = await pair()
+  const left = until(pc, 'left')
+  phone.close()
+  await left
+  pc.send('late')
+  const next = await join(pc, device.id)
+  next.send('hello')
+  assert.equal((await until(pc, 'data')).value, 'hello')
+})
+
+relayTest('a slow phone is closed instead of the PC', async ({ pair, join, events }, t) => {
+  const upgrade = t.mock.method(WebSocketServer.prototype, 'handleUpgrade')
+  const { pc, phone, device } = await pair()
+  const slow = [...upgrade.mock.calls[0].this.clients].find((ws) => !ws.desktop)
+  Object.defineProperty(slow, 'bufferedAmount', { value: 2097153, configurable: true })
+  const code = closed(phone)
+  pc.send('over budget')
+  assert.equal(await code, CLOSE.slow)
+  await join(pc, device.id)
+  assert.equal(events.find((e) => e.event === 'ws_close' && e.role === 'browser').reason, 'phone_buffer')
+})
+
+relayTest('heartbeats reach peers that asked for them and report a hung PC', async ({ pair, join }, t) => {
+  const { pc, phone, device } = await pair()
+  // Older phones have no heartbeat. Their frame is opaque data.
+  phone.send('ping')
+  assert.equal((await msg(pc)).value, 'ping')
+  const next = await join(pc, device.id, { beats: true, take: true })
+  next.send('{"kind":"ping"}')
+  assert.deepEqual(await msg(next), { kind: 'pong' })
+  pc.send('{"kind":"pong"}')
+  pc.send('{"kind":"ping"}')
+  assert.deepEqual(await until(pc, 'pong'), { kind: 'pong' })
+  const later = Date.now() + 30000
+  t.mock.method(Date, 'now', () => later)
+  next.send('{"kind":"ping"}')
+  const { quiet } = await msg(next)
+  assert.ok(quiet > 25000 && quiet <= 30000)
+})
+
+// Tests of the pulse own the clock, so they build their fixture themselves.
+function pulseTest(name, run) {
+  test(name, { timeout: 10000 }, async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
+    let now = Date.now()
+    t.mock.method(Date, 'now', () => now)
+    const f = await fixture(t)
+    const tick = () => { now += PULSE_MS; t.mock.timers.tick(PULSE_MS) }
+    await run(f, tick, (ms) => { now += ms })
+  })
+}
+
+pulseTest('a silent PC is dropped within 25 seconds while an answering phone stays', async ({ pair, events, renewed, users }, tick) => {
+  const { pc, phone } = await pair()
+  pc._socket.pause()
+  const gone = closed(phone)
+  let ticks = 0
+  while (!events.some((e) => e.reason === 'silent') && ticks < 10) {
+    const pinged = once(phone, 'ping')
+    tick()
+    ticks++
+    if (ticks < 4) await pinged
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  pc._socket.resume()
+  assert.ok(ticks <= 5, String(ticks))
+  assert.equal(await gone, CLOSE.peer)
+  assert.ok(renewed.length && renewed.every((user) => user === users.a))
+})
+
+pulseTest('a PC in the middle of one slow frame stays connected', async ({ pair, events }, tick) => {
+  const { pc } = await pair()
+  // Without reading it cannot answer a ping either, like a busy uplink.
+  pc._socket.pause()
+  const header = Buffer.alloc(14)
+  header.writeUInt16BE(0x81ff)
+  header.writeUInt32BE(900000, 6)
+  pc._socket.write(header)
+  for (let i = 0; i < 12; i++) {
+    pc._socket.write('x'.repeat(1000))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    tick()
+  }
+  assert.deepEqual(events.filter((e) => e.event === 'ws_close' && e.device), [])
+  pc._socket.resume()
+})
+
+pulseTest('a pause of the gateway itself disconnects nobody', async ({ pair, events }, tick, sleep) => {
+  const { pc } = await pair()
+  sleep(600000 - 1)
+  const pinged = once(pc, 'ping')
+  tick()
+  await pinged
+  // The fixture's sign-in ended during the pause. Only that closes the phone.
+  assert.deepEqual(events.filter((e) => e.reason === 'silent'), [])
+})
+
+pulseTest('an idle phone hears why its session ended', async ({ pair, users }, tick, sleep) => {
+  const { pc, phone } = await pair()
+  users.a.expires = Date.now() + 1
+  sleep(2)
+  const code = closed(phone)
+  const left = until(pc, 'left')
+  tick()
+  assert.equal(await code, CLOSE.expired)
+  await left
+})
+
+relayTest('only a connection or an action renews the sign-in, not a page asking for the list', async (f) => {
+  const { users, renewed, http, open } = f
+  const { pc, device } = await f.pair()
+  renewed.length = 0
+  assert.equal((await http('devices')).status, 200)
+  const refused = await open('browser')
+  refused.send(JSON.stringify({ id: device.id, beats: true }))
+  assert.equal(await closed(refused), CLOSE.inUse)
+  assert.deepEqual(renewed, [])
+  await f.join(pc, device.id, { beats: true, take: true })
+  assert.deepEqual(renewed, [users.a])
+  assert.equal((await http('revoke', 'b', { id: device.id })).status, 404)
+  assert.deepEqual(renewed, [users.a, users.b])
+})
+
+test('events anyone can cause are logged once a minute with a count', (t) => {
+  let now = 1800000000000
+  t.mock.method(Date, 'now', () => now)
+  const events = []
+  const log = sparse((event) => events.push(event))
+  for (let i = 0; i < 1000; i++) log({ event: 'upgrade_rejected', role: 'browser', status: 401 })
+  log({ event: 'upgrade_rejected', role: 'browser', status: 403 })
+  assert.equal(events.length, 2)
+  now += 60000
+  log({ event: 'upgrade_rejected', role: 'browser', status: 401 })
+  assert.deepEqual(events[2], { event: 'upgrade_rejected', role: 'browser', status: 401, skipped: 999 })
+})
+
+relayTest('the log names reasons without content, tokens or full IDs', async ({ pair, events, join, open }) => {
+  const { pc, phone, device } = await pair()
+  phone.send('private words')
+  await msg(pc)
+  const next = await join(pc, device.id, { beats: true, take: true })
+  next.send(JSON.stringify({
+    kind: 'closed', code: 1006, trigger: 'private words', visible: 'private words', online: true,
+    quiet_ms: 'private words', ready_s: 12, attempts: 2, extra: 'private words',
+  }))
+  next.send('after')
+  await until(pc, 'data')
+  await assert.rejects(open('browser', 'missing'))
+  assert.deepEqual(events.find((e) => e.event === 'phone_closed'), {
+    event: 'phone_closed', conn: events.find((e) => e.event === 'phone_closed').conn, device: device.id.slice(0, 8),
+    code: 1006, trigger: 'other', visible: false, online: true, quiet_ms: undefined, ready_s: 12, attempts: 2,
+  })
+  assert.ok(events.some((e) => e.event === 'upgrade_rejected' && e.status === 401))
+  const text = JSON.stringify(events)
+  for (const secret of ['private', device.id, device.token, 'first', '127.0.0.1']) assert.ok(!text.includes(secret))
 })

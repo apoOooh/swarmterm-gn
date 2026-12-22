@@ -53,8 +53,8 @@ export function useToolDetails(
   latest.current = request
   const reading = useRef(false)
   useEffect(() => set((current) => refresh(current, sections)), [sections])
-  // One read at a time. The PC drops a connection with too many requests
-  // in flight, and it shares that budget with sending and paging.
+  // One read at a time. The PC refuses requests once too many wait, and
+  // paging shares that limit.
   useEffect(() => {
     if (reading.current) return
     const next = [...open].find(([, entry]) => entry.wanted)

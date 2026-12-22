@@ -4,6 +4,7 @@ const fields = ['enroll', 'setup', 'pair'] as const
 const expiresKey = 'invitationExpires'
 const progressKey = 'setupInProgress'
 const invalid = new Error('Invalid invitation')
+export const isInvalid = (error: unknown) => error === invalid
 
 export const invalidLink = 'Link expired or invalid. Get a fresh link or QR code from your PC.'
 export const setupStopped = 'Pairing stopped. Choose Pair a phone in Remote control settings and scan the new code.'

@@ -2,7 +2,8 @@ import { getTerminalDraftInfo, getTerminalStatus } from '@/lib/terminal-registry
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 import { isTerminalAgentAlive, writeTerminalChecked } from '@/tauri/terminal'
 import { atPrompt, openMenu, screenText } from './cli'
-import { sending } from './delivery'
+import { hidden, sleep } from './clock'
+import { requireDrawn, sending } from './delivery'
 import { stopDelivery } from './delivery-error'
 import { MAX_MENU_TEXT, MENU_KEYS, NAVIGATION, type CliMenu, type MenuKey, type Request, type Response } from './protocol'
 
@@ -47,6 +48,7 @@ export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }
   try {
     check()
     if (!(await isTerminalAgentAlive(tid).catch(() => false))) stopDelivery('inactive')
+    await requireDrawn(tid)
     const before = check().view
     try {
       await writeTerminalChecked(tid, spawn, data)
@@ -55,8 +57,10 @@ export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }
     }
     // Answer with the redrawn menu so the next key needs no extra round.
     let menu: CliMenu | undefined
-    for (let i = 0; i < 8; i++) {
-      await new Promise(resolve => setTimeout(resolve, 60))
+    // A hidden window draws terminal output only about once a second.
+    const reads = hidden() ? 30 : 8
+    for (let i = 0; i < reads; i++) {
+      await sleep(60)
       try {
         guard()
       } catch {

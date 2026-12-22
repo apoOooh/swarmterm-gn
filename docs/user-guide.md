@@ -1120,13 +1120,23 @@ again. A command may already be in the editor even if Enter was withheld.
 ### Reconnect and recover drafts
 
 Keep SwarmTerm running. A surviving terminal host alone cannot serve the phone.
-Network interruptions retry automatically. A short interruption can keep your
-reading position when the same PC and pane reconnect. A temporary blank
-read keeps the last page visible while the PC retries. Losing authentication
-or changing peers clears chat history from the view. Browser sign-in lasts at most
-15 minutes. Choose **Sign in again** in the disconnected view, finish in the
-new tab and return to the original tab. If blocked, use **Open sign-in in a
-new tab**.
+The phone notices a dead connection within about 16 seconds, or 5 seconds after
+you return to the app, and reconnects by itself. Your reading position and
+draft come back when the same PC and pane reconnect. A temporary blank
+read keeps the last page visible while the PC retries. **The PC is not
+responding** means the PC is connected but its window hangs.
+
+Browser sign-in ends after an hour without a connected PC, and 12 hours after
+sign-in at the latest. Choose **Sign in again** in the disconnected view,
+finish in the new tab and return to the original tab. If blocked, use
+**Open sign-in in a new tab**. The chat returns where you left it. Signing in
+with a different account clears it.
+
+**In use elsewhere** means another tab or phone is connected to this PC. Tap
+**Use here** to take over. The other one then shows the same message.
+
+If the connection keeps dropping, `diagnostics\remote-connection.log` in the
+app's data folder names the reasons. It contains no messages or names.
 
 Drafts stay in memory while switching panes on one PC. Reopen the same pane
 to continue. If the pane closes or restarts, copy or discard the previous

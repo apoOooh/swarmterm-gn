@@ -454,6 +454,26 @@ remote thread updates. The Corp edition always applies it. Local processes,
 the main WebView, the gateway web deployment and the paired browser are
 trusted. See the [pilot protocol and review checklist](../remote/README.md).
 
+A browser session on the gateway ends 60 minutes after its last use and at
+most 12 hours after sign-in. A live connection to a PC, registering and
+revoking count as use. A page that only polls the PC list does not.
+Group membership is checked at sign-in only. Someone removed from the group
+can therefore keep access for up to 12 hours. Revoke the PC to end access
+at once. The session cookie lives as long as the cap, but the gateway alone
+decides whether its session is still valid.
+
+One browser holds the PC's connection. The tab that owns a dead connection
+can replace it, identified by a random per-tab value. That value is no
+credential: sign-in, ownership and the pairing key are checked as before.
+Any other tab of the same owner needs an explicit takeover. The gateway
+discards frames the PC sent for an earlier phone.
+
+Both ends log connection events: the gateway as JSON lines in the container
+log, the PC in `diagnostics\remote-connection.log`. They hold reasons,
+operation names, durations, counts, a random connection ID and, on the
+gateway, the first eight characters of the PC's registration ID. Never
+addresses, tokens, titles, paths or content.
+
 The desktop adapter exposes a finite set of operations. It resolves paths and
 agent accounts locally. Remote input bypasses broadcast, checks the active
 agent process and generation, and uses separately checked writes for paste
