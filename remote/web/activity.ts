@@ -3,7 +3,7 @@ import type { Activity, Message, Page } from '../../src/remote/protocol'
 export type Subagent = Extract<Activity, { kind: 'subagent' }>
 export const MAX_PREVIEW_NAMES = 5
 type Tool = Extract<Activity, { kind: 'tool' }>
-type Item = { key: string; action: Tool['action'] | 'literal'; label: string }
+export type Item = { key: string; action: Tool['action'] | 'literal'; label: string; summary?: string; detail?: string }
 export type ToolRun = {
   kind: 'tools'
   key: string
@@ -30,7 +30,8 @@ export function sameRun(a: ToolRun, b: ToolRun) {
   return a.key === b.key && a.open === b.open && a.items.length === b.items.length &&
     a.items.every((entry, index) => {
       const other = b.items[index]
-      return entry.key === other.key && entry.action === other.action && entry.label === other.label
+      return entry.key === other.key && entry.action === other.action && entry.label === other.label &&
+        entry.summary === other.summary && entry.detail === other.detail
     })
 }
 
@@ -38,7 +39,8 @@ export function sameRun(a: ToolRun, b: ToolRun) {
 // text as Markdown or infer subagent activity from a name like "Agent".
 function item({ key, text, activity }: Message): Item {
   if (activity?.kind === 'tool') {
-    return { key, action: activity.action, label: activity.name ?? '' }
+    const { action, name, summary, detail } = activity
+    return { key, action, label: name ?? '', summary, detail }
   }
   if (text.startsWith('→ ')) return { key, action: 'call', label: text.slice(2) }
   if (text === '← tool error') return { key, action: 'error', label: '' }

@@ -768,9 +768,25 @@ pub async fn remote_catalog(
     account_id: Option<String>,
     session_id: Option<String>,
     before: Option<String>,
+    detail: Option<String>,
 ) -> Result<crate::remote_catalog::Response, String> {
     files_main_only(&window)?;
-    crate::remote_catalog::query(window, folder, agent_id, account_id, session_id, before).await
+    crate::remote_catalog::query(
+        window, folder, agent_id, account_id, session_id, before, detail,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn remote_tool_detail(
+    window: tauri::WebviewWindow,
+    agent_id: String,
+    session_id: String,
+    account_id: Option<String>,
+    detail: String,
+) -> Result<crate::remote::pages::ToolDetail, String> {
+    files_main_only(&window)?;
+    crate::remote::remote_tool_detail(window, agent_id, session_id, account_id, detail).await
 }
 
 #[tauri::command]

@@ -903,10 +903,16 @@ appears when the PC cannot find a suitable name.
   of up to 60 messages from the transcript. A message shows up to 20,000
   characters. An oversized record can leave a gap. Keep scrolling to see
   earlier messages. Tap **Latest** to return to new replies.
-- Expand a group of tool calls to see names, results counted together and
-  individual errors. Subagent names and status come from the parent chat.
-  **Requested** means the agent asked for help. The live count in Claude Code
-  reflects activity the PC has observed. Child transcripts are separate.
+- Expand a group of tool calls to see each call with its command or
+  file, results counted together and individual errors. Tap an entry to
+  see what the agent ran and what came back: commands with their output,
+  file edits as a diff, searches with path and pattern. Tap it again to
+  close it. Open entries stay open while the chat updates. Long content
+  is shortened with a note, and images appear as a placeholder. If the
+  entries do not open, update the desktop and reload the web app.
+  Subagent names and status come from the parent chat. **Requested**
+  means the agent asked for help. The live count in Claude Code reflects
+  activity the PC has observed. Child transcripts are separate.
 - **Live output** can show terminal updates before Chat. Other agents and
   shells provide read-only output.
 - Under **Saved**, preview a recorded chat and choose **Resume** to open it

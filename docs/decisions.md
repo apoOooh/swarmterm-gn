@@ -56,6 +56,11 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   silent installer, WebView2 process layout) updates the script and that page in
   the same change. First used for 1.33.0 → 1.34.1.
 
+- **Tool calls in Remote open to their content.** The paired phone may show
+  the recorded input and result of every tool call, formatted by kind. A page
+  carries only a short summary. The PC sends the content of one call when its
+  row is opened.
+
 ## 2026-12-20
 
 - **Keep chat controls behind one chevron on entry.** Opening a chat

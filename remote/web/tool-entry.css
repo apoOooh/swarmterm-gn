@@ -1,0 +1,82 @@
+.tool-group li.tool-entry {
+  display: block;
+  padding: 0;
+}
+.tool-entry > button {
+  display: flex;
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 2px;
+  background: transparent;
+  color: inherit;
+  font-weight: 450;
+  text-align: start;
+}
+.tool-line {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.tool-name {
+  font-weight: 600;
+}
+.tool-summary {
+  margin-inline-start: 4px;
+  color: var(--muted);
+  font: 13px ui-monospace, monospace;
+}
+.tool-entry > button[aria-expanded='true'] > svg:last-child {
+  transform: rotate(180deg);
+  color: var(--accent);
+}
+.tool-detail {
+  padding-bottom: 10px;
+  color: var(--text);
+}
+.tool-detail > p {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  margin: 6px 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.tool-detail > .tool-field bdi {
+  color: var(--text);
+  white-space: pre-wrap;
+}
+.tool-detail > .tool-failed {
+  color: var(--danger);
+  font-weight: 600;
+}
+.tool-detail .snippet {
+  margin: 8px 0;
+}
+/* Wrap instead of scrolling sideways, and keep a long log from pushing
+   the rest of the conversation out of reach. */
+.tool-detail pre {
+  max-height: min(24rem, calc(var(--height, 100dvh) * 0.5));
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.diff-line {
+  display: block;
+}
+.diff-line[data-diff='added'] {
+  color: var(--accent);
+  background: #14291f;
+}
+.diff-line[data-diff='removed'] {
+  color: var(--danger);
+  background: #2d1a1e;
+}
+.diff-line[data-diff='hunk'] {
+  color: var(--muted);
+}

@@ -14,6 +14,9 @@ use std::{
 };
 
 mod activity;
+mod detail;
+mod tool;
+pub(crate) use detail::ToolDetail;
 #[cfg(test)]
 mod tests;
 
@@ -28,6 +31,15 @@ const MAX_LINES: usize = 32_768;
 pub(crate) struct Request<'a> {
     pub account: Option<&'a str>,
     pub before: Option<&'a str>,
+    /// Read one tool row of an earlier page instead of a page.
+    pub detail: Option<&'a str>,
+}
+
+impl Request<'_> {
+    /// Only a first page may answer "nothing recorded yet".
+    pub fn continues(&self) -> bool {
+        self.before.is_some() || self.detail.is_some()
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -190,6 +202,12 @@ impl<'a> Pager<'a> {
     }
 
     fn cursor(&self, pos: Position, anchor: [u8; 32]) -> String {
+        self.handle(pos, anchor, b"")
+    }
+
+    // The purpose keeps a tool handle from working as a page cursor and
+    // the reverse, although both carry a position in the same transcript.
+    fn handle(&self, pos: Position, anchor: [u8; 32], purpose: &[u8]) -> String {
         static NONCE: OnceLock<uuid::Uuid> = OnceLock::new();
         let prefix = format!("{:016x}{:08x}", pos.end, pos.before);
         let hash = self
@@ -198,6 +216,7 @@ impl<'a> Pager<'a> {
             .chain_update(prefix.as_bytes())
             .chain_update(anchor)
             .chain_update(NONCE.get_or_init(uuid::Uuid::new_v4).as_bytes())
+            .chain_update(purpose)
             .finalize();
         let tag = format!("{hash:x}");
         format!("{prefix}{}", &tag[..40])
@@ -208,8 +227,12 @@ impl<'a> Pager<'a> {
     fn push(
         &mut self,
         pos: Position,
-        Row { content, activity }: Row,
-        record_hash: impl FnOnce() -> [u8; 32],
+        Row {
+            content,
+            mut activity,
+            open,
+        }: Row,
+        mut record_hash: impl FnMut() -> [u8; 32],
     ) -> Option<bool> {
         let bytes = serde_json::to_vec(&content).ok()?;
         let key = self
@@ -219,6 +242,9 @@ impl<'a> Pager<'a> {
             .chain_update(pos.before.to_le_bytes())
             .chain_update(&bytes)
             .finalize();
+        if let Some(Activity::Tool { detail, .. }) = &mut activity {
+            *detail = open.then(|| self.handle(pos, record_hash(), detail::PURPOSE));
+        }
         // Keep the content key independent of optional presentation metadata.
         // Charge {"key":"<64 hex>", ...}, one comma and the complete activity.
         let mut cost = bytes.len() + 74;
@@ -275,6 +301,7 @@ impl<'a> Pager<'a> {
         {
             v["timestamp"] = Value::Null;
         }
+        let mut digest = None;
         for (index, content) in activity::messages(&v, self.codex, before).rev() {
             if !self.push(
                 Position {
@@ -282,7 +309,7 @@ impl<'a> Pager<'a> {
                     before: index as u32 + 1,
                 },
                 content,
-                || Sha256::digest(line).into(),
+                || *digest.get_or_insert_with(|| Sha256::digest(line).into()),
             )? {
                 return Some(false);
             }

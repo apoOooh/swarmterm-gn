@@ -97,10 +97,10 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const revision = useRef(0)
   const watching = useRef<'chat' | 'live' | undefined>(undefined)
   const suspended = useRef(false)
-  const history = useHistory(async (before) => {
+  const history = useHistory(async (read) => {
     if (!ref.current || !w || !p || current.current !== target ||
       identity.current !== p.generation || watching.current !== 'chat') return { id: '', error: 'Session changed.' }
-    return ref.current.request(paneRequest(w.id, p, { op: 'thread.get', before }))
+    return ref.current.request(paneRequest(w.id, p, read))
   })
   function resetContent(resume = false) {
     confirmation.cancel()

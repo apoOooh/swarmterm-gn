@@ -35,6 +35,7 @@ import {
   type Response,
   type Workspace,
 } from './protocol'
+import { readToolDetail } from './tool-detail'
 import { detachedConflicts } from './detached'
 import { observeProfile } from './profile'
 import { paneAccount, switchAccount, type AccountStamp } from './pane-account'
@@ -326,6 +327,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   if (op !== 'menu.key' && [q.menu, q.view, q.key].some(v => v !== undefined)) fail()
   if (q.lastPane !== undefined && op !== 'pane.close') fail()
   if (q.before !== undefined && (op !== 'thread.get' || cursor || !validCursor(q.before))) fail()
+  if ((q.detail !== undefined) !== (op === 'tool.get') || (op === 'tool.get' && !validCursor(q.detail))) fail()
   if (cursor && op !== 'thread.get' && op !== 'pane.read') fail()
   if (q.attachments !== undefined && op !== 'prompt.send') fail()
   if (op !== 'attachment.upload' && [q.name, q.size, q.data, q.handle].some(v => v !== undefined)) fail()
@@ -414,12 +416,10 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     }
     const p = leaves[index]
     if (!p?.sessionId || !supported(p.agentId)) fail()
-    if (op === 'thread.get') {
-      return thread(p.agentId, p.sessionId, p.accountId, () => {
-        // The desktop may forget, replace or restore the snapshot during IPC.
-        if (!stillSaved()) fail()
-      })
-    }
+    // The desktop may forget, replace or restore the snapshot during IPC.
+    const guard = () => { if (!stillSaved()) fail() }
+    if (op === 'thread.get') return thread(p.agentId, p.sessionId, p.accountId, guard)
+    if (op === 'tool.get') return readToolDetail(q, { ...p, agentId: p.agentId, sessionId: p.sessionId }, guard)
     if (op !== 'session.resume' || !q.action || q.action !== item.panes[index].action ||
         app().workspaces.length >= MAX_WORKSPACES) fail()
     const conflicts = await detachedConflicts()
@@ -479,6 +479,10 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   const stillCurrent = () => currentTarget() !== undefined
   const guard = () => currentTarget() ?? fail()
   const issued = guard()
+  if (op === 'tool.get') {
+    if (!sid || !supported(agent)) fail()
+    return readToolDetail(q, { agentId: agent, sessionId: sid, accountId: leaf.accountId }, guard)
+  }
   if (op === 'thread.get') {
     if (!sid || !supported(agent)) fail()
     const result = await thread(agent, sid, leaf.accountId, guard)

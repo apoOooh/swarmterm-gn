@@ -20,6 +20,8 @@ Remote control is optional and requires a Rudelbruder account.
 - The paired browser can receive workspace and pane names, conversation history,
   session titles derived from CLI metadata or prompts, tool activity,
   subagent names and live screen text, including sensitive agent output.
+  Tool activity includes a short command, file name or error per call.
+  Opening an entry sends that call's recorded input and result.
   The tab keeps loaded history, drafts and waiting messages in memory.
   The paired browser can see usage percentages, reset times, sample ages
   and pending account switches. A confirmed switch can copy a conversation
