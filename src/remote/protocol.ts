@@ -81,8 +81,9 @@ export type Request = {
   menu?: string
   view?: string
   key?: MenuKey
-  /** The unsent text in the pane's message field, as advertised. */
+  /** Opaque identity of the CLI queue, never the keyboard shortcut. */
   queue?: string
+  /** The unsent text in the pane's message field, as advertised. */
   draft?: string
   /** Deliver without proof of the message field, as advertised. */
   anyway?: string

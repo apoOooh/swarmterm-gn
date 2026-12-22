@@ -625,3 +625,23 @@ it('an empty write calls back only after all earlier output is parsed', async ()
   expect(term.buffer.active.getLine(0)?.translateToString(true)).toBe('first second')
   term.dispose()
 })
+
+describe('CLI queues in a narrow pane', () => {
+  it('only treats Claude’s dim prompt as a queue, including wrapped instructions', () => {
+    const rows = ['❯ Follow up', '  ⎿  Queued · ctrl+x ctrl+s', '     to send now', '', '✶ Working…', '',
+      rule, '❯ Press up to edit queued', '  messages', rule, '  ⏵⏵ auto mode on']
+    const screen = { rows, cursor: 7, cols: 28, plain: (i: number) => i === 7 ? '❯' : i === 8 ? '' : rows[i] }
+    expect(readInput('claude-code', screen).queue?.shortcut).toBe('claude')
+    expect(readInput('claude-code', { ...screen, plain: i => rows[i] }).queue).toBeUndefined()
+    rows.push('Enter to confirm · Esc to cancel')
+    expect(readInput('claude-code', screen).queue).toBeUndefined()
+  })
+
+  it('accepts Codex’s exact interruption hint and never a quoted example above another turn', () => {
+    const rows = ['• Messages to be submitted', '  after next tool call', '  (press esc to interrupt',
+      '  and send immediately)', '  ↳ First', '  ↳ Second', rule, '›', rule, status]
+    expect(codex(rows).queue).toMatchObject({ shortcut: 'codex', count: 2 })
+    rows.splice(6, 0, '• Output after the example')
+    expect(codex(rows).queue).toBeUndefined()
+  })
+})

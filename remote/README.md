@@ -339,6 +339,23 @@ pane without that field the desktop recognizes specific free-text questions,
 checks the form after any required navigation and verifies the pasted text
 before submitting.
 
+The CLI can take the message but queue it until its next step. A newly
+observed queue with a cleared message field sets `queued: true` on the
+response. `cliQueue` on the pane advertises an opaque ID and, when shown,
+the visible count. This is separate from a waiting message still on the
+phone. With an active task and an explicit shortcut, **Send now** asks
+before interrupting the task to submit the CLI queue. `queue.steer`
+requires the same pane, task, queue ID, empty field and confirmation.
+Claude Code advertises Ctrl+X then Ctrl+S. Codex advertises Esc for messages
+scheduled after the next tool call. A queue with no recognised shortcut
+is read-only. This action never pastes another copy or presses Enter.
+
+For an attachment, the phone uploads the file on Send and the PC adds a
+quoted path to the text. An unreadable field after paste cannot prove that
+the CLI queued anything. Check **Show screen** before using **Press Enter
+anyway**. This fallback requires separate confirmation on the current
+screen and is unavailable for recognised dialogs, menus or an active queue.
+
 Errors have fixed texts. `Not sent`, `No text sent` and `Enter was not` at
 the start prove that the agent did not get the message, so the phone keeps an
 ordinary draft. After `Enter was not` the text is still in the field on the

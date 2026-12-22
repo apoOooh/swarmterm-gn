@@ -455,13 +455,17 @@ function cliQueue(agent: string, screen: RemoteScreen): RemoteInput['queue'] {
   const { rows } = screen
   if (agent === 'claude-code') {
     const frame = claudeFrame(screen)
-    if (!frame || frame.scrolled || frame.cut || frame.hiddenBelow || frame.start !== frame.end) return
-    const hint = squash(rows[frame.start])
+    if (!frame || frame.scrolled || frame.cut || frame.hiddenBelow) return
+    const hint = squash(rows.slice(frame.start, frame.end + 1).join(''))
     if (!/^❯pressuptoeditqueuedmessages(?:,entertosendthemnow)?$/.test(hint)) return
     const above = rows.slice(Math.max(0, frame.start - 14), frame.start - 1)
     const at = above.map(row => /^\s*⎿\s*Queued\b/.test(row)).lastIndexOf(true)
     if (at < 0) return { view: hint }
-    const label = squash(above.slice(at, at + 2).join(''))
+    let label = squash(above[at])
+    for (const row of above.slice(at + 1, at + 3)) {
+      if (!/^\s+\S/.test(row)) break
+      label += squash(row)
+    }
     const message = above.slice(0, at)
     const first = message.map(row => /^❯/.test(row)).lastIndexOf(true)
     const view = JSON.stringify([hint, message.slice(Math.max(0, first)), label])
