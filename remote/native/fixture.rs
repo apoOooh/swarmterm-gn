@@ -21,7 +21,8 @@ fn expect_literal(bytes: &mut impl Iterator<Item = io::Result<u8>>, text: &str) 
 // fixed frame. Never open a path from the terminal or echo its contents.
 fn expect_files(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &str) {
     std::fs::write(verdict, "awaiting files").unwrap();
-    expect_literal(bytes, "\x1b[200~Check @Evidence @\"Evidence/Field notes.txt\" now");
+    let mut draft = String::from(r#"Check @Evidence @"Evidence/Field notes.txt" now"#);
+    expect_literal(bytes, &format!("\x1b[200~{draft}"));
     let temp = std::env::current_dir()
         .unwrap()
         .parent()
@@ -40,10 +41,14 @@ fn expect_files(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &str)
             assert!(b.is_ascii_alphanumeric());
             name.push(char::from(b));
         }
+        draft.push_str(&format!(r#" "{root}\\swarmterm-phone-{name}\\attachment.{extension}""#));
         names.push(name);
         expect_literal(bytes, &format!("\\attachment.{extension}\""));
     }
     expect_literal(bytes, "\x1b[201~");
+    // Reconstruct from the harness directory and validated IDs, never raw input.
+    assert!(!root.chars().any(char::is_control));
+    command_screen("codex", "Native fixture ready for files", &draft);
     expect_enter(bytes);
     std::fs::File::create_new("files-received.txt")
         .unwrap()
@@ -86,7 +91,6 @@ fn command_screen(agent: &str, status: &str, text: &str) {
             "/goal clear" => "› clear",
             _ => "",
         };
-        let row = if completion.is_empty() { 3 } else { 4 };
         if !completion.is_empty() {
             print!("{completion}\r\n");
         }
@@ -96,13 +100,19 @@ fn command_screen(agent: &str, status: &str, text: &str) {
         } else {
             print!("{text}");
         }
+        // Retain the actual cursor row across wrapped attachment paths.
+        print!("\x1b7");
         print!("\r\n{rule}\r\n  GPT-6-Sol default · Context 100% left");
         if text.is_empty() {
             print!("\r\n  ← for agents · ? for shortcuts    ⚠ 1 warning · f2 to view");
         } else if completion.is_empty() {
             print!("\r\n  ⚠ 2 warnings · f2 to view");
         }
-        print!("\x1b[{row};{}H", 3 + text.len());
+        if text.is_empty() {
+            print!("\x1b[3;3H");
+        } else {
+            print!("\x1b8");
+        }
     }
     io::stdout().flush().unwrap();
 }
@@ -210,10 +220,10 @@ fn main() {
         .write_all(b"no input")
         .unwrap();
     // SAFETY: this test process has a real console. Enable VT input (including
-    // bracketed paste), VT output and processed output; disable cooked echo.
+    // bracketed paste), VT output, wrapping and processed output; disable cooked echo.
     unsafe {
         assert_ne!(SetConsoleMode(GetStdHandle(-10i32 as u32), 0x200), 0);
-        assert_ne!(SetConsoleMode(GetStdHandle(-11i32 as u32), 0x5), 0);
+        assert_ne!(SetConsoleMode(GetStdHandle(-11i32 as u32), 0x7), 0);
     }
     // Exercise the real idle detector and Claude's empty draft box.
     let (title, expected, acknowledgement) = if agent == "claude" {
@@ -230,12 +240,15 @@ fn main() {
     }
     check_commands(&mut bytes, &verdict, agent);
     expect_paste(&mut bytes, &verdict, expected);
+    command_screen(agent, "Received /goal clear", expected);
     expect_enter(&mut bytes);
     // Both agent manifests recognize this OSC title spinner. Remain busy
     // until the second framed message arrives, without a timer or interrupt.
-    println!("\x1b]0;⠋ {agent}\x07\x1b[2J\x1b[H{acknowledgement}");
-    io::stdout().flush().unwrap();
-    expect_paste(&mut bytes, &verdict, &format!("{agent} steer"));
+    print!("\x1b]0;\u{280b} {agent}\x07");
+    command_screen(agent, acknowledgement, "");
+    let steering = format!("{agent} steer");
+    expect_paste(&mut bytes, &verdict, &steering);
+    command_screen(agent, acknowledgement, &steering);
     expect_enter(&mut bytes);
     if agent == "codex" {
         codex_question(&mut bytes, &verdict);
