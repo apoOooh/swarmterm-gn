@@ -39,7 +39,7 @@ async function open(f) {
 }
 
 export function registerCli(mobile) {
-  mobile('cli model choices appear directly below effort and scroll in a short viewport', async f => {
+  mobile('cli model choices appear directly above effort and scroll in a short viewport', async f => {
     const { page } = f
     await page.setViewportSize({ width: 412, height: 780 })
     f.respond = q => q.op === 'command.list' ? { catalog } : {}
@@ -54,7 +54,7 @@ export function registerCli(mobile) {
     const layout = await choices.evaluate(el => {
       const effort = el.querySelector('.effort-row').getBoundingClientRect()
       const models = el.querySelector('[aria-label="Models"]').getBoundingClientRect()
-      return { gap: models.top - effort.bottom, overflow: models.bottom - el.getBoundingClientRect().bottom }
+      return { gap: effort.top - models.bottom, overflow: effort.bottom - el.getBoundingClientRect().bottom }
     })
     assert.ok(layout.gap >= 0 && layout.gap < 32 && layout.overflow <= 0, JSON.stringify(layout))
     await page.setViewportSize({ width: 412, height: 320 })
@@ -62,7 +62,7 @@ export function registerCli(mobile) {
       const el = document.querySelector('.model-choices')
       return el.scrollHeight > el.clientHeight
     })
-    await haiku.scrollIntoViewIfNeeded()
+    await button(choices, 'Open the CLI’s effort menu').scrollIntoViewIfNeeded()
     assert.ok(await choices.evaluate(el => el.scrollTop > 0 && el.scrollWidth <= el.clientWidth))
     await haiku.tap()
     await choices.waitFor({ state: 'detached' })
