@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.35.5] - 2026-12-22
+
 ### Remote
 
 - The account of a chat stays visible at the top. Tap it to pick an account
