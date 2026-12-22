@@ -2931,6 +2931,25 @@ test('a menu key is judged against output that was still waiting to be drawn', a
   expect(mock.write).not.toHaveBeenCalled()
 })
 
+test('scrollback Claude review stays pageable without an active choice or draft', async () => {
+  mock.agent = 'claude-code'
+  const rows = ['─────', '❯ old text', '─────', '    Waiting for your answer (ctrl+end) ↓ ']
+  mock.view = { rows, plain: i => rows[i], cursor: 1, cols: 44 }
+  expect(remoteInput(mock.agent, mock.view).input).toBe('wait')
+  expect((await currentPane()).menu).toMatchObject({ pages: true, review: true })
+  for (const key of ['enter', 'escape', 'up', 'down']) {
+    await expect(execute(await menuRequest({ key, confirmed: true }), connected)).rejects.toThrow()
+  }
+  expect(mock.write).not.toHaveBeenCalled()
+  mock.write.mockImplementationOnce(() => {
+    mock.view = undefined
+    mock.held = { kind: 'request', view: 'clipped' }
+  })
+  const result = await execute(await menuRequest({ key: 'pageDown' }), connected)
+  expect(result.menu?.review).toBeUndefined()
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[6~'])
+})
+
 test('scrollback page keys require a clipped dialog and the exact view', async () => {
   mock.agent = 'claude-code'
   mock.held = { kind: 'request', view: 'plain' }

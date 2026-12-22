@@ -313,7 +313,9 @@ limit what is available. Remote does not save terminal output to disk.
 
 When Claude shows a clipped dialog with a “more lines” count, Page up
 and Page down send the CLI its own paging keys (`pageUp` and `pageDown`).
-Both require a current menu ID, exact view and `pages` capability. A CLI
+Both require a current menu ID, exact view and `pages` capability.
+Claude replaces the choices with “Waiting for your answer” when paged up.
+Only paging keys are available there. Page down to see the choices again. A CLI
 that ignores these keys cannot reveal unrendered rows through scrollback.
 
 A pane advertises `menu` while its CLI shows a menu of its own, after the

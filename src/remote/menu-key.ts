@@ -39,6 +39,7 @@ export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }
       if (q.view !== menu.view) stopDelivery('view')
       return menu
     }
+    if (menu.review) stopDelivery('request')
     // No exact view for Esc: a screen that keeps changing must stay closable.
     if (menu.held) {
       if (q.key !== 'escape') {
