@@ -506,7 +506,8 @@ fn verify(
                 return None;
             }
         } else {
-            let turn = matches!(kind, "user" | "assistant");
+            let turn =
+                matches!(kind, "user" | "assistant") || thread::queued_human_prompt(&v).is_some();
             if turn && v["isSidechain"] == true {
                 *skip = Skip::Unrelated;
                 return None;
@@ -882,7 +883,11 @@ mod tests {
         let sidechain = json!({"type":"assistant","cwd":folder,"sessionId":ID,
             "isSidechain":true,"message":{"content":"other branch"}});
         let oversized = json!({"type":"metadata","note":"x".repeat(LINE_LIMIT as usize)});
+        let queued = json!({"type":"queued_command", "prompt":"private",
+            "commandMode":"prompt", "origin":{"kind":"human"}, "humanTurn":true});
         for bad in [
+            json!({"type":"attachment","sessionId":ID,"attachment":queued}).to_string(),
+            json!({"type":"attachment","cwd":folder,"attachment":queued}).to_string(),
             sidechain.to_string(),
             oversized.to_string(),
             json!({"type":"metadata","sessionId":"other"}).to_string(),

@@ -1,7 +1,7 @@
 import { Component, createRef, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import type { Response, ThreadRead } from '../../src/remote/protocol'
 import { history, initialHistory } from './history'
-import { Outgoing, type Receipts } from './receipts'
+import type { Receipts } from './receipts'
 import { Messages } from './messages'
 import { anonymousResult, timeline, toggleRun } from './activity'
 import type { ToggleTools } from './activity-rows'
@@ -339,7 +339,6 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
                 <Messages sections={this.props.history.rows} agent={agent} pending={sections.length > 1 && !!pending}
                   earlier={this.earlier} toggle={this.toggleTools} receipts={this.props.receipts} />
               </ToolDetails.Provider>
-              {this.props.receipts && <Outgoing receipts={this.props.receipts} />}
             </>
           )}
         </div>

@@ -5,7 +5,7 @@ import { SubagentEvent, ToolGroup, type ToggleTools } from './activity-rows'
 import { AgentIcon, agentName } from './agent'
 import { Answer } from './answer'
 import './conversation.css'
-import { ReceiptMark, type Receipts } from './receipts'
+import { Outgoing, ReceiptMark, type Receipts } from './receipts'
 
 // Keep a single list of keyed siblings: when a gap closes neither side
 // should remount, lose an expanded tool, or invalidate the scroll anchor.
@@ -18,7 +18,46 @@ export const Messages = memo(function Messages({ sections, agent, pending, earli
   toggle: ToggleTools
 }) {
   const rows: ReactNode[] = []
-  const acknowledged = new Set(receipts?.map(r => r.matched))
+  // Unconfirmed sends belong where they were composed. Keeping them at
+  // the bottom can bury an answer above its own prompt during a live watch.
+  const positions = new Map<string, number>()
+  let count = 0
+  for (const section of sections) for (const row of section.rows) {
+    count++
+    if (row.kind === 'tools') for (const item of row.items) positions.set(item.key, count)
+    else positions.set(row.kind === 'message' ? row.message.key : row.key, count)
+  }
+  const acknowledged = new Set<string>()
+  const pendingAt = new Map<number, Receipts>()
+  // A send from Live output may have no chat anchor. Bound it by the
+  // next known send, so it cannot push that send below its reply.
+  let ceiling = count
+  const placement = new Map<number, number>()
+  for (const receipt of [...receipts ?? []].reverse()) {
+    if (receipt.matched) {
+      acknowledged.add(receipt.matched)
+      const row = positions.get(receipt.matched)
+      if (row !== undefined) ceiling = row - 1
+    } else {
+      const anchor = receipt.after === '' ? 0 : positions.get(receipt.after ?? '')
+      ceiling = Math.min(ceiling, anchor ?? ceiling)
+      placement.set(receipt.key, ceiling)
+    }
+  }
+  let floor = 0
+  for (const receipt of receipts ?? []) {
+    if (receipt.matched) floor = positions.get(receipt.matched) ?? floor
+    else {
+      floor = Math.max(floor, placement.get(receipt.key)!)
+      pendingAt.set(floor, [...(pendingAt.get(floor) ?? []), receipt])
+    }
+  }
+  let position = 0
+  function outgoing() {
+    const group = pendingAt.get(position++)
+    if (group) rows.push(<Outgoing key={'pending-' + group[0].key} receipts={group} />)
+  }
+  outgoing()
   for (const [index, section] of sections.entries()) {
     const { older } = section
     if (index && older) {
@@ -36,6 +75,7 @@ export const Messages = memo(function Messages({ sections, agent, pending, earli
       } else {
         rows.push(<Row key={row.message.key} m={row.message} agent={agent} acknowledged={acknowledged.has(row.message.key)} />)
       }
+      outgoing()
     }
   }
   return rows
