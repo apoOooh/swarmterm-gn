@@ -191,8 +191,10 @@ export function registerFiles(mobile) {
     const next = page.waitForEvent('filechooser')
     await button(page, 'Choose files').tap()
     const late = await next
+    await page.setViewportSize({ width: 390, height: 844 })
     await button(page, 'Back to workspaces').click()
     await late.setFiles({ ...notes, name: 'late.txt' })
+    await page.getByText('The draft changed. Choose the files again.').waitFor()
     await page.getByText('Remote access', { exact: true }).tap()
     await button(page, 'Remove notes.txt').waitFor()
     assert.equal(await button(page, 'Remove late.txt').count(), 0)
