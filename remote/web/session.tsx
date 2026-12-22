@@ -93,7 +93,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     else if (menuUntil.current) menuUntil.current = Date.now() + 10000
   }
   const [pressing, setPressing] = useState(0)
-  const { messages, dispatch, sending, composer, update: updateDrafts } = useComposer({
+  const { messages, dispatch, sending, composer, finishSelection, update: updateDrafts } = useComposer({
     client: ref, workspace: w, pane: p, notify, expectMenu,
     confirmSlash: (command, trigger, send) => confirmation.act(command, trigger, undefined, send),
     selected: () => current.current === target && identity.current === p?.generation,
@@ -457,6 +457,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const showRail = desktop && inChat
   return (
     <section className={'remote-connection' + (showRail ? ' split-view' : '')}>
+      <input ref={composer.fileInput} type="file" hidden multiple onChange={e => finishSelection(e.currentTarget)} />
       {confirmation.dialog}
       {showRail && directory}
       <div className="chat-panel" onFocus={makeRoomForEditor}>
