@@ -291,7 +291,7 @@ function openField(rows: readonly string[], marker: RegExp): Field | undefined {
   return field(rows, start, end)
 }
 
-function codexFrame(screen: RemoteScreen, marker = /^\s*[›»!]/): Field | undefined {
+function codexFrame(screen: RemoteScreen, marker = /^(?:\s*[›»]|!)/): Field | undefined {
   const { rows, cursor } = screen
   const found = openField(rows.slice(0, cursor + 1), marker) ?? openField(rows, marker)
   if (!found) return
@@ -301,8 +301,9 @@ function codexFrame(screen: RemoteScreen, marker = /^\s*[›»!]/): Field | unde
   // only the footer is left below it. Unindented rows are the transcript.
   if (cursor > end && rows.slice(cursor + 1).some(row => row.trim()) &&
       rows.slice(end + 1, cursor + 1).every((row, i) => !row.trim() || continues(rows, start, end + 1 + i))) end = cursor
-  // A shell command has its own marker, but so may a line of output.
-  if (SHELL.test(rows[start]) && (cursor < start || cursor > end)) return codexFrame(screen, /^\s*[›»]/)
+  // A shell command has its own marker, but so may a line of output. Later
+  // lines of a message are indented.
+  if (rows[start].startsWith('!') && (cursor < start || cursor > end)) return codexFrame(screen, /^\s*[›»]/)
   return field(rows, start, end)
 }
 

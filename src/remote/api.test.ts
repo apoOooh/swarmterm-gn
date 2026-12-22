@@ -1507,7 +1507,6 @@ test('reports a menu before the paste, after it and behind Enter, and an ignored
   await expect(execute(request, connected)).rejects.toThrow('Enter was not sent. A menu opened')
   expect(mock.write).toHaveBeenCalledTimes(1)
   mock.held = undefined
-  typing.getState().clearTyping('secret')
   mock.write.mockReset()
   mock.write.mockImplementation((_id, _spawn, data: string) => {
     if (data === '\r') mock.held = { kind: 'dialog', view: 'offer' }
@@ -2923,7 +2922,6 @@ test('no Enter goes out once an approval is reported, even while the field with 
   await expect(execute(steer, connected)).rejects.toThrow('Enter was not sent. A menu opened')
   // The same between the readback and the last check.
   mock.requestedAt = undefined
-  typing.getState().clearTyping('secret')
   mock.write.mockReset()
   mock.aliveCheck.mockResolvedValueOnce(true).mockImplementationOnce(async () => {
     mock.requestedAt = Date.now()
@@ -2974,6 +2972,24 @@ test('a numbered message left in Codex stays ours and can be sent from the phone
   expect(menu).toBeUndefined()
   await execute({ ...request, text: undefined, op: 'draft.send', draft: draft!.id }, connected)
   expect(mock.write).toHaveBeenLastCalledWith('secret', 'run1', '\r')
+})
+
+test('an answer that needs too long gives up before the phone does, without another key', async () => {
+  const now = vi.spyOn(performance, 'now')
+  try {
+    mock.agent = 'claude-code'
+    askClaude(1)
+    const { action, generation } = await blockedRequest()
+    mock.write.mockImplementationOnce(() => {
+      askClaude(2)
+      const later = performance.now() + 12_000
+      now.mockImplementation(() => later)
+    })
+    await expect(execute({ ...request, generation, action, text: 'mine' }, connected)).rejects.toThrow('No text sent')
+    expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[B'])
+  } finally {
+    now.mockRestore()
+  }
 })
 
 test('numbered text in Codex that could be a list can be cleared, never sent', async () => {

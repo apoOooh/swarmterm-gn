@@ -142,7 +142,8 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
           ...request, target, title: sends ? 'Send the text on the PC?' : 'Clear the text on the PC?',
           action: sends ? 'Send it' : 'Clear it', accept: () => perform({ ...command, confirmed: true }),
           detail: sends ? 'It was typed on the PC and not sent yet. Read it in Live output first.'
-            : 'It was typed on the PC and not sent yet. You can’t get it back.',
+            : (pane.draft?.list ? 'It is a list, or numbered text that was typed on the PC and not sent yet.'
+              : 'It was typed on the PC and not sent yet.') + ' You can’t get it back.',
         })
         break
       }

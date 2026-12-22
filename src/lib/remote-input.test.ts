@@ -508,6 +508,10 @@ describe('message field', () => {
     expect(read('codex', codex, '!ls', { cursor: 2 })).toMatchObject({ empty: false, text: '! ls' })
     expect(read('codex', codex, undefined, { cursor: 2 })).toMatchObject({ empty: false, text: '! ls' })
     expect(read('codex', ['› earlier', '', '!', '', '  ? for shortcuts'], undefined, { cursor: 2 })).toEqual({ empty: false, text: '!' })
+    // Only the marker counts, not a later line of a message.
+    const lines = ['› Look at this', '  !!!', '', '  my status']
+    for (const body of [undefined, 'Look at this\r!!!'])
+      expect(read('codex', lines, body, { cursor: 1 })?.text).toContain('Look at this')
     expect(read('codex', ['! output', '', '› ', '', '  ? for shortcuts'], undefined, { cursor: 2 })?.empty).toBe(true)
   })
 

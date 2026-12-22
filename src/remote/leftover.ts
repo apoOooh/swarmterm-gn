@@ -39,13 +39,12 @@ export function clearDrafts() {
 /** Send or clear exactly the text the phone was told about. */
 export async function finishDraft(q: Request, { tid, spawn, generation, guard }: PaneTarget): Promise<Response> {
   // Ctrl+U and Ctrl+K choose nothing in a list.
-  const text = () => (q.op === 'draft.clear' && !liveField(tid) && getRemoteInput(tid)?.list) || readField(tid)
+  const text = () => readField(tid, undefined, q.op === 'draft.clear')
   function check() {
     guard()
     text()
     const draft = paneDraft(tid, generation)
     if (!draft || q.draft !== draft.id) stopDelivery('left')
-    if (draft.list && q.op === 'draft.send') stopDelivery('held')
     if (!draft.own && q.confirmed !== true) stopDelivery('left')
   }
   if (sending.has(tid)) stopDelivery('busy')

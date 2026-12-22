@@ -21,12 +21,14 @@ import { reasonCode } from './reason'
 const typing = useTerminalTypingStore.getState
 export const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 /** Bounds a wait for a redraw by time, not by rounds: a hidden window draws
- * output about a second late and may run timers that slowly too. The phone
- * gives up after 20 seconds, so no request may add up to more. */
+ * output about a second late and may run timers that slowly too. */
 export function patience(ms: number) {
   const end = performance.now() + (typeof document !== 'undefined' && document.hidden ? Math.max(ms, 2500) : ms)
   return () => performance.now() < end
 }
+
+/** The phone gives up after 20 seconds. Type nothing more after this long. */
+const REQUEST_MS = 12_000
 
 // Navigation does not mark a draft. Reserve the pane across redraws so a
 // concurrent Send or confirmation cannot use an interim selection.
@@ -111,16 +113,28 @@ export async function accepted(tid: string, holds: (live: RemoteInput) => boolea
 
 /** Is the field usable right now? Every write depends on the live screen,
  * never on the detector: an unknown menu looks idle to it. */
-export function readField(tid: string, pasted?: string): Composer {
+export function readField(tid: string, pasted?: string, list = false): Composer {
   const info = getTerminalDraftInfo(tid)
   const live = getRemoteInput(tid, pasted)
   if (getTerminalStatus(tid).kind !== 'running' || !info || !live) stopDelivery('inactive')
   if (info.composing) stopDelivery('composing')
-  return live.composer ?? (pasted === undefined ? liveField(tid) : undefined) ?? stopDelivery('held')
+  return live.composer ?? (pasted === undefined ? liveField(tid) : undefined) ??
+    (list ? live.list : undefined) ?? stopDelivery('held')
+}
+
+/** When we marked our own last paste. It is not somebody typing. */
+const pastedAt = new Map<string, number>()
+
+/** Protect the pasted text before IPC, even if the phone leaves before Enter. */
+function markPaste(tid: string) {
+  resetTerminalInputSegment(tid)
+  const stamp = typing().markDraft(tid, Date.now())
+  pastedAt.set(tid, stamp)
+  return stamp
 }
 
 export function typedJustNow(tid: string) {
-  return !!typing().dirty[tid] && Date.now() - (typing().lastKeyAt[tid] ?? 0) < TYPING_MS
+  return !!typing().dirty[tid] && typing().lastKeyAt[tid] !== pastedAt.get(tid) && Date.now() - (typing().lastKeyAt[tid] ?? 0) < TYPING_MS
 }
 
 export async function checkAlive(tid: string) {
@@ -133,6 +147,7 @@ const SENT = 'Sent to pane'
  * the field is there and empty, it shows our text, and Enter emptied it. */
 async function deliverMessage(q: Request, d: Destination): Promise<Response> {
   const { tid, spawn } = d
+  const inTime = patience(REQUEST_MS)
   const rev = typing().inputRev[tid]
   let stamp: number | undefined
   let attempted: Reason | undefined
@@ -167,9 +182,7 @@ async function deliverMessage(q: Request, d: Destination): Promise<Response> {
   await checkAlive(tid)
   ready()
   try {
-    // Protect the pasted text before IPC, even if the phone leaves before Enter.
-    resetTerminalInputSegment(tid)
-    stamp = typing().markDraft(tid, Date.now())
+    stamp = markPaste(tid)
     unconfirmed.set(tid, { spawn, body })
     attempted = 'pasted'
     await writeTerminalChecked(tid, spawn, '\x1b[200~' + body + suffix + '\x1b[201~')
@@ -187,7 +200,7 @@ async function deliverMessage(q: Request, d: Destination): Promise<Response> {
       await delay(READ_MS)
     }
     await checkAlive(tid)
-    if (!holdsPaste(check(body), body)) stopDelivery('draft')
+    if (!inTime() || !holdsPaste(check(body), body)) stopDelivery('draft')
     attempted = 'submitted'
     await writeTerminalChecked(tid, spawn, '\r')
     // Text typed on the PC right after our Enter is not ours.
@@ -230,6 +243,7 @@ async function deliverStrict(q: Request, { tid, spawn, current, consumeAnswer }:
   const interval = useAgentStateStore.getState().byId[tid] ?? stopDelivery('stale')
   const state = interval.state
   const rev = typing().inputRev[tid]
+  const inTime = patience(REQUEST_MS)
   let action = q.action
   let step: Step | undefined
   let draftStamp: number | undefined
@@ -289,6 +303,7 @@ async function deliverStrict(q: Request, { tid, spawn, current, consumeAnswer }:
     checkAction()
     if (!slash && step && !matches(step)) stopDelivery('stale')
     if (data === undefined) return // no key, reset, draft or consumption for a wait
+    if (!inTime()) stopDelivery('stale')
     if (paste) {
       if (!getTerminalDraftInfo(tid)?.bracketed) stopDelivery('pasteMode')
       // The detector is timer-driven. A newly drawn menu can still be
@@ -300,9 +315,7 @@ async function deliverStrict(q: Request, { tid, spawn, current, consumeAnswer }:
         if (!matches(step ?? { steps: 0 }, live) || live.input !== 'message') stopDelivery(live.composer ? 'draft' : 'held')
       }
       if (data.startsWith('\x1b[200~')) {
-        // Protect the pasted text before IPC, even if the phone leaves before Enter.
-        resetTerminalInputSegment(tid)
-        draftStamp = typing().markDraft(tid, Date.now())
+        draftStamp = markPaste(tid)
       }
     }
     attempted = data.startsWith('\x1b[200~') ? 'pasted' : paste && data !== '\r' ? 'moved' : 'submitted'
