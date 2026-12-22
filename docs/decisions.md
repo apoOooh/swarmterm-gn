@@ -544,3 +544,7 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   unattended runs driven over CDP. Release builds never read the variable
   and keep showing the window in front. Tray "Show" and a second launch
   still bring the window forward in every build.
+- **Account pools on the phone** (user, 2026-12-22). The Remote app offers the
+  desktop's account and pool controls: pick an account or pool from a bar that
+  stays visible at the top of a chat, steer the rotation, configure pools, and
+  start sessions in a pool. Signing in to accounts stays on the PC.

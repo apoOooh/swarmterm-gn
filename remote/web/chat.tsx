@@ -13,7 +13,6 @@ import { MediaButton } from './media'
 import { Thread, type useHistory } from './thread'
 
 type ChatProps = {
-  accounts?: React.ReactNode
   pane: Pane
   saved: boolean
   readLive: boolean
@@ -30,7 +29,7 @@ type ChatProps = {
 }
 
 export function Chat({
-  accounts, pane: p, saved, readLive, setMode, history, output, contentError, composer, busy, act,
+  pane: p, saved, readLive, setMode, history, output, contentError, composer, busy, act,
   commands, press, pressing,
 }: ChatProps) {
   // Keys only fit a menu the CLI opened itself. InputContext covers the rest.
@@ -71,7 +70,6 @@ export function Chat({
             <span>Close pane</span>
           </button>
         )}
-        {accounts}
       </nav>
       <Thread key={readLive ? 'live' : 'chat'} agent={p.agent} history={history}>
         {contentError && !history.stale ? (

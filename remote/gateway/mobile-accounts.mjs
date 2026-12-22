@@ -19,8 +19,8 @@ async function open(f, agent = 'codex') {
   await f.push(snapshot)
   await f.page.getByText('Remote access', { exact: true }).click()
   await f.page.getByText('All tests passed.').waitFor()
-  assert.ok(await f.page.locator('.pane-account').isHidden())
-  await button(f.page, 'Show session controls').click()
+  // The account is the one control that never hides behind the arrow.
+  await button(f.page, 'Show session controls').waitFor()
   await f.page.locator('.pane-account').waitFor()
   return pane
 }
@@ -57,7 +57,6 @@ export function registerAccounts(mobile) {
     assert.equal(await page.getByLabel('Message codex').inputValue(), 'My draft')
     await page.getByLabel('Message codex').focus()
     await button(page, 'Send').click({ trial: true })
-    await button(page, 'Show session controls').tap()
     await bar.click()
     await close.tap()
     assert.equal(await page.getByLabel('Message codex').inputValue(), 'My draft')
@@ -135,5 +134,142 @@ export function registerAccounts(mobile) {
     assert.equal(q.accountRevision, 'queued')
     assert.equal(q.account, 'b')
     assert.equal(f.requests.some(q => q.op === 'account.refresh'), false)
+  })
+
+  const pools = [
+    { id: 'p1', revision: 'v1', name: 'Rotation', threshold: 90, whenExhausted: 'resume',
+      members: [{ account: 'a', state: 'available' }, { account: 'b', state: 'unavailable', blocked: true }] },
+    { id: 'p2', revision: 'v2', name: 'Night', threshold: 80, whenExhausted: 'notify', members: [{ account: 'b', state: 'unknown' }] },
+  ]
+  async function openPools(f, catalog = { pools }) {
+    const pane = await open(f, 'claude-code')
+    pane.account = { revision: 'r', current: 'a', canSwitch: true, pooled: false }
+    f.snapshot.launch[0].pools = structuredClone(catalog)
+    await f.push(f.snapshot)
+    return pane
+  }
+  // Every request that changes something, without ids.
+  const changes = f => f.requests.filter(q => /^pool\.|\.create$/.test(q.op)).map(({ id, ...q }) => q)
+  const target = { workspaceId: 'w', paneId: 'p', generation: 'g1', agent: 'claude-code', accountRevision: 'r' }
+
+  mobile('account pools can be joined, steered and left from the top bar at 320px', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 320, height: 680 })
+    const pane = await openPools(f)
+    const bar = page.locator('.pane-account')
+    assert.ok((await bar.boundingBox()).y < 20)
+    await bar.tap()
+    const picker = page.getByRole('dialog')
+    await picker.getByText('Work → Personal · moves on at 90%').waitFor()
+    assert.ok(await picker.evaluate(el => el.scrollWidth <= el.clientWidth))
+    const shot = process.env.REMOTE_ACCOUNT_SCREEN
+    if (shot) await page.screenshot({ path: shot + '-pools.png' })
+    await picker.getByText('Rotation', { exact: true }).tap()
+    await button(page, 'Use pool').tap()
+    await picker.waitFor({ state: 'detached' })
+    assert.deepEqual(changes(f), [{ ...target, op: 'pool.join', pool: 'p1', poolRevision: 'v1' }])
+
+    Object.assign(pane.account, { pooled: true, pool: 'p1', rotation: {
+      status: 'Waiting for idle', next: 'b', canSwitch: true, canSkip: true } })
+    await f.push(f.snapshot)
+    await bar.getByText('Rotation › Work').waitFor()
+    await bar.getByText('Waiting for idle').waitFor()
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= 320))
+    if (shot) await page.screenshot({ path: shot + '-pooled.png' })
+    await bar.tap()
+    await button(page, 'Switch now to Personal').tap()
+    await button(page, 'Switch now').tap()
+    await bar.tap()
+    await button(page, 'Skip Personal').tap()
+    await bar.tap()
+    await button(page, 'Pause rotation').tap()
+    await bar.tap()
+    await button(page, 'Leave pool').tap()
+    await page.getByText('Leave account pool?').waitFor()
+    await button(page, 'Leave pool').tap()
+    await picker.waitFor({ state: 'detached' })
+    assert.deepEqual(changes(f).slice(1), [
+      { ...target, op: 'pool.rotate', rotate: 'switch', account: 'b' },
+      { ...target, op: 'pool.rotate', rotate: 'skip', account: 'b' },
+      { ...target, op: 'pool.rotate', rotate: 'pause' },
+      { ...target, op: 'pool.leave' },
+    ])
+  })
+
+  mobile('account pools can be edited while the pane changes and report a refusal', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 320, height: 680 })
+    const pane = await openPools(f)
+    await page.locator('.pane-account').tap()
+    await button(page, 'Edit Rotation').tap()
+    const name = page.getByLabel('Name')
+    await name.fill('Day')
+    // A poll with a new revision must not close or reset the form.
+    pane.account.revision = 'r2'
+    f.snapshot.launch[0].pools.pools[0].revision = 'v9'
+    await f.push(f.snapshot)
+    await page.getByLabel('Add account').selectOption({ label: 'Design and development '.repeat(2) })
+    await button(page, 'Move Personal up').tap()
+    await button(page, 'Remove Work').tap()
+    await page.getByLabel('Move on at percent used').fill('20')
+    await button(page, 'Save pool').tap()
+    await page.getByText('Use a whole number from 50 to 99 percent.').waitFor()
+    assert.deepEqual(changes(f), [])
+    await page.getByLabel('Move on at percent used').fill('85')
+    await page.getByLabel('When every account is used up').selectOption('notify')
+    const shot = process.env.REMOTE_ACCOUNT_SCREEN
+    if (shot) await page.screenshot({ path: shot + '-editor.png' })
+    assert.ok(await page.getByRole('dialog').evaluate(el => el.scrollWidth <= el.clientWidth))
+    f.respond = q => q.op === 'pool.save' ? { error: 'Unavailable or stale target.' } : {}
+    await button(page, 'Save pool').tap()
+    await page.getByText(/open it again/).waitFor()
+    assert.equal(await name.inputValue(), 'Day')
+    f.respond = () => ({})
+    await button(page, 'Clear limit of Personal').tap()
+    await button(page, 'Save pool').tap()
+    await button(page, 'New pool').waitFor()
+    const saved = { op: 'pool.save', pool: 'p1', poolRevision: 'v1', name: 'Day', members: ['b', 'c'], threshold: 85,
+      whenExhausted: 'notify' }
+    assert.deepEqual(changes(f), [saved, { op: 'pool.unblock', pool: 'p1', poolRevision: 'v1', account: 'b' }, saved])
+    await button(page, 'Edit Night').tap()
+    await button(page, 'Delete').tap()
+    await button(page, 'Delete pool').tap()
+    await button(page, 'New pool').waitFor()
+    assert.deepEqual(changes(f).at(-1), { op: 'pool.delete', pool: 'p2', poolRevision: 'v2' })
+  })
+
+  mobile('the first account pool asks for the terms risk, and a policy hides pools', async f => {
+    const { page } = f
+    await openPools(f, { pools: [], risk: true })
+    const bar = page.locator('.pane-account')
+    await bar.tap()
+    await button(page, 'New pool').tap()
+    await page.getByLabel('Name').fill('Night')
+    await page.getByLabel('Add account').selectOption('a')
+    await button(page, 'Save pool').tap()
+    await page.getByText('Confirm the terms risk first.').waitFor()
+    await page.getByRole('checkbox').check()
+    await button(page, 'Save pool').tap()
+    await button(page, 'New pool').waitFor()
+    assert.deepEqual(changes(f), [{ op: 'pool.save', name: 'Night', members: ['a'], threshold: 90,
+      whenExhausted: 'resume', confirmed: true }])
+    f.snapshot.launch[0].pools = { pools: [], locked: true }
+    await f.push(f.snapshot)
+    await page.getByText('Your organisation turned account pools off.').waitFor()
+    assert.equal(await button(page, 'New pool').count(), 0)
+  })
+
+  mobile('a new session can start in an account pool', async f => {
+    const { page } = f
+    await openPools(f)
+    await button(page, 'Show session controls').tap()
+    await button(page, 'New session').tap()
+    await page.getByRole('button', { name: /^Pool: Rotation/ }).tap()
+    f.respond = q => q.op === 'session.create' ? { error: 'Stop here.' } : {}
+    await button(page, 'Start session').tap()
+    await page.getByText('Stop here.').waitFor()
+    const [q] = changes(f)
+    assert.equal(q.op, 'session.create')
+    assert.deepEqual([q.pool, q.poolRevision, q.account], ['p1', 'v1', undefined])
   })
 }

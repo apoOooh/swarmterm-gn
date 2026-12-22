@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react'
-import { ChevronDown, ChevronRight, Clock3, UserRound, X } from 'lucide-react'
+import { ArrowLeft, ChevronDown, ChevronRight, Clock3, Pencil, Plus, Repeat, UserRound, X } from 'lucide-react'
 import { usageAge } from '../../src/lib/account-usage'
 import {
-  switchReasons, type LaunchAgent, type Pane, type PaneAccountState, type RemoteUsage, type RemoteWindow,
+  switchReasons, type LaunchAgent, type Pane, type PaneAccountState, type PoolRotate, type RemotePool,
+  type RemoteUsage, type RemoteWindow,
 } from '../../src/remote/protocol'
 import { agentName } from './agent'
 import { useDialog } from './dialog'
+import { PoolEditor, poolSummary, type ManagePool } from './pools'
 import './accounts.css'
+import './pools.css'
 
-type Choice = LaunchAgent['accounts'][number]
 const reset = new Intl.DateTimeFormat(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })
 
 function percent(window?: RemoteWindow) {
@@ -37,15 +39,23 @@ export function Usage({ usage }: { usage?: RemoteUsage }) {
   )
 }
 
+type PaneChange =
+  | { op: 'account.switch' | 'account.cancel'; account: string }
+  | { op: 'pool.join'; pool: string; poolRevision: string }
+  | { op: 'pool.leave' }
+  | { op: 'pool.rotate'; rotate: PoolRotate; account?: string }
+
 type Props = {
   pane: Pane
   options?: LaunchAgent
   busy: boolean
   refresh: () => void
-  choose: (choice: Choice, cancel: boolean, trigger: HTMLButtonElement) => void
+  /** `name`: the account or pool the change is about. */
+  change: (change: PaneChange, trigger: HTMLButtonElement, name: string) => void
+  manage: ManagePool
 }
 
-export function PaneAccounts({ pane, options, busy, refresh, choose }: Props) {
+export function PaneAccounts({ pane, options, busy, refresh, change, manage }: Props) {
   const [, tick] = useState(0)
   useEffect(() => {
     const timer = setInterval(() => tick(n => n + 1), 60000)
@@ -54,7 +64,6 @@ export function PaneAccounts({ pane, options, busy, refresh, choose }: Props) {
   const [trigger, show] = useState<HTMLButtonElement>()
   const view = pane.account
   const current = options?.accounts.find(row => row.id === view?.current)
-  const pending = options?.accounts.find(row => row.id === view?.pending?.target)
   const codex = options?.agent === 'codex' && !!current
   useEffect(() => {
     if (codex) refresh()
@@ -62,65 +71,121 @@ export function PaneAccounts({ pane, options, busy, refresh, choose }: Props) {
   if (!view || !current || !options) return null
   const usage = current.usage
   const age = usage && usageAge(usage.at, Date.now())
-  function select(choice: Choice, cancel = false) {
-    if (trigger) choose(choice, cancel, trigger)
-    show(undefined)
-  }
+  const pool = options.pools?.pools.find(row => row.id === view.pool)
+  const status = view.pending ? 'Queued' : view.failed ? 'Failed' : view.rotation?.status
   return (
     <>
-      <button className="pane-account" aria-haspopup="dialog" disabled={busy}
+      <button className="pane-account" aria-haspopup="dialog" title="Change account or pool" disabled={busy}
         onClick={e => { show(e.currentTarget); if (codex) refresh() }}>
-        <UserRound size={16} aria-hidden="true" />
-        <bdi>{current.name}</bdi>
-        {view.pending ? <span>Queued</span> : view.failed ? <span>Failed</span>
-          : age && <Clock3 size={15} aria-label={age} />}
-        <span>5h {percent(usage?.fiveHour)}</span>
-        <span>7d {percent(usage?.sevenDay)}</span>
+        {view.pooled ? <Repeat size={16} aria-label="Account pool" /> : <UserRound size={16} aria-hidden="true" />}
+        <bdi>{pool ? pool.name + ' › ' + current.name : current.name}</bdi>
+        {status ? <span className="pane-account-status">{status}</span> : age && <Clock3 size={15} data-age aria-label={age} />}
+        <span className="pane-account-usage">5h {percent(usage?.fiveHour)}</span>
+        <span className="pane-account-usage">7d {percent(usage?.sevenDay)}</span>
         <ChevronDown size={16} aria-hidden="true" />
       </button>
       {trigger && <AccountPicker trigger={trigger} close={() => show(undefined)} options={options}
-        view={view} pending={pending} select={select} />}
+        view={view} busy={busy} manage={manage} change={(command, name) => {
+          change(command, trigger, name)
+          show(undefined)
+        }} />}
     </>
   )
 }
 
-function AccountPicker({ trigger, close, options, view, pending, select }: {
+function AccountPicker({ trigger, close, options, view, busy, change, manage }: {
   trigger: HTMLButtonElement
   close: () => void
   options: LaunchAgent
   view: PaneAccountState
-  pending?: Choice
-  select: (choice: Choice, cancel?: boolean) => void
+  busy: boolean
+  change: (change: PaneChange, name: string) => void
+  manage: ManagePool
 }) {
   const dialog = useDialog(trigger, 'h2')
+  const [editing, edit] = useState<RemotePool | 'new'>()
+  const { accounts, pools: catalog } = options
   const hold = view.pending?.hold
+  const pending = accounts.find(row => row.id === view.pending?.target)
+  const pools = catalog?.pools ?? []
+  const pool = pools.find(row => row.id === view.pool)
+  const { rotation } = view
+  const next = accounts.find(row => row.id === rotation?.next)
+  const rotate = (kind: PoolRotate, account?: string) =>
+    change({ op: 'pool.rotate', rotate: kind, account }, pool?.name ?? 'Pool')
+  // Keep showing what is edited, with its latest account states.
+  const edited = editing === 'new' ? undefined : pools.find(row => row.id === editing?.id) ?? editing
   return (
     <dialog ref={dialog} className="remote-dialog account-picker" aria-labelledby="accounts-title"
-      onCancel={close} onClose={close} onClick={e => { if (e.target === e.currentTarget) close() }}>
+      onCancel={e => { if (editing) { e.preventDefault(); edit(undefined) } else close() }} onClose={close}
+      onClick={e => { if (e.target === e.currentTarget && !editing) close() }}>
       <div className="account-heading">
-        <h2 tabIndex={-1} id="accounts-title">{agentName(options.agent)} accounts</h2>
-        <button aria-label="Close accounts" onClick={close}><X size={20} /></button>
+        <h2 tabIndex={-1} id="accounts-title">
+          {editing ? editing === 'new' ? 'New account pool' : 'Edit account pool' : agentName(options.agent) + ' accounts'}
+        </h2>
+        {editing ? <button aria-label="Back to accounts" onClick={() => edit(undefined)}><ArrowLeft size={20} /></button>
+          : <button aria-label="Close accounts" onClick={close}><X size={20} /></button>}
       </div>
-      <div className="account-list">
-        {view.pending && <div className="account-pending">
-          Queued · {pending?.name ?? 'Check PC'}{hold && ' · ' + switchReasons[hold]}
-          {pending && view.canSwitch && <button onClick={() => select(pending, true)}>Cancel switch</button>}
-        </div>}
-        {view.failed && <p>Switch failed. Check your PC.</p>}
-        {!view.canSwitch && <p>Switching requires a live conversation.</p>}
-        {options.accounts.map(choice => {
-          const label = choice.id === view.current ? 'Current' : pending === choice ? 'Queued' : undefined
-          return (
-            <button key={choice.id} disabled={!!label || !view.canSwitch}
-              className="account-row" aria-current={choice.id === view.current}
-              onClick={() => select(choice)}>
-              <span><bdi>{choice.name}</bdi>{label ? <small>{label}</small>
-                : view.canSwitch && <ChevronRight size={17} />}</span>
-              <Usage usage={choice.usage} />
-            </button>
-          )
-        })}
-      </div>
+      {editing ? (
+        <PoolEditor pool={edited} accounts={accounts} risk={!edited && !!catalog?.risk} manage={manage}
+          close={() => edit(undefined)} />
+      ) : (
+        <div className="account-list">
+          {view.pending && <div className="account-pending">
+            Queued · {pending?.name ?? 'Check PC'}{hold && ' · ' + switchReasons[hold]}
+            {pending && view.canSwitch && <button disabled={busy}
+              onClick={() => change({ op: 'account.cancel', account: pending.id }, pending.name)}>Cancel switch</button>}
+          </div>}
+          {view.failed && <p>Switch failed. Check your PC.</p>}
+          {!view.canSwitch && <p>Switching requires a live conversation.</p>}
+          {view.pooled && catalog && (
+            <section className="pool-state" aria-label="Rotation">
+              <h3>Rotation{pool && ' · ' + pool.name}</h3>
+              {rotation?.status && <p><b>{rotation.status}</b>{rotation.detail && ' · ' + rotation.detail}</p>}
+              {rotation && !next && rotation.noNext && <p>Next: {rotation.noNext}</p>}
+              <div className="pool-buttons">
+                {next && rotation?.canSwitch && <button disabled={busy}
+                  onClick={() => rotate('switch', next.id)}>Switch now to {next.name}</button>}
+                {next && rotation?.canSkip && <button disabled={busy}
+                  onClick={() => rotate('skip', next.id)}>Skip {next.name}</button>}
+                {rotation && <button disabled={busy} onClick={() => rotate(rotation.paused ? 'resume' : 'pause')}>
+                  {rotation.paused ? 'Resume rotation' : 'Pause rotation'}</button>}
+                {rotation?.waiting && <button disabled={busy} onClick={() => rotate('cancel-wait')}>Cancel wait</button>}
+                <button disabled={busy} onClick={() => change({ op: 'pool.leave' }, pool?.name ?? 'Pool')}>Leave pool</button>
+              </div>
+            </section>
+          )}
+          {catalog && <>
+            <h3>Account pools</h3>
+            {catalog.locked ? <p>Your organisation turned account pools off.</p>
+              : !pools.length && <p>A pool moves a chat to your next account when a usage limit is near.</p>}
+            {pools.map(row => (
+              <div className="pool-row" key={row.id}>
+                <button className="account-row" aria-current={row === pool} disabled={busy || row === pool}
+                  onClick={() => change({ op: 'pool.join', pool: row.id, poolRevision: row.revision }, row.name)}>
+                  <span><bdi>{row.name}</bdi>{row === pool ? <small>Current</small> : <ChevronRight size={17} />}</span>
+                  <span className="pool-members">{poolSummary(row, accounts)} · moves on at {row.threshold}%</span>
+                </button>
+                {!row.partial && <button aria-label={'Edit ' + row.name} onClick={() => edit(row)}><Pencil size={17} /></button>}
+              </div>
+            ))}
+            {!catalog.locked && <button onClick={() => edit('new')}><Plus size={17} aria-hidden="true" />New pool</button>}
+            <h3>Fixed account</h3>
+          </>}
+          {accounts.map(choice => {
+            const label = choice.id === view.current ? 'Current' : pending === choice ? 'Queued' : undefined
+            return (
+              <button key={choice.id} disabled={busy || !!label || !view.canSwitch}
+                className="account-row" aria-current={choice.id === view.current}
+                onClick={() => change({ op: 'account.switch', account: choice.id }, choice.name)}>
+                <span><bdi>{choice.name}</bdi>{label ? <small>{label}</small>
+                  : view.canSwitch && <ChevronRight size={17} />}</span>
+                <Usage usage={choice.usage} />
+              </button>
+            )
+          })}
+        </div>
+      )}
     </dialog>
   )
 }

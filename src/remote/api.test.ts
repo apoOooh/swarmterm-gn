@@ -8,6 +8,8 @@ import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { useAgentAvailabilityStore } from '@/store/agent-availability-store'
 import { useAccountPoolStore } from '@/store/account-pool-store'
 import type { AccountPool } from '@/tauri/accounts'
+import { usePolicyStore } from '@/store/policy-store'
+import { usePoolRotationStore } from '@/store/pool-rotation-store'
 import { useSavedWorkspacesStore } from '@/store/saved-workspaces-store'
 import { useTerminalTitleStore } from '@/store/terminal-title-store'
 import { useSubagentStore } from '@/store/subagent-store'
@@ -223,7 +225,13 @@ async function currentPane() {
 async function generation() {
   return (await currentPane()).generation!
 }
+const stored = new Map<string, string>()
 beforeEach(async () => {
+  stored.clear()
+  // Per test: some restore every global afterwards.
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => stored.set(key, value),
+  })
   useAccountPoolStore.setState({ pools: [], blocks: {}, error: null, refresh: vi.fn(async () => {}) })
   useAgentAccountsStore.setState({
     accounts: [{ id: 'private-id', name: 'Work', agentId: 'codex', configDir: 'private-dir' }],
@@ -3572,4 +3580,195 @@ describe('a message is never blocked for good', () => {
     await execute(send, connected)
     expect(written()).toEqual([pasted, pasted, '\r'])
   })
+})
+
+const poolOf = (members: (string | null)[], id = 'private-pool', name = 'Rotation'): AccountPool =>
+  ({ id, name, provider: 'claude-code', members, threshold: 90, whenExhausted: 'resume' })
+async function pooled(pools: AccountPool[], poolId?: string) {
+  mock.agent = 'claude-code'
+  mock.account = 'private-id'
+  mock.session = 'conversation'
+  const w = snapshot()
+  if (w.layout.type !== 'leaf') throw Error('expected single pane')
+  w.layout.poolId = poolId
+  mock.workspaces = [w]
+  const remove = vi.fn(async () => {})
+  const save = vi.fn(async () => pools[0])
+  const setBlock = vi.fn(async () => {})
+  useAgentAccountsStore.setState({ accounts: [
+    { id: 'private-id', name: 'Work', agentId: 'claude-code', configDir: 'private-dir' },
+    { id: 'second-id', name: 'Second', agentId: 'claude-code', configDir: 'second-dir' },
+    { id: 'codex-id', name: 'Other', agentId: 'codex', configDir: 'codex-dir' },
+  ] })
+  useAccountPoolStore.setState({ pools, save, remove, setBlock })
+  async function view() {
+    const data = await execute({ id: 'list', op: 'workspace.list' }, connected)
+    const pane = data.workspaces![0].panes[0]
+    const { pools, accounts } = data.launch!.find(row => row.agent === 'claude-code')!
+    const base = { id: 'pick', workspaceId: w.id, paneId: pane.id, generation: pane.generation, action: pane.action,
+      agent: 'claude-code', accountRevision: pane.account!.revision }
+    return { pane, catalog: pools!, accounts, base, data }
+  }
+  return { view, save, remove, setBlock }
+}
+afterEach(() => {
+  usePolicyStore.setState(usePolicyStore.getInitialState())
+  usePoolRotationStore.setState({ byId: {} })
+})
+
+test('account pools reach the phone as handles, without ids, and only for Claude Code', async () => {
+  const { view } = await pooled([poolOf(['private-id', null])], 'private-pool')
+  const { pane, catalog, accounts, data } = await view()
+  expect(catalog.pools).toMatchObject([{ name: 'Rotation', threshold: 90, whenExhausted: 'resume',
+    members: [{ account: accounts[1].id }, { account: accounts[0].id }] }])
+  expect(pane.account).toMatchObject({ pooled: true, pool: catalog.pools[0].id })
+  expect(data.launch!.find(row => row.agent === 'codex')).not.toHaveProperty('pools')
+  expect(JSON.stringify(data)).not.toMatch(/private-pool|private-id|second-id/)
+  const before = catalog.pools[0]
+  useAccountPoolStore.setState({ pools: [{ ...poolOf(['private-id', null]), threshold: 80 }] })
+  const [after] = (await view()).catalog.pools
+  expect(after.id).toBe(before.id)
+  expect(after.revision).not.toBe(before.revision)
+  clearPeerCatalogs()
+  expect((await view()).catalog.pools[0].id).not.toBe(before.id)
+})
+
+test('a pane joins a pool that has its account without a restart, and leaves it again', async () => {
+  const { view } = await pooled([poolOf(['private-id', 'second-id'])])
+  const { catalog: { pools: [pool] }, base, accounts } = await view()
+  const join = { ...base, op: 'pool.join' as const, pool: pool.id, poolRevision: pool.revision }
+  for (const extra of [{ poolRevision: 'old' }, { poolRevision: undefined }, { pool: 'private-pool' }, { agent: 'codex' },
+    { accountRevision: 'old' }, { account: accounts[0].id }, { rotate: 'pause' as const }, { members: [] }, { text: 'x' }])
+    await expect(execute({ ...join, ...extra }, connected)).rejects.toThrow()
+  await expect(execute({ ...base, op: 'pool.leave' }, connected)).rejects.toThrow()
+  expect(mock.pool).not.toHaveBeenCalled()
+  await execute(join, connected)
+  expect(mock.pool).toHaveBeenCalledWith('pane', 'private-pool')
+  expect(mock.switch).not.toHaveBeenCalled()
+
+  const inside = await pooled([poolOf(['private-id', 'second-id'])], 'private-pool')
+  await execute({ ...(await inside.view()).base, op: 'pool.leave' }, connected)
+  expect(mock.pool).toHaveBeenLastCalledWith('pane', undefined)
+})
+
+test('joining a pool of other accounts switches through the guarded scheduler', async () => {
+  const { view } = await pooled([poolOf(['second-id'])])
+  mock.pool.mockReturnValue({ joined: true, switchTo: { accountId: 'second-id' } })
+  const { catalog: { pools: [pool] }, base } = await view()
+  await execute({ ...base, op: 'pool.join', pool: pool.id, poolRevision: pool.revision }, connected)
+  expect(mock.inspect).toHaveBeenCalledTimes(2)
+  expect(mock.switch).toHaveBeenCalledWith('secret', 'second-id', {
+    authorized: expect.any(Function), profiles: { from: 'private-dir', to: 'second-dir' },
+  })
+  const { authorized } = mock.switch.mock.calls[0][2]
+  expect(authorized()).toBe(true)
+  const [w] = mock.workspaces!
+  if (w.layout.type === 'leaf') Object.assign(w.layout, { sessionId: undefined, resumeSessionId: undefined })
+  mock.pool.mockClear()
+  const fresh = await view()
+  const reply = await execute({ ...fresh.base, op: 'pool.join', pool: pool.id, poolRevision: pool.revision }, connected)
+  expect(reply.error).toMatch(/first message/)
+  expect(mock.pool).not.toHaveBeenCalled()
+})
+
+test('a pool that changes during the check is not joined', async () => {
+  const { view } = await pooled([poolOf(['second-id'])])
+  const { catalog: { pools: [pool] }, base } = await view()
+  mock.aliveCheck.mockImplementationOnce(async () => {
+    useAccountPoolStore.setState({ pools: [poolOf(['second-id', null])] })
+    return true
+  })
+  await expect(execute({ ...base, op: 'pool.join', pool: pool.id, poolRevision: pool.revision }, connected)).rejects.toThrow()
+  expect(mock.pool).not.toHaveBeenCalled()
+})
+
+test('the phone steers a rotation only as the PC would offer it', async () => {
+  const { view } = await pooled([poolOf(['private-id', 'second-id'])], 'private-pool')
+  const switchNow = vi.fn()
+  const cancelWait = vi.fn()
+  usePoolRotationStore.getState().setHandlers({ switchNow, cancelWait })
+  usePoolRotationStore.getState().ensure('secret', 'private-pool', 'private-id')
+  const { pane, base, accounts } = await view()
+  const second = accounts.find(a => a.name === 'Second')!.id
+  expect(pane.account?.rotation).toMatchObject({ next: second, canSwitch: true, canSkip: true })
+  const rotate = { ...base, op: 'pool.rotate' as const }
+  for (const extra of [{}, { rotate: 'switch' as const }, { rotate: 'switch' as const, account: accounts[0].id },
+    { rotate: 'resume' as const }, { rotate: 'cancel-wait' as const }, { rotate: 'pause' as const, account: second }])
+    await expect(execute({ ...rotate, ...extra }, connected)).rejects.toThrow()
+  await execute({ ...rotate, rotate: 'switch', account: second }, connected)
+  expect(switchNow).toHaveBeenCalledWith('secret')
+  await execute({ ...rotate, rotate: 'pause' }, connected)
+  expect((await view()).pane.account?.rotation).toMatchObject({ paused: true, status: 'Paused' })
+  await execute({ ...rotate, rotate: 'resume' }, connected)
+  await execute({ ...rotate, rotate: 'skip', account: second }, connected)
+  expect(usePoolRotationStore.getState().byId.secret.skipped).toEqual(['second-id'])
+  expect((await view()).pane.account?.rotation?.noNext).toBe('Second skipped this cycle')
+  usePoolRotationStore.getState().patch('secret', { phase: 'waiting-reset' })
+  await execute({ ...rotate, rotate: 'cancel-wait' }, connected)
+  expect(cancelWait).toHaveBeenCalledWith('secret')
+})
+
+test('pools are saved, unblocked and deleted only from the version the phone showed', async () => {
+  const { view, save, remove, setBlock } = await pooled([poolOf(['private-id'])])
+  const { catalog: { pools: [pool] }, accounts } = await view()
+  const target = { id: 'edit', pool: pool.id, poolRevision: pool.revision }
+  const edit = { ...target, op: 'pool.save' as const, name: 'Rotation', threshold: 75, whenExhausted: 'notify' as const,
+    members: [accounts[2].id, accounts[0].id] }
+  const codex = (await view()).data.launch!.find(row => row.agent === 'codex')!.accounts[1].id
+  for (const extra of [{ members: ['second-id'] }, { members: [codex] }, { poolRevision: 'old' }, { poolRevision: undefined },
+    { members: undefined }, { name: undefined }, { workspaceId: 'one' }, { account: accounts[0].id }])
+    await expect(execute({ ...edit, ...extra }, connected)).rejects.toThrow()
+  const wrong: [Partial<typeof edit>, RegExp][] = [
+    [{ threshold: 20 }, /threshold/], [{ members: [] }, /at least one/],
+    [{ members: [accounts[0].id, accounts[0].id] }, /twice/], [{ name: 'C:\\secret' }, /short pool name/],
+  ]
+  for (const [extra, message] of wrong) expect((await execute({ ...edit, ...extra }, connected)).error).toMatch(message)
+  expect(save).not.toHaveBeenCalled()
+  await execute(edit, connected)
+  expect(save).toHaveBeenCalledWith({ id: 'private-pool', name: 'Rotation', provider: 'claude-code',
+    members: ['second-id', null], threshold: 75, whenExhausted: 'notify' })
+  await expect(execute({ ...target, op: 'pool.unblock', account: accounts[2].id }, connected)).rejects.toThrow()
+  await execute({ ...target, op: 'pool.unblock', account: accounts[1].id }, connected)
+  expect(setBlock).toHaveBeenCalledWith('private-id', undefined)
+  await expect(execute({ ...target, op: 'pool.delete' }, () => false)).rejects.toThrow()
+  await execute({ ...target, op: 'pool.delete' }, connected)
+  expect(remove).toHaveBeenCalledExactlyOnceWith('private-pool')
+})
+
+test('the first pool needs the terms confirmation, and a policy lock hides and refuses pools', async () => {
+  const { view, save } = await pooled([])
+  const { catalog, accounts } = await view()
+  expect(catalog).toEqual({ pools: [], risk: true })
+  const create = { id: 'new', op: 'pool.save' as const, name: 'Night', threshold: 90, whenExhausted: 'resume' as const,
+    members: [accounts[1].id] }
+  await expect(execute(create, connected)).rejects.toThrow()
+  await execute({ ...create, confirmed: true }, connected)
+  expect(save).toHaveBeenCalledOnce()
+  expect((await view()).catalog.risk).toBeUndefined()
+
+  const locked = await pooled([poolOf(['private-id'])], 'private-pool')
+  const { catalog: { pools: [pool] } } = await locked.view()
+  usePolicyStore.setState(s => ({ policy: { ...s.policy, disableAccountPool: true } }))
+  const now = await locked.view()
+  expect(now.catalog).toEqual({ pools: [], locked: true })
+  expect(now.pane.account?.pool).toBeUndefined()
+  await expect(execute({ id: 'd', op: 'pool.delete', pool: pool.id, poolRevision: pool.revision }, connected)).rejects.toThrow()
+  await execute({ ...now.base, op: 'pool.leave' }, connected)
+  expect(mock.pool).toHaveBeenLastCalledWith('pane', undefined)
+})
+
+test('a new session or workspace starts in the chosen pool', async () => {
+  const { view } = await pooled([poolOf(['second-id', null])])
+  const { catalog: { pools: [pool] }, base, accounts } = await view()
+  const q = { id: 'new', agent: 'claude-code', workspaceId: base.workspaceId, pool: pool.id, poolRevision: pool.revision }
+  const split = { ...q, op: 'session.create' as const, paneId: base.paneId, generation: base.generation }
+  for (const extra of [{ account: accounts[0].id }, { agent: 'codex' }, { poolRevision: 'old' }, { pool: undefined }])
+    await expect(execute({ ...split, ...extra }, connected)).rejects.toThrow()
+  const created = { workspaceId: base.workspaceId, paneId: 'new' }
+  mock.split.mockReturnValue(created)
+  expect(await execute(split, connected)).toEqual({ id: q.id, created })
+  expect(mock.split.mock.calls[0][4]).toEqual({ accountId: 'second-id', poolId: 'private-pool' })
+  mock.create.mockReturnValue(created)
+  await execute({ ...q, op: 'workspace.create' }, connected)
+  expect(mock.create).toHaveBeenCalledWith(expect.objectContaining({ accountIds: ['second-id'], poolIds: ['private-pool'] }))
 })

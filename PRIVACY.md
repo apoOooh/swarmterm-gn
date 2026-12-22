@@ -24,7 +24,8 @@ Remote control is optional and requires a Rudelbruder account.
   Opening an entry sends that call's recorded input and result.
   The tab keeps loaded history, drafts and waiting messages in memory.
   The paired browser can see usage percentages, reset times, sample ages
-  and pending account switches. A confirmed switch can copy a conversation
+  and pending account switches. It also sees account pools: their names, the
+  order of account names, settings and whether each account is available. A confirmed switch can copy a conversation
   between local agent profiles.
   Account display names and gallery filenames can identify people or projects.
   The phone receives these labels, media types, display times and available

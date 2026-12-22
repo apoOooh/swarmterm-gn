@@ -470,14 +470,24 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       {showRail && directory}
       <div className="chat-panel" onFocus={makeRoomForEditor}>
         {inChat && (
-          <button
-            className="session-toggle"
-            aria-expanded={controlsOpen}
-            aria-label={controlsOpen ? 'Hide session controls' : 'Show session controls'}
-            onClick={() => setControlsOpen(open => !open)}
-          >
-            {controlsOpen ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
-          </button>
+          <div className="session-bar">
+            {!w.saved && p.account && (
+              <PaneAccounts key={draftIdentity(target, p.generation)} pane={p} busy={busy} refresh={refresh}
+                options={inventory?.launch?.find(row => row.agent === p.agent)}
+                manage={command => ref.current?.request(command) ?? Promise.resolve({ id: '', error: pcOffline })}
+                change={(change, trigger, name) => confirmation.act(paneRequest(w.id, p, {
+                  ...change, agent: p.agent, accountRevision: p.account!.revision,
+                }), trigger, name)} />
+            )}
+            <button
+              className="session-toggle"
+              aria-expanded={controlsOpen}
+              aria-label={controlsOpen ? 'Hide session controls' : 'Show session controls'}
+              onClick={() => setControlsOpen(open => !open)}
+            >
+              {controlsOpen ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
+            </button>
+          </div>
         )}
         <SessionHeader
           pc={pc}
@@ -617,14 +627,6 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           <MediaScope key={draftIdentity(target, p.generation)} client={ref.current!}
             workspace={w.id} pane={p} seen={seen}>
             <Chat
-              accounts={!w.saved && p.account && (
-                <PaneAccounts key={p.account.revision} pane={p} busy={busy} refresh={refresh}
-                  options={inventory?.launch?.find(row => row.agent === p.agent)}
-                  choose={(choice, cancel, trigger) => confirmation.act(paneRequest(w.id, p, {
-                    op: cancel ? 'account.cancel' : 'account.switch', agent: p.agent,
-                    account: choice.id, accountRevision: p.account!.revision,
-                  }), trigger, choice.name)} />
-              )}
               pane={p}
               saved={w.saved}
               readLive={readLive}

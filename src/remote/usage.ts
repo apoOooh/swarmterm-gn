@@ -2,6 +2,7 @@ import { accountUsageKey, dropExpiredWindows, type UsageWindow } from '@/lib/acc
 import { useAccountUsageStore } from '@/store/account-usage-store'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { launchOptions, resolveLaunch } from './launch'
+import { poolCatalog } from './pools'
 import { profileDirectory } from './profile'
 import type { LaunchAgent, RemoteUsage } from './protocol'
 
@@ -26,7 +27,7 @@ function sample(agent: string, accountId: string | undefined, now: number): Remo
 export function usageCatalog(options: LaunchAgent[]): LaunchAgent[] {
   const now = Date.now()
   return options.map(({ agent, accounts }) => ({
-    agent, usageAvailable: true,
+    agent, usageAvailable: true, ...(agent === 'claude-code' && { pools: poolCatalog() }),
     accounts: accounts.map(row => ({
       ...row, usage: sample(agent, resolveLaunch(agent, row.id).profile?.accountId, now),
     })),

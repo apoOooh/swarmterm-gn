@@ -26,7 +26,7 @@ function matches(workspace: Workspace, command?: Command) {
     if (command?.op === 'pane.close' && (next.panes.length === 1) !== (workspace.panes.length === 1)) return false
     const p = next.panes.find((candidate) => candidate.id === paneId)
     if (command?.op === 'slash.send' && p?.slash !== command.slash) return false
-    if ((command?.op === 'account.switch' || command?.op === 'account.cancel') &&
+    if ((command?.op.startsWith('pool.') || command?.op === 'account.switch' || command?.op === 'account.cancel') &&
         (!p?.account || p.account.revision !== command.accountRevision || p.name !== pane?.name)) return false
     if (command?.anyway !== undefined)
       return !!pane && p?.agent === pane.agent && p.generation === pane.generation && p.anyway?.id === command.anyway
@@ -136,6 +136,28 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
         })
         break
       }
+      case 'pool.join':
+        if (accountName) confirmation.ask({
+          ...request, target: accountName + ' · ' + target, title: 'Use this account pool?', action: 'Use pool',
+          opensSession: true,
+          detail: 'The pane moves to the pool’s next account when a usage limit is near and continues the conversation there. ' +
+            'If its account is not in the pool, it switches when safe. Stay connected until then.' +
+            (pane.account?.pooled ? ' It leaves its current pool.' : ''),
+        })
+        break
+      case 'pool.leave':
+        confirmation.ask({
+          ...request, target: (accountName ? accountName + ' · ' : '') + target, title: 'Leave account pool?', action: 'Leave pool',
+          detail: 'The pane stays on its current account and no longer rotates.',
+        })
+        break
+      case 'pool.rotate':
+        if (command.rotate !== 'switch') return perform(command)
+        confirmation.ask({
+          ...request, target, title: 'Switch account now?', action: 'Switch now', opensSession: true,
+          detail: 'Continue this conversation on the pool’s next account. The PC waits until the agent is idle.',
+        })
+        break
       case 'session.resume':
         resume(trigger, workspace, name, request.accept, command)
         break
