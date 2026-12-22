@@ -3324,3 +3324,17 @@ test('model follows the status line first, then a changed transcript, and is nev
     vi.useRealTimers()
   }
 })
+
+test.each(['draft.send', 'draft.clear'] as const)('a scrolled draft surviving restart allows %s from Remote', async op => {
+  mock.agent = 'claude-code'
+  show(['─── ↑ 15 more ─────', '  with some words.', '  Checking the message', '──────────────────', '  ⏵⏵ auto mode on'], 2)
+  const { generation, draft } = await currentPane()
+  expect(draft).toEqual({ id: expect.any(String) })
+  const q = { ...request, generation, text: undefined, op, draft: draft!.id }
+  await expect(execute(q, connected)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+  mock.write.mockImplementationOnce(() => show(['─────────', '❯ ', '─────────', '? for shortcuts'], 1))
+  await execute({ ...q, confirmed: true }, connected)
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual([op === 'draft.send' ? '\r' : '\x15'])
+  expect((await currentPane()).draft).toBeUndefined()
+})

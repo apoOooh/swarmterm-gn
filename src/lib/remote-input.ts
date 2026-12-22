@@ -1,3 +1,4 @@
+import { MORE_ABOVE, MORE_BELOW } from '@/lib/agent-state/regions'
 import { remoteChoice, type ChoiceQuestion } from '@/lib/choice-freetext'
 import { matchesPastedRows } from '@/lib/prompt-draft'
 import { BLOCKED_FIELD_MS } from '@/lib/agent-state/hook-signal'
@@ -214,7 +215,7 @@ function codexField(screen: RemoteScreen, pasted?: string) {
     return { input: 'message' as const, context: framed ? 'box' + prompt[0] : prompt[0] }
 }
 
-type Field = { start: number; end: number; footer: string[] }
+type Field = { scrolled?: boolean; hiddenBelow?: boolean; start: number; end: number; footer: string[] }
 // Text that starts with "!" is a shell command. The CLI moves that character
 // into the marker of its field.
 const SHELL = /^\s*!/
@@ -226,12 +227,21 @@ function field(rows: readonly string[], start: number, end: number): Field {
 function claudeFrame(rows: readonly string[]): Field | undefined {
   // A status line below the field can draw rules of its own.
   for (let bottom = rows.length - 1; bottom > 1; bottom--) {
-    if (!RULE.test(rows[bottom].trim())) continue
+    const hiddenBelow = MORE_BELOW.test(rows[bottom].trim())
+    if (!hiddenBelow && !RULE.test(rows[bottom].trim())) continue
     let top = bottom - 1
     while (top >= 0 && !TOP_RULE.test(rows[top].trim())) top--
     if (top < 0) return
-    if (top < bottom - 1 && /^\s*[❯!](?:[ \u00a0]|$)/.test(rows[top + 1])) {
+    // Claude replaces the prompt marker with a count in the top rule
+    // when the first row scrolls away. Only indented continuation rows
+    // belong here. Keep the entire first visible row for paste verification.
+    const scrolled = MORE_ABOVE.test(rows[top].trim())
+    if (top < bottom - 1 && (scrolled
+      ? rows.slice(top + 1, bottom).every(row => !row.trim() || row.startsWith('  '))
+      : /^\s*[❯!](?:[ \u00a0]|$)/.test(rows[top + 1]))) {
       const found = field(rows, top + 1, bottom - 1)
+      found.scrolled = scrolled
+      found.hiddenBelow = hiddenBelow
       found.footer.shift()
       return found
     }
@@ -261,7 +271,7 @@ function hintedCommand({ rows, plain, typed }: RemoteScreen, start: number, end:
 
 function claudeField(screen: RemoteScreen, pasted?: string) {
   const found = claudeFrame(screen.rows)
-  if (!found || !composer('claude-code', screen, pasted)) return
+  if (!found || found.scrolled || found.hiddenBelow || !composer('claude-code', screen, pasted)) return
   const { start, end, footer } = found
   if (SHELL.test(screen.rows[start])) return
   // Ink paints these usage hints as regular non-dim cells. Verify the
@@ -315,14 +325,14 @@ function composer(agent: string, screen: RemoteScreen, pasted?: string): Compose
 /** `list`: see RemoteInput. Not proven to be the message field. */
 function findField(agent: string, screen: RemoteScreen, pasted?: string): Composer & { list?: true } | undefined {
   const { rows } = screen
-  const read = ({ start, end }: Field): Composer => {
+  const read = ({ start, end, scrolled, hiddenBelow }: Field): Composer => {
     const text: string[] = []
     for (let i = start; i <= end; i++) {
       // An empty shell field would run a message as a command. Keep its marker.
-      const shell = i === start && SHELL.test(rows[i]) ? '!' : ''
-      text.push(shell + (i === start ? fieldText(screen, i).trimEnd() : screen.plain(i)))
+      const shell = !scrolled && i === start && SHELL.test(rows[i]) ? '!' : ''
+      text.push(shell + (!scrolled && i === start ? fieldText(screen, i).trimEnd() : screen.plain(i)))
     }
-    return { empty: !text.join('').trim(), text: text.join('\n') }
+    return { empty: !scrolled && !hiddenBelow && !text.join('').trim(), text: text.join('\n') }
   }
   if (agent === 'claude-code') {
     const frame = claudeFrame(rows)

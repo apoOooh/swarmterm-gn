@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [1.35.2] - 2026-12-22
+
+### Fixed
+
+- Remote now recognizes long Claude drafts when the first line scrolls out
+  of view. A pending draft can be sent or cleared after reconnecting.
+- Agent terminals reserve at least 24 rows so a multiline status display
+  leaves room for the message field.
+
 ## [1.35.1] - 2026-12-22
 
 ### Changed

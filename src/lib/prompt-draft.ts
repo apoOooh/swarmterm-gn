@@ -12,11 +12,14 @@
  * any other layout answers false and the typing store stays the only guard.
  */
 import type { IBufferCell, IBufferLine } from '@xterm/xterm'
-import { isHorizontalRule, promptBoxBody } from '@/lib/agent-state/regions'
+import { isHorizontalRule, MORE_ABOVE, MORE_BELOW, promptBoxBody } from '@/lib/agent-state/regions'
 
 const PROMPT_MARKERS = new Set(['>', '❯'])
 
 export function promptBoxHasDraft(screen: string): boolean {
+  // Rows of a scrolled draft are out of view, with them the prompt marker.
+  const top = screen.split('\n').filter(isHorizontalRule).at(-2)
+  if (top !== undefined && MORE_ABOVE.test(top.trim())) return true
   const body = promptBoxBody(screen)
   if (body === '') return false
   const lines = body.split('\n').map((l) => l.replace(/^\s*│/, '').replace(/│\s*$/, '').trim())
@@ -68,6 +71,7 @@ export function promptBoxDraftText(rows: readonly DraftRow[], cols: number): str
   }
   if (rules.length < 2) return undefined
   const [bottom, top] = rules
+  if (MORE_BELOW.test(rows[bottom].text.trim())) return undefined
   const body = rows.slice(top + 1, bottom)
   if (body.some((r) => r.dim)) return undefined
   const filled = body.filter((r) => r.text.trim() !== '')

@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test'
 
 // src/lib/terminal-size.ts, which this runner cannot import.
 const MIN_AGENT_COLS = 44
-const MIN_AGENT_ROWS = 10
+const MIN_AGENT_ROWS = 24
 
 /** One Claude pane beside shells, split until it is a sliver. Returns its ids. */
 async function sliver(page: Page, direction: 'horizontal' | 'vertical'): Promise<{ leaf: string; terminal: string }> {
@@ -70,3 +70,32 @@ for (const place of ['visible', 'behind another workspace', 'in a hidden window'
     await page.waitForTimeout(300)
     expect((await size(page, terminal))![0]).toBe(MIN_AGENT_COLS)
   })
+
+for (const replay of [false, true]) test('Remote submits a scrolling Claude draft exactly once ' +
+  (replay ? 'after reattach' : 'in a new pane'), async ({ page }) => {
+  const { terminal } = await sliver(page, 'horizontal')
+  if (replay) await output(page, terminal, 'old history', { cols: 2, rows: 10 })
+  await expect.poll(async () => (await size(page, terminal))?.[0]).toBe(MIN_AGENT_COLS)
+  const writes = await page.evaluate(async id => {
+    const f = (window as any).fixture
+    const load = (path: string) => import(/* @vite-ignore */ path)
+    const registry = await load('/src/lib/terminal-registry.ts')
+    const { deliverInput } = await load('/src/remote/delivery.ts')
+    const rule = '─'.repeat(44)
+    const paint = (rows: string[]) => f.output(id, '\x1b[?2004h\x1b[2J\x1b[H' +
+      [...rows, rule, '  5h 22% left', '  7d 3% left', '  Opus 5.6 medium', '  agents 0', '  ⠀', '  ⏵⏵ auto mode on'].join('\r\n'))
+    const empty = () => paint([rule, '❯ '])
+    empty()
+    await registry.terminalDrawn(id)
+    const text = 'Checking the message field with some words. '.repeat(20).slice(0, 679)
+    f.onCheckedWrite = (_: string, data: string) => data === '\r' ? empty() : paint([
+      '─── ↑ 15 more ' + '─'.repeat(30), '  words. Checking the message field with',
+      '  some words. Checking the message field', '  with some words. Checking the messag',
+    ])
+    await deliverInput({ id: 'test', agent: 'claude-code', op: 'prompt.send', text }, {
+      tid: id, spawn: registry.getTerminalSpawnId(id), sawChat: () => true, current: () => ({}),
+    })
+    return f.counters.writes
+  }, terminal)
+  expect(writes).toEqual(['\x1b[200~' + 'Checking the message field with some words. '.repeat(20).slice(0, 679) + '\x1b[201~', '\r'])
+})

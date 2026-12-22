@@ -59,6 +59,12 @@ mockIPC(async (command, raw) => {
   if (command === 'terminal_host_keep' || command === 'terminal_host_release') return
   if (command === 'kill_terminal') { counters.killed++; terminals.delete(args.id); return }
   if (command === 'plugin:dialog|message') return
+  if (command === 'terminal_agent_alive') return terminals.has(args.id)
+  if (command === 'write_terminal_checked') {
+    counters.writes.push(args.data)
+    ;(window as any).fixture.onCheckedWrite?.(args.id, args.data)
+    return
+  }
   if (command === 'write_terminal') { counters.writes.push(args.data); return }
   if (command === 'resize_terminal') { sizes.set(args.id, [args.cols, args.rows]); return }
   if (command === 'report_agent_state') return

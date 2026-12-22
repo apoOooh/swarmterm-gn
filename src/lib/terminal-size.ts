@@ -14,12 +14,11 @@ export interface TerminalSize {
  * 44 columns is the narrowest width at which `remote-input.ts` recognises
  * every known field and answerable question. Codex's question footer takes 43
  * and must fit in one row, one column is spare. A pane of the 2x5 grid on a
- * Full HD screen is just wider, so it is not clipped. 10 rows hold the frame,
- * a message of four rows and four rows of status. terminal-size.test.ts has
- * the proof.
+ * Full HD screen is just wider, so it is not clipped. At 10 rows Claude's multiline status can push the
+ * upper rule and prompt off screen. Reserve a standard terminal height.
  */
 export const MIN_AGENT_COLS = 44
-export const MIN_AGENT_ROWS = 10
+export const MIN_AGENT_ROWS = 24
 
 /** The size for xterm and the pty. `fit` is what the pane has room for, or
  * undefined while it has no layout: then `current` is only raised. Shells

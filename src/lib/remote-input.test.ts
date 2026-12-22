@@ -430,6 +430,20 @@ describe('message field', () => {
   const claude = (text: string | string[], ...footer: string[]) =>
     [rule, ...[text].flat().map((row, i) => (i ? '  ' : '❯\u00a0') + row), rule, ...footer]
 
+  it('recovers scrolled drafts without losing the first visible word or mistaking one for an empty field', () => {
+    const top = '─── ↑ 15 more ──────────'
+    const bottom = '─── ↓ 2 more ──────────'
+    const rows = [top, '  some words', '  at the end', rule, '  ⏵⏵ auto mode on']
+    const draft = read('claude-code', rows)!
+    expect(draft).toEqual({ empty: false, text: '  some words\n  at the end' })
+    expect(holdsPaste(draft, 'A long message with some words at the end')).toBe(true)
+    expect(holdsPaste(draft, 'A different message at the end')).toBe(false)
+    expect(read('claude-code', [top, '', rule])?.empty).toBe(false)
+    expect(read('claude-code', [rule, '❯ ', bottom])?.empty).toBe(false)
+    expect(read('claude-code', [...rows, 'Enter to confirm · Esc to cancel'])).toBeUndefined()
+    expect(read('claude-code', [top, '❯ 1. Yes', '  2. No', rule])).toBeUndefined()
+  })
+
   it('finds the empty Claude field in every mode, hint and status line, also in a narrow pane', () => {
     const cycle = '(shift+tab to cycle)'
     for (const footer of [
