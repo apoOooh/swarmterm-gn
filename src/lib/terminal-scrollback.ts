@@ -1,7 +1,7 @@
 /** Read only retained normal-buffer rows, strictly above the live viewport.
  * A single marker per terminal follows output and ring-buffer trimming. If
  * another reader replaced it or it expired, never splice mismatched pages. */
-type Terminal = Pick<import('@xterm/xterm').Terminal, 'registerMarker' | 'buffer'>
+type Terminal = Pick<import('@xterm/headless').Terminal, 'registerMarker' | 'buffer'>
 const historyMarkers = new WeakMap<Terminal, ReturnType<Terminal['registerMarker']>>()
 export function readBufferHistory(term: Terminal | undefined, offset: number) {
   if (!term) return
@@ -24,6 +24,7 @@ export function readBufferHistory(term: Terminal | undefined, offset: number) {
   last?.dispose()
   historyMarkers.delete(term)
   const marker = start ? term.registerMarker(start - buffer.baseY - buffer.cursorY) : undefined
+  if (start && !marker) return
   if (marker) historyMarkers.set(term, marker)
   return { scrollback: rows.reverse().join('\n'), olderOutput: marker && marker.id + 1 }
 }
