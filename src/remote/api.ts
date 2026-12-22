@@ -17,6 +17,7 @@ import {
   getTerminalStatus,
   getTerminalAgentId,
   readScreenText,
+  readScrollback,
   getRemoteInput,
   getRemoteQuestions,
 } from '@/lib/terminal-registry'
@@ -405,7 +406,8 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
       return pane.terminalId
     })
   }
-  if (q.mediaId !== undefined || (q.offset !== undefined && op !== 'attachment.upload') || q.version !== undefined || q.length !== undefined) fail()
+  if (q.mediaId !== undefined || (q.offset !== undefined && op !== 'attachment.upload' &&
+      (op !== 'pane.read' || cursor || !Number.isSafeInteger(q.offset) || q.offset < 0)) || q.version !== undefined || q.length !== undefined) fail()
   if (op === 'workspace.create' || op === 'pane.create' || op === 'session.create') {
     return createSession(q, active)
   }
@@ -558,6 +560,11 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     if (!sid || !supported(agent)) fail()
     const result = await thread(agent, sid, leaf.accountId, guard)
     return { ...(sid === leaf.resumeSessionId ? resumed(result) : result), generation }
+  }
+  if (op === 'pane.read' && q.offset !== undefined) {
+    const page = readScrollback(tid, q.offset)
+    if (!page) fail()
+    return { id, generation, ...page }
   }
   if (op === 'pane.read') return { id, generation, output: readScreenText(tid, true).slice(-60000) }
   if (!spawn) fail()

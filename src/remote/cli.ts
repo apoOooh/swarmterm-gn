@@ -151,7 +151,7 @@ function currentMenu(tid: string, generation: string, live: ReturnType<typeof ge
   const key = base + (held ?? '')
   if (open?.key !== key) menus.set(tid, open = { key, own: !!own, id: random(), view, token: random() })
   else if (open.view !== view) Object.assign(open, { view, token: random() })
-  return { id: open.id, view: open.token, ...(held || own?.confirm ? { confirm: true as const } : {}), ...(held ? { held } : {}) }
+  return { id: open.id, view: open.token, ...(live?.pages ? { pages: true as const } : {}), ...(held || own?.confirm ? { confirm: true as const } : {}), ...(held ? { held } : {}) }
 }
 
 export function cliState(source: Source): { menu?: CliMenu; model?: CliModel } {

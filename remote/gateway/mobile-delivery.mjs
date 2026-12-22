@@ -82,6 +82,60 @@ export function registerDelivery(mobile) {
     assert.equal(await thread.getByLabel('In conversation').count(), 0)
   })
 
+  mobile('scrollback reads earlier terminal rows without sending keys and holds position until Latest', async f => {
+    const { page } = f
+    await open(f)
+    await button(page, 'Show session controls').tap()
+    await button(page, 'Live output').tap()
+    await page.getByText('12 passed').waitFor()
+    const rows = prefix => Array.from({ length: 120 }, (_, i) => prefix + ' ' + i).join('\n')
+    f.respond = q => q.offset === 0 ? { scrollback: rows('recent'), olderOutput: 88 } : { scrollback: rows('early') }
+    await button(page, 'Earlier output').tap()
+    const box = page.locator('.thread')
+    await box.getByText(/recent 119/).waitFor()
+    await box.evaluate(el => { el.scrollTop = 100 })
+    const before = await box.evaluate(el => el.scrollTop)
+    await f.push({ id: 'content', target: 'w/p', generation: 'g1', output: 'newest output' })
+    await box.evaluate(el => {
+      el.scrollTop = 0
+      for (const [type, y] of [['touchstart', 100], ['touchmove', 150]]) {
+        const event = new Event(type, { bubbles: true })
+        Object.defineProperty(event, 'touches', { value: [{ clientY: y }] })
+        el.dispatchEvent(event)
+      }
+    })
+    await box.getByText(/early 119/).waitFor()
+    assert.ok(await box.evaluate(el => el.scrollTop) > before)
+    assert.equal(await box.getByText('newest output').count(), 0)
+    await button(page, '↓ Latest').tap()
+    await box.getByText('newest output').waitFor()
+    assert.deepEqual(writes(f).map(q => [q.op, q.offset]), [['pane.read', 0], ['pane.read', 88]])
+  })
+
+  mobile('scrollback pages a clipped Claude dialog without moving the selection or confirming', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 412, height: 780 })
+    await open(f)
+    const menu = { id: 'm1', view: 'v1', confirm: true, pages: true, held: 'request' }
+    await change(f, { agent: 'claude-code', status: 'blocked', action: 'ask', input: 'wait', menu })
+    await button(page, 'Show screen').tap()
+    await page.getByText('12 passed').waitFor()
+    const end = 'Looks good — save it\n❯ Discard and exit\n↑ 115 more lines\nenter to confirm · esc to cancel'
+    await f.push({ id: 'content', target: 'w/p', generation: 'g1', output: end })
+    await page.getByText(/115 more lines/).waitFor()
+    f.respond = q => q.key === 'pageUp'
+      ? { menu: { ...menu, view: 'v2' }, output: 'Earlier explanation\n↓ 15 more lines' }
+      : { menu: { ...menu, view: 'v3' }, output: end }
+    await button(page, 'Page up').tap()
+    await page.getByText(/Earlier explanation/).waitFor()
+    await button(page, 'Page down').tap()
+    await page.getByText(/115 more lines/).waitFor()
+    await fits(page)
+    assert.deepEqual(writes(f).map(q => [q.key, q.view, q.confirmed]), [
+      ['pageUp', 'v1', undefined], ['pageDown', 'v2', undefined],
+    ])
+  })
+
   mobile('delivery refusal keeps an editable message without claiming an unconfirmed send', async f => {
     const { page } = f
     const field = await open(f)
