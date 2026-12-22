@@ -34,7 +34,7 @@ export function Chat({
   commands, press, pressing,
 }: ChatProps) {
   // Keys only fit a menu the CLI opened itself. InputContext covers the rest.
-  const menu = p.menu?.held ? undefined : p.menu
+  const menu = p.menu?.held || p.anyway ? undefined : p.menu
   const canSendAnyway = composer.files?.length ? allowsFiles(p)
     : composer.draft.trim() ? !composer.draft.trimStart().startsWith('/') : composer.waiting.length > 0
   return (

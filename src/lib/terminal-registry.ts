@@ -2237,8 +2237,8 @@ export function getRemoteScreen(id: string) {
   return {
     menu: entry.requested || !held || remoteInput(agent, screen).list ? undefined : remoteMenu(agent, screen),
     held,
-    /** An approval was reported, or a question is on screen. */
-    approval: !!entry.requested || fresh || (!!entry.choice?.length && held?.kind === 'dialog'),
+    /** When the agent reported an approval that is still open. */
+    requestedAt: entry.requested || fresh ? entry.requestedAt ?? 0 : undefined,
     model: screenModel(agent, rows),
   }
 }

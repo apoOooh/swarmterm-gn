@@ -283,7 +283,7 @@ function inventory(): Workspace[] {
             history: !!(p.sessionId || p.resumeSessionId) && supported(p.agentId),
             ...current,
             draft,
-            anyway: running && !draft ? paneForce(p.terminalId, current.generation, why === 'starting') : undefined,
+            anyway: running ? paneForce(p.terminalId, current.generation, why === 'starting') : undefined,
             phase: why,
             ...(running && cliState({
               tid: p.terminalId, generation: current.generation, agent: p.agentId!,
@@ -588,11 +588,11 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   if (op === 'command.list') return { id, generation, ...commandList(agent, fileTarget, issued.generation, leaf.accountId) }
   if (op === 'menu.key') return pressMenuKey(q, { tid, spawn, generation: issued.generation, guard })
   if (finishing && q.anyway === undefined)
-    return honest(tid, () => finishDraft(q, { tid, spawn, generation: issued.generation, guard }))
+    return honest(q, tid, () => finishDraft(q, { tid, spawn, generation: issued.generation, guard }))
   const destination: Destination = {
     tid, spawn, fileTarget, fileScope, current: guard,
     sawChat: () => q.action === undefined || !!targets.get(tid)?.chat?.includes(q.action),
     consumeAnswer: since => answered.set(tid, { since, questions: getRemoteQuestions(tid) }),
   }
-  return honest(tid, () => (q.anyway === undefined ? deliverInput : deliverForced)(q, destination))
+  return honest(q, tid, () => (q.anyway === undefined ? deliverInput : deliverForced)(q, destination))
 }

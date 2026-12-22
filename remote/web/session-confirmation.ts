@@ -90,8 +90,9 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
       confirmation.ask({
         ...request, target, content: screen, title: own ? 'Press Enter anyway?' : 'Send anyway?',
         action: own ? 'Press Enter' : 'Send anyway', accept: submit ?? request.accept,
-        detail: 'The PC cannot read the message field. Check the screen below. If a menu is open, cancel and close it first. ' +
-          (own ? 'Your text was already pasted, so this only presses Enter.' : 'This pastes your message and presses Enter.'),
+        detail: 'The PC cannot check where the text goes. Look at the screen below. If a menu is open, cancel and close it first. ' +
+          (own ? 'Your text was already pasted, so this only presses Enter.'
+            : 'This pastes your message and presses Enter. Text that is already in the field is sent with it.'),
       })
       return
     }

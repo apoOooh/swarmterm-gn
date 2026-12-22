@@ -44,7 +44,25 @@ export async function requireDrawn(tid: string) {
 
 // Navigation does not mark a draft. Reserve the pane across redraws so a
 // concurrent Send or confirmation cannot use an interim selection.
-export const sending = new Set<string>()
+const deliveries = new Map<string, { since: number }>()
+/** `lanes.ts` has withdrawn the permission to write by then. A call to the
+ * terminal that never returns must not lock the pane for good. */
+const STUCK_MS = 35_000
+
+export function isSending(tid: string) {
+  const running = deliveries.get(tid)
+  return !!running && performance.now() - running.since < STUCK_MS
+}
+
+/** Reserve the pane, or refuse. Returns what releases it again. */
+export function claim(tid: string) {
+  if (isSending(tid)) stopDelivery('busy')
+  const mine = { since: performance.now() }
+  deliveries.set(tid, mine)
+  return () => {
+    if (deliveries.get(tid) === mine) deliveries.delete(tid)
+  }
+}
 
 /** Our last paste per pane until its Enter is confirmed. Local only: it lets
  * the phone finish or remove exactly this text after an interruption. */
@@ -255,8 +273,7 @@ async function deliverMessage(q: Request, d: Destination): Promise<Response> {
 /** Everything the phone can enter. Refusals always carry a fixed reason. */
 export async function deliverInput(q: Request, destination: Destination): Promise<Response> {
   const { tid } = destination
-  if (sending.has(tid)) stopDelivery('busy')
-  sending.add(tid)
+  const release = claim(tid)
   try {
     const live = q.op === 'prompt.send' ? getRemoteInput(tid) : undefined
     const blocked = useAgentStateStore.getState().byId[tid]?.state === 'blocked'
@@ -267,7 +284,7 @@ export async function deliverInput(q: Request, destination: Destination): Promis
     if (error instanceof DeliveryError || reasonCode(error)) throw error
     stopDelivery('gone')
   } finally {
-    sending.delete(tid)
+    release()
   }
 }
 

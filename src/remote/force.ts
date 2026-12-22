@@ -7,51 +7,69 @@ import { writeTerminalChecked } from '@/tauri/terminal'
 import { random } from './channel'
 import { sleep } from './clock'
 import {
-  checkAlive, liveField, markPaste, messageBody, requireDrawn, sending, SENT, unconfirmed, within, WRITE_MS, type Destination,
+  checkAlive, claim, isSending, liveField, markPaste, messageBody, ownField, requireDrawn, SENT, unconfirmed, within,
+  WRITE_MS, type Destination,
 } from './delivery'
 import { DeliveryError, stopDelivery, type Reason } from './delivery-error'
 import { reasonCode } from './reason'
 import type { PaneAnyway, Request, Response } from './protocol'
 
-// A CLI can draw its message field in a way this version cannot read. That
-// must not lock the pane: the user looks at the screen on the phone and
-// decides. Nothing here proves the field. Everything else stays pinned.
+// No state may block the phone out of a pane. When the PC cannot prove the
+// message field, or refused a message, the user looks at the screen on the
+// phone and decides. Nothing here proves the field. The pane, its session and
+// process stay pinned, and a recognised menu or approval is never typed into:
+// Esc closes it first.
 
 const typing = useTerminalTypingStore.getState
 /** A redraw can hide the field for a frame. */
 const UNREAD_MS = 1500
 const offers = new Map<string, PaneAnyway & { key: string; since: number }>()
+/** Panes whose last message was refused, by process. */
+const refusals = new Map<string, string>()
+/** Esc from the phone since a message field was last seen. */
+const escapes = new Map<string, { spawn?: string; at: number; count: number; view?: string }>()
 
-/** Something is known to wait for a decision, so an Enter could make it. */
-function asking(tid: string) {
-  const screen = getRemoteScreen(tid)
-  return !screen || screen.approval || screen.held?.kind === 'request' || !!getRemoteInput(tid)?.question
+export function noteEscape(tid: string) {
+  const spawn = getTerminalSpawnId(tid)
+  const last = escapes.get(tid)
+  escapes.set(tid, {
+    spawn, at: Date.now(), count: last?.spawn === spawn ? last!.count + 1 : 1, view: getRemoteScreen(tid)?.held?.view,
+  })
 }
 
-/** The agent runs, but nothing on its screen is a known message field. */
-function unreadable(tid: string) {
-  if (getTerminalStatus(tid).kind !== 'running' || asking(tid) || liveField(tid)) return false
-  const input = getRemoteInput(tid)
-  const held = getRemoteScreen(tid)?.held
-  // Codex's transcript view is known, takes no message and closes with Esc.
-  return input?.input === 'wait' && !input.list && !!held && !held.quit
+/** Is a menu, question or approval open? An Enter could decide it. One that
+ * stays as it is after Esc was not recognised correctly. A second Esc also
+ * settles this, for a screen that keeps changing. */
+function decisionOpen(tid: string) {
+  const screen = getRemoteScreen(tid)
+  if (!screen) return true
+  const { held, requestedAt } = screen
+  if (requestedAt === undefined && (!held || (held.kind === 'other' && !held.quit))) return false
+  const esc = escapes.get(tid)
+  if (!esc || esc.spawn !== getTerminalSpawnId(tid) || Date.now() - esc.at < UNREAD_MS) return true
+  if (requestedAt !== undefined && requestedAt > esc.at) return true
+  return esc.count < 2 && !(held && held.view === esc.view)
 }
 
 export function paneForce(tid: string, generation: string, starting: boolean): PaneAnyway | undefined {
-  const paste = unconfirmed.get(tid)
+  // The interim screens of a delivery decide nothing.
+  if (isSending(tid)) return
   const spawn = getTerminalSpawnId(tid)
-  const own = paste?.spawn === spawn && !paste?.entered
-  const key = JSON.stringify([generation, spawn, own, typing().inputRev[tid]])
-  let offer = offers.get(tid)
-  // Another delivery is running. Its interim screens decide nothing.
-  if (sending.has(tid)) return
-  if (starting || !unreadable(tid)) {
+  const field = liveField(tid)
+  if (field) escapes.delete(tid)
+  const refused = !!spawn && refusals.get(tid) === spawn
+  if ((field || starting) && !refused || getTerminalStatus(tid).kind !== 'running' || decisionOpen(tid)) {
     offers.delete(tid)
     return
   }
-  if (offer?.key !== key) offers.set(tid, offer = { key, id: random(), since: Date.now(), ...(own ? { own } : {}) })
-  if (Date.now() - offer.since < UNREAD_MS) return
-  return { id: offer.id, ...(offer.own ? { own: true as const } : {}) }
+  const paste = unconfirmed.get(tid)
+  const own = paste?.spawn === spawn && !paste?.entered && (!field || !!ownField(tid))
+  const key = JSON.stringify([generation, spawn, own])
+  let offer = offers.get(tid)
+  if (offer?.key !== key) offers.set(tid, offer = { key, id: random(), since: Date.now() })
+  if (!refused && Date.now() - offer.since < UNREAD_MS) return
+  if (own) offer.own = true
+  return { id: offer.id, ...(own ? { own } : {}), ...(field ? { refused: true as const } : {}) }
 }
 
 export function clearForce() {
@@ -62,67 +80,65 @@ export function clearForce() {
  * screen. Text of ours that may be there already only gets the Enter. */
 export async function deliverForced(q: Request, d: Destination): Promise<Response> {
   const { tid, spawn } = d
-  if (sending.has(tid)) stopDelivery('busy')
+  if (isSending(tid)) stopDelivery('busy')
   const offer = offers.get(tid)
   if (!offer || q.anyway !== offer.id || q.confirmed !== true || !!offer.own !== (q.op === 'draft.send')) stopDelivery('stale')
-  sending.add(tid)
+  const release = claim(tid)
   const inTime = within(WRITE_MS)
   const rev = typing().inputRev[tid]
   let stamp: number | undefined
   let attempted: Reason | undefined
   const dialog = () => getRemoteScreen(tid)?.held?.kind === 'dialog'
   const wasDialog = dialog()
+  const shows = (body: string) => {
+    const field = getRemoteInput(tid, body)?.composer
+    return !!field && holdsPaste(field, body)
+  }
   function check() {
     try {
       d.current()
     } catch {
       stopDelivery('gone')
     }
-    if (asking(tid)) stopDelivery('held')
-    const info = getTerminalDraftInfo(tid)
-    if (getTerminalStatus(tid).kind !== 'running' || !info) stopDelivery('inactive')
-    if (info.composing) stopDelivery('composing')
+    if (decisionOpen(tid)) stopDelivery('held')
+    if (getTerminalStatus(tid).kind !== 'running') stopDelivery('inactive')
     if (typing().inputRev[tid] !== rev || (stamp !== undefined && typing().lastKeyAt[tid] !== stamp)) stopDelivery('input')
-    if (!info.bracketed) stopDelivery('pasteMode')
-  }
-  /** The offer still stands: with a readable field the normal way is safer. */
-  function ready() {
-    check()
-    if (offers.get(tid) !== offer || !unreadable(tid)) stopDelivery('stale')
+    if (!inTime()) stopDelivery('late')
   }
   async function settle() {
+    // Text for an agent must never reach the shell behind it.
     await checkAlive(tid)
-    await requireDrawn(tid)
+    // A window that does not draw is no reason to refuse here.
+    await requireDrawn(tid).catch(() => {})
+    check()
   }
   try {
-    ready()
+    check()
     const pending = unconfirmed.get(tid)
     let body = pending?.body ?? ''
-    let paste = !offer.own
-    if (paste) {
-      const next = await messageBody(q, d, ready)
-      // Its Enter was pressed and nothing showed that it worked.
-      paste = !(pending?.spawn === spawn && pending.body === next.body)
+    if (offer.own) {
+      await settle()
+      if (getRemoteInput(tid)?.composer?.empty) stopDelivery('stale')
+    } else {
+      const next = await messageBody(q, d, check)
       body = next.body
-      if (paste) {
-        await settle()
-        ready()
-        if (!inTime()) stopDelivery('late')
+      await settle()
+      // After an Enter without proof the same text may still be there.
+      if (pending?.spawn !== spawn || pending.body !== body || getRemoteInput(tid)?.composer?.empty) {
+        // Without safe paste a line break would send the text in pieces.
+        const [start, text, end] = getTerminalDraftInfo(tid)?.bracketed
+          ? ['\x1b[200~', body, '\x1b[201~'] : ['', body.replace(/\r+/g, ' '), '']
         stamp = markPaste(tid)
         unconfirmed.set(tid, { spawn, body })
         attempted = 'pasted'
-        await writeTerminalChecked(tid, spawn, '\x1b[200~' + body + next.suffix + '\x1b[201~')
+        await writeTerminalChecked(tid, spawn, start + text + next.suffix + end)
         const drawing = within(1500)
         do await sleep(80); while (drawing() && !shows(body))
+        await settle()
+        // The user has not seen this one.
+        if (dialog() && !wasDialog && !shows(body)) stopDelivery('held')
       }
     }
-    await settle()
-    if (paste) {
-      check()
-      // The user has not seen this one.
-      if (dialog() && !wasDialog && !shows(body)) stopDelivery('held')
-    } else ready()
-    if (!inTime()) stopDelivery('late')
     attempted = 'submitted'
     unconfirmed.set(tid, { spawn, body, entered: true })
     await writeTerminalChecked(tid, spawn, '\r')
@@ -136,34 +152,43 @@ export async function deliverForced(q: Request, d: Destination): Promise<Respons
     } while (waiting())
     stopDelivery(shows(body) ? 'unsubmitted' : 'unseen')
   } catch (error) {
-    const reason = error instanceof DeliveryError ? error.reason : 'gone'
     if (!attempted) {
       if (error instanceof DeliveryError || reasonCode(error)) throw error
       stopDelivery('gone')
     }
+    const reason = error instanceof DeliveryError ? error.reason : 'gone'
     if (reason === 'unsubmitted' || reason === 'unseen') throw error
     stopDelivery(attempted === 'pasted' && reason === 'held' ? 'covered' : attempted, reason)
   } finally {
     offers.delete(tid)
-    sending.delete(tid)
-  }
-
-  function shows(body: string) {
-    const field = getRemoteInput(tid, body)?.composer
-    return !!field && holdsPaste(field, body)
+    release()
   }
 }
 
 const unread: Partial<Record<Reason, Reason>> = { held: 'unread', covered: 'unproven', hidden: 'unseen' }
+/** Refusals that trying again may not get past, although nothing was sent. */
+const REFUSED: readonly Reason[] = [
+  'inactive', 'draft', 'unread', 'composing', 'input', 'stale', 'late', 'pasteMode', 'unproven', 'left', 'uncleared', 'unsubmitted',
+]
 
-/** Say that a menu is open only if one was recognised. */
-export async function honest<T>(tid: string, run: () => Promise<T>): Promise<T> {
+/** Run a delivery. Says that a menu is open only if one was recognised, and
+ * remembers a refusal so that the phone can offer to send anyway. */
+export async function honest(q: Request, tid: string, run: () => Promise<Response>): Promise<Response> {
+  const message = q.op === 'prompt.send' || q.op === 'draft.send' || q.op === 'draft.clear'
   try {
-    return await run()
+    const reply = await run()
+    if (message && !reply.waitingForInput) refusals.delete(tid)
+    return reply
   } catch (error) {
-    const reason = error instanceof DeliveryError ? unread[error.reason] : undefined
-    if (!reason || asking(tid) || getRemoteScreen(tid)?.held?.kind === 'dialog') throw error
-    const { check, reason: was } = error as DeliveryError
-    stopDelivery(reason, check ?? was)
+    if (!(error instanceof DeliveryError)) throw error
+    const screen = getRemoteScreen(tid)
+    const menu = screen?.requestedAt !== undefined || (!!screen?.held && screen.held.kind !== 'other')
+    const reason = (!menu && unread[error.reason]) || error.reason
+    const spawn = getTerminalSpawnId(tid)
+    // "Send it" for text the PC can read comes first.
+    const readable = q.op === 'prompt.send' && reason === 'unsubmitted'
+    if (message && spawn && !readable && REFUSED.includes(reason)) refusals.set(tid, spawn)
+    if (reason === error.reason) throw error
+    stopDelivery(reason, error.check ?? error.reason)
   }
 }

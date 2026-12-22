@@ -29,9 +29,10 @@ function mode({ status, phase, input, question, menu, anyway }: Pane) {
   if (menu?.held === 'other') return 'The PC cannot read the message field.'
   if (menu?.held && !question && input !== 'answer') return 'A menu or question is open in this pane.'
   if (status === 'blocked') return input ? modes[input] : 'Check input on the PC'
+  if (anyway?.refused) return 'Your last message was not sent.'
   if (anyway) return 'The PC cannot read the message field.'
   if (phase === 'starting') return 'The agent is starting. You can write, but not send yet.'
-  if (phase === 'exited') return 'The agent has exited. Messages cannot be sent.'
+  if (phase === 'exited') return 'The agent has exited. Start a new session to go on.'
   return 'No agent status yet. Check Live output.'
 }
 

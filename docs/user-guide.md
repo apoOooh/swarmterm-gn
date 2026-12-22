@@ -1024,16 +1024,25 @@ The PC sends a message only when it sees the agent's empty message field. It
 then checks that your text arrived and that **Enter** took it. If something
 is in the way, the message stays in your field and the phone says why:
 
-- **A menu or question is open in this pane**, or another screen covers the
-  message field, maybe since before you connected. Tap **Show screen** to
+- **A menu or question is open in this pane**, maybe since before you
+  connected. Tap **Show screen** to
   read it and **Close with Esc** to get the message field back. The phone
   asks first, because Esc can also decline a request or interrupt the agent.
 - **Unsent text in the message field on the PC.** Tap **Send it** or
   **Clear it**. The phone asks first if the text did not come from it. Some
   numbered text looks like a list and can only be cleared.
 - **Somebody is typing on the PC.** Wait a moment and send again.
-- **The agent is starting** or **has exited.** You can go on writing, but
-  not send.
+- **The agent is starting.** You can go on writing and send in a moment.
+- **The agent has exited.** Start a new session.
+- **The PC cannot read the message field**, or your message was refused. Tap
+  **Send anyway**. Check the live screen in the dialog and confirm. The PC
+  pastes your message and presses Enter without checking the field. Text that
+  is already there is sent with it. If your own text may be there already, the
+  button is **Press Enter anyway** and nothing is pasted again.
+
+**Send anyway** does not appear while a menu, question or approval is open.
+Use **Close with Esc** or **Decline** first. If the same screen is still
+there, **Send anyway** appears a moment later.
 
 When a pane **Needs input**, check the hint beside the message field.
 

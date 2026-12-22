@@ -1,4 +1,4 @@
-import { test, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest'
 import { useMediaStore } from '@/store/media-store'
 import { readRemoteImage, readRemoteMediaChunk } from '@/tauri/files'
 import { MEDIA_CHUNK_BYTES, MEDIA_SMALL_CHUNK_BYTES } from './protocol'
@@ -27,6 +27,8 @@ const mock = vi.hoisted(() => ({
   questions: 0,
   /** When a hook reported an approval. */
   requestedAt: undefined as number | undefined,
+  /** It is still open. */
+  requested: false,
   /** The CLI ignores Enter. */
   stuck: false,
   model: undefined as { name: string; effort?: string } | undefined,
@@ -89,6 +91,9 @@ function liveInput(pasted?: string): RemoteInput {
     if (paste !== undefined) return text + paste.replace(/\x1b\[201~$/, '')
     return data === '\x15' || (data === '\r' && !mock.stuck) ? '' : text
   }, mock.draft ? 'typed on the PC' : ''))
+}
+function requestedAt() {
+  return mock.requested || Date.now() - (mock.requestedAt ?? -Infinity) < BLOCKED_FIELD_MS ? mock.requestedAt : undefined
 }
 function profilePane(accountId: string) {
   return { type: 'leaf', agentId: 'codex', accountId, id: accountId, terminalId: accountId }
@@ -184,8 +189,9 @@ vi.mock('@/lib/terminal-registry', () => ({
   readScreenText: mock.screen,
   getRemoteScreen: () => mock.view && !mock.menu && !mock.held ? {
     menu: heldScreen(mock.agent, mock.view) && remoteMenu(mock.agent, mock.view),
-    model: mock.model, held: heldScreen(mock.agent, mock.view),
+    model: mock.model, held: heldScreen(mock.agent, mock.view, mock.requested), requestedAt: requestedAt(),
   } : ({
+    requestedAt: requestedAt(),
     menu: mock.menu, model: mock.model, held: mock.held ?? (mock.menu && { kind: 'dialog', view: mock.menu.view }),
   }),
   getTerminalDraftInfo: () => ({ bracketed: mock.bracketed, composing: mock.composing }),
@@ -231,6 +237,7 @@ beforeEach(async () => {
   mock.held = undefined
   mock.questions = 0
   mock.requestedAt = undefined
+  mock.requested = false
   mock.stuck = false
   mock.model = undefined
   mock.drawn.mockReset().mockResolvedValue(undefined)
@@ -1503,7 +1510,7 @@ test('an unknown status accepts a message only into the visible empty field', as
   mock.state = 'unknown'
   expect(await currentPane()).toMatchObject({ phase: 'starting' })
   expect((await currentPane()).input).toBeUndefined()
-  await expect(execute(request, connected)).rejects.toThrow('A menu or another screen covers')
+  await expect(execute(request, connected)).rejects.toThrow('The PC cannot read the message field')
   expect(mock.write).not.toHaveBeenCalled()
   show(['› Explain this codebase', '', '  my status'])
   expect((await currentPane()).input).toBe('message')
@@ -2929,7 +2936,7 @@ test.each(['idle', 'working'])('a dialog older than the connection locks nothing
   const pane = await currentPane()
   expect(pane.menu).toEqual({ id: expect.any(String), view: expect.any(String), held: 'dialog', confirm: true })
   const send = { ...request, generation: pane.generation, action: pane.action }
-  await expect(execute(send, connected)).rejects.toThrow('Not sent. A menu or another screen covers')
+  await expect(execute(send, connected)).rejects.toThrow('Not sent. A menu or dialog is open')
   for (const input of [{ key: 'enter' }, { key: 'down' }, { key: 'tab' }, { text: '1' }])
     await expect(execute(await menuRequest({ ...input, confirmed: true }), connected)).rejects.toThrow('only close it with Esc')
   await expect(execute(await menuRequest({ key: 'escape' }), connected)).rejects.toThrow('needs a confirmation')
@@ -3337,4 +3344,148 @@ test.each(['draft.send', 'draft.clear'] as const)('a scrolled draft surviving re
   await execute({ ...q, confirmed: true }, connected)
   expect(mock.write.mock.calls.map(call => call[2])).toEqual([op === 'draft.send' ? '\r' : '\x15'])
   expect((await currentPane()).draft).toBeUndefined()
+})
+
+describe('a message is never blocked for good', () => {
+  const screen = (text = 'drawn by a newer CLI') => show(['some output', '┃ ' + text + ' ┃', 'my status'])
+  const field = (text = '') => show(['─────────', '❯ ' + text, '─────────', '? for shortcuts'], 1)
+  const written = () => mock.write.mock.calls.map(call => call[2])
+  const text = 'Go on please'
+  const pasted = '\x1b[200~' + text + '\x1b[201~'
+  async function offered(ms = 1500) {
+    for (let i = 0; i < 2; i++) {
+      await currentPane()
+      vi.advanceTimersByTime(ms)
+    }
+    return (await currentPane()).anyway
+  }
+  async function anyway(change: Record<string, unknown> = {}) {
+    const pane = await currentPane()
+    const own = pane.anyway?.own
+    return execute({
+      ...request, generation: pane.generation, op: own ? 'draft.send' : 'prompt.send', text: own ? undefined : text,
+      anyway: pane.anyway?.id, confirmed: true, ...change,
+    }, connected)
+  }
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance'] })
+    vi.mocked(sleep).mockImplementation(async ms => { vi.advanceTimersByTime(ms) })
+    mock.agent = 'claude-code'
+    mock.generation = 'anyway ' + expect.getState().currentTestName
+    clearPeerCatalogs()
+    screen()
+  })
+  afterEach(async () => {
+    vi.useRealTimers()
+    const { sleep: real } = await vi.importActual<typeof import('./clock')>('./clock')
+    vi.mocked(sleep).mockImplementation(real)
+  })
+
+  test('sends into a screen it cannot read after a confirmation, and names no menu', async () => {
+    await expect(anyway()).rejects.toThrow('stale target')
+    expect(await offered(700)).toBeUndefined()
+    expect(await offered()).toEqual({ id: expect.any(String) })
+    await expect(anyway({ anyway: undefined, confirmed: undefined })).rejects.toThrow('Not sent. The PC cannot read the message field')
+    await expect(anyway({ confirmed: undefined })).rejects.toThrow('selection changed')
+    await expect(anyway({ anyway: 'other' })).rejects.toThrow('selection changed')
+    expect(mock.write).not.toHaveBeenCalled()
+    mock.write.mockImplementationOnce(() => screen('other look')).mockImplementationOnce(() => field())
+    expect(await anyway()).toMatchObject({ note: 'Sent to pane' })
+    expect(written()).toEqual([pasted, '\r'])
+    expect((await currentPane()).anyway).toBeUndefined()
+  })
+
+  test('only presses Enter when its own text may be there already, and never pastes it twice', async () => {
+    mock.stuck = true
+    field()
+    mock.write.mockImplementationOnce(() => screen(text))
+    await expect(execute({ ...request, generation: await generation(), text }, connected))
+      .rejects.toThrow('Enter was not sent. The PC cannot read the message field')
+    expect(await offered()).toEqual({ id: expect.any(String), own: true })
+    await expect(anyway({ op: 'prompt.send', text })).rejects.toThrow('selection changed')
+    await expect(anyway()).rejects.toThrow('Delivery uncertain. The PC cannot read')
+    // Still unreadable. The same text only gets another Enter.
+    expect(await offered()).toEqual({ id: expect.any(String) })
+    await expect(anyway()).rejects.toThrow('Delivery uncertain')
+    expect(written()).toEqual([pasted, '\r', '\r'])
+    await offered()
+    await expect(anyway({ text: 'Another one' })).rejects.toThrow('Delivery uncertain')
+    expect(written().slice(3)).toEqual(['\x1b[200~Another one\x1b[201~', '\r'])
+  })
+
+  test('never types into an approval, a menu or one that opens after the paste', async () => {
+    await offered()
+    const { anyway: old, generation } = await currentPane()
+    const send = { ...request, generation, text, anyway: old!.id, confirmed: true }
+    mock.requested = true
+    mock.requestedAt = Date.now()
+    await expect(execute(send, connected)).rejects.toThrow('selection changed')
+    expect((await currentPane()).anyway).toBeUndefined()
+    mock.requested = false
+    mock.requestedAt = undefined
+    show(SETUP)
+    expect(await offered(9000)).toBeUndefined()
+    expect(mock.write).not.toHaveBeenCalled()
+    screen()
+    await offered()
+    mock.write.mockImplementationOnce(() => show(SETUP))
+    await expect(anyway()).rejects.toThrow('Enter was not sent. A menu opened')
+    expect(written()).toEqual([pasted])
+  })
+
+  test('a menu that Esc does not change was none, a new approval still is one', async () => {
+    show(SETUP)
+    expect(await offered(9000)).toBeUndefined()
+    await execute(await menuRequest({ key: 'escape', confirmed: true }), connected)
+    expect(await offered()).toEqual({ id: expect.any(String) })
+    mock.requested = true
+    mock.requestedAt = Date.now()
+    expect(await offered(9000)).toBeUndefined()
+    // Esc declines it, even if the report of it stays.
+    await execute(await menuRequest({ key: 'escape', confirmed: true }), connected)
+    expect(await offered()).toEqual({ id: expect.any(String) })
+  })
+
+  test.each([
+    ['text on the PC', () => field('typed on the PC'), 'unsent text'],
+    ['somebody typing', () => typing.getState().noteInput('secret', 'x'), 'typing on the PC'],
+    ['a composition', () => { mock.composing = true }, 'composing'],
+    ['a window that does not draw', () => { mock.drawn.mockRejectedValue(new Error()) }, 'could not verify'],
+    ['no safe paste', () => { mock.bracketed = false }, 'safe paste'],
+  ])('gets past %s', async (_, block, error) => {
+    field()
+    block()
+    const send = { ...request, generation: await generation(), text: 'One\ntwo' }
+    expect((await currentPane()).anyway).toBeUndefined()
+    await expect(execute(send, connected)).rejects.toThrow(error)
+    expect((await currentPane()).anyway).toEqual({ id: expect.any(String), refused: true })
+    mock.write.mockImplementationOnce(() => {}).mockImplementationOnce(() => field())
+    await anyway({ text: send.text })
+    expect(written()).toEqual([mock.bracketed ? '\x1b[200~One\rtwo\x1b[201~' : 'One two', '\r'])
+    mock.composing = false
+    mock.bracketed = true
+    expect((await currentPane()).anyway).toBeUndefined()
+  })
+
+  test('never types into the shell behind an agent that is gone', async () => {
+    await offered()
+    mock.aliveCheck.mockResolvedValue(false)
+    await expect(anyway()).rejects.toThrow('start a new session')
+    expect(mock.write).not.toHaveBeenCalled()
+  })
+
+  test('a delivery that never returns frees the pane', async () => {
+    field()
+    const send = { ...request, generation: await generation(), text }
+    let hanging = true
+    mock.write.mockImplementationOnce(() => new Promise(() => {}))
+    void execute(send, () => hanging)
+    await vi.waitFor(() => expect(mock.write).toHaveBeenCalledTimes(1))
+    await expect(execute(send, connected)).rejects.toThrow('Another delivery')
+    hanging = false
+    vi.advanceTimersByTime(35_000)
+    mock.write.mockImplementationOnce(() => field(text)).mockImplementationOnce(() => field())
+    await execute(send, connected)
+    expect(written()).toEqual([pasted, pasted, '\r'])
+  })
 })

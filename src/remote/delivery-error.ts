@@ -5,10 +5,10 @@
 const notices = {
   busy: 'Not sent. Another delivery is in progress in this pane.',
   gone: 'Not sent. The pane changed or was closed. Reopen it and try again.',
-  inactive: 'Not sent. The PC could not verify a running agent in this pane.',
+  inactive: 'Not sent. The PC could not verify a running agent in this pane. If it has exited, start a new session.',
   draft: 'Not sent. There is unsent text in the message field on the PC. Send or clear it first.',
   held: 'Not sent. A menu or dialog is open in this pane. Close it with Esc, then send again.',
-  unread: 'Not sent. The PC cannot read the message field. Check Live output. You can still use Send anyway for a message.',
+  unread: 'Not sent. The PC cannot read the message field. Check Live output. You can use Send anyway for a message.',
   composing: 'Not sent. Finish composing text on the PC first.',
   input: 'Not sent. Somebody is typing on the PC. Try again in a moment.',
   stale: 'Not sent. The task or selection changed. Review the conversation before sending again.',

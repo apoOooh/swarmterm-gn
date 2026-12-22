@@ -5,7 +5,7 @@ import { writeTerminalChecked } from '@/tauri/terminal'
 import { random } from './channel'
 import { sleep } from './clock'
 import {
-  accepted, checkAlive, liveField, readField, requireDrawn, sending, unconfirmed, within, WRITE_MS, type PaneTarget,
+  accepted, checkAlive, claim, isSending, liveField, readField, requireDrawn, unconfirmed, within, WRITE_MS, type PaneTarget,
 } from './delivery'
 import { DeliveryError, stopDelivery } from './delivery-error'
 import type { PaneDraft, Request, Response } from './protocol'
@@ -20,7 +20,7 @@ const drafts = new Map<string, { key: string; id: string }>()
 
 export function paneDraft(tid: string, generation: string): PaneDraft | undefined {
   const known = liveField(tid)
-  const field = sending.has(tid) ? undefined : known ?? getRemoteInput(tid)?.list
+  const field = isSending(tid) ? undefined : known ?? getRemoteInput(tid)?.list
   const writing = typing().dirty[tid] && Date.now() - (typing().lastKeyAt[tid] ?? 0) < WRITING_MS && !unconfirmed.has(tid)
   if (field?.empty) unconfirmed.delete(tid)
   if (!field || field.empty || writing) {
@@ -51,13 +51,13 @@ export async function finishDraft(q: Request, { tid, spawn, generation, guard }:
     if (!draft.own && q.confirmed !== true) stopDelivery('left')
   }
   const inTime = within(WRITE_MS)
-  if (sending.has(tid)) stopDelivery('busy')
+  if (isSending(tid)) stopDelivery('busy')
   check()
   await checkAlive(tid)
   await requireDrawn(tid)
   check()
   if (!inTime()) stopDelivery('late')
-  sending.add(tid)
+  const release = claim(tid)
   const rev = typing().inputRev[tid]
   let written = false
   try {
@@ -102,6 +102,6 @@ export async function finishDraft(q: Request, { tid, spawn, generation, guard }:
     if (reason) throw error
     stopDelivery(!written ? 'gone' : q.op === 'draft.send' ? 'submitted' : 'uncleared')
   } finally {
-    sending.delete(tid)
+    release()
   }
 }

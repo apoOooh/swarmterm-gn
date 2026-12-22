@@ -123,10 +123,10 @@ export type CliMenu = {
  * was interrupted before its Enter. `list`: numbered text that could also be
  * a list of the CLI. It can only be cleared. */
 export type PaneDraft = { id: string; own?: true; list?: true }
-/** The PC cannot read the message field. A confirmed send can go there without
- * its proof. `own`: the phone's text may be in the field already and only
- * needs an Enter. */
-export type PaneAnyway = { id: string; own?: true }
+/** A confirmed send can go to this pane without proof of its message field,
+ * because the PC cannot read it or (`refused`) refused the last message.
+ * `own`: the phone's text may be there already and only needs an Enter. */
+export type PaneAnyway = { id: string; own?: true; refused?: true }
 /** Errors that prove the agent did not get the message. */
 export function notSent(error?: string) {
   return /^(?:Not sent|No text sent|Enter was not|Nothing changed)\b/.test(error ?? '')

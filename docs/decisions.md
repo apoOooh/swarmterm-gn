@@ -73,6 +73,23 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
     Commands and answers stay bound to the exact prompt they were made for.
   - Refusals are logged locally as reason codes, never with text.
 
+- **No state may block the phone out of a pane.** User (2026-12-22): "I always
+  need to have the possibility to send messages. No use case can ever block
+  me out." The screen proof above stays the normal way. When it fails:
+  - The phone offers **Send anyway** when the PC cannot read the message field
+    or refused a message. It shows the live screen and needs a confirmation.
+  - It goes without proof of the field, but only to the same pane, session and
+    process, and never to the shell behind an agent that has exited.
+  - Text that may already be in the field only gets an Enter. The same text is
+    never pasted twice.
+  - A recognized menu or approval is never typed into. The way out is Esc, then
+    send. If Esc does not change that screen, or after a second Esc, it was not
+    recognized correctly and **Send anyway** appears. A newer approval reported
+    by the agent's hook takes the offer away again.
+  - The phone says that a menu is open only if one was recognized.
+  - Check new CLI versions against real screens: real text, several sizes. The
+    fixtures in `src/lib/fixtures/composer-screens.json` came from such a run.
+
 - **Upgrade remote-only PCs with the remote upgrade procedure.** When the user
   reaches a PC only through Swarmterm remote, install through
   `scripts/remote-upgrade/Upgrade-Swarmterm.ps1` ([docs/remote-upgrade.md](remote-upgrade.md)),
