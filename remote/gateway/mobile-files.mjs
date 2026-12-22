@@ -192,6 +192,7 @@ export function registerFiles(mobile) {
     await button(page, 'Choose files').tap()
     const late = await next
     await page.setViewportSize({ width: 390, height: 844 })
+    await button(page, 'Show session controls').click()
     await button(page, 'Back to workspaces').click()
     await late.setFiles({ ...notes, name: 'late.txt' })
     await page.getByText('The draft changed. Choose the files again.').waitFor()
