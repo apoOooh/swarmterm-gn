@@ -438,7 +438,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   if (!poolChange && !creates && (q.pool !== undefined || q.poolRevision !== undefined)) fail()
   if ([q.members, q.threshold, q.whenExhausted].some(v => v !== undefined) || (!poolChange && q.rotate !== undefined)) fail()
   const finishing = op === 'draft.send' || op === 'draft.clear'
-  if (op !== 'slash.send' && (q.slash !== undefined || (q.confirmed !== undefined && op !== 'pane.resume' && op !== 'menu.key' && op !== 'queue.steer' && !finishing && q.anyway === undefined))) fail()
+  if (op !== 'slash.send' && (q.slash !== undefined || (q.confirmed !== undefined && op !== 'pane.resume' && op !== 'account.force' && op !== 'menu.key' && op !== 'queue.steer' && !finishing && q.anyway === undefined))) fail()
   if (op !== 'queue.steer' && q.queue !== undefined) fail()
   if (!finishing && q.draft !== undefined) fail()
   if (q.anyway !== undefined && op !== 'prompt.send' && op !== 'draft.send') fail()
@@ -462,7 +462,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   if (q.mediaId !== undefined || (q.offset !== undefined && op !== 'attachment.upload' &&
       (op !== 'pane.read' || cursor || !Number.isSafeInteger(q.offset) || q.offset <= 0)) || q.version !== undefined || q.length !== undefined) fail()
   if (creates) return createSession(q, active)
-  const changing = poolChange || op === 'account.switch' || op === 'account.cancel'
+  const changing = poolChange || op === 'account.switch' || op === 'account.cancel' || op === 'account.force'
   if (!changing && (q.account !== undefined || q.accountRevision !== undefined)) fail()
   if (op === 'account.refresh') {
     if (Object.keys(q).some(k => k !== 'id' && k !== 'op')) fail()
