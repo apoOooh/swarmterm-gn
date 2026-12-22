@@ -191,7 +191,8 @@ vi.mock('@/lib/terminal-registry', () => ({
   getRemoteInput: (_: string, pasted?: string) => beforeDialog(liveInput(pasted), mock.requestedAt, Date.now()),
   getRemoteQuestions: () => mock.questions,
   readScreenText: mock.screen,
-  readScrollback: (_: string, offset: number) => offset ? undefined : { scrollback: 'older', olderOutput: 7 },
+  outputBoundary: () => 99,
+  readScrollback: (_: string, offset: number) => offset !== 99 ? undefined : { scrollback: 'older', olderOutput: 7 },
   getRemoteScreen: () => mock.view && !mock.menu && !mock.held ? {
     menu: heldScreen(mock.agent, mock.view) && remoteMenu(mock.agent, mock.view),
     model: mock.model, held: heldScreen(mock.agent, mock.view, mock.requested), requestedAt: requestedAt(),
@@ -936,9 +937,9 @@ test('live output is bounded and stale generations cannot read or close the next
 })
 
 test('scrollback requires a valid page and current terminal generation', async () => {
-  const read = { ...request, op: 'pane.read' as const, offset: 0 }
+  const read = { ...request, op: 'pane.read' as const, offset: 99 }
   expect(await execute(read, connected)).toMatchObject({ scrollback: 'older', olderOutput: 7 })
-  for (const offset of [-1, 0.5, 15]) await expect(execute({ ...read, offset }, connected)).rejects.toThrow()
+  for (const offset of [-1, 0, 0.5, 15]) await expect(execute({ ...read, offset }, connected)).rejects.toThrow()
   mock.generation = 'next'
   await expect(execute(read, connected)).rejects.toThrow()
   expect(mock.write).not.toHaveBeenCalled()

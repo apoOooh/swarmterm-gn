@@ -5,23 +5,25 @@ import type { MenuInput } from './cli'
 type Props = {
   setReading: (reading: boolean) => void
   output: string
+  boundary?: number
   read: (offset: number) => Promise<Response>
   pages?: boolean
   disabled: boolean
   press: (input: MenuInput, trigger: HTMLButtonElement, done?: () => void) => void
 }
 
-export function LiveOutput({ setReading, output, read, pages, disabled, press }: Props) {
+export function LiveOutput({ setReading, output, boundary, read, pages, disabled, press }: Props) {
   const box = useRef<HTMLDivElement>(null)
   const [frozen, freeze] = useState<string>()
   const [history, setHistory] = useState<string[]>([])
-  const [offset, setOffset] = useState<number | undefined>(0)
+  const [marker, setOffset] = useState<number>()
   const [error, fail] = useState(false)
   const [pending, setPending] = useState(false)
   const request = useRef<symbol>(undefined)
   const swipe = useRef<number>(undefined)
   const prepend = useRef<number>(undefined)
   const reading = frozen !== undefined
+  const offset = reading ? marker : boundary
 
   useLayoutEffect(() => {
     setReading(reading)
@@ -34,7 +36,7 @@ export function LiveOutput({ setReading, output, read, pages, disabled, press }:
     setPending(false)
     freeze(undefined)
     setHistory([])
-    setOffset(0)
+    setOffset(undefined)
     fail(false)
   }
 
@@ -95,13 +97,13 @@ export function LiveOutput({ setReading, output, read, pages, disabled, press }:
         onScroll={e => {
           const el = e.currentTarget
           const gap = el.scrollHeight - el.scrollTop - el.clientHeight
-          if (!reading && gap > 8) freeze(output)
+          if (!reading && gap > 8) { setOffset(boundary); freeze(output) }
           if (reading && !pending && gap <= 1 && el.scrollTop > 0) latest()
         }}>
-        <button className="earlier" disabled={pending || error || offset === undefined} onClick={earlier}>
+        {(boundary || reading) && <button className="earlier" disabled={pending || error || offset === undefined} onClick={earlier}>
           {error ? 'History unavailable. Return to Latest.' : pending ? 'Loading…'
             : offset === undefined ? 'Start of terminal history' : 'Earlier output'}
-        </button>
+        </button>}
         {history.map((text, i) => <pre className="output" key={history.length - i}>{text}</pre>)}
         <pre className="output">{frozen ?? (output || 'Waiting for output…')}</pre>
       </div>

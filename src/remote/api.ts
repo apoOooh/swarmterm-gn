@@ -17,14 +17,13 @@ import {
   getTerminalGeneration,
   getTerminalStatus,
   getTerminalAgentId,
-  readScreenText,
   readScrollback,
   getRemoteInput,
   getRemoteQuestions,
 } from '@/lib/terminal-registry'
 import { searchProject } from '@/tauri/remote-files'
 import { clearUploads, upload } from './attachments'
-import { clearCli, cliState, commandList } from './cli'
+import { clearCli, cliState, commandList, liveOutput } from './cli'
 import { clearQueues, paneQueue, steerQueue } from './cli-queue'
 import { pressMenuKey } from './menu-key'
 import { checkAlive, isSending, requireDrawn, typedJustNow, deliverInput, type Destination } from './delivery'
@@ -461,7 +460,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     })
   }
   if (q.mediaId !== undefined || (q.offset !== undefined && op !== 'attachment.upload' &&
-      (op !== 'pane.read' || cursor || !Number.isSafeInteger(q.offset) || q.offset < 0)) || q.version !== undefined || q.length !== undefined) fail()
+      (op !== 'pane.read' || cursor || !Number.isSafeInteger(q.offset) || q.offset <= 0)) || q.version !== undefined || q.length !== undefined) fail()
   if (creates) return createSession(q, active)
   const changing = poolChange || op === 'account.switch' || op === 'account.cancel'
   if (!changing && (q.account !== undefined || q.accountRevision !== undefined)) fail()
@@ -644,7 +643,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     if (!page) fail()
     return { id, generation, ...page }
   }
-  if (op === 'pane.read') return { id, generation, output: readScreenText(tid, true).slice(-60000) }
+  if (op === 'pane.read') return { id, generation, ...liveOutput(tid) }
   if (!spawn) fail()
   if (op === 'pane.close') {
     app().closePane(leaf.id, stillCurrent)

@@ -1,15 +1,36 @@
-/** Read only retained normal-buffer rows, strictly above the live viewport.
- * A single marker per terminal follows output and ring-buffer trimming. If
- * another reader replaced it or it expired, never splice mismatched pages. */
 type Terminal = Pick<import('@xterm/headless').Terminal, 'registerMarker' | 'buffer'>
-const historyMarkers = new WeakMap<Terminal, ReturnType<Terminal['registerMarker']>>()
+type Marker = NonNullable<ReturnType<Terminal['registerMarker']>>
+const historyMarkers = new WeakMap<Terminal, Marker>()
+const liveMarkers = new WeakMap<Terminal, Marker[]>()
+
+/** Keep the boundary of each recently published viewport. On a busy pane
+ * baseY may already have advanced when the phone first asks for history.
+ * No rows are copied. Pages already being read use their own marker. */
+export function liveBoundary(term?: Terminal) {
+  if (!term) return
+  const buffer = term.buffer.active
+  if (buffer.type !== 'normal' || !buffer.baseY) return
+  const live = liveMarkers.get(term) ?? []
+  const last = live.at(-1)
+  if (last && !last.isDisposed && last.line === buffer.baseY) return last.id + 1
+  const marker = term.registerMarker(-buffer.cursorY)
+  if (!marker) return
+  if (live.length >= 120) live.shift()!.dispose()
+  live.push(marker)
+  liveMarkers.set(term, live)
+  return marker.id + 1
+}
+
+/** Read retained normal-buffer rows strictly above the requested marker.
+ * If it was trimmed or expired, never splice mismatched pages. */
 export function readBufferHistory(term: Terminal | undefined, offset: number) {
   if (!term) return
   const buffer = term.buffer.active
-  if (buffer.type !== 'normal') return offset ? undefined : { scrollback: '' }
+  if (buffer.type !== 'normal') return
   const last = historyMarkers.get(term)
-  if (offset && (!last || last.isDisposed || offset !== last.id + 1)) return
-  const end = offset ? last!.line : buffer.baseY
+  const boundary = last && offset === last.id + 1 ? last : liveMarkers.get(term)?.find(m => m.id + 1 === offset)
+  if (!boundary || boundary.isDisposed) return
+  const end = boundary.line
   const rows: string[] = []
   let length = 0
   let start = end
