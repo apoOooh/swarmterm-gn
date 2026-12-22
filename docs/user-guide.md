@@ -915,7 +915,7 @@ appears when the PC cannot find a suitable name.
   means the agent asked for help. The live count in Claude Code reflects
   activity the PC has observed. Child transcripts are separate.
 - **Live output** can show terminal updates before Chat. Other agents and
-  shells provide read-only output. Swipe up through the output to review it.
+  shells provide read-only output. Scroll toward the top to review earlier lines.
   At the top, pull down or tap **Earlier output** to read more of the PC's
   retained terminal buffer. Tap **Latest** to return to the changing screen.
   A full-screen app can keep its own history. In a recognized Claude dialog

@@ -52,5 +52,9 @@ export async function checkPaneResume({ page, mobile, claude, step, until }) {
   await mobile.getByText('Previous draft', { exact: true }).click()
   assert.equal(await mobile.getByLabel('Previous message').inputValue(), 'Keep this old draft separate')
   assert.equal(await field.inputValue(), '')
+  // The next check revokes the phone and expects no pending local drafts.
+  await button(mobile, 'Discard previous message').click()
+  await button(mobile.getByRole('dialog', { name: 'Discard previous message?' }), 'Discard').click()
+  await mobile.getByLabel('Previous message').waitFor({ state: 'detached' })
   assert.equal(await readFile(join(cwd, 'prompt-verdict-' + id + '.txt'), 'utf8'), 'no input')
 }

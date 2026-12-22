@@ -113,7 +113,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   // stays focused. Match the compact layout before the next paint.
   useLayoutEffect(() => {
     makeRoomForEditor()
-  }, [makeRoomForEditor, p?.status, composer.waiting.length])
+  }, [makeRoomForEditor, p?.status, p?.cliQueue?.id, composer.waiting.length])
   const busy = acting || sending
   const draft = messages.active.text
   const readLive = live || !p?.history
