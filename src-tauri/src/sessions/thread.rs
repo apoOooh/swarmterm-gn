@@ -87,15 +87,50 @@ fn message(v: &Value, role: Role, text: &str) -> Option<ThreadMessage> {
     })
 }
 
+// Claude wraps pasted sections even when there is no typed prefix. Validate
+// each pair before removing the wrapper, then apply the usual synthetic
+// message filter and size cap. Splitting first bounds scans on malformed input.
+fn claude_text(v: &Value, role: Role, text: &str) -> Option<ThreadMessage> {
+    const OPEN: &str = "<pasted_content id=\"";
+    if role != Role::User || !text.contains(OPEN) {
+        return message(v, role, text);
+    }
+    let mut parts = text.split(OPEN);
+    let mut plain = String::from(parts.next()?);
+    for part in parts {
+        let pair = part.split_once("\">").and_then(|(id, rest)| {
+            if id.is_empty()
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
+                return None;
+            }
+            rest.split_once(&format!("</pasted_content id=\"{id}\">"))
+        });
+        if let Some((paste, suffix)) = pair {
+            plain.push_str(paste);
+            plain.push_str(suffix);
+        } else {
+            plain.push_str(OPEN);
+            plain.push_str(part);
+        }
+    }
+    message(v, role, &plain)
+}
+
+fn hidden_claude_entry(v: &Value) -> bool {
+    v.get("isSidechain").and_then(Value::as_bool) == Some(true)
+        || v.get("isMeta").and_then(Value::as_bool) == Some(true)
+}
+
 fn claude_content(v: &Value) -> Option<(Role, &Value)> {
     let role = match v.get("type")?.as_str()? {
         "user" => Role::User,
         "assistant" => Role::Assistant,
         _ => return None,
     };
-    if v.get("isSidechain").and_then(Value::as_bool) == Some(true)
-        || v.get("isMeta").and_then(Value::as_bool) == Some(true)
-    {
+    if hidden_claude_entry(v) {
         return None;
     }
     Some((role, v.get("message")?.get("content")?))
@@ -147,7 +182,7 @@ pub(crate) fn messages(
             .filter_map(move |(index, block)| {
                 let kind = block.get("type").and_then(Value::as_str);
                 let item = match (codex, role, kind) {
-                    (false, _, _) if !content.is_array() => message(v, role, content.as_str()?),
+                    (false, _, _) if !content.is_array() => claude_text(v, role, content.as_str()?),
                     (true, Role::Tool, _) | (false, _, Some("tool_use")) => {
                         let default = if codex { "shell" } else { "tool" };
                         let name = block.get("name").and_then(Value::as_str).unwrap_or(default);
@@ -162,7 +197,9 @@ pub(crate) fn messages(
                         };
                         message(v, Role::Tool, label)
                     }
-                    (false, _, Some("text")) | (true, _, Some("input_text" | "output_text")) => {
+                    (false, Role::User, Some("text")) if hidden_claude_entry(block) => None,
+                    (false, _, Some("text")) => claude_text(v, role, block.get("text")?.as_str()?),
+                    (true, _, Some("input_text" | "output_text")) => {
                         message(v, role, block.get("text")?.as_str()?)
                     }
                     _ => None,
@@ -299,6 +336,54 @@ mod tests {
             ]
         );
         assert_eq!(out[0].at.as_deref(), Some("T1"));
+    }
+
+    #[test]
+    fn claude_paste_sections_preserve_text_and_block_indices() {
+        let a = r#"<pasted_content id="ab12">first
+line</pasted_content id="ab12">"#;
+        let b = r#"<pasted_content id="cd34">second</pasted_content id="cd34">"#;
+        let wrapped = serde_json::json!({"type":"user","message":{"content":a}});
+        assert_eq!(claude(&[&wrapped.to_string()])[0].text, "first\nline");
+        let blocks = serde_json::json!({"type":"user","message":{"content":[
+            {"type":"text","text":"<command-name>/clear</command-name>"},
+            {"type":"text","text":format!("Check {a} and {b} please")},
+            {"type":"text","text":format!("{a}{b}")}
+        ]}});
+        let visible: Vec<_> = messages(&blocks, false, usize::MAX)
+            .map(|(i, m)| (i, m.text))
+            .collect();
+        assert_eq!(
+            visible,
+            vec![
+                (1, "Check first\nline and second please".to_owned()),
+                (2, "first\nlinesecond".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn claude_paste_does_not_expose_metadata_or_change_other_roles() {
+        let paste = r#"<pasted_content id="ab12">test</pasted_content id="ab12">"#;
+        let malformed = paste.replace(
+            "</pasted_content id=\"ab12\"",
+            "</pasted_content id=\"abcd\"",
+        );
+        for text in [
+            malformed,
+            format!("<command-name>/clear</command-name>{paste}"),
+        ] {
+            let v = serde_json::json!({"type":"user","message":{"content":text}});
+            assert!(claude(&[&v.to_string()]).is_empty());
+        }
+        let meta = serde_json::json!({"type":"user","isMeta":true,"message":{"content":paste}});
+        assert!(claude(&[&meta.to_string()]).is_empty());
+        let reply = serde_json::json!({"type":"assistant","message":{"content":paste}});
+        assert_eq!(claude(&[&reply.to_string()])[0].text, paste);
+        let other = serde_json::json!({"type":"response_item","payload":{
+            "type":"message","role":"user","content":[{"type":"input_text","text":paste}]
+        }});
+        assert!(codex(&[&other.to_string()]).is_empty());
     }
 
     #[test]
