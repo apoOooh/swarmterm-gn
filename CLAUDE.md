@@ -835,3 +835,6 @@ first for anything non-trivial.
 - `docs/release-windows.md` — the Windows NSIS build: one-time machine setup,
   `npm run release:win`, and the SmartScreen (unsigned build) story.
 - `docs/war-room-demo.md` — scripted War Room demo (Claude Code × Codex).
+- `docs/remote-upgrade.md` — unattended upgrade of a PC reached only through
+  remote (`scripts/remote-upgrade/`, with scenario tests). Lists the app
+  behaviour it relies on: changing any of it updates the script and the page.
