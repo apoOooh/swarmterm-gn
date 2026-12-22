@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.35.1] - 2026-12-22
+
 ### Changed
 
 - A session started from Remote takes half of the pane with the most space
