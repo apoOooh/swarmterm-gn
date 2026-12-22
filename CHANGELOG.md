@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.35.6] - 2026-12-22
+
+- Remote now lets you scroll retained CLI output, page through long Claude decisions and resume another conversation in the same pane.
+- Messages appear immediately with delivery and queue status. Send now is available when Claude or Codex offers an interrupt shortcut.
+- Account switches recover from stale subagent counts after Claude hits a usage limit. Remote shows the hold reason and offers a confirmed override for eligible manual switches.
+
 ## [1.35.5] - 2026-12-22
 
 ### Remote
