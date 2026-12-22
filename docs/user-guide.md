@@ -1026,7 +1026,10 @@ is in the way, the message stays in your field and the phone says why:
 
 - **A menu or question is open in this pane**, or another screen covers the
   message field, maybe since before you connected. Tap **Show screen** to
-  read it and **Close with Esc** to get the message field back. The phone
+  read it. For recognised questions and requests use **Up** and **Down**,
+  then **Enter** and **Send Enter** to choose the highlighted answer. Check
+  the selection carefully before granting permissions. Use **Close with Esc**
+  or **Decline** to dismiss the prompt. The phone
   asks first, because Esc can also decline a request or interrupt the agent.
 - **Unsent text in the message field on the PC.** Tap **Send it** or
   **Clear it**. The phone asks first if the text did not come from it. Some

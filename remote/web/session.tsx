@@ -346,7 +346,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     const { id: menu, view, confirm, held } = p.menu
     const command = paneRequest(w.id, p, { op: 'menu.key', agent: p.agent, menu, view, ...input })
     const moves = 'key' in input && NAVIGATION.includes(input.key)
-    if (confirm && (!moves || held)) confirmation.act(command, trigger, undefined, () => void sendKey({ ...command, confirmed: true }, done))
+    if (confirm && (!moves || (held && 'key' in input && input.key === 'escape'))) confirmation.act(command, trigger, undefined, () => void sendKey({ ...command, confirmed: true }, done))
     else void sendKey(command, done)
   }
   async function sendKey(command: Omit<Request, 'id'>, done?: () => void) {

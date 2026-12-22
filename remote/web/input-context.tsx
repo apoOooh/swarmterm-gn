@@ -10,8 +10,7 @@ type Props = WaitingProps & {
   live: boolean
   busy: boolean
   act: (command: PaneCommand, trigger: HTMLButtonElement) => void
-  /** Close what covers the message field with Esc, after a confirmation. */
-  escape: (trigger: HTMLButtonElement) => void
+  press: (input: { key: 'up' | 'down' | 'enter' | 'escape' }, trigger: HTMLButtonElement) => void
   openLive: () => void
 }
 
@@ -22,7 +21,7 @@ const modes = {
 }
 
 function mode({ status, phase, input, question, menu }: Pane) {
-  if (menu?.held === 'request') return 'Approve this on the PC. From here you can only decline it.'
+  if (menu?.held === 'request') return 'Review the request in Live output.'
   if (menu?.held === 'other') return 'Another screen covers the message field.'
   if (menu?.held && !question && input !== 'answer') return 'A menu or question is open in this pane.'
   if (status === 'blocked') return input ? modes[input] : 'Check input on the PC'
@@ -69,7 +68,7 @@ function Leftover({ pane, busy, act }: Pick<Props, 'pane' | 'busy' | 'act'>) {
   )
 }
 
-export function InputContext({ pane, live, busy, act, escape, openLive, waiting, cancel }: Props) {
+export function InputContext({ pane, live, busy, act, press, openLive, waiting, cancel }: Props) {
   const { question, menu, status } = pane
   const held = menu?.held
   const asks = status === 'blocked' || held || !acceptsMessages(pane)
@@ -90,8 +89,15 @@ export function InputContext({ pane, live, busy, act, escape, openLive, waiting,
               </button>
             )}
             {held && !live && <button onClick={openLive}>Show screen</button>}
+            {held && held !== 'other' && live && (
+              <>
+                <button disabled={busy} onClick={e => press({ key: 'up' }, e.currentTarget)}>Up</button>
+                <button disabled={busy} onClick={e => press({ key: 'down' }, e.currentTarget)}>Down</button>
+                <button disabled={busy} aria-haspopup="dialog" onClick={e => press({ key: 'enter' }, e.currentTarget)}>Enter</button>
+              </>
+            )}
             {held && (
-              <button disabled={busy} aria-haspopup="dialog" onClick={e => escape(e.currentTarget)}>
+              <button disabled={busy} aria-haspopup="dialog" onClick={e => press({ key: 'escape' }, e.currentTarget)}>
                 {held === 'request' ? 'Decline' : 'Close with Esc'}
               </button>
             )}

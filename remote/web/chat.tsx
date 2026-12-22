@@ -91,8 +91,8 @@ export function Chat({
       ) : (
         <>
           <AttachedFiles composer={composer} enabled={allowsFiles(p) && !composer.draft.trimStart().startsWith('/')} />
-          <InputContext pane={p} live={readLive} busy={busy} act={act} waiting={composer.waiting} cancel={composer.cancel}
-            escape={trigger => press({ key: 'escape' }, trigger)} openLive={() => setMode(true)} />
+          <InputContext pane={p} live={readLive} busy={busy || pressing} act={act} waiting={composer.waiting} cancel={composer.cancel}
+            press={press} openLive={() => setMode(true)} />
           <Composer pane={p} composer={composer} busy={busy} act={act} commands={commands} />
         </>
       ))}

@@ -65,9 +65,9 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   - Every refusal names its reason and what to do from the phone. No state
     may lock a pane until somebody is at the PC.
   - Whatever covers the message field can be closed with a confirmed Esc from
-    the phone, also if it was open before the phone connected. All other keys
-    keep the stricter proof above. Approving an agent's request stays on the
-    PC, the phone can only decline it.
+    the phone, also if it was open before the phone connected. A recognised
+    dialog or request also allows Up, Down and a separately confirmed Enter
+    bound to the exact view. Unknown screens still accept only confirmed Esc.
   - Unsent text on the PC can be sent or cleared from the phone.
   - A message belongs to the conversation and survives a change of task.
     Commands and answers stay bound to the exact prompt they were made for.

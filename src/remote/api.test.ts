@@ -2863,7 +2863,7 @@ test('a menu key is judged against output that was still waiting to be drawn', a
   expect(mock.write).not.toHaveBeenCalled()
 })
 
-test('menu keys never reach a request that a turn raised', async () => {
+test('a request raised during a turn rejects text and unconfirmed choices', async () => {
   mock.menu = { view: 'menu', confirm: false }
   publish('unknown')
   publish('idle')
@@ -2884,13 +2884,28 @@ test('menu keys never reach a request that a turn raised', async () => {
   }
   mock.held = { kind: 'request', view: 'approval' }
   expect((await currentPane()).menu).toMatchObject({ held: 'request', confirm: true })
-  for (const input of [{ key: 'enter' }, { key: 'down' }, { key: 'tab' }, { text: '1' }, { key: 'space' }])
-    await expect(execute(await menuRequest({ ...input, confirmed: true }), () => true)).rejects.toThrow('only close it with Esc')
+  for (const input of [{ key: 'tab' }, { text: '1' }, { key: 'space' }])
+    await expect(execute(await menuRequest({ ...input, confirmed: true }), () => true)).rejects.toThrow('does not accept that key')
   await expect(execute(await menuRequest({ key: 'escape' }), () => true)).rejects.toThrow('needs a confirmation')
   await expect(execute(await menuRequest({ key: 'escape', confirmed: true, menu: 'old' }), () => true)).rejects.toThrow('No key sent')
   expect(mock.write).not.toHaveBeenCalled()
   await execute(await menuRequest({ key: 'escape', confirmed: true }), () => true)
   expect(mock.write).toHaveBeenCalledWith('secret', 'run1', '\x1b')
+})
+
+test.each(['claude-code', 'codex'])('%s trust request takes arrows and a confirmed Enter only on the current selection', async agent => {
+  mock.agent = agent
+  mock.held = { kind: 'request', view: 'Trust? > Yes / No' }
+  const enter = await menuRequest({ key: 'enter', confirmed: true })
+  await expect(execute({ ...enter, confirmed: undefined }, connected)).rejects.toThrow('needs a confirmation')
+  mock.write.mockImplementationOnce(() => { mock.held = { kind: 'request', view: 'Trust? Yes / > No' } })
+  await execute(await menuRequest({ key: 'down' }), connected)
+  await expect(execute(enter, connected)).rejects.toThrow('selection changed')
+  mock.write.mockImplementationOnce(() => { mock.held = { kind: 'request', view: 'Trust? > Yes / No' } })
+  await execute(await menuRequest({ key: 'up' }), connected)
+  mock.write.mockImplementationOnce(() => { mock.held = undefined })
+  await execute(await menuRequest({ key: 'enter', confirmed: true }), connected)
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[B', '\x1b[A', '\r'])
 })
 
 test('any dialog and a lasting unknown screen can be left from the phone, whatever the status says', async () => {
@@ -2930,8 +2945,8 @@ test.each(['idle', 'working'])('a dialog older than the connection locks nothing
   expect(pane.menu).toEqual({ id: expect.any(String), view: expect.any(String), held: 'dialog', confirm: true })
   const send = { ...request, generation: pane.generation, action: pane.action }
   await expect(execute(send, connected)).rejects.toThrow('Not sent. A menu or another screen covers')
-  for (const input of [{ key: 'enter' }, { key: 'down' }, { key: 'tab' }, { text: '1' }])
-    await expect(execute(await menuRequest({ ...input, confirmed: true }), connected)).rejects.toThrow('only close it with Esc')
+  for (const input of [{ key: 'tab' }, { text: '1' }])
+    await expect(execute(await menuRequest({ ...input, confirmed: true }), connected)).rejects.toThrow('does not accept that key')
   await expect(execute(await menuRequest({ key: 'escape' }), connected)).rejects.toThrow('needs a confirmation')
   expect(mock.write).not.toHaveBeenCalled()
   mock.write.mockImplementationOnce(() => { mock.held = mock.menu = undefined })
@@ -2946,7 +2961,7 @@ const prompt = (text = '') => ['─────', '❯ ' + text, '────�
 const SETUP = ['▔'.repeat(40), '  Teach auto mode about your environment?', '', '  ❯ Also scan shell history     on',
   '    Continue', '', '  ↑/↓ to navigate · space to toggle · esc to cancel']
 test.each(['before the phone connected', 'after the phone saw the prompt'])(
-  'a setup dialog the CLI opened %s takes no message, only Esc, and then the message arrives', async when => {
+  'a setup dialog the CLI opened %s blocks messages until Esc, and then the message arrives', async when => {
     mock.agent = 'claude-code'
     mock.generation = 'incident ' + when
     clearPeerCatalogs()

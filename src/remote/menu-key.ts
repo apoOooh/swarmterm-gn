@@ -21,9 +21,8 @@ function input({ key, text }: Request) {
   return text
 }
 
-/** Write one key to a menu the CLI opened itself. Anything else that took the
- * place of the message field, including an agent's request, only takes a
- * confirmed Esc: every other key could approve something. */
+/** Dialogs and requests allow only selection movement and explicit confirmation.
+ * Unknown screens still take only a confirmed Esc. */
 export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }: PaneTarget): Promise<Response> {
   const data = input(q)
   const moves = q.key !== undefined && NAVIGATION.includes(q.key)
@@ -36,7 +35,11 @@ export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }
     if (!menu || !q.menu || q.menu !== menu.id) stopDelivery('menu')
     // No exact view for Esc: a screen that keeps changing must stay closable.
     if (menu.held) {
-      if (q.key !== 'escape') stopDelivery('request')
+      if (q.key !== 'escape') {
+        if (menu.held === 'other' || !['up', 'down', 'enter'].includes(q.key ?? '')) stopDelivery('request')
+        if (q.view !== menu.view) stopDelivery('view')
+        if (q.key !== 'enter') return menu
+      }
       if (q.confirmed !== true) stopDelivery('consent')
       return menu
     }

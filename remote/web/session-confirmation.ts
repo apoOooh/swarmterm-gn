@@ -29,7 +29,7 @@ function matches(workspace: Workspace, command?: Command) {
         (!p?.account || p.account.revision !== command.accountRevision || p.name !== pane?.name)) return false
     // The text or screen itself is pinned. The agent's status may flap.
     const leftover = command?.op === 'draft.send' || command?.op === 'draft.clear'
-    if (leftover || (command?.op === 'menu.key' && p?.menu?.held))
+    if (leftover || (command?.op === 'menu.key' && command.key === 'escape' && p?.menu?.held))
       return !!pane && p?.agent === pane.agent && p.generation === pane.generation &&
         (leftover ? p.draft?.id === command.draft : p.menu?.id === command.menu)
     if (command?.op === 'menu.key' && (p?.menu?.id !== command.menu || p?.menu?.view !== command.view)) return false
@@ -89,7 +89,11 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
         break
       }
       case 'menu.key':
-        if (submit && pane.menu?.held === 'request') confirmation.ask({
+        if (submit && pane.menu?.held && command.key === 'enter') confirmation.ask({
+          ...request, target, title: 'Send Enter?', action: 'Send Enter', accept: submit,
+          detail: 'This selects the highlighted answer. It can trust a folder or grant permissions. Check Live output first.',
+        })
+        else if (submit && pane.menu?.held === 'request') confirmation.ask({
           ...request, target, title: 'Decline this request?', action: 'Decline', accept: submit,
           detail: 'Send Esc to the agent. It does not get this approval and may stop its task.',
         })
