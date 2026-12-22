@@ -2755,7 +2755,7 @@ test('CLI queue accepts a scrolled Claude attachment in a named branch without t
   mock.stuck = true
   const { action, generation } = await currentPane()
   const path = 'C:/Users/Test/AppData/Local/Temp/swarmterm-phone-123/attachment.jpg'
-  phone.save.mockResolvedValue(path)
+  phone.save.mockResolvedValueOnce(path)
   const { handle } = await execute({ id: 'upload', workspaceId: 'one', paneId: 'pane', generation, op: 'attachment.upload',
     name: 'screenshot.jpg', size: 1, data: 'QQ==', offset: 0 }, connected)
   const text = 'Review the attachment and identify the issue. '.repeat(4).trim()
@@ -3679,6 +3679,21 @@ describe('a message is never blocked for good', () => {
     await offered()
     await expect(anyway({ text: 'Another one' })).rejects.toThrow('Delivery uncertain')
     expect(written().slice(3)).toEqual(['\x1b[200~Another one\x1b[201~', '\r'])
+  })
+
+  test('a CLI queue after a forced paste vetoes Enter even with a confirmed fallback', async () => {
+    await offered()
+    mock.write.mockImplementationOnce(() => queuedScreen(mock.agent))
+    await expect(anyway()).rejects.toThrow('Delivery uncertain')
+    expect(written()).toEqual([pasted])
+    expect((await currentPane()).anyway).toBeUndefined()
+  })
+
+  test('a CLI queue invalidates a fallback before the paste', async () => {
+    await offered()
+    mock.drawn.mockImplementationOnce(async () => queuedScreen(mock.agent))
+    await expect(anyway()).rejects.toThrow('selection changed')
+    expect(written()).toEqual([])
   })
 
   test('never types into an approval, a menu or one that opens after the paste', async () => {

@@ -85,6 +85,9 @@ export async function deliverForced(q: Request, d: Destination): Promise<Respons
     } catch {
       stopDelivery('gone')
     }
+    // On a queued-only screen Enter can interrupt and submit other messages.
+    // After a paste the new queue alone cannot identify which text it took.
+    if (getRemoteInput(tid)?.queue) stopDelivery(attempted ? 'submitted' : 'stale')
     if (decisionOpen(tid)) stopDelivery('held')
     if (offers.get(tid) !== offer || (!attempted && readScreenText(tid, true) !== offer!.view)) stopDelivery('stale')
     if (getTerminalStatus(tid).kind !== 'running') stopDelivery('inactive')
@@ -140,7 +143,7 @@ export async function deliverForced(q: Request, d: Destination): Promise<Respons
       stopDelivery('gone')
     }
     const reason = error instanceof DeliveryError ? error.reason : 'gone'
-    if (reason === 'unsubmitted' || reason === 'unseen') throw error
+    if (reason === 'unsubmitted' || reason === 'unseen' || reason === 'submitted') throw error
     stopDelivery(attempted === 'pasted' && reason === 'held' ? 'covered' : attempted, reason)
   } finally {
     offers.delete(tid)
