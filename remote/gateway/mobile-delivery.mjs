@@ -192,20 +192,45 @@ export function registerDelivery(mobile) {
     }, dialogOpen(status))
   }
 
-  mobile('delivery only declines an approval request, after a confirmation, and still queues messages', async f => {
+  mobile('delivery navigates a trust request and confirms the current answer', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 320, height: 640 })
+    await open(f)
+    const menu = { id: 'm1', view: 'v1', confirm: true, held: 'request' }
+    await change(f, { status: 'blocked', action: 'ask', input: 'wait', menu })
+    await button(page, 'Show screen').tap()
+    await page.getByText('12 passed').waitFor()
+    await fits(page)
+    f.respond = q => q.key === 'down'
+      ? { menu: { ...menu, view: 'v2' }, output: 'Trust this folder? Yes / > No' }
+      : { output: 'Answered' }
+    await button(page, 'Down').tap()
+    await page.getByText('Trust this folder? Yes / > No').waitFor()
+    await button(page, 'Enter').tap()
+    const dialog = page.getByRole('dialog', { name: 'Send Enter?' })
+    await dialog.waitFor()
+    assert.equal(writes(f).length, 1)
+    await button(dialog, 'Send Enter').tap()
+    await page.getByText('Answered', { exact: true }).waitFor()
+    assert.deepEqual(writes(f).map(q => [q.key, q.view, q.confirmed]), [
+      ['down', 'v1', undefined], ['enter', 'v2', true],
+    ])
+  })
+
+  mobile('delivery declines an approval request, after a confirmation, and still queues messages', async f => {
     const { page } = f
     const field = await open(f)
     await change(f, {
       status: 'blocked', action: 'ask', input: 'wait', menu: { id: 'm1', view: 'v1', confirm: true, held: 'request' },
     })
-    await page.getByText('Approve this on the PC. From here you can only decline it.').waitFor()
+    await page.getByText('Review the request in Live output.').waitFor()
     f.respond = q => q.op === 'prompt.send' ? { waitingForInput: true } : {}
     await field.fill('Later')
     await button(page, 'Send').tap()
     await page.getByRole('region', { name: 'Waiting messages' }).getByText('Later').waitFor()
     await button(page, 'Show screen').tap()
     await page.getByText('12 passed').waitFor()
-    assert.equal(await button(page, 'Enter').count(), 0)
+    await button(page, 'Enter').waitFor()
     await button(page, 'Decline').tap()
     await button(page.getByRole('dialog', { name: 'Decline this request?' }), 'Decline').tap()
     await page.waitForFunction(() => !document.querySelector('dialog'))

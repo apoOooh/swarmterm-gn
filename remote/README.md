@@ -313,8 +313,9 @@ the screen it was made on.
 `held` marks a `menu` without that proof: something has taken the place of
 the message field, whatever the pane's status says and maybe before the
 phone connected. `request` is an approval of the agent, `dialog` a menu,
-question or form, `other` a screen the PC does not know. All of them accept
-only `escape`, with the menu's `id` and `confirmed`. In Codex's transcript
+question or form, `other` a screen the PC does not know. Recognised requests
+and dialogs allow `up`, `down` and separately confirmed `enter` with the
+current menu ID and exact view. All three screen types accept `escape` with the menu's `id` and `confirmed`. In Codex's transcript
 view the PC presses `q` instead, because Esc starts an edit there. The phone
 opens Live output by itself when a command it sent opens a menu.
 

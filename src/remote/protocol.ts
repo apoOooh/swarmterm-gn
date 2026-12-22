@@ -113,7 +113,7 @@ export type CliMenu = {
   /** The highlighted entry needs a separate confirmation. */
   confirm?: true
   /** Something else has replaced the message field, maybe before the phone
-   * connected. Only a confirmed Esc is accepted. dialog: a menu, question or
+   * connected. Only Up, Down and confirmed Enter or Esc. Unknown screens take confirmed Esc only. dialog: a menu, question or
    * form. request: an agent waits for an approval. other: an unknown screen. */
   held?: 'dialog' | 'request' | 'other'
 }
