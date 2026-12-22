@@ -2131,6 +2131,19 @@ function liveRows(entry: Entry): string[] {
     buffer.getLine(buffer.baseY + i)?.translateToString(true) ?? '')
 }
 
+/**
+ * Resolves once xterm has parsed all output received so far. xterm does that
+ * on a page timer, up to a second late in a hidden window, so a check of the
+ * screen right before a remote key would miss a menu that is already there.
+ */
+export function terminalDrawn(id: string): Promise<void> {
+  const term = entries.get(id)?.term
+  return new Promise((resolve, reject) => {
+    if (term) term.write('', resolve)
+    else reject(new Error('unknown terminal'))
+  })
+}
+
 // A scrolled viewport must never make an old, empty composer look live.
 export function getRemoteInput(id: string, pasted?: string): RemoteInput | undefined {
   const entry = entries.get(id)

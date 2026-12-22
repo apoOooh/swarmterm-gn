@@ -3,7 +3,7 @@ import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 import { isTerminalAgentAlive, writeTerminalChecked } from '@/tauri/terminal'
 import { atPrompt, openMenu, screenText } from './cli'
 import { hidden, sleep } from './clock'
-import { sending } from './delivery'
+import { requireDrawn, sending } from './delivery'
 import { stopDelivery } from './delivery-error'
 import { MAX_MENU_TEXT, MENU_KEYS, NAVIGATION, type CliMenu, type MenuKey, type Request, type Response } from './protocol'
 
@@ -48,6 +48,7 @@ export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }
   try {
     check()
     if (!(await isTerminalAgentAlive(tid).catch(() => false))) stopDelivery('inactive')
+    await requireDrawn(tid)
     const before = check().view
     try {
       await writeTerminalChecked(tid, spawn, data)

@@ -4,6 +4,7 @@ import {
   getTerminalStatus,
   paneHasPromptDraft,
   resetTerminalInputSegment,
+  terminalDrawn,
 } from '@/lib/terminal-registry'
 import { canReadBack } from '@/lib/remote-input'
 import { sanitizePromptText } from '@/lib/prompt-sanitize'
@@ -21,6 +22,15 @@ import { stopDelivery } from './delivery-error'
 const typing = useTerminalTypingStore.getState
 // A hidden window draws terminal output only about once a second.
 const REDRAW_READS = 30
+const DRAWN_MS = 3000
+
+/** Never judge a screen that still lacks output the PC already has. */
+export async function requireDrawn(tid: string) {
+  const drawn = await Promise.race([
+    terminalDrawn(tid).then(() => true, () => false), delay(DRAWN_MS).then(() => false),
+  ])
+  if (!drawn) stopDelivery('inactive')
+}
 
 // Navigation does not mark a draft. Reserve the pane across redraws so a
 // concurrent Send or confirmation cannot use an interim selection.
@@ -113,6 +123,8 @@ export async function deliverInput(q: Request, { tid, spawn, fileTarget, fileSco
 
   async function send(data?: string, pasted?: string) {
     if (!(await isTerminalAgentAlive(tid).catch(() => false))) stopDelivery('inactive')
+    // An interrupt confirms nothing and must not wait.
+    if (op !== 'agent.interrupt') await requireDrawn(tid)
     checkAction()
     if (!slash && step && !matches(step)) fail()
     if (data === undefined) return // no key, reset, draft or consumption for a wait

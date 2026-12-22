@@ -32,6 +32,7 @@ const mock = vi.hoisted(() => ({
   generation: 'run1',
   terminalGeneration: 1 as number | undefined,
   write: vi.fn(),
+  drawn: vi.fn(),
   alive: true,
   reset: vi.fn(),
   open: vi.fn(),
@@ -161,6 +162,7 @@ vi.mock('@/lib/terminal-registry', () => ({
   getRemoteScreen: () => ({ menu: mock.menu, model: mock.model }),
   getTerminalDraftInfo: () => ({ bracketed: mock.bracketed, composing: mock.composing }),
   paneHasPromptDraft: () => mock.draft,
+  terminalDrawn: mock.drawn,
 }))
 vi.mock('@/tauri/terminal', () => ({
   isTerminalAgentAlive: mock.aliveCheck,
@@ -200,6 +202,7 @@ beforeEach(async () => {
   })
   mock.menu = undefined
   mock.model = undefined
+  mock.drawn.mockReset().mockResolvedValue(undefined)
   mock.commands.mockReset().mockResolvedValue(null)
   mock.transcript.mockReset().mockResolvedValue(null)
   mock.workspaces = undefined
@@ -1529,6 +1532,29 @@ for (const state of ['idle', 'working']) {
   )
 }
 
+test('a menu that arrived with the paste but is drawn later stops Enter', async () => {
+  mock.state = 'working'
+  const { action, generation } = await currentPane()
+  // Received in time, but a hidden window has not parsed it yet.
+  mock.drawn.mockResolvedValueOnce(undefined).mockImplementationOnce(async () => {
+    await new Promise(resolve => setTimeout(resolve, 1000))
+    show(['Allow command?', '› 1. Yes', '  2. No', 'Press enter to confirm or esc to cancel'])
+  })
+  await expect(execute({ ...request, generation, action }, connected)).rejects.toThrow('Enter was not sent')
+  expect(mock.write).toHaveBeenCalledOnce()
+})
+
+test('output that cannot be drawn in time refuses a message but not an interrupt', async () => {
+  mock.state = 'working'
+  const { action, generation } = await currentPane()
+  mock.drawn.mockReturnValue(new Promise(() => {}))
+  vi.mocked(sleep).mockResolvedValueOnce(undefined)
+  await expect(execute({ ...request, generation, action }, connected)).rejects.toThrow('Not sent')
+  expect(mock.write).not.toHaveBeenCalled()
+  await execute({ id: 'stop', op: 'agent.interrupt', workspaceId: 'one', paneId: 'pane', generation, action }, connected)
+  expect(mock.write).toHaveBeenLastCalledWith('secret', 'run1', '\x03')
+})
+
 test.each(['codex', 'claude-code'])('live menu veto ignores historical choices above a working %s composer', async agent => {
   mock.agent = agent
   mock.state = 'working'
@@ -2390,7 +2416,7 @@ test('a send in a hidden window waits for the late redraw before Enter', async (
   mock.write.mockImplementationOnce(() => { setTimeout(() => prompt('/goal clear'), 1100) })
   await execute({ ...request, generation, slash, agent: 'codex', op: 'slash.send', text: '/goal clear', confirmed: true }, connected)
   expect(mock.write.mock.lastCall?.[2]).toBe('\r')
-  expect(vi.mocked(sleep).mock.calls.length).toBeGreaterThan(6)
+  expect(vi.mocked(sleep).mock.calls.length).toBeGreaterThan(8)
 })
 test.each(['agent', 'token', 'working', 'blocked', 'dirty', 'unsafe', 'confirmation', 'stale', 'menu', 'echo', 'changed'])(
   'slash send refuses %s without holding or committing any choice', async reason => {
@@ -2643,7 +2669,7 @@ test('menu keys are named, reach only an open menu and answer with the redrawn s
   const request = await menuRequest({ key: 'down' })
   vi.mocked(sleep).mockClear()
   const reply = await execute(request, () => true)
-  expect(sleep).toHaveBeenCalledExactlyOnceWith(60)
+  expect(vi.mocked(sleep).mock.calls.filter(([ms]) => ms === 60)).toHaveLength(1)
   expect(mock.write).toHaveBeenLastCalledWith('secret', 'run1', '\x1b[B')
   expect(reply).toMatchObject({ output: 'visible', menu: { id: request.menu } })
   expect(reply.menu!.view).not.toBe(request.view)
@@ -2660,6 +2686,29 @@ test('menu keys are named, reach only an open menu and answer with the redrawn s
     await expect(execute({ ...(await menuRequest({})), ...fields } as never, () => true)).rejects.toThrow()
   await expect(execute(await menuRequest({ key: 'up', agent: 'claude-code' }), () => true)).rejects.toThrow()
   expect(mock.write).toHaveBeenCalledTimes(4)
+})
+
+test('in a hidden window a menu key waits for the late redraw', async () => {
+  await seePrompt()
+  mock.menu = { view: 'first', confirm: false }
+  const request = await menuRequest({ key: 'down' })
+  vi.stubGlobal('document', { visibilityState: 'hidden' })
+  try {
+    mock.write.mockImplementationOnce(() => { setTimeout(() => { mock.menu = { view: 'second', confirm: false } }, 1000) })
+    const reply = await execute(request, () => true)
+    expect(reply.menu!.view).not.toBe(request.view)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+test('a menu key is judged against output that was still waiting to be drawn', async () => {
+  await seePrompt()
+  mock.menu = { view: 'first', confirm: false }
+  const request = await menuRequest({ key: 'enter' })
+  mock.drawn.mockImplementationOnce(async () => { mock.menu = { view: 'second', confirm: false } })
+  await expect(execute(request, () => true)).rejects.toThrow('selection changed')
+  expect(mock.write).not.toHaveBeenCalled()
 })
 
 test('menu keys never reach a request that a turn raised', async () => {
