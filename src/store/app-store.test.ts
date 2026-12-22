@@ -892,6 +892,23 @@ describe('setPaneLaunchMode', () => {
     expect(leaf?.continueSession).toBe('last')
   })
 
+  it('resumes a specific session in a background pane without moving focus or changing mode', () => {
+    const store = storeWithWorkspace()
+    const { id, focusedLeafId } = activeWorkspace(store)
+    const sid = '01a50c20-b435-7012-a900-1a944890c006'
+    store.getState().setPaneAgent(focusedLeafId, 'codex')
+    store.getState().setPaneLaunchMode(focusedLeafId, 'safe')
+    store.getState().createWorkspace({ cwd: 'other', terminalCount: 1, agentIds: ['codex'] })
+    const active = activeWorkspace(store).id
+    expect(active).not.toBe(id)
+    store.getState().resumePaneSession(id, focusedLeafId, sid)
+    expect(activeWorkspace(store).id).toBe(active)
+    const w = store.getState().workspaces.find(row => row.id === id)!
+    const pane = collectLeaves(w.layout).find(p => p.id === focusedLeafId)
+    expect(pane).toMatchObject({ agentId: 'codex', launchMode: 'safe', resumeSessionId: sid, sessionId: sid })
+    expect(pane?.continueSession).toBeUndefined()
+  })
+
   it('pickPaneSession opens the CLI picker and keeps the mode', () => {
     const store = storeWithWorkspace()
     const leafId = activeWorkspace(store).focusedLeafId

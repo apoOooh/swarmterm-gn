@@ -568,7 +568,11 @@ such exception. A pane that Swarmterm started to continue or pick an earlier
 conversation gets a new generation with its first ID. If a resume command is
 typed at the PC or sent from the phone in a pane whose ID was never reported,
 the phone's draft and generation stay valid for the resumed conversation.
-Recent sessions must start in the workspace folder. Later records may name a
+An explicit **Resume here** always retires the old generation, even for
+a pane with no reported session ID. It blocks input to the retiring process
+until the renderer has a different spawn ID.
+Recent sessions must start in the workspace folder or, for a pane-scoped
+list, that pane's own folder. Later records may name a
 subfolder of it, never a path with parent segments or another folder. The
 phone learns how many sessions of the folder could not be checked, not which.
 Failure reasons sent to the phone are fixed texts without paths or causes.

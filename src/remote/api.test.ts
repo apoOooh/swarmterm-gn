@@ -62,6 +62,7 @@ const mock = vi.hoisted(() => ({
   listRecent: vi.fn(),
   readRecent: vi.fn(),
   create: vi.fn(),
+  resumePane: vi.fn(),
   inspect: vi.fn(),
   workspaces: undefined as Workspace[] | undefined,
   rename: vi.fn(),
@@ -108,6 +109,7 @@ vi.mock('@/store/app-store', async (importOriginal) => ({
     getState: () => ({
       setPanePool: mock.pool,
       createWorkspace: mock.create,
+      resumePaneSession: mock.resumePane,
       renameWorkspace: mock.rename,
       splitPane: mock.split,
       closeWorkspace: mock.closeWorkspace,
@@ -2009,6 +2011,59 @@ async function listOne() {
   const data = await execute(list, () => true)
   return { ...list, op: 'thread.get' as const, recentId: data.recent![0].id }
 }
+test.each(['success', 'draft', 'busy', 'turn', 'profile', 'spawn', 'missing confirmation', 'no preview'])(
+  'resume in pane validates the preview and the same idle target after IPC: %s', async reason => {
+    clock += 300000
+    vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    const sessionId = '01a50c20-b435-7012-a900-1a944890c006'
+    mock.resumePane.mockReset()
+    mock.account = mock.bound = 'private-id'
+    mock.listRecent.mockResolvedValue([{ ...recent, sessionId }])
+    mock.readRecent.mockResolvedValue(thread)
+    const p = await currentPane()
+    const destination = { ...list, paneId: p.id, generation: p.generation, action: p.resumeHere }
+    expect(destination.action).toBeTruthy()
+    const data = await execute(destination, connected)
+    expect(mock.listRecent).toHaveBeenCalledWith('private path', 'codex', 'private-id')
+    const recentId = data.recent![0].id
+    if (reason !== 'no preview') await execute({ ...list, op: 'thread.get', recentId }, connected)
+    const resume = { ...destination, op: 'pane.resume' as const, recentId, confirmed: reason !== 'missing confirmation' }
+    mock.detached.mockImplementationOnce(async () => {
+      if (reason === 'draft') mock.draft = true
+      if (reason === 'busy') mock.state = 'working'
+      if (reason === 'turn') mock.since++
+      if (reason === 'profile') mock.bound = 'other'
+      if (reason === 'spawn') mock.generation = 'run2'
+      return []
+    })
+    try {
+      if (reason === 'success') {
+        await execute(resume, connected)
+        expect(mock.resumePane).toHaveBeenCalledWith('one', 'pane', sessionId)
+        // The first conversation ID normally keeps the draft identity. An
+        // explicit resume must retire it before the renderer restarts.
+        mock.session = sessionId
+        expect((await currentPane()).generation).toBeUndefined()
+        await expect(execute({ ...request, op: 'slash.send', slash: p.slash, agent: 'codex', text: '/model' },
+          connected)).rejects.toThrow()
+        expect(mock.write).not.toHaveBeenCalled()
+        mock.generation = 'run2'
+        const restarted = await currentPane()
+        expect(restarted.generation).toBeTruthy()
+        expect(restarted.generation).not.toEqual(p.generation)
+        await expect(execute(resume, connected)).rejects.toThrow()
+        expect(mock.resumePane).toHaveBeenCalledTimes(1)
+      } else {
+        await expect(execute(resume, connected)).rejects.toThrow()
+        expect(mock.resumePane).not.toHaveBeenCalled()
+      }
+      expect(mock.create).not.toHaveBeenCalled()
+    } finally {
+      mock.bound = 'private-id'
+    }
+  },
+)
+
 test('only explicit scoped lists scan, hide open sessions and private fields, and throttle refreshes', async () => {
   clock += 300000
   vi.spyOn(Date, 'now').mockImplementation(() => clock)

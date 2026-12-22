@@ -8,6 +8,7 @@ import { activeTitle, button, checkCatalog, checkHistory } from './catalog.mjs'
 import { checkControls, checkSteering, seedProfile } from './controls.mjs'
 import { checkMedia, seedMedia } from './media.mjs'
 import { checkFiles, seedFiles } from './files.mjs'
+import { checkPaneResume } from './resume.mjs'
 import { checkClaude } from './claude.mjs'
 import { localRelay } from './relay.mjs'
 import { copiedFragment, readQr } from './enrollment.mjs'
@@ -223,6 +224,7 @@ async function exercise({ page, mobile, cwd, id, bin, catalog, claude }) {
     await checkClaude(mobile, claude, step)
     await checkDelivery()
     assert.equal(await verdict(claude.id, claude.cwd), 'prompt and steering once')
+    await checkPaneResume({ page, mobile, claude, step, until })
     step('revoke phone and reject a new handshake')
     await openRemote(page)
     const connected = relay.joins

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
-import { NAVIGATION, notSent, paneRequest, paneTarget, type Request, type Response, type Workspace } from '../../src/remote/protocol'
+import { NAVIGATION, notSent, paneRequest, paneTarget, type Pane, type Request, type Response, type Workspace } from '../../src/remote/protocol'
 import {
   Client, keyProblem, KeyUnread, listDevices, noAnswer, pairing, pcOffline, pcReconnected, pendingPair, sessionExpired, type Recovery,
 } from './client'
@@ -47,7 +47,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const [inventory, setInventory] = useState<Pick<Response, 'workspaces' | 'launch' | 'note'>>()
   const rows = inventory?.workspaces ?? []
   const received = useRef<Workspace[]>(undefined)
-  const [recent, browse] = useState<Workspace | 'expired'>()
+  const [recent, browse] = useState<(Workspace & { destination?: Pane }) | 'expired'>()
   const [target, pick] = useState<string>()
   const [controlsOpen, setControlsOpen] = useState(false)
   // The keyboard may already be open when editing starts, or shrink only
@@ -236,6 +236,13 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             browse((workspace) => {
               if (!workspace || workspace === 'expired') return workspace
               const updated = rows.find((x) => x.id === workspace.id)
+              if (workspace.destination) {
+                const pane = updated?.panes.find(p => p.id === workspace.destination?.id)
+                if (pane?.resumeHere !== workspace.destination.resumeHere ||
+                    pane?.generation !== workspace.destination.generation || pane?.name !== workspace.destination.name ||
+                    updated?.name !== workspace.name) return 'expired'
+                return workspace
+              }
               return updated && recentScope(updated) === recentScope(workspace) ? workspace : 'expired'
             })
             updateDrafts(rows)
@@ -416,6 +423,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
         <RecentSessions
           client={ref.current}
           workspace={recent}
+          destination={recent.destination}
           confirmResume={confirmation.resume}
           close={(message) => {
             confirmation.cancel()
@@ -626,6 +634,11 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                   }), trigger, choice.name)} />
               )}
               pane={p}
+              resumeHere={() => {
+                confirmation.cancel()
+                notify('')
+                browse({ ...w, destination: p })
+              }}
               saved={w.saved}
               readLive={readLive}
               setMode={(mode) => navigate(target, mode)}

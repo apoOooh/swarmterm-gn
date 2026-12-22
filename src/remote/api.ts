@@ -1,4 +1,5 @@
 import { useAppStore, visibleLeaves } from '@/store/app-store'
+import { usePendingSwitchStore } from '@/store/pending-switch-store'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import { useSubagentStore } from '@/store/subagent-store'
 import { runningSubagents } from '@/lib/subagent-count'
@@ -12,7 +13,7 @@ import { savedLeaves } from '@/lib/saved-workspace-restore'
 import type { SavedWorkspace } from '@/lib/saved-workspaces'
 import { remoteThreadUpdate } from '@/tauri/remote'
 import {
-  getTerminalSpawnId,
+  getTerminalSpawnId, getTerminalAccountId, getTerminalDraftInfo, getRemoteScreen,
   getTerminalGeneration,
   getTerminalStatus,
   getTerminalAgentId,
@@ -24,7 +25,7 @@ import { searchProject } from '@/tauri/remote-files'
 import { clearUploads, upload } from './attachments'
 import { clearCli, cliState, commandList } from './cli'
 import { pressMenuKey } from './menu-key'
-import { deliverInput, type Destination } from './delivery'
+import { checkAlive, isSending, requireDrawn, typedJustNow, deliverInput, type Destination } from './delivery'
 import { clearForce, deliverForced, honest, paneForce } from './force'
 import { clearDrafts, finishDraft, paneDraft } from './leftover'
 import {
@@ -117,6 +118,9 @@ type Target = {
 }
 const RECENT_CHAT = 20
 const targets = new Map<string, Target>()
+// The store changes synchronously but the renderer respawns the PTY later.
+// Keep this barrier through peer changes, even for an unnamed first session.
+const retiring = new Map<string, string>()
 const answered = new Map<string, { since: number; questions: number }>()
 type Project = { id: string; cwd: string }
 function layoutIdentity(workspace: Project, pane: LeafNode) {
@@ -144,9 +148,9 @@ function sameTarget(entry: Target, now: Pick<Target, 'layout' | 'session' | 'spa
 
 // Invalidate even a switch away and back between two inventory polls.
 useAppStore.subscribe((next, prev) => {
-  if ((!targets.size && !answered.size) || next.workspaces === prev.workspaces) return
+  if ((!targets.size && !answered.size && !retiring.size) || next.workspaces === prev.workspaces) return
   const remaining = new Set(targets.keys())
-  const removed = new Set(answered.keys())
+  const removed = new Set([...answered.keys(), ...retiring.keys()])
   for (const w of next.workspaces) {
     for (const pane of collectLeaves(w.layout)) {
       removed.delete(pane.terminalId)
@@ -156,7 +160,10 @@ useAppStore.subscribe((next, prev) => {
     }
   }
   for (const tid of remaining) targets.delete(tid)
-  for (const tid of removed) answered.delete(tid)
+  for (const tid of removed) {
+    answered.delete(tid)
+    retiring.delete(tid)
+  }
 })
 
 /** Does the expected agent run in this pane? */
@@ -167,6 +174,14 @@ function isRunning({ terminalId: tid, agentId }: LeafNode) {
 
 function target(workspace: Project, pane: LeafNode) {
   const tid = pane.terminalId
+  const old = retiring.get(tid)
+  if (old) {
+    const next = getTerminalSpawnId(tid)
+    // A failed launch has no spawn ID. Expose its terminal error and
+    // history normally, while writes still require a live process.
+    if (next === old || (!next && !['error', 'exited'].includes(getTerminalStatus(tid).kind))) fail()
+    retiring.delete(tid)
+  }
   const state = useAgentStateStore.getState().byId[tid]
   // The screen includes unrelated status lines. A redraw can invalidate a
   // pending selection, but cannot prove a second question has arrived.
@@ -216,7 +231,7 @@ const media = createMediaIndex((tid) => {
   for (const w of app().workspaces) {
     const pane = collectLeaves(w.layout).find(p => p.terminalId === tid)
     if (!pane) continue
-    if (isRunning(pane)) return target(w, pane).generation
+    if (isRunning(pane) && !retiring.has(tid)) return target(w, pane).generation
     break
   }
   return undefined
@@ -253,6 +268,17 @@ function readable(pane: { id: string; agentId?: string }, read: () => Pane): Pan
   }
 }
 
+// The slash token pins the idle interval and the desktop input revision.
+// Never stop an active process, a pending account switch or a local draft.
+function resumeHere(p: LeafNode, idle?: string) {
+  const tid = p.terminalId
+  if (!idle || !isRunning(p) || p.accountId !== getTerminalAccountId(tid) ||
+      usePendingSwitchStore.getState().byId[tid] || liveSubagents(p) || isSending(tid) || typedJustNow(tid) ||
+      getTerminalDraftInfo(tid)?.composing !== false || !getRemoteInput(tid)?.composer?.empty) return
+  const screen = getRemoteScreen(tid)
+  if (screen && !screen.menu && !screen.held && screen.requestedAt === undefined) return idle
+}
+
 function inventory(): Workspace[] {
   const open = app().workspaces
   const snapshots = savedInventory(saved().entries.filter((w) => !open.some((o) => o.savedId === w.id)))
@@ -282,6 +308,7 @@ function inventory(): Workspace[] {
             files: running ? true as const : undefined,
             history: !!(p.sessionId || p.resumeSessionId) && supported(p.agentId),
             ...current,
+            resumeHere: resumeHere(p, current.slash),
             draft,
             anyway: running ? paneForce(p.terminalId, current.generation, why === 'starting') : undefined,
             phase: why,
@@ -385,7 +412,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   const { id, op, workspaceId, paneId, generation, text } = q
   if (!active() || typeof id !== 'string' || id.length > 80) fail()
   const finishing = op === 'draft.send' || op === 'draft.clear'
-  if (op !== 'slash.send' && (q.slash !== undefined || (q.confirmed !== undefined && op !== 'menu.key' && !finishing && q.anyway === undefined))) fail()
+  if (op !== 'slash.send' && (q.slash !== undefined || (q.confirmed !== undefined && op !== 'pane.resume' && op !== 'menu.key' && !finishing && q.anyway === undefined))) fail()
   if (!finishing && q.draft !== undefined) fail()
   if (q.anyway !== undefined && op !== 'prompt.send' && op !== 'draft.send') fail()
   if (op !== 'menu.key' && [q.menu, q.view, q.key].some(v => v !== undefined)) fail()
@@ -415,6 +442,32 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     if (Object.keys(q).some(k => k !== 'id' && k !== 'op')) fail()
     refreshUsage(active)
     return { id }
+  }
+  if (op === 'pane.resume' || (op === 'session.list' && paneId !== undefined)) {
+    const action = q.action
+    if (!workspaceId || !paneId || !generation || !action || cursor || !active()) fail()
+    function verify() {
+      const w = app().workspaces.find(row => row.id === workspaceId) ?? fail()
+      const p = findLeaf(w.layout, paneId!) ?? fail()
+      const issued = target(w, p)
+      if (!active() || issued.generation !== generation || resumeHere(p, issued.slash) !== action) fail()
+      return p.terminalId
+    }
+    const tid = verify()
+    if (op === 'session.list') {
+      if (q.recentId !== undefined) fail()
+      return listRecent(id, workspaceId, active, { paneId, generation, action })
+    }
+    if (q.confirmed !== true || !q.recentId) fail()
+    await checkAlive(tid)
+    await requireDrawn(tid)
+    verify()
+    return executeRecent(q, active, () => {
+      verify()
+      retiring.set(tid, getTerminalSpawnId(tid) ?? fail())
+      targets.delete(tid)
+      answered.delete(tid)
+    })
   }
   if (q.recentId !== undefined || (op === 'session.list' && workspaceId !== undefined)) {
     if (cursor || !workspaceId || q.paneId !== undefined) fail()
