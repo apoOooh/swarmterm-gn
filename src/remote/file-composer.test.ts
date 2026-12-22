@@ -70,7 +70,11 @@ describe('file composer', () => {
     })
     expect(result.handles).toEqual(['one'])
     expect(chunks[1]).toMatchObject({ data: 'MTIz', offset: ATTACHMENT_CHUNK_BYTES, handle: 'one' })
-    expect(await uploadFiles(files, async () => ({ id: '', error: 'failed' }))).toEqual({ error: 'failed' })
+    const refused = 'Not sent. The upload expired. Send the files again.'
+    expect(await uploadFiles(files, async () => ({ id: '', error: refused }))).toEqual({ error: refused })
+    // A lost reply reads like an unknown delivery, but no message was sent yet.
+    expect(await uploadFiles(files, async () => ({ id: '', error: 'Delivery unknown.' })))
+      .toEqual({ error: 'Not sent. The upload was interrupted. Send again.' })
     let index = 0
     expect((await uploadFiles([multi], async () => ({ id: '', handle: String(++index) }))).error).toBeTruthy()
   })

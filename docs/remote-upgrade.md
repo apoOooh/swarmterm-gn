@@ -51,7 +51,7 @@ expected installed files from the two installers' payloads; without 7-Zip every 
 `aborted-preflight` with nothing changed, unless `-OldHashes` and `-NewHashes` are given. You
 also need:
 
-- the new installer, with its SHA-256 (from the release's `SHA256SUMS`);
+- the new installer, with its SHA-256 (from the release's `SHA256SUMS.txt`);
 - the installer of the exact build installed now (the rollback), with its SHA-256.
 
 ```powershell
