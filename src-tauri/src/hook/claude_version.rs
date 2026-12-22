@@ -391,7 +391,9 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn reads_a_plain_answer() {
-        let out = run_bounded(cmd("echo 2.1.200 (Claude Code)"), PROBE_TIMEOUT).unwrap();
+        // Not PROBE_TIMEOUT: starting cmd.exe alone can take longer in a full
+        // parallel run under load.
+        let out = run_bounded(cmd("echo 2.1.200 (Claude Code)"), Duration::from_secs(15)).unwrap();
         assert_eq!(parse_version(&out), Some((2, 1, 200)));
     }
 
