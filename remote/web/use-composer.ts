@@ -136,6 +136,7 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
       files: active.files,
       setFiles(files: File[]) {
         if (origin && currentPane()) dispatch({ type: 'files', origin, files })
+        else notify('The pane changed. Review attachments and try again.')
       },
       notify,
       async search(text: string): Promise<Response> {

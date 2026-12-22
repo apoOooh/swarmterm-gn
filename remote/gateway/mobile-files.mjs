@@ -148,11 +148,31 @@ export function registerFiles(mobile) {
     await clip.tap()
     assert.equal(await page.evaluate(() => window.reads), 0)
     await paste.tap()
-    await page.getByText(/No image available/).waitFor()
-    await clip.tap()
+    await page.getByText(/Clipboard access unavailable/).waitFor()
+    await button(page, 'Choose screenshot').waitFor()
     await paste.tap()
     await button(page, 'Remove screenshot.png').waitFor()
     assert.deepEqual(writes(f), [])
+  }, supported())
+
+  mobile('file composer keeps the phone picker alive through status changes', async f => {
+    const { page } = f
+    await open(f)
+    await button(page, 'Attachments and references').tap()
+    const choosing = page.waitForEvent('filechooser')
+    await button(page, 'Choose screenshot').tap()
+    const chooser = await choosing
+    assert.equal(await chooser.element().getAttribute('accept'), 'image/*')
+    const pane = f.snapshot.workspaces[0].panes[1]
+    Object.assign(pane, { status: 'blocked', input: 'wait', action: 'later' })
+    await f.push(f.snapshot)
+    await button(page, 'Attachments and references').waitFor({ state: 'detached' })
+    await chooser.setFiles({ name: 'capture.png', mimeType: 'image/png', buffer: notes.buffer })
+    await button(page, 'Remove capture.png').waitFor()
+    assert.deepEqual(writes(f), [])
+    Object.assign(pane, { status: 'idle', input: undefined, action: undefined })
+    await f.push(f.snapshot)
+    await page.getByText('Ready to upload on Send').waitFor()
   }, supported())
 
   mobile('file composer stops an upload when the pane blocks and never retries', async f => {
