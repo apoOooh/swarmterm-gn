@@ -1,4 +1,4 @@
-import { getRemoteInput, getRemoteScreen, readScreenText } from '@/lib/terminal-registry'
+import { getRemoteInput, getRemoteScreen, outputBoundary, readScreenText } from '@/lib/terminal-registry'
 import type { HeldScreen } from '@/lib/remote-input'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
@@ -170,8 +170,11 @@ export function openMenu(tid: string, generation: string) {
   return currentMenu(tid, generation, getRemoteScreen(tid))
 }
 
-export function screenText(tid: string) {
-  return readScreenText(tid, true).slice(-60000)
+export function liveOutput(tid: string) {
+  const text = readScreenText(tid, true)
+  // A truncated viewport no longer begins at the buffer marker.
+  const olderOutput = text.length <= 60000 ? outputBoundary(tid) : undefined
+  return { output: text.slice(-60000), ...(olderOutput ? { olderOutput } : {}) }
 }
 
 type Listing = { catalog?: CliCatalog | null; checked: number; pending?: boolean }

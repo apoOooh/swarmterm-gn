@@ -304,8 +304,8 @@ trailing space to dismiss completion except for Codex `/goal`, where a
 space can highlight `clear`. Slash commands never queue.
 
 In Live output, swipe down at the top or tap Earlier output to read rows
-the terminal still retains. These reads use `pane.read` with an initial
-`offset` of zero, followed by the returned `olderOutput` marker. They send
+the terminal still retains. These reads use `pane.read` with the
+`olderOutput` marker of the displayed viewport or preceding page as `offset`. They send
 no keys and do not move the PC viewport. The phone holds the displayed
 screen while reading. Latest returns to live updates. Expired markers,
 cleared history and full-screen programs using the alternate buffer can

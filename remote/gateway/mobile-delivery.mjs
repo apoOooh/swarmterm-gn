@@ -33,8 +33,9 @@ export function registerDelivery(mobile) {
     await button(page, 'Show session controls').tap()
     await button(page, 'Live output').tap()
     await page.getByText('12 passed').waitFor()
+    await f.push({ id: 'content', target: 'w/p', generation: 'g1', output: 'A\nB\nC\nD', olderOutput: 77 })
     const rows = prefix => Array.from({ length: 120 }, (_, i) => prefix + ' ' + i).join('\n')
-    f.respond = q => q.offset === 0 ? { scrollback: rows('recent'), olderOutput: 88 } : { scrollback: rows('early') }
+    f.respond = q => q.offset === 77 ? { scrollback: rows('recent'), olderOutput: 88 } : { scrollback: rows('early') }
     await button(page, 'Earlier output').tap()
     const box = page.locator('.thread')
     await box.getByText(/recent 119/).waitFor()
@@ -54,7 +55,7 @@ export function registerDelivery(mobile) {
     assert.equal(await box.getByText('newest output').count(), 0)
     await button(page, '↓ Latest').tap()
     await box.getByText('newest output').waitFor()
-    assert.deepEqual(writes(f).map(q => [q.op, q.offset]), [['pane.read', 0], ['pane.read', 88]])
+    assert.deepEqual(writes(f).map(q => [q.op, q.offset]), [['pane.read', 77], ['pane.read', 88]])
   })
 
   mobile('scrollback pages a clipped Claude dialog without moving the selection or confirming', async f => {

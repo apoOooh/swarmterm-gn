@@ -1,13 +1,17 @@
 import { Terminal } from '@xterm/headless'
 import { expect, test } from 'vitest'
-import { clippedDialog, readBufferHistory } from './terminal-scrollback'
+import { clippedDialog, liveBoundary, readBufferHistory } from './terminal-scrollback'
 
 test('scrollback pages retain their boundary as output arrives, without moving the viewport', async () => {
   const term = new Terminal({ allowProposedApi: true, cols: 44, rows: 10, scrollback: 500 })
   const write = (value: string) => new Promise<void>(resolve => term.write(value, resolve))
   await write(Array.from({ length: 330 }, (_, i) => String(i)).join('\r\n'))
   term.scrollToTop()
-  const page = readBufferHistory(term, 0)!
+  const boundary = liveBoundary(term)!
+  expect(liveBoundary(term)).toBe(boundary)
+  await write('\r\n330\r\n331')
+  expect(liveBoundary(term)).not.toBe(boundary)
+  const page = readBufferHistory(term, boundary)!
   expect(page.scrollback.split('\n')).toEqual(Array.from({ length: 200 }, (_, i) => String(120 + i)))
   expect(term.buffer.active.viewportY).toBe(0)
   await write('\r\nnew')
@@ -16,7 +20,8 @@ test('scrollback pages retain their boundary as output arrives, without moving t
   expect(older.olderOutput).toBeUndefined()
   expect(readBufferHistory(term, page.olderOutput!)).toBeUndefined()
   await write('\x1b[?1049h')
-  expect(readBufferHistory(term, 0)).toEqual({ scrollback: '' })
+  expect(liveBoundary(term)).toBeUndefined()
+  expect(readBufferHistory(term, boundary)).toBeUndefined()
   term.dispose()
 })
 

@@ -1,4 +1,4 @@
-import { clippedDialog, readBufferHistory } from './terminal-scrollback'
+import { clippedDialog, liveBoundary, readBufferHistory } from './terminal-scrollback'
 import { Terminal, type ILink, type ILinkHandler, type ITheme } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
@@ -1911,6 +1911,10 @@ export function readScreenText(id: string, followLive = false): string {
   const first = followLive ? buffer.baseY : buffer.viewportY
   for (let y = first; y < first + entry.term.rows; y++) out.push(buffer.getLine(y)?.translateToString(true) ?? '')
   return out.join('\n').replace(/\s+$/, '')
+}
+
+export function outputBoundary(id: string) {
+  return liveBoundary(entries.get(id)?.term)
 }
 
 export function readScrollback(id: string, offset: number) {

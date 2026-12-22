@@ -76,7 +76,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const [notice, notify] = useState('')
   const [acting, lock] = useState(false)
   const [creating, choose] = useState<CreateIntent>()
-  const [output, display] = useState('')
+  const [output, display] = useState<{ output?: string; olderOutput?: number }>({})
   const identity = useRef<string | undefined>(undefined)
   const { w, p } = findPane(rows, target)
   const [contentError, setContentError] = useState('')
@@ -132,7 +132,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     watching.current = undefined
     if (suspended.current) history.dispatch({ type: 'suspend' })
     else history.clear()
-    display('')
+    display({})
     setContentError('')
   }
   useEffect(() => {
@@ -262,7 +262,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
               : r.page || r.event === 'thread.updated') return
             setContentError(r.error ?? '')
             if (chat) history.dispatch({ type: 'watch', page: r.error ? undefined : r.page })
-            if (r.output !== undefined) display(r.output)
+            if (r.output !== undefined) display({ output: r.output, olderOutput: r.olderOutput })
           }
         },
         (message, recovery: Recovery) => {
@@ -368,7 +368,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     notify(r.error ?? '')
     if (r.error) return
     done?.()
-    if (r.output !== undefined && watching.current === 'live') display(r.output)
+    if (r.output !== undefined && watching.current === 'live') display({ output: r.output, olderOutput: r.olderOutput })
     // Show the redrawn menu now instead of at the next inventory. Consent
     // is checked against the same rows.
     const updated = received.current?.map(row => row.id !== command.workspaceId ? row : {
@@ -630,7 +630,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
               readLive={readLive}
               setMode={(mode) => navigate(target, mode)}
               history={history}
-              output={output}
+              output={output.output ?? ''}
+              boundary={output.olderOutput}
               earlierOutput={offset => ref.current!.request(paneRequest(w.id, p, { op: 'pane.read', offset }))}
               contentError={contentError}
               composer={composer}

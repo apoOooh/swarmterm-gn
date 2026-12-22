@@ -1,6 +1,6 @@
 import { getRemoteInput, getRemoteScreen, getTerminalDraftInfo, getTerminalStatus } from '@/lib/terminal-registry'
 import { writeTerminalChecked } from '@/tauri/terminal'
-import { openMenu, screenText } from './cli'
+import { openMenu, liveOutput } from './cli'
 import { hidden, sleep } from './clock'
 import { checkAlive, claim, requireDrawn, within, type PaneTarget } from './delivery'
 import { stopDelivery } from './delivery-error'
@@ -82,7 +82,7 @@ export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }
       menu = openMenu(tid, generation)
       if (menu ? menu.view !== before : getRemoteInput(tid)?.composer) break
     } while (drawing())
-    return { id: q.id, generation, output: screenText(tid), menu }
+    return { id: q.id, generation, ...liveOutput(tid), menu }
   } finally {
     release()
   }

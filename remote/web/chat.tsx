@@ -21,6 +21,7 @@ type ChatProps = {
   setMode: (live: boolean) => void
   history: ReturnType<typeof useHistory>
   output: string
+  boundary?: number
   earlierOutput: (offset: number) => Promise<Response>
   contentError: string
   composer: ReturnType<typeof useComposer>['composer']
@@ -32,7 +33,7 @@ type ChatProps = {
 }
 
 export function Chat({
-  accounts, pane: p, saved, readLive, setMode, history, output, earlierOutput, contentError, composer, busy, act,
+  accounts, pane: p, saved, readLive, setMode, history, output, boundary, earlierOutput, contentError, composer, busy, act,
   commands, press, pressing,
 }: ChatProps) {
   // Keys only fit a menu the CLI opened itself. InputContext covers the rest.
@@ -78,7 +79,7 @@ export function Chat({
         {accounts}
       </nav>
       {readLive && !saved && !contentError ? (
-        <LiveOutput setReading={setReading} output={output} read={earlierOutput} pages={p.menu?.pages} disabled={busy || pressing} press={press} />
+        <LiveOutput setReading={setReading} boundary={boundary} output={output} read={earlierOutput} pages={p.menu?.pages} disabled={busy || pressing} press={press} />
       ) : (
         <Thread agent={p.agent} history={history}>
           {contentError && !history.stale ? (

@@ -16,14 +16,13 @@ import {
   getTerminalGeneration,
   getTerminalStatus,
   getTerminalAgentId,
-  readScreenText,
   readScrollback,
   getRemoteInput,
   getRemoteQuestions,
 } from '@/lib/terminal-registry'
 import { searchProject } from '@/tauri/remote-files'
 import { clearUploads, upload } from './attachments'
-import { clearCli, cliState, commandList } from './cli'
+import { clearCli, cliState, commandList, liveOutput } from './cli'
 import { pressMenuKey } from './menu-key'
 import { deliverInput, type Destination } from './delivery'
 import { clearForce, deliverForced, honest, paneForce } from './force'
@@ -407,7 +406,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     })
   }
   if (q.mediaId !== undefined || (q.offset !== undefined && op !== 'attachment.upload' &&
-      (op !== 'pane.read' || cursor || !Number.isSafeInteger(q.offset) || q.offset < 0)) || q.version !== undefined || q.length !== undefined) fail()
+      (op !== 'pane.read' || cursor || !Number.isSafeInteger(q.offset) || q.offset <= 0)) || q.version !== undefined || q.length !== undefined) fail()
   if (op === 'workspace.create' || op === 'pane.create' || op === 'session.create') {
     return createSession(q, active)
   }
@@ -566,7 +565,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     if (!page) fail()
     return { id, generation, ...page }
   }
-  if (op === 'pane.read') return { id, generation, output: readScreenText(tid, true).slice(-60000) }
+  if (op === 'pane.read') return { id, generation, ...liveOutput(tid) }
   if (!spawn) fail()
   if (op === 'pane.close') {
     app().closePane(leaf.id, stillCurrent)
