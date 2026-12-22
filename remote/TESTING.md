@@ -68,6 +68,11 @@ Firefox lacks Playwright's `isMobile` emulation. These desktop browser runs
 cannot verify on-screen keyboard behavior on hardware, device-specific gestures
 or iOS Safari.
 
+`mobile-connection.mjs` cuts the network without a close, takes the PC over
+from a second tab, expires the session and leaves a request unanswered. Real
+sleep, network switches and the browser's behavior in the background still
+need a phone.
+
 Browser tests cover the collapsed chat header, reference insertion,
 permission denial, file staging and interrupted uploads. The Windows
 smoke also verifies project search and exact temporary bytes using an

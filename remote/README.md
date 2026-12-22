@@ -17,9 +17,10 @@ live read-only text. Existing desktop close guards still apply.
 The gateway runs on Node 24, stores device metadata in SQLite and keeps sessions
 in memory. It pairs connections by OIDC issuer, subject and computer ID. One
 browser at a time can attach. A gateway restart requires browser SSO and
-desktop reconnection. Browser sessions last at most 15 minutes or until the ID
-token expires. The Authentik application group controls issuance. For urgent
-removal, revoke the PC too. A group change alone does not kill a live socket.
+desktop reconnection. Browser sessions end 60 minutes after their last use and
+at most 12 hours after sign-in. A live socket counts as use. The Authentik
+application group controls issuance. For urgent removal, revoke the PC too. A
+group change alone does not kill a live socket.
 
 The desktop polls state once per second while subscribed. It checks transcript
 metadata about every three seconds. Live and saved reads page backwards
@@ -31,9 +32,10 @@ per text. A scan covers about 8 MiB or 32,768 records. Follow the returned
 an omission warning. Live output can appear ahead of recorded history.
 
 The phone loads earlier pages on upward scroll or request. It gives a blank
-read 6.5 seconds before warning. A transient reconnect can retain the reading
-position in memory once the same authenticated pane is confirmed. Losing
-authentication or changing peers clears history. Snapshot identity can
+read 6.5 seconds before warning. A reconnect, also after a new sign-in, can
+retain the reading position in memory once the same authenticated pane is
+confirmed. A failed channel check, another account or a removed PC clears
+history. Snapshot identity can
 survive a same-pair reconnect independently of short-lived action tokens.
 
 An explicit pane name wins over a relevant live title. For identified live
@@ -78,6 +80,7 @@ and [scoped coverage, browser and Windows checks](TESTING.md).
 | Area | Entry points |
 | --- | --- |
 | Desktop | `src/remote/Panel.tsx` and `desktop.ts` manage pairing, reconnects and subscriptions. `channel.ts` is shared with the phone. |
+| Desktop scheduling | `src/remote/lanes.ts` runs requests in separate lanes with time limits. `log.ts` writes the connection log. |
 | Desktop operations | `src/remote/protocol.ts` defines messages and limits. `api.ts` guards actions, `recent.ts` manages scoped handles and `detached.ts` checks terminal host conflicts. |
 | Native | `src/tauri/remote.ts` and `src/tauri/remote-titles.ts` wrap IPC. `src-tauri/src/remote.rs` handles credentials and transcript updates. `remote_catalog.rs` verifies inactive sessions. |
 | Phone | `remote/web/main.tsx` and `client.ts` handle sign-in, device selection, keys and transport. `session.tsx` coordinates `directory.tsx`, `recent.tsx`, `chat.tsx` and the in-memory reducer in `drafts.ts`. |
@@ -124,6 +127,48 @@ state, nonce and ID token signature verification. Failures redirect to
 Same-origin JSON POSTs to `/api/enroll`, `/api/logout` and `/api/revoke` register
 a PC, end the current browser session and unregister a PC respectively.
 `/ws/desktop` and `/ws/browser` carry the relay traffic. Keep `/health` on loopback.
+
+### Connection lifecycle
+
+All fields and frames below are optional. Peers that do not send them keep the
+earlier behavior, so gateway, phone page and desktop can be updated in any order.
+
+| Frame | Meaning |
+| --- | --- |
+| Phone hello `tab`, `take`, `beats` | A random per-tab ID, an explicit takeover, and support for heartbeats and separate close codes. |
+| `online` and `joined` with `beats` | The gateway answers `{"kind":"ping"}` with `pong` and sends its own pings to the PC every five seconds. |
+| `pong` with `quiet` | Milliseconds since the PC's own code last answered. The phone warns above 20 seconds. |
+| Phone `closed` | One report about the tab's previous drop, for the log. |
+
+The gateway drops a PC after 18 seconds without a sign of life and a phone after
+30. The phone asks after eight idle seconds and waits eight more, or four after
+returning to the foreground. The PC checks after 12 quiet seconds and reconnects
+five later. It retries within 18 seconds during an outage and at once when
+Windows reports a network. An unauthenticated socket is dropped after 8 seconds.
+
+| Close code | Reason |
+| --- | --- |
+| 4001 | The PC left. |
+| 4004 | The PC is offline or belongs to someone else. Older phones also get it for a busy PC. |
+| 4005, 4006 | In use by another tab, or taken over by one. The phone waits for **Use here**. |
+| 4007 | The browser session ended. |
+| 4008 | The phone was too slow to receive. |
+
+The PC sends exactly one handshake value per `joined`. The gateway counts them and
+forwards nothing for an earlier phone. The desktop decrypts in order and then runs
+requests in four lanes (`src/remote/lanes.ts`): search, history, media and all
+writes. A request that waited 10 seconds is refused unexecuted. One that runs for
+30 seconds (60 for a recent-session scan) loses its permission to act. Only the
+latest waiting search runs.
+
+### Connection log
+
+The gateway writes one JSON line per event to the container log: `start`, `stop`,
+`session_created`, `sign_in_failed`, `upgrade_rejected`, `desktop_online`,
+`phone_joined`, `join_refused`, `phone_closed` and `ws_close` with a `reason`. Read
+it with `docker compose logs gateway`. The desktop writes `online`, `joined`,
+`ready`, `left`, `closed`, `restart`, `slow_request` and `watch_failed` to
+`diagnostics\remote-connection.log`, one old file kept.
 
 ### Registration and pairing
 
