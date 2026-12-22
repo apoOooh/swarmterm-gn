@@ -24,7 +24,7 @@ export async function seedClaude(home) {
     type: 'tool_result', tool_use_id: id, content: 'private-marker',
   }))
   const records = [
-    { type: 'user', message: { role: 'user', content: prompt } },
+    { type: 'user', message: { role: 'user', content: '\n<pasted_content id="abcd">\n' + prompt + '\n</pasted_content id="abcd">\n' } },
     { type: 'assistant', message: { role: 'assistant', content: calls } },
     { type: 'user', message: { role: 'user', content: results } },
     { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: reply }] } },
@@ -43,6 +43,7 @@ export async function checkClaude(mobile, claude, step) {
   step('verify Claude Unicode history and author roles')
   const thread = mobile.locator('.thread')
   await thread.locator('.user').getByText(prompt, { exact: true }).waitFor()
+  assert.equal(await thread.locator('.user').getByText(prompt, { exact: true }).count(), 1)
   await thread.locator('.assistant').getByText(reply, { exact: true }).waitFor()
   assert.equal(await thread.getByText('Offline history updated').count(), 0)
   step('expand grouped Claude calls and receipts without private arguments or results')
