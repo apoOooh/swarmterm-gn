@@ -477,11 +477,15 @@ function cliQueue(agent: string, screen: RemoteScreen): RemoteInput['queue'] {
   const frame = codexFrame(screen)
   if (!frame || !frame.start || !RULE.test(rows[frame.start - 1].trim())) return
   const above = rows.slice(0, frame.start - 1)
-  const at = above.map(row => /^\s*•\s+(?:Messages to be|Queued follow-up)/.test(row)).lastIndexOf(true)
+  // Codex can leave one spacer between its queue and the composer's rule.
+  if (above.at(-1)?.trim() === '') above.pop()
+  const at = above.map(row => /^\s*•\s+(?:Messages|Queued)\b/.test(row)).lastIndexOf(true)
   if (at < 0) return
   const block = above.slice(at)
   const first = block.findIndex(row => /^\s+↳/.test(row))
-  if (first < 1 || block.slice(first).some(row => !/^\s+\S/.test(row))) return
+  // A wrapped entry hangs under its text. Other intervening rows can
+  // belong to a newer turn and invalidate the queue.
+  if (first < 1 || block.slice(first).some(row => !/^(?:\s+↳| {4,}\S)/.test(row))) return
   const title = squash(block.slice(0, first).join(''))
   const steer = title === '•messagestobesubmittedafternexttoolcall(pressesctointerruptandsendimmediately)'
   if (!steer && !['•messagestobesubmittedafternexttoolcall', '•messagestobesubmittedatendofturn', '•queuedfollow-upinputs'].includes(title)) return
