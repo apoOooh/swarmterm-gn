@@ -114,9 +114,9 @@ const sessionOf = (pane: LeafNode) => ({
 // A new pane reports its process and then its session ID only after it was
 // shown. Learning a value for the first time does not replace the target, so
 // a draft for the pane stays with it. Any change of a known value does,
-// including to nothing. A pane that was told to continue an earlier
-// conversation is no new one: its first ID replaces the target. Record each observation: the next one is compared
-// with it, even if no poll ran in between.
+// including to nothing. A pane told to continue an earlier conversation is
+// not new: its first ID replaces the target. Record each observation: the
+// next one is compared with it, even if no poll ran in between.
 function sameTarget(entry: Target, now: Pick<Target, 'layout' | 'session' | 'spawn' | 'boundAgent' | 'continues'>) {
   if (entry.layout !== now.layout) return false
   for (const key of ['session', 'spawn', 'boundAgent'] as const) {

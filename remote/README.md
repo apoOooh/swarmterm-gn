@@ -87,10 +87,11 @@ in memory per file version. Videos never load on their own. An older PC omits
 Viewer selections request sequential encrypted transfers of up to 192 KiB
 of file data each. With `small` the browser starts at 64 KiB and grows only
 after a reply within a second, so messages are not held up on a slow link.
-A failed request fails that item only. Continuations must match the file version. The total limit per image is 16 MiB and per
-video is 64 MiB. The browser assembles the file before playback. It can
-reuse a recent original of an older PC. The viewer supports previous and next buttons, swipes and arrow
-keys. Zooming an image reserves gestures for panning.
+A failed request fails that item only. Continuations must match the file
+version. The total limit per image is 16 MiB and per video is 64 MiB. The
+browser assembles the file before playback. It can reuse a recent original
+of an older PC. The viewer supports previous and next buttons, swipes and
+arrow keys. Zooming an image reserves gestures for panning.
 
 ## Source map
 
