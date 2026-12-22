@@ -378,4 +378,24 @@ export function registerAccounts(mobile) {
     await page.getByRole('dialog').waitFor({ state: 'detached' })
     assert.deepEqual(changes(f).map(q => q.members), [['a']])
   })
+
+  mobile('a pool can be edited again right after a save, before the next inventory', async f => {
+    const { page } = f
+    await openPools(f)
+    const launch = structuredClone(f.snapshot.launch)
+    Object.assign(launch[0].pools.pools[0], { revision: 'v5', threshold: 75 })
+    f.respond = q => q.op === 'pool.save' ? { launch } : {}
+    await page.locator('.pane-account').tap()
+    await button(page, 'Edit Rotation').tap()
+    await page.getByLabel('Move on at percent used').fill('75')
+    await button(page, 'Save pool').tap()
+    await page.getByRole('dialog').waitFor({ state: 'detached' })
+    await page.locator('.pane-account').tap()
+    await button(page, 'Edit Rotation').tap()
+    assert.equal(await page.getByLabel('Move on at percent used').inputValue(), '75')
+    await button(page, 'Delete').tap()
+    await button(page, 'Delete pool').tap()
+    await page.getByRole('dialog').waitFor({ state: 'detached' })
+    assert.deepEqual(changes(f).at(-1), { op: 'pool.delete', pool: 'p1', poolRevision: 'v5' })
+  })
 }

@@ -317,6 +317,12 @@ function inventory(): Workspace[] {
 
 // Keep complete workspace rows in desktop order (open before saved). Reserve
 // room under the channel's 730,000-byte limit for the watch event and notice.
+// The next inventory can be a second away. An editor opened until then would
+// show the old pool and have its changes refused.
+function withLaunch(reply: Response): Response {
+  return reply.error ? reply : { ...reply, launch: usageCatalog(launchOptions()) }
+}
+
 function inventoryReply(id: string, rows: Workspace[], launch?: LaunchAgent[]): Response {
   const enc = new TextEncoder()
   const size = (value: unknown) => enc.encode(JSON.stringify(value)).length
@@ -391,7 +397,7 @@ export type Cursor = { version?: string }
 export async function execute(q: Request, active: () => boolean, cursor?: Cursor): Promise<Response> {
   const { id, op, workspaceId, paneId, generation, text } = q
   if (!active() || typeof id !== 'string' || id.length > 80) fail()
-  if (op === 'pool.save' || op === 'pool.delete' || op === 'pool.unblock') return managePools(q, active)
+  if (op === 'pool.save' || op === 'pool.delete' || op === 'pool.unblock') return withLaunch(await managePools(q, active))
   const poolChange = op === 'pool.join' || op === 'pool.leave' || op === 'pool.rotate'
   const creates = op === 'workspace.create' || op === 'pane.create' || op === 'session.create'
   if (!poolChange && !creates && (q.pool !== undefined || q.poolRevision !== undefined)) fail()

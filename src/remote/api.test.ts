@@ -3775,7 +3775,18 @@ test('pools are saved, unblocked and deleted only from the version the phone sho
   ]
   for (const [extra, message] of wrong) expect((await execute({ ...edit, ...extra }, connected)).error).toMatch(message)
   expect(save).not.toHaveBeenCalled()
-  await execute(edit, connected)
+  save.mockImplementationOnce(async () => {
+    const next = { ...poolOf(['second-id', null]), threshold: 75 }
+    useAccountPoolStore.setState({ pools: [next] })
+    return next
+  })
+  // The answer already has the new version, so the next edit is not refused.
+  const { launch } = await execute(edit, connected)
+  const [saved] = launch!.find(row => row.agent === 'claude-code')!.pools!.pools
+  expect(saved).toMatchObject({ id: pool.id, threshold: 75 })
+  expect(saved.revision).not.toBe(pool.revision)
+  useAccountPoolStore.setState({ pools: [poolOf(['private-id'])] })
+  Object.assign(target, { poolRevision: (await view()).catalog.pools[0].revision })
   expect(save).toHaveBeenCalledWith({ id: 'private-pool', name: 'Rotation', provider: 'claude-code',
     members: ['second-id', null], threshold: 75, whenExhausted: 'notify' })
   await expect(execute({ ...target, op: 'pool.unblock', account: accounts[2].id }, connected)).rejects.toThrow()

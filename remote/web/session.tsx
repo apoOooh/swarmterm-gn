@@ -472,7 +472,12 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       {poolEdit && (
         <PoolDialog key={poolEdit.pool?.id ?? 'new'} {...poolEdit}
           options={ready ? inventory?.launch?.find(row => row.agent === 'claude-code') : undefined}
-          manage={async command => ref.current?.request(command) ?? { id: '', error: pcOffline }}
+          manage={async command => {
+            const reply = await ref.current?.request(command) ?? { id: '', error: pcOffline }
+            const { launch } = reply
+            if (launch) setInventory(now => now && { ...now, launch })
+            return reply
+          }}
           close={() => editPool(open => open === poolEdit ? undefined : open)} />
       )}
       {showRail && directory}
