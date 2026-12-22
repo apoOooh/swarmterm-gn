@@ -28,3 +28,7 @@ export function readBufferHistory(term: Terminal | undefined, offset: number) {
   return { scrollback: rows.reverse().join('\n'), olderOutput: marker && marker.id + 1 }
 }
 
+export function clippedDialog(agent: string, rows: readonly string[]) {
+  return agent === 'claude-code' &&
+    rows.filter(row => row.trim()).slice(-5).some(row => /^\s*[↑↓] *[\d.,]+k? more lines?\b/i.test(row))
+}

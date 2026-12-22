@@ -422,6 +422,7 @@ footer p {
 
 .dialog-pages {
   display: flex;
+  flex-wrap: wrap;
   justify-content: center;
   gap: 8px;
   padding: 4px;

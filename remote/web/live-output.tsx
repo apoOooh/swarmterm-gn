@@ -19,6 +19,7 @@ export function LiveOutput({ setReading, output, read, pages, disabled, press }:
   const [error, fail] = useState(false)
   const [pending, setPending] = useState(false)
   const request = useRef<symbol>(undefined)
+  const swipe = useRef<number>(undefined)
   const prepend = useRef<number>(undefined)
   const reading = frozen !== undefined
 
@@ -55,7 +56,7 @@ export function LiveOutput({ setReading, output, read, pages, disabled, press }:
   }, [history])
 
   async function earlier() {
-    if (offset === undefined || request.current) return
+    if (error || offset === undefined || request.current) return
     const id = request.current = Symbol()
     freeze(frozen ?? output)
     setPending(true)
@@ -77,12 +78,26 @@ export function LiveOutput({ setReading, output, read, pages, disabled, press }:
 
   return (
     <>
-      <div className="thread" ref={box} onScroll={e => {
-        const el = e.currentTarget
-        const gap = el.scrollHeight - el.scrollTop - el.clientHeight
-        if (!reading && gap > 8) freeze(output)
-        if (reading && !pending && gap <= 1 && el.scrollTop > 0) latest()
-      }}>
+      <div className="thread" ref={box}
+        onWheel={e => {
+          if (e.deltaY < 0 && e.currentTarget.scrollTop <= 0) void earlier()
+        }}
+        onTouchStart={e => {
+          swipe.current = e.touches.length === 1 ? e.touches[0].clientY : undefined
+        }}
+        onTouchMove={e => {
+          if (e.touches.length !== 1) swipe.current = undefined
+          if (swipe.current !== undefined && e.touches[0].clientY - swipe.current > 24 && e.currentTarget.scrollTop <= 0) {
+            swipe.current = undefined
+            void earlier()
+          }
+        }}
+        onScroll={e => {
+          const el = e.currentTarget
+          const gap = el.scrollHeight - el.scrollTop - el.clientHeight
+          if (!reading && gap > 8) freeze(output)
+          if (reading && !pending && gap <= 1 && el.scrollTop > 0) latest()
+        }}>
         <button className="earlier" disabled={pending || error || offset === undefined} onClick={earlier}>
           {error ? 'History unavailable. Return to Latest.' : pending ? 'Loading…'
             : offset === undefined ? 'Start of terminal history' : 'Earlier output'}
@@ -90,12 +105,15 @@ export function LiveOutput({ setReading, output, read, pages, disabled, press }:
         {history.map((text, i) => <pre className="output" key={history.length - i}>{text}</pre>)}
         <pre className="output">{frozen ?? (output || 'Waiting for output…')}</pre>
       </div>
-      {reading ? (
-        <button className="latest" onClick={latest}>↓ Latest</button>
-      ) : pages && (
-        <div className="dialog-pages" role="group" aria-label="Scroll CLI dialog">
-          <button disabled={disabled} onClick={e => press({ key: 'pageUp' }, e.currentTarget)}>Page up</button>
-          <button disabled={disabled} onClick={e => press({ key: 'pageDown' }, e.currentTarget)}>Page down</button>
+      {(reading || pages) && (
+        <div className="dialog-pages" role="group" aria-label="Scroll output">
+          {reading && <button className="latest" onClick={latest}>↓ Latest</button>}
+          {pages && (!reading || frozen === output) && (['pageUp', 'pageDown'] as const).map(key => (
+            <button key={key} disabled={disabled} onClick={e => {
+              latest()
+              press({ key }, e.currentTarget)
+            }}>{key === 'pageUp' ? 'Page up' : 'Page down'}</button>
+          ))}
         </div>
       )}
     </>

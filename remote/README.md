@@ -303,6 +303,19 @@ visible text before writing Enter. Commands without arguments carry a
 trailing space to dismiss completion except for Codex `/goal`, where a
 space can highlight `clear`. Slash commands never queue.
 
+In Live output, swipe down at the top or tap Earlier output to read rows
+the terminal still retains. These reads use `pane.read` with an initial
+`offset` of zero, followed by the returned `olderOutput` marker. They send
+no keys and do not move the PC viewport. The phone holds the displayed
+screen while reading. Latest returns to live updates. Expired markers,
+cleared history and full-screen programs using the alternate buffer can
+limit what is available. Remote does not save terminal output to disk.
+
+When Claude shows a clipped dialog with a “more lines” count, Page up
+and Page down send the CLI its own paging keys (`pageUp` and `pageDown`).
+Both require a current menu ID, exact view and `pages` capability. A CLI
+that ignores these keys cannot reveal unrendered rows through scrollback.
+
 A pane advertises `menu` while its CLI shows a menu of its own, after the
 PC has seen its empty prompt. The keys
 are `up`, `down`, `left`, `right`, `enter`, `escape`, `tab`, `space` and

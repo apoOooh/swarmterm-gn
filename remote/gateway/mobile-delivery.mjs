@@ -41,8 +41,14 @@ export function registerDelivery(mobile) {
     await box.evaluate(el => { el.scrollTop = 100 })
     const before = await box.evaluate(el => el.scrollTop)
     await f.push({ id: 'content', target: 'w/p', generation: 'g1', output: 'newest output' })
-    await button(page, 'Earlier output').scrollIntoViewIfNeeded()
-    await button(page, 'Earlier output').tap()
+    await box.evaluate(el => {
+      el.scrollTop = 0
+      for (const [type, y] of [['touchstart', 100], ['touchmove', 150]]) {
+        const event = new Event(type, { bubbles: true })
+        Object.defineProperty(event, 'touches', { value: [{ clientY: y }] })
+        el.dispatchEvent(event)
+      }
+    })
     await box.getByText(/early 119/).waitFor()
     assert.ok(await box.evaluate(el => el.scrollTop) > before)
     assert.equal(await box.getByText('newest output').count(), 0)

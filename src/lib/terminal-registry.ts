@@ -1,4 +1,4 @@
-import { readBufferHistory } from './terminal-scrollback'
+import { clippedDialog, readBufferHistory } from './terminal-scrollback'
 import { Terminal, type ILink, type ILinkHandler, type ITheme } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
@@ -2244,7 +2244,7 @@ export function getRemoteScreen(id: string) {
     held,
     /** When the agent reported an approval that is still open. */
     requestedAt: entry.requested || fresh ? entry.requestedAt ?? 0 : undefined,
-    pages: agent === 'claude-code' && rows.filter(row => row.trim()).slice(-5).some(row => /^\s*[↑↓] *[\d.,]+k? more lines?\b/i.test(row)),
+    pages: clippedDialog(agent, rows),
     model: screenModel(agent, rows),
   }
 }

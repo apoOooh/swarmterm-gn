@@ -1,6 +1,6 @@
 import { Terminal } from '@xterm/headless'
 import { expect, test } from 'vitest'
-import { readBufferHistory } from './terminal-scrollback'
+import { clippedDialog, readBufferHistory } from './terminal-scrollback'
 
 test('scrollback pages retain their boundary as output arrives, without moving the viewport', async () => {
   const term = new Terminal({ allowProposedApi: true, cols: 44, rows: 10, scrollback: 500 })
@@ -18,4 +18,13 @@ test('scrollback pages retain their boundary as output arrives, without moving t
   await write('\x1b[?1049h')
   expect(readBufferHistory(term, 0)).toEqual({ scrollback: '' })
   term.dispose()
+})
+
+test('scrollback recognizes one or both Claude dialog page counters', () => {
+  for (const footer of ['↑ 115 more lines', '↓ 1 more line', '  ↑ 95 more lines · ↓ 20 more lines']) {
+    const rows = ['❯ Discard and exit', footer, 'enter to confirm · esc to cancel', '']
+    expect(clippedDialog('claude-code', rows)).toBe(true)
+    expect(clippedDialog('codex', rows)).toBe(false)
+  }
+  expect(clippedDialog('claude-code', ['message says ↑ 115 more lines'])).toBe(false)
 })
