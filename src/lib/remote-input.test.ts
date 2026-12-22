@@ -637,6 +637,17 @@ describe('CLI queues in a narrow pane', () => {
     expect(readInput('claude-code', screen).queue).toBeUndefined()
   })
 
+  it('recognises the single spacer below an 80-column Codex queue but rejects extra content or a partial hint', () => {
+    const queue = ['• Messages to be submitted after next tool call (press esc to interrupt and send',
+      '  immediately)', '  ↳ A correction.']
+    const prompt = ['─'.repeat(80), '› Explain this codebase', '─'.repeat(80), status]
+    expect(codex([...queue, '', ...prompt]).queue).toMatchObject({ shortcut: 'codex', count: 1 })
+    for (const extra of [['', ''], ['  unrelated text'], ['• An intervening answer'], ['  1. Yes']])
+      expect(codex([...queue, ...extra, ...prompt]).queue).toBeUndefined()
+    expect(codex([...queue.slice(1), '', ...prompt]).queue).toBeUndefined()
+    expect(codex([queue[0] + '…', queue[2], '', ...prompt]).queue).toBeUndefined()
+  })
+
   it('accepts Codex’s exact interruption hint and never a quoted example above another turn', () => {
     const rows = ['• Messages to be submitted', '  after next tool call', '  (press esc to interrupt',
       '  and send immediately)', '  ↳ First', '  ↳ Second', rule, '›', rule, status]
