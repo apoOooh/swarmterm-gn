@@ -24,6 +24,8 @@ export interface RemoteInput {
   context: string
   /** Claude's verified argument suggestions replace the permission-mode footer. */
   modeCovered?: true
+  /** Private comparison data, never include the view in a response. */
+  queue?: { view: string; shortcut?: 'claude' | 'codex'; count?: number }
   steps: number
   cols: number
   question?: string
@@ -47,7 +49,7 @@ export interface Composer {
  * the field on screen proves nothing: an Enter would answer the dialog. */
 export function beforeDialog(live: RemoteInput, requestedAt: number | undefined, now: number): RemoteInput {
   if ((!live.composer && !live.list) || requestedAt === undefined || now - requestedAt >= BLOCKED_FIELD_MS) return live
-  return { ...live, input: 'wait', composer: undefined, list: undefined }
+  return { ...live, input: 'wait', composer: undefined, list: undefined, queue: undefined }
 }
 
 /** Something other than the message field has the pane.
@@ -447,25 +449,60 @@ export function holdsPaste({ empty, text }: Composer, body: string) {
   return parts.length > 1 || (parts[0] !== '' && whole.endsWith(parts[0]))
 }
 
+// Queues belong immediately above an empty composer. Ignore examples in
+// the transcript, earlier turns, and shortcuts not advertised by this CLI.
+function cliQueue(agent: string, screen: RemoteScreen): RemoteInput['queue'] {
+  const { rows } = screen
+  if (agent === 'claude-code') {
+    const frame = claudeFrame(screen)
+    if (!frame || frame.scrolled || frame.cut || frame.hiddenBelow || frame.start !== frame.end) return
+    const hint = squash(rows[frame.start])
+    if (!/^❯pressuptoeditqueuedmessages(?:,entertosendthemnow)?$/.test(hint)) return
+    const above = rows.slice(Math.max(0, frame.start - 14), frame.start - 1)
+    const at = above.map(row => /^\s*⎿\s*Queued\b/.test(row)).lastIndexOf(true)
+    if (at < 0) return { view: hint }
+    const label = squash(above.slice(at, at + 2).join(''))
+    const message = above.slice(0, at)
+    const first = message.map(row => /^❯/.test(row)).lastIndexOf(true)
+    const view = JSON.stringify([hint, message.slice(Math.max(0, first)), label])
+    return { view, ...(label === '⎿queued·ctrl+xctrl+stosendnow' ? { shortcut: 'claude' as const } : {}) }
+  }
+  if (agent !== 'codex') return
+  const frame = codexFrame(screen)
+  if (!frame || !frame.start || !RULE.test(rows[frame.start - 1].trim())) return
+  const above = rows.slice(0, frame.start - 1)
+  const at = above.map(row => /^\s*•\s+(?:Messages to be|Queued follow-up)/.test(row)).lastIndexOf(true)
+  if (at < 0) return
+  const block = above.slice(at)
+  const first = block.findIndex(row => /^\s+↳/.test(row))
+  if (first < 1 || block.slice(first).some(row => !/^\s+\S/.test(row))) return
+  const title = squash(block.slice(0, first).join(''))
+  const steer = title === '•messagestobesubmittedafternexttoolcall(pressesctointerruptandsendimmediately)'
+  if (!steer && !['•messagestobesubmittedafternexttoolcall', '•messagestobesubmittedatendofturn', '•queuedfollow-upinputs'].includes(title)) return
+  return { view: JSON.stringify(block), count: block.filter(row => /^\s+↳/.test(row)).length,
+    ...(steer ? { shortcut: 'codex' as const } : {}) }
+}
+
 /** The same positive screen proof is needed twice, first empty and then
  * with exactly our paste. A detector's blocked flag alone proves neither. */
 export function remoteInput(agent: string, screen: RemoteScreen, pasted?: string): RemoteInput {
   const { rows, choice, cols } = screen
   const own = composer(agent, screen, pasted)
+  const queue = own?.empty && !choice?.length ? cliQueue(agent, screen) : undefined
   if (agent === 'claude-code' && choice) {
     const dialog = remoteChoice(rows, choice, pasted)
     if (dialog) return { input: 'answer', cols, ...dialog }
   } else {
     const field = agent === 'codex' ? codexField(screen, pasted)
       : agent === 'claude-code' ? claudeField(screen, pasted) : undefined
-    if (field) return { ...field, cols, steps: 0, ...(field.input === 'message' ? { composer: own } : {}) }
+    if (field) return { ...field, cols, steps: 0, ...(field.input === 'message' ? { composer: own, queue } : {}) }
   }
   // Even an unrecognised menu can change selection without a key from
   // this renderer. Retain marker positions only, never the draft.
   const markers = rows.map((row, i) => /^\s*[›»❯>]/.test(row) ? i : -1).filter(i => i >= 0)
   const found = own ? undefined : findField(agent, screen, pasted)
   return {
-    input: 'wait', steps: 0, cols, context: markers.join(','), composer: own,
+    input: 'wait', steps: 0, cols, context: markers.join(','), composer: own, queue,
     ...(found ? { list: { empty: found.empty, text: found.text } } : {}),
     menu: !own && (!!choice?.length || liveMenu(rows, markers.at(-1))),
   }

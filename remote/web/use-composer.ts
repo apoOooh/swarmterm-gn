@@ -132,7 +132,7 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
       type: 'reply', id,
       status: hold || refused || notSent(response.error) ? undefined
         : !ok ? 'Delivery unknown'
-        : 'queued' in response && response.queued ? 'Queued in CLI' : 'Sent to pane',
+        : response.queued ? 'Queued in CLI' : 'Sent to pane',
     })
     dispatch({
       type: 'result', id, ok, waiting: waitingForInput,

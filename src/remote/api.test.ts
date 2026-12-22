@@ -2663,6 +2663,58 @@ test.each([
   expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~' + text + suffix + '\x1b[201~', '\r'])
 })
 
+function queuedScreen(agent: string, text = 'First request', key = true) {
+  const rule = '─'.repeat(49)
+  if (agent === 'claude-code') {
+    show(['❯ ' + text, '  ⎿  Queued' + (key ? ' · ctrl+x ctrl+s to send now' : ''), '', '✶ Working…', '',
+      rule, '❯\u00a0Press up to edit queued messages', rule, '  ⏵⏵ auto mode on · esc to interrupt'], 6)
+    mock.view!.plain = i => i === 6 ? '❯\u00a0' : mock.view!.rows[i]
+  } else {
+    show(['• Working (4s • esc to interrupt)', '', '• Messages to be submitted after next tool call',
+      key ? '  (press esc to interrupt and send immediately)' : '', '  ↳ ' + text, rule, '› Explain this codebase', rule,
+      '  gpt-5 default · ~\\work'], 6)
+  }
+  mock.view!.cols = 49
+}
+
+test.each(['claude-code', 'codex'])('CLI queue %s acknowledges the cleared field after Enter and offers a guarded shortcut', async agent => {
+  mock.agent = agent
+  mock.state = 'working'
+  mock.stuck = true
+  const { action, generation } = await currentPane()
+  mock.write.mockImplementationOnce(() => {}).mockImplementationOnce(() => queuedScreen(agent))
+  const reply = await execute({ ...request, text: 'First request', action, generation }, connected)
+  expect(reply).toMatchObject({ queued: true })
+  const pane = await currentPane()
+  expect(pane.cliQueue?.steer).toBe(true)
+  expect(pane.anyway).toBeUndefined()
+  expect(JSON.stringify(pane)).not.toContain('First request')
+  const steer = { ...request, action, generation, text: undefined, op: 'queue.steer' as const, queue: pane.cliQueue!.id }
+  await expect(execute(steer, connected)).rejects.toThrow()
+  await execute({ ...steer, confirmed: true }, connected)
+  await expect(execute({ ...steer, confirmed: true }, connected)).rejects.toThrow()
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~First request\x1b[201~', '\r', agent === 'codex' ? '\x1b' : '\x18\x13'])
+})
+
+test.each(['claude-code', 'codex'])('CLI queue %s invalidates consent after a change, never guesses a shortcut or answers a dialog', async agent => {
+  mock.agent = agent
+  mock.state = 'working'
+  queuedScreen(agent)
+  const { action, generation, cliQueue } = await currentPane()
+  const steer = { ...request, action, generation, text: undefined, op: 'queue.steer' as const, queue: cliQueue!.id, confirmed: true }
+  queuedScreen(agent, 'Another request')
+  await expect(execute(steer, connected)).rejects.toThrow()
+  queuedScreen(agent, 'Another request', false)
+  const noKey = (await currentPane()).cliQueue
+  expect(noKey?.steer).toBeUndefined()
+  await expect(execute({ ...steer, queue: noKey!.id }, connected)).rejects.toThrow()
+  queuedScreen(agent)
+  const latest = (await currentPane()).cliQueue!
+  mock.aliveCheck.mockImplementationOnce(async () => { mock.requestedAt = Date.now(); mock.requested = true; return true })
+  await expect(execute({ ...steer, queue: latest.id }, connected)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+})
+
 const claudeCommand = (text: string, ...footer: string[]) => {
   const rule = '─'.repeat(49)
   show(['─'.repeat(27) + ' continue (Branch 2) ─', '❯\u00a0' + text, rule, ...footer], 1)
