@@ -296,6 +296,7 @@ pub fn run() {
             commands::media_save_marked,
             commands::media_read_opened_image,
             commands::media_read_remote_chunk,
+            commands::media_read_remote_image,
             commands::files_unwatch,
             commands::create_terminal,
             commands::write_terminal,

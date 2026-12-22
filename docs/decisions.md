@@ -5,6 +5,12 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
 ## 2026-12-22
 
+- **Remote sends small previews and names what is missing.** The PC renders
+  image previews for the phone. Originals load on tap and videos never load on
+  their own. Recent sessions, attachments and previews state a fixed reason
+  instead of an empty list or a general error. A new pane keeps its draft
+  when its first session ID arrives.
+
 - **Remote controls the CLI through slash commands and menus (SWA-125).**
   User: "I need a way to interact with the CLI like in the terminal to
   switch all kinds of settings via slash. In general I need a way to

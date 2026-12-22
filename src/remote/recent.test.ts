@@ -23,7 +23,10 @@ vi.mock('@/store/app-store', () => ({
   },
 }))
 vi.mock('@/tauri/remote', () => ({
-  remoteRecentSessions: fake.list,
+  remoteRecentSessions: async (...args: unknown[]) => {
+    const rows = await fake.list(...args)
+    return Array.isArray(rows) ? { sessions: rows, omitted: [], partial: false } : rows
+  },
   remoteRecentThread: fake.read,
   remoteRecentToolDetail: fake.tool,
 }))
@@ -58,6 +61,36 @@ test('refresh at the cooldown boundary replaces the previous catalog', async () 
   const q = { id: 'read', ...recentRequest('thread.get', 'w', original) }
   await expect(executeRecent(q, active)).rejects.toThrow()
   expect(fake.read).not.toHaveBeenCalled()
+})
+
+test('an incomplete list says so instead of looking empty', async () => {
+  await setup()
+  fake.detached.mockResolvedValue((id: string) => id === 'detached')
+  const cases = [
+    [[], undefined],
+    [{ sessions: [], omitted: ['private'], partial: false }, /^1 session could not be checked/],
+    [{ sessions: [], omitted: ['private', 'b', 'c'], partial: true }, /^3 sessions could not be checked.*not complete/],
+    [{ sessions: [], omitted: ['detached'], partial: false }, undefined],
+    [Error('private path'), /could not be read/],
+  ] as const
+  for (const [result, note] of cases) {
+    now += RECENT_SCAN_INTERVAL_MS
+    if (result instanceof Error) fake.list.mockRejectedValueOnce(result)
+    else fake.list.mockResolvedValueOnce(result)
+    const reply = await listRecent('scan', 'w', active)
+    expect(reply.recent).toEqual([])
+    if (note) expect(reply.note).toMatch(note)
+    else expect(reply.note).toBeUndefined()
+    expect(JSON.stringify(reply)).not.toContain('private')
+  }
+  for (const count of [40, 41]) {
+    now += RECENT_SCAN_INTERVAL_MS
+    fake.list.mockResolvedValueOnce(Array.from({ length: 41 }, (_, n) => ({ sessionId: 's' + n, title: '', updatedAtMs: n })))
+    fake.detached.mockResolvedValue((id: string) => count === 40 && id === 's0')
+    const reply = await listRecent('scan', 'w', active)
+    expect(reply.recent).toHaveLength(40)
+    expect(reply.note ?? '').toMatch(count === 40 ? /^$/ : /not complete/)
+  }
 })
 
 test('a handle remains readable up to but excluding its expiration instant', async () => {

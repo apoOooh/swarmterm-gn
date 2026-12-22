@@ -28,8 +28,9 @@ Remote control is optional and requires a Rudelbruder account.
   between local agent profiles.
   Account display names and gallery filenames can identify people or projects.
   The phone receives these labels, media types, display times and available
-  sizes before you open a preview. Visible chat links and gallery items
-  can download complete files automatically to generate local thumbnails.
+  sizes before you open a preview. For visible chat links and gallery items
+  the PC sends small image previews automatically. An older PC sends complete
+  images of up to 512 KiB instead. Other originals transfer when you open them.
   Screenshots and videos may contain personal data.
   Copying code puts it on the phone's clipboard. Chat does not fetch external
   Markdown images. Following a link connects your browser to that site.
@@ -71,7 +72,7 @@ same layout under that folder name.
 | Terminal host endpoint (`host-endpoint.json`: pipe name, token) and the copy of `swarmterm-host.exe` it runs from, one folder per build, when the terminal host is on | `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\`, `host\<version>-<hash>\` | `src-tauri/src/host_client/launch.rs` |
 | UI stall log (`ui-stalls.log`, rotated to `ui-stalls.old.log` above 64 KB): one line per stall of the window of 2 s or more, with a Unix time in milliseconds and the duration, no content. Always on | `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\diagnostics\` | `src-tauri/src/ui_watchdog.rs` |
 | Optional hang dumps (`ui-stall-1.dmp` to `ui-stall-3.dmp`, oldest replaced), written only after you turn on Settings → Terminal → Diagnostics → **Write a dump when the window stops responding** (off by default); the switch is saved in `diagnostics.json` | dumps in `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\diagnostics\`, switch in `%APPDATA%\com.apooooh.swarmterm.gn\diagnostics.json` | `src-tauri/src/dump_ui.rs`, `src-tauri/src/diagnostics.rs` |
-| Refused phone input (`remote-input.log`, rotated to `remote-input.old.log` above 256 KB): one line per message or key from Remote that the PC did not send, with time, reason code, agent, pane state, flags and the length of the text, never the text. Only with Remote in use | `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\diagnostics\` | `src/remote/input-log.ts`, `src-tauri/src/diagnostics.rs` |
+| Refused phone input (`remote-input.log`, rotated to `remote-input.old.log` above 256 KB): one line per message, file or key from Remote that the PC did not send, with time, reason code, agent, pane state, flags and the length of the text, never the text. Only with Remote in use | `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\diagnostics\` | `src/remote/input-log.ts`, `src-tauri/src/diagnostics.rs` |
 | Voice endpoint description (pipe name, per-launch token, process id) | `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\` | `src-tauri/src/voice/pipe.rs` |
 | Remote attachments (cleanup attempted after one hour or desktop exit) | `%TEMP%\swarmterm-phone-<random>\attachment.<extension>` | `src-tauri/src/remote_files.rs` |
 | Pasted clipboard images, annotated image copies, clipboard media | `%TEMP%\swarmterm-paste\`, `%TEMP%\swarmterm-marked\`, `%TEMP%\swarmterm-clipboard\` | `src-tauri/src/paste_image.rs`, `src-tauri/src/marked_media.rs`, `src-tauri/src/clipboard_media.rs` |

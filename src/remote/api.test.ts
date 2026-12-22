@@ -1,7 +1,7 @@
 import { test, expect, vi, beforeEach, afterEach } from 'vitest'
 import { useMediaStore } from '@/store/media-store'
-import { readRemoteMediaChunk } from '@/tauri/files'
-import { MEDIA_CHUNK_BYTES } from './protocol'
+import { readRemoteImage, readRemoteMediaChunk } from '@/tauri/files'
+import { MEDIA_CHUNK_BYTES, MEDIA_SMALL_CHUNK_BYTES } from './protocol'
 import { workspaceGeneration } from './close'
 import { useAppStore, type Workspace } from '@/store/app-store'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
@@ -68,6 +68,7 @@ const mock = vi.hoisted(() => ({
   draft: false,
   detached: vi.fn(),
   mixed: false,
+  continues: undefined as 'pick' | 'last' | undefined,
 }))
 /** A CLI that shows what was pasted and empties its field on Enter. Tests
  * with a view draw their own screens up to that Enter. */
@@ -119,6 +120,7 @@ vi.mock('@/store/app-store', async (importOriginal) => ({
             terminalId: 'secret',
             accountId: mock.account,
             resumeSessionId: mock.session,
+            continueSession: mock.continues,
             agentId: mock.agent,
           },
         },
@@ -151,7 +153,10 @@ vi.mock('@/tauri/remote', () => ({
   remoteThreadUpdate: mock.read,
   remoteToolDetail: mock.tool,
   remoteRecentToolDetail: mock.recentTool,
-  remoteRecentSessions: mock.listRecent,
+  remoteRecentSessions: async (...args: unknown[]) => {
+    const rows = await mock.listRecent(...args)
+    return Array.isArray(rows) ? { sessions: rows, omitted: [], partial: false } : rows
+  },
   remoteRecentThread: mock.readRecent,
 }))
 vi.mock('@/tauri/remote-commands', () => ({ remoteCommands: mock.commands, remoteModel: mock.transcript }))
@@ -184,6 +189,7 @@ vi.mock('@/components/TerminalPane/account-switch-runtime', () => ({
 import { usePendingSwitchStore } from '@/store/pending-switch-store'
 import { useAccountUsageStore } from '@/store/account-usage-store'
 import { clearPeerCatalogs, execute } from './api'
+import { reason } from './reason'
 const request = {
   id: 'a',
   op: 'prompt.send' as const,
@@ -228,6 +234,7 @@ beforeEach(async () => {
   mock.composing = false
   mock.draft = false
   mock.mixed = false
+  mock.continues = undefined
   mock.detached.mockReset().mockResolvedValue([])
   mock.agent = 'codex'
   mock.account = 'private'
@@ -1247,7 +1254,8 @@ test('native pages reject malformed or misplaced continuations before IPC or sid
 })
 
 test.each(['session', 'account', 'agent'] as const)('rejects stale %s on the same spawn', async (field) => {
-  expect(await generation()).toBe(request.generation)
+  mock.session = 'first'
+  request.generation = await generation()
   mock[field] = field === 'agent' ? 'claude-code' : 'changed'
   for (const op of ['prompt.send', 'pane.read', 'pane.close', 'pane.create'] as const)
     await expect(execute({ ...request, op, lastPane: op === 'pane.close' ? true : undefined }, () => true)).rejects.toThrow()
@@ -1257,6 +1265,66 @@ test.each(['session', 'account', 'agent'] as const)('rejects stale %s on the sam
   await execute(fresh, () => true)
   expect(mock.write).toHaveBeenLastCalledWith('secret', 'run1', '\r')
 })
+test('the first session ID and spawn of a new pane keep its target and any draft for it', async () => {
+  mock.generation = ''
+  const { generation: first, history } = await currentPane()
+  expect(history).toBe(false)
+  mock.generation = 'new'
+  expect(await generation()).toBe(first)
+  const before = useAppStore.getState()
+  mock.session = 'captured'
+  for (const update of mock.listeners) update(useAppStore.getState(), before)
+  expect(await currentPane()).toMatchObject({ generation: first, history: true })
+  await execute({ ...request, generation: first }, connected)
+  expect(mock.write).toHaveBeenLastCalledWith('secret', 'new', '\r')
+})
+
+test.each(['next', '', 'polled'])('a session after the captured one never inherits the target: %s', async (kind) => {
+  const first = await generation()
+  // The store can report both changes between two polls.
+  for (const id of ['captured', kind === 'polled' ? '' : kind, 'next']) {
+    const before = useAppStore.getState()
+    mock.session = id
+    for (const update of mock.listeners) update(useAppStore.getState(), before)
+    if (kind === 'polled') await currentPane()
+  }
+  expect(await generation()).not.toBe(first)
+  await expect(execute({ ...request, generation: first }, connected)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+})
+
+test.each(['pick', 'last'] as const)('an earlier conversation continued by %s replaces the target of the pane', async (how) => {
+  mock.continues = how
+  const first = await generation()
+  expect(await generation()).toBe(first)
+  mock.session = 'earlier'
+  const next = await generation()
+  expect(next).not.toBe(first)
+  expect(await generation()).toBe(next)
+  await expect(execute({ ...request, generation: first }, connected)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+})
+
+test('a live conversation without a transcript is told apart from an unreadable one', async () => {
+  historyProfile()
+  const absent = { ...page, found: false, absent: true, messages: [] }
+  mock.read.mockResolvedValue(['absent', absent])
+  const w = snapshot()
+  if (w.layout.type !== 'leaf') throw Error('expected one pane')
+  for (const [ids, expected] of [
+    [{ sessionId: 'new' }, true], [{ resumeSessionId: 'old' }, undefined],
+    [{ sessionId: 'old', resumeSessionId: 'old' }, undefined], [{ sessionId: 'new', resumeSessionId: 'old' }, true],
+  ] as const) {
+    mock.workspaces = [{ ...w, layout: { ...w.layout, ...ids } }]
+    const live = await execute({ ...request, op: 'thread.get', generation: await generation() }, connected)
+    expect(live.page).toMatchObject({ found: false, absent: expected })
+  }
+  // A saved conversation had messages. Missing now means unavailable.
+  mock.workspaces = []
+  historyProfile('private saved')
+  expect((await execute({ ...await savedTarget(), op: 'thread.get' }, connected)).page).toMatchObject({ found: false, absent: undefined })
+})
+
 test('drops transcript read across a same-spawn account change', async () => {
   historyProfile()
   mock.session = 'first'
@@ -1760,6 +1828,7 @@ test('blocked menus still validate input, current interval, revision, liveness a
 })
 
 test.each(['dirty', 'composing', 'exited', 'session', 'interval'])('blocked wait refuses %s during liveness', async change => {
+  mock.session = 'old'
   const q = await blockedRequest()
   mock.aliveCheck.mockImplementationOnce(async () => {
     if (change === 'dirty') typing.getState().markDraft('secret', Date.now())
@@ -1796,6 +1865,7 @@ test.each(['same', 'skip', 'question', 'hook', 'menu', 'manual', 'revoked', 'spa
 test.each(['unread', 'wrong', 'permission', 'bracketed', 'composing', 'manual', 'interval', 'agent', 'session', 'inactive', 'dead'])(
   'blocked free text keeps the draft and refuses Enter on %s after paste', async change => {
     askCodex()
+    mock.session = 'old'
     const q = await blockedRequest()
     let active = true
     mock.write.mockImplementationOnce(() => {
@@ -2034,7 +2104,9 @@ test('missing history in one profile leaves distinct transferred copies availabl
   mock.listRecent.mockRejectedValueOnce(Error('missing'))
     .mockResolvedValueOnce([{ ...recent, title: 'Earlier', updatedAtMs: 1 }])
     .mockResolvedValueOnce([{ ...recent, title: 'Later', updatedAtMs: 2 }])
-  const rows = (await execute(list, () => true)).recent!
+  const reply = await execute(list, () => true)
+  expect(reply.note).toContain('could not be read')
+  const rows = reply.recent!
   expect(rows.map((row) => row.name)).toEqual(['Later', 'Earlier'])
   expect(rows[0].id).not.toBe(rows[1].id)
   expect(JSON.stringify(rows)).not.toMatch(/alpha|beta|gamma|hidden-id/)
@@ -2068,7 +2140,10 @@ test('detached agent scope is rechecked on resume and does not hide unrelated fo
 vi.mock('@/tauri/files', async importOriginal => ({
   ...await importOriginal<typeof import('@/tauri/files')>(),
   readRemoteMediaChunk: vi.fn(),
+  readRemoteImage: vi.fn(),
 }))
+const shrink = vi.hoisted(() => vi.fn())
+vi.mock('./thumbnail', () => ({ thumbnail: shrink }))
 
 const shot = {
   path: 'C:/private/frame.png', kind: 'image' as const, source: 'secret',
@@ -2104,11 +2179,12 @@ test('media lists only opened, bounded pane items and never exposes gallery path
   ] })
   const { media } = await currentPane()
   expect(media).toHaveLength(12)
-  expect(media![0]).toEqual({ name: 'frame0.png', shownAt: 123, kind: 'image', bytes: 196609, id: expect.any(String) })
+  expect(media![0]).toEqual({ name: 'frame0.png', shownAt: 123, kind: 'image', bytes: 196609, small: true, id: expect.any(String) })
   expect(JSON.stringify(media)).not.toMatch(/secret|private|run1/)
 })
 
 test('media registration cannot transfer an older detection into a new session', async () => {
+  mock.session = 'old'
   useMediaStore.setState({ items: [{ ...shot, opened: false }] })
   expect((await currentPane()).media).toBeUndefined()
   mock.session = 'new'
@@ -2126,7 +2202,51 @@ test('media pins the first read to the gallery stamp and continuations to its fu
   read.mockResolvedValueOnce(firstChunk).mockResolvedValueOnce({ ...firstChunk, data: 'AA==' })
   expect((await execute(q, () => true)).chunk).toEqual(firstChunk)
   expect((await execute(next, () => true)).chunk?.data).toBe('AA==')
-  expect(read.mock.calls).toEqual([[shot.path, 0, shot.version], [shot.path, MEDIA_CHUNK_BYTES, next.version]])
+  expect(read.mock.calls).toEqual([
+    [shot.path, 0, shot.version, undefined], [shot.path, MEDIA_CHUNK_BYTES, next.version, undefined],
+  ])
+})
+
+test('media serves smaller chunks only at their own boundaries', async () => {
+  const q = { ...await mediaRequest(), length: MEDIA_SMALL_CHUNK_BYTES }
+  const read = vi.mocked(readRemoteMediaChunk)
+  read.mockResolvedValue({ ...firstChunk, data: 'A'.repeat(Math.ceil(MEDIA_SMALL_CHUNK_BYTES / 3) * 4) })
+  await execute(q, () => true)
+  const next = { ...q, offset: MEDIA_SMALL_CHUNK_BYTES, version: firstChunk.version }
+  await execute(next, () => true)
+  expect(read).toHaveBeenLastCalledWith(shot.path, MEDIA_SMALL_CHUNK_BYTES, firstChunk.version, MEDIA_SMALL_CHUNK_BYTES)
+  // Without a length an older phone still reads whole large chunks.
+  for (const patch of [{ length: undefined }, { length: 1 }, { length: '65536' as never }, { offset: 1 }])
+    await expect(execute({ ...next, ...patch }, () => true)).rejects.toThrow()
+  read.mockResolvedValue({ ...firstChunk, data: firstChunk.data })
+  await expect(execute(q, () => true)).rejects.toThrow()
+  await expect(execute({ ...list, length: MEDIA_SMALL_CHUNK_BYTES }, () => true)).rejects.toThrow()
+})
+
+test('media sends one small preview per file version and never the original', async () => {
+  const { offset: _, ...rest } = await mediaRequest()
+  const q = { ...rest, op: 'media.thumb' as const }
+  const read = vi.mocked(readRemoteImage)
+  read.mockResolvedValue(new ArrayBuffer(8))
+  shrink.mockReset().mockResolvedValue('AAAA')
+  const thumb = { mime: 'image/webp', data: 'AAAA' }
+  expect(await execute(q, () => true)).toEqual({ id: q.id, thumb })
+  expect(await execute(q, () => true)).toEqual({ id: q.id, thumb })
+  expect(read.mock.calls).toEqual([[shot.path, shot.version]])
+  expect(readRemoteMediaChunk).not.toHaveBeenCalled()
+  for (const patch of [{ offset: 0 }, { path: shot.path }, { mediaId: 'other' }, { generation: 'other' }, { paneId: 'x' }])
+    await expect(execute({ ...q, ...patch }, () => true)).rejects.toThrow()
+  // A new version of the file needs a new preview. Failures are not kept.
+  useMediaStore.setState({ items: [{ ...shot, version: '43:50' }] })
+  const next = { ...q, mediaId: (await currentPane()).media![0].id }
+  shrink.mockResolvedValueOnce(undefined)
+  await expect(execute(next, () => true)).rejects.toThrow('Preview unavailable')
+  shrink.mockImplementationOnce(async () => { clearPeerCatalogs(); return 'BBBB' })
+  await expect(execute(next, () => true)).rejects.toThrow()
+  useMediaStore.setState({ items: [{ ...shot, path: 'C:/private/a.mp4', kind: 'video' }] })
+  const video = { ...q, mediaId: (await currentPane()).media![0].id }
+  await expect(execute(video, () => true)).rejects.toThrow()
+  expect(read).toHaveBeenCalledTimes(3)
 })
 
 test('media excludes unstamped clicks and rejects a replacement before the first read', async () => {
@@ -2134,8 +2254,8 @@ test('media excludes unstamped clicks and rejects a replacement before the first
   expect((await currentPane()).media).toBeUndefined()
   const q = await mediaRequest()
   vi.mocked(readRemoteMediaChunk).mockResolvedValueOnce({ ...firstChunk, version: '43:196609:' + 'b'.repeat(64) })
-  await expect(execute(q, () => true)).rejects.toThrow('Unavailable')
-  expect(readRemoteMediaChunk).toHaveBeenCalledWith(shot.path, 0, shot.version)
+  await expect(execute(q, () => true)).rejects.toThrow(/unavailable/i)
+  expect(readRemoteMediaChunk).toHaveBeenCalledWith(shot.path, 0, shot.version, undefined)
 })
 
 test('media rotates peer handles but preserves file identity across reconnects', async () => {
@@ -2148,11 +2268,11 @@ test('media rotates peer handles but preserves file identity across reconnects',
   expect(mediaId).not.toBe(q.mediaId)
   await expect(execute({
     ...q, mediaId, offset: MEDIA_CHUNK_BYTES, version: firstChunk.version,
-  }, () => true)).rejects.toThrow('Unavailable')
+  }, () => true)).rejects.toThrow(/unavailable/i)
   expect(read).toHaveBeenCalledOnce()
   read.mockResolvedValueOnce({ ...firstChunk, version: shot.version + ':' + 'b'.repeat(64) })
-  await expect(execute({ ...q, mediaId }, () => true)).rejects.toThrow('Unavailable')
-  expect(read).toHaveBeenLastCalledWith(shot.path, 0, firstChunk.version)
+  await expect(execute({ ...q, mediaId }, () => true)).rejects.toThrow(/unavailable/i)
+  expect(read).toHaveBeenLastCalledWith(shot.path, 0, firstChunk.version, undefined)
 })
 
 test('media rejects path injection, malformed offsets, wrong targets and expired handles before IPC', async () => {
@@ -2187,6 +2307,7 @@ test('media cannot be replayed against a second live pane with its own valid gen
 
 test.each(['revoked', 'evicted', 'overwritten', 'inactive', 'session', 'dead'])(
   'media discards in-flight bytes when %s', async reason => {
+    mock.session = 'old'
     const q = await mediaRequest()
     let active = true
     vi.mocked(readRemoteMediaChunk).mockImplementationOnce(async () => {
@@ -2198,7 +2319,7 @@ test.each(['revoked', 'evicted', 'overwritten', 'inactive', 'session', 'dead'])(
       if (reason === 'dead') mock.alive = false
       return firstChunk
     })
-    await expect(execute(q, () => active)).rejects.toThrow('Unavailable')
+    await expect(execute(q, () => active)).rejects.toThrow(/unavailable/i)
     expect(readRemoteMediaChunk).toHaveBeenCalledOnce()
   },
 )
@@ -2546,13 +2667,32 @@ test('phone files bound staging and reject handles after a workspace directory c
   const q = uploadRequest()
   const { handle } = await execute(q, connected)
   for (let n = 1; n < 8; n++) await execute(q, connected)
-  await expect(execute(q, connected)).rejects.toThrow()
+  // Two interrupted sends must not block the next one.
+  const { handle: ninth } = await execute(q, connected)
+  await expect(execute({ ...request, attachments: [handle!] }, connected)).rejects.toThrow('expired')
+  expect(ninth).toBeTruthy()
   mock.workspaces = [{ ...snapshot(), cwd: 'other project' }]
   const current = await generation()
   expect(current).not.toEqual(request.generation)
-  await expect(execute({ ...request, generation: current, attachments: [handle!] }, connected)).rejects.toThrow()
+  await expect(execute({ ...request, generation: current, attachments: [ninth!] }, connected)).rejects.toThrow()
   expect(mock.write).not.toHaveBeenCalled()
   clearPeerCatalogs()
+})
+
+test.each([
+  ['attachment-limit', '32 files'], ['attachment-target', 'pane changed'], ['C:/private path/x denied', 'could not store'],
+])('phone files explain why the PC refused a copy: %s', async (cause, text) => {
+  const { handle } = await execute(uploadRequest(), connected)
+  phone.save.mockRejectedValueOnce(cause)
+  const error = await execute({ ...request, attachments: [handle!] }, connected).catch(reason)
+  expect(error).toContain(text)
+  expect(error).toMatch(/^Not sent\./)
+  expect(error).not.toContain('private')
+  expect(mock.write).not.toHaveBeenCalled()
+  const unsupported = { ...uploadRequest(), name: 'private.exe' }
+  expect(await execute(unsupported, connected).catch(reason)).toMatch(/^Not sent\. .*type/)
+  mock.question = 'Approve?'
+  expect(await execute(uploadRequest(), connected).catch(reason)).toMatch(/^Not sent\. .*changed/)
 })
 
 for (const change of ['new turn', 'desktop input']) {

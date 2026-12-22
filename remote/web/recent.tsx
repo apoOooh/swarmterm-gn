@@ -26,6 +26,7 @@ export function RecentSessions({ client, workspace, confirmResume, close }: {
   const timer = useRef<number | undefined>(undefined)
   const [busy, lock] = useState(true)
   const [error, warn] = useState('')
+  const [note, setNote] = useState('')
   const mounted = useRef(false)
   const expires = useRef(0)
   const history = useHistory(async (read) => {
@@ -42,6 +43,7 @@ export function RecentSessions({ client, workspace, confirmResume, close }: {
     select(undefined)
     history.clear()
     setItems([])
+    setNote('')
     warn('')
     timer.current = window.setTimeout(scan, Math.max(0, Math.ceil(nextScan - performance.now())))
   }
@@ -55,7 +57,10 @@ export function RecentSessions({ client, workspace, confirmResume, close }: {
     if (!mounted.current) return
     lock(false)
     if (r.error || !r.recent) warn('Could not load recent sessions. Wait a few seconds and refresh.')
-    else setItems(r.recent)
+    else {
+      setItems(r.recent)
+      setNote(r.note ?? '')
+    }
   }
   useEffect(() => {
     mounted.current = true
@@ -135,7 +140,7 @@ export function RecentSessions({ client, workspace, confirmResume, close }: {
         <article>
           <h1>Recent sessions</h1>
           <p>Preview an inactive session before resuming it on your PC.</p>
-          {!busy && !items.length && <p>No inactive sessions found.</p>}
+          {!busy && !items.length && !note && <p>No inactive sessions found.</p>}
           {items.map((item) => (
             <button className="row recent" key={item.id} disabled={busy} onClick={() => void open(item)}>
               <AgentIcon agent={item.agent} />
@@ -146,6 +151,7 @@ export function RecentSessions({ client, workspace, confirmResume, close }: {
               <ChevronRight size={17} aria-hidden="true" />
             </button>
           ))}
+          {note && <p role="status">{note}</p>}
         </article>
       )}
     </section>

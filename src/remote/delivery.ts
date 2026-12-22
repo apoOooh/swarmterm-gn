@@ -15,6 +15,7 @@ import type { FileTarget } from '@/tauri/remote-files'
 import { resolveAttachments } from './attachments'
 import { parseSlash } from './slash'
 import { DeliveryError, stopDelivery, type Reason } from './delivery-error'
+import { reasonCode } from './reason'
 
 const typing = useTerminalTypingStore.getState
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
@@ -126,7 +127,7 @@ async function deliverMessage(q: Request, d: Destination): Promise<Response> {
   ready()
   if (attached) {
     const paths = await resolveAttachments(q, d.fileTarget, d.fileScope, ready).catch(error => {
-      if (error instanceof DeliveryError) throw error
+      if (error instanceof DeliveryError || reasonCode(error)) throw error
       return stopDelivery('files')
     })
     body = body.trim() ? body + ' ' + paths : paths
@@ -182,7 +183,7 @@ export async function deliverInput(q: Request, destination: Destination): Promis
     if (q.op === 'prompt.send' && (live?.composer || !blocked)) return await deliverMessage(q, destination)
     return await deliverStrict(q, destination)
   } catch (error) {
-    if (error instanceof DeliveryError) throw error
+    if (error instanceof DeliveryError || reasonCode(error)) throw error
     stopDelivery('gone')
   } finally {
     sending.delete(tid)

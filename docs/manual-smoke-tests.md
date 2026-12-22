@@ -966,6 +966,9 @@ start it again after every change; remove the key at the end:
   paste a long draft and edit the middle. Check internal scrolling, **Send**
   and **Interrupt** during work. Verify a failed send keeps the expanded
   draft and a confirmed send shrinks it. Type again without dismissing the keyboard.
+- Start a new session, write a draft before it has a session ID and send the
+  first message from the PC. The draft stays and **No messages yet** gives way
+  to the message.
 - Scroll a long list on narrow and wide screens. Check the pinned creation
   bar and **+** in a workspace and chat. Verify the selected workspace,
   keyboard access and guidance when no workspace is open.
@@ -978,7 +981,8 @@ start it again after every change; remove the key at the end:
   an external Markdown image. Verify no image request reaches the host.
 - Use synthetic gallery files in two panes. Verify the in-app count, 12-item
   limit and exclusion of Ctrl+click-only, clipboard and marked files. Verify
-  visible gallery and matching chat thumbnails load automatically. Use
+  visible image previews load automatically and videos show a film icon.
+  With a multi-megabyte image, verify the original loads only on tap. Use
   buttons, swipes and arrow keys between an image and video. Try a bad
   signature, an oversized file, a changed file and an unsupported codec.
 - Open a large screenshot at **Actual size**. Pan by touch and arrow keys.

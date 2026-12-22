@@ -54,6 +54,10 @@ pub(crate) struct Message {
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct Page {
     pub found: bool,
+    /// The CLI has not written this conversation yet. Never set when a file
+    /// or folder exists but cannot be used.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub absent: bool,
     pub truncated: bool,
     pub messages: Vec<Message>,
     #[serde(skip_serializing_if = "Option::is_none")]

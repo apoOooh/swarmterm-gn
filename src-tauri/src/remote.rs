@@ -180,61 +180,83 @@ static LAST: Mutex<Option<Location>> = Mutex::new(None);
 fn find_in_subdirs(
     dir: &Path,
     depth: usize,
+    blocked: &std::cell::Cell<bool>,
     visit: &mut impl FnMut(&Path) -> Option<PathBuf>,
 ) -> Option<PathBuf> {
     if depth == 0 {
         return visit(dir);
     }
-    std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        blocked.set(true);
+        return None;
+    };
+    entries.flatten().find_map(|entry| {
         let child = entry.path();
-        let _guard = open_plain(&child, true)?;
-        find_in_subdirs(&child, depth - 1, visit)
+        if entry.file_type().is_ok_and(|t| t.is_file()) {
+            return None;
+        }
+        let _guard = probe(&child, true, blocked)?;
+        find_in_subdirs(&child, depth - 1, blocked, visit)
     })
 }
 
+// Something that exists but may not be used cannot confirm a miss.
+fn probe(path: &Path, directory: bool, blocked: &std::cell::Cell<bool>) -> Option<File> {
+    let file = open_plain(path, directory);
+    if file.is_none()
+        && !matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    {
+        blocked.set(true);
+    }
+    file
+}
+
+/// Nothing found is only certain while no candidate was blocked.
 type Lookup = std::io::Result<Option<PathBuf>>;
 
+fn blocked() -> std::io::Error {
+    std::io::ErrorKind::PermissionDenied.into()
+}
+
 fn discover(root: &Path, agent: &str, session: &str) -> Lookup {
-    let Some(_root) = guard(root) else {
+    let Some(_root) = guard_existing(root).ok_or_else(blocked)? else {
         return Ok(None);
     };
     // Keep searching for a verified match. A readable but unrelated file
     // cannot turn a locked candidate into a confirmed miss.
-    let mut unavailable = None;
-    let mut probe = |path: &Path| {
-        try_open_plain(path, false).unwrap_or_else(|e| {
-            unavailable = Some(e);
-            None
-        })
-    };
+    let unavailable = std::cell::Cell::new(false);
     let name = format!("{session}.jsonl");
     let path = match agent {
-        "claude-code" => find_in_subdirs(root, 1, &mut |project| {
+        "claude-code" => find_in_subdirs(root, 1, &unavailable, &mut |project| {
             let path = project.join(&name);
-            probe(&path)?;
+            probe(&path, false, &unavailable)?;
             Some(path)
         }),
         "codex" => {
             let suffix = format!("-{name}");
-            find_in_subdirs(root, 3, &mut |day| {
-                std::fs::read_dir(day).ok()?.flatten().find_map(|entry| {
+            find_in_subdirs(root, 3, &unavailable, &mut |day| {
+                let Ok(entries) = std::fs::read_dir(day) else {
+                    unavailable.set(true);
+                    return None;
+                };
+                entries.flatten().find_map(|entry| {
                     let name = entry.file_name();
                     let name = name.to_str()?;
                     if !name.starts_with("rollout-") || !name.ends_with(&suffix) {
                         return None;
                     }
                     let path = entry.path();
-                    let file = probe(&path)?;
+                    let file = probe(&path, false, &unavailable)?;
                     sessions::codex::rollout_matches(&file, session).then_some(path)
                 })
             })
         }
         _ => None,
     };
-    match (path, unavailable) {
-        (None, Some(e)) => Err(e),
-        (path, _) => Ok(path),
+    if path.is_none() && unavailable.get() {
+        return Err(blocked());
     }
+    Ok(path)
 }
 
 fn locate(
@@ -288,13 +310,28 @@ fn retry(previous: Option<&str>) -> Result<Update, String> {
 }
 
 fn missing(previous: Option<&str>, request: Request<'_>) -> Result<Update, String> {
+    unread("missing", false, previous, request)
+}
+
+/// Before the first message there is no transcript. That is not a failure.
+fn absent(previous: Option<&str>, request: Request<'_>) -> Result<Update, String> {
+    unread("absent", true, previous, request)
+}
+
+fn unread(
+    version: &str,
+    absent: bool,
+    previous: Option<&str>,
+    request: Request<'_>,
+) -> Result<Update, String> {
     if request.continues() {
         return Err("Remote thread unavailable".into());
     }
-    Ok((
-        "missing".into(),
-        (previous != Some("missing")).then(Page::default),
-    ))
+    let page = || Page {
+        absent,
+        ..Page::default()
+    };
+    Ok((version.into(), (previous != Some(version)).then(page)))
 }
 
 fn snapshot(
@@ -354,7 +391,7 @@ fn update(
     let previous = previous.filter(|value| request.before.is_none() && !value.is_empty());
     let path = match location {
         Ok(Some(path)) => path,
-        Ok(None) => return missing(previous, request),
+        Ok(None) => return absent(previous, request),
         Err(_) => return retry(previous),
     };
     // Discovery supplies a candidate only. Do not reopen it between the
@@ -418,7 +455,7 @@ fn transcript(
         crate::accounts::list(window.app_handle())
     })?;
     let Some(root) = store.root() else {
-        return Ok(Ok(None));
+        return Ok(Err(blocked()));
     };
     let mut slot = LAST.lock().map_err(|_| "Remote thread unavailable")?;
     Ok(locate(&mut slot, root, agent, session, Instant::now()))
@@ -796,7 +833,7 @@ mod tests {
             fs::remove_file(path).unwrap();
             let mut cache = None;
             let (version, missing) = read(&mut cache, Some("last good")).unwrap();
-            assert_eq!(version, "missing");
+            assert_eq!(version, "absent");
             assert!(!missing.unwrap().found);
             assert!(cache.unwrap().path.is_none());
         }
@@ -824,9 +861,9 @@ mod tests {
             };
             let mut slot = None;
             let find = |cache: &mut Option<Location>| {
-                locate(cache, root.clone(), agent, ID, Instant::now()).unwrap()
+                locate(cache, root.clone(), agent, ID, Instant::now())
             };
-            assert_eq!(find(&mut slot), Some(path));
+            assert_eq!(find(&mut slot).unwrap(), Some(path));
             let link = root.join(redirect);
             let foreign = tmp.path().join("foreign");
             fs::rename(&link, &foreign).unwrap();
@@ -834,10 +871,33 @@ mod tests {
             junction::create(&foreign, &link).unwrap();
             #[cfg(unix)]
             std::os::unix::fs::symlink(&foreign, &link).unwrap();
-            let cached = find(&mut slot);
-            let cold = find(&mut None);
-            assert_eq!((cached, cold), (None, None), "followed {redirect}");
+            // Not followed, and not taken for a conversation without messages.
+            assert!(find(&mut slot).is_err(), "followed {redirect}");
+            assert!(find(&mut None).is_err(), "followed {redirect}");
         }
+    }
+
+    #[test]
+    fn remote_thread_reports_a_transcript_that_is_not_written_yet() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (root, agent) in [
+            (tmp.path().join("no-profile-yet"), "claude-code"),
+            (tmp.path().to_owned(), "claude-code"),
+            (tmp.path().to_owned(), "codex"),
+        ] {
+            write_claude(tmp.path(), "repo", OTHER, "another session");
+            let find = || locate(&mut None, root.clone(), agent, ID, Instant::now());
+            let (version, page) = update(find(), agent, ID, None, Request::default()).unwrap();
+            let page = page.unwrap();
+            assert!(page.absent && !page.found);
+            let again = update(find(), agent, ID, Some(&version), Request::default()).unwrap();
+            assert!(again.1.is_none());
+        }
+        // A file that belongs to another session is there, so say nothing.
+        let path = tmp.path().join("rollout.jsonl");
+        fs::write(&path, "{}").unwrap();
+        let (_, page) = latest(Some(path), "codex", ID, None);
+        assert!(!page.unwrap().absent);
     }
 
     #[test]
@@ -930,7 +990,10 @@ mod tests {
         fs::remove_file(&path).unwrap();
         let (missing, result) = latest(Some(path), "codex", ID, Some(changed));
         assert!(!result.unwrap().found);
-        assert!(latest(find(9), "codex", ID, Some(missing)).1.is_none());
+        // A later search confirms that no transcript exists at all.
+        let (absent, result) = latest(find(9), "codex", ID, Some(missing));
+        assert!(result.unwrap().absent);
+        assert!(latest(find(12), "codex", ID, Some(absent)).1.is_none());
         assert!(!latest(Some(dir), "codex", ID, None).1.unwrap().found);
     }
 

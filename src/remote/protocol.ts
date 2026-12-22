@@ -12,6 +12,8 @@ export const MAX_PANES = 32
 /** Explicitly inspect and apply the workspace's split account policy. */
 export const WORKSPACE_ACCOUNT = 'workspace'
 export const MEDIA_CHUNK_BYTES = 192 * 1024
+export const MEDIA_SMALL_CHUNK_BYTES = 64 * 1024
+export const MEDIA_THUMB_BYTES = 64 * 1024
 export const MEDIA_IMAGE_BYTES = 16 * 1024 * 1024
 export const MEDIA_VIDEO_BYTES = 64 * 1024 * 1024
 export const MEDIA_PER_PANE = 12
@@ -23,6 +25,8 @@ export type MediaRef = {
   kind: 'image' | 'video'
   shownAt: number
   bytes?: number
+  /** The PC sends previews of images and accepts a `length`. Older desktops omit it. */
+  small?: true
 }
 export type MediaChunk = { mime: string; size: number; version: string; data: string }
 
@@ -41,6 +45,7 @@ export type Request = {
     | 'pane.list'
     | 'pane.read'
     | 'media.read'
+    | 'media.thumb'
     | 'file.search'
     | 'attachment.upload'
     | 'pane.create'
@@ -93,6 +98,8 @@ export type Request = {
   mediaId?: string
   offset?: number
   version?: string
+  /** Bytes per media chunk. Omission is legacy and means MEDIA_CHUNK_BYTES. */
+  length?: number
 }
 /** Every key a phone can press. The PC maps names to bytes. */
 export const MENU_KEYS = ['up', 'down', 'left', 'right', 'enter', 'escape', 'tab', 'space', 'backspace'] as const
@@ -222,7 +229,7 @@ export type Message = {
   key: string
   activity?: Activity
 }
-export type Page = { messages: Message[]; older?: string; truncated: boolean; found: boolean }
+export type Page = { messages: Message[]; older?: string; truncated: boolean; found: boolean; /** Not written yet, rather than unavailable. */ absent?: boolean }
 export type Recent = { id: string; name: string; agent: string; updatedAtMs: number }
 export type Response = {
   id: string
@@ -242,6 +249,7 @@ export type Response = {
   menu?: CliMenu
   handle?: string
   chunk?: MediaChunk
+  thumb?: { mime: string; data: string }
   output?: string
   event?: string
   target?: string

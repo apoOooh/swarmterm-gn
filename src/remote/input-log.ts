@@ -7,11 +7,13 @@ import { useAppStore } from '@/store/app-store'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 import { remoteInputLog, type InputLogValue } from '@/tauri/remote-input-log'
 import { DeliveryError } from './delivery-error'
+import { reasonCode } from './reason'
 import type { Request } from './protocol'
 
 /** Requests that enter something into a pane. Their refusals always name a
  * fixed reason to the phone and leave one line in the diagnostics folder. */
-const INPUT_OPS = ['prompt.send', 'slash.send', 'menu.key', 'draft.send', 'draft.clear', 'agent.interrupt', 'agent.answer'] as const
+const INPUT_OPS = ['prompt.send', 'slash.send', 'menu.key', 'draft.send', 'draft.clear', 'agent.interrupt', 'agent.answer',
+  'attachment.upload'] as const
 type InputOp = typeof INPUT_OPS[number]
 export const isInput = (op: string): op is InputOp => (INPUT_OPS as readonly string[]).includes(op)
 
@@ -19,7 +21,8 @@ export const isInput = (op: string): op is InputOp => (INPUT_OPS as readonly str
 export function logRefusal(q: Request, error: unknown) {
   try {
     if (!isInput(q.op)) return
-    const { reason, check } = error instanceof DeliveryError ? error : { reason: 'gone', check: 'error' }
+    const { reason, check } = error instanceof DeliveryError ? error
+      : { reason: reasonCode(error) ?? 'gone', check: reasonCode(error) ? undefined : 'error' }
     const leaf = useAppStore.getState().workspaces
       .flatMap(w => collectLeaves(w.layout)).find(p => p.id === q.paneId)
     const tid = leaf?.terminalId
