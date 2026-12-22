@@ -18,7 +18,7 @@ export async function seedClaude(home) {
   const dir = join(home, '.claude', 'projects', cwd.replace(/[^a-zA-Z0-9]/gu, '-'))
   await mkdir(dir, { recursive: true })
   const calls = Array.from({ length: 10 }, (_, i) => ({
-    type: 'tool_use', name: 'Read', id: 'toolu_private_' + i, input: { file_path: 'private-marker' },
+    type: 'tool_use', name: 'Read', id: 'toolu_private_' + i, input: { file_path: 'sample.txt', extra: 'private-marker' },
   }))
   const results = calls.map(({ id }) => ({
     type: 'tool_result', tool_use_id: id, content: 'private-marker',
@@ -50,6 +50,7 @@ export async function checkClaude(mobile, claude, step) {
   await tools.locator('summary').getByText('10 tool calls', { exact: true }).click()
   await tools.getByText('10 results returned', { exact: true }).waitFor()
   assert.equal(await tools.locator('li[data-action="call"]').getByText('Read', { exact: true }).count(), 10)
+  assert.equal(await tools.locator('.tool-summary').filter({ hasText: 'sample.txt' }).count(), 10)
   assert(!/private-marker|toolu_private/.test(await thread.textContent()))
   await checkSteering(mobile, claude.agentId, step)
 }

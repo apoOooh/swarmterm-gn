@@ -197,7 +197,7 @@ async function exercise({ page, mobile, cwd, id, bin, catalog, claude }) {
     await catalog.appendTurn()
     await text(mobile, 'Offline history updated').waitFor()
     await checkFiles(mobile, cwd, step, until)
-    const ack = await checkSteering(mobile, 'codex', step)
+    const ack = await checkSteering(mobile, 'codex', step, cwd)
     const preview = await checkMedia({ page, mobile, tid, until, step, relay })
     step('disconnect and reconnect using saved key')
     const before = relay.joins

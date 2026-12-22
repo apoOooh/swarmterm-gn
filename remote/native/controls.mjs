@@ -44,7 +44,7 @@ async function checkCommands(mobile, claude, input, send, output, step) {
   await submit('/goal clear', 'Clear goal?', 'Clear goal')
 }
 
-export async function checkSteering(mobile, agent, step) {
+export async function checkSteering(mobile, agent, step, cwd) {
   const claude = agent === 'claude-code'
   const name = claude ? 'claude' : 'codex'
   const output = mobile.locator('.thread pre')
@@ -77,6 +77,8 @@ export async function checkSteering(mobile, agent, step) {
   assert(await interrupt.isEnabled() && await send.isEnabled())
   await send.click()
   if (!claude) {
+    await mobile.waitForFunction(() => document.querySelector('.composer textarea')?.value === '')
+    await writeFile(join(cwd, 'ask-question.test'), '', { flag: 'wx' })
     step('answer a single Codex free-text question during Needs input')
     await mobile.getByText('Send a text answer', { exact: true }).waitFor()
     await mobile.waitForFunction(() => document.querySelector('.composer textarea')?.value === '')

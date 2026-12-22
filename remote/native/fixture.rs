@@ -98,7 +98,13 @@ fn command_screen(agent: &str, status: &str, text: &str) {
         if text.is_empty() {
             print!("\x1b[2mAsk Codex to do anything\x1b[0m");
         } else {
-            print!("{text}");
+            // Codex indents continuation rows to align with the message.
+            for (i, ch) in text.chars().enumerate() {
+                if i > 0 && i % 60 == 0 {
+                    print!("\r\n  ");
+                }
+                print!("{ch}");
+            }
         }
         // Retain the actual cursor row across wrapped attachment paths.
         print!("\x1b7");
@@ -251,15 +257,22 @@ fn main() {
     command_screen(agent, acknowledgement, &steering);
     expect_enter(&mut bytes);
     if agent == "codex" {
+        // The agent clears the composer before a later turn opens a question.
+        command_screen(agent, acknowledgement, "");
+        let start = std::time::Instant::now();
+        while !std::path::Path::new("ask-question.test").exists() {
+            assert!(start.elapsed().as_secs() < 30);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         codex_question(&mut bytes, &verdict);
     }
     std::fs::write(&verdict, "prompt and steering once").unwrap();
+    let mut status = format!("{agent} steering acknowledged");
     if agent == "codex" {
-        println!("offline-screen.png");
-        println!("offline-clip.webm");
+        status.push_str("\r\noffline-screen.png\r\noffline-clip.webm");
     }
-    println!("\x1b]0;{title}\x07{agent} steering acknowledged");
-    io::stdout().flush().unwrap();
+    print!("\x1b]0;{title}\x07");
+    command_screen(agent, &status, "");
     // Keep an independent verdict even if a duplicate arrives while the
     // phone has no inventory or output subscription. Never log input.
     if bytes.next().is_some() {
