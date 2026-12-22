@@ -13,9 +13,11 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   sign-in, its expiry is not a session length.
   Trade-off: a removed group membership can keep access for up to 12 hours.
   Revoke the PC for urgent removal.
+
 - **A phone recovers its own place, another one must ask.** The same tab
   replaces its own dead connection at once. Another tab or phone sees
   **In use elsewhere** and takes over only with **Use here**.
+
 - **A slow or failed remote request fails alone.** Only a dead socket or a
   failed channel check ends the connection.
 
