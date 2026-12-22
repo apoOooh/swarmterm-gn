@@ -2030,7 +2030,7 @@ async function listOne() {
   const data = await execute(list, () => true)
   return { ...list, op: 'thread.get' as const, recentId: data.recent![0].id }
 }
-test.each(['success', 'draft', 'busy', 'turn', 'profile', 'spawn', 'missing confirmation', 'no preview'])(
+test.each(['success', 'draft', 'busy', 'queued', 'turn', 'profile', 'spawn', 'missing confirmation', 'no preview'])(
   'resume in pane validates the preview and the same idle target after IPC: %s', async reason => {
     clock += 300000
     vi.spyOn(Date, 'now').mockImplementation(() => clock)
@@ -2049,6 +2049,7 @@ test.each(['success', 'draft', 'busy', 'turn', 'profile', 'spawn', 'missing conf
     const resume = { ...destination, op: 'pane.resume' as const, recentId, confirmed: reason !== 'missing confirmation' }
     mock.detached.mockImplementationOnce(async () => {
       if (reason === 'draft') mock.draft = true
+      if (reason === 'queued') queuedScreen('codex')
       if (reason === 'busy') mock.state = 'working'
       if (reason === 'turn') mock.since++
       if (reason === 'profile') mock.bound = 'other'
@@ -2724,6 +2725,14 @@ test.each([
   }, connected)
   const suffix = text.includes(' ') ? '' : ' '
   expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~' + text + suffix + '\x1b[201~', '\r'])
+})
+
+test.each(['codex', 'claude-code'])('idle pane cannot replace a session with queued work in %s', async agent => {
+  mock.agent = agent
+  queuedScreen(agent)
+  const pane = await currentPane()
+  expect(pane.cliQueue).toBeDefined()
+  expect(pane.resumeHere).toBeUndefined()
 })
 
 function queuedScreen(agent: string, text = 'First request', key = true) {

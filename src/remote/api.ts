@@ -279,7 +279,11 @@ function resumeHere(p: LeafNode, idle?: string) {
   const tid = p.terminalId
   if (!idle || !isRunning(p) || p.accountId !== getTerminalAccountId(tid) ||
       usePendingSwitchStore.getState().byId[tid] || liveSubagents(p) || isSending(tid) || typedJustNow(tid) ||
-      getTerminalDraftInfo(tid)?.composing !== false || !getRemoteInput(tid)?.composer?.empty) return
+      getTerminalDraftInfo(tid)?.composing !== false) return
+  const field = getRemoteInput(tid)
+  // An empty composer can coexist with queued work, even during an idle
+  // transition. Recheck after the asynchronous transcript and host reads.
+  if (!field?.composer?.empty || field.queue) return
   const screen = getRemoteScreen(tid)
   if (screen && !screen.menu && !screen.held && screen.requestedAt === undefined) return idle
 }
