@@ -415,8 +415,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             notify(message ?? '')
           }}
         />
-        <input ref={composer.fileInput} type="file" hidden multiple onChange={e => finishSelection(e.currentTarget)} />
-      {confirmation.dialog}
+        {confirmation.dialog}
       </>
     )
   }
