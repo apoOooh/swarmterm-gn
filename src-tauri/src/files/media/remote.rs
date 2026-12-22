@@ -13,6 +13,8 @@ use std::{
 mod signature;
 
 const CHUNK_BYTES: u64 = 192 * 1024;
+/// One large chunk can occupy a slow phone connection for many seconds.
+const SMALL_CHUNK_BYTES: u64 = 64 * 1024;
 const IMAGE_LIMIT: u64 = 16 * 1024 * 1024;
 const VIDEO_LIMIT: u64 = 64 * 1024 * 1024;
 
@@ -128,13 +130,41 @@ fn stamp(file: &fs::File) -> Option<Stamp> {
 }
 
 /// All failures are opaque, including OS errors, missing files and stale
-/// versions. A request can neither select a read length nor widen access.
+/// versions. A request can only choose between two read lengths.
 pub(crate) fn read_chunk(
     service: &FileService,
     path: &str,
     offset: u64,
     version: Option<&str>,
+    length: Option<u64>,
 ) -> Option<Chunk> {
+    let length = length.unwrap_or(CHUNK_BYTES);
+    if !matches!(length, CHUNK_BYTES | SMALL_CHUNK_BYTES) {
+        return None;
+    }
+    let (mime, stamp, bytes) = read(service, path, offset, version, length)?;
+    Some(Chunk {
+        mime,
+        size: stamp.size,
+        version: stamp.version,
+        data: STANDARD.encode(bytes),
+    })
+}
+
+/// The whole image, only for the desktop's own renderer. It makes the small
+/// preview there, so the phone need not download the original for a tile.
+pub(crate) fn read_image(service: &FileService, path: &str, version: &str) -> Option<Vec<u8>> {
+    let (mime, _, bytes) = read(service, path, 0, Some(version), IMAGE_LIMIT)?;
+    mime.starts_with("image/").then_some(bytes)
+}
+
+fn read(
+    service: &FileService,
+    path: &str,
+    offset: u64,
+    version: Option<&str>,
+    length: u64,
+) -> Option<(&'static str, Stamp, Vec<u8>)> {
     let requested = Path::new(path);
     if (offset > 0 && version.is_none())
         || !is_drive_path(path)
@@ -177,7 +207,7 @@ pub(crate) fn read_chunk(
     if !signature::matches(mime, header, before.size) {
         return None;
     }
-    let count = (before.size - offset).min(CHUNK_BYTES) as usize;
+    let count = (before.size - offset).min(length) as usize;
     let mut bytes = vec![0; count];
     if offset == 0 {
         bytes[..header.len()].copy_from_slice(header);
@@ -192,12 +222,7 @@ pub(crate) fn read_chunk(
     {
         return None;
     }
-    Some(Chunk {
-        mime,
-        size: before.size,
-        version: before.version,
-        data: STANDARD.encode(bytes),
-    })
+    Some((mime, before, bytes))
 }
 
 #[cfg(test)]

@@ -21,3 +21,13 @@ export const setHangDumps = (hangDumps: boolean): Promise<DiagnosticsView> =>
 export function poolLog(terminalId: string, event: PoolLogEvent, data?: Record<string, PoolLogValue>): void {
   void invoke('diagnostics_pool_log', { line: poolLogLine(terminalId, event, data) }).catch(() => undefined)
 }
+
+/** Appends one line of the remote connection log (`remote/log`), best effort. */
+export function appendRemoteLog(line: string): void {
+  void invoke('diagnostics_remote_log', { line }).catch(() => undefined)
+}
+
+/** Appends one refused phone input (`remote/input-log`), best effort. */
+export function appendInputLog(line: string): void {
+  void invoke('diagnostics_remote_input_log', { line }).catch(() => undefined)
+}

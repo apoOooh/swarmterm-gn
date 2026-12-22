@@ -1,11 +1,12 @@
 import { collectLeaves } from '@/lib/layout-tree'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { useAppStore, type Workspace } from '@/store/app-store'
-import { remoteRecentSessions, remoteRecentThread, type RecentSession } from '@/tauri/remote'
+import { remoteRecentSessions, remoteRecentThread, remoteRecentToolDetail, type RecentSession } from '@/tauri/remote'
 import { random, valid as validCursor } from './channel'
 import { detachedConflicts, type DetachedConflict } from './detached'
 import { profileDirectory } from './profile'
 import { inferredTitle } from './titles'
+import { DETAIL_UNAVAILABLE } from './tool-detail'
 import {
   fail,
   MAX_WORKSPACES,
@@ -35,6 +36,7 @@ type RecentScope = {
   handles: Map<string, RecentTarget>
   scanning?: Set<string>
   preview?: Preview
+  readingTool?: boolean
 }
 
 // There is only one authenticated peer. Drop its entire catalog on peer
@@ -116,43 +118,85 @@ export async function listRecent(id: string, workspaceId: string, active: () => 
   catalog = scope
   checkRecent(scope, active)
   const rows: ProfileSession[] = []
+  const unverified: ProfileSession[] = []
+  let partial = source.profiles.size > MAX_PROFILES
+  let failed = false
   for (const profile of [...source.profiles.values()].slice(0, MAX_PROFILES)) {
     // A profile may have no history directory yet. Always check the scope
     // after its lookup, including on failure, before starting another one.
-    const sessions = await remoteRecentSessions(scope.cwd, profile.agentId, profile.accountId).catch(() => [])
+    const listing = await remoteRecentSessions(scope.cwd, profile.agentId, profile.accountId).catch(() => undefined)
     checkRecent(scope, active)
-    for (const session of sessions.slice(0, MAX_RESULTS)) rows.push({ ...session, profile })
+    if (!listing) {
+      failed = true
+      continue
+    }
+    for (const sessionId of listing.omitted) unverified.push({ sessionId, title: '', updatedAtMs: 0, profile })
+    partial ||= listing.partial
+    for (const session of listing.sessions) rows.push({ ...session, profile })
   }
   const conflicts = await detachedConflicts()
   checkRecent(scope, active)
-  const recent = registerRows(scope, rows, conflicts)
+  const { recent, more } = registerRows(scope, rows, conflicts)
+  // The phone can reach an open session through its pane.
+  const omitted = unverified.filter(({ sessionId, profile }) =>
+    !scope.scanning?.has(sessionId) && !conflicts(sessionId, profile.agentId, scope.cwd)).length
   delete scope.scanning
-  return { id, recent }
+  const note = [
+    failed && 'Some session folders could not be read. Open those sessions on your PC.',
+    omitted === 1 && '1 session could not be checked. Open it on your PC.',
+    omitted > 1 && omitted + ' sessions could not be checked. Open them on your PC.',
+    (partial || more) && 'This list is not complete. Open missing sessions on your PC.',
+  ].filter(Boolean).join(' ')
+  return note ? { id, recent, note } : { id, recent }
 }
 
 function registerRows(
   scope: RecentScope,
   rows: ProfileSession[],
   conflicts: DetachedConflict,
-): Recent[] {
+): { recent: Recent[]; more: boolean } {
   const recent: Recent[] = []
   const seen = new Set<string>()
   for (const { profile, sessionId, title, updatedAtMs } of rows.sort((a, b) => b.updatedAtMs - a.updatedAtMs)) {
     const key = JSON.stringify([profile.agentId, profile.accountId, sessionId])
     if (!sessionId || scope.scanning?.has(sessionId) || seen.has(key)) continue
     if (conflicts(sessionId, profile.agentId, scope.cwd)) continue
+    if (recent.length === MAX_RESULTS) return { recent, more: true }
     seen.add(key)
     const handle = random()
     scope.handles.set(handle, { ...profile, sessionId })
     const name = inferredTitle(title, { ...profile, sessionId, cwd: scope.cwd }) ?? profile.agentId
     recent.push({ id: handle, name, agent: profile.agentId, updatedAtMs })
-    if (recent.length === MAX_RESULTS) break
   }
-  return recent
+  return { recent, more: false }
+}
+
+// Tool rows belong to the open preview, for as long as it stays open. They
+// neither consume its continuation nor extend any right to open or resume.
+async function recentTool(q: Request, active: () => boolean): Promise<Response> {
+  const { id, recentId, workspaceId, detail } = q
+  const scope = catalog ?? fail()
+  function preview() {
+    checkRecent(scope, active)
+    const current = scope.preview
+    if (!recentId || scope.workspaceId !== workspaceId || current?.recentId !== recentId) fail()
+    return current.target
+  }
+  const target = preview()
+  // Each read verifies the whole transcript again. Never run two at once.
+  if (scope.readingTool) fail()
+  scope.readingTool = true
+  const tool = await remoteRecentToolDetail(
+    scope.cwd, target.agentId, target.sessionId, target.accountId, detail ?? fail(),
+  ).catch(() => undefined)
+  scope.readingTool = false
+  if (preview() !== target) fail()
+  return tool ? { id, tool } : { id, error: DETAIL_UNAVAILABLE }
 }
 
 export async function executeRecent(q: Request, active: () => boolean): Promise<Response> {
   const { id, recentId, workspaceId, op, before } = q
+  if (op === 'tool.get') return recentTool(q, active)
   const scope = catalog ?? fail()
   if (!recentId || scope.workspaceId !== workspaceId || (op !== 'thread.get' && op !== 'session.resume')) fail()
   checkRecent(scope, active)
@@ -180,8 +224,8 @@ export async function executeRecent(q: Request, active: () => boolean): Promise<
     guard()
     if (!page.found) fail()
     if (op === 'thread.get') {
-      if (page.older === undefined) delete scope.preview
-      else {
+      // Without a cursor the preview allows no further page, only its tool rows.
+      if (page.older !== undefined) {
         if (!validCursor(page.older) || page.older === before) fail()
         read.older = page.older
       }

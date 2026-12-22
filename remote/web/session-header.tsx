@@ -2,6 +2,7 @@ import { ArrowLeft, ChevronDown, Monitor, Plus, SquareTerminal } from 'lucide-re
 import type { Pane } from '../../src/remote/protocol'
 import type { CreateIntent } from './create'
 import { PaneState } from './directory'
+import { ModelButton, type Commands } from './cli'
 
 type SessionHeaderProps = {
   pc: string
@@ -12,18 +13,24 @@ type SessionHeaderProps = {
   create: (intent: CreateIntent) => void
   back?: () => void
   leave: (trigger: HTMLButtonElement) => void
+  commands: Commands
+  sendCommand: (text: string) => void
 }
 
-export function SessionHeader({ pc, connection, workspace, pane, busy, create, back, leave }: SessionHeaderProps) {
+export function SessionHeader({
+  pc, connection, workspace, pane, busy, create, back, leave, commands, sendCommand,
+}: SessionHeaderProps) {
   if (back) return (
     <header className="connection-header">
       <button className="connection-back" aria-label="Back to workspaces" title="Back to workspaces"
         disabled={busy} onClick={back}>
         <ArrowLeft size={20} aria-hidden="true" />
       </button>
-      <div className="title">
+      <div className={pane?.model ? 'title with-model' : 'title'}>
         {workspace && <small title={workspace}>{workspace}</small>}
         <b title={pane?.name}>{pane?.name ?? 'SwarmTerm'}</b>
+        {pane && <ModelButton key={pane.id + pane.generation} pane={pane} commands={commands} busy={busy}
+          send={sendCommand} />}
       </div>
       {pane ? <PaneState pane={pane} /> : <small>{connection}</small>}
       {pane && (

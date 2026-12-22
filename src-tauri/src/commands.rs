@@ -174,6 +174,7 @@ pub async fn media_read_remote_chunk(
     path: String,
     offset: u64,
     version: Option<String>,
+    length: Option<u64>,
 ) -> Result<crate::files::media::remote::Chunk, String> {
     files_main_only(&window)?;
     state
@@ -181,7 +182,32 @@ pub async fn media_read_remote_chunk(
         .check(crate::policy::Lock::RemoteControl)?;
     let service = service.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        crate::files::media::remote::read_chunk(&service, &path, offset, version.as_deref())
+        crate::files::media::remote::read_chunk(&service, &path, offset, version.as_deref(), length)
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or_else(|| "Media unavailable".to_owned())
+}
+
+/// Same checks as for a chunk. The bytes stay in this renderer, which sends
+/// the phone only a small preview made from them.
+#[tauri::command]
+pub async fn media_read_remote_image(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    service: State<'_, std::sync::Arc<crate::files::FileService>>,
+    path: String,
+    version: String,
+) -> Result<tauri::ipc::Response, String> {
+    files_main_only(&window)?;
+    state
+        .admin_policy
+        .check(crate::policy::Lock::RemoteControl)?;
+    let service = service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::files::media::remote::read_image(&service, &path, &version)
+            .map(tauri::ipc::Response::new)
     })
     .await
     .ok()
@@ -768,9 +794,25 @@ pub async fn remote_catalog(
     account_id: Option<String>,
     session_id: Option<String>,
     before: Option<String>,
+    detail: Option<String>,
 ) -> Result<crate::remote_catalog::Response, String> {
     files_main_only(&window)?;
-    crate::remote_catalog::query(window, folder, agent_id, account_id, session_id, before).await
+    crate::remote_catalog::query(
+        window, folder, agent_id, account_id, session_id, before, detail,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn remote_tool_detail(
+    window: tauri::WebviewWindow,
+    agent_id: String,
+    session_id: String,
+    account_id: Option<String>,
+    detail: String,
+) -> Result<crate::remote::pages::ToolDetail, String> {
+    files_main_only(&window)?;
+    crate::remote::remote_tool_detail(window, agent_id, session_id, account_id, detail).await
 }
 
 #[tauri::command]
@@ -785,6 +827,48 @@ pub async fn remote_thread_update(
     files_main_only(&window)?;
     crate::remote::remote_thread_update(window, agent_id, session_id, account_id, previous, before)
         .await
+}
+
+/// Current model and effort of a live conversation, from its own transcript.
+#[tauri::command]
+pub async fn remote_model(
+    window: tauri::WebviewWindow,
+    agent_id: String,
+    session_id: String,
+    account_id: Option<String>,
+) -> Result<Option<crate::remote::model::Model>, String> {
+    files_main_only(&window)?;
+    crate::remote::model::query(window, agent_id, session_id, account_id).await
+}
+
+/// Commands, skills and models the installed CLI reports for this pane's
+/// folder and account. Starts the CLI without a prompt (`remote_commands`).
+#[tauri::command]
+pub async fn remote_commands(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    terminal_id: String,
+    spawn_id: String,
+    expected_cwd: String,
+    agent_id: String,
+    account_id: Option<String>,
+) -> Result<Option<crate::remote_commands::Catalog>, String> {
+    files_main_only(&window)?;
+    let app = window.app_handle().clone();
+    let cwd = remote_project(&state, &terminal_id, &spawn_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        checked_project(&cwd, &expected_cwd)?;
+        let account = account_id
+            .map(|id| crate::accounts::resolve(&app, &id, Some(&agent_id)))
+            .transpose()?;
+        Ok(crate::remote_commands::query(
+            &agent_id,
+            &cwd,
+            account.as_ref(),
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Read-only conversation of one agent session (SWA-25). Fail-open: a missing
@@ -2168,9 +2252,12 @@ pub async fn remote_attachment(
     file: crate::remote_files::Attachment,
 ) -> Result<String, String> {
     files_main_only(&window)?;
-    let cwd = remote_project(&state, &terminal_id, &spawn_id)?;
+    // The renderer turns exactly this text into its own notice.
+    let moved = |_| "attachment-target".to_owned();
+    let cwd = remote_project(&state, &terminal_id, &spawn_id).map_err(moved)?;
     tauri::async_runtime::spawn_blocking(move || {
-        crate::remote_files::save(&checked_project(&cwd, &expected_cwd)?, file)
+        let project = checked_project(&cwd, &expected_cwd).map_err(moved)?;
+        crate::remote_files::save(&project, file)
     })
     .await
     .map_err(|e| e.to_string())?

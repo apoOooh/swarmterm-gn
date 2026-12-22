@@ -20,14 +20,17 @@ Remote control is optional and requires a Rudelbruder account.
 - The paired browser can receive workspace and pane names, conversation history,
   session titles derived from CLI metadata or prompts, tool activity,
   subagent names and live screen text, including sensitive agent output.
+  Tool activity includes a short command, file name or error per call.
+  Opening an entry sends that call's recorded input and result.
   The tab keeps loaded history, drafts and waiting messages in memory.
   The paired browser can see usage percentages, reset times, sample ages
   and pending account switches. A confirmed switch can copy a conversation
   between local agent profiles.
   Account display names and gallery filenames can identify people or projects.
   The phone receives these labels, media types, display times and available
-  sizes before you open a preview. Visible chat links and gallery items
-  can download complete files automatically to generate local thumbnails.
+  sizes before you open a preview. For visible chat links and gallery items
+  the PC sends small image previews automatically. An older PC sends complete
+  images of up to 512 KiB instead. Other originals transfer when you open them.
   Screenshots and videos may contain personal data.
   Copying code puts it on the phone's clipboard. Chat does not fetch external
   Markdown images. Following a link connects your browser to that site.
@@ -68,14 +71,16 @@ same layout under that folder name.
 | Speech recognition models you download | `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\models\` | `src-tauri/src/voice/speech/mod.rs` |
 | Terminal host endpoint (`host-endpoint.json`: pipe name, token) and the copy of `swarmterm-host.exe` it runs from, one folder per build, when the terminal host is on | `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\`, `host\<version>-<hash>\` | `src-tauri/src/host_client/launch.rs` |
 | UI stall log (`ui-stalls.log`, rotated to `ui-stalls.old.log` above 64 KB): one line per stall of the window of 2 s or more, with a Unix time in milliseconds and the duration, no content. Always on | `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\diagnostics\` | `src-tauri/src/ui_watchdog.rs` |
+| Remote connection log (`remote-connection.log`, rotated to `remote-connection.old.log` above 256 KB), only while remote control is enabled: when and why the connection closed, and which kind of request was slow, with durations. No messages, titles, paths, addresses or tokens | `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\diagnostics\` | `src/remote/log.ts`, `src-tauri/src/diagnostics.rs` |
 | Optional hang dumps (`ui-stall-1.dmp` to `ui-stall-3.dmp`, oldest replaced), written only after you turn on Settings → Terminal → Diagnostics → **Write a dump when the window stops responding** (off by default); the switch is saved in `diagnostics.json` | dumps in `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\diagnostics\`, switch in `%APPDATA%\com.apooooh.swarmterm.gn\diagnostics.json` | `src-tauri/src/dump_ui.rs`, `src-tauri/src/diagnostics.rs` |
+| Refused phone input (`remote-input.log`, rotated to `remote-input.old.log` above 256 KB): one line per message, file or key from Remote that the PC did not send, with time, reason code, agent, first 8 characters of the random pane ID, pane state, column count, window visibility, other flags and the length of the text, never the text. Only with Remote in use | `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\diagnostics\` | `src/remote/input-log.ts`, `src-tauri/src/diagnostics.rs` |
 | Voice endpoint description (pipe name, per-launch token, process id) | `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\` | `src-tauri/src/voice/pipe.rs` |
 | Remote attachments (cleanup attempted after one hour or desktop exit) | `%TEMP%\swarmterm-phone-<random>\attachment.<extension>` | `src-tauri/src/remote_files.rs` |
 | Pasted clipboard images, annotated image copies, clipboard media | `%TEMP%\swarmterm-paste\`, `%TEMP%\swarmterm-marked\`, `%TEMP%\swarmterm-clipboard\` | `src-tauri/src/paste_image.rs`, `src-tauri/src/marked_media.rs`, `src-tauri/src/clipboard_media.rs` |
 
 Saved workspaces store structure only (folders, pane layout, agent choice,
 session ids). Terminal output, prompts, startup commands and unsaved editor
-buffers are not saved. Apart from the UI stall log above, release builds write no log files of their own (a debug-only developer log
+buffers are not saved. Apart from the logs above and the account pool log (`pool-rotation.log`, reason codes only), release builds write no log files of their own (a debug-only developer log
 exists behind the `SWARMTERM_DEV_LOG` variable, `src-tauri/src/devlog.rs`).
 
 A hang dump is a minidump of Swarmterm (thread list and stacks, no full heap). It can contain
@@ -138,6 +143,7 @@ The table lists connections the application opens. See the remote control disclo
 | Connection | When | Default |
 |---|---|---|
 | Outbound WSS to swarmterm.rudelbruder.de and browser SSO through auth.rudelbruder.de | When remote control is enabled | Off |
+| The installed `claude` or `codex` CLI, started without a prompt to list its commands, skills and models. The CLI may contact its own provider with the pane's account. The paired phone receives names and descriptions, no account data. | When you open the slash command list or the model picker on a paired phone | Off until remote control is enabled (`src-tauri/src/remote_commands.rs`) |
 | Local MCP server on `127.0.0.1` (random port). Panes and their agents connect to it with a per-pane token. It is not reachable from other computers. | Always, while the app runs | On (`src-tauri/src/mcp/mod.rs`) |
 | Status line and hook commands call the same local server on `127.0.0.1`. The Claude hook sends lifecycle names and ids, a length + hash of each prompt and of the last reply, and, after a tool call, the agent's working folder plus the path of an image or video it read or wrote, and, when Claude opens a choice dialog, how many options each question has and whether it is multi-select (never file content, commands, prompt text or question and option texts). The app keeps the folder in memory only. | When an agent CLI runs them | On (`src-tauri/src/statusline/probe.rs`, `src-tauri/src/hook/post.rs`, `src-tauri/src/hook/mod.rs`) |
 | data-shield's prompt guard, if you use it, sends the masked version of a prompt it blocked to the same local server (`POST /resubmit`); Swarmterm types it back into that pane. The text stays in memory, is not logged or stored, and never leaves the computer. To tie the two together, Swarmterm's own hook reports the length and SHA-256 of each Claude prompt (never its content) and the guard reports the same for the blocked one; these fingerprints are kept only in memory, for at most 10 seconds, are dropped once compared, and are never logged or passed on. | When the guard blocks a Claude Code prompt | On; Settings → Terminal → Agent safety (`src-tauri/src/mcp/server.rs`, `src/lib/prompt-resubmit.ts`) |

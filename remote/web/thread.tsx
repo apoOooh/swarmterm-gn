@@ -1,22 +1,25 @@
 import { Component, createRef, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
-import type { Response } from '../../src/remote/protocol'
+import type { Response, ThreadRead } from '../../src/remote/protocol'
 import { history, initialHistory } from './history'
 import { Messages } from './messages'
 import { anonymousResult, timeline, toggleRun } from './activity'
 import type { ToggleTools } from './activity-rows'
+import { ToolDetails, useToolDetails } from './tool-details'
 
 type RowLocation = { key: string; item: boolean }
 
 // Paging never takes the action lock: the user can still steer, interrupt
 // or leave a pane while an older read is crossing the network.
-export function useHistory(request: (before: string) => Promise<Response>) {
+export function useHistory(request: (read: ThreadRead) => Promise<Response>) {
   const [state, dispatch] = useReducer(history, initialHistory)
   // Keep only a key and offset across an offline unmount. Holding a DOM
   // reference here would also retain the entire old rendered transcript.
   const position = useRef<RowLocation & { top: number; width: number } | null>(null)
   const [choices, setChoices] = useState(() => new Map<string, boolean>())
   const rows = useMemo(() => timeline(state.sections, choices), [state.sections, choices])
+  const { clear: closeTools, ...tools } = useToolDetails(request, state.sections)
   function clear() {
+    closeTools()
     position.current = null
     setChoices(new Map())
     dispatch({ type: 'reset' })
@@ -27,7 +30,8 @@ export function useHistory(request: (before: string) => Promise<Response>) {
     if (!pending) return
     // One effect per read, even when inventory or the watch changes the
     // request closure. The reducer drops replies from superseded views.
-    void request(pending.before).then((response) => dispatch({ type: 'reply', read: pending, response }))
+    void request({ op: 'thread.get', before: pending.before })
+      .then((response) => dispatch({ type: 'reply', read: pending, response }))
   }, [pending])
   useEffect(() => {
     warn(false)
@@ -37,7 +41,7 @@ export function useHistory(request: (before: string) => Promise<Response>) {
     const timer = window.setTimeout(() => warn(true), 6500)
     return () => clearTimeout(timer)
   }, [stale])
-  return { ...state, dispatch, clear, position, rows, setChoices, delayed: stale && delayed }
+  return { ...state, dispatch, clear, position, rows, setChoices, tools, delayed: stale && delayed }
 }
 
 type Props = {
@@ -99,6 +103,8 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
   private resize?: ResizeObserver
   private touch?: number
   private toggled?: HTMLDetailsElement
+  // The row the reader just opened, until its content has arrived.
+  private opened?: { key: string; reveal: boolean }
 
   componentDidMount() {
     const el = this.scroll.current!
@@ -118,9 +124,10 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
     this.resize?.disconnect()
   }
   getSnapshotBeforeUpdate(previous: Props) {
-    if (previous.history.sections === this.props.history.sections) return null
+    const { sections, tools } = this.props.history
+    if (previous.history.sections === sections && previous.history.tools.open === tools.open) return null
     const el = this.scroll.current!
-    const group = document.activeElement?.closest('details[data-message]')
+    const group = document.activeElement?.closest('.tool-entry[data-tool], details[data-message]')
     return {
       visible: this.state.away ? anchor(el) : null,
       focused: group && el.contains(group) ? group : null,
@@ -128,9 +135,11 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
   }
   componentDidUpdate(previous: Props, state: { away: boolean }, saved: Snapshot | null) {
     const el = this.scroll.current!
-    // Both sides of a gap could be open. Only one summary survives the join.
+    // Both sides of a gap could be open. Only one summary survives the join,
+    // and an open row moves into the surviving group.
     if (saved?.focused && !el.contains(saved.focused)) {
-      this.findAnchor(locationOf(saved.focused))?.querySelector('summary')?.focus({ preventScroll: true })
+      this.findAnchor(locationOf(saved.focused))
+        ?.querySelector<HTMLElement>('summary, .tool-entry > button')?.focus({ preventScroll: true })
     }
     if (el.clientWidth !== this.width) this.resized()
     else if (saved?.visible) this.restore(saved.visible)
@@ -141,8 +150,23 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
       this.toggled = undefined
       if (el.contains(toggled)) return this.revealTools(toggled)
     }
-    if (state.away !== this.state.away || previous.history.sections !== this.props.history.sections ||
-      previous.children !== this.props.children) {
+    // Read an opened row from its start.
+    const { open } = this.props.history.tools
+    const before = previous.history.tools.open
+    if (before !== open && this.opened) {
+      const { key, reveal } = this.opened
+      const entry = open.get(key)
+      const row = reveal && this.findAnchor({ key, item: true })
+      if (!entry || entry.content || entry.error) this.opened = undefined
+      if (entry && row && row.matches('.tool-entry')) this.reveal(row, 240)
+      return this.settle()
+    }
+    // A result can arrive for a row that was open already. Hold still if its
+    // title is in view, otherwise treat it as live content and follow it.
+    if (before !== open && [...open].some(([key, entry]) =>
+      entry.content !== before.get(key)?.content && this.inView(key))) return this.settle()
+    if (before !== open || state.away !== this.state.away ||
+      previous.history.sections !== this.props.history.sections || previous.children !== this.props.children) {
       this.follow()
       this.remember()
     }
@@ -213,16 +237,39 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
     const open = group.open
     this.props.history.setChoices((current) => toggleRun(current, run, open))
   }
+  private toggleTool = (key: string, handle: string) => {
+    this.opened = { key, reveal: true }
+    this.props.history.tools.toggle(key, handle)
+  }
+  // Rows compare this by identity, so an unrelated render can skip them.
+  private rowTools = { ...this.props.history.tools, toggle: this.toggleTool }
+  private currentTools() {
+    const { tools } = this.props.history
+    if (this.rowTools.open !== tools.open) this.rowTools = { ...tools, toggle: this.toggleTool }
+    return this.rowTools
+  }
   private revealTools(group: HTMLDetailsElement) {
+    if (group.open) this.reveal(group, 96)
+    this.settle()
+  }
+  // A disclosure near the composer needs just enough room for its first
+  // contents. Don't scroll to the end of a long newly opened run or row.
+  private reveal(node: Element, room: number) {
     const el = this.scroll.current!
-    if (group.open) {
-      // A disclosure near the composer needs just enough room for the
-      // first entries. Don't scroll to the end of a long newly opened run.
-      const summary = group.firstElementChild!.getBoundingClientRect()
-      const bounds = el.getBoundingClientRect()
-      const space = Math.min(96, group.offsetHeight - summary.height)
-      el.scrollTop += Math.max(0, Math.min(summary.top - bounds.top, summary.bottom + space - bounds.bottom))
-    }
+    const title = node.firstElementChild!.getBoundingClientRect()
+    const bounds = el.getBoundingClientRect()
+    const space = Math.min(room, node.getBoundingClientRect().height - title.height)
+    el.scrollTop += Math.max(0, Math.min(title.top - bounds.top, title.bottom + space - bounds.bottom))
+  }
+  private inView(key: string) {
+    const title = this.findAnchor({ key, item: true })?.firstElementChild?.getBoundingClientRect()
+    const bounds = this.scroll.current!.getBoundingClientRect()
+    return !!title && title.bottom > bounds.top && title.top < bounds.bottom
+  }
+  // Stay where the reader is after a change of height and stop following
+  // the tail if it is no longer in view.
+  private settle() {
+    const el = this.scroll.current!
     this.lastTop = el.scrollTop
     const away = el.scrollHeight - el.clientHeight - el.scrollTop > 1 || (this.state.away && !!this.props.history.pending)
     if (away !== this.state.away) this.setState({ away })
@@ -237,6 +284,8 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
     // before ResizeObserver. A larger gap alone is not a scroll up.
     const movement = el.scrollTop - this.lastTop
     this.lastTop = el.scrollTop
+    // Never pull a reader back who scrolled on while a row was loading.
+    if (movement && this.opened) this.opened.reveal = false
     const gap = el.scrollHeight - el.clientHeight - el.scrollTop
     if (movement < 0 && gap > 1) {
       if (gap >= 48 && !this.state.away) this.setState({ away: true })
@@ -247,7 +296,7 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
     if (this.state.away && movement) this.remember()
   }
   render() {
-    const { history: { sections, pending, delayed, error }, agent, children } = this.props
+    const { history: { sections, pending, absent, delayed, error }, agent, children } = this.props
     const first = sections[0]
     return (
       <>
@@ -281,10 +330,12 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
               )}
               {sections.some((s) => s.truncated) && <p>Some messages are unavailable.</p>}
               {first?.found && !first.messages.length && !first.older && <p>No messages yet.</p>}
-              {!first && (delayed ? <p role="alert">History unavailable. Check the conversation on your PC.</p>
+              {!first && (absent ? <p>No messages yet.</p> : delayed ? <p role="alert">History unavailable. Check the conversation on your PC.</p>
                 : <p>Reading conversation…</p>)}
-              <Messages sections={this.props.history.rows} agent={agent} pending={sections.length > 1 && !!pending}
-                earlier={this.earlier} toggle={this.toggleTools} />
+              <ToolDetails.Provider value={this.currentTools()}>
+                <Messages sections={this.props.history.rows} agent={agent} pending={sections.length > 1 && !!pending}
+                  earlier={this.earlier} toggle={this.toggleTools} />
+              </ToolDetails.Provider>
             </>
           )}
         </div>

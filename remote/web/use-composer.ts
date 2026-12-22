@@ -1,5 +1,5 @@
 import { useLayoutEffect, useReducer, useRef, type RefObject } from 'react'
-import { paneRequest, type Pane, type Workspace, type Response } from '../../src/remote/protocol'
+import { leftOnPc, notSent, paneRequest, type Pane, type Workspace, type Response } from '../../src/remote/protocol'
 import { parseSlash } from '../../src/remote/slash'
 import { allowsFiles, uploadFiles } from './composer-files'
 import type { Client } from './client'
@@ -13,11 +13,13 @@ type Props = {
   paused: boolean
   notify: (message: string) => void
   confirmSlash: (command: ReturnType<typeof paneRequest>, trigger: HTMLButtonElement, send: () => void) => void
+  /** A command is on its way (true) and arrived or failed. It can open a menu. */
+  expectMenu: (pending: boolean, ok?: boolean) => void
 }
 
 // Session owns this hook so the tab can recover drafts even when the chat
 // unmounts. Only the current authenticated inventory can release a message.
-export function useComposer({ client, workspace, pane, selected, paused, notify, confirmSlash }: Props) {
+export function useComposer({ client, workspace, pane, selected, paused, notify, confirmSlash, expectMenu }: Props) {
   const [messages, dispatch] = useReducer(drafts, initialDrafts)
   const { active, previous, waiting } = messages
   const sending = !!active.pending || !!waiting[0]?.pending || previous.some((d) => d.pending)
@@ -49,21 +51,22 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
     if (paused || sending || inFlight.current || !client.current || !workspace || workspace.saved ||
       !pane || !acceptsMessages(pane) || !current ||
       !origin || draft.origin !== origin || (!attached && !draft.text.trim())) return
-    // Inventories are delivered before React updates the controls. A title
-    // change is harmless, but a tap must never transfer to a different prompt.
-    if (current.action !== pane.action || current.status !== pane.status || current.input !== pane.input ||
-      current.question !== pane.question) {
-      if (!item) notify('The input changed. Review it and tap Send again.')
+    // Inventories are delivered before React updates the controls. A new title
+    // or task is harmless: a message is for the conversation. A tap must never
+    // transfer to a question, and a command only fits the idle prompt it saw.
+    const slash = draft.text.trimStart().startsWith('/')
+    if (current.input !== pane.input || current.question !== pane.question || current.menu?.id !== pane.menu?.id ||
+      (pane.status === 'blocked' && current.action !== pane.action) || (slash && current.slash !== pane.slash)) {
+      if (!item) notify('Not sent. The input changed. Review it and tap Send again.')
       return
     }
-    if (item && (item !== waiting[0] || !canRelease(item, workspace, pane))) return
+    if (item && (item !== waiting[0] || !canRelease(item, workspace, current))) return
 
-    const slash = draft.text.trimStart().startsWith('/')
     if (attached && (slash || !allowsFiles(current) || !allowsFiles(pane))) return
     const option = slash && parseSlash(pane.agent, draft.text)
     if (slash && (item || !option || !pane.slash || !pane.generation ||
         pane.status !== 'idle' || current.slash !== pane.slash)) return
-    const command = paneRequest(workspace.id, pane, slash
+    const command = paneRequest(workspace.id, current, slash
       ? { op: 'slash.send', text: draft.text, agent: pane.agent, slash: pane.slash!, confirmed: confirmed || undefined }
       : { op: 'prompt.send', text: draft.text })
     if (option && option.confirm && !confirmed) {
@@ -75,18 +78,19 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
     inFlight.current = id
     dispatch({ type: 'send', id, item })
     notify('')
+    if (slash) expectMenu(true)
     let response: Response
+    let refused = false
     if (attached) {
-      // The pane can change between chunks, even transiently. Never resume
-      // an old transfer after a disconnect or a new input request.
+      // Tasks can end between chunks. Never resume an old transfer after a
+      // disconnect, in another session or behind a question.
       const connection = client.current
       const valid = () => {
         const live = currentPane()
-        return inFlight.current === id && client.current === connection && allowsFiles(live) &&
-          live?.action === pane.action && live?.status === pane.status
+        return inFlight.current === id && client.current === connection && allowsFiles(live)
       }
       uploading.current = valid
-      const changed = { id: '', error: 'Input changed. Review the attachments and send again.' }
+      const changed = { id: '', error: 'Not sent. The input changed. Review the attachments and send again.' }
       const result = await uploadFiles(files, async chunk => uploading.current === valid && valid()
         ? connection.request(paneRequest(workspace.id, pane, chunk)) : changed)
         .catch(() => ({ error: 'Could not read the file. Select it again.' }))
@@ -96,6 +100,7 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
       response = !ready ? changed : 'handles' in result && result.handles
         ? await connection.request({ ...command, attachments: result.handles })
         : { id: '', error: result.error }
+      refused = !ready || !('handles' in result)
     } else {
       response = await client.current.request(command)
     }
@@ -108,8 +113,12 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
       hold && !slash && !attached && pane.action && pane.generation && pane.status === 'blocked'
         ? { key: ++sequence.current, agent: pane.agent, action: pane.action } : undefined
     const ok = !response.error && (!hold || !!waitingForInput)
-    dispatch({ type: 'result', id, ok, waiting: waitingForInput })
+    dispatch({
+      type: 'result', id, ok, waiting: waitingForInput,
+      unsent: !ok && (refused || hold || notSent(response.error)), left: leftOnPc(response.error),
+    })
     if (!currentPane()) return
+    if (slash) expectMenu(false, ok && !hold)
     if (response.error) notify(response.error)
     else if (slash && hold) notify('Command not sent. Review the pane before trying again.')
     else if (!hold && response.note) notify(response.note)

@@ -3,7 +3,7 @@ import { ChevronLeft, ChevronRight, Film, Image as Picture, Images, Minimize, X,
 import { MEDIA_PER_PANE, type MediaRef, type Pane } from '../../src/remote/protocol'
 import type { Client } from './client'
 import { readMedia } from './media-read'
-import { stamp, thumbnails } from './media-thumbnails'
+import { hasThumbnail, stamp, thumbnails } from './media-thumbnails'
 import './media.css'
 
 function items(pane: Pane) {
@@ -81,7 +81,7 @@ function Tile({ item, children, fresh, restore }: {
   useLayoutEffect(() => {
     if (restore) button.current?.focus()
   }, [restore])
-  const active = foreground && visible && inline !== opened
+  const active = hasThumbnail(item) && foreground && visible && inline !== opened
   useLayoutEffect(() => {
     if (!active) return
     let url = ''

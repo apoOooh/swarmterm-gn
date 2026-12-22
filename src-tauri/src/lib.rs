@@ -8,6 +8,7 @@ mod child_priority;
 mod claude_mod;
 mod clipboard_media;
 mod commands;
+mod contained;
 mod dev_defer;
 mod dev_window;
 mod devlog;
@@ -34,6 +35,7 @@ mod prof;
 mod pty;
 mod remote;
 mod remote_catalog;
+mod remote_commands;
 mod remote_files;
 mod remote_titles;
 mod resubmit;
@@ -261,6 +263,8 @@ pub fn run() {
             diagnostics::diagnostics_set,
             diagnostics::debug_ui_stall,
             diagnostics::diagnostics_pool_log,
+            diagnostics::diagnostics_remote_input_log,
+            diagnostics::diagnostics_remote_log,
             commands::files_open_context,
             commands::confirm_quit,
             commands::window_reveal,
@@ -283,6 +287,9 @@ pub fn run() {
             commands::remote_session_titles,
             commands::remote_secret,
             commands::remote_thread_update,
+            commands::remote_tool_detail,
+            commands::remote_model,
+            commands::remote_commands,
             commands::remote_catalog,
             commands::remote_file_search,
             commands::remote_attachment,
@@ -290,6 +297,7 @@ pub fn run() {
             commands::media_save_marked,
             commands::media_read_opened_image,
             commands::media_read_remote_chunk,
+            commands::media_read_remote_image,
             commands::files_unwatch,
             commands::create_terminal,
             commands::write_terminal,

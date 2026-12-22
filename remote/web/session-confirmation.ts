@@ -27,6 +27,12 @@ function matches(workspace: Workspace, command?: Command) {
     if (command?.op === 'slash.send' && p?.slash !== command.slash) return false
     if ((command?.op === 'account.switch' || command?.op === 'account.cancel') &&
         (!p?.account || p.account.revision !== command.accountRevision || p.name !== pane?.name)) return false
+    // The text or screen itself is pinned. The agent's status may flap.
+    const leftover = command?.op === 'draft.send' || command?.op === 'draft.clear'
+    if (leftover || (command?.op === 'menu.key' && p?.menu?.held))
+      return !!pane && p?.agent === pane.agent && p.generation === pane.generation &&
+        (leftover ? p.draft?.id === command.draft : p.menu?.id === command.menu)
+    if (command?.op === 'menu.key' && (p?.menu?.id !== command.menu || p?.menu?.view !== command.view)) return false
     return !!p && !!pane && p.agent === pane.agent && p.generation === pane.generation &&
       p.action === pane.action && p.number === pane.number &&
       p.status === pane.status && p.history === pane.history && p.question === pane.question && p.input === pane.input
@@ -82,6 +88,21 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
         if (submit && details) confirmation.ask({ ...request, target, ...details, accept: submit })
         break
       }
+      case 'menu.key':
+        if (submit && pane.menu?.held === 'request') confirmation.ask({
+          ...request, target, title: 'Decline this request?', action: 'Decline', accept: submit,
+          detail: 'Send Esc to the agent. It does not get this approval and may stop its task.',
+        })
+        else if (submit && pane.menu?.held) confirmation.ask({
+          ...request, target, title: 'Press Esc in this pane?', action: 'Press Esc', accept: submit,
+          detail: 'Esc closes a menu. It can also decline a request or interrupt the agent. Check Live output first.',
+        })
+        else if (submit) confirmation.ask({
+          ...request, target, title: 'Confirm this choice?', action: 'Send to menu', accept: submit,
+          detail: 'The highlighted entry answers a yes or no question or concerns permissions. ' +
+            'It can let the agent do more without asking you.',
+        })
+        break
       case 'account.switch':
       case 'account.cancel': {
         if (!accountName || !pane.account?.canSwitch) return
@@ -109,6 +130,23 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
             : 'Stop the processes in this pane. Unsaved work may be lost.',
         })
         break
+      case 'draft.send':
+      case 'draft.clear': {
+        // What the phone itself put there needs no second question.
+        if (pane.draft?.own) {
+          perform(command)
+          return
+        }
+        const sends = op === 'draft.send'
+        confirmation.ask({
+          ...request, target, title: sends ? 'Send the text on the PC?' : 'Clear the text on the PC?',
+          action: sends ? 'Send it' : 'Clear it', accept: () => perform({ ...command, confirmed: true }),
+          detail: sends ? 'It was typed on the PC and not sent yet. Read it in Live output first.'
+            : (pane.draft?.list ? 'It is a list, or numbered text that was typed on the PC and not sent yet.'
+              : 'It was typed on the PC and not sent yet.') + ' You can’t get it back.',
+        })
+        break
+      }
       case 'agent.interrupt':
         confirmation.ask({
           ...request, target, title: 'Interrupt agent?', action: 'Interrupt',

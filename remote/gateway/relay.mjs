@@ -6,7 +6,55 @@ import { WebSocketServer } from 'ws'
 export const random = () => randomBytes(32).toString('hex')
 const hash = (value) => createHash('sha256').update(value).digest('hex')
 const valid = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
-export function gateway({ origin, filename, authenticate, oidc }) {
+// Control frames of peers that support heartbeats. Handshake values are hex
+// and sealed frames are base64, so neither can equal one of these.
+const PING = '{"kind":"ping"}'
+const PONG = '{"kind":"pong"}'
+export const PULSE_MS = 5000
+// A phone can have one large frame queued ahead of the ping on a slow link.
+const SILENT_MS = { desktop: 18000, browser: 30000 }
+const FRAMES_PER_SECOND = { desktop: 120, browser: 35 }
+
+// Phones that do not know a code treat it as an ordinary disconnect.
+export const CLOSE = { peer: 4001, offline: 4004, inUse: 4005, replaced: 4006, expired: 4007, slow: 4008 }
+
+const role = (ws) => (ws.desktop ? 'desktop' : 'browser')
+const short = (id) => id?.slice(0, 8)
+const number = (value) => (Number.isSafeInteger(value) && value >= 0 && value < 1e10 ? value : undefined)
+
+// A phone describes its previous connection after it is back. Copy only
+// numbers, flags and known words into the log, whatever it sent.
+const TRIGGERS = ['socket', 'silent', 'handshake', 'frame', 'foreground', 'network']
+function closedReport(text) {
+  const { code, trigger, visible, online, quiet_ms, ready_s, attempts } = JSON.parse(text)
+  return {
+    code: number(code), trigger: TRIGGERS.includes(trigger) ? trigger : 'other',
+    visible: visible === true, online: online === true,
+    quiet_ms: number(quiet_ms), ready_s: number(ready_s), attempts: number(attempts),
+  }
+}
+
+/**
+ * For events anyone on the internet can cause. Logs the first of a kind, then
+ * at most one per minute with the number left out, so that a scanner cannot
+ * push the useful lines out of the log.
+ */
+export function sparse(log) {
+  const kinds = new Map()
+  return (event) => {
+    const kind = [event.event, event.role, event.status, event.reason].join()
+    const last = kinds.get(kind)
+    if (last && Date.now() - last.at < 60000) return void last.skipped++
+    kinds.set(kind, { at: Date.now(), skipped: 0 })
+    log(last?.skipped ? { ...event, skipped: last.skipped } : event)
+  }
+}
+
+/**
+ * `renew` extends a session on use: a live phone connection or an action.
+ * `log` receives one flat object per event: never content, tokens or addresses.
+ */
+export function gateway({ origin, filename, authenticate, oidc, renew = () => {}, log = () => {} }) {
   const db = new DatabaseSync(filename)
   db.exec(
     'CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, owner TEXT NOT NULL, token TEXT NOT NULL, seen INTEGER NOT NULL)',
@@ -15,18 +63,31 @@ export function gateway({ origin, filename, authenticate, oidc }) {
     pending = new Map(),
     browsers = new Set()
   const lookup = (id) => db.prepare('SELECT * FROM devices WHERE id=?').get(id)
+  const logStranger = sparse(log)
   const send = (ws, frame) => ws.send(JSON.stringify(frame))
-  function detach(ws) {
+  const age = (since) => (since ? Math.round((Date.now() - since) / 1000) : undefined)
+  function detach(ws, code = CLOSE.peer) {
     const peer = ws.peer
     if (!peer) return
     ws.peer = peer.peer = null
     if (peer.desktop) send(peer, { kind: 'left' })
-    else peer.close(4001)
+    else shut(peer, 'peer_left', code)
   }
-  function drop(ws) {
+  function drop(ws, reason) {
+    ws.reason ??= reason
+    ws.done = true
     detach(ws)
     ws.terminate()
   }
+  // Tell a phone why it was closed, but never wait for a dead one.
+  function shut(ws, reason, code) {
+    ws.reason ??= reason
+    ws.done = true
+    detach(ws)
+    ws.close(code)
+    setTimeout(() => ws.terminate(), 2000).unref()
+  }
+  const expired = (ws) => !ws.desktop && ws.user.expires <= Date.now()
   const api = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('Referrer-Policy', 'no-referrer')
@@ -56,7 +117,7 @@ export function gateway({ origin, filename, authenticate, oidc }) {
         return respond(403)
       if (req.url === '/api/logout') {
         user.expires = 0
-        for (const ws of browsers) if (ws.user === user) drop(ws)
+        for (const ws of browsers) if (ws.user === user) shut(ws, 'logout', CLOSE.expired)
         res.setHeader('Set-Cookie', '__Host-remote=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0')
         return respond(200)
       }
@@ -68,6 +129,8 @@ export function gateway({ origin, filename, authenticate, oidc }) {
       const { id } = JSON.parse(body)
       if (!valid(id)) return respond(400)
       if (user.expires <= Date.now()) return respond(401)
+      // An open page asks for the PC list by itself. Only an action is a use.
+      renew(user)
       if (req.url === '/api/enroll') {
         const p = pending.get(id)
         if (
@@ -83,7 +146,7 @@ export function gateway({ origin, filename, authenticate, oidc }) {
       }
       if (req.url === '/api/revoke' && lookup(id)?.owner === user.owner) {
         db.prepare('DELETE FROM devices WHERE id=?').run(id)
-        if (devices.has(id)) drop(devices.get(id))
+        if (devices.has(id)) drop(devices.get(id), 'revoked')
         return respond(200)
       }
       respond(404)
@@ -95,6 +158,7 @@ export function gateway({ origin, filename, authenticate, oidc }) {
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024, perMessageDeflate: false })
   api.on('upgrade', (req, socket, head) => {
     const reject = (status) => {
+      logStranger({ event: 'upgrade_rejected', role: req.url === '/ws/desktop' ? 'desktop' : 'browser', status })
       socket.on('error', () => socket.destroy())
       socket.end(
         `HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
@@ -112,85 +176,177 @@ export function gateway({ origin, filename, authenticate, oidc }) {
     sockets.handleUpgrade(req, socket, head, (ws) => {
       ws.desktop = desktop
       ws.user = user
-      ws.alive = true
-      ws.on('error', () => drop(ws))
-      ws.on('pong', () => (ws.alive = true))
+      ws.conn = randomBytes(4).toString('hex')
+      ws.opened = ws.heard = Date.now()
+      ws.received = ws.sent = 0
+      ws.on('error', () => drop(ws, 'socket_error'))
+      // Part of a large frame is a sign of life too. On a slow connection the
+      // answer to a ping has to wait until the whole frame is through.
+      socket.on('data', () => (ws.heard = Date.now()))
       if (!desktop) browsers.add(ws)
-      const timeout = setTimeout(() => drop(ws), 8000)
-      ws.on('close', () => {
+      const timeout = setTimeout(() => drop(ws, 'handshake_timeout'), 8000)
+      ws.on('close', (code) => {
         clearTimeout(timeout)
+        const buffered = ws.bufferedAmount
         detach(ws)
         browsers.delete(ws)
         if (devices.get(ws.id) === ws) {
           devices.delete(ws.id)
           db.prepare('UPDATE devices SET seen=? WHERE id=?').run(Date.now(), ws.id)
         }
+        const record = ws.id ? log : logStranger
+        record({
+          event: 'ws_close', conn: ws.conn, role: role(ws), device: short(ws.id), reason: ws.reason ?? 'socket', code,
+          age_s: age(ws.opened), frames_in: ws.received, frames_out: ws.sent, buffered,
+          heard_ms: Date.now() - ws.heard, session_left_s: user && Math.max(0, Math.round((user.expires - Date.now()) / 1000)),
+        })
       })
       let next = Date.now() + 1000,
         frames = 0
       ws.on('message', (bytes, binary) => {
+        if (ws.done) return
         try {
+          ws.received++
           if (Date.now() > next) {
             next = Date.now() + 1000
             frames = 0
           }
-          if (binary || ++frames > 35 || (!desktop && user.expires <= Date.now())) return drop(ws)
-          if (!ws.id) {
-            if (bytes.length > 1024) return drop(ws)
-            const { id, token, enroll } = JSON.parse(bytes.toString())
-            if (!valid(id)) return drop(ws)
-            const record = lookup(id)
-            if (desktop) {
-              if (!valid(token)) return drop(ws)
-              if (!record) {
-                if (!valid(enroll) || pending.size >= 256) {
-                  send(ws, { kind: 'revoked' })
-                  return ws.close(4003)
-                }
-                if (!pending.has(enroll))
-                  pending.set(enroll, { id, hash: hash(token), expires: Date.now() + 180000 })
-                send(ws, { kind: 'pending' })
-                return ws.close(4002)
-              }
-              if (hash(token) !== record.token) return drop(ws)
-              if (devices.has(id)) drop(devices.get(id))
-              devices.set(id, ws)
-              send(ws, { kind: 'online' })
-            } else {
-              const pc = devices.get(id)
-              if (!pc || record?.owner !== user.owner || pc.peer) return ws.close(4004)
-              pc.peer = ws
-              ws.peer = pc
-              send(pc, { kind: 'joined' })
-              send(ws, { kind: 'joined' })
-            }
-            ws.id = id
-            clearTimeout(timeout)
-            return
+          if (binary) return drop(ws, 'bad_frame')
+          if (++frames > FRAMES_PER_SECOND[role(ws)]) return drop(ws, 'rate')
+          if (expired(ws)) return shut(ws, 'session_expired', CLOSE.expired)
+          if (!ws.id) return hello(ws, bytes, timeout)
+          const text = bytes.toString()
+          if (text === PING) return pong(ws)
+          if (desktop) return fromDesktop(ws, text)
+          if (text.startsWith('{"kind":"closed"') && ws.beats && !ws.reported) {
+            ws.reported = true
+            return log({ event: 'phone_closed', conn: ws.conn, device: short(ws.id), ...closedReport(text) })
           }
-          if (desktop && ws.peer && ws.peer.user.expires <= Date.now()) return drop(ws.peer)
-          if (!ws.peer || ws.peer.bufferedAmount > 2097152) return drop(ws)
-          // Wrap untrusted peer frames so they can never impersonate gateway events.
-          send(ws.peer, { kind: 'data', value: bytes.toString() })
+          if (!ws.peer) return
+          if (ws.peer.bufferedAmount > 2097152) return shut(ws, 'pc_buffer', CLOSE.slow)
+          forward(ws.peer, text)
         } catch {
-          drop(ws)
+          drop(ws, 'bad_frame')
         }
       })
     })
   })
+  // Wrap untrusted peer frames so they can never impersonate gateway events.
+  function forward(ws, value) {
+    ws.sent++
+    send(ws, { kind: 'data', value })
+  }
+  // The PC answers heartbeats from its own code. Report how long it has been
+  // silent, since its socket can outlive a hung window.
+  function pong(ws) {
+    const answered = ws.peer?.answered
+    send(ws, { kind: 'pong', quiet: answered && Date.now() - answered })
+  }
+  function fromDesktop(ws, text) {
+    if (text === PONG) return void (ws.answered = Date.now())
+    // The PC sends one handshake value per join, in order. Anything it sent
+    // before the latest one belongs to an earlier phone.
+    if (valid(text) && ws.owed) ws.owed--
+    else if (ws.owed) return
+    const { peer } = ws
+    // The phone may have left while this frame was on its way.
+    if (ws.owed || !peer) return
+    if (expired(peer)) return shut(peer, 'session_expired', CLOSE.expired)
+    if (peer.bufferedAmount > 2097152) return shut(peer, 'phone_buffer', CLOSE.slow)
+    forward(peer, text)
+  }
+  function hello(ws, bytes, timeout) {
+    if (bytes.length > 1024) return drop(ws, 'bad_frame')
+    const { id, token, enroll, tab, take, beats } = JSON.parse(bytes.toString())
+    if (!valid(id)) return drop(ws, 'bad_frame')
+    const record = lookup(id)
+    if (ws.desktop) {
+      if (!valid(token)) return drop(ws, 'bad_frame')
+      if (!record) {
+        if (!valid(enroll) || pending.size >= 256) {
+          ws.reason = 'unknown_device'
+          ws.done = true
+          send(ws, { kind: 'revoked' })
+          return ws.close(4003)
+        }
+        if (!pending.has(enroll)) pending.set(enroll, { id, hash: hash(token), expires: Date.now() + 180000 })
+        ws.reason = 'not_enrolled'
+        ws.done = true
+        send(ws, { kind: 'pending' })
+        return ws.close(4002)
+      }
+      if (hash(token) !== record.token) return drop(ws, 'bad_token')
+      if (devices.has(id)) drop(devices.get(id), 'replaced')
+      ws.owed = 0
+      devices.set(id, ws)
+      send(ws, { kind: 'online', beats: true })
+      log({ event: 'desktop_online', conn: ws.conn, device: short(id) })
+    } else if (!join(ws, id, record, { tab, take, beats })) return
+    ws.id = id
+    clearTimeout(timeout)
+  }
+  function join(ws, id, record, { tab, take, beats }) {
+    const pc = devices.get(id)
+    const holder = pc?.peer
+    function refuse(reason, code) {
+      ws.reason = reason
+      log({
+        event: 'join_refused', conn: ws.conn, device: short(id), reason,
+        holder_age_s: age(holder?.opened), holder_heard_ms: holder && Date.now() - holder.heard,
+      })
+      ws.done = true
+      ws.close(code)
+    }
+    if (record?.owner !== ws.user.owner) return refuse('owner', CLOSE.offline)
+    if (!pc) return refuse('offline', CLOSE.offline)
+    const same = !!holder && valid(tab) && holder.tab === tab
+    // Only a phone that knows the separate code can offer to take over.
+    if (holder && !same && take !== true) return refuse('in_use', beats ? CLOSE.inUse : CLOSE.offline)
+    if (holder) shut(holder, same ? 'same_tab' : 'taken_over', CLOSE.replaced)
+    ws.tab = tab
+    ws.beats = beats === true
+    pc.peer = ws
+    ws.peer = pc
+    pc.owed++
+    renew(ws.user)
+    send(pc, { kind: 'joined' })
+    send(ws, ws.beats ? { kind: 'joined', beats: true } : { kind: 'joined' })
+    log({
+      event: 'phone_joined', conn: ws.conn, device: short(id), pc_conn: pc.conn,
+      replaced: holder ? (same ? 'same_tab' : 'taken_over') : undefined,
+    })
+    return true
+  }
+  let beat = Date.now()
   const pulse = setInterval(() => {
-    for (const [key, p] of pending) if (p.expires < Date.now()) pending.delete(key)
+    const now = Date.now()
+    // After a pause of this process every peer looks silent. Ask first.
+    const paused = now - beat > PULSE_MS * 3
+    beat = now
+    for (const [key, p] of pending) if (p.expires < now) pending.delete(key)
     for (const ws of sockets.clients) {
-      if (!ws.alive || (!ws.desktop && ws.user.expires <= Date.now())) drop(ws)
+      if (ws.done) continue
+      if (paused) ws.heard = now
+      if (expired(ws)) shut(ws, 'session_expired', CLOSE.expired)
+      else if (now - ws.heard > SILENT_MS[role(ws)]) drop(ws, 'silent')
       else {
-        ws.alive = false
+        if (ws.peer && !ws.desktop) renew(ws.user)
         ws.ping()
+        // Older desktops ignore this frame.
+        if (ws.desktop && ws.id) ws.send(PING)
       }
     }
-  }, 20000)
+  }, PULSE_MS)
   api.on('close', () => {
     clearInterval(pulse)
     sockets.close(() => db.close())
   })
+  /** Let every peer reconnect at once instead of waiting for a timeout. */
+  api.restart = () => {
+    for (const ws of sockets.clients) {
+      ws.reason ??= 'restart'
+      ws.close(1012)
+    }
+  }
   return api
 }

@@ -910,6 +910,12 @@ start it again after every change; remove the key at the end:
   1,500 rows using scrolling and the button. Check sparse pages, an omitted
   oversized line, a live append, a blank read and position on reconnect.
   Check Unicode, tool groups, subagent names and errors on iOS and Android.
+- In live, saved and recent Claude Code and Codex chats, open a tool group
+  and then a shell command, a file edit, a search, a failed call and a call
+  that is still running. Check the summary, the command with its output, the
+  diff, the error and that the running call fills in. Scroll up for earlier
+  pages and wait for new replies: open entries must stay open and in place.
+  Check a long output on a narrow phone and with a screen reader.
 - Open live and saved chats on narrow and wide screens. Check only the
   chevron remains in the header. Reveal Back, Live output or Resume,
   collapse again and verify the reading position and draft survive.
@@ -921,6 +927,31 @@ start it again after every change; remove the key at the end:
   then with text. Verify exact bytes in temporary storage and one delivery.
   Disconnect mid-upload, change tasks and type locally during separate
   attempts. Check no automatic resend and verify cleanup on normal exit.
+- In idle Claude Code and Codex panes, reveal the header and compare the
+  model and effort with the CLI. Change them on the PC and check the phone
+  follows. Change them from the header. Check a pane without a status line.
+- Type / with a custom command and skill in the profile. Check both are
+  listed for Claude Code, search works and an unlisted command is sent.
+  Open /model, /effort, /config and /permissions. Check the phone moves
+  to Live output, every key works and Esc returns to the message field.
+  Check that permission choices ask first. Type on the PC while a menu is
+  open and verify the next phone key is refused.
+- Trigger a tool approval and a plan approval. Check that the phone only
+  offers **Decline**, asks first, and that no other key arrives, also after
+  opening a menu before. Trigger a question with several parts and close it
+  from the phone.
+- Open a dialog on the PC (for example /config or Rewind) while the agent
+  is idle, then while it works, once before the phone connects. Check the
+  phone shows it, offers only **Close with Esc**, asks first and then sends.
+- Send from the phone in every permission mode, in a narrow pane, with and
+  without a status line, one line, ten lines, a message ending in @file and
+  a harmless shell command such as !echo hi. Check each arrives once. Also
+  send a single letter while the agent works.
+  Repeat one message, **Send it**, **Clear it** and one menu key with the
+  window closed to the tray for more than five minutes.
+- Leave text in the message field on the PC. Check the phone offers **Send
+  it** and **Clear it**, asks first and does what it says. Break the
+  connection during a send and finish the text from the phone.
 - In an isolated offline session, type / and compare the two providers.
   Check that picking a command only edits the draft. Send a goal and
   verify the exact text and one Enter. Cancel and confirm clearing it.
@@ -938,6 +969,9 @@ start it again after every change; remove the key at the end:
   paste a long draft and edit the middle. Check internal scrolling, **Send**
   and **Interrupt** during work. Verify a failed send keeps the expanded
   draft and a confirmed send shrinks it. Type again without dismissing the keyboard.
+- Start a new session, write a draft before it has a session ID and send the
+  first message from the PC. The draft stays and **No messages yet** gives way
+  to the message.
 - Scroll a long list on narrow and wide screens. Check the pinned creation
   bar and **+** in a workspace and chat. Verify the selected workspace,
   keyboard access and guidance when no workspace is open.
@@ -950,7 +984,8 @@ start it again after every change; remove the key at the end:
   an external Markdown image. Verify no image request reaches the host.
 - Use synthetic gallery files in two panes. Verify the in-app count, 12-item
   limit and exclusion of Ctrl+click-only, clipboard and marked files. Verify
-  visible gallery and matching chat thumbnails load automatically. Use
+  visible image previews load automatically and videos show a film icon.
+  With a multi-megabyte image, verify the original loads only on tap. Use
   buttons, swipes and arrow keys between an image and video. Try a bad
   signature, an oversized file, a changed file and an unsupported codec.
 - Open a large screenshot at **Actual size**. Pan by touch and arrow keys.
@@ -961,6 +996,20 @@ start it again after every change; remove the key at the end:
   Exactly one agent should receive the prompt. Confirm focus stays on the PC.
   Type locally during delivery, then repeat during a respawn. The delayed
   Enter must never land in a replacement process.
+- Open the same PC in a second tab and duplicate the first one. Both show
+  **In use elsewhere** and connect only after **Use here**. The first tab
+  then shows the same message and does not take the PC back by itself.
+- Leave a chat with a draft, sign out in another tab or wait an hour with
+  the PC off. Check **Signed out** appears, sign in again and verify that the
+  chat, its position and the draft return.
+- Put the PC to sleep for a few minutes with a chat open on the phone and wake
+  it. The phone must come back within about 20 seconds without a tap. Repeat
+  with Wi-Fi to mobile data on the phone and with a cable pulled on the PC.
+- Keep the PC window in the tray for ten minutes with a chat open on the
+  phone. Messages and output must still arrive within seconds.
+- Switch a pane's account from the phone, once idle and once while the agent
+  works. Check the switch really happens on the PC. Close a workspace that
+  asks on the PC, confirm there and check it closes.
 - Change networks, restart the gateway, hide to tray, lock and wake the PC.
   Verify reauthentication and that no prompt is automatically sent twice.
   Test revocation from each side and confirm desktop sessions stay alive.

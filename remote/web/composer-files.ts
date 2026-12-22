@@ -1,6 +1,6 @@
 import {
   ATTACHMENT_BYTES, ATTACHMENT_CHUNK_BYTES, ATTACHMENT_COUNT, ATTACHMENT_EXTENSIONS,
-  type Pane, type PaneCommand, type Response,
+  notSent, type Pane, type PaneCommand, type Response,
 } from '../../src/remote/protocol'
 
 export function allowsFiles(p?: Pane) {
@@ -29,7 +29,9 @@ export async function uploadFiles(files: File[], request: (command: PaneCommand)
       for (let i = 0; i < bytes.length; i += 4096) raw += String.fromCharCode(...bytes.subarray(i, i + 4096))
       const reply = await request({ op: 'attachment.upload', offset, data: btoa(raw), name, size, handle })
       if (reply.error || !reply.handle || (handle && reply.handle !== handle)) {
-        return { error: reply.error || 'Upload failed. Check the files and try again.' }
+        // The message follows the upload, so no failure here can have sent it.
+        return { error: reply.error && notSent(reply.error)
+          ? reply.error : 'Not sent. The upload was interrupted. Send again.' }
       }
       handle = reply.handle
     }
@@ -37,6 +39,30 @@ export async function uploadFiles(files: File[], request: (command: PaneCommand)
     handles.push(handle)
   }
   return { handles }
+}
+
+// Typing outruns a search in a large project. Keep one request in flight
+// and afterwards ask only for the text that is current by then.
+export function latestOnly<Q, R>(ask: (query: Q) => Promise<R>, show: (result: R) => void) {
+  let wanted: { query: Q } | undefined
+  let asking = false
+  async function run() {
+    if (asking || !wanted) return
+    asking = true
+    const asked = wanted
+    const result = await ask(asked.query).catch(() => undefined)
+    asking = false
+    if (wanted !== asked) return run()
+    wanted = undefined
+    if (result !== undefined) show(result)
+  }
+  return {
+    want(query: Q) {
+      wanted = { query }
+      void run()
+    },
+    cancel() { wanted = undefined },
+  }
 }
 
 const separator = /[\s,;:!?)\]}…]/

@@ -3,7 +3,8 @@ import {
   ArrowDownLeft, ArrowUpRight, ChevronDown, CircleCheck, CircleStop, Clock3,
   GitFork, Play, TriangleAlert, Wrench,
 } from 'lucide-react'
-import { anonymousResult, MAX_PREVIEW_NAMES, sameRun, type Subagent, type ToolRun } from './activity'
+import { anonymousResult, MAX_PREVIEW_NAMES, sameEvent, sameRun, type Item, type Subagent, type ToolRun } from './activity'
+import { ToolEntry } from './tool-entry'
 import './activity.css'
 
 const states = {
@@ -29,7 +30,7 @@ export const SubagentEvent = memo(function SubagentEvent({ id, event }: { id: st
       </div>
     </div>
   )
-})
+}, (previous, next) => previous.id === next.id && sameEvent(previous.event, next.event))
 
 export type ToggleTools = (el: HTMLDetailsElement, run: ToolRun) => void
 
@@ -73,11 +74,16 @@ export const ToolGroup = memo(function ToolGroup({ run, toggle }: {
 function ToolList({ items }: { items: ToolRun['items'] }) {
   // The wire has no call IDs. Summarize anonymous receipts once, without
   // implying which call succeeded. Errors always keep their place in the list.
-  const receipts = items.filter(anonymousResult)
+  // An opened call shows its own result, so receipts need a row of their
+  // own only when the calls themselves are in an earlier group.
+  const orphans = !items.some((item) => item.action === 'call')
+  const receipt = (item: Item) => anonymousResult(item) && !(orphans && item.detail)
+  const receipts = items.filter(receipt)
   return (
     <ol role="list">
       {items.map((item) => {
-        if (anonymousResult(item)) return null
+        if (receipt(item)) return null
+        if (item.detail) return <ToolEntry key={item.key} item={item} />
         const { key, action, label } = item
         const Icon = action === 'error' ? TriangleAlert : action === 'result' ? ArrowDownLeft : ArrowUpRight
         return (

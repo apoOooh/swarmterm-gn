@@ -3,6 +3,86 @@
 Decisions made by the maintainer that every contributor follows. Newest
 first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
+## 2026-12-22
+
+- **Remote sign-in lasts as long as it is used, at most 12 hours.** A
+  browser session ends 60 minutes after its last use. A live connection to
+  a PC and a tap that registers or revokes one count as use. A page left
+  open does not, even though it keeps asking for the PC list. A session
+  never outlives 12 hours from sign-in. The ID token only proves the
+  sign-in, its expiry is not a session length.
+  Trade-off: a removed group membership can keep access for up to 12 hours.
+  Revoke the PC for urgent removal.
+
+- **A phone recovers its own place, another one must ask.** The same tab
+  replaces its own dead connection at once. Another tab or phone sees
+  **In use elsewhere** and takes over only with **Use here**.
+
+- **A slow or failed remote request fails alone.** Only a dead socket or a
+  failed channel check ends the connection.
+
+- **Remote sends small previews and names what is missing.** The PC renders
+  image previews for the phone. Originals load on tap and videos never load on
+  their own. Recent sessions, attachments and previews state a fixed reason
+  instead of an empty list or a general error. A new pane keeps its draft
+  when its first session ID arrives.
+
+- **Remote controls the CLI through slash commands and menus (SWA-125).**
+  User: "I need a way to interact with the CLI like in the terminal to
+  switch all kinds of settings via slash. In general I need a way to
+  switch the model and effort and I need to see which model is currently
+  running." This replaces the fixed command list of 2026-12-20.
+  - The phone may send any valid one-line slash command to a supported,
+    idle agent pane, whether or not it is listed. The list comes from the
+    installed CLI where it can report one. Suggestions are never a filter.
+  - The chat header shows the current model and effort beside the pane
+    name. Unknown shows nothing. Tapping it changes them.
+  - A menu the CLI opened itself accepts a finite set of named keys and
+    one line of printable text. A menu never carries an agent's approval
+    request. Those keep their own confirmed answer.
+  - Commands that leave the conversation, exit, sign out or loosen
+    permissions, and menu choices about permissions, need a separate
+    confirmation. The PC enforces it.
+
+- **Remote input needs proof from the screen, and always offers a way out.**
+  User: "At some point I cannot chat to any of the sessions. So I send
+  messages, there's no responses and nothing happens." and "the app tells me
+  to check the PC, so I cannot type to the agents". Lead decision while the
+  user was away:
+  - A message goes only into a message field the PC sees, empty. It is read
+    back before Enter, and Enter must empty the field. The detected state,
+    a remembered draft flag or a list of known dialogs is never the proof.
+  - Every refusal names its reason and what to do from the phone. No state
+    may lock a pane until somebody is at the PC.
+  - Whatever covers the message field can be closed with a confirmed Esc from
+    the phone, also if it was open before the phone connected. All other keys
+    keep the stricter proof above. Approving an agent's request stays on the
+    PC, the phone can only decline it.
+  - Unsent text on the PC can be sent or cleared from the phone.
+  - A message belongs to the conversation and survives a change of task.
+    Commands and answers stay bound to the exact prompt they were made for.
+  - Refusals are logged locally as reason codes, never with text.
+
+- **Upgrade remote-only PCs with the remote upgrade procedure.** When the user
+  reaches a PC only through Swarmterm remote, install through
+  `scripts/remote-upgrade/Upgrade-Swarmterm.ps1` ([docs/remote-upgrade.md](remote-upgrade.md)),
+  never by running the installer from a pane. The procedure:
+  - runs a dry run first;
+  - briefs the user and waits for an explicit go;
+  - installs from a scheduled task;
+  - checks the link and the panes;
+  - waits for the user's confirmation from the phone;
+  - rolls back on its own.
+
+  A change to an app behaviour the script relies on (credential storage, reconnect, host keep deadline,
+  silent installer, WebView2 process layout) updates the script and that page in
+  the same change. First used for 1.33.0 → 1.34.1.
+
+- **Tool calls in Remote open to their content.** The paired phone may show
+  the recorded input and result of every tool call, formatted by kind. A page
+  carries only a short summary. The PC sends the content of one call when its
+  row is opened.
+
 ## 2026-12-20
 
 - **Keep chat controls behind one chevron on entry.** Opening a chat

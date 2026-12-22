@@ -2,9 +2,14 @@ import { remoteSecret } from '@/tauri/remote'
 import { writeClipboard } from '@/tauri/clipboard'
 import { openUrl } from '@/tauri/opener'
 import { create } from 'zustand'
-import { channel, importSecret, random, valid, type Channel } from './channel'
-import { clearPeerCatalogs, execute } from './api'
+import { channel, importSecret, MessageTooLarge, random, valid, type Channel } from './channel'
+import { clearPeerCatalogs, execute, type Cursor } from './api'
+import { hidden, later, sleep } from './clock'
 import { deliveryError } from './delivery-error'
+import { isInput, logRefusal } from './input-log'
+import { createLanes, RUN_LIMIT_MS, type Outcome, type Refusal, type Timing } from './lanes'
+import { opName, remoteLog } from './log'
+import { reason } from './reason'
 import { type Request, type Response } from './protocol'
 import { setupNumber } from './setup'
 
@@ -16,6 +21,29 @@ let setupSecret: string | undefined
 const enrollmentLifetime = 180000
 const registrationCheckTimeout = 10000
 const pairingLifetime = 120000
+// The phone's user is away from the PC, so a short outage must stay short.
+const retryLimit = 15000
+const connectTimeout = 15000
+// On a returning network an attempt this old most likely began without one.
+const staleConnect = 3000
+// A gateway that announces heartbeats sends one every five seconds.
+const checkInterval = 5000
+const silenceLimit = 12000
+const replyLimit = 5000
+const slowRequest = 2000
+const requestHistory = 5000
+// A read that never returned may work again later. Ask rarely, and never
+// leave more than a few of them behind.
+const stuckRetry = 30000
+const stuckReads = 3
+const refusals = {
+  superseded: 'A newer search replaced this one.',
+  busy: 'The PC is busy. Wait a moment.',
+  timeout: 'The PC took too long. Check the pane before retrying.',
+}
+/** An input that never started proves that nothing was sent. */
+const refusal = (op: string, refused: Refusal) =>
+  (refused !== 'busy' || !isInput(op) ? '' : op === 'menu.key' ? 'No key sent. ' : 'Not sent. ') + refusals[refused]
 let enrollmentUntil = 0
 let signInAttempt = 0
 let enrollmentTimer: ReturnType<typeof setTimeout> | undefined
@@ -24,6 +52,8 @@ let pairing: { secret: string; expires: number; mode: PairingMode; joined: boole
 let pairingTimer: ReturnType<typeof setTimeout> | undefined
 let socket: WebSocket | undefined
 let retry = 1000
+let retryNow: (() => void) | undefined
+let probe: (() => void) | undefined
 let epoch = 0
 let peer = 0
 let approve: (() => void) | undefined
@@ -49,11 +79,27 @@ function save(d?: Device) {
   persisted = persisted.catch(() => '').then(() => remoteSecret(value))
   return persisted
 }
+let startRetry = 5000
 export async function startRemote() {
   if (device) return
   const version = ++epoch
+  let raw: string
   try {
-    const raw = await remoteSecret()
+    raw = await remoteSecret()
+  } catch (error) {
+    if (version !== epoch) return
+    if (/\bpolicy\b/.test(String(error))) return patch({ status: 'Blocked by administrator' })
+    // A busy disk or profile at sign-in must not switch remote control off
+    // for the whole session.
+    patch({ status: 'Credentials unavailable · retrying' })
+    remoteLog('credential_read_failed')
+    setTimeout(() => {
+      if (version === epoch) void startRemote()
+    }, startRetry)
+    startRetry = Math.min(startRetry * 2, 300000)
+    return
+  }
+  try {
     if (version !== epoch) return
     if (!raw) {
       patch({ status: 'Off' })
@@ -105,7 +151,7 @@ function expireEnrollment() {
   endEnrollment()
   patch({ code: '', checkingRegistration: true, status: 'Checking registration…', signInNotice: 'Sign-in link expired.' })
   enrollmentTimer = setTimeout(registrationFailed, registrationCheckTimeout)
-  restartConnection()
+  restartConnection('registration')
 }
 
 function registrationFailed() {
@@ -160,14 +206,15 @@ function resetPeer(joining = false) {
 export function disconnect() {
   if (enrollment || state.getState().checkingRegistration) return void disable()
   patch({ paused: true, status: 'Paused until resumed or restarted' })
-  restartConnection()
+  restartConnection('user')
 }
 export function resume() {
   if (!state.getState().paused) return
   patch({ paused: false })
   connect()
 }
-function restartConnection() {
+function restartConnection(reason: string, details: Parameters<typeof remoteLog>[1] = {}) {
+  if (socket) remoteLog('restart', { reason, buffered: socket.bufferedAmount, hidden: hidden(), ...details })
   epoch++
   resetPeer()
   socket?.close()
@@ -178,7 +225,7 @@ export async function disable() {
   device = undefined
   setupSecret = undefined
   endEnrollment()
-  restartConnection()
+  restartConnection('user')
   patch({
     status: 'Off', enabled: false, paused: false, paired: false, savingPair: false,
     code: '', signInNotice: '', checkingRegistration: false,
@@ -195,7 +242,7 @@ export async function revoke() {
   const unpaired = { id: device.id, token: device.token }
   device = unpaired
   patch({ paired: false, savingPair: false })
-  restartConnection()
+  restartConnection('user')
   try {
     await save(unpaired)
   } catch {
@@ -207,7 +254,7 @@ function armPairing(secret: string, mode: PairingMode) {
   const attempt = { secret, expires: Date.now() + pairingLifetime, mode, joined: false }
   pairing = attempt
   pairingTimer = setTimeout(() => {
-    if (pairing === attempt) restartConnection()
+    if (pairing === attempt) restartConnection('pairing_expired')
   }, pairingLifetime)
   patch({ pairingMode: mode })
 }
@@ -217,12 +264,20 @@ export function pair() {
   if (pending || savingPair || pairing?.mode === 'pair') return
   // The explicit fallback replaces a scanned setup link. Drop any in-flight
   // handshake before advertising a new code to a different phone.
-  if (pairing?.joined) restartConnection()
+  if (pairing?.joined) restartConnection('user')
   armPairing(random(), 'pair')
 }
 export function confirmPhone(verification: string) {
   if (verification && verification === state.getState().verification) approve?.()
 }
+
+/** The network is back. Reconnect now, or check that the old socket survived. */
+export function wakeRemote() {
+  retry = 1000
+  if (retryNow) retryNow()
+  else probe?.()
+}
+if (typeof window !== 'undefined') window.addEventListener('online', wakeRemote)
 
 function connect() {
   if (!device || state.getState().paused) return
@@ -231,104 +286,191 @@ function connect() {
   const ws = new WebSocket('wss://swarmterm.rudelbruder.de/ws/desktop')
   let handshake: typeof pairing
   socket = ws
+  retryNow = undefined
+  const started = Date.now()
+  let over = false
+  let heard: number | undefined
+  let beats = false
+  let probed: number | undefined
+  probe = () => {
+    if (version !== epoch) return
+    if (heard === undefined) {
+      // Registration has its own deadline and must not lose its only check.
+      if (enrollment || state.getState().checkingRegistration || Date.now() - started < staleConnect) return
+      lost('stale_connect')
+      retryNow?.()
+      return
+    }
+    if (!beats || probed || ws.readyState !== 1) return
+    probed = Date.now()
+    ws.send('{"kind":"ping"}')
+  }
+  // The browser can keep a dead socket open for minutes after sleep or a
+  // network change. An older gateway sends no heartbeat and is not judged.
+  let stopWatchdog = later(check, checkInterval)
+  function check() {
+    if (over || version !== epoch) return
+    stopWatchdog = later(check, checkInterval)
+    const now = Date.now()
+    if (heard === undefined) {
+      if (now - started >= connectTimeout) lost('connect_timeout')
+    } else if (probed !== undefined) {
+      if (now - probed >= replyLimit) lost('silent')
+    } else if (now - heard > silenceLimit) probe?.()
+  }
   if (!enrollment && !state.getState().checkingRegistration) patch({ status: 'Connecting…' })
   ws.onopen = () => {
     if (version !== epoch) return
     if (enrollment && Date.now() >= enrollmentUntil) return expireEnrollment()
     ws.send(JSON.stringify({ id: d.id, token: d.token, enroll: enrollment }))
   }
-  ws.onclose = () => {
+  function lost(reason: string, code?: number) {
+    stopWatchdog()
+    lanes.reset()
     handshake = undefined
-    if (version !== epoch) return
+    if (over || version !== epoch) return
+    over = true
+    const again = enrollment ? 2000 : retry * (0.8 + Math.random() * 0.4)
+    if (!enrollment) remoteLog('closed', {
+      reason, code, age_s: Math.round((Date.now() - started) / 1000),
+      quiet_ms: heard && Date.now() - heard, retry_ms: Math.round(again), hidden: hidden(),
+    })
     resetPeer()
+    if (ws.readyState < 2) ws.close()
     if (state.getState().checkingRegistration) return registrationFailed()
     if (enrollment && Date.now() >= enrollmentUntil) {
       expireEnrollment()
       return
     }
     if (!enrollment) patch({ status: 'Offline · retrying' })
-    setTimeout(
-      () => {
-        if (version === epoch) connect()
-      },
-      enrollment ? 2000 : retry * (0.8 + Math.random() * 0.4),
-    )
-    retry = Math.min(retry * 2, 60000)
+    const reconnect = () => {
+      cancel()
+      if (version === epoch) connect()
+    }
+    const cancel = later(reconnect, again)
+    retryNow = reconnect
+    retry = Math.min(retry * 2, retryLimit)
   }
+  ws.onclose = (e) => lost('socket', e?.code)
   let nonce = '',
     link: Channel | undefined,
     authenticated = false
   let queue = Promise.resolve(),
     pending = 0
+  const lanes = createLanes()
   const active = (session: number) =>
-    version === epoch && session === peer && socket === ws && ws.readyState === 1
-  let sending = Promise.resolve()
-  const send = async (session: number, message: Response) => {
+    version === epoch && session === peer && socket === ws && ws.readyState === 1 && !over
+  const restart = (reason: string) => restartConnection(reason, lanes.active())
+  let sending: Promise<unknown> = Promise.resolve()
+  // Wait for a slow uplink. Only a socket that takes nothing for 20 seconds,
+  // or a channel that can no longer encrypt, ends the connection.
+  async function transmit(session: number, message: Response) {
+    let least = ws.bufferedAmount
+    let progress = Date.now()
+    while (active(session) && ws.bufferedAmount > 1048576) {
+      if (ws.bufferedAmount < least) {
+        least = ws.bufferedAmount
+        progress = Date.now()
+      }
+      if (Date.now() - progress >= 20000) return restart('slow_client')
+      await sleep(100)
+    }
     if (!active(session) || !link) return
-    sending = sending.then(async () => {
-      if (!active(session) || !link) return
-      if (ws.bufferedAmount > 1048576) throw Error('Slow client')
-      const frame = await link.seal(message)
-      if (active(session)) ws.send(frame)
+    let frame: string
+    try {
+      frame = await link.seal(message)
+    } catch (error) {
+      if (error instanceof MessageTooLarge) throw error
+      if (active(session)) restart('encrypt')
+      return
+    }
+    if (active(session)) ws.send(frame)
+  }
+  const send = (session: number, message: Response) => {
+    const sent = sending.then(() => transmit(session, message))
+    sending = sent.catch(() => undefined)
+    return sent
+  }
+  async function reply(session: number, response: Response) {
+    await send(session, response).catch(() => {
+      remoteLog('reply_too_large')
+      return send(session, { id: response.id, error: 'Too large to show. Check your PC.' })
     })
-    return sending
   }
   let requests = new Set<string>()
   let subscription = 0
   function watch(session: number, q: Request) {
     const revision = ++subscription
     const watching = () => active(session) && revision === subscription
-    const cursor = {}
+    let cursor: Cursor = {}
+    const live = q.text === 'live'
     let previous = '',
       previousContent = '',
-      lastThread = 0
+      nextRead = 0,
+      unfinished = 0
+    // A read that never returns must not stop the inventory as well.
+    let reading: { since: number } | undefined
+    // One bad read or oversized update must not end the session either. The
+    // next round tries again. Log the start of each kind of trouble once.
+    const failing = { inventory: false, content: false }
+    function failed(part: keyof typeof failing) {
+      if (part === 'content') delete cursor.version
+      if (!failing[part]) remoteLog('watch_failed', { part })
+      failing[part] = true
+    }
+    async function publish(target: string, generation: string | undefined, data: Response, wanted = watching) {
+      const content = JSON.stringify(data)
+      if (content === previousContent || !wanted()) return
+      await send(session, { ...data, generation, target, event: live ? 'pane.output.changed' : 'thread.updated' })
+      previousContent = content
+    }
+    async function read(target: string, generation?: string) {
+      const mine = reading = { since: Date.now() }
+      nextRead = mine.since + (live ? 0 : 3000)
+      unfinished++
+      // An abandoned read can still return. Its result is out of date by then.
+      const wanted = () => watching() && reading === mine
+      try {
+        const data = await execute({ ...q, id: 'content', op: live ? 'pane.read' : 'thread.get' }, wanted, cursor)
+          .catch(() => undefined) // The target may have changed during the read. Keep inventory polling.
+        if (data && (data.error || data.page || data.output !== undefined)) await publish(target, generation, data, wanted)
+        failing.content = false
+      } catch {
+        failed('content')
+      } finally {
+        unfinished--
+        if (reading === mine) reading = undefined
+      }
+    }
     async function tick() {
       if (!watching()) return
       try {
         const inventory = await execute({ id: 'inventory', op: 'workspace.list' }, watching)
         const serialized = JSON.stringify(inventory)
         if (serialized !== previous && watching()) {
-          previous = serialized
           await send(session, { ...inventory, event: 'workspace.changed' })
+          previous = serialized
         }
         const w = inventory.workspaces?.find((x) => x.id === q.workspaceId)
         const pane = w?.panes.find((x) => x.id === q.paneId)
-        const live = q.text === 'live'
-        if (
-          watching() &&
-          w &&
-          pane &&
-          pane.generation === q.generation &&
-          (live ? !w.saved : pane.history) &&
-          (live || Date.now() - lastThread >= 3000)
-        ) {
-          lastThread = Date.now()
-          const data = await execute(
-            { ...q, id: 'content', op: live ? 'pane.read' : 'thread.get' },
-            watching,
-            cursor,
-          ).catch(() => undefined) // The target may have changed during the read. Keep inventory polling.
-          const content = JSON.stringify(data)
-          if (
-            data &&
-            (data.error || data.page || data.output !== undefined) &&
-            content !== previousContent &&
-            watching()
-          ) {
-            previousContent = content
-            await send(session, {
-              ...data,
-              generation: pane.generation,
-              target: w.id + '/' + pane.id,
-              event: live ? 'pane.output.changed' : 'thread.updated',
-            })
+        if (watching() && w && pane && pane.generation === q.generation && (live ? !w.saved : pane.history)) {
+          const target = w.id + '/' + pane.id
+          if (!reading) {
+            if (Date.now() >= nextRead && unfinished < stuckReads) void read(target, pane.generation)
+          } else if (Date.now() - reading.since > RUN_LIMIT_MS) {
+            reading = undefined
+            // The late read may still write to its cursor.
+            cursor = {}
+            nextRead = Date.now() + stuckRetry
+            remoteLog('watch_stuck', { unfinished })
+            await publish(target, pane.generation, { id: 'content', error: 'The PC cannot read this pane right now. Check it there.' })
           }
         }
+        failing.inventory = false
       } catch {
-        if (watching()) restartConnection()
-        return
+        failed('inventory')
       }
-      if (watching()) setTimeout(() => void tick(), 1000)
+      if (watching()) later(() => void tick(), 1000)
     }
     void tick()
   }
@@ -384,38 +526,53 @@ function connect() {
       }
       authenticated = true
       patch({ connected: true })
+      remoteLog('ready')
       return send(session, { id: 'ready' })
     }
-    if (!q || typeof q.id !== 'string' || q.id.length > 80 || frame.length > 160000) throw Error()
-    if (requests.has(q.id) || requests.size >= 5000) throw Error()
+    if (!q || typeof q.id !== 'string' || q.id.length > 80 || frame.length > 160000 || requests.has(q.id)) throw Error()
+    // The channel's counters already reject a replayed frame. Remembering
+    // the latest IDs only catches a phone that repeats itself.
+    if (requests.size >= requestHistory) requests.delete(requests.values().next().value!)
     requests.add(q.id)
     if (q.op === 'watch') {
-      if (q.account !== undefined || q.accountRevision !== undefined || q.before !== undefined || q.recentId !== undefined)
-        return send(session, { id: q.id, error: 'Invalid watch request.' })
+      if (q.account !== undefined || q.accountRevision !== undefined || q.before !== undefined || q.detail !== undefined || q.recentId !== undefined)
+        return void reply(session, { id: q.id, error: 'Invalid watch request.' })
       watch(session, q)
-      return send(session, { id: q.id })
+      return void reply(session, { id: q.id })
     }
-    let response: Response
-    try {
-      response = await execute(q, () => active(session))
-    } catch (error) {
-      response = { id: q.id, error: q.op === 'prompt.send' || q.op === 'slash.send'
-        ? deliveryError(error)
-        : 'Action unavailable. Refresh and check the pane on your PC.' }
-    }
-    return send(session, response)
+    lanes.run(q.op, permitted => execute(q, () => permitted() && active(session)),
+      (outcome, timing) => void reply(session, answer(q, outcome, timing)))
+  }
+  function answer(q: Request, outcome: Outcome<Response>, { waited, ran }: Timing): Response {
+    if (waited + ran >= slowRequest || 'refused' in outcome) remoteLog('slow_request', {
+      op: opName(q.op), waited_ms: waited, ran_ms: ran, result: 'refused' in outcome ? outcome.refused : 'done',
+    })
+    if ('value' in outcome) return outcome.value
+    const refused = 'refused' in outcome ? outcome.refused : undefined
+    const error = 'error' in outcome ? outcome.error : undefined
+    logRefusal(q, error, refused)
+    if (refused) return { id: q.id, error: refusal(q.op, refused) }
+    return { id: q.id, error: reason(error) ?? (isInput(q.op)
+      ? deliveryError(error)
+      : 'Action unavailable. Refresh and check the pane on your PC.') }
   }
   ws.onmessage = (e) => {
     if (version !== epoch || socket !== ws || ws.readyState !== 1) return
+    heard = Date.now()
+    probed = undefined
     try {
       const msg = JSON.parse(e.data)
-      if (msg.kind === 'revoked') {
+      if (msg.kind === 'ping') {
+        ws.send('{"kind":"pong"}')
+      } else if (msg.kind === 'revoked') {
         if (state.getState().checkingRegistration) return registrationFailed()
         void disable()
         return
       }
       if (msg.kind === 'online') {
         retry = 1000
+        beats = msg.beats === true
+        remoteLog('online', { beats, connect_ms: Date.now() - started })
         if (enrollment || state.getState().checkingRegistration) {
           endEnrollment()
           if (setupSecret) armPairing(setupSecret, 'setup')
@@ -424,38 +581,41 @@ function connect() {
         }
         patch({ status: 'Online', code: '', signInNotice: '', checkingRegistration: false })
       } else if (msg.kind === 'left' || msg.kind === 'joined') {
-        if (msg.kind === 'joined' && handshake) return restartConnection()
+        if (msg.kind === 'joined' && handshake) return restart('pairing_replaced')
         resetPeer(msg.kind === 'joined')
         handshake = msg.kind === 'joined' ? pairing : undefined
         if (handshake) handshake.joined = true
         link = undefined
         authenticated = false
         requests = new Set()
+        lanes.reset()
+        remoteLog(msg.kind)
         if (msg.kind === 'joined') {
           nonce = random()
           ws.send(nonce)
           const session = peer
-          setTimeout(() => {
-            if (active(session) && !authenticated) restartConnection()
+          later(() => {
+            if (active(session) && !authenticated) restart('auth_timeout')
           }, 60000)
         }
       } else if (msg.kind === 'data') {
         const session = peer
-        if (++pending > 8) {
-          restartConnection()
+        // Only decryption happens here. Requests have their own limits.
+        if (++pending > 64) {
+          restart('queue_overflow')
           return
         }
         queue = queue
           .then(() => receive(session, msg.value))
           .catch(() => {
-            if (active(session)) restartConnection()
+            if (active(session)) restart(authenticated ? 'bad_request' : 'handshake')
           })
           .finally(() => {
             pending--
           })
       }
     } catch {
-      restartConnection()
+      restart('bad_frame')
     }
   }
 }

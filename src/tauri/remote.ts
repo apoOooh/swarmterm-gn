@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import type { Page } from '@/remote/protocol'
+import type { Page, ToolDetail } from '@/remote/protocol'
 
 export function remoteSecret(save?: string): Promise<string> {
   return invoke('remote_secret', save === undefined ? undefined : { save })
@@ -15,13 +15,29 @@ export function remoteThreadUpdate(
   return invoke('remote_thread_update', { agentId, sessionId, accountId, previous, before })
 }
 
+export function remoteToolDetail(
+  agentId: string,
+  sessionId: string,
+  accountId: string | undefined,
+  detail: string,
+): Promise<ToolDetail> {
+  return invoke('remote_tool_detail', { agentId, sessionId, accountId, detail })
+}
+
 export type RecentSession = { sessionId: string; title: string; updatedAtMs: number }
+export type RecentListing = {
+  sessions: RecentSession[]
+  /** IDs of sessions of this folder that could not be verified. */
+  omitted: string[]
+  /** A limit was reached or a file could not be assigned to any folder. */
+  partial: boolean
+}
 
 export function remoteRecentSessions(
   folder: string,
   agentId: string,
   accountId?: string,
-): Promise<RecentSession[]> {
+): Promise<RecentListing> {
   return invoke('remote_catalog', { folder, agentId, accountId })
 }
 
@@ -33,4 +49,14 @@ export function remoteRecentThread(
   before?: string,
 ): Promise<Page> {
   return invoke('remote_catalog', { folder, agentId, sessionId, accountId, before })
+}
+
+export function remoteRecentToolDetail(
+  folder: string,
+  agentId: string,
+  sessionId: string,
+  accountId: string | undefined,
+  detail: string,
+): Promise<ToolDetail> {
+  return invoke('remote_catalog', { folder, agentId, sessionId, accountId, detail })
 }

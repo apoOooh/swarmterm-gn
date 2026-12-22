@@ -10,7 +10,7 @@ import { useAppearanceStore } from '@/store/appearance-store'
 import '@xterm/xterm/css/xterm.css'
 import { ackOutput, createTerminal, releaseOutput, killTerminal, resizeTerminal, writeTerminal } from '@/tauri/terminal'
 import { TerminalSession, type TerminalStatus } from '@/lib/terminal-session'
-import { createFrameTaskQueue } from '@/lib/frame-task-queue'
+import { createFrameTaskQueue, frameOrTimer } from '@/lib/frame-task-queue'
 import { describeFocusedElement, OVERLAY_SELECTOR, shouldReturnFocus } from '@/lib/terminal-focus'
 import { useTerminalTextStore } from '@/store/terminal-text-store'
 import { useTerminalTitleStore } from '@/store/terminal-title-store'
@@ -76,8 +76,8 @@ import {
 import { AgentStateDetector, type DetectorDeps } from '@/lib/agent-state/detector'
 import { draftRow, promptBoxDraftText, promptBoxHasDraft, type DraftRow } from '@/lib/prompt-draft'
 import { choiceFreeTextActive, choiceFreeTextFilled, type ChoiceQuestion } from '@/lib/choice-freetext'
-import { remoteInput, type RemoteInput } from '@/lib/remote-input'
-import { nextChoice } from '@/lib/choice-hook'
+import { beforeDialog, heldScreen, remoteInput, remoteMenu, screenModel, type RemoteInput, type RemoteScreen } from '@/lib/remote-input'
+import { nextChoice, nextRequest } from '@/lib/choice-hook'
 import { manifestForAgent } from '@/lib/agent-state/manifests'
 import { acceptsAgentHooks } from '@/lib/agent-state/hook-signal'
 import { useAgentStateStore } from '@/store/agent-state-store'
@@ -185,6 +185,12 @@ interface Entry {
   /** SWA-107: the open AskUserQuestion dialog's shape from Claude's hook
    *  (`nextChoice`); memory only, dies with the entry. */
   choice?: ChoiceQuestion[]
+  /** A hook reported a permission prompt or question. Ends like `choice`. */
+  requested?: boolean
+  /** When the hook last reported one (`nextRequest`). */
+  requestedAt?: number
+  /** Question dialogs the hook reported so far: tells a second one apart. */
+  questions?: number
   /**
    * Clears the IME input segment's `committed` baseline and the textarea it
    * tracks. Exists on `Entry` — rather than staying a closure private to
@@ -254,10 +260,8 @@ function recordExit(id: string, exitCode: number): void {
     at: Date.now()
   })
 }
-const terminalInitializers = createFrameTaskQueue(
-  callback => requestAnimationFrame(callback),
-  handle => cancelAnimationFrame(handle)
-)
+const initializerFrames = frameOrTimer(1000)
+const terminalInitializers = createFrameTaskQueue(initializerFrames.request, initializerFrames.cancel)
 
 /**
  * One activity tracker for every terminal. `notify(id)` fires on each decoded
@@ -501,13 +505,17 @@ function refreshDetector(id: string, entry: Entry): void {
     },
     isPaneWatched: () =>
       document.hasFocus() && selectFocusedTerminalId(useAppStore.getState()) === id,
+    messageFieldVisible: () => !!readRemoteInput(id)?.composer,
     publish: (state, opts) => {
       // SWA-107: a dialog shape lives only as long as the pane stays blocked.
       // Esc (no Stop hook) or any other way out ends it, so a later dialog
       // is never matched against a stale shape.
       if (state !== 'blocked') {
         const e = entries.get(id)
-        if (e) e.choice = undefined
+        if (e) {
+          e.choice = undefined
+          e.requested = false
+        }
       }
       useAgentStateStore.getState().publish(id, state, opts)
     },
@@ -1708,6 +1716,8 @@ export function retryTerminal(id: string): void {
   entry.detector?.reset()
   // The dialog shape belonged to the dead pty too (SWA-107).
   entry.choice = undefined
+  entry.requested = false
+  entry.requestedAt = undefined
   safeFit(entry)
   entry.session.retry({ ...entry.config, cols: entry.term.cols, rows: entry.term.rows })
 }
@@ -1759,6 +1769,8 @@ export function respawnTerminal(id: string, config: AttachConfig): void {
   entry.detector?.reset()
   // The dialog shape belonged to the dead pty too (SWA-107).
   entry.choice = undefined
+  entry.requested = false
+  entry.requestedAt = undefined
   safeFit(entry)
   entry.session.respawn({ ...entry.config, cols: entry.term.cols, rows: entry.term.rows })
 }
@@ -1925,6 +1937,10 @@ export function noteAgentHook(id: string, signal: AgentHookSignal, choice?: Choi
   const e = entries.get(id)
   if (!e || !acceptsAgentHooks(e.detectorManifestId)) return
   e.choice = nextChoice(e.choice, signal, choice)
+  if (choice?.length) e.questions = (e.questions ?? 0) + 1
+  e.requestedAt = nextRequest(e.requestedAt, signal, Date.now())
+  if (signal === 'blocked') e.requested = true
+  else if (signal === 'forget') e.requested = false
   e.detector?.noteHook(signal)
 }
 
@@ -2116,18 +2132,87 @@ useAppearanceStore.subscribe((state, previous) => {
   void document.fonts.ready.then(() => refitAttachedTerminals())
 })
 
-// A scrolled viewport must never make an old, empty composer look live.
-export function getRemoteInput(id: string, pasted?: string): RemoteInput | undefined {
-  const entry = entries.get(id)
-  if (!entry?.opened || !entry.config.agentId) return
+function liveRows(entry: Entry): string[] {
   const buffer = entry.term.buffer.active
-  const rows = Array.from({ length: entry.term.rows }, (_, i) =>
+  return Array.from({ length: entry.term.rows }, (_, i) =>
     buffer.getLine(buffer.baseY + i)?.translateToString(true) ?? '')
-  return remoteInput(entry.config.agentId, {
-    rows, cols: entry.term.cols, cursor: buffer.cursorY, choice: entry.choice,
+}
+
+/**
+ * Resolves once xterm has parsed all output received so far. xterm does that
+ * on a page timer, up to a second late in a hidden window, so a check of the
+ * screen right before a remote key would miss a menu that is already there.
+ */
+export function terminalDrawn(id: string): Promise<void> {
+  const term = entries.get(id)?.term
+  return new Promise((resolve, reject) => {
+    if (term) term.write('', resolve)
+    else reject(new Error('unknown terminal'))
+  })
+}
+
+// A scrolled viewport must never make an old, empty composer look live.
+function remoteScreen(entry: Entry): RemoteScreen {
+  const buffer = entry.term.buffer.active
+  return {
+    rows: liveRows(entry), cols: entry.term.cols, cursor: buffer.cursorY, choice: entry.choice,
     plain: i => {
       const line = buffer.getLine(buffer.baseY + i)
       return line ? draftRow(line, buffer.getNullCell()).text : ''
+    },
+    typed: i => {
+      const line = buffer.getLine(buffer.baseY + i)
+      const cell = buffer.getNullCell()
+      let text = ''
+      for (let x = 0; line && x < line.length; x++) {
+        line.getCell(x, cell)
+        if (cell.getWidth()) text += (cell.isFgDefault() && cell.getChars()) || ' '
+      }
+      return text.trimEnd()
+    },
+    drawnCursor: i => {
+      const line = buffer.getLine(buffer.baseY + i)
+      const cell = buffer.getNullCell()
+      let found: number | undefined
+      for (let x = 0; line && x < line.length; x++) {
+        if (!line.getCell(x, cell)?.isInverse()) continue
+        if (found !== undefined) return undefined
+        found = x
+      }
+      return found
     }
-  }, pasted)
+  }
+}
+
+function readRemoteInput(id: string, pasted?: string): RemoteInput | undefined {
+  const entry = entries.get(id)
+  if (!entry?.opened || !entry.config.agentId) return
+  return remoteInput(entry.config.agentId, remoteScreen(entry), pasted)
+}
+
+/** What the phone may enter right now, judged by the live screen. */
+export function getRemoteInput(id: string, pasted?: string): RemoteInput | undefined {
+  const live = readRemoteInput(id, pasted)
+  return live && beforeDialog(live, entries.get(id)?.requestedAt, Date.now())
+}
+
+/** Grows with every question dialog the agent's hook reports. */
+export function getRemoteQuestions(id: string): number {
+  return entries.get(id)?.questions ?? 0
+}
+
+/** The live menu and status line for Remote. A pending permission hook always
+ * wins over what the screen seems to show. */
+export function getRemoteScreen(id: string) {
+  const entry = entries.get(id)
+  const agent = entry?.config.agentId
+  if (!entry?.opened || !agent) return
+  const screen = remoteScreen(entry)
+  const { rows } = screen
+  const held = heldScreen(agent, screen, entry.requested)
+  return {
+    menu: entry.requested || !held || remoteInput(agent, screen).list ? undefined : remoteMenu(agent, screen),
+    held,
+    model: screenModel(agent, rows),
+  }
 }

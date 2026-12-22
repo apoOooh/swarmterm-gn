@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { inventory } from './mobile-fixture.mjs'
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
-const writes = f => f.requests.filter(q => q.op !== 'watch' && q.op !== 'thread.get')
+const writes = f => f.requests.filter(q => q.op !== 'watch' && q.op !== 'command.list' && q.op !== 'thread.get')
 const notes = { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('local') }
 function supported() {
   const snapshot = inventory()
@@ -172,7 +172,7 @@ export function registerFiles(mobile) {
     Object.assign(pane, { status: 'blocked', input: 'wait', action: 'later' })
     await f.push(f.snapshot)
     await f.push({ id: chunk.id, handle: 'old' })
-    await page.getByText(/Input changed/).waitFor()
+    await page.getByText(/^Not sent\. The input changed/).waitFor()
     assert.ok(await send.isDisabled())
     Object.assign(pane, { status: 'idle', input: undefined, action: undefined })
     await f.push(f.snapshot)

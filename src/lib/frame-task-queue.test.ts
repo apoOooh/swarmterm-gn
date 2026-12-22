@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createFrameTaskQueue } from './frame-task-queue'
+import { createFrameTaskQueue, frameOrTimer } from './frame-task-queue'
 
 function fixture() {
   let next = 0
@@ -52,5 +52,35 @@ describe('frame task queue', () => {
     tick(); expect(following).not.toHaveBeenCalled(); expect(frames.size).toBe(1)
     tick(); expect(following).toHaveBeenCalledOnce(); expect(frames.size).toBe(0)
     expect(obsolete).not.toHaveBeenCalled()
+  })
+})
+
+describe('frameOrTimer', () => {
+  it('runs once, on the frame or on the timer of a hidden window, and never after cancel', () => {
+    vi.useFakeTimers()
+    const frames = new Map<number, FrameRequestCallback>()
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.set(frames.size + 1, cb).size)
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+    try {
+      const { request, cancel } = frameOrTimer(1000)
+      const run = vi.fn()
+      request(run)
+      frames.get(1)!(0)
+      vi.advanceTimersByTime(2000)
+      expect(run).toHaveBeenCalledTimes(1)
+      request(run)
+      vi.advanceTimersByTime(999)
+      expect(run).toHaveBeenCalledTimes(1)
+      vi.advanceTimersByTime(1)
+      frames.get(2)!(0)
+      expect(run).toHaveBeenCalledTimes(2)
+      cancel(request(run))
+      vi.advanceTimersByTime(2000)
+      frames.get(3)!(0)
+      expect(run).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
   })
 })

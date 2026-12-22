@@ -16,10 +16,14 @@ import {
   getTerminalAgentId,
   readScreenText,
   getRemoteInput,
+  getRemoteQuestions,
 } from '@/lib/terminal-registry'
 import { searchProject } from '@/tauri/remote-files'
 import { clearUploads, upload } from './attachments'
+import { clearCli, cliState, commandList } from './cli'
+import { pressMenuKey } from './menu-key'
 import { deliverInput } from './delivery'
+import { clearDrafts, finishDraft, paneDraft } from './leftover'
 import {
   fail,
   MAX_PANES,
@@ -27,10 +31,12 @@ import {
   supported,
   validWorkspaceName,
   type LaunchAgent,
+  type Pane,
   type Request,
   type Response,
   type Workspace,
 } from './protocol'
+import { readToolDetail } from './tool-detail'
 import { detachedConflicts } from './detached'
 import { observeProfile } from './profile'
 import { paneAccount, switchAccount, type AccountStamp } from './pane-account'
@@ -41,6 +47,7 @@ import { random, valid as validCursor } from './channel'
 import { createMediaIndex } from './media-index'
 import { workspaceGeneration } from './close'
 import { clearTitles, inventoryTitles } from './titles'
+import { refuse } from './reason'
 
 /** Revoke every selection issued only to the departing controller. */
 export function clearPeerCatalogs({ keepSavedChats = false } = {}) {
@@ -48,6 +55,8 @@ export function clearPeerCatalogs({ keepSavedChats = false } = {}) {
   clearRecent()
   clearLaunch()
   clearTitles()
+  clearCli()
+  clearDrafts()
   // Keep the reading position on a transport retry, never an approval.
   if (keepSavedChats) {
     for (const target of savedTargets.values()) target.generation = random()
@@ -89,16 +98,44 @@ function savedInventory(entries: SavedWorkspace[]) {
 type Target = {
   accountStamp?: AccountStamp
   layout: string
-  identity: string
+  /** The conversation and process, each unknown until first reported. */
+  session?: string
+  spawn?: string
+  boundAgent?: string
+  /** Started to continue some earlier conversation, not a new one. */
+  continues?: boolean
   generation: string
   action?: { key: string; token: string }
   slash?: { since: number; revision?: number; token: string }
+  unknownSince?: number
+  /** Recent action tokens of intervals in which the chat itself was open. */
+  chat?: string[]
 }
+const RECENT_CHAT = 20
 const targets = new Map<string, Target>()
-const answered = new Map<string, number>()
+const answered = new Map<string, { since: number; questions: number }>()
 type Project = { id: string; cwd: string }
 function layoutIdentity(workspace: Project, pane: LeafNode) {
-  return JSON.stringify([workspace.id, pane.id, pane.cwd ?? workspace.cwd, pane.agentId, pane.accountId, pane.sessionId ?? pane.resumeSessionId])
+  return JSON.stringify([workspace.id, pane.id, pane.cwd ?? workspace.cwd, pane.agentId, pane.accountId])
+}
+const sessionOf = (pane: LeafNode) => ({
+  session: pane.sessionId ?? pane.resumeSessionId, continues: pane.continueSession !== undefined,
+})
+
+// A new pane reports its process and then its session ID only after it was
+// shown. Learning a value for the first time does not replace the target, so
+// a draft for the pane stays with it. Any change of a known value does,
+// including to nothing. A pane told to continue an earlier conversation is
+// not new: its first ID replaces the target. Record each observation: the
+// next one is compared with it, even if no poll ran in between.
+function sameTarget(entry: Target, now: Pick<Target, 'layout' | 'session' | 'spawn' | 'boundAgent' | 'continues'>) {
+  if (entry.layout !== now.layout) return false
+  for (const key of ['session', 'spawn', 'boundAgent'] as const) {
+    if (entry[key] && entry[key] !== now[key]) return false
+  }
+  if (now.continues && entry.session !== now.session) return false
+  Object.assign(entry, now)
+  return true
 }
 
 // Invalidate even a switch away and back between two inventory polls.
@@ -110,12 +147,19 @@ useAppStore.subscribe((next, prev) => {
     for (const pane of collectLeaves(w.layout)) {
       removed.delete(pane.terminalId)
       const entry = targets.get(pane.terminalId)
-      if (entry && entry.layout === layoutIdentity(w, pane)) remaining.delete(pane.terminalId)
+      if (entry && sameTarget(entry, { ...entry, layout: layoutIdentity(w, pane), ...sessionOf(pane) }))
+        remaining.delete(pane.terminalId)
     }
   }
   for (const tid of remaining) targets.delete(tid)
   for (const tid of removed) answered.delete(tid)
 })
+
+/** Does the expected agent run in this pane? */
+function isRunning({ terminalId: tid, agentId }: LeafNode) {
+  return supported(agentId) && getTerminalAgentId(tid) === agentId &&
+    !!getTerminalSpawnId(tid) && getTerminalStatus(tid).kind === 'running'
+}
 
 function target(workspace: Project, pane: LeafNode) {
   const tid = pane.terminalId
@@ -123,25 +167,34 @@ function target(workspace: Project, pane: LeafNode) {
   // The screen includes unrelated status lines. A redraw can invalidate a
   // pending selection, but cannot prove a second question has arrived.
   const blocked = state?.state === 'blocked'
-  if (!blocked || answered.get(tid) !== state.sinceMs) answered.delete(tid)
-  const live = blocked && supported(pane.agentId) && getTerminalAgentId(tid) === pane.agentId &&
-    !!getTerminalSpawnId(tid) && getTerminalStatus(tid).kind === 'running'
-  const field = live && !answered.has(tid) ? getRemoteInput(tid) : undefined
-  const input = live ? field?.input ?? 'wait' : undefined
-  const question = field?.question
-  const layout = layoutIdentity(workspace, pane)
-  const identity = JSON.stringify([getTerminalSpawnId(tid), getTerminalAgentId(tid)])
+  const last = answered.get(tid)
+  // A second dialog can follow without a gap that the detector would see.
+  if (!blocked || last?.since !== state.sinceMs || last.questions !== getRemoteQuestions(tid)) answered.delete(tid)
+  const running = isRunning(pane)
+  const live = blocked && running
+  const unknown = running && (!state || state.state === 'unknown')
+  const field = (live && !answered.has(tid)) || unknown ? getRemoteInput(tid) : undefined
+  const input = live ? field?.input ?? 'wait' : unknown && field?.composer?.empty ? 'message' as const : undefined
+  const question = live ? field?.question : undefined
+  const observed = {
+    layout: layoutIdentity(workspace, pane), ...sessionOf(pane),
+    spawn: getTerminalSpawnId(tid), boundAgent: getTerminalAgentId(tid) ?? undefined,
+  }
   let entry = targets.get(tid)
-  if (entry?.identity !== identity || entry.layout !== layout) {
-    entry = { layout, identity, generation: random() }
+  if (!entry || !sameTarget(entry, observed)) {
+    entry = { ...observed, generation: random() }
     targets.set(tid, entry)
   }
+  entry.unknownSince = !state || state.state === 'unknown' ? entry.unknownSince ?? Date.now() : undefined
   // A task can end and another start during a single watch polling interval.
   // Rotate just the action token so this conversation's scrollback stays valid.
   if (state && (live || state.state === 'working')) {
     const key = JSON.stringify([state.state, state.sinceMs, live ? typing().inputRev[tid] : undefined,
       input, question, field?.context, field?.steps, field?.cols])
     if (entry.action?.key !== key) entry.action = { key, token: random() }
+    const { token } = entry.action
+    if ((state.state === 'working' || field?.composer) && !entry.chat?.includes(token))
+      entry.chat = [...(entry.chat ?? []), token].slice(-RECENT_CHAT)
   } else delete entry.action
   const account = paneAccount(pane, entry, state)
   // Keep the ordinary idle action undefined for existing phones.
@@ -159,9 +212,7 @@ const media = createMediaIndex((tid) => {
   for (const w of app().workspaces) {
     const pane = collectLeaves(w.layout).find(p => p.terminalId === tid)
     if (!pane) continue
-    if (supported(pane.agentId) && getTerminalAgentId(tid) === pane.agentId &&
-        getTerminalSpawnId(tid) && getTerminalStatus(tid).kind === 'running')
-      return target(w, pane).generation
+    if (isRunning(pane)) return target(w, pane).generation
     break
   }
   return undefined
@@ -177,6 +228,27 @@ function liveSubagents({ terminalId: tid, agentId, sessionId }: LeafNode) {
   return runningSubagents(byId[tid], getTerminalGeneration(tid), Date.now()) || undefined
 }
 
+/** An agent without a status for longer than this is not just starting. */
+const START_MS = 15_000
+/** Why there is no status yet, or none any more. */
+function phase(tid: string) {
+  if (status(tid) !== 'unknown') return
+  const { kind } = getTerminalStatus(tid)
+  if (kind === 'exited' || kind === 'error') return 'exited' as const
+  const since = targets.get(tid)?.unknownSince ?? 0
+  return kind !== 'running' || Date.now() - since < START_MS ? 'starting' as const : undefined
+}
+
+// One pane that cannot be read must not hide every other pane. Without a
+// generation the phone can see this row but not act on it.
+function readable(pane: { id: string; agentId?: string }, read: () => Pane): Pane {
+  try {
+    return read()
+  } catch {
+    return { id: pane.id, name: 'Unavailable pane', agent: pane.agentId || 'terminal', status: 'unknown', history: false }
+  }
+}
+
 function inventory(): Workspace[] {
   const open = app().workspaces
   const snapshots = savedInventory(saved().entries.filter((w) => !open.some((o) => o.savedId === w.id)))
@@ -190,9 +262,10 @@ function inventory(): Workspace[] {
         id: w.id,
         name: w.name,
         saved: false,
-        panes: collectLeaves(w.layout).map((p, i) => {
+        panes: collectLeaves(w.layout).map((p, i) => readable(p, () => {
           const number = numbers.get(p.id) ?? null
           const current = target(w, p)
+          const running = isRunning(p)
           return {
             id: p.id,
             number,
@@ -200,14 +273,18 @@ function inventory(): Workspace[] {
             agent: p.agentId || 'terminal',
             status: status(p.terminalId),
             subagents: liveSubagents(p),
-            files: supported(p.agentId) && getTerminalAgentId(p.terminalId) === p.agentId &&
-              !!getTerminalSpawnId(p.terminalId) && getTerminalStatus(p.terminalId).kind === 'running'
-              ? true as const : undefined,
+            files: running ? true as const : undefined,
             history: !!(p.sessionId || p.resumeSessionId) && supported(p.agentId),
             ...current,
+            draft: running ? paneDraft(p.terminalId, current.generation) : undefined,
+            phase: phase(p.terminalId),
+            ...(running && cliState({
+              tid: p.terminalId, generation: current.generation, agent: p.agentId!,
+              sessionId: p.sessionId, accountId: p.accountId,
+            })),
             media: getTerminalStatus(p.terminalId).kind === 'running' ? media.list(current.generation) : undefined,
           }
-        }),
+        })),
       }
     }),
     ...snapshots.map(({ workspace: w, identity, generation }) => ({
@@ -291,14 +368,18 @@ export type Cursor = { version?: string }
 export async function execute(q: Request, active: () => boolean, cursor?: Cursor): Promise<Response> {
   const { id, op, workspaceId, paneId, generation, text } = q
   if (!active() || typeof id !== 'string' || id.length > 80) fail()
-  if (op !== 'slash.send' && (q.slash !== undefined || q.confirmed !== undefined)) fail()
+  const finishing = op === 'draft.send' || op === 'draft.clear'
+  if (op !== 'slash.send' && (q.slash !== undefined || (q.confirmed !== undefined && op !== 'menu.key' && !finishing))) fail()
+  if (!finishing && q.draft !== undefined) fail()
+  if (op !== 'menu.key' && [q.menu, q.view, q.key].some(v => v !== undefined)) fail()
   if (q.lastPane !== undefined && op !== 'pane.close') fail()
   if (q.before !== undefined && (op !== 'thread.get' || cursor || !validCursor(q.before))) fail()
+  if ((q.detail !== undefined) !== (op === 'tool.get') || (op === 'tool.get' && !validCursor(q.detail))) fail()
   if (cursor && op !== 'thread.get' && op !== 'pane.read') fail()
   if (q.attachments !== undefined && op !== 'prompt.send') fail()
   if (op !== 'attachment.upload' && [q.name, q.size, q.data, q.handle].some(v => v !== undefined)) fail()
-  if (op === 'media.read') {
-    return media.read(q, () => {
+  if (op === 'media.read' || op === 'media.thumb') {
+    return media[op === 'media.read' ? 'read' : 'thumb'](q, () => {
       if (!active()) fail()
       const w = app().workspaces.find(row => row.id === workspaceId)
       const pane = w && findLeaf(w.layout, paneId ?? '')
@@ -307,7 +388,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
       return pane.terminalId
     })
   }
-  if (q.mediaId !== undefined || (q.offset !== undefined && op !== 'attachment.upload') || q.version !== undefined) fail()
+  if (q.mediaId !== undefined || (q.offset !== undefined && op !== 'attachment.upload') || q.version !== undefined || q.length !== undefined) fail()
   if (op === 'workspace.create' || op === 'pane.create' || op === 'session.create') {
     return createSession(q, active)
   }
@@ -321,6 +402,11 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   if (q.recentId !== undefined || (op === 'session.list' && workspaceId !== undefined)) {
     if (cursor || !workspaceId || q.paneId !== undefined) fail()
     return q.recentId !== undefined ? executeRecent(q, active) : listRecent(id, workspaceId, active)
+  }
+  // A saved or resumed conversation had messages. Without its file they are
+  // unavailable, not missing.
+  function resumed(result: Response): Response {
+    return result.page?.absent ? { ...result, page: { ...result.page, absent: undefined } } : result
   }
   async function thread(
     agentId: string, sessionId: string, accountId: string | undefined, guard: () => void,
@@ -382,12 +468,12 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     }
     const p = leaves[index]
     if (!p?.sessionId || !supported(p.agentId)) fail()
+    // The desktop may forget, replace or restore the snapshot during IPC.
+    const guard = () => { if (!stillSaved()) fail() }
     if (op === 'thread.get') {
-      return thread(p.agentId, p.sessionId, p.accountId, () => {
-        // The desktop may forget, replace or restore the snapshot during IPC.
-        if (!stillSaved()) fail()
-      })
+      return resumed(await thread(p.agentId, p.sessionId, p.accountId, guard))
     }
+    if (op === 'tool.get') return readToolDetail(q, { ...p, agentId: p.agentId, sessionId: p.sessionId }, guard)
     if (op !== 'session.resume' || !q.action || q.action !== item.panes[index].action ||
         app().workspaces.length >= MAX_WORKSPACES) fail()
     const conflicts = await detachedConflicts()
@@ -447,10 +533,14 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   const stillCurrent = () => currentTarget() !== undefined
   const guard = () => currentTarget() ?? fail()
   const issued = guard()
+  if (op === 'tool.get') {
+    if (!sid || !supported(agent)) fail()
+    return readToolDetail(q, { agentId: agent, sessionId: sid, accountId: leaf.accountId }, guard)
+  }
   if (op === 'thread.get') {
     if (!sid || !supported(agent)) fail()
     const result = await thread(agent, sid, leaf.accountId, guard)
-    return { ...result, generation }
+    return { ...(sid === leaf.resumeSessionId ? resumed(result) : result), generation }
   }
   if (op === 'pane.read') return { id, generation, output: readScreenText(tid, true).slice(-60000) }
   if (!spawn) fail()
@@ -460,24 +550,30 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   }
   if (!supported(agent) || getTerminalAgentId(tid) !== agent) fail()
   const fileTarget = { terminalId: tid, spawnId: spawn, expectedCwd: leaf.cwd ?? w.cwd }
-  // Idle has no ordinary action. Its slash token already rotates on each
-  // idle interval and desktop input. Also pin the revision while working.
-  const scopeFor = (target: typeof issued) => JSON.stringify([
-    w.id, leaf.id, target.generation, target.action, target.slash, typing().inputRev[tid],
-  ])
-  const fileScope = scopeFor(issued)
+  // Files belong to this conversation. An upload takes longer than many
+  // tasks, and the message checks the field itself before it uses them.
+  const fileScope = JSON.stringify([w.id, leaf.id, issued.generation])
   if (op === 'file.search' || op === 'attachment.upload') {
-    if (!item.panes[index]?.files || issued.action !== q.action) fail()
+    if (!item.panes[index]?.files) fail()
     if (op === 'attachment.upload') {
-      if (!['idle', 'working'].includes(status(tid))) fail()
+      if (issued.input && issued.input !== 'message') refuse('uploadChanged')
       return upload(q, fileScope)
     }
     if (typeof text !== 'string' || text.length > 128) fail()
     const matches = await searchProject(fileTarget, text)
-    if (scopeFor(guard()) !== fileScope || getTerminalStatus(tid).kind !== 'running') fail()
+    // Names in a folder do not depend on what the agent is doing meanwhile.
+    guard()
+    if (getTerminalStatus(tid).kind !== 'running') fail()
     return { id, matches }
   }
   if (changing) return switchAccount(q, leaf, leaf.cwd ?? w.cwd, item.panes[index].account ?? fail(), guard, active)
-  if (op === 'slash.send' && q.agent !== agent) fail()
-  return deliverInput(q, { tid, spawn, fileTarget, fileScope, current: guard, consumeAnswer: since => answered.set(tid, since) })
+  if (['slash.send', 'menu.key', 'command.list'].includes(op) && q.agent !== agent) fail()
+  if (op === 'command.list') return { id, generation, ...commandList(agent, fileTarget, issued.generation, leaf.accountId) }
+  if (op === 'menu.key') return pressMenuKey(q, { tid, spawn, generation: issued.generation, guard })
+  if (finishing) return finishDraft(q, { tid, spawn, generation: issued.generation, guard })
+  return deliverInput(q, {
+    tid, spawn, fileTarget, fileScope, current: guard,
+    sawChat: () => q.action === undefined || !!targets.get(tid)?.chat?.includes(q.action),
+    consumeAnswer: since => answered.set(tid, { since, questions: getRemoteQuestions(tid) }),
+  })
 }

@@ -1,14 +1,22 @@
 import type { MediaRef } from '../../src/remote/protocol'
 import type { Client } from './client'
-import { readMedia } from './media-read'
+import { readMedia, readThumbnail } from './media-read'
+
+// An older PC only has originals. Load no more than this without a tap.
+const UNASKED_BYTES = 512 * 1024
+
+/** Videos and large originals of an older PC wait until the user opens them. */
+export function hasThumbnail({ kind, small, bytes = 0 }: MediaRef) {
+  return kind === 'image' && (!!small || bytes <= UNASKED_BYTES)
+}
 
 export function stamp(m: MediaRef) {
   return JSON.stringify([m.id, m.name, m.kind, m.shownAt, m.bytes])
 }
 
-async function thumbnail(blob: Blob, kind: MediaRef['kind'], signal: AbortSignal) {
+async function thumbnail(blob: Blob, signal: AbortSignal) {
   signal.throwIfAborted()
-  const source = document.createElement(kind === 'image' ? 'img' : 'video')
+  const source = document.createElement('img')
   const url = URL.createObjectURL(blob)
   const canvas = document.createElement('canvas')
   let timer: number | undefined
@@ -19,17 +27,11 @@ async function thumbnail(blob: Blob, kind: MediaRef['kind'], signal: AbortSignal
       signal.addEventListener('abort', cancel)
       timer = window.setTimeout(cancel, 12000)
       source.onerror = cancel
-      if (source instanceof HTMLVideoElement) {
-        source.playsInline = true
-        source.muted = true
-        source.preload = 'auto'
-        source.onloadeddata = () => resolve()
-      } else source.onload = () => resolve()
+      source.onload = () => resolve()
       source.src = url
     })
     signal.throwIfAborted()
-    const [w, h] = source instanceof HTMLVideoElement
-      ? [source.videoWidth, source.videoHeight] : [source.naturalWidth, source.naturalHeight]
+    const { naturalWidth: w, naturalHeight: h } = source
     if (!w || !h) throw Error('Empty frame')
     const scale = Math.min(1, 420 / Math.max(w, h))
     canvas.width = Math.max(1, Math.round(w * scale))
@@ -42,7 +44,6 @@ async function thumbnail(blob: Blob, kind: MediaRef['kind'], signal: AbortSignal
     clearTimeout(timer)
     signal.removeEventListener('abort', cancel)
     source.removeAttribute('src')
-    if (source instanceof HTMLVideoElement) source.load()
     URL.revokeObjectURL(url)
     canvas.width = 0
   }
@@ -52,13 +53,13 @@ type Listener = (result: Blob | null) => void
 type Job = { item: MediaRef; listeners: Set<Listener>; controller: AbortController }
 
 // One queue per keyed MediaScope. Only visible tiles subscribe. Removing
-// the last listener (including opening the viewer) releases the full read.
+// the last listener (including opening the viewer) releases the read.
 // Retain at most one compressed frame per current pane entry.
 export function thumbnails(client: Client, workspaceId: string, paneId: string, generation: string) {
   const cache = new Map<string, Blob>()
   const jobs = new Map<string, Job>()
-  // Keep only the most recent verified original, bounded by readMedia's byte
-  // limit, so immediately opening a finished tile needs no second transfer.
+  // Keep only the most recent verified original of an older PC, so
+  // immediately opening a finished tile needs no second transfer.
   let recent: { key: string; data: Blob } | undefined
   let running = false
   async function pump() {
@@ -69,9 +70,13 @@ export function thumbnails(client: Client, workspaceId: string, paneId: string, 
         const { item, controller: { signal } } = job
         let result: Blob | null = null
         try {
-          const data = await readMedia(client, { workspaceId, paneId, generation }, item, signal, () => {})
-          result = await thumbnail(data, item.kind, signal)
-          if (!signal.aborted) recent = { key, data }
+          const target = { workspaceId, paneId, generation }
+          if (item.small) result = await readThumbnail(client, target, item, signal)
+          else {
+            const data = await readMedia(client, target, item, signal, () => {}, UNASKED_BYTES)
+            result = await thumbnail(data, signal)
+            if (!signal.aborted) recent = { key, data }
+          }
         } catch { /* Notify just this tile, then continue. */ }
         if (signal.aborted) continue
         jobs.delete(key)

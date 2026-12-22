@@ -454,23 +454,114 @@ remote thread updates. The Corp edition always applies it. Local processes,
 the main WebView, the gateway web deployment and the paired browser are
 trusted. See the [pilot protocol and review checklist](../remote/README.md).
 
+A browser session on the gateway ends 60 minutes after its last use and at
+most 12 hours after sign-in. A live connection to a PC, registering and
+revoking count as use. A page that only polls the PC list does not.
+Group membership is checked at sign-in only. Someone removed from the group
+can therefore keep access for up to 12 hours. Revoke the PC to end access
+at once. The session cookie lives as long as the cap, but the gateway alone
+decides whether its session is still valid.
+
+One browser holds the PC's connection. The tab that owns a dead connection
+can replace it, identified by a random per-tab value. That value is no
+credential: sign-in, ownership and the pairing key are checked as before.
+Any other tab of the same owner needs an explicit takeover. The gateway
+discards frames the PC sent for an earlier phone.
+
+Both ends log connection events: the gateway as JSON lines in the container
+log, the PC in `diagnostics\remote-connection.log`. They hold reasons,
+operation names, durations, counts, a random connection ID and, on the
+gateway, the first eight characters of the PC's registration ID. Never
+addresses, tokens, titles, paths or content.
+
 The desktop adapter exposes a finite set of operations. It resolves paths and
 agent accounts locally. Remote input bypasses broadcast, checks the active
 agent process and generation, and uses separately checked writes for paste
-and Enter. Steering also checks that the current task is the same at both
-writes. For blocked input the PC checks the live empty field and reads
-back the paste in the same form before Enter. Only a separate confirmed
-action submits a highlighted choice. A waiting reply authorizes no keys.
+and Enter. Before a message the PC must see the agent's own message field on
+the live screen, empty. It reads the pasted text back before Enter and
+checks that Enter emptied the field. A long paste that the CLI collapses is
+recognized by its placeholder. The detected agent state is never enough,
+because an unknown dialog looks idle. For three seconds after an agent
+reports an approval nothing is typed, even if the field is still drawn.
+Text that starts with `!` runs as a shell command, as on the PC. A message
+is bound to the conversation, not to one task: a token issued for a question
+cannot send into the chat.
+Free-text answers stay bound to the exact question. Only a separate
+confirmed action submits a highlighted choice. A waiting reply authorizes
+no keys.
 
-Remote slash commands use a separate operation. The PC validates the
-agent-specific command, the live idle pane and its empty input field,
-then checks the exact redraw before Enter. Sensitive commands require a
-confirmation flag. The paired browser is trusted to obtain that consent.
-The installed CLI determines what an accepted command does.
+Unsent text in the message field can be sent or cleared from the phone
+(`src/remote/leftover.ts`). The phone names the exact text by an opaque
+handle that changes with the text and the session. Text that did not come
+from the phone needs a confirmation flag and is not offered while somebody
+types on the PC. The text itself is not part of the inventory.
+
+Remote slash commands use a separate operation. The paired phone can send
+any single-line command with a valid name to an idle Claude Code or Codex
+pane, including commands the desktop does not know. It can therefore
+change every setting the CLI exposes. The PC checks the grammar, the live
+idle pane and its empty input field, then the exact redraw before Enter.
+Commands are neither queued nor retried. The PC requires a confirmation
+flag for commands known to leave the conversation, exit, sign out or
+loosen permissions (`src/remote/slash.ts`). This list works by name: a
+custom command or a new CLI version can do the same without the prompt.
+An unlisted command is not a safe one. The paired browser is trusted to
+obtain consent.
+
+Menu keys are a finite set of names that the PC maps to bytes, or up to 200
+printable characters. Raw input is never accepted. The PC accepts them
+only while it recognizes a menu that the CLI opened itself:
+
+- The PC saw the pane's empty prompt and no working or unknown state since.
+  A tool approval always follows a turn. The state "idle" alone does not
+  count, because it also covers screens the detector does not recognize.
+- No permission or question hook is open, and the visible menu carries no
+  wording of an approval, question, plan or startup trust request.
+- The phone names the current menu. Local typing or a new session ends it.
+  Every key except Up, Down, Tab and Esc also names the exact screen.
+- A highlighted yes or no decision, or a menu about permissions, needs a
+  confirmation flag for every key that can commit a choice.
+
+These checks read the CLI's screen. They are best effort against a CLI that
+words a request in a new way. Approval requests keep the separately
+confirmed answer above, or have to be answered on the PC.
+
+Anything else that covers the message field accepts one key, Esc: a request,
+a question, a menu older than the phone's connection or an unknown screen.
+It needs the handle of that screen and a confirmation flag, because Esc can
+also decline a request or interrupt a turn. It can never approve anything.
+
+Every refused input leaves one line in `diagnostics\remote-input.log`
+(`src/remote/input-log.ts`, 256 KB, one old file), also one that waited or
+ran too long: operation, reason code,
+first 8 characters of the random pane ID, agent, state and age, screen kind,
+column count, window visibility, other flags and the length and line count
+of the text. It never holds text, paths, titles, tokens or addresses.
+
+To list commands the PC starts the installed CLI in the pane's folder with
+its account, when the phone asks. It sends no prompt. Claude Code runs
+without hooks, MCP servers or session files, Codex as its app server with
+the user's configuration. The PC starts neither before it has seen the
+pane's prompt, so a pending folder trust question is never skipped.
+Pane identifiers are removed from the environment. Only command and skill
+names, descriptions, models and efforts leave the native reader. Account
+data in the same reply is dropped. The model comes from the visible status
+line or the last 512 KiB of the pane's own transcript, as two short labels.
 
 Close and restore require current snapshots. The PC checks task identity
 and last-pane status before closing a pane and repeats relevant checks
 after deferred desktop approval. Refresh older clients after upgrading.
+A pane keeps its generation when the desktop first learns its process or
+session ID. Any change of a known value, including its removal, issues a new
+one, also between two inventory reads. The account, folder and agent have no
+such exception. A pane that Swarmterm started to continue or pick an earlier
+conversation gets a new generation with its first ID. If a resume command is
+typed at the PC or sent from the phone in a pane whose ID was never reported,
+the phone's draft and generation stay valid for the resumed conversation.
+Recent sessions must start in the workspace folder. Later records may name a
+subfolder of it, never a path with parent segments or another folder. The
+phone learns how many sessions of the folder could not be checked, not which.
+Failure reasons sent to the phone are fixed texts without paths or causes.
 A recent preview can continue only with its last issued older cursor.
 Every continuation rechecks the transcript and scope. Reading further
 does not extend resume authority.
@@ -489,6 +580,17 @@ uses the desktop process environment. If the transcript is missing, the
 phone cannot restart the agent on the other account or force a switch.
 Chat renders Markdown without executing embedded HTML or loading remote images.
 
+Tool rows include a short summary, such as a command or file name. Opening
+a row sends the recorded input and result of that one call to the phone.
+This can include file contents, command output and secrets that a tool read
+or printed. There is no redaction. The request carries only an opaque handle
+issued with the row. The native reader binds it to the transcript, session,
+account and exact record, and repeats the checks of a page read. Records
+hidden from the conversation stay hidden. The phone receives plain text of
+limited size. Terminal sequences are removed from printed output and made
+visible and inert in inputs. Images and recognized binary data become
+placeholders.
+
 Project search and attachment storage require a current Claude Code or
 Codex pane. The main WebView supplies a terminal and spawn identity. Rust
 checks the configured directory against that PTY. The search walks below
@@ -501,7 +603,8 @@ The PC binds staged uploads to the peer, pane generation, task or idle
 interval and desktop input revision. It consumes complete handles once
 and discards staged data on disconnect. Delivery rechecks the pane and
 input before writing. A failed operation can leave temporary copies.
-The PC generates paths outside the pane project and excludes these copies
+The PC holds at most 32 copies and replaces the oldest once it is 15 minutes
+old. The PC generates paths outside the pane project and excludes these copies
 from Remote media. Extension and size checks cannot establish file safety.
 Treat attachments and their contents as untrusted input to the agent.
 
@@ -510,8 +613,11 @@ the live terminal, pane generation and access before and after each chunk
 read. The native reader checks the local gallery grant, file signature, size
 and version. Only registered agent detections with a version stamp qualify.
 Ctrl+click alone, clipboard files and private temporary files including
-annotations do not grant remote access. Visible gallery and chat previews
-can trigger the same guarded reads automatically. The viewer
+annotations do not grant remote access. Visible gallery and chat images
+request a small preview automatically. The same guarded reader hands the
+image to the main WebView only, which refuses to decode more than 40 megapixels
+and sends the phone a re-encoded WebP of at most 64 KiB. Images of up to
+512 KiB from an older PC, and every file that is opened, use chunk reads. The viewer
 uses local blob URLs and releases them on dismissal. A paired browser can
 request eligible files without further PC approval. Revocation stops further
 access but cannot recall data already received.

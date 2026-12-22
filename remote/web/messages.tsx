@@ -1,6 +1,6 @@
 import { memo, type ReactNode } from 'react'
 import type { Message } from '../../src/remote/protocol'
-import type { timeline } from './activity'
+import { sameMessage, type timeline } from './activity'
 import { SubagentEvent, ToolGroup, type ToggleTools } from './activity-rows'
 import { AgentIcon, agentName } from './agent'
 import { Answer } from './answer'
@@ -47,4 +47,4 @@ const Row = memo(function Row({ m, agent }: { m: Message; agent: string }) {
       {m.role === 'assistant' ? <Answer text={m.text} /> : <div>{m.text}</div>}
     </div>
   )
-})
+}, (previous, next) => previous.agent === next.agent && sameMessage(previous.m, next.m))

@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { Terminal } from '@xterm/headless'
 import { draftRow } from './prompt-draft'
-import { canReadBack, remoteInput } from './remote-input'
+import { BLOCKED_FIELD_MS } from './agent-state/hook-signal'
+import { beforeDialog, canReadBack, heldScreen, holdsPaste, remoteInput as readInput, remoteMenu, screenModel } from './remote-input'
+
+// The message field has its own tests below.
+function remoteInput(...args: Parameters<typeof readInput>) {
+  return { ...readInput(...args), composer: undefined }
+}
 
 const rule = '────────────────────────────'
 const placeholder = 'Type your answer (optional)'
@@ -122,7 +128,8 @@ describe('remote blocked input', () => {
     expect(remoteInput('claude-code', { ...screen, choice: [{ options: 2, multiSelect: false }] }).input).toBe('wait')
     expect(remoteInput('claude-code', { ...screen, plain: i => rows[i] }).input).toBe('wait')
     expect(check([...rows, 'Enter to select · Esc to cancel']).input).toBe('wait')
-    expect(check(rows.slice(0, -1)).input).toBe('wait')
+    // A narrow or short pane can cut the footer off.
+    expect(check(rows.slice(0, -1)).input).toBe('message')
     expect(check([...rows.slice(0, 3), 'some text', ...rows.slice(3)]).input).toBe('wait')
   })
 
@@ -200,7 +207,7 @@ describe('remote framed prompts', () => {
     expect(check('/goal', '› /clear')).toBe('wait')
   })
 
-  it('allows wrapped and Detailed Claude status rows but refuses embedded menu controls', () => {
+  it('allows any Claude status rows but refuses embedded menu controls', () => {
     const status = ['Opus 5.5 high ███░░░░░ 412k/1.0M', '5h █████░░░ 63% | 7d ███░░░░░ 41%',
       '⎇ dev | cache 91% (warm 4m left) | agents 2 (≈31k, ≈$0.84) | mcp ✓', '\u2800',
       'in ████████ 125k | out ████████ 13k', 'tools ████████ 11k', '■ cached 80% ■ written 20%']
@@ -211,8 +218,10 @@ describe('remote framed prompts', () => {
     for (const text of ['', '/goal clear', 'normal message']) {
       expect(check(status, text).input).toBe('message')
       expect(check(status.slice(0, 2), text).input).toBe('message')
-      for (const extra of [['ent', 'er to confirm'], ['1. Yes', '2. No'], ['❯ Allow'], ['esc to close'], ['unknown']])
+      for (const extra of [['ent', 'er to confirm'], ['1. Yes', '2. No'], ['❯ Allow'], ['esc to close']])
         expect(check([...extra, ...status], text).input).toBe('wait')
+      for (const extra of [['unknown'], ['tests ok · 3 permissions left'], ['✔ write the docs', '◻ run it']])
+        expect(check([...extra, ...status], text).input).toBe('message')
     }
   })
 })
@@ -299,4 +308,306 @@ describe('ConPTY padding', () => {
     expect(codex([...rows, 'tab to queue message']).input).toBe('wait')
     expect(codex([rule, '›', rule, 'GPT-6-Sol default fast · Context 100% left']).input).toBe('message')
   })
+})
+describe('CLI menus', () => {
+  const top = '▔'.repeat(40)
+  const menu = (agent: string, rows: string[]) => remoteMenu(agent, { rows })
+  const codexMenu = (title: string, ...rows: string[]) =>
+    ['• Do you want to continue? Allow command?', '', '  ' + title, '', ...rows, '', '  enter select · esc back']
+
+  it('recognises menus the CLI opens, whatever the transcript above says', () => {
+    for (const footer of [
+      '↑/↓ to navigate · s to use this session only · enter to save · esc to cancel',
+      '←/→ to adjust · s to use this session only · enter to save · esc to cancel',
+      '↓ to navigate · ↑ to switch tabs · esc to go back', '↑/↓ to navigate · space to toggle · / to search · esc to close',
+    ]) expect(menu('claude-code', ['Do you want to proceed?', top, '  Select model', '❯ 1. Opus', '  2. Haiku', footer]))
+      .toMatchObject({ confirm: false })
+    const rows = codexMenu('Select Model and Effort', '› 1. GPT-6.3-Astra (current)', '  2. GPT-6.2-Sol')
+    const first = menu('codex', rows)
+    expect(first).toMatchObject({ confirm: false })
+    const moved = rows.map(row => row.replace('› 1', '  1').replace('  2', '› 2'))
+    expect(menu('codex', moved)!.view).not.toBe(first!.view)
+  })
+
+  it('asks for consent on permission menus and yes or no decisions', () => {
+    expect(menu('codex', codexMenu('Update Model Permissions', '  1. Ask for approval', '› 3. Full Access')))
+      .toMatchObject({ confirm: true })
+    expect(menu('codex', codexMenu('Enable full access?', '› 1. Yes, continue anyway', '  2. Go back')))
+      .toMatchObject({ confirm: true })
+    const config = (row: string) => menu('claude-code', [top, '  Settings  Status   Config', row, '  Dynamic workflows   off', 'space to toggle · esc to close'])
+    expect(config('❯ Default permission mode   Auto mode')).toMatchObject({ confirm: true })
+    expect(config('❯ Theme   Dark')).toMatchObject({ confirm: false })
+    expect(menu('claude-code', [top, 'Switch model?', '❯ 1. Yes, switch', '  2. No, go back', 'Enter to confirm · Esc to cancel']))
+      .toMatchObject({ confirm: true })
+  })
+
+  it('finds the title below a plain rule and above an unnumbered list', () => {
+    expect(menu('claude-code', ['Would you like to proceed?', rule, 'old', rule, '  Permissions', '❯ 1. Add a new rule…', 'esc to cancel']))
+      .toMatchObject({ confirm: true })
+    const theme = menu('claude-code', ['clock 1', rule, '  Theme', '❯ Dark', 'enter to select · esc to cancel'])
+    expect(theme).toMatchObject({ confirm: false })
+    expect(menu('claude-code', ['clock 2', rule, '  Theme', '❯ Dark', 'enter to select · esc to cancel'])).toEqual(theme)
+    expect(menu('claude-code', [rule, 'Do you want to proceed?', rule, '❯ 1. Run', 'esc to cancel'])).toBeUndefined()
+    expect(menu('codex', ['permission is fine', '', '  Sandbox mode', '', '› Read only', '  Other', '', 'enter select · esc back']))
+      .toMatchObject({ confirm: true })
+  })
+
+  it('keeps the Codex title for every highlighted row, apart from lists in the transcript', () => {
+    for (const list of [['› Read only', '  Other'], ['  Read only', '› Other']])
+      for (const above of [[], ['1. Do this', '2. Do that', '']])
+        expect(menu('codex', [...above, '  Sandbox mode', '', ...list, '', 'enter select · esc back'])).toMatchObject({ confirm: true })
+    expect(menu('codex', ['Allow command?', '', 'Select a model', '  1. Astra', '› 2. Sol', 'enter select · esc back']))
+      .toMatchObject({ confirm: false })
+  })
+
+  it('is never an agent request, a question, a startup check or an ordinary prompt', () => {
+    for (const rows of [
+      ['Would you like to run the following command?', '$ rm x', '› 1. Yes, proceed (y)', 'Press enter to confirm or esc to cancel'],
+      ['Reason', ...Array(30).fill('  long command'), '› 1. Yes, proceed (y)', '  2. No', 'Press enter to confirm or esc to cancel'],
+      ['Do you trust the contents of this directory?', '› 1. Yes, continue', 'Press enter to continue · esc to exit'],
+      ['Question 1/1', '› 1. JWT', 'enter to submit answer | esc to interrupt'],
+      ['› Ask Codex', status],
+      ['Allow the files MCP server to run tool "write"?', '', '› 1. Allow', '  2. Always allow', 'enter to submit | esc to cancel'],
+    ]) expect(menu('codex', rows), rows[0]).toBeUndefined()
+    for (const rows of [
+      [rule, 'Bash command', 'Do you want to proceed?', '❯ 1. Yes', '  2. No', 'Esc to cancel · Tab to amend · ctrl+e to explain'],
+      ['Do you want to', ' make this edit?', '❯ 1. Yes', 'Esc to cancel'],
+      ['Ready to code?', 'Would you like to proceed?', '❯ 1. Yes, and use auto mode', 'esc to cancel'],
+      ['New MCP server found in this project: x', '❯ 1. Use this', 'Enter to confirm · Esc to cancel'],
+      [rule, '❯ ', rule, '? for shortcuts'],
+    ]) expect(menu('claude-code', rows), rows[1]).toBeUndefined()
+    const open = [top, '❯ 1. A', 'Enter to select · Esc to cancel']
+    expect(remoteMenu('claude-code', { rows: open, choice: [{ options: 2, multiSelect: false }] })).toBeUndefined()
+    expect(menu('terminal', open)).toBeUndefined()
+  })
+})
+describe('CLI status', () => {
+  it('reads model and effort only from the row below the composer', () => {
+    const model = (agent: string, ...footer: string[]) => screenModel(agent, ['Opus 4.1 low', rule, '❯', rule, ...footer])
+    expect(model('codex', '  GPT-6.3-Astra low · weekly 76% left · 0 in · 0 out')).toEqual({ name: 'GPT-6.3-Astra', effort: 'low' })
+    expect(model('codex', 'gpt-6.1 Terra xhigh fast · dev')).toEqual({ name: 'gpt-6.1 Terra', effort: 'xhigh' })
+    expect(model('codex', 'GPT-6-Sol default · ~\\work')).toEqual({ name: 'GPT-6-Sol', effort: undefined })
+    expect(model('codex', 'dev · 5h 37%')).toBeUndefined()
+    expect(model('claude-code', '  Opus 5.6 medium ░░░░ 0/1.0M')).toEqual({ name: 'Opus 5.6', effort: 'medium' })
+    expect(model('claude-code', '5h █░ 13% | 7d ██ 81% | Fable 5.2 (1M) high ░░')).toEqual({ name: 'Fable 5.2', effort: 'high' })
+    expect(model('claude-code', 'Haiku 5.5 ░░░')).toEqual({ name: 'Haiku 5.5', effort: undefined })
+    expect(model('claude-code', 'ask Opus 5.6 high about it', '? for shortcuts')).toBeUndefined()
+    expect(screenModel('claude-code', ['Opus 5.6 high'])).toBeUndefined()
+    expect(screenModel('claude-code', [rule, 'Select model', rule, 'Opus 5.6 is faster'])).toBeUndefined()
+  })
+
+  it('accepts any coloured argument hint behind a pasted command, but no typed text', async () => {
+    const check = async (row: string, pasted: string) => {
+      const term = new Terminal({ allowProposedApi: true, cols: 80, rows: 5 })
+      try {
+        await new Promise<void>(resolve => term.write(
+          [rule, '❯\u00a0' + row, rule, '⏵⏵ auto mode on (shift+tab to cycle) · ← 5 agents'].join('\r\n'), resolve))
+        const buffer = term.buffer.active
+        const rows = Array.from({ length: 5 }, (_, i) => buffer.getLine(i)!.translateToString(true))
+        const plain = (i: number) => draftRow(buffer.getLine(i)!, buffer.getNullCell()).text
+        const typed = (i: number) => Array.from(plain(i), (ch, x) =>
+          buffer.getLine(i)!.getCell(x)!.isFgDefault() ? ch : ' ').join('')
+        return remoteInput('claude-code', { rows, plain, typed, cursor: 1, cols: 80 }, pasted).input
+      } finally {
+        term.dispose()
+      }
+    }
+    const command = '\x1b[36m/effort\x1b[0m'
+    const hint = '\x1b[38;2;168;168;168m[low|medium|high|xhigh|max|auto]\x1b[0m'
+    expect(await check(command + '  ' + hint, '/effort')).toBe('message')
+    expect(await check(command + '  ' + hint, '/model')).toBe('wait')
+    expect(await check(command + '  high', '/effort')).toBe('wait')
+    expect(await check(command + '  ' + hint + ' x', '/effort')).toBe('wait')
+    expect(await check(command + ' high', '/effort high')).toBe('message')
+  })
+})
+describe('message field', () => {
+  const read = (agent: string, rows: string[], pasted?: string, extra: Partial<Parameters<typeof readInput>[1]> = {}) =>
+    readInput(agent, {
+      rows, cols: 100, cursor: rows.map(row => /^\s*[›»❯]/.test(row)).lastIndexOf(true),
+      plain: i => rows[i].replace(/\s(?:Try "[^"]*"|Press up to edit.*|Explain this codebase)$/, ''), ...extra,
+    }, pasted).composer
+  const claude = (text: string | string[], ...footer: string[]) =>
+    [rule, ...[text].flat().map((row, i) => (i ? '  ' : '❯\u00a0') + row), rule, ...footer]
+
+  it('finds the empty Claude field in every mode, hint and status line, also in a narrow pane', () => {
+    const cycle = '(shift+tab to cycle)'
+    for (const footer of [
+      [], ['? for shortcuts'], ['⏸ manual mode on · ← 5 agents'], ['⏵⏵ accept edits on ' + cycle + ' · ← 5 agents'],
+      ['⏸ plan mode on ' + cycle], ['⏵⏵ bypass permissions on ' + cycle + ' · esc to interrupt'],
+      ['⏵⏵ auto mode on ' + cycle + ' · ← 5 agents · /plan to plan first'],
+      ['⏵⏵ auto mode on ' + cycle + ' · 1 shell · ↓ to manage'], ['⏵⏵ accept edits on (shift+tab', 'to cycle) · esc to', 'interrupt'],
+      ['5h ████░░░░ 54% | Opus 5.6 medium', '\u2800', '⏵⏵ auto mode on ' + cycle], ['my line · permission set A', '⏸ plan mode on'],
+      ['⏵⏵ auto mode on', '● main', '◯ Explore  Find the tests  12s'], ['~/work ─── dev', '────────────', '⏸ manual mode on'],
+    ]) {
+      expect(read('claude-code', claude('', ...footer)), footer.join()).toEqual({ empty: true, text: '' })
+      expect(read('claude-code', claude('mine', ...footer)), footer.join()).toMatchObject({ empty: false })
+    }
+    const labelled = claude('')
+    labelled[0] = '──────── review ──'
+    expect(read('claude-code', labelled)?.empty).toBe(true)
+  })
+
+  it('takes a dim placeholder for empty, also behind a cursor the CLI drew itself', () => {
+    expect(read('claude-code', claude('Try "fix lint errors"'))?.empty).toBe(true)
+    const rows = claude('Press up to edit queued messages', '⏵⏵ auto mode on')
+    const plain = (i: number) => i === 1 ? '❯\u00a0P' : rows[i]
+    expect(read('claude-code', rows, undefined, { plain, drawnCursor: i => i === 1 ? 2 : undefined })?.empty).toBe(true)
+    expect(read('claude-code', rows, undefined, { plain })?.empty).toBe(false)
+    // One typed letter with a dim suggestion behind the drawn cursor.
+    expect(read('claude-code', rows, undefined, { plain: i => i === 1 ? '❯\u00a0Pr' : rows[i], drawnCursor: () => 3 })?.empty)
+      .toBe(false)
+  })
+
+  it('is absent while a dialog, a question, an approval or a viewer is open', () => {
+    const top = '▔'.repeat(40)
+    const setup = [...claude(''), top, '  Teach auto mode about your environment?', '', '  ❯ Also scan shell history     on',
+      '    Continue', '', '  ↑/↓ to navigate · space to toggle · esc to cancel']
+    for (const [rows, kind] of [
+      [setup, 'dialog'], [setup.slice(3), 'dialog'],
+      [[top, '  Rewind', '', '  Nothing to rewind to yet.', '', '  esc to cancel'], 'dialog'],
+      [['Auto mode can learn your environment: set it up?', '❯ 1. Run auto mode setup', '  2. Not now'], 'dialog'],
+      [[rule, 'Bash command', 'Do you want to proceed?', '❯ 1. Yes', '  2. No', 'Esc to cancel · Tab to amend'], 'request'],
+      [[rule, ' ☐ Auth', 'Which one?', '❯ 1. JWT', '  2. Session', rule, '  4. Chat about this',
+        'Enter to select · ↑/↓ to navigate · Esc to cancel'], 'dialog'],
+      [['Some output', 'Save and close editor to continue...'], 'other'],
+      [['Showing detailed transcript · ctrl+o to toggle'], 'other'],
+    ] as const) {
+      expect(read('claude-code', [...rows]), rows[1]).toBeUndefined()
+      expect(heldScreen('claude-code', { rows: [...rows], cols: 80, cursor: 0, plain: i => rows[i] })?.kind, rows[1]).toBe(kind)
+    }
+    const screen = { rows: claude('', '⏵⏵ auto mode on'), cols: 80, cursor: 0, plain: () => '❯' }
+    expect(heldScreen('claude-code', screen)).toBeUndefined()
+    expect(heldScreen('claude-code', { ...screen, rows: ['', ''] })).toBeUndefined()
+    // An agent's own report of an approval wins over an unknown wording.
+    const unknown = { ...screen, rows: ['New wording', '❯ Go'], plain: (i: number) => ['New wording', '❯ Go'][i] }
+    expect(heldScreen('claude-code', unknown)?.kind).toBe('other')
+    expect(heldScreen('claude-code', unknown, true)?.kind).toBe('request')
+    expect(heldScreen('claude-code', { ...unknown, choice: [{ options: 2, multiSelect: true }] }, true)?.kind).toBe('dialog')
+  })
+
+  it('reads Codex with its own or a custom status line, but no list or approval', () => {
+    for (const footer of [['  ? for shortcuts'], ['  my own status · main'], []])
+      expect(read('codex', ['• Working (3s • esc to interrupt)', '', '› Explain this codebase', '', ...footer])?.empty).toBe(true)
+    expect(read('codex', ['› first', '  second', '', '  my status'])).toEqual({ empty: false, text: ' first\n  second' })
+    for (const rows of [
+      ['Allow command?', '› 1. Yes, proceed (y)', '  2. No', 'Press enter to confirm or esc to cancel'],
+      ['Resume a session', '› 2 hours ago  Fix', '', '  enter to resume   esc to start new'],
+    ]) expect(read('codex', rows)).toBeUndefined()
+    const rows = ['Would you like to run the following command?', '› 1. Yes, proceed (y)', '  2. No', '', 'Press enter to confirm or esc to cancel']
+    expect(heldScreen('codex', { rows, cols: 80, cursor: 1, plain: i => rows[i] })?.kind).toBe('request')
+  })
+
+  it('reads back a shell command behind its own marker, and never takes the empty shell field for a prompt', () => {
+    const shell = (text: string) => [rule, '! ' + text, rule, '! for shell mode']
+    expect(read('claude-code', shell('git status'), '!git status')).toEqual({ empty: false, text: '! git status' })
+    expect(read('claude-code', shell('git status'))?.empty).toBe(false)
+    expect(read('claude-code', shell(''))?.empty).toBe(false)
+    expect(readInput('claude-code', { rows: shell(''), cols: 80, cursor: 1, plain: i => shell('')[i] }).input).toBe('wait')
+    const codex = ['› earlier', '', '! ls', '', '  ? for shortcuts']
+    expect(read('codex', codex, '!ls', { cursor: 2 })).toMatchObject({ empty: false, text: '! ls' })
+    expect(read('codex', codex, undefined, { cursor: 2 })).toMatchObject({ empty: false, text: '! ls' })
+    expect(read('codex', ['› earlier', '', '!', '', '  ? for shortcuts'], undefined, { cursor: 2 })).toEqual({ empty: false, text: '!' })
+    // Only the marker counts, not a later line of a message.
+    const lines = ['› Look at this', '  !!!', '', '  my status']
+    for (const body of [undefined, 'Look at this\r!!!'])
+      expect(read('codex', lines, body, { cursor: 1 })?.text).toContain('Look at this')
+    expect(read('codex', ['! output', '', '› ', '', '  ? for shortcuts'], undefined, { cursor: 2 })?.empty).toBe(true)
+  })
+
+  it('keeps every typed character when the marker is dim, which Codex only does for a disabled field', () => {
+    for (const text of ['', 'y', 'yes, go on']) {
+      const rows = claude(text, '⏵⏵ auto mode on')
+      const dim = (i: number) => i === 1 ? '  ' + text : rows[i]
+      expect(read('claude-code', rows, undefined, { plain: dim })).toMatchObject({ empty: !text })
+      if (text) expect(read('claude-code', rows, text, { plain: dim })?.text.trim()).toBe(text)
+      const codex = ['› ' + text, '', '  ? for shortcuts']
+      expect(read('codex', codex, undefined, { plain: i => i ? codex[i] : '  ' + text })).toBeUndefined()
+      expect(read('codex', codex)?.empty).toBe(!text)
+    }
+  })
+
+  it('takes a Codex status line with any path or branch, and a numbered draft above it', () => {
+    for (const status of ['GPT-6-Sol default · ~\\work\\permission-service', 'gpt-6-sol high · fix-permissions · 3 agents']) {
+      expect(read('codex', ['› Explain this codebase', '', '  ' + status])?.empty).toBe(true)
+      expect(readInput('codex', { rows: ['›', '', status], cols: 80, cursor: 0, plain: i => ['›', '', status][i] }).composer?.empty).toBe(true)
+    }
+    const list = ['› 1. Fix a', '  2. Fix b', '']
+    expect(read('codex', [...list, '  GPT-6-Sol default · ~\\work'], undefined, { cursor: 1 })).toMatchObject({ empty: false })
+    expect(read('codex', [...list, '  unknown'], undefined, { cursor: 1 })).toBeUndefined()
+    const maybe = (footer: string, first = list) => readInput('codex',
+      { rows: [...first, footer], cols: 80, cursor: 1, plain: i => [...first, footer][i] }).list
+    expect(maybe('  unknown')).toMatchObject({ empty: false })
+    expect(maybe('  press enter to confirm')).toBeUndefined()
+    expect(maybe('  unknown', ['› 1. Yes, proceed', '  2. No', ''])).toBeUndefined()
+    expect(read('codex', [...list, '  press enter to confirm'], undefined, { cursor: 1 })).toBeUndefined()
+    const approval = ['› 1. Yes, proceed', '  2. No', '', '  GPT-6-Sol default · ~\\work']
+    expect(read('codex', approval, undefined, { cursor: 1 })).toBeUndefined()
+  })
+
+  it('never reads old prompts in the transcript of Codex as the message field', () => {
+    const rows = ['› old prompt', '', '• old answer', '', ' ↑/↓ to scroll   pgup/pgdn to page   home/end to jump',
+      ' q to quit   esc to edit prev']
+    for (const cursor of [0, 2, 5]) {
+      expect(read('codex', rows, undefined, { cursor })).toBeUndefined()
+      expect(heldScreen('codex', { rows, cols: 80, cursor, plain: i => rows[i] })).toMatchObject({ kind: 'other', quit: true })
+    }
+    // Old messages that look like a list or an approval change nothing.
+    const footer = rows.slice(-2)
+    for (const old of [['› 1. Fix a', '  2. Fix b', ''], [rule, 'Do you want to proceed?', rule, '› yes', '']]) {
+      const view = { rows: [...old, ...footer], cols: 80, cursor: 0, plain: (i: number) => [...old, ...footer][i] }
+      expect(heldScreen('codex', view)).toMatchObject({ kind: 'other', quit: true })
+      expect(remoteMenu('codex', view)).toBeUndefined()
+    }
+    // The shortcut help below the prompt is not the view.
+    expect(read('codex', ['› ', '', '  esc esc to edit previous message   ctrl + t to view transcript'], undefined, { cursor: 0 })?.empty).toBe(true)
+    // Some other view without known keys.
+    expect(read('codex', ['› old prompt', '', '• old answer', '', '  footer'], undefined, { cursor: 2 })).toBeUndefined()
+  })
+
+  it('does not take ordinary words in a status line for keys of a form', () => {
+    expect(read('claude-code', claude('', 'desc backend | dev', '⏸ plan mode on'))?.empty).toBe(true)
+    expect(read('claude-code', claude('', 'Enter to select · Esc back'))).toBeUndefined()
+  })
+
+  it('is gone for a moment after an approval was reported, before its dialog is drawn', () => {
+    const live = readInput('claude-code', { rows: claude(''), cols: 80, cursor: 1, plain: i => claude('')[i] })
+    expect(beforeDialog(live, undefined, 9000)).toBe(live)
+    expect(beforeDialog(live, 9000 - BLOCKED_FIELD_MS, 9000)).toBe(live)
+    expect(beforeDialog(live, 8999, 9000)).toMatchObject({ input: 'wait', composer: undefined })
+  })
+
+  it('is absent below a dialog border even without any key hint', () => {
+    expect(read('claude-code', [...claude(''), '▔'.repeat(30), '  Loading…'])).toBeUndefined()
+  })
+
+  it('accepts a field without its frame only while it is empty or shows our paste', () => {
+    expect(read('claude-code', ['Output', '', '❯ ', '', '  some new footer'])?.empty).toBe(true)
+    expect(read('claude-code', ['Output', '', '❯ hello', '', '  footer'])).toBeUndefined()
+    expect(read('claude-code', ['Output', '', '❯ hello', '', '  footer'], 'hello')).toMatchObject({ empty: false })
+    expect(read('claude-code', ['Pick', '❯ 1. Yes', '  2. No'], '1. Yes\r2. No')).toBeUndefined()
+  })
+
+  it('knows its paste when the CLI wraps, collapses, scrolls or repaints it, and nothing else', () => {
+    const holds = (text: string, body: string) => holdsPaste({ empty: !text.trim(), text }, body)
+    const long = Array.from({ length: 40 }, (_, i) => 'line ' + i).join('\r')
+    for (const [text, body] of [
+      [' one\n  two', 'one\r\rtwo'], ['[Pasted text #1 +39 lines]', long], [' [Pasted text #12]', 'x '.repeat(900)],
+      ['[Pasted Content 1800 chars]', long], [' [Pasted te\n  xt #1 +39 lines]', long], ['line 38\n  line 39', long],
+      ['look at [Image #1]', 'look at "C:\\tmp\\a b.png"'], [' 👍', '👍👍'], ['a    b', 'a\tb'], [' ⟨ESC⟩ x', '⟨ESC⟩ x'],
+    ]) expect(holds(text, body), text).toBe(true)
+    for (const [text, body] of [
+      ['', 'one'], ['line 0\n  line 1', long], ['someone else', 'one'], ['on', 'one two'], ['mine [Pasted text #1]', long],
+    ]) expect(holds(text, body), text).toBe(false)
+  })
+})
+
+// terminalDrawn in terminal-registry.ts relies on this order.
+it('an empty write calls back only after all earlier output is parsed', async () => {
+  const term = new Terminal({ cols: 20, rows: 4, allowProposedApi: true })
+  term.write('first ')
+  term.write('second')
+  await new Promise<void>(resolve => { term.write('', resolve) })
+  expect(term.buffer.active.getLine(0)?.translateToString(true)).toBe('first second')
+  term.dispose()
 })

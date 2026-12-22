@@ -2,6 +2,46 @@
 
 ## [Unreleased]
 
+## [1.35.0] - 2026-12-22
+
+### Added
+
+- Remote lists the commands, skills and values that the installed Claude Code
+  reports and accepts any other slash command. It shows the current model and
+  effort, switches them, and operates menus that a command opened.
+- Tap a tool call in a Remote chat to see its input and result.
+- Close a dialog that covers the message field with **Esc** from the phone,
+  and send or clear text left in the field.
+- **Use here** takes over a PC that another tab or phone is connected to.
+- Content-free diagnostics logs for Remote connections and refused input.
+- A procedure and script to upgrade a PC that is only reachable through
+  Remote, with automatic rollback.
+
+### Changed
+
+- Remote sign-in lasts while you are connected and 60 minutes after, for at
+  most 12 hours, instead of 15 minutes. Removed group membership can take as
+  long to apply. Revoke the PC to end access at once.
+- The PC sends small image previews. Originals download on tap.
+
+### Fixed
+
+- Remote no longer reports a message as sent when a dialog swallowed it. It
+  proves the message field before typing and checks the result.
+- One interrupted send no longer locks a pane until someone clears the text
+  on the PC, and prompts that mention permissions no longer count as menus.
+- Dead connections are found within seconds on both sides, no longer block
+  the phone from reconnecting, and recover after sleep or a network change.
+- A slow request no longer ends the connection, and input keeps working while
+  the window is in the tray.
+- Recent sessions, previews and uploads name what is missing or refused. A new
+  session keeps its draft.
+
+### Security
+
+- The Markdown preview uses parse5 8.1.1, which fixes a denial of service
+  (GHSA-wp8c-jm64-5g84).
+
 ## [1.34.1] - 2026-12-20
 
 ### Added

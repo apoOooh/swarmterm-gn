@@ -1,34 +1,88 @@
 import {
   getRemoteInput,
   getTerminalDraftInfo,
+  getTerminalSpawnId,
   getTerminalStatus,
-  paneHasPromptDraft,
   resetTerminalInputSegment,
+  terminalDrawn,
 } from '@/lib/terminal-registry'
-import { canReadBack } from '@/lib/remote-input'
+import { canReadBack, holdsPaste, type Composer, type RemoteInput } from '@/lib/remote-input'
 import { sanitizePromptText } from '@/lib/prompt-sanitize'
 import { SUBMIT_DELAY_MS } from '@/lib/war-room-delivery'
+import { sleep } from './clock'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 import { isTerminalAgentAlive, writeTerminalChecked } from '@/tauri/terminal'
-import { fail, MAX_PROMPT_LENGTH, type Pane, type Request, type Response } from './protocol'
+import { MAX_PROMPT_LENGTH, type Pane, type Request, type Response } from './protocol'
 import type { FileTarget } from '@/tauri/remote-files'
 import { resolveAttachments } from './attachments'
 import { parseSlash } from './slash'
-import { stopDelivery } from './delivery-error'
+import { DeliveryError, stopDelivery, type Reason } from './delivery-error'
+import { reasonCode } from './reason'
 
 const typing = useTerminalTypingStore.getState
-const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+/** Bounds a wait by time. `within(ms)()` is true until it is over. */
+export function within(ms: number) {
+  const end = performance.now() + ms
+  return () => performance.now() < end
+}
+
+/** `lanes.ts` takes the pane away after 30 seconds. Type nothing after the
+ * first limit and press nothing after the second. The difference covers the
+ * waits between them, the rest `accepted`. */
+const TYPE_MS = 12_000
+export const WRITE_MS = 20_000
+const DRAWN_MS = 3000
+
+/** Never judge a screen that still lacks output the PC already has. */
+export async function requireDrawn(tid: string) {
+  const drawn = await Promise.race([
+    terminalDrawn(tid).then(() => true, () => false), sleep(DRAWN_MS).then(() => false),
+  ])
+  if (!drawn) stopDelivery('inactive')
+}
 
 // Navigation does not mark a draft. Reserve the pane across redraws so a
 // concurrent Send or confirmation cannot use an interim selection.
-const sending = new Set<string>()
+export const sending = new Set<string>()
+
+/** Our last paste per pane until its Enter is confirmed. Local only: it lets
+ * the phone finish or remove exactly this text after an interruption. */
+export const unconfirmed = new Map<string, { spawn: string; body: string }>()
+
+/** The message field while it shows the text we left there. */
+export function ownField(tid: string) {
+  const paste = unconfirmed.get(tid)
+  const field = paste?.spawn === getTerminalSpawnId(tid) ? getRemoteInput(tid, paste?.body)?.composer : undefined
+  return field && !field.empty ? field : undefined
+}
+
+/** The message field. Our own text is looked for first: a list of the CLI
+ * and a numbered message look alike. */
+export function liveField(tid: string) {
+  return ownField(tid) ?? getRemoteInput(tid)?.composer
+}
+
+/** A key this fresh may not be drawn yet, so an empty field proves nothing. */
+const TYPING_MS = 1000
+const READ_MS = 80
+/** Long pastes take the CLI a moment. */
+const PASTE_MS = 4000
+/** A hidden window draws output about a second late. */
+const COVERED_MS = 2500
+const REDRAW_MS = 2400
+const SUBMIT_MS = 3000
 type Step = { steps: number; pasted?: string }
+/** One pane as the phone sees it. `guard` re-checks consent and identity. */
+export type PaneTarget = { tid: string; spawn: string; generation: string; guard: () => void }
 interface Destination {
   tid: string
   spawn: string
   fileTarget: FileTarget
   fileScope: string
+  /** Did the phone see the ordinary chat, now or in a recent interval? A
+   * message belongs to the conversation, not to one task of its agent. */
+  sawChat: () => boolean
   /** Re-check consent, workspace, physical pane and conversation. */
   current: () => Pick<Pane, 'action' | 'question' | 'input' | 'slash'>
   consumeAnswer: (sinceMs: number) => void
@@ -43,18 +97,180 @@ function promptBody(text?: string, attached = false) {
 
 function slashBody(q: Request, field: ReturnType<typeof getRemoteInput>) {
   const command = parseSlash(q.agent ?? '', q.text)
-  if (!command || !q.text || q.confirmed !== (command.confirm ? true : undefined) ||
-      field?.input !== 'message' || field.steps || !canReadBack(field, q.text)) stopDelivery('slash')
+  // An older phone can ask for consent where this desktop does not.
+  if (!command || !q.text || (command.confirm && q.confirmed !== true) ||
+      !field || field.steps) stopDelivery('slash')
+  if (!field.composer) stopDelivery('held')
+  if (!field.composer.empty) stopDelivery('draft')
+  if (field.input !== 'message' || !canReadBack(field, q.text)) stopDelivery('slash')
   return q.text
 }
 
-export async function deliverInput(q: Request, { tid, spawn, fileTarget, fileScope, current, consumeAnswer }: Destination): Promise<Response> {
+/** Wait for the CLI to take an Enter. It empties the field, or opens
+ * something else in its place. For a command that is the expected result.
+ * After a message (`strict`) only the field itself can show what happened. */
+export async function accepted(tid: string, holds: (live: RemoteInput) => boolean, strict = false) {
+  let covered = false
+  function taken() {
+    const read = getRemoteInput(tid)
+    if (!read) stopDelivery('submitted')
+    const live = { ...read, composer: read.composer ?? liveField(tid) }
+    // One frame without the field can be a redraw. Two are another screen.
+    if (!holds(live) && (live.composer || (covered && !strict))) return true
+    covered = !live.composer
+    return false
+  }
+  const waiting = within(SUBMIT_MS)
+  do {
+    await sleep(READ_MS)
+    if (taken()) return
+  } while (waiting())
+  // An old screen must not claim that the text is still there: the phone
+  // would offer it again.
+  await requireDrawn(tid).catch(() => stopDelivery('submitted'))
+  if (taken()) return
+  stopDelivery(covered ? 'hidden' : 'unsubmitted')
+}
+
+/** Is the field usable right now? Every write depends on the live screen,
+ * never on the detector: an unknown menu looks idle to it. */
+export function readField(tid: string, pasted?: string, list = false): Composer {
+  const info = getTerminalDraftInfo(tid)
+  const live = getRemoteInput(tid, pasted)
+  if (getTerminalStatus(tid).kind !== 'running' || !info || !live) stopDelivery('inactive')
+  if (info.composing) stopDelivery('composing')
+  return live.composer ?? (pasted === undefined ? liveField(tid) : undefined) ??
+    (list ? live.list : undefined) ?? stopDelivery('held')
+}
+
+/** When we marked our own last paste. It is not somebody typing. */
+const pastedAt = new Map<string, number>()
+
+/** Protect the pasted text before IPC, even if the phone leaves before Enter. */
+function markPaste(tid: string) {
+  resetTerminalInputSegment(tid)
+  const stamp = typing().markDraft(tid, Date.now())
+  pastedAt.set(tid, stamp)
+  return stamp
+}
+
+export function typedJustNow(tid: string) {
+  return !!typing().dirty[tid] && typing().lastKeyAt[tid] !== pastedAt.get(tid) && Date.now() - (typing().lastKeyAt[tid] ?? 0) < TYPING_MS
+}
+
+export async function checkAlive(tid: string) {
+  if (!(await isTerminalAgentAlive(tid).catch(() => false))) stopDelivery('inactive')
+}
+
+const SENT = 'Sent to pane'
+
+/** Put a message into the agent's own field. Positive proof at each step:
+ * the field is there and empty, it shows our text, and Enter emptied it. */
+async function deliverMessage(q: Request, d: Destination): Promise<Response> {
+  const { tid, spawn } = d
+  const canType = within(TYPE_MS)
+  const canSubmit = within(WRITE_MS)
+  const rev = typing().inputRev[tid]
+  let stamp: number | undefined
+  let attempted: Reason | undefined
+  function check(pasted?: string) {
+    try {
+      d.current()
+    } catch {
+      stopDelivery('gone')
+    }
+    if (typing().inputRev[tid] !== rev || (stamp !== undefined && typing().lastKeyAt[tid] !== stamp)) stopDelivery('input')
+    if (!getTerminalDraftInfo(tid)?.bracketed) stopDelivery('pasteMode')
+    return readField(tid, pasted)
+  }
+  function ready() {
+    if (!d.sawChat()) stopDelivery('stale')
+    const field = check()
+    if (!field.empty) stopDelivery('draft')
+    if (typedJustNow(tid)) stopDelivery('input')
+  }
+  const attached = q.attachments !== undefined
+  let body = promptBody(q.text, attached)
+  ready()
+  if (attached) {
+    const paths = await resolveAttachments(q, d.fileTarget, d.fileScope, ready).catch(error => {
+      if (error instanceof DeliveryError || reasonCode(error)) throw error
+      return stopDelivery('files')
+    })
+    body = body.trim() ? body + ' ' + paths : paths
+  }
+  // A reference at the end opens a completion list, which would take Enter.
+  const suffix = /(?:^|\s)[@$](?:"[^"]*"?|\S*)$/.test(body) ? ' ' : ''
+  await checkAlive(tid)
+  await requireDrawn(tid)
+  ready()
+  if (!canType()) stopDelivery('late')
+  try {
+    stamp = markPaste(tid)
+    unconfirmed.set(tid, { spawn, body })
+    attempted = 'pasted'
+    await writeTerminalChecked(tid, spawn, '\x1b[200~' + body + suffix + '\x1b[201~')
+    await sleep(SUBMIT_DELAY_MS)
+    const arriving = within(PASTE_MS)
+    const covering = within(COVERED_MS)
+    for (;;) {
+      try {
+        if (holdsPaste(check(body), body)) break
+      } catch (error) {
+        // The field can be missing for a moment while a long paste arrives.
+        if (!(error instanceof DeliveryError) || error.reason !== 'held' || !covering()) throw error
+      }
+      if (!arriving()) stopDelivery('draft')
+      await sleep(READ_MS)
+    }
+    await checkAlive(tid)
+    await requireDrawn(tid)
+    if (!holdsPaste(check(body), body)) stopDelivery('draft')
+    if (!canSubmit()) stopDelivery('late')
+    attempted = 'submitted'
+    await writeTerminalChecked(tid, spawn, '\r')
+    // Text typed on the PC right after our Enter is not ours.
+    await accepted(tid, ({ composer }) => !!composer && !composer.empty &&
+      (typing().inputRev[tid] === rev || holdsPaste(composer, body)), true)
+    unconfirmed.delete(tid)
+    if (typing().inputRev[tid] === rev && typing().lastKeyAt[tid] === stamp) typing().clearTyping(tid)
+    return { id: q.id, note: SENT }
+  } catch (error) {
+    const reason = error instanceof DeliveryError ? error.reason : 'gone'
+    if (reason === 'unsubmitted' || reason === 'hidden' || !attempted) throw error
+    stopDelivery(attempted === 'pasted' && reason === 'held' ? 'covered' : attempted, reason)
+  }
+}
+
+/** Everything the phone can enter. Refusals always carry a fixed reason. */
+export async function deliverInput(q: Request, destination: Destination): Promise<Response> {
+  const { tid } = destination
+  if (sending.has(tid)) stopDelivery('busy')
+  sending.add(tid)
+  try {
+    const live = q.op === 'prompt.send' ? getRemoteInput(tid) : undefined
+    const blocked = useAgentStateStore.getState().byId[tid]?.state === 'blocked'
+    // Without the field a blocked pane has a question. Answer or wait for it.
+    if (q.op === 'prompt.send' && (live?.composer || !blocked)) return await deliverMessage(q, destination)
+    return await deliverStrict(q, destination)
+  } catch (error) {
+    if (error instanceof DeliveryError || reasonCode(error)) throw error
+    stopDelivery('gone')
+  } finally {
+    sending.delete(tid)
+  }
+}
+
+/** Commands, answers and interrupts: bound to the exact state the phone saw. */
+async function deliverStrict(q: Request, { tid, spawn, current, consumeAnswer }: Destination): Promise<Response> {
   const { id, op, text } = q
   const slash = op === 'slash.send'
   const paste = slash || op === 'prompt.send'
-  const interval = useAgentStateStore.getState().byId[tid] ?? fail()
+  const interval = useAgentStateStore.getState().byId[tid] ?? stopDelivery('stale')
   const state = interval.state
   const rev = typing().inputRev[tid]
+  const canType = within(TYPE_MS)
+  const canSubmit = within(WRITE_MS)
   let action = q.action
   let step: Step | undefined
   let draftStamp: number | undefined
@@ -69,18 +285,17 @@ export async function deliverInput(q: Request, { tid, spawn, fileTarget, fileSco
     if (getTerminalStatus(tid).kind !== 'running' || !info) stopDelivery('inactive')
     if (info.composing) stopDelivery('composing')
     if (typing().inputRev[tid] !== rev) stopDelivery('input')
-    if (draftStamp === undefined) {
-      if (typing().dirty[tid] || (paste && paneHasPromptDraft(tid))) stopDelivery('draft')
-    } else if (typing().lastKeyAt[tid] !== draftStamp) stopDelivery('input')
+    // The field or question was read as empty. A dirty flag can be old: keys
+    // pressed in a menu set it too. Only a key still being drawn counts.
+    if (draftStamp === undefined ? paste && typedJustNow(tid) : typing().lastKeyAt[tid] !== draftStamp) stopDelivery('input')
     return issued
   }
   function checkAction() {
     const issued = checkTarget()
     if (action !== issued.action || (state !== 'idle' && !action)) stopDelivery('stale')
-    if (op === 'agent.answer' && (!text || text !== issued.question)) fail()
+    if (op === 'agent.answer' && (!text || text !== issued.question)) stopDelivery('stale')
     return issued
   }
-  if (sending.has(tid)) stopDelivery('busy')
   const initial = checkAction()
   const field = slash || (initial.input && initial.input !== 'wait') ? getRemoteInput(tid) : undefined
 
@@ -93,64 +308,61 @@ export async function deliverInput(q: Request, { tid, spawn, fileTarget, fileSco
   // on the exact expected redraw. Poll only while the previous frame is
   // still intact, never retry a write or follow an unrelated screen.
   async function redraw(next: Step) {
-    if (!field) return delay(SUBMIT_DELAY_MS)
+    if (!field) return sleep(SUBMIT_DELAY_MS)
     const previous = step ?? { steps: field.steps }
-    for (let attempt = 0; attempt < 6; attempt++) {
-      await delay(!attempt && next.pasted ? SUBMIT_DELAY_MS : 80)
+    const waiting = within(REDRAW_MS)
+    if (next.pasted) await sleep(SUBMIT_DELAY_MS - READ_MS)
+    do {
+      await sleep(READ_MS)
       const issued = checkTarget()
       if (matches(next)) {
-        if (!slash) action = issued.action ?? fail()
+        if (!slash) action = issued.action ?? stopDelivery('stale')
         step = next
         return
       }
-      if (issued.action !== action || !matches(previous)) fail()
-    }
-    fail()
+      if (issued.action !== action || !matches(previous)) stopDelivery('stale')
+    } while (waiting())
+    stopDelivery('stale')
   }
 
   async function send(data?: string, pasted?: string) {
-    if (!(await isTerminalAgentAlive(tid).catch(() => false))) stopDelivery('inactive')
+    await checkAlive(tid)
+    // An interrupt confirms nothing and must not wait.
+    if (op !== 'agent.interrupt') await requireDrawn(tid)
     checkAction()
-    if (!slash && step && !matches(step)) fail()
+    if (!slash && step && !matches(step)) stopDelivery('stale')
     if (data === undefined) return // no key, reset, draft or consumption for a wait
+    if (!(data === '\r' ? canSubmit : canType)()) stopDelivery('late')
     if (paste) {
       if (!getTerminalDraftInfo(tid)?.bracketed) stopDelivery('pasteMode')
       // The detector is timer-driven. A newly drawn menu can still be
-      // labelled idle/working, even between paste and Enter. Re-read the
-      // live buffer after liveness, immediately before *each* ordinary write.
-      if (state !== 'blocked') {
+      // labelled idle, even between paste and Enter. Re-read the live
+      // buffer after liveness, immediately before each write.
+      if (slash) {
         const live = getRemoteInput(tid, pasted)
         if (!live) stopDelivery('inactive')
-        if (slash && (!matches(step ?? { steps: 0 }, live) || live.input !== 'message')) stopDelivery('slash')
-        if (live.menu || live.input === 'answer') stopDelivery('stale')
+        if (!matches(step ?? { steps: 0 }, live) || live.input !== 'message') stopDelivery(live.composer ? 'draft' : 'held')
       }
       if (data.startsWith('\x1b[200~')) {
-        // Protect the pasted text before IPC, even if the phone leaves before Enter.
-        resetTerminalInputSegment(tid)
-        draftStamp = typing().markDraft(tid, Date.now())
-        attempted = 'pasted'
-      } else {
-        attempted = data === '\r' ? 'submitted' : 'moved'
+        draftStamp = markPaste(tid)
       }
     }
+    attempted = data.startsWith('\x1b[200~') ? 'pasted' : paste && data !== '\r' ? 'moved' : 'submitted'
     if (op === 'agent.answer' || (data === '\r' && field?.input === 'answer'))
       consumeAnswer(interval.sinceMs)
     await writeTerminalChecked(tid, spawn, data)
   }
 
-  sending.add(tid)
   try {
-    if (op === 'agent.interrupt' && state === 'working') await send('\x03')
-    else if (op === 'agent.answer' && state === 'blocked') await send('\r')
-    else if (paste && (state === 'idle' || state === 'working' || state === 'blocked')) {
-      const attached = q.attachments !== undefined
-      if (attached && (slash || state === 'blocked')) stopDelivery('stale')
-      let body = slash ? slashBody(q, field) : promptBody(text, attached)
-      if (attached) {
-        const paths = await resolveAttachments(q, fileTarget, fileScope, checkAction)
-        body = body.trim() ? body + ' ' + paths : paths
-      }
-      if (state === 'blocked' && (!field || !canReadBack(field, body))) {
+    if (op === 'agent.interrupt' && state === 'working') {
+      // Ctrl+C clears a draft first and would leave the agent running.
+      const draft = getRemoteInput(tid)?.composer
+      await send(draft && !draft.empty ? '\x1b' : '\x03')
+    } else if (op === 'agent.answer' && state === 'blocked') await send('\r')
+    else if (slash || (op === 'prompt.send' && state === 'blocked')) {
+      if (q.attachments !== undefined) stopDelivery(slash ? 'slash' : 'held')
+      const body = slash ? slashBody(q, field) : promptBody(text)
+      if (!slash && (field?.input !== 'answer' || !canReadBack(field, body))) {
         await send()
         return { id, waitingForInput: true }
       }
@@ -164,19 +376,24 @@ export async function deliverInput(q: Request, { tid, spawn, fileTarget, fileSco
       // Screen rows trim trailing spaces, so read back the canonical command.
       const bareGoal = q.agent === 'codex' && body === '/goal'
       const suffix = slash && !bareGoal && !body.includes(' ') ? ' ' : ''
+      if (slash) unconfirmed.set(tid, { spawn, body })
       await send('\x1b[200~' + body + suffix + '\x1b[201~')
       await redraw({ steps: 0, pasted: body })
       await send('\r', body)
+      const own = typing().inputRev[tid] === rev
+      await accepted(tid, live => slash
+        ? !!live.composer && !live.composer.empty && (own || holdsPaste(live.composer, body))
+        : !!matches({ steps: 0, pasted: body }))
+      unconfirmed.delete(tid)
       if (typing().inputRev[tid] === rev && typing().lastKeyAt[tid] === draftStamp)
         typing().clearTyping(tid)
-    } else fail()
-    return { id, note: slash ? 'Sent to CLI. Check Live output. You may need to finish on your PC.' : 'Sent to pane' }
+    } else stopDelivery('stale')
+    return { id, note: slash ? 'Sent to CLI. Check Live output for the result.' : SENT }
   } catch (error) {
     // A checked write can have reached its target even if IPC failed.
     // Never suggest a blind retry or let this become a phone-side wait.
-    if (attempted) stopDelivery(attempted)
+    const reason = error instanceof DeliveryError ? error.reason : 'gone'
+    if (attempted && reason !== 'unsubmitted' && reason !== 'hidden') stopDelivery(attempted, reason)
     throw error
-  } finally {
-    sending.delete(tid)
   }
 }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import test from 'node:test'
 import * as oidc from 'openid-client'
-import { createAuth } from './auth.mjs'
+import { CAP_MS, createAuth, IDLE_MS } from './auth.mjs'
 
 const origin = 'https://remote.invalid'
 const issuer = 'https://issuer.invalid/'
@@ -50,7 +50,8 @@ async function start({
       id_token: input + '.' + signature.toString('base64url'),
     })
   }
-  const { authenticate, oidc: login, close } = createAuth(origin, config)
+  const events = []
+  const { authenticate, renew, oidc: login, close } = createAuth(origin, config, (event) => events.push(event))
   const response = {
     writeHead(status, headers) {
       this.status = status
@@ -71,7 +72,7 @@ async function start({
   const callback = (state = params.get('state'), result = 'code=fixture-code', headers = { cookie }) =>
     login({ method: 'GET', url: '/auth/callback?' + result + '&state=' + state, headers }, response)
   const begin = () => login({ method: 'GET', url: '/auth/login', headers: {} }, response)
-  return { begin, callback, authenticate, requests, response, close }
+  return { begin, callback, authenticate, renew, events, requests, response, close }
 }
 
 async function expectFailure(result, response) {
@@ -96,25 +97,60 @@ test('expired sign-in flows redirect without exchanging the code', async (t) => 
   assert.deepEqual(requests, [])
 })
 
-for (const lifetime of [60, 1800]) {
-  test(`signed PKCE login expires at the earlier of token expiry and 15 minutes (token ${lifetime}s)`, async (t) => {
-    t.mock.timers.enable({ apis: ['Date'], now: 1800000000000 })
-    const { callback, authenticate, response, close } = await start({ lifetime })
-    t.after(close)
-    await callback()
-    assert.equal(response.status, 303)
-    assert.equal(response.headers.Location, '/')
-    const [flow, session] = response.headers['Set-Cookie']
-    assert.match(flow, /^__Host-flow=; .*Max-Age=0$/)
-    assert.match(session, /^__Host-remote=\w+; Secure; HttpOnly; Path=\/; SameSite=Lax; Max-Age=900$/)
-    const req = { headers: { cookie: session.split(';')[0] } }
+async function signedIn(t, lifetime) {
+  t.mock.timers.enable({ apis: ['Date'], now: 1800000000000 })
+  const f = await start({ lifetime })
+  t.after(f.close)
+  await f.callback()
+  assert.equal(f.response.status, 303)
+  assert.equal(f.response.headers.Location, '/')
+  const [flow, session] = f.response.headers['Set-Cookie']
+  assert.match(flow, /^__Host-flow=; .*Max-Age=0$/)
+  assert.match(session, /^__Host-remote=\w+; Secure; HttpOnly; Path=\/; SameSite=Lax; Max-Age=43200$/)
+  return { ...f, req: { headers: { cookie: session.split(';')[0] } } }
+}
+
+for (const lifetime of [60, 86400]) {
+  test(`signed PKCE login ends an hour after its last use, whatever the token lifetime (${lifetime}s)`, async (t) => {
+    const { authenticate, renew, callback, events, response, req } = await signedIn(t, lifetime)
+    assert.deepEqual(events, [{ event: 'session_created', idle_s: 3600, cap_s: 43200, id_token_ttl_s: lifetime }])
     await expectFailure(callback(), response)
-    t.mock.timers.tick(Math.min(lifetime, 900) * 1000 - 1)
-    assert.equal(authenticate(req).owner, JSON.stringify([issuer, 'alice']))
+    t.mock.timers.tick(IDLE_MS - 1)
+    const user = authenticate(req)
+    assert.equal(user.owner, JSON.stringify([issuer, 'alice']))
+    renew(user)
+    t.mock.timers.tick(IDLE_MS - 1)
+    // Checking the cookie, as an open page does by itself, is not a use.
+    assert.ok(authenticate(req))
     t.mock.timers.tick(1)
     assert.equal(authenticate(req), undefined)
   })
 }
+
+test('a live socket keeps its session for at most twelve hours after sign-in', async (t) => {
+  const { authenticate, renew, req } = await signedIn(t)
+  const user = authenticate(req)
+  const end = Date.now() + CAP_MS
+  while (Date.now() < end - 1800000) {
+    t.mock.timers.tick(1800000)
+    renew(user)
+    assert.ok(user.expires > Date.now())
+  }
+  assert.equal(user.expires, end)
+  t.mock.timers.tick(1799999)
+  assert.ok(authenticate(req))
+  t.mock.timers.tick(1)
+  renew(user)
+  assert.equal(authenticate(req), undefined)
+})
+
+test('a signed-out session cannot be renewed', async (t) => {
+  const { authenticate, renew, req } = await signedIn(t)
+  const user = authenticate(req)
+  user.expires = 0
+  renew(user)
+  assert.equal(authenticate(req), undefined)
+})
 
 test('a callback in another browser leaves the original sign-in flow intact', async (t) => {
   const { callback, authenticate, requests, response, close } = await start()
