@@ -1,3 +1,4 @@
+import { listen } from '@tauri-apps/api/event'
 import { invoke } from '@tauri-apps/api/core'
 import type { TaskSnapshot } from '@/lib/tasks'
 
@@ -25,4 +26,8 @@ export function taskRequests(): Promise<import('@/lib/task-requests').TaskReques
 
 export function decideTask(taskId: string, approve: boolean, leadConfirmed: boolean): Promise<void> {
   return invoke('task_decide', { taskId, approve, leadConfirmed })
+}
+
+export function onTaskInbox(refresh: () => void): Promise<() => void> {
+  return listen('task-inbox-changed', refresh)
 }

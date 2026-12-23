@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ReactElement } 
 import { createPortal } from 'react-dom'
 import { useModalFocus } from '@/components/ui/use-modal-focus'
 import { reconcileRequests, type Offer } from '@/lib/task-requests'
-import { decideTask, taskRequests } from '@/tauri/tasks'
+import { decideTask, taskRequests, onTaskInbox } from '@/tauri/tasks'
 import { actionStyle } from './TaskOptions'
 
 // Settings and the title bar share one poll. Never put request data in
@@ -14,6 +14,8 @@ const submitted = new Set<string>()
 let timer: ReturnType<typeof setTimeout> | undefined
 let expiry: ReturnType<typeof setTimeout> | undefined
 let pending = false
+let dirty = false
+let stop: Promise<() => void> | undefined
 
 function publish(inbox: Inbox): void {
   if (!inbox.unavailable && !current.unavailable && !inbox.offers.length && !current.offers.length) return
@@ -32,7 +34,8 @@ function publish(inbox: Inbox): void {
 
 async function refresh(): Promise<void> {
   clearTimeout(timer)
-  if (pending || document.hidden || !listeners.size) return
+  if (pending) { dirty = true; return }
+  if (document.hidden || !listeners.size) return
   pending = true
   const started = Date.now()
   try {
@@ -45,7 +48,8 @@ async function refresh(): Promise<void> {
     publish({ offers: [], unavailable: true })
   } finally {
     pending = false
-    if (!document.hidden && listeners.size) timer = setTimeout(refresh, 2000)
+    if (dirty) { dirty = false; void refresh() }
+    else if (!document.hidden && listeners.size && (current.offers.length || current.unavailable)) timer = setTimeout(refresh, 2000)
   }
 }
 
@@ -59,12 +63,18 @@ function visibility(): void {
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
   if (listeners.size === 1) {
+    stop = onTaskInbox(() => void refresh()).then(unlisten => {
+      void refresh()
+      return unlisten
+    }).catch(() => () => {})
     document.addEventListener('visibilitychange', visibility)
     visibility()
   }
   return () => {
     listeners.delete(listener)
     if (!listeners.size) {
+      void stop?.then(unlisten => unlisten())
+      stop = undefined
       document.removeEventListener('visibilitychange', visibility)
       visibility()
     }

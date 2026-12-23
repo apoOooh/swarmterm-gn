@@ -40,6 +40,16 @@ export function TaskOptions({ history }: { history: boolean }): ReactElement {
     {pending && <span role="status"> Working…</span>}
     {error && <p role="alert" className="break-all text-destructive">{error}</p>}
     {history && lines && <pre className="select-text whitespace-pre-wrap break-all">{lines.join('\n') || 'No recent task events'}</pre>}
+    {!history && error && !config && <div className="space-y-2">
+      <p>Once all tasks are stopped, reset invalid CPU settings. Disable legacy sharing first if enabled.</p>
+      <button disabled={pending} className={actionStyle} onClick={() => void save({ op: 'configure', policy: {
+        version: 1, fingerprint: '', reservedCpus: null, maxShare: null, loneShare: null, previewCommands: false,
+      } })}>Reset to automatic</button>
+      <form onSubmit={e => { e.preventDefault(); void save({ op: 'disable' }) }}>
+        <label><input type="checkbox" required /> All legacy writers are paused and both queues drained.</label>
+        <button disabled={pending} className={actionStyle}>Disable legacy sharing</button>
+      </form>
+    </div>}
     {!history && config && <PoolForm key={revision} config={config} busy={pending} save={save} />}
   </div>
 }
@@ -73,7 +83,7 @@ function PoolForm({ config, busy, save }: {
         <label>Shared cap in cores<input className={field} name="max" type="number" min="1" defaultValue={policy.maxShare ?? ''} placeholder={String(pool.maxShare)} /></label>
         <label>Solo cap in cores<input className={field} name="lone" type="number" min="1" defaultValue={policy.loneShare ?? ''} placeholder={String(pool.loneShare)} /></label>
       </div>
-      <label className="block"><input type="checkbox" name="preview" defaultChecked={policy.previewCommands} /> Store command previews locally. Arguments can contain secrets.</label>
+      <label className="block"><input type="checkbox" name="preview" defaultChecked={policy.previewCommands} /> Store command previews locally. Arguments may expose secrets in terminal replay, peer sessions and on paired phones.</label>
       <button className={actionStyle}>Save settings</button>{' '}
       <button type="button" className={actionStyle} onClick={() => void save({ op: 'configure', policy: {
         version: 1, fingerprint: '', reservedCpus: null, maxShare: null, loneShare: null, previewCommands: false,
@@ -81,7 +91,7 @@ function PoolForm({ config, busy, save }: {
     </form>
     <h3 className="border-t border-border pt-3 font-semibold">Legacy heavy.ps1 compatibility</h3>
     <p>Pause all writers before changing compatibility. Legacy scripts may record complete commands.
-      Only approved writers may use this directory. There is no automatic fallback.
+      Every writer must use the exact approved workspace v1 CPU mapping, including writers with a lock directory override. There is no automatic fallback.
       An external queue reset can cause old writers to lose claims.</p>
     <form className="space-y-2" onSubmit={event => {
       event.preventDefault()
@@ -92,7 +102,7 @@ function PoolForm({ config, busy, save }: {
         <label className="block">Queue directory<input className={field} name="directory" required /></label>
         <label className="block">Full heavy.ps1 path<input className={field} name="script" required /></label>
       </>}
-      <label className="block"><input type="checkbox" required /> I have paused all writers and verified the paths.</label>
+      <label className="block"><input type="checkbox" required /> I have paused all writers and verified the paths and the mapping of all writers, including overrides.</label>
       <button className={actionStyle}>{binding ? 'Disable compatibility' : 'Enable compatibility'}</button>
     </form>
   </fieldset>

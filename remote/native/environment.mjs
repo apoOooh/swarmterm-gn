@@ -163,7 +163,7 @@ async function attach(child, debugPort, step, diagnostics) {
   }
 }
 
-export async function run(exe, hosted, step, exercise, { tasks = false, phone: withPhone = !tasks } = {}) {
+export async function run(exe, hosted, step, exercise, { tasks = false, interactive = false, phone: withPhone = !tasks } = {}) {
   assert.equal(process.platform, 'win32')
   assert.match(exe, /[\\/]debug[\\/]swarmterm\.exe$/i)
   // Resolve junctions before seeding transcripts or creating the isolated queue.
@@ -181,6 +181,7 @@ export async function run(exe, hosted, step, exercise, { tasks = false, phone: w
     const debugPort = probe.address().port
     probe.close()
     const env = await environment(home, debugPort)
+    if (tasks && interactive) delete env.SWARMTERM_DEV_HIDDEN
     const cwd = join(home, 'workspace')
     const id = randomUUID()
     const catalog = await seedCatalog(home, cwd, id)
@@ -227,7 +228,7 @@ export async function run(exe, hosted, step, exercise, { tasks = false, phone: w
     env.WEBVIEW2_USER_DATA_FOLDER = join(folders[1], identifier, 'webview')
     await mkdir(env.WEBVIEW2_USER_DATA_FOLDER)
 
-    step('hidden WebView2 launch and private CDP')
+    step('isolated WebView2 launch and private CDP')
     let requested = false
     vite.httpServer.on('request', () => { requested = true })
     child = spawn(join(home, 'target/debug/supervisor.exe'), [String(debugPort)], {

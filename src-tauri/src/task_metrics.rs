@@ -15,7 +15,7 @@ pub async fn remote_task_sample(window: tauri::WebviewWindow) -> Result<serde_js
 }
 
 #[cfg(windows)]
-mod windows {
+pub(crate) mod windows {
     use serde_json::{json, Value};
     use std::sync::Mutex;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -88,6 +88,18 @@ mod windows {
     }
 
     fn cpu() -> Option<u64> {
+        static CACHE: Mutex<Option<(Instant, Option<u64>)>> = Mutex::new(None);
+        let mut cache = CACHE.lock().ok()?;
+        if let Some((at, value)) = *cache {
+            if at.elapsed() < Duration::from_secs(1) {
+                return value;
+            }
+        }
+        let value = read_cpu();
+        *cache = Some((Instant::now(), value));
+        value
+    }
+    fn read_cpu() -> Option<u64> {
         let mut prior = PREVIOUS.lock().ok()?;
         let old = prior.take();
         // SAFETY: system query with no arguments.

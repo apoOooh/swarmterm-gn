@@ -96,6 +96,10 @@ function TaskDialog({ close }: { close: () => void }): ReactElement {
               onClick={() => { select(name); ask(''); notify('') }}>{name}{name === 'Approvals' && count > 0 && ' (' + count + ')'}</button>)}
         </nav>
         {tab === 'Approvals' ? <TaskApprovals /> : tab !== 'Queue' ? <TaskOptions key={tab} history={tab === 'History'} /> : <>
+        {snapshot?.pool && <p className="px-4 pt-2 text-xs text-muted-foreground">
+          {snapshot.pool.free}/{snapshot.pool.total} cores free · shared cap {snapshot.pool.maxShare} · solo cap {snapshot.pool.loneShare}
+          {snapshot.pool.availableBytes != null && ' · ' + (snapshot.pool.availableBytes / 2 ** 30).toFixed(1) + ' GiB available'}
+        </p>}
         {notice && <p role="status" className="break-all px-4 py-2 text-xs">{notice}</p>}
         {error && (
           <p role="alert" className="break-words px-4 py-3 text-xs text-destructive">
@@ -121,6 +125,11 @@ function TaskDialog({ close }: { close: () => void }): ReactElement {
               </div>
               <p className="truncate text-sm" title={entry.cwd}>{entry.cwd}</p>
               <p className="text-xs tabular-nums text-muted-foreground">{taskDetail(entry, now)}</p>
+              <p className="text-xs text-muted-foreground">
+                {entry.physicalCores ?? 0} physical cores{entry.noRebalance && ' · fixed P cores'}
+                {entry.estimateGb != null && ' · estimate ' + entry.estimateGb.toFixed(1) + ' GiB'}
+                {entry.peakBytes != null && ' · peak ' + Math.round(entry.peakBytes / 1048576) + ' MiB'}
+              </p>
               {entry.label && <p className="break-all text-xs">{entry.label}</p>}
               {entry.waitReason && <p>Waiting · {entry.waitReason}</p>}
               {!!entry.tuningFailures && <p role="alert">Resource adjustment failed {entry.tuningFailures} times.</p>}

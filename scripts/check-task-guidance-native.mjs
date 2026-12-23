@@ -33,9 +33,10 @@ async function exercise({ page, cwd }) {
       return createTerminal(id, { agentId, accountId, cwd, cols: 120, rows: 24, shellId: 'cmd' }, () => {})
     }, { id, agentId, accountId, cwd })
     assert(result.ok && result.spawnId)
-    return async (expected, launch = expected, captureOnly = false) => {
+    return async (expected, launch = expected, captureOnly = false, jobs = false) => {
       const tag = randomUUID()
       const args = [tag, agentId ?? 'shell', expected ? 'yes' : 'no', launch ? 'yes' : 'no']
+      if (jobs) args.push('jobs')
       const line = captureOnly
         ? 'if defined SWARMTERM_TASK_RUNNER if defined SWARMTERM_TASK_QUEUE_ID if defined SWARMTERM_TASK_HELP echo passed>' + tag + '.txt'
         : '"' + process.execPath + '" capture.mjs ' + args.join(' ')
@@ -44,7 +45,7 @@ async function exercise({ page, cwd }) {
         await writeTerminalChecked(id, generation, line + '\r')
       }, { id, generation: result.spawnId, line })
       const marker = join(cwd, tag + '.txt')
-      await until(() => existsSync(marker), 30000)
+      await until(() => existsSync(marker), 60000)
       assert.equal((await readFile(marker, 'utf8')).trim(), 'passed')
       step(args.slice(1).join(' ') + ' passed')
     }
@@ -55,6 +56,25 @@ async function exercise({ page, cwd }) {
     const codex = await pane('codex')
     const disabled = await pane('codex', named)
     await codex(true)
+    step('exercise execution through real MCP and desktop approval')
+    const decisions = async () => {
+      await page.bringToFront()
+      await page.evaluate(async () => window.__TAURI_INTERNALS__.invoke('plugin:window|set_focus', { label: 'main' }))
+      step('foreground desktop tasks')
+
+      await page.getByRole('button', { name: 'Tasks', exact: true }).click()
+      await page.getByRole('button', { name: /^Approvals/ }).click()
+      for (const [command, action] of [['exit /b 9', 'Deny'], ['exit /b 7', 'Approve once']]) {
+        step('waiting for review ' + action)
+        await page.getByRole('button', { name: 'Review', exact: true }).click()
+        const modal = page.getByRole('dialog', { name: 'Review task request' })
+        await modal.getByText(command, { exact: true }).waitFor()
+        await modal.getByRole('button', { name: action }).click()
+        await modal.waitFor({ state: 'hidden' })
+      }
+      await page.getByRole('button', { name: 'Close Tasks' }).click()
+    }
+    await Promise.all([codex(true, true, false, true), decisions()])
     await disabled(false)
     await toggle(null, false)
     await codex(false, true)
@@ -71,4 +91,4 @@ async function exercise({ page, cwd }) {
   }
 }
 
-await run(resolve(process.argv[2]), hosted, step, exercise, { tasks: true })
+await run(resolve(process.argv[2]), hosted, step, exercise, { tasks: true, interactive: true })

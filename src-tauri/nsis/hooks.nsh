@@ -1,6 +1,6 @@
 ; Installer hooks (Tauri `bundle.windows.nsis.installerHooks`).
 ;
-; Ships the terminal host (ADR 0001, SWA-82) next to the app. The app never
+; Ships the terminal host (ADR 0001, SWA-82) and runner beside the app. The app never
 ; runs it from here: it copies it to a version directory under the local
 ; app data dir first, so a running host never locks this file and an
 ; update can always replace it. `tauri build` builds all workspace

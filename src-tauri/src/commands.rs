@@ -15,11 +15,20 @@ fn files_main_only(window: &tauri::WebviewWindow) -> Result<(), String> {
 #[derive(serde::Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 enum TaskAction {
-    Control { id: String, action: swarmterm_task::Control },
+    Control {
+        id: String,
+        action: swarmterm_task::Control,
+    },
     History,
     Settings,
-    Configure { policy: swarmterm_task::Policy },
-    Enroll { directory: String, script: String, confirmed: bool },
+    Configure {
+        policy: swarmterm_task::Policy,
+    },
+    Enroll {
+        directory: String,
+        script: String,
+        confirmed: bool,
+    },
     Disable,
 }
 
@@ -34,28 +43,38 @@ pub async fn tasks_manage(
     #[cfg(windows)]
     {
         tauri::async_runtime::spawn_blocking(move || {
+            use serde_json::json;
             use swarmterm_task as tasks;
             use tasks::legacy;
-            use serde_json::json;
             match serde_json::from_value(request).map_err(|e| e.to_string())? {
                 TaskAction::Control { id, action } => {
                     tasks::control(&id, action).map_err(|e| e.to_string())?;
                 }
                 TaskAction::History => return Ok(json!(tasks::history(100)?)),
-                TaskAction::Settings => return Ok(json!({
-                    "location": tasks::location()?,
-                    "policy": tasks::policy()?,
-                    "binding": legacy::status()?,
-                    "pool": tasks::pool_report()?,
-                })),
-                TaskAction::Configure { policy } => { tasks::configure(policy)?; }
-                TaskAction::Enroll { directory, script, confirmed } => {
+                TaskAction::Settings => {
+                    return Ok(json!({
+                        "location": tasks::location()?,
+                        "policy": tasks::policy()?,
+                        "binding": legacy::status()?,
+                        "pool": tasks::pool_report()?,
+                    }))
+                }
+                TaskAction::Configure { policy } => {
+                    tasks::configure(policy)?;
+                }
+                TaskAction::Enroll {
+                    directory,
+                    script,
+                    confirmed,
+                } => {
                     legacy::enroll(directory.as_ref(), script.as_ref(), confirmed)?;
                 }
                 TaskAction::Disable => legacy::disable()?,
             }
             Ok(serde_json::Value::Null)
-        }).await.map_err(|e| e.to_string())?
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
     #[cfg(not(windows))]
     {
@@ -74,7 +93,8 @@ pub async fn tasks_snapshot(window: tauri::WebviewWindow) -> Result<serde_json::
     #[cfg(windows)]
     {
         tauri::async_runtime::spawn_blocking(|| {
-            let mut view = serde_json::to_value(swarmterm_task::snapshot()?).map_err(|e| e.to_string())?;
+            let mut view =
+                serde_json::to_value(swarmterm_task::snapshot()?).map_err(|e| e.to_string())?;
             view["stagingFailed"] = crate::task_install::staging_failed().into();
             Ok(view)
         })

@@ -127,6 +127,43 @@ try {
   const call = await http(rpc(3, 'tools/call', help), headers)
   stage = 'call-' + call.status
   verify(JSON.parse(call.body).result)
+  if (process.argv[6] === 'jobs') {
+    let seq = 20
+    const tool = async (op, args = {}, fail = false) => {
+      stage = 'task-' + op
+      const response = await http(rpc(++seq, 'tools/call', { name: 'tasks.' + op, arguments: args }), headers)
+      const msg = JSON.parse(response.body)
+      if (fail) return assert(msg.error || msg.result?.isError)
+      const text = msg.result.content[0].text
+      assert(!text.includes(token) && !text.includes('exit /b'))
+      return JSON.parse(text)
+    }
+    const job = { requestId: randomUUID(), kind: 'test', command: 'exit /b 7', maxRunMinutes: 1 }
+    await tool('execute', { ...job, cwd: '..' }, true)
+    const a = await tool('execute', job)
+    assert.equal(a.status, 'awaitingApproval')
+    assert.deepEqual(await tool('execute', job), a)
+    await tool('execute', { ...job, command: 'exit /b 8' }, true)
+    assert.equal((await tool('list')).length, 1)
+    assert.equal((await tool('cancel', { taskId: a.taskId })).status, 'cancelled')
+    const wait = async (taskId, status) => {
+      for (let i = 0; i < 100; i++) {
+        const row = await tool('status', { taskId })
+        if (row.status === status) return row
+        stage = 'poll-' + row.status
+        if (!['starting','registered','awaitingApproval','waiting','running'].includes(row.status)) break
+        await new Promise(resolve => setTimeout(resolve, 200))
+      }
+      throw Error('job deadline')
+    }
+    const denied = await tool('execute', { ...job, requestId: randomUUID(), command: 'exit /b 9' })
+    await wait(denied.taskId, 'denied')
+    const run = await tool('execute', { ...job, requestId: randomUUID() })
+    assert.equal((await wait(run.taskId, 'finished')).exitCode, 7)
+    assert.equal((await tool('history')).length, 3)
+    const stats = await tool('resources')
+    assert(!stats.rows && !stats.liveKeys && stats.physicalTotalBytes > 0)
+  }
   stage = 'stdio'
   await relay(false)
   stage = 'outside'

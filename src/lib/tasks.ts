@@ -17,11 +17,15 @@ export interface TaskEntry {
   pending?: 'abort' | 'cancel' | null
   waitReason?: string | null
   label?: string
+  estimateGb?: number
+  peakBytes?: number | null
+  physicalCores?: number
   tuningFailures?: number
   noRebalance: boolean
 }
 
 export interface TaskSnapshot {
+  pool?: TaskSettings['pool'] | null
   stagingFailed?: boolean
   version: 1
   queueId: string
@@ -57,6 +61,7 @@ export interface TaskSettings {
   pool: {
     total: number; free: number; share: number; maxShare: number; loneShare: number
     reservedCpus: number[]; excludedCpus: number[]; excludedGroups: number[]
+    availableBytes?: number | null; totalBytes?: number | null
     units: number[][]; pCores: number; fingerprint: string; recovering: boolean
   }
 }

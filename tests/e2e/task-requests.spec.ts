@@ -8,7 +8,7 @@ const request = {
 }
 
 async function offer(page: Page, ...requests: typeof request[]): Promise<void> {
-  await page.evaluate(rows => { (window as any).fixture.tasks.requests = rows }, requests)
+  await page.evaluate(rows => { (window as any).fixture.tasks.requests = rows; document.dispatchEvent(new Event('visibilitychange')) }, requests)
 }
 
 async function decisions(page: Page): Promise<object[]> {
