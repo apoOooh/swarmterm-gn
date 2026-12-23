@@ -25,7 +25,7 @@ const extraRuns = setting('FUZZ_RUNS', 1)
 const seed = setting('FUZZ_SEED', -0x80000000) ?? (extraRuns === undefined ? DEFAULT_SEED : Date.now() | 0)
 
 /** One property as one test. `cost` divides the run count of slow properties. */
-export function fuzz<T>(name: string, property: fc.IProperty<T> | fc.IAsyncProperty<T>, cost = 1): void {
+export function fuzz<T>(name: string, property: fc.Property<T>, cost = 1): void {
   const numRuns = Math.ceil((extraRuns ?? DEFAULT_RUNS) / cost)
   // The limit only catches a hang or a blow-up; it is no speed assertion.
   it(name, async () => { await fc.assert(property, { numRuns, seed }) }, extraRuns === undefined ? 30_000 : 600_000)
