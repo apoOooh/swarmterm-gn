@@ -45,11 +45,14 @@ for (const agent of ['codex', 'claude-code']) {
 }
 test('boot panes distinguish Claude inverse cursor placeholder from typed text', async t => {
   const { feed, pane } = await fixture(t, 'claude-code')
-  const suggestion = prefix => render('claude-code', prefix + '\x1b[7mP\x1b[0;2mress up to edit queued messages\x1b[0m')
+  const suggestion = prefix => render('claude-code', prefix + '\x1b[7mT\x1b[0;2mry "fix lint errors"\x1b[0m')
   feed(suggestion(''))
   for (let i = 0; i < 100 && !pane().action; i++) await sleep(10)
   assert.ok(pane().action)
   feed(suggestion('X'))
+  await sleep(50)
+  assert.equal(pane().input, 'wait')
+  feed(render('claude-code', '\x1b[7mP\x1b[0;2mress up to edit queued messages\x1b[0m'))
   await sleep(50)
   assert.equal(pane().input, 'wait')
 })
