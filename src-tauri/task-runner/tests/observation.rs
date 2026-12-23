@@ -29,7 +29,8 @@ fn desktop_ignores_pane_id_and_observation_never_touches_queue_or_processes() {
         "birth":1,"seenMs":ts,"action":null,
         "row":{"id":"31337-1","pid":31337,"kind":"test","state":"running","cwd":"C:/test",
         "maxRunMinutes":1,"queuedMs":ts,"startedMs":ts,"cpus":[0],"threads":1,
-        "priority":"Idle","urgent":false,"noRebalance":false}
+        "priority":"Idle","urgent":false,"noRebalance":false,
+        "privateBytes":12345678,"privateSampledMs":ts}
     }]});
     fs::write(&file, doc.to_string()).unwrap();
     let stamp = fs::metadata(&file).unwrap().modified().unwrap();
@@ -38,7 +39,10 @@ fn desktop_ignores_pane_id_and_observation_never_touches_queue_or_processes() {
         .share_mode(1)
         .open(&file)
         .unwrap();
-    assert_eq!(observe().unwrap().entries.len(), 1);
+    let rows = observe().unwrap().entries;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].private_bytes, Some(12345678));
+    assert_eq!(rows[0].private_sampled_ms, Some(ts));
     assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), stamp);
     assert_eq!(fs::read_to_string(&file).unwrap(), doc.to_string());
     drop(no_write);
@@ -49,6 +53,17 @@ fn desktop_ignores_pane_id_and_observation_never_touches_queue_or_processes() {
         .unwrap();
     assert_eq!(observe().unwrap_err(), ObservationError::Busy);
     drop(no_read);
+    for bad in [
+        serde_json::Value::Null,
+        (ts - 10_001).into(),
+        (ts + 30_000).into(),
+    ] {
+        doc["entries"][0]["row"]["privateSampledMs"] = bad;
+        fs::write(&file, doc.to_string()).unwrap();
+        let rows = observe().unwrap().entries;
+        assert_eq!(rows[0].private_bytes, None);
+        assert_eq!(rows[0].private_sampled_ms, None);
+    }
     doc["entries"][0]["seenMs"] = 0.into();
     fs::write(&file, doc.to_string()).unwrap();
     assert!(observe().unwrap().entries.is_empty());

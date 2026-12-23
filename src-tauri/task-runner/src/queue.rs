@@ -22,6 +22,7 @@ const VERSION: u32 = 1;
 const TICK: Duration = Duration::from_secs(3);
 const BUSY: &str = "task queue busy";
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
+const SAMPLE_MAX_AGE_MS: u64 = 10_000;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -177,6 +178,7 @@ impl Queue {
         }
         let mut ids = std::collections::BTreeSet::new();
         let mut used = 0;
+        let ts = now();
         for t in &mut state.entries {
             let r = &mut t.row;
             let bits = mask(&r.cpus).map_err(|_| Invalid)?;
@@ -196,19 +198,31 @@ impl Queue {
             }
             used |= bits;
             r.cwd = crate::display(&r.cwd);
+            if r.state != State::Running
+                || !r
+                    .private_bytes
+                    .is_some_and(|b| (1..=9_007_199_254_740_991).contains(&b))
+                || !r
+                    .private_sampled_ms
+                    .is_some_and(|time| time <= ts && ts - time <= SAMPLE_MAX_AGE_MS)
+            {
+                r.private_bytes = None;
+                r.private_sampled_ms = None;
+            }
         }
         order(&mut state.entries);
         Ok(state)
     }
 
-    fn live(&self) -> Result<FileState, String> {
+    fn live(&self) -> Result<FileState, TransactionError> {
         let mut state = match self.committed() {
             Ok(state) => state,
             Err(ObservationError::Missing) => FileState {
                 version: VERSION,
                 entries: vec![],
             },
-            Err(e) => return Err(e.to_string()),
+            Err(ObservationError::Busy) => return Err(TransactionError::Busy),
+            Err(e) => return Err(e.to_string().into()),
         };
         let ts = now();
         state.entries.retain(|t| {
@@ -219,6 +233,68 @@ impl Queue {
 
     fn marker(&self, id: &str) -> PathBuf {
         self.dir.join(format!("heavy-cancel-{id}"))
+    }
+
+    // Keep an independent registration through admission. A newcomer
+    // seeing a missing ledger must wait for every pre-existing waiter to
+    // re-publish its original order, even after a hard owner termination.
+    fn register_waiter(&self, id: &str) -> Result<fs::File, String> {
+        let dir = self.dir.join("waiters");
+        reject_link(&dir)?;
+        fs::create_dir_all(&dir).map_err(|e| path_error("create waiter directory", &dir, e))?;
+        let marker = dir.join(id);
+        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x04000000;
+        OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+            .open(&marker)
+            .map_err(|e| path_error("register waiting task", &marker, e))
+    }
+
+    fn waiters_present(&self, tickets: &[Ticket]) -> Result<bool, String> {
+        let dir = self.dir.join("waiters");
+        reject_link(&dir)?;
+        let ids = tickets
+            .iter()
+            .map(|t| t.row.id.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        for (index, item) in fs::read_dir(dir).map_err(io_err)?.enumerate() {
+            if index >= 4096 {
+                return Err("too many waiter directory entries".into());
+            }
+            let item = item.map_err(io_err)?;
+            let name = item.file_name();
+            let Some(id) = name.to_str() else { continue };
+            if ids.contains(id) {
+                continue;
+            }
+            let Some((pid, birth)) = id.split_once('-') else {
+                continue;
+            };
+            let (Ok(pid), Ok(birth)) = (pid.parse::<u32>(), birth.parse::<u64>()) else {
+                continue;
+            };
+            if pid == 0
+                || birth == 0
+                || id != format!("{pid}-{birth}")
+                || !item.file_type().map_err(io_err)?.is_file()
+            {
+                continue;
+            }
+            // A live waiter holds its marker with exclusive sharing. Ignore
+            // stray files, PID reuse and stale, unlocked registrations.
+            if let Err(e) = fs::File::open(item.path()) {
+                if e.raw_os_error() == Some(32) && process::alive(pid, birth) != Some(false) {
+                    return Ok(false);
+                }
+                if !matches!(e.raw_os_error(), Some(2 | 3 | 32)) {
+                    return Err(path_error("check waiter registration", &item.path(), e));
+                }
+            }
+        }
+        Ok(true)
     }
 
     fn action(&self, id: &str) -> Result<Option<Control>, String> {
@@ -412,7 +488,7 @@ pub fn control(id: &str, action: Control) -> Result<(), ControlError> {
         let _guard = queue
             .lock(Instant::now() + Duration::from_secs(5))
             .map_err(String::from)?;
-        let state = queue.live()?;
+        let state = queue.live().map_err(String::from)?;
         let t = state
             .entries
             .iter()
@@ -596,6 +672,7 @@ fn execute(queue: &Queue, request: &Request, row: &Entry) -> Result<Outcome, Str
         // a slow publisher cannot extend the child's execution deadline.
         let (stop, rx) = std::sync::mpsc::channel::<()>();
         let (abort, signal) = std::sync::mpsc::channel::<()>();
+        let running = &job;
         scope.spawn(move || {
             let _ = event(queue, &row.id, "started", None);
             while rx.recv_timeout(TICK) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
@@ -605,9 +682,13 @@ fn execute(queue: &Queue, request: &Request, row: &Entry) -> Result<Outcome, Str
                 }
                 // Restore a lost ticket while its independent CPU leases
                 // remain held. Never take grants from edited disk records.
+                let mut report = row.clone();
+                let sampled = now();
+                report.private_bytes = running.private_bytes();
+                report.private_sampled_ms = report.private_bytes.map(|_| sampled);
                 let _ = queue.transaction(Duration::from_millis(200), |tickets| {
                     let current = Ticket {
-                        row: row.clone(),
+                        row: report,
                         birth: process::birth()?,
                         seen_ms: now(),
                         action: None,
@@ -660,6 +741,8 @@ pub(crate) fn run(request: Request) -> Result<i32, String> {
         max_run_minutes: request.max,
         queued_ms: start,
         started_ms: None,
+        private_bytes: None,
+        private_sampled_ms: None,
         cpus: vec![],
         threads: 0,
         priority: request.priority,
@@ -667,15 +750,15 @@ pub(crate) fn run(request: Request) -> Result<i32, String> {
         no_rebalance: request.no_rebalance,
     };
     let deadline = Instant::now() + Duration::from_secs(u64::from(request.wait) * 60);
-    queue.transaction(Duration::from_secs(5), |entries| {
+    let mut registration = Some(queue.transaction(Duration::from_secs(5), |entries| {
         entries.push(Ticket {
-            row,
+            row: row.clone(),
             birth,
             seen_ms: start,
             action: None,
         });
-        Ok(())
-    })?;
+        queue.register_waiter(&id)
+    })?);
     let _ = event(&queue, &id, "queued", None);
     let result = loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -691,19 +774,28 @@ pub(crate) fn run(request: Request) -> Result<i32, String> {
             if Instant::now() >= deadline || queue.action(&id)?.is_some() {
                 return Ok(None);
             }
-            let mine = tickets
-                .iter_mut()
-                .find(|t| t.row.id == id)
-                .ok_or("missing task ticket")?;
-            mine.seen_ms = now();
-            let original = mine.row.clone();
+            let mine = Ticket {
+                row: row.clone(),
+                birth,
+                seen_ms: now(),
+                action: None,
+            };
+            if let Some(slot) = tickets.iter_mut().find(|t| t.row.id == id) {
+                *slot = mine;
+            } else {
+                tickets.push(mine);
+            }
+            order(tickets);
+            if !queue.waiters_present(tickets)? {
+                return Ok(None);
+            }
             let Some(grant) = admit(tickets, &id, &pool)? else {
                 return Ok(None);
             };
             match queue.claim(&grant)? {
                 Some(guards) => Ok(Some((grant, guards))),
                 None => {
-                    tickets.iter_mut().find(|t| t.row.id == id).unwrap().row = original;
+                    tickets.iter_mut().find(|t| t.row.id == id).unwrap().row = row.clone();
                     Ok(None)
                 }
             }
@@ -712,7 +804,10 @@ pub(crate) fn run(request: Request) -> Result<i32, String> {
             break Ok(Outcome::GaveUp);
         }
         match decision {
-            Ok(Some((grant, _guards))) => break execute(&queue, &request, &grant),
+            Ok(Some((grant, _guards))) => {
+                drop(registration.take());
+                break execute(&queue, &request, &grant);
+            }
             Err(TransactionError::Other(e)) => {
                 if queue.action(&id) == Ok(Some(Control::Cancel)) {
                     break Ok(Outcome::Cancelled);
@@ -746,6 +841,35 @@ pub(crate) fn run(request: Request) -> Result<i32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn malformed_and_orphan_markers_cannot_block_recovery() {
+        let temp = tempfile::tempdir().unwrap();
+        let q = Queue {
+            dir: temp.path().into(),
+            id: String::new(),
+        };
+        let dir = q.dir.join("waiters");
+        fs::create_dir(&dir).unwrap();
+        let pid = std::process::id();
+        let id = format!("{pid}-{}", process::birth().unwrap());
+        for name in [
+            "noise",
+            "0-0",
+            "1-2-bad",
+            "4294967295-1",
+            &format!("{pid}-1"),
+            &id,
+        ] {
+            fs::write(dir.join(name), b"").unwrap();
+        }
+        assert!(q.waiters_present(&[]).unwrap());
+        fs::remove_file(dir.join(&id)).unwrap();
+        let owner = q.register_waiter(&id).unwrap();
+        assert!(!q.waiters_present(&[]).unwrap());
+        drop(owner);
+        assert!(q.waiters_present(&[]).unwrap());
+    }
+
     #[test]
     fn exactly_one_outcome_for_abort_exit_and_deadline() {
         assert_eq!(verdict(false, Ok(None), false), None);

@@ -14,6 +14,9 @@ use std::{
     ptr::{null, null_mut},
     time::{Duration, Instant},
 };
+use windows_sys::Win32::System::ProcessStatus::{
+    K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX,
+};
 use windows_sys::Win32::{
     Foundation::*,
     System::{Console::*, JobObjects::*, SystemInformation::GetSystemDirectoryW, Threading::*},
@@ -192,7 +195,82 @@ pub struct Job {
     class: u32,
 }
 
+fn private_usage(process: HANDLE) -> Option<u64> {
+    // SAFETY: the owner holds the process handle open throughout the query.
+    // The EX extension is selected by the size of the full output buffer.
+    unsafe {
+        let mut counters: PROCESS_MEMORY_COUNTERS_EX = zeroed();
+        let size = size_of_val(&counters) as u32;
+        counters.cb = size;
+        if K32GetProcessMemoryInfo(process, (&raw mut counters).cast(), size) == 0 {
+            return None;
+        }
+        Some(counters.PrivateUsage as u64)
+    }
+}
+
 impl Job {
+    fn members(&self) -> Option<Vec<u32>> {
+        // JobObjectBasicProcessIdList is two DWORDs followed by a variable
+        // number of ULONG_PTRs. A truncated enumeration is never a sample.
+        #[repr(C)]
+        struct Members {
+            assigned: u32,
+            listed: u32,
+            pids: [usize; 4096],
+        }
+        // SAFETY: repr(C) matches JOBOBJECT_BASIC_PROCESS_ID_LIST. Windows
+        // receives the exact capacity and only the returned prefix is read.
+        let list = unsafe {
+            let mut list: Members = zeroed();
+            if QueryInformationJobObject(
+                self.handle.as_raw_handle(),
+                JobObjectBasicProcessIdList,
+                (&raw mut list).cast(),
+                size_of_val(&list) as u32,
+                null_mut(),
+            ) == 0
+            {
+                return None;
+            }
+            list
+        };
+        if list.assigned != list.listed || list.listed == 0 {
+            return None;
+        }
+        let mut pids = list
+            .pids
+            .get(..list.listed as usize)?
+            .iter()
+            .map(|&pid| u32::try_from(pid).ok())
+            .collect::<Option<Vec<_>>>()?;
+        pids.sort_unstable();
+        Some(pids)
+    }
+
+    pub fn private_bytes(&self) -> Option<u64> {
+        // Never trust a recycled PID. Open only members enumerated by this
+        // owned job, then recheck membership on that same process handle.
+        let pids = self.members()?;
+        let mut bytes = 0u64;
+        for &pid in &pids {
+            let h = own(
+                unsafe { OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid) },
+                "open job member",
+            )
+            .ok()?;
+            let mut member = 0;
+            if unsafe {
+                IsProcessInJob(h.as_raw_handle(), self.handle.as_raw_handle(), &mut member)
+            } == 0
+                || member == 0
+            {
+                return None;
+            }
+            bytes = bytes.checked_add(private_usage(h.as_raw_handle())?)?;
+        }
+        (bytes > 0 && self.members()? == pids).then_some(bytes)
+    }
     pub fn new(priority: Priority, mask: usize) -> Result<Self, String> {
         let class = match priority {
             Priority::Idle => IDLE_PRIORITY_CLASS,
@@ -397,6 +475,8 @@ mod tests {
             max_run_minutes: 1,
             queued_ms: 0,
             started_ms: Some(0),
+            private_bytes: None,
+            private_sampled_ms: None,
             cpus: cpus(two),
             threads: 1,
             priority,
@@ -406,6 +486,19 @@ mod tests {
         let task = Job::new(priority, two).unwrap();
         let child = task.spawn(&request, &entry, cwd.path(), |_| {}).unwrap();
         let handle = child.as_raw_handle();
+        // Wait for cmd.exe's ping child, then verify the job includes
+        // more memory than the single root process accounts for.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let root = private_usage(handle).unwrap();
+            if task.members().is_some_and(|pids| pids.len() >= 2)
+                && task.private_bytes().is_some_and(|total| total > root)
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "no descendant memory");
+            std::thread::sleep(Duration::from_millis(50));
+        }
         let class = unsafe { GetPriorityClass(handle) };
         // The outer heavy wrapper may force Idle. Never try to loosen it.
         assert!(matches!(

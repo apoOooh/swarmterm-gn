@@ -154,6 +154,98 @@ fn losing_committed_pool_never_grants_live_cpus_twice() {
 }
 
 #[test]
+fn temporary_pool_read_denial_keeps_waiter_and_fifo_order() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut first = Owner(
+        run(dir, "ping -n 31 127.0.0.1")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    until(|| {
+        status(dir)
+            .entries
+            .iter()
+            .any(|e| e.state == State::Running)
+    });
+    let mut second = Owner(run(dir, "echo second>>order").spawn().unwrap());
+    until(|| status(dir).entries.len() == 2);
+    let denied = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(dir.join("heavy-pool.json"))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(3500));
+    assert!(second.0.try_wait().unwrap().is_none());
+    drop(denied);
+    // Drop the ledger and release the entire physical core. The newcomer
+    // must not start ahead of a waiter whose owner has yet to poll.
+    first.0.kill().unwrap();
+    first.0.wait().unwrap();
+    fs::remove_file(dir.join("heavy-pool.json")).unwrap();
+    let mut third = Owner(run(dir, "echo third>>order").spawn().unwrap());
+    until(|| third.0.try_wait().unwrap().is_some());
+    assert!(third.0.wait().unwrap().success());
+    assert!(second.0.wait().unwrap().success());
+    assert_eq!(
+        fs::read_to_string(dir.join("order"))
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        ["second", "third"]
+    );
+}
+
+#[test]
+fn waiter_restores_its_original_ticket_and_owner_reports_live_memory() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut first = Owner(
+        run(dir, "ping -n 31 127.0.0.1")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    until(|| {
+        status(dir)
+            .entries
+            .iter()
+            .any(|e| e.state == State::Running)
+    });
+    let mut second = Owner(run(dir, "echo bad > bad").spawn().unwrap());
+    until(|| {
+        status(dir)
+            .entries
+            .iter()
+            .any(|e| e.state == State::Waiting)
+    });
+    let waiting = status(dir).entries.remove(1);
+    assert_eq!(waiting.pid, second.0.id());
+    fs::remove_file(dir.join("heavy-pool.json")).unwrap();
+    until(|| {
+        let rows = status(dir).entries;
+        assert!(!dir.join("bad").exists());
+        rows.len() == 2 && rows[0].private_bytes.is_some_and(|b| b > 0)
+    });
+    let rows = status(dir).entries;
+    assert_eq!(rows[0].pid, first.0.id());
+    assert!(rows[0].private_sampled_ms.unwrap() >= rows[0].started_ms.unwrap());
+    assert_eq!(rows[1].id, waiting.id);
+    assert_eq!(rows[1].queued_ms, waiting.queued_ms);
+    assert!(rows[1].private_bytes.is_none() && rows[1].private_sampled_ms.is_none());
+    for (flag, owner, code) in [("-Cancel", &mut second, 97), ("-Abort", &mut first, 96)] {
+        let out = console(dir)
+            .args([flag, &owner.0.id().to_string()])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(owner.0.wait().unwrap().code(), Some(code));
+    }
+    assert!(!dir.join("bad").exists());
+}
+
+#[test]
 fn owner_consumes_durable_abort_after_ledger_loss() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();

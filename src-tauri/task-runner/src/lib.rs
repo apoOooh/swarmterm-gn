@@ -59,6 +59,11 @@ pub struct Entry {
     pub max_run_minutes: u32,
     pub queued_ms: u64,
     pub started_ms: Option<u64>,
+    /// Sampled by the owner from verified members of its own Windows job.
+    #[serde(default)]
+    pub private_bytes: Option<u64>,
+    #[serde(default)]
+    pub private_sampled_ms: Option<u64>,
     pub cpus: Vec<u8>,
     pub threads: usize,
     pub priority: Priority,
