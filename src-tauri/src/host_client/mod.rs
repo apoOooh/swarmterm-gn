@@ -69,6 +69,10 @@ pub struct HostHub {
     detached: Mutex<detached::Detached>,
     /// Set once the boot connection attempt finished (either way).
     booted: Mutex<bool>,
+    /// A failed discovery is not evidence that the worker left no panes.
+    /// Only the pre-login handoff readiness gate consults this flag.
+    #[cfg(windows)]
+    adoption_failed: std::sync::atomic::AtomicBool,
     booted_cv: Condvar,
     /// Port this app's MCP server bound; every connection stores it.
     mcp_port: Mutex<Option<u16>>,
@@ -330,7 +334,10 @@ impl HostHub {
                 |done| !*done,
             )
             .unwrap();
-        if !*done {
+        if !*done
+            || self.adoption_failed.load(std::sync::atomic::Ordering::Acquire)
+            || !self.unreachable.lock().unwrap().is_empty()
+        {
             return false;
         }
         let panes = self.detached.lock().unwrap().list();
@@ -602,7 +609,12 @@ fn adopt(app: &AppHandle, client: &Client) {
                 );
             }
         }
-        Err(e) => eprintln!("[host] could not list surviving panes: {e}"),
+        Err(e) => {
+            app.state::<HostHub>()
+                .adoption_failed
+                .store(true, std::sync::atomic::Ordering::Release);
+            eprintln!("[host] could not list surviving panes: {e}");
+        }
     }
 }
 
@@ -927,12 +939,23 @@ fn boot(app: &AppHandle) {
     {
         let mut slot = hub.client.lock().unwrap();
         let current = hub.location(app).ok();
+        if current.is_none() {
+            hub.adoption_failed
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
         for host in every_host(app, &hub) {
             let this_build = current.as_ref() == Some(&host);
             match connect(app, &host, false, true) {
                 Ok(c) if this_build => *slot = Some(c),
                 Ok(c) => hub.legacy.lock().unwrap().push(c),
-                Err(_) if this_build => {}
+                Err(_) if this_build => {
+                    if launch::read_endpoint(&host.data_dir)
+                        .is_some_and(|ep| launch::is_running(ep.pid))
+                    {
+                        hub.adoption_failed
+                            .store(true, std::sync::atomic::Ordering::Release);
+                    }
+                }
                 // A discovery file whose host is gone is pruned below; one
                 // that runs but refuses us (a protocol we no longer speak)
                 // keeps its panes out of reach, which Settings says.

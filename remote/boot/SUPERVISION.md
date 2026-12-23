@@ -26,3 +26,15 @@ The simulated-host regression suite covers retries, exits, shutdown during a
 delayed creation and refusal to claim a drain after an uncertain creation.
 It does not exercise a real Windows boot or guarantee profile availability.
 
+## Lost worker acknowledgment
+
+The terminal host retains a ledger of admitted creates across authenticated
+connections. A replacement client's inventory waits for those creates, even
+when the worker closed its pipe before receiving a reply. New creates with
+the same terminal ID are refused while the old one is pending. A superseded
+connection cannot register a buffered create after the new hello succeeds.
+
+The pre-login desktop gate rejects failed discovery, including an expired
+list deadline, even when no generation report survived the worker. A normal
+desktop launch outside this gate keeps its existing startup behavior. Use
+the matching host binary for this test. Earlier hosts lack the ledger.
