@@ -171,12 +171,32 @@ function matchesPrompt(screen: RemoteScreen, start: number, end: number, pasted?
   return matchesPastedRows(parts, pasted)
 }
 
-function codexFooter(rows: string[], pasted?: string) {
-  const last = rows.at(-1)?.replace(CODEX_WARNING, '') ?? ''
+// Codex 0.179 lets users replace the context counter with a project
+// and branch, followed by usage counters. Only trust those free-form
+// identifiers inside a ruled composer and after an exact model field.
+function codexProjectStatus(row: string) {
+  const [model, ...items] = row.split(/\s+·\s+/)
+  if (!items.length || !CODEX_MODEL.test(model) || MENU.test(row) || CONTROLS.test(squash(row))) return false
+  let counters = false
+  return items.every((part, i) => {
+    if (CODEX_STATUS.test(part)) {
+      counters = true
+      return true
+    }
+    if (part.endsWith('…') && i === items.length - 1 && !/[?›»❯]/.test(part)) return true
+    return !counters && i < 2 && /^[\p{L}\p{N}_.@/+-]+$/u.test(part)
+  })
+}
+
+function codexFooter(rows: string[], pasted?: string, framed = false) {
+  const last = rows.at(-1)?.replace(CODEX_WARNING, '').trimEnd() ?? ''
   const shortcuts = SHORTCUTS.test(last)
   // A narrow pane leaves out the shortcuts.
-  if (shortcuts || !last || last === '← for agents') rows.pop()
+  if (shortcuts || !last || /^← (?:for|\d+) agents?$/.test(last)) rows.pop()
   if (!rows.length) return pasted !== undefined || shortcuts
+  // At 44 columns the cut can fall on either side of a separator or
+  // inside a token counter. Reassemble only the known model-led layout.
+  if (framed && rows.length <= 4 && codexProjectStatus(rows.join(' '))) return true
   return rows.every(row => {
     if (MENU.test(row)) return false
     // A narrow pane wraps before a separator.
@@ -224,7 +244,7 @@ function codexField(screen: RemoteScreen, pasted?: string) {
   const framed = RULE.test(rows[cursor + 1]?.trim() ?? '')
   if (framed && !RULE.test(rows[start - 1]?.trim() ?? '')) return
   if (pasted?.startsWith('/') && conflictingCompletion(rows, framed ? start - 1 : start, pasted)) return
-  if (codexFooter(framed ? after.slice(1) : after, pasted))
+  if (codexFooter(framed ? after.slice(1) : after, pasted, framed))
     return { input: 'message' as const, context: framed ? 'box' + prompt[0] : prompt[0] }
 }
 
