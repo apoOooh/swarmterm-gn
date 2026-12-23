@@ -28,7 +28,8 @@ function acceptable(hash: string): boolean {
 
 describe('invitation links (fuzz)', () => {
   fuzz('a link is accepted only in its exact form, and a refused one leaves nothing behind', fc.property(
-    fc.option(link, { nil: undefined }), fc.oneof(link.map((l) => l.hash), nearlyValid, hostileText.map((text) => `#${text}`)),
+    fc.option(link, { nil: undefined }), fc.oneof(link.map((l) => l.hash), nearlyValid, hostileText.map((text) => `#${text}`),
+      fc.tuple(kind, token).map(([name, id]) => `#${name}=${id}.${id}`)),
     (earlier, hash) => {
       storage.items.clear()
       if (earlier) openInvitation(earlier.hash)
@@ -65,7 +66,19 @@ describe('invitation links (fuzz)', () => {
     expect(pendingCredentials(id)).toMatchObject({ kind: 'pair', id, secret, numbered: true })
   }))
 
-  fuzz('damaged tab storage is refused and cleared', fc.property(
+  fuzz('stored credentials are checked again before use', fc.property(link, fc.oneof(link.map((l) => l.hash), nearlyValid), ({ name }, hash) => {
+    storage.items.clear()
+    const value = hash.slice(hash.indexOf('=') + 1)
+    storage.setItem(name, value)
+    storage.setItem('invitationExpires', String(Date.now() + 60_000))
+    const good = acceptable(`#${name}=${value}`) || (name === 'pair' && value.endsWith('.setup') && acceptable(`#pair=${value.slice(0, -6)}`))
+    const result = openInvitation('')
+    if (good) expect(result.invitation?.kind).toBe(name)
+    else expect(result).toEqual({ problem: invalidLink })
+    expect(heldCredentials()).toHaveLength(good ? 2 : 0)
+  }))
+
+  fuzz('tab storage without a valid expiry is refused and cleared', fc.property(
     fc.dictionary(fc.constantFrom('enroll', 'setup', 'pair'), fc.oneof(hostileText, link.map((l) => l.hash.split('=')[1])), { minKeys: 1 }),
     fc.oneof(hostileText, fc.constantFrom('', '0', '-1', 'Infinity', '1e999', '1.5', 'NaN')),
     (stored, expires) => {

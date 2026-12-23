@@ -53,7 +53,10 @@ describe('media from the PC (fuzz)', () => {
       { mime: () => 'image/svg+xml' },
       { mime: () => 'text/html' },
     ),
-    fc.tuple(fc.constantFrom<keyof MediaChunk>('data', 'size', 'version', 'mime'), hostileJson).map(([key, junk]) => ({ [key]: () => junk })),
+    fc.tuple(fc.constantFrom<keyof MediaChunk>('data', 'size', 'version', 'mime'), hostileJson)
+      // Text that happens to be base64 may be a well-formed chunk.
+      .filter(([key, junk]) => key !== 'data' || typeof junk !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(junk))
+      .map(([key, junk]) => ({ [key]: () => junk })),
   )
   fuzz('one malformed reply rejects the whole file and ends the read', fc.asyncProperty(file, edit, fc.nat(3), async ({ bytes, item }, change, at) => {
     let changed = -1

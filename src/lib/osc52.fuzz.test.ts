@@ -46,6 +46,7 @@ describe('parseOsc52 (fuzz)', () => {
   fuzz('never throws and never clears the clipboard', fc.property(
     fc.oneof(
       hostileText,
+      fc.constantFrom('c;', 'c; \r\n', 'c;=', 'c;77u/', 'c;77u/77u/'),
       hostileText.map((text) => `c;${text}`),
       fc.tuple(fc.base64String(), fc.constantFrom('=', '==', '===', 'A', '?', ';', '-', '\0')).map(([data, tail]) => `c;${data}${tail}`),
     ),

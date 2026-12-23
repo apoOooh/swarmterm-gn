@@ -11,7 +11,7 @@ const label = fc.constantFrom('Reviewer', 'app', 'fix/links', 'Überprüfung')
 
 const leaf: fc.Arbitrary<SavedNode> = fc.record({
   type: fc.constant('leaf' as const), agentId: fc.constantFrom('claude-code', 'codex'), shellId: fc.constantFrom(...KNOWN_SHELLS.map((s) => s.id)),
-  cwd: fc.constantFrom('C:\\work', '/home/me'), accountId: label, launchMode: label, worktreeBranch: label, name: label,
+  cwd: fc.constantFrom('C:\\work', '/home/me'), accountId: label, poolId: label, launchMode: label, worktreeBranch: label, name: label,
   icon: fc.constantFrom('bot', '🚀'), color: fc.constant('#14b8a6'), headerTint: fc.constant(true),
   terminalId: fc.uuid(), sessionId: fc.constant(SESSION),
 }, { requiredKeys: ['type', 'agentId', 'shellId', 'cwd', 'color'] })
@@ -92,6 +92,14 @@ describe('saved workspaces (fuzz)', () => {
     },
   ))
 
+  fuzz('of two entries with one id the leading one counts', fc.property(
+    fc.uniqueArray(workspace, { minLength: 1, maxLength: MAX_SAVED_WORKSPACES, selector: (w) => w.id }), workspace, fc.nat(),
+    (list, other, at) => {
+      const entries = [...list, { ...other, id: list[at % list.length].id }]
+      expect(read(JSON.stringify({ version: 1, workspaces: entries }))).toEqual(newestFirst(list))
+    },
+  ))
+
   fuzz('text that is no saved list reads as empty', fc.property(
     fc.oneof(hostileText, hostileJson.map((v) => JSON.stringify(v)), fc.tuple(workspaces(3), fc.nat()).map(([list, cut]) => {
       const raw = JSON.stringify({ version: 1, workspaces: list })
@@ -100,7 +108,7 @@ describe('saved workspaces (fuzz)', () => {
     (raw) => { expect(read(raw)).toEqual([]) },
   ))
 
-  fuzz('nesting of any depth is refused or opened, never a crash', fc.property(fc.integer({ min: 0, max: 5000 }), (depth) => {
+  fuzz('nesting of any depth is refused or opened, never a crash', fc.property(fc.oneof(fc.integer({ min: 62, max: 67 }), fc.integer({ min: 0, max: 5000 })), (depth) => {
     const pane = '{"type":"leaf","agentId":"codex","shellId":"pwsh","cwd":"C:\\\\"}'
     const node = '{"type":"split","direction":"vertical","sizes":[1,1],"children":['.repeat(depth) + pane + `,${pane}]}`.repeat(depth)
     const list = read(`{"version":1,"workspaces":[{"id":"a","name":"a","cwd":"C:\\\\","worktreeMode":false,"updatedAt":1,"layout":${node}}]}`)

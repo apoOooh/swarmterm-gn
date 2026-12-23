@@ -20,6 +20,9 @@ const line = fc.array(fc.oneof(
   fc.tuple(fc.constantFrom('/', '\\', 'a/', ':', '(', '1:'), fc.integer({ min: 1, max: 1200 })).map(([text, n]) => text.repeat(n)),
 ), { maxLength: 20 }).map((parts) => parts.join(' '))
 
+/** Few enough that lines and exclusions name the same folders, in different spellings. */
+const folder = fc.constantFrom('C:\\lab', 'c:/lab', 'C:\\lab\\', 'C:\\lab\\out', 'D:\\lab\\out\\a.png', '/d/lab/out', '/c/lab', 'D:\\')
+
 describe('terminal path links (fuzz)', () => {
   fuzz('candidates are bounded, ordered slices of the line that hold a separator', fc.property(line, (text) => {
     const found = detectPathCandidates(text)
@@ -37,8 +40,6 @@ describe('terminal path links (fuzz)', () => {
   fuzz('finds a printed path and its position', fc.property(
     fc.array(word, { maxLength: 4 }), path, fc.constantFrom('', ':L', ':L:C', '(L)', '(L,C)'), position, position, fc.constantFrom('', ' ', '.', ',', ' failed'),
     (before, target, form, atLine, atCol, after) => {
-      // A bare `(L)` before punctuation keeps it: the trim spares only a closing suffix.
-      fc.pre(!(form.startsWith('(') && /^[.,]/.test(after)))
       const text = [...before, ''].join(' ') + target + form.replace('L', String(atLine)).replace('C', String(atCol)) + after
       const found = detectPathCandidates(text)
       expect(found).toHaveLength(1)
@@ -53,11 +54,9 @@ describe('terminal path links (fuzz)', () => {
   }))
 
   fuzz('reads the name column of a listing row, spaces included', fc.property(
-    fc.boolean(), fc.array(name, { minLength: 1, maxLength: 4 }), fc.nat(), fc.constantFrom('', '   '),
+    fc.boolean(), fc.array(fc.oneof(name, fc.constant('2026')), { minLength: 1, maxLength: 4 }), fc.nat(), fc.constantFrom('', '   '),
     (dir, names, size, padding) => {
       const entry = names.join(' ')
-      // A folder whose name starts with a number and a space reads as a size.
-      fc.pre(!dir || !/^\d+ /.test(entry))
       const row = `${dir ? 'd-----' : '-a----'}        10.10.2026     22:25  ${dir ? '             ' : String(size).padStart(13)} ${entry}${padding}`
       const start = row.length - padding.length - entry.length
       expect(listingEntry(row)).toEqual({ text: entry, start, end: start + entry.length, dir })
@@ -65,7 +64,7 @@ describe('terminal path links (fuzz)', () => {
   ))
 
   fuzz('base folders are absolute, unique, limited and never an excluded one', fc.property(
-    fc.array(line, { maxLength: 6 }), fc.array(path, { maxLength: 3 }), fc.integer({ min: 1, max: 5 }),
+    fc.array(fc.oneof(line, fc.array(folder, { maxLength: 3 }).map((found) => found.join(' '))), { maxLength: 6 }), fc.array(folder, { maxLength: 3 }), fc.integer({ min: 1, max: 5 }),
     (lines, exclude, maxSources) => {
       const key = (p: string): string => p.toLowerCase().replaceAll('/', '\\').replace(/\\+$/, '')
       const bases = relativeBases(lines[0] ?? '', lines.slice(1), { exclude, maxSources })
@@ -76,11 +75,24 @@ describe('terminal path links (fuzz)', () => {
     },
   ))
 
-  fuzz('any text is accepted by the suffix and listing parsers', fc.property(line, (text) => {
-    expect(text).toContain(parsePathSuffix(text).path)
-    const entry = listingEntry(text)
-    if (entry) expect(text.slice(entry.start, entry.end)).toBe(entry.text)
-    const folder = listingDirAbove([text])
-    if (folder !== null) expect(text).toContain(folder)
-  }))
+  fuzz('a listing takes the nearest header, but none from before the last prompt', fc.property(
+    fc.array(fc.oneof(
+      fc.tuple(fc.constantFrom('Directory', 'Verzeichnis'), fc.constantFrom(': ', ':  ', ' : '), folder).map(([word, gap, dir]) => ({ text: `    ${word}${gap}${dir}  `, dir })),
+      folder.map((dir) => ({ text: `PS ${dir}> dir`, dir: null })),
+      fc.oneof(line, name.map((n) => `-a----  10.10.2026  22:25  437 ${n}`)).filter((text) => !/^(?:PS |\s*D)/.test(text)).map((text) => ({ text, dir: undefined })),
+    ), { maxLength: 12 }),
+    (lines) => {
+      const nearest = lines.find(({ dir }) => dir !== undefined)
+      expect(listingDirAbove(lines.map(({ text }) => text))).toBe(nearest?.dir ?? null)
+    },
+  ))
+
+  fuzz('any text is accepted by the suffix and listing parsers', fc.property(
+    fc.oneof(line, line.map((text) => `-a----  10.10.2026  22:25  437 ${text}`), line.map((text) => `d-----  10.10.2026  22:25  ${text}`)),
+    (text) => {
+      expect(text).toContain(parsePathSuffix(text).path)
+      const entry = listingEntry(text)
+      if (entry) expect(text.slice(entry.start, entry.end)).toBe(entry.text)
+    },
+  ))
 })
