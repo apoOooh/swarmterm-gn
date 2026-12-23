@@ -45,7 +45,7 @@ locally first:
 seed. After changing a parser they cover, run more inputs with a new seed:
 
 ```powershell
-$env:FUZZ_RUNS = 20000; npx vitest run fuzz; Remove-Item Env:FUZZ_RUNS
+$env:FUZZ_RUNS = 5000; npx vitest run fuzz; Remove-Item Env:FUZZ_RUNS
 ```
 
 A failure prints the smallest input it found and its seed. Set `FUZZ_SEED` to

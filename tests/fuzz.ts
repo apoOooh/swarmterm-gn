@@ -49,7 +49,11 @@ export const unicodeText = fc.string({ unit: 'binary', maxLength: 60 })
 /** Any value `JSON.parse` can return, with text from `hostileText`. */
 export const hostileJson: fc.Arbitrary<unknown> = fc.oneof(fc.jsonValue(), hostileText)
 
-export const toBase64 = (bytes: Uint8Array): string => btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(''))
+export function toBase64(bytes: Uint8Array): string {
+  let raw = ''
+  for (let i = 0; i < bytes.length; i += 8192) raw += String.fromCharCode(...bytes.subarray(i, i + 8192))
+  return btoa(raw)
+}
 
 /** Map-backed stand-in for the browser's local or session storage. */
 export function memoryStorage(entries: Iterable<[string, string]> = []) {

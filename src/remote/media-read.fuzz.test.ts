@@ -12,7 +12,8 @@ const signal = new AbortController().signal
 const size = fc.tuple(fc.constantFrom(0, MEDIA_SMALL_CHUNK_BYTES, MEDIA_CHUNK_BYTES, 2 * MEDIA_CHUNK_BYTES), fc.integer({ min: -3, max: 5 }))
   .map(([base, extra]) => Math.max(1, base + extra))
 const file = fc.record({ size, fill: fc.nat(255), small: fc.boolean(), known: fc.boolean() }).map(({ size, fill, small, known }) => {
-  const bytes = Uint8Array.from({ length: size }, (_, i) => (i * 31 + (i >> 8) + fill) & 255)
+  const bytes = new Uint8Array(size)
+  for (let i = 0; i < size; i++) bytes[i] = i * 31 + (i >> 8) + fill
   const item: MediaRef = { id: 'm', name: 'a.png', kind: 'image', shownAt: 0, ...(small && { small }), ...(known && { bytes: size }) }
   return { bytes, item }
 })

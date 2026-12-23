@@ -14,10 +14,10 @@ const token = fc.stringMatching(/^[0-9a-f]{64}$/)
 const kind = fc.constantFrom('enroll', 'setup', 'pair')
 const link = fc.tuple(kind, token, token).map(([name, id, secret]) => ({ name, id, secret, hash: `#${name}=${id}${name === 'enroll' ? '' : `.${secret}`}` }))
 
-/** A valid link with one spot replaced, cut or extended. */
+/** A valid link with one spot after the `#` replaced, cut or extended. `location.hash` always has the `#`. */
 const nearlyValid = fc.tuple(link, fc.nat(), fc.nat(3), fc.oneof(fc.constantFrom('', '.', '=', '.setup', '#', 'A', '0', '\n'), hostileText))
   .map(([{ hash }, at, cut, text]) => {
-    const start = at % (hash.length + 1)
+    const start = 1 + (at % hash.length)
     return hash.slice(0, start) + text + hash.slice(start + cut)
   })
 
