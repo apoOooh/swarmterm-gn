@@ -1,7 +1,7 @@
 import { remoteChoice, type ChoiceQuestion } from '@/lib/choice-freetext'
 import { matchesPastedRows } from '@/lib/prompt-draft'
 import { BLOCKED_FIELD_MS } from '@/lib/agent-state/hook-signal'
-import { MORE_ABOVE, MORE_BELOW } from '@/lib/agent-state/regions'
+import { claudeRetryFooter, MORE_ABOVE, MORE_BELOW } from '@/lib/agent-state/regions'
 
 /** Read the live buffer, independent of where the desktop user scrolled.
  * Only candidate prompt rows need the more expensive DIM-cell scan. */
@@ -171,12 +171,47 @@ function matchesPrompt(screen: RemoteScreen, start: number, end: number, pasted?
   return matchesPastedRows(parts, pasted)
 }
 
-function codexFooter(rows: string[], pasted?: string) {
-  const last = rows.at(-1)?.replace(CODEX_WARNING, '') ?? ''
+// Codex 0.179 lets users replace the context counter with a project
+// and branch, followed by usage counters. Only trust those free-form
+// identifiers inside a ruled composer and after an exact model field.
+function codexProjectStatus(row: string) {
+  // The provider label can wrap onto its own row after the output
+  // counter. Keep this suffix specific to the framed status line.
+  const status = row.replace(/( out)(?:\s+·\s+~?\$\d+(?:\.\d+)?)?(?:\s+·)?\s+\[default\]$/, '$1')
+  const [model, ...items] = status.split(/\s+·\s+/)
+  if (!items.length || !CODEX_MODEL.test(model) || MENU.test(row) || CONTROLS.test(squash(row))) return false
+  let counters = false
+  return items.every((part, i) => {
+    if (CODEX_STATUS.test(part)) {
+      counters = true
+      return true
+    }
+    if (part.endsWith('…') && i === items.length - 1 && !/[?›»❯]/.test(part)) return true
+    return !counters && i < 2 && /^[\p{L}\p{N}_.@/+-]+$/u.test(part)
+  })
+}
+
+function codexFooter(rows: string[], pasted?: string, framed = false) {
+  const last = rows.at(-1)?.replace(CODEX_WARNING, '').trimEnd() ?? ''
   const shortcuts = SHORTCUTS.test(last)
+  // During generation Codex replaces its shortcut hint. Only accept that
+  // footer below a ruled composer, never on a question or approval screen.
+  if (framed && /^(?:← (?:for|\d+) agents? · )?esc to interrupt$/i.test(last)) {
+    rows.pop()
+    if (!rows.length) return true
+  }
+  // With the autocomplete list open a long absolute path and the turn
+  // title can wrap at the separator into a second status line.
+  if (framed && rows.length === 2 && MODEL_PATH.test(rows[0]) &&
+      / ·$/.test(rows[0]) && /^[\p{L}\p{N}_. -]+$/u.test(rows[1]) &&
+      !NUMBERED.test(rows[1]) && !rows.some(row => MENU.test(row)) &&
+      !CONTROLS.test(squash(rows.join('')))) return true
   // A narrow pane leaves out the shortcuts.
-  if (shortcuts || !last || last === '← for agents') rows.pop()
+  if (shortcuts || !last || /^← (?:for|\d+) agents?$/.test(last)) rows.pop()
   if (!rows.length) return pasted !== undefined || shortcuts
+  // At 44 columns the cut can fall on either side of a separator or
+  // inside a token counter. Reassemble only the known model-led layout.
+  if (framed && rows.length <= 4 && codexProjectStatus(rows.join(' '))) return true
   return rows.every(row => {
     if (MENU.test(row)) return false
     // A narrow pane wraps before a separator.
@@ -224,7 +259,7 @@ function codexField(screen: RemoteScreen, pasted?: string) {
   const framed = RULE.test(rows[cursor + 1]?.trim() ?? '')
   if (framed && !RULE.test(rows[start - 1]?.trim() ?? '')) return
   if (pasted?.startsWith('/') && conflictingCompletion(rows, framed ? start - 1 : start, pasted)) return
-  if (codexFooter(framed ? after.slice(1) : after, pasted))
+  if (codexFooter(framed ? after.slice(1) : after, pasted, framed))
     return { input: 'message' as const, context: framed ? 'box' + prompt[0] : prompt[0] }
 }
 
@@ -279,6 +314,12 @@ function claudeFrame({ rows, cursor }: Pick<RemoteScreen, 'rows' | 'cursor'>): F
       return found
     }
   }
+}
+
+function retryComposer(rows: string[], frame: Field) {
+  return !frame.cut && !frame.hiddenBelow && claudeRetryFooter(frame.footer) &&
+    (frame.scrolled || (!highlightedMenu(rows, frame.start, false) &&
+      rows.slice(frame.start + 1, frame.end + 1).every(hangs)))
 }
 
 // The permission mode, for as long as the footer shows it. Editing hides the
@@ -393,6 +434,7 @@ function findField(agent: string, screen: RemoteScreen, pasted?: string): Compos
     }
     // Hints and custom status lines are fine. Keys of a form, numbered
     // choices or a highlighted row below the field could take the Enter.
+    if (frame && !screen.choice?.length && retryComposer(rows, frame)) return read(frame)
     if (frame && !CONTROLS.test(squash(frame.footer.join(''))) &&
         !frame.footer.some(row => NUMBERED.test(row) || /^(?:[❯›]|▔{3})/.test(row))) return read(frame)
     if (frame || rows.some(row => /^▔{3}/.test(row.trim()))) return
@@ -565,6 +607,10 @@ export function remoteMenu(agent: string, screen: Pick<RemoteScreen, 'rows' | 'c
   const { choice } = screen
   const all = screen.rows
   if ((agent !== 'claude-code' && agent !== 'codex') || choice?.length || reviewing(agent, all) || isViewer(agent, all)) return
+  if (agent === 'claude-code') {
+    const frame = claudeFrame({ rows: all, cursor: -1 })
+    if (frame && retryComposer(all, frame)) return
+  }
   const selected = all.map(row => /^\s*[›»❯>]/.test(row)).lastIndexOf(true)
   const above = (test: (row: string) => boolean, from: number) => {
     for (let i = from; i >= 0; i--) if (test(all[i].trim())) return i

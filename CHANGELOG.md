@@ -2,6 +2,110 @@
 
 ## [Unreleased]
 
+## [1.35.14] - 2026-12-24
+
+### Added
+
+- Run heavy builds and tests through the bundled Windows task runner. It
+  discovers the CPU layout, reserves desktop capacity and redistributes
+  cores between jobs. Track memory, history and CPU settings in **Tasks**.
+- Monitor running and queued tasks, CPU and RAM from the Remote Tasks view.
+- Codex and Claude Code can discover the runner through Swarmterm MCP.
+  Execution requests require a one-time decision in the desktop Tasks dialog.
+  Use a new pane for the bundled command-line runner.
+- Swipe right across the conversation to switch panes. The arrow remains available.
+- Subagent cards show the child’s model and effort when the CLI reports them
+  and the card identifies one child.
+- Open slash commands while Claude Code or Codex is working. For active Codex
+  turns, Queue submits `/compact` through the CLI’s native follow-up queue.
+
+### Fixed
+
+- Remote keeps the chosen answer and PC draft visible during confirmation,
+  distinguishes cancelling a switch from keeping it queued, and labels retries.
+- Narrow and landscape layouts leave more space for chat and terminal output.
+  Account selection, attachments, session recovery and sign-in use clearer labels.
+- Media previews follow the paragraph instead of breaking up sentences.
+  Changing a pane or replacing a file stops stale media reads.
+- The working Codex prompt recognizes the interrupt hint and wrapped status
+  while retaining checks for conflicting completions and approval menus.
+
+## [1.35.13] - 2026-12-23
+
+### Fixed
+
+- Remote drops expired requests before transmission and distinguishes
+  unsent messages from messages awaiting confirmation. File uploads now
+  share pacing with media reads and keep active transfers alive.
+- Send anyway and Press Enter anyway require a current screen preview.
+  Session resume results stay visible after navigating back.
+- Concurrent sign-ins no longer consume each other's callbacks. Signing
+  out warns about unsent drafts and signs out other tabs in the browser.
+- Registration explains the 20-PC limit. If removing local credentials
+  fails, Remote offers a retry and warns about access after restart.
+- Codex subagent chats label encrypted message bodies as unavailable.
+  Phone layout rules no longer resize nested sections to the full screen.
+
+## [1.35.12] - 2026-12-23
+
+### Fixed
+
+- Remote now recognizes Claude Code's scheduled retry after a usage limit.
+  Account switching shows the unsent draft and its confirmation controls
+  instead of treating the retry timer as an open question.
+
+## [1.35.11] - 2026-12-23
+
+### Fixed
+
+- Remote recognizes the wrapped `[default]` footer in ongoing Codex sessions
+  so both the model picker and `/model` can open the model and effort menus.
+- Remote submits long messages in named Claude Code chats when the draft
+  scrolls above the field and the visible text matches the pasted message.
+
+## [1.35.10] - 2026-12-23
+
+### Changed
+
+- Remote hides completed agents from the count and list by default.
+  Turn on **Show completed** to browse finished conversations.
+- Tap a linked subagent card in a Claude Code or Codex chat to open
+  its conversation. A chooser appears when several children match.
+
+### Fixed
+
+- Remote now finds copied agents in branched Claude Code sessions
+  and their nested reviewers. Verified children with missing parent
+  files remain accessible in a partial tree.
+
+## [1.35.9] - 2026-12-23
+
+### Added
+
+- Open **Agents** above a Codex or Claude Code chat in Remote. Search
+  linked agents by name, role, model, effort or status. See elapsed time
+  and available settings for each agent.
+- Read child and grandchild conversations without switching panes. Follow
+  the breadcrumbs or use Back and Forward to retrace your steps. **Main
+  chat** returns to the composer and its draft.
+
+## [1.35.8] - 2026-12-23
+
+### Added
+
+- On small screens, tap the arrow at the left of the chat header or swipe
+  right near the left edge of the chat. Search open and saved workspaces
+  and switch panes without returning to the main list.
+- Use Back and Forward to revisit PCs, workspaces, chats, Live output,
+  attachments and recent sessions. Navigation history stays in the current
+  tab and resets on reload. Going back never repeats a command.
+
+### Fixed
+
+- Codex model and effort controls and `/model` now work when a narrow pane
+  wraps the project and branch across status lines. If the PC cannot
+  recognize the prompt, Remote explains how to check it in Live output.
+
 ## [1.35.7] - 2026-12-23
 
 ### Fixed

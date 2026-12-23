@@ -1,16 +1,21 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { CircleAlert, Play } from 'lucide-react'
+import { useLayoutEffect, useRef, useState } from 'react'
+import { CircleAlert, CircleHelp, Play } from 'lucide-react'
 import { useDialog } from './dialog'
+import { ChoiceBlock, useLiveScreen, type ReadScreen } from './live-screen'
 import './confirmation.css'
 
 type Details = {
   title: string
   target: string
+  secondary?: string
   detail: string
   action: string
+  dismiss?: string
+  neutral?: boolean
+  question?: string
+  command?: string
   opensSession?: boolean
-  /** What the decision is about, below the text. */
-  content?: ReactNode
+  screen?: ReadScreen
 }
 
 type Confirmation<T> = Details & {
@@ -48,12 +53,14 @@ export function useConfirmation<T>() {
   return { ask, update, cancel, dialog: shown && <ConfirmationDialog {...shown} finish={finish} /> }
 }
 
-function ConfirmationDialog({ trigger, title, target, detail, action, opensSession, content, finish }: Details & {
+function ConfirmationDialog({ trigger, title, target, secondary, detail, action, dismiss, neutral,
+  opensSession, screen, question, command, finish }: Details & {
   trigger: HTMLButtonElement
   finish: (approved: boolean) => void
 }) {
+  const preview = useLiveScreen(screen)
   const dialog = useDialog(trigger, 'button')
-  const Icon = opensSession ? Play : CircleAlert
+  const Icon = opensSession ? Play : neutral ? CircleHelp : CircleAlert
   useLayoutEffect(() => {
     function hide() {
       if (document.hidden) finish(false)
@@ -63,7 +70,7 @@ function ConfirmationDialog({ trigger, title, target, detail, action, opensSessi
   }, [finish])
   return (
     <dialog className="remote-dialog confirmation" ref={dialog} aria-labelledby="confirm-title"
-      aria-describedby="confirm-target confirm-detail"
+      aria-describedby={(question || command ? 'confirm-choice ' : '') + 'confirm-target confirm-detail'}
       onCancel={(event) => { event.preventDefault(); finish(false) }}
       onClose={() => finish(false)}
       onClick={(event) => { if (event.target === event.currentTarget) finish(false) }}>
@@ -72,13 +79,16 @@ function ConfirmationDialog({ trigger, title, target, detail, action, opensSessi
           <Icon aria-hidden="true" size={22} />
           {title}
         </h2>
-        <bdi id="confirm-target">{target}</bdi>
+        {question && <ChoiceBlock id="confirm-choice" text={question} />}
+        {command && <pre id="confirm-choice" tabIndex={0}>{command}</pre>}
+        {preview.content}
+        <bdi id="confirm-target">{target}{secondary && <small>{secondary}</small>}</bdi>
         <p id="confirm-detail">{detail}</p>
-        {content}
       </div>
       <div className="confirm-actions">
-        <button onClick={() => finish(false)}>Cancel</button>
-        <button className={opensSession ? 'primary' : 'confirm-danger'} onClick={() => finish(true)}>
+        <button onClick={() => finish(false)}>{dismiss ?? 'Cancel'}</button>
+        <button className={opensSession ? 'primary' : neutral ? undefined : 'confirm-danger'} disabled={!preview.ready}
+          onClick={() => { if (preview.current()) finish(true) }}>
           {action}
         </button>
       </div>

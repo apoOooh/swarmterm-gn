@@ -5,7 +5,7 @@ import { create } from 'zustand'
 import { channel, importSecret, MessageTooLarge, random, valid, type Channel } from './channel'
 import { clearPeerCatalogs, execute, type Cursor } from './api'
 import { hidden, later, sleep } from './clock'
-import { deliveryError } from './delivery-error'
+import { deliveryError, deliveryOutcome } from './delivery-error'
 import { isInput, logRefusal } from './input-log'
 import { createLanes, RUN_LIMIT_MS, type Outcome, type Refusal, type Timing } from './lanes'
 import { opName, remoteLog } from './log'
@@ -60,6 +60,7 @@ let approve: (() => void) | undefined
 const state = create(() => ({
   status: 'Loading',
   enabled: false,
+  removalFailed: false,
   paused: false,
   paired: false,
   pairingMode: undefined as PairingMode | undefined,
@@ -81,7 +82,7 @@ function save(d?: Device) {
 }
 let startRetry = 5000
 export async function startRemote() {
-  if (device) return
+  if (device || state.getState().removalFailed || removing) return
   const version = ++epoch
   let raw: string
   try {
@@ -221,19 +222,32 @@ function restartConnection(reason: string, details: Parameters<typeof remoteLog>
   socket = undefined
   if (device) connect()
 }
-export async function disable() {
+let removing: Promise<void> | undefined
+export function disable() {
+  if (removing) return removing
   device = undefined
   setupSecret = undefined
   endEnrollment()
   restartConnection('user')
   patch({
-    status: 'Off', enabled: false, paused: false, paired: false, savingPair: false,
+    status: 'Removing credentials…', removalFailed: false, enabled: false, paused: false, paired: false, savingPair: false,
     code: '', signInNotice: '', checkingRegistration: false,
   })
+  removing = removeCredentials()
+  return removing
+}
+
+async function removeCredentials() {
   try {
     await save()
+    patch({ status: 'Off' })
   } catch {
-    patch({ status: 'Credential removal failed. Revoke this PC on the website.' })
+    patch({
+      removalFailed: true,
+      status: 'Credentials may remain on disk. Retry removal before restarting and revoke this PC on the website.',
+    })
+  } finally {
+    removing = undefined
   }
 }
 export async function revoke() {
@@ -448,7 +462,7 @@ function connect() {
         const inventory = await execute({ id: 'inventory', op: 'workspace.list' }, watching)
         const serialized = JSON.stringify(inventory)
         if (serialized !== previous && watching()) {
-          await send(session, { ...inventory, event: 'workspace.changed' })
+          await send(session, { ...inventory, tasksAvailable: true, event: 'workspace.changed' })
           previous = serialized
         }
         const w = inventory.workspaces?.find((x) => x.id === q.workspaceId)
@@ -535,7 +549,7 @@ function connect() {
     if (requests.size >= requestHistory) requests.delete(requests.values().next().value!)
     requests.add(q.id)
     if (q.op === 'watch') {
-      if (q.account !== undefined || q.accountRevision !== undefined || q.before !== undefined || q.detail !== undefined || q.recentId !== undefined)
+      if (q.account !== undefined || q.accountRevision !== undefined || q.branch !== undefined || q.before !== undefined || q.detail !== undefined || q.recentId !== undefined)
         return void reply(session, { id: q.id, error: 'Invalid watch request.' })
       watch(session, q)
       return void reply(session, { id: q.id })
@@ -547,14 +561,18 @@ function connect() {
     if (waited + ran >= slowRequest || 'refused' in outcome) remoteLog('slow_request', {
       op: opName(q.op), waited_ms: waited, ran_ms: ran, result: 'refused' in outcome ? outcome.refused : 'done',
     })
-    if ('value' in outcome) return outcome.value
+    if ('value' in outcome) {
+      const result = outcome.value
+      if (!isInput(q.op) || result.delivery) return result
+      return { ...result, delivery: result.waitingForInput ? 'unsent' : result.error ? 'unknown' : 'sent' }
+    }
     const refused = 'refused' in outcome ? outcome.refused : undefined
     const error = 'error' in outcome ? outcome.error : undefined
     logRefusal(q, error, refused)
-    if (refused) return { id: q.id, error: refusal(q.op, refused) }
-    return { id: q.id, error: reason(error) ?? (isInput(q.op)
-      ? deliveryError(error)
-      : 'Action unavailable. Refresh and check the pane on your PC.') }
+    const message = refused ? refusal(q.op, refused) : reason(error)
+    if (!isInput(q.op)) return { id: q.id, error: message ?? 'Action unavailable. Refresh and check the pane on your PC.' }
+    const delivery = refused === 'timeout' ? 'unknown' : message ? 'unsent' : deliveryOutcome(error)
+    return { id: q.id, error: message ?? deliveryError(error), delivery }
   }
   ws.onmessage = (e) => {
     if (version !== epoch || socket !== ws || ws.readyState !== 1) return

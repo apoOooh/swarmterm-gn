@@ -8,8 +8,11 @@ import { AgentIcon, agentName } from './agent'
 import { sessionUnavailable, type CreateIntent } from './create'
 import { draftIdentity, type Draft } from './drafts'
 import './navigator.css'
+import { Tasks, type TaskAccess } from './tasks'
 
-type DirectoryProps = {
+export type DirectoryProps = {
+  switchOnly?: boolean
+  tasks?: TaskAccess
   unread: (workspace: string, pane: Pane) => number
   rows: Workspace[]
   note?: string
@@ -30,8 +33,8 @@ type DirectoryProps = {
 
 // Retain navigation across conversations, history previews and transient disconnects.
 // Scope this to the connected PC. No workspace data goes into browser storage.
-export function useDirectoryView() {
-  const [saved, select] = useState(false)
+export function useDirectoryView(initialSaved = false) {
+  const [saved, select] = useState(initialSaved)
   const [filter, setFilter] = useState('')
   const [normal, setNormal] = useState<string[]>([])
   const [matches, setMatches] = useState<string[]>([])
@@ -102,7 +105,7 @@ function WorkspaceActions({ workspace, busy, act }: Pick<DirectoryProps, 'busy' 
             </button>
             <button className="danger" disabled={busy} aria-haspopup="dialog"
               onClick={(e) => act({ op: 'workspace.close', workspaceId: id }, e.currentTarget)}>
-              <PanelTopClose aria-hidden="true" size={16} /> Close
+              <PanelTopClose aria-hidden="true" size={16} /> Close workspace
             </button>
           </>
         )}
@@ -121,6 +124,10 @@ function panePosition({ panes }: Workspace, pane: Pane) {
   if (pane.number != null) return 'Pane ' + pane.number
   const position = 'List item ' + (panes.indexOf(pane) + 1)
   return pane.number === null ? 'Parked · ' + position : position
+}
+
+function newFiles(count: number) {
+  return count === 1 ? '1 new file' : count + ' new files'
 }
 
 function PaneRow({ unread, pane, position, draft, current, busy, open }: {
@@ -144,7 +151,7 @@ function PaneRow({ unread, pane, position, draft, current, busy, open }: {
           {position && ' · ' + position}
           {readOnly && ' · Read only'}
           {draft && <strong>Draft</strong>}
-          {unread > 0 && <strong className="media-notice">{unread} new media</strong>}
+          {unread > 0 && <strong className="media-notice">{newFiles(unread)}</strong>}
         </span>
       </span>
       {showState && <PaneState pane={pane} />}
@@ -161,16 +168,19 @@ function matchingPanes(workspace: Workspace, query: string) {
 }
 
 export function Directory(props: DirectoryProps) {
-  const { current, busy, create } = props
+  const { current, busy, create, rows } = props
   return (
     <div className={'directory-panel' + (current ? ' workspace-rail' : '')}>
       <WorkspaceList {...props} />
+      {!rows.some(w => !w.saved) && rows.length > 0 && (
+        <small className="create-hint">Restore a workspace before starting a new session or workspace.</small>
+      )}
       <div className="create-bar" role="group" aria-label="Create">
-        <button className="primary" disabled={busy} aria-haspopup="dialog"
+        <button className="primary" disabled={busy || !rows.length} aria-haspopup="dialog"
           onClick={(e) => create({ op: 'session.create', trigger: e.currentTarget })}>
           <MessageSquarePlus aria-hidden="true" size={18} /> New session
         </button>
-        <button className="new-workspace" disabled={busy} aria-haspopup="dialog"
+        <button className="new-workspace" disabled={busy || !rows.length} aria-haspopup="dialog"
           onClick={(e) => create({ op: 'workspace.create', trigger: e.currentTarget })}>
           <FolderPlus aria-hidden="true" size={18} /> New workspace
         </button>
@@ -179,8 +189,8 @@ export function Directory(props: DirectoryProps) {
   )
 }
 
-function WorkspaceList({
-  unread, rows, note, previous, expired, busy, view, current, navigate, browse, create, act,
+export function WorkspaceList({
+  unread, rows, note, previous, expired, busy, view, current, navigate, browse, create, act, switchOnly, tasks,
 }: DirectoryProps) {
   const { filter, search, collapsed, toggle, scroll } = view
   const list = useRef<HTMLElement>(null)
@@ -189,7 +199,7 @@ function WorkspaceList({
   const savedCount = rows.filter((x) => x.saved).length
   const openCount = rows.length - savedCount
   const saved = savedCount > 0 && (view.saved || !openCount)
-  const query = filter.trim().toLowerCase()
+  const query = loaded ? filter.trim().toLowerCase() : ''
   const groups = rows.filter((w) => w.saved === saved)
     .map((workspace) => ({ workspace, panes: matchingPanes(workspace, query) }))
     .filter(({ workspace, panes }) => panes.length || !query || workspace.name.toLowerCase().includes(query))
@@ -208,8 +218,7 @@ function WorkspaceList({
   }, [current, scroll, loaded])
 
   function openPane(target: string) {
-    if (target === current) return
-    view.select(saved)
+    if (target === current && !switchOnly) return
     navigate(target)
   }
   function clearSearch() {
@@ -226,9 +235,11 @@ function WorkspaceList({
       <div className="workspace-heading">
         <h1>Workspaces</h1>
         <span>{count} {count === 1 ? 'pane' : 'panes'}</span>
+        {!switchOnly && tasks && <Tasks {...tasks} />}
         {visible.length > 1 && (
           <button title={foldLabel} aria-label={foldLabel} onClick={() => toggle(visible)}>
             <FoldIcon aria-hidden="true" size={18} />
+            <span>{folded ? 'Expand all' : 'Collapse all'}</span>
           </button>
         )}
       </div>
@@ -236,7 +247,7 @@ function WorkspaceList({
         <p role="alert">Connection or workspace changed. Check open sessions before reopening Recent sessions.</p>
       )}
       {note && <p role="alert">{note}</p>}
-      <div className="directory-tools">
+      <div className="directory-tools" hidden={!loaded}>
         <div className="workspace-scope" role="group" aria-label="Workspace list">
           <button aria-pressed={!saved} aria-label="Open" disabled={!openCount} onClick={() => view.select(false)}>
             Open <span>{openCount}</span>
@@ -263,7 +274,7 @@ function WorkspaceList({
       {!groups.length && (
         <div className="directory-empty">
           <Folder aria-hidden="true" size={26} />
-          <p>{query ? 'No matching sessions.' : 'Open a workspace on your PC to see its sessions here.'}</p>
+          <p>{query ? 'No matching workspaces or panes.' : 'Open a workspace on your PC to start a session or create another workspace.'}</p>
           {query && <button onClick={clearSearch}>Clear search</button>}
         </div>
       )}
@@ -286,8 +297,8 @@ function WorkspaceList({
                     <span className="pane-count">{panes.length}</span>
                   </button>
                 </h2>
-                {!saved && (
-                  <button className="workspace-add" disabled={busy || !!reason} title={reason ?? 'New session'}
+                {!switchOnly && !saved && (
+                  <button className="workspace-add" disabled={busy || !!reason} title={reason ?? 'New session in ' + name}
                     aria-label={'New session in ' + name} aria-haspopup="dialog"
                     onClick={(e) => create({ op: 'session.create', workspaceId: id, trigger: e.currentTarget })}>
                     <Plus size={19} aria-hidden="true" />
@@ -297,13 +308,14 @@ function WorkspaceList({
                   <button className="workspace-history" disabled={busy} title="Recent sessions"
                     aria-label={'Recent sessions for ' + name} onClick={() => browse(workspace)}>
                     <History size={18} aria-hidden="true" />
+                    <span>Recent</span>
                   </button>
                 )}
               </div>
               {!current && (
                 <WorkspaceActions workspace={workspace} busy={busy} act={act} />
               )}
-              {fresh > 0 && <span className="collapsed-alert media-notice">{fresh} new media</span>}
+              {fresh > 0 && <span className="collapsed-alert media-notice">{newFiles(fresh)}</span>}
               {needsInput && <span className="collapsed-alert">Needs input</span>}
               {expanded && panes.map((pane) => {
                 const target = id + '/' + pane.id

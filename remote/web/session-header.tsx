@@ -1,4 +1,4 @@
-import { ArrowLeft, ChevronDown, Monitor, Plus, SquareTerminal } from 'lucide-react'
+import { ArrowLeft, PanelsTopLeft, ChevronDown, Monitor, Plus, SquareTerminal } from 'lucide-react'
 import type { Pane } from '../../src/remote/protocol'
 import type { CreateIntent } from './create'
 import { PaneState } from './directory'
@@ -6,25 +6,28 @@ import { ModelButton, type Commands } from './cli'
 
 type SessionHeaderProps = {
   pc: string
-  connection: 'Online' | 'Offline' | 'Connecting'
+  connection: 'Online' | 'Offline' | 'Connecting' | 'In use'
   workspace?: string
   pane?: Pane
   busy: boolean
   create: (intent: CreateIntent) => void
   back?: () => void
+  previous?: () => void
   leave: (trigger: HTMLButtonElement) => void
   commands: Commands
   sendCommand: (text: string) => void
 }
 
 export function SessionHeader({
-  pc, connection, workspace, pane, busy, create, back, leave, commands, sendCommand,
+  pc, connection, workspace, pane, busy, create, back, previous, leave, commands, sendCommand,
 }: SessionHeaderProps) {
   if (back) return (
     <header className="connection-header">
+      {previous && <button className="connection-back" aria-label="Back" title="Back"
+        disabled={busy} onClick={previous}><ArrowLeft size={20} aria-hidden="true" /></button>}
       <button className="connection-back" aria-label="Back to workspaces" title="Back to workspaces"
         disabled={busy} onClick={back}>
-        <ArrowLeft size={20} aria-hidden="true" />
+        {previous ? <PanelsTopLeft size={20} aria-hidden="true" /> : <ArrowLeft size={20} aria-hidden="true" />}
       </button>
       <div className={pane?.model ? 'title with-model' : 'title'}>
         {workspace && <small title={workspace}>{workspace}</small>}
@@ -48,6 +51,7 @@ export function SessionHeader({
       <button className="connection-device" title="Back to PCs" disabled={busy}
         onClick={(e) => leave(e.currentTarget)}>
         <Monitor className="device-icon" aria-hidden="true" size={16} />
+        <span aria-hidden="true">PCs</span>
         <span className="pc-id">{pc.slice(0, 8)}</span>
         <span data-connection={connection}>{connection}</span>
         <ChevronDown aria-hidden="true" size={14} />

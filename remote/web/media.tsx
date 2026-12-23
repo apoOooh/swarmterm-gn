@@ -1,3 +1,4 @@
+import { trail, type Route } from './navigation'
 import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Touch } from 'react'
 import { ChevronLeft, ChevronRight, Film, Image as Picture, Images, Minimize, X, ZoomIn } from 'lucide-react'
 import { MEDIA_PER_PANE, type MediaRef, type Pane } from '../../src/remote/protocol'
@@ -59,7 +60,14 @@ export function MediaLink({ name, children }: { name: string; children: ReactNod
   const gallery = useContext(Gallery)
   const matches = gallery?.list.filter((item) => item.name === name)
   if (!gallery || matches?.length !== 1) return <>{children}</>
-  return <Tile key={stamp(matches[0])} item={matches[0]}>{children}</Tile>
+  return <button className="media-reference" aria-haspopup="dialog" aria-description={'Preview ' + name}
+    onClick={() => gallery.open(matches[0])}>{children}</button>
+}
+
+export function MediaPreview({ name }: { name: string }) {
+  const matches = useContext(Gallery)?.list.filter(item => item.name === name)
+  if (matches?.length !== 1) return null
+  return <Tile key={stamp(matches[0])} item={matches[0]}><bdi>{name}</bdi></Tile>
 }
 
 function Tile({ item, children, fresh, restore }: {
@@ -118,6 +126,7 @@ function Tile({ item, children, fresh, restore }: {
 }
 
 type Props = {
+  restored?: Route
   client: Client
   workspace: string
   pane: Pane
@@ -125,7 +134,7 @@ type Props = {
   children: ReactNode
 }
 
-export function MediaScope({ client, workspace, pane, seen, children }: Props) {
+export function MediaScope({ client, workspace, pane, seen, children, restored }: Props) {
   const list = items(pane)
   const [opened, show] = useState(false)
   const [selected, select] = useState<string>()
@@ -152,7 +161,22 @@ export function MediaScope({ client, workspace, pane, seen, children }: Props) {
     el.showModal()
     return () => el.close()
   }, [visible])
+  useLayoutEffect(() => {
+    if (!restored) return
+    const media = restored.media
+    select(media || undefined)
+    show(media !== undefined)
+  }, [restored])
+  function close() {
+    if (trail.current.media === undefined || !trail.back(item && trail.previous?.media === '' ? 2 : 1)) show(false)
+  }
+  function all() {
+    if (trail.previous?.media === '' && trail.back()) return
+    trail.visit({ ...trail.current, media: '' }, true)
+    select(undefined)
+  }
   function open(m?: MediaRef) {
+    trail.visit({ ...trail.current, media: m ? stamp(m) : '' }, !!item)
     setRestore(m && stamp(m))
     select(m && stamp(m))
     show(true)
@@ -174,7 +198,7 @@ export function MediaScope({ client, workspace, pane, seen, children }: Props) {
               move(event.key === 'ArrowLeft' ? -1 : 1)
             }
           }}
-          onCancel={(event) => { event.preventDefault(); show(false) }}>
+          onCancel={(event) => { event.preventDefault(); close() }}>
           <div className="media-heading">
             {item ? (
               <div className="media-nav">
@@ -185,11 +209,11 @@ export function MediaScope({ client, workspace, pane, seen, children }: Props) {
                   onClick={() => move(1)}><ChevronRight /></button>
               </div>
             ) : <h2>Session media</h2>}
-            <button aria-label="Close media" onClick={() => show(false)}><X size={20} /></button>
+            <button aria-label="Close media" onClick={close}><X size={20} /></button>
           </div>
           {item && pane.generation ? (
             <Preview key={selected} client={client} workspace={workspace} paneId={pane.id}
-              generation={pane.generation} item={item} foreground={foreground} move={move} back={() => select(undefined)}
+              generation={pane.generation} item={item} foreground={foreground} move={move} back={all}
               viewed={() => seen.mark(workspace, pane, item)} />
           ) : (
             <div className="media-list">

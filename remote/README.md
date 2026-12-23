@@ -51,6 +51,10 @@ The PC extracts tool and subagent activity from supported parent records.
 The phone groups consecutive calls and counts anonymous receipts without
 guessing which call returned them. Requests are distinct from observed
 lifecycle updates. Live running counts are available for Claude Code.
+A chevron on a subagent card opens its read-only conversation. The phone
+matches the displayed name against direct children in the returned tree,
+including completed children and Codex task names and nicknames. Duplicates
+open a chooser. Unmatched cards stay static. Navigation uses the returned tree handle.
 A tool row carries its name, a summary of up to 120 characters (the command,
 file name or first error line) and an opaque handle. Its input and output
 stay on the PC until the user opens the row. Provider IDs are never sent as
@@ -107,7 +111,7 @@ and [scoped coverage, browser and Windows checks](TESTING.md).
 | Desktop scheduling | `src/remote/lanes.ts` runs requests in separate lanes with time limits. `log.ts` writes the connection log. |
 | Desktop operations | `src/remote/protocol.ts` defines messages and limits. `api.ts` guards actions, `recent.ts` manages scoped handles and `detached.ts` checks terminal host conflicts. |
 | Native | `src/tauri/remote.ts` and `src/tauri/remote-titles.ts` wrap IPC. `src-tauri/src/remote.rs` handles credentials and transcript updates. `remote_catalog.rs` verifies inactive sessions. |
-| Phone | `remote/web/main.tsx` and `client.ts` handle sign-in, device selection, keys and transport. `session.tsx` coordinates `directory.tsx`, `recent.tsx`, `chat.tsx` and the in-memory reducer in `drafts.ts`. |
+| Phone | `remote/web/main.tsx` and `client.ts` handle sign-in, device selection, keys and transport. `use-pc-connection.ts` owns reconnects and pane subscriptions. `session.tsx` coordinates `directory.tsx`, `recent.tsx`, `chat.tsx` and the in-memory reducer in `drafts.ts`. |
 | Service | `remote/gateway/server.mjs` connects OIDC discovery to `auth.mjs` and the SQLite registry and WebSocket relay in `relay.mjs`. |
 
 ## Restricted rollout
@@ -233,6 +237,7 @@ an uncertain send.
 
 | Operations | Behavior |
 | --- | --- |
+| `tasks.get` | Read a PC and queue sample using only `id` and `op`. No workspace or pane target is accepted. |
 | `workspace.list`, `pane.list`, unscoped `session.list` | Return open and saved inventory. `workspace.get` narrows it to a workspace. `pane.get`, `session.get` and `agent.status` select one pane. |
 | `watch` | Replace the subscription. Supply workspace, pane, generation and `text` of `chat` or `live` for content. `workspace.changed`, `thread.updated` and `pane.output.changed` carry replacement snapshots. |
 | `thread.get`, `pane.read` | Page through a transcript using `before`, or read up to 60,000 characters of live screen text. A page with `found: false` and `absent` belongs to a live conversation without a transcript yet. Without `absent` it is unavailable. |
@@ -255,6 +260,34 @@ an uncertain send.
 | Pane-scoped `session.list`, `thread.get`, `pane.resume` | Select **Resume session** on an idle pane, search its recent conversations and preview one. Confirm **Resume here** to stop that pane's agent and restart it with the chosen transcript, keeping its account, folder and launch mode. |
 | Scoped `session.list`, `thread.get`, `session.resume` | Scan on request, preview or resume using `workspaceId` and the returned opaque `recentId`. A saved conversation uses its saved pane ID instead. Resume starts a background workspace. |
 
+### Read-only Tasks dashboard
+
+The desktop advertises `tasksAvailable: true` in the workspace inventory.
+Clients that see no flag show **Update PC for Tasks**. The paired browser
+requests `tasks.get` while the Tasks dialog is visible. It waits three
+seconds after each response and permits one outstanding read per connection.
+It pauses when hidden or when the PC is unresponsive. A delayed or failed
+update marks any retained sample as the last reading. The desktop can reuse
+a sample for two seconds within the same connection.
+
+The `tasks` response contains `sampledAtMs`, optional whole-PC `cpuPercent`,
+`physicalTotalBytes` and `physicalAvailableBytes`, then the queue's logical
+CPU `capacity` when known, `allocated`, `running`, `waiting`, `truncated`,
+optional `uninitialized` and `rows`. Totals cover the whole local queue
+for the Windows user and edition, including other workspaces. CPU and RAM
+figures include processes outside the queue.
+
+Up to 100 rows carry a connection-specific numeric `ticket`, `kind`,
+`state`, `urgent`, `elapsedMs`, logical CPU count `cpus` and, when available,
+`privateBytes` with `privateAgeMs`. The client hides stale memory samples
+after ten seconds. These labels cannot be used to address a process or
+approve or control a task. This operation omits local IDs, paths, command
+text, history and approvals. Screens and chat transcripts remain separate
+sources of potentially sensitive information.
+
+See [the native paired-phone check](native/README.md#paired-phone-and-native-task-runner)
+and the [runner guide](../docs/task-runner.md).
+
 ### Project references and phone files
 
 Typing `@` sends a query of up to 128 characters to the paired PC. The
@@ -274,9 +307,17 @@ when there is no message text. Files cannot join a waiting reply or
 slash command. A question in the pane or a lost connection during upload
 can require a fresh send. There is no automatic retry.
 
+The phone spaces application requests at least 40 ms apart on a shared
+connection. Timed-out work still in the outgoing queue is discarded.
+New desktops report delivery as `unsent`, `left` (text may remain on the PC),
+`unknown` or `sent`. A successful upload only acknowledges that chunk.
+Older desktops use the original error wording. Only a definite refusal
+can return text for retry without an uncertainty warning.
+
 The desktop stages sequential 64 KiB chunks in memory with up to eight
-pending uploads. A further upload replaces the oldest. The last chunk may be shorter. Handles expire five
-minutes after the first chunk or on peer reset. They are scoped to the
+pending uploads. A further upload replaces the oldest. The last chunk may be shorter. Successful chunks renew the
+five-minute idle deadline of handles in the same scope. A handle expires
+after 30 minutes at most or immediately on peer reset. They are scoped to the
 workspace, pane and generation. The message itself checks the field again.
 The PC consumes handles before saving and appends quoted paths to the
 prompt. Each copy uses a separate random folder under `%TEMP%` and a
@@ -287,7 +328,7 @@ after one hour or on desktop exit. The CLI or its provider may retain data.
 
 ### Input and confirmation
 
-The desktop advertises slash commands for eligible idle panes. The phone
+The desktop advertises slash commands for eligible idle and working panes. The phone
 can send any command that fits the grammar in `src/remote/slash.ts`: one
 line, a slash, a name and optional arguments. The list only helps to find
 one. It starts with what the installed CLI reports, followed by maintained
@@ -301,11 +342,15 @@ suggestions for commands the CLI does not report:
 
 The PC keeps a list for two minutes per agent, account and folder, then
 shows the old one while it refreshes. A failure leaves the suggestions.
-Selection edits the draft. Only an explicit Send requests execution. The
+Selection edits the draft. Send or Queue requests execution. The
 PC checks the empty prompt, sends a bracketed paste and verifies the
 visible text before writing Enter. Commands without arguments carry a
 trailing space to dismiss completion except for Codex `/goal`, where a
-space can highlight `clear`. Slash commands never queue.
+space can highlight `clear`, and working Codex `/compact`, which uses
+Tab to request the CLI’s own follow-up queue. Codex rejects Enter for that
+command while busy. Claude Code chooses whether to queue a command.
+Check Live output for the CLI’s result. A phone never automatically retries
+a command after the pane changes or submission becomes uncertain.
 
 In Live output, swipe down at the top or tap Earlier output to read rows
 the terminal still retains. These reads use `pane.read` with the
@@ -371,7 +416,7 @@ The CLI can take the message but queue it until its next step. A newly
 observed queue with a cleared message field sets `queued: true` on the
 response. `cliQueue` on the pane advertises an opaque ID and, when shown,
 the visible count. This is separate from a waiting message still on the
-phone. With an active task and an explicit shortcut, **Send now** asks
+phone. With an active task and an explicit shortcut, **Send queued** asks
 before interrupting the task to submit the CLI queue. `queue.steer`
 requires the same pane, task, queue ID, empty field and confirmation.
 Claude Code advertises Ctrl+X then Ctrl+S. Codex advertises Esc for messages
@@ -384,7 +429,8 @@ the CLI queued anything. Check **Show screen** before using **Press Enter
 anyway**. This fallback requires separate confirmation on the current
 screen and is unavailable for recognised dialogs, menus or an active queue.
 
-Errors have fixed texts. `Not sent`, `No text sent` and `Enter was not` at
+The phone uses the delivery outcome when present. For older desktops
+only, these fixed prefixes apply. `Not sent`, `No text sent` and `Enter was not` at
 the start prove that the agent did not get the message, so the phone keeps an
 ordinary draft. After `Enter was not` the text is still in the field on the
 PC. `Nothing changed` refuses a stale `draft`. Everything else counts as

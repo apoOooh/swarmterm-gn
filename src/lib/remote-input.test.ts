@@ -17,7 +17,7 @@ const freeform = [question, 'Share details.', '', '  › ' + placeholder, '', ''
 const status = '  gpt-5.5 high · 58% context left · dev · 5h 37% · weekly 59%'
 
 function codex(rows: string[], expected?: string, cursor = rows.map(row => /^\s*[›»]/.test(row)).lastIndexOf(true)) {
-  const plain = (i: number) => rows[i].replace(' ' + placeholder, '').replace(' Explain this codebase', '')
+  const plain = (i: number) => rows[i].replace(' ' + placeholder, '').replace(' Explain this codebase', '').replace(' Ask Codex to do anything', '')
   return remoteInput('codex', { rows, plain, cursor, cols: 100 }, expected)
 }
 
@@ -173,6 +173,19 @@ describe('remote blocked input', () => {
   })
 })
 describe('remote framed prompts', () => {
+  it('reads the Codex 0.179 working composer and model completion without consuming approvals', () => {
+    const status = 'gpt-5 default · C:\\project ·'
+    const empty = codex([rule, '› Ask Codex to do anything', rule, status + ' Examp…',
+      '← for agents · esc to interrupt    ⚠ 1 warning · f2 to view'])
+    expect(empty.input).toBe('message')
+    const rows = ['› /model  gpt-5 · choose model and reasoning effort', rule, '› /model', rule, status, 'Example turn']
+    expect(codex(rows, '/model').context).toBe(empty.context)
+    expect(codex([...rows.slice(0, -1), 'Enter to confirm'], '/model').input).toBe('wait')
+    expect(codex([...rows.slice(0, -1), '1. Yes'], '/model').input).toBe('wait')
+    expect(codex([...rows.slice(0, -2), status + ' enter to confirm ·', 'Example turn'], '/model').input).toBe('wait')
+    expect(codex(['›', 'esc to interrupt']).input).toBe('wait')
+  })
+
   it('recognises Codex 0.179 paired rules, with the hint disappearing on paste', () => {
     const empty = codex([rule, '› Explain this codebase', rule, '? for shortcuts'])
     expect(empty.input).toBe('message')
@@ -193,6 +206,37 @@ describe('remote framed prompts', () => {
       ['›', rule, '? for shortcuts'], [rule, '›', rule, 'enter to submit answer | esc to interrupt'],
       [rule, '›', rule, '1. Yes', '2. No', '? for shortcuts'],
       [rule, '›', rule, status, 'Press ent', 'er to confirm'],
+    ]) expect(codex(rows).input).toBe('wait')
+  })
+
+  it('accepts a Codex project and branch only below a framed model prompt', () => {
+    const model = 'GPT-6.3-Astra medium'
+    for (const footer of [
+      [model + ' · weekly 54% left ·', '1.87M used · 249M in · 276K out', '[default]', '← for agents    ⚠ 1 warning · f2 to view'],
+      [model + ' · 276K out · $123.45 [default]'],
+      [model + ' · claude'],
+      [model + ' · 0 in · 0 out', '← for agents     ⚠ 1 warning · f2 to view'],
+      [model + ' · claude · master ·', '0 in · 0 out', '← for agents'],
+      [model + ' · claude · master · 0', 'in · 0 out', '← 3 agents'],
+      [model + ' · claude · main'],
+      [model + ' · project · fix/model · 5h 37% · weekly 59%'],
+      [model + ' · project · fix/model', '· 5h 37% · weekly 59%', '← for agents · ? for shortcuts'],
+    ]) {
+      const blank = codex([rule, '›', rule, ...footer])
+      expect(blank.input).toBe('message')
+      expect(codex([rule, '› /model', rule, ...footer], '/model')).toEqual(blank)
+    }
+    for (const rows of [
+      ['›', model + ' · claude'],
+      ['›', model + ' · weekly 54% left', '[default]'],
+      [rule, '›', rule, model + ' · weekly 54% left', '[default]', 'Enter to select'],
+      [rule, '›', rule, model + ' · weekly 54% left', '[default] 1. Yes'],
+      [rule, '›', rule, '[default]'],
+      [rule, '›', rule, 'Something else · claude'],
+      [rule, '›', rule, model + ' · claude · esc back'],
+      [rule, '›', rule, model + ' · claude', 'enter select · esc back'],
+      [rule, '›', rule, model + ' · claude', '1. Yes', '2. No'],
+      [rule, '› draft', rule, model + ' · claude'],
     ]) expect(codex(rows).input).toBe('wait')
   })
 
@@ -432,6 +476,14 @@ describe('message field', () => {
 
   it('recovers scrolled drafts without losing the first visible word or mistaking one for an empty field', () => {
     const top = '─── ↑ 15 more ──────────'
+    const named = '─── ↑ 3 more  So what work is remaining u… ─'
+    const visible = [named, '  pretty sure it was not my list, uh, or', '  anything in this direction. Continue', '  playing.', rule, '  Opus 5.6 medium', '  agents 2 (18 total)']
+    const scrolled = read('claude-code', visible)!
+    expect(scrolled?.empty).toBe(false)
+    expect(holdsPaste(scrolled, 'I am pretty sure it was not my list, uh, or anything in this direction. Continue playing.')).toBe(true)
+    expect(holdsPaste(scrolled, 'A different message. Continue playing.')).toBe(false)
+    expect(read('claude-code', [...visible, 'Enter to confirm · Esc to cancel'])).toBeUndefined()
+    expect(read('claude-code', [named, '❯ 1. Yes', '  2. No', rule])).toBeUndefined()
     const bottom = '─── ↓ 2 more ──────────'
     const rows = [top, '  some words', '  at the end', rule, '  ⏵⏵ auto mode on']
     const draft = read('claude-code', rows)!
@@ -655,4 +707,24 @@ describe('CLI queues in a narrow pane', () => {
     rows.splice(6, 0, '• Output after the example')
     expect(codex(rows).queue).toBeUndefined()
   })
+})
+
+it('distinguishes Claude scheduled retry from a menu only inside a verified composer', () => {
+  const footer = ['⚠ Usage limit reached · limit resets 1am', 'Continuing automatically at 1am · esc',
+    'to cancel · /usage-credits to continue', 'now']
+  const rows = ['─── ↑ 9 more  Earlier work… ─', '  still a draft', rule, ...footer]
+  const screen = (rows: string[]) => ({ rows, plain: (i: number) => rows[i], cols: 44, cursor: 1 })
+  expect(readInput('claude-code', screen(rows)).composer?.empty).toBe(false)
+  expect(heldScreen('claude-code', screen(rows))).toBeUndefined()
+  expect(remoteMenu('claude-code', screen(rows))).toBeUndefined()
+  for (const meter of ['5h ████ 100% 1h 2m | 7d ███░ 91% 5d 5h', '7d ███░ 91% now left']) {
+    expect(readInput('claude-code', screen([...rows, meter])).composer?.empty).toBe(false)
+  }
+  expect(readInput('claude-code', screen([rule, '❯ ', rule, ...footer])).composer?.empty).toBe(true)
+  for (const other of [footer, [rule, '❯ Switch account', '  ❯ 1. Yes', '  2. No', rule, ...footer],
+    [...rows, 'Enter to confirm'], [...rows, '  1. Yes'],
+    rows.map(row => row.replace('at 1am', 'at 2am')), [rule, '❯ 1. Allow', rule, ...footer]]) {
+    expect(readInput('claude-code', screen(other)).composer).toBeUndefined()
+  }
+  expect(readInput('codex', screen(rows)).composer).toBeUndefined()
 })

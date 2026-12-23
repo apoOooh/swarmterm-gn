@@ -650,6 +650,42 @@ machine that never built Swarmterm. Details in
 - [ ] `gh attestation verify <installer> --repo apoOooh/swarmterm-gn`
       succeeds for the published installer.
 
+## Tasks on Windows x64
+
+Use disposable accounts and test projects. Follow the [native test setup](../remote/native/README.md#tasks-smoke-test-on-windows-x64)
+for isolated queue checks. Repeat with the terminal host on and off.
+
+- [ ] Verify both editions install `swarmterm.exe`, `swarmterm-host.exe` and
+      `swarmterm-task.exe`. In a new PowerShell pane, run
+      `& $env:SWARMTERM_TASK_RUNNER -ShowConfig -Json`. Compare the queue
+      identity across two workspaces. Standard and Corp must be separate.
+- [ ] Run a harmless test fixture that holds its worker open. Compare its
+      PID, CPU grant and memory in **Tasks** and a second pane's `-Status`.
+      Release it and check both output streams, the fixture's exit code,
+      one finish record and an empty queue.
+- [ ] In a disposable single-core setup, queue two jobs. Cancel the waiter
+      and confirm it never starts. Abort the running tree only after
+      confirmation. Verify descendants exit and no cores remain claimed.
+- [ ] Compare the CPU pool with the machine's topology. Reserve one logical
+      sibling and verify the whole core leaves the pool. Reset to automatic.
+      Check command previews default off with a harmless marker command.
+- [ ] Follow the [agent checks](task-guidance.md#isolated-verification) with
+      enabled and disabled profiles. Deny a request, close a review and
+      let another expire. None should run. Verify Enter cannot approve.
+      Review and approve one harmless request. Verify a single execution,
+      identical retry returning the existing task, and no access from a peer.
+- [ ] Confirm `DisableRoutineCommands` blocks new MCP submissions and
+      `DisableMcp` blocks guidance and all task tools. A plain shell retains
+      ordinary runner access under its own permissions.
+- [ ] On Standard, follow the [paired-phone check](../remote/native/README.md#paired-phone-and-native-task-runner).
+      Verify whole-PC CPU and RAM and queue counts while a job runs in
+      another workspace. Check temporary task labels, stale and missing
+      samples, no command text, paths or process IDs, and no task controls.
+      An older desktop should show **Update PC for Tasks** on the phone.
+- [ ] After a test upgrade, verify a retained hosted pane keeps its staged
+      runner and a new pane gets the new build. Follow the [rollback checks](remote-upgrade.md#tests)
+      for versions with and without the runner.
+
 ## Content Security Policy (release build)
 
 The release CSP has no dev-server entries and no `http:` images. In an
@@ -941,6 +977,14 @@ start it again after every change; remove the key at the end:
   follows. Change them from the header. Check a pane without a status line.
 - Type / with a custom command and skill in the profile. Check both are
   listed for Claude Code, search works and an unlisted command is sent.
+  In a narrow ongoing Codex pane with a wrapped [default] footer, change
+  model and effort using both the picker and /model. Verify both on the PC.
+  In a named Claude chat send a long draft while busy. Check it scrolls
+  above the field and submits once without a manual Enter.
+  With Claude's automatic usage retry and an unsent scrolled draft,
+  check that the phone shows the draft without menu keys. Queue an
+  account change, verify the hold and confirm only on a disposable draft.
+  Pass --retry-draft to remote/native/run.mjs to replay this case.
   Open /model, /effort, /config and /permissions. Check the phone moves
   to Live output, every key works and Esc returns to the message field.
   Check that permission choices ask first. Type on the PC while a menu is
@@ -1023,3 +1067,13 @@ start it again after every change; remove the key at the end:
 - Change networks, restart the gateway, hide to tray, lock and wake the PC.
   Verify reauthentication and that no prompt is automatically sent twice.
   Test revocation from each side and confirm desktop sessions stay alive.
+
+### Remote agents after branching a Claude session
+
+Resume a copied agent in a branched Claude session and start a nested reviewer.
+In Remote, open Agents and verify that the resumed agent appears once. Open it
+and read messages from both sides of the branch. Open the reviewer and return
+via the breadcrumbs. With an absent parent file, expect a partial tree and an
+independently verified child at the top level. Unrelated sessions must stay
+hidden. Discovery reads only the current subagents directory and looks for
+branch metadata in the first and last 8 MiB of the current transcript.

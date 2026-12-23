@@ -1,0 +1,82 @@
+import { useEffect, useRef, useState } from 'react'
+import { ChevronRight, X } from 'lucide-react'
+import { useDialog } from './dialog'
+import { type DirectoryProps, useDirectoryView, WorkspaceList } from './directory'
+import './pane-drawer.css'
+
+// Keep the outer edge free for system Back. Only a deliberate horizontal
+// gesture in the chat or on the handle opens the switcher.
+function swipe(panel: HTMLElement, open: () => void) {
+  let start: { x: number; y: number } | undefined
+  function begin(e: TouchEvent) {
+    start = undefined
+    if (e.touches.length !== 1 || !(e.target instanceof Element) || document.querySelector('dialog[open]')) return
+    const { clientX: x, clientY: y } = e.touches[0]
+    const left = x - panel.getBoundingClientRect().left
+    if (!e.target.closest('.pane-handle')) {
+      const thread = e.target.closest('.thread')
+      if (left < 18 || !thread || e.target.closest('input,textarea,select,video,[contenteditable]')) return
+      // Preserve horizontal scrolling in code, tables and media strips.
+      for (let el: Element | null = e.target; el && el !== thread; el = el.parentElement) {
+        if (el.scrollWidth > el.clientWidth && /auto|scroll/.test(getComputedStyle(el).overflowX)) return
+      }
+    }
+    start = { x, y }
+  }
+  function cancel() { start = undefined }
+  function end(e: TouchEvent) {
+    const from = start
+    cancel()
+    if (!from || e.touches.length || e.changedTouches.length !== 1) return
+    const dx = e.changedTouches[0].clientX - from.x
+    const dy = Math.abs(e.changedTouches[0].clientY - from.y)
+    if (dx >= 48 && dx > 2 * dy && !window.getSelection()?.toString()) open()
+  }
+  panel.addEventListener('touchstart', begin, { passive: true })
+  panel.addEventListener('touchend', end, { passive: true })
+  panel.addEventListener('touchcancel', cancel)
+  return () => {
+    panel.removeEventListener('touchstart', begin)
+    panel.removeEventListener('touchend', end)
+    panel.removeEventListener('touchcancel', cancel)
+  }
+}
+
+export function PaneDrawer(props: DirectoryProps) {
+  const button = useRef<HTMLButtonElement>(null)
+  const [trigger, show] = useState<HTMLButtonElement>()
+  useEffect(() => {
+    const handle = button.current
+    const panel = handle?.closest<HTMLElement>('.chat-panel')
+    if (!panel || !handle || props.busy || trigger) return
+    return swipe(panel, () => show(handle))
+  }, [props.busy, trigger])
+  return <>
+    <button ref={button} className="pane-handle" aria-label="Switch panes" title="Switch panes"
+      aria-haspopup="dialog" aria-expanded={!!trigger} disabled={props.busy} onClick={e => show(e.currentTarget)}>
+      <ChevronRight size={20} aria-hidden="true" />
+    </button>
+    {trigger && <Switcher {...props} trigger={trigger} close={() => show(undefined)} />}
+  </>
+}
+
+function Switcher({ trigger, close, ...props }: DirectoryProps & { trigger: HTMLButtonElement; close: () => void }) {
+  const dialog = useDialog(trigger, 'button')
+  const view = useDirectoryView(props.rows.some(w =>
+    w.saved && w.panes.some(p => w.id + '/' + p.id === props.current)))
+  return (
+    <dialog ref={dialog} className="remote-dialog pane-drawer" aria-label="Switch panes" onCancel={close}
+      onClick={e => { if (e.target === e.currentTarget && e.clientX >= e.currentTarget.getBoundingClientRect().right) close() }}>
+      <div className="drawer-heading">
+        <strong>Switch panes</strong>
+        <button aria-label="Close pane switcher" onClick={close}><X size={20} aria-hidden="true" /></button>
+      </div>
+      <div className="directory-panel workspace-rail">
+        <WorkspaceList {...props} switchOnly view={view} navigate={target => {
+          close()
+          if (target !== props.current) props.navigate(target)
+        }} />
+      </div>
+    </dialog>
+  )
+}

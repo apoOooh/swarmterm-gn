@@ -38,7 +38,9 @@ export async function checkPaneResume({ page, mobile, claude, step, until }) {
   step('confirm Claude resume and verify a new process in the same pane')
   // Only the locally generated ID may launch a replacement fixture.
   await writeFile(join(cwd, 'remote-claude-fixture.txt'), id)
-  await approve(mobile, button(mobile, 'Resume here'), 'Replace session in this pane?',
+  const retry = process.argv.includes('--retry-draft')
+  if (retry) await writeFile(join(cwd, 'retry-' + id + '.test'), '', { flag: 'wx' })
+  await approve(mobile, button(mobile, 'Resume here'), 'Replace this session?',
     title + ' · ' + claude.name, 'Resume here')
   await until(() => page.evaluate(async ({ before, id }) => {
     const { useAppStore } = await import('/src/store/app-store.ts')
@@ -58,5 +60,5 @@ export async function checkPaneResume({ page, mobile, claude, step, until }) {
   await button(mobile.getByRole('dialog', { name: 'Discard previous message?' }), 'Discard').click()
   await mobile.getByLabel('Previous message').waitFor({ state: 'detached' })
   assert.equal(await readFile(join(cwd, 'prompt-verdict-' + id + '.txt'), 'utf8'), 'no input')
-  await checkQueuedSwitch({ page, mobile, claude, id, dir, step, until })
+  await checkQueuedSwitch({ page, mobile, claude, id, dir, step, until, retry })
 }

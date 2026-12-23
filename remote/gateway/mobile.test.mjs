@@ -3,6 +3,9 @@ import assert from 'node:assert/strict'
 import { chromium, firefox, webkit } from '@playwright/test'
 import { phone, inventory, history } from './mobile-fixture.mjs'
 
+import { registerAgentLinks } from './mobile-agent-links.mjs'
+import { registerAgents } from './mobile-agents.mjs'
+import { registerNavigation } from './mobile-navigation.mjs'
 import { registerAccounts } from './mobile-accounts.mjs'
 import { registerFiles } from './mobile-files.mjs'
 import { registerSlash } from './mobile-slash.mjs'
@@ -10,6 +13,7 @@ import { registerCli } from './mobile-cli.mjs'
 import { registerComposer } from './mobile-composer.mjs'
 import { registerInput } from './mobile-input.mjs'
 import { registerDelivery } from './mobile-delivery.mjs'
+import { registerLayout } from './mobile-layout.mjs'
 import { registerMedia } from './mobile-media.mjs'
 import { registerData } from './mobile-data.mjs'
 import { registerFormat } from './mobile-format.mjs'
@@ -18,6 +22,7 @@ import { confirmation, registerConfirmations } from './mobile-confirmations.mjs'
 import { registerActivity } from './mobile-activity.mjs'
 import { registerConnection } from './mobile-connection.mjs'
 import { registerTools } from './mobile-tools.mjs'
+import { registerTasks } from './mobile-tasks.mjs'
 
 const engine = process.env.REMOTE_BROWSER ?? 'chromium'
 const browserType = [chromium, firefox, webkit].find((type) => type.name() === engine)
@@ -31,6 +36,9 @@ function mobile(name, run, options) {
   test(name, { timeout: 45000 }, async (t) => run(await phone(t, browser, options)))
 }
 
+registerAgents(mobile)
+registerAgentLinks(mobile)
+registerNavigation(mobile)
 registerAccounts(mobile)
 registerComposer(mobile)
 registerSlash(mobile)
@@ -39,6 +47,7 @@ registerFiles(mobile)
 registerInput(mobile)
 registerDelivery(mobile)
 registerFormat(mobile)
+registerLayout(mobile)
 registerMedia(mobile)
 registerData(mobile)
 registerHistory(mobile)
@@ -46,6 +55,7 @@ registerConfirmations(mobile)
 registerActivity(mobile)
 registerConnection(mobile)
 registerTools(mobile)
+registerTasks(mobile)
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 const back = (page) => button(page, 'Back to workspaces').click()
@@ -218,7 +228,7 @@ mobile('search and reconnect preserve a parked draft without scanning recent ses
   await page.setViewportSize({ width: 320, height: 480 })
   const search = page.getByRole('searchbox')
   await search.fill('unknown session')
-  await page.getByText('No matching sessions.').waitFor()
+  await page.getByText('No matching workspaces or panes.').waitFor()
   await page.getByText('Clear search').click()
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
   assert.equal(requests(f, 'session.list').length, 0)
@@ -399,7 +409,7 @@ mobile('resume in pane searches, previews and confirms the selected conversation
   assert.equal(await page.getByText('Unrelated', { exact: true }).count(), 0)
   await page.getByText('Earlier project', { exact: true }).click()
   await page.getByText('Preview of earlier work').waitFor()
-  const prompt = confirmation(page, 'Replace session in this pane?')
+  const prompt = confirmation(page, 'Replace this session?')
   await button(page, 'Resume here').click()
   await button(prompt, 'Cancel').click()
   assert.equal(requests(f, 'pane.resume').length, 0)
@@ -426,7 +436,7 @@ mobile('resume in pane cancels stale consent when desktop input changes', async 
   await button(page, 'Resume session').click()
   await page.getByText('Earlier project', { exact: true }).click()
   await button(page, 'Resume here').click()
-  const prompt = confirmation(page, 'Replace session in this pane?')
+  const prompt = confirmation(page, 'Replace this session?')
   await prompt.waitFor()
   delete f.snapshot.workspaces[0].panes[1].resumeHere
   await f.push(f.snapshot)
@@ -434,6 +444,45 @@ mobile('resume in pane cancels stale consent when desktop input changes', async 
   await page.getByLabel('Message codex').waitFor()
   assert.equal(requests(f, 'pane.resume').length, 0)
 }, { snapshot: resumeSnapshot() })
+
+mobile('unsent resume leaves the preview available without an uncertain outcome', async f => {
+  const { page } = f
+  f.respond = q => {
+    if (q.op === 'session.list') return { recent: [recentItem('chosen')] }
+    if (q.op === 'session.resume') return { error: 'Offline', delivery: 'unsent' }
+    return history('Preview', 'preview')
+  }
+  await recentButton(page).click()
+  await page.getByText('Earlier project', { exact: true }).click()
+  await button(page, 'Resume on PC').click()
+  await button(confirmation(page, 'Resume session?'), 'Resume on PC').click()
+  await page.getByText('Resume request was not sent to the PC.').waitFor()
+  assert.ok(await button(page, 'Resume on PC').isEnabled())
+  assert.equal(await page.getByText(/Resume unconfirmed/).count(), 0)
+  assert.equal(requests(f, 'session.resume').length, 1)
+})
+
+mobile('delayed resume survives Back and warns about an unconfirmed restart', async f => {
+  const { page } = f
+  const result = Promise.withResolvers()
+  f.respond = q => {
+    if (q.op === 'session.list') return { recent: [recentItem('chosen')] }
+    if (q.op === 'session.resume') return result.promise
+    return history('Preview', 'preview')
+  }
+  await recentButton(page).click()
+  await page.getByText('Earlier project', { exact: true }).click()
+  await button(page, 'Resume on PC').click()
+  await button(confirmation(page, 'Resume session?'), 'Resume on PC').click()
+  await page.getByText('Resuming session on PC…').waitFor()
+  await page.goBack()
+  await page.getByRole('heading', { name: 'Recent sessions' }).waitFor()
+  result.resolve({ error: 'Offline' })
+  await page.getByText(/Resume unconfirmed/).waitFor()
+  await page.getByRole('button', { name: 'Back to workspaces' }).click()
+  await page.getByText(/Resume unconfirmed/).waitFor()
+  assert.equal(requests(f, 'session.resume').length, 1)
+})
 
 mobile('recent sessions respect the three-second throttle, refresh stale handles and resume with consent', async (f) => {
   const { page } = f
@@ -914,6 +963,7 @@ async function setupPage(f) {
   const { page } = f
   const setup = await f.scanSetup()
   await button(page, 'Register this PC').waitFor()
+  assert.deepEqual(await page.locator('.enrollment button').allTextContents(), ['Cancel', 'Register this PC'])
   assert.equal(setup.logins, 1)
   assert.equal(setup.posts, 0)
   assert.equal(setup.exposed, false)
@@ -939,6 +989,7 @@ async function requestApproval(f) {
   const setup = await setupPage(f)
   await button(page, 'Register this PC').tap()
   await page.getByRole('heading', { name: 'Waiting for your PC' }).waitFor()
+  await page.getByText(/cancel and scan a new QR code/).waitFor()
   assert.ok(await setup.offline, 'The remembered PC should still be online')
   assert.equal(f.connections, 1)
   assert.equal(setup.posts, 1)
@@ -1041,6 +1092,35 @@ mobile('reloading while saving an approved key never replays the QR or falls bac
   await approve()
   await page.waitForFunction(() => window.keySavePaused)
   await checkInterruptedSetup(f, setup, 2)
+})
+
+mobile('device capacity gives recovery instructions and clears the invitation', async f => {
+  const { page } = f
+  await setupPage(f)
+  await page.route('**/api/enroll', route => route.fulfill({ status: 409 }))
+  await button(page, 'Register this PC').click()
+  await page.getByText(/20 PCs.*Manage access → Revoke PC/).waitFor()
+  await noInvitation(page)
+})
+
+mobile('logout on Home also signs out an idle Home tab', async ({ page }) => {
+  const other = await page.context().newPage()
+  const origin = new URL(page.url()).origin
+  for (const tab of [page, other]) {
+    await tab.route('**/api/devices', route => route.fulfill({ json: [] }))
+    await tab.route('**/signed-out.html', route => route.fulfill({ body: 'Signed out' }))
+    await tab.goto(origin)
+    await tab.locator('.empty-devices').getByText(/Settings → Remote control.*scan the QR code/).waitFor()
+  }
+  await page.route('**/api/logout', route => route.fulfill({ json: {} }))
+  await button(page, 'Sign out').click()
+  const dialog = page.getByRole('dialog', { name: 'Sign out of Remote?' })
+  await dialog.getByText(/Copy any unsent drafts/).waitFor()
+  await button(dialog, 'Cancel').click()
+  await other.locator('.empty-devices').waitFor()
+  await button(page, 'Sign out').click()
+  await button(dialog, 'Sign out').click()
+  await Promise.all([page, other].map(tab => tab.waitForURL('**/signed-out.html')))
 })
 
 mobile('cancelling an in-flight registration ignores a late successful reply', async (f) => {
@@ -1278,7 +1358,7 @@ mobile('workspace rename, create and confirmed close carry the selected workspac
   await button(page, 'Rename').click()
   const rename = await pending()
   assert.equal(rename.text, 'Renamed project')
-  await disabled(page, 'New session', 'New workspace', 'Rename', 'Close')
+  await disabled(page, 'New session', 'New workspace', 'Rename', 'Close workspace')
   await f.push({ id: rename.id, note: 'Rename received' })
   await page.getByText('Rename received').waitFor()
   f.respond = (q) => ({ note: q.op + ' received' })
@@ -1291,10 +1371,10 @@ mobile('workspace rename, create and confirmed close carry the selected workspac
   const [request] = requests(f, 'workspace.create')
   assert.equal(request.agent, 'claude-code')
   assert.deepEqual(Object.keys(request).sort(), ['agent', 'id', 'op', 'workspaceId'])
-  await button(page, 'Close').click()
+  await button(page, 'Close workspace').click()
   const prompt = confirmation(page, 'Close workspace?')
   await button(prompt, 'Cancel').tap()
-  await button(page, 'Close').click()
+  await button(page, 'Close workspace').click()
   await button(prompt, 'Close workspace').tap()
   await page.getByText('workspace.close received').waitFor()
   const workspace = f.snapshot.workspaces[0]

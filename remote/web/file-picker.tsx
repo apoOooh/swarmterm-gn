@@ -39,7 +39,7 @@ export function AttachedFiles({ composer, enabled }: { composer: Composer; enabl
   if (!files?.length) return null
   return (
     <div className="attachments" role="group" aria-label="Attachments">
-      {enabled && !sending && <small role="status">Ready to upload on Send</small>}
+      {enabled && !sending && <small role="status" title="Ready to upload on Send">{files.length} {files.length === 1 ? 'file' : 'files'} ready<span> to upload on Send</span></small>}
       {!enabled && <small>Remove files or return to a regular message.</small>}
       {sending && <small role="status">Sending…</small>}
       {files.map((file, i) => (

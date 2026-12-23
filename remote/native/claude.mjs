@@ -1,3 +1,4 @@
+import { seedClaudeAgents, checkAgents } from './agents.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { appendFile, mkdir, writeFile } from 'node:fs/promises'
@@ -33,6 +34,7 @@ export async function seedClaude(home) {
   ]
   const lines = records.map((record) => JSON.stringify({ ...record, sessionId: id, cwd }))
   await writeFile(join(dir, id + '.jsonl'), lines.join('\n') + '\n', { flag: 'wx' })
+  await seedClaudeAgents(dir, cwd, id)
   return { cwd, id, transcript: join(dir, id + '.jsonl'), agentId: 'claude-code', name: 'Offline Claude' }
 }
 
@@ -74,10 +76,15 @@ async function checkPools(page, mobile, claude, step) {
   await dialog.getByText(pool.name, { exact: true }).click()
   await button(mobile, 'Use pool').click()
   await until(async () => (await read()).joined === id)
-  await bar.getByText(/^Offline pool › /).waitFor()
+  // Phone headers hide the pool prefix. Verify the visible account and
+  // active pool in the picker before editing, plus the native PTY identity.
+  assert.equal((await read()).spawn, before.spawn)
+  await closed()
 
   step('edit the pool of an open pane')
   await bar.click()
+  await dialog.getByRole('heading', { name: 'Using Default in ' + pool.name, exact: true }).waitFor()
+  await dialog.locator('.account-row[aria-current="true"]').getByText(pool.name, { exact: true }).waitFor()
   await button(dialog, 'Edit ' + pool.name).click()
   await dialog.getByLabel('Move on at percent used').fill('75')
   await button(dialog, 'Save pool').click()
@@ -119,6 +126,7 @@ export async function checkClaude(page, mobile, claude, step) {
   assert.equal(await tools.locator('li[data-action="call"]').getByText('Read', { exact: true }).count(), 10)
   assert.equal(await tools.locator('.tool-summary').filter({ hasText: 'sample.txt' }).count(), 10)
   assert(!/private-marker|toolu_private/.test(await thread.textContent()))
+  await checkAgents(mobile, step, 'claude-code')
   await checkPools(page, mobile, claude, step)
   await checkSteering(mobile, claude.agentId, step)
   step('reconcile phone receipts with delayed Claude history after switching from live output')

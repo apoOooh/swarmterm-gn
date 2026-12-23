@@ -59,6 +59,7 @@ const mock = vi.hoisted(() => ({
   // The subscription outlives Vitest's per-test mock call history.
   listeners: new Set<WorkspaceListener>(),
   read: vi.fn(),
+  tree: vi.fn(),
   tool: vi.fn(),
   recentTool: vi.fn(),
   titles: vi.fn(),
@@ -165,6 +166,7 @@ vi.mock('@/tauri/terminal-host', () => ({ getDetachedPanes: mock.detached }))
 vi.mock('@/tauri/remote-titles', () => ({ remoteSessionTitles: mock.titles }))
 vi.mock('@/tauri/remote', () => ({
   remoteThreadUpdate: mock.read,
+  remoteAgentTree: mock.tree,
   remoteToolDetail: mock.tool,
   remoteRecentToolDetail: mock.recentTool,
   remoteRecentSessions: async (...args: unknown[]) => {
@@ -958,6 +960,68 @@ function historyProfile(id = mock.account) {
   useAgentAccountsStore.setState({ accounts: [profile], error: null })
   return profile
 }
+
+async function treeRequest() {
+  clearPeerCatalogs()
+  mock.tree.mockReset()
+  historyProfile()
+  mock.session = 'root'
+  const pane = await currentPane()
+  expect(pane.agentTree).toBe(true)
+  return { id: 'list', op: 'agent.tree' as const, workspaceId: 'one', paneId: 'pane', generation: pane.generation }
+}
+
+test('agent tree lists and pages only a child of the PC-selected session and account', async () => {
+  expect((await currentPane()).agentTree).toBeUndefined()
+  const q = await treeRequest()
+  const branch = 'c'.repeat(64)
+  const agents = [{ id: branch, title: 'Reviewer', state: 'idle' }]
+  mock.tree.mockResolvedValue({ agents, partial: true, page: { ...page,
+    messages: [{ ...page.messages[0], activity: { kind: 'tool', action: 'call', detail: older } }] } })
+  expect(await execute(q, connected)).toEqual({ id: q.id, generation: q.generation, agents, partial: true })
+  const data = await execute({ ...q, branch, before: older }, connected)
+  expect(data.page?.messages[0].activity).toEqual({ kind: 'tool', action: 'call' })
+  expect(mock.tree).toHaveBeenLastCalledWith('codex', 'root', 'private', branch, older)
+  expect(mock.write).not.toHaveBeenCalled()
+})
+
+test('agent tree rejects unscoped reads, malformed handles and invalid field combinations', async () => {
+  const q = await treeRequest()
+  for (const fields of [{ branch: 'other' }, { branch: older, before: 'bad' }, { before: older },
+    { generation: older }, { generation: undefined }, { recentId: 'other' }, { account: 'other' },
+    { op: 'thread.get' as const, branch: older }, { text: 'write' }])
+    await expect(execute({ ...q, ...fields }, connected)).rejects.toThrow()
+  expect(mock.tree).not.toHaveBeenCalled()
+})
+
+test.each(['profile', 'pane', 'disconnect'])('agent tree rechecks %s before replying', async change => {
+  const q = await treeRequest()
+  let active = true
+  mock.tree.mockImplementation(async () => {
+    if (change === 'profile') {
+      useAgentAccountsStore.setState({ accounts: [] })
+      historyProfile()
+    } else if (change === 'pane') mock.session = 'other'
+    else active = false
+    return { agents: [] }
+  })
+  await expect(execute(q, () => active)).rejects.toThrow()
+  expect(mock.tree).toHaveBeenCalledOnce()
+})
+
+test('agent tree bounds native bursts, unavailable children and oversized responses', async () => {
+  const q = await treeRequest()
+  mock.tree.mockRejectedValueOnce(Error('private path'))
+    .mockResolvedValueOnce({ agents: [], page })
+    .mockResolvedValueOnce({ agents: [{ title: 'x'.repeat(730000) }] })
+    .mockResolvedValue({ agents: [] })
+  expect((await execute(q, connected)).error).toMatch(/^Agent history unavailable/)
+  expect((await execute({ ...q, branch: older }, connected)).error).toMatch(/^Agent history unavailable/)
+  expect((await execute(q, connected)).error).toMatch(/too large/)
+  for (let i = 3; i < 12; i++) expect((await execute(q, connected)).agents).toEqual([])
+  expect((await execute(q, connected)).error).toMatch(/wait/)
+  expect(mock.tree).toHaveBeenCalledTimes(12)
+})
 
 for (const kind of ['live', 'saved']) {
   test.each(['removal', 'replacement', 'removal and restoration', 'replacement and restoration'])(
@@ -2598,6 +2662,41 @@ function queuedPick() {
     from: mock.account, to: undefined, sessionId: mock.session, source: 'user' as const, queuedAt: Date.now() }
 }
 
+test('Claude timed retry keeps a scrolled draft and permits only a confirmed account change', async () => {
+  const pending = { ...queuedPick(), agentId: 'claude-code' }
+  mock.agent = pending.agentId
+  useAgentAccountsStore.setState({
+    accounts: [{ id: 'private-id', name: 'Work', agentId: 'claude-code', configDir: 'private-dir' }],
+  })
+  const store = usePendingSwitchStore.getState()
+  const rows = [
+    'Agent stopped due to HTTP 429',
+    '─── ↑ 9 more  Earlier work… ─',
+    '  page and other versions drop down. And', '  then when I played it, played it from',
+    '  the wrong tracker.', '────────────────────────────',
+    '  ⚠ Usage limit reached · limit resets 1am',
+    '    Continuing automatically at 1am · esc',
+    '    to cancel · /usage-credits to continue', '    now',
+    '  5h ████████ 100% 2h 42m left', '  7d ███████░ 91% 5d 5h left',
+  ]
+  show(rows, 4)
+  store.queue(pending, 'draft')
+  try {
+    const pane = await currentPane()
+    expect(pane.menu).toBeUndefined()
+    expect(pane.account?.pending).toMatchObject({ hold: 'draft', canForce: true })
+    const q = { ...await accountRequest(), op: 'account.force' as const }
+    await expect(execute(q, connected)).rejects.toThrow()
+    await execute({ ...q, confirmed: true }, connected)
+    const { authorized } = mock.confirmSwitch.mock.calls[0][1]
+    expect(authorized()).toBe(true)
+    show([...rows, 'Enter to confirm · Esc to cancel'], 4)
+    expect(authorized()).toBe(false)
+    expect((await currentPane()).account?.pending?.canForce).toBeUndefined()
+    expect(mock.write).not.toHaveBeenCalled()
+  } finally { store.drop('secret') }
+})
+
 test.each(['subagents', 'draft'] as const)('pane accounts confirm exactly one manual %s hold', async hold => {
   const pending = queuedPick()
   mock.draft = hold === 'draft'
@@ -2729,18 +2828,74 @@ test('pane accounts refresh local Codex samples only on explicit request and sto
     useAgentAccountsStore.setState({ refreshStatus: original })
   }
 })
-test.each(['codex', 'claude-code'])('slash send reads back idle %s before Enter', async agent => {
+test('slash Codex explains an unfamiliar prompt without submitting the command', async () => {
+  mock.agent = 'codex'
+  const rule = '─'.repeat(44)
+  show([rule, '› ', rule, 'Unrecognized status text'], 1)
+  mock.view!.cols = 44
+  const { generation, slash } = await currentPane()
+  await expect(execute({ ...request, generation, slash, agent: 'codex', op: 'slash.send', text: '/model' }, connected)).rejects.toThrow(/could not verify the Codex prompt/)
+  expect(mock.write).not.toHaveBeenCalled()
+})
+test('slash Codex reads /model in a narrow pane with project and branch status', async () => {
+  mock.agent = 'codex'
+  const rule = '─'.repeat(44)
+  const prompt = (draft = '') => {
+    show([rule, '› ' + draft, rule, '  GPT-6.3-Astra medium · claude · dev'], 1)
+    mock.view!.cols = 44
+  }
+  prompt()
+  const { generation, slash } = await currentPane()
+  mock.write.mockImplementationOnce(() => prompt('/model')).mockImplementationOnce(() => {
+    show(['Select Model and Effort', '› 1. GPT-6.3-Astra', '  2. GPT-6.2-Sol', 'enter select · esc back'], 3)
+    mock.view!.cols = 44
+  })
+  await execute({ ...request, generation, slash, agent: 'codex', op: 'slash.send', text: '/model' }, connected)
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~/model \x1b[201~', '\r'])
+  expect((await currentPane()).menu?.id).toBeTruthy()
+})
+test.each(['codex', 'claude-code'].flatMap(agent => [false, true].map(working => ({ agent, working }))))(
+  'slash send reads back $agent before Enter (working=$working)', async ({ agent, working }) => {
   mock.agent = agent
+  if (working) mock.state = 'working'
   const prompt = (draft = '') => agent === 'codex'
     ? show(['› ' + draft, '? for shortcuts'])
     : show(['──────────', '❯ ' + draft, '──────────', '? for shortcuts'], 1)
   prompt()
-  const { generation, slash } = await currentPane()
+  const { generation, slash, action, resumeHere } = await currentPane()
+  if (working) expect(resumeHere).toBeUndefined()
   expect(slash).toBeTruthy()
   mock.write.mockImplementationOnce(() => prompt('/goal clear'))
-  await execute({ ...request, generation, slash, agent, op: 'slash.send', text: '/goal clear', confirmed: true }, connected)
+  await execute({ ...request, generation, action, slash, agent, op: 'slash.send', text: '/goal clear', confirmed: true }, connected)
   expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~/goal clear\x1b[201~', '\r'])
 })
+test('working Codex defers /compact via Tab exactly once', async () => {
+  mock.agent = 'codex'
+  mock.state = 'working'
+  show(['› Explain this codebase', '? for shortcuts'])
+  const { generation, action, slash } = await currentPane()
+  mock.write.mockImplementationOnce(() => show(['› /compact', '? for shortcuts']))
+    .mockImplementationOnce(() => show(['› Explain this codebase', '? for shortcuts']))
+  const reply = await execute({ ...request, generation, slash, action, agent: 'codex', op: 'slash.send', text: '/compact' }, connected)
+  expect(reply.note).toContain('Codex queue')
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~/compact\x1b[201~', '\t'])
+})
+
+test.each(['changed turn', 'approval'])('working Codex never sends Tab into a %s', async reason => {
+  mock.agent = 'codex'
+  mock.state = 'working'
+  show(['› Explain this codebase', '? for shortcuts'])
+  const { generation, action, slash } = await currentPane()
+  mock.write.mockImplementationOnce(() => {
+    if (reason === 'changed turn') mock.state = 'idle'
+    show(reason === 'approval' ? ['Allow command?', '› 1. Yes', '2. No'] : ['› /compact', '? for shortcuts'])
+  })
+  const command = { ...request, generation, action, slash, agent: 'codex', op: 'slash.send' as const, text: '/compact' }
+  await execute(command, connected).catch(() => undefined)
+  expect(mock.write).toHaveBeenCalledTimes(1)
+  expect(mock.write.mock.calls[0][2]).toContain('/compact')
+})
+
 test('a send in a hidden window waits for the late redraw before Enter', async () => {
   mock.agent = 'codex'
   const prompt = (draft = '') => show(['› ' + draft, '? for shortcuts'])
@@ -4128,4 +4283,11 @@ test('a new session or workspace starts in the chosen pool', async () => {
   mock.create.mockReturnValue(created)
   await execute({ ...q, op: 'workspace.create' }, connected)
   expect(mock.create).toHaveBeenCalledWith(expect.objectContaining({ accountIds: ['second-id'], poolIds: ['private-pool'] }))
+})
+
+test('Tasks only accepts an authenticated PC-wide read without additional fields', async () => {
+  const request = { id: 'monitor', op: 'tasks.get' } as const
+  await expect(execute(request, () => false)).rejects.toBeDefined()
+  for (const extra of [{ text: 'launch' }, { paneId: 'target' }, { action: 'abort' }, { workspaceId: 'w' }])
+    await expect(execute({ ...request, ...extra }, connected)).rejects.toBeDefined()
 })

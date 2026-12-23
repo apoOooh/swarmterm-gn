@@ -121,6 +121,7 @@ pub(crate) struct Pager<'a> {
     codex: bool,
     page: Page,
     room: usize,
+    child: Option<super::agents::Child>,
 }
 
 impl<'a> Pager<'a> {
@@ -157,6 +158,7 @@ impl<'a> Pager<'a> {
             // Charge serialized UTF-8 bytes (at least as many as JS UTF-16
             // units), including keys and escapes. Reserve the page envelope.
             room: MAX_CHARS - 256,
+            child: None,
         };
         if let Some(value) = request.before {
             let position = Position::decode(value, meta.len())?;
@@ -305,6 +307,11 @@ impl<'a> Pager<'a> {
         {
             v["timestamp"] = Value::Null;
         }
+        if let Some(child) = &self.child {
+            if !child.prepare(&mut v) {
+                return Some(true);
+            }
+        }
         let mut digest = None;
         for (index, content) in activity::messages(&v, self.codex, before).rev() {
             if !self.push(
@@ -333,11 +340,20 @@ impl<'a> Pager<'a> {
         Some(self.upper.before as usize)
     }
 
+    pub(super) fn child(mut self, child: super::agents::Child) -> Option<Page> {
+        self.child = Some(child);
+        self.read()
+    }
+
     /// The slab grows backwards in fixed reads. Stop as soon as the page is
     /// full. Three extra bytes cover the preceding LF and trailing CRLF of
     /// an exactly MAX_LINE record. Never parse a fragment as a JSON record.
     pub(crate) fn read(mut self) -> Option<Page> {
-        let start = self.upper.end.saturating_sub((MAX_LINE + 3) as u64);
+        let floor = self.child.as_ref().map_or(0, |child| child.floor);
+        if floor > self.upper.end {
+            return None;
+        }
+        let start = floor.max(self.upper.end.saturating_sub((MAX_LINE + 3) as u64));
         let mut slab = vec![0; (self.upper.end - start) as usize];
         let mut unread = slab.len();
         let mut end = unread;
@@ -355,7 +371,7 @@ impl<'a> Pager<'a> {
                 records += 1;
                 if records == MAX_LINES {
                     let next = start + end as u64;
-                    if next > 0 {
+                    if next > floor {
                         self.page.older = Some(self.scan_cursor(Position::whole(next))?);
                     }
                     return self.finish();
@@ -363,8 +379,8 @@ impl<'a> Pager<'a> {
             }
             unread = from;
         }
-        if start == 0 {
-            self.record(&slab[..end], end as u64)?;
+        if start == floor {
+            self.record(&slab[..end], start + end as u64)?;
         } else {
             // Retry an ordinary boundary record in full. An oversized line
             // can span any number of reads. Mark it and advance a whole slab

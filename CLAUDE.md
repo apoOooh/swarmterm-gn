@@ -52,6 +52,7 @@ Run from the repo root unless noted.
 | `npm run logo` | Regenerate every logo asset from `scripts/gen-logo.mjs` (also runs `tauri icon`). |
 | `npm run tauri build` | Production bundle (installer). |
 | `npm run tauri build -- --no-bundle` | Release binary, skip installer. |
+| `cargo build -p swarmterm-task` / `cargo test -p swarmterm-task` *(from `src-tauri/` on Windows)* | Build or test the task runner for the matching development app. Follow any workspace build wrapper rules. |
 | `cargo test` *(from `src-tauri/`)* | Rust unit tests (pty/shell helpers). |
 | `npm run tauri:dev:no-speech` / `npm run test:rust:no-speech` | Isolated dev instance / Rust tests **without LLVM and CMake**: `--no-default-features` drops the `local-speech` feature (whisper.cpp). Only built-in dictation is missing; it fails with `speech-engine-unavailable`. |
 | `npm run tauri:build:corp` / `tauri:build:corp:no-speech` / `test:rust:corp` | Corp edition (`docs/editions.md`): overlay `src-tauri/tauri.corp.conf.json` (own identifier, `npm run build:corp` = `vite --mode corp`) + Cargo feature `corp`. Check it with `cargo clippy --all-targets --no-default-features --features corp -- -D warnings`. |
@@ -804,6 +805,27 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   suppresses the combo toward the pty, since xterm ignores `preventDefault` and
   would otherwise write a control byte like `^F`/`^B` into the shell on non-mac).
   Omit either and the shortcut either doesn't work or leaks bytes to the shell.
+
+## Windows task runner
+
+- Use the project's required build wrapper where one exists. Never nest
+  queues. Otherwise the [bundled runner](docs/task-runner.md) is available
+  through `SWARMTERM_TASK_RUNNER` in new Windows panes. Keep the queue ID
+  intact. Report permission failures and respect denials.
+- `src-tauri/task-runner/` owns scheduling, job containment and queue
+  formats. The app and console runner must use the same edition identifier.
+  Ship `swarmterm-task.exe` next to `swarmterm.exe` and `swarmterm-host.exe`.
+  `task_install.rs` stages verified copies for panes that outlive an update.
+  Use an absolute disposable `SWARMTERM_TASK_TEST_DIR` with debug builds
+  for isolated testing. See [the native checks](remote/native/README.md#tasks-smoke-test-on-windows-x64).
+- Keep [guidance](docs/task-guidance.md) scoped to the enabled profile
+  and live pane generation. `task_api.rs` handles separate single-use
+  desktop approvals for `tasks.execute` outside the CLI sandbox. Preserve
+  the policy checks, filtered environment and distinction between shell
+  permissions and desktop approval.
+- `src/remote/tasks.ts` projects only aggregate PC and queue data and
+  connection-specific labels for the [read-only phone view](remote/README.md#read-only-tasks-dashboard).
+  Keep command text, process identities, paths and decisions local.
 
 ## Dev workflow
 

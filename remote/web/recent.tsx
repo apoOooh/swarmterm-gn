@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, ChevronRight, Eye, RefreshCw } from 'lucide-react'
+import { trail, type Route } from './navigation'
+import { ResumeContext } from './resume-status'
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { ArrowLeft, ChevronRight, Eye, History, RefreshCw, Search, X } from 'lucide-react'
 import {
   RECENT_SCAN_INTERVAL_MS, RECENT_TTL_MS, recentListRequest, recentRequest, recentToolRequest,
   type Pane, type Recent, type Workspace,
@@ -11,18 +13,22 @@ import type { useSessionConfirmation } from './session-confirmation'
 
 // The PC throttles scans across all workspaces, including after leaving this view.
 let nextScan = 0
+const uncertain = 'Resume result unknown'
 const stale = 'Session unavailable. Refresh recent sessions and try again.'
 
 // Only a user click mounts this view. Inventory changes never trigger a listing.
-export function RecentSessions({ client, workspace, destination, confirmResume, close }: {
+export function RecentSessions({ client, workspace, destination, confirmResume, close, restored }: {
+  restored?: Route
   client: Client
   workspace: Workspace
   destination?: Pane
   confirmResume: ReturnType<typeof useSessionConfirmation>['resume']
-  close: (notice?: string) => void
+  close: (direct?: boolean) => void
 }) {
+  const resumeStatus = useContext(ResumeContext)!
   const workspaceId = workspace.id
   const [items, setItems] = useState<Recent[]>([])
+  const field = useRef<HTMLInputElement>(null)
   const [query, search] = useState('')
   const visible = items.filter(item => item.name.toLowerCase().includes(query.trim().toLowerCase()))
   const pane = destination && { paneId: destination.id, generation: destination.generation, action: destination.resumeHere }
@@ -45,7 +51,11 @@ export function RecentSessions({ client, workspace, destination, confirmResume, 
     return r.error || !r.page?.found ? { id: r.id, error: stale } : r
   })
 
+  const request = useRef(0)
+  const pendingPreview = useRef(restored?.preview)
   function list() {
+    if (!pendingPreview.current && trail.current.preview) trail.visit({ ...trail.current, preview: undefined }, true)
+    request.current++
     lock(true)
     select(undefined)
     history.clear()
@@ -83,35 +93,65 @@ export function RecentSessions({ client, workspace, destination, confirmResume, 
     warn(stale)
     return true
   }
-  async function open(item: Recent, resume = false) {
+  useLayoutEffect(() => {
+    if (!restored) return
+    if (busy && items.length) {
+      request.current++
+      lock(false)
+    }
+    pendingPreview.current = restored.preview
+    if (!restored.preview && selected) {
+      warn('')
+      select(undefined)
+      history.clear()
+    }
+  }, [restored])
+  useEffect(() => {
+    const preview = pendingPreview.current
+    if (!preview || busy || error) return
+    pendingPreview.current = undefined
+    const item = items.find(row => row.id === preview)
+    if (item) void open(item, false, true)
+    else warn(stale)
+  }, [busy, items, restored, error])
+  async function open(item: Recent, resume = false, restoring = false) {
     if (busy || expired()) return
+    const revision = ++request.current
     lock(true)
-    const r = await client.request(
-      resume ? resumeCommand(item) : recentRequest('thread.get', workspaceId, item.id),
-    )
-    if (!mounted.current) return
+    if (resume) {
+      const outcome = await resumeStatus.run(() => client.request(resumeCommand(item)), !!pane)
+      if (!mounted.current || request.current !== revision) return
+      lock(false)
+      if (outcome === 'confirmed') close(true)
+      else if (outcome === 'unknown') warn(uncertain)
+      return
+    }
+    const r = await client.request(recentRequest('thread.get', workspaceId, item.id))
+    if (!mounted.current || request.current !== revision) return
     lock(false)
-    if (r.error) warn(stale)
-    else if (resume) close(pane ? 'Restarting this pane with the selected session.' : 'Session resumed on PC.')
-    else if (!r.page?.found) warn('History unavailable. Refresh recent sessions to try again.')
+    if (r.error || !r.page?.found) warn('History unavailable. Refresh recent sessions to try again.')
     else {
+      if (!restoring) trail.visit({ ...trail.current, preview: item.id })
       select(item)
       history.dispatch({ type: 'watch', page: r.page })
     }
   }
 
-  const back = selected && !error ? 'Back to recent sessions' : pane ? 'Back to pane' : 'Back to workspaces'
+  const back = selected && error !== uncertain ? 'Back to recent sessions' : pane ? 'Back to pane' : 'Back to workspaces'
   return (
     <section className="recent-view">
       <header>
         <button
-          disabled={busy}
+          disabled={busy && !resumeStatus.pending}
           aria-label={back}
           title={back}
           onClick={() => {
-            if (!selected || error) close()
+            if (error === uncertain) close(true)
+            else if (!selected) close()
             else {
+              if (trail.current.preview && trail.back()) return
               select(undefined)
+              warn('')
               history.clear()
             }
           }}
@@ -122,19 +162,24 @@ export function RecentSessions({ client, workspace, destination, confirmResume, 
           <small>{selected ? workspace.name : 'SwarmTerm'}</small>
           <b>{selected?.name ?? workspace.name}</b>
         </div>
-        <button disabled={busy} onClick={list}>
-          <RefreshCw size={16} aria-hidden="true" />Refresh
-        </button>
+        {error !== uncertain && <button disabled={busy} onClick={list}>
+          <RefreshCw size={16} aria-hidden="true" />{selected ? 'Refresh list' : 'Refresh'}
+        </button>}
       </header>
-      {busy && <div role="status">Waiting for PC…</div>}
-      {error ? (
+      {busy && !resumeStatus.pending && <div role="status">Waiting for PC…</div>}
+      {error === uncertain ? (
+        <article>
+          <h1>{error}</h1>
+          <button className="primary" onClick={() => close(true)}>{pane ? 'Return to pane' : 'Return to open sessions'}</button>
+        </article>
+      ) : error ? (
         <article><p role="alert">{error}</p></article>
       ) : selected ? (
         <>
           <Thread history={history} agent={selected.agent} />
           <nav className="preview-controls" aria-label="Preview controls">
             <small><Eye size={16} aria-hidden="true" />Read only</small>
-            <button className="primary" disabled={busy} aria-haspopup="dialog"
+            <button className="primary" disabled={busy || resumeStatus.pending} aria-haspopup="dialog"
               onClick={(e) => {
                 if (busy || expired()) return
                 confirmResume(e.currentTarget, workspace, selected.name, () => void open(selected, true),
@@ -150,10 +195,18 @@ export function RecentSessions({ client, workspace, destination, confirmResume, 
           <p>{destination
             ? 'Choose a conversation from this folder and account to resume in “' + destination.name + '”.'
             : 'Preview an inactive session before resuming it on your PC.'}</p>
-          {!!items.length && <input type="search" aria-label="Search recent sessions" placeholder="Search recent sessions"
-            value={query} onChange={event => search(event.target.value)} />}
-          {!!items.length && !visible.length && <p>No matching sessions.</p>}
-          {!busy && !items.length && !note && <p>No inactive sessions found.</p>}
+          {!!items.length && <div className="workspace-search">
+            <Search size={18} aria-hidden="true" />
+            <input ref={field} type="search" aria-label="Search recent sessions" placeholder="Search recent sessions"
+              value={query} onChange={event => search(event.target.value)} />
+            {query && <button aria-label="Clear search" onClick={() => { search(''); field.current?.focus() }}>
+              <X size={18} aria-hidden="true" />
+            </button>}
+          </div>}
+          {!busy && !visible.length && (!!items.length || !note) && <div className="directory-empty">
+            <History size={28} aria-hidden="true" />
+            <p>{items.length ? 'No matching sessions.' : 'No inactive sessions found.'}</p>
+          </div>}
           {visible.map((item) => (
             <button className="row recent" key={item.id} disabled={busy} onClick={() => void open(item)}>
               <AgentIcon agent={item.agent} />

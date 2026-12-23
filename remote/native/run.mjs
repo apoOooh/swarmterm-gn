@@ -1,5 +1,6 @@
 // See README.md. Log only known stage names; Playwright errors can include
 // private enrollment links, QR values or verification codes.
+import { checkAgents } from './agents.mjs'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -11,9 +12,11 @@ import { checkFiles, seedFiles } from './files.mjs'
 import { checkPaneResume } from './resume.mjs'
 import { checkClaude } from './claude.mjs'
 import { localRelay } from './relay.mjs'
+import { checkTaskMonitor } from './task-monitor.mjs'
 import { copiedFragment, readQr } from './enrollment.mjs'
 
 const hosted = process.argv.includes('--host')
+const taskMonitor = process.argv.includes('--task-monitor')
 let stage
 function step(name) {
   stage = name
@@ -48,6 +51,7 @@ async function checkInventory(mobile, visible) {
     await text(mobile, paneName).waitFor()
   } else {
     assert.equal(await heading.count(), 0)
+    if (taskMonitor) assert.equal(await button(mobile, 'Tasks').count(), 0)
     assert.equal(await mobile.getByText(savedName).count(), 0)
     assert.equal(await mobile.getByText(paneName).count(), 0)
     assert.equal(await mobile.locator('button.row').count(), 0)
@@ -166,13 +170,15 @@ async function openFixture(page, bin, { cwd, id, name, agentId }) {
   return tid
 }
 
-async function exercise({ page, mobile, cwd, id, bin, catalog, claude }) {
+async function exercise({ page, mobile, cwd, id, bin, catalog, claude, queueId }) {
   const relay = await localRelay()
   try {
     step('WebView2 app and mobile transport')
     await relay.desktop(page)
-    step('record synthetic media in blank Playwright Chromium page')
-    await seedMedia(mobile, cwd)
+    if (!taskMonitor) {
+      step('record synthetic media in blank Playwright Chromium page')
+      await seedMedia(mobile, cwd)
+    }
     const navigate = await relay.mobile(mobile)
     // Install Playwright's browser WebSocket routing before the renderer boots.
     step('reload renderer with socket routes installed')
@@ -183,6 +189,11 @@ async function exercise({ page, mobile, cwd, id, bin, catalog, claude }) {
     await button(page, 'Settings').waitFor({ timeout: Math.max(1, deadline - Date.now()) })
     await seedInventory(page, cwd)
     await pairPhone(page, mobile, relay, navigate)
+    if (taskMonitor) {
+      await button(page, 'Close settings').dispatchEvent('click')
+      await checkTaskMonitor({ page, mobile, cwd, queueId, hosted, step, until })
+      return
+    }
     await verifySavedPair(page, mobile, relay)
     step('save an empty Codex profile in isolated app data')
     const profile = await seedProfile(page)
@@ -194,6 +205,7 @@ async function exercise({ page, mobile, cwd, id, bin, catalog, claude }) {
     step('list original idle pane')
     await original.locator('button.row:has([data-state="idle"])').getByText(activeTitle, { exact: true }).click()
     await checkHistory(mobile, step)
+    await checkAgents(mobile, step, 'codex')
     step('redraw chat after a new local rollout turn')
     await catalog.appendTurn()
     await text(mobile, 'Offline history updated').waitFor()
@@ -258,10 +270,10 @@ async function exercise({ page, mobile, cwd, id, bin, catalog, claude }) {
 
 try {
   step('prepare isolated no-speech debug build and synthetic fixture')
-  await run(process.argv[2], hosted, step, exercise)
+  await run(process.argv[2], hosted, step, exercise, { tasks: taskMonitor, phone: true })
   console.log('native remote passed')
 } catch (error) {
-  const line = error?.stack?.match(/\/native\/((?:environment|run|relay|catalog|claude|resume|switch|controls|media|files|enrollment)\.mjs:\d+:\d+)/)?.[1] ?? ''
+  const line = error?.stack?.match(/\/native\/((?:environment|run|relay|catalog|claude|resume|switch|controls|media|files|enrollment|task-monitor)\.mjs:\d+:\d+)/)?.[1] ?? ''
   const kind = ['Error', 'TypeError', 'AssertionError', 'TimeoutError'].find((name) => name === error?.name)
   console.error('native remote failed during ' + stage, kind ?? 'failure', line)
   process.exitCode = 1

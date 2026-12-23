@@ -30,7 +30,7 @@ export async function uploadFiles(files: File[], request: (command: PaneCommand)
       const reply = await request({ op: 'attachment.upload', offset, data: btoa(raw), name, size, handle })
       if (reply.error || !reply.handle || (handle && reply.handle !== handle)) {
         // The message follows the upload, so no failure here can have sent it.
-        return { error: reply.error && notSent(reply.error)
+        return { error: reply.error && notSent(reply)
           ? reply.error : 'Not sent. The upload was interrupted. Send again.' }
       }
       handle = reply.handle

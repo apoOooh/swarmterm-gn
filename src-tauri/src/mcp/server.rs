@@ -83,7 +83,8 @@ impl SwarmtermMcpServer {
             tool_router: Self::tool_router_browser()
                 + Self::tool_router_worktree()
                 + Self::tool_router_warroom()
-                + Self::tool_router_peers(),
+                + Self::tool_router_peers()
+                + Self::tool_router_tasks(),
         }
     }
 
@@ -189,7 +190,8 @@ impl ServerHandler for SwarmtermMcpServer {
                  reply promptly when nudged. After handing a peer a prompt with mode \"execute\", \
                  call war_room.wait_peer (afterChange true) to block until it needs input or \
                  finishes instead of polling; war_room.read_peer shows the last lines of a \
-                 peer's screen.",
+                 peer's screen. For builds and tests, tasks.help checks whether this pane \
+                 has local queue guidance.",
             )
     }
 
@@ -869,6 +871,27 @@ async fn hook_handler(
     // a relaunched `claude` starts from "no data" even if that render is late.
     if matches!(body.signal, crate::hook::Signal::Forget) {
         publish_context(&app, &terminal_id, None);
+    }
+    if body.session_start
+        && !gate::from_browser(&headers)
+        && matches!(body.signal, crate::hook::Signal::Forget)
+        && body.turn.is_none()
+        && body.tool_session.is_none()
+        && body.session.as_ref().is_some_and(|session| {
+            crate::task_guidance::eligible(
+                &app.state::<AppState>(),
+                &terminal_id,
+                &headers,
+                Some(session),
+            )
+        })
+    {
+        return (
+            StatusCode::OK,
+            [(axum::http::header::CONNECTION, "close")],
+            Json(serde_json::json!({ "taskHint": true })),
+        )
+            .into_response();
     }
     // The CLI reads to EOF with a 300 ms budget; `close` ends it promptly.
     if let Some(dir) = wrap_up {

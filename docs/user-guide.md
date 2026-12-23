@@ -562,6 +562,12 @@ if ($env:SWARMTERM_SESSION) {
 
 The marks are `A` (prompt drawn), `C` (command started) and `D;<exit>` (command ended); `B` (end of prompt) is optional and omitted above. The very first prompt's `D` is ignored, and a machine you `ssh` into without the snippet simply sends nothing until you are back.
 
+### Share CPU cores across builds and tests
+
+Open **Tasks** in the title bar to inspect running and waiting jobs. To join the shared queue, launch a command with the bundled runner from a new pane. Ordinary shell commands stay outside the queue. Follow your project's existing build rules and avoid nesting queues. The [task runner guide](task-runner.md) includes PowerShell, Command Prompt and Git Bash examples, CPU and memory figures, stopping jobs and compatibility with an existing queue.
+
+Claude Code and Codex can discover the runner through Swarmterm MCP. The agent's shell follows its own permissions. A separate `tasks.execute` request requires **Tasks → Approvals → Review** on the desktop. Read the [agent approval rules](task-guidance.md) before approving a command. It runs under your Windows account outside the CLI sandbox.
+
 ### Builds don't freeze Windows
 
 A CPU-heavy build or tool started in a pane (for example `cargo build` with dozens of jobs, or a test run an agent starts) used to compete at normal priority with Swarmterm, the console, the agent and the rest of Windows, so the whole machine could stop responding. Swarmterm now puts every pane in a Windows **job** that sets its CPU priority. Windows enforces the limit for every process in the pane, including ones started a split second ago, ones whose parent has already exited, and ones that try to raise their own priority. Builds still use every idle core, but your keystrokes, the agent and the desktop come first.
@@ -633,7 +639,7 @@ Swarmterm GN sends no telemetry or usage data.
 
 ## What your agents can do
 
-Every pane is automatically connected to the app over MCP for exactly as long as it lives — nothing to configure for Claude Code, Codex and Qwen Code, which Swarmterm enrolls automatically; other MCP-capable CLIs can be pointed at the per-pane URL by hand (the War Room panel shows the hint). Enrolled agents can drive Swarmterm themselves: **open a web preview** beside their own pane, **spawn / list / remove worktrees** to hand tasks to fresh parallel agents (removal refuses uncommitted changes), and use the **War Room** — list peers, message them in probe or execute mode, read their inbox and reply, wait for a peer to need input or finish (`wait_peer`) and peek at what its screen shows (`read_peer`). An execute hand-off to a peer that is sitting on a prompt is refused until that prompt is answered — the sender is told to wait first. Agents can send execute at all only when **Settings → Terminal → Agent safety** allows it (off by default). Spawned workers inherit Bypass/YOLO only when the second Agent safety switch allows it (off by default).
+Swarmterm provides a per-pane MCP connection while the pane is live. It enrolls supported clients such as Claude Code, Codex and Qwen Code automatically when permitted. Check the profile under **Settings → MCP**. For other MCP clients, see the manual connection hint in War Room and the [agent coverage table](task-guidance.md#coverage). Enrolled agents can drive Swarmterm themselves: **open a web preview** beside their own pane, **spawn / list / remove worktrees** to hand tasks to fresh parallel agents (removal refuses uncommitted changes), and use the **War Room** — list peers, message them in probe or execute mode, read their inbox and reply, wait for a peer to need input or finish (`wait_peer`) and peek at what its screen shows (`read_peer`). An execute hand-off to a peer that is sitting on a prompt is refused until that prompt is answered — the sender is told to wait first. Agents can send a War Room execute message only when **Settings → Terminal → Agent safety** allows it (off by default). Spawned workers inherit Bypass/YOLO only when the second Agent safety switch allows it (off by default).
 
 On a managed computer your administrator can switch any of these abilities off (and others: the web preview, command routines, buzzkey installs, speech-model downloads, the MCP server, the environment filter). Such controls are greyed out with **Managed by your administrator**, and the top of Settings lists the active policies. Details for administrators: [Administrator policy](admin-policy.md).
 
@@ -876,6 +882,20 @@ If registration times out, enable remote control again. If the PC is already
 registered and the phone pairing expired, choose **Pair a phone** for a new
 code. You can also use this path after revoking an old phone.
 
+### Check PC usage and queued tasks
+
+On the phone, open **Tasks** from the directory. **Whole PC** shows CPU
+and physical memory use across Windows. The queue totals cover builds
+and tests for this Windows user across all Swarmterm workspaces. The
+number of allocated logical CPUs can differ from actual CPU use.
+
+The list shows up to 100 running and waiting tasks with temporary labels,
+elapsed time and private memory where available. Leave the view open for
+the next sample if CPU is unavailable. A warning identifies older readings
+when updates stop. **Update PC for Tasks** means the desktop needs an
+upgrade. This dashboard is read-only. Use the [desktop Tasks window](task-runner.md)
+to check paths and history, stop work or review an agent's request.
+
 ### Find a conversation
 
 **Workspaces** opens on **Open** when the PC has live workspaces. **Saved**
@@ -899,6 +919,19 @@ appears when the PC cannot find a suitable name.
   Tap the chevron again to hide them. When the keyboard leaves little
   room, the controls collapse as you start typing. The chevron stays
   visible. On wide screens you can also switch panes in the sidebar.
+- On a phone, tap the right-pointing tab at the upper left to **Switch
+  panes**, or swipe right across the conversation. The outer edge stays available for system Back.
+  Search by workspace, agent or pane name. Tap a pane to open it. Your
+  draft stays with its original pane. Tap outside the drawer to dismiss it.
+- Use browser **Back** and **Forward** to revisit views in this tab.
+  For example, open a chat, then **Live output**. Back returns to the
+  chat, and another Back returns to the workspace list. Forward retraces
+  those steps. The left arrow follows the previous view, while **Back to
+  workspaces** opens the list directly. Back dismisses an open confirmation
+  without sending the command.
+- Navigation records expire when you reload. If a session was replaced,
+  choose it again from the workspace list. Remote keeps recent reading
+  positions in memory and checks that the original pane still exists.
 - **Chat** shows recorded Claude Code or Codex messages when available.
   Scroll up to load more or tap **Earlier messages**. The phone reads pages
   of up to 60 messages from the transcript. A message shows up to 20,000
@@ -913,7 +946,25 @@ appears when the PC cannot find a suitable name.
   entries do not open, update the desktop and reload the web app.
   Subagent names and status come from the parent chat. **Requested**
   means the agent asked for help. The live count in Claude Code reflects
-  activity the PC has observed. Child transcripts are separate.
+  activity the PC has observed.
+- Tap **Agents** above an open Codex or Claude Code chat to browse its
+  recorded agents. The count and list hide completed agents by default.
+  Even at **Agents (0 active)**, open the list and turn on **Show completed**
+  to read finished conversations. Search by name, role, model,
+  effort or status. Details and timing depend on what the CLI records.
+  The list can be incomplete for large archives or missing session files.
+- Tap a **Subagent** card with an arrow to read its chat directly, even
+  after completion. The card shows the child’s model and effort when
+  recorded and matched to one child. If several children match, select one from the chooser.
+  Cards without a matching recorded conversation have no arrow.
+- **Message body unavailable (encrypted by Codex)** means the saved
+  conversation includes an agent message header and an encrypted body.
+  This notice says nothing about whether the agent received its task.
+- Select an agent to read its conversation. Inside it, **Agents** lists its
+  direct children. Use the breadcrumb to visit an ancestor, or tap **Main
+  chat** to return to your draft. Back and Forward follow the views you
+  visited. Child conversations are read-only. The main pane keeps running
+  while you read, including delivery of previously queued messages.
 - **Live output** can show terminal updates before Chat. Other agents and
   shells provide read-only output. Scroll toward the top to review earlier lines.
   At the top, pull down or tap **Earlier output** to read more of the PC's
@@ -938,7 +989,9 @@ appears when the PC cannot find a suitable name.
   not listed. Use **Refresh** after two
   minutes or a workspace change to resume. You can keep reading older
   pages of an open preview while the PC can still verify it. Check open
-  panes before retrying a resume.
+  panes before retrying a resume. A pending resume notice follows you when
+  you go Back. If it says the resume is unconfirmed, check open panes before
+  starting another session.
 
 ### Start a session or workspace
 
@@ -1060,7 +1113,7 @@ check means the agent finished the work. If delivery is unknown, check the
 pane before sending again. Reloading clears the temporary indicators.
 
 **Queued in CLI** means the CLI reported a queue. When it offers an immediate
-shortcut, tap **Send now** and confirm. This can interrupt work and submit
+shortcut, tap **Send queued** and confirm. This can interrupt work and submit
 all queued messages, including ones entered on the PC. **Waiting for chat**
 means the phone is holding a message until the CLI can accept it.
 
@@ -1081,14 +1134,15 @@ is in the way, the message stays in your field and the phone says why:
   the selection carefully before granting permissions. Use **Close with Esc**
   or **Decline** to dismiss the prompt. The phone
   asks first, because Esc can also decline a request or interrupt the agent.
-- **Unsent text in the message field on the PC.** Tap **Send it** or
-  **Clear it**. The phone asks first if the text did not come from it. Some
+- **Unsent text in the message field on the PC.** Tap **Send PC draft** or
+  **Clear PC draft**. The phone asks first if the text did not come from it. Some
   numbered text looks like a list and can only be cleared.
 - **Somebody is typing on the PC.** Wait a moment and send again.
 - **The agent is starting.** You can go on writing and send in a moment.
 - **The agent has exited.** Start a new session.
 - **The PC cannot read the message field**, or your message was refused. Tap
-  **Send anyway**. Check the live screen in the dialog and confirm. The PC
+  **Send anyway**. Wait for a current preview and check the screen before
+  confirming. If it cannot refresh, cancel and check Live output. The PC
   pastes your message and presses Enter without checking the field. Text that
   is already there is sent with it. If your own text may be there already, the
   button is **Press Enter anyway** and nothing is pasted again.
@@ -1144,6 +1198,11 @@ paperclip (**Attachments and references**) opens the file menu.
   text. Choose **Paste screenshot** to attach the image. If your browser
   cannot paste it, use **Choose screenshot**.
 
+**Uploading** means the PC is receiving the files. If the connection drops
+before submission, check the retained draft and attachments before sending
+again. **Delivery unknown** means the request may already have reached
+the PC. Check the conversation before you retry.
+
 Review the attachments and tap any you want to remove. **Send** works
 with or without message text. Files are unavailable for slash commands
 and while the pane needs input. Sending uploads copies, including
@@ -1167,11 +1226,16 @@ uncertain. Recheck the pane and select the files again if needed.
 
 ### Use CLI commands from your phone
 
-In an **Idle** Claude Code or Codex pane, type `/` at the start of the
+In an idle or working Claude Code or Codex pane, type `/` at the start of the
 message or tap **Slash commands**. Keep typing to search. Choose a
 command, add any text it needs and tap **Send**. You can also type and
 send a command that is not in the list. Update the PC and reload Remote
-if commands are missing or refused.
+if commands are missing or refused. Resolve any open question first.
+
+Commands such as `/model` and `/status` can open menus during a turn.
+For `/compact` during active Codex work, tap **Queue**. Remote uses Tab to
+defer compaction until the turn ends. Claude Code manages its own queue.
+Check Live output for the CLI’s response before trying again.
 
 - **Claude Code** lists its own commands, your commands and skills, and
   the values for `/model` and `/effort`. The first time takes a few
@@ -1233,12 +1297,15 @@ output before retrying. Delivery to a pane does not confirm agent completion.
 
 ### Pause, revoke or change phones
 
+- **Sign out** on the website ends access across tabs in the same browser.
+  Copy drafts first. See [Remote recovery](remote-recovery.md) for a full
+  device list, sign-in issues or failed credential removal.
 - **Disconnect** on the PC pauses access until **Resume remote control** or
   an app restart. Pairing survives.
 - **Revoke phone** on the PC removes the pairing. Use it for a lost phone,
   a new browser profile or an isolated home-screen installation. If browser
   key storage fails, enable site storage, revoke the phone and pair again
-  with a fresh QR code. **Manage access → Forget phone** on the website
+  with a fresh QR code. **Manage access → Unpair browser** on the website
   only clears that browser's key.
 - **Turn off and forget credentials** removes local PC credentials. To remove
   the registration, open **Your computers → Manage access → Revoke PC**.

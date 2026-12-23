@@ -72,6 +72,7 @@ export function PoolDialog({ trigger, pool, options, manage, close }: Props) {
       ? 'The PC did not confirm this. Check the list of pools before you try again.' : result.error)
   }
   function save() {
+    if (busy || deleting) return
     const gone = members.find(m => !accountOf(m))
     const problem = gone !== undefined ? nameOf(gone) + ' is no longer available. Remove it from the pool.' : validateDraft(draft, profiles) ?? (risk && !accepted ? 'Confirm the terms risk first.' : null)
     if (problem) return fail(problem)
@@ -88,7 +89,8 @@ export function PoolDialog({ trigger, pool, options, manage, close }: Props) {
   const free = accounts.filter(a => !members.includes(keyOf(a.id)))
   const target = pool && { pool: pool.id, poolRevision: pool.revision }
   return (
-    <dialog ref={dialog} className="remote-dialog account-picker" aria-labelledby="pool-title" onClose={close}>
+    <dialog ref={dialog} className="remote-dialog account-picker" aria-labelledby="pool-title" onClose={close}
+      onCancel={event => { if (busy) event.preventDefault() }}>
       <div className="account-heading">
         <h2 tabIndex={-1} id="pool-title">{pool ? 'Edit account pool' : 'New account pool'}</h2>
         <button aria-label="Close pool" onClick={close}><X size={20} /></button>
@@ -149,20 +151,21 @@ export function PoolDialog({ trigger, pool, options, manage, close }: Props) {
         {risk && (
           <label className="pool-risk">
             <input type="checkbox" checked={accepted} disabled={busy} onChange={e => accept(e.target.checked)} />
-            <span>{POOL_RISK_TEXT} I understand.</span>
+            <span><strong>I understand.</strong> {POOL_RISK_TEXT}</span>
           </label>
         )}
-        {error && <p role="alert">{error}</p>}
         {deleting && target ? (
           <div className="pool-actions">
-            <p>Delete this pool? Its panes stay on their current account.</p>
-            <button type="button" disabled={busy} onClick={() => askDelete(false)}>Keep</button>
+            {error && <p role="alert">{error}</p>}
+            <p>Delete “{pool?.name}”? Its panes stay on their current account.</p>
+            <button type="button" disabled={busy} onClick={() => { fail(''); askDelete(false) }}>Keep</button>
             <button type="button" className="danger" disabled={locked}
               onClick={() => void run({ op: 'pool.delete', ...target })}>Delete pool</button>
           </div>
         ) : (
           <div className="pool-actions">
-            {target && <button type="button" disabled={busy} onClick={() => askDelete(true)}>Delete</button>}
+            {error && <p role="alert">{error}</p>}
+            {target && <button type="button" disabled={busy} onClick={() => { fail(''); askDelete(true) }}>Delete</button>}
             <button type="submit" className="primary" disabled={locked || pool?.partial}>{busy ? 'Saving…' : 'Save pool'}</button>
           </div>
         )}

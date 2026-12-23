@@ -1,3 +1,4 @@
+import { clearTaskSample, readTasks } from './tasks'
 import { useAppStore, visibleLeaves } from '@/store/app-store'
 import { usePendingSwitchStore } from '@/store/pending-switch-store'
 import { useAgentStateStore } from '@/store/agent-state-store'
@@ -11,7 +12,7 @@ import { hiddenLeafIds } from '@/lib/floating-panes'
 import { visibleLayout } from '@/lib/pane-drawer'
 import { savedLeaves } from '@/lib/saved-workspace-restore'
 import type { SavedWorkspace } from '@/lib/saved-workspaces'
-import { remoteThreadUpdate } from '@/tauri/remote'
+import { remoteAgentTree, remoteThreadUpdate } from '@/tauri/remote'
 import {
   getTerminalSpawnId, getTerminalAccountId, getTerminalDraftInfo, getRemoteScreen,
   getTerminalGeneration,
@@ -57,6 +58,8 @@ import { refuse } from './reason'
 
 /** Revoke every selection issued only to the departing controller. */
 export function clearPeerCatalogs({ keepSavedChats = false } = {}) {
+  clearTaskSample()
+  treeReads.length = 0
   clearUploads()
   clearRecent()
   clearLaunch()
@@ -115,7 +118,7 @@ type Target = {
   continues?: boolean
   generation: string
   action?: { key: string; token: string }
-  slash?: { since: number; revision?: number; token: string }
+  slash?: { state: 'idle' | 'working'; since: number; revision?: number; token: string }
   unknownSince?: number
   /** Recent action tokens of intervals in which the chat itself was open. */
   chat?: string[]
@@ -221,10 +224,10 @@ function target(workspace: Project, pane: LeafNode) {
   } else delete entry.action
   const account = paneAccount(pane, entry, state)
   // Keep the ordinary idle action undefined for existing phones.
-  if (state?.state === 'idle' && supported(pane.agentId)) {
+  if ((state?.state === 'idle' || state?.state === 'working') && supported(pane.agentId)) {
     const revision = typing().inputRev[tid]
-    if (entry.slash?.since !== state.sinceMs || entry.slash.revision !== revision)
-      entry.slash = { since: state.sinceMs, revision, token: random() }
+    if (entry.slash?.state !== state.state || entry.slash.since !== state.sinceMs || entry.slash.revision !== revision)
+      entry.slash = { state: state.state, since: state.sinceMs, revision, token: random() }
   } else delete entry.slash
   return { generation: entry.generation, input, question, action: entry.action?.token, account, slash: entry.slash?.token }
 }
@@ -276,7 +279,7 @@ function readable(pane: { id: string; agentId?: string }, read: () => Pane): Pan
 // Never stop an active process, a pending account switch or a local draft.
 function resumeHere(p: LeafNode, idle?: string) {
   const tid = p.terminalId
-  if (!idle || !isRunning(p) || p.accountId !== getTerminalAccountId(tid) ||
+  if (!idle || useAgentStateStore.getState().byId[tid]?.state !== 'idle' || !isRunning(p) || p.accountId !== getTerminalAccountId(tid) ||
       usePendingSwitchStore.getState().byId[tid] || liveSubagents(p) || isSending(tid) || typedJustNow(tid) ||
       getTerminalDraftInfo(tid)?.composing !== false) return
   const field = getRemoteInput(tid)
@@ -316,6 +319,7 @@ function inventory(): Workspace[] {
             status: status(p.terminalId),
             subagents: liveSubagents(p),
             files: running ? true as const : undefined,
+            agentTree: (p.sessionId || p.resumeSessionId) && supported(p.agentId) ? true as const : undefined,
             history: !!(p.sessionId || p.resumeSessionId) && supported(p.agentId),
             ...current,
             resumeHere: resumeHere(p, current.slash),
@@ -428,10 +432,26 @@ async function createSession(q: Request, active: () => boolean): Promise<Respons
   return { id, created: { workspaceId: created.workspaceId, paneId: created.paneId } }
 }
 
+// A burst allows drilling into a chain of children while bounding native scans.
+const treeReads: number[] = []
+const treeFields = new Set(['id', 'op', 'workspaceId', 'paneId', 'generation', 'action', 'branch', 'before'])
+
 export type Cursor = { version?: string }
 export async function execute(q: Request, active: () => boolean, cursor?: Cursor): Promise<Response> {
   const { id, op, workspaceId, paneId, generation, text } = q
   if (!active() || typeof id !== 'string' || id.length > 80) fail()
+  if (op === 'tasks.get') {
+    if (Object.keys(q).some(key => key !== 'id' && key !== 'op')) fail()
+    const result = await readTasks()
+    if (!active()) fail()
+    return { id, ...result }
+  }
+  if (op === 'agent.tree') {
+    if (Object.keys(q).some(key => !treeFields.has(key)) || !validCursor(generation) ||
+        typeof paneId !== 'string' || typeof workspaceId !== 'string' ||
+        (q.branch !== undefined && !validCursor(q.branch)) ||
+        (q.before !== undefined && !q.branch)) fail()
+  } else if (q.branch !== undefined) fail()
   if (op === 'pool.save' || op === 'pool.delete' || op === 'pool.unblock') return withLaunch(await managePools(q, active))
   const poolChange = op === 'pool.join' || op === 'pool.leave' || op === 'pool.rotate'
   const creates = op === 'workspace.create' || op === 'pane.create' || op === 'session.create'
@@ -444,7 +464,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   if (q.anyway !== undefined && op !== 'prompt.send' && op !== 'draft.send') fail()
   if (op !== 'menu.key' && [q.menu, q.view, q.key].some(v => v !== undefined)) fail()
   if (q.lastPane !== undefined && op !== 'pane.close') fail()
-  if (q.before !== undefined && (op !== 'thread.get' || cursor || !validCursor(q.before))) fail()
+  if (q.before !== undefined && ((op !== 'thread.get' && op !== 'agent.tree') || cursor || !validCursor(q.before))) fail()
   if ((q.detail !== undefined) !== (op === 'tool.get') || (op === 'tool.get' && !validCursor(q.detail))) fail()
   if (cursor && op !== 'thread.get' && op !== 'pane.read') fail()
   if (q.attachments !== undefined && op !== 'prompt.send') fail()
@@ -629,6 +649,30 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   const stillCurrent = () => currentTarget() !== undefined
   const guard = () => currentTarget() ?? fail()
   const issued = guard()
+  if (op === 'agent.tree') {
+    if (!sid || !supported(agent) || !item.panes[index]?.agentTree) fail()
+    const now = performance.now()
+    while (treeReads.length && now - treeReads[0] >= 10000) treeReads.shift()
+    if (treeReads.length >= 12) return { id, error: 'Please wait a moment before opening another agent.' }
+    const profile = observeProfile(agent, leaf.accountId)
+    treeReads.push(now)
+    try {
+      const tree = await remoteAgentTree(agent, sid, leaf.accountId, q.branch, q.before).catch(() => undefined)
+      guard()
+      if (profile && !profile.current()) fail()
+      if (!tree || (q.branch && (!tree.page || !tree.agents.some(a => a.id === q.branch))))
+        return { id, error: 'Agent history unavailable. Reopen the agent list.' }
+      const page = q.branch ? tree.page : undefined
+      // Detail handles resolve against the main session, never a child.
+      for (const row of page?.messages ?? []) if (row.activity?.kind === 'tool') delete row.activity.detail
+      const result = { id, generation, agents: tree.agents, partial: tree.partial, page }
+      if (new TextEncoder().encode(JSON.stringify(result)).length > 729000)
+        return { id, error: 'Agent history is too large to show.' }
+      return result
+    } finally {
+      profile?.unsubscribe()
+    }
+  }
   if (op === 'tool.get') {
     if (!sid || !supported(agent)) fail()
     return readToolDetail(q, { agentId: agent, sessionId: sid, accountId: leaf.accountId }, guard)

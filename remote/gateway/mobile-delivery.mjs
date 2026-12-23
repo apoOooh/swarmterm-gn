@@ -4,6 +4,7 @@ import { inventory } from './mobile-fixture.mjs'
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 const pane = f => f.snapshot.workspaces[0].panes[1]
 const writes = f => f.requests.filter(q => q.op !== 'watch')
+const actions = f => writes(f).filter(q => q.op !== 'pane.read')
 
 async function open(f) {
   await f.page.getByText('Remote access', { exact: true }).tap()
@@ -126,23 +127,23 @@ export function registerDelivery(mobile) {
     assert.equal(await thread.locator('.user').count(), 1)
   }, { content: (_, data) => ({ ...data, page: { found: false, absent: true, messages: [] } }) })
 
-  mobile('receipt binds queued text to the original generation through Send now and a delayed history page', async f => {
+  mobile('receipt binds queued text to the original generation through Send queued and a delayed history page', async f => {
     const { page } = f
     await page.setViewportSize({ width: 360, height: 666 })
     const field = await open(f)
     await change(f, { status: 'working', action: 'current' })
     const text = 'Could you check this first?'
-    f.respond = q => q.op === 'prompt.send' ? { queued: true } : {}
+    f.respond = q => q.op === 'prompt.send' ? { queued: true } : q.op === 'pane.read' ? { output: text } : {}
     await field.fill(text)
     await button(page, 'Send').tap()
     const bubble = page.locator('.thread .user').filter({ hasText: text })
     await bubble.getByLabel('Queued in CLI').waitFor()
     await change(f, { cliQueue: { id: 'my-queue', steer: true } })
-    const now = button(page, 'Send now')
+    const now = button(page, 'Send queued')
     await now.waitFor()
     if (process.env.REMOTE_RECEIPT_SCREEN) await page.screenshot({ path: process.env.REMOTE_RECEIPT_SCREEN })
     await now.tap()
-    await button(page.getByRole('dialog'), 'Send now').tap()
+    await button(page.getByRole('dialog'), 'Send queued').tap()
     await page.getByRole('dialog').waitFor({ state: 'detached' })
     await change(f, { cliQueue: undefined })
     await f.push({ id: 'content', target: 'w/p', generation: 'g1', page: {
@@ -153,7 +154,7 @@ export function registerDelivery(mobile) {
     } })
     await bubble.getByLabel('In conversation').waitFor()
     assert.equal(await bubble.count(), 1)
-    assert.deepEqual(writes(f).map(q => [q.op, q.text]), [['prompt.send', text], ['queue.steer', undefined]])
+    assert.deepEqual(actions(f).map(q => [q.op, q.text]), [['prompt.send', text], ['queue.steer', undefined]])
     await change(f, { generation: 'other' })
     await bubble.waitFor({ state: 'detached' })
   })
@@ -281,19 +282,20 @@ export function registerDelivery(mobile) {
     const region = page.getByRole('region', { name: 'CLI queue' })
     await region.getByText('2 queued in the CLI').waitFor()
     await fits(page)
-    await button(region, 'Send now').tap()
+    f.respond = q => q.op === 'pane.read' ? { output: 'Working on task' } : { note: 'Shortcut delivered' }
+    await button(region, 'Send queued').tap()
     const dialog = page.getByRole('dialog', { name: 'Send queued messages now?' })
-    await dialog.waitFor()
+    await dialog.getByText('Working on task').waitFor()
+    await dialog.getByText(/2 queued in the CLI/).waitFor()
     await change(f, { cliQueue: { ...cliQueue, id: 'q2' } })
     await dialog.waitFor({ state: 'detached' })
-    assert.equal(writes(f).length, 0)
-    await button(region, 'Send now').tap()
-    f.respond = () => ({ note: 'Shortcut delivered' })
-    await button(dialog, 'Send now').tap()
+    assert.equal(actions(f).length, 0)
+    await button(region, 'Send queued').tap()
+    await button(dialog, 'Send queued').tap()
     await page.getByText('Shortcut delivered').waitFor()
-    assert.deepEqual(writes(f).map(q => [q.op, q.queue, q.confirmed, q.text]), [['queue.steer', 'q2', true, undefined]])
+    assert.deepEqual(actions(f).map(q => [q.op, q.queue, q.confirmed, q.text]), [['queue.steer', 'q2', true, undefined]])
     await change(f, { cliQueue: { id: 'q3' } })
-    await button(region, 'Send now').waitFor({ state: 'detached' })
+    await button(region, 'Send queued').waitFor({ state: 'detached' })
   })
 
   mobile('delivery refusal keeps an editable message without claiming an unconfirmed send', async f => {
@@ -372,7 +374,7 @@ export function registerDelivery(mobile) {
     const bar = page.getByRole('region', { name: 'Unsent text on the PC' })
     await bar.getByText('Your last message is still unsent on the PC.').waitFor()
     await fits(page)
-    await button(bar, 'Send it').tap()
+    await button(bar, 'Send PC draft').tap()
     await bar.waitFor({ state: 'detached' })
     await page.waitForFunction(() => document.querySelector('.composer textarea').value === '')
     assert.deepEqual(writes(f).map(q => [q.op, q.draft, q.confirmed]), [
@@ -387,6 +389,7 @@ export function registerDelivery(mobile) {
     const { page } = f
     const field = await open(f)
     f.respond = q => {
+      if (q.op === 'pane.read') return { output: 'Text from the PC' }
       pane(f).draft = q.op === 'prompt.send' ? { id: 'd1', own } : undefined
       void f.push(f.snapshot)
       return q.op === 'prompt.send' ? { error: 'Enter was not sent. Your text may be in the message field on the PC.' } : reply
@@ -394,8 +397,12 @@ export function registerDelivery(mobile) {
     await field.fill('Mine')
     await button(page, 'Send').tap()
     const bar = page.getByRole('region', { name: 'Unsent text on the PC' })
-    await button(bar, 'Send it').tap()
-    if (!own) await button(page.getByRole('dialog', { name: 'Send the text on the PC?' }), 'Send it').tap()
+    await button(bar, 'Send PC draft').tap()
+    if (!own) {
+      const dialog = page.getByRole('dialog', { name: 'Send the text on the PC?' })
+      await dialog.getByText('Text from the PC').waitFor()
+      await button(dialog, 'Send PC draft').tap()
+    }
     await bar.waitFor({ state: 'detached' })
     assert.equal(await field.inputValue(), 'Mine')
     await page.waitForFunction(shown => /Send unconfirmed/.test(document.body.innerText) === shown, unconfirmed)
@@ -407,19 +414,27 @@ export function registerDelivery(mobile) {
     await field.fill('Mine')
     const bar = page.getByRole('region', { name: 'Unsent text on the PC' })
     await change(f, { draft: { id: 'd0', list: true } })
-    await button(bar, 'Clear it').waitFor()
-    assert.equal(await button(bar, 'Send it').count(), 0)
+    await button(bar, 'Clear PC draft').waitFor()
+    assert.equal(await button(bar, 'Send PC draft').count(), 0)
     await change(f, { draft: { id: 'd1' } })
-    await button(bar, 'Clear it').tap()
+    f.respond = () => ({ error: 'Offline' })
+    await button(bar, 'Send PC draft').tap()
+    const send = page.getByRole('dialog', { name: 'Send the text on the PC?' })
+    await send.getByRole('status').waitFor()
+    assert.ok(await button(send, 'Send PC draft').isDisabled())
+    await button(send, 'Cancel').tap()
+    f.respond = q => q.op === 'pane.read' ? { output: 'Draft ' + pane(f).draft.id } : { note: 'Cleared draft' }
+    await button(bar, 'Clear PC draft').tap()
     const dialog = page.getByRole('dialog', { name: 'Clear the text on the PC?' })
-    await dialog.waitFor()
+    await dialog.getByText('Draft d1').waitFor()
     // Other text needs another decision.
     await change(f, { draft: { id: 'd2' } })
     await dialog.waitFor({ state: 'detached' })
-    await button(bar, 'Clear it').tap()
-    await button(dialog, 'Clear it').tap()
-    await page.waitForFunction(() => !document.querySelector('dialog'))
-    assert.deepEqual(writes(f).map(q => [q.op, q.draft, q.confirmed]), [['draft.clear', 'd2', true]])
+    await button(bar, 'Clear PC draft').tap()
+    await dialog.getByText('Draft d2').waitFor()
+    await button(dialog, 'Clear PC draft').tap()
+    await page.getByText('Cleared draft').waitFor()
+    assert.deepEqual(actions(f).map(q => [q.op, q.draft, q.confirmed]), [['draft.clear', 'd2', true]])
     assert.equal(await field.inputValue(), 'Mine')
   })
 
@@ -470,18 +485,18 @@ export function registerDelivery(mobile) {
     await button(page, 'Show screen').tap()
     await page.getByText('12 passed').waitFor()
     await fits(page)
-    f.respond = q => q.key === 'down'
+    f.respond = q => q.op === 'pane.read' ? { output: 'Trust this folder? Yes / > No' } : q.key === 'down'
       ? { menu: { ...menu, view: 'v2' }, output: 'Trust this folder? Yes / > No' }
       : { output: 'Answered' }
     await button(page, 'Down').tap()
     await page.getByText('Trust this folder? Yes / > No').waitFor()
     await button(page, 'Enter').tap()
     const dialog = page.getByRole('dialog', { name: 'Send Enter?' })
-    await dialog.waitFor()
-    assert.equal(writes(f).length, 1)
+    await dialog.getByText('Trust this folder? Yes / > No').waitFor()
+    assert.equal(actions(f).length, 1)
     await button(dialog, 'Send Enter').tap()
     await page.getByText('Answered', { exact: true }).waitFor()
-    assert.deepEqual(writes(f).map(q => [q.key, q.view, q.confirmed]), [
+    assert.deepEqual(actions(f).map(q => [q.key, q.view, q.confirmed]), [
       ['down', 'v1', undefined], ['enter', 'v2', true],
     ])
   })
@@ -495,7 +510,7 @@ export function registerDelivery(mobile) {
     await page.getByText('Review the request in Live output.').waitFor()
     f.respond = q => q.op === 'prompt.send' ? { waitingForInput: true } : {}
     await field.fill('Later')
-    await button(page, 'Send').tap()
+    await button(page, 'Queue').tap()
     await page.getByRole('region', { name: 'Waiting messages' }).getByText('Later').waitFor()
     await button(page, 'Show screen').tap()
     await page.getByText('12 passed').waitFor()
@@ -512,8 +527,9 @@ export function registerDelivery(mobile) {
     const { page } = f
     await page.setViewportSize({ width: 320, height: 640 })
     const field = await open(f)
-    let output = 'first look'
-    f.respond = q => q.op === 'pane.read' ? { output } : { note: 'Sent to pane' }
+    const first = Promise.withResolvers()
+    let reply = first.promise
+    f.respond = q => q.op === 'pane.read' ? reply : { note: 'Sent to pane' }
     await change(f, { menu: { id: 'm1', view: 'v1', confirm: true, held: 'other' }, anyway: { id: 'a1' } })
     await page.getByText('The PC cannot read the message field.').waitFor()
     assert.equal(await page.getByText(/menu or question is open/).count(), 0)
@@ -523,8 +539,28 @@ export function registerDelivery(mobile) {
     await fits(page)
     await send.tap()
     const dialog = page.getByRole('dialog', { name: 'Send anyway?' })
+    const approve = button(dialog, 'Send anyway')
+    await dialog.getByText('Reading the screen…').waitFor()
+    assert.ok(await approve.isDisabled())
+    first.resolve({ error: 'Offline' })
+    await dialog.getByRole('status').waitFor()
+    assert.ok(await approve.isDisabled())
+    reply = { output: 'first look' + '\nline'.repeat(55) }
     await dialog.getByText('first look').waitFor()
-    output = 'second look'
+    assert.ok(await approve.isEnabled())
+    const preview = dialog.locator('pre')
+    await preview.evaluate(el => { el.scrollTop = 0 })
+    const refresh = Promise.withResolvers()
+    reply = refresh.promise
+    await dialog.getByText('Refreshing the screen…').waitFor()
+    assert.equal(await preview.evaluate(el => el.scrollTop), 0)
+    assert.ok(await dialog.getByText('first look').isVisible())
+    assert.ok(await approve.isDisabled())
+    refresh.resolve({ error: 'Offline' })
+    await dialog.getByRole('status').waitFor()
+    assert.ok(await approve.isDisabled())
+    assert.equal(await dialog.getByText('first look').count(), 0)
+    reply = { output: 'second look' }
     await dialog.getByText('second look').waitFor()
     await fits(page)
     // A ticking screen keeps the consent, another offer ends it.
@@ -532,8 +568,13 @@ export function registerDelivery(mobile) {
     assert.ok(await dialog.isVisible())
     await change(f, { anyway: { id: 'a2' } })
     await dialog.waitFor({ state: 'detached' })
+    const replacement = Promise.withResolvers()
+    reply = replacement.promise
     await send.tap()
-    await button(dialog, 'Send anyway').tap()
+    await dialog.getByText('Reading the screen…').waitFor()
+    assert.ok(await approve.isDisabled())
+    replacement.resolve({ output: 'replacement' })
+    await approve.tap()
     await page.waitForFunction(() => document.querySelector('.composer textarea').value === '')
     assert.deepEqual(writes(f).filter(q => q.op !== 'pane.read').map(q => [q.op, q.text, q.anyway, q.confirmed]), [
       ['prompt.send', 'Go on', 'a2', true],
@@ -567,7 +608,7 @@ export function registerDelivery(mobile) {
     f.respond = q => q.op === 'pane.read' ? { output: 'x' } : q.anyway ? {} : { waitingForInput: true }
     await change(f, { status: 'blocked', action: 'ask', input: 'wait' })
     await field.fill('First')
-    await button(page, 'Send').tap()
+    await button(page, 'Queue').tap()
     await page.getByRole('region', { name: 'Waiting messages' }).getByText('First').waitFor()
     await change(f, { anyway: { id: 'a1' } })
     await button(page, 'Send anyway').tap()
