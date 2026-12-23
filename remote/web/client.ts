@@ -135,7 +135,7 @@ const PING = '{"kind":"ping"}'
 const IDLE_MS = 8000
 const REPLY_MS = 8000
 // One large frame can delay the answer on a slow connection.
-const large = ['media.read', 'media.thumb', 'thread.get', 'tool.get', 'attachment.upload']
+const large = ['media.read', 'media.thumb', 'agent.tree', 'thread.get', 'tool.get', 'attachment.upload']
 const BUSY_REPLY_MS = 20000
 const FOREGROUND_MS = 4000
 const BUSY_FOREGROUND_MS = 10000
@@ -147,7 +147,7 @@ const SILENCE_MS = 20000
 export const noAnswer = 'The PC did not answer. Try again.'
 const REQUEST_MS = 45000
 const reads: Record<string, number> = {
-  'file.search': 10000, 'session.list': 75000, 'thread.get': REQUEST_MS, 'tool.get': REQUEST_MS,
+  'file.search': 10000, 'session.list': 75000, 'agent.tree': REQUEST_MS, 'thread.get': REQUEST_MS, 'tool.get': REQUEST_MS,
   'media.read': 60000, 'media.thumb': 60000, 'command.list': REQUEST_MS, 'account.refresh': REQUEST_MS, watch: REQUEST_MS,
 }
 
