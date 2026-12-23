@@ -15,20 +15,28 @@ pub(crate) struct Request {
 const USAGE: &str = concat!(
     "swarmterm-task -Kind build|test -MaxRunMinutes 1..120 -Run \"cmd command\"\n",
     "  [-Cwd folder] [-WaitMinutes 1..360] [-Priority Idle|BelowNormal] [-Urgent] [-NoRebalance]\n",
-    "  -Status [-Json] | -ShowConfig [-Json] | -Cancel pid | -Abort pid"
+    "  -Status [-Json] | -ShowConfig [-Json] | -History [-Lines 20] [-Json]\n",
+    "  -Cancel pid[,pid...] for waiters, -Abort pid[,pid...] for running jobs\n",
+    "  -MemGB is accepted for compatibility. Memory is measured only.\n",
+    "  -Help | -Version. Run via the shell after its normal permission checks."
 );
 
 fn parse(args: impl IntoIterator<Item = String>) -> Result<i32, String> {
-    let mut args = args.into_iter();
+    let mut args = args.into_iter().peekable();
     let mut options = std::collections::BTreeMap::new();
     while let Some(flag) = args.next() {
         let key = flag.to_ascii_lowercase();
         let value = match key.as_str() {
-            "-status" | "-json" | "-help" | "--help" | "-version" | "--version" | "-urgent"
-            | "-norebalance" | "-showconfig" => String::new(),
+            "-status" | "-history" | "-json" | "-help" | "--help" | "-version" | "--version"
+            | "-urgent" | "-norebalance" | "-showconfig" => String::new(),
             "-kind" | "-maxrunminutes" | "-waitminutes" | "-priority" | "-cwd" | "-run"
-            | "-cancel" | "-abort" | "-memgb" => {
-                args.next().ok_or("missing value for task option")?
+            | "-lines" | "-memgb" => args.next().ok_or("missing value for task option")?,
+            "-cancel" | "-abort" => {
+                let mut ids = Vec::new();
+                while args.peek().is_some_and(|id| !id.starts_with('-')) {
+                    ids.push(args.next().unwrap());
+                }
+                ids.join(" ")
             }
             _ => return Err("unknown task option (see -Help)".into()),
         };
@@ -43,6 +51,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<i32, String> {
                 s.as_str(),
                 "-run"
                     | "-status"
+                    | "-history"
                     | "-showconfig"
                     | "-cancel"
                     | "-abort"
@@ -59,22 +68,49 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<i32, String> {
     };
     let value = options.remove(mode).unwrap();
     let json = options.remove("-json").is_some();
+    let lines = if mode == "-history" {
+        options.remove("-lines").map_or(Ok(20), |n| {
+            n.parse::<usize>()
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or("expected a positive -Lines value")
+        })?
+    } else {
+        0
+    };
     if (mode != "-run" && !options.is_empty())
-        || (json && !matches!(mode.as_str(), "-status" | "-showconfig"))
+        || options.contains_key("-lines")
+        || (json && !matches!(mode.as_str(), "-status" | "-showconfig" | "-history"))
     {
         return Err("conflicting task options".into());
     }
     match mode.as_str() {
         "-help" | "--help" => println!("{USAGE}"),
         "-version" | "--version" => println!("swarmterm-task {}", env!("CARGO_PKG_VERSION")),
+        "-history" => {
+            crate::queue::check_console_identity()?;
+            let history = crate::history(lines)?;
+            if json {
+                println!("{}", serde_json::json!({"version":1,"events":history}));
+            } else {
+                for event in history {
+                    println!("{}", crate::display(&event));
+                }
+            }
+        }
         "-showconfig" => {
             crate::queue::check_console_identity()?;
-            let pool = crate::topology::detect()?;
-            println!(
-                "{}",
-                serde_json::json!({"queueId":crate::queue_id()?,"reservedCpus":pool.reserved,
-                "maxShare":pool.max,"loneShare":pool.lone,"poolCores":pool.units.len(),"pCores":pool.eligible(true).len()})
-            );
+            let pool = crate::pool_report()?;
+            let policy = crate::policy()?;
+            let config = serde_json::json!({"version":1,"queueId":crate::queue_id()?,
+                "reservedCpus":pool.reserved_cpus, "maxShare":pool.max_share,
+                "loneShare":pool.lone_share,"poolCores":pool.total,"pCores":pool.p_cores,
+                "policy":policy,"pool":pool});
+            if json {
+                println!("{config}");
+            } else {
+                println!("{config:#}");
+            }
         }
         "-status" => {
             crate::queue::check_console_identity()?;
@@ -84,33 +120,28 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<i32, String> {
                     "{}",
                     serde_json::to_string(&status).map_err(|e| e.to_string())?
                 )
-            } else if status.entries.is_empty() {
-                println!("task queue empty")
             } else {
-                for row in status.entries {
-                    println!(
-                        "{} {:?} {:?} cpus {:?} threads {} {}",
-                        row.pid,
-                        row.kind,
-                        row.state,
-                        row.cpus,
-                        row.threads,
-                        crate::display(&row.cwd)
-                    );
-                }
+                print_status(&status);
             }
         }
         "-cancel" | "-abort" => {
+            crate::queue::check_console_identity()?;
             let action = if mode == "-cancel" {
                 Control::Cancel
             } else {
                 Control::Abort
             };
-            let pid = value.parse::<u32>().map_err(|_| "expected a task PID")?;
-            if let Err(e) = crate::queue::control_pid(pid, action) {
-                eprintln!("{}", crate::display(&e.to_string()));
-                return Ok(e.exit());
+            let mut result = 0;
+            for pid in task_ids(&value)? {
+                match crate::queue::control_pid(pid, action) {
+                    Ok(()) => println!("{pid} {action:?} confirmed"),
+                    Err(error) => {
+                        eprintln!("{pid} {}", crate::display(&error.to_string()));
+                        result = result.max(error.exit());
+                    }
+                }
             }
+            return Ok(result);
         }
         "-run" => {
             crate::queue::check_console_identity()?;
@@ -181,4 +212,113 @@ pub fn run_cli() -> i32 {
         eprintln!("swarmterm-task: {}", crate::display(&e));
         1
     })
+}
+
+fn task_ids(value: &str) -> Result<Vec<u32>, String> {
+    let mut ids = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for token in value
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|s| !s.is_empty())
+    {
+        let pid = token
+            .parse::<u32>()
+            .ok()
+            .filter(|n| *n != 0)
+            .ok_or("expected positive task PIDs")?;
+        if seen.insert(pid) {
+            ids.push(pid);
+        }
+    }
+    if ids.is_empty() {
+        return Err("provide a task PID".into());
+    }
+    Ok(ids)
+}
+
+fn print_status(status: &crate::Snapshot) {
+    fn gib(value: Option<u64>) -> String {
+        value.map_or_else(
+            || "n/a".to_owned(),
+            |n| format!("{:.2} GiB", n as f64 / 1073741824.0),
+        )
+    }
+    if let Some(p) = &status.pool {
+        println!(
+            "Pool {}/{} cores free, share {}, RAM available {} (measured only)",
+            p.free,
+            p.total,
+            p.share,
+            gib(p.available_bytes)
+        );
+        println!(
+            "Reserved CPUs {:?}, excluded CPUs {:?}, excluded groups {:?}",
+            p.reserved_cpus, p.excluded_cpus, p.excluded_groups
+        );
+        if p.recovering {
+            println!("Waiting for queue recovery");
+        }
+    }
+    if status.entries.is_empty() {
+        println!("task queue empty");
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let mut waiting = 0;
+    for row in &status.entries {
+        let elapsed = now.saturating_sub(row.started_ms.unwrap_or(row.queued_ms)) / 1000;
+        let position = if row.state == crate::State::Waiting {
+            waiting += 1;
+            format!(
+                "waiting #{waiting} for {}",
+                crate::display(row.wait_reason.as_deref().unwrap_or("queue"))
+            )
+        } else {
+            "running".into()
+        };
+        println!(
+            "PID {} {:?} {}{}{} {:?} {}:{:02} / {} min · CPUs {:?} ({} of {} cores), {} threads",
+            row.pid,
+            row.kind,
+            position,
+            if row.urgent { " urgent" } else { "" },
+            if row.no_rebalance { " fixed" } else { "" },
+            row.priority,
+            elapsed / 60,
+            elapsed % 60,
+            row.max_run_minutes,
+            row.cpus,
+            row.physical_cores,
+            row.demand,
+            row.threads
+        );
+        println!(
+            "  RAM est {:.2} GiB now {} peak {} · {} {}",
+            row.estimate_gb,
+            gib(row.private_bytes),
+            gib(row.peak_bytes),
+            crate::display(&row.cwd),
+            crate::display(&row.label)
+        );
+        if let Some(action) = row.pending {
+            println!("  {action:?} pending");
+        }
+        if row.tuning_failures > 0 {
+            println!("  {} tuning warnings", row.tuning_failures);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn validates_all_ids_before_control_and_preserves_input_order() {
+        assert_eq!(task_ids("432, 123 432").unwrap(), vec![432, 123]);
+        for s in ["", " ,", "1,no", "0", "99999999999"] {
+            assert!(task_ids(s).is_err());
+        }
+    }
 }

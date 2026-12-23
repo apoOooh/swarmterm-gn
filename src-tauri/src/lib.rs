@@ -269,6 +269,7 @@ pub fn run() {
             diagnostics::diagnostics_remote_input_log,
             diagnostics::diagnostics_remote_log,
             commands::tasks_snapshot,
+            commands::tasks_manage,
             task_metrics::remote_task_sample,
             commands::files_open_context,
             commands::confirm_quit,

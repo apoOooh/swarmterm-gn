@@ -11,6 +11,59 @@ fn files_main_only(window: &tauri::WebviewWindow) -> Result<(), String> {
     }
 }
 
+#[cfg(windows)]
+#[derive(serde::Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
+enum TaskAction {
+    Control { id: String, action: swarmterm_task::Control },
+    History,
+    Settings,
+    Configure { policy: swarmterm_task::Policy },
+    Enroll { directory: String, script: String, confirmed: bool },
+    Disable,
+}
+
+#[tauri::command]
+pub async fn tasks_manage(
+    window: tauri::WebviewWindow,
+    request: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    if window.label() != "main" {
+        return Err("Task controls require the main window".into());
+    }
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            use swarmterm_task as tasks;
+            use tasks::legacy;
+            use serde_json::json;
+            match serde_json::from_value(request).map_err(|e| e.to_string())? {
+                TaskAction::Control { id, action } => {
+                    tasks::control(&id, action).map_err(|e| e.to_string())?;
+                }
+                TaskAction::History => return Ok(json!(tasks::history(100)?)),
+                TaskAction::Settings => return Ok(json!({
+                    "location": tasks::location()?,
+                    "policy": tasks::policy()?,
+                    "binding": legacy::status()?,
+                    "pool": tasks::pool_report()?,
+                })),
+                TaskAction::Configure { policy } => { tasks::configure(policy)?; }
+                TaskAction::Enroll { directory, script, confirmed } => {
+                    legacy::enroll(directory.as_ref(), script.as_ref(), confirmed)?;
+                }
+                TaskAction::Disable => legacy::disable()?,
+            }
+            Ok(serde_json::Value::Null)
+        }).await.map_err(|e| e.to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = request;
+        Err("Task controls require Windows".into())
+    }
+}
+
 /// Read-only, local UI inspection. Disk contention and checking the owners
 /// of queue entries must never stall the webview thread.
 #[tauri::command]

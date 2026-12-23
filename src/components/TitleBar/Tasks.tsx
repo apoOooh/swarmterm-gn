@@ -4,11 +4,27 @@ import { createPortal } from 'react-dom'
 import { useModalFocus } from '@/components/ui/use-modal-focus'
 import { taskDetail, type TaskSnapshot } from '@/lib/tasks'
 import { selectFocusedTerminalId, useAppStore } from '@/store/app-store'
-import { tasksSnapshot } from '@/tauri/tasks'
+import { actionStyle, TaskOptions } from './TaskOptions'
+import { manageTasks, tasksSnapshot } from '@/tauri/tasks'
 
 /** One request at a time. Never leave a polling interval behind a closed dialog. */
 function TaskDialog({ close }: { close: () => void }): ReactElement {
   const root = useModalFocus(true, close, selectFocusedTerminalId(useAppStore.getState()))
+  const [tab, select] = useState('Queue')
+  const [confirm, ask] = useState('')
+  const [pending, setPending] = useState('')
+  const [notice, notify] = useState('')
+  const control = async (id: string, action: 'cancel' | 'abort'): Promise<void> => {
+    if (pending) return
+    setPending(id)
+    ask('')
+    notify('')
+    try {
+      await manageTasks({ op: 'control', id, action })
+      notify('Request acknowledged for ' + id)
+    } catch (reason) { notify(String(reason)) }
+    finally { setPending('') }
+  }
   const [snapshot, setSnapshot] = useState<TaskSnapshot | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
@@ -49,7 +65,7 @@ function TaskDialog({ close }: { close: () => void }): ReactElement {
   const running = entries.filter((entry) => entry.state === 'running').length
   const now = Date.now()
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onMouseDown={close}>
+    <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/50" onMouseDown={close}>
       <div
         ref={root}
         role="dialog"
@@ -72,6 +88,13 @@ function TaskDialog({ close }: { close: () => void }): ReactElement {
             <X className="h-4 w-4" />
           </button>
         </div>
+        <nav className="flex gap-2 border-b border-border p-2" aria-label="Task views">
+          {['Queue', 'History', 'CPU pool'].map(name =>
+            <button key={name} aria-pressed={tab === name} className={actionStyle + ' aria-pressed:bg-accent'}
+              onClick={() => { select(name); ask(''); notify('') }}>{name}</button>)}
+        </nav>
+        {tab !== 'Queue' ? <TaskOptions key={tab} history={tab === 'History'} /> : <>
+        {notice && <p role="status" className="break-all px-4 py-2 text-xs">{notice}</p>}
         {error && (
           <p role="alert" className="break-words px-4 py-3 text-xs text-destructive">
             {snapshot ? 'Showing the last known queue. ' : 'Queue unavailable. '}{error}
@@ -96,6 +119,17 @@ function TaskDialog({ close }: { close: () => void }): ReactElement {
               </div>
               <p className="truncate text-sm" title={entry.cwd}>{entry.cwd}</p>
               <p className="text-xs tabular-nums text-muted-foreground">{taskDetail(entry, now)}</p>
+              {entry.label && <p className="break-all text-xs">{entry.label}</p>}
+              {entry.waitReason && <p>Waiting · {entry.waitReason}</p>}
+              {!!entry.tuningFailures && <p role="alert">Resource adjustment failed {entry.tuningFailures} times.</p>}
+              {entry.pending || pending === entry.id ? <p>Request pending…</p> :
+                entry.state === 'waiting' ?
+                  <button disabled={!!error || !!pending} className={actionStyle} onClick={() => void control(entry.id, 'cancel')}>Cancel queued task</button>
+                : confirm === entry.id ? <div className="space-y-2 break-all text-xs">
+                  <p>Stop task {entry.id} in {entry.cwd} and its child processes? Output may be incomplete.</p>
+                  <button className={actionStyle} onClick={() => ask('')}>Keep running</button>{' '}
+                  <button disabled={!!error || !!pending} className={actionStyle} onClick={() => void control(entry.id, 'abort')}>Confirm abort</button>
+                </div> : <button disabled={!!error || !!pending} className={actionStyle} onClick={() => ask(entry.id)}>Abort…</button>}
             </li>
           ))}
         </ol>
@@ -105,14 +139,22 @@ function TaskDialog({ close }: { close: () => void }): ReactElement {
           </p> : <>
           <p>For task runner options, use PowerShell in a new pane.</p>
           <code className="mt-1 block select-text text-foreground">&amp; $env:SWARMTERM_TASK_RUNNER -Help</code>
+          <p className="mt-1 select-text">Agent guidance · $env:SWARMTERM_TASK_HELP</p>
+          {['build', 'test'].map(kind => {
+            const command = '& $env:SWARMTERM_TASK_RUNNER -Kind ' + kind + ' -MaxRunMinutes 30 -Run "npm ' + (kind === 'build' ? 'run build' : 'test') + '"'
+            return <button key={kind} title={command} className={actionStyle + ' mr-2 mt-2'} onClick={() =>
+              void navigator.clipboard.writeText(command).then(() => notify('Copied ' + kind + ' example'), () => notify(command))
+            }>Copy {kind} example</button>
+          })}
           </>}
         </div>
+        </>}
       </div>
     </div>
   )
 }
 
-export function TasksButton(): ReactElement {
+export function TasksButton({ settings = false }: { settings?: boolean } = {}): ReactElement {
   const [open, setOpen] = useState(false)
   return (
     <>
@@ -122,9 +164,9 @@ export function TasksButton(): ReactElement {
         aria-label="Tasks"
         title="Tasks — view running and queued builds and tests"
         onClick={() => setOpen(true)}
-        className="mr-1 flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        className={settings ? actionStyle : "mr-1 flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"}
       >
-        <ListChecks className="h-4 w-4" />
+        {settings ? 'Open Tasks' : <ListChecks className="h-4 w-4" />}
       </button>
       {open && createPortal(<TaskDialog close={() => setOpen(false)} />, document.body)}
     </>
