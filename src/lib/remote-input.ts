@@ -175,7 +175,10 @@ function matchesPrompt(screen: RemoteScreen, start: number, end: number, pasted?
 // and branch, followed by usage counters. Only trust those free-form
 // identifiers inside a ruled composer and after an exact model field.
 function codexProjectStatus(row: string) {
-  const [model, ...items] = row.split(/\s+·\s+/)
+  // The provider label can wrap onto its own row after the output
+  // counter. Keep this suffix specific to the framed status line.
+  const status = row.replace(/( out)(?:\s+·\s+~?\$\d+(?:\.\d+)?)?(?:\s+·)?\s+\[default\]$/, '$1')
+  const [model, ...items] = status.split(/\s+·\s+/)
   if (!items.length || !CODEX_MODEL.test(model) || MENU.test(row) || CONTROLS.test(squash(row))) return false
   let counters = false
   return items.every((part, i) => {

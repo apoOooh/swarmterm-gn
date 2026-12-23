@@ -941,6 +941,10 @@ start it again after every change; remove the key at the end:
   follows. Change them from the header. Check a pane without a status line.
 - Type / with a custom command and skill in the profile. Check both are
   listed for Claude Code, search works and an unlisted command is sent.
+  In a narrow ongoing Codex pane with a wrapped [default] footer, change
+  model and effort using both the picker and /model. Verify both on the PC.
+  In a named Claude chat send a long draft while busy. Check it scrolls
+  above the field and submits once without a manual Enter.
   Open /model, /effort, /config and /permissions. Check the phone moves
   to Live output, every key works and Esc returns to the message field.
   Check that permission choices ask first. Type on the PC while a menu is
