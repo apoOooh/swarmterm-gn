@@ -147,7 +147,7 @@ try {
     assert.equal((await tool('list')).length, 1)
     assert.equal((await tool('cancel', { taskId: a.taskId })).status, 'cancelled')
     const wait = async (taskId, status) => {
-      for (let i = 0; i < 100; i++) {
+      for (let i = 0; i < 180; i++) {
         const row = await tool('status', { taskId })
         if (row.status === status) return row
         stage = 'poll-' + row.status
@@ -157,6 +157,7 @@ try {
       throw Error('job deadline')
     }
     const denied = await tool('execute', { ...job, requestId: randomUUID(), command: 'exit /b 9' })
+    writeFileSync(tag + '.ready', 'ready')
     await wait(denied.taskId, 'denied')
     const run = await tool('execute', { ...job, requestId: randomUUID() })
     assert.equal((await wait(run.taskId, 'finished')).exitCode, 7)

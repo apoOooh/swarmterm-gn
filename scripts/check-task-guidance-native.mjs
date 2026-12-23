@@ -45,19 +45,24 @@ async function exercise({ page, cwd }) {
         await writeTerminalChecked(id, generation, line + '\r')
       }, { id, generation: result.spawnId, line })
       const marker = join(cwd, tag + '.txt')
+      if (jobs) {
+        await until(() => existsSync(marker) || existsSync(join(cwd, tag + '.ready')), 30000)
+        if (!existsSync(marker)) await decisions()
+      }
       await until(() => existsSync(marker), 60000)
       assert.equal((await readFile(marker, 'utf8')).trim(), 'passed')
       step(args.slice(1).join(' ') + ' passed')
     }
   }
 
+  let decisions
   try {
     await toggle(named, false)
     const codex = await pane('codex')
     const disabled = await pane('codex', named)
     await codex(true)
     step('exercise execution through real MCP and desktop approval')
-    const decisions = async () => {
+    decisions = async () => {
       await page.bringToFront()
       await page.evaluate(async () => window.__TAURI_INTERNALS__.invoke('plugin:window|set_focus', { label: 'main' }))
       step('foreground desktop tasks')
@@ -66,6 +71,11 @@ async function exercise({ page, cwd }) {
       await page.getByRole('button', { name: /^Approvals/ }).click()
       for (const [command, action] of [['exit /b 9', 'Deny'], ['exit /b 7', 'Approve once']]) {
         step('waiting for review ' + action)
+        step(JSON.stringify(await page.evaluate(async () => ({
+          visible: !document.hidden, focused: document.hasFocus(),
+          count: (await window.__TAURI_INTERNALS__.invoke('task_requests')).length,
+          reviews: document.querySelectorAll('li button').length,
+        }))))
         await page.getByRole('button', { name: 'Review', exact: true }).click()
         const modal = page.getByRole('dialog', { name: 'Review task request' })
         await modal.getByText(command, { exact: true }).waitFor()
@@ -74,7 +84,7 @@ async function exercise({ page, cwd }) {
       }
       await page.getByRole('button', { name: 'Close Tasks' }).click()
     }
-    await Promise.all([codex(true, true, false, true), decisions()])
+    await codex(true, true, false, true)
     await disabled(false)
     await toggle(null, false)
     await codex(false, true)
