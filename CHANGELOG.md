@@ -6,6 +6,13 @@
 
 ### Added
 
+- Run heavy builds and tests through the bundled Windows task runner. It
+  discovers the CPU layout, reserves desktop capacity and redistributes
+  cores between jobs. Track memory, history and CPU settings in **Tasks**.
+- Monitor running and queued tasks, CPU and RAM from the Remote Tasks view.
+- Codex and Claude Code can discover the runner through Swarmterm MCP.
+  Execution requests require a one-time decision in the desktop Tasks dialog.
+  Use a new pane for the bundled command-line runner.
 - Swipe right across the conversation to switch panes. The arrow remains available.
 - Subagent cards show the child’s model and effort when the CLI reports them
   and the card identifies one child.
