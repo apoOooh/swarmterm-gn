@@ -14,6 +14,16 @@ function screen(term) {
     cols: term.cols, cursor: b.cursorY,
     rows: Array.from({ length: term.rows }, (_, i) => line(i)?.translateToString(true) ?? ''),
     plain: i => line(i) ? draftRow(line(i), b.getNullCell()).text : '',
+    drawnCursor: i => {
+      const row = line(i), cell = b.getNullCell()
+      let found
+      for (let x = 0; row && x < row.length; x++) {
+        if (!row.getCell(x, cell)?.isInverse()) continue
+        if (found !== undefined) return undefined
+        found = x
+      }
+      return found
+    },
   }
 }
 
@@ -52,8 +62,16 @@ export function createPanes(panes, write) {
     if (!terminalId || entries.has(terminalId) || !['codex', 'claude-code'].includes(agentId) ||
       !Number.isInteger(cols) || cols < 12 || cols > 320 || !Number.isInteger(rows) || rows < 3 || rows > 120)
       throw Error('Invalid boot pane')
-    entries.set(terminalId, { spec, generation: random(), pending: 0,
-      term: new Terminal({ cols, rows, scrollback: 5000, allowProposedApi: true }) })
+    reset(spec)
+  }
+  function reset(spec) {
+    const old = entries.get(spec.terminalId)
+    if (old) {
+      old.ended = true
+      old.term.dispose()
+    }
+    entries.set(spec.terminalId, { spec, generation: random(), pending: 0,
+      term: new Terminal({ cols: spec.cols, rows: spec.rows, scrollback: 5000, allowProposedApi: true }) })
   }
 
   // Replay can precede ensure(). Bind once and never reuse a parser across spawns.
@@ -165,5 +183,6 @@ export function createPanes(panes, write) {
     for (const p of entries.values()) p.term.dispose()
     entries.clear()
   }
-  return { onData, onExit, unavailable, ready, watch, execute, close }
+  const isLive = id => entries.get(id)?.ready && !entries.get(id)?.ended
+  return { onData, onExit, unavailable, ready, watch, execute, close, reset, live: isLive }
 }
