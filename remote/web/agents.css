@@ -10,6 +10,10 @@
 }
 .agent-bar nav {
   flex: 1;
+  min-width: 0;
+}
+.agent-path {
+  display: flex;
   overflow-x: auto;
   scrollbar-width: thin;
 }

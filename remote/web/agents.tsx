@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronRight, RefreshCw, Users, X } from 'lucide-react'
 import type { AgentNode, Pane, Response } from '../../src/remote/protocol'
-import type { Client } from './client'
+import { noAnswer, type Client } from './client'
 import { useDialog } from './dialog'
 import { Thread, useHistory } from './thread'
 import './agents.css'
@@ -95,10 +95,17 @@ function AgentList({ trigger, agents, partial, busy, refreshing, error, refresh,
 
 // Mount per pane generation and branch. Child reads never inherit the parent
 // composer, media registry or tool requests, including during a failed read.
-export function Agents({ client, workspace, pane, branch, busy, select }: Props) {
+type Reading = ReturnType<ReturnType<typeof useHistory>['snapshot']>
+export function Agents(props: Props) {
+  const cache = useRef(new Map<string, Reading>())
+  return <Reader key={props.branch ?? 'root'} {...props} cache={cache.current} />
+}
+
+function Reader({ client, workspace, pane, branch, busy, select, cache }: Props & { cache: Map<string, Reading> }) {
   const [reply, update] = useState<Response>()
   const [trigger, show] = useState<HTMLButtonElement>()
   const [refreshing, loading] = useState(false)
+  const [timedOut, timeout] = useState(false)
   const [revision, retry] = useState(0)
   const refresh = () => retry(n => n + 1)
   const request = (before?: string) => client.request({
@@ -107,6 +114,15 @@ export function Agents({ client, workspace, pane, branch, busy, select }: Props)
   const history = useHistory(read => read.op === 'thread.get' ? request(read.before) :
     Promise.resolve({ id: '', error: 'Details unavailable.' }))
   const { dispatch } = history
+  const snapshot = useRef(history.snapshot)
+  const verified = useRef(false)
+  useLayoutEffect(() => { snapshot.current = history.snapshot })
+  useLayoutEffect(() => () => {
+    if (!branch || !verified.current) return
+    cache.delete(branch)
+    cache.set(branch, snapshot.current())
+    if (cache.size > 4) cache.delete(cache.keys().next().value!)
+  }, [branch, cache])
   const allowed = !!(pane.agentTree && pane.generation && pane.history)
   useEffect(() => {
     if (!allowed) return
@@ -121,8 +137,26 @@ export function Agents({ client, workspace, pane, branch, busy, select }: Props)
       if (cancelled) return
       pending = false
       loading(false)
-      update(result)
-      if (branch && result.page) dispatch({ type: 'watch', page: result.page })
+      // A transport timeout says nothing about authorization. Keep a verified
+      // page visible only for this branch and generation. Drop it on refusal.
+      const missed = result.error === noAnswer
+      timeout(missed)
+      if (!missed) {
+        update(result)
+        if (branch) {
+          if (!result.error && result.page && result.agents?.some(a => a.id === branch)) {
+            const prior = cache.get(branch)
+            if (!verified.current && prior && result.page.found) history.restore(prior)
+            if (!result.page.found) dispatch({ type: 'reset' })
+            verified.current = true
+            dispatch({ type: 'watch', page: result.page })
+          } else {
+            verified.current = false
+            cache.delete(branch)
+            dispatch({ type: 'reset' })
+          }
+        }
+      }
       timer = window.setTimeout(poll, 10000)
     }
     void poll()
@@ -138,29 +172,35 @@ export function Agents({ client, workspace, pane, branch, busy, select }: Props)
   const ancestors = path(all, branch)
   const current = useRef<HTMLSpanElement>(null)
   useEffect(() => { current.current?.scrollIntoView({ inline: 'nearest', block: 'nearest' }) }, [ancestors.length])
-  const error = !allowed || !!reply && (!reply.agents || !!reply.error ||
+  const error = !allowed || timedOut && !reply || !!reply && (!reply.agents || !!reply.error ||
     !!branch && (!reply.page || !ancestors.length))
   if (!branch && (!allowed || !nodes.length && !trigger && !reply?.partial)) return null
   return <>
     <div className="agent-bar">
       {branch && <nav aria-label="Agent breadcrumb">
         <button disabled={busy} onClick={() => select()}>Main chat</button>
-        {ancestors.map(a => <span className="agent-step" key={a.id}>
-          <ChevronRight size={15} aria-hidden="true" />
-          {a.id === branch ? <span ref={current} aria-current="page" title={a.title}>{a.title}</span> :
-            <button disabled={busy} onClick={() => select(a.id)}>{a.title}</button>}
-        </span>)}
+        <span className="agent-path">
+          {ancestors.map(a => <span className="agent-step" key={a.id}>
+            <ChevronRight size={15} aria-hidden="true" />
+            {a.id === branch ? <span ref={current} aria-current="page" title={a.title}>{a.title}</span> :
+              <button disabled={busy} onClick={() => select(a.id)}>{a.title}</button>}
+          </span>)}
+        </span>
       </nav>}
       {!!(nodes.length || trigger || reply?.partial) &&
         <button className="agent-pill" aria-haspopup="dialog" disabled={busy} onClick={e => show(e.currentTarget)}>
-          <Users size={16} aria-hidden="true" /> Agents ({nodes.length})
+          <Users size={16} aria-hidden="true" /> {nodes.length ? `Agents (${nodes.length})` : 'Agents'}
         </button>}
     </div>
-    {trigger && <AgentList {...{ trigger, busy, refreshing, error, refresh, select }} partial={reply?.partial}
+    {branch && timedOut && !error && <div className="session-notices">
+      <span role="status">Showing the last agent conversation received.</span>
+      <button disabled={refreshing} onClick={refresh}>Retry</button>
+    </div>}
+    {trigger && <AgentList {...{ trigger, busy, refreshing, refresh, select }} error={error || timedOut} partial={reply?.partial}
       agents={nodes} close={() => show(undefined)} />}
     {branch && (error ? <div className="agent-error">
       <p role="alert">Agent conversation unavailable.</p>
       {allowed && <button disabled={refreshing} onClick={refresh}>Retry</button>}
-    </div> : <Thread history={history} agent={pane.agent} />)}
+    </div> : reply ? <Thread history={history} agent={pane.agent} /> : <p role="status">Reading agent…</p>)}
   </>
 }
