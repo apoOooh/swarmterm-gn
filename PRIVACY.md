@@ -190,6 +190,10 @@ process information, terminal history, redirected files, agent transcripts
 and provider requests. Other panes with access to the terminal or a paired
 phone can also see them. This applies even when local previews are off.
 
+Task logs, learned peaks and staged executables can remain after an update
+or uninstall. See [removing retained task data](docs/task-runner.md#remove-retained-task-data).
+The compiler cache is managed separately by sccache.
+
 ## Network connections made by the application
 
 The table lists connections the application opens. See the remote control disclosure above for account and device data.
@@ -198,7 +202,7 @@ The table lists connections the application opens. See the remote control disclo
 |---|---|---|
 | Outbound WSS to swarmterm.rudelbruder.de and browser SSO through auth.rudelbruder.de | When remote control is enabled | Off |
 | The installed `claude` or `codex` CLI, started without a prompt to list its commands, skills and models. The CLI may contact its own provider with the pane's account. The paired phone receives names and descriptions, no account data. | When you open the slash command list or the model picker on a paired phone | Off until remote control is enabled (`src-tauri/src/remote_commands.rs`) |
-| Local MCP server on `127.0.0.1` (random port). Panes and their agents connect to it with a per-pane token. It is not reachable from other computers. | Always, while the app runs | On (`src-tauri/src/mcp/mod.rs`) |
+| Local MCP server on `127.0.0.1` (random port). Panes and their agents connect to it with a per-pane token. It is not reachable from other computers. | While the app runs unless an administrator sets `DisableMcp` | On by default (`src-tauri/src/mcp/mod.rs`) |
 | Status line and hook commands call the same local server on `127.0.0.1`. The Claude hook sends lifecycle names and ids, a length + hash of each prompt and of the last reply, and, after a tool call, the agent's working folder plus the path of an image or video it read or wrote, and, when Claude opens a choice dialog, how many options each question has and whether it is multi-select (never file content, commands, prompt text or question and option texts). The app keeps the folder in memory only. | When an agent CLI runs them | On (`src-tauri/src/statusline/probe.rs`, `src-tauri/src/hook/post.rs`, `src-tauri/src/hook/mod.rs`) |
 | data-shield's prompt guard, if you use it, sends the masked version of a prompt it blocked to the same local server (`POST /resubmit`); Swarmterm types it back into that pane. The text stays in memory, is not logged or stored, and never leaves the computer. To tie the two together, Swarmterm's own hook reports the length and SHA-256 of each Claude prompt (never its content) and the guard reports the same for the blocked one; these fingerprints are kept only in memory, for at most 10 seconds, are dropped once compared, and are never logged or passed on. | When the guard blocks a Claude Code prompt | On; Settings → Terminal → Agent safety (`src-tauri/src/mcp/server.rs`, `src/lib/prompt-resubmit.ts`) |
 | `api.github.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`: lists and downloads releases of the buzzkey voice companion (`apoOooh/buzzkey`) | When you click Check or Install in Settings → Voice; and, only if buzzkey is installed and connected, one release check 20 seconds after start and then every 24 hours | Install: off until you click. Update check: only with buzzkey connected. Automatic install: off (`src-tauri/src/voice/companion/`, `src/lib/buzzkey-update.ts`) |

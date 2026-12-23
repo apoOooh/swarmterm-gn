@@ -3,6 +3,23 @@
 Decisions made by the maintainer that every contributor follows. Newest
 first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
+## 2026-12-24
+
+- **Shared task runner.** Ship a native Windows console runner with both
+  editions so shells, agents and the desktop can share a queue across
+  worktrees. Discover usable physical cores and their logical siblings
+  from Windows. Keep ordinary commands outside the queue. Existing project
+  wrappers take precedence. Require explicit enrollment for a compatible
+  legacy queue. See the [runner guide](task-runner.md).
+- **Agent permissions.** Announce the runner through existing per-profile
+  MCP and hook integrations. Preserve the CLI's shell permissions. A separate
+  [MCP request](task-guidance.md) can run outside that sandbox only after
+  one focused desktop approval of the command, directory and limits.
+  Scope task status and controls to the requesting pane generation.
+- **Remote Tasks.** Share PC-wide CPU and physical memory use plus a
+  read-only view of this user's queue on demand. Use connection-specific
+  task labels and omit paths, commands, process IDs and approval controls.
+
 ## 2026-12-22
 
 - **Remote conversation controls.** Make retained terminal output readable

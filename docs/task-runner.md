@@ -121,3 +121,25 @@ The original wrapper can record complete commands even when Swarmterm previews a
 | Approval expired, execution state unknown or control unconfirmed | Check the desktop queue and history. A command may already be running. Do not retry automatically. |
 
 **Tasks → CPU pool → Store command previews locally** is off by default. It affects new shell jobs, leaves existing records in place and cannot remove commands recorded by other programs. Read [privacy and retention](../PRIVACY.md#task-data-and-command-visibility) before enabling them.
+
+## Remove retained task data
+
+1. Stop new submissions. Check all panes, external shells and any legacy
+   writers. Wait until both queues are empty and all worker processes
+   have exited. Resolve pending approvals. If sharing is enabled, disconnect
+   through **Tasks → CPU pool** before removing local settings.
+2. Close all panes, including hosted panes, then quit Swarmterm from the tray.
+   In the [local app data folder for your edition](editions.md#installers-and-identity),
+   open `tasks`. Remove `heavy-history.log`, `heavy-history.1.log`,
+   `heavy-mem.json` and any `heavy-pool.invalid-*` copies to discard past
+   events, estimates and damaged snapshots. Leave active state, locks and
+   markers alone. This does not erase logs in a separate legacy directory.
+   Coordinate their removal with the other owners.
+3. You can remove unused copies under `task-binaries` once no pane or
+   external process uses them. New panes stage the installed runner again.
+   Leave the installed executable in place.
+4. sccache manages compiler artifacts independently. By default the runner
+   suggests `tasks\sccache`. A configured `SCCACHE_DIR` can point elsewhere
+   and other projects may share that cache. Check the actual cache location
+   and stop all its users and the sccache server before clearing it.
+   Removing task logs does not remove compiler artifacts.

@@ -882,6 +882,20 @@ If registration times out, enable remote control again. If the PC is already
 registered and the phone pairing expired, choose **Pair a phone** for a new
 code. You can also use this path after revoking an old phone.
 
+### Check PC usage and queued tasks
+
+On the phone, open **Tasks** from the directory. **Whole PC** shows CPU
+and physical memory use across Windows. The queue totals cover builds
+and tests for this Windows user across all Swarmterm workspaces. The
+number of allocated logical CPUs can differ from actual CPU use.
+
+The list shows up to 100 running and waiting tasks with temporary labels,
+elapsed time and private memory where available. Leave the view open for
+the next sample if CPU is unavailable. A warning identifies older readings
+when updates stop. **Update PC for Tasks** means the desktop needs an
+upgrade. This dashboard is read-only. Use the [desktop Tasks window](task-runner.md)
+to check paths and history, stop work or review an agent's request.
+
 ### Find a conversation
 
 **Workspaces** opens on **Open** when the PC has live workspaces. **Saved**

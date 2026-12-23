@@ -650,6 +650,42 @@ machine that never built Swarmterm. Details in
 - [ ] `gh attestation verify <installer> --repo apoOooh/swarmterm-gn`
       succeeds for the published installer.
 
+## Tasks on Windows x64
+
+Use disposable accounts and test projects. Follow the [native test setup](../remote/native/README.md#tasks-smoke-test-on-windows-x64)
+for isolated queue checks. Repeat with the terminal host on and off.
+
+- [ ] Verify both editions install `swarmterm.exe`, `swarmterm-host.exe` and
+      `swarmterm-task.exe`. In a new PowerShell pane, run
+      `& $env:SWARMTERM_TASK_RUNNER -ShowConfig -Json`. Compare the queue
+      identity across two workspaces. Standard and Corp must be separate.
+- [ ] Run a harmless test fixture that holds its worker open. Compare its
+      PID, CPU grant and memory in **Tasks** and a second pane's `-Status`.
+      Release it and check both output streams, the fixture's exit code,
+      one finish record and an empty queue.
+- [ ] In a disposable single-core setup, queue two jobs. Cancel the waiter
+      and confirm it never starts. Abort the running tree only after
+      confirmation. Verify descendants exit and no cores remain claimed.
+- [ ] Compare the CPU pool with the machine's topology. Reserve one logical
+      sibling and verify the whole core leaves the pool. Reset to automatic.
+      Check command previews default off with a harmless marker command.
+- [ ] Follow the [agent checks](task-guidance.md#isolated-verification) with
+      enabled and disabled profiles. Deny a request, close a review and
+      let another expire. None should run. Verify Enter cannot approve.
+      Review and approve one harmless request. Verify a single execution,
+      identical retry returning the existing task, and no access from a peer.
+- [ ] Confirm `DisableRoutineCommands` blocks new MCP submissions and
+      `DisableMcp` blocks guidance and all task tools. A plain shell retains
+      ordinary runner access under its own permissions.
+- [ ] On Standard, follow the [paired-phone check](../remote/native/README.md#paired-phone-and-native-task-runner).
+      Verify whole-PC CPU and RAM and queue counts while a job runs in
+      another workspace. Check temporary task labels, stale and missing
+      samples, no command text, paths or process IDs, and no task controls.
+      An older desktop should show **Update PC for Tasks** on the phone.
+- [ ] After a test upgrade, verify a retained hosted pane keeps its staged
+      runner and a new pane gets the new build. Follow the [rollback checks](remote-upgrade.md#tests)
+      for versions with and without the runner.
+
 ## Content Security Policy (release build)
 
 The release CSP has no dev-server entries and no `http:` images. In an
