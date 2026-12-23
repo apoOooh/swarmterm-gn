@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { autoOpenList, type SavedWorkspace } from '@/lib/saved-workspaces'
-import { resetSeenWorkspaceIds, useSavedWorkspacesStore, wireSavedWorkspaces, flushSavedWorkspaces } from './saved-workspaces-store'
+import { prepareSavedWorkspace } from '@/lib/saved-workspace-restore'
+import { verifyPreparedOwners, prepareWorkspaceHandoff, resetSeenWorkspaceIds, useSavedWorkspacesStore, wireSavedWorkspaces, flushSavedWorkspaces } from './saved-workspaces-store'
 
 const entry = (id: string, updatedAt: number): SavedWorkspace => ({
   id, name: id, cwd: '/p', worktreeMode: false, updatedAt,
@@ -41,4 +42,80 @@ it.each([null, '{', '{}', '{"version":1,"workspaces":[{}]}'])(
       expect(invoke.mock.calls.map(args => args[0])).not.toContain('save_boot_panes')
     } finally { dispose() }
   } finally { vi.unstubAllGlobals() }
+})
+
+describe('transfer after successful native host discovery', () => {
+  const fact = { terminalId: 'original', spawnId: 'generation', pid: 1, cwd: '/p',
+    meta: { agentId: 'codex', sessionId: '12345678-0000-4000-8000-123456789abc', accountId: null } }
+  const startup = {
+    ...entry('pinned', 1), autoOpen: 0,
+    layout: { ...entry('pinned', 1).layout, agentId: 'codex', terminalId: 'original',
+      sessionId: '12345678-0000-4000-8000-123456789abc' },
+  }
+  function fixture(result: unknown, workspaces = [startup]) {
+    const invoke = vi.fn(async (command: string) => {
+      if (command !== 'terminal_host_detached') return
+      if (result instanceof Error) throw result
+      return result
+    })
+    const storage = {
+      getItem: vi.fn(() => JSON.stringify({ version: 1, workspaces })),
+      setItem: vi.fn(),
+    }
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: { invoke }, localStorage: storage })
+    return { invoke, storage }
+  }
+
+  it.each([
+    { name: 'rejected IPC', result: new Error('transport failed') },
+    { name: 'empty response', result: [] },
+    { name: 'missing terminal', result: [{ ...fact, terminalId: 'other' }] },
+    { name: 'replaced generation', result: [{ ...fact, spawnId: 'newer' }] },
+    { name: 'changed cwd', result: [{ ...fact, cwd: '/other' }] },
+    { name: 'changed agent', result: [{ ...fact, meta: { ...fact.meta, agentId: 'claude-code' } }] },
+    { name: 'stale session', result: [{ ...fact, meta: { ...fact.meta, sessionId: '12345678-0000-4000-8000-123456789abd' } }] },
+    { name: 'wrong account', result: [{ ...fact, meta: { ...fact.meta, accountId: 'other' } }] },
+    { name: 'unknown account', result: [{ ...fact, meta: { ...fact.meta, accountId: undefined } }] },
+    { name: 'ambiguous response', result: [fact, fact] },
+    { name: 'missing startup owner', result: [fact], missing: true },
+  ])('refuses $name before any restore, keep or persistence', async test => {
+    const { invoke, storage } = fixture(test.result, 'missing' in test ? [] : [startup])
+    try {
+      await expect(prepareWorkspaceHandoff([['original', 'generation']])).rejects.toThrow()
+      expect(invoke.mock.calls.map(args => args[0])).toEqual(['terminal_host_detached'])
+      expect(storage.setItem).not.toHaveBeenCalled()
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it.each(['accountAvailable', 'sessionAvailable', 'directoryAvailable'])(
+    'rejects inspection fallback when %s is false', key => {
+      const named: SavedWorkspace = { ...startup, layout: { type: 'leaf', cwd: fact.cwd,
+        terminalId: fact.terminalId, shellId: 'default', ...fact.meta, accountId: 'named' } }
+      const pane = { ...fact, meta: { ...fact.meta, accountId: 'named' } }
+      const required = new Map([[fact.terminalId, { workspaceId: named.id, pane }]])
+      verifyPreparedOwners(named, required)
+      const result = prepareSavedWorkspace(named, { rootAvailable: true, panes: [
+        { directoryAvailable: true, sessionAvailable: true, accountAvailable: true, [key]: false },
+      ] }, {}, {})
+      expect(() => verifyPreparedOwners(result.saved, required)).toThrow('no longer matches')
+    })
+
+  it('pins verified storage and defers all writes until desktop acknowledgement', async () => {
+    const { invoke, storage } = fixture([fact])
+    try {
+      const commit = await prepareWorkspaceHandoff([['original', 'generation']])
+      storage.getItem.mockReturnValue('{}')
+      const store = useSavedWorkspacesStore.getState()
+      store.hydrate()
+      expect(useSavedWorkspacesStore.getState().entries[0].layout).toMatchObject({ terminalId: 'original' })
+      store.save([entry('another', 2)])
+      await flushSavedWorkspaces()
+      expect(storage.setItem).not.toHaveBeenCalled()
+      expect(invoke.mock.calls.map(args => args[0])).toEqual(['terminal_host_detached'])
+      commit()
+      await flushSavedWorkspaces()
+      expect(storage.setItem).toHaveBeenCalledTimes(1)
+      expect(storage.setItem.mock.calls[0][1]).toContain('original')
+    } finally { vi.unstubAllGlobals() }
+  })
 })

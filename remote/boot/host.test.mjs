@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { connectPipe } from './host-pipe.mjs'
-import { session, openHost, paneEnvironment, pipeName } from './host.mjs'
+import { session, openHost, launchIdentity, paneEnvironment, pipeName } from './host.mjs'
 
 test('boot host pipe identifies both Windows owner and data directory', () => {
   assert.equal(pipeName('S-1','C:\\A'), pipeName('S-1','c:\\a'))
@@ -94,5 +94,20 @@ test('boot host rolls back a desktop resize and replays the same checked generat
         { windowsHide: true, env: { ...process.env, FIXTURE_PID: String(ep.pid), FIXTURE_EXE: join(dir, 'swarmterm-host.exe') } })
     }
     await rm(dataDir, { recursive: true, force: true, maxRetries: 3 })
+  }
+})
+
+test('Codex adoption tolerates both isolation probe transitions only for the same resume', () => {
+  const pane = { agentId: 'codex', sessionId: randomUUID(), cwd: tmpdir(), shell: 'codex.exe',
+    env: { CODEX_HOME: tmpdir() }, meta: { accountId: 'owner' } }
+  const resume = ['resume', pane.sessionId]
+  const isolated = ['--no-daemon', ...resume]
+  for (const [before, after] of [[resume, isolated], [isolated, resume]]) {
+    const original = launchIdentity({ ...pane, args: before })
+    assert.equal(launchIdentity({ ...pane, args: after }), original)
+    for (const changed of [{ sessionId: randomUUID() }, { shell: 'other.exe' }, { cwd: 'other' },
+      { meta: { accountId: 'other' } }, { env: {} }, { args: [...after, '--other'] }, { args: ['resume', randomUUID()] }]) {
+      assert.notEqual(launchIdentity({ ...pane, args: after, ...changed }), original)
+    }
   }
 })

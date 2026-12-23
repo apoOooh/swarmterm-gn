@@ -46,6 +46,53 @@ use tauri::{AppHandle, Manager};
 
 use settings::HostSettings;
 
+/// Boot discovery decisions do not own any desktop handles or webviews.
+#[cfg(windows)]
+#[derive(Default)]
+pub(crate) struct Discovery {
+    unreachable: Mutex<Vec<String>>,
+    adoption_failed: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(windows)]
+impl Discovery {
+    fn record_discovery_failure(&self, current: bool, error: &str) {
+        // The worker launches only this build's host. A failed list there
+        // can hide a create even if worker death left no generation report.
+        // Legacy failures remain diagnostic; any explicitly expected pane
+        // must independently match the adopted set below.
+        if current {
+            self.adoption_failed
+                .store(true, std::sync::atomic::Ordering::Release);
+        } else {
+            self.unreachable.lock().unwrap().push(error.to_owned());
+        }
+    }
+
+    pub(crate) fn verified(
+        &self,
+        done: bool,
+        panes: Vec<detached::DetachedPane>,
+        expected: &[(String, String)],
+    ) -> Option<Vec<(String, String)>> {
+        if !done || self.adoption_failed.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
+        let verified = expected.iter().all(|(id, spawn)| {
+            panes
+                .iter()
+                .any(|p| &p.terminal_id == id && &p.spawn_id == spawn)
+        });
+        verified.then(|| {
+            panes
+                .into_iter()
+                .filter(|p| p.meta.get("bootIdentity").is_some())
+                .map(|p| (p.terminal_id, p.spawn_id))
+                .collect()
+        })
+    }
+}
+
 /// Lock order: `client` → `legacy` → `terminals` (`reap` checks the map
 /// while `for_spawn` or `reconnect_for_cleanup` hold the slot), and
 /// `detached` → a sink's `routes` (`retire_idle`). Nothing takes `client` or
@@ -59,9 +106,8 @@ pub struct HostHub {
     /// Hosts of other builds that still hold panes (SWA-82).
     #[cfg(windows)]
     legacy: Mutex<Vec<Client>>,
-    /// Hosts of other builds the boot could not talk to (reason per host).
     #[cfg(windows)]
-    unreachable: Mutex<Vec<String>>,
+    discovery: Discovery,
     /// Where this build's host lives; computed once (hashes the binary).
     #[cfg(windows)]
     location: std::sync::OnceLock<Result<launch::HostDir, String>>,
@@ -69,10 +115,6 @@ pub struct HostHub {
     detached: Mutex<detached::Detached>,
     /// Set once the boot connection attempt finished (either way).
     booted: Mutex<bool>,
-    /// A failed discovery is not evidence that the worker left no panes.
-    /// Only the pre-login handoff readiness gate consults this flag.
-    #[cfg(windows)]
-    adoption_failed: std::sync::atomic::AtomicBool,
     booted_cv: Condvar,
     /// Port this app's MCP server bound; every connection stores it.
     mcp_port: Mutex<Option<u16>>,
@@ -325,7 +367,10 @@ impl HostHub {
     }
 
     #[cfg(windows)]
-    pub(crate) fn adopted(&self, expected: &[(String, String)]) -> bool {
+    pub(crate) fn adopted_worker_panes(
+        &self,
+        expected: &[(String, String)],
+    ) -> Option<Vec<(String, String)>> {
         let (done, _) = self
             .booted_cv
             .wait_timeout_while(
@@ -334,18 +379,8 @@ impl HostHub {
                 |done| !*done,
             )
             .unwrap();
-        if !*done
-            || self.adoption_failed.load(std::sync::atomic::Ordering::Acquire)
-            || !self.unreachable.lock().unwrap().is_empty()
-        {
-            return false;
-        }
-        let panes = self.detached.lock().unwrap().list();
-        expected.iter().all(|(id, spawn)| {
-            panes
-                .iter()
-                .any(|p| &p.terminal_id == id && &p.spawn_id == spawn)
-        })
+        self.discovery
+            .verified(*done, self.detached.lock().unwrap().list(), expected)
     }
 
     fn wait_booted(&self) {
@@ -419,7 +454,7 @@ impl HostHub {
                 .filter(|c| c.conn.is_alive())
                 .map(|c| build_label(&c.dir))
                 .collect();
-            let unreachable = self.unreachable.lock().unwrap().clone();
+            let unreachable = self.discovery.unreachable.lock().unwrap().clone();
             older_hosts_note(&legacy, &unreachable)
         };
         #[cfg(not(windows))]
@@ -610,9 +645,9 @@ fn adopt(app: &AppHandle, client: &Client) {
             }
         }
         Err(e) => {
-            app.state::<HostHub>()
-                .adoption_failed
-                .store(true, std::sync::atomic::Ordering::Release);
+            let hub = app.state::<HostHub>();
+            let current = hub.location(app).is_ok_and(|h| h.data_dir == client.dir);
+            hub.discovery.record_discovery_failure(current, &e);
             eprintln!("[host] could not list surviving panes: {e}");
         }
     }
@@ -940,7 +975,7 @@ fn boot(app: &AppHandle) {
         let mut slot = hub.client.lock().unwrap();
         let current = hub.location(app).ok();
         if current.is_none() {
-            hub.adoption_failed
+            hub.discovery.adoption_failed
                 .store(true, std::sync::atomic::Ordering::Release);
         }
         for host in every_host(app, &hub) {
@@ -948,28 +983,11 @@ fn boot(app: &AppHandle) {
             match connect(app, &host, false, true) {
                 Ok(c) if this_build => *slot = Some(c),
                 Ok(c) => hub.legacy.lock().unwrap().push(c),
-                Err(_) if this_build => {
-                    if launch::read_endpoint(&host.data_dir)
-                        .is_some_and(|ep| launch::is_running(ep.pid))
-                    {
-                        hub.adoption_failed
-                            .store(true, std::sync::atomic::Ordering::Release);
-                    }
+                Err(e) if launch::endpoint_may_be_live(&host) => {
+                    eprintln!("[host] host at {} unreachable: {e}", host.data_dir.display());
+                    hub.discovery.record_discovery_failure(this_build, &e);
                 }
-                // A discovery file whose host is gone is pruned below; one
-                // that runs but refuses us (a protocol we no longer speak)
-                // keeps its panes out of reach, which Settings says.
-                Err(e) => {
-                    let pid_alive = launch::read_endpoint(&host.data_dir)
-                        .is_some_and(|ep| launch::is_running(ep.pid));
-                    if pid_alive {
-                        eprintln!(
-                            "[host] older host at {} unreachable: {e}",
-                            host.data_dir.display()
-                        );
-                        hub.unreachable.lock().unwrap().push(e);
-                    }
-                }
+                Err(_) => {}
             }
         }
         if let Some(current) = &current {
@@ -1167,6 +1185,41 @@ fn decode_same_len(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod older_hosts_tests {
     use super::older_hosts_note;
+
+    #[cfg(windows)]
+    #[test]
+    fn stale_legacy_endpoint_and_unrelated_failure_do_not_veto_current_handoff() {
+        use super::{detached::Detached, launch, Discovery};
+        let temp = tempfile::tempdir().unwrap();
+        let host = launch::HostDir::found(temp.path().join("host").join("old-version"));
+        std::fs::create_dir_all(&host.data_dir).unwrap();
+        let endpoint = serde_json::json!({
+            "pid": std::process::id(), "token": "stale", "pipe": "unused"
+        });
+        std::fs::write(
+            host.data_dir.join(launch::ENDPOINT_FILE),
+            endpoint.to_string(),
+        )
+        .unwrap();
+        assert!(launch::is_running(std::process::id()));
+        assert!(!launch::endpoint_may_be_live(&host));
+
+        let discovery = Discovery::default();
+        let mut panes = Detached::default();
+        discovery.record_discovery_failure(false, "legacy server unreachable");
+        assert!(discovery.verified(true, panes.list(), &[]).is_some());
+        let expected = [("pane".to_string(), "generation".to_string())];
+        assert!(discovery.verified(true, panes.list(), &expected).is_none());
+        panes.add(
+            &[serde_json::json!({"terminalId": "pane", "spawnId": "generation"})],
+            &temp.path().join("current"),
+        );
+        assert!(discovery.verified(false, panes.list(), &expected).is_none());
+        assert!(discovery.verified(true, panes.list(), &expected).is_some());
+        discovery.record_discovery_failure(true, "current host list timed out");
+        assert!(discovery.verified(true, panes.list(), &[]).is_none());
+        assert!(discovery.verified(true, panes.list(), &expected).is_none());
+    }
 
     #[test]
     fn the_note_names_running_and_unreachable_older_hosts() {

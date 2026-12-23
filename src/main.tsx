@@ -3,7 +3,7 @@
 import './boot-guard'
 import ReactDOM from "react-dom/client";
 import { RemoteIndicator } from "./remote/Panel"
-import { startRemote } from "./remote/desktop"
+import { startRemote, deferPhoneAccess } from "./remote/desktop"
 import App from "./App";
 import './index.css'
 import { installScrollbarActivity } from './lib/scrollbar-activity'
@@ -62,13 +62,17 @@ async function mountDesktop() {
   const takeover = '__SWARM_BOOT_HANDOFF__' in window
   let onHydrated: (() => () => void) | undefined
   if (takeover) {
-    const [{ invoke }, { useRemote }, { useSavedWorkspacesStore }, { getTerminalSpawnId, getTerminalStatus }, { waitForStartup }, { deferBootWrites }] =
+    const [{ invoke }, { useRemote }, { useSavedWorkspacesStore, prepareWorkspaceHandoff }, { getTerminalSpawnId, getTerminalStatus }, { waitForStartup }, { deferBootWrites }] =
       await Promise.all([
         import('@tauri-apps/api/core'), import('./remote/desktop'), import('./store/saved-workspaces-store'),
         import('./lib/terminal-registry'), import('./remote/boot-ready'), import('./remote/boot-snapshot'),
       ])
     const expected = await invoke<[string, string][] | null>('remote_desktop_ready', { complete: false })
     if (expected) root.inert = true
+    // A failed IPC or a replacement generation must abort before React
+    // can open workspaces, keep detached panes, or publish snapshots.
+    const commitWorkspaces = expected ? await prepareWorkspaceHandoff(expected) : undefined
+    const allowPhone = expected ? deferPhoneAccess() : undefined
     const release = expected ? deferBootWrites() : undefined
     onHydrated = () => waitForStartup(
       expected,
@@ -77,6 +81,8 @@ async function mountDesktop() {
       id => getTerminalStatus(id).kind === 'running' ? getTerminalSpawnId(id) : undefined,
       async () => {
         await invoke('remote_desktop_ready', { complete: true })
+        allowPhone?.()
+        commitWorkspaces?.()
         release?.()
         root.inert = false
       },

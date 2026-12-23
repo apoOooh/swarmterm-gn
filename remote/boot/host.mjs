@@ -161,6 +161,14 @@ export async function paneEnvironment(agentId, env, inherited) {
   return { ...base, ...env }
 }
 
+// Only the isolation flag is selected by a fallible local probe. A change
+// in probe availability cannot change which surviving session we own.
+export function launchIdentity({ agentId, sessionId, cwd, shell, args, env = {}, meta = {} }) {
+  const stable = agentId === 'codex' && args.length === 3 && args[0] === '--no-daemon' &&
+    args[1] === 'resume' && args[2] === sessionId ? args.slice(1) : args
+  return digest(JSON.stringify([agentId, sessionId, cwd, shell, stable, env, meta]))
+}
+
 export async function openHost(options) {
   const { dir, exe } = await stage(options.dataDir, options.hostExe, options.version)
   const ep = await endpoint(dir, exe)
@@ -177,7 +185,7 @@ export async function openHost(options) {
   return {
     drained: () => !uncertain,
     async ensure({ terminalId, shell, args, cwd, cols, rows, agentId, sessionId, env = {}, meta = {} }, active = () => true) {
-      const bootIdentity = digest(JSON.stringify([agentId, sessionId, cwd, shell, args, env, meta]))
+      const bootIdentity = launchIdentity({ agentId, sessionId, cwd, shell, args, env, meta })
       const old = (await send('list')).terminals.find(t => t.terminalId === terminalId)
       if (!active()) fail()
       if (old && (old.meta?.bootIdentity !== bootIdentity || old.cwd !== cwd)) fail()

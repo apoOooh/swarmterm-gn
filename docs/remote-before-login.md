@@ -106,3 +106,14 @@ encrypted copy remains. Check pairing, reduce pinned sessions if necessary,
 then resave in the desktop. Verify a fresh snapshot and absence of the pending
 marker before testing startup. Never manually clear the marker to bypass a
 failed save. Forced termination cannot guarantee a final flush.
+
+## Desktop adoption safeguards
+
+Before opening startup workspaces the renderer verifies the detached terminal
+IDs, generations and saved owners. An unavailable inventory aborts takeover.
+During adoption, saved workspace writes and phone readiness wait for native
+acceptance. Early phone commands are discarded. Stale endpoints from older
+builds cannot veto an independently verified current host. When reattaching a
+surviving Codex session, the optional isolation probe may change its result.
+The session, account environment, executable, folder and resume target must
+still match. New processes use the current probe result.

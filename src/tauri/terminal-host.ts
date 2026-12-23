@@ -34,7 +34,7 @@ export interface DetachedPane {
   pid: number | null
   cwd: string
   /** What the app sent with `create`: agentId, worktreeMode, repoRoot, … */
-  meta: { agentId?: string | null } | null
+  meta: { agentId?: string | null; sessionId?: string; accountId?: string | null } | null
 }
 
 /** Empty when the host is off, not running, or nothing survived. */

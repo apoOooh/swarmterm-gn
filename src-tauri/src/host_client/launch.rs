@@ -198,6 +198,62 @@ fn sha256_file(path: &Path) -> std::io::Result<String> {
         .collect())
 }
 
+/// A discovery record can outlive a reboot. A live PID alone does not
+/// identify the server. Preserve uncertainty if Windows refuses inspection:
+/// the boot handoff must not treat a possibly outstanding create as absent.
+pub(super) fn endpoint_may_be_live(host: &HostDir) -> bool {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    let Some(ep) = read_endpoint(&host.data_dir) else {
+        return host.data_dir.join(ENDPOINT_FILE).try_exists().unwrap_or(true);
+    };
+    let mut image = vec![0u16; 32768];
+    let mut len = image.len() as u32;
+    // SAFETY: both queries use the same live handle. The buffer holds len
+    // UTF-16 code units, and the handle is closed before inspecting results.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, ep.pid);
+        if handle.is_null() {
+            return std::io::Error::last_os_error().raw_os_error() != Some(87);
+        }
+        let mut code = 0;
+        let known = GetExitCodeProcess(handle, &mut code) != 0;
+        let named =
+            QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, image.as_mut_ptr(), &mut len);
+        CloseHandle(handle);
+        if known && code != STILL_ACTIVE as u32 {
+            return false;
+        }
+        if named == 0 {
+            return true;
+        }
+    }
+    let actual = PathBuf::from(std::ffi::OsString::from_wide(&image[..len as usize]));
+    if actual
+        .file_name()
+        .is_some_and(|name| !name.eq_ignore_ascii_case(HOST_EXE))
+    {
+        return false;
+    }
+    // A pre-versioned host could run beside the desktop executable.
+    if host
+        .data_dir
+        .parent()
+        .and_then(Path::file_name)
+        .is_none_or(|name| name != HOSTS_DIR)
+    {
+        return true;
+    }
+    match (actual.canonicalize(), host.exe.canonicalize()) {
+        (Ok(actual), Ok(expected)) => actual == expected,
+        _ => true,
+    }
+}
+
 /// Whether a process with this pid runs (or exists but may not be queried).
 pub fn is_running(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};

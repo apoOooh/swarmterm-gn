@@ -53,7 +53,7 @@ vi.mock('./api', () => ({
 }))
 import { clearPeerCatalogs } from './api'
 import {
-  startRemote, login, copyLogin, enable, disable, revoke, useRemote, pair, pairQr, setupQr,
+  startRemote, deferPhoneAccess, login, copyLogin, enable, disable, revoke, useRemote, pair, pairQr, setupQr,
   confirmPhone, disconnect, resume,
 } from './desktop'
 import * as setup from './setup'
@@ -787,4 +787,39 @@ describe('desktop sign-in link', () => {
       calculation.mockRestore()
     }
   })
+})
+
+test.each([false, true])('paired phone waits for workspace adoption, premature request %s', async early => {
+  vi.stubGlobal('WebSocket', FakeSocket)
+  native.prompt.mockReset()
+  const accept = deferPhoneAccess()
+  try {
+    const secret = random()
+    native.save = JSON.stringify({ id: random(), token: random(), secret })
+    await startRemote()
+    const ws = FakeSocket.latest
+    ws.message('online')
+    const link = await hello(ws, secret, secret)
+    const request = await link.seal({ id: 'command', op: 'prompt.send', paneId: 'original', text: 'test' })
+    if (early) ws.message('data', request)
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(ws.frames).toHaveLength(1)
+    expect(native.prompt).not.toHaveBeenCalled()
+    accept()
+    if (early) {
+      await vi.waitFor(() => expect(ws.readyState).toBe(3))
+      expect(native.prompt).not.toHaveBeenCalled()
+    } else {
+      await vi.waitFor(() => expect(ws.frames.length).toBe(2))
+      expect(await link.open(ws.frames[1])).toEqual({ id: 'ready' })
+      ws.message('data', request)
+      await vi.waitFor(() => expect(native.prompt).toHaveBeenCalledOnce())
+    }
+  } finally {
+    accept()
+    native.prompt.mockReset()
+    native.calls = []
+    await disable()
+    vi.unstubAllGlobals()
+  }
 })

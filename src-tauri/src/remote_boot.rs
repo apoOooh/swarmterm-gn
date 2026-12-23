@@ -93,6 +93,49 @@ fn generations(bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
         .collect())
 }
 
+// The supervisor writes DRAIN before starting a worker and leaves it in
+// place during retry backoff. Its contents are authoritative only with the
+// ACTIVE lease held. During a gap use only the host's live generation list.
+// Retiring the marker after renderer acceptance prevents an ordinary reopen
+// of previously adopted panes from requiring a new pre-login handoff.
+fn retire_drain(dir: &Path) -> Result<(), String> {
+    match fs::remove_file(dir.join(DRAIN)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err("Cannot retire worker handoff".into()),
+    }
+}
+
+fn expected_panes(
+    dir: &Path,
+    draining: bool,
+    discover: impl FnOnce(&[(String, String)]) -> Option<Vec<(String, String)>>,
+) -> Result<Option<Vec<(String, String)>>, String> {
+    let mut expected = if draining {
+        generations(&fs::read(dir.join(DRAIN)).map_err(|_| "Worker did not drain")?)?
+    } else {
+        Vec::new()
+    };
+    let discovered = discover(&expected).ok_or("Terminal host discovery failed")?;
+    if !draining
+        && !dir
+            .join(DRAIN)
+            .try_exists()
+            .map_err(|_| "Worker state unavailable")?
+    {
+        return Ok(None);
+    }
+    for pair in discovered {
+        if !valid_key(&pair.0) || !valid_key(&pair.1) {
+            return Err("Invalid discovered generation".into());
+        }
+        if !expected.contains(&pair) {
+            expected.push(pair);
+        }
+    }
+    Ok((draining || !expected.is_empty()).then_some(expected))
+}
+
 struct Accepted {
     _ack: File,
 }
@@ -119,6 +162,7 @@ pub(crate) fn ready(
             return Err("Desktop not ready".into());
         }
         let ack = wait_lease(&dir, READY, Duration::from_secs(3)).map_err(|_| "Ack failed")?;
+        retire_drain(&dir)?;
         app.manage(Accepted { _ack: ack });
         return Ok(None);
     }
@@ -139,20 +183,11 @@ pub(crate) fn ready(
     let draining = lease(&dir, ACTIVE)
         .map_err(|_| "Worker state unavailable")?
         .is_none();
-    let expected = if draining {
-        generations(&fs::read(dir.join(DRAIN)).map_err(|_| "Worker did not drain")?)?
-    } else {
-        Vec::new()
-    };
     crate::start_host_services(app);
-    if !app
-        .state::<crate::host_client::HostHub>()
-        .adopted(&expected)
-    {
-        return Err("Terminal host discovery failed".into());
-    }
+    let hub = app.state::<crate::host_client::HostHub>();
+    let expected = expected_panes(&dir, draining, |expected| hub.adopted_worker_panes(expected))?;
     *started = true;
-    Ok(draining.then_some(expected))
+    Ok(expected)
 }
 
 #[derive(Deserialize)]
@@ -338,7 +373,7 @@ fn resolve(
         "workspaceId":p.workspace_id,"workspaceName":p.workspace_name,"name":p.name,
         "terminalId":p.terminal_id,"sessionId":p.session_id,"agentId":p.agent_id,
         "cwd":p.cwd,"shell":shell,"args":args,"env":env.into_map(),"cols":100,"rows":35,
-        "meta":{"agentId":p.agent_id,"claudeConfigDir":profile,"worktreeMode":false}
+        "meta":{"agentId":p.agent_id,"accountId":p.account_id,"claudeConfigDir":profile,"worktreeMode":false}
     }))
 }
 
@@ -359,7 +394,11 @@ fn session_zero() -> bool {
 fn wait_for_desktop(dir: &Path) -> Result<(), String> {
     let mut accepted = false;
     loop {
-        if let Ok(None) = lease(dir, READY) {
+        // The desktop takes READY before removing DRAIN. A stalled or
+        // failed removal must still roll back on watchdog termination.
+        if matches!(dir.join(DRAIN).try_exists(), Ok(false))
+            && matches!(lease(dir, READY), Ok(None))
+        {
             accepted = true;
         }
         if matches!(lease(dir, INTENT), Ok(Some(_))) {
@@ -584,6 +623,37 @@ mod tests {
         }
     }
     #[test]
+    fn backoff_and_incomplete_drain_include_surviving_worker_panes_until_acceptance() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let panes = crate::host_client::detached::Detached::from_list(&[
+            json!({"terminalId":"first","spawnId":"a","meta":{"bootIdentity":"one"}}),
+            json!({"terminalId":"second","spawnId":"b","meta":{"bootIdentity":"two"}}),
+            json!({"terminalId":"normal","spawnId":"c","meta":{"agentId":"codex"}}),
+        ]);
+        let discovery = crate::host_client::Discovery::default();
+        let discover = |expected: &[(String, String)]| discovery.verified(true, panes.list(), expected);
+        let both = Some(vec![
+            ("first".to_string(), "a".to_string()),
+            ("second".to_string(), "b".to_string()),
+        ]);
+        // An unexpected worker exit releases ACTIVE and leaves an invalid
+        // drain. The desktop can still prove ownership via the host ledger.
+        fs::write(dir.join(DRAIN), []).unwrap();
+        assert_eq!(expected_panes(dir, false, discover).unwrap(), both);
+        assert!(expected_panes(dir, true, discover).is_err());
+        fs::write(dir.join(DRAIN), "[]").unwrap();
+        assert_eq!(expected_panes(dir, true, discover).unwrap(), both);
+        fs::write(dir.join(DRAIN), r#"[{"terminalId":"first","spawnId":"a"}]"#).unwrap();
+        assert_eq!(expected_panes(dir, true, discover).unwrap(), both);
+        fs::write(dir.join(DRAIN), r#"[{"terminalId":"first","spawnId":"z"}]"#).unwrap();
+        assert!(expected_panes(dir, true, discover).is_err());
+        assert_eq!(expected_panes(dir, false, discover).unwrap(), both);
+        retire_drain(dir).unwrap();
+        assert_eq!(expected_panes(dir, false, discover).unwrap(), None);
+    }
+
+    #[test]
     fn desktop_excludes_task_and_waits_for_release() {
         let dir = tempfile::tempdir().unwrap();
         assert!(desktop(dir.path()).unwrap().is_none());
@@ -620,6 +690,22 @@ mod tests {
         assert_eq!(error, "Protected snapshot too large");
         assert!(!root.join(SNAPSHOT).exists());
         assert!(root.join(PENDING).exists());
+    }
+
+    #[test]
+    fn held_ready_during_failed_drain_retirement_cannot_accept_takeover() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        fs::write(dir.join(CONFIG), "{}").unwrap();
+        fs::write(dir.join(DRAIN), "[]").unwrap();
+        let gui = desktop(dir).unwrap().unwrap();
+        let ack = lease(dir, READY).unwrap().unwrap();
+        let root = dir.to_owned();
+        let supervisor = std::thread::spawn(move || wait_for_desktop(&root));
+        std::thread::sleep(Duration::from_millis(250));
+        drop(ack);
+        drop(gui);
+        assert!(supervisor.join().unwrap().is_err());
     }
 
     #[test]
@@ -761,6 +847,7 @@ mod tests {
             let default = plan(None, &env).unwrap();
             assert_eq!(default["env"][key], json!(d.path()));
             assert_eq!(default["env"].as_object().unwrap().len(), 1);
+            assert_eq!(default["meta"].get("accountId"), Some(&Value::Null));
             assert!(default["meta"]["claudeConfigDir"].is_null());
             assert!(plan(Some("missing"), &env).is_none());
             env.set(key, d.path().join("missing").to_str().unwrap());
@@ -776,6 +863,7 @@ mod tests {
             assert_eq!(mixed[1]["cwd"], json!(d.path().join("offline")));
             let named = plan(Some("custom"), &env).unwrap();
             assert_eq!(named["env"][key], json!(custom));
+            assert_eq!(named["meta"]["accountId"], "custom");
             assert_eq!(named["meta"]["claudeConfigDir"], json!(custom));
             assert_eq!(named["env"].as_object().unwrap().len(), 1);
         }
@@ -898,6 +986,7 @@ mod tests {
             0
         );
         let ack = lease(dir, READY).unwrap().unwrap();
+        retire_drain(dir).unwrap();
         std::thread::sleep(Duration::from_millis(250));
         drop(desktop);
         t.join().unwrap().unwrap();

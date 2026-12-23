@@ -80,6 +80,19 @@ function save(d?: Device) {
   return persisted
 }
 let startRetry = 5000
+// Gateway connectivity can recover during desktop adoption. A paired
+// phone must not start its watch or mutate panes until native acceptance.
+let adoption: Promise<void> | undefined
+export function deferPhoneAccess() {
+  let resolve!: () => void
+  const promise = new Promise<void>(done => { resolve = done })
+  adoption = promise
+  return () => {
+    if (adoption === promise) adoption = undefined
+    resolve()
+  }
+}
+
 export async function startRemote() {
   if (device) return
   const version = ++epoch
@@ -474,7 +487,7 @@ function connect() {
     }
     void tick()
   }
-  async function receive(session: number, frame: string) {
+  async function receive(session: number, frame: string, provisional: boolean) {
     if (!active(session)) return
     if (!link) {
       const secret = d.secret ?? handshake?.secret
@@ -524,11 +537,15 @@ function connect() {
         patch({ pending: true, verification })
         return
       }
+      if (adoption) await adoption
+      if (!active(session)) return
       authenticated = true
       patch({ connected: true })
       remoteLog('ready')
       return send(session, { id: 'ready' })
     }
+    // Never replay a command sent before the ready handshake.
+    if (provisional) throw Error()
     if (!q || typeof q.id !== 'string' || q.id.length > 80 || frame.length > 160000 || requests.has(q.id)) throw Error()
     // The channel's counters already reject a replayed frame. Remembering
     // the latest IDs only catches a phone that repeats itself.
@@ -605,8 +622,9 @@ function connect() {
           restart('queue_overflow')
           return
         }
+        const provisional = !!adoption
         queue = queue
-          .then(() => receive(session, msg.value))
+          .then(() => receive(session, msg.value, provisional))
           .catch(() => {
             if (active(session)) restart(authenticated ? 'bad_request' : 'handshake')
           })

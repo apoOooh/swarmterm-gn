@@ -1,4 +1,4 @@
-import { flushBoot, syncBoot } from '@/remote/boot-snapshot'
+import { bootPanes, flushBoot, syncBoot } from '@/remote/boot-snapshot'
 import { create } from 'zustand'
 import { autoOpenList, moveAutoOpen, pinIfNew, readPinNew, readSaved, setAutoOpen, storePinNew, storeSaved, upsertSaved, type SavedWorkspace } from '@/lib/saved-workspaces'
 import { startSavedWorkspaceSync } from '@/lib/saved-workspace-sync'
@@ -40,7 +40,62 @@ function exportBoot(entries: SavedWorkspace[]) {
   }))
 }
 
+type RequiredPanes = Map<string, { workspaceId: string; pane: DetachedPane }>
+function sameOwner(pane: DetachedPane, saved: ReturnType<typeof bootPanes>[number]) {
+  const meta = pane.meta
+  return pane.terminalId === saved.terminalId && pane.cwd === saved.cwd &&
+    meta?.agentId === saved.agentId && meta.sessionId === saved.sessionId &&
+    meta.accountId === (saved.accountId ?? null)
+}
+
+// Inspection can legitimately clear a missing account or session for a fresh
+// launch. Never attach a running CLI to that fallback workspace.
+export function verifyPreparedOwners(saved: SavedWorkspace, required: RequiredPanes) {
+  const owners = bootPanes([saved])
+  for (const [id, { workspaceId, pane }] of required) {
+    const matches = owners.filter(p => p.terminalId === id)
+    if (workspaceId !== saved.id && !matches.length) continue
+    if (workspaceId !== saved.id || matches.length !== 1 || !sameOwner(pane, matches[0])) {
+      throw new Error('The saved session no longer matches the original startup pane.')
+    }
+  }
+}
+
+// The host has confirmed these generations natively, but the renderer
+// still needs its own successful discovery before it can restore a pane.
+// Prime the ordinary cache once. Never downgrade an IPC failure to [] here.
+let handoff: { entries: SavedWorkspace[]; required: RequiredPanes } | undefined
+export async function prepareWorkspaceHandoff(expected: [string, string][]) {
+  const list = await getDetachedPanes()
+  const entries = readSaved(window.localStorage, true)
+  const boot = bootPanes(entries)
+  const saved = savedPaneIds(entries)
+  const required: RequiredPanes = new Map()
+  for (const [id, spawn] of expected) {
+    const matches = list.filter(p => p.terminalId === id)
+    const pinned = boot.find(p => p.terminalId === id)
+    if (required.has(id) || matches.length !== 1 || matches[0].spawnId !== spawn ||
+        !pinned || !sameOwner(matches[0], pinned) ||
+        saved.filter(key => key === id).length !== 1) {
+      throw new Error('Cannot verify all startup panes. Returning control to the background worker.')
+    }
+    required.set(id, { workspaceId: pinned.workspaceId, pane: matches[0] })
+  }
+  detached = Promise.resolve(list)
+  hostPaneIds = true
+  const transfer = handoff = { entries, required }
+  return () => {
+    if (handoff !== transfer) return
+    handoff = undefined
+    const saved = useSavedWorkspacesStore.getState()
+    if (saved.writable) persist(saved.entries)
+  }
+}
+
 function persist(entries: SavedWorkspace[]): void {
+  // A provisional restore may still fail. Even pagehide, shutdown and
+  // debounced writes must leave the last committed terminal IDs intact.
+  if (handoff) return
   try { storeSaved(window.localStorage, entries); exportBoot(entries); useSavedWorkspacesStore.setState({ error: null }) }
   catch { useSavedWorkspacesStore.setState({ error: 'Saved workspaces could not be written. Check available storage.' }) }
 }
@@ -76,7 +131,7 @@ export const useSavedWorkspacesStore = create<SavedState>((set, get) => ({
     try { storePinNew(window.localStorage, on) } catch { set({ notice: 'The startup default could not be saved and will reset on restart.' }) }
   },
   hydrate: () => {
-    try { const entries = readSaved(window.localStorage, true); entries.forEach(w => seenIds.add(w.id)); set({ entries, writable: true, error: null }) }
+    try { const entries = handoff?.entries ?? readSaved(window.localStorage, true); entries.forEach(w => seenIds.add(w.id)); set({ entries, writable: true, error: null }) }
     catch (e) { set({ writable: false, autostarting: false, error: e instanceof Error ? e.message : 'Saved workspaces could not be read.' }) }
   },
   save: (entries) => {
@@ -102,6 +157,7 @@ export const useSavedWorkspacesStore = create<SavedState>((set, get) => ({
       const latest = get().entries.find(w => w.id === id)
       if (!latest) return
       const result = prepareSavedWorkspace(latest, inspection, useAgentAvailabilityStore.getState().availability, useShellAvailabilityStore.getState().availability)
+      if (handoff) verifyPreparedOwners(result.saved, handoff.required)
       const taken = useAppStore.getState().workspaces.flatMap(w => collectLeaves(w.layout).map(l => l.terminalId))
       const reattach = reattachResolver(await detachedPanes(), taken)
       // Inspection can outlive a remote connection or race another session resume.
@@ -109,6 +165,9 @@ export const useSavedWorkspacesStore = create<SavedState>((set, get) => ({
       const claimed: string[] = []
       useAppStore.getState().restoreWorkspace(result.saved, leaf => {
         const live = reattach(leaf)
+        if (!live && leaf.terminalId && handoff?.required.has(leaf.terminalId)) {
+          throw new Error('The original startup pane is unavailable.')
+        }
         if (live) claimed.push(live.terminalId)
         return live
       })
@@ -175,7 +234,7 @@ let hostPaneIds = false
 export function flushSavedWorkspaces(): Promise<void> { sync?.flush(); return flushBoot() }
 /** Settings → Terminal switched the host: re-save with or without pane ids. */
 export function setSavedPaneIds(on: boolean): void {
-  if (hostPaneIds === on) return
+  if (handoff || hostPaneIds === on) return
   hostPaneIds = on
   sync?.refresh()
 }
