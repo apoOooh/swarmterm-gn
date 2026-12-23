@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [1.35.13] - 2026-12-23
+
+### Fixed
+
+- Remote drops expired requests before transmission and distinguishes
+  unsent messages from messages awaiting confirmation. File uploads now
+  share pacing with media reads and keep active transfers alive.
+- Send anyway and Press Enter anyway require a current screen preview.
+  Session resume results stay visible after navigating back.
+- Concurrent sign-ins no longer consume each other's callbacks. Signing
+  out warns about unsent drafts and signs out other tabs in the browser.
+- Registration explains the 20-PC limit. If removing local credentials
+  fails, Remote offers a retry and warns about access after restart.
+- Codex subagent chats label encrypted message bodies as unavailable.
+  Phone layout rules no longer resize nested sections to the full screen.
+
 ## [1.35.12] - 2026-12-23
 
 ### Fixed
