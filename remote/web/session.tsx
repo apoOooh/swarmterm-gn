@@ -391,6 +391,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     choose(undefined)
     editPool(undefined)
     if (route.pc !== pc) {
+      if (pendingPair(pc)) return cancelPairing()
       leave('')
       return
     }

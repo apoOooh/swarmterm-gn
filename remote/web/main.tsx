@@ -42,11 +42,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
   useTraversal(pc ? undefined : route => {
     auto.current = false
     revision.current++
-    if (route.pc && devices.some(d => d.id === route.pc)) void connect(route.pc, true)
-    else if (route.pc) {
-      trail.visit({}, true)
-      warn('PC unavailable. Choose a PC to reconnect.')
-    }
+    if (route.pc) void connect(route.pc, true)
   }, () => !!posting || !!invite)
 
   function cancel(message: string, cleanup = clearInvitation) {
@@ -111,15 +107,29 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
     const attempt = ++revision.current
     auto.current = false
     try {
+      if (restoring) {
+        const { devices: available } = await listDevices()
+        if (attempt !== revision.current) return
+        if (!available?.some(device => device.id === id)) {
+          trail.visit({}, true)
+          warn('PC unavailable. Choose a PC to reconnect.')
+          return
+        }
+      }
       const key = await pairing(id)
       if (attempt !== revision.current) return
-      if (key) {
+      if (key && !(restoring && key.invite)) {
         warn('')
         if (!restoring) trail.visit({ pc: id })
         select(id)
-      } else warn('Open Settings → Remote control on the PC and scan its QR code.')
+      } else {
+        if (restoring) trail.visit({}, true)
+        warn('Open Settings → Remote control on the PC and scan its QR code.')
+      }
     } catch (error) {
-      if (attempt === revision.current) warn(keyProblem(error))
+      if (attempt !== revision.current) return
+      if (restoring) trail.visit({}, true)
+      warn(keyProblem(error))
     }
   }
 
