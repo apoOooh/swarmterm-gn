@@ -372,6 +372,11 @@ mod tests {
         let one = inherited.isolate_lowest_one();
         let rest = inherited ^ one;
         let two = one | rest.isolate_lowest_one();
+        assert_ne!(
+            one, two,
+            "affinity check blocked: two logical CPUs required"
+        );
+        eprintln!("checking live affinity {two:#x} -> {one:#x} -> {two:#x}");
         let priority = Priority::BelowNormal;
         let request = Request {
             kind: Kind::Test,

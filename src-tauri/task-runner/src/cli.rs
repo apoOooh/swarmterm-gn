@@ -68,6 +68,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<i32, String> {
         "-help" | "--help" => println!("{USAGE}"),
         "-version" | "--version" => println!("swarmterm-task {}", env!("CARGO_PKG_VERSION")),
         "-showconfig" => {
+            crate::queue::check_console_identity()?;
             let pool = crate::topology::detect()?;
             println!(
                 "{}",
@@ -76,6 +77,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<i32, String> {
             );
         }
         "-status" => {
+            crate::queue::check_console_identity()?;
             let status = crate::snapshot()?;
             if json {
                 println!(
@@ -105,28 +107,13 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<i32, String> {
                 Control::Abort
             };
             let pid = value.parse::<u32>().map_err(|_| "expected a task PID")?;
-            let Some(entry) = crate::snapshot()?
-                .entries
-                .into_iter()
-                .find(|e| e.pid == pid)
-            else {
-                eprintln!("unknown task");
-                return Ok(2);
-            };
-            if let Err(e) = crate::control(&entry.id, action) {
-                eprintln!("{e}");
-                return Ok(if e.contains("unknown") {
-                    2
-                } else if e.contains("use -") {
-                    3
-                } else if e.contains("confirmed") {
-                    4
-                } else {
-                    5
-                });
+            if let Err(e) = crate::queue::control_pid(pid, action) {
+                eprintln!("{}", crate::display(&e.to_string()));
+                return Ok(e.exit());
             }
         }
         "-run" => {
+            crate::queue::check_console_identity()?;
             if value.trim().is_empty() {
                 return Err("-Run requires a command".into());
             }

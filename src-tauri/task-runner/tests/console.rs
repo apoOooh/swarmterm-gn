@@ -4,6 +4,7 @@
 
 use std::{
     fs,
+    os::windows::fs::OpenOptionsExt,
     path::Path,
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -59,6 +60,7 @@ fn pass_through_and_mismatch() {
     let dir = dir.path();
     let queue = status(dir);
     assert_eq!(queue.version, 1);
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
     let out = run(
         dir,
         r#"(echo %HEAVY_THREADS%)>"file with spaces.txt" && echo token && echo err 1>&2 && exit 7"#,
@@ -91,6 +93,124 @@ fn pass_through_and_mismatch() {
     assert!(!out.status.success());
     assert!(!other.exists());
     assert!(!dir.join("bad").exists());
+}
+
+#[test]
+fn committed_status_is_read_only_even_during_an_exclusive_transaction() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let path = dir.join("heavy-pool.json");
+    let sample = br#"{ "version":1, "entries":[] }"#;
+    fs::write(&path, sample).unwrap();
+    let time = fs::metadata(&path).unwrap().modified().unwrap();
+    let _lock = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(dir.join("heavy-pool.lock"))
+        .unwrap();
+    assert!(status(dir).entries.is_empty());
+    assert_eq!(fs::read(&path).unwrap(), sample);
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), time);
+    let _deny_read = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(path)
+        .unwrap();
+    let out = console(dir).args(["-Abort", "1"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(5));
+}
+
+#[test]
+fn losing_committed_pool_never_grants_live_cpus_twice() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut first = Owner(
+        run(dir, "echo ok>ready && ping -n 31 127.0.0.1")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    until(|| dir.join("ready").exists());
+    fs::remove_file(dir.join("heavy-pool.json")).unwrap();
+    let mut second = Owner(run(dir, "echo ok>second").spawn().unwrap());
+    until(|| {
+        assert!(!dir.join("second").exists());
+        let rows = status(dir).entries;
+        rows.iter()
+            .any(|e| e.state == State::Running && e.pid == first.0.id())
+            && rows
+                .iter()
+                .any(|e| e.state == State::Waiting && e.pid == second.0.id())
+    });
+    let aborted = console(dir)
+        .args(["-Abort", &first.0.id().to_string()])
+        .output()
+        .unwrap();
+    assert!(aborted.status.success(), "{aborted:?}");
+    assert_eq!(first.0.wait().unwrap().code(), Some(96));
+    until(|| dir.join("second").exists());
+    assert!(second.0.wait().unwrap().success());
+}
+
+#[test]
+fn owner_consumes_durable_abort_after_ledger_loss() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut first = Owner(
+        run(dir, "echo ok>ready && ping -n 31 127.0.0.1")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    until(|| dir.join("ready").exists());
+    let id = status(dir).entries.remove(0).id;
+    let guard = fs::OpenOptions::new()
+        .write(true)
+        .share_mode(0)
+        .open(dir.join("heavy-pool.lock"))
+        .unwrap();
+    fs::write(dir.join(format!("heavy-cancel-{id}")), b"a").unwrap();
+    fs::remove_file(dir.join("heavy-pool.json")).unwrap();
+    drop(guard);
+    until(|| first.0.try_wait().unwrap().is_some());
+    assert_eq!(first.0.wait().unwrap().code(), Some(96));
+    assert!(dir.join(format!("heavy-ack-{id}")).exists());
+}
+
+#[test]
+fn durable_controls_work_while_pool_replacement_is_denied() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut first = Owner(
+        run(dir, "ping -n 31 127.0.0.1")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    until(|| {
+        status(dir)
+            .entries
+            .iter()
+            .any(|e| e.state == State::Running)
+    });
+    let mut second = Owner(run(dir, "echo bad > bad").spawn().unwrap());
+    until(|| status(dir).entries.len() == 2);
+    let _deny_replace = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(3)
+        .open(dir.join("heavy-pool.json"))
+        .unwrap();
+    for (flag, owner, code) in [("-Cancel", &mut second, 97), ("-Abort", &mut first, 96)] {
+        let out = console(dir)
+            .args([flag, &owner.0.id().to_string()])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(owner.0.wait().unwrap().code(), Some(code));
+    }
+    assert!(!dir.join("bad").exists());
+    assert!(status(dir).entries.is_empty());
 }
 
 #[test]

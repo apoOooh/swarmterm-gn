@@ -13,7 +13,13 @@ mod topology;
 #[cfg(windows)]
 pub use cli::run_cli;
 #[cfg(windows)]
-pub use queue::{control, queue_id, snapshot};
+pub use queue::{control, observe, queue_id, snapshot, ControlError, ObservationError};
+
+/// Logical processors available after whole-core filtering and reservations.
+#[cfg(windows)]
+pub fn logical_capacity() -> Option<usize> {
+    Some(topology::detect().ok()?.all().count_ones() as usize)
+}
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
