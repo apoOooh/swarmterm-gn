@@ -181,7 +181,7 @@ export function registerNavigation(mobile) {
 
   mobile('browser history returns to the PC list then reconnects without a new pairing', async f => {
     const { page } = f
-    await page.goBack()
+    await page.locator('.connection-device').tap()
     await item(page, 'Your computers').waitFor()
     await page.goForward()
     await overview(page).waitFor()
@@ -215,6 +215,26 @@ export function registerNavigation(mobile) {
     saved.name = 'Archived'
     saved.panes[1].name = 'Saved conversation'
     snapshot.workspaces.push(saved)
+    return snapshot
+  })() })
+
+  mobile('browser history does not silently swap a saved workspace snapshot on Forward', async f => {
+    const { page } = f
+    await overview(page).tap()
+    await answer(page).waitFor()
+    await page.goBack()
+    await overview(page).waitFor()
+    const saved = f.snapshot.workspaces[0]
+    saved.generation = 'next-snapshot'
+    saved.panes[1].name = 'Updated saved pane'
+    await f.push(f.snapshot)
+    await item(page, 'Updated saved pane').waitFor()
+    await page.goForward()
+    await page.getByText(/Session changed/).waitFor()
+    assert.equal(await answer(page).count(), 0)
+  }, { snapshot: (() => {
+    const snapshot = inventory(undefined, true)
+    snapshot.workspaces[0].generation = 'first-snapshot'
     return snapshot
   })() })
 

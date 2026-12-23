@@ -125,6 +125,7 @@ function slashBody(q: Request, field: ReturnType<typeof getRemoteInput>) {
       !field || field.steps) stopDelivery('slash')
   if (!field.composer) stopDelivery('held')
   if (!field.composer.empty) stopDelivery('draft')
+  if (q.agent === 'codex' && field.input !== 'message') stopDelivery('codexPrompt')
   if (field.input !== 'message' || !canReadBack(field, q.text)) stopDelivery('slash')
   return q.text
 }

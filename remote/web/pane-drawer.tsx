@@ -58,14 +58,6 @@ function Switcher({ trigger, close, ...props }: DirectoryProps & { trigger: HTML
   const dialog = useDialog(trigger, 'button')
   const view = useDirectoryView(props.rows.some(w =>
     w.saved && w.panes.some(p => w.id + '/' + p.id === props.current)))
-  useEffect(() => {
-    function dismiss(event: Event) {
-      event.preventDefault()
-      close()
-    }
-    window.addEventListener('remote-before-navigate', dismiss)
-    return () => window.removeEventListener('remote-before-navigate', dismiss)
-  }, [close])
   return (
     <dialog ref={dialog} className="remote-dialog pane-drawer" aria-label="Switch panes" onCancel={close}
       onClick={e => { if (e.target === e.currentTarget && e.clientX >= e.currentTarget.getBoundingClientRect().right) close() }}>

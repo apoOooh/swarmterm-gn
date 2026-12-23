@@ -94,7 +94,6 @@ export function useTraversal(restore: ((route: Route) => void) | undefined, bloc
     function traverse(event: PopStateEvent) {
       if (location.hash) return
       const moved = trail.restore(event.state, route => {
-        if (!window.dispatchEvent(new Event('remote-before-navigate', { cancelable: true }))) return true
         const selector = 'dialog[open]:not(.media-dialog)'
         const modal = document.activeElement?.closest<HTMLDialogElement>(selector)
           ?? document.querySelector<HTMLDialogElement>(selector)

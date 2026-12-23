@@ -373,7 +373,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       if (cache.size > 4) cache.delete(cache.keys().next().value!)
     }
     if (!restoring) {
-      trail.visit({ pc, target: value, generation, live: output, saved: directoryView.saved })
+      trail.visit({ pc, target: value, generation: destination.w?.saved ? destination.w.generation : generation,
+        live: output, saved: directoryView.saved })
       restoreView(undefined)
     }
     if (value !== target) {
@@ -404,10 +405,11 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       pendingRoute.current = route
       return
     }
-    const next = findPane(rows, route.target).p
+    const { p: next, w: nextWorkspace } = findPane(rows, route.target)
+    const nextGeneration = nextWorkspace?.saved ? nextWorkspace.generation : next?.generation
     const scope = route.recent
     const workspace = scope && rows.find(row => row.id === scope.id)
-    if ((route.target && (!next || next.generation !== route.generation)) ||
+    if ((route.target && (!next || nextGeneration !== route.generation)) ||
         (scope && (!workspace || recentScope(workspace) !== scope.scope ||
           (scope.resume && next?.resumeHere !== scope.resume)))) {
       trail.visit({ pc }, true)
@@ -525,7 +527,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           close={(message) => {
             confirmation.cancel()
             if (!message && trail.current.recent && trail.back()) return
-            trail.visit({ pc, target, generation: p?.generation, live, saved: directoryView.saved }, true)
+            trail.visit({ pc, target, generation: w?.saved ? w.generation : p?.generation, live, saved: directoryView.saved }, true)
             browse(undefined)
             notify(message ?? '')
           }}
@@ -535,7 +537,10 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     )
   }
   function leavePC(trigger: HTMLButtonElement) {
-    if (!draft && !messages.active.files?.length && !messages.previous.length && !messages.waiting.length) return leave('')
+    if (!draft && !messages.active.files?.length && !messages.previous.length && !messages.waiting.length) {
+      if (ready && trail.previous && !trail.previous.pc && trail.back()) return
+      return leave('')
+    }
     confirmation.ask({
       trigger, title: 'Discard messages and leave?', target: 'PC · ' + pc.slice(0, 8),
       detail: 'Leaving will delete all drafts and previous messages kept in this tab.',

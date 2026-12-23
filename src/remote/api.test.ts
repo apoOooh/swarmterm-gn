@@ -2729,6 +2729,15 @@ test('pane accounts refresh local Codex samples only on explicit request and sto
     useAgentAccountsStore.setState({ refreshStatus: original })
   }
 })
+test('slash Codex explains an unfamiliar prompt without submitting the command', async () => {
+  mock.agent = 'codex'
+  const rule = '─'.repeat(44)
+  show([rule, '› ', rule, 'Unrecognized status text'], 1)
+  mock.view!.cols = 44
+  const { generation, slash } = await currentPane()
+  await expect(execute({ ...request, generation, slash, agent: 'codex', op: 'slash.send', text: '/model' }, connected)).rejects.toThrow(/could not verify the Codex prompt/)
+  expect(mock.write).not.toHaveBeenCalled()
+})
 test('slash Codex reads /model in a narrow pane with project and branch status', async () => {
   mock.agent = 'codex'
   const rule = '─'.repeat(44)
