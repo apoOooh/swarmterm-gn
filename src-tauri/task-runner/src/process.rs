@@ -108,10 +108,41 @@ fn system_cmd() -> Result<PathBuf, String> {
     Ok(PathBuf::from(OsString::from_wide(&buf[..len])).join("cmd.exe"))
 }
 
-fn environment(threads: usize, cache: &Path) -> Vec<u16> {
+fn environment(threads: usize, cache: &Path, isolated: bool) -> Vec<u16> {
     let mut vars = std::collections::BTreeMap::new();
     for (name, value) in std::env::vars_os() {
         let key = name.to_string_lossy().to_uppercase();
+        if isolated
+            && !matches!(
+                key.as_str(),
+                "SYSTEMROOT"
+                    | "WINDIR"
+                    | "SYSTEMDRIVE"
+                    | "COMSPEC"
+                    | "OS"
+                    | "NUMBER_OF_PROCESSORS"
+                    | "PROCESSOR_ARCHITECTURE"
+                    | "PATH"
+                    | "PATHEXT"
+                    | "PROGRAMDATA"
+                    | "PROGRAMFILES"
+                    | "PROGRAMFILES(X86)"
+                    | "PROGRAMW6432"
+                    | "COMMONPROGRAMFILES"
+                    | "COMMONPROGRAMFILES(X86)"
+                    | "COMMONPROGRAMW6432"
+                    | "APPDATA"
+                    | "LOCALAPPDATA"
+                    | "HOME"
+                    | "USERPROFILE"
+                    | "HOMEDRIVE"
+                    | "HOMEPATH"
+                    | "TEMP"
+                    | "TMP"
+            )
+        {
+            continue;
+        }
         if key.starts_with("SWARMTERM_") || key == "OPENCODE_CONFIG_CONTENT" {
             continue;
         }
@@ -147,12 +178,12 @@ fn environment(threads: usize, cache: &Path) -> Vec<u16> {
     result
 }
 
-fn stream(id: u32) -> Result<OwnedHandle, String> {
+fn stream(id: u32, isolated: bool) -> Result<OwnedHandle, String> {
     // Restrict inheritance to fresh handles for the three standard streams.
     unsafe {
         let this = GetCurrentProcess();
         let std = GetStdHandle(id);
-        if std.is_null() || std == INVALID_HANDLE_VALUE {
+        if isolated || std.is_null() || std == INVALID_HANDLE_VALUE {
             let nul = std::fs::OpenOptions::new()
                 .read(true)
                 .write(true)
@@ -454,6 +485,7 @@ impl Job {
         request: &crate::cli::Request,
         entry: &crate::Entry,
         cache: &Path,
+        isolated: bool,
         before_resume: impl FnOnce(u32),
     ) -> Result<OwnedHandle, String> {
         let cmd = system_cmd()?;
@@ -461,10 +493,10 @@ impl Job {
         let line = format!("\"{}\" /d /s /c \"{}\"", cmd.display(), request.run);
         let mut line = wide(OsStr::new(&line));
         let cwd = wide(request.cwd.as_os_str());
-        let env = environment(entry.threads, cache);
-        let input = stream(STD_INPUT_HANDLE)?;
-        let output = stream(STD_OUTPUT_HANDLE)?;
-        let error_output = stream(STD_ERROR_HANDLE)?;
+        let env = environment(entry.threads, cache, isolated);
+        let input = stream(STD_INPUT_HANDLE, isolated)?;
+        let output = stream(STD_OUTPUT_HANDLE, isolated)?;
+        let error_output = stream(STD_ERROR_HANDLE, isolated)?;
         let handles = [
             input.as_raw_handle(),
             output.as_raw_handle(),
@@ -656,7 +688,9 @@ mod tests {
             label: String::new(),
         };
         let task = Job::new(priority, two).unwrap();
-        let child = task.spawn(&request, &entry, cwd.path(), |_| {}).unwrap();
+        let child = task
+            .spawn(&request, &entry, cwd.path(), false, |_| {})
+            .unwrap();
         let handle = child.as_raw_handle();
         // Wait for cmd.exe's ping child, then verify the job includes
         // more memory than the single root process accounts for.

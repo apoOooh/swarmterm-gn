@@ -1,5 +1,6 @@
 //! Only the owning console process can execute a command or change its job.
 use super::*;
+use crate::mcp_job::{McpOutcome, Session};
 use std::os::windows::io::OwnedHandle;
 
 #[derive(Default)]
@@ -32,8 +33,11 @@ impl Guards {
 // only bounded diagnostics. History is the authoritative event stream.
 struct Reporter(std::sync::mpsc::SyncSender<String>, String);
 impl Reporter {
-    fn new(preview: String) -> Self {
+    fn new(preview: String, quiet: bool) -> Self {
         let (tx, rx) = std::sync::mpsc::sync_channel::<String>(16);
+        if quiet {
+            return Self(tx, String::new());
+        }
         let _ = thread::Builder::new()
             .name("task-messages".into())
             .spawn(move || {
@@ -335,24 +339,37 @@ fn verdict(
     }
 }
 
-fn execute(owner: &mut Owner<'_>, request: &Request) -> Result<Outcome, String> {
+fn execute(
+    owner: &mut Owner<'_>,
+    request: &Request,
+    session: Option<&Session>,
+) -> Result<Outcome, String> {
     let queue = owner.queue;
     let row = &owner.row;
     let job = process::Job::new(row.priority, mask(&row.cpus)?)?;
-    let child = job.spawn(request, row, &queue.dir.join("sccache"), |_pid| {
-        // A debug-only rendezvous for killing the owner before resume.
-        #[cfg(debug_assertions)]
-        if std::env::var_os("SWARMTERM_TASK_TEST_DIR").is_some()
-            && std::env::var_os("SWARMTERM_TASK_TEST_BARRIER").is_some()
-        {
-            let marker = queue.dir.join("suspended");
-            if let Ok(mut file) = fs::File::create_new(marker) {
-                let _ = write!(file, "{_pid}");
-                drop(file);
-                thread::sleep(Duration::from_secs(10));
+    if let Some(session) = session {
+        session.verify(&request.cwd)?;
+    }
+    let child = job.spawn(
+        request,
+        row,
+        &queue.dir.join("sccache"),
+        session.is_some(),
+        |_pid| {
+            // A debug-only rendezvous for killing the owner before resume.
+            #[cfg(debug_assertions)]
+            if std::env::var_os("SWARMTERM_TASK_TEST_DIR").is_some()
+                && std::env::var_os("SWARMTERM_TASK_TEST_BARRIER").is_some()
+            {
+                let marker = queue.dir.join("suspended");
+                if let Ok(mut file) = fs::File::create_new(marker) {
+                    let _ = write!(file, "{_pid}");
+                    drop(file);
+                    thread::sleep(Duration::from_secs(10));
+                }
             }
-        }
-    })?;
+        },
+    )?;
     let budget = Duration::from_secs(u64::from(row.max_run_minutes) * 60);
     #[cfg(debug_assertions)]
     let budget = if std::env::var_os("SWARMTERM_TASK_TEST_DIR").is_some() {
@@ -431,6 +448,25 @@ fn execute(owner: &mut Owner<'_>, request: &Request) -> Result<Outcome, String> 
 }
 
 pub(crate) fn run(request: Request) -> Result<i32, String> {
+    submit(request, None).map(|result| result.details().1)
+}
+
+pub(crate) fn run_mcp(request: Request, session: &Session) -> Result<(McpOutcome, i32), String> {
+    let outcome = submit(request, Some(session))?;
+    let code = outcome.details().1;
+    Ok((
+        match outcome {
+            Outcome::Finished(_) => McpOutcome::Finished,
+            Outcome::Aborted => McpOutcome::Aborted,
+            Outcome::Cancelled => McpOutcome::Cancelled,
+            Outcome::TimedOut => McpOutcome::TimedOut,
+            Outcome::GaveUp => McpOutcome::GaveUp,
+        },
+        code,
+    ))
+}
+
+fn submit(request: Request, session: Option<&Session>) -> Result<Outcome, String> {
     if std::env::var_os("SWARMTERM_TASK_ACTIVE").is_some() {
         return Err("cannot nest a task queue".into());
     }
@@ -445,6 +481,9 @@ pub(crate) fn run(request: Request) -> Result<i32, String> {
     };
     let deadline = Instant::now() + Duration::from_secs(u64::from(request.wait) * 60);
     let (pool, row, registration) = queue.transaction(Duration::from_secs(5), |entries| {
+        if let Some(session) = session {
+            session.verify(&request.cwd)?;
+        }
         let policy = super::policy()?;
         let pool = crate::topology::detect_with(&policy)?;
         if pool.eligible(request.no_rebalance).is_empty() {
@@ -474,7 +513,7 @@ pub(crate) fn run(request: Request) -> Result<i32, String> {
             wait_reason: Some("queue".into()),
             pending: None,
             topology: pool.identity(),
-            label: if policy.preview_commands {
+            label: if policy.preview_commands && session.is_none() {
                 crate::display(&request.run).chars().take(80).collect()
             } else {
                 String::new()
@@ -484,6 +523,16 @@ pub(crate) fn run(request: Request) -> Result<i32, String> {
         replace(entries, &row, birth, queued_ticks);
         Ok((pool, row, queue.register_waiter(&id)?))
     })?;
+    if let Some(session) = session {
+        if let Err(e) = session.register(&id) {
+            drop(registration);
+            let _ = queue.transaction(Duration::from_secs(1), |entries| {
+                entries.retain(|t| t.row.id != id);
+                Ok(())
+            });
+            return Err(e);
+        }
+    }
     let learned = records::learned(queue.data(), &row);
     let total = crate::topology::memory().map(|m| m.0);
     let preview = if row.label.is_empty() {
@@ -498,7 +547,7 @@ pub(crate) fn run(request: Request) -> Result<i32, String> {
         birth,
         queued_ticks,
         guards: Guards::default(),
-        report: Reporter::new(preview),
+        report: Reporter::new(preview, session.is_some()),
         learned,
         total,
     };
@@ -526,7 +575,7 @@ pub(crate) fn run(request: Request) -> Result<i32, String> {
                 drop(registration.take());
                 owner.row = row;
                 owner.guards = guards;
-                break execute(&mut owner, &request);
+                break execute(&mut owner, &request, session);
             }
             Err(TransactionError::Other(e)) => {
                 if queue.action(&id) == Ok(Some(Control::Cancel)) {
@@ -597,7 +646,7 @@ pub(crate) fn run(request: Request) -> Result<i32, String> {
             .say("Task ended. Cleanup pending, check -Status before starting more work.".into());
     }
     cleanup_files(&queue.dir);
-    result.map(|_| code)
+    result
 }
 
 #[cfg(test)]

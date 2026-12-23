@@ -8,6 +8,8 @@ mod cli;
 #[path = "legacy_stub.rs"]
 mod legacy;
 #[cfg(windows)]
+mod mcp_job;
+#[cfg(windows)]
 mod process;
 #[cfg(windows)]
 mod queue;
@@ -18,7 +20,19 @@ mod reducer;
 #[cfg(windows)]
 mod topology;
 #[cfg(windows)]
-pub use cli::run_cli;
+pub use mcp_job::{mcp_context, valid_mcp_command, McpFrame, McpJob, McpOutcome};
+#[cfg(windows)]
+pub fn run_cli() -> i32 {
+    let mut args = std::env::args_os().skip(1);
+    if args
+        .next()
+        .is_some_and(|s| s.eq_ignore_ascii_case("-McpJob"))
+        && args.next().is_none()
+    {
+        return mcp_job::run();
+    }
+    cli::run_cli()
+}
 #[cfg(windows)]
 pub use queue::{
     configure, control, history, location, observe, policy, pool_report, queue_id, snapshot,

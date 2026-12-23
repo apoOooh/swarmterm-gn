@@ -868,7 +868,7 @@ pub(crate) fn control_pid(pid: u32, action: Control) -> Result<(), ControlError>
 
 #[path = "owner.rs"]
 mod owner;
-pub(crate) use owner::run;
+pub(crate) use owner::{run, run_mcp};
 
 #[cfg(test)]
 mod tests {
