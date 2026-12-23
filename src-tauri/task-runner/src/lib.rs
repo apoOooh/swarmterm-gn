@@ -5,8 +5,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 mod cli;
 #[cfg(windows)]
-#[path = "legacy_stub.rs"]
-mod legacy;
+pub mod legacy;
 #[cfg(windows)]
 mod mcp_job;
 #[cfg(windows)]
