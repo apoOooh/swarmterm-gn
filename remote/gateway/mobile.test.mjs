@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { chromium, firefox, webkit } from '@playwright/test'
 import { phone, inventory, history } from './mobile-fixture.mjs'
 
+import { registerNavigation } from './mobile-navigation.mjs'
 import { registerAccounts } from './mobile-accounts.mjs'
 import { registerFiles } from './mobile-files.mjs'
 import { registerSlash } from './mobile-slash.mjs'
@@ -31,6 +32,7 @@ function mobile(name, run, options) {
   test(name, { timeout: 45000 }, async (t) => run(await phone(t, browser, options)))
 }
 
+registerNavigation(mobile)
 registerAccounts(mobile)
 registerComposer(mobile)
 registerSlash(mobile)

@@ -1,0 +1,53 @@
+.session-bar .pane-handle {
+  flex: none;
+  width: 44px;
+  min-height: 44px;
+  margin-left: -6px;
+  padding: 0;
+  background: transparent;
+  touch-action: pan-y;
+  color: var(--accent);
+}
+.pane-handle svg {
+  box-sizing: content-box;
+  background: #19363a;
+  border: 1px solid #326065;
+  border-left: none;
+  border-radius: 0 24px 24px 0;
+  margin-right: auto;
+  padding: 7px 8px 7px 6px;
+}
+.remote-dialog.pane-drawer {
+  left: var(--view-left, 0px);
+  top: var(--view-top, 0px);
+  width: min(390px, var(--view-width) - 36px);
+  max-width: none;
+  height: var(--view-height);
+  max-height: none;
+  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left);
+  border-radius: 0 18px 18px 0;
+  transform: none;
+  overflow: hidden;
+  background: var(--bg);
+}
+.pane-drawer .workspace-rail {
+  flex: 1;
+  border: 0;
+}
+.pane-drawer .workspace-directory {
+  padding-top: 8px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.drawer-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px 6px 16px;
+  border-bottom: 1px solid var(--edge);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pane-drawer[open] { animation: reveal-panes 160ms ease-out; }
+  @keyframes reveal-panes { from { transform: translateX(-100%); } }
+}

@@ -12,7 +12,8 @@ import { useCommands, type MenuInput } from './cli'
 import { RecoveredFile } from './file-picker'
 import { CreateDialog } from './create-dialog'
 import type { CreateIntent } from './create'
-import { Directory, useDirectoryView } from './directory'
+import { PaneDrawer } from './pane-drawer'
+import { Directory, type DirectoryProps, useDirectoryView } from './directory'
 import { SessionHeader } from './session-header'
 import { recentScope, useSessionConfirmation } from './session-confirmation'
 import { PairingApproval } from './pairing-approval'
@@ -454,27 +455,18 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     leave('Pairing cancelled. Connect with a saved key or scan a new code.')
   }
   const recovered = messages.previous.filter((d) => !d.origin)
-  const directory = (
-    <Directory
-      view={directoryView}
-      unread={seen.unread}
-      current={target}
-      rows={rows}
-      note={inventory?.note}
-      previous={messages.previous}
-      expired={recent === 'expired'}
-      busy={busy || !inventory}
-      navigate={navigate}
-      create={create}
-      act={confirmation.act}
-      browse={(workspace) => {
-        confirmation.cancel()
-        choose(undefined)
-        notify('')
-        browse(workspace)
-      }}
-    />
-  )
+  const directoryProps: DirectoryProps = {
+    view: directoryView, unread: seen.unread, current: target, rows, note: inventory?.note,
+    previous: messages.previous, expired: recent === 'expired', busy: busy || !inventory,
+    navigate, create, act: confirmation.act,
+    browse(workspace) {
+      confirmation.cancel()
+      choose(undefined)
+      notify('')
+      browse(workspace)
+    },
+  }
+  const directory = <Directory {...directoryProps} />
   const inChat = ready && w && p && target
   const showRail = desktop && inChat
   return (
@@ -496,6 +488,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       <div className="chat-panel" onFocus={makeRoomForEditor}>
         {inChat && (
           <div className="session-bar">
+            {!desktop && <PaneDrawer key={inChat} {...directoryProps} />}
             {!w.saved && p.account && (
               <PaneAccounts key={draftIdentity(target, p.generation)} pane={p} busy={busy} refresh={refresh}
                 options={inventory?.launch?.find(row => row.agent === p.agent)}
