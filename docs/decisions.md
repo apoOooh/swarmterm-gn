@@ -3,6 +3,21 @@
 Decisions made by the maintainer that every contributor follows. Newest
 first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
+## 2026-12-23
+
+- **Improve the OpenSSF Scorecard result honestly.** Work on known
+  vulnerabilities, signed releases, pinned dependencies and fuzzing (user).
+  - Dependencies with a fix are updated. An advisory is ignored only if no
+    fix is reachable and it was checked why it does not affect us. Each entry
+    in `src-tauri/osv-scanner.toml` (whole lockfile) and `src-tauri/deny.toml`
+    (Windows build) states the reason.
+  - Every release attaches its signed provenance as `*.intoto.jsonl`.
+  - The Remote gateway image is pinned by digest. Dependabot proposes updates.
+  - OSV-Scanner does not run in CI. A new advisory for a crate outside the
+    Windows build would block releases; `cargo deny` covers the shipped crates
+    and Scorecard reports the rest weekly.
+  - The OpenSSF Best Practices badge and Authenticode signing stay declined.
+
 ## 2026-12-22
 
 - **Remote conversation controls.** Make retained terminal output readable

@@ -76,7 +76,8 @@ change for that.
 | Settings and saved workspaces | `%APPDATA%\com.apooooh.swarmterm.gn\` | `%APPDATA%\com.apooooh.swarmterm.gn.corp\` |
 | Registry policy key | `Software\Policies\SwarmtermGN` | same key |
 
-All assets are listed in `SHA256SUMS.txt` on the release.
+Installers and SBOMs are listed in `SHA256SUMS.txt` on the release. One signed provenance file,
+`Swarmterm.GN_<version>.intoto.jsonl`, covers both editions.
 
 Both editions can be installed **side by side**: different identifiers mean separate installs, separate settings and
 separate single-instance locks. Consequences:

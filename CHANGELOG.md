@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Security
+
+- Updated dependencies with published advisories, among them the MCP library
+  `rmcp` to 3.12 and `anyhow`. Most of the other affected crates are not part
+  of the Windows app. The remaining exceptions and their reasons are in
+  `src-tauri/osv-scanner.toml` and `src-tauri/deny.toml`.
+- Releases now include the signed build provenance as a file,
+  `Swarmterm.GN_<version>.intoto.jsonl`.
+- The Remote gateway's Node base image is pinned by digest.
+
 ## [1.35.13] - 2026-12-23
 
 ### Fixed
