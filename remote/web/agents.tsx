@@ -4,6 +4,7 @@ import type { AgentNode, Pane, Response } from '../../src/remote/protocol'
 import { noAnswer, type Client } from './client'
 import { useDialog } from './dialog'
 import { Thread, useHistory } from './thread'
+import { matchesAgent, type AgentChoices } from './activity-rows'
 import './agents.css'
 
 type Select = (id?: string) => void
@@ -14,6 +15,7 @@ type Props = {
   branch?: string
   busy: boolean
   select: Select
+  onTree: (tree?: AgentChoices) => void
 }
 
 function elapsed(agent: AgentNode, now: number) {
@@ -46,8 +48,9 @@ function path(list: AgentNode[], branch?: string) {
   return parents
 }
 
-function AgentList({ trigger, agents, partial, busy, refreshing, error, refresh, close, select }: {
+function AgentList({ trigger, choices, agents, partial, busy, refreshing, error, refresh, close, select }: {
   trigger: HTMLButtonElement
+  choices?: string
   agents: AgentNode[]
   partial?: boolean
   busy: boolean
@@ -58,13 +61,15 @@ function AgentList({ trigger, agents, partial, busy, refreshing, error, refresh,
   select: Select
 }) {
   const dialog = useDialog(trigger, 'h2')
+  const [showCompleted, toggleCompleted] = useState(!!choices)
   const [query, search] = useState('')
   const [now, tick] = useState(Date.now)
   useEffect(() => {
     const timer = setInterval(() => tick(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [])
-  const entries = agents.filter(a => [a.title, a.role, a.model, a.effort, a.state]
+  const visible = showCompleted ? agents : agents.filter(a => a.state !== 'completed')
+  const entries = visible.filter(a => [a.title, a.role, a.model, a.effort, a.state]
     .join(' ').toLowerCase().includes(query.trim().toLowerCase()))
   return <dialog className="remote-dialog agent-list" ref={dialog} aria-label="Agents" onCancel={close}>
     <div className="agent-heading">
@@ -74,10 +79,14 @@ function AgentList({ trigger, agents, partial, busy, refreshing, error, refresh,
     </div>
     <input type="search" aria-label="Search agents" placeholder="Search agents" value={query}
       onChange={e => search(e.target.value)} />
+    <button type="button" className="agent-completed" role="switch" aria-checked={showCompleted}
+      onClick={() => toggleCompleted(value => !value)}>
+      Show completed<span aria-hidden="true" />
+    </button>
     {partial && <small>Some agents may be missing.</small>}
     {error && <small role="alert">Could not refresh agents.</small>}
     <div className="agent-rows">
-      {!entries.length && <p>No matching agents.</p>}
+      {!entries.length && <p>{!visible.length && agents.length ? 'All agents completed.' : 'No matching agents.'}</p>}
       {entries.map(a => <button key={a.id} aria-label={a.title} aria-describedby={'agent-' + a.id}
         disabled={busy || error} onClick={() => { close(); select(a.id) }}>
         <strong dir="auto">{a.title}</strong>
@@ -101,9 +110,10 @@ export function Agents(props: Props) {
   return <Reader key={props.branch ?? 'root'} {...props} cache={cache.current} />
 }
 
-function Reader({ client, workspace, pane, branch, busy, select, cache }: Props & { cache: Map<string, Reading> }) {
+function Reader({ client, workspace, pane, branch, busy, select, onTree, cache }: Props & { cache: Map<string, Reading> }) {
   const [reply, update] = useState<Response>()
-  const [trigger, show] = useState<HTMLButtonElement>()
+  const [menu, show] = useState<{ trigger: HTMLButtonElement; choices?: string }>()
+  const trigger = menu?.trigger
   const [refreshing, loading] = useState(false)
   const [timedOut, timeout] = useState(false)
   const [revision, retry] = useState(0)
@@ -169,11 +179,17 @@ function Reader({ client, workspace, pane, branch, busy, select, cache }: Props 
   }, [client, workspace, pane.id, pane.generation, branch, revision, allowed, dispatch])
   const all = reply?.agents ?? []
   const nodes = branch ? all.filter(a => a.parent === branch) : all
+  const count = nodes.filter(a => a.state !== 'completed').length
   const ancestors = path(all, branch)
   const current = useRef<HTMLSpanElement>(null)
   useEffect(() => { current.current?.scrollIntoView({ inline: 'nearest', block: 'nearest' }) }, [ancestors.length])
   const error = !allowed || timedOut && !reply || !!reply && (!reply.agents || !!reply.error ||
     !!branch && (!reply.page || !ancestors.length))
+  useLayoutEffect(() => {
+    if (error || !reply?.agents) return
+    onTree({ nodes: reply.agents, choose: (trigger, choices) => show({ trigger, choices }) })
+    return () => onTree()
+  }, [reply, error, onTree])
   if (!branch && (!allowed || !nodes.length && !trigger && !reply?.partial)) return null
   return <>
     <div className="agent-bar">
@@ -188,8 +204,8 @@ function Reader({ client, workspace, pane, branch, busy, select, cache }: Props 
         </span>
       </nav>}
       {!!(nodes.length || trigger || reply?.partial) &&
-        <button className="agent-pill" aria-haspopup="dialog" disabled={busy} onClick={e => show(e.currentTarget)}>
-          <Users size={16} aria-hidden="true" /> {nodes.length ? `Agents (${nodes.length})` : 'Agents'}
+        <button className="agent-pill" aria-haspopup="dialog" disabled={busy} onClick={e => show({ trigger: e.currentTarget })}>
+          <Users size={16} aria-hidden="true" /> {nodes.length ? `Agents (${count})` : 'Agents'}
         </button>}
     </div>
     {branch && timedOut && !error && <div className="session-notices">
@@ -197,7 +213,8 @@ function Reader({ client, workspace, pane, branch, busy, select, cache }: Props 
       <button disabled={refreshing} onClick={refresh}>Retry</button>
     </div>}
     {trigger && <AgentList {...{ trigger, busy, refreshing, refresh, select }} error={error || timedOut} partial={reply?.partial}
-      agents={nodes} close={() => show(undefined)} />}
+      choices={menu?.choices} agents={menu?.choices ? nodes.filter(a => matchesAgent(a, branch, pane.agent, menu.choices!)) : nodes}
+      close={() => show(undefined)} />}
     {branch && (error ? <div className="agent-error">
       <p role="alert">Agent conversation unavailable.</p>
       {allowed && <button disabled={refreshing} onClick={refresh}>Retry</button>}

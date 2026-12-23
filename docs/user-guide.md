@@ -928,9 +928,14 @@ appears when the PC cannot find a suitable name.
   means the agent asked for help. The live count in Claude Code reflects
   activity the PC has observed.
 - Tap **Agents** above an open Codex or Claude Code chat to browse its
-  recorded agents, including finished ones. Search by name, role, model,
+  recorded agents. The count and list hide completed agents by default.
+  Even at **Agents (0)**, open the list and turn on **Show completed**
+  to read finished conversations. Search by name, role, model,
   effort or status. Details and timing depend on what the CLI records.
   The list can be incomplete for large archives or missing session files.
+- Tap a **Subagent** card with an arrow to read its chat directly, even
+  after completion. If several children match, select one from the chooser.
+  Cards without a matching recorded conversation have no arrow.
 - Select an agent to read its conversation. Inside it, **Agents** lists its
   direct children. Use the breadcrumb to visit an ancestor, or tap **Main
   chat** to return to your draft. Back and Forward follow the views you

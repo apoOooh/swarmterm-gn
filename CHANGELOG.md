@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [1.35.10] - 2026-12-23
+
+### Changed
+
+- Remote hides completed agents from the count and list by default.
+  Turn on **Show completed** to browse finished conversations.
+- Tap a linked subagent card in a Claude Code or Codex chat to open
+  its conversation. A chooser appears when several children match.
+
+### Fixed
+
+- Remote now finds copied agents in branched Claude Code sessions
+  and their nested reviewers. Verified children with missing parent
+  files remain accessible in a partial tree.
+
 ## [1.35.9] - 2026-12-23
 
 ### Added

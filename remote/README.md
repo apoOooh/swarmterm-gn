@@ -51,6 +51,10 @@ The PC extracts tool and subagent activity from supported parent records.
 The phone groups consecutive calls and counts anonymous receipts without
 guessing which call returned them. Requests are distinct from observed
 lifecycle updates. Live running counts are available for Claude Code.
+A chevron on a subagent card opens its read-only conversation. The phone
+matches the displayed name against direct children in the returned tree,
+including completed children and Codex task names and nicknames. Duplicates
+open a chooser. Unmatched cards stay static. Navigation uses the returned tree handle.
 A tool row carries its name, a summary of up to 120 characters (the command,
 file name or first error line) and an opaque handle. Its input and output
 stay on the PC until the user opens the row. Provider IDs are never sent as

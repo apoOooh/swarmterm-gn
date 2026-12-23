@@ -42,6 +42,10 @@ async function enter(page) {
 }
 async function visit(page, count, name) {
   await button(page, 'Agents (' + count + ')').tap()
+  if (name === 'Check inherited access') {
+    if (!count) await item(menu(page), 'All agents completed.').waitFor()
+    await menu(page).getByRole('switch', { name: 'Show completed' }).tap()
+  }
   await button(menu(page), name).tap()
 }
 export function registerAgents(mobile) {
@@ -50,9 +54,18 @@ export function registerAgents(mobile) {
     await enter(page)
     const field = page.getByLabel('Message codex')
     await field.fill('Keep this parent draft')
-    await button(page, 'Agents (3)').tap()
+    await button(page, 'Agents (2)').tap()
     const dialog = menu(page)
     await button(dialog, 'Review permissions').waitFor()
+    const toggle = dialog.getByRole('switch', { name: 'Show completed' })
+    assert.equal(await toggle.isChecked(), false)
+    const done = button(dialog, 'Check inherited access')
+    assert.equal(await done.count(), 0)
+    await toggle.tap()
+    await done.waitFor()
+    await toggle.tap()
+    assert.equal(await done.count(), 0)
+    await toggle.tap()
     if (process.env.AGENT_SCREEN) await page.screenshot({ path: process.env.AGENT_SCREEN + '-list.png' })
     const list = await dialog.innerText()
     for (const word of ['Reviewer', 'gpt-6.3-astra', 'medium', 'Running', '2m', 'Completed', '42s']) {
@@ -66,7 +79,7 @@ export function registerAgents(mobile) {
     assert.equal(await field.isVisible(), false)
     await button(page, 'Earlier messages').tap()
     await item(page, 'Earlier child response').waitFor()
-    await visit(page, 1, 'Check inherited access')
+    await visit(page, 0, 'Check inherited access')
     await item(page, 'Nested reply').waitFor()
     assert.equal(await item(page, 'Parent agent reply').count(), 0)
     if (process.env.AGENT_SCREEN) await page.screenshot({ path: process.env.AGENT_SCREEN + '-child.png' })
@@ -92,7 +105,7 @@ export function registerAgents(mobile) {
     await enter(page)
     const original = f.respond
     f.respond = q => q.branch ? { error: 'Unavailable' } : original(q)
-    await visit(page, 3, 'Check inherited access')
+    await visit(page, 2, 'Check inherited access')
     await item(page, 'Agent conversation unavailable.').waitFor()
     f.respond = original
     await button(page, 'Retry').tap()
@@ -106,7 +119,7 @@ export function registerAgents(mobile) {
   mobile('agent tree refreshes metadata and active child text, then ignores a late reply after leaving', async f => {
     const { page } = f
     await enter(page)
-    await button(page, 'Agents (3)').tap()
+    await button(page, 'Agents (2)').tap()
     const original = f.respond
     f.respond = q => {
       const result = original(q)
@@ -129,7 +142,7 @@ export function registerAgents(mobile) {
     await button(trail(page), 'Main chat').tap()
     await item(page, 'All tests passed.').waitFor()
     await f.push({ id: q.id, ...original(q), ...history('Stale branch answer', '4') })
-    await button(page, 'Agents (3)').waitFor()
+    await button(page, 'Agents (2)').waitFor()
     assert.equal(await item(page, 'Stale branch answer').count(), 0)
     assert.equal(await trail(page).count(), 0)
   }, paired())
@@ -137,7 +150,7 @@ export function registerAgents(mobile) {
   mobile('agent tree keeps verified text on a timeout and clears it on a refusal', async f => {
     const { page } = f
     await enter(page)
-    await visit(page, 3, 'Review permissions')
+    await visit(page, 2, 'Review permissions')
     await item(page, 'Parent agent reply').waitFor()
     f.respond = () => ({ error: 'The PC did not answer. Try again.' })
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
@@ -162,7 +175,7 @@ export function registerAgents(mobile) {
     await item(page, 'Parent agent reply').waitFor()
     await page.goBack()
     await item(page, 'All tests passed.').waitFor()
-    await button(page, 'Agents (3)').waitFor()
+    await button(page, 'Agents (2)').waitFor()
     const pane = snapshot.workspaces[0].panes[1]
     pane.generation = 'replacement'
     delete pane.agentTree
@@ -177,7 +190,7 @@ export function registerAgents(mobile) {
   mobile('agent tree scopes a new selection to the replacement generation', async f => {
     const { page, snapshot } = f
     await enter(page)
-    await button(page, 'Agents (3)').waitFor()
+    await button(page, 'Agents (2)').waitFor()
     snapshot.workspaces[0].panes[1].generation = 'g2'
     f.respond = q => {
       assert.equal(q.generation, 'g2')
@@ -185,7 +198,7 @@ export function registerAgents(mobile) {
     }
     await f.push(snapshot)
     await item(page, 'Session changed. Check the conversation before sending.').waitFor()
-    await visit(page, 3, 'Review permissions')
+    await visit(page, 2, 'Review permissions')
     await item(page, 'New generation').waitFor()
     await button(trail(page), 'Main chat').tap()
     await page.getByLabel('Message codex').waitFor()

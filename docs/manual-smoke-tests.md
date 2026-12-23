@@ -1023,3 +1023,13 @@ start it again after every change; remove the key at the end:
 - Change networks, restart the gateway, hide to tray, lock and wake the PC.
   Verify reauthentication and that no prompt is automatically sent twice.
   Test revocation from each side and confirm desktop sessions stay alive.
+
+### Remote agents after branching a Claude session
+
+Resume a copied agent in a branched Claude session and start a nested reviewer.
+In Remote, open Agents and verify that the resumed agent appears once. Open it
+and read messages from both sides of the branch. Open the reviewer and return
+via the breadcrumbs. With an absent parent file, expect a partial tree and an
+independently verified child at the top level. Unrelated sessions must stay
+hidden. Discovery reads only the current subagents directory and looks for
+branch metadata in the first and last 8 MiB of the current transcript.

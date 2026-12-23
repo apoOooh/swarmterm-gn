@@ -1,3 +1,4 @@
+import { AgentLinks, type AgentChoices } from './activity-rows'
 import { Agents } from './agents'
 import type { Reading } from './live-output'
 import { pruneReadings, readingKey, trail, useTraversal, type Route } from './navigation'
@@ -135,6 +136,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const [bookmark, setBookmark] = useState<{ current?: Reading }>({})
   const chats = useRef(new Map<string, ReturnType<typeof history.snapshot>>())
   const pendingRoute = useRef(trail.current.target || trail.current.recent || trail.current.saved ? trail.current : undefined)
+  const [agentTree, setAgentTree] = useState<AgentChoices>()
   const [restored, restoreView] = useState<Route>()
   function resetContent(resume = false) {
     confirmation.cancel()
@@ -758,10 +760,10 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
         ) : !target || !w || !p ? (
           directory
         ) : (
-          <>
+          <AgentLinks.Provider value={{ tree: agentTree, branch, agent: p.agent, busy: busy || !!pressing, select: selectAgent }}>
           {(branch || !readLive && !w.saved) && <Agents key={JSON.stringify([target, p.generation, p.agentTree])}
             client={ref.current!} workspace={w.id} pane={p} branch={branch}
-            busy={busy || !!pressing} select={selectAgent} />}
+            busy={busy || !!pressing} select={selectAgent} onTree={setAgentTree} />}
           {!branch && <MediaScope key={draftIdentity(target, p.generation)} client={ref.current!}
             workspace={w.id} pane={p} seen={seen} restored={restored}>
             <Chat
@@ -788,7 +790,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
               }}
             />
           </MediaScope>}
-          </>
+          </AgentLinks.Provider>
         )}
       </div>
     </section>
