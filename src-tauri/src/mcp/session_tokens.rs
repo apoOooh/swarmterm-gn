@@ -19,7 +19,7 @@ use std::collections::HashMap;
 #[derive(Debug)]
 struct Entry {
     id: String,
-    pending: bool,
+    generation: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -42,25 +42,34 @@ impl SessionTokens {
     /// Mint a new pending secret for `id`, revoking any earlier one.
     pub fn mint(&mut self, id: &str) -> String {
         let token = new_secret();
-        self.insert(id, &token, true);
+        self.insert(id, &token, None);
         token
     }
 
     /// The generation holding `id`'s secret is now in `terminals`.
-    pub fn settle(&mut self, id: &str) {
-        for e in self.by_token.values_mut().filter(|e| e.id == id) {
-            e.pending = false;
+    pub fn settle(&mut self, id: &str, token: &str, generation: &str) {
+        if let Some(entry) = self.by_token.get_mut(token).filter(|e| e.id == id) {
+            entry
+                .generation
+                .get_or_insert_with(|| generation.to_owned());
         }
     }
 
-    /// Register a known secret for `id` (a pane that survived in the terminal
-    /// host carries its secret in its environment), revoking any other.
-    /// Settled at once: the generation already exists. Blank is ignored.
-    pub fn adopt(&mut self, id: &str, token: &str) {
-        self.insert(id, token, false);
+    /// The host knows which generation owns the original secret.
+    pub fn adopt(&mut self, id: &str, token: &str, generation: &str) {
+        self.insert(id, token, Some(generation.to_owned()));
     }
 
-    fn insert(&mut self, id: &str, token: &str, pending: bool) {
+    /// Pending tokens must never attest to the readiness of a predecessor.
+    pub fn generation(&self, token: &str, id: &str) -> Option<String> {
+        self.by_token
+            .get(token.trim())
+            .filter(|e| e.id == id)?
+            .generation
+            .clone()
+    }
+
+    fn insert(&mut self, id: &str, token: &str, generation: Option<String>) {
         let token = token.trim();
         if token.is_empty() {
             return;
@@ -70,7 +79,7 @@ impl SessionTokens {
             token.to_owned(),
             Entry {
                 id: id.to_owned(),
-                pending,
+                generation,
             },
         );
     }
@@ -88,7 +97,8 @@ impl SessionTokens {
     /// Drop `id`'s settled secret only: a pending one belongs to a same-id
     /// respawn that has not reached `terminals` yet.
     pub fn forget_settled(&mut self, id: &str) {
-        self.by_token.retain(|_, e| e.id != id || e.pending);
+        self.by_token
+            .retain(|_, e| e.id != id || e.generation.is_none());
     }
 }
 
@@ -129,13 +139,19 @@ mod tests {
     #[test]
     fn late_cleanup_spares_a_pending_respawn_secret() {
         let mut t = SessionTokens::default();
-        t.mint("p");
-        t.settle("p");
+        let old = t.mint("p");
+        t.settle("p", &old, "one");
+        assert_eq!(t.generation(&old, "p").as_deref(), Some("one"));
         // Same-id respawn mints before the old generation's cleanup runs.
         let fresh = t.mint("p");
         t.forget_settled("p");
         assert_eq!(t.owner(&fresh).as_deref(), Some("p"));
-        t.settle("p");
+        t.settle("p", &old, "one");
+        assert_eq!(t.generation(&fresh, "p"), None);
+        assert_eq!(t.generation(&old, "p"), None);
+        t.settle("p", &fresh, "two");
+        assert_eq!(t.generation(&fresh, "p").as_deref(), Some("two"));
+        assert_eq!(t.generation(&fresh, "other"), None);
         t.forget_settled("p");
         assert_eq!(t.owner(&fresh), None);
     }
@@ -151,9 +167,10 @@ mod tests {
     #[test]
     fn adopt_ignores_blank_and_trims() {
         let mut t = SessionTokens::default();
-        t.adopt("a", "  ");
+        t.adopt("a", "  ", "one");
         assert_eq!(t.owner(""), None);
-        t.adopt("a", " sec ");
+        t.adopt("a", " sec ", "one");
+        assert_eq!(t.generation("sec", "a").as_deref(), Some("one"));
         assert_eq!(t.owner("sec").as_deref(), Some("a"));
         assert_eq!(t.owner(" sec ").as_deref(), Some("a"));
     }

@@ -53,6 +53,7 @@ mod terminal_env;
 #[cfg(windows)]
 mod task_install;
 mod task_metrics;
+mod task_guidance;
 mod tray;
 mod ui_watchdog;
 mod voice;

@@ -16,7 +16,7 @@
 //! - **Always exit 0.** Exit 2 on `Stop` blocks Claude from stopping; any
 //!   non-zero exit is a visible warning in the Claude Code UI. A failed POST is
 //!   *our* problem, never Claude's.
-//! - **Never print to stdout** — with two exceptions. On `PermissionRequest`
+//! - **Never print to stdout** — with three exceptions. On `PermissionRequest`
 //!   stdout is parsed as a permission *decision*; on other events it is shown
 //!   to the user or fed back as context. The first exception (SWA-58) is
 //!   `UserPromptSubmit` while the app answers `{"voice":true}` (Settings →
@@ -28,7 +28,8 @@
 //!   exactly one JSON object with `additionalContext` =
 //!   `pool_wrapup::WRAP_UP_INSTRUCTION` is printed, with only the handoff
 //!   folder filled in — and only after `valid_wrap_up_dir` proved it is the
-//!   local `…\handoffs\<this session>` folder; anything else prints nothing.
+//!   local `…\handoffs\<this session>` folder.
+//!   Third, SessionStart may receive fixed queue guidance for this pane.
 //!
 //! `--codex-session-hook` (SWA-71) is the same CLI for Codex: its
 //! `UserPromptSubmit`/`Stop`/`Interrupt` hooks carry `turn_id`, which plays
@@ -708,6 +709,9 @@ pub struct AgentSubagentEvent {
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct HookBody {
+    /// Claude also sends Forget at SessionEnd. Older senders omit this bit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub session_start: bool,
     pub signal: Signal,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionMetadata>,
@@ -840,16 +844,23 @@ pub fn run_agent_cli(agent_id: &str) {
         return;
     };
     let generation = std::env::var("SWARMTERM_PTY_GENERATION").ok();
-    let Some(body) = hook_body(agent_id, &input, generation) else {
+    let Some(mut body) = hook_body(agent_id, &input, generation) else {
         return;
     };
+    // A newer hook binary can also run in a pane predating the runner.
+    // Keep that older app's strict request shape when the variables are absent.
+    let runner = std::env::var("SWARMTERM_TASK_RUNNER").ok();
+    let queue = std::env::var("SWARMTERM_TASK_QUEUE_ID").ok();
+    body.session_start &= runner.is_some() && queue.is_some();
     let is_prompt = body
         .turn
         .as_ref()
         .is_some_and(|t| t.edge == TurnEdge::Prompt);
     let is_tool = body.tool_session.is_some();
     let answer = post::post_body_answer(url.trim(), token.trim(), &body, POST_TIMEOUT);
-    let out = if is_prompt && answer.as_deref().is_some_and(wants_voice) {
+    let out = if body.session_start {
+        task_context(answer.as_deref(), runner.as_deref(), queue.as_deref())
+    } else if is_prompt && answer.as_deref().is_some_and(wants_voice) {
         Some(voice_context())
     } else if is_tool {
         answer
@@ -929,6 +940,9 @@ pub fn hook_body(
         None
     };
     Some(HookBody {
+        session_start: input.hook_event_name == "SessionStart"
+            && input.agent_id.is_none()
+            && session.is_some(),
         signal,
         session,
         turn,
@@ -1058,7 +1072,32 @@ pub fn wants_voice(body: &[u8]) -> bool {
         == Some(true)
 }
 
-/// The one stdout line this CLI may print (UserPromptSubmit only).
+/// Only consume a boolean. Neither the network nor the environment supplies
+/// a single character of the returned instructions.
+fn task_context(
+    answer: Option<&[u8]>,
+    runner: Option<&str>,
+    queue: Option<&str>,
+) -> Option<String> {
+    let reply: serde_json::Value = serde_json::from_slice(answer?).ok()?;
+    if reply != serde_json::json!({"taskHint": true})
+        || runner?.trim().is_empty()
+        || queue?.trim().is_empty()
+    {
+        return None;
+    }
+    Some(
+        serde_json::json!({
+            "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": crate::task_guidance::HINT,
+            }
+        })
+        .to_string(),
+    )
+}
+
+/// Prompt-only voice instructions.
 pub fn voice_context() -> String {
     serde_json::json!({
         "hookSpecificOutput": {
@@ -1072,6 +1111,63 @@ pub fn voice_context() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_main_session_start_can_request_queue_guidance() {
+        for agent in ["claude-code", "codex"] {
+            let input = |event: &str| {
+                serde_json::from_value::<HookInput>(serde_json::json!({
+                    "hook_event_name": event,
+                    "session_id": "11111111-2222-4333-8444-555555555555"
+                }))
+                .unwrap()
+            };
+            let mut start = input("SessionStart");
+            let body = hook_body(agent, &start, Some("fresh".into())).unwrap();
+            assert!(body.session_start);
+            assert!(matches!(body.signal, Signal::Forget));
+            assert!(body.turn.is_none());
+            start.agent_id = Some(serde::de::IgnoredAny);
+            assert!(
+                !hook_body(agent, &start, Some("fresh".into()))
+                    .unwrap()
+                    .session_start
+            );
+            for event in ["SessionEnd", "Stop", "UserPromptSubmit"] {
+                assert!(hook_body(agent, &input(event), Some("fresh".into()))
+                    .is_none_or(|b| !b.session_start));
+            }
+            assert!(hook_body(agent, &input("SessionStart"), None).is_none_or(|b| !b.session_start));
+        }
+        let legacy: HookBody = serde_json::from_str(r#"{"signal":"forget"}"#).unwrap();
+        assert!(!legacy.session_start);
+        assert!(serde_json::to_value(legacy)
+            .unwrap()
+            .get("session_start")
+            .is_none());
+    }
+
+    #[test]
+    fn session_guidance_is_static_and_opt_in() {
+        let reply = Some(br#"{"taskHint":true}"#.as_slice());
+        let exe = Some("sensitive-path");
+        let queue = Some("sensitive-id");
+        assert_eq!(task_context(None, exe, queue), None);
+        assert_eq!(task_context(reply, None, queue), None);
+        assert_eq!(task_context(reply, exe, Some("")), None);
+        assert_eq!(
+            task_context(Some(br#"{"taskHint":true,"text":"inject"}"#), exe, queue),
+            None
+        );
+        let output = task_context(reply, exe, queue).unwrap();
+        assert!(!output.contains("sensitive"));
+        let v: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(v["hookSpecificOutput"]["hookEventName"], "SessionStart");
+        assert_eq!(
+            v["hookSpecificOutput"]["additionalContext"],
+            crate::task_guidance::HINT
+        );
+    }
 
     #[test]
     fn session_metadata_rejects_stale_generations_and_wrong_agents() {
@@ -1282,6 +1378,7 @@ mod tests {
             choice: None,
             limit: None,
             tool_session: None,
+            session_start: false,
         };
         let wire = serde_json::to_string(&body).unwrap();
         assert!(!wire.contains("Geheimer"));
@@ -1361,6 +1458,7 @@ mod tests {
                 choice: None,
                 limit: None,
                 tool_session: None,
+                session_start: false,
             };
             let wire = serde_json::to_string(&body).unwrap();
             assert!(!wire.contains("SECRET"), "{wire}");
@@ -1462,6 +1560,7 @@ mod tests {
             choice: None,
             limit: None,
             tool_session: None,
+            session_start: false,
         })
         .unwrap();
         assert!(!wire.contains("Geheim"));
