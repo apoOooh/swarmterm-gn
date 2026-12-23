@@ -196,6 +196,31 @@ describe('remote framed prompts', () => {
     ]) expect(codex(rows).input).toBe('wait')
   })
 
+  it('accepts a Codex project and branch only below a framed model prompt', () => {
+    const model = 'GPT-6.3-Astra medium'
+    for (const footer of [
+      [model + ' · claude'],
+      [model + ' · 0 in · 0 out', '← for agents     ⚠ 1 warning · f2 to view'],
+      [model + ' · claude · master ·', '0 in · 0 out', '← for agents'],
+      [model + ' · claude · master · 0', 'in · 0 out', '← 3 agents'],
+      [model + ' · claude · main'],
+      [model + ' · project · fix/model · 5h 37% · weekly 59%'],
+      [model + ' · project · fix/model', '· 5h 37% · weekly 59%', '← for agents · ? for shortcuts'],
+    ]) {
+      const blank = codex([rule, '›', rule, ...footer])
+      expect(blank.input).toBe('message')
+      expect(codex([rule, '› /model', rule, ...footer], '/model')).toEqual(blank)
+    }
+    for (const rows of [
+      ['›', model + ' · claude'],
+      [rule, '›', rule, 'Something else · claude'],
+      [rule, '›', rule, model + ' · claude · esc back'],
+      [rule, '›', rule, model + ' · claude', 'enter select · esc back'],
+      [rule, '›', rule, model + ' · claude', '1. Yes', '2. No'],
+      [rule, '› draft', rule, model + ' · claude'],
+    ]) expect(codex(rows).input).toBe('wait')
+  })
+
   it('rejects mismatched Codex completions above the composer', () => {
     const check = (text: string, ...suggestions: string[]) =>
       codex([...suggestions, rule, '› ' + text, rule], text).input
