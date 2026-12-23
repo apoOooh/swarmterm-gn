@@ -56,7 +56,8 @@ export function PaneDrawer(props: DirectoryProps) {
 
 function Switcher({ trigger, close, ...props }: DirectoryProps & { trigger: HTMLButtonElement; close: () => void }) {
   const dialog = useDialog(trigger, 'button')
-  const view = useDirectoryView()
+  const view = useDirectoryView(props.rows.some(w =>
+    w.saved && w.panes.some(p => w.id + '/' + p.id === props.current)))
   useEffect(() => {
     function dismiss(event: Event) {
       event.preventDefault()

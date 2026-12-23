@@ -31,8 +31,8 @@ export type DirectoryProps = {
 
 // Retain navigation across conversations, history previews and transient disconnects.
 // Scope this to the connected PC. No workspace data goes into browser storage.
-export function useDirectoryView() {
-  const [saved, select] = useState(false)
+export function useDirectoryView(initialSaved = false) {
+  const [saved, select] = useState(initialSaved)
   const [filter, setFilter] = useState('')
   const [normal, setNormal] = useState<string[]>([])
   const [matches, setMatches] = useState<string[]>([])
