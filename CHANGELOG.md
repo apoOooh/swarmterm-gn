@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [1.35.12] - 2026-12-23
+
+### Fixed
+
+- Remote now recognizes Claude Code's scheduled retry after a usage limit.
+  Account switching shows the unsent draft and its confirmation controls
+  instead of treating the retry timer as an open question.
+
 ## [1.35.11] - 2026-12-23
 
 ### Fixed
