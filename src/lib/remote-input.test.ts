@@ -199,6 +199,8 @@ describe('remote framed prompts', () => {
   it('accepts a Codex project and branch only below a framed model prompt', () => {
     const model = 'GPT-6.3-Astra medium'
     for (const footer of [
+      [model + ' · weekly 54% left ·', '1.87M used · 249M in · 276K out', '[default]', '← for agents    ⚠ 1 warning · f2 to view'],
+      [model + ' · 276K out · $123.45 [default]'],
       [model + ' · claude'],
       [model + ' · 0 in · 0 out', '← for agents     ⚠ 1 warning · f2 to view'],
       [model + ' · claude · master ·', '0 in · 0 out', '← for agents'],
@@ -213,6 +215,10 @@ describe('remote framed prompts', () => {
     }
     for (const rows of [
       ['›', model + ' · claude'],
+      ['›', model + ' · weekly 54% left', '[default]'],
+      [rule, '›', rule, model + ' · weekly 54% left', '[default]', 'Enter to select'],
+      [rule, '›', rule, model + ' · weekly 54% left', '[default] 1. Yes'],
+      [rule, '›', rule, '[default]'],
       [rule, '›', rule, 'Something else · claude'],
       [rule, '›', rule, model + ' · claude · esc back'],
       [rule, '›', rule, model + ' · claude', 'enter select · esc back'],
@@ -457,6 +463,14 @@ describe('message field', () => {
 
   it('recovers scrolled drafts without losing the first visible word or mistaking one for an empty field', () => {
     const top = '─── ↑ 15 more ──────────'
+    const named = '─── ↑ 3 more  So what work is remaining u… ─'
+    const visible = [named, '  pretty sure it was not my list, uh, or', '  anything in this direction. Continue', '  playing.', rule, '  Opus 5.6 medium', '  agents 2 (18 total)']
+    const scrolled = read('claude-code', visible)!
+    expect(scrolled?.empty).toBe(false)
+    expect(holdsPaste(scrolled, 'I am pretty sure it was not my list, uh, or anything in this direction. Continue playing.')).toBe(true)
+    expect(holdsPaste(scrolled, 'A different message. Continue playing.')).toBe(false)
+    expect(read('claude-code', [...visible, 'Enter to confirm · Esc to cancel'])).toBeUndefined()
+    expect(read('claude-code', [named, '❯ 1. Yes', '  2. No', rule])).toBeUndefined()
     const bottom = '─── ↓ 2 more ──────────'
     const rows = [top, '  some words', '  at the end', rule, '  ⏵⏵ auto mode on']
     const draft = read('claude-code', rows)!

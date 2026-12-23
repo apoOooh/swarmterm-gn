@@ -9,6 +9,9 @@ async function checkCommands(mobile, claude, input, send, output, step) {
   const header = mobile.locator('.connection-header .title')
   const pane = await header.locator('b').textContent()
   const target = pane + ' · ' + await header.locator('small').textContent()
+  // Live output can arrive before the next pane snapshot refreshes
+  // the slash token. Allow a poll before starting the next command.
+  const settle = () => new Promise(resolve => setTimeout(resolve, 1500))
   const option = (text) => mobile.getByRole('button').filter({ has: mobile.getByText(text, { exact: true }) })
   const provider = claude ? '/cost' : '/persistent'
 
@@ -18,6 +21,7 @@ async function checkCommands(mobile, claude, input, send, output, step) {
     else await send.click()
     await output.filter({ hasText: 'Received ' + command }).waitFor()
     await mobile.waitForFunction(() => document.querySelector('.composer textarea')?.value === '')
+    await settle()
   }
 
   step('select a goal command for the idle pane')
@@ -57,6 +61,29 @@ async function checkCommands(mobile, claude, input, send, output, step) {
     }
     await output.filter({ hasText: 'Selected model Opus' }).waitFor()
     await menu.waitFor({ state: 'hidden' })
+  } else {
+    const menu = mobile.locator('.menu-keys')
+    for (const [typed, model, effort] of [[true, 'GPT-6.2-Sol', 'high'], [false, 'GPT-6.3-Astra', 'low']]) {
+      step('change ongoing Codex model and effort via ' + (typed ? '/model' : 'model picker'))
+      if (typed) {
+        await input.fill('/model')
+        await send.click()
+      } else {
+        await mobile.locator('.model-button').click()
+        await button(mobile, 'Choose model and effort in the CLI').click()
+      }
+      for (const [title, next] of [['Select Model and Effort', model], ['Select Reasoning Level', effort]]) {
+        await output.filter({ hasText: title }).waitFor()
+        await settle()
+        await button(menu, 'Down').click()
+        await output.filter({ hasText: '› 2. ' + next }).waitFor()
+        await settle()
+        await button(menu, 'Enter').click()
+      }
+      await output.filter({ hasText: model + ' ' + effort + ' · weekly' }).waitFor()
+      await menu.waitFor({ state: 'hidden' })
+      await settle()
+    }
   }
 }
 
@@ -90,7 +117,9 @@ export async function checkSteering(mobile, agent, step, cwd) {
   assert(await cancel.evaluate(el => document.activeElement === el))
   await cancel.click()
   await confirmation.waitFor({ state: 'detached' })
-  await input.fill(name + ' steer')
+  await input.fill(claude
+    ? 'A long draft that wraps while two background agents finish working. Check every item before proceeding and keep the previous results. Continue playing.'
+    : name + ' steer')
   assert(await interrupt.isEnabled() && await send.isEnabled())
   await send.click()
   if (!claude) {
