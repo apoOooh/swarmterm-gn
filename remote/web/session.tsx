@@ -5,9 +5,8 @@ import { pruneReadings, readingKey, trail, useTraversal, type Route } from './na
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { NAVIGATION, notSent, paneRequest, paneTarget, type Pane, type RemotePool, type Request, type Response, type Workspace } from '../../src/remote/protocol'
-import {
-  Client, keyProblem, KeyUnread, listDevices, noAnswer, pairing, pcOffline, pcReconnected, pendingPair, sessionExpired, type Recovery,
-} from './client'
+import { pcOffline, pendingPair, type Client, type Recovery } from './client'
+import { usePcConnection, usePaneWatch } from './use-pc-connection'
 import { MediaScope, useMediaSeen } from './media'
 import { PaneAccounts } from './accounts'
 import { PoolDialog } from './pools'
@@ -25,21 +24,12 @@ import { draftIdentity } from './drafts'
 import { useComposer } from './use-composer'
 import { RecentSessions } from './recent'
 import { useHistory } from './thread'
-import { LiveScreen } from './live-screen'
 
 const wide = window.matchMedia('(min-width: 960px)')
 function onWidthChange(update: () => void) {
   wide.addEventListener('change', update)
   return () => wide.removeEventListener('change', update)
 }
-
-// Most drops are over at once. Slow down only while they are not.
-const RETRY_MS = [500, 1000, 2000, 3000, 5000]
-const STABLE_MS = 10000
-// The PC drops a phone whose key it no longer accepts, and restarts its own
-// connection each time. Ask rarely once that is the likely cause.
-const REJECTED_MS = 15000
-const REJECTIONS = 4
 
 function findPane(rows: Workspace[], target?: string) {
   const w = rows.find((x) => x.panes.some((p) => x.id + '/' + p.id === target))
@@ -49,7 +39,8 @@ function findPane(rows: Workspace[], target?: string) {
 export function Session({ pc, leave }: { pc: string; leave: (message: string) => void }) {
   const ref = useRef<Client | null>(null)
   const refresh = useCallback(() => { void ref.current?.request({ op: 'account.refresh' }) }, [])
-  const [ready, setReady] = useState(false)
+  const { ready, connectionError, problem, pcQuiet, takeOver, pairingCode, fallback, showFallback } =
+    usePcConnection(pc, ref, { receive, disconnected, resetContent, notify: message => notify(message) })
   const [inventory, setInventory] = useState<Pick<Response, 'workspaces' | 'launch' | 'note'>>()
   const rows = inventory?.workspaces ?? []
   const received = useRef<Workspace[]>(undefined)
@@ -73,12 +64,6 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const seen = useMediaSeen()
   const directoryView = useDirectoryView()
   const desktop = useSyncExternalStore(onWidthChange, () => wide.matches)
-  const [connectionError, setConnectionError] = useState('')
-  const [problem, setProblem] = useState<'expired' | 'inUse'>()
-  const [pcQuiet, setPcQuiet] = useState(false)
-  const takeOver = useRef(() => {})
-  const [pairingCode, setPairingCode] = useState('')
-  const [fallback, showFallback] = useState(false)
   const [notice, notify] = useState('')
   const [acting, lock] = useState(false)
   const [creating, choose] = useState<CreateIntent>()
@@ -94,10 +79,10 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const commands = useCommands(ref, w, p)
   // The screen a decision to send anyway is based on.
   function screen({ anyway, workspaceId, paneId, generation }: Omit<Request, 'id'>) {
-    return anyway === undefined ? undefined : <LiveScreen read={async () => {
+    return anyway === undefined ? undefined : async () => {
       if (!ref.current || identity.current !== generation) return { id: '' }
       return ref.current.request({ op: 'pane.read', workspaceId, paneId, generation })
-    }} />
+    }
   }
   // A sent command can open a menu shortly after. Bring the user there once.
   // The menu can arrive before the acknowledgement of its command.
@@ -150,216 +135,72 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     display({})
     setContentError('')
   }
-  useEffect(() => {
-    let stopped = false
-    let timer: number | undefined
-    let attempt: AbortController | undefined
-    // Set while a retry waits for this tab to be visible again.
-    let waiting = false
-    let tries = 0
-    let rejected = 0
-    function retryLater() {
-      attempt = undefined
-      if (document.visibilityState !== 'visible') {
-        waiting = true
-        return
-      }
-      timer = window.setTimeout(reconnect, rejected >= REJECTIONS ? REJECTED_MS
-        : RETRY_MS[Math.min(tries++, RETRY_MS.length - 1)])
-    }
-    async function reconnect() {
-      clearTimeout(timer)
-      timer = undefined
-      waiting = false
-      attempt?.abort()
-      const mine = attempt = new AbortController()
-      const { status, devices } = await listDevices(mine.signal)
-      if (stopped || attempt !== mine) return
-      const device = devices?.find((d) => d.id === pc)
-      if (device?.online) {
-        attempt = undefined
-        void start()
-        return
-      }
-      const signedOut = status === 401 || status === 403
-      setProblem(signedOut ? 'expired' : undefined)
-      if (signedOut) notify(sessionExpired)
-      else if (device) notify(pcOffline)
-      else if (devices) {
-        // Another account signed in, or the PC was removed.
-        resetContent()
-        notify('Sign in with the account that owns this PC.')
-        setProblem('expired')
-      } else notify('No connection. Reconnecting…')
-      retryLater()
-    }
-    function wake(trigger: 'foreground' | 'network') {
-      if (document.visibilityState !== 'visible' || stopped) return
-      // A request from before the interruption can hang. Start a fresh one.
-      if (timer !== undefined || attempt || waiting) void reconnect()
-      else void ref.current?.checkConnection(pc, trigger)
-    }
-    const foreground = () => wake('foreground')
-    const networkBack = () => wake('network')
-    // A tap on "Use here" also covers a retry right after it.
-    let takeUntil = 0
-    async function start() {
-      let problem = keyProblem()
-      let key: Awaited<ReturnType<typeof pairing>>
-      try {
-        key = await pairing(pc)
-      } catch (error) {
-        if (stopped) return
-        if (error instanceof KeyUnread) {
-          notify('Cannot read this browser’s key. Enable site storage if this stays. Trying again…')
-          retryLater()
-          return
+  function receive(r: Response) {
+    if (r.id === 'ready') confirmation.update()
+    if (r.workspaces) {
+      const rows = received.current = r.workspaces
+      confirmation.update(rows)
+      if ((chats.current.size || lastReading.current) &&
+          !pruneReadings(rows, chats.current, lastReading.current?.key)) lastReading.current = undefined
+      browse((workspace) => {
+        if (!workspace || workspace === 'expired') return workspace
+        const updated = rows.find((x) => x.id === workspace.id)
+        if (workspace.destination) {
+          const pane = updated?.panes.find(p => p.id === workspace.destination?.id)
+          if (pane?.resumeHere !== workspace.destination.resumeHere ||
+              pane?.generation !== workspace.destination.generation || pane?.name !== workspace.destination.name ||
+              updated?.name !== workspace.name) return 'expired'
+          return workspace
         }
-        problem = keyProblem(error)
+        return updated && recentScope(updated) === recentScope(workspace) ? workspace : 'expired'
+      })
+      updateDrafts(rows)
+      const { p } = findPane(rows, current.current)
+      // Until this first authenticated inventory confirms the same
+      // pane and generation, the offline view has no rendered chat.
+      const needsChat = suspended.current || watching.current === 'chat'
+      suspended.current = false
+      if (current.current && (!p || p.generation !== identity.current || (needsChat && !p.history))) {
+        resetContent()
+        lastReading.current = undefined
+        setBookmark({})
+        choose(undefined)
+        notify('Session changed. Check the conversation before sending.')
+        if (!p) {
+          current.current = undefined
+          pick(undefined)
+        }
       }
-      if (stopped) return
-      if (!key || key.invite) resetContent()
-      if (!key) {
-        notify('')
-        setPairingCode('')
-        setConnectionError(problem)
-        return
+      identity.current = p?.generation
+      setInventory({ workspaces: rows, launch: r.launch, note: r.note })
+    }
+    if (r.target && r.target === current.current && r.generation === identity.current && watching.current) {
+      const chat = watching.current === 'chat'
+      if (chat ? r.output !== undefined || r.event === 'pane.output.changed'
+        : r.page || r.event === 'thread.updated') return
+      setContentError(r.error ?? '')
+      if (chat) {
+        if (!r.error && r.page && (r.page.found || r.page.absent))
+          observe(draftIdentity(r.target, r.generation), r.page.messages)
+        history.dispatch({ type: 'watch', page: r.error ? undefined : r.page })
       }
-      const client = ref.current = new Client(
-        pc,
-        key,
-        (r: Response) => {
-          if (r.id === 'verify') {
-            notify('')
-            setPairingCode(r.note ?? '')
-          }
-          if (r.id === 'quiet' || r.id === 'awake') setPcQuiet(r.id === 'quiet')
-          if (r.id === 'ready') {
-            rejected = 0
-            takeUntil = 0
-            setProblem(undefined)
-            confirmation.update()
-            showFallback(false)
-            setPairingCode('')
-            setConnectionError('')
-            setReady(true)
-            notify('')
-          }
-          if (r.workspaces) {
-            const rows = received.current = r.workspaces
-            confirmation.update(rows)
-            if ((chats.current.size || lastReading.current) &&
-                !pruneReadings(rows, chats.current, lastReading.current?.key)) lastReading.current = undefined
-            browse((workspace) => {
-              if (!workspace || workspace === 'expired') return workspace
-              const updated = rows.find((x) => x.id === workspace.id)
-              if (workspace.destination) {
-                const pane = updated?.panes.find(p => p.id === workspace.destination?.id)
-                if (pane?.resumeHere !== workspace.destination.resumeHere ||
-                    pane?.generation !== workspace.destination.generation || pane?.name !== workspace.destination.name ||
-                    updated?.name !== workspace.name) return 'expired'
-                return workspace
-              }
-              return updated && recentScope(updated) === recentScope(workspace) ? workspace : 'expired'
-            })
-            updateDrafts(rows)
-            const { p } = findPane(rows, current.current)
-            // Until this first authenticated inventory confirms the same
-            // pane and generation, the offline view has no rendered chat.
-            const needsChat = suspended.current || watching.current === 'chat'
-            suspended.current = false
-            if (current.current && (!p || p.generation !== identity.current || (needsChat && !p.history))) {
-              resetContent()
-              lastReading.current = undefined
-              setBookmark({})
-              choose(undefined)
-              notify('Session changed. Check the conversation before sending.')
-              if (!p) {
-                current.current = undefined
-                pick(undefined)
-              }
-            }
-            identity.current = p?.generation
-            setInventory({ workspaces: rows, launch: r.launch, note: r.note })
-          }
-          if (r.target && r.target === current.current && r.generation === identity.current && watching.current) {
-            const chat = watching.current === 'chat'
-            if (chat ? r.output !== undefined || r.event === 'pane.output.changed'
-              : r.page || r.event === 'thread.updated') return
-            setContentError(r.error ?? '')
-            if (chat) {
-              if (!r.error && r.page && (r.page.found || r.page.absent))
-                observe(draftIdentity(r.target, r.generation), r.page.messages)
-              history.dispatch({ type: 'watch', page: r.error ? undefined : r.page })
-            }
-            if (r.output !== undefined) display({ output: r.output, olderOutput: r.olderOutput })
-          }
-        },
-        (message, recovery: Recovery) => {
-          if (stopped) return
-          if (client.readyMs >= STABLE_MS) tries = 0
-          rejected = !client.readyMs && message === pcReconnected ? rejected + 1 : 0
-          setPcQuiet(false)
-          setProblem(recovery === 'expired' || recovery === 'inUse' ? recovery : undefined)
-          chats.current.clear()
-          lastReading.current = undefined
-          setBookmark({})
-          updateDrafts()
-          confirmation.update()
-          resetContent(recovery !== 'stop' && recovery !== 'retry')
-          browse((workspace) => workspace ? 'expired' : undefined)
-          setPairingCode('')
-          setReady(false)
-          choose(undefined)
-          received.current = undefined
-          setInventory(undefined)
-          if (recovery === 'stop') {
-            notify('')
-            setConnectionError(message)
-            return
-          }
-          notify(rejected >= REJECTIONS
-            ? 'The PC does not accept this phone. Check on the PC that it is still paired.' : message)
-          // Two open tabs must not take the PC from each other in a loop.
-          if (pendingPair(pc) || recovery === 'inUse') return
-          retryLater()
-        },
-        Date.now() < takeUntil,
-      )
+      if (r.output !== undefined) display({ output: r.output, olderOutput: r.olderOutput })
     }
-    takeOver.current = () => {
-      setProblem(undefined)
-      notify('')
-      takeUntil = Date.now() + 30000
-      void start()
-    }
-    document.addEventListener('visibilitychange', foreground)
-    window.addEventListener('online', networkBack)
-    void start()
-    return () => {
-      document.removeEventListener('visibilitychange', foreground)
-      window.removeEventListener('online', networkBack)
-      stopped = true
-      attempt?.abort()
-      clearTimeout(timer)
-      ref.current?.close()
-    }
-  }, [pc])
-  useEffect(() => {
-    if (!ready) return
-    const requestedView = revision.current
-    watching.current = readLive ? 'live' : 'chat'
-    const client = ref.current
-    const watch = { op: 'watch' as const, ...endpoint, text: watching.current }
-    async function subscribe() {
-      const r = await client?.request(watch)
-      if (!r?.error || requestedView !== revision.current || client !== ref.current) return
-      // Without a subscription the view would stay frozen on old content.
-      if (r.error === noAnswer) return void subscribe()
-      notify(r.error)
-    }
-    void subscribe()
-  }, [ready, target, readLive, w?.id, p?.id, p?.generation])
+  }
+  function disconnected(recovery: Recovery) {
+    chats.current.clear()
+    lastReading.current = undefined
+    setBookmark({})
+    updateDrafts()
+    confirmation.update()
+    resetContent(recovery !== 'stop' && recovery !== 'retry')
+    browse((workspace) => workspace ? 'expired' : undefined)
+    choose(undefined)
+    received.current = undefined
+    setInventory(undefined)
+  }
+  usePaneWatch(ref, ready, endpoint, readLive, revision, watching, notify)
+
   function navigate(value?: string, output = false, source?: 'history' | 'create') {
     const restoring = source === 'history'
     if (value === target && (live === output || !p?.history)) return
@@ -500,7 +341,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     const r = await ref.current.request(request)
     lock(false)
     // Other text than the phone's says nothing about the copy kept here.
-    if ((op === 'draft.send' || op === 'draft.clear') && target && !(r.error && (op === 'draft.clear' || notSent(r.error)))) dispatch({
+    if ((op === 'draft.send' || op === 'draft.clear') && target && !(r.error && (op === 'draft.clear' || notSent(r)))) dispatch({
       type: 'leftover', origin: draftIdentity(target, endpoint.generation),
       result: op === 'draft.clear' || !own ? 'kept' : r.error ? 'unknown' : 'sent',
     })
@@ -528,12 +369,12 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           destination={recent.destination}
           confirmResume={confirmation.resume}
           restored={restored}
-          close={(message) => {
+          close={(resumed) => {
             confirmation.cancel()
-            if (!message && trail.current.recent && trail.back()) return
+            if (!resumed && trail.current.recent && trail.back()) return
             trail.visit({ pc, target, generation: w?.saved ? w.generation : p?.generation, live, saved: directoryView.saved }, true)
             browse(undefined)
-            notify(message ?? '')
+            notify('')
           }}
         />
         {confirmation.dialog}

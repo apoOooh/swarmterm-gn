@@ -12,6 +12,7 @@ export async function post(url: string, id = '') {
     body: JSON.stringify({ id }),
     signal: AbortSignal.timeout(15000),
   })
+  if (url === 'enroll' && r.status === 409) throw Error('PC limit reached', { cause: 409 })
   if (!r.ok) throw Error('Request expired or unavailable')
   return r
 }
@@ -156,12 +157,17 @@ const reads: Record<string, number> = {
 let lastClose: object | undefined
 let attempts = 0
 
-type Pending = { op: string; settle: (r: Response) => void }
+const notTransmitted = 'Not sent. Review the action and try again.'
+const quietMessage = 'Not sent. Wait for the PC to respond before trying again.'
+const FRAME_INTERVAL = 40 // 25 requests/s leaves room for heartbeats under the gateway's 35/s limit.
+
+type Pending = { sent: boolean; op: string; settle: (r: Response) => void }
 
 export class Client {
   private link?: Channel
   private socket: WebSocket
   private serial = Promise.resolve()
+  private lastFrame?: number
   private requests = new Map<string, Pending>()
   private abandoned = new Set<string>()
   private timeout: number
@@ -344,34 +350,62 @@ export class Client {
     clearTimeout(this.beat)
     this.closed = true
     this.socket.close()
-    for (const { settle } of this.requests.values()) settle({ id: '', error: unknownDelivery })
+    for (const [id, { settle, sent }] of this.requests) {
+      settle(sent ? { id, error: unknownDelivery, delivery: 'unknown' }
+        : { id, error: notTransmitted, delivery: 'unsent' })
+    }
   }
-  request(payload: Omit<Request, 'id'>): Promise<Response> {
+  request(payload: Omit<Request, 'id'>, onSent?: () => void): Promise<Response> {
     const id = random()
+    const { op } = payload
+    const read = Object.hasOwn(reads, op) || ['pane.read', 'workspace.list', 'pane.list', 'agent.status',
+      'workspace.get', 'pane.get', 'session.get'].includes(op)
     return new Promise((resolve) => {
-      if (this.closed || !this.link) {
-        resolve({ id, error: 'Offline' })
+      if (this.closed || !this.link || (this.quiet && !read)) {
+        resolve({ id, error: this.quiet ? quietMessage : 'Offline', delivery: 'unsent' })
         return
       }
-      const { op } = payload
       const asked = Date.now()
-      // Only this request fails. Heartbeats decide whether the socket is dead.
+      const duration = reads[op] ?? REQUEST_MS
+      const expire = () => {
+        if (pending.sent) this.abandoned.add(id)
+        pending.settle(!pending.sent ? { id, error: read ? noAnswer : notTransmitted, delivery: 'unsent' }
+          : read ? { id, error: noAnswer } : { id, error: unknownDelivery, delivery: 'unknown' })
+      }
       const timer = window.setTimeout(() => {
-        this.abandoned.add(id)
-        settle({ id, error: Object.hasOwn(reads, op) ? noAnswer : unknownDelivery })
-        // An older gateway has no heartbeat. Complete silence is all there is.
+        expire()
         if (!this.beats && this.heard < asked && Date.now() - this.heard >= SILENCE_MS) this.disconnected('silent')
         else this.ping()
-      }, reads[op] ?? REQUEST_MS)
-      const settle = (r: Response) => {
-        clearTimeout(timer)
-        this.requests.delete(id)
-        resolve(r)
+      }, duration)
+      const pending: Pending = {
+        op, sent: false,
+        settle: r => {
+          clearTimeout(timer)
+          this.requests.delete(id)
+          resolve(r)
+        },
       }
-      this.requests.set(id, { op, settle })
-      this.serial = this.serial
-        .then(async () => this.socket.send(await this.link!.seal({ ...payload, id })))
-        .catch(() => this.disconnected('frame'))
+      const valid = () => {
+        if (this.closed || this.requests.get(id) !== pending) return false
+        if (Date.now() >= asked + duration) expire()
+        else if (!read && this.quiet) pending.settle({ id, error: quietMessage, delivery: 'unsent' })
+        else return true
+        return false
+      }
+      this.requests.set(id, pending)
+      this.serial = this.serial.then(async () => {
+        if (!valid()) return
+        const delay = (this.lastFrame ?? -Infinity) + FRAME_INTERVAL - performance.now()
+        if (delay > 0) await new Promise(resolve => window.setTimeout(resolve, Math.ceil(delay)))
+        if (!valid()) return
+        const frame = await this.link!.seal({ ...payload, id })
+        // Sealing consumes a sequence number. Never skip one on a live channel.
+        if (!valid() || this.socket.readyState !== 1) return this.disconnected('socket')
+        this.socket.send(frame)
+        pending.sent = true
+        this.lastFrame = performance.now()
+        onSent?.()
+      }).catch(() => this.disconnected('frame'))
     })
   }
 }

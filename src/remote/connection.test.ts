@@ -155,6 +155,8 @@ test('a stuck message loses its permission to act and never starts the ones the 
   // Only what never started is proven unsent.
   expect(reply(replies, 'stale')?.error).toMatch(/^Not sent\. The PC is busy/)
   expect(reply(replies, 'key')?.error).toMatch(/^No key sent\. The PC is busy/)
+  expect(reply(replies, 'stale')?.delivery).toBe('unsent')
+  expect(reply(replies, 'stuck')?.delivery).toBe('unknown')
   expect(notSent(reply(replies, 'stale')?.error)).toBe(true)
   expect(reply(replies, 'stuck')?.error).toMatch(/took too long/)
   expect(notSent(reply(replies, 'stuck')?.error)).toBe(false)

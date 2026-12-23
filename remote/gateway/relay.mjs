@@ -54,7 +54,7 @@ export function sparse(log) {
  * `renew` extends a session on use: a live phone connection or an action.
  * `log` receives one flat object per event: never content, tokens or addresses.
  */
-export function gateway({ origin, filename, authenticate, oidc, renew = () => {}, log = () => {} }) {
+export function gateway({ origin, filename, authenticate, oidc, logout, onSuperseded, renew = () => {}, log = () => {} }) {
   const db = new DatabaseSync(filename)
   db.exec(
     'CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, owner TEXT NOT NULL, token TEXT NOT NULL, seen INTEGER NOT NULL)',
@@ -62,6 +62,9 @@ export function gateway({ origin, filename, authenticate, oidc, renew = () => {}
   const devices = new Map(),
     pending = new Map(),
     browsers = new Set()
+  onSuperseded?.(user => {
+    for (const ws of browsers) if (ws.user === user) shut(ws, 'superseded', CLOSE.expired)
+  })
   const lookup = (id) => db.prepare('SELECT * FROM devices WHERE id=?').get(id)
   const logStranger = sparse(log)
   const send = (ws, frame) => ws.send(JSON.stringify(frame))
@@ -117,6 +120,7 @@ export function gateway({ origin, filename, authenticate, oidc, renew = () => {}
         return respond(403)
       if (req.url === '/api/logout') {
         user.expires = 0
+        logout?.(req, user)
         for (const ws of browsers) if (ws.user === user) shut(ws, 'logout', CLOSE.expired)
         res.setHeader('Set-Cookie', '__Host-remote=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0')
         return respond(200)
@@ -133,13 +137,9 @@ export function gateway({ origin, filename, authenticate, oidc, renew = () => {}
       renew(user)
       if (req.url === '/api/enroll') {
         const p = pending.get(id)
-        if (
-          !p ||
-          p.expires < Date.now() ||
-          lookup(p.id) ||
-          db.prepare('SELECT count(*) AS total FROM devices WHERE owner=?').get(user.owner).total >= 20
-        )
-          return respond(404)
+        if (!p || p.expires < Date.now() || lookup(p.id)) return respond(404)
+        if (db.prepare('SELECT count(*) AS total FROM devices WHERE owner=?').get(user.owner).total >= 20)
+          return respond(409)
         pending.delete(id)
         db.prepare('INSERT INTO devices VALUES(?,?,?,?)').run(p.id, user.owner, p.hash, Date.now())
         return respond(200, { device: p.id })

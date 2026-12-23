@@ -2,7 +2,7 @@ import type { Request, Workspace } from '../../src/remote/protocol'
 import { workspaceGeneration } from '../../src/remote/close'
 import { parseSlash } from '../../src/remote/slash'
 import { useConfirmation } from './confirmation'
-import type { ReactNode } from 'react'
+import type { ReadScreen } from './live-screen'
 
 type Command = Omit<Request, 'id'>
 
@@ -68,7 +68,7 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
     })
   }
 
-  function act(command: Command, trigger: HTMLButtonElement, accountName?: string, submit?: () => void, screen?: ReactNode) {
+  function act(command: Command, trigger: HTMLButtonElement, accountName?: string, submit?: () => void, screen?: ReadScreen) {
     const { op, workspaceId, paneId } = command
     if (op === 'workspace.rename') return perform(command)
     const workspace = rows.find((w) => w.id === workspaceId)
@@ -101,9 +101,10 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
     const name = duplicate ? pane.name + ' · ' + position : pane.name
     const target = name + ' · ' + workspace.name
     if (command.anyway !== undefined) {
+      if (!screen) return
       const own = op === 'draft.send'
       confirmation.ask({
-        ...request, target, content: screen, title: own ? 'Press Enter anyway?' : 'Send anyway?',
+        ...request, target, screen, title: own ? 'Press Enter anyway?' : 'Send anyway?',
         action: own ? 'Press Enter' : 'Send anyway', accept: submit ?? request.accept,
         detail: 'The PC cannot check where the text goes. Look at the screen below. If a menu is open, cancel and close it first. ' +
           (own ? 'Your text was already pasted, so this only presses Enter.'

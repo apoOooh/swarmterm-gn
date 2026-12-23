@@ -152,13 +152,24 @@ export type PaneDraft = { id: string; own?: true; list?: true }
  * because the PC cannot read it or (`refused`) refused the last message.
  * `own`: the phone's text may be there already and only needs an Enter. */
 export type PaneAnyway = { id: string; own?: true; refused?: true }
-/** Errors that prove the agent did not get the message. */
-export function notSent(error?: string) {
-  return /^(?:Not sent|No text sent|Enter was not|Nothing changed)\b/.test(error ?? '')
+export type Delivery = 'unsent' | 'left' | 'unknown' | 'sent'
+type DeliveryReply = Pick<Response, 'delivery' | 'error'> | string | undefined
+
+// Only old peers lack a typed outcome. Never infer permission to retry
+// from the wording when the sender supplied a more precise status.
+function outcome(reply: DeliveryReply): Delivery | undefined {
+  if (typeof reply === 'object' && reply.delivery !== undefined) return reply.delivery
+  const error = typeof reply === 'string' ? reply : reply?.error
+  if (/^Enter was not\b/.test(error ?? '')) return 'left'
+  if (/^(?:Not sent|No text sent|Nothing changed)\b/.test(error ?? '')) return 'unsent'
 }
-/** The same, but the text is still in the field on the PC. */
-export function leftOnPc(error?: string) {
-  return /^Enter was not\b/.test(error ?? '')
+
+export function notSent(reply: DeliveryReply) {
+  const result = outcome(reply)
+  return result === 'unsent' || result === 'left'
+}
+export function leftOnPc(reply: DeliveryReply) {
+  return outcome(reply) === 'left'
 }
 export type CliModel = { name: string; effort?: string }
 export type CliCommand = { command: string; hint: string; args?: string; aliases?: string[] }
@@ -327,6 +338,7 @@ export type AgentNode = {
 export type AgentTree = { agents: AgentNode[]; page?: Page; partial?: boolean }
 
 export type Response = {
+  delivery?: Delivery
   agents?: AgentNode[]
   partial?: boolean
   id: string

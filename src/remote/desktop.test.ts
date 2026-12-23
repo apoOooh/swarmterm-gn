@@ -249,13 +249,13 @@ test.each(['prompt.send', 'slash.send', 'menu.key', 'draft.send', 'draft.clear',
       ['draft', 'gone', 'submitted', 'pasted', 'slash'].map(reason => ({
         op, reason, check: reason === 'gone' ? 'error' : null, length: 18, lines: 2,
       })))
-    expect(await link.open(ws.frames[2])).toEqual({ id: 'draft', error: expect.stringContaining('unsent text') })
+    expect(await link.open(ws.frames[2])).toEqual({ id: 'draft', delivery: 'unsent', error: expect.stringContaining('unsent text') })
     expect(await link.open(ws.frames[3])).toEqual({
-      id: 'other', error: 'Not sent. The pane changed or was closed. Reopen it and try again.',
+      id: 'other', delivery: 'unknown', error: 'Delivery uncertain. Check the conversation before retrying.',
     })
-    expect(await link.open(ws.frames[4])).toEqual({ id: 'uncertain', error: expect.stringContaining('Delivery uncertain') })
-    expect(await link.open(ws.frames[5])).toEqual({ id: 'partial', error: expect.stringContaining('Enter was not sent') })
-    expect(await link.open(ws.frames[6])).toEqual({ id: 'invalid', error: expect.stringContaining('valid command') })
+    expect(await link.open(ws.frames[4])).toEqual({ id: 'uncertain', delivery: 'unknown', error: expect.stringContaining('Delivery uncertain') })
+    expect(await link.open(ws.frames[5])).toEqual({ id: 'partial', delivery: 'left', error: expect.stringContaining('Enter was not sent') })
+    expect(await link.open(ws.frames[6])).toEqual({ id: 'invalid', delivery: 'unsent', error: expect.stringContaining('valid command') })
   } finally {
     native.prompt.mockReset()
     native.inputLog.mockReset()
@@ -463,7 +463,7 @@ test('failed revoke and removal warn the user and close access', async () => {
     native.before.mockRejectedValueOnce(Error()).mockRejectedValueOnce(Error())
     await revoke()
     expect(useRemote.getState()).toMatchObject({
-      enabled: false, paired: false, status: 'Credential removal failed. Revoke this PC on the website.',
+      enabled: false, paired: false, removalFailed: true, status: expect.stringContaining('Credentials may remain on disk'),
     })
     expect(FakeSocket.latest.readyState).toBe(3)
   } finally {
@@ -617,7 +617,7 @@ describe('desktop sign-in link', () => {
     await vi.waitFor(() => expect(useRemote.getState().pending).toBe(true))
   })
 
-  test('a delayed socket open cannot send an expired enrollment, and the final check times out', () => {
+  test('a delayed socket open cannot send an expired enrollment, and the final check times out', async () => {
     const delayed = FakeSocket.latest
     vi.setSystemTime(Date.now() + 180000)
     delayed.onopen()
@@ -625,14 +625,15 @@ describe('desktop sign-in link', () => {
     const check = FakeSocket.latest
     check.onopen()
     expect('enroll' in JSON.parse(check.frames[0])).toBe(false)
-    vi.advanceTimersByTime(10000)
+    await vi.advanceTimersByTimeAsync(10000)
     expect(check.readyState).toBe(3)
     expect(useRemote.getState()).toMatchObject({ enabled: false, status: 'Off', checkingRegistration: false })
   })
 
-  test('the gateway can immediately reject an unregistered device after expiry', () => {
+  test('the gateway can immediately reject an unregistered device after expiry', async () => {
     vi.advanceTimersByTime(180000)
     FakeSocket.latest.message('revoked')
+    await vi.advanceTimersByTimeAsync(0)
     expect(useRemote.getState()).toMatchObject({ enabled: false, status: 'Off' })
     expect(useRemote.getState().signInNotice).toContain('expired')
   })
@@ -787,4 +788,17 @@ describe('desktop sign-in link', () => {
       calculation.mockRestore()
     }
   })
+})
+
+test('retry credential removal after a disk error', async () => {
+  native.save = JSON.stringify({ id: random(), token: random() })
+  native.before.mockRejectedValueOnce(Error('busy'))
+  await disable()
+  expect(useRemote.getState()).toMatchObject({ enabled: false, removalFailed: true })
+  expect(native.save).toBeTruthy()
+  const retry = disable()
+  expect(useRemote.getState().removalFailed).toBe(false)
+  await retry
+  expect(native.save).toBe('')
+  expect(useRemote.getState().status).toBe('Off')
 })

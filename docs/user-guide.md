@@ -936,6 +936,9 @@ appears when the PC cannot find a suitable name.
 - Tap a **Subagent** card with an arrow to read its chat directly, even
   after completion. If several children match, select one from the chooser.
   Cards without a matching recorded conversation have no arrow.
+- **Message body unavailable (encrypted by Codex)** means the saved
+  conversation includes an agent message header and an encrypted body.
+  This notice says nothing about whether the agent received its task.
 - Select an agent to read its conversation. Inside it, **Agents** lists its
   direct children. Use the breadcrumb to visit an ancestor, or tap **Main
   chat** to return to your draft. Back and Forward follow the views you
@@ -965,7 +968,9 @@ appears when the PC cannot find a suitable name.
   not listed. Use **Refresh** after two
   minutes or a workspace change to resume. You can keep reading older
   pages of an open preview while the PC can still verify it. Check open
-  panes before retrying a resume.
+  panes before retrying a resume. A pending resume notice follows you when
+  you go Back. If it says the resume is unconfirmed, check open panes before
+  starting another session.
 
 ### Start a session or workspace
 
@@ -1115,7 +1120,8 @@ is in the way, the message stays in your field and the phone says why:
 - **The agent is starting.** You can go on writing and send in a moment.
 - **The agent has exited.** Start a new session.
 - **The PC cannot read the message field**, or your message was refused. Tap
-  **Send anyway**. Check the live screen in the dialog and confirm. The PC
+  **Send anyway**. Wait for a current preview and check the screen before
+  confirming. If it cannot refresh, cancel and check Live output. The PC
   pastes your message and presses Enter without checking the field. Text that
   is already there is sent with it. If your own text may be there already, the
   button is **Press Enter anyway** and nothing is pasted again.
@@ -1170,6 +1176,11 @@ paperclip (**Attachments and references**) opens the file menu.
   the clipboard contains both text and an image, the field pastes the
   text. Choose **Paste screenshot** to attach the image. If your browser
   cannot paste it, use **Choose screenshot**.
+
+**Uploading** means the PC is receiving the files. If the connection drops
+before submission, check the retained draft and attachments before sending
+again. **Delivery unknown** means the request may already have reached
+the PC. Check the conversation before you retry.
 
 Review the attachments and tap any you want to remove. **Send** works
 with or without message text. Files are unavailable for slash commands
@@ -1260,6 +1271,9 @@ output before retrying. Delivery to a pane does not confirm agent completion.
 
 ### Pause, revoke or change phones
 
+- **Sign out** on the website ends access across tabs in the same browser.
+  Copy drafts first. See [Remote recovery](remote-recovery.md) for a full
+  device list, sign-in issues or failed credential removal.
 - **Disconnect** on the PC pauses access until **Resume remote control** or
   an app restart. Pairing survives.
 - **Revoke phone** on the PC removes the pairing. Use it for a lost phone,

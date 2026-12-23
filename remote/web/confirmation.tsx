@@ -1,6 +1,7 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { CircleAlert, Play } from 'lucide-react'
 import { useDialog } from './dialog'
+import { useLiveScreen, type ReadScreen } from './live-screen'
 import './confirmation.css'
 
 type Details = {
@@ -9,8 +10,7 @@ type Details = {
   detail: string
   action: string
   opensSession?: boolean
-  /** What the decision is about, below the text. */
-  content?: ReactNode
+  screen?: ReadScreen
 }
 
 type Confirmation<T> = Details & {
@@ -48,10 +48,11 @@ export function useConfirmation<T>() {
   return { ask, update, cancel, dialog: shown && <ConfirmationDialog {...shown} finish={finish} /> }
 }
 
-function ConfirmationDialog({ trigger, title, target, detail, action, opensSession, content, finish }: Details & {
+function ConfirmationDialog({ trigger, title, target, detail, action, opensSession, screen, finish }: Details & {
   trigger: HTMLButtonElement
   finish: (approved: boolean) => void
 }) {
+  const preview = useLiveScreen(screen)
   const dialog = useDialog(trigger, 'button')
   const Icon = opensSession ? Play : CircleAlert
   useLayoutEffect(() => {
@@ -74,11 +75,12 @@ function ConfirmationDialog({ trigger, title, target, detail, action, opensSessi
         </h2>
         <bdi id="confirm-target">{target}</bdi>
         <p id="confirm-detail">{detail}</p>
-        {content}
+        {preview.content}
       </div>
       <div className="confirm-actions">
         <button onClick={() => finish(false)}>Cancel</button>
-        <button className={opensSession ? 'primary' : 'confirm-danger'} onClick={() => finish(true)}>
+        <button className={opensSession ? 'primary' : 'confirm-danger'} disabled={!preview.ready}
+          onClick={() => { if (preview.current()) finish(true) }}>
           {action}
         </button>
       </div>

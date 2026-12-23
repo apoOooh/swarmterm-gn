@@ -512,8 +512,9 @@ export function registerDelivery(mobile) {
     const { page } = f
     await page.setViewportSize({ width: 320, height: 640 })
     const field = await open(f)
-    let output = 'first look'
-    f.respond = q => q.op === 'pane.read' ? { output } : { note: 'Sent to pane' }
+    const first = Promise.withResolvers()
+    let reply = first.promise
+    f.respond = q => q.op === 'pane.read' ? reply : { note: 'Sent to pane' }
     await change(f, { menu: { id: 'm1', view: 'v1', confirm: true, held: 'other' }, anyway: { id: 'a1' } })
     await page.getByText('The PC cannot read the message field.').waitFor()
     assert.equal(await page.getByText(/menu or question is open/).count(), 0)
@@ -523,8 +524,28 @@ export function registerDelivery(mobile) {
     await fits(page)
     await send.tap()
     const dialog = page.getByRole('dialog', { name: 'Send anyway?' })
+    const approve = button(dialog, 'Send anyway')
+    await dialog.getByText('Reading the screen…').waitFor()
+    assert.ok(await approve.isDisabled())
+    first.resolve({ error: 'Offline' })
+    await dialog.getByRole('status').waitFor()
+    assert.ok(await approve.isDisabled())
+    reply = { output: 'first look' + '\nline'.repeat(55) }
     await dialog.getByText('first look').waitFor()
-    output = 'second look'
+    assert.ok(await approve.isEnabled())
+    const preview = dialog.locator('pre')
+    await preview.evaluate(el => { el.scrollTop = 0 })
+    const refresh = Promise.withResolvers()
+    reply = refresh.promise
+    await dialog.getByText('Refreshing the screen…').waitFor()
+    assert.equal(await preview.evaluate(el => el.scrollTop), 0)
+    assert.ok(await dialog.getByText('first look').isVisible())
+    assert.ok(await approve.isDisabled())
+    refresh.resolve({ error: 'Offline' })
+    await dialog.getByRole('status').waitFor()
+    assert.ok(await approve.isDisabled())
+    assert.equal(await dialog.getByText('first look').count(), 0)
+    reply = { output: 'second look' }
     await dialog.getByText('second look').waitFor()
     await fits(page)
     // A ticking screen keeps the consent, another offer ends it.
@@ -532,8 +553,13 @@ export function registerDelivery(mobile) {
     assert.ok(await dialog.isVisible())
     await change(f, { anyway: { id: 'a2' } })
     await dialog.waitFor({ state: 'detached' })
+    const replacement = Promise.withResolvers()
+    reply = replacement.promise
     await send.tap()
-    await button(dialog, 'Send anyway').tap()
+    await dialog.getByText('Reading the screen…').waitFor()
+    assert.ok(await approve.isDisabled())
+    replacement.resolve({ output: 'replacement' })
+    await approve.tap()
     await page.waitForFunction(() => document.querySelector('.composer textarea').value === '')
     assert.deepEqual(writes(f).filter(q => q.op !== 'pane.read').map(q => [q.op, q.text, q.anyway, q.confirmed]), [
       ['prompt.send', 'Go on', 'a2', true],

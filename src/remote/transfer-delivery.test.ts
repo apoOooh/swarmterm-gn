@@ -1,0 +1,153 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { reduceReceipts } from '../../remote/web/receipts'
+import { Client, noAnswer } from '../../remote/web/client'
+import { clearUploads, resolveAttachments, upload } from './attachments'
+import { ATTACHMENT_BYTES, ATTACHMENT_CHUNK_BYTES } from './protocol'
+import type { FileTarget } from '@/tauri/remote-files'
+
+vi.mock('@/tauri/remote-files', () => ({ saveAttachment: async () => 'saved.txt' }))
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(done => { resolve = done })
+  return { promise, resolve }
+}
+
+function fixture(serial = Promise.resolve(), seal = async () => 'frame') {
+  const sent: number[] = []
+  const state = {
+    requests: new Map(), abandoned: new Set(), serial, link: { seal }, heard: Date.now(),
+    socket: { readyState: 1, send: () => sent.push(Date.now()), close: vi.fn() },
+    disconnected: vi.fn(),
+  }
+  const client: Client = Object.assign(Object.create(Client.prototype), state)
+  return { client, sent, state }
+}
+
+describe('transfer delivery', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.stubGlobal('window', globalThis)
+  })
+  afterEach(() => {
+    clearUploads()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+  it('drops expired queued prompts before sealing', async () => {
+    const gate = deferred<void>()
+    const { client, sent } = fixture(gate.promise)
+    const result = client.request({ op: 'prompt.send' })
+    await vi.advanceTimersByTimeAsync(45000)
+    gate.resolve()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(sent).toHaveLength(0)
+    expect(await result).toMatchObject({ delivery: 'unsent' })
+  })
+  it('keeps unsent watch timeouts eligible for resubscription', async () => {
+    const gate = deferred<void>()
+    const { client, sent } = fixture(gate.promise)
+    const result = client.request({ op: 'watch' })
+    await vi.advanceTimersByTimeAsync(45000)
+    gate.resolve()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(sent).toHaveLength(0)
+    expect(await result).toMatchObject({ error: noAnswer, delivery: 'unsent' })
+  })
+  it('resets the channel if a prepared frame expires even before the timer runs', async () => {
+    const gate = deferred<string>()
+    const { client, state, sent } = fixture(Promise.resolve(), () => gate.promise)
+    const result = client.request({ op: 'prompt.send' })
+    await vi.advanceTimersByTimeAsync(1)
+    vi.setSystemTime(Date.now() + 45000)
+    gate.resolve('frame')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(sent).toHaveLength(0)
+    expect(state.disconnected).toHaveBeenCalled()
+    expect(await result).toMatchObject({ delivery: 'unsent' })
+  })
+  it('marks transmitted prompts as uncertain after timeout', async () => {
+    const { client, sent } = fixture()
+    const result = client.request({ op: 'prompt.send' })
+    await vi.advanceTimersByTimeAsync(45000)
+    expect(sent).toHaveLength(1)
+    expect(await result).toMatchObject({ delivery: 'unknown' })
+  })
+  it('removes interrupted upload receipts and preserves uncertainty after submission', () => {
+    const id = Symbol()
+    const origin = 'pane'
+    const rows = reduceReceipts([], { type: 'start', item: {
+      id, origin, key: 1, text: 'a', files: ['a.txt'], status: 'Uploading',
+    } })
+    expect(reduceReceipts(rows, { type: 'stop', unsent: id })).toEqual([])
+    const submitted = reduceReceipts(rows, { type: 'submitted', id, origin, started: Date.now() })
+    expect(reduceReceipts(submitted, { type: 'stop' })[0].status).toBe('Delivery unknown')
+  })
+  it('only signals submission after the prompt leaves the socket queue', async () => {
+    const { client, sent } = fixture()
+    const submitted = vi.fn()
+    const upload = client.request({ op: 'attachment.upload' })
+    const prompt = client.request({ op: 'prompt.send' }, submitted)
+    await vi.advanceTimersByTimeAsync(1)
+    client.close()
+    expect(sent).toHaveLength(1)
+    expect(submitted).not.toHaveBeenCalled()
+    expect(await prompt).toMatchObject({ delivery: 'unsent' })
+    expect(await upload).toMatchObject({ delivery: 'unknown' })
+
+    const next = fixture().client
+    const reply = next.request({ op: 'prompt.send' }, submitted)
+    await vi.advanceTimersByTimeAsync(1)
+    next.close()
+    expect(submitted).toHaveBeenCalledOnce()
+    expect(await reply).toMatchObject({ delivery: 'unknown' })
+  })
+  it('blocks mutations on a quiet PC', async () => {
+    const { client, sent } = fixture()
+    Object.assign(client, { quiet: true })
+    expect(await client.request({ op: 'prompt.send' })).toMatchObject({ delivery: 'unsent' })
+    expect(sent).toHaveLength(0)
+  })
+  it('shares the frame budget across uploads, media and thumbnails', async () => {
+    const { client, sent } = fixture()
+    for (let i = 0; i < 128; i++) {
+      void client.request({ op: 'attachment.upload' })
+      if (i % 5 === 0) void client.request({ op: i % 2 ? 'media.thumb' : 'media.read' })
+    }
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(sent).toHaveLength(154)
+    for (const [i, time] of sent.entries()) if (i >= 34) expect(time - sent[i - 34]).toBeGreaterThanOrEqual(1000)
+    client.close()
+  })
+  it('expires idle handles and caps even continuous progress', async () => {
+    const chunk = { id: '', op: 'attachment.upload' as const, size: 1, name: 'a.txt', data: 'eA==', offset: 0 }
+    const a = upload(chunk, 'pane').handle
+    const b = upload(chunk, 'other').handle
+    const resolve = (handle: string, scope: string) => resolveAttachments(
+      { id: '', op: 'prompt.send', attachments: [handle] }, {} as FileTarget, scope, () => {})
+    const size = ATTACHMENT_BYTES
+    const data = btoa('x'.repeat(ATTACHMENT_CHUNK_BYTES))
+    let handle: string | undefined
+    for (let i = 0; i < 8; i++) {
+      vi.advanceTimersByTime(4 * 60_000)
+      handle = upload({ ...chunk, data, size, offset: i * ATTACHMENT_CHUNK_BYTES, handle }, 'pane').handle
+      if (i === 1) await expect(resolve(b, 'other')).rejects.toThrow('expired')
+    }
+    await expect(resolve(a, 'pane')).rejects.toThrow('expired')
+  })
+  it('keeps four progressing files available beyond five minutes', async () => {
+    const data = btoa('x'.repeat(ATTACHMENT_CHUNK_BYTES))
+    const attachments = []
+    for (let i = 0; i < 4; i++) {
+      let handle: string | undefined
+      for (let offset = 0; offset < ATTACHMENT_BYTES; offset += ATTACHMENT_CHUNK_BYTES) {
+        handle = upload({ id: '', op: 'attachment.upload', offset, data, name: 'a.txt', handle,
+          size: ATTACHMENT_BYTES }, 'pane').handle
+        vi.advanceTimersByTime(600)
+      }
+      attachments.push(handle!)
+    }
+    await expect(resolveAttachments({ id: '', op: 'prompt.send', attachments }, {} as FileTarget,
+      'pane', () => {})).resolves.toContain('saved.txt')
+  })
+})

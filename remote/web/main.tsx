@@ -6,8 +6,9 @@ import { ArrowRight, LogOut, Monitor, MonitorSmartphone, SquareTerminal } from '
 import { keyProblem, listDevices, post, pairing, forget, pendingPair, storageAdvice, type Device } from './client'
 import {
   beginPairing, clearInvitation, discardCredentials, invalidLink, openInvitation,
-  setupInProgress, setupStopped, takeRegistration, type Invitation,
+  setupStopped, takeRegistration, type Invitation,
 } from './invitation'
+import { ResumeProvider } from './resume-status'
 import { Session } from './session'
 import { useConfirmation } from './confirmation'
 import { valid } from '../../src/remote/channel'
@@ -25,6 +26,7 @@ const resizeTarget = viewport ?? window
 resizeTarget.addEventListener('resize', updateViewport)
 updateViewport()
 
+const logoutKey = 'remote.logout'
 const signIn = () => location.assign('/auth/login')
 const reload = () => location.reload()
 
@@ -36,6 +38,8 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
   const [loaded, show] = useState(false)
   const [posting, lock] = useState<'register' | 'logout' | 'access'>()
   const confirmation = useConfirmation<Device[]>()
+  const checked = useRef(false)
+  const [expired, setExpired] = useState(false)
   const auto = useRef(!problem)
   const revision = useRef(0)
 
@@ -62,12 +66,31 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
     }
   }
 
+  useEffect(() => {
+    function signedOut(event: StorageEvent) {
+      if (event.key !== logoutKey || !event.newValue) return
+      revision.current++
+      try {
+        clearInvitation()
+      } finally {
+        location.replace('/signed-out.html')
+      }
+    }
+    window.addEventListener('storage', signedOut)
+    return () => window.removeEventListener('storage', signedOut)
+  }, [])
+
   async function signOut() {
     cancel('')
     lock('logout')
     try {
       await post('logout')
-      location.assign('/signed-out.html')
+      try {
+        localStorage.setItem(logoutKey, String(Date.now()))
+      } catch {
+        // With storage blocked, other tabs still stop at the next 401.
+      }
+      location.replace('/signed-out.html')
     } catch {
       lock(undefined)
       warn('Logout failed')
@@ -96,6 +119,10 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
       lock(undefined)
     } catch (error) {
       if (attempt !== revision.current) return
+      if (error instanceof Error && error.cause === 409) {
+        cancel('You have 20 PCs. Revoke a PC you no longer use, then turn remote control off and on to scan a new code.', discardCredentials)
+        return
+      }
       const notice = error instanceof DOMException
         ? storageAdvice : 'Enrollment expired. Turn off and enable again on the PC.'
       cancel(notice, discardCredentials)
@@ -215,11 +242,15 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
         if (stale()) return
         if (status === 401) {
           confirmation.update()
-          if (auto.current || setupInProgress()) signIn()
-          else warn('Session expired. Reload to sign in again.')
+          // Only a new visit may initiate SSO automatically. A background
+          // poll must never undo a sign-out, even without storage events.
+          if (!checked.current && auto.current) return signIn()
+          setExpired(true)
           return
         }
         if (!rows) throw Error()
+        checked.current = true
+        setExpired(false)
         confirmation.update(rows)
         set(rows)
         show(true)
@@ -262,13 +293,25 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
     }
   }, [pc, invite, posting])
 
+  if (expired && !pc) return (
+    <section className="computers">
+      <article>
+        <p role="alert">Session ended. Sign in to continue.</p>
+        <button className="primary" onClick={signIn}>Sign in</button>
+      </article>
+    </section>
+  )
   if (pc) return <Session key={pc} pc={pc} leave={cancel} />
   return (
     <section className="computers">
       {confirmation.dialog}
       <header>
         <span className="brand"><SquareTerminal aria-hidden="true" size={22} />SwarmTerm</span>
-        <button disabled={posting === 'logout' || posting === 'access'} onClick={() => void signOut()}>
+        <button disabled={posting === 'logout' || posting === 'access'} onClick={e => confirmation.ask({
+          trigger: e.currentTarget, title: 'Sign out of Remote?', target: 'All Remote tabs in this browser',
+          detail: 'Copy any unsent drafts first. Signing out closes access in these tabs and discards their drafts.',
+          action: 'Sign out', accept: () => void signOut(),
+        })}>
           <LogOut size={16} aria-hidden="true" />Sign out
         </button>
       </header>
@@ -352,7 +395,7 @@ function start() {
       return
     }
     trail.visit({})
-    createRoot(root).render(<Home invitation={invitation} problem={problem} />)
+    createRoot(root).render(<ResumeProvider><Home invitation={invitation} problem={problem} /></ResumeProvider>)
   } catch {
     root.textContent = storageAdvice
   }

@@ -3,7 +3,7 @@ import { Check, CheckCheck, Clock3, ListOrdered, CircleHelp } from 'lucide-react
 import { sanitizePromptText } from '../../src/lib/prompt-sanitize'
 import type { Message } from '../../src/remote/protocol'
 
-type Status = 'Sending' | 'Sent to pane' | 'Queued in CLI' | 'Delivery unknown' | 'In conversation'
+type Status = 'Uploading' | 'Sending' | 'Sent to pane' | 'Queued in CLI' | 'Delivery unknown' | 'In conversation'
 type Receipt = {
   id: symbol
   origin: string
@@ -12,13 +12,14 @@ type Receipt = {
   files: string[]
   status: Status
   matched?: string
-  started: number
+  started?: number
   after?: string
 }
 type Action =
   | { type: 'start'; item: Receipt }
+  | { type: 'submitted'; id: symbol; origin: string; started: number; after?: string }
   | { type: 'reply'; id: symbol; status?: Status }
-  | { type: 'stop' }
+  | { type: 'stop'; unsent?: symbol }
   | { type: 'page'; origin: string; messages: Message[] }
 
 const normalize = (s: string) => s.replace(/\r\n?/g, '\n').trim()
@@ -32,10 +33,13 @@ function matches(row: Receipt, text: string) {
 
 // Only a watch of the newest page provides evidence of delivery. Pagination
 // and earlier repeats of the same words must never consume another send.
-function reduce(rows: Receipt[], action: Action): Receipt[] {
+export function reduceReceipts(rows: Receipt[], action: Action): Receipt[] {
   switch (action.type) {
     case 'start': return [...rows.slice(-99), action.item]
-    case 'stop': return rows.map(r => r.status === 'Sending' ? { ...r, status: 'Delivery unknown' } : r)
+    case 'submitted': return rows.map(r => r.id !== action.id ? r
+      : { ...r, status: 'Sending', started: action.started, after: action.after })
+    case 'stop': return rows.filter(r => r.id !== action.unsent && r.status !== 'Uploading')
+      .map(r => r.status === 'Sending' ? { ...r, status: 'Delivery unknown' } : r)
     case 'reply': return rows.flatMap(r => {
       if (r.id !== action.id || (r.matched && action.status)) return [r]
       return action.status ? [{ ...r, status: action.status }] : []
@@ -53,7 +57,7 @@ function reduce(rows: Receipt[], action: Action): Receipt[] {
         let hit: Receipt | undefined
         let closest = -2
         for (const r of next) {
-          if (r.origin !== action.origin || r.matched) continue
+          if (r.origin !== action.origin || r.matched || r.started === undefined) continue
           const anchor = r.after === '' ? -1 : positions.get(r.after ?? '')
           if (anchor === undefined ? !Number.isFinite(at) || at < r.started - 2000 : index <= anchor) continue
           if ((anchor ?? -1) <= closest || !matches(r, text)) continue
@@ -68,7 +72,7 @@ function reduce(rows: Receipt[], action: Action): Receipt[] {
 }
 
 export function useReceipts(origin?: string) {
-  const [rows, record] = useReducer(reduce, [])
+  const [rows, record] = useReducer(reduceReceipts, [])
   const tails = useRef(new Map<string, string>())
   const receipts = useMemo(() => rows.filter(r => r.origin === origin), [origin, rows])
   return {
@@ -76,9 +80,7 @@ export function useReceipts(origin?: string) {
     // Preserve the boundary at send time. An intervening watch can contain
     // a later turn before this prompt has appeared in the transcript.
     record(action: Exclude<Action, { type: 'page' }>) {
-      record(action.type === 'start'
-        ? { ...action, item: { ...action.item, after: tails.current.get(action.item.origin) } }
-        : action)
+      record(action.type === 'submitted' ? { ...action, after: tails.current.get(action.origin) } : action)
     },
     observe(origin: string, messages: Message[]) {
       const known = tails.current
@@ -95,14 +97,14 @@ export function useReceipts(origin?: string) {
 
 export type Receipts = ReturnType<typeof useReceipts>['receipts']
 const icons = {
-  'In conversation': CheckCheck, 'Sent to pane': Check, 'Sending': Clock3,
+  'In conversation': CheckCheck, 'Sent to pane': Check, 'Sending': Clock3, 'Uploading': Clock3,
   'Delivery unknown': CircleHelp, 'Queued in CLI': ListOrdered,
 }
 export function ReceiptMark({ status }: { status: Status }) {
   const Icon = icons[status]
   return <span className="receipt" role="img" aria-label={status} title={status}>
     <Icon size={16} aria-hidden="true" />
-    {status === 'Queued in CLI' || status === 'Delivery unknown' ? status : null}
+    {status === 'Uploading' || status === 'Queued in CLI' || status === 'Delivery unknown' ? status : null}
   </span>
 }
 
