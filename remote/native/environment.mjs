@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer as tcpServer } from 'node:net'
 import { existsSync } from 'node:fs'
@@ -163,10 +163,12 @@ async function attach(child, debugPort, step, diagnostics) {
   }
 }
 
-export async function run(exe, hosted, step, exercise) {
+export async function run(exe, hosted, step, exercise, { tasks = false } = {}) {
   assert.equal(process.platform, 'win32')
   assert.match(exe, /[\\/]debug[\\/]swarmterm\.exe$/i)
-  const home = await mkdtemp(join(root, 'node_modules/.remote-native-'))
+  // A worktree can share node_modules through a junction. The runner must
+  // refuse any queue directory under such an alias, including in tests.
+  const home = await mkdtemp(join(root, tasks ? 'src-tauri/target/.tasks-native-' : 'node_modules/.remote-native-'))
   let vite, child, phone, stopped
   const created = [home]
   const system = join(process.env.SystemRoot, 'System32')
@@ -186,9 +188,17 @@ export async function run(exe, hosted, step, exercise) {
     await fixture(home)
     const app = join(home, 'bin/swarmterm.exe')
     await copyFile(resolve(exe), app)
+    if (tasks) {
+      env.SWARMTERM_TASK_TEST_DIR = join(home, 'queue')
+      env.SWARMTERM_TASK_QUEUE_ID = createHash('sha256').update(env.SWARMTERM_TASK_TEST_DIR.toLowerCase()).digest('hex')
+      const runner = join(home, 'bin/swarmterm-task.exe')
+      await copyFile(join(dirname(exe), 'swarmterm-task.exe'), runner)
+      assert((await readFile(runner)).includes('SWARMTERM_TASK_TEST_DIR'), 'expected a debug runner')
+    }
     if (hosted) await copyFile(join(dirname(exe), 'swarmterm-host.exe'), join(home, 'bin/swarmterm-host.exe'))
     const binary = await readFile(app)
     assert(binary.includes(identifier) && binary.includes(url) && binary.includes('SWARMTERM_DEV_HIDDEN'))
+    if (tasks) assert(binary.includes('SWARMTERM_TASK_TEST_DIR'), 'expected a debug Tasks build')
 
     step('isolated dev server')
     vite = await createServer({
@@ -197,7 +207,7 @@ export async function run(exe, hosted, step, exercise) {
       server: { host: devHost, port, strictPort: true, hmr: false, watch: null },
     })
     await vite.listen()
-    phone = await chromium.launch({ env, args: denyExternal })
+    if (!tasks) phone = await chromium.launch({ env, args: denyExternal })
     // Windows Known Folders may ignore APPDATA overrides. Claim only fresh
     // directories for this build; never reuse an installation or credentials.
     const folders = JSON.parse(execFileSync(join(system, 'WindowsPowerShell/v1.0/powershell.exe'),
@@ -247,11 +257,11 @@ export async function run(exe, hosted, step, exercise) {
         'supervisor running', child.exitCode === null)
       throw error
     })
-    const mobile = await phone.newPage({
+    const mobile = await phone?.newPage({
       viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: 'block',
     })
     page.setDefaultTimeout(20000)
-    mobile.setDefaultTimeout(20000)
+    mobile?.setDefaultTimeout(20000)
     await exercise({ page, mobile, cwd, id, bin: dirname(app), catalog, claude })
   } finally {
     // The supervisor outlives the app and confirms its whole job is empty.

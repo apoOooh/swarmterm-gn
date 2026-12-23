@@ -11,6 +11,25 @@ fn files_main_only(window: &tauri::WebviewWindow) -> Result<(), String> {
     }
 }
 
+/// Read-only, local UI inspection. Disk contention and checking the owners
+/// of queue entries must never stall the webview thread.
+#[tauri::command]
+pub async fn tasks_snapshot(window: tauri::WebviewWindow) -> Result<serde_json::Value, String> {
+    if window.label() != "main" {
+        return Err("Tasks are available only in the main window".into());
+    }
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(|| {
+            serde_json::to_value(swarmterm_task::snapshot()?).map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(windows))]
+    Err("Tasks require Windows x64".into())
+}
+
 /// The renderer's one-time "boot finished, show the window" (App mount and
 /// the boot guard). How it appears is decided in Rust (`dev_window`): release
 /// = plain show, debug = without focus behind the active window, debug with

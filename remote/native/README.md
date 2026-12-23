@@ -128,3 +128,20 @@ The direct run registers from the copied fragment, opens **Pair a phone** and
 compares the hexadecimal codes. The hosted run requires a live terminal host
 and uses the initial QR for both registration and pairing. It compares both
 five-digit groups on the phone and PC before clicking **Approve matching code**.
+
+## Tasks smoke test on Windows x64
+
+Use the same debug overlay, heavy queue and isolation rules as above. Run
+each command separately with `swarmterm-task.exe` beside `swarmterm.exe`.
+
+```powershell
+node scripts/check-tasks-native.mjs src-tauri/target/debug/swarmterm.exe
+node scripts/check-tasks-native.mjs src-tauri/target/debug/swarmterm.exe --host
+```
+
+These runs skip the phone and create a disposable task queue under
+`src-tauri/target`. One ConPTY runs a waiting batch script through the
+staged runner. A second reads its live status. The Tasks dialog must
+show the same queue, ticket and PID before the first pane can finish.
+Each run verifies both output streams, exit code 7, one completion record
+and an empty Tasks dialog.

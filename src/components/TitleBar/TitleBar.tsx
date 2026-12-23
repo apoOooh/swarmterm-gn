@@ -20,10 +20,11 @@ import { useAppStore } from '@/store/app-store'
 import { useNavbarVisibilityStore } from '@/store/navbar-visibility-store'
 import { useGitStore } from '@/store/git-store'
 import { minimize, toggleMaximize, closeWindow, onMaximizedChanged } from '@/tauri/window'
-import { isMacPlatform } from '@/lib/platform'
+import { isMacPlatform, isWindowsPlatform } from '@/lib/platform'
 import { needsTrafficLightInset } from '@/lib/titlebar-chrome'
 import { HeaderRecentSearch } from './HeaderRecentSearch'
 import { NotificationBell } from './NotificationBell'
+import { TasksButton } from './Tasks'
 import { usePromptLibraryStore } from '@/store/prompt-library-store'
 import { useRoutineStore } from '@/store/routine-store'
 import { cleanupWhenResolved } from '@/lib/listener-cleanup'
@@ -140,6 +141,7 @@ export function TitleBar({ fullscreen }: TitleBarProps): ReactElement {
         >
           <CalendarClock className="h-4 w-4" />
         </button>
+        {isWindowsPlatform() && <TasksButton />}
         <NotificationBell />
         {!onHome && (
           <button
