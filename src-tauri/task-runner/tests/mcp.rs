@@ -16,6 +16,8 @@ fn invoke(data: &[u8]) -> Output {
         .env_remove("SWARMTERM_TASK_ACTIVE")
         .env_remove("SWARMTERM_TASK_QUEUE_ID")
         .env("INHERITED_AGENT_TOKEN", "sensitive")
+        .env("SCCACHE_DIR", "C:\\approved-cache")
+        .env("SCCACHE_CACHE_SIZE", "24G")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -102,7 +104,9 @@ fn rejects_stale_identity_and_isolates_command_protocol_and_secrets() {
     job.context_id = mcp_context(&job.cwd).unwrap();
     job.command = concat!(
         "echo preview-token && echo forged-frame 1>&2 && echo ok>done && ",
-        "if defined INHERITED_AGENT_TOKEN (exit 88) else (exit 97)"
+        "if defined INHERITED_AGENT_TOKEN (exit 88) else ",
+        "if not \"%SCCACHE_DIR%\"==\"C:\\approved-cache\" (exit 89) else ",
+        "if not \"%SCCACHE_CACHE_SIZE%\"==\"24G\" (exit 90) else (exit 97)"
     )
     .into();
     let out = invoke(&serde_json::to_vec(&job).unwrap());

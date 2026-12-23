@@ -317,11 +317,14 @@ impl Queue {
     // Keep an independent registration through admission. A newcomer
     // seeing a missing ledger must wait for every pre-existing waiter to
     // re-publish its original order, even after a hard owner termination.
-    fn register_waiter(&self, id: &str) -> Result<fs::File, String> {
+    fn register_waiter(&self, pid: u32, birth: u64) -> Result<fs::File, String> {
         let dir = self.dir.join("waiters");
         reject_link(&dir)?;
         fs::create_dir_all(&dir).map_err(|e| path_error("create waiter directory", &dir, e))?;
-        let marker = dir.join(id);
+        // v1 ticket IDs contain enqueue ticks. A registration always uses
+        // the process creation FILETIME so it survives a lost v1 ledger
+        // and can still be checked for PID reuse without reading tickets.
+        let marker = dir.join(format!("{pid}-{birth}"));
         const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x04000000;
         OpenOptions::new()
             .create_new(true)
@@ -337,7 +340,7 @@ impl Queue {
         reject_link(&dir)?;
         let ids = tickets
             .iter()
-            .map(|t| t.row.id.as_str())
+            .map(|t| (t.row.pid, t.birth))
             .collect::<std::collections::BTreeSet<_>>();
         for (index, item) in fs::read_dir(dir).map_err(io_err)?.enumerate() {
             if index >= 4096 {
@@ -346,9 +349,6 @@ impl Queue {
             let item = item.map_err(io_err)?;
             let name = item.file_name();
             let Some(id) = name.to_str() else { continue };
-            if ids.contains(id) {
-                continue;
-            }
             let Some((pid, birth)) = id.split_once('-') else {
                 continue;
             };
@@ -357,6 +357,7 @@ impl Queue {
             };
             if pid == 0
                 || birth == 0
+                || ids.contains(&(pid, birth))
                 || id != format!("{pid}-{birth}")
                 || !item.file_type().map_err(io_err)?.is_file()
             {
@@ -384,16 +385,19 @@ impl Queue {
     fn action(&self, id: &str) -> Result<Option<Control>, String> {
         let path = self.marker(id);
         reject_link(&path)?;
-        let mut f = match fs::File::open(&path) {
+        let f = match fs::File::open(&path) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(path_error("read control marker", &path, e)),
         };
-        let mut data = [0; 1];
-        f.read_exact(&mut data).map_err(io_err)?;
-        match data[0] {
-            b'c' => Ok(Some(Control::Cancel)),
-            b'a' => Ok(Some(Control::Abort)),
+        let mut data = String::new();
+        f.take(65).read_to_string(&mut data).map_err(io_err)?;
+        if data.len() > 64 {
+            return Err("oversized control marker".into());
+        }
+        match data.trim() {
+            "cancel" => Ok(Some(Control::Cancel)),
+            "abort" => Ok(Some(Control::Abort)),
             _ => Err("invalid control marker".into()),
         }
     }
@@ -787,55 +791,29 @@ impl std::fmt::Display for ControlError {
     }
 }
 
-pub fn control(id: &str, action: Control) -> Result<(), ControlError> {
-    let queue = Queue::locate()?;
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let (ack, pid, birth) = {
-        let _guard = queue
-            .lock(Instant::now() + Duration::from_secs(5))
-            .map_err(String::from)?;
-        let mut state = queue.live().map_err(String::from)?;
-        let t = state
-            .entries
-            .iter_mut()
-            .find(|t| t.row.id == id)
-            .ok_or(ControlError::Unknown)?;
-        if !valid_control(t.row.state, action) {
-            return Err(ControlError::WrongState(t.row.state));
-        }
-        // The atomic marker is the entire commit. A read-only ledger, or
-        // another writer losing the ledger later, cannot undo this request.
-        if queue.action(id)?.is_none() {
-            let mut temp = NamedTempFile::new_in(queue.data()).map_err(io_err)?;
-            temp.write_all(if action == Control::Cancel {
-                b"cancel"
-            } else {
-                b"abort"
-            })
-            .map_err(io_err)?;
-            temp.as_file().sync_all().map_err(io_err)?;
-            if Instant::now() >= deadline {
-                return Err(ControlError::Unconfirmed);
-            }
-            temp.persist_noclobber(queue.marker(id))
-                .map_err(|e| io_err(e.error))?;
-        }
-        t.action = Some(action);
-        let target = (queue.ack(id), t.row.pid, t.birth);
-        let _ = queue.save(&mut state);
-        target
-    };
-    while Instant::now() < deadline {
+enum Target<'a> {
+    Ticket(&'a str),
+    Pid(u32),
+}
+
+struct PendingAck {
+    ack: PathBuf,
+    pid: u32,
+    birth: u64,
+}
+
+impl PendingAck {
+    fn poll(&self, action: Control) -> Result<bool, ControlError> {
         // Check the bound owner first. It publishes the acknowledgement
         // before exit, independently of any successful ledger cleanup.
-        let ended = process::alive(pid, birth) == Some(false);
-        reject_link(&ack)?;
+        let ended = process::alive(self.pid, self.birth) == Some(false);
+        reject_link(&self.ack)?;
         let expected = if action == Control::Cancel {
             "cancelled"
         } else {
             "aborted"
         };
-        if fs::File::open(&ack)
+        if fs::File::open(&self.ack)
             .and_then(|f| {
                 let mut answer = String::new();
                 f.take(32).read_to_string(&mut answer)?;
@@ -843,27 +821,129 @@ pub fn control(id: &str, action: Control) -> Result<(), ControlError> {
             })
             .unwrap_or(false)
         {
-            let _ = fs::remove_file(&ack);
-            return Ok(());
+            let _ = fs::remove_file(&self.ack);
+            return Ok(true);
         }
         if ended {
             return Err(ControlError::Unknown);
         }
-        thread::sleep(
-            Duration::from_millis(500).min(deadline.saturating_duration_since(Instant::now())),
-        );
+        Ok(false)
     }
-    Err(ControlError::Unconfirmed)
 }
 
-pub(crate) fn control_pid(pid: u32, action: Control) -> Result<(), ControlError> {
-    check_console_identity()?;
-    let entry = snapshot()?
-        .entries
-        .into_iter()
-        .find(|r| r.pid == pid)
+fn mark(
+    queue: &Queue,
+    tickets: &mut [Ticket],
+    target: Target<'_>,
+    action: Control,
+    deadline: Instant,
+) -> Result<PendingAck, ControlError> {
+    let t = tickets
+        .iter_mut()
+        .find(|t| match target {
+            Target::Ticket(id) => t.row.id == id,
+            Target::Pid(pid) => t.row.pid == pid,
+        })
         .ok_or(ControlError::Unknown)?;
-    control(&entry.id, action)
+    if !valid_control(t.row.state, action) {
+        return Err(ControlError::WrongState(t.row.state));
+    }
+    let id = &t.row.id;
+    // The atomic marker is the entire commit. A read-only ledger, or
+    // another writer losing the ledger later, cannot undo this request.
+    let existing = queue.action(id)?;
+    if existing.is_some_and(|request| request != action) {
+        return Err(ControlError::Unavailable(
+            "conflicting control marker".into(),
+        ));
+    }
+    if existing.is_none() {
+        let mut temp = NamedTempFile::new_in(queue.data()).map_err(io_err)?;
+        temp.write_all(if action == Control::Cancel {
+            b"cancel"
+        } else {
+            b"abort"
+        })
+        .map_err(io_err)?;
+        temp.as_file().sync_all().map_err(io_err)?;
+        if Instant::now() >= deadline {
+            return Err(ControlError::Unavailable(
+                "control deadline elapsed before marking task".into(),
+            ));
+        }
+        temp.persist_noclobber(queue.marker(id))
+            .map_err(|e| io_err(e.error))?;
+    }
+    t.action = Some(action);
+    Ok(PendingAck {
+        ack: queue.ack(id),
+        pid: t.row.pid,
+        birth: t.birth,
+    })
+}
+
+// Resolve all PIDs from a single live snapshot and mark every eligible owner
+// before unlocking. No later PID lookup can accidentally target a replacement.
+fn control_batch<'a>(
+    targets: impl IntoIterator<Item = Target<'a>>,
+    action: Control,
+) -> Result<Vec<Result<(), ControlError>>, ControlError> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let queue = Queue::locate()?;
+    let mut results = Vec::new();
+    let mut pending = Vec::new();
+    {
+        let _guard = queue
+            .lock(deadline.min(Instant::now() + Duration::from_secs(5)))
+            .map_err(String::from)?;
+        let mut state = queue.live().map_err(String::from)?;
+        for target in targets {
+            let result = match mark(&queue, &mut state.entries, target, action, deadline) {
+                Ok(owner) => {
+                    pending.push((results.len(), owner));
+                    Err(ControlError::Unconfirmed)
+                }
+                Err(error) => Err(error),
+            };
+            results.push(result);
+        }
+        if !pending.is_empty() {
+            let _ = queue.save(&mut state);
+        }
+    }
+    while !pending.is_empty() && Instant::now() < deadline {
+        pending.retain(|(index, owner)| {
+            if Instant::now() >= deadline {
+                return true;
+            }
+            results[*index] = match owner.poll(action) {
+                Ok(false) => return true,
+                Ok(true) => Ok(()),
+                Err(error) => Err(error),
+            };
+            false
+        });
+        if !pending.is_empty() {
+            thread::sleep(
+                Duration::from_millis(500).min(deadline.saturating_duration_since(Instant::now())),
+            );
+        }
+    }
+    Ok(results)
+}
+
+pub fn control(id: &str, action: Control) -> Result<(), ControlError> {
+    control_batch([Target::Ticket(id)], action)?
+        .pop()
+        .ok_or(ControlError::Unknown)?
+}
+
+pub(crate) fn control_pids(
+    pids: &[u32],
+    action: Control,
+) -> Result<Vec<Result<(), ControlError>>, ControlError> {
+    check_console_identity()?;
+    control_batch(pids.iter().copied().map(Target::Pid), action)
 }
 
 #[path = "owner.rs"]
@@ -873,6 +953,70 @@ pub(crate) use owner::{run, run_mcp};
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn markers_must_contain_one_complete_bounded_control() {
+        let temp = tempfile::tempdir().unwrap();
+        let q = Queue {
+            dir: temp.path().into(),
+            legacy: None,
+            id: String::new(),
+        };
+        let id = "1-1";
+        assert_eq!(q.action(id), Ok(None));
+        for token in [
+            "",
+            "c",
+            "a",
+            "aborted",
+            "cancelled",
+            "cancel\0",
+            "abort\ncancel",
+            "cancel junk",
+            &format!("abort{}", " ".repeat(60)),
+        ] {
+            fs::write(q.marker(id), token).unwrap();
+            assert!(q.action(id).is_err(), "{token:?}");
+        }
+        for (token, action) in [("cancel\r\n", Control::Cancel), (" abort ", Control::Abort)] {
+            fs::write(q.marker(id), token).unwrap();
+            assert_eq!(q.action(id), Ok(Some(action)));
+        }
+    }
+
+    #[test]
+    fn v1_waiter_gates_admission_until_its_enqueued_ticket_returns() {
+        let temp = tempfile::tempdir().unwrap();
+        let q = Queue {
+            dir: temp.path().into(),
+            legacy: None,
+            id: String::new(),
+        };
+        let pid = std::process::id();
+        let birth = process::birth().unwrap();
+        let queued_ms = now();
+        let queued_ticks = 621355968000000000 + queued_ms * 10000 + 7;
+        let row: Entry = serde_json::from_value(serde_json::json!({
+            "id":format!("{pid}-{queued_ticks}"), "pid":pid, "kind":"build",
+            "state":"waiting", "cwd":"C:\\work", "maxRunMinutes":1,
+            "queuedMs":queued_ms, "cpus":[], "threads":0, "priority":"Idle",
+            "urgent":false, "noRebalance":false
+        }))
+        .unwrap();
+        let ticket = Ticket {
+            row,
+            birth,
+            seen_ms: queued_ms,
+            action: None,
+            queued_ticks,
+        };
+        let registration = q.register_waiter(pid, birth).unwrap();
+        assert!(q.waiters_present(std::slice::from_ref(&ticket)).unwrap());
+        assert!(!q.waiters_present(&[]).unwrap());
+        assert!(q.waiters_present(&[ticket]).unwrap());
+        drop(registration);
+        assert!(q.waiters_present(&[]).unwrap());
+    }
+
     #[test]
     fn malformed_and_orphan_markers_cannot_block_recovery() {
         let temp = tempfile::tempdir().unwrap();
@@ -897,7 +1041,7 @@ mod tests {
         }
         assert!(q.waiters_present(&[]).unwrap());
         fs::remove_file(dir.join(&id)).unwrap();
-        let owner = q.register_waiter(&id).unwrap();
+        let owner = q.register_waiter(pid, process::birth().unwrap()).unwrap();
         assert!(!q.waiters_present(&[]).unwrap());
         drop(owner);
         assert!(q.waiters_present(&[]).unwrap());

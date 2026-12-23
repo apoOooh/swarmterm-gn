@@ -57,6 +57,101 @@ impl Drop for Owner {
 }
 
 #[test]
+fn show_config_describes_native_state_and_compatibility() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = console(tmp.path())
+        .args(["-ShowConfig", "-Json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(data["mode"], "native");
+    assert!(data["binding"].is_null());
+    assert_eq!(data["stateDirectory"], tmp.path().to_str().unwrap());
+    assert_eq!(data["nativeDirectory"], data["stateDirectory"]);
+    assert!(data["compatibilityWarning"]
+        .as_str()
+        .unwrap()
+        .contains("wrapper"));
+    assert!(fs::read_dir(tmp.path()).unwrap().next().is_none());
+}
+
+#[test]
+fn batch_controls_mark_all_tickets_before_waiting_for_the_first_ack() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Threading::GetProcessTimes;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut tickets = Vec::new();
+    let mut owners = Vec::new();
+    for _ in 0..2 {
+        let owner = Owner(
+            Command::new("ping")
+                .args(["-n", "31", "127.0.0.1"])
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let pid = owner.0.id();
+        // SAFETY: the live child owns a queryable process handle, and each
+        // output points to a distinct initialized FILETIME.
+        let birth = unsafe {
+            let [mut a, mut b, mut c, mut d] = [std::mem::zeroed(); 4];
+            assert_ne!(
+                GetProcessTimes(owner.0.as_raw_handle(), &mut a, &mut b, &mut c, &mut d),
+                0
+            );
+            (u64::from(a.dwHighDateTime) << 32) | u64::from(a.dwLowDateTime)
+        };
+        tickets.push(serde_json::json!({
+            "row":{"id":format!("{pid}-{birth}"), "pid":pid, "kind":"build",
+                "state":"waiting", "cwd":"C:\\work", "maxRunMinutes":1,
+                "queuedMs":0, "cpus":[], "threads":0, "priority":"Idle",
+                "urgent":false, "noRebalance":false},
+            "birth":birth,"seenMs":0,"action":null
+        }));
+        owners.push(owner);
+    }
+    let path = dir.join("heavy-pool.json");
+    fs::write(
+        &path,
+        serde_json::to_vec(&serde_json::json!({"version":1,"entries":tickets})).unwrap(),
+    )
+    .unwrap();
+    let mut controller = Owner(
+        console(dir)
+            .args([
+                "-Cancel",
+                &format!("{},4294967295,{}", owners[0].0.id(), owners[1].0.id()),
+            ])
+            .spawn()
+            .unwrap(),
+    );
+    // Both simulated owners withhold acknowledgement until the whole batch
+    // has been published, including the target after an unknown PID.
+    until(|| {
+        let pool: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        pool["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["action"] == "cancel")
+            .count()
+            == 2
+    });
+    for t in tickets.iter().rev() {
+        let id = t["row"]["id"].as_str().unwrap();
+        assert_eq!(
+            fs::read(dir.join(format!("heavy-cancel-{id}"))).unwrap(),
+            b"cancel"
+        );
+        fs::write(dir.join(format!("heavy-ack-{id}")), b"cancelled").unwrap();
+    }
+    until(|| controller.0.try_wait().unwrap().is_some());
+    assert_eq!(controller.0.wait().unwrap().code(), Some(2));
+}
+
+#[test]
 fn pass_through_and_mismatch() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
@@ -268,12 +363,44 @@ fn owner_consumes_durable_abort_after_ledger_loss() {
             .ok();
         guard.is_some()
     });
-    fs::write(dir.join(format!("heavy-cancel-{id}")), b"a").unwrap();
+    fs::write(dir.join(format!("heavy-cancel-{id}")), b"abort").unwrap();
     fs::remove_file(dir.join("heavy-pool.json")).unwrap();
     drop(guard);
     until(|| first.0.try_wait().unwrap().is_some());
     assert_eq!(first.0.wait().unwrap().code(), Some(96));
     assert!(dir.join(format!("heavy-ack-{id}")).exists());
+}
+
+#[test]
+fn incomplete_marker_holds_waiter_until_a_complete_request_arrives() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut first = Owner(
+        run(dir, "echo ok>ready && ping -n 31 127.0.0.1")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    until(|| dir.join("ready").exists());
+    let mut waiter = Owner(run(dir, "echo bad>bad").spawn().unwrap());
+    until(|| status(dir).entries.len() == 2);
+    let waiting = status(dir).entries.remove(1);
+    assert_eq!(waiting.state, State::Waiting);
+    let marker = dir.join(format!("heavy-cancel-{}", waiting.id));
+    fs::write(&marker, b"c").unwrap();
+    let out = console(dir)
+        .args(["-Abort", &first.0.id().to_string()])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(first.0.wait().unwrap().code(), Some(96));
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(waiter.0.try_wait().unwrap().is_none());
+    assert_eq!(status(dir).entries[0].state, State::Waiting);
+    assert!(!dir.join("bad").exists());
+    fs::write(&marker, b"cancel").unwrap();
+    until(|| waiter.0.try_wait().unwrap().is_some());
+    assert_eq!(waiter.0.wait().unwrap().code(), Some(97));
 }
 
 #[test]

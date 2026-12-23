@@ -163,4 +163,39 @@ fn live_shrink_restore_history_memory_and_corruption() {
     assert!(log.iter().all(|s| !s.contains("release-one")));
     assert!(dir.join("heavy-mem.json").exists());
     assert_eq!(history(1).unwrap().len(), 1);
+
+    // Both the requested change and rollback fail. The internal job kill
+    // code must never be treated as the command's own natural exit.
+    fs::remove_file(dir.join("heavy-mem.json")).unwrap();
+    let mut broken = Runner(
+        console(dir, "wait.cmd never")
+            .env("SWARMTERM_TASK_TEST_RESIZE_FAIL", "1")
+            .spawn()
+            .unwrap(),
+    );
+    wait(|| {
+        snapshot()
+            .unwrap()
+            .entries
+            .iter()
+            .any(|e| e.physical_cores == 2 && e.private_bytes.is_some())
+    });
+    let mut successor = Runner(console(dir, "wait.cmd release-three").spawn().unwrap());
+    wait(|| broken.0.try_wait().unwrap().is_some());
+    assert_eq!(broken.0.wait().unwrap().code(), Some(1));
+    assert!(history(10)
+        .unwrap()
+        .iter()
+        .any(|e| e.contains(" execution-failed ")));
+    assert!(!dir.join("heavy-mem.json").exists());
+    wait(|| {
+        snapshot()
+            .unwrap()
+            .entries
+            .iter()
+            .any(|e| e.pid == successor.0.id() && e.physical_cores == 2)
+    });
+    fs::write(dir.join("release-three"), b"").unwrap();
+    wait(|| successor.0.try_wait().unwrap().is_some());
+    assert_eq!(successor.0.wait().unwrap().code(), Some(7));
 }

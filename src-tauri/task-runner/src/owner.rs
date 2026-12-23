@@ -171,6 +171,12 @@ fn move_grant(
     Ok(())
 }
 
+enum Heartbeat {
+    Stable,
+    Resized(Change, Vec<u8>),
+    Fatal(String),
+}
+
 impl Owner<'_> {
     fn wait_tick(
         &mut self,
@@ -183,10 +189,16 @@ impl Owner<'_> {
                 return Ok(None);
             }
             let row = &mut self.row;
-            row.pending = queue.action(&row.id)?;
+            // A partial/unreadable marker may still become a cancellation.
+            // Keep the waiter registered until it is readable or removed.
+            let request = queue.action(&row.id);
+            row.pending = match &request {
+                Ok(Some(Control::Cancel)) => Some(Control::Cancel),
+                _ => None,
+            };
             compatible(tickets, row)?;
             replace(tickets, row, self.birth, self.queued_ticks);
-            if row.pending.is_some() {
+            if request != Ok(None) {
                 return Ok(None);
             }
             // A shared old slot can cover multiple physical units. A new
@@ -229,11 +241,7 @@ impl Owner<'_> {
         })
     }
 
-    fn heartbeat(
-        &mut self,
-        job: &process::Job,
-        child: &OwnedHandle,
-    ) -> Result<Option<(Change, Vec<u8>)>, String> {
+    fn heartbeat(&mut self, job: &process::Job, child: &OwnedHandle) -> Result<Heartbeat, String> {
         let queue = self.queue;
         job.tune_members();
         self.row.tuning_failures = job.tuning_failures();
@@ -260,13 +268,13 @@ impl Owner<'_> {
         };
         let Some(change) = next else {
             queue.save(&mut state)?;
-            return Ok(None);
+            return Ok(Heartbeat::Stable);
         };
         let old = mask(&row.cpus)?;
         let new = change.bits();
-        if !self.guards.acquire(queue, new)? {
+        if process::wait(child, Duration::ZERO)?.is_some() || !self.guards.acquire(queue, new)? {
             queue.save(&mut state)?;
-            return Ok(None);
+            return Ok(Heartbeat::Stable);
         }
         let mut proposal = row.clone();
         proposal.cpus = cpus(new);
@@ -288,21 +296,22 @@ impl Owner<'_> {
         if let Err((e, fatal)) = result {
             if fatal {
                 job.terminate();
-                return Err(format!(
+                return Ok(Heartbeat::Fatal(format!(
                     "affinity rollback could not be verified, stopped the job: {e}"
-                ));
+                )));
             }
             self.guards.retain(old);
             return Err(e);
         }
         self.guards.retain(new);
         let previous = std::mem::replace(row, proposal);
-        Ok(Some((change, previous.cpus)))
+        Ok(Heartbeat::Resized(change, previous.cpus))
     }
 }
 #[derive(Debug, PartialEq, Eq)]
 enum Outcome {
     Finished(i32),
+    ExecutionFailed,
     TimedOut,
     Cancelled,
     Aborted,
@@ -313,6 +322,7 @@ impl Outcome {
     fn details(&self) -> (&'static str, i32) {
         match self {
             Self::Finished(code) => ("finished", *code),
+            Self::ExecutionFailed => ("execution-failed", 1),
             Self::TimedOut => ("timed-out", 98),
             Self::Cancelled => ("cancelled", 97),
             Self::Aborted => ("aborted", 96),
@@ -391,7 +401,7 @@ fn execute(
         let running = &job;
         let root = &child;
         let active = &mut *owner;
-        scope.spawn(move || {
+        let heartbeat = scope.spawn(move || {
             active
                 .report
                 .event(queue, &active.row, "started", None, &[]);
@@ -399,10 +409,14 @@ fn execute(
             loop {
                 if queue.action(&active.row.id) == Ok(Some(Control::Abort)) {
                     let _ = abort.send(());
-                    return;
+                    return Ok(());
                 }
                 match active.heartbeat(running, root) {
-                    Ok(Some((change, before))) => {
+                    Ok(Heartbeat::Fatal(error)) => {
+                        let _ = abort.send(());
+                        return Err(error);
+                    }
+                    Ok(Heartbeat::Resized(change, before)) => {
                         let name = if matches!(change, Change::Promote(_)) {
                             "promoted"
                         } else {
@@ -417,7 +431,7 @@ fn execute(
                     _ => {}
                 }
                 if rx.recv_timeout(TICK) != Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-                    return;
+                    return Ok(());
                 }
             }
         });
@@ -433,7 +447,14 @@ fn execute(
             }
         };
         drop(stop);
-        job.drain()?;
+        // A fatal rollback can make the child signal with our own kill
+        // code before we receive the abort signal. Join the worker and
+        // drain the tree before deciding whether this was a natural exit.
+        let drained = job.drain();
+        heartbeat
+            .join()
+            .map_err(|_| "task heartbeat failed".to_owned())??;
+        drained?;
         result
     });
     owner.row.peak_bytes = job.peak().or(owner.row.peak_bytes);
@@ -444,7 +465,10 @@ fn execute(
             owner.row.tuning_failures
         ));
     }
-    result
+    Ok(result.unwrap_or_else(|error| {
+        owner.report.say(error);
+        Outcome::ExecutionFailed
+    }))
 }
 
 pub(crate) fn run(request: Request) -> Result<i32, String> {
@@ -457,6 +481,7 @@ pub(crate) fn run_mcp(request: Request, session: &Session) -> Result<(McpOutcome
     Ok((
         match outcome {
             Outcome::Finished(_) => McpOutcome::Finished,
+            Outcome::ExecutionFailed => McpOutcome::ExecutionFailed,
             Outcome::Aborted => McpOutcome::Aborted,
             Outcome::Cancelled => McpOutcome::Cancelled,
             Outcome::TimedOut => McpOutcome::TimedOut,
@@ -521,7 +546,7 @@ fn submit(request: Request, session: Option<&Session>) -> Result<Outcome, String
         };
         compatible(entries, &row)?;
         replace(entries, &row, birth, queued_ticks);
-        Ok((pool, row, queue.register_waiter(&id)?))
+        Ok((pool, row, queue.register_waiter(pid, birth)?))
     })?;
     if let Some(session) = session {
         if let Err(e) = session.register(&id) {

@@ -284,11 +284,34 @@ fn binding_requires_attestation_source_identity_topology_and_drain() {
     assert!(open(&native).is_err());
     private_folder(&external);
     assert!(open(&native).is_err());
+    assert!(unbind(&native).is_err());
     assert!(external.read_dir().unwrap().next().is_none());
     assert_ne!(
         bind(&native, &external, &script, true).unwrap().file_id,
         binding.file_id
     );
+}
+
+#[test]
+#[ignore = "requires SWARMTERM_LEGACY_FIXTURE pointing to the verified workspace v1 script"]
+fn unbind_requires_same_drained_folder_even_when_script_and_topology_have_changed() {
+    let tmp = fixture();
+    let (native, external, script) = workspace(tmp.path());
+    bind(&native, &external, &script, true).unwrap();
+    REFERENCE.set(Some(false));
+    assert!(open(&native).is_err());
+    fs::remove_file(script).unwrap();
+    assert!(open(&native).is_err());
+    write_pool(&external, vec![sample()]);
+    assert_eq!(unbind(&native).unwrap_err(), DRAIN);
+    write_pool(&external, vec![]);
+    let slots = fake(&external).hold(0xff00).unwrap();
+    assert_eq!(unbind(&native).unwrap_err(), DRAIN);
+    drop(slots);
+    assert!(stored(&native).unwrap().is_some());
+    unbind(&native).unwrap();
+    assert!(open(&native).unwrap().is_none());
+    assert!(external.join("heavy-pool.json").is_file());
 }
 
 // Every child runs a verified fixture copy under a fresh directory, never
@@ -439,6 +462,41 @@ fn reference_script_waits_on_slot_guards_and_accepts_native_cancel() {
         history.contains("cancelled") && !history.contains("exit /b"),
         "{history}"
     );
+}
+
+#[test]
+fn owner_peak_survives_failed_sweep_without_refreshing_stale_samples() {
+    let tmp = fixture();
+    let q = fake(tmp.path());
+    let mut original = sample();
+    original["memNowGB"] = json!(1.125);
+    original["peakGB"] = json!(1.25);
+    for field in ["started", "queued", "runSince", "seen"] {
+        original[field] = json!(original[field].as_u64().unwrap() - 200_000_000);
+    }
+    write_pool(q.dir(), vec![original.clone()]);
+    let mut rows = q.load().unwrap();
+    assert_eq!(rows[0].row.private_bytes, None);
+    q.save(&rows).unwrap();
+    let read = || -> Value {
+        let pool: Value =
+            serde_json::from_slice(&fs::read(q.dir().join("heavy-pool.json")).unwrap()).unwrap();
+        pool["entries"][0].clone()
+    };
+    assert_eq!(read(), original);
+    rows[0].seen_ms += 10_000;
+    rows[0].row.private_bytes = Some(512 * 1024 * 1024);
+    rows[0].row.peak_bytes = Some(3 * 1024 * 1024 * 1024);
+    q.save(&rows).unwrap();
+    assert_eq!(read()["memNowGB"], 0.5);
+    assert_eq!(read()["peakGB"], 3.0);
+    rows[0].seen_ms += 3_000;
+    rows[0].row.private_bytes = None;
+    rows[0].row.peak_bytes = None;
+    q.save(&rows).unwrap();
+    assert_eq!(read()["memNowGB"], 0.0);
+    assert_eq!(q.load().unwrap()[0].row.private_bytes, None);
+    assert_eq!(read()["peakGB"], 3.0);
 }
 
 #[test]

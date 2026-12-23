@@ -44,6 +44,7 @@ fn valid(name: &str) -> bool {
             | "aborted"
             | "gave-up"
             | "start-failed"
+            | "execution-failed"
     )
 }
 fn project(line: &str, previews: bool) -> Option<String> {

@@ -102,7 +102,17 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<i32, String> {
             crate::queue::check_console_identity()?;
             let pool = crate::pool_report()?;
             let policy = crate::policy()?;
+            let native = crate::location()?;
+            let binding = crate::legacy::status()?;
+            let (mode, state, warning) = match &binding {
+                Some(b) => ("workspace-v1", &b.directory,
+                    "Shared with the verified workspace heavy.ps1 v1 script. Drain both queues before changing the binding. Portable heavy queues are incompatible."),
+                None => ("native", &native,
+                    "Independent queue. Continue using the workspace wrapper where required. Do not mix it with this queue for the same workloads."),
+            };
             let config = serde_json::json!({"version":1,"queueId":crate::queue_id()?,
+                "mode":mode, "binding":binding, "stateDirectory":state, "nativeDirectory":native,
+                "compatibilityWarning":warning,
                 "reservedCpus":pool.reserved_cpus, "maxShare":pool.max_share,
                 "loneShare":pool.lone_share,"poolCores":pool.total,"pCores":pool.p_cores,
                 "policy":policy,"pool":pool});
@@ -125,15 +135,22 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<i32, String> {
             }
         }
         "-cancel" | "-abort" => {
-            crate::queue::check_console_identity()?;
             let action = if mode == "-cancel" {
                 Control::Cancel
             } else {
                 Control::Abort
             };
             let mut result = 0;
-            for pid in task_ids(&value)? {
-                match crate::queue::control_pid(pid, action) {
+            let pids = task_ids(&value)?;
+            let outcomes = match crate::queue::control_pids(&pids, action) {
+                Ok(outcomes) => outcomes,
+                Err(error) => {
+                    eprintln!("swarmterm-task: {}", crate::display(&error.to_string()));
+                    return Ok(error.exit());
+                }
+            };
+            for (pid, outcome) in pids.into_iter().zip(outcomes) {
+                match outcome {
                     Ok(()) => println!("{pid} {action:?} confirmed"),
                     Err(error) => {
                         eprintln!("{pid} {}", crate::display(&error.to_string()));

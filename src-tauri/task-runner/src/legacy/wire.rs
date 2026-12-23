@@ -204,7 +204,7 @@ impl Wire {
             && self.current > 0.
             && self.seen <= now
             && now - self.seen <= 100_000_000)
-            .then(|| (self.current * 1073741824.) as u64)
+            .then_some((self.current * 1073741824.) as u64)
             .filter(|v| (1..=9_007_199_254_740_991).contains(v));
         let row = Entry {
             id: self.id.clone(),
@@ -283,7 +283,8 @@ impl Wire {
         }
         wire.state = r.state;
         wire.cancel = ticket.action;
-        if wire.seen.checked_sub(UNIX).map(|v| v / 10000) != Some(ticket.seen_ms) {
+        let fresh_sweep = wire.seen.checked_sub(UNIX).map(|v| v / 10000) != Some(ticket.seen_ms);
+        if fresh_sweep {
             wire.seen = ticks(ticket.seen_ms).max(wire.queued);
         }
         if r.state == State::Running {
@@ -308,11 +309,15 @@ impl Wire {
         if mask(&wire.cores)? != crate::topology::mask(&r.cpus)? {
             wire.cores = cores
         }
-        if let Some(b) = r.private_bytes {
-            if (wire.current * 1073741824.) as u64 != b {
-                wire.current = b as f64 / 1073741824.;
-                wire.peak = wire.peak.max(wire.current);
-            }
+        // An external writer's unmodified row may have an expired sample
+        // hidden by decode(). Preserve its original wire values. For our
+        // own heartbeat a failed sweep must invalidate the previous value.
+        if fresh_sweep {
+            wire.current = r.private_bytes.unwrap_or_default() as f64 / 1073741824.;
+            wire.peak = wire
+                .peak
+                .max(wire.current)
+                .max(r.peak_bytes.unwrap_or_default() as f64 / 1073741824.);
         }
         Ok(wire)
     }

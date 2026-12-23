@@ -139,6 +139,8 @@ fn environment(threads: usize, cache: &Path, isolated: bool) -> Vec<u16> {
                     | "HOMEPATH"
                     | "TEMP"
                     | "TMP"
+                    | "SCCACHE_DIR"
+                    | "SCCACHE_CACHE_SIZE"
             )
         {
             continue;
@@ -573,6 +575,12 @@ impl Job {
     }
 
     pub fn resize(&self, root: &OwnedHandle, mask: usize) -> Result<(), String> {
+        #[cfg(debug_assertions)]
+        if std::env::var_os("SWARMTERM_TASK_TEST_DIR").is_some()
+            && std::env::var_os("SWARMTERM_TASK_TEST_RESIZE_FAIL").is_some()
+        {
+            return Err("injected resize failure".into());
+        }
         self.set_limits(mask, false)?;
         if !group_zero(root.as_raw_handle()) || affinity(root.as_raw_handle())? != mask {
             return Err("task affinity change could not be verified".into());

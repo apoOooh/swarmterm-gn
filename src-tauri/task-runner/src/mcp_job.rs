@@ -49,6 +49,7 @@ pub enum McpOutcome {
     Aborted,
     GaveUp,
     StartFailed,
+    ExecutionFailed,
     Rejected,
 }
 

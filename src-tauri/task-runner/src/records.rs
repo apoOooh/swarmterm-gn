@@ -197,6 +197,7 @@ fn render(line: &str, previews: bool) -> Option<String> {
                 | "timed-out"
                 | "gave-up"
                 | "start-failed"
+                | "execution-failed"
         )
     {
         return None;

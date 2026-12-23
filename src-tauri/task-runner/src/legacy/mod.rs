@@ -157,17 +157,7 @@ fn stored(native: &Path) -> Result<Option<Binding>, String> {
 }
 
 impl Legacy {
-    fn verify(
-        native: &Path,
-        directory: &Path,
-        script: &Path,
-        confirmed: bool,
-    ) -> Result<Self, String> {
-        if !confirmed {
-            return Err("confirm all writers are paused and use exactly workspace heavy v1, including overrides".into());
-        }
-        let directory = identity::canonical(directory)?;
-        let script = identity::canonical(script)?;
+    fn pin_directory(native: &Path, directory: &Path) -> Result<File, String> {
         let installed = || {
             Ok::<_, String>((
                 dirs::data_local_dir().ok_or(PORTABLE)?,
@@ -184,13 +174,27 @@ impl Legacy {
         } else {
             installed()?
         };
-        portable(&directory, &local.join("heavy"), config)?;
+        portable(directory, &local.join("heavy"), config)?;
         let root = native.to_string_lossy().to_lowercase();
         let other = directory.to_string_lossy().to_lowercase();
         if Path::new(&root).starts_with(&other) || Path::new(&other).starts_with(&root) {
             return Err("choose a separate workspace directory".into());
         }
-        let pin = identity::pin(&directory)?;
+        identity::pin(directory)
+    }
+
+    fn verify(
+        native: &Path,
+        directory: &Path,
+        script: &Path,
+        confirmed: bool,
+    ) -> Result<Self, String> {
+        if !confirmed {
+            return Err("confirm all writers are paused and use exactly workspace heavy v1, including overrides".into());
+        }
+        let directory = identity::canonical(directory)?;
+        let script = identity::canonical(script)?;
+        let pin = Self::pin_directory(native, &directory)?;
         let (volume, file_id, owner) = identity::identify(&pin)?;
         let data = read(&script, 1024 * 1024)?.ok_or("workspace script missing")?;
         let digest = format!("{:x}", Sha256::digest(data));
@@ -344,14 +348,43 @@ fn bind(
     Ok(proposed.binding)
 }
 pub fn disable() -> Result<(), String> {
-    crate::queue::with_idle_queue(|native| {
-        if let Some(q) = open(native)? {
-            let _guard = q.lock(WAIT)?;
-            q.drained()?;
-            fs::remove_file(native.join(SETTINGS)).map_err(io_error)?;
+    crate::queue::with_idle_queue(unbind)
+}
+
+// Only disconnecting may bypass the admission checks for CPU layout and
+// the original script. Pin and recheck the same private directory under
+// both locks. Never infer that a missing or replaced directory is empty.
+fn unbind(native: &Path) -> Result<(), String> {
+    let Some(binding) = stored(native)? else {
+        return Ok(());
+    };
+    let pin = || -> Result<File, String> {
+        if binding.version != 1
+            || !binding.confirmed
+            || identity::canonical(&binding.directory)? != binding.directory
+        {
+            return Err(LEGACY.into());
         }
-        Ok(())
-    })
+        let pin = Legacy::pin_directory(native, &binding.directory)?;
+        let (volume, file_id, owner) = identity::identify(&pin)?;
+        if volume != binding.volume || file_id != binding.file_id || owner != binding.owner {
+            return Err(LEGACY.into());
+        }
+        Ok(pin)
+    };
+    let queue = Legacy {
+        native: native.to_owned(),
+        binding: binding.clone(),
+        _pin: pin()?,
+    };
+    queue.drained()?;
+    let _guard = queue.exclusive(WAIT)?;
+    let _verified = pin()?;
+    if stored(native)?.as_ref() != Some(&binding) {
+        return Err(LEGACY.into());
+    }
+    queue.drained()?;
+    fs::remove_file(native.join(SETTINGS)).map_err(io_error)
 }
 
 fn command(label: &str, limit: usize) -> String {
