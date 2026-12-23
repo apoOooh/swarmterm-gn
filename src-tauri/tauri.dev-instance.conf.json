@@ -1,4 +1,7 @@
 {
   "identifier": "com.apooooh.swarmterm.gn.dev",
-  "productName": "Swarmterm GN Dev"
+  "productName": "Swarmterm GN Dev",
+  "build": {
+    "beforeDevCommand": "npm run dev:runner -- isolated && npm run dev"
+  }
 }

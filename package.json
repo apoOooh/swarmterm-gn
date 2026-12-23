@@ -12,6 +12,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:runner": "node scripts/prepare-dev-runner.mjs",
     "build": "tsc && vite build",
     "build:corp": "tsc && vite build --mode corp",
     "preview": "vite preview",
