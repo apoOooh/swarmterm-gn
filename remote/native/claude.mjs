@@ -76,7 +76,7 @@ async function checkPools(page, mobile, claude, step) {
   await dialog.getByText(pool.name, { exact: true }).click()
   await button(mobile, 'Use pool').click()
   await until(async () => (await read()).joined === id)
-  await bar.getByText(/^Offline pool › /).waitFor()
+  await bar.getByText(/^Offline pool ›$/).waitFor()
 
   step('edit the pool of an open pane')
   await bar.click()
