@@ -113,7 +113,12 @@ export function startLink({ device, execute, watch, onStatus = () => {}, onRevok
         executing = true
         // Never queue a delayed write across a disconnect.
         void (async () => {
-          try { send(await execute(q, current)) }
+          try {
+            const reply = await execute(q, current)
+            if (reply?.id !== q.id || (reply.error !== undefined && typeof reply.error !== 'string') ||
+                Buffer.byteLength(JSON.stringify(reply)) > 730000) throw Error()
+            send(reply)
+          }
           catch { send({ id: q.id, error: 'Request failed. Check the pane before retrying.' }) }
           finally { executing = false }
         })()

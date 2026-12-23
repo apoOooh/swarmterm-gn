@@ -49,12 +49,15 @@ test('boot link authenticates a paired phone, polls, fences stale replies and re
   const entered = Promise.withResolvers()
   const initial = Promise.withResolvers()
   const again = Promise.withResolvers()
+  const closing = Promise.withResolvers()
   let polls = 0, online = 0
   worker = startLink({
     device, origin: local,
     onStatus(status) { if (status === 'online') (++online === 1 ? initial : again).resolve() },
     watch: () => [{ id: 'inventory', workspaces: [] }, { id: 'content', count: ++polls }],
     async execute(q, active) {
+      if (q.op === 'malformed') return { id: q.id, error: {} }
+      if (q.op === 'close') closing.resolve(active)
       if (q.op === 'hold') {
         entered.resolve(active)
         await pending.promise
@@ -92,8 +95,15 @@ test('boot link authenticates a paired phone, polls, fences stale replies and re
   await next.send(req)
   await again.promise
   const last = await join()
+  await last.send({ id: 'bad', op: 'malformed' })
+  assert.equal(typeof (await last.read()).error, 'string')
   await last.send(req)
   assert.deepEqual(await last.read(), { id: 'new', ok: true })
+  await last.send({ id: 'final', op: 'close' })
+  const current = await closing.promise
+  assert.ok(current())
+  worker.close()
+  assert.equal(current(), false)
 })
 
 test('boot link stops on gateway revocation', { timeout: 10000 }, async t => {
