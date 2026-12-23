@@ -60,7 +60,14 @@ export function MediaLink({ name, children }: { name: string; children: ReactNod
   const gallery = useContext(Gallery)
   const matches = gallery?.list.filter((item) => item.name === name)
   if (!gallery || matches?.length !== 1) return <>{children}</>
-  return <Tile key={stamp(matches[0])} item={matches[0]}>{children}</Tile>
+  return <button className="media-reference" aria-haspopup="dialog" aria-description={'Preview ' + name}
+    onClick={() => gallery.open(matches[0])}>{children}</button>
+}
+
+export function MediaPreview({ name }: { name: string }) {
+  const matches = useContext(Gallery)?.list.filter(item => item.name === name)
+  if (matches?.length !== 1) return null
+  return <Tile key={stamp(matches[0])} item={matches[0]}><bdi>{name}</bdi></Tile>
 }
 
 function Tile({ item, children, fresh, restore }: {

@@ -194,6 +194,18 @@ function codexProjectStatus(row: string) {
 function codexFooter(rows: string[], pasted?: string, framed = false) {
   const last = rows.at(-1)?.replace(CODEX_WARNING, '').trimEnd() ?? ''
   const shortcuts = SHORTCUTS.test(last)
+  // During generation Codex replaces its shortcut hint. Only accept that
+  // footer below a ruled composer, never on a question or approval screen.
+  if (framed && /^(?:← (?:for|\d+) agents? · )?esc to interrupt$/i.test(last)) {
+    rows.pop()
+    if (!rows.length) return true
+  }
+  // With the autocomplete list open a long absolute path and the turn
+  // title can wrap at the separator into a second status line.
+  if (framed && rows.length === 2 && MODEL_PATH.test(rows[0]) &&
+      / ·$/.test(rows[0]) && /^[\p{L}\p{N}_. -]+$/u.test(rows[1]) &&
+      !NUMBERED.test(rows[1]) && !rows.some(row => MENU.test(row)) &&
+      !CONTROLS.test(squash(rows.join('')))) return true
   // A narrow pane leaves out the shortcuts.
   if (shortcuts || !last || /^← (?:for|\d+) agents?$/.test(last)) rows.pop()
   if (!rows.length) return pasted !== undefined || shortcuts

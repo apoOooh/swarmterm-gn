@@ -1,4 +1,4 @@
-import { useMemo, useReducer, useRef } from 'react'
+import { useMemo, useReducer, useRef, useState } from 'react'
 import { Check, CheckCheck, Clock3, ListOrdered, CircleHelp } from 'lucide-react'
 import { sanitizePromptText } from '../../src/lib/prompt-sanitize'
 import type { Message } from '../../src/remote/protocol'
@@ -102,6 +102,13 @@ const icons = {
 }
 export function ReceiptMark({ status }: { status: Status }) {
   const Icon = icons[status]
+  const [detail, show] = useState(false)
+  const hint = status === 'Sent to pane' ? 'The CLI received your message.'
+    : status === 'In conversation' ? 'The message appears in the saved conversation.' : undefined
+  if (hint) return <button className="receipt receipt-help" aria-expanded={detail} title={hint}
+    aria-label={status} onClick={() => show(!detail)}>
+    <Icon size={16} aria-hidden="true" />{detail && <span>{hint}</span>}
+  </button>
   return <span className="receipt" role="img" aria-label={status} title={status}>
     <Icon size={16} aria-hidden="true" />
     {status === 'Uploading' || status === 'Queued in CLI' || status === 'Delivery unknown' ? status : null}

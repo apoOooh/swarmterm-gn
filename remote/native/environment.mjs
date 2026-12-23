@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer as tcpServer } from 'node:net'
 import { existsSync } from 'node:fs'
-import { copyFile, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
@@ -166,9 +166,9 @@ async function attach(child, debugPort, step, diagnostics) {
 export async function run(exe, hosted, step, exercise, { tasks = false, phone: withPhone = !tasks } = {}) {
   assert.equal(process.platform, 'win32')
   assert.match(exe, /[\\/]debug[\\/]swarmterm\.exe$/i)
-  // A worktree can share node_modules through a junction. The runner must
-  // refuse any queue directory under such an alias, including in tests.
-  const home = await mkdtemp(join(root, tasks ? 'src-tauri/target/.tasks-native-' : 'node_modules/.remote-native-'))
+  // Resolve junctions before seeding transcripts or creating the isolated queue.
+  const base = await realpath(join(root, tasks ? 'src-tauri/target' : 'node_modules'))
+  const home = await mkdtemp(join(base, tasks ? '.tasks-native-' : '.remote-native-'))
   let vite, child, phone, stopped
   const created = [home]
   const system = join(process.env.SystemRoot, 'System32')

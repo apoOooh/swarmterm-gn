@@ -5,7 +5,7 @@ import { type DirectoryProps, useDirectoryView, WorkspaceList } from './director
 import './pane-drawer.css'
 
 // Keep the outer edge free for system Back. Only a deliberate horizontal
-// gesture from the handle or adjacent chat gutter can open the switcher.
+// gesture in the chat or on the handle opens the switcher.
 function swipe(panel: HTMLElement, open: () => void) {
   let start: { x: number; y: number } | undefined
   function begin(e: TouchEvent) {
@@ -13,8 +13,14 @@ function swipe(panel: HTMLElement, open: () => void) {
     if (e.touches.length !== 1 || !(e.target instanceof Element) || document.querySelector('dialog[open]')) return
     const { clientX: x, clientY: y } = e.touches[0]
     const left = x - panel.getBoundingClientRect().left
-    if (!e.target.closest('.pane-handle') && (left < 18 || left > 56 ||
-        !e.target.closest('.thread') || e.target.closest('button,a,summary,pre,code,input,textarea'))) return
+    if (!e.target.closest('.pane-handle')) {
+      const thread = e.target.closest('.thread')
+      if (left < 18 || !thread || e.target.closest('input,textarea,select,video,[contenteditable]')) return
+      // Preserve horizontal scrolling in code, tables and media strips.
+      for (let el: Element | null = e.target; el && el !== thread; el = el.parentElement) {
+        if (el.scrollWidth > el.clientWidth && /auto|scroll/.test(getComputedStyle(el).overflowX)) return
+      }
+    }
     start = { x, y }
   }
   function cancel() { start = undefined }

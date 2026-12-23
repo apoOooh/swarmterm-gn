@@ -29,7 +29,7 @@ export async function checkQueuedSwitch({ page, mobile, claude, id, dir, step, u
   step('verify the queued hold before overriding it')
   await picker.getByText(retry ? 'Queued · Draft on PC' : 'Queued · Subagents running', { exact: true }).waitFor()
   if (retry) {
-    await mobile.getByRole('button', { name: 'Clear it', exact: true }).waitFor()
+    await mobile.getByRole('button', { name: 'Clear PC draft', exact: true }).waitFor()
     assert.equal(await mobile.getByText('A menu or question is open in this pane.', { exact: true }).count(), 0)
   }
   await picker.click()

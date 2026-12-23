@@ -40,7 +40,7 @@ export async function checkPaneResume({ page, mobile, claude, step, until }) {
   await writeFile(join(cwd, 'remote-claude-fixture.txt'), id)
   const retry = process.argv.includes('--retry-draft')
   if (retry) await writeFile(join(cwd, 'retry-' + id + '.test'), '', { flag: 'wx' })
-  await approve(mobile, button(mobile, 'Resume here'), 'Replace session in this pane?',
+  await approve(mobile, button(mobile, 'Resume here'), 'Replace this session?',
     title + ' · ' + claude.name, 'Resume here')
   await until(() => page.evaluate(async ({ before, id }) => {
     const { useAppStore } = await import('/src/store/app-store.ts')
