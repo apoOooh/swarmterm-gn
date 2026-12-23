@@ -2,13 +2,16 @@
 //! The queue file contains metadata only. No command is ever loaded from disk.
 use crate::{
     cli::Request,
-    process,
+    legacy::{self, Legacy, LegacyRow, SlotGuards},
+    process, records,
+    reducer::{self, Admission, Change},
     topology::{cpus, mask, Pool},
-    Control, Entry, Snapshot, State,
+    Control, Entry, Policy, PoolReport, Snapshot, State,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs::{self, OpenOptions},
     io::{self, Read, Write},
     os::windows::fs::{MetadataExt, OpenOptionsExt},
@@ -31,6 +34,8 @@ struct Ticket {
     birth: u64,
     seen_ms: u64,
     action: Option<Control>,
+    #[serde(default)]
+    queued_ticks: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -42,12 +47,14 @@ struct FileState {
 
 struct Queue {
     dir: PathBuf,
+    legacy: Option<Legacy>,
     id: String,
 }
 
 #[derive(Debug)]
 enum TransactionError {
     Busy,
+    Invalid,
     Publish(String),
     Other(String),
 }
@@ -60,6 +67,7 @@ impl From<TransactionError> for String {
     fn from(error: TransactionError) -> Self {
         match error {
             TransactionError::Busy => BUSY.into(),
+            TransactionError::Invalid => ObservationError::Invalid.to_string(),
             TransactionError::Publish(message) | TransactionError::Other(message) => message,
         }
     }
@@ -80,14 +88,14 @@ fn path_error(action: &str, path: &Path, e: io::Error) -> String {
     )
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
 }
 
-fn location() -> Result<PathBuf, String> {
+pub fn location() -> Result<PathBuf, String> {
     #[cfg(debug_assertions)]
     if let Some(value) = std::env::var_os("SWARMTERM_TASK_TEST_DIR") {
         let path = PathBuf::from(value);
@@ -102,7 +110,7 @@ fn location() -> Result<PathBuf, String> {
         .join("tasks"))
 }
 
-fn reject_link(path: &Path) -> Result<(), String> {
+pub(crate) fn reject_link(path: &Path) -> Result<(), String> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.file_attributes() & 0x400 != 0 => {
             Err("task state cannot be a reparse point".into())
@@ -120,10 +128,40 @@ impl Queue {
             "{:x}",
             Sha256::digest(dir.to_string_lossy().to_lowercase().as_bytes())
         );
-        Ok(Self { dir, id })
+        Ok(Self {
+            legacy: legacy::open(&dir)?,
+            dir,
+            id,
+        })
     }
 
-    fn lock(&self, deadline: Instant) -> Result<fs::File, TransactionError> {
+    fn data(&self) -> &Path {
+        self.legacy.as_ref().map_or(&self.dir, Legacy::dir)
+    }
+    fn lock(&self, deadline: Instant) -> Result<(fs::File, Option<fs::File>), TransactionError> {
+        let native = self.native_lock(deadline)?;
+        if legacy::open(&self.dir)?.as_ref().map(Legacy::dir)
+            != self.legacy.as_ref().map(Legacy::dir)
+        {
+            return Err(TransactionError::Other(
+                "task queue mode changed, check -Status".into(),
+            ));
+        }
+        let external = self
+            .legacy
+            .as_ref()
+            .map(|l| l.lock(deadline.saturating_duration_since(Instant::now())))
+            .transpose()
+            .map_err(|e| {
+                if e == "workspace v1 queue busy" {
+                    TransactionError::Busy
+                } else {
+                    TransactionError::Other(e)
+                }
+            })?;
+        Ok((native, external))
+    }
+    fn native_lock(&self, deadline: Instant) -> Result<fs::File, TransactionError> {
         for p in self.dir.ancestors() {
             reject_link(p)?;
         }
@@ -159,6 +197,25 @@ impl Queue {
     // the writer lock, a marker or a writable queue.
     fn committed(&self) -> Result<FileState, ObservationError> {
         use ObservationError::{Invalid, Unavailable};
+        if let Some(l) = &self.legacy {
+            let mut entries: Vec<Ticket> = l
+                .load()
+                .map_err(|_| Unavailable)?
+                .into_iter()
+                .map(|r| Ticket {
+                    queued_ticks: r.queued_ticks(),
+                    row: r.row,
+                    birth: r.birth,
+                    seen_ms: r.seen_ms,
+                    action: r.action,
+                })
+                .collect();
+            order(&mut entries);
+            return Ok(FileState {
+                version: VERSION,
+                entries,
+            });
+        }
         let path = self.dir.join("heavy-pool.json");
         for ancestor in path.ancestors() {
             reject_link(ancestor).map_err(|_| Unavailable)?;
@@ -172,8 +229,20 @@ impl Queue {
         if data.len() as u64 > MAX_BYTES {
             return Err(Invalid);
         }
+        // A newer producer can add required fields. Check its version
+        // before decoding the body so a downgrade never quarantines it.
+        #[derive(Deserialize)]
+        struct Version {
+            version: u32,
+        }
+        if serde_json::from_slice::<Version>(&data).is_ok_and(|v| v.version != VERSION) {
+            return Err(Unavailable);
+        }
         let mut state: FileState = serde_json::from_slice(&data).map_err(|_| Invalid)?;
-        if state.version != VERSION || state.entries.len() > 1024 {
+        if state.version != VERSION {
+            return Err(Unavailable);
+        }
+        if state.entries.len() > 1024 {
             return Err(Invalid);
         }
         let mut ids = std::collections::BTreeSet::new();
@@ -198,6 +267,12 @@ impl Queue {
             }
             used |= bits;
             r.cwd = crate::display(&r.cwd);
+            r.label = crate::display(&r.label).chars().take(80).collect();
+            r.wait_reason = r
+                .wait_reason
+                .take()
+                .filter(|s| matches!(s.as_str(), "queue" | "pcores" | "cores" | "recovery"));
+            r.pending = t.action;
             if r.state != State::Running
                 || !r
                     .private_bytes
@@ -222,17 +297,21 @@ impl Queue {
                 entries: vec![],
             },
             Err(ObservationError::Busy) => return Err(TransactionError::Busy),
+            Err(ObservationError::Invalid) => return Err(TransactionError::Invalid),
             Err(e) => return Err(e.to_string().into()),
         };
         let ts = now();
-        state.entries.retain(|t| {
-            process::alive(t.row.pid, t.birth).unwrap_or_else(|| ts.abs_diff(t.seen_ms) < 120_000)
-        });
+        state
+            .entries
+            .retain(|t| process::alive(t.row.pid, t.birth).unwrap_or_else(|| fresh(t, ts)));
         Ok(state)
     }
 
     fn marker(&self, id: &str) -> PathBuf {
-        self.dir.join(format!("heavy-cancel-{id}"))
+        self.legacy.as_ref().map_or_else(
+            || self.dir.join(format!("heavy-cancel-{id}")),
+            |l| l.marker(id),
+        )
     }
 
     // Keep an independent registration through admission. A newcomer
@@ -297,6 +376,11 @@ impl Queue {
         Ok(true)
     }
 
+    fn ack(&self, id: &str) -> PathBuf {
+        self.legacy
+            .as_ref()
+            .map_or_else(|| self.dir.join(format!("heavy-ack-{id}")), |l| l.ack(id))
+    }
     fn action(&self, id: &str) -> Result<Option<Control>, String> {
         let path = self.marker(id);
         reject_link(&path)?;
@@ -316,9 +400,9 @@ impl Queue {
 
     // Hold independent kernel leases until the task tree has drained.
     // Even deleting or rolling back the whole ledger cannot free these CPUs.
-    fn claim(&self, row: &Entry) -> Result<Option<Vec<fs::File>>, String> {
-        let mut guards = Vec::new();
-        for cpu in &row.cpus {
+    fn claim(&self, bits: usize) -> Result<Option<BTreeMap<u8, fs::File>>, String> {
+        let mut guards = BTreeMap::new();
+        for cpu in cpus(bits) {
             let path = self.dir.join(format!("heavy-cpu-{cpu}.lock"));
             reject_link(&path)?;
             match OpenOptions::new()
@@ -328,7 +412,9 @@ impl Queue {
                 .share_mode(0)
                 .open(&path)
             {
-                Ok(f) => guards.push(f),
+                Ok(f) => {
+                    guards.insert(cpu, f);
+                }
                 Err(e) if e.raw_os_error() == Some(32) => return Ok(None),
                 Err(e) => return Err(path_error("reserve CPU", &path, e)),
             }
@@ -342,23 +428,109 @@ impl Queue {
         body: impl FnOnce(&mut Vec<Ticket>) -> Result<T, String>,
     ) -> Result<T, TransactionError> {
         let _guard = self.lock(Instant::now() + timeout)?;
-        let pool = self.dir.join("heavy-pool.json");
-        let mut state = self.live()?;
+        let mut state = self.recover()?;
         let value = body(&mut state.entries)?;
-        order(&mut state.entries);
-        let bytes = serde_json::to_vec(&state).map_err(|e| e.to_string())?;
-        if bytes.len() as u64 > MAX_BYTES || state.entries.len() > 1024 {
-            return Err(TransactionError::Other("task queue full".into()));
-        }
-        let mut temp = NamedTempFile::new_in(&self.dir)
-            .map_err(|e| path_error("stage task queue in", &self.dir, e))?;
-        temp.write_all(&bytes).map_err(io_err)?;
-        temp.as_file().sync_all().map_err(io_err)?;
-        temp.persist(&pool).map_err(|e| {
-            TransactionError::Publish(path_error("publish task queue", &pool, e.error))
-        })?;
+        self.save(&mut state)?;
         Ok(value)
     }
+
+    fn save(&self, state: &mut FileState) -> Result<(), TransactionError> {
+        order(&mut state.entries);
+        if state.entries.len() > 1024 {
+            return Err(TransactionError::Other("task queue full".into()));
+        }
+        if let Some(l) = &self.legacy {
+            let rows: Vec<_> = state
+                .entries
+                .iter()
+                .map(|t| {
+                    LegacyRow::new(t.row.clone(), t.birth, t.seen_ms, t.action)
+                        .with_queued_ticks(t.queued_ticks)
+                })
+                .collect();
+            return l.save(&rows).map_err(TransactionError::Publish);
+        }
+        let bytes = serde_json::to_vec(state).map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err(TransactionError::Other("task queue full".into()));
+        }
+        publish(&self.dir, "heavy-pool.json", &bytes).map_err(TransactionError::Publish)
+    }
+    fn blocked(&self, entries: &[Ticket]) -> Result<usize, String> {
+        let Some(l) = &self.legacy else { return Ok(0) };
+        let occupied = entries
+            .iter()
+            .try_fold(0usize, |acc, t| mask(&t.row.cpus).map(|m| acc | m))?;
+        l.blocked(occupied)
+    }
+
+    fn recovering(&self) -> Result<bool, String> {
+        if let Some(l) = &self.legacy {
+            return l.reset_held();
+        }
+        let reset = self.dir.join("heavy-pool.reset");
+        reject_link(&reset)?;
+        match reset.metadata() {
+            Ok(m) => Ok(m.modified().map_err(io_err)?.elapsed().unwrap_or_default()
+                < Duration::from_secs(10)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(io_err(e)),
+        }
+    }
+
+    // Only the writer holding the lock may quarantine malformed native
+    // state. Leave future versions, busy files and external queues intact.
+    fn recover(&self) -> Result<FileState, TransactionError> {
+        match self.live() {
+            Err(TransactionError::Invalid) if self.legacy.is_none() => {
+                publish(&self.dir, "heavy-pool.reset", b"hold")?;
+                let file = self.dir.join("heavy-pool.json");
+                let bad = self.dir.join(format!(
+                    "heavy-pool.invalid-{}-{}",
+                    now(),
+                    std::process::id()
+                ));
+                reject_link(&bad)?;
+                fs::rename(&file, bad).map_err(io_err)?;
+                Ok(FileState {
+                    version: VERSION,
+                    entries: vec![],
+                })
+            }
+            other => other,
+        }
+    }
+}
+
+fn fresh(t: &Ticket, ts: u64) -> bool {
+    ts.abs_diff(t.seen_ms) < 120_000
+        && t.row.started_ms.map_or_else(
+            || ts.saturating_sub(t.row.queued_ms) < 365 * 60_000,
+            |start| ts.saturating_sub(start) < (u64::from(t.row.max_run_minutes) + 5) * 60_000,
+        )
+}
+
+pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+    let path = dir.join(name);
+    reject_link(&path)?;
+    let mut temp = tempfile::Builder::new()
+        .prefix("heavy-write-")
+        .suffix(".tmp")
+        .tempfile_in(dir)
+        .map_err(|e| path_error("stage task queue in", dir, e))?;
+    temp.write_all(bytes).map_err(io_err)?;
+    temp.as_file().sync_all().map_err(io_err)?;
+    for attempt in 0..=3 {
+        match temp.persist(&path) {
+            Ok(_) => return Ok(()),
+            Err(e) if attempt < 3 && matches!(e.error.raw_os_error(), Some(5 | 32 | 33)) => {
+                temp = e.file;
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => return Err(path_error("publish task queue", &path, e.error)),
+        }
+    }
+    unreachable!()
 }
 
 // Only the invoking CLI inherits a pane's expected identity. A newly
@@ -408,11 +580,16 @@ pub fn observe() -> Result<Snapshot, ObservationError> {
     Ok(Snapshot {
         version: VERSION,
         queue_id: queue.id,
+        pool: None,
         entries: state
             .entries
             .into_iter()
-            .filter(|t| ts.abs_diff(t.seen_ms) < 120_000)
-            .map(|t| t.row)
+            .filter(|t| fresh(t, ts))
+            .map(|mut t| {
+                t.row.label.clear();
+                t.row.cwd.clear();
+                t.row
+            })
             .collect(),
     })
 }
@@ -421,7 +598,14 @@ fn order(tickets: &mut [Ticket]) {
         (
             t.row.state != State::Running,
             !t.row.urgent,
-            t.row.queued_ms,
+            if t.queued_ticks > 0 {
+                t.queued_ticks
+            } else {
+                t.row
+                    .queued_ms
+                    .saturating_mul(10000)
+                    .saturating_add(621355968000000000)
+            },
             t.row.pid,
         )
     })
@@ -432,12 +616,134 @@ pub fn queue_id() -> Result<String, String> {
 }
 pub fn snapshot() -> Result<Snapshot, String> {
     let queue = Queue::locate()?;
-    let entries = queue.live()?.entries.into_iter().map(|t| t.row).collect();
+    let tickets = queue.live()?.entries;
+    let blocked = queue.blocked(&tickets);
+    let preview = policy().is_ok_and(|p| p.preview_commands);
+    let previews = if preview {
+        queue.legacy.as_ref().map(Legacy::previews).transpose()?
+    } else {
+        None
+    };
+    let entries: Vec<_> = tickets
+        .into_iter()
+        .map(|t| {
+            let mut r = t.row;
+            if !preview {
+                r.label.clear();
+            } else if let Some(labels) = &previews {
+                r.label = labels.get(&r.id).cloned().unwrap_or_default();
+            } else {
+                r.label = crate::display(&r.label).chars().take(80).collect();
+            }
+            r.pending = queue.action(&r.id).ok().flatten().or(t.action);
+            r
+        })
+        .collect();
+    let pool = match (crate::topology::detect(), blocked, queue.recovering()) {
+        (Ok(p), Ok(blocked), Ok(reset)) => Some(p.report(&entries, blocked, reset)),
+        _ => None,
+    };
     Ok(Snapshot {
         version: VERSION,
         queue_id: queue.id,
+        pool,
         entries,
     })
+}
+
+pub fn pool_report() -> Result<PoolReport, String> {
+    let pool = crate::topology::detect()?;
+    let queue = Queue::locate()?;
+    let tickets = queue.live()?.entries;
+    let blocked = queue.blocked(&tickets)?;
+    let entries: Vec<_> = tickets.into_iter().map(|t| t.row).collect();
+    Ok(pool.report(&entries, blocked, queue.recovering()?))
+}
+
+pub fn policy() -> Result<Policy, String> {
+    let file = location()?.join("policy.json");
+    for path in file.ancestors() {
+        reject_link(path)?;
+    }
+    let mut bytes = Vec::new();
+    match fs::File::open(&file) {
+        Ok(f) => {
+            f.take(16385).read_to_end(&mut bytes).map_err(io_err)?;
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Policy::default()),
+        Err(e) => return Err(path_error("read task policy", &file, e)),
+    }
+    if bytes.len() > 16384 {
+        return Err("task policy too large".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "invalid task policy, reset reservations".into())
+}
+
+pub(crate) fn with_idle_queue<T>(
+    operation: impl FnOnce(&Path) -> Result<T, String>,
+) -> Result<T, String> {
+    let dir = location()?;
+    let queue = Queue {
+        dir,
+        id: String::new(),
+        legacy: None,
+    };
+    let _guard = queue.native_lock(Instant::now() + Duration::from_secs(5))?;
+    let waiters = queue.dir.join("waiters");
+    reject_link(&waiters)?;
+    if !queue.live()?.entries.is_empty()
+        || queue.recovering()?
+        || (waiters.try_exists().map_err(io_err)? && !queue.waiters_present(&[])?)
+    {
+        return Err("finish all tasks before changing the queue".into());
+    }
+    // A missing ledger must not permit mode or topology changes under
+    // running owners. Check existing guard files without creating new ones.
+    for cpu in 0..64 {
+        let path = queue.dir.join(format!("heavy-cpu-{cpu}.lock"));
+        reject_link(&path)?;
+        match fs::File::open(path) {
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err("task CPU still reserved".into()),
+        }
+    }
+    operation(&queue.dir)
+}
+
+pub fn configure(mut policy: Policy) -> Result<PoolReport, String> {
+    with_idle_queue(|dir| {
+        if dir.join("workspace-v1.json").try_exists().map_err(io_err)? {
+            return Err("disable workspace compatibility before changing task policy".into());
+        }
+        let pool = crate::topology::detect_with(&policy)?;
+        let custom = policy.reserved_cpus.is_some()
+            || policy.max_share.is_some()
+            || policy.lone_share.is_some();
+        policy.fingerprint = if custom {
+            pool.fingerprint.clone()
+        } else {
+            String::new()
+        };
+        publish(
+            dir,
+            "policy.json",
+            &serde_json::to_vec(&policy).map_err(|e| e.to_string())?,
+        )?;
+        Ok(pool.report(&[], 0, false))
+    })
+}
+
+pub fn history(lines: usize) -> Result<Vec<String>, String> {
+    if lines == 0 {
+        return Err("history line count must be positive".into());
+    }
+    let queue = Queue::locate()?;
+    let previews = policy()?.preview_commands;
+    if let Some(l) = &queue.legacy {
+        return l.history(lines, previews);
+    }
+    records::tail(&queue.dir, lines, previews)
 }
 
 fn valid_control(state: State, action: Control) -> bool {
@@ -488,10 +794,10 @@ pub fn control(id: &str, action: Control) -> Result<(), ControlError> {
         let _guard = queue
             .lock(Instant::now() + Duration::from_secs(5))
             .map_err(String::from)?;
-        let state = queue.live().map_err(String::from)?;
+        let mut state = queue.live().map_err(String::from)?;
         let t = state
             .entries
-            .iter()
+            .iter_mut()
             .find(|t| t.row.id == id)
             .ok_or(ControlError::Unknown)?;
         if !valid_control(t.row.state, action) {
@@ -500,11 +806,11 @@ pub fn control(id: &str, action: Control) -> Result<(), ControlError> {
         // The atomic marker is the entire commit. A read-only ledger, or
         // another writer losing the ledger later, cannot undo this request.
         if queue.action(id)?.is_none() {
-            let mut temp = NamedTempFile::new_in(&queue.dir).map_err(io_err)?;
+            let mut temp = NamedTempFile::new_in(queue.data()).map_err(io_err)?;
             temp.write_all(if action == Control::Cancel {
-                b"c"
+                b"cancel"
             } else {
-                b"a"
+                b"abort"
             })
             .map_err(io_err)?;
             temp.as_file().sync_all().map_err(io_err)?;
@@ -514,18 +820,29 @@ pub fn control(id: &str, action: Control) -> Result<(), ControlError> {
             temp.persist_noclobber(queue.marker(id))
                 .map_err(|e| io_err(e.error))?;
         }
-        (
-            queue.dir.join(format!("heavy-ack-{id}")),
-            t.row.pid,
-            t.birth,
-        )
+        t.action = Some(action);
+        let target = (queue.ack(id), t.row.pid, t.birth);
+        let _ = queue.save(&mut state);
+        target
     };
     while Instant::now() < deadline {
         // Check the bound owner first. It publishes the acknowledgement
         // before exit, independently of any successful ledger cleanup.
         let ended = process::alive(pid, birth) == Some(false);
         reject_link(&ack)?;
-        if ack.try_exists().map_err(io_err)? {
+        let expected = if action == Control::Cancel {
+            "cancelled"
+        } else {
+            "aborted"
+        };
+        if fs::File::open(&ack)
+            .and_then(|f| {
+                let mut answer = String::new();
+                f.take(32).read_to_string(&mut answer)?;
+                Ok(answer.trim() == expected)
+            })
+            .unwrap_or(false)
+        {
             let _ = fs::remove_file(&ack);
             return Ok(());
         }
@@ -533,7 +850,7 @@ pub fn control(id: &str, action: Control) -> Result<(), ControlError> {
             return Err(ControlError::Unknown);
         }
         thread::sleep(
-            Duration::from_millis(200).min(deadline.saturating_duration_since(Instant::now())),
+            Duration::from_millis(500).min(deadline.saturating_duration_since(Instant::now())),
         );
     }
     Err(ControlError::Unconfirmed)
@@ -549,294 +866,9 @@ pub(crate) fn control_pid(pid: u32, action: Control) -> Result<(), ControlError>
     control(&entry.id, action)
 }
 
-fn admit(rows: &mut [Ticket], id: &str, pool: &Pool) -> Result<Option<Entry>, String> {
-    let Some(head) = rows.iter().position(|t| t.row.state == State::Waiting) else {
-        return Ok(None);
-    };
-    let row = &rows[head].row;
-    if row.id != id || rows[head].action.is_some() {
-        return Ok(None);
-    }
-    let mut used = 0;
-    for t in &rows[..head] {
-        let owned = pool.owned(&t.row)?;
-        if used & owned != 0 {
-            return Err("overlapping active grants".into());
-        }
-        used |= owned;
-    }
-    let eligible = pool.eligible(row.no_rebalance);
-    let demand = pool.share(rows.len()).min(eligible.len());
-    let picked: Vec<_> = eligible
-        .iter()
-        .filter(|u| used & u.mask == 0)
-        .take(demand)
-        .collect();
-    if picked.is_empty() || (row.no_rebalance && picked.len() < demand) {
-        return Ok(None);
-    }
-    let bits = picked.iter().fold(0, |m, u| m | u.mask);
-    let row = &mut rows[head].row;
-    row.cpus = cpus(bits);
-    row.threads = pool.logical_threads(bits, row.no_rebalance);
-    row.state = State::Running;
-    row.started_ms = Some(now());
-    Ok(Some(row.clone()))
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Outcome {
-    Finished(i32),
-    TimedOut,
-    Cancelled,
-    Aborted,
-    GaveUp,
-}
-
-impl Outcome {
-    fn details(&self) -> (&'static str, i32) {
-        match self {
-            Self::Finished(code) => ("finished", *code),
-            Self::TimedOut => ("timed-out", 98),
-            Self::Cancelled => ("cancelled", 97),
-            Self::Aborted => ("aborted", 96),
-            Self::GaveUp => ("gave-up", 99),
-        }
-    }
-}
-
-// History is best effort. Never append command text or child output.
-fn event(queue: &Queue, id: &str, name: &str, code: Option<i32>) -> Result<(), String> {
-    let file = queue.dir.join("heavy-history.log");
-    let old = queue.dir.join("heavy-history.1.log");
-    let lock = queue.dir.join("heavy-history.lock");
-    for path in [&file, &old, &lock] {
-        reject_link(path)?;
-    }
-    let _guard = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .share_mode(0)
-        .open(lock)
-        .map_err(io_err)?;
-    if file.metadata().is_ok_and(|m| m.len() >= 5 * 1024 * 1024) {
-        fs::rename(&file, old).map_err(io_err)?;
-    }
-    let mut output = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(file)
-        .map_err(io_err)?;
-    let exit = code.map(|n| format!(" exit={n}")).unwrap_or_default();
-    writeln!(output, "{} {name} id={id}{exit}", now()).map_err(io_err)
-}
-
-// A signalled child keeps its exit status unless the hard deadline has
-// already elapsed. A late abort cannot turn a timeout into an acknowledgement.
-fn verdict(
-    expired: bool,
-    status: Result<Option<i32>, String>,
-    abort: bool,
-) -> Option<Result<Outcome, String>> {
-    if expired {
-        return Some(Ok(Outcome::TimedOut));
-    }
-    match status {
-        Ok(Some(code)) => Some(Ok(Outcome::Finished(code))),
-        Err(e) => Some(Err(e)),
-        Ok(None) if abort => Some(Ok(Outcome::Aborted)),
-        Ok(None) => None,
-    }
-}
-
-fn execute(queue: &Queue, request: &Request, row: &Entry) -> Result<Outcome, String> {
-    let job = process::Job::new(row.priority, mask(&row.cpus)?)?;
-    let child = job.spawn(request, row, &queue.dir.join("sccache"), |_pid| {
-        // A debug-only rendezvous for killing the owner before resume.
-        #[cfg(debug_assertions)]
-        if std::env::var_os("SWARMTERM_TASK_TEST_DIR").is_some()
-            && std::env::var_os("SWARMTERM_TASK_TEST_BARRIER").is_some()
-        {
-            let marker = queue.dir.join("suspended");
-            if let Ok(mut file) = fs::File::create_new(marker) {
-                let _ = write!(file, "{_pid}");
-                drop(file);
-                thread::sleep(Duration::from_secs(10));
-            }
-        }
-    })?;
-    let deadline = Instant::now() + Duration::from_secs(u64::from(row.max_run_minutes) * 60);
-    thread::scope(|scope| {
-        // Only this thread decides the outcome. Queue I/O runs separately so
-        // a slow publisher cannot extend the child's execution deadline.
-        let (stop, rx) = std::sync::mpsc::channel::<()>();
-        let (abort, signal) = std::sync::mpsc::channel::<()>();
-        let running = &job;
-        scope.spawn(move || {
-            let _ = event(queue, &row.id, "started", None);
-            while rx.recv_timeout(TICK) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-                if queue.action(&row.id) == Ok(Some(Control::Abort)) {
-                    let _ = abort.send(());
-                    return;
-                }
-                // Restore a lost ticket while its independent CPU leases
-                // remain held. Never take grants from edited disk records.
-                let mut report = row.clone();
-                let sampled = now();
-                report.private_bytes = running.private_bytes();
-                report.private_sampled_ms = report.private_bytes.map(|_| sampled);
-                let _ = queue.transaction(Duration::from_millis(200), |tickets| {
-                    let current = Ticket {
-                        row: report,
-                        birth: process::birth()?,
-                        seen_ms: now(),
-                        action: None,
-                    };
-                    if let Some(slot) = tickets.iter_mut().find(|t| t.row.id == row.id) {
-                        *slot = current;
-                    } else {
-                        tickets.push(current);
-                    }
-                    Ok(())
-                });
-            }
-        });
-        let result = loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                break Ok(Outcome::TimedOut);
-            }
-            let status = process::wait(&child, remaining.min(Duration::from_millis(100)));
-            let abort = signal.try_recv().is_ok();
-            if let Some(result) = verdict(Instant::now() >= deadline, status, abort) {
-                break result;
-            }
-        };
-        drop(stop);
-        job.drain()?;
-        result
-    })
-}
-
-pub(crate) fn run(request: Request) -> Result<i32, String> {
-    if std::env::var_os("SWARMTERM_TASK_ACTIVE").is_some() {
-        return Err("cannot nest a task queue".into());
-    }
-    let queue = Queue::locate()?;
-    let pool = crate::topology::detect()?;
-    if pool.eligible(request.no_rebalance).is_empty() {
-        return Err("no eligible CPU for the requested task".into());
-    }
-    let birth = process::birth()?;
-    let pid = std::process::id();
-    let id = format!("{pid}-{birth}");
-    let start = now();
-    let row = Entry {
-        id: id.clone(),
-        pid,
-        kind: request.kind,
-        state: State::Waiting,
-        cwd: crate::display(&request.cwd.to_string_lossy()),
-        max_run_minutes: request.max,
-        queued_ms: start,
-        started_ms: None,
-        private_bytes: None,
-        private_sampled_ms: None,
-        cpus: vec![],
-        threads: 0,
-        priority: request.priority,
-        urgent: request.urgent,
-        no_rebalance: request.no_rebalance,
-    };
-    let deadline = Instant::now() + Duration::from_secs(u64::from(request.wait) * 60);
-    let mut registration = Some(queue.transaction(Duration::from_secs(5), |entries| {
-        entries.push(Ticket {
-            row: row.clone(),
-            birth,
-            seen_ms: start,
-            action: None,
-        });
-        queue.register_waiter(&id)
-    })?);
-    let _ = event(&queue, &id, "queued", None);
-    let result = loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            break Ok(Outcome::GaveUp);
-        }
-        // Check before taking the writer lock, and again under it. A
-        // durable cancel is independent of every later ledger replacement.
-        if queue.action(&id) == Ok(Some(Control::Cancel)) {
-            break Ok(Outcome::Cancelled);
-        }
-        let decision = queue.transaction(remaining.min(Duration::from_secs(1)), |tickets| {
-            if Instant::now() >= deadline || queue.action(&id)?.is_some() {
-                return Ok(None);
-            }
-            let mine = Ticket {
-                row: row.clone(),
-                birth,
-                seen_ms: now(),
-                action: None,
-            };
-            if let Some(slot) = tickets.iter_mut().find(|t| t.row.id == id) {
-                *slot = mine;
-            } else {
-                tickets.push(mine);
-            }
-            order(tickets);
-            if !queue.waiters_present(tickets)? {
-                return Ok(None);
-            }
-            let Some(grant) = admit(tickets, &id, &pool)? else {
-                return Ok(None);
-            };
-            match queue.claim(&grant)? {
-                Some(guards) => Ok(Some((grant, guards))),
-                None => {
-                    tickets.iter_mut().find(|t| t.row.id == id).unwrap().row = row.clone();
-                    Ok(None)
-                }
-            }
-        });
-        if Instant::now() >= deadline {
-            break Ok(Outcome::GaveUp);
-        }
-        match decision {
-            Ok(Some((grant, _guards))) => {
-                drop(registration.take());
-                break execute(&queue, &request, &grant);
-            }
-            Err(TransactionError::Other(e)) => {
-                if queue.action(&id) == Ok(Some(Control::Cancel)) {
-                    break Ok(Outcome::Cancelled);
-                }
-                break Err(e);
-            }
-            _ => thread::sleep(
-                Duration::from_secs(2).min(deadline.saturating_duration_since(Instant::now())),
-            ),
-        }
-    };
-    let (name, code) = result
-        .as_ref()
-        .map(Outcome::details)
-        .unwrap_or(("start-failed", 1));
-    let _ = event(&queue, &id, name, Some(code));
-    let cleanup = queue.transaction(Duration::from_secs(5), |tickets| {
-        tickets.retain(|t| t.row.id != id);
-        Ok(())
-    });
-    let _ = fs::remove_file(queue.marker(&id));
-    if matches!(&result, Ok(Outcome::Cancelled | Outcome::Aborted)) {
-        let _ = fs::File::create_new(queue.dir.join(format!("heavy-ack-{id}")));
-    }
-    if cleanup.is_err() {
-        eprintln!("Task ended. Cleanup pending, check -Status before starting more work.");
-    }
-    result.map(|_| code)
-}
+#[path = "owner.rs"]
+mod owner;
+pub(crate) use owner::run;
 
 #[cfg(test)]
 mod tests {
@@ -847,6 +879,7 @@ mod tests {
         let q = Queue {
             dir: temp.path().into(),
             id: String::new(),
+            legacy: None,
         };
         let dir = q.dir.join("waiters");
         fs::create_dir(&dir).unwrap();
@@ -868,23 +901,5 @@ mod tests {
         assert!(!q.waiters_present(&[]).unwrap());
         drop(owner);
         assert!(q.waiters_present(&[]).unwrap());
-    }
-
-    #[test]
-    fn exactly_one_outcome_for_abort_exit_and_deadline() {
-        assert_eq!(verdict(false, Ok(None), false), None);
-        assert_eq!(verdict(false, Ok(None), true), Some(Ok(Outcome::Aborted)));
-        assert_eq!(
-            verdict(false, Ok(Some(7)), true),
-            Some(Ok(Outcome::Finished(7)))
-        );
-        for status in [None, Some(7), Some(98)] {
-            for abort in [false, true] {
-                assert_eq!(
-                    verdict(true, Ok(status), abort),
-                    Some(Ok(Outcome::TimedOut))
-                );
-            }
-        }
     }
 }

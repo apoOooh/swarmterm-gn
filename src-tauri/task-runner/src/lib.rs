@@ -5,20 +5,35 @@ use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 mod cli;
 #[cfg(windows)]
+#[path = "legacy_stub.rs"]
+mod legacy;
+#[cfg(windows)]
 mod process;
 #[cfg(windows)]
 mod queue;
+#[cfg(windows)]
+mod records;
+#[cfg(windows)]
+mod reducer;
 #[cfg(windows)]
 mod topology;
 #[cfg(windows)]
 pub use cli::run_cli;
 #[cfg(windows)]
-pub use queue::{control, observe, queue_id, snapshot, ControlError, ObservationError};
+pub use queue::{
+    configure, control, history, location, observe, policy, pool_report, queue_id, snapshot,
+    ControlError, ObservationError,
+};
 
 /// Logical processors available after whole-core filtering and reservations.
 #[cfg(windows)]
 pub fn logical_capacity() -> Option<usize> {
-    Some(topology::detect().ok()?.all().count_ones() as usize)
+    Some(
+        topology::detect_with(&policy().ok()?)
+            .ok()?
+            .all()
+            .count_ones() as usize,
+    )
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -69,6 +84,24 @@ pub struct Entry {
     pub priority: Priority,
     pub urgent: bool,
     pub no_rebalance: bool,
+    #[serde(default)]
+    pub demand: usize,
+    #[serde(default)]
+    pub physical_cores: usize,
+    #[serde(default)]
+    pub estimate_gb: f64,
+    #[serde(default)]
+    pub peak_bytes: Option<u64>,
+    #[serde(default)]
+    pub tuning_failures: u32,
+    #[serde(default)]
+    pub wait_reason: Option<String>,
+    #[serde(default)]
+    pub pending: Option<Control>,
+    #[serde(default)]
+    pub topology: String,
+    #[serde(default)]
+    pub label: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -77,6 +110,51 @@ pub struct Snapshot {
     pub version: u32,
     pub queue_id: String,
     pub entries: Vec<Entry>,
+    #[serde(default)]
+    pub pool: Option<PoolReport>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Policy {
+    pub version: u32,
+    pub fingerprint: String,
+    pub reserved_cpus: Option<Vec<u8>>,
+    pub max_share: Option<usize>,
+    pub lone_share: Option<usize>,
+    #[serde(default)]
+    pub preview_commands: bool,
+}
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            fingerprint: String::new(),
+            reserved_cpus: None,
+            max_share: None,
+            lone_share: None,
+            preview_commands: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolReport {
+    pub total: usize,
+    pub free: usize,
+    pub share: usize,
+    pub max_share: usize,
+    pub lone_share: usize,
+    pub reserved_cpus: Vec<u8>,
+    pub excluded_cpus: Vec<u8>,
+    pub excluded_groups: Vec<u16>,
+    pub units: Vec<Vec<u8>>,
+    pub p_cores: usize,
+    pub fingerprint: String,
+    pub available_bytes: Option<u64>,
+    pub total_bytes: Option<u64>,
+    pub recovering: bool,
 }
 
 // Diagnostic streams must not interpret a filename as terminal input.

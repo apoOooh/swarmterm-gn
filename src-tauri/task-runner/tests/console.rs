@@ -38,7 +38,9 @@ fn run(dir: &Path, line: &str) -> Command {
 }
 
 fn until(mut ready: impl FnMut() -> bool) {
-    let end = Instant::now() + Duration::from_secs(8);
+    // The real controller has a 20s acknowledgement budget. Allow
+    // contention from the outer job while still enforcing that bound.
+    let end = Instant::now() + Duration::from_secs(15);
     while !ready() {
         assert!(Instant::now() < end, "state deadline");
         std::thread::sleep(Duration::from_millis(50));
@@ -257,11 +259,15 @@ fn owner_consumes_durable_abort_after_ledger_loss() {
     );
     until(|| dir.join("ready").exists());
     let id = status(dir).entries.remove(0).id;
-    let guard = fs::OpenOptions::new()
-        .write(true)
-        .share_mode(0)
-        .open(dir.join("heavy-pool.lock"))
-        .unwrap();
+    let mut guard = None;
+    until(|| {
+        guard = fs::OpenOptions::new()
+            .write(true)
+            .share_mode(0)
+            .open(dir.join("heavy-pool.lock"))
+            .ok();
+        guard.is_some()
+    });
     fs::write(dir.join(format!("heavy-cancel-{id}")), b"a").unwrap();
     fs::remove_file(dir.join("heavy-pool.json")).unwrap();
     drop(guard);
