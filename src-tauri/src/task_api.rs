@@ -279,7 +279,7 @@ fn control(owner: &Owner, id: &str, abort: bool) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn task_requests(window: tauri::WebviewWindow) -> Result<Vec<Value>, String> {
+pub async fn task_requests(window: tauri::WebviewWindow) -> Result<Vec<Value>, String> {
     if window.label() != "main" {
         return Err(UNAVAILABLE.into());
     }
@@ -311,7 +311,7 @@ fn claim(
     Ok(Some((row.owner.clone(), job)))
 }
 #[tauri::command]
-pub fn task_decide(
+pub async fn task_decide(
     window: tauri::WebviewWindow,
     task_id: String,
     approve: bool,
