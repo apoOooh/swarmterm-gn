@@ -21,11 +21,12 @@ export async function checkQueuedSwitch({ page, mobile, claude, id, dir, step, u
   assert.ok(before.profile.id && before.spawn)
   const title = 'Offline account check'
   await mobile.locator('.connection-header').getByText(title, { exact: true }).first().waitFor({ state: 'attached' })
-  const target = name + ' · ' + title + ' · ' + claude.name
+  const target = 'Default → ' + name
+  const context = title + ' · ' + claude.name
   const picker = mobile.locator('.pane-account')
   await picker.click()
   await approve(mobile, mobile.locator('.account-row').filter({ hasText: name }),
-    'Switch account?', target, 'Switch account')
+    'Switch account?', target, 'Switch account', context)
   step('verify the queued hold before overriding it')
   await picker.getByText(retry ? 'Queued · Draft on PC' : 'Queued · Subagents running', { exact: true }).waitFor()
   if (retry) {
@@ -46,7 +47,7 @@ export async function checkQueuedSwitch({ page, mobile, claude, id, dir, step, u
   // Preserve the first process verdict. The fixture exclusively creates a new file on restart.
   const verdict = join(claude.cwd, 'prompt-verdict-' + id + '.txt')
   await rename(verdict, verdict + '.before-switch')
-  await approve(mobile, force, 'Switch account now?', target, 'Switch now')
+  await approve(mobile, force, 'Switch account now?', target, 'Switch now', context)
   await until(() => page.evaluate(async ({ tid, profile, spawn, leaf, id }) => {
     const { useAppStore } = await import('/src/store/app-store.ts')
     const { getTerminalAccountId, getTerminalSpawnId, readScreenText } = await import('/src/lib/terminal-registry.ts')
