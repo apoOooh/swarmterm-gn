@@ -543,7 +543,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const recovered = messages.previous.filter((d) => !d.origin)
   const directory = (
     <Directory
-      view={{ ...directoryView, select: saved => {
+      view={{ ...directoryView, select: update => {
+        const saved = typeof update === 'function' ? update(directoryView.saved) : update
         if (saved !== directoryView.saved) {
           trail.visit({ ...trail.current, saved })
           directoryView.select(saved)
