@@ -8,3 +8,13 @@ export function tasksSnapshot(): Promise<TaskSnapshot> {
 export function remoteTaskSample(): Promise<import('@/remote/tasks').Sample> {
   return invoke('remote_task_sample')
 }
+
+type Request =
+  | { op: 'control'; id: string; action: 'cancel' | 'abort' }
+  | { op: 'history' | 'settings' | 'disable' }
+  | { op: 'configure'; policy: import('@/lib/tasks').TaskPolicy }
+  | { op: 'enroll'; directory: string; script: string; confirmed: true }
+
+export function manageTasks<T = void>(request: Request): Promise<T> {
+  return invoke('tasks_manage', { request })
+}

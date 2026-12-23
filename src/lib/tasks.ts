@@ -14,6 +14,10 @@ export interface TaskEntry {
   threads: number
   priority: 'Idle' | 'BelowNormal'
   urgent: boolean
+  pending?: 'abort' | 'cancel' | null
+  waitReason?: string | null
+  label?: string
+  tuningFailures?: number
   noRebalance: boolean
 }
 
@@ -35,4 +39,24 @@ export function taskDetail(entry: TaskEntry, now: number): string {
     ? ' · ' + Math.round(entry.privateBytes / 1048576) + ' MiB private' : ''
   return time + ' / ' + entry.maxRunMinutes + ' min · CPUs ' + entry.cpus.join(', ') +
     ' · ' + entry.threads + (entry.threads === 1 ? ' thread' : ' threads') + memory
+}
+
+export interface TaskPolicy {
+  version: number
+  fingerprint: string
+  reservedCpus: number[] | null
+  maxShare: number | null
+  loneShare: number | null
+  previewCommands: boolean
+}
+
+export interface TaskSettings {
+  location: string
+  policy: TaskPolicy
+  binding: { directory: string; script: string; digest: string } | null
+  pool: {
+    total: number; free: number; share: number; maxShare: number; loneShare: number
+    reservedCpus: number[]; excludedCpus: number[]; excludedGroups: number[]
+    units: number[][]; pCores: number; fingerprint: string; recovering: boolean
+  }
 }
