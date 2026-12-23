@@ -112,6 +112,31 @@ index abc..def 100644
     ])
   })
 
+  it('keeps changed lines that look like file headers', () => {
+    const raw = `diff --git a/q.sql b/q.sql
+index abc..def 100644
+--- a/q.sql
++++ b/q.sql
+@@ -1,2 +1,2 @@
+--- old comment
++++ counter
+ select 1
+diff --git a/b.txt b/b.txt
+index 123..456 100644
+--- a/b.txt
++++ b/b.txt
+@@ -7 +7 @@
+-x`
+    expect(parseDiff(raw)).toEqual<DiffLine[]>([
+      { type: 'hunk', content: '@@ -1,2 +1,2 @@' },
+      { type: 'removed', content: '-- old comment', oldLineNo: 1 },
+      { type: 'added', content: '++ counter', newLineNo: 1 },
+      { type: 'context', content: 'select 1', oldLineNo: 2, newLineNo: 2 },
+      { type: 'hunk', content: '@@ -7 +7 @@' },
+      { type: 'removed', content: 'x', oldLineNo: 7 },
+    ])
+  })
+
   it('carries counters forward (does not throw) on an unmatched hunk header', () => {
     const raw = `@@ garbage @@
 +x`

@@ -34,7 +34,9 @@ export const OSC52_MAX_BASE64_LENGTH = Math.ceil(OSC52_MAX_BYTES / 3) * 4
 // engines, and over-padding ("aGk==") must be rejected consistently.
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/
 
-const utf8 = new TextDecoder('utf-8', { fatal: true })
+// ignoreBOM keeps a leading U+FEFF. Dropping it would alter the text, and turn
+// a payload of nothing else into the empty write refused below.
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
 export function parseOsc52(data: string): Osc52Result {
   // base64 never contains ';', so the FIRST ';' is the Pc/Pd boundary. Pc

@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The Git panel's diff no longer leaves out changed lines that start with
+  `-- ` or `++ `, such as removed SQL or Lua comments. The line numbers
+  after them are correct again.
+- A program in a pane can no longer empty the clipboard with a copy that
+  holds only a byte order mark. Copied text keeps a leading mark.
+
 ## [1.35.13] - 2026-12-23
 
 ### Fixed
