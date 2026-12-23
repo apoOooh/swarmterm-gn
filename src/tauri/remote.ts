@@ -1,8 +1,14 @@
 import { invoke } from '@tauri-apps/api/core'
-import type { Page, ToolDetail } from '@/remote/protocol'
+import type { AgentTree, Page, ToolDetail } from '@/remote/protocol'
 
 export function remoteSecret(save?: string): Promise<string> {
   return invoke('remote_secret', save === undefined ? undefined : { save })
+}
+
+export function remoteAgentTree(
+  agentId: string, sessionId: string, accountId?: string, branch?: string, before?: string,
+): Promise<AgentTree> {
+  return invoke('remote_agent_tree', { agentId, sessionId, accountId, branch, before })
 }
 
 export function remoteThreadUpdate(

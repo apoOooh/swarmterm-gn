@@ -59,6 +59,7 @@ const mock = vi.hoisted(() => ({
   // The subscription outlives Vitest's per-test mock call history.
   listeners: new Set<WorkspaceListener>(),
   read: vi.fn(),
+  tree: vi.fn(),
   tool: vi.fn(),
   recentTool: vi.fn(),
   titles: vi.fn(),
@@ -165,6 +166,7 @@ vi.mock('@/tauri/terminal-host', () => ({ getDetachedPanes: mock.detached }))
 vi.mock('@/tauri/remote-titles', () => ({ remoteSessionTitles: mock.titles }))
 vi.mock('@/tauri/remote', () => ({
   remoteThreadUpdate: mock.read,
+  remoteAgentTree: mock.tree,
   remoteToolDetail: mock.tool,
   remoteRecentToolDetail: mock.recentTool,
   remoteRecentSessions: async (...args: unknown[]) => {
@@ -958,6 +960,68 @@ function historyProfile(id = mock.account) {
   useAgentAccountsStore.setState({ accounts: [profile], error: null })
   return profile
 }
+
+async function treeRequest() {
+  clearPeerCatalogs()
+  mock.tree.mockReset()
+  historyProfile()
+  mock.session = 'root'
+  const pane = await currentPane()
+  expect(pane.agentTree).toBe(true)
+  return { id: 'list', op: 'agent.tree' as const, workspaceId: 'one', paneId: 'pane', generation: pane.generation }
+}
+
+test('agent tree lists and pages only a child of the PC-selected session and account', async () => {
+  expect((await currentPane()).agentTree).toBeUndefined()
+  const q = await treeRequest()
+  const branch = 'c'.repeat(64)
+  const agents = [{ id: branch, title: 'Reviewer', state: 'idle' }]
+  mock.tree.mockResolvedValue({ agents, partial: true, page: { ...page,
+    messages: [{ ...page.messages[0], activity: { kind: 'tool', action: 'call', detail: older } }] } })
+  expect(await execute(q, connected)).toEqual({ id: q.id, generation: q.generation, agents, partial: true })
+  const data = await execute({ ...q, branch, before: older }, connected)
+  expect(data.page?.messages[0].activity).toEqual({ kind: 'tool', action: 'call' })
+  expect(mock.tree).toHaveBeenLastCalledWith('codex', 'root', 'private', branch, older)
+  expect(mock.write).not.toHaveBeenCalled()
+})
+
+test('agent tree rejects unscoped reads, malformed handles and invalid field combinations', async () => {
+  const q = await treeRequest()
+  for (const fields of [{ branch: 'other' }, { branch: older, before: 'bad' }, { before: older },
+    { generation: older }, { generation: undefined }, { recentId: 'other' }, { account: 'other' },
+    { op: 'thread.get' as const, branch: older }, { text: 'write' }])
+    await expect(execute({ ...q, ...fields }, connected)).rejects.toThrow()
+  expect(mock.tree).not.toHaveBeenCalled()
+})
+
+test.each(['profile', 'pane', 'disconnect'])('agent tree rechecks %s before replying', async change => {
+  const q = await treeRequest()
+  let active = true
+  mock.tree.mockImplementation(async () => {
+    if (change === 'profile') {
+      useAgentAccountsStore.setState({ accounts: [] })
+      historyProfile()
+    } else if (change === 'pane') mock.session = 'other'
+    else active = false
+    return { agents: [] }
+  })
+  await expect(execute(q, () => active)).rejects.toThrow()
+  expect(mock.tree).toHaveBeenCalledOnce()
+})
+
+test('agent tree bounds native bursts, unavailable children and oversized responses', async () => {
+  const q = await treeRequest()
+  mock.tree.mockRejectedValueOnce(Error('private path'))
+    .mockResolvedValueOnce({ agents: [], page })
+    .mockResolvedValueOnce({ agents: [{ title: 'x'.repeat(730000) }] })
+    .mockResolvedValue({ agents: [] })
+  expect((await execute(q, connected)).error).toMatch(/^Agent history unavailable/)
+  expect((await execute({ ...q, branch: older }, connected)).error).toMatch(/^Agent history unavailable/)
+  expect((await execute(q, connected)).error).toMatch(/too large/)
+  for (let i = 3; i < 12; i++) expect((await execute(q, connected)).agents).toEqual([])
+  expect((await execute(q, connected)).error).toMatch(/wait/)
+  expect(mock.tree).toHaveBeenCalledTimes(12)
+})
 
 for (const kind of ['live', 'saved']) {
   test.each(['removal', 'replacement', 'removal and restoration', 'replacement and restoration'])(
