@@ -37,16 +37,90 @@ struct Node {
     state: &'static str,
 }
 
+// A Claude branch can copy sidechain files verbatim and append rows under
+// its new id. Accept only lineage recorded by this authorized root, and
+// only inside its own subagents folder. Never follow ids to another path.
+type ClaudeLineage = std::collections::HashSet<String>;
+
+fn lineage(path: &Path, root: &str) -> ClaudeLineage {
+    let mut ids = ClaudeLineage::from([root.to_owned()]);
+    let Some(mut file) = open_plain(path, false) else {
+        return ids;
+    };
+    let Ok(meta) = file.metadata() else {
+        return ids;
+    };
+    const WINDOW: u64 = 8 * 1024 * 1024;
+    let tail = meta.len().saturating_sub(WINDOW);
+    for start in [0, tail] {
+        if file.seek(SeekFrom::Start(start.saturating_sub(1))).is_err() {
+            break;
+        }
+        let mut bytes = Vec::new();
+        if (&mut file)
+            .take(WINDOW + u64::from(start != 0))
+            .read_to_end(&mut bytes)
+            .is_err()
+        {
+            break;
+        }
+        for line in bytes
+            .split_inclusive(|b| *b == b'\n')
+            .skip(usize::from(start != 0))
+        {
+            if !line.ends_with(b"\n")
+                || line.len() > 128 * 1024
+                || !std::str::from_utf8(line).is_ok_and(|s| s.contains(r#""derived-from""#))
+            {
+                continue;
+            }
+            let Ok(v) = serde_json::from_slice::<Value>(line) else {
+                continue;
+            };
+            if v["type"] != "derived-from" || v["sessionId"] != root || v["v"] != 1 {
+                continue;
+            }
+            if let Some(sessions) = v["sessions"].as_array() {
+                for link in sessions {
+                    if link["type"] == "claude_code_session"
+                        && matches!(
+                            link["via"].as_str(),
+                            Some("branch" | "fork" | "compact" | "resume")
+                        )
+                    {
+                        if let Some(id) = link["id"].as_str().filter(|id| sessions::is_uuid(id)) {
+                            ids.insert(id.to_owned());
+                        }
+                    }
+                    if ids.len() >= 256 {
+                        return ids;
+                    }
+                }
+            }
+        }
+        if tail == 0 {
+            break;
+        }
+    }
+    ids
+}
+
+fn belongs(v: &Value, id: &str, ids: &ClaudeLineage) -> bool {
+    v["agentId"] == id
+        && v["isSidechain"] == true
+        && v["sessionId"].as_str().is_some_and(|s| ids.contains(s))
+}
+
 #[derive(Clone)]
 pub(super) struct Child {
     pub(super) floor: u64,
-    claude: Option<(String, String)>,
+    claude: Option<(ClaudeLineage, String)>,
     agent_path: Option<String>,
 }
 impl Child {
     pub(super) fn prepare(&self, v: &mut Value) -> bool {
         if let Some((session, id)) = &self.claude {
-            if v["agentId"] != *id || v["sessionId"] != *session || v["isSidechain"] == false {
+            if !belongs(v, id, session) {
                 return false;
             }
             v["isSidechain"] = false.into();
@@ -211,7 +285,15 @@ fn collect(
         *partial = true;
         return;
     };
-    let mut entries: Vec<_> = dir.flatten().take(budget.0 + 1).collect();
+    let mut entries: Vec<_> = dir
+        .take(budget.0 + 1)
+        .filter_map(|entry| {
+            if entry.is_err() {
+                *partial = true;
+            }
+            entry.ok()
+        })
+        .collect();
     if entries.len() > budget.0 {
         *partial = true;
     }
@@ -289,7 +371,14 @@ fn since(file: &File, h: &Value, bytes: &mut u64, selected: bool) -> Option<u64>
     }
     Some(offset)
 }
-fn annotate(file: &File, len: u64, node: &mut Node, codex_mode: bool, floor: u64) -> Option<()> {
+fn annotate(
+    file: &File,
+    len: u64,
+    node: &mut Node,
+    codex_mode: bool,
+    floor: u64,
+    scope: Option<(&str, &ClaudeLineage)>,
+) -> Option<()> {
     let mut reader = file;
     if floor > len {
         return None;
@@ -318,6 +407,9 @@ fn annotate(file: &File, len: u64, node: &mut Node, codex_mode: bool, floor: u64
         let Ok(v) = serde_json::from_slice::<Value>(line) else {
             continue;
         };
+        if scope.is_some_and(|(id, ids)| !belongs(&v, id, ids)) {
+            continue;
+        }
         if let Some(t) = time(&v) {
             latest = Some(t)
         }
@@ -371,7 +463,7 @@ impl Candidate {
     fn verify(
         &mut self,
         codex_mode: bool,
-        root: &str,
+        root: &ClaudeLineage,
         request: Request<'_>,
         selected: bool,
         bytes: &mut u64,
@@ -390,7 +482,7 @@ impl Candidate {
                 return None;
             }
         } else {
-            if h["sessionId"] != root || h["agentId"] != self.id || h["isSidechain"] == false {
+            if !belongs(&h, &self.id, root) {
                 return None;
             }
             self.node.started_at = time(&h);
@@ -400,7 +492,14 @@ impl Candidate {
         } else {
             0
         };
-        annotate(&file, meta.len(), &mut self.node, codex_mode, floor)?;
+        annotate(
+            &file,
+            meta.len(),
+            &mut self.node,
+            codex_mode,
+            floor,
+            (!codex_mode).then_some((self.id.as_str(), root)),
+        )?;
         if !selected {
             return Some(None);
         }
@@ -430,6 +529,21 @@ impl Candidate {
         None
     }
 }
+fn recover_missing_parents(candidates: &mut [Candidate], session: &str, partial: &mut bool) {
+    // A branch can retain a child without copying its parent. Keep it
+    // reachable only after the same file and record checks as any other
+    // Claude child. Never bypass an existing but rejected parent.
+    if !*partial {
+        let known: std::collections::HashSet<_> = candidates.iter().map(|c| c.id.clone()).collect();
+        for candidate in candidates {
+            if candidate.parent != session && !known.contains(&candidate.parent) {
+                *partial = true;
+                candidate.parent = session.to_owned();
+            }
+        }
+    }
+}
+
 fn build(
     path: &Path,
     session: &str,
@@ -458,6 +572,14 @@ fn build(
         &mut candidates,
         &mut tree.partial,
     );
+    let roots = if !codex_mode && !candidates.is_empty() {
+        lineage(path, session)
+    } else {
+        ClaudeLineage::new()
+    };
+    if !codex_mode {
+        recover_missing_parents(&mut candidates, session, &mut tree.partial);
+    }
     let mut bytes = 96 * 1024 * 1024;
     let mut linked: std::collections::HashMap<String, Option<String>> =
         std::collections::HashMap::from([(session.to_owned(), None)]);
@@ -485,7 +607,7 @@ fn build(
                 ))
             );
             let selected = branch == Some(c.node.id.as_str());
-            let Some(page) = c.verify(codex_mode, session, request, selected, &mut bytes, &owner)
+            let Some(page) = c.verify(codex_mode, &roots, request, selected, &mut bytes, &owner)
             else {
                 tree.partial = true;
                 continue;
@@ -660,6 +782,95 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_scan_cannot_promote_an_unseen_parent() {
+        let (_tmp, root) = fixture();
+        let file = root.with_file_name("agent-a.jsonl");
+        fs::write(
+            file.with_extension("meta.json"),
+            r#"{"parentAgentId":"missing"}"#,
+        )
+        .unwrap();
+        let mut candidates = [claude(file, ROOT, &mut 4096).unwrap()];
+        let mut partial = true;
+        recover_missing_parents(&mut candidates, ROOT, &mut partial);
+        assert_eq!(candidates[0].parent, "missing");
+    }
+
+    #[test]
+    fn lineage_includes_a_complete_record_on_the_tail_boundary() {
+        let (_tmp, root) = fixture();
+        let window = 8 * 1024 * 1024;
+        let source = json!({"type":"derived-from","v":1,"sessionId":ROOT,"sessions":[
+            {"type":"claude_code_session","via":"branch","id":A}
+        ]});
+        let mut contents = vec![b' '; window];
+        contents.push(b'\n');
+        contents.extend_from_slice(format!("{source}\n").as_bytes());
+        contents.resize(2 * window + 1, b' ');
+        fs::write(&root, contents).unwrap();
+        assert!(lineage(&root, ROOT).contains(A));
+    }
+
+    #[test]
+    fn copied_claude_parent_and_current_reviewer_are_both_reachable() {
+        let (_tmp, root) = fixture();
+        let folder = root.with_extension("").join("subagents");
+        fs::create_dir_all(&folder).unwrap();
+        let source = json!({"type":"derived-from","v":1,"sessionId":ROOT,"sessions":[
+            {"type":"claude_code_session","via":"branch","id":A},
+            {"type":"claude_code_session","via":"unrelated","id":B}
+        ]});
+        fs::write(&root, format!("{source}\n")).unwrap();
+        let row = |id: &str, agent: &str, text: &str| json!({"type":"user","sessionId":id,"isSidechain":true,"agentId":agent,"message":{"content":text}});
+        let rows = [
+            row(A, "a", "inherited"),
+            row(B, "a", "foreign"),
+            json!({"agentId":"a","sessionId":A,"type":"user","message":{"content":"unmarked"}}),
+            json!({"agentId":"a","sessionId":ROOT,"isSidechain":false,"type":"user","message":{"content":"main"}}),
+            row(ROOT, "x", "wrong-agent"),
+            row(ROOT, "a", "continued"),
+        ];
+        fs::write(
+            folder.join("agent-a.jsonl"),
+            rows.iter().map(|r| format!("{r}\n")).collect::<String>(),
+        )
+        .unwrap();
+        fs::write(
+            folder.join("agent-b.jsonl"),
+            format!("{}\n", row(ROOT, "b", "review")),
+        )
+        .unwrap();
+        fs::write(folder.join("agent-b.meta.json"), r#"{"parentAgentId":"a"}"#).unwrap();
+        let list = build(&root, ROOT, false, None, Request::default()).unwrap();
+        assert_eq!(list.agents.len(), 2);
+        let id = list
+            .agents
+            .iter()
+            .find_map(|n| n.parent.as_deref())
+            .unwrap();
+        let read = || build(&root, ROOT, false, Some(id), Request::default());
+        let page = read().unwrap().page.unwrap();
+        assert_eq!(page.messages.len(), 2);
+        let text = serde_json::to_string(&page).unwrap();
+        assert!(text.contains("inherited") && text.contains("continued"));
+        assert!(!text.contains("foreign") && !text.contains("wrong-agent"));
+        fs::write(
+            folder.join("agent-c.jsonl"),
+            format!("{}\n", row(A, "c", "orphan")),
+        )
+        .unwrap();
+        fs::write(
+            folder.join("agent-c.meta.json"),
+            r#"{"parentAgentId":"missing"}"#,
+        )
+        .unwrap();
+        let recovered = build(&root, ROOT, false, None, Request::default()).unwrap();
+        assert_eq!(recovered.agents.len(), 3);
+        assert!(recovered.partial);
+        fs::write(&root, format!("{}\n", source.to_string().replace(ROOT, C))).unwrap();
+        assert!(read().is_none());
+    }
+    #[test]
     fn claude_scoped_sidechain_pages() {
         let (_tmp, root) = fixture();
         let folder = root.with_extension("").join("subagents");
@@ -679,7 +890,8 @@ mod tests {
             .unwrap();
         }
         let list = build(&root, ROOT, false, None, Request::default()).unwrap();
-        assert_eq!(list.agents.len(), 2);
+        assert_eq!(list.agents.len(), 3);
+        assert!(list.partial);
         let child = list.agents.iter().find(|c| c.parent.is_some()).unwrap();
         let read = |id: &str, before: Option<&str>| {
             build(

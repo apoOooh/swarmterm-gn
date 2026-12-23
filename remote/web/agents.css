@@ -117,3 +117,29 @@
     padding-inline: 4px;
   }
 }
+
+.agent-list .agent-completed {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 44px;
+  padding-inline: 8px;
+  background: transparent;
+  border: none;
+}
+.agent-completed span {
+  width: 40px;
+  padding: 3px;
+  background: var(--muted);
+  border-radius: 20px;
+}
+.agent-completed span::after {
+  content: '';
+  display: block;
+  background: #10151b;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+}
+.agent-completed[aria-checked=true] span { background: var(--accent); }
+.agent-completed[aria-checked=true] span::after { margin-left: auto; }

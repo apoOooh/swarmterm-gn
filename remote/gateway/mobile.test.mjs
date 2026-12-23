@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { chromium, firefox, webkit } from '@playwright/test'
 import { phone, inventory, history } from './mobile-fixture.mjs'
 
+import { registerAgentLinks } from './mobile-agent-links.mjs'
 import { registerAgents } from './mobile-agents.mjs'
 import { registerNavigation } from './mobile-navigation.mjs'
 import { registerAccounts } from './mobile-accounts.mjs'
@@ -34,6 +35,7 @@ function mobile(name, run, options) {
 }
 
 registerAgents(mobile)
+registerAgentLinks(mobile)
 registerNavigation(mobile)
 registerAccounts(mobile)
 registerComposer(mobile)

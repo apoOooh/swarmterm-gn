@@ -14,6 +14,27 @@
   color: #c8c4ff;
   background: #1c1e30;
 }
+.subagent-event:has(.open-agent) {
+  position: relative;
+  padding-right: 36px;
+}
+.subagent-event .open-agent {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 10px;
+  background: transparent;
+  color: inherit;
+  border: 0;
+  border-radius: inherit;
+}
+.subagent-event .open-agent:active {
+  background: #ffffff10;
+}
 .subagent-icon {
   display: grid;
   place-items: center;
