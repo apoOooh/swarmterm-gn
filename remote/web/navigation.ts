@@ -30,6 +30,7 @@ export type Route = {
   target?: string
   generation?: string
   live?: boolean
+  branch?: string
   media?: string
   recent?: { id: string; scope: string; resume?: string }
   preview?: string
