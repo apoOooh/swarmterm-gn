@@ -1018,7 +1018,7 @@ fn drive_form(dir: &str) -> bool {
 /// paragraph separators: invisible, and some reorder the text around them
 /// (bidi overrides). std has no category lookup, so the Cf ranges are
 /// listed (Unicode 15).
-fn is_format_char(c: char) -> bool {
+pub(crate) fn is_format_char(c: char) -> bool {
     matches!(
         c as u32,
         0x00AD

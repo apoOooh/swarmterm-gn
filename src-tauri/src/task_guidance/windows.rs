@@ -17,7 +17,7 @@ use tauri::{AppHandle, Manager};
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct Record {
     version: u8,
-    agent: String,
+    pub(super) agent: String,
     profile: Profile,
     digest: String,
     queue: String,
@@ -59,6 +59,7 @@ fn known(agent: &str) -> bool {
 /// One event-driven watch per staged version, released with its last pane.
 /// Watch the root too so renaming the version directory invalidates it.
 struct Health {
+    path: PathBuf,
     ready: Arc<AtomicBool>,
     _watch: RecommendedWatcher,
 }
@@ -104,6 +105,7 @@ fn watch(path: PathBuf, digest: &str) -> Option<Arc<Health>> {
     }
     ready.store(true, Ordering::Release);
     let health = Arc::new(Health {
+        path: path.clone(),
         ready,
         _watch: watcher,
     });
@@ -118,6 +120,35 @@ pub(crate) struct Pane {
 }
 
 impl Pane {
+    pub(super) fn owner(
+        &self,
+        id: &str,
+        generation: String,
+        cwd: PathBuf,
+    ) -> crate::task_api::Owner {
+        crate::task_api::Owner {
+            pane: id.to_owned(),
+            generation,
+            agent: self.record.agent.clone(),
+            cwd,
+            runner: self.health.path.clone(),
+            queue: self.record.queue.clone(),
+        }
+    }
+
+    pub(super) fn matches(&self, owner: &crate::task_api::Owner) -> bool {
+        self.record.agent == owner.agent
+            && self.record.queue == owner.queue
+            && self.health.path == owner.runner
+    }
+
+    pub(super) fn verified(&self, app: &AppHandle) -> bool {
+        self.record
+            .account()
+            .is_none_or(|id| accounts::resolve(app, id, Some(&self.record.agent)).is_ok())
+            && swarmterm_task::queue_id().is_ok_and(|id| id == self.record.queue)
+            && intact(&self.health.path, &self.record.digest)
+    }
     pub(super) fn enabled(&self, state: &AppState) -> bool {
         self.health.ready.load(Ordering::Acquire)
             && !state.admin_policy.is_locked(Lock::Mcp)

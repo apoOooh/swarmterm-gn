@@ -69,6 +69,13 @@ impl SessionTokens {
             .clone()
     }
 
+    #[cfg(windows)]
+    pub(crate) fn settled(&self, id: &str, generation: &str) -> bool {
+        self.by_token
+            .values()
+            .any(|entry| entry.id == id && entry.generation.as_deref() == Some(generation))
+    }
+
     fn insert(&mut self, id: &str, token: &str, generation: Option<String>) {
         let token = token.trim();
         if token.is_empty() {
@@ -148,10 +155,17 @@ mod tests {
         assert_eq!(t.owner(&fresh).as_deref(), Some("p"));
         t.settle("p", &old, "one");
         assert_eq!(t.generation(&fresh, "p"), None);
+        #[cfg(windows)]
+        assert!(!t.settled("p", "one"));
         assert_eq!(t.generation(&old, "p"), None);
         t.settle("p", &fresh, "two");
         assert_eq!(t.generation(&fresh, "p").as_deref(), Some("two"));
         assert_eq!(t.generation(&fresh, "other"), None);
+        #[cfg(windows)]
+        {
+            assert!(t.settled("p", "two"));
+            assert!(!t.settled("other", "two"));
+        }
         t.forget_settled("p");
         assert_eq!(t.owner(&fresh), None);
     }

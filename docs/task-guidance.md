@@ -2,9 +2,19 @@
 
 On Windows, start a new agent pane after installing or updating Swarmterm. In **Settings → MCP**, enable the Swarmterm entry for the selected profile. A connected agent can call `tasks.help` with no arguments to check whether the pane has queue guidance. Discovery is shared across panes. Actual instructions depend on the caller's current pane and profile.
 
-The tool returns text. It cannot run commands, read the queue, reveal paths or stop jobs. The agent uses its existing shell, sandbox and approvals. Project rules for a particular build wrapper take precedence. Never put one queue inside another. If a sandbox refuses a submission, stop and report the error. Approve only that exact invocation if appropriate. A standing approval for arbitrary `-Run` strings would allow arbitrary commands.
+The help tool returns text. It cannot run commands, read the queue, reveal paths or stop jobs. Shell submissions use the agent’s existing sandbox and approvals. Project rules for a particular build wrapper take precedence. Never put one queue inside another. If a sandbox refuses a submission, stop and report the error. Approve only that exact invocation if appropriate. A standing approval for arbitrary `-Run` strings would allow arbitrary commands.
 
 For PowerShell in a new agent pane, print the short instruction with `$env:SWARMTERM_TASK_HELP` and copy it manually if needed. A plain shell can use `& $env:SWARMTERM_TASK_RUNNER -Help` independently of MCP. An inherited variable cannot guarantee an agent will see or follow its contents.
+
+## MCP execution requires a desktop decision
+
+An agent can use a separate MCP route to request one command with `tasks.execute`. This requests a decision in **Tasks** on the PC. An approval runs the exact command through cmd.exe as the signed-in desktop user **outside the CLI sandbox**. Review the full command, directory and limits. Deny anything unexpected. Only approve the displayed command for this request. A pending request has not run. Requests expire after two minutes without approval.
+
+The request needs a unique requestId, a kind of build or test, one printable command and maxRunMinutes from 1 to 120. Optional settings include waitMinutes from 1 to 360, Idle or BelowNormal priority, urgent for a lead-authorized priority request and noRebalance for fixed benchmarks. The memGB compatibility hint is ignored. The working folder starts at the configured pane directory or a relative subfolder. It does not restrict filesystem access. The job has no interactive input or captured output. Use explicit file redirection for logs.
+
+Use tasks.status with the returned taskId to follow approval and completion. Reusing the requestId with identical arguments returns the original job during this app session. A changed payload is rejected. Never automatically resubmit after an app restart or loss of contact. The local Tasks window remains the place to check running work.
+
+The agent can use tasks.list and tasks.history for its own jobs, and tasks.resources for aggregate PC utilization. Control applies only to work requested by this pane generation. Use tasks.cancel before a start or tasks.abort for a running tree. A state conflict requires a new decision. Closing or restarting the pane changes its identity.
 
 ## Coverage
 
