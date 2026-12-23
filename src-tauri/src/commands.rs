@@ -816,6 +816,19 @@ pub async fn remote_tool_detail(
 }
 
 #[tauri::command]
+pub async fn remote_agent_tree(
+    window: tauri::WebviewWindow,
+    agent_id: String,
+    session_id: String,
+    account_id: Option<String>,
+    branch: Option<String>,
+    before: Option<String>,
+) -> Result<crate::remote::agents::Tree, String> {
+    files_main_only(&window)?;
+    crate::remote::agents::load(window, agent_id, session_id, account_id, branch, before).await
+}
+
+#[tauri::command]
 pub async fn remote_thread_update(
     window: tauri::WebviewWindow,
     agent_id: String,
