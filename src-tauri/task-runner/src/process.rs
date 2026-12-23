@@ -139,6 +139,7 @@ fn environment(threads: usize, cache: &Path, isolated: bool) -> Vec<u16> {
                     | "HOMEPATH"
                     | "TEMP"
                     | "TMP"
+                    | "__PSLOCKDOWNPOLICY"
                     | "SCCACHE_DIR"
                     | "SCCACHE_CACHE_SIZE"
             )

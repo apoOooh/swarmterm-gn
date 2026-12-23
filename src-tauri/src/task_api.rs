@@ -112,10 +112,24 @@ fn replay(
             }
         })
 }
+fn check_limit(list: &[Record], owner: &Owner) -> Result<(), String> {
+    if list.len() >= 4096
+        || list.iter().filter(|r| !r.done()).count() >= 16
+        || list
+            .iter()
+            .filter(|r| &r.owner == owner && !r.done())
+            .count()
+            >= 4
+    {
+        return Err("Task request limit reached".into());
+    }
+
+    Ok(())
+}
 fn submit(owner: Owner, body: Value) -> Result<String, String> {
     let request = body["requestId"].as_str().ok_or(INVALID)?.to_owned();
     let hash: [u8; 32] = Sha256::digest(body.to_string().as_bytes()).into();
-    if let Some(result) = replay(&*ledger()?, &owner, &request, &hash) {
+    if let Some(result) = replay(ledger()?.as_slice(), &owner, &request, &hash) {
         return result;
     }
     let path = cwd(&owner.cwd, body["cwd"].as_str().unwrap_or("."))?;
@@ -136,16 +150,7 @@ fn submit(owner: Owner, body: Value) -> Result<String, String> {
     if let Some(result) = replay(&list, &owner, &request, &hash) {
         return result;
     }
-    if list.len() >= 4096
-        || list.iter().filter(|r| !r.done()).count() >= 16
-        || list
-            .iter()
-            .filter(|r| r.owner == owner && !r.done())
-            .count()
-            >= 4
-    {
-        return Err("Task request limit reached".into());
-    }
+    check_limit(&list, &owner)?;
     let row = Record {
         owner,
         request,
@@ -360,6 +365,10 @@ fn prepare(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    let inherited = app
+        .state::<crate::pty::AppState>()
+        .env_policy_snapshot()
+        .inherited();
     for name in [
         "SystemRoot",
         "WINDIR",
@@ -377,10 +386,11 @@ fn prepare(
         "COMSPEC",
         "NUMBER_OF_PROCESSORS",
         "PROCESSOR_ARCHITECTURE",
+        "__PSLockdownPolicy",
         "SCCACHE_DIR",
         "SCCACHE_CACHE_SIZE",
     ] {
-        if let Some(value) = std::env::var_os(name) {
+        if let Some(value) = inherited.get(name) {
             cmd.env(name, value);
         }
     }
@@ -535,8 +545,28 @@ mod tests {
         assert!(replay(&rows, &owner, "request", &[7; 32]).is_none());
     }
     #[test]
+    fn bounded_owners_and_pending_capacity() {
+        let mut rows: Vec<_> = (0..4).map(|_| pending()).collect();
+        let mut owner = rows[0].owner.clone();
+        assert!(check_limit(&rows, &owner).is_err());
+        owner.pane = "another".into();
+        assert!(check_limit(&rows, &owner).is_ok());
+        rows.extend((0..12).map(|_| pending()));
+        assert!(check_limit(&rows, &owner).is_err());
+        rows[1].finish("unknown", None);
+        assert!(check_limit(&rows, &owner).is_ok());
+    }
+    #[test]
     fn expiry_and_ownership_block_control() {
         let mut r = pending();
+        let mut live = pending();
+        live.id = "live".into();
+        let mut other = live.owner.clone();
+        other.pane = "other".into();
+        ledger().unwrap().push(live);
+        assert!(control(&other, "live", false).is_err());
+        assert_eq!(ledger().unwrap()[0].status, PENDING);
+        ledger().unwrap().clear();
         r.created -= TTL;
         let mut other = r.owner.clone();
         other.generation = "other".into();
