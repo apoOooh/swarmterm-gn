@@ -166,11 +166,12 @@ export async function phone(t, browser, options = {}) {
   const sockets = new Set()
   const errors = []
   const report = (error) => errors.push(error)
-  let context
+  let context, pairedWorker
   t.after(async () => {
     try {
       if (context) await closePhone(context)
     } finally {
+      pairedWorker?.close()
       const stopped = once(api, 'close')
       api.close()
       for (const ws of sockets) ws.terminate()
@@ -201,7 +202,9 @@ export async function phone(t, browser, options = {}) {
     body: JSON.stringify({ id: enroll }),
   })
   assert.equal(registration.status, 200)
-  desktop(await handshake({ id, token }, 'online'), secret, state, report)
+  if (options.pairedWorker) {
+    pairedWorker = await options.pairedWorker({ device: { id, token, secret }, origin: 'http://' + host })
+  } else desktop(await handshake({ id, token }, 'online'), secret, state, report)
 
   context = await browser.newContext({
     viewport: { width: 390, height: 844 },
@@ -243,7 +246,29 @@ export async function phone(t, browser, options = {}) {
   const page = await context.newPage()
   const pair = (key) => page.goto(origin + '/#pair=' + id + '.' + key)
   await options.beforePair?.(page)
-  await pair(secret)
+  if (pairedWorker) {
+    // Bootstrap a previously paired key on this isolated origin. The boot
+    // worker must never handle invitations or approve a new browser.
+    await page.route(origin + '/seed', route => route.fulfill({ contentType: 'text/html', body: '<html></html>' }))
+    await page.goto(origin + '/seed')
+    await page.evaluate(async ({ id, secret }) => {
+      const key = await crypto.subtle.importKey('raw', Uint8Array.from(secret.match(/../g), b => parseInt(b, 16)),
+        'HKDF', false, ['deriveKey'])
+      await new Promise((resolve, reject) => {
+        const db = indexedDB.open('remote-v1', 1)
+        db.onupgradeneeded = () => db.result.createObjectStore('phones')
+        db.onerror = () => reject(db.error)
+        db.onsuccess = () => {
+          const tx = db.result.transaction('phones', 'readwrite')
+          tx.oncomplete = () => { db.result.close(); resolve() }
+          tx.onabort = () => reject(tx.error)
+          tx.objectStore('phones').put(key, id)
+        }
+      })
+      localStorage.setItem('pc', id)
+    }, { id, secret })
+    await page.goto(origin)
+  } else await pair(secret)
   if (!options.beforePair) await page.getByText('Remote access', { exact: true }).waitFor()
   return Object.assign(state, {
     page, retryPair: () => pair(random()),
