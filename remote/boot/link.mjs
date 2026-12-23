@@ -1,6 +1,6 @@
 // Paired device only. Session zero has neither a renderer nor a pairing UI.
 // The caller owns the profile lease and must close before desktop takeover.
-import { WebSocket } from 'ws'
+import { WebSocket } from '../gateway/boot-ws.mjs'
 import { channel, importSecret, random, valid } from '../../src/remote/channel.ts'
 
 

@@ -2,6 +2,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    #[cfg(windows)]
+    if std::env::args().skip(1).eq(["--remote-boot"]) {
+        std::process::exit(swarmterm_lib::remote_boot::main());
+    }
     if std::env::args()
         .skip(1)
         .any(|a| a == "--codex-session-hook")

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { WebSocket } from 'ws'
+import { WebSocket } from '../gateway/boot-ws.mjs'
 import { channel, importSecret, random } from '../../src/remote/channel.ts'
 import { gateway } from '../gateway/relay.mjs'
 import { startLink } from './link.mjs'

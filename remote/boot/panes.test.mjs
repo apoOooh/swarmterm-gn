@@ -45,7 +45,7 @@ for (const agent of ['codex', 'claude-code']) {
 }
 test('boot panes refuse unverified requests before writing', async t => {
   const { api, request, writes, feed } = await fixture(t, 'codex')
-  for (const change of [{ op: 'menu.key' }, { text: 'a\nb' }, { text: '!shell' }, { text: '/model' },
+  for (const change of [{ op: 'menu.key' }, { text: 'a\nb' }, { text: '!shell' }, { text: ' !shell' }, { text: '/model' },
     { text: 'a\x1b' }, { action: 'x' }, { generation: 'x' }, { workspaceId: 'x' }, { attachments: [] }])
     assert.ok((await api.execute({ ...request, ...change }, active)).error)
   feed('x')

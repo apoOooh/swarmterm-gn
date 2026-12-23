@@ -1,3 +1,4 @@
+import { syncBoot } from '@/remote/boot-snapshot'
 import { create } from 'zustand'
 import { autoOpenList, moveAutoOpen, pinIfNew, readPinNew, readSaved, setAutoOpen, storePinNew, storeSaved, upsertSaved, type SavedWorkspace } from '@/lib/saved-workspaces'
 import { startSavedWorkspaceSync } from '@/lib/saved-workspace-sync'
@@ -34,7 +35,7 @@ interface SavedState {
 }
 
 function persist(entries: SavedWorkspace[]): void {
-  try { storeSaved(window.localStorage, entries); useSavedWorkspacesStore.setState({ error: null }) }
+  try { storeSaved(window.localStorage, entries); syncBoot(entries); useSavedWorkspacesStore.setState({ error: null }) }
   catch { useSavedWorkspacesStore.setState({ error: 'Saved workspaces could not be written. Check available storage.' }) }
 }
 // Panes that survived the last app instance in the terminal host (SWA-56),
@@ -180,6 +181,7 @@ export function setOpenWorkspaceAutoOpen(savedId: string, on: boolean): void {
 export function wireSavedWorkspaces(): () => void {
   sync?.dispose()
   useSavedWorkspacesStore.getState().hydrate()
+  syncBoot(useSavedWorkspacesStore.getState().entries)
   if (!autostartDone) {
     autostartDone = true
     // Tell the host which surviving panes can still be opened; it closes the

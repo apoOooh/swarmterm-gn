@@ -1,7 +1,7 @@
 // Client of swarmterm-host protocol v1. The caller must own the boot
 // lease before hello: the host supports only one active renderer.
 import { execFileSync, spawn } from 'node:child_process'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomUUID, randomBytes } from 'node:crypto'
 import { mkdir, readFile, rename, rm, copyFile } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -134,7 +134,9 @@ function session(child, { onData, onExit, onDisconnect }) {
     const head = Buffer.alloc(5)
     head[0] = 1
     head.writeUInt32LE(bytes.length, 1)
-    const timer = setTimeout(lost, 15000)
+    // A cold Windows boot can spend several seconds loading PowerShell and
+    // verifying the server process. Keep the normal I/O deadline separate.
+    const timer = setTimeout(lost, op === 'hello' ? 45000 : 15000)
     try {
       return await new Promise((resolve, reject) => {
         pending.set(id, { resolve, reject })
@@ -165,9 +167,10 @@ export async function openHost(options) {
           old.cols !== cols || old.rows !== rows)) fail()
       const base = Object.fromEntries(Object.entries(process.env).filter(([k]) =>
         !/^(?:SWARMTERM|CLAUDE|ANTHROPIC|OPENAI|CODEX|NODE_OPTIONS|SW_)|(?:TOKEN|PASSWORD|SECRET|API_KEY)$/i.test(k)))
+      const sessionToken = randomBytes(32).toString('hex')
       const { spawnId } = old ? await send('attach', { terminalId }) :
-        await send('create', { terminalId, shell, args, cwd, cols, rows, env: { ...base, ...env },
-          meta: { ...meta, agentId, sessionId, bootIdentity } })
+        await send('create', { terminalId, shell, args, cwd, cols, rows, env: { ...base, ...env, SWARMTERM_SESSION: sessionToken },
+          meta: { ...meta, agentId, sessionId, bootIdentity, sessionToken } })
       if (!spawnId || (old && old.spawnId !== spawnId)) fail()
       allowed.set(terminalId, spawnId)
       return { spawnId }

@@ -34,6 +34,8 @@ mod preview;
 mod prof;
 mod pty;
 mod remote;
+#[cfg(windows)]
+pub mod remote_boot;
 mod remote_catalog;
 mod remote_commands;
 mod remote_files;
@@ -111,6 +113,12 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init())
         .setup(move |app| {
+            #[cfg(windows)]
+            if app.config().identifier == "com.apooooh.swarmterm.gn" {
+                if let Some(lease) = remote_boot::desktop(&app.path().app_local_data_dir()?)? {
+                    app.manage(lease);
+                }
+            }
             crate::prof::start(app.handle());
             // The main window is `create: false` in tauri.conf.json and built
             // here from that same entry, because whether it may take focus is
@@ -286,6 +294,7 @@ pub fn run() {
             commands::war_room_pane_labels_set,
             commands::remote_session_titles,
             commands::remote_secret,
+            commands::save_boot_panes,
             commands::remote_agent_tree,
             commands::remote_thread_update,
             commands::remote_tool_detail,

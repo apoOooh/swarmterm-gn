@@ -18,7 +18,10 @@ fs.appendFileSync('starts', '1')
 process.stdin.setRawMode(true)
 let input = ''
 function render(text) {
-  process.stdout.write('\x1b[?2004h\x1b[2J\x1b[H› ' + text + '\r\n  95% context left\x1b[1;3H')
+  const rule = '─'.repeat(78)
+  process.stdout.write('\x1b[?2004h\x1b[2J\x1b[H' + (process.argv[2] === 'codex'
+    ? '› ' + text + '\r\n  95% context left\x1b[1;3H'
+    : rule + '\r\n❯ ' + text + '\r\n' + rule + '\r\n? for shortcuts\x1b[2;3H'))
 }
 render('')
 process.stdin.on('data', bytes => {
@@ -46,7 +49,7 @@ async function cleanup(dataDir) {
   await rm(dataDir, { recursive: true, force: true, maxRetries: 5 })
 }
 
-test('boot phone reads a reattached CLI and submits a verified prompt', {
+for (const agentId of ['codex', 'claude-code']) test('boot phone reads a reattached CLI and submits a verified prompt for ' + agentId, {
   timeout: 90000, skip: process.platform !== 'win32' || !process.env.SW_TEST_HOST || !process.env.SW_TEST_RUNTIME,
 }, async t => {
   const { startWorker } = await import(pathToFileURL(process.env.SW_TEST_RUNTIME).href)
@@ -55,7 +58,7 @@ test('boot phone reads a reattached CLI and submits a verified prompt', {
   await writeFile(cli, stub)
   const pane = { terminalId: randomUUID(), sessionId: randomUUID(), workspaceId: randomUUID(),
     workspaceName: 'Boot fixture', name: 'Remote access', cols: 80, rows: 24,
-    agentId: 'codex', shell: process.execPath, cwd: dataDir, args: [cli] }
+    agentId, shell: process.execPath, cwd: dataDir, args: [cli, agentId] }
   const browser = await chromium.launch()
   let worker
   const stop = () => { worker?.close(); worker = undefined }
@@ -82,8 +85,8 @@ test('boot phone reads a reattached CLI and submits a verified prompt', {
         },
       })
       await page.getByText('Remote access', { exact: true }).tap()
-      await page.getByText(/95% context left/).first().waitFor()
-      await page.getByLabel('Message codex').fill('hello')
+      await page.getByText(agentId === 'codex' ? /95% context left/ : /for shortcuts/).first().waitFor()
+      await page.getByLabel('Message ' + agentId).fill('hello')
       await page.getByRole('button', { name: 'Send', exact: true }).tap()
       await page.getByText(/Fixture submitted/).first().waitFor()
       assert.equal(await readFile(join(dataDir, 'submitted'), 'utf8'), 'hello')

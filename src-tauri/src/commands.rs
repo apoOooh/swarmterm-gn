@@ -2275,3 +2275,35 @@ pub async fn remote_attachment(
     .await
     .map_err(|e| e.to_string())?
 }
+
+/// No launch strings, executable paths, or credentials from the WebView.
+#[tauri::command]
+pub async fn save_boot_panes(
+    window: tauri::WebviewWindow,
+    panes: serde_json::Value,
+) -> Result<(), String> {
+    files_main_only(&window)?;
+    #[cfg(windows)]
+    {
+        if cfg!(feature = "corp") || window.config().identifier != "com.apooooh.swarmterm.gn" {
+            return Ok(());
+        }
+        let dir = window
+            .path()
+            .app_local_data_dir()
+            .map_err(|e| e.to_string())?;
+        if dir.join("remote-boot.json").exists() {
+            window
+                .state::<AppState>()
+                .admin_policy
+                .check(crate::policy::Lock::RemoteControl)?;
+            return tauri::async_runtime::spawn_blocking(move || {
+                crate::remote_boot::save(&dir, panes)
+            })
+            .await
+            .map_err(|_| "Boot snapshot failed".to_owned())?;
+        }
+    }
+    let _ = panes;
+    Ok(())
+}

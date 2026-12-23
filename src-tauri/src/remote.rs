@@ -86,7 +86,7 @@ pub(crate) async fn secret(
         .map_err(|e| e.to_string())?
 }
 
-fn credential(dir: PathBuf, save: Option<String>) -> Result<String, String> {
+pub(crate) fn credential(dir: PathBuf, save: Option<String>) -> Result<String, String> {
     let path = dir.join("remote-control.bin");
     if save.as_deref() == Some("") {
         if path.try_exists().map_err(|e| e.to_string())? {
@@ -117,7 +117,7 @@ fn protect(_: Vec<u8>, _: bool) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(windows)]
-fn protect(mut bytes: Vec<u8>, seal: bool) -> Result<Vec<u8>, String> {
+pub(crate) fn protect(mut bytes: Vec<u8>, seal: bool) -> Result<Vec<u8>, String> {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
     if bytes.is_empty() || bytes.len() > 65536 {

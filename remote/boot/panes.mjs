@@ -83,6 +83,10 @@ export function createPanes(panes, write) {
     const p = bind(id, spawn)
     if (p) p.ended = true
   }
+  function unavailable(id) {
+    const p = entries.get(id)
+    if (p) p.ended = true
+  }
   function inventory() {
     const groups = new Map()
     for (const p of entries.values()) {
@@ -127,7 +131,7 @@ export function createPanes(panes, write) {
     const body = q.text
     const field = inspect(p)
     if (!field || field.context !== p.context || typeof body !== 'string' || !body ||
-        /^[!/#]/.test(body) || /[\p{C}\p{Zl}\p{Zp}]/u.test(body) ||
+        /^\s*[!/#]/.test(body) || /[\p{C}\p{Zl}\p{Zp}]/u.test(body) ||
         body.length > field.cols - 10 || !canReadBack(field, body))
       return { id, error: 'Not sent. Use a short single-line message at an empty CLI prompt.' }
     p.busy = true
@@ -161,5 +165,5 @@ export function createPanes(panes, write) {
     for (const p of entries.values()) p.term.dispose()
     entries.clear()
   }
-  return { onData, onExit, ready, watch, execute, close }
+  return { onData, onExit, unavailable, ready, watch, execute, close }
 }

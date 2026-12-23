@@ -252,7 +252,7 @@ export async function phone(t, browser, options = {}) {
     await page.route(origin + '/seed', route => route.fulfill({ contentType: 'text/html', body: '<html></html>' }))
     await page.goto(origin + '/seed')
     await page.evaluate(async ({ id, secret }) => {
-      const key = await crypto.subtle.importKey('raw', Uint8Array.from(secret.match(/../g), b => parseInt(b, 16)),
+      const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret),
         'HKDF', false, ['deriveKey'])
       await new Promise((resolve, reject) => {
         const db = indexedDB.open('remote-v1', 1)
