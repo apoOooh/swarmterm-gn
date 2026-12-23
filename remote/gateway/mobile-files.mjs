@@ -201,6 +201,35 @@ export function registerFiles(mobile) {
     assert.equal(await button(page, 'Remove late.txt').count(), 0)
   }, supported())
 
+  for (const phase of ['attachment.upload', 'prompt.send']) {
+    mobile('file composer disconnect during ' + phase, async f => {
+      const { page } = f
+      const field = await open(f)
+      await field.fill('Review this screenshot')
+      await pasteImage(field)
+      const pending = Promise.withResolvers()
+      f.respond = q => {
+        if (q.op === phase) {
+          pending.resolve()
+          return // Disconnect before acknowledging this request.
+        }
+        return q.op === 'attachment.upload' ? { handle: 'image' } : {}
+      }
+      await button(page, 'Send').tap()
+      await pending.promise
+      f.disconnect()
+      await page.locator('.composer').waitFor({ state: 'detached' })
+      await button(page, 'Remove screen.png').waitFor()
+      assert.equal(await field.inputValue(), 'Review this screenshot')
+      const submitted = phase === 'prompt.send'
+      assert.equal(await page.getByText(/^Send unconfirmed/).count(), Number(submitted))
+      assert.equal(await page.getByLabel('Delivery unknown', { exact: true }).count(), Number(submitted))
+      assert.equal(await page.getByLabel('Uploading', { exact: true }).count(), 0)
+      assert.deepEqual(writes(f).map(q => q.op), submitted
+        ? ['attachment.upload', 'prompt.send'] : ['attachment.upload'])
+    }, supported())
+  }
+
   mobile('file composer stops an upload when the pane blocks and never retries', async f => {
     const { page } = f
     const field = await open(f)

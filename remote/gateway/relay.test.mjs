@@ -26,7 +26,9 @@ async function fixture(t) {
     a: { owner: 'first', expires: Date.now() + 600000 },
     b: { owner: 'second', expires: Date.now() + 600000 },
   }
+  let supersede
   const api = gateway({
+    onSuperseded(handler) { supersede = handler },
     origin,
     filename: ':memory:',
     authenticate(req) {
@@ -110,7 +112,7 @@ async function fixture(t) {
     const pc = await online(device)
     return { device, pc, phone: await join(pc, device.id) }
   }
-  return { users, events, renewed, open, http, register, enroll, online, join, pair }
+  return { users, events, supersede, renewed, open, http, register, enroll, online, join, pair }
 }
 
 function relayTest(name, run) {
@@ -188,7 +190,7 @@ relayTest('device quota is per owner', async ({ enroll, http, register }) => {
   const device = credentials()
   await register(device)
   const body = { id: device.enroll }
-  assert.equal((await http('enroll', 'a', body)).status, 404)
+  assert.equal((await http('enroll', 'a', body)).status, 409)
   assert.equal((await http('enroll', 'b', body)).status, 200)
 })
 
@@ -210,6 +212,16 @@ relayTest('foreign owner and second browser cannot displace a linked phone', asy
   assert.deepEqual(await msg(pc), { kind: 'data', value: spoof })
   pc.send('reply')
   assert.deepEqual(await msg(phone), { kind: 'data', value: 'reply' })
+})
+
+relayTest('superseded sessions immediately detach active sockets', async ({ pair, users, supersede }) => {
+  const { pc, phone } = await pair()
+  const closed = once(phone, 'close')
+  const left = msg(pc)
+  users.a.expires = 0
+  supersede(users.a)
+  assert.equal((await closed)[0], 4007)
+  assert.deepEqual(await left, { kind: 'left' })
 })
 
 relayTest('logout ends browser access and leaves the desktop available', async ({ pair, http, events }) => {

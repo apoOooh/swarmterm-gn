@@ -1,5 +1,6 @@
 import { trail, type Route } from './navigation'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { ResumeContext } from './resume-status'
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowLeft, ChevronRight, Eye, RefreshCw } from 'lucide-react'
 import {
   RECENT_SCAN_INTERVAL_MS, RECENT_TTL_MS, recentListRequest, recentRequest, recentToolRequest,
@@ -21,8 +22,9 @@ export function RecentSessions({ client, workspace, destination, confirmResume, 
   workspace: Workspace
   destination?: Pane
   confirmResume: ReturnType<typeof useSessionConfirmation>['resume']
-  close: (notice?: string) => void
+  close: (resumed?: boolean) => void
 }) {
+  const resumeStatus = useContext(ResumeContext)!
   const workspaceId = workspace.id
   const [items, setItems] = useState<Recent[]>([])
   const [query, search] = useState('')
@@ -113,14 +115,18 @@ export function RecentSessions({ client, workspace, destination, confirmResume, 
     if (busy || expired()) return
     const revision = ++request.current
     lock(true)
-    const r = await client.request(
-      resume ? resumeCommand(item) : recentRequest('thread.get', workspaceId, item.id),
-    )
+    if (resume) {
+      const outcome = await resumeStatus.run(() => client.request(resumeCommand(item)), !!pane)
+      if (!mounted.current || request.current !== revision) return
+      lock(false)
+      if (outcome === 'confirmed') close(true)
+      else if (outcome === 'unknown') warn('Return to open sessions to check the result.')
+      return
+    }
+    const r = await client.request(recentRequest('thread.get', workspaceId, item.id))
     if (!mounted.current || request.current !== revision) return
     lock(false)
-    if (r.error) warn(stale)
-    else if (resume) close(pane ? 'Restarting this pane with the selected session.' : 'Session resumed on PC.')
-    else if (!r.page?.found) warn('History unavailable. Refresh recent sessions to try again.')
+    if (r.error || !r.page?.found) warn('History unavailable. Refresh recent sessions to try again.')
     else {
       if (!restoring) trail.visit({ ...trail.current, preview: item.id })
       select(item)
@@ -163,7 +169,7 @@ export function RecentSessions({ client, workspace, destination, confirmResume, 
           <Thread history={history} agent={selected.agent} />
           <nav className="preview-controls" aria-label="Preview controls">
             <small><Eye size={16} aria-hidden="true" />Read only</small>
-            <button className="primary" disabled={busy} aria-haspopup="dialog"
+            <button className="primary" disabled={busy || resumeStatus.pending} aria-haspopup="dialog"
               onClick={(e) => {
                 if (busy || expired()) return
                 confirmResume(e.currentTarget, workspace, selected.name, () => void open(selected, true),

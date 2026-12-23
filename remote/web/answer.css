@@ -49,11 +49,6 @@
   border-top: 1px solid var(--edge);
 }
 .answer a { text-underline-offset: .2em; }
-.answer section {
-  display: block;
-  height: auto;
-  padding: 0;
-}
 .answer .image-label { color: var(--muted); }
 .answer :not(pre) > code {
   padding: .12em .3em;

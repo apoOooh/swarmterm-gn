@@ -441,6 +441,45 @@ mobile('resume in pane cancels stale consent when desktop input changes', async 
   assert.equal(requests(f, 'pane.resume').length, 0)
 }, { snapshot: resumeSnapshot() })
 
+mobile('unsent resume leaves the preview available without an uncertain outcome', async f => {
+  const { page } = f
+  f.respond = q => {
+    if (q.op === 'session.list') return { recent: [recentItem('chosen')] }
+    if (q.op === 'session.resume') return { error: 'Offline', delivery: 'unsent' }
+    return history('Preview', 'preview')
+  }
+  await recentButton(page).click()
+  await page.getByText('Earlier project', { exact: true }).click()
+  await button(page, 'Resume on PC').click()
+  await button(confirmation(page, 'Resume session?'), 'Resume on PC').click()
+  await page.getByText('Resume request was not sent to the PC.').waitFor()
+  assert.ok(await button(page, 'Resume on PC').isEnabled())
+  assert.equal(await page.getByText(/Resume unconfirmed/).count(), 0)
+  assert.equal(requests(f, 'session.resume').length, 1)
+})
+
+mobile('delayed resume survives Back and warns about an unconfirmed restart', async f => {
+  const { page } = f
+  const result = Promise.withResolvers()
+  f.respond = q => {
+    if (q.op === 'session.list') return { recent: [recentItem('chosen')] }
+    if (q.op === 'session.resume') return result.promise
+    return history('Preview', 'preview')
+  }
+  await recentButton(page).click()
+  await page.getByText('Earlier project', { exact: true }).click()
+  await button(page, 'Resume on PC').click()
+  await button(confirmation(page, 'Resume session?'), 'Resume on PC').click()
+  await page.getByText('Resuming session on PC…').waitFor()
+  await page.goBack()
+  await page.getByRole('heading', { name: 'Recent sessions' }).waitFor()
+  result.resolve({ error: 'Offline' })
+  await page.getByText(/Resume unconfirmed/).waitFor()
+  await page.getByRole('button', { name: 'Back to workspaces' }).click()
+  await page.getByText(/Resume unconfirmed/).waitFor()
+  assert.equal(requests(f, 'session.resume').length, 1)
+})
+
 mobile('recent sessions respect the three-second throttle, refresh stale handles and resume with consent', async (f) => {
   const { page } = f
   let listed = 0, nextScan = 0
@@ -1047,6 +1086,35 @@ mobile('reloading while saving an approved key never replays the QR or falls bac
   await approve()
   await page.waitForFunction(() => window.keySavePaused)
   await checkInterruptedSetup(f, setup, 2)
+})
+
+mobile('device capacity gives recovery instructions and clears the invitation', async f => {
+  const { page } = f
+  await setupPage(f)
+  await page.route('**/api/enroll', route => route.fulfill({ status: 409 }))
+  await button(page, 'Register this PC').click()
+  await page.getByText(/20 PCs.*Revoke/).waitFor()
+  await noInvitation(page)
+})
+
+mobile('logout on Home also signs out an idle Home tab', async ({ page }) => {
+  const other = await page.context().newPage()
+  const origin = new URL(page.url()).origin
+  for (const tab of [page, other]) {
+    await tab.route('**/api/devices', route => route.fulfill({ json: [] }))
+    await tab.route('**/signed-out.html', route => route.fulfill({ body: 'Signed out' }))
+    await tab.goto(origin)
+    await tab.locator('.empty-devices').waitFor()
+  }
+  await page.route('**/api/logout', route => route.fulfill({ json: {} }))
+  await button(page, 'Sign out').click()
+  const dialog = page.getByRole('dialog', { name: 'Sign out of Remote?' })
+  await dialog.getByText(/Copy any unsent drafts/).waitFor()
+  await button(dialog, 'Cancel').click()
+  await other.locator('.empty-devices').waitFor()
+  await button(page, 'Sign out').click()
+  await button(dialog, 'Sign out').click()
+  await Promise.all([page, other].map(tab => tab.waitForURL('**/signed-out.html')))
 })
 
 mobile('cancelling an in-flight registration ignores a late successful reply', async (f) => {

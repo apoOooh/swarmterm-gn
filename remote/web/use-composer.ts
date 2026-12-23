@@ -27,6 +27,7 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
   const sending = !!active.pending || !!waiting[0]?.pending || previous.some((d) => d.pending)
   const latest = useRef<Workspace[]>(undefined)
   const inFlight = useRef<symbol>(undefined)
+  const submitted = useRef<symbol>(undefined)
   const uploading = useRef<(() => boolean) | undefined>(undefined)
   const fileInput = useRef<HTMLInputElement>(null)
   const selection = useRef<{ origin: string; selected: () => boolean }>(undefined)
@@ -38,9 +39,11 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
     // Disarm on every disconnect, even if React batches it with a reconnect.
     latest.current = rows
     if (!uploading.current?.()) uploading.current = undefined
-    if (!rows) inFlight.current = undefined
-    if (!rows) record({ type: 'stop' })
-    dispatch(rows ? { type: 'inventory', rows } : { type: 'stop' })
+    if (rows) return dispatch({ type: 'inventory', rows })
+    const unsent = submitted.current === inFlight.current ? undefined : inFlight.current
+    inFlight.current = undefined
+    record({ type: 'stop', unsent })
+    dispatch({ type: 'stop', unsent })
   }
 
   function currentPane() {
@@ -87,9 +90,13 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
 
     const id = Symbol()
     inFlight.current = id
+    const onSent = () => {
+      submitted.current = id
+      if (!slash) record({ type: 'submitted', id, origin, started: Date.now() })
+    }
     dispatch({ type: 'send', id, item })
     if (!slash) record({ type: 'start', item: {
-      id, origin, key: ++sequence.current, status: 'Sending', started: Date.now(),
+      id, origin, key: ++sequence.current, status: attached ? 'Uploading' : 'Sending',
       text: draft.text, files: files?.map(f => f.name) ?? [],
     } })
     notify('')
@@ -113,11 +120,11 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
       const ready = uploading.current === valid && valid()
       uploading.current = undefined
       response = !ready ? changed : 'handles' in result && result.handles
-        ? await connection.request({ ...command, attachments: result.handles })
+        ? await connection.request({ ...command, attachments: result.handles }, onSent)
         : { id: '', error: result.error }
       refused = !ready || !('handles' in result)
     } else {
-      response = await client.current.request(command)
+      response = await client.current.request(command, onSent)
     }
     if (inFlight.current !== id) return
     inFlight.current = undefined
@@ -130,13 +137,13 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
     const ok = !response.error && (!hold || !!waitingForInput)
     if (!slash) record({
       type: 'reply', id,
-      status: hold || refused || notSent(response.error) ? undefined
+      status: hold || refused || notSent(response) ? undefined
         : !ok ? 'Delivery unknown'
         : response.queued ? 'Queued in CLI' : 'Sent to pane',
     })
     dispatch({
       type: 'result', id, ok, waiting: waitingForInput,
-      unsent: !ok && (refused || hold || notSent(response.error)), left: leftOnPc(response.error),
+      unsent: !ok && (refused || hold || notSent(response)), left: leftOnPc(response),
     })
     if (!currentPane()) return
     if (slash) expectMenu(false, ok && !hold)

@@ -39,7 +39,7 @@ function request(client: Client, payload: Omit<Request, 'id'>, signal: AbortSign
     signal.throwIfAborted()
     return client.request(payload)
   })
-  pending.set(client, reply.then(() => new Promise<void>((resolve) => window.setTimeout(resolve, 55)), () => {}))
+  pending.set(client, reply.then(() => {}, () => {}))
   return reply
 }
 

@@ -136,6 +136,19 @@ impl Child {
             } else {
                 return false;
             };
+            // Codex stores the readable envelope and the unavailable body
+            // separately. Never expose the encrypted bytes or imply the
+            // sender issued an empty task. Leave ordinary text intact.
+            if let Some(blocks) = p["content"].as_array_mut() {
+                for block in blocks {
+                    if block["type"] == "encrypted_content" {
+                        *block = serde_json::json!({
+                            "type": "input_text",
+                            "text": "Message body unavailable (encrypted by Codex)."
+                        });
+                    }
+                }
+            }
             p["type"] = "message".into();
             p["role"] = role.into();
         }
@@ -708,6 +721,30 @@ mod tests {
         )
         .unwrap();
     }
+    #[test]
+    fn encrypted_agent_message_has_a_readable_placeholder_without_ciphertext() {
+        let (_tmp, root) = fixture();
+        seed(&root, A, ROOT);
+        let path = root.with_file_name(format!("rollout-day-{A}.jsonl"));
+        let mut content = fs::read_to_string(&path).unwrap();
+        for (author, recipient) in [("/root", "/root/Alpha"), ("/root/Alpha", "/root")] {
+            let item = json!({"type":"response_item","payload":{
+                "type":"agent_message","author":author,"recipient":recipient,
+                "content":[{"type":"input_text","text":"Message Type: MESSAGE\nPayload:\n"},
+                    {"type":"encrypted_content","encrypted_content":"hidden-sentinel"}]
+            }});
+            content.push_str(&format!("{item}\n"));
+        }
+        fs::write(path, content).unwrap();
+        let tree = build(&root, ROOT, true, None, Request::default()).unwrap();
+        let child = &tree.agents[0].id;
+        let result = build(&root, ROOT, true, Some(child), Request::default()).unwrap();
+        let page = serde_json::to_string(&result.page.unwrap()).unwrap();
+        assert_eq!(page.matches("Message body unavailable").count(), 2);
+        assert!(page.contains("task") && page.contains("Message Type: MESSAGE"));
+        assert!(!page.contains("hidden-sentinel"));
+    }
+
     #[test]
     fn codex_tree_revalidates_ancestry_and_hides_fork() {
         let (_tmp, root) = fixture();

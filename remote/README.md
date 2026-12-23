@@ -111,7 +111,7 @@ and [scoped coverage, browser and Windows checks](TESTING.md).
 | Desktop scheduling | `src/remote/lanes.ts` runs requests in separate lanes with time limits. `log.ts` writes the connection log. |
 | Desktop operations | `src/remote/protocol.ts` defines messages and limits. `api.ts` guards actions, `recent.ts` manages scoped handles and `detached.ts` checks terminal host conflicts. |
 | Native | `src/tauri/remote.ts` and `src/tauri/remote-titles.ts` wrap IPC. `src-tauri/src/remote.rs` handles credentials and transcript updates. `remote_catalog.rs` verifies inactive sessions. |
-| Phone | `remote/web/main.tsx` and `client.ts` handle sign-in, device selection, keys and transport. `session.tsx` coordinates `directory.tsx`, `recent.tsx`, `chat.tsx` and the in-memory reducer in `drafts.ts`. |
+| Phone | `remote/web/main.tsx` and `client.ts` handle sign-in, device selection, keys and transport. `use-pc-connection.ts` owns reconnects and pane subscriptions. `session.tsx` coordinates `directory.tsx`, `recent.tsx`, `chat.tsx` and the in-memory reducer in `drafts.ts`. |
 | Service | `remote/gateway/server.mjs` connects OIDC discovery to `auth.mjs` and the SQLite registry and WebSocket relay in `relay.mjs`. |
 
 ## Restricted rollout
@@ -278,9 +278,17 @@ when there is no message text. Files cannot join a waiting reply or
 slash command. A question in the pane or a lost connection during upload
 can require a fresh send. There is no automatic retry.
 
+The phone spaces application requests at least 40 ms apart on a shared
+connection. Timed-out work still in the outgoing queue is discarded.
+New desktops report delivery as `unsent`, `left` (text may remain on the PC),
+`unknown` or `sent`. A successful upload only acknowledges that chunk.
+Older desktops use the original error wording. Only a definite refusal
+can return text for retry without an uncertainty warning.
+
 The desktop stages sequential 64 KiB chunks in memory with up to eight
-pending uploads. A further upload replaces the oldest. The last chunk may be shorter. Handles expire five
-minutes after the first chunk or on peer reset. They are scoped to the
+pending uploads. A further upload replaces the oldest. The last chunk may be shorter. Successful chunks renew the
+five-minute idle deadline of handles in the same scope. A handle expires
+after 30 minutes at most or immediately on peer reset. They are scoped to the
 workspace, pane and generation. The message itself checks the field again.
 The PC consumes handles before saving and appends quoted paths to the
 prompt. Each copy uses a separate random folder under `%TEMP%` and a
@@ -388,7 +396,8 @@ the CLI queued anything. Check **Show screen** before using **Press Enter
 anyway**. This fallback requires separate confirmation on the current
 screen and is unavailable for recognised dialogs, menus or an active queue.
 
-Errors have fixed texts. `Not sent`, `No text sent` and `Enter was not` at
+The phone uses the delivery outcome when present. For older desktops
+only, these fixed prefixes apply. `Not sent`, `No text sent` and `Enter was not` at
 the start prove that the agent did not get the message, so the phone keeps an
 ordinary draft. After `Enter was not` the text is still in the field on the
 PC. `Nothing changed` refuses a stale `draft`. Everything else counts as

@@ -11,6 +11,12 @@ export function createAuth(origin, config, log = () => {}) {
   const logStranger = sparse(log)
   const sessions = new Map(),
     flows = new Map()
+  let disconnect = () => {}
+  function retire(user) {
+    if (!user) return
+    user.expires = 0
+    disconnect(user)
+  }
   const cookie = (req, name) =>
     req.headers.cookie
       ?.split('; ')
@@ -35,7 +41,7 @@ export function createAuth(origin, config, log = () => {}) {
     const url = new URL(req.url, origin)
     if (url.origin !== origin || req.method !== 'GET') throw Error()
     if (url.pathname === '/auth/login') {
-      if (flows.size >= 500) throw Error()
+      if (flows.size >= 500 || browserFlows(req).length >= 8) throw Error()
       const verifier = oidc.randomPKCECodeVerifier(),
         state = random(),
         nonce = random()
@@ -47,41 +53,73 @@ export function createAuth(origin, config, log = () => {}) {
         code_challenge_method: 'S256',
         code_challenge: await oidc.calculatePKCECodeChallenge(verifier),
       })
-      flows.set(state, { verifier, nonce, expires: Date.now() + 180000 })
-      res.writeHead(302, { Location: location.href, 'Set-Cookie': set('__Host-flow', state, 180) })
+      // Separate browser proof from public state. Keep overlapping callbacks
+      // linked even if both requests arrive before either sets a session cookie.
+      const proof = random()
+      flows.set(state, { verifier, nonce, proof, expires: Date.now() + 180000 })
+      res.writeHead(302, { Location: location.href, 'Set-Cookie': set('__Host-flow-' + state, proof, 180) })
       res.end()
       return
     }
-    const state = cookie(req, '__Host-flow'),
-      flow = flows.get(state)
-    if (url.pathname !== '/auth/callback' || !flow || flow.expires <= Date.now()) throw Error()
-    flows.delete(state)
-    const tokens = await oidc.authorizationCodeGrant(config, url, {
-      pkceCodeVerifier: flow.verifier,
-      expectedState: state,
-      expectedNonce: flow.nonce,
-      idTokenExpected: true,
-    })
-    const claims = tokens.claims()
-    if (!claims?.sub || claims.iss !== config.serverMetadata().issuer) throw Error()
-    if (!Array.isArray(claims.groups) || !claims.groups.includes('swarmterm')) throw Error()
-    const sid = random()
-    const now = Date.now()
-    sessions.set(sid, {
-      owner: JSON.stringify([claims.iss, claims.sub]),
-      expires: now + IDLE_MS,
-      cap: now + CAP_MS,
-    })
-    log({
-      event: 'session_created', idle_s: IDLE_MS / 1000, cap_s: CAP_MS / 1000,
-      id_token_ttl_s: Math.round(claims.exp - now / 1000),
-    })
-    res.writeHead(303, {
-      Location: '/',
-      // The server decides when an idle session ends. A socket cannot renew a cookie.
-      'Set-Cookie': [set('__Host-flow', '', 0), set('__Host-remote', sid, CAP_MS / 1000)],
-    })
-    res.end()
+    const state = url.searchParams.get('state')
+    const flow = flows.get(state)
+    if (url.pathname !== '/auth/callback' || !flow || flow.expires <= Date.now() ||
+        url.searchParams.getAll('state').length !== 1 || flow.used || flow.cancelled ||
+        cookie(req, '__Host-flow-' + state) !== flow.proof) throw Error()
+    flow.used = true
+    const siblings = browserFlows(req)
+    const previous = authenticate(req)
+    try {
+      const tokens = await oidc.authorizationCodeGrant(config, url, {
+        pkceCodeVerifier: flow.verifier,
+        expectedState: state,
+        expectedNonce: flow.nonce,
+        idTokenExpected: true,
+      })
+      const claims = tokens.claims()
+      if (!claims?.sub || claims.iss !== config.serverMetadata().issuer) throw Error()
+      if (!Array.isArray(claims.groups) || !claims.groups.includes('swarmterm')) throw Error()
+      const sid = random()
+      const now = Date.now()
+      if (flow.cancelled || flow.expires <= now) throw Error()
+      const user = {
+        owner: JSON.stringify([claims.iss, claims.sub]),
+        expires: now + IDLE_MS,
+        cap: now + CAP_MS,
+      }
+      const superseded = new Set([previous, ...siblings.map(sibling => sibling.session)])
+      for (const old of superseded) retire(old)
+      for (const sibling of siblings) {
+        sibling.session = user
+      }
+      sessions.set(sid, user)
+      log({
+        event: 'session_created', idle_s: IDLE_MS / 1000, cap_s: CAP_MS / 1000,
+        id_token_ttl_s: Math.round(claims.exp - now / 1000),
+      })
+      res.writeHead(303, {
+        Location: '/',
+        // The server decides when an idle session ends. A socket cannot renew a cookie.
+        'Set-Cookie': [set('__Host-flow-' + state, '', 0), set('__Host-remote', sid, CAP_MS / 1000)],
+      })
+      res.end()
+    } finally {
+      flows.delete(state)
+    }
+  }
+  function browserFlows(req) {
+    const matches = []
+    for (const part of req.headers.cookie?.split('; ') ?? []) {
+      if (!part.startsWith('__Host-flow-')) continue
+      const [name, proof] = part.split('=')
+      const flow = flows.get(name.slice('__Host-flow-'.length))
+      if (flow && flow.proof === proof) matches.push(flow)
+    }
+    return matches
+  }
+  function logout(req, user) {
+    user.expires = 0
+    for (const flow of browserFlows(req)) flow.cancelled = true
   }
   async function handleAuth(req, res) {
     try {
@@ -93,5 +131,9 @@ export function createAuth(origin, config, log = () => {}) {
       res.end()
     }
   }
-  return { authenticate, renew, oidc: handleAuth, close: () => clearInterval(sweep) }
+  return {
+    authenticate, renew, oidc: handleAuth, logout,
+    onSuperseded(handler) { disconnect = handler },
+    close: () => clearInterval(sweep),
+  }
 }

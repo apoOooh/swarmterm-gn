@@ -1,33 +1,52 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import type { Response } from '../../src/remote/protocol'
 
 const LINES = 60
 const REFRESH_MS = 1500
+export type ReadScreen = () => Promise<Response>
 
-/** The end of the pane's screen, kept current while a decision depends on it. */
-export function LiveScreen({ read }: { read: () => Promise<Response> }) {
+export function useLiveScreen(read?: ReadScreen) {
   const [text, show] = useState<string>()
+  const [waiting, wait] = useState(true)
+  const validUntil = useRef(0)
   const box = useRef<HTMLPreElement>(null)
-  const latest = useRef(read)
-  latest.current = read
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!read) return
     let timer: number | undefined
     let closed = false
-    async function refresh() {
-      const reply = await latest.current()
+    const refresh = async () => {
+      validUntil.current = 0
+      wait(true)
+      const started = Date.now()
+      const reply = await read().catch(() => undefined)
       if (closed) return
-      if (reply.output !== undefined) show(reply.output.trimEnd().split('\n').slice(-LINES).join('\n'))
-      else show(old => old ?? 'The screen could not be read. Cancel and open Live output.')
+      const output = reply && !reply.error && Date.now() - started < REFRESH_MS
+        ? reply.output?.trimEnd().split('\n').slice(-LINES).join('\n') : undefined
+      if (output) validUntil.current = Date.now() + REFRESH_MS
+      show(output || '')
+      wait(false)
       timer = window.setTimeout(refresh, REFRESH_MS)
     }
     void refresh()
     return () => {
       closed = true
+      validUntil.current = 0
       clearTimeout(timer)
     }
-  }, [])
+  }, [read])
   useLayoutEffect(() => {
     if (box.current) box.current.scrollTop = box.current.scrollHeight
-  }, [text === undefined])
-  return <pre ref={box} tabIndex={0} aria-label="Screen of this pane">{text ?? 'Reading the screen…'}</pre>
+  }, [!!text])
+  return {
+    ready: !read || (!!text && !waiting),
+    current: () => !read || Date.now() < validUntil.current,
+    content: read && (text === ''
+      ? <p role="status">No current screen available. Retrying…</p>
+      : <>
+          {waiting && text && <small>Refreshing the screen…</small>}
+          <pre ref={box} tabIndex={0} aria-label="Screen of this pane" aria-busy={waiting}>
+            {text ?? 'Reading the screen…'}
+          </pre>
+        </>),
+  }
 }
