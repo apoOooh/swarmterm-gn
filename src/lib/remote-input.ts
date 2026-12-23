@@ -1,7 +1,7 @@
 import { remoteChoice, type ChoiceQuestion } from '@/lib/choice-freetext'
 import { matchesPastedRows } from '@/lib/prompt-draft'
 import { BLOCKED_FIELD_MS } from '@/lib/agent-state/hook-signal'
-import { MORE_ABOVE, MORE_BELOW } from '@/lib/agent-state/regions'
+import { claudeRetryFooter, MORE_ABOVE, MORE_BELOW } from '@/lib/agent-state/regions'
 
 /** Read the live buffer, independent of where the desktop user scrolled.
  * Only candidate prompt rows need the more expensive DIM-cell scan. */
@@ -304,6 +304,12 @@ function claudeFrame({ rows, cursor }: Pick<RemoteScreen, 'rows' | 'cursor'>): F
   }
 }
 
+function retryComposer(rows: string[], frame: Field) {
+  return !frame.cut && !frame.hiddenBelow && claudeRetryFooter(frame.footer) &&
+    (frame.scrolled || (!highlightedMenu(rows, frame.start, false) &&
+      rows.slice(frame.start + 1, frame.end + 1).every(hangs)))
+}
+
 // The permission mode, for as long as the footer shows it. Editing hides the
 // shortcut hint, a collapsed paste replaces the whole row. Hints and custom
 // status lines around it say nothing about the field.
@@ -416,6 +422,7 @@ function findField(agent: string, screen: RemoteScreen, pasted?: string): Compos
     }
     // Hints and custom status lines are fine. Keys of a form, numbered
     // choices or a highlighted row below the field could take the Enter.
+    if (frame && !screen.choice?.length && retryComposer(rows, frame)) return read(frame)
     if (frame && !CONTROLS.test(squash(frame.footer.join(''))) &&
         !frame.footer.some(row => NUMBERED.test(row) || /^(?:[❯›]|▔{3})/.test(row))) return read(frame)
     if (frame || rows.some(row => /^▔{3}/.test(row.trim()))) return
@@ -588,6 +595,10 @@ export function remoteMenu(agent: string, screen: Pick<RemoteScreen, 'rows' | 'c
   const { choice } = screen
   const all = screen.rows
   if ((agent !== 'claude-code' && agent !== 'codex') || choice?.length || reviewing(agent, all) || isViewer(agent, all)) return
+  if (agent === 'claude-code') {
+    const frame = claudeFrame({ rows: all, cursor: -1 })
+    if (frame && retryComposer(all, frame)) return
+  }
   const selected = all.map(row => /^\s*[›»❯>]/.test(row)).lastIndexOf(true)
   const above = (test: (row: string) => boolean, from: number) => {
     for (let i = from; i >= 0; i--) if (test(all[i].trim())) return i

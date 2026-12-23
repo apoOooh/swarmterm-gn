@@ -945,6 +945,10 @@ start it again after every change; remove the key at the end:
   model and effort using both the picker and /model. Verify both on the PC.
   In a named Claude chat send a long draft while busy. Check it scrolls
   above the field and submits once without a manual Enter.
+  With Claude's automatic usage retry and an unsent scrolled draft,
+  check that the phone shows the draft without menu keys. Queue an
+  account change, verify the hold and confirm only on a disposable draft.
+  Pass --retry-draft to remote/native/run.mjs to replay this case.
   Open /model, /effort, /config and /permissions. Check the phone moves
   to Live output, every key works and Esc returns to the message field.
   Check that permission choices ask first. Type on the PC while a menu is
