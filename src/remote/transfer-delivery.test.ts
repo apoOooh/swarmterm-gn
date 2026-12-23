@@ -83,6 +83,16 @@ describe('transfer delivery', () => {
     const submitted = reduceReceipts(rows, { type: 'submitted', id, origin, started: Date.now() })
     expect(reduceReceipts(submitted, { type: 'stop' })[0].status).toBe('Delivery unknown')
   })
+  it('marks both in-flight and queued tool reads as interrupted for reconnect', async () => {
+    const { client, sent } = fixture()
+    const active = client.request({ op: 'tool.get', detail: 'first' })
+    const queued = client.request({ op: 'tool.get', detail: 'second' })
+    await vi.advanceTimersByTimeAsync(1)
+    client.close()
+    expect(sent).toHaveLength(1)
+    expect(await active).toMatchObject({ id: '', delivery: 'unknown' })
+    expect(await queued).toMatchObject({ id: '', delivery: 'unsent' })
+  })
   it('only signals submission after the prompt leaves the socket queue', async () => {
     const { client, sent } = fixture()
     const submitted = vi.fn()

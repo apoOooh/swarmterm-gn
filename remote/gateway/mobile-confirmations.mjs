@@ -329,7 +329,8 @@ export function registerConfirmations(mobile) {
     await dialog.waitFor()
     f.expired = true
     await page.clock.fastForward(6000)
-    await page.getByText(/Session expired/).waitFor()
+    await page.getByRole('alert').filter({ hasText: 'Session ended. Sign in to continue.' }).waitFor()
+    await button(page, 'Sign in').waitFor()
     await detached(dialog)
     assert.deepEqual(posts, [pc])
   })

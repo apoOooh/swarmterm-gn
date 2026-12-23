@@ -350,9 +350,10 @@ export class Client {
     clearTimeout(this.beat)
     this.closed = true
     this.socket.close()
-    for (const [id, { settle, sent }] of this.requests) {
-      settle(sent ? { id, error: unknownDelivery, delivery: 'unknown' }
-        : { id, error: notTransmitted, delivery: 'unsent' })
+    // An empty reply ID tells interrupted tool reads to retry after reconnect.
+    for (const { settle, sent } of this.requests.values()) {
+      settle(sent ? { id: '', error: unknownDelivery, delivery: 'unknown' }
+        : { id: '', error: notTransmitted, delivery: 'unsent' })
     }
   }
   request(payload: Omit<Request, 'id'>, onSent?: () => void): Promise<Response> {
