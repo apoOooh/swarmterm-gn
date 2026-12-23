@@ -12,15 +12,15 @@ pub fn staging_failed() -> bool {
     STAGING_FAILED.load(Ordering::Acquire)
 }
 
-const EXE: &str = "swarmterm-task.exe";
+pub(crate) const EXE: &str = "swarmterm-task.exe";
 
-fn digest(path: &Path) -> io::Result<String> {
+pub(crate) fn digest(path: &Path) -> io::Result<String> {
     let mut sha = Sha256::new();
     io::copy(&mut std::fs::File::open(path)?, &mut sha)?;
     Ok(format!("{:x}", sha.finalize()))
 }
 
-fn check_path(path: &Path) -> io::Result<()> {
+pub(crate) fn check_path(path: &Path) -> io::Result<()> {
     match path.symlink_metadata() {
         Ok(m) if m.file_attributes() & 0x400 != 0 => {
             Err(io::Error::other("runner path is a reparse point"))
@@ -60,7 +60,7 @@ fn install(source: &Path, local: &Path) -> io::Result<PathBuf> {
     Ok(dest)
 }
 
-pub fn configure(env: &mut EnvPlan, local: Option<PathBuf>) {
+pub fn configure(env: &mut EnvPlan, local: Option<PathBuf>) -> Option<(PathBuf, String)> {
     env.remove("SWARMTERM_TASK_RUNNER");
     env.remove("SWARMTERM_TASK_QUEUE_ID");
     let ready = || -> Result<_, String> {
@@ -78,14 +78,18 @@ pub fn configure(env: &mut EnvPlan, local: Option<PathBuf>) {
     STAGING_FAILED.store(result.is_err(), Ordering::Release);
     match result {
         Ok((exe, queue)) => {
-            env.set("SWARMTERM_TASK_RUNNER", exe);
-            env.set("SWARMTERM_TASK_QUEUE_ID", queue);
+            env.set("SWARMTERM_TASK_RUNNER", &exe);
+            env.set("SWARMTERM_TASK_QUEUE_ID", &queue);
             #[cfg(debug_assertions)]
             if let Ok(dir) = std::env::var("SWARMTERM_TASK_TEST_DIR") {
                 env.set("SWARMTERM_TASK_TEST_DIR", dir);
             }
+            Some((PathBuf::from(exe), queue))
         }
-        Err(reason) => eprintln!("[tasks] {reason}. Check local data access or repair Swarmterm."),
+        Err(reason) => {
+            eprintln!("[tasks] {reason}. Check local data access or repair Swarmterm.");
+            None
+        }
     }
 }
 

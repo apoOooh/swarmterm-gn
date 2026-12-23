@@ -287,6 +287,8 @@ impl PtyInput {
 /// liveness check reads (MCP auth, War Room, voice pins, `/hook`), whichever
 /// backend runs the shell: `io` says where its bytes go.
 pub struct ManagedTerminal {
+    #[cfg(windows)]
+    pub(crate) task: Option<crate::task_guidance::Pane>,
     pub spawn_id: String,
     /// Shell process id; root of the tree `terminal_agent_alive` searches.
     pub pid: Option<u32>,
@@ -640,7 +642,7 @@ impl AppState {
             .then_some(id)
     }
 
-    fn with_session_tokens<R>(
+    pub(crate) fn with_session_tokens<R>(
         &self,
         f: impl FnOnce(&mut crate::mcp::session_tokens::SessionTokens) -> R,
     ) -> R {
@@ -874,10 +876,12 @@ fn spawn_terminal_inner(
         .and_then(|hub| hub.take_detached(&id))
     {
         // The ticket lives until the attach is answered (`retire_idle`).
-        Some((pane, client, _ticket)) => match attach_hosted(state, &id, pane, on_data, client) {
-            Ok(result) => return result,
-            Err(on_data) => on_data,
-        },
+        Some((pane, client, _ticket)) => {
+            match attach_hosted(app, state, &id, pane, on_data, client) {
+                Ok(result) => return result,
+                Err(on_data) => on_data,
+            }
+        }
         None => on_data,
     };
     // The renderer quotes a brief for the shell the pane asked for. If that
@@ -983,6 +987,8 @@ fn windows_expansion(text: &str, flavor: crate::policy::ShellFlavor) -> bool {
 
 /// Everything a pane is started with, resolved once for either backend.
 struct SpawnPlan {
+    #[cfg(windows)]
+    task: Option<crate::task_guidance::Pane>,
     shell: String,
     args: Vec<String>,
     env: crate::terminal_env::EnvPlan,
@@ -1173,8 +1179,15 @@ fn plan_spawn(
             );
         }
     }
+    env.remove("SWARMTERM_TASK_HELP");
     #[cfg(windows)]
-    crate::task_install::configure(&mut env, app.path().app_local_data_dir().ok());
+    let task = crate::task_guidance::prepare(
+        app,
+        state,
+        &mut env,
+        options.agent_id.as_deref(),
+        account.as_ref(),
+    );
     let cwd = options.cwd.clone().unwrap_or_else(|| {
         app.path()
             .home_dir()
@@ -1232,6 +1245,8 @@ fn plan_spawn(
     });
 
     Ok(SpawnPlan {
+        #[cfg(windows)]
+        task,
         shell,
         args,
         env,
@@ -1336,6 +1351,8 @@ fn spawn_local(
         id.clone(),
         ManagedTerminal {
             spawn_id: spawn_id.clone(),
+            #[cfg(windows)]
+            task: plan.task,
             pid,
             agent_id: plan.agent_id,
             io: TerminalIo::Local {
@@ -1353,7 +1370,7 @@ fn spawn_local(
             agent_cwd: None,
         },
     );
-    state.with_session_tokens(|t| t.settle(&id));
+    state.with_session_tokens(|t| t.settle(&id, &plan.session_token, &spawn_id));
     send_initial_line(state, &id, &spawn_id, plan.initial_line);
 
     // A shell that exits on its own (typed `exit`, crash) never closes the
@@ -1413,6 +1430,7 @@ fn spawn_hosted(
         // hands the profile back on reattach.
         "claudeConfigDir": plan.profile_dir,
         "sessionToken": plan.session_token,
+        "task": plan.task.as_ref().map(|pane| &pane.record),
     });
     let op = serde_json::json!({
         "op": "create",
@@ -1429,6 +1447,8 @@ fn spawn_hosted(
         &id,
         crate::host_client::PendingTerminal {
             agent_id: plan.agent_id,
+            task: plan.task,
+            token: plan.session_token,
             cwd: std::path::PathBuf::from(&plan.cwd),
             worktree_mode: plan.worktree_mode,
             repo_root: plan.repo_root,
@@ -1480,6 +1500,7 @@ fn spawn_hosted(
 /// back when the pane is gone by now, so the caller spawns a fresh one.
 #[cfg(windows)]
 fn attach_hosted(
+    app: &AppHandle,
     state: &AppState,
     id: &str,
     pane: crate::host_client::detached::DetachedPane,
@@ -1490,6 +1511,8 @@ fn attach_hosted(
     let text = |k: &str| meta[k].as_str().map(str::to_string);
     let pending = crate::host_client::PendingTerminal {
         agent_id: text("agentId"),
+        task: crate::task_guidance::restore(app, meta),
+        token: text("sessionToken").unwrap_or_default(),
         cwd: std::path::PathBuf::from(&pane.cwd),
         worktree_mode: meta["worktreeMode"].as_bool().unwrap_or(false),
         repo_root: text("repoRoot"),
@@ -1503,7 +1526,7 @@ fn attach_hosted(
         eprintln!("[host] {id}: no session secret in meta (older build); its id stays its bearer until respawn");
         id.to_string()
     });
-    state.with_session_tokens(|t| t.adopt(id, &token));
+    state.with_session_tokens(|t| t.adopt(id, &token, &pane.spawn_id));
     client
         .sink
         .routes
@@ -1573,6 +1596,7 @@ pub fn register_hosted(
             spawn_id: spawn_id.to_string(),
             pid,
             agent_id: pending.agent_id,
+            task: pending.task,
             cwd: pending.cwd,
             io: TerminalIo::Host {
                 conn,
@@ -1586,7 +1610,7 @@ pub fn register_hosted(
     );
     // Never nest `session_tokens` inside `terminals`.
     drop(map);
-    state.with_session_tokens(|t| t.settle(id));
+    state.with_session_tokens(|t| t.settle(id, &pending.token, spawn_id));
 }
 
 /// Drop `id`'s map entry if it still belongs to `spawn_id` (the waiter's job
