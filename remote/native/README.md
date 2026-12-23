@@ -145,3 +145,22 @@ staged runner. A second reads its live status. The Tasks dialog must
 show the same queue, ticket and PID before the first pane can finish.
 Each run verifies both output streams, exit code 7, one completion record
 and an empty Tasks dialog.
+
+## Paired phone and native task runner
+
+Use the same isolated debug overlay with a fresh `npm run remote:build` and
+the matching debug `swarmterm-task.exe` next to `swarmterm.exe`. Run through
+the workspace heavy queue, one at a time, with port 16429 free.
+
+```powershell
+node remote/native/run.mjs src-tauri/target/debug/swarmterm.exe --task-monitor
+node remote/native/run.mjs src-tauri/target/debug/swarmterm.exe --task-monitor --host
+```
+
+This focused run pairs the isolated mobile browser with the desktop through
+the in-memory relay. It verifies both ConPTY sessions have the disposable
+queue identity before launching one time-limited test job. The second pane
+reads its status. The phone must show one anonymous running task, its CPU
+allocation, fresh private memory, and PC-wide CPU and RAM readings. The test
+checks the dialog for leaked paths and local ticket details, releases the job,
+and waits for the second pane and the open phone dialog to show an empty queue.

@@ -163,7 +163,7 @@ async function attach(child, debugPort, step, diagnostics) {
   }
 }
 
-export async function run(exe, hosted, step, exercise, { tasks = false } = {}) {
+export async function run(exe, hosted, step, exercise, { tasks = false, phone: withPhone = !tasks } = {}) {
   assert.equal(process.platform, 'win32')
   assert.match(exe, /[\\/]debug[\\/]swarmterm\.exe$/i)
   // A worktree can share node_modules through a junction. The runner must
@@ -199,6 +199,7 @@ export async function run(exe, hosted, step, exercise, { tasks = false } = {}) {
     const binary = await readFile(app)
     assert(binary.includes(identifier) && binary.includes(url) && binary.includes('SWARMTERM_DEV_HIDDEN'))
     if (tasks) assert(binary.includes('SWARMTERM_TASK_TEST_DIR'), 'expected a debug Tasks build')
+    if (tasks && withPhone) assert(binary.includes('remote_task_sample'), 'expected a Remote Tasks build')
 
     step('isolated dev server')
     vite = await createServer({
@@ -207,7 +208,7 @@ export async function run(exe, hosted, step, exercise, { tasks = false } = {}) {
       server: { host: devHost, port, strictPort: true, hmr: false, watch: null },
     })
     await vite.listen()
-    if (!tasks) phone = await chromium.launch({ env, args: denyExternal })
+    if (withPhone) phone = await chromium.launch({ env, args: denyExternal })
     // Windows Known Folders may ignore APPDATA overrides. Claim only fresh
     // directories for this build; never reuse an installation or credentials.
     const folders = JSON.parse(execFileSync(join(system, 'WindowsPowerShell/v1.0/powershell.exe'),
@@ -262,7 +263,7 @@ export async function run(exe, hosted, step, exercise, { tasks = false } = {}) {
     })
     page.setDefaultTimeout(20000)
     mobile?.setDefaultTimeout(20000)
-    await exercise({ page, mobile, cwd, id, bin: dirname(app), catalog, claude })
+    await exercise({ page, mobile, cwd, id, bin: dirname(app), catalog, claude, queueId: env.SWARMTERM_TASK_QUEUE_ID })
   } finally {
     // The supervisor outlives the app and confirms its whole job is empty.
     // A nonzero exit is inconclusive. Keep every profile and endpoint for recovery.
