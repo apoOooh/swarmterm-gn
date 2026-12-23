@@ -50,6 +50,9 @@ pub mod statusline;
 pub mod hook;
 mod team_package;
 mod terminal_env;
+#[cfg(windows)]
+mod task_install;
+mod task_metrics;
 mod tray;
 mod ui_watchdog;
 mod voice;
@@ -265,6 +268,8 @@ pub fn run() {
             diagnostics::diagnostics_pool_log,
             diagnostics::diagnostics_remote_input_log,
             diagnostics::diagnostics_remote_log,
+            commands::tasks_snapshot,
+            task_metrics::remote_task_sample,
             commands::files_open_context,
             commands::confirm_quit,
             commands::window_reveal,

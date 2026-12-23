@@ -1,3 +1,4 @@
+import { clearTaskSample, readTasks } from './tasks'
 import { useAppStore, visibleLeaves } from '@/store/app-store'
 import { usePendingSwitchStore } from '@/store/pending-switch-store'
 import { useAgentStateStore } from '@/store/agent-state-store'
@@ -57,6 +58,7 @@ import { refuse } from './reason'
 
 /** Revoke every selection issued only to the departing controller. */
 export function clearPeerCatalogs({ keepSavedChats = false } = {}) {
+  clearTaskSample()
   treeReads.length = 0
   clearUploads()
   clearRecent()
@@ -438,6 +440,12 @@ export type Cursor = { version?: string }
 export async function execute(q: Request, active: () => boolean, cursor?: Cursor): Promise<Response> {
   const { id, op, workspaceId, paneId, generation, text } = q
   if (!active() || typeof id !== 'string' || id.length > 80) fail()
+  if (op === 'tasks.get') {
+    if (Object.keys(q).some(key => key !== 'id' && key !== 'op')) fail()
+    const result = await readTasks()
+    if (!active()) fail()
+    return { id, ...result }
+  }
   if (op === 'agent.tree') {
     if (Object.keys(q).some(key => !treeFields.has(key)) || !validCursor(generation) ||
         typeof paneId !== 'string' || typeof workspaceId !== 'string' ||

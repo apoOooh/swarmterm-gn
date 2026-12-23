@@ -7,7 +7,7 @@ license = "GPL-3.0-only"
 homepage = "https://github.com/apoOooh/swarmterm-gn"
 repository = "https://github.com/apoOooh/swarmterm-gn"
 edition = "2021"
-# The workspace builds two binaries (app + swarmterm-host), so `cargo run` —
+# The workspace builds three binaries (app, host and task runner), so `cargo run` —
 # and with it `tauri dev` — needs to be told which one is the app.
 default-run = "swarmterm"
 
@@ -89,6 +89,7 @@ libc = "0.2"
 # Terminal host (SWA-55, ADR 0001): frame codec and the in-process host the
 # client tests run against.
 swarmterm-host = { path = "host" }
+swarmterm-task = { path = "task-runner" }
 # Built-in speech source (SWA-38, docs/adr/0002): whisper.cpp on the CPU and
 # WASAPI capture. Windows-only like the voice pipe; no GPU backend so the CI
 # needs no Vulkan SDK. Optional: building it needs libclang (LLVM), see the
@@ -126,8 +127,8 @@ windows-sys = { version = "0.59", features = [
 # Terminal host sidecar (ADR 0001). A workspace member so `cargo test` /
 # `clippy` / `fmt` in src-tauri cover it, and it shares Cargo.lock and target/.
 [workspace]
-members = ["host"]
-default-members = [".", "host"]
+members = ["host", "task-runner"]
+default-members = [".", "host", "task-runner"]
 
 [dev-dependencies]
 # Paused-clock tests for the `wait_peer` loop (stall/deadline timers).

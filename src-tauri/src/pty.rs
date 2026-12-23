@@ -1173,6 +1173,8 @@ fn plan_spawn(
             );
         }
     }
+    #[cfg(windows)]
+    crate::task_install::configure(&mut env, app.path().app_local_data_dir().ok());
     let cwd = options.cwd.clone().unwrap_or_else(|| {
         app.path()
             .home_dir()

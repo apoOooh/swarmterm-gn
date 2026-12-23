@@ -21,7 +21,9 @@ pub async fn tasks_snapshot(window: tauri::WebviewWindow) -> Result<serde_json::
     #[cfg(windows)]
     {
         tauri::async_runtime::spawn_blocking(|| {
-            serde_json::to_value(swarmterm_task::snapshot()?).map_err(|e| e.to_string())
+            let mut view = serde_json::to_value(swarmterm_task::snapshot()?).map_err(|e| e.to_string())?;
+            view["stagingFailed"] = crate::task_install::staging_failed().into();
+            Ok(view)
         })
         .await
         .map_err(|e| e.to_string())?

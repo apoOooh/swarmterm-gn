@@ -100,8 +100,12 @@ function TaskDialog({ close }: { close: () => void }): ReactElement {
           ))}
         </ol>
         <div className="border-t border-border px-4 py-3 text-xs text-muted-foreground">
+          {snapshot?.stagingFailed ? <p role="alert">
+            The runner could not start in the last pane. Check local app data permissions or repair Swarmterm, then open a new pane.
+          </p> : <>
           <p>For task runner options, use PowerShell in a new pane.</p>
           <code className="mt-1 block select-text text-foreground">&amp; $env:SWARMTERM_TASK_RUNNER -Help</code>
+          </>}
         </div>
       </div>
     </div>

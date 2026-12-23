@@ -4254,3 +4254,10 @@ test('a new session or workspace starts in the chosen pool', async () => {
   await execute({ ...q, op: 'workspace.create' }, connected)
   expect(mock.create).toHaveBeenCalledWith(expect.objectContaining({ accountIds: ['second-id'], poolIds: ['private-pool'] }))
 })
+
+test('Tasks only accepts an authenticated PC-wide read without additional fields', async () => {
+  const request = { id: 'monitor', op: 'tasks.get' } as const
+  await expect(execute(request, () => false)).rejects.toBeDefined()
+  for (const extra of [{ text: 'launch' }, { paneId: 'target' }, { action: 'abort' }, { workspaceId: 'w' }])
+    await expect(execute({ ...request, ...extra }, connected)).rejects.toBeDefined()
+})

@@ -9,6 +9,8 @@ export interface TaskEntry {
   queuedMs: number
   startedMs: number | null
   cpus: number[]
+  privateBytes?: number | null
+  privateSampledMs?: number | null
   threads: number
   priority: 'Idle' | 'BelowNormal'
   urgent: boolean
@@ -16,6 +18,7 @@ export interface TaskEntry {
 }
 
 export interface TaskSnapshot {
+  stagingFailed?: boolean
   version: 1
   queueId: string
   entries: TaskEntry[]
@@ -27,6 +30,9 @@ export function taskDetail(entry: TaskEntry, now: number): string {
   if (entry.state === 'waiting') {
     return 'Queued for ' + time + (entry.noRebalance ? ' · P-cores only' : '')
   }
+  const memory = entry.privateBytes != null && entry.privateSampledMs != null &&
+    now >= entry.privateSampledMs && now - entry.privateSampledMs < 10_000
+    ? ' · ' + Math.round(entry.privateBytes / 1048576) + ' MiB private' : ''
   return time + ' / ' + entry.maxRunMinutes + ' min · CPUs ' + entry.cpus.join(', ') +
-    ' · ' + entry.threads + (entry.threads === 1 ? ' thread' : ' threads')
+    ' · ' + entry.threads + (entry.threads === 1 ? ' thread' : ' threads') + memory
 }
