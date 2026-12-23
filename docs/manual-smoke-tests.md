@@ -648,7 +648,8 @@ machine that never built Swarmterm. Details in
       `"%LOCALAPPDATA%\Swarmterm GN\uninstall.exe" /S` work without prompts
       (docs/enterprise-deployment.md).
 - [ ] `gh attestation verify <installer> --repo apoOooh/swarmterm-gn`
-      succeeds for the published installer.
+      succeeds for the published installer, also with
+      `--bundle Swarmterm.GN_<version>.intoto.jsonl`.
 
 ## Content Security Policy (release build)
 
