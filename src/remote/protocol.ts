@@ -35,6 +35,7 @@ export type MediaChunk = { mime: string; size: number; version: string; data: st
 export type Request = {
   id: string
   op:
+    | 'tasks.get'
     | 'account.switch'
     | 'account.cancel'
     | 'account.force'
@@ -253,7 +254,7 @@ export type Pane = {
   status: string
   generation?: string
   action?: string
-  /** Opaque capability for this idle interval. Absent on older desktops. */
+  /** Opaque capability for this idle or working interval. Absent on older desktops. */
   slash?: string
   /** Current idle interval eligible for confirmed in-place resume. */
   resumeHere?: string
@@ -337,7 +338,34 @@ export type AgentNode = {
 }
 export type AgentTree = { agents: AgentNode[]; page?: Page; partial?: boolean }
 
+export type RemoteTaskRow = {
+  ticket: number
+  kind: 'build' | 'test'
+  state: 'running' | 'waiting'
+  urgent: boolean
+  elapsedMs: number
+  cpus: number
+  privateBytes?: number
+  privateAgeMs?: number
+}
+
+export type RemoteTasks = {
+  sampledAtMs: number
+  cpuPercent?: number
+  physicalTotalBytes?: number
+  physicalAvailableBytes?: number
+  capacity?: number
+  allocated: number
+  running: number
+  waiting: number
+  truncated: boolean
+  uninitialized?: boolean
+  rows: RemoteTaskRow[]
+}
+
 export type Response = {
+  tasks?: RemoteTasks
+  tasksAvailable?: boolean
   delivery?: Delivery
   agents?: AgentNode[]
   partial?: boolean

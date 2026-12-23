@@ -34,4 +34,6 @@ if ($LASTEXITCODE -ne 0) { Die "tauri build failed" }
 $setup = "src-tauri/target/release/bundle/nsis/$($config.productName)_${version}_x64-setup.exe"
 if (-not (Test-Path $setup)) { Die "installer not found: $setup" }
 
+pwsh -NoProfile -File "$PSScriptRoot/release/verify-windows-payload.ps1" -SetupPath $setup -ReleaseVersion $version
+if ($LASTEXITCODE -ne 0) { Die "installer executable verification failed" }
 Write-Host "==> release OK: $setup"

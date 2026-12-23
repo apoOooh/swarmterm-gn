@@ -10,10 +10,12 @@
 }
 .agent-bar nav {
   flex: 1;
+  align-items: flex-start;
   min-width: 0;
 }
 .agent-path {
   display: flex;
+  min-width: 0;
   flex: 1;
   flex-wrap: wrap;
   max-height: 88px;
@@ -26,6 +28,7 @@
 }
 .agent-step {
   max-width: 100%;
+  min-width: 0;
   min-height: 44px;
 }
 .agent-step > span, .agent-step button {
@@ -36,11 +39,13 @@
   display: block;
   padding-inline: 8px;
 }
-.agent-step > span, .agent-readonly {
-  font-size: 13px;
-  color: var(--muted);
+.agent-step > [aria-current] {
+  color: var(--text);
+  font-weight: 600;
 }
 .agent-readonly {
+  font-size: 13px;
+  color: var(--muted);
   margin-inline: auto;
   padding-block: 8px;
 }
@@ -48,6 +53,9 @@
   background: transparent;
   color: var(--accent);
   padding-inline: 8px;
+}
+.session-notices + .agent-bar {
+  margin-top: 4px;
 }
 .agent-bar .agent-pill {
   border-radius: 24px;
@@ -81,6 +89,11 @@
   gap: 5px 10px;
   line-height: 1.45;
   overflow-wrap: anywhere;
+}
+.agent-rows button[data-nested] {
+  margin-left: 12px;
+  width: calc(100% - 12px);
+  border-left: 2px solid #589e8a;
 }
 .agent-rows button + button {
   margin-top: 6px;

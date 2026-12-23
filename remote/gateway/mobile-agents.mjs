@@ -41,7 +41,7 @@ async function enter(page) {
   await item(page, 'All tests passed.').waitFor()
 }
 async function visit(page, count, name) {
-  await button(page, 'Agents (' + count + ')').tap()
+  await button(page, count ? 'Agents (' + count + ')' : 'Agents (0 active)').tap()
   if (name === 'Check inherited access') {
     if (!count) await item(menu(page), 'All agents completed.').waitFor()
     await menu(page).getByRole('switch', { name: 'Show completed' }).tap()

@@ -48,6 +48,12 @@ mod shell;
 pub mod statusline;
 // Public so `main.rs` can reach `--hook` without booting Tauri.
 pub mod hook;
+#[cfg(windows)]
+mod task_api;
+mod task_guidance;
+#[cfg(windows)]
+mod task_install;
+mod task_metrics;
 mod team_package;
 mod terminal_env;
 mod tray;
@@ -265,6 +271,13 @@ pub fn run() {
             diagnostics::diagnostics_pool_log,
             diagnostics::diagnostics_remote_input_log,
             diagnostics::diagnostics_remote_log,
+            #[cfg(windows)]
+            task_api::task_requests,
+            #[cfg(windows)]
+            task_api::task_decide,
+            commands::tasks_snapshot,
+            commands::tasks_manage,
+            task_metrics::remote_task_sample,
             commands::files_open_context,
             commands::confirm_quit,
             commands::window_reveal,

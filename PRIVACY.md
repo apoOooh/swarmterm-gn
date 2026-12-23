@@ -1,6 +1,6 @@
 # Privacy policy
 
-Swarmterm GN, version 1.26.0 and later. Last updated: 2026-12-20.
+Swarmterm GN, version 1.26.0 and later. Last updated 2026-12-24.
 
 Swarmterm GN is a desktop application you install and run on your own
 Windows computer. You can use the desktop locally without signing in to Rudelbruder.
@@ -46,6 +46,12 @@ Remote control is optional and requires a Rudelbruder account.
   The gateway relays encrypted application frames without saving transcripts.
   It can observe connection timing, sizes and IP addresses. The web server
   supplies the browser code and must be trusted.
+- Opening **Tasks** on a paired phone requests PC-wide CPU and physical memory
+  use, queue capacity, allocated logical CPUs and running and waiting counts.
+  For up to 100 tasks it shows a label scoped to that connection, kind,
+  urgency, state, elapsed time, logical CPU count, private memory and sample
+  age when available. This read-only view omits process IDs, paths, commands,
+  history and approvals. Screens and chat history can still reveal them.
 - Typing a project reference sends the search term to the paired PC before
   you send the message. The phone receives matching relative paths. The
   search itself returns names and folder indicators. It reads local ignore
@@ -69,6 +75,8 @@ same layout under that folder name.
 | Data | Location | Source |
 |---|---|---|
 | Settings, saved workspace layouts, recent folders, prompt library, routines, shortcuts, appearance | WebView2 local storage under `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\` | `src/lib/saved-workspaces.ts`, `src/store/routine-store.ts`, `src/store/prompt-library-store.ts` and other `localStorage` users in `src/lib/` |
+| Local task queue, events, memory estimates, CPU settings and optional legacy queue binding | `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\tasks\` and the selected queue folder when sharing | `src-tauri/task-runner/src/queue.rs`, `owner.rs`, `records.rs`, `legacy/mod.rs` |
+| Verified copies of the task runner for existing and new panes | `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\task-binaries\<digest>\swarmterm-task.exe` | `src-tauri/src/task_install.rs` |
 | Account profiles (name, agent, config folder path; no credentials) | `%APPDATA%\com.apooooh.swarmterm.gn\agent-accounts.json` | `src-tauri/src/accounts.rs` |
 | Names you give each agent's Default account (names only) | `%APPDATA%\com.apooooh.swarmterm.gn\default-account-names.json` | `src-tauri/src/accounts.rs` |
 | Account pools (SWA-112): pool name, ordered profile ids, threshold, and per-account "blocked until" times; no credentials or usage content | `%APPDATA%\com.apooooh.swarmterm.gn\account-pools.json` | `src-tauri/src/account_pools.rs` |
@@ -88,8 +96,8 @@ same layout under that folder name.
 | Pasted clipboard images, annotated image copies, clipboard media | `%TEMP%\swarmterm-paste\`, `%TEMP%\swarmterm-marked\`, `%TEMP%\swarmterm-clipboard\` | `src-tauri/src/paste_image.rs`, `src-tauri/src/marked_media.rs`, `src-tauri/src/clipboard_media.rs` |
 
 Saved workspaces store structure only (folders, pane layout, agent choice,
-session ids). Terminal output, prompts, startup commands and unsaved editor
-buffers are not saved. Apart from the logs above and the account pool log (`pool-rotation.log`, reason codes only), release builds write no log files of their own (a debug-only developer log
+session ids). The saved layouts exclude terminal output, prompts, startup
+commands and unsaved editor buffers. Apart from the logs above and the account pool log (`pool-rotation.log`, reason codes only), release builds write no log files of their own (a debug-only developer log
 exists behind the `SWARMTERM_DEV_LOG` variable, `src-tauri/src/devlog.rs`).
 
 A hang dump is a minidump of Swarmterm (thread list and stacks, no full heap). It can contain
@@ -142,8 +150,49 @@ app data folder (the URL or folder only), and a Git source is checked out to
 then writes to your agent CLIs' configuration as the package decides; its own
 uninstall removes that.
 
-Uninstalling the app does not remove these files; delete the folders above to
-remove them.
+Uninstalling the app can leave these files behind. Before deleting app data,
+close all panes and ensure that all tasks, including shared jobs, have stopped.
+
+## Task data and command visibility
+
+The [task runner](docs/task-runner.md) uses local files. It does not need
+a network service. Programs you run can make their own connections.
+
+- `heavy-pool.json` holds live work. Queue and history records can include
+  task and process IDs, process creation times, working folders, job types,
+  timing, CPU assignments, priority, memory figures and outcomes. Lock and
+  control files also support coordination. Damaged queue data can remain in
+  files named `heavy-pool.invalid-…` after recovery.
+- `heavy-history.log` rotates at about 5 MiB and retains one previous file,
+  `heavy-history.1.log`. `heavy-mem.json` saves peak measurements by job
+  type and folder. `policy.json` holds local settings.
+- **Store command previews locally** is off by default. Turning it on can
+  save up to 80 characters from shell jobs in the queue and 100 in history.
+  Turning it off leaves previous records in place. Swarmterm omits these
+  previews for commands submitted through `tasks.execute`.
+- Enabling legacy sharing saves `workspace-v1.json` with the selected script
+  and directory paths, script digest, folder identity and ownership, CPU
+  layout and confirmation. The runner reads and writes the selected queue
+  folder. Legacy writers can save complete commands there even with previews
+  off. Keep that folder private. Disabling sharing leaves its files in place.
+
+An [agent request](docs/task-guidance.md) through `tasks.execute` sends the
+full command to Swarmterm's local MCP server. The desktop holds the pending
+command in memory for review. Approval expires after two minutes. On approval
+the app passes the job to the verified runner through its standard input.
+The command runs under your Windows account outside the agent's sandbox.
+The app keeps request fingerprints, request and task IDs, owner information
+including paths, status and available exit codes in memory for the app session.
+The task tool does not return the command's output.
+
+Keep secrets out of commands. Command lines and output can appear in Windows
+process information, terminal history, redirected files, agent transcripts
+and provider requests. Other panes with access to the terminal or a paired
+phone can also see them. This applies even when local previews are off.
+
+Task logs, learned peaks and staged executables can remain after an update
+or uninstall. See [removing retained task data](docs/task-runner.md#remove-retained-task-data).
+The compiler cache is managed separately by sccache.
 
 ## Network connections made by the application
 
@@ -153,7 +202,7 @@ The table lists connections the application opens. See the remote control disclo
 |---|---|---|
 | Outbound WSS to swarmterm.rudelbruder.de and browser SSO through auth.rudelbruder.de | When remote control is enabled | Off |
 | The installed `claude` or `codex` CLI, started without a prompt to list its commands, skills and models. The CLI may contact its own provider with the pane's account. The paired phone receives names and descriptions, no account data. | When you open the slash command list or the model picker on a paired phone | Off until remote control is enabled (`src-tauri/src/remote_commands.rs`) |
-| Local MCP server on `127.0.0.1` (random port). Panes and their agents connect to it with a per-pane token. It is not reachable from other computers. | Always, while the app runs | On (`src-tauri/src/mcp/mod.rs`) |
+| Local MCP server on `127.0.0.1` (random port). Panes and their agents connect to it with a per-pane token. It is not reachable from other computers. | While the app runs unless an administrator sets `DisableMcp` | On by default (`src-tauri/src/mcp/mod.rs`) |
 | Status line and hook commands call the same local server on `127.0.0.1`. The Claude hook sends lifecycle names and ids, a length + hash of each prompt and of the last reply, and, after a tool call, the agent's working folder plus the path of an image or video it read or wrote, and, when Claude opens a choice dialog, how many options each question has and whether it is multi-select (never file content, commands, prompt text or question and option texts). The app keeps the folder in memory only. | When an agent CLI runs them | On (`src-tauri/src/statusline/probe.rs`, `src-tauri/src/hook/post.rs`, `src-tauri/src/hook/mod.rs`) |
 | data-shield's prompt guard, if you use it, sends the masked version of a prompt it blocked to the same local server (`POST /resubmit`); Swarmterm types it back into that pane. The text stays in memory, is not logged or stored, and never leaves the computer. To tie the two together, Swarmterm's own hook reports the length and SHA-256 of each Claude prompt (never its content) and the guard reports the same for the blocked one; these fingerprints are kept only in memory, for at most 10 seconds, are dropped once compared, and are never logged or passed on. | When the guard blocks a Claude Code prompt | On; Settings → Terminal → Agent safety (`src-tauri/src/mcp/server.rs`, `src/lib/prompt-resubmit.ts`) |
 | `api.github.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`: lists and downloads releases of the buzzkey voice companion (`apoOooh/buzzkey`) | When you click Check or Install in Settings → Voice; and, only if buzzkey is installed and connected, one release check 20 seconds after start and then every 24 hours | Install: off until you click. Update check: only with buzzkey connected. Automatic install: off (`src-tauri/src/voice/companion/`, `src/lib/buzzkey-update.ts`) |

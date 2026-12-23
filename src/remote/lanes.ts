@@ -17,6 +17,7 @@ const reads = new Map<string, Lane>([
   ['session.list', 'scan'],
   ['thread.get', 'history'],
   ['agent.tree', 'history'],
+  ['tasks.get', 'history'],
   ['tool.get', 'history'],
   ['command.list', 'history'],
   ['media.read', 'media'],

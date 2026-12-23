@@ -257,7 +257,7 @@ export async function checkControls({ page, mobile, cwd, original, profile, step
 
     step('close the new workspace without changing existing desktop panes')
     await openActions(workspace)
-    await approve(mobile, button(workspace, 'Close'), 'Close workspace?', fresh.name, 'Close workspace')
+    await approve(mobile, button(workspace, 'Close workspace'), 'Close workspace?', fresh.name, 'Close workspace')
     await workspace.waitFor({ state: 'detached' })
     await original.waitFor()
     assert.deepEqual(await snapshot(), [])

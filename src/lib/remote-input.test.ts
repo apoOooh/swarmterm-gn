@@ -17,7 +17,7 @@ const freeform = [question, 'Share details.', '', '  › ' + placeholder, '', ''
 const status = '  gpt-5.5 high · 58% context left · dev · 5h 37% · weekly 59%'
 
 function codex(rows: string[], expected?: string, cursor = rows.map(row => /^\s*[›»]/.test(row)).lastIndexOf(true)) {
-  const plain = (i: number) => rows[i].replace(' ' + placeholder, '').replace(' Explain this codebase', '')
+  const plain = (i: number) => rows[i].replace(' ' + placeholder, '').replace(' Explain this codebase', '').replace(' Ask Codex to do anything', '')
   return remoteInput('codex', { rows, plain, cursor, cols: 100 }, expected)
 }
 
@@ -173,6 +173,19 @@ describe('remote blocked input', () => {
   })
 })
 describe('remote framed prompts', () => {
+  it('reads the Codex 0.179 working composer and model completion without consuming approvals', () => {
+    const status = 'gpt-5 default · C:\\project ·'
+    const empty = codex([rule, '› Ask Codex to do anything', rule, status + ' Examp…',
+      '← for agents · esc to interrupt    ⚠ 1 warning · f2 to view'])
+    expect(empty.input).toBe('message')
+    const rows = ['› /model  gpt-5 · choose model and reasoning effort', rule, '› /model', rule, status, 'Example turn']
+    expect(codex(rows, '/model').context).toBe(empty.context)
+    expect(codex([...rows.slice(0, -1), 'Enter to confirm'], '/model').input).toBe('wait')
+    expect(codex([...rows.slice(0, -1), '1. Yes'], '/model').input).toBe('wait')
+    expect(codex([...rows.slice(0, -2), status + ' enter to confirm ·', 'Example turn'], '/model').input).toBe('wait')
+    expect(codex(['›', 'esc to interrupt']).input).toBe('wait')
+  })
+
   it('recognises Codex 0.179 paired rules, with the hint disappearing on paste', () => {
     const empty = codex([rule, '› Explain this codebase', rule, '? for shortcuts'])
     expect(empty.input).toBe('message')

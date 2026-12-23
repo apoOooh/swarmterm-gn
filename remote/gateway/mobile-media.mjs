@@ -79,12 +79,16 @@ export function registerMedia(mobile) {
   mobile('media links require a unique match in this pane and follow inventory changes', async (f) => {
     const { page } = f
     f.content = (_, data) => {
-      data.page.messages[1].text = '[Result](shots/shot.png) [Other](other.png)'
+      data.page.messages[1].text = 'Here is [Result](shots/shot.png) and [Other](other.png).'
       return data
     }
     await chat(f)
     const preview = button(page, 'Result')
     await preview.waitFor()
+    const line = page.locator('.answer p').filter({ has: preview })
+    assert.equal(await line.innerText(), 'Here is Result and Other.')
+    assert.equal(await line.locator('.media-thumb').count(), 0)
+    await page.locator('.answer .media-inline').waitFor()
     assert.equal(await preview.getAttribute('aria-description'), 'Preview shot.png')
     assert.equal(await preview.evaluate((el) => el.outerHTML.includes('shots/')), false)
     const changed = structuredClone(snapshot)

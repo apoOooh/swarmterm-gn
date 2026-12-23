@@ -25,7 +25,8 @@ function matches(workspace: Workspace, command?: Command) {
     if (!paneId) return scope(next) === generation
     if (command?.op === 'pane.close' && (next.panes.length === 1) !== (workspace.panes.length === 1)) return false
     const p = next.panes.find((candidate) => candidate.id === paneId)
-    if (command?.op === 'queue.steer' && (!p?.cliQueue?.steer || p.cliQueue.id !== command.queue)) return false
+    if (command?.op === 'queue.steer' && (!p?.cliQueue?.steer || p.cliQueue.id !== command.queue ||
+      p.cliQueue.count !== pane?.cliQueue?.count)) return false
     if (command?.op === 'pane.resume')
       return !!p && p.generation === command.generation && p.resumeHere === command.action &&
         p.name === pane?.name && p.number === pane.number && p.status === 'idle'
@@ -54,7 +55,7 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
       const pane = workspace.panes.find(p => p.id === command.paneId)
       if (!pane) return
       confirmation.ask({
-        trigger, title: 'Replace session in this pane?', action: 'Resume here',
+        trigger, title: 'Replace this session?', action: 'Resume here',
         target: name + ' · ' + workspace.name,
         detail: 'Stop the idle agent in “' + pane.name + '” and restart it with this conversation. The pane keeps its account and launch mode.',
         stillValid: matches(workspace, command), accept,
@@ -106,7 +107,7 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
       confirmation.ask({
         ...request, target, screen, title: own ? 'Press Enter anyway?' : 'Send anyway?',
         action: own ? 'Press Enter' : 'Send anyway', accept: submit ?? request.accept,
-        detail: 'The PC cannot check where the text goes. Look at the screen below. If a menu is open, cancel and close it first. ' +
+        detail: 'Check the screen. If a menu is open, cancel and close it first. ' +
           (own ? 'Your text was already pasted, so this only presses Enter.'
             : 'This pastes your message and presses Enter. Text that is already in the field is sent with it.'),
       })
@@ -115,13 +116,14 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
     switch (op) {
       case 'slash.send': {
         const details = parseSlash(pane.agent, command.text)?.confirm
-        if (submit && details) confirmation.ask({ ...request, target, ...details, accept: submit })
+        if (submit && details) confirmation.ask({ ...request, target, command: command.text, ...details, accept: submit })
         break
       }
       case 'menu.key':
+        if (!screen) return
         if (submit && pane.menu?.held && command.key === 'enter') confirmation.ask({
-          ...request, target, title: 'Send Enter?', action: 'Send Enter', accept: submit,
-          detail: 'This selects the highlighted answer. It can trust a folder or grant permissions. Check Live output first.',
+          ...request, target, screen, title: 'Send Enter?', action: 'Send Enter', accept: submit,
+          detail: 'This selects the highlighted answer. It can trust a folder or grant permissions.',
         })
         else if (submit && pane.menu?.held === 'request') confirmation.ask({
           ...request, target, title: 'Decline this request?', action: 'Decline', accept: submit,
@@ -132,7 +134,7 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
           detail: 'Esc closes a menu. It can also decline a request or interrupt the agent. Check Live output first.',
         })
         else if (submit) confirmation.ask({
-          ...request, target, title: 'Confirm this choice?', action: 'Send to menu', accept: submit,
+          ...request, target, screen, command: command.text, title: 'Confirm this choice?', action: 'Send to menu', accept: submit,
           detail: 'The highlighted entry answers a yes or no question or concerns permissions. ' +
             'It can let the agent do more without asking you.',
         })
@@ -141,7 +143,7 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
         if (!accountName || !pane.account?.canSwitch || !pane.account.pending?.canForce ||
             pane.account.pending.target !== command.account) return
         confirmation.ask({
-          ...request, target: accountName + ' · ' + target, opensSession: true,
+          ...request, target: accountName, secondary: target,
           title: 'Switch account now?', action: 'Switch now',
           detail: 'Restart this pane on the queued account. Running subagents may stop and unsent PC input may be lost. Stay connected until it switches.',
           accept: () => perform({ ...command, confirmed: true }),
@@ -152,7 +154,8 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
         if (!accountName || !pane.account?.canSwitch) return
         const cancel = op === 'account.cancel'
         confirmation.ask({
-          ...request, target: accountName + ' · ' + target, opensSession: !cancel,
+          ...request, target: accountName, secondary: target, opensSession: !cancel,
+          dismiss: cancel ? 'Keep queued' : undefined, neutral: cancel,
           title: cancel ? 'Cancel queued switch?' : 'Switch account?',
           action: cancel ? 'Cancel switch' : 'Switch account',
           detail: cancel ? 'Keep the current account and cancel this queued change.'
@@ -164,7 +167,7 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
       }
       case 'pool.join':
         if (accountName) confirmation.ask({
-          ...request, target: accountName + ' · ' + target, title: 'Use this account pool?', action: 'Use pool',
+          ...request, target: accountName, secondary: target, title: 'Use this account pool?', action: 'Use pool',
           opensSession: true,
           detail: 'The pane moves to the pool’s next account when a usage limit is near and continues the conversation there. ' +
             'If its account is not in the pool, the PC switches it when safe, even if the phone disconnects.' +
@@ -173,14 +176,15 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
         break
       case 'pool.leave':
         confirmation.ask({
-          ...request, target: (accountName ? accountName + ' · ' : '') + target, title: 'Leave account pool?', action: 'Leave pool',
+          ...request, target: accountName ?? target, secondary: accountName && target, title: 'Leave account pool?', action: 'Leave pool',
           detail: 'The pane stays on its current account and no longer rotates.',
         })
         break
       case 'pool.rotate':
         if (command.rotate !== 'switch') return perform(command)
+        if (!accountName) return
         confirmation.ask({
-          ...request, target, title: 'Switch account now?', action: 'Switch now', opensSession: true,
+          ...request, target: accountName, secondary: target, title: 'Switch when idle?', action: 'Switch when idle', opensSession: true,
           detail: 'Continue this conversation on the pool’s next account. The PC waits until the agent is idle.',
         })
         break
@@ -203,20 +207,23 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
           perform(command)
           return
         }
+        if (!screen) return
         const sends = op === 'draft.send'
         confirmation.ask({
-          ...request, target, title: sends ? 'Send the text on the PC?' : 'Clear the text on the PC?',
-          action: sends ? 'Send it' : 'Clear it', accept: () => perform({ ...command, confirmed: true }),
-          detail: sends ? 'It was typed on the PC and not sent yet. Read it in Live output first.'
+          ...request, target, screen, title: sends ? 'Send the text on the PC?' : 'Clear the text on the PC?',
+          action: sends ? 'Send PC draft' : 'Clear PC draft', accept: () => perform({ ...command, confirmed: true }),
+          detail: sends ? 'Check the PC message field. This sends the whole draft, including any text outside this view.'
             : (pane.draft?.list ? 'It is a list, or numbered text that was typed on the PC and not sent yet.'
               : 'It was typed on the PC and not sent yet.') + ' You can’t get it back.',
         })
         break
       }
       case 'queue.steer':
+        if (!screen) return
         confirmation.ask({
-          ...request, target, title: 'Send queued messages now?', action: 'Send now',
-          detail: 'This can interrupt the current task and submit all messages queued in this CLI, including ones typed on the PC.',
+          ...request, target, screen, title: 'Send queued messages now?', action: 'Send queued',
+          detail: (pane.cliQueue?.count ? pane.cliQueue.count + ' queued in the CLI. ' : '') +
+            'This can interrupt the current task and submit all queued messages, including ones typed on the PC.',
           accept: () => perform({ ...command, confirmed: true }),
         })
         break
@@ -227,8 +234,9 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
         })
         break
       case 'agent.answer':
+        if (!pane.question || command.text !== pane.question) return
         confirmation.ask({
-          ...request, target, title: 'Submit highlighted answer?', action: 'Submit answer',
+          ...request, target, question: pane.question, title: 'Submit highlighted answer?', action: 'Submit answer',
           detail: 'Submit the highlighted choice to the agent. You can’t take back this answer.',
         })
         break

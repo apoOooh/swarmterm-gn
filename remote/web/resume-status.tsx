@@ -34,7 +34,7 @@ export function ResumeProvider({ children }: { children: ReactNode }) {
   return (
     <ResumeContext.Provider value={{ pending: active.current, run }}>
       {notice && <div role="status" className="resume-status">
-        {notice}
+        <span>{notice}{active.current && <small>You can go back while you wait.</small>}</span>
         {!active.current && <button aria-label="Dismiss resume notice" onClick={() => show('')}>×</button>}
       </div>}
       {children}

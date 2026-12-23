@@ -21,10 +21,10 @@ the Corp edition, which has remote disabled and is installed per machine.
 | Step | What happens |
 |---|---|
 | Preflight | Not elevated; installed version and file hashes equal the build of the rollback installer; both installers match their SHA-256; remote credential present; exactly one main `swarmterm.exe`; exactly one app socket to the gateway; gateway answers `/api/devices` with 401. Any failure aborts with nothing changed. |
-| Backup | `swarmterm.exe`, `swarmterm-host.exe`, `uninstall.exe`, `remote-control.bin`, Start-menu and desktop shortcuts, HKCU uninstall and product keys, checked by hash. |
+| Backup | `swarmterm.exe`, `swarmterm-host.exe`, `swarmterm-task.exe` from 1.35.14 onward, `uninstall.exe`, `remote-control.bin`, Start-menu and desktop shortcuts, HKCU uninstall and product keys, checked by hash. |
 | Schedule | One-time Task Scheduler task for the current user (Interactive, Limited, 3 h limit) that runs the script with `-Mode Run`. The run must not be a child of the app, because the install kills the app. |
 | Quiet moment | Waits until no transient `swarmterm.exe` helpers (Claude/Codex hooks, status line) have run for 10 s. |
-| Install (≤ 2 attempts) | Stops every `swarmterm.exe` from the install folder and waits for the app's WebView2 processes. Renames the exe aside, so a hook started in between cannot lock the target. Runs the installer `/S` (without `/R`). Success requires exit 0, the exact new payload hashes and the new `DisplayVersion`. |
+| Install (≤ 2 attempts) | Stops every `swarmterm.exe` from the install folder and waits for the app's WebView2 processes. Renames the installed app and any task runner aside, so a hook started in between cannot lock the target. Runs the installer `/S` (without `/R`). Success requires exit 0, the exact new payload hashes and the new `DisplayVersion`. |
 | Verify | Starts the app through `explorer.exe`. The first link must appear within 75 s; otherwise the app is killed before the host's 120 s keep deadline, and the script rolls back. The same socket must then stay up for 60 s. At 180 s the recorded pane processes (pid plus start time) must not all be gone. The credential must still be present. |
 | Confirm | Result `awaiting-confirmation`. The user reloads the phone tab and sends any message. Whoever receives it (the agent session the user talks to, or the user in any pane) creates `<run dir>\confirmed`. Only a file written after this point counts. Without one within 30 min the script rolls back. This is the end-to-end proof (phone → gateway → PC). |
 | Rollback | Stops the app and restores files, shortcuts, registry and then the credential (restored when missing or different; a changed file is kept aside as `remote-control.bin.changed-*`). Starts the app; the link must come back within 10 min and one socket must stay up 20 s, with up to 2 app reconnects allowed. Otherwise it runs the old installer `/S` and checks the link again. If the gateway is down while the old build runs, it keeps that build and reports an outage. |
@@ -69,7 +69,20 @@ effective parameter to `<run dir>\params.json`, and the task runs `-Mode Run -Pa
 `-Mode Run` is only for the scheduled task. A missing required parameter stops any mode at
 `aborted-preflight`.
 
+Version 1.35.14 adds a third installed executable. For each installer the script requires
+SHA-256 hashes for exactly `swarmterm.exe` and `swarmterm-host.exe` on older versions
+and both of those plus `swarmterm-task.exe` from 1.35.14 onward. This applies to
+`-OldHashes` and `-NewHashes` too. A missing runner fails verification on newer builds.
+Rolling back to an older build must leave no runner in the install directory.
+
 ### Before scheduling
+
+Check **Tasks** if available. Resolve pending approvals and let work finish before an
+upgrade. The app restart clears the in-memory MCP request list. The installer backup
+does not include task data or the per-build runner copies in local app data. A pane
+kept alive by the terminal host retains its original environment. Open a new pane
+after upgrading to use the new [task runner](task-runner.md).
+
 
 1. Every live pane must be in a saved workspace. On start the app keeps only panes that saved
    workspaces reference and closes the rest. The workspace holding the agent session that will
@@ -128,11 +141,15 @@ script and this page in the same change.
 pwsh -File scripts\remote-upgrade\Test-Upgrade.ps1             # all scenarios
 pwsh -File scripts\remote-upgrade\Test-Upgrade.ps1 -SkipLive   # without a running app
 pwsh -File scripts\remote-upgrade\Test-Upgrade.ps1 -Scenario happy
+pwsh -File scripts\remote-upgrade\Test-Upgrade.ps1 -Scenario payload
 ```
 
-Each scenario builds a fake install with a fake exe (compiled with the .NET Framework `csc.exe`)
-and fake installers under `%TEMP%\swarmterm-upgrade-test`. It writes test keys under
-`HKCU\Software\SwarmtermUpgradeTest` and replaces the link, gateway and pane probes. Covered:
+The file-only `payload` scenario checks the two- and three-executable formats,
+missing, unexpected or mismatched runner hashes and rollback across the version boundary.
+
+The simulated installer scenarios build a fake install with a fake exe (compiled with the .NET Framework `csc.exe`)
+and fake installers under `%TEMP%\swarmterm-upgrade-test`. They write test keys under
+`HKCU\Software\SwarmtermUpgradeTest` and replace the link, gateway and pane probes. Covered:
 
 - install failures: a locked exe, a second install attempt, an installer that writes nothing,
   a bad exit code, a hang;

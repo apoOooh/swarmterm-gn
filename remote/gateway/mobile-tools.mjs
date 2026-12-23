@@ -56,6 +56,7 @@ export function registerTools(mobile) {
     assert.equal(await panel.locator('pre').first().textContent(), 'npm test -- --run')
     assert.ok((await panel.locator('pre').last().textContent()).startsWith('<img src="/inert.png"> **raw**'))
     assert.match(await panel.innerText(), /1,234 characters not shown/)
+    assert.equal(await panel.getByRole('button', { name: 'Copy', exact: true }).count(), 2)
     assert.equal(await panel.locator('img, strong').count(), 0)
     for (const pre of await panel.locator('pre').all())
       assert.ok(await pre.evaluate((el) => el.scrollWidth <= el.clientWidth))

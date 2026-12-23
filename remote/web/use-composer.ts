@@ -62,7 +62,7 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
       !origin || draft.origin !== origin || (!attached && !draft.text.trim())) return
     // Inventories are delivered before React updates the controls. A new title
     // or task is harmless: a message is for the conversation. A tap must never
-    // transfer to a question, and a command only fits the idle prompt it saw.
+    // transfer to a question, and a command only fits the same prompt and task interval.
     const slash = draft.text.trimStart().startsWith('/')
     // The offer to send anyway is tied to its own screen instead.
     if (!anyway && (current.input !== pane.input || current.question !== pane.question || current.menu?.id !== pane.menu?.id ||
@@ -75,7 +75,7 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
     if (attached && (slash || !allowsFiles(current) || !allowsFiles(pane))) return
     const option = slash && parseSlash(pane.agent, draft.text)
     if (slash && (item || anyway || !option || !pane.slash || !pane.generation ||
-        pane.status !== 'idle' || current.slash !== pane.slash)) return
+        (pane.status !== 'idle' && pane.status !== 'working') || current.slash !== pane.slash)) return
     const command = paneRequest(workspace.id, current, slash
       ? { op: 'slash.send', text: draft.text, agent: pane.agent, slash: pane.slash!, confirmed: confirmed || undefined }
       : { op: 'prompt.send', text: draft.text, ...(anyway ? { anyway, confirmed: true as const } : {}) })
