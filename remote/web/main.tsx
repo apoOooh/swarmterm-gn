@@ -1,3 +1,4 @@
+import { trail, useTraversal } from './navigation'
 import './style.css'
 import { createRoot } from 'react-dom/client'
 import { useEffect, useRef, useState } from 'react'
@@ -38,11 +39,22 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
   const auto = useRef(!problem)
   const revision = useRef(0)
 
+  useTraversal(pc ? undefined : route => {
+    auto.current = false
+    revision.current++
+    if (route.pc && devices.some(d => d.id === route.pc)) void connect(route.pc, true)
+    else if (route.pc) {
+      trail.visit({}, true)
+      warn('PC unavailable. Choose a PC to reconnect.')
+    }
+  }, () => !!posting || !!invite)
+
   function cancel(message: string, cleanup = clearInvitation) {
     // Invalidate in-flight registration, key lookups and polls before removing the credentials.
     confirmation.cancel()
     revision.current++
     auto.current = false
+    if (trail.current.pc) trail.visit({})
     select('')
     setInvite(undefined)
     lock(undefined)
@@ -94,7 +106,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
     }
   }
 
-  async function connect(id: string) {
+  async function connect(id: string, restoring = false) {
     confirmation.cancel()
     const attempt = ++revision.current
     auto.current = false
@@ -103,6 +115,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
       if (attempt !== revision.current) return
       if (key) {
         warn('')
+        if (!restoring) trail.visit({ pc: id })
         select(id)
       } else warn('Open Settings → Remote control on the PC and scan its QR code.')
     } catch (error) {
@@ -148,7 +161,8 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
     function scan() {
       const hash = location.hash
       if (!hash) return
-      history.replaceState(null, '', '/')
+      history.replaceState(history.state, '', '/')
+      trail.visit(trail.current, true)
       if (pc || posting) {
         alert('Open the link in a new tab to keep your current session.')
         return
@@ -207,6 +221,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
             if (!pendingPair(invite.target)) return cancel(setupStopped, discardCredentials)
             auto.current = false
             warn('')
+            trail.visit({ pc: invite.target })
             select(invite.target)
           }
           return
@@ -326,6 +341,7 @@ function start() {
       root.textContent = 'Return to your original tab to reconnect.'
       return
     }
+    trail.visit({})
     createRoot(root).render(<Home invitation={invitation} problem={problem} />)
   } catch {
     root.textContent = storageAdvice
