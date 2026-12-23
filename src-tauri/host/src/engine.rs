@@ -434,11 +434,14 @@ impl Host {
                 }
             }
         }
-        self.announce(Event::Spawned {
+        // Only the creator has a pending route. A replacement client adopts
+        // via list/attach and would treat this unsolicited event as an orphan.
+        let spawned = Event::Spawned {
             terminal_id: id.clone(),
             spawn_id: spawn_id.clone(),
             pid,
-        });
+        };
+        self.send(frame::encode_json(&spawned.to_json()), Some(client));
 
         // A shell that exits on its own never closes the ConPTY output pipe
         // while the master lives, so the reader alone would park forever. The

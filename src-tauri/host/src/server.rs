@@ -657,6 +657,10 @@ mod tests {
                     continue;
                 }
                 let reply: serde_json::Value = serde_json::from_slice(&frame[5..]).unwrap();
+                assert_ne!(
+                    reply["event"], "spawned",
+                    "the replacement desktop would kill an unsolicited spawn"
+                );
                 if reply["id"] == 3 {
                     let rows = reply["terminals"].as_array().unwrap();
                     assert_eq!(rows.len(), 1);
