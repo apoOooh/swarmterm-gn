@@ -88,7 +88,8 @@ export function PoolDialog({ trigger, pool, options, manage, close }: Props) {
   const free = accounts.filter(a => !members.includes(keyOf(a.id)))
   const target = pool && { pool: pool.id, poolRevision: pool.revision }
   return (
-    <dialog ref={dialog} className="remote-dialog account-picker" aria-labelledby="pool-title" onClose={close}>
+    <dialog ref={dialog} className="remote-dialog account-picker" aria-labelledby="pool-title" onClose={close}
+      onCancel={event => { if (busy) event.preventDefault() }}>
       <div className="account-heading">
         <h2 tabIndex={-1} id="pool-title">{pool ? 'Edit account pool' : 'New account pool'}</h2>
         <button aria-label="Close pool" onClick={close}><X size={20} /></button>

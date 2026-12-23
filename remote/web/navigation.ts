@@ -73,9 +73,12 @@ export function useTraversal(restore: ((route: Route) => void) | undefined, bloc
       if (location.hash) return
       const moved = trail.restore(event.state, route => {
         if (!window.dispatchEvent(new Event('remote-before-navigate', { cancelable: true }))) return true
-        const modal = document.querySelector('dialog[open]:not(.media-dialog)')
+        const selector = 'dialog[open]:not(.media-dialog)'
+        const modal = document.activeElement?.closest<HTMLDialogElement>(selector)
+          ?? document.querySelector<HTMLDialogElement>(selector)
         if (modal) {
-          modal.dispatchEvent(new Event('cancel', { cancelable: true }))
+          // Match Escape, including dialogs with only an onClose handler.
+          if (modal.dispatchEvent(new Event('cancel', { cancelable: true })) && modal.open) modal.close()
           return true
         }
         return block(route)
