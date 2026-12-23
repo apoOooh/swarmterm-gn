@@ -1,4 +1,26 @@
 import { useLayoutEffect } from 'react'
+import type { Pane, Workspace } from '../../src/remote/protocol'
+
+// Live panes rotate their own generation. A saved pane instead belongs to
+// a versioned workspace snapshot. Never cache an unverified legacy row.
+export function readingKey(workspace?: Workspace, pane?: Pane) {
+  if (!workspace || !pane) return
+  const generation = workspace.saved ? workspace.generation : pane.generation
+  if (generation) return JSON.stringify([workspace.id, pane.id, workspace.saved, generation])
+}
+
+export function pruneReadings<T>(rows: Workspace[], chats: Map<string, T>, live?: string) {
+  const valid = new Set<string>()
+  let keepLive = false
+  for (const workspace of rows) for (const pane of workspace.panes) {
+    const key = readingKey(workspace, pane)
+    if (!key) continue
+    if (pane.history) valid.add(key)
+    if (!workspace.saved && key === live) keepLive = true
+  }
+  for (const key of chats.keys()) if (!valid.has(key)) chats.delete(key)
+  return keepLive
+}
 
 // Only opaque keys go in browser state. Routes, device IDs and selection
 // handles live in this document and expire on reload. No commands are stored.

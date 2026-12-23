@@ -1,5 +1,5 @@
 import type { Reading } from './live-output'
-import { trail, useTraversal, type Route } from './navigation'
+import { pruneReadings, readingKey, trail, useTraversal, type Route } from './navigation'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { NAVIGATION, notSent, paneRequest, paneTarget, type Pane, type RemotePool, type Request, type Response, type Workspace } from '../../src/remote/protocol'
@@ -245,6 +245,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           if (r.workspaces) {
             const rows = received.current = r.workspaces
             confirmation.update(rows)
+            if ((chats.current.size || lastReading.current) &&
+                !pruneReadings(rows, chats.current, lastReading.current?.key)) lastReading.current = undefined
             browse((workspace) => {
               if (!workspace || workspace === 'expired') return workspace
               const updated = rows.find((x) => x.id === workspace.id)
@@ -357,12 +359,14 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   }, [ready, target, readLive, w?.id, p?.id, p?.generation])
   function navigate(value?: string, output = false, restoring = false) {
     if (value === target && (live === output || !p?.history)) return
-    const generation = findPane(rows, value).p?.generation
-    if (readLive && target) lastReading.current = { key: draftIdentity(target, p?.generation), bookmark }
+    const destination = findPane(rows, value)
+    const generation = destination.p?.generation
+    const key = readingKey(w, p)
+    const nextKey = readingKey(destination.w, destination.p)
+    if (readLive && key) lastReading.current = { key, bookmark }
     const last = lastReading.current
-    setBookmark(restoring && last && value && last.key === draftIdentity(value, generation) ? last.bookmark : {})
-    if (target && !readLive && history.sections.length) {
-      const key = draftIdentity(target, p?.generation)
+    setBookmark(restoring && last && nextKey === last.key ? last.bookmark : {})
+    if (key && !readLive && history.sections.length) {
       const cache = chats.current
       cache.delete(key)
       cache.set(key, history.snapshot())
@@ -380,7 +384,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     choose(undefined)
     resetContent()
     notify('')
-    const prior = value && restoring && !output && chats.current.get(draftIdentity(value, generation))
+    const prior = nextKey && restoring && !output && destination.p?.history && chats.current.get(nextKey)
     if (prior) history.restore(prior)
     setLive(output)
     current.current = value
@@ -396,7 +400,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       leave('')
       return
     }
-    if (!inventory || !ready) {
+    if (!inventory || !ready || received.current !== inventory.workspaces) {
       pendingRoute.current = route
       return
     }
