@@ -318,6 +318,20 @@ fn main() {
     };
     print!("\x1b]0;{title}\x07\x1b[?2004h");
     let mut bytes = io::stdin().lock().bytes();
+    let retry = format!("retry-{id}.test");
+    if agent == "claude" && std::path::Path::new(&retry).try_exists().unwrap() {
+        std::fs::remove_file(retry).unwrap();
+        print!("\x1b[2J\x1b[HNative fixture ready\r\nDo you want to run? Yes.\r\n");
+        print!("─── ↑ 9 more  Earlier work… ─\r\n  still a draft\r\n────────────────────\r\n");
+        print!("  ⚠ Usage limit reached · limit resets 1am\r\n    Continuing automatically at 1am · esc\r\n");
+        print!("    to cancel · /usage-credits to continue\r\n    now\r\n");
+        print!("  5h ████████ 100% 2h 42m left\r\n  7d ███████░ 91% 5d 5h left\x1b[4;16H");
+        io::stdout().flush().unwrap();
+        if bytes.next().is_some() {
+            std::fs::write(&verdict, "unexpected input").unwrap();
+        }
+        return;
+    }
     let marker = format!("files-{id}.test");
     if agent == "codex" && std::path::Path::new(&marker).try_exists().unwrap() {
         command_screen(agent, "Native fixture ready for files", "");

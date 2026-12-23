@@ -2662,6 +2662,41 @@ function queuedPick() {
     from: mock.account, to: undefined, sessionId: mock.session, source: 'user' as const, queuedAt: Date.now() }
 }
 
+test('Claude timed retry keeps a scrolled draft and permits only a confirmed account change', async () => {
+  const pending = { ...queuedPick(), agentId: 'claude-code' }
+  mock.agent = pending.agentId
+  useAgentAccountsStore.setState({
+    accounts: [{ id: 'private-id', name: 'Work', agentId: 'claude-code', configDir: 'private-dir' }],
+  })
+  const store = usePendingSwitchStore.getState()
+  const rows = [
+    'Agent stopped due to HTTP 429',
+    '─── ↑ 9 more  Earlier work… ─',
+    '  page and other versions drop down. And', '  then when I played it, played it from',
+    '  the wrong tracker.', '────────────────────────────',
+    '  ⚠ Usage limit reached · limit resets 1am',
+    '    Continuing automatically at 1am · esc',
+    '    to cancel · /usage-credits to continue', '    now',
+    '  5h ████████ 100% 2h 42m left', '  7d ███████░ 91% 5d 5h left',
+  ]
+  show(rows, 4)
+  store.queue(pending, 'draft')
+  try {
+    const pane = await currentPane()
+    expect(pane.menu).toBeUndefined()
+    expect(pane.account?.pending).toMatchObject({ hold: 'draft', canForce: true })
+    const q = { ...await accountRequest(), op: 'account.force' as const }
+    await expect(execute(q, connected)).rejects.toThrow()
+    await execute({ ...q, confirmed: true }, connected)
+    const { authorized } = mock.confirmSwitch.mock.calls[0][1]
+    expect(authorized()).toBe(true)
+    show([...rows, 'Enter to confirm · Esc to cancel'], 4)
+    expect(authorized()).toBe(false)
+    expect((await currentPane()).account?.pending?.canForce).toBeUndefined()
+    expect(mock.write).not.toHaveBeenCalled()
+  } finally { store.drop('secret') }
+})
+
 test.each(['subagents', 'draft'] as const)('pane accounts confirm exactly one manual %s hold', async hold => {
   const pending = queuedPick()
   mock.draft = hold === 'draft'

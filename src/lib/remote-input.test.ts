@@ -695,3 +695,23 @@ describe('CLI queues in a narrow pane', () => {
     expect(codex(rows).queue).toBeUndefined()
   })
 })
+
+it('distinguishes Claude scheduled retry from a menu only inside a verified composer', () => {
+  const footer = ['⚠ Usage limit reached · limit resets 1am', 'Continuing automatically at 1am · esc',
+    'to cancel · /usage-credits to continue', 'now']
+  const rows = ['─── ↑ 9 more  Earlier work… ─', '  still a draft', rule, ...footer]
+  const screen = (rows: string[]) => ({ rows, plain: (i: number) => rows[i], cols: 44, cursor: 1 })
+  expect(readInput('claude-code', screen(rows)).composer?.empty).toBe(false)
+  expect(heldScreen('claude-code', screen(rows))).toBeUndefined()
+  expect(remoteMenu('claude-code', screen(rows))).toBeUndefined()
+  for (const meter of ['5h ████ 100% 1h 2m | 7d ███░ 91% 5d 5h', '7d ███░ 91% now left']) {
+    expect(readInput('claude-code', screen([...rows, meter])).composer?.empty).toBe(false)
+  }
+  expect(readInput('claude-code', screen([rule, '❯ ', rule, ...footer])).composer?.empty).toBe(true)
+  for (const other of [footer, [rule, '❯ Switch account', '  ❯ 1. Yes', '  2. No', rule, ...footer],
+    [...rows, 'Enter to confirm'], [...rows, '  1. Yes'],
+    rows.map(row => row.replace('at 1am', 'at 2am')), [rule, '❯ 1. Allow', rule, ...footer]]) {
+    expect(readInput('claude-code', screen(other)).composer).toBeUndefined()
+  }
+  expect(readInput('codex', screen(rows)).composer).toBeUndefined()
+})
