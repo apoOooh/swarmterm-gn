@@ -462,7 +462,7 @@ function connect() {
         const inventory = await execute({ id: 'inventory', op: 'workspace.list' }, watching)
         const serialized = JSON.stringify(inventory)
         if (serialized !== previous && watching()) {
-          await send(session, { ...inventory, event: 'workspace.changed' })
+          await send(session, { ...inventory, tasksAvailable: true, event: 'workspace.changed' })
           previous = serialized
         }
         const w = inventory.workspaces?.find((x) => x.id === q.workspaceId)

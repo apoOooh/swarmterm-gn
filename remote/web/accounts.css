@@ -6,10 +6,9 @@
   padding: env(safe-area-inset-top) 6px 0;
 }
 .session-bar .pane-account {
-  position: relative;
   flex: 0 1 auto;
   min-width: 0;
-  min-height: 34px;
+  min-height: 44px;
   padding: 2px 12px;
   border-radius: 17px;
   gap: 7px;
@@ -17,12 +16,6 @@
   color: var(--accent);
   font-size: 13px;
   font-variant-numeric: tabular-nums;
-}
-/* Full-size touch target without a taller bar. */
-.pane-account::after {
-  content: '';
-  position: absolute;
-  inset: -5px 0;
 }
 .pane-account bdi {
   flex: 1;
@@ -46,17 +39,43 @@
 }
 /* The name matters most. What the pool is doing replaces the numbers. */
 @media (max-width: 640px) {
+  .session-bar .pane-account {
+    flex: 0 1 184px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 16px;
+    grid-template-rows: auto auto;
+    gap: 0 4px;
+    padding: 2px 8px;
+    border-radius: 12px;
+    font-size: 12px;
+    line-height: 1.35;
+  }
+  .pane-account bdi,
+  .pane-account-status {
+    grid-column: 1 / 3;
+    text-align: left;
+  }
+  .pane-account .pane-account-usage {
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .pane-account > svg:last-child {
+    grid-area: 1 / 3 / 3;
+  }
   .pane-account:has(.pane-account-status) .pane-account-usage,
-  .pane-account:has([data-age]) > svg:first-child:not([aria-label]) {
+  .pane-account > svg:not(:last-child) {
     display: none;
   }
-  .session-bar .pane-account {
-    gap: 5px;
-    padding-inline: 10px;
+  .pane-account .account-prefix {
+    display: none;
   }
-  .pane-account bdi {
-    min-width: 4.5em;
-  }
+}
+.account-pending button {
+  color: var(--text);
+}
+.account-pending button:first-of-type:not(:only-of-type) {
+  color: var(--warn);
 }
 .account-heading,
 .account-row > span:first-child {

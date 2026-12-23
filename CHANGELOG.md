@@ -2,6 +2,34 @@
 
 ## [Unreleased]
 
+## [1.35.14] - 2026-12-24
+
+### Added
+
+- Run heavy builds and tests through the bundled Windows task runner. It
+  discovers the CPU layout, reserves desktop capacity and redistributes
+  cores between jobs. Track memory, history and CPU settings in **Tasks**.
+- Monitor running and queued tasks, CPU and RAM from the Remote Tasks view.
+- Codex and Claude Code can discover the runner through Swarmterm MCP.
+  Execution requests require a one-time decision in the desktop Tasks dialog.
+  Use a new pane for the bundled command-line runner.
+- Swipe right across the conversation to switch panes. The arrow remains available.
+- Subagent cards show the child’s model and effort when the CLI reports them
+  and the card identifies one child.
+- Open slash commands while Claude Code or Codex is working. For active Codex
+  turns, Queue submits `/compact` through the CLI’s native follow-up queue.
+
+### Fixed
+
+- Remote keeps the chosen answer and PC draft visible during confirmation,
+  distinguishes cancelling a switch from keeping it queued, and labels retries.
+- Narrow and landscape layouts leave more space for chat and terminal output.
+  Account selection, attachments, session recovery and sign-in use clearer labels.
+- Media previews follow the paragraph instead of breaking up sentences.
+  Changing a pane or replacing a file stops stale media reads.
+- The working Codex prompt recognizes the interrupt hint and wrapped status
+  while retaining checks for conflicting completions and approval menus.
+
 ## [1.35.13] - 2026-12-23
 
 ### Fixed

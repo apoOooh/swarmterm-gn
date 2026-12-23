@@ -31,3 +31,17 @@
 .remote-dialog::backdrop {
   background: #03070dcc;
 }
+
+/* Scroll shadows fade out as the corresponding edge comes into view. */
+.remote-dialog :is(.create-fields, .account-list, .model-choices, .agent-rows) {
+  background:
+    linear-gradient(var(--panel), transparent) top / 100% 28px local,
+    linear-gradient(transparent, var(--panel)) bottom / 100% 28px local,
+    linear-gradient(#0005, transparent) top / 100% 10px scroll,
+    linear-gradient(transparent, #0005) bottom / 100% 10px scroll;
+  background-repeat: no-repeat;
+  overscroll-behavior: contain;
+}
+.remote-dialog :is(input, select, button):focus-visible {
+  outline-offset: -2px;
+}

@@ -296,6 +296,9 @@ async function deliverStrict(q: Request, { tid, spawn, current, consumeAnswer }:
   const paste = slash || op === 'prompt.send'
   const interval = useAgentStateStore.getState().byId[tid] ?? stopDelivery('stale')
   const state = interval.state
+  // Codex rejects Enter on /compact during a turn. Tab places that exact
+  // command in the native follow-up queue. Never replay a previous attempt.
+  const deferCompact = slash && state === 'working' && q.agent === 'codex' && text === '/compact'
   const rev = typing().inputRev[tid]
   const canType = within(TYPE_MS)
   const canSubmit = within(WRITE_MS)
@@ -308,7 +311,7 @@ async function deliverStrict(q: Request, { tid, spawn, current, consumeAnswer }:
     const issued = current()
     const now = useAgentStateStore.getState().byId[tid]
     const info = getTerminalDraftInfo(tid)
-    if (slash && (state !== 'idle' || !q.slash || q.slash !== issued.slash)) stopDelivery('stale')
+    if (slash && ((state !== 'idle' && state !== 'working') || !q.slash || q.slash !== issued.slash)) stopDelivery('stale')
     if (now?.state !== state || now.sinceMs !== interval.sinceMs) stopDelivery('stale')
     if (getTerminalStatus(tid).kind !== 'running' || !info) stopDelivery('inactive')
     if (info.composing) stopDelivery('composing')
@@ -361,7 +364,7 @@ async function deliverStrict(q: Request, { tid, spawn, current, consumeAnswer }:
     checkAction()
     if (!slash && step && !matches(step)) stopDelivery('stale')
     if (data === undefined) return // no key, reset, draft or consumption for a wait
-    if (!(data === '\r' ? canSubmit : canType)()) stopDelivery('late')
+    if (!((data === '\r' || data === '\t') ? canSubmit : canType)()) stopDelivery('late')
     if (paste) {
       if (!getTerminalDraftInfo(tid)?.bracketed) stopDelivery('pasteMode')
       // The detector is timer-driven. A newly drawn menu can still be
@@ -376,7 +379,7 @@ async function deliverStrict(q: Request, { tid, spawn, current, consumeAnswer }:
         draftStamp = markPaste(tid)
       }
     }
-    attempted = data.startsWith('\x1b[200~') ? 'pasted' : paste && data !== '\r' ? 'moved' : 'submitted'
+    attempted = data.startsWith('\x1b[200~') ? 'pasted' : paste && data !== '\r' && data !== '\t' ? 'moved' : 'submitted'
     if (op === 'agent.answer' || (data === '\r' && field?.input === 'answer'))
       consumeAnswer(interval.sinceMs)
     await writeTerminalChecked(tid, spawn, data)
@@ -404,11 +407,11 @@ async function deliverStrict(q: Request, { tid, spawn, current, consumeAnswer }:
       // where a space opens the argument picker with "clear" highlighted.
       // Screen rows trim trailing spaces, so read back the canonical command.
       const bareGoal = q.agent === 'codex' && body === '/goal'
-      const suffix = slash && !bareGoal && !body.includes(' ') ? ' ' : ''
+      const suffix = slash && !bareGoal && !deferCompact && !body.includes(' ') ? ' ' : ''
       if (slash) unconfirmed.set(tid, { spawn, body })
       await send('\x1b[200~' + body + suffix + '\x1b[201~')
       await redraw({ steps: 0, pasted: body })
-      await send('\r', body)
+      await send(deferCompact ? '\t' : '\r', body)
       const own = typing().inputRev[tid] === rev
       await accepted(tid, live => slash
         ? !!live.composer && !live.composer.empty && (own || holdsPaste(live.composer, body))
@@ -417,6 +420,7 @@ async function deliverStrict(q: Request, { tid, spawn, current, consumeAnswer }:
       if (typing().inputRev[tid] === rev && typing().lastKeyAt[tid] === draftStamp)
         typing().clearTyping(tid)
     } else stopDelivery('stale')
+    if (deferCompact) return { id, note: 'Sent Tab for /compact. Check Live output to verify the Codex queue.' }
     return { id, note: slash ? 'Sent to CLI. Check Live output for the result.' : SENT }
   } catch (error) {
     // A checked write can have reached its target even if IPC failed.

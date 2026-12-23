@@ -9,7 +9,8 @@
 .confirm-content h2 {
   display: flex;
   gap: 10px;
-  align-items: center;
+  align-items: flex-start;
+  text-wrap: balance;
   font-size: 20px;
 }
 .confirm-content svg {
@@ -25,6 +26,19 @@
   font-size: 15px;
   font-weight: 600;
 }
+#confirm-target > small {
+  display: block;
+  margin-top: 4px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+.question-selected {
+  color: #b6fada;
+  background: #204e43;
+  border-radius: 3px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
 .confirm-content p {
   margin: 4px 0 0;
   font-size: 15px;
@@ -38,7 +52,7 @@
   border-radius: 8px;
   padding: 8px;
   background: #090d13;
-  font: 11px/1.35 ui-monospace, monospace;
+  font: 13px/1.4 ui-monospace, Consolas, monospace;
 }
 .confirm-actions {
   display: grid;
@@ -56,6 +70,14 @@
   color: #fff;
   background: #bd283b;
   font-weight: 650;
+}
+@media (max-width: 380px) {
+  .confirm-actions button {
+    min-width: 0;
+    padding-inline: 8px;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
 }
 .short-viewport .confirm-content,
 .short-viewport .confirm-actions {

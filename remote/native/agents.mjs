@@ -58,7 +58,7 @@ export async function checkAgents(mobile, step, agent) {
   const button = (page, name) => page.getByRole('button', { name, exact: true })
   const visit = async (count, name) => {
     if (agent === 'claude-code') count = 0
-    await button(mobile, 'Agents (' + count + ')').click()
+    await button(mobile, count ? 'Agents (' + count + ')' : 'Agents (0 active)').click()
     const dialog = mobile.getByRole('dialog', { name: 'Agents' })
     if (!count) await dialog.getByRole('switch', { name: 'Show completed' }).click()
     await button(dialog, name).click()

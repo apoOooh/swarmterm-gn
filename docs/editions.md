@@ -43,7 +43,9 @@ Legend:
 |---|---|---|
 | Bypass/YOLO launch modes (`--dangerously-skip-permissions`, `--yolo`, …) | Available, confirmed on selection; lockable (`DisableBypassModes`) | **Locked (built in)**. Panes whose launch line switches an agent's approvals or sandbox off are refused. |
 | War Room `execute` by agents (run a prompt in another pane) | Off by default, user can allow it; lockable (`DisableWarRoomExecute`) | **Locked (built in)**. Probes and your own War Room messages still work. |
-| Remote control | Off by default, lockable with `DisableRemoteControl` | Always locked |
+| [Tasks](task-runner.md) | Included. One local queue per Windows user across panes and workspaces. | Included. Separate queue per user, independent of Standard. |
+| [Agent task requests](task-guidance.md) | MCP enabled by default per profile. Each request requires desktop approval. Lockable with `DisableRoutineCommands` or `DisableMcp`. | Same. Approved commands run as the desktop user outside the CLI sandbox in both editions. |
+| Remote control and the read-only Tasks dashboard | Off by default, lockable with `DisableRemoteControl` | Always locked |
 | buzzkey voice companion: install, update checks, update toast, auto-update, and its Settings → Voice section (start, quit, autostart) | Available on click; lockable (`DisableCompanion`) | **Compiled out** (also locked by `DisableCompanion`); the section is hidden. The voice pipe itself stays: Corp writes its endpoint file to `%LOCALAPPDATA%\com.apooooh.swarmterm.gn.corp\voice-endpoint.json`, so a separately installed buzzkey connects only if it looks for that identifier (not verified with current buzzkey releases). |
 | Speech model download for built-in dictation | Available on click; lockable (`DisableModelDownload`) | **Compiled out** (also locked by `DisableModelDownload`). Models an administrator copies to `%LOCALAPPDATA%\com.apooooh.swarmterm.gn.corp\models\` (file names as in the Standard edition, for example `ggml-small-q5_1.bin`) are used. |
 | Environment filter (no secret-looking variables in panes and routines) | On by default, user can switch it off; lockable (`EnvPolicy`) | **Locked (built in)** in `default` mode: cannot be switched off, the user's own allow list is ignored. `EnvPolicy=strict` and `EnvAllow` still apply. |
@@ -69,13 +71,15 @@ change for that.
 | | Standard | Corp |
 |---|---|---|
 | Release asset | `Swarmterm.GN_<version>_x64-setup.exe` | `Swarmterm.GN.Corp_<version>_x64-setup.exe` |
-| SBOMs | `sbom-rust.cdx.json`, `sbom-rust-host.cdx.json`, `sbom-npm.cdx.json` | same files (the `corp` feature adds no dependencies) |
+| SBOMs | `sbom-rust.cdx.json`, `sbom-rust-host.cdx.json`, `sbom-rust-task.cdx.json`, `sbom-npm.cdx.json` | same files (the `corp` feature adds no dependencies) |
 | App identifier | `com.apooooh.swarmterm.gn` | `com.apooooh.swarmterm.gn.corp` |
 | Product name, window title, Start menu | Swarmterm GN | Swarmterm GN Corp |
 | Install mode | per user, no administrator rights, `%LOCALAPPDATA%\Swarmterm GN\` | per machine, needs administrator rights, `%ProgramFiles%\Swarmterm GN Corp\` (not writable by users) |
 | Settings and saved workspaces | `%APPDATA%\com.apooooh.swarmterm.gn\` | `%APPDATA%\com.apooooh.swarmterm.gn.corp\` |
+| Task data and staged runner copies | `tasks` and `task-binaries` under `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\` | Same folders under `%LOCALAPPDATA%\com.apooooh.swarmterm.gn.corp\` |
 | Registry policy key | `Software\Policies\SwarmtermGN` | same key |
 
+Both installers include `swarmterm.exe`, `swarmterm-host.exe` and `swarmterm-task.exe`.
 All assets are listed in `SHA256SUMS.txt` on the release.
 
 Both editions can be installed **side by side**: different identifiers mean separate installs, separate settings and

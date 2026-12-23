@@ -5,6 +5,10 @@ Swarmterm GN supports **Windows x64**. The fork's
 installer and publishes it on GitHub Releases when a `v<major>.<minor>.<patch>`
 tag is pushed. macOS and Linux packages are not published or supported.
 
+Local Windows packaging requires PowerShell 7 and 7-Zip on PATH. The verification
+step extracts the installer and checks the app, terminal host and task runner
+against the three scanned release binaries.
+
 ## Create a release
 
 Releases are cut from **`main`**. Branches:
@@ -65,7 +69,8 @@ Tags inherited from before the fork are retained; the first GN release is `v1.1.
    [editions.md](editions.md)). Each exe is checked for analytics endpoints;
    the Corp exe also for the buzzkey and speech-model download endpoints.
 4. Download both build artifacts in a separate publishing job, generate the
-   CycloneDX SBOMs `sbom-rust.cdx.json`, `sbom-rust-host.cdx.json` and
+   CycloneDX SBOMs `sbom-rust.cdx.json`, `sbom-rust-host.cdx.json`,
+   `sbom-rust-task.cdx.json` and
    `sbom-npm.cdx.json` (they cover both editions; `corp` adds no
    dependencies), rename the installers to
    `Swarmterm.GN_<version>_x64-setup.exe` and

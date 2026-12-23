@@ -1,15 +1,62 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { Response } from '../../src/remote/protocol'
 
-const LINES = 60
 const REFRESH_MS = 1500
 export type ReadScreen = () => Promise<Response>
+
+// Keep the CLI's actual text, including its cursor. Only emphasize a unique
+// marker. Two prompts or a plain question are ambiguous.
+export function ChoiceText({ text }: { text: string }) {
+  const [marked, another] = text.matchAll(/^[ \t]*[›»❯>][ \t]*\S.*$/gm)
+  if (!marked || another) return text
+  const { 0: line, index: start } = marked
+  return <>{text.slice(0, start)}<span className="question-selected">{line}</span>{text.slice(start + line.length)}</>
+}
+
+// Most output follows the tail. A CLI menu can put the active choice many
+// lines above its footer, especially after wrapping on a narrow phone.
+export function followScreen(box: HTMLElement) {
+  const choice = box.querySelector('.question-selected')
+  if (!choice) {
+    box.scrollTop = box.scrollHeight
+    return
+  }
+  const line = choice.getBoundingClientRect()
+  const space = Math.max(0, box.clientHeight - line.height)
+  box.scrollTop += line.top - box.getBoundingClientRect().top - space / 2
+}
+
+// A question can be longer than either the composer panel or the dialog.
+// Follow a single highlighted choice through a resize (including showModal).
+// Without a choice, ordinary questions start at the top and live screens
+// follow the terminal prompt at the bottom.
+export function ChoiceBlock({ text, id, label, waiting }: {
+  text: string
+  id?: string
+  label?: string
+  waiting?: boolean
+}) {
+  const box = useRef<HTMLPreElement>(null)
+  const live = waiting !== undefined
+  useLayoutEffect(() => {
+    const el = box.current!
+    if (!live && !el.querySelector('.question-selected')) {
+      el.scrollTop = 0
+      return
+    }
+    const follow = () => followScreen(el)
+    follow()
+    const observer = new ResizeObserver(follow)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [text, live])
+  return <pre ref={box} id={id} tabIndex={0} aria-label={label} aria-busy={waiting}><ChoiceText text={text} /></pre>
+}
 
 export function useLiveScreen(read?: ReadScreen) {
   const [text, show] = useState<string>()
   const [waiting, wait] = useState(true)
   const validUntil = useRef(0)
-  const box = useRef<HTMLPreElement>(null)
   useLayoutEffect(() => {
     if (!read) return
     let timer: number | undefined
@@ -20,8 +67,10 @@ export function useLiveScreen(read?: ReadScreen) {
       const started = Date.now()
       const reply = await read().catch(() => undefined)
       if (closed) return
+      // pane.read already limits the live viewport. A tall menu may have
+      // its selected row near the top, far above the final 60 rows.
       const output = reply && !reply.error && Date.now() - started < REFRESH_MS
-        ? reply.output?.trimEnd().split('\n').slice(-LINES).join('\n') : undefined
+        ? reply.output?.trimEnd() : undefined
       if (output) validUntil.current = Date.now() + REFRESH_MS
       show(output || '')
       wait(false)
@@ -34,9 +83,6 @@ export function useLiveScreen(read?: ReadScreen) {
       clearTimeout(timer)
     }
   }, [read])
-  useLayoutEffect(() => {
-    if (box.current) box.current.scrollTop = box.current.scrollHeight
-  }, [!!text])
   return {
     ready: !read || (!!text && !waiting),
     current: () => !read || Date.now() < validUntil.current,
@@ -44,9 +90,7 @@ export function useLiveScreen(read?: ReadScreen) {
       ? <p role="status">No current screen available. Retrying…</p>
       : <>
           {waiting && text && <small>Refreshing the screen…</small>}
-          <pre ref={box} tabIndex={0} aria-label="Screen of this pane" aria-busy={waiting}>
-            {text ?? 'Reading the screen…'}
-          </pre>
+          <ChoiceBlock label="Screen of this pane" waiting={waiting} text={text || 'Reading the screen…'} />
         </>),
   }
 }

@@ -172,7 +172,7 @@ export function registerFiles(mobile) {
     assert.deepEqual(writes(f), [])
     Object.assign(pane, { status: 'idle', input: undefined, action: undefined })
     await f.push(f.snapshot)
-    await page.getByText('Ready to upload on Send').waitFor()
+    await page.locator('.attachments [role=status]').filter({ hasText: '1 file ready' }).waitFor()
   }, supported())
 
   mobile('file composer keeps local files through a picker disconnect', async f => {

@@ -84,7 +84,7 @@ function ModelPicker({ pane, commands, busy, trigger, close, send }: ModelProps 
   const models = commands.catalog?.models ?? []
   const current = models.find(row => row.name === model?.name)
   const efforts = current ? current.efforts : [...new Set(models.flatMap(row => row.efforts))]
-  const available = !busy && !!pane.slash && pane.status === 'idle'
+  const available = !busy && !!pane.slash && (pane.status === 'idle' || pane.status === 'working')
   return (
     <dialog ref={dialog} className="remote-dialog model-picker" aria-labelledby="model-title"
       onCancel={close} onClose={close} onClick={e => { if (e.target === e.currentTarget) close() }}>
