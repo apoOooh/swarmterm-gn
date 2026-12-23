@@ -535,7 +535,7 @@ function connect() {
     if (requests.size >= requestHistory) requests.delete(requests.values().next().value!)
     requests.add(q.id)
     if (q.op === 'watch') {
-      if (q.account !== undefined || q.accountRevision !== undefined || q.before !== undefined || q.detail !== undefined || q.recentId !== undefined)
+      if (q.account !== undefined || q.accountRevision !== undefined || q.branch !== undefined || q.before !== undefined || q.detail !== undefined || q.recentId !== undefined)
         return void reply(session, { id: q.id, error: 'Invalid watch request.' })
       watch(session, q)
       return void reply(session, { id: q.id })

@@ -212,7 +212,7 @@ fn window(v: Option<&Value>) -> Option<UsageWindow> {
 
 /// `YYYY-MM-DDTHH:MM:SS[.fff…](Z|±HH:MM)`: Codex writes `Z`, Anthropic's
 /// usage endpoint `+00:00` with microseconds. Anything else yields `None`.
-fn parse_rfc3339_ms(s: &str) -> Option<u64> {
+pub(crate) fn parse_rfc3339_ms(s: &str) -> Option<u64> {
     let b = s.as_bytes();
     if b.len() < 20 || b[4] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' {
         return None;

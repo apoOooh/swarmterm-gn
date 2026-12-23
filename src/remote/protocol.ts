@@ -66,6 +66,7 @@ export type Request = {
     | 'thread.get'
     | 'tool.get'
     | 'agent.status'
+    | 'agent.tree'
     | 'prompt.send'
     | 'slash.send'
     | 'command.list'
@@ -110,6 +111,7 @@ export type Request = {
   threshold?: number
   whenExhausted?: RemotePool['whenExhausted']
   rotate?: PoolRotate
+  branch?: string
   before?: string
   /** The opaque handle of one tool row, exactly as its page supplied it. */
   detail?: string
@@ -231,6 +233,7 @@ export type LaunchAgent = {
   pools?: LaunchPools
 }
 export type Pane = {
+  agentTree?: true
   id: string
   /** One-based desktop position, null for a parked pane. Saved and legacy inventories omit it. */
   number?: number | null
@@ -309,7 +312,23 @@ export type Message = {
 }
 export type Page = { messages: Message[]; older?: string; truncated: boolean; found: boolean; /** Not written yet, rather than unavailable. */ absent?: boolean }
 export type Recent = { id: string; name: string; agent: string; updatedAtMs: number }
+export type AgentNode = {
+  id: string
+  parent?: string
+  title: string
+  role?: string
+  model?: string
+  effort?: string
+  /** Unix milliseconds. */
+  startedAt?: number
+  endedAt?: number
+  state: 'running' | 'idle' | 'completed' | 'failed' | 'unknown'
+}
+export type AgentTree = { agents: AgentNode[]; page?: Page; partial?: boolean }
+
 export type Response = {
+  agents?: AgentNode[]
+  partial?: boolean
   id: string
   error?: string
   /** The PC accepted no input. Only this explicit response allows the phone to hold the text. */
@@ -347,6 +366,7 @@ export function paneTarget(workspaceId: string | undefined, pane: Pane | undefin
 export type ThreadRead = { op: 'thread.get'; before?: string } | { op: 'tool.get'; detail: string }
 
 export type PaneCommand =
+  | { op: 'agent.tree'; branch?: string; before?: string }
   | { op: 'pane.read'; offset: number }
   | { op: 'account.force'; agent: string; account: string; accountRevision: string; confirmed?: true }
   | { op: 'account.switch' | 'account.cancel'; agent: string; account: string; accountRevision: string }

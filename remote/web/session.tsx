@@ -1,3 +1,4 @@
+import { Agents } from './agents'
 import type { Reading } from './live-output'
 import { pruneReadings, readingKey, trail, useTraversal, type Route } from './navigation'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
@@ -568,6 +569,13 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   }
   const directory = <Directory {...directoryProps} />
   const inChat = ready && w && p && target
+  const branch = restored?.target === target && restored?.generation === p?.generation ? restored?.branch : undefined
+  function selectAgent(id?: string) {
+    if (!target || busy || pressing || trail.current.target !== target) return
+    const route = { ...trail.current, generation: p?.generation, branch: id }
+    trail.visit(route)
+    restoreView(route)
+  }
   const showRail = desktop && inChat
   return (
     <section className={'remote-connection' + (showRail ? ' split-view' : '')}>
@@ -589,25 +597,27 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
         {inChat && (
           <div className="session-bar">
             {!desktop && <PaneDrawer key={inChat} {...directoryProps} />}
-            {!w.saved && p.account && (
-              <PaneAccounts key={draftIdentity(target, p.generation)} pane={p} busy={busy} refresh={refresh}
-                options={inventory?.launch?.find(row => row.agent === p.agent)}
-                edit={(trigger, pool) => editPool({ trigger, pool })}
-                change={(change, trigger, name) => confirmation.act(paneRequest(w.id, p, {
-                  ...change, agent: p.agent, accountRevision: p.account!.revision,
-                }), trigger, name)} />
-            )}
-            <button
-              className="session-toggle"
-              aria-expanded={controlsOpen}
-              aria-label={controlsOpen ? 'Hide session controls' : 'Show session controls'}
-              onClick={() => setControlsOpen(open => !open)}
-            >
-              {controlsOpen ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
-            </button>
+            {branch ? <span className="agent-readonly">Read only</span> : <>
+              {!w.saved && p.account && (
+                <PaneAccounts key={draftIdentity(target, p.generation)} pane={p} busy={busy} refresh={refresh}
+                  options={inventory?.launch?.find(row => row.agent === p.agent)}
+                  edit={(trigger, pool) => editPool({ trigger, pool })}
+                  change={(change, trigger, name) => confirmation.act(paneRequest(w.id, p, {
+                    ...change, agent: p.agent, accountRevision: p.account!.revision,
+                  }), trigger, name)} />
+              )}
+              <button
+                className="session-toggle"
+                aria-expanded={controlsOpen}
+                aria-label={controlsOpen ? 'Hide session controls' : 'Show session controls'}
+                onClick={() => setControlsOpen(open => !open)}
+              >
+                {controlsOpen ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
+              </button>
+            </>}
           </div>
         )}
-        <SessionHeader
+        {!branch && <SessionHeader
           pc={pc}
           connection={connectionError || problem ? 'Offline' : ready && !pcQuiet ? 'Online' : 'Connecting'}
           workspace={w?.name}
@@ -624,7 +634,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           sendCommand={text => {
             if (w && p?.slash) void act(paneRequest(w.id, p, { op: 'slash.send', text, agent: p.agent, slash: p.slash }))
           }}
-        />
+        />}
         {creating && ready && ref.current && (
           <CreateDialog
             intent={creating}
@@ -665,7 +675,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             {notice && <button aria-label="Dismiss notice" onClick={() => notify('')}>×</button>}
           </div>
         )}
-        {recovered.length > 0 && (
+        {!branch && recovered.length > 0 && (
           <div className="previous">
             {recovered.map((m, i) => (
               <details key={recovered.length - i}>
@@ -748,7 +758,11 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
         ) : !target || !w || !p ? (
           directory
         ) : (
-          <MediaScope key={draftIdentity(target, p.generation)} client={ref.current!}
+          <>
+          {(branch || !readLive && !w.saved) && <Agents key={JSON.stringify([target, p.generation, p.agentTree])}
+            client={ref.current!} workspace={w.id} pane={p} branch={branch}
+            busy={busy || !!pressing} select={selectAgent} />}
+          {!branch && <MediaScope key={draftIdentity(target, p.generation)} client={ref.current!}
             workspace={w.id} pane={p} seen={seen} restored={restored}>
             <Chat
               bookmark={bookmark}
@@ -773,7 +787,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                 confirmation.act(request, trigger, undefined, undefined, screen(request))
               }}
             />
-          </MediaScope>
+          </MediaScope>}
+          </>
         )}
       </div>
     </section>

@@ -1,5 +1,6 @@
 // See README.md. Log only known stage names; Playwright errors can include
 // private enrollment links, QR values or verification codes.
+import { checkAgents } from './agents.mjs'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -194,6 +195,7 @@ async function exercise({ page, mobile, cwd, id, bin, catalog, claude }) {
     step('list original idle pane')
     await original.locator('button.row:has([data-state="idle"])').getByText(activeTitle, { exact: true }).click()
     await checkHistory(mobile, step)
+    await checkAgents(mobile, step, 'codex')
     step('redraw chat after a new local rollout turn')
     await catalog.appendTurn()
     await text(mobile, 'Offline history updated').waitFor()

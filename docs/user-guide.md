@@ -926,7 +926,16 @@ appears when the PC cannot find a suitable name.
   entries do not open, update the desktop and reload the web app.
   Subagent names and status come from the parent chat. **Requested**
   means the agent asked for help. The live count in Claude Code reflects
-  activity the PC has observed. Child transcripts are separate.
+  activity the PC has observed.
+- Tap **Agents** above an open Codex or Claude Code chat to browse its
+  recorded agents, including finished ones. Search by name, role, model,
+  effort or status. Details and timing depend on what the CLI records.
+  The list can be incomplete for large archives or missing session files.
+- Select an agent to read its conversation. Inside it, **Agents** lists its
+  direct children. Use the breadcrumb to visit an ancestor, or tap **Main
+  chat** to return to your draft. Back and Forward follow the views you
+  visited. Child conversations are read-only. The main pane keeps running
+  while you read, including delivery of previously queued messages.
 - **Live output** can show terminal updates before Chat. Other agents and
   shells provide read-only output. Scroll toward the top to review earlier lines.
   At the top, pull down or tap **Earlier output** to read more of the PC's

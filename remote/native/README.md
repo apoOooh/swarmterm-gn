@@ -1,5 +1,9 @@
 # Native remote smoke test on Windows x64
 
+For both Codex and Claude Code, the paired phone visits a child and
+grandchild recorded in the isolated profile. It checks read-only chat,
+breadcrumb navigation and restoration of the main composer.
+
 The Claude checks include delayed transcript delivery, receipt reconciliation
 after switching from Live output to Chat and a confirmed in-place resume.
 They verify a new terminal process, the same pane and workspace, and separate

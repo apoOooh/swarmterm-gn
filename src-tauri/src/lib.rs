@@ -286,6 +286,7 @@ pub fn run() {
             commands::war_room_pane_labels_set,
             commands::remote_session_titles,
             commands::remote_secret,
+            commands::remote_agent_tree,
             commands::remote_thread_update,
             commands::remote_tool_detail,
             commands::remote_model,
