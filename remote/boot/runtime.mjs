@@ -91,7 +91,7 @@ export async function startWorker({ device, dataDir, hostExe, version, panes, or
   signal?.throwIfAborted()
   signal?.addEventListener('abort', close, { once: true })
   try {
-    host = await open({ dataDir, hostExe, version, onData: views.onData,
+    host = await open({ dataDir, hostExe, version, onData: views.onData, onAttach: views.onAttach,
       onExit(id, spawn) {
         if (live.get(id) === spawn) live.delete(id)
         else earlyExit.set(id, spawn)

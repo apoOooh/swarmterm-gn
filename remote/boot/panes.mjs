@@ -81,6 +81,15 @@ export function createPanes(panes, write) {
     p.spawn ??= spawn
     if (p.spawn === spawn && !p.ended) return p
   }
+  function onAttach(id, spawn, cols, rows) {
+    if (closed) return
+    const p = bind(id, spawn)
+    // The desktop may already have resized a surviving PTY before
+    // relinquishing it. Replay in its current geometry, not the boot layout.
+    if (!p || p.pending || p.ready || !Number.isInteger(cols) || cols < 2 || cols > 1024 ||
+        !Number.isInteger(rows) || rows < 1 || rows > 512) throw Error('Invalid attachment')
+    p.term.resize(cols, rows)
+  }
   function onData(id, spawn, bytes) {
     const p = bind(id, spawn)
     if (!p || !bytes.length) return
@@ -184,5 +193,5 @@ export function createPanes(panes, write) {
     entries.clear()
   }
   const isLive = id => entries.get(id)?.ready && !entries.get(id)?.ended
-  return { onData, onExit, unavailable, ready, watch, execute, close, reset, live: isLive }
+  return { onAttach, onData, onExit, unavailable, ready, watch, execute, close, reset, live: isLive }
 }

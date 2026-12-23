@@ -2292,13 +2292,18 @@ pub async fn save_boot_panes(
             .path()
             .app_local_data_dir()
             .map_err(|e| e.to_string())?;
-        if dir.join("remote-boot.json").exists() {
-            window
+        if dir
+            .join("remote-boot.json")
+            .try_exists()
+            .map_err(|_| "Cannot inspect boot configuration")?
+        {
+            let permitted = window
                 .state::<AppState>()
                 .admin_policy
-                .check(crate::policy::Lock::RemoteControl)?;
+                .check(crate::policy::Lock::RemoteControl)
+                .is_ok();
             return tauri::async_runtime::spawn_blocking(move || {
-                crate::remote_boot::save(&dir, panes)
+                crate::remote_boot::save_if_allowed(&dir, panes, permitted)
             })
             .await
             .map_err(|_| "Boot snapshot failed".to_owned())?;
@@ -2306,4 +2311,23 @@ pub async fn save_boot_panes(
     }
     let _ = panes;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn remote_desktop_ready(
+    window: tauri::WebviewWindow,
+    complete: bool,
+) -> Result<Option<Vec<(String, String)>>, String> {
+    files_main_only(&window)?;
+    #[cfg(windows)]
+    if window.config().identifier == "com.apooooh.swarmterm.gn" {
+        let handle = window.app_handle().clone();
+        return tauri::async_runtime::spawn_blocking(move || {
+            crate::remote_boot::ready(&handle, complete)
+        })
+        .await
+        .map_err(|_| "Boot handshake failed".to_owned())?;
+    }
+    let _ = complete;
+    Ok(None)
 }

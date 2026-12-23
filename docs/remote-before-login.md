@@ -22,11 +22,27 @@ reuses the existing terminal host and outbound encrypted gateway channel.
 It cannot enroll another phone. Connection loss triggers reconnect with
 backoff. A revoked device stops the worker.
 
-The desktop signals takeover before host discovery. The supervisor closes
-the worker and releases exclusive ownership before the desktop opens its
-connection. It remains idle while the desktop holds its lease so the task
-does not end during host adoption. Closing the desktop does not automatically
-restart pre-login Remote.
+The desktop first loads its WebView and JavaScript. Only then does it
+request takeover. The worker suspends phone access, drains in-flight
+terminal creation and returns terminal and generation IDs. The desktop
+checks those generations against host discovery before rendering any
+workspace. During worker takeover the desktop stays
+non-interactive until React mounts, saved workspaces hydrate successfully,
+startup opens finish, every transferred pane has its original process
+generation, and Remote has a paired connection attempt or network retry
+underway. A failed credential read or disabled Remote cannot acknowledge
+takeover. Network availability is not required for local startup.
+A stalled handoff exits after 110 seconds to release the leases.
+An unacknowledged handoff causes the supervisor to
+retry. After acknowledgement the supervisor stays idle for the lifetime of
+the desktop to keep the scheduler job alive. Closing the desktop after
+takeover does not automatically restart pre-login Remote.
+
+Credential uncertainty suspends the worker. Before retrying, the supervisor
+checks policy, pairing and the protected manifest again. Delays increase
+from one second to 30 seconds. Ten consecutive missing-config checks stop
+the supervisor with a failure so the scheduler's bounded retries can apply.
+Disable both tasks before removing configuration.
 
 ## Scope and dependencies
 
@@ -79,3 +95,14 @@ test pairing and an independent console. Verify all of the following.
 4. Verify disabling and removing the test tasks and startup configuration
    leaves ordinary desktop pairing intact. Confirm a subsequent restart
    leaves the background worker inactive.
+
+## Snapshot recovery
+
+The desktop queues saves and waits for pending writes on normal quit. A failed
+workspace read leaves the existing snapshot alone. The protected file and its
+plaintext must each fit in 64 KiB. A failed update raises a workspace warning.
+A pending marker prevents booting from old permissions even if the previous
+encrypted copy remains. Check pairing, reduce pinned sessions if necessary,
+then resave in the desktop. Verify a fresh snapshot and absence of the pending
+marker before testing startup. Never manually clear the marker to bypass a
+failed save. Forced termination cannot guarantee a final flush.

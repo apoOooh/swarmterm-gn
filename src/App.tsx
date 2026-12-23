@@ -212,9 +212,11 @@ const PaneIdentityDialog = lazy(() =>
   import('@/components/TerminalPane/PaneIdentityDialog').then((m) => ({ default: m.PaneIdentityDialog }))
 )
 
-export default function App(): ReactElement {
+export default function App({ onHydrated }: { onHydrated?: () => void | (() => void) } = {}): ReactElement {
   const macroRunning = useRef(false)
   useEffect(() => wireSavedWorkspaces(), [])
+  // This effect cannot run before React commits and hydration has returned.
+  useEffect(() => onHydrated?.(), [onHydrated])
   useEffect(() => {
     const listener = onAgentSession(e => {
       useAppStore.getState().recordPaneSession(e.terminalId, e.agentId, e.sessionId)
@@ -237,12 +239,12 @@ export default function App(): ReactElement {
         const choice = await chooseQuit(hostedPaneCount, fileDialog)
         if (choice === 'cancel') return
         // Flushed last: kept panes reattach by the saved terminalId (SWA-56).
-        flushSavedWorkspaces()
+        await flushSavedWorkspaces()
         await confirmQuit(choice === 'keep')
       })()
     })
     const beforeUnload = (event: BeforeUnloadEvent): void => {
-      flushSavedWorkspaces()
+      void flushSavedWorkspaces()
       if (Object.values(useDocumentStore.getState().documents).some((d) => d.dirty)) { event.preventDefault(); event.returnValue = '' }
     }
     window.addEventListener('beforeunload', beforeUnload)

@@ -128,13 +128,14 @@ function parseNode(value: unknown, depth = 0): SavedNode | undefined {
   return a && b ? { type: 'split', direction: value.direction as 'horizontal' | 'vertical', sizes: value.sizes as [number, number], children: [a, b] } : undefined
 }
 
-export function readSaved(storage: Pick<SavedStorage, 'getItem'>): SavedWorkspace[] {
+export function readSaved(storage: Pick<SavedStorage, 'getItem'>, strict = false): SavedWorkspace[] {
   const raw = storage.getItem(SAVED_WORKSPACES_KEY)
   if (raw === null) return []
   let value: unknown
-  try { value = JSON.parse(raw) } catch { return [] }
+  const invalid = () => { throw new Error('Saved workspaces are damaged. Restore a backup before saving changes.') }
+  try { value = JSON.parse(raw) } catch { return strict ? invalid() : [] }
   if (object(value) && typeof value.version === 'number' && value.version > 1) throw new Error('Saved workspaces use a newer format. Update the app to save changes.')
-  if (!object(value) || value.version !== 1 || !Array.isArray(value.workspaces)) return []
+  if (!object(value) || value.version !== 1 || !Array.isArray(value.workspaces)) return strict ? invalid() : []
   const seen = new Set<string>()
   const list: SavedWorkspace[] = []
   for (const item of value.workspaces) {
@@ -146,6 +147,7 @@ export function readSaved(storage: Pick<SavedStorage, 'getItem'>): SavedWorkspac
     const accountSelections = parseSelections(item.accountSelections)
     list.push({ id: item.id, name: item.name, cwd: item.cwd, worktreeMode: item.worktreeMode, updatedAt: item.updatedAt, layout, ...autoOpen, ...(accountSelections ? { accountSelections } : {}), ...(item.normalBuildPriority === true ? { normalBuildPriority: true as const } : {}) })
   }
+  if (strict && list.length !== value.workspaces.length) invalid()
   return capSaved(list)
 }
 /** Newest first, at most MAX_SAVED_WORKSPACES; startup workspaces are never evicted by newer ones. */

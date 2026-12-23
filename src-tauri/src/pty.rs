@@ -1014,6 +1014,19 @@ fn enroll_lock(account_id: &str) -> std::sync::Arc<std::sync::Mutex<()>> {
         .clone()
 }
 
+/// The default account keeps the policy-filtered profile pointers. A named
+/// account replaces its pointer and removes credential overrides in both
+/// desktop and pre-login panes.
+pub(crate) fn pane_environment(
+    mut inherited: crate::terminal_env::EnvPlan,
+    account: Option<&crate::accounts::AgentAccount>,
+) -> crate::terminal_env::EnvPlan {
+    if let Some(account) = account {
+        crate::accounts::apply_environment(&mut inherited, account);
+    }
+    inherited
+}
+
 fn plan_spawn(
     app: &AppHandle,
     state: &AppState,
@@ -1061,10 +1074,7 @@ fn plan_spawn(
     // filter runs before the app's own variables are set, so those always
     // reach the pane. The plan is complete on purpose: the host clears its
     // own environment and spawns exactly this (SWA-54 `CreateSpec.env`).
-    let mut env = state.env_policy_snapshot().inherited();
-    if let Some(account) = &account {
-        crate::accounts::apply_environment(&mut env, account);
-    }
+    let mut env = pane_environment(state.env_policy_snapshot().inherited(), account.as_ref());
     let profile_dir = account
         .as_ref()
         .map(|a| std::path::PathBuf::from(&a.config_dir));

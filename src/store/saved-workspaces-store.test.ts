@@ -1,6 +1,6 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { autoOpenList, type SavedWorkspace } from '@/lib/saved-workspaces'
-import { resetSeenWorkspaceIds, useSavedWorkspacesStore } from './saved-workspaces-store'
+import { resetSeenWorkspaceIds, useSavedWorkspacesStore, wireSavedWorkspaces, flushSavedWorkspaces } from './saved-workspaces-store'
 
 const entry = (id: string, updatedAt: number): SavedWorkspace => ({
   id, name: id, cwd: '/p', worktreeMode: false, updatedAt,
@@ -24,4 +24,21 @@ describe('save() with the pin-new setting', () => {
     save([entry('pin-once', 2)])
     expect(autoOpenList(useSavedWorkspacesStore.getState().entries)).toHaveLength(0)
   })
+})
+
+it.each([null, '{', '{}', '{"version":1,"workspaces":[{}]}'])(
+  'does not replace boot permissions after a failed workspace read %s', async raw => {
+  const invoke = vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal('window', {
+    __TAURI_INTERNALS__: { invoke }, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    localStorage: { getItem() { if (raw === null) throw new Error('unavailable'); return raw } },
+  })
+  try {
+    const dispose = wireSavedWorkspaces()
+    try {
+      await flushSavedWorkspaces()
+      expect(useSavedWorkspacesStore.getState().writable).toBe(false)
+      expect(invoke.mock.calls.map(args => args[0])).not.toContain('save_boot_panes')
+    } finally { dispose() }
+  } finally { vi.unstubAllGlobals() }
 })

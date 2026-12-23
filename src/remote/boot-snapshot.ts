@@ -24,9 +24,34 @@ export function bootPanes(entries: SavedWorkspace[]) {
 
 // A slower older write must never replace a newer snapshot.
 let writes = Promise.resolve()
-export function syncBoot(entries: SavedWorkspace[]) {
+let provisional = false
+let deferred: (() => void) | undefined
+
+// An unconfirmed desktop may still be rolled back to the worker. Keep the
+// last authorized snapshot intact until the native lease is acknowledged.
+export function deferBootWrites() {
+  provisional = true
+  return () => {
+    provisional = false
+    const latest = deferred
+    deferred = undefined
+    latest?.()
+  }
+}
+export function syncBoot(entries: SavedWorkspace[], onError: () => void) {
   if (!('__TAURI_INTERNALS__' in window)) return
+  if (provisional) {
+    deferred = () => syncBoot(entries, onError)
+    return
+  }
   const panes = bootPanes(entries)
-  writes = writes.then(() => invoke<void>('save_boot_panes', { panes }))
-    .catch(() => { console.warn('Remote boot snapshot unavailable') })
+  writes = writes.then(() => invoke<void>('save_boot_panes', { panes })).catch(onError)
+}
+
+export async function flushBoot() {
+  for (;;) {
+    const pending = writes
+    await pending
+    if (pending === writes) return
+  }
 }

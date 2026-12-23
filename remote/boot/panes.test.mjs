@@ -93,3 +93,19 @@ test('boot panes scope live output and history', async t => {
   assert.equal(api.watch({ ...q, generation: 'bad' }, active).length, 1)
   assert.equal(api.watch(q, () => false).length, 0)
 })
+
+test('rollback parser uses the attached dimensions for the first replay', async t => {
+  const api = createPanes([{ terminalId: 'p', workspaceId: 'w', workspaceName: 'Test',
+    agentId: 'codex', cols: 100, rows: 35, name: 'Test pane' }], assert.fail)
+  t.after(api.close)
+  api.onAttach('p', 'same', 49, 14)
+  api.onData('p', 'same', Buffer.from('\x1b[2J\x1b[H' + 'x'.repeat(49) + 'rolled'))
+  api.ready('p', 'same')
+  const generation = api.watch({}, active)[0].workspaces[0].panes[0].generation
+  const screen = () => api.watch({ workspaceId: 'w', paneId: 'p', text: 'live', generation }, active)[1].output
+  for (let n = 0; n < 100 && !screen().includes('rolled'); n++) await sleep(10)
+  const rows = screen().split('\n')
+  assert.equal(rows.length, 14)
+  assert.equal(rows[1], 'rolled')
+  assert.throws(() => api.onAttach('p', 'same', 100, 35))
+})

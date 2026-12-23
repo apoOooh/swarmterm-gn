@@ -2,6 +2,17 @@
 
 Reviewed c95d5d8..a634547 with Astra 6.3 High in a fresh context. This was a static review. Keep startup disabled on a remote-only PC.
 
+## Review disposition
+
+Independent delta reviews cleared all seven code findings after corrections.
+The isolated worker suite passed 24 checks, including Claude and Codex
+phone interactions, delayed starts and recovery of a resized terminal.
+The supervisor fixture exercised pairing interruption, recovery and desktop
+handoff. These checks used local fixtures. The cold-boot gate at the end of
+this report remains open. See [the operating notes](remote-before-login.md).
+
+The findings below describe the original review at a634547.
+
 ## Critical risks
 
 1. The desktop stops the worker before the WebView and terminal host are ready. If startup stalls, the phone can lose its only connection. Require a readiness handshake with rollback. Test an early login, a stalled WebView and a failed desktop launch. See src-tauri/src/lib.rs lines 115–138 and 239 and src-tauri/src/remote_boot.rs lines 214–221 and 280–301.

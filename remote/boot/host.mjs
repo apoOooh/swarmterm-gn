@@ -2,7 +2,7 @@
 // lease before hello: the host supports only one active renderer.
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomUUID, randomBytes } from 'node:crypto'
-import { mkdir, readFile, rename, rm, copyFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, copyFile, stat } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { connectPipe } from './host-pipe.mjs'
@@ -68,7 +68,7 @@ async function endpoint(dir, exe) {
   fail()
 }
 
-function session(child, { onData, onExit, onDisconnect }) {
+export function session(child, { onData, onExit, onDisconnect }) {
   const pending = new Map()
   let seq = 0, closed = false, enabled = false
   function close(unexpected = false) {
@@ -98,9 +98,12 @@ function session(child, { onData, onExit, onDisconnect }) {
     if (m.event) return
     const p = pending.get(m.id)
     if (!p) fail()
+    // The attach response and its replay may arrive in the same chunk.
+    // Configure the parser synchronously, before the next binary frame.
+    if (m.ok === true) p.beforeReplay?.(m)
     pending.delete(m.id)
     if (m.ok === true) p.resolve(m)
-    else p.reject(new Error('Terminal request refused'))
+    else p.reject(Object.assign(new Error('Terminal request refused'), { refused: true }))
   }
 
   let buf = Buffer.alloc(5), offset = 0, kind = 0
@@ -126,7 +129,7 @@ function session(child, { onData, onExit, onDisconnect }) {
     } catch { lost() }
   })
 
-  async function send(op, fields = {}) {
+  async function send(op, fields = {}, beforeReplay) {
     if (closed || pending.size >= 64) fail()
     const id = ++seq
     const bytes = Buffer.from(JSON.stringify({ v: 1, id, op, ...fields }))
@@ -139,12 +142,23 @@ function session(child, { onData, onExit, onDisconnect }) {
     const timer = setTimeout(lost, op === 'hello' ? 45000 : 15000)
     try {
       return await new Promise((resolve, reject) => {
-        pending.set(id, { resolve, reject })
+        pending.set(id, { resolve, reject, beforeReplay })
         child.stdin.write(Buffer.concat([head, bytes]))
       })
     } finally { clearTimeout(timer) }
   }
   return { send, close, enable: () => { enabled = true } }
+}
+
+// Rust supplies the resolved profile for both default and named accounts.
+// Never let an inherited, differently cased key override that selection.
+export async function paneEnvironment(agentId, env, inherited) {
+  const key = agentId === 'codex' ? 'CODEX_HOME' : 'CLAUDE_CONFIG_DIR'
+  if (Object.keys(env).some(k => k !== key)) fail()
+  if (Object.hasOwn(env, key) && (!isAbsolute(env[key]) || !(await stat(env[key])).isDirectory())) fail()
+  const base = Object.fromEntries(Object.entries(inherited).filter(([k]) =>
+    !/^(?:SWARMTERM|CLAUDE|ANTHROPIC|OPENAI|CODEX|NODE_OPTIONS|SW_)|(?:TOKEN|PASSWORD|SECRET|API_KEY)$/i.test(k)))
+  return { ...base, ...env }
 }
 
 export async function openHost(options) {
@@ -153,6 +167,7 @@ export async function openHost(options) {
   const link = session(connectPipe(ep, exe), options)
   const { send } = link
   const allowed = new Map()
+  let uncertain = false
   try {
     const hello = await send('hello', { token: ep.token, proto: [1] })
     if (hello.pid !== ep.pid || hello.proto !== 1 ||
@@ -160,17 +175,26 @@ export async function openHost(options) {
     link.enable()
   } catch (e) { link.close(); throw e }
   return {
-    async ensure({ terminalId, shell, args, cwd, cols, rows, agentId, sessionId, env = {}, meta = {} }) {
+    drained: () => !uncertain,
+    async ensure({ terminalId, shell, args, cwd, cols, rows, agentId, sessionId, env = {}, meta = {} }, active = () => true) {
       const bootIdentity = digest(JSON.stringify([agentId, sessionId, cwd, shell, args, env, meta]))
       const old = (await send('list')).terminals.find(t => t.terminalId === terminalId)
-      if (old && (old.meta?.bootIdentity !== bootIdentity || old.cwd !== cwd ||
-          old.cols !== cols || old.rows !== rows)) fail()
-      const base = Object.fromEntries(Object.entries(process.env).filter(([k]) =>
-        !/^(?:SWARMTERM|CLAUDE|ANTHROPIC|OPENAI|CODEX|NODE_OPTIONS|SW_)|(?:TOKEN|PASSWORD|SECRET|API_KEY)$/i.test(k)))
+      if (!active()) fail()
+      if (old && (old.meta?.bootIdentity !== bootIdentity || old.cwd !== cwd)) fail()
+      // A user drive may mount after sign-in. Keep the original identity
+      // and retry it, never let the host fall back to another folder.
+      if (!old && (!isAbsolute(cwd) || !(await stat(cwd)).isDirectory())) fail()
       const sessionToken = randomBytes(32).toString('hex')
-      const { spawnId } = old ? await send('attach', { terminalId }) :
-        await send('create', { terminalId, shell, args, cwd, cols, rows, env: { ...base, ...env, SWARMTERM_SESSION: sessionToken },
-          meta: { ...meta, agentId, sessionId, bootIdentity, sessionToken } })
+      const { spawnId } = old ? await send('attach', { terminalId }, facts => {
+        if (!facts.spawnId || facts.spawnId !== old.spawnId) fail()
+        options.onAttach?.(terminalId, facts.spawnId, facts.cols, facts.rows)
+      }) :
+        await send('create', { terminalId, shell, args, cwd, cols, rows,
+          env: { ...await paneEnvironment(agentId, env, process.env), SWARMTERM_SESSION: sessionToken },
+          meta: { ...meta, agentId, sessionId, bootIdentity, sessionToken } }).catch(error => {
+          if (!error.refused) uncertain = true
+          throw error
+        })
       if (!spawnId || (old && old.spawnId !== spawnId)) fail()
       allowed.set(terminalId, spawnId)
       return { spawnId }

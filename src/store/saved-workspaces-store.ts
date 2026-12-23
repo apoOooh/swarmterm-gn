@@ -1,4 +1,4 @@
-import { syncBoot } from '@/remote/boot-snapshot'
+import { flushBoot, syncBoot } from '@/remote/boot-snapshot'
 import { create } from 'zustand'
 import { autoOpenList, moveAutoOpen, pinIfNew, readPinNew, readSaved, setAutoOpen, storePinNew, storeSaved, upsertSaved, type SavedWorkspace } from '@/lib/saved-workspaces'
 import { startSavedWorkspaceSync } from '@/lib/saved-workspace-sync'
@@ -34,8 +34,14 @@ interface SavedState {
   dismissNotice: () => void
 }
 
+function exportBoot(entries: SavedWorkspace[]) {
+  syncBoot(entries, () => useSavedWorkspacesStore.setState({
+    notice: 'Remote startup could not be saved. Check pairing and pinned sessions before rebooting.',
+  }))
+}
+
 function persist(entries: SavedWorkspace[]): void {
-  try { storeSaved(window.localStorage, entries); syncBoot(entries); useSavedWorkspacesStore.setState({ error: null }) }
+  try { storeSaved(window.localStorage, entries); exportBoot(entries); useSavedWorkspacesStore.setState({ error: null }) }
   catch { useSavedWorkspacesStore.setState({ error: 'Saved workspaces could not be written. Check available storage.' }) }
 }
 // Panes that survived the last app instance in the terminal host (SWA-56),
@@ -70,8 +76,8 @@ export const useSavedWorkspacesStore = create<SavedState>((set, get) => ({
     try { storePinNew(window.localStorage, on) } catch { set({ notice: 'The startup default could not be saved and will reset on restart.' }) }
   },
   hydrate: () => {
-    try { const entries = readSaved(window.localStorage); entries.forEach(w => seenIds.add(w.id)); set({ entries, writable: true, error: null }) }
-    catch (e) { set({ writable: false, error: e instanceof Error ? e.message : 'Saved workspaces could not be read.' }) }
+    try { const entries = readSaved(window.localStorage, true); entries.forEach(w => seenIds.add(w.id)); set({ entries, writable: true, error: null }) }
+    catch (e) { set({ writable: false, autostarting: false, error: e instanceof Error ? e.message : 'Saved workspaces could not be read.' }) }
   },
   save: (entries) => {
     if (!get().writable) return
@@ -166,7 +172,7 @@ let autostartDone = false
 let sync: ReturnType<typeof startSavedWorkspaceSync> | undefined
 // Snapshots keep pane ids (the reattach key) only while the terminal host is on.
 let hostPaneIds = false
-export function flushSavedWorkspaces(): void { sync?.flush() }
+export function flushSavedWorkspaces(): Promise<void> { sync?.flush(); return flushBoot() }
 /** Settings → Terminal switched the host: re-save with or without pane ids. */
 export function setSavedPaneIds(on: boolean): void {
   if (hostPaneIds === on) return
@@ -181,8 +187,9 @@ export function setOpenWorkspaceAutoOpen(savedId: string, on: boolean): void {
 export function wireSavedWorkspaces(): () => void {
   sync?.dispose()
   useSavedWorkspacesStore.getState().hydrate()
-  syncBoot(useSavedWorkspacesStore.getState().entries)
-  if (!autostartDone) {
+  const { writable, entries } = useSavedWorkspacesStore.getState()
+  if (writable) exportBoot(entries)
+  if (writable && !autostartDone) {
     autostartDone = true
     // Tell the host which surviving panes can still be opened; it closes the
     // rest (or all of them after its deadline if this never arrives).

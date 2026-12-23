@@ -58,14 +58,31 @@ if (import.meta.env.DEV) {
 }
 
 async function mountDesktop() {
+  const root = document.getElementById('root')!
   const takeover = '__SWARM_BOOT_HANDOFF__' in window
+  let onHydrated: (() => () => void) | undefined
   if (takeover) {
-    const { invoke } = await import('@tauri-apps/api/core')
-    await invoke('remote_desktop_ready', { complete: false })
-    await startRemote()
-    await invoke('remote_desktop_ready', { complete: true })
+    const [{ invoke }, { useRemote }, { useSavedWorkspacesStore }, { getTerminalSpawnId, getTerminalStatus }, { waitForStartup }, { deferBootWrites }] =
+      await Promise.all([
+        import('@tauri-apps/api/core'), import('./remote/desktop'), import('./store/saved-workspaces-store'),
+        import('./lib/terminal-registry'), import('./remote/boot-ready'), import('./remote/boot-snapshot'),
+      ])
+    const expected = await invoke<[string, string][] | null>('remote_desktop_ready', { complete: false })
+    if (expected) root.inert = true
+    const release = expected ? deferBootWrites() : undefined
+    onHydrated = () => waitForStartup(
+      expected,
+      useSavedWorkspacesStore.getState,
+      useRemote.getState,
+      id => getTerminalStatus(id).kind === 'running' ? getTerminalSpawnId(id) : undefined,
+      async () => {
+        await invoke('remote_desktop_ready', { complete: true })
+        release?.()
+        root.inert = false
+      },
+    )
   }
-  ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(<><App /><RemoteIndicator /></>)
-  if (!takeover) void startRemote()
+  ReactDOM.createRoot(root).render(<><App onHydrated={onHydrated} /><RemoteIndicator /></>)
+  void startRemote()
 }
 void mountDesktop()
