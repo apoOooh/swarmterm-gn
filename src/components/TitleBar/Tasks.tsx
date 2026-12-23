@@ -5,12 +5,14 @@ import { useModalFocus } from '@/components/ui/use-modal-focus'
 import { taskDetail, type TaskSnapshot } from '@/lib/tasks'
 import { selectFocusedTerminalId, useAppStore } from '@/store/app-store'
 import { actionStyle, TaskOptions } from './TaskOptions'
+import { TaskApprovals, useTaskInbox } from './TaskApprovals'
 import { manageTasks, tasksSnapshot } from '@/tauri/tasks'
 
 /** One request at a time. Never leave a polling interval behind a closed dialog. */
 function TaskDialog({ close }: { close: () => void }): ReactElement {
   const root = useModalFocus(true, close, selectFocusedTerminalId(useAppStore.getState()))
-  const [tab, select] = useState('Queue')
+  const count = useTaskInbox().offers.length
+  const [tab, select] = useState(count ? 'Approvals' : 'Queue')
   const [confirm, ask] = useState('')
   const [pending, setPending] = useState('')
   const [notice, notify] = useState('')
@@ -88,12 +90,12 @@ function TaskDialog({ close }: { close: () => void }): ReactElement {
             <X className="h-4 w-4" />
           </button>
         </div>
-        <nav className="flex gap-2 border-b border-border p-2" aria-label="Task views">
-          {['Queue', 'History', 'CPU pool'].map(name =>
+        <nav className="flex flex-wrap gap-2 border-b border-border p-2" aria-label="Task views">
+          {['Queue', 'History', 'CPU pool', 'Approvals'].map(name =>
             <button key={name} aria-pressed={tab === name} className={actionStyle + ' aria-pressed:bg-accent'}
-              onClick={() => { select(name); ask(''); notify('') }}>{name}</button>)}
+              onClick={() => { select(name); ask(''); notify('') }}>{name}{name === 'Approvals' && count > 0 && ' (' + count + ')'}</button>)}
         </nav>
-        {tab !== 'Queue' ? <TaskOptions key={tab} history={tab === 'History'} /> : <>
+        {tab === 'Approvals' ? <TaskApprovals /> : tab !== 'Queue' ? <TaskOptions key={tab} history={tab === 'History'} /> : <>
         {notice && <p role="status" className="break-all px-4 py-2 text-xs">{notice}</p>}
         {error && (
           <p role="alert" className="break-words px-4 py-3 text-xs text-destructive">
@@ -156,17 +158,23 @@ function TaskDialog({ close }: { close: () => void }): ReactElement {
 
 export function TasksButton({ settings = false }: { settings?: boolean } = {}): ReactElement {
   const [open, setOpen] = useState(false)
+  const count = useTaskInbox().offers.length
+  const pending = count + (count === 1 ? ' task awaiting approval' : ' tasks awaiting approval')
   return (
     <>
       <button
         type="button"
         data-tauri-drag-region="false"
         aria-label="Tasks"
-        title="Tasks — view running and queued builds and tests"
+        aria-description={count ? pending : undefined}
+        title={count ? pending : 'Tasks — view running and queued builds and tests'}
         onClick={() => setOpen(true)}
-        className={settings ? actionStyle : "mr-1 flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"}
+        className={settings ? actionStyle : "relative mr-1 flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"}
       >
         {settings ? 'Open Tasks' : <ListChecks className="h-4 w-4" />}
+        {count > 0 && <span role="status" className={settings ? 'ml-2' : 'absolute -right-1 -top-0.5 min-w-4 rounded-full bg-primary px-1 text-[10px] font-semibold leading-4 text-primary-foreground'}>
+          {settings ? pending : <><span aria-hidden="true">{count}</span><span className="sr-only">{pending}</span></>}
+        </span>}
       </button>
       {open && createPortal(<TaskDialog close={() => setOpen(false)} />, document.body)}
     </>

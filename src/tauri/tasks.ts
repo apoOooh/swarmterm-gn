@@ -18,3 +18,11 @@ type Request =
 export function manageTasks<T = void>(request: Request): Promise<T> {
   return invoke('tasks_manage', { request })
 }
+
+export function taskRequests(): Promise<import('@/lib/task-requests').TaskRequest[]> {
+  return invoke('task_requests')
+}
+
+export function decideTask(taskId: string, approve: boolean, leadConfirmed: boolean): Promise<void> {
+  return invoke('task_decide', { taskId, approve, leadConfirmed })
+}
