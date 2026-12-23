@@ -116,7 +116,7 @@ type Target = {
   continues?: boolean
   generation: string
   action?: { key: string; token: string }
-  slash?: { since: number; revision?: number; token: string }
+  slash?: { state: 'idle' | 'working'; since: number; revision?: number; token: string }
   unknownSince?: number
   /** Recent action tokens of intervals in which the chat itself was open. */
   chat?: string[]
@@ -222,10 +222,10 @@ function target(workspace: Project, pane: LeafNode) {
   } else delete entry.action
   const account = paneAccount(pane, entry, state)
   // Keep the ordinary idle action undefined for existing phones.
-  if (state?.state === 'idle' && supported(pane.agentId)) {
+  if ((state?.state === 'idle' || state?.state === 'working') && supported(pane.agentId)) {
     const revision = typing().inputRev[tid]
-    if (entry.slash?.since !== state.sinceMs || entry.slash.revision !== revision)
-      entry.slash = { since: state.sinceMs, revision, token: random() }
+    if (entry.slash?.state !== state.state || entry.slash.since !== state.sinceMs || entry.slash.revision !== revision)
+      entry.slash = { state: state.state, since: state.sinceMs, revision, token: random() }
   } else delete entry.slash
   return { generation: entry.generation, input, question, action: entry.action?.token, account, slash: entry.slash?.token }
 }
@@ -277,7 +277,7 @@ function readable(pane: { id: string; agentId?: string }, read: () => Pane): Pan
 // Never stop an active process, a pending account switch or a local draft.
 function resumeHere(p: LeafNode, idle?: string) {
   const tid = p.terminalId
-  if (!idle || !isRunning(p) || p.accountId !== getTerminalAccountId(tid) ||
+  if (!idle || useAgentStateStore.getState().byId[tid]?.state !== 'idle' || !isRunning(p) || p.accountId !== getTerminalAccountId(tid) ||
       usePendingSwitchStore.getState().byId[tid] || liveSubagents(p) || isSending(tid) || typedJustNow(tid) ||
       getTerminalDraftInfo(tid)?.composing !== false) return
   const field = getRemoteInput(tid)

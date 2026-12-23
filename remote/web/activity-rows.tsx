@@ -41,8 +41,10 @@ export function matchesAgent(node: AgentNode, branch: string | undefined, agent:
 export const SubagentEvent = memo(function SubagentEvent({ id, event }: { id: string; event: Subagent }) {
   const links = useContext(AgentLinks)
   const name = event.name?.trim()
-  const ids = name && links?.tree ? links.tree.nodes.filter(node =>
-    matchesAgent(node, links.branch, links.agent, name)).map(node => node.id) : []
+  const matches = name && links?.tree ? links.tree.nodes.filter(node =>
+    matchesAgent(node, links.branch, links.agent, name)) : []
+  const child = matches.length === 1 ? matches[0] : undefined
+  const metadata = [child?.model?.trim(), child?.effort?.trim()].filter(Boolean).join(' · ')
   const [label, Icon] = Object.hasOwn(states, event.state) ? states[event.state] : ['Updated', GitFork] as const
   return (
     <div className="subagent-event" data-state={event.state} data-message={id}>
@@ -53,11 +55,13 @@ export const SubagentEvent = memo(function SubagentEvent({ id, event }: { id: st
           <span><Icon aria-hidden="true" size={14} />{label}</span>
         </div>
         {event.name && <bdi>{event.name}</bdi>}
+        {metadata && <small className="subagent-settings" dir="auto">{metadata}</small>}
       </div>
-      {links && name && ids.length > 0 && <button className="open-agent"
-        aria-label={(ids.length === 1 ? 'Open agent ' : 'Choose agent ') + event.name}
-        aria-haspopup={ids.length > 1 ? 'dialog' : undefined}
-        disabled={links.busy} onClick={e => ids.length === 1 ? links.select(ids[0]) : links.tree?.choose(e.currentTarget, name)}>
+      {links && name && matches.length > 0 && <button className="open-agent"
+        aria-label={(matches.length === 1 ? 'Open agent ' : 'Choose agent ') + event.name}
+        aria-description={metadata || undefined}
+        aria-haspopup={matches.length > 1 ? 'dialog' : undefined}
+        disabled={links.busy} onClick={e => child ? links.select(child.id) : links.tree?.choose(e.currentTarget, name)}>
         <ChevronRight size={18} aria-hidden="true" />
       </button>}
     </div>

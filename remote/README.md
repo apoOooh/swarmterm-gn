@@ -299,7 +299,7 @@ after one hour or on desktop exit. The CLI or its provider may retain data.
 
 ### Input and confirmation
 
-The desktop advertises slash commands for eligible idle panes. The phone
+The desktop advertises slash commands for eligible idle and working panes. The phone
 can send any command that fits the grammar in `src/remote/slash.ts`: one
 line, a slash, a name and optional arguments. The list only helps to find
 one. It starts with what the installed CLI reports, followed by maintained
@@ -313,11 +313,15 @@ suggestions for commands the CLI does not report:
 
 The PC keeps a list for two minutes per agent, account and folder, then
 shows the old one while it refreshes. A failure leaves the suggestions.
-Selection edits the draft. Only an explicit Send requests execution. The
+Selection edits the draft. Send or Queue requests execution. The
 PC checks the empty prompt, sends a bracketed paste and verifies the
 visible text before writing Enter. Commands without arguments carry a
 trailing space to dismiss completion except for Codex `/goal`, where a
-space can highlight `clear`. Slash commands never queue.
+space can highlight `clear`, and working Codex `/compact`, which uses
+Tab to request the CLI’s own follow-up queue. Codex rejects Enter for that
+command while busy. Claude Code chooses whether to queue a command.
+Check Live output for the CLI’s result. A phone never automatically retries
+a command after the pane changes or submission becomes uncertain.
 
 In Live output, swipe down at the top or tap Earlier output to read rows
 the terminal still retains. These reads use `pane.read` with the
@@ -383,7 +387,7 @@ The CLI can take the message but queue it until its next step. A newly
 observed queue with a cleared message field sets `queued: true` on the
 response. `cliQueue` on the pane advertises an opaque ID and, when shown,
 the visible count. This is separate from a waiting message still on the
-phone. With an active task and an explicit shortcut, **Send now** asks
+phone. With an active task and an explicit shortcut, **Send queued** asks
 before interrupting the task to submit the CLI queue. `queue.steer`
 requires the same pane, task, queue ID, empty field and confirmation.
 Claude Code advertises Ctrl+X then Ctrl+S. Codex advertises Esc for messages

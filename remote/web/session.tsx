@@ -1,5 +1,6 @@
 import { AgentLinks, type AgentChoices } from './activity-rows'
 import { Agents } from './agents'
+import { mediaInventory } from './media-read'
 import type { Reading } from './live-output'
 import { pruneReadings, readingKey, trail, useTraversal, type Route } from './navigation'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
@@ -77,9 +78,9 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const current = useRef(target)
   const confirmation = useSessionConfirmation(rows, act)
   const commands = useCommands(ref, w, p)
-  // The screen a decision to send anyway is based on.
-  function screen({ anyway, workspaceId, paneId, generation }: Omit<Request, 'id'>) {
-    return anyway === undefined ? undefined : async () => {
+  // Read the original pane even when its live output is hidden in Chat.
+  function screen({ workspaceId, paneId, generation }: Omit<Request, 'id'>) {
+    return async () => {
       if (!ref.current || identity.current !== generation) return { id: '' }
       return ref.current.request({ op: 'pane.read', workspaceId, paneId, generation })
     }
@@ -139,6 +140,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     if (r.id === 'ready') confirmation.update()
     if (r.workspaces) {
       const rows = received.current = r.workspaces
+      if (ref.current) mediaInventory(ref.current, rows)
       confirmation.update(rows)
       if ((chats.current.size || lastReading.current) &&
           !pruneReadings(rows, chats.current, lastReading.current?.key)) lastReading.current = undefined
@@ -304,7 +306,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     const { id: menu, view, confirm, held } = p.menu
     const command = paneRequest(w.id, p, { op: 'menu.key', agent: p.agent, menu, view, ...input })
     const moves = 'key' in input && NAVIGATION.includes(input.key)
-    if (confirm && (!moves || (held && 'key' in input && input.key === 'escape'))) confirmation.act(command, trigger, undefined, () => void sendKey({ ...command, confirmed: true }, done))
+    if (confirm && (!moves || (held && 'key' in input && input.key === 'escape')))
+      confirmation.act(command, trigger, undefined, () => void sendKey({ ...command, confirmed: true }, done), screen(command))
     else void sendKey(command, done)
   }
   async function sendKey(command: Omit<Request, 'id'>, done?: () => void) {
@@ -388,7 +391,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     }
     confirmation.ask({
       trigger, title: 'Discard messages and leave?', target: 'PC · ' + pc.slice(0, 8),
-      detail: 'Leaving will delete all drafts and previous messages kept in this tab.',
+      detail: 'Leaving discards unsent drafts and recovered text from this tab. The PC keeps your conversation history.',
       action: 'Discard and leave', accept: () => leave(''),
     })
   }
@@ -455,6 +458,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                 aria-label={controlsOpen ? 'Hide session controls' : 'Show session controls'}
                 onClick={() => setControlsOpen(open => !open)}
               >
+                {!desktop && !controlsOpen && <span>{p.name}</span>}
                 {controlsOpen ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
               </button>
             </>}
@@ -462,7 +466,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
         )}
         {!branch && <SessionHeader
           pc={pc}
-          connection={connectionError || problem ? 'Offline' : ready && !pcQuiet ? 'Online' : 'Connecting'}
+          connection={problem === 'inUse' ? 'In use' : connectionError || problem ? 'Offline' : ready && !pcQuiet ? 'Online' : 'Connecting'}
           workspace={w?.name}
           pane={p}
           busy={busy}
@@ -528,6 +532,11 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                     m.status === 'sent' ? 'Sent to previous session' : 'Delivery unconfirmed'}
                 </summary>
                 {m.files?.map((file, i) => <RecoveredFile key={i} file={file} />)}
+                {m.text && <button onClick={async () => {
+                  try { await navigator.clipboard.writeText(m.text); notify('Previous text copied.') }
+                  catch { notify('Select the read-only text below and copy it manually.') }
+                }}>Copy text</button>}
+                <small>Read only</small>
                 <textarea aria-label="Previous message" readOnly value={m.text} onFocus={(e) => e.target.select()} />
                 <button
                   disabled={busy}
@@ -592,9 +601,13 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             )}
             {problem === 'expired' && fallback && (
               <p>
-                If the sign-in tab was blocked, allow pop-ups or use this link.{' '}
-                <a href="/#reauth" target="_blank" rel="noopener">Open sign-in in a new tab</a>{' '}
-                Still signed out here? Copy your draft, then{' '}<a href="/auth/login">sign in in this tab</a>.
+                <a href="/#reauth" target="_blank" rel="noopener">Open sign-in in a new tab</a>
+              </p>
+            )}
+            {problem === 'expired' && fallback && (
+              <p>
+                If that fails, copy your draft first.
+                <a href="/auth/login">Sign in in this tab</a>
               </p>
             )}
           </article>
@@ -618,6 +631,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
               output={output.output ?? ''}
               boundary={output.olderOutput}
               earlierOutput={offset => ref.current!.request(paneRequest(w.id, p, { op: 'pane.read', offset }))}
+              newSession={trigger => create({ op: 'session.create', trigger, fromChat: true })}
               contentError={contentError}
               composer={composer}
               busy={busy}

@@ -129,6 +129,7 @@ export async function checkCatalog({ page, mobile, catalog, step, until }) {
 
   step('list only inactive chats in the selected workspace')
   await button(mobile, 'Recent sessions for ' + original).click()
+  step('wait for the inactive synthetic rollout')
   const row = mobile.locator('button.recent')
   await row.getByText(recentTitle, { exact: true }).waitFor()
   assert.equal(await row.count(), 1)

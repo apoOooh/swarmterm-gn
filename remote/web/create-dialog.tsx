@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Check, ChevronDown, Folder, FolderPlus, MessageSquarePlus, Repeat, UserRound, X } from 'lucide-react'
 import {
   MAX_WORKSPACE_NAME_LENGTH, WORKSPACE_ACCOUNT, validWorkspaceName,
@@ -36,14 +36,21 @@ function Accounts({ usageAvailable, accounts, pools, session, value, select, bus
   accounts: LaunchAgent['accounts']
   pools: RemotePool[]
   session: boolean
-  value?: string
+  value?: string | null
   select: (account?: string) => void
   busy: boolean
 }) {
   const options = session ? [{ name: 'Workspace setting', id: undefined }, ...accounts] : accounts
   return (
     <div role="group" aria-label="Account" className="create-accounts">
-      <span className="create-label">Account</span>
+      <span className="create-label">{pools.length ? 'Account or pool' : 'Account'}</span>
+      {pools.map(pool => (
+        <button key={pool.id} aria-pressed={value === pool.id} disabled={busy} onClick={() => select(pool.id)}>
+          <Repeat size={16} aria-hidden="true" />
+          <span>Pool: {pool.name}<small className="pool-summary">{poolSummary(pool, accounts)}</small></span>
+          {value === pool.id && <Check size={17} aria-hidden="true" />}
+        </button>
+      ))}
       {options.map((option) => {
         const Icon = option.id ? UserRound : Folder
         const selected = value === option.id
@@ -58,13 +65,6 @@ function Accounts({ usageAvailable, accounts, pools, session, value, select, bus
           </button>
         )
       })}
-      {pools.map(pool => (
-        <button key={pool.id} aria-pressed={value === pool.id} disabled={busy} onClick={() => select(pool.id)}>
-          <Repeat size={16} aria-hidden="true" />
-          <span>Pool: {pool.name}<small className="pool-summary">{poolSummary(pool, accounts)}</small></span>
-          {value === pool.id && <Check size={17} aria-hidden="true" />}
-        </button>
-      ))}
     </div>
   )
 }
@@ -86,7 +86,9 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
   const agents = launch ?? legacy
   const [agent, setAgent] = useState(agents[0]?.agent)
   const selected = agents.find((a) => a.agent === agent)
-  const [account, setAccount] = useState(session ? undefined : selected?.accounts[0]?.id)
+  // Undefined uses the workspace setting. A refused pool requires a new
+  // explicit choice, so it must not fall back to that setting silently.
+  const [account, setAccount] = useState<string | null | undefined>(session ? undefined : selected?.accounts[0]?.id)
   const pools = selected?.pools?.pools ?? []
   const pool = pools.find(row => row.id === account)
   const [delivery, setDelivery] = useState<'sending' | 'unconfirmed' | 'timeout' | Response>()
@@ -98,7 +100,11 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
   const problem = unavailable(op, workspaces, workspace) ??
     (launch && !agents.length ? 'No agents available. Check the agents on your PC.' : undefined)
   const badName = !session && !!name.trim() && !validWorkspaceName(name)
-  const disabled = busy || !workspace || !selected || staleSource || staleAccount || !!problem || badName ||
+  const invalidName = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    if (badName) invalidName.current?.scrollIntoView({ block: 'nearest' })
+  }, [badName])
+  const disabled = account === null || busy || !workspace || !selected || staleSource || staleAccount || !!problem || badName ||
     (session && !source?.generation) || (!session && !!launch && !account)
 
   function switchMode() {
@@ -112,7 +118,7 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
     close(busy ? 'Request sent. ' + checkWorkspaces : undefined)
   }
   async function submit() {
-    if (disabled || !source || !selected) return
+    if (disabled || account === null || !source || !selected) return
     setDelivery('sending')
     const result = await client.request({
       op, workspaceId: source.workspaceId, agent: selected.agent,
@@ -124,6 +130,7 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
     })
     // Only legacy success can omit the destination and return to Workspaces.
     const confirmed = result.created ? newDestination(source, rows, result.created) : !launch
+    if (pool && result.error) setAccount(null)
     setDelivery(result.error || confirmed ? result : 'unconfirmed')
   }
 
@@ -162,71 +169,77 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
         <div>
           <h2 id="create-title" tabIndex={-1}>{session ? 'New session' : 'New workspace'}</h2>
           <p id="create-description">
-            {session ? 'Add a pane to an open workspace.' : 'Use the source workspace’s folder.'}
+            {workspace
+              ? (session ? 'Add a pane to ' : 'Use the folder from ') + labelFor(workspace, workspaces)
+              : session ? 'Add a pane to an open workspace.' : 'Use the source workspace’s folder.'}
           </p>
         </div>
         <button aria-label="Close dialog" onClick={dismiss}><X size={20} aria-hidden="true" /></button>
       </div>
       <div className="create-fields">
-        <div className="create-source">
-          <div className="create-label">
-            {sourceLabel}
-            {intent.fromChat && (
-              <button disabled={busy} onClick={switchMode}>
-                {session ? <FolderPlus size={16} aria-hidden="true" /> : <MessageSquarePlus size={16} aria-hidden="true" />}
-                {session ? 'New workspace' : 'New session'}
-              </button>
-            )}
-          </div>
-          <div className="workspace-picker">
-            <Folder aria-hidden="true" size={18} />
-            <span aria-hidden="true">{workspace ? labelFor(workspace, workspaces) : 'Choose a workspace'}</span>
-            <ChevronDown aria-hidden="true" size={18} />
-            <select aria-label={sourceLabel} value={workspace?.id ?? ''} disabled={busy || !workspaces.length}
-              onChange={(e) => {
-                const row = workspaces.find((w) => w.id === e.target.value)
-                setSource(row && sourceFor(op, row, current))
-                setDelivery(undefined)
-              }}>
-              <option value="" disabled>Choose a workspace</option>
-              {workspaces.map((w) => <option key={w.id} value={w.id}>{labelFor(w, workspaces)}</option>)}
-            </select>
-          </div>
-        </div>
-        {!session && launch && (
-          <label className="create-name">
-            <span className="create-label">Workspace name <small>Optional</small></span>
-            <input aria-label="Workspace name" value={name} onChange={(e) => setName(e.target.value)}
-              placeholder="Automatic name" maxLength={MAX_WORKSPACE_NAME_LENGTH} autoComplete="off"
-              disabled={busy} enterKeyHint="done" aria-invalid={badName} />
-            {badName && <small role="alert">Use a display name without paths or special characters.</small>}
-          </label>
-        )}
-        {agents.length > 0 && (
-          <div className="create-agents" role="group" aria-label="Agent">
-            <span className="create-label">Agent</span>
-            {agents.map((a) => (
-              <button key={a.agent} disabled={busy} aria-pressed={a.agent === agent}
-                onClick={() => {
-                  if (agent !== a.agent) {
-                    setAgent(a.agent)
-                    setAccount(session ? undefined : a.accounts[0]?.id)
-                    setDelivery(undefined)
-                  }
+        {!workspaces.length ? <p role="alert">{problem}</p> : <>
+          <div className="create-source">
+            <div className="create-label">
+              {sourceLabel}
+              {!workspace && <small>Required</small>}
+              {intent.fromChat && (
+                <button disabled={busy} onClick={switchMode}>
+                  {session ? <FolderPlus size={16} aria-hidden="true" /> : <MessageSquarePlus size={16} aria-hidden="true" />}
+                  {session ? 'New workspace' : 'New session'}
+                </button>
+              )}
+            </div>
+            <div className="workspace-picker">
+              <Folder aria-hidden="true" size={18} />
+              <span aria-hidden="true">{workspace ? labelFor(workspace, workspaces) : 'Choose a workspace'}</span>
+              <ChevronDown aria-hidden="true" size={18} />
+              <select required aria-label={sourceLabel} value={workspace?.id ?? ''} disabled={busy || !workspaces.length}
+                onChange={(e) => {
+                  const row = workspaces.find((w) => w.id === e.target.value)
+                  setSource(row && sourceFor(op, row, current))
+                  setDelivery(undefined)
                 }}>
-                <AgentIcon agent={a.agent} />{agentName(a.agent)}
-              </button>
-            ))}
+                <option value="" disabled>Choose a workspace</option>
+                {workspaces.map((w) => <option key={w.id} value={w.id}>{labelFor(w, workspaces)}</option>)}
+              </select>
+            </div>
           </div>
-        )}
-        {launch && selected && (
-          <Accounts usageAvailable={selected.usageAvailable} accounts={selected.accounts} pools={pools} session={session} value={account} busy={busy}
-            select={(id) => { setAccount(id); setDelivery(undefined) }} />
-        )}
-        {!launch && <small>Your PC will choose the account.</small>}
+          {!session && launch && (
+            <label className="create-name">
+              <span className="create-label">Workspace name <small>Optional</small></span>
+              <input aria-label="Workspace name" value={name} onChange={(e) => setName(e.target.value)}
+                placeholder="Automatic name" maxLength={MAX_WORKSPACE_NAME_LENGTH} autoComplete="off"
+                disabled={busy} enterKeyHint="done" aria-invalid={badName} aria-describedby={badName ? 'name-error' : undefined} />
+              {badName && <small id="name-error" ref={invalidName} role="alert">Use a display name without paths or special characters.</small>}
+            </label>
+          )}
+          {agents.length > 0 && (
+            <div className="create-agents" role="group" aria-label="Agent">
+              <span className="create-label">Agent</span>
+              {agents.map((a) => (
+                <button key={a.agent} disabled={busy} aria-pressed={a.agent === agent}
+                  onClick={() => {
+                    if (agent !== a.agent) {
+                      setAgent(a.agent)
+                      setAccount(session ? undefined : a.accounts[0]?.id)
+                      setDelivery(undefined)
+                    }
+                  }}>
+                  <AgentIcon agent={a.agent} />{agentName(a.agent)}
+                </button>
+              ))}
+            </div>
+          )}
+          {launch && selected && (
+            <Accounts usageAvailable={selected.usageAvailable} accounts={selected.accounts} pools={pools} session={session} value={account} busy={busy}
+              select={(id) => { setAccount(id); setDelivery(undefined) }} />
+          )}
+          {!launch && <small>Your PC will choose the account.</small>}
+        </>}
       </div>
       <div className="create-actions">
-        {!busy && (problem || response?.error) && <p role="alert">{problem ?? response?.error}</p>}
+        {!busy && !!workspaces.length && (problem || response?.error) && <p role="alert">{problem ?? response?.error}</p>}
+        {account === null && <small>Choose an account or pool to try again.</small>}
         <button onClick={dismiss}>{busy ? 'Close' : 'Cancel'}</button>
         <button className="primary" aria-live="polite" disabled={disabled} onClick={() => void submit()}>
           {created ? 'Opening session…' : busy ? 'Creating…' : session ? 'Start session' : 'Create workspace'}

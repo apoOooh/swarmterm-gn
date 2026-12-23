@@ -211,7 +211,7 @@ export function registerConfirmations(mobile) {
       () => { workspace.panes.push({ ...workspace.panes[0], id: 'new' }) },
       () => { workspace.name = 'Renamed' },
     ]) {
-      await button(page, 'Close').tap()
+      await button(page, 'Close workspace').tap()
       await dialog.getByText('Close ' + workspace.panes.length + ' panes', { exact: false }).waitFor()
       change()
       await f.push(f.snapshot)
@@ -301,7 +301,7 @@ export function registerConfirmations(mobile) {
     await page.getByText('Manage access').tap()
     const pc = await page.locator('.device h2').textContent()
     const revoke = button(page, 'Revoke PC')
-    const dialog = confirmation(page, 'Revoke PC?')
+    const dialog = confirmation(page, 'Disconnect all phones?')
     const posts = []
     const gate = Promise.withResolvers()
     await page.route('**/api/revoke', async (route) => {
@@ -337,11 +337,11 @@ export function registerConfirmations(mobile) {
 
   mobile('forget confirmation retains the browser key on cancel and removes it on approval', async (f) => {
     const { page } = f
-    const dialog = confirmation(page, 'Forget phone?')
-    for (const action of ['Cancel', 'Forget phone']) {
+    const dialog = confirmation(page, 'Unpair this browser?')
+    for (const action of ['Cancel', 'Unpair browser']) {
       await page.getByTitle('Back to PCs').tap()
       await page.getByText('Manage access').tap()
-      await button(page, 'Forget phone').tap()
+      await button(page, 'Unpair browser').tap()
       await button(dialog, action).tap()
       if (action === 'Cancel') {
         await button(page, 'Connect').tap()

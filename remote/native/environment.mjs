@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer as tcpServer } from 'node:net'
 import { existsSync } from 'node:fs'
-import { copyFile, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
@@ -166,7 +166,9 @@ async function attach(child, debugPort, step, diagnostics) {
 export async function run(exe, hosted, step, exercise) {
   assert.equal(process.platform, 'win32')
   assert.match(exe, /[\\/]debug[\\/]swarmterm\.exe$/i)
-  const home = await mkdtemp(join(root, 'node_modules/.remote-native-'))
+  // Rust canonicalizes the workspace before looking up transcripts. Resolve
+  // a linked node_modules first so the seeded profile records the same path.
+  const home = await mkdtemp(join(await realpath(join(root, 'node_modules')), '.remote-native-'))
   let vite, child, phone, stopped
   const created = [home]
   const system = join(process.env.SystemRoot, 'System32')

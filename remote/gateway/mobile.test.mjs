@@ -13,6 +13,7 @@ import { registerCli } from './mobile-cli.mjs'
 import { registerComposer } from './mobile-composer.mjs'
 import { registerInput } from './mobile-input.mjs'
 import { registerDelivery } from './mobile-delivery.mjs'
+import { registerLayout } from './mobile-layout.mjs'
 import { registerMedia } from './mobile-media.mjs'
 import { registerData } from './mobile-data.mjs'
 import { registerFormat } from './mobile-format.mjs'
@@ -45,6 +46,7 @@ registerFiles(mobile)
 registerInput(mobile)
 registerDelivery(mobile)
 registerFormat(mobile)
+registerLayout(mobile)
 registerMedia(mobile)
 registerData(mobile)
 registerHistory(mobile)
@@ -224,7 +226,7 @@ mobile('search and reconnect preserve a parked draft without scanning recent ses
   await page.setViewportSize({ width: 320, height: 480 })
   const search = page.getByRole('searchbox')
   await search.fill('unknown session')
-  await page.getByText('No matching sessions.').waitFor()
+  await page.getByText('No matching workspaces or panes.').waitFor()
   await page.getByText('Clear search').click()
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
   assert.equal(requests(f, 'session.list').length, 0)
@@ -405,7 +407,7 @@ mobile('resume in pane searches, previews and confirms the selected conversation
   assert.equal(await page.getByText('Unrelated', { exact: true }).count(), 0)
   await page.getByText('Earlier project', { exact: true }).click()
   await page.getByText('Preview of earlier work').waitFor()
-  const prompt = confirmation(page, 'Replace session in this pane?')
+  const prompt = confirmation(page, 'Replace this session?')
   await button(page, 'Resume here').click()
   await button(prompt, 'Cancel').click()
   assert.equal(requests(f, 'pane.resume').length, 0)
@@ -432,7 +434,7 @@ mobile('resume in pane cancels stale consent when desktop input changes', async 
   await button(page, 'Resume session').click()
   await page.getByText('Earlier project', { exact: true }).click()
   await button(page, 'Resume here').click()
-  const prompt = confirmation(page, 'Replace session in this pane?')
+  const prompt = confirmation(page, 'Replace this session?')
   await prompt.waitFor()
   delete f.snapshot.workspaces[0].panes[1].resumeHere
   await f.push(f.snapshot)
@@ -959,6 +961,7 @@ async function setupPage(f) {
   const { page } = f
   const setup = await f.scanSetup()
   await button(page, 'Register this PC').waitFor()
+  assert.deepEqual(await page.locator('.enrollment button').allTextContents(), ['Cancel', 'Register this PC'])
   assert.equal(setup.logins, 1)
   assert.equal(setup.posts, 0)
   assert.equal(setup.exposed, false)
@@ -984,6 +987,7 @@ async function requestApproval(f) {
   const setup = await setupPage(f)
   await button(page, 'Register this PC').tap()
   await page.getByRole('heading', { name: 'Waiting for your PC' }).waitFor()
+  await page.getByText(/cancel and scan a new QR code/).waitFor()
   assert.ok(await setup.offline, 'The remembered PC should still be online')
   assert.equal(f.connections, 1)
   assert.equal(setup.posts, 1)
@@ -1093,7 +1097,7 @@ mobile('device capacity gives recovery instructions and clears the invitation', 
   await setupPage(f)
   await page.route('**/api/enroll', route => route.fulfill({ status: 409 }))
   await button(page, 'Register this PC').click()
-  await page.getByText(/20 PCs.*Revoke/).waitFor()
+  await page.getByText(/20 PCs.*Manage access → Revoke PC/).waitFor()
   await noInvitation(page)
 })
 
@@ -1104,7 +1108,7 @@ mobile('logout on Home also signs out an idle Home tab', async ({ page }) => {
     await tab.route('**/api/devices', route => route.fulfill({ json: [] }))
     await tab.route('**/signed-out.html', route => route.fulfill({ body: 'Signed out' }))
     await tab.goto(origin)
-    await tab.locator('.empty-devices').waitFor()
+    await tab.locator('.empty-devices').getByText(/Settings → Remote control.*scan the QR code/).waitFor()
   }
   await page.route('**/api/logout', route => route.fulfill({ json: {} }))
   await button(page, 'Sign out').click()
@@ -1352,7 +1356,7 @@ mobile('workspace rename, create and confirmed close carry the selected workspac
   await button(page, 'Rename').click()
   const rename = await pending()
   assert.equal(rename.text, 'Renamed project')
-  await disabled(page, 'New session', 'New workspace', 'Rename', 'Close')
+  await disabled(page, 'New session', 'New workspace', 'Rename', 'Close workspace')
   await f.push({ id: rename.id, note: 'Rename received' })
   await page.getByText('Rename received').waitFor()
   f.respond = (q) => ({ note: q.op + ' received' })
@@ -1365,10 +1369,10 @@ mobile('workspace rename, create and confirmed close carry the selected workspac
   const [request] = requests(f, 'workspace.create')
   assert.equal(request.agent, 'claude-code')
   assert.deepEqual(Object.keys(request).sort(), ['agent', 'id', 'op', 'workspaceId'])
-  await button(page, 'Close').click()
+  await button(page, 'Close workspace').click()
   const prompt = confirmation(page, 'Close workspace?')
   await button(prompt, 'Cancel').tap()
-  await button(page, 'Close').click()
+  await button(page, 'Close workspace').click()
   await button(prompt, 'Close workspace').tap()
   await page.getByText('workspace.close received').waitFor()
   const workspace = f.snapshot.workspaces[0]

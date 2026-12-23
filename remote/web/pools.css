@@ -28,15 +28,37 @@
   margin: 0;
   font-size: 14px;
 }
-.pool-buttons,
+.pool-buttons {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.pool-buttons button {
+  padding: 6px;
+}
+.pool-buttons button:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
 .pool-actions {
+  position: sticky;
+  bottom: 0;
+  background: var(--panel);
+  border-top: 1px solid var(--edge);
+  padding-block: 10px;
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
 }
 .pool-actions p {
   flex: 1 1 100%;
+  max-height: max(44px, var(--view-height) * .16);
+  overflow: auto;
 }
+.pool-actions .danger {
+  color: white;
+  background: #bd283b;
+}
+.pool-actions .danger,
 .pool-actions .primary {
   flex: 1;
 }
@@ -44,8 +66,9 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 14px;
-  padding: var(--gutter);
+  padding: var(--gutter) var(--gutter) 0;
   overflow: auto;
+  scroll-padding-bottom: 72px;
   overscroll-behavior: contain;
 }
 .pool-editor label,
@@ -73,8 +96,8 @@
   list-style: none;
 }
 .pool-editor li {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) repeat(3, 44px);
   align-items: center;
   gap: 4px;
   padding: 4px 4px 4px 10px;
@@ -82,8 +105,12 @@
   border-radius: 10px;
 }
 .pool-editor li > span {
-  flex: 1 1 90px;
   min-width: 0;
+}
+/* Keep reorder and remove in the same column for every member, even
+   when a blocked account has a fourth available action. */
+.pool-editor li > button:nth-last-child(4) {
+  grid-area: 2 / 1 / 3 / -1;
 }
 .pool-editor li small {
   display: block;
@@ -100,5 +127,8 @@
 }
 .pool-risk input {
   width: 22px;
+  min-height: 22px;
   height: 22px;
+  margin: 0;
+  accent-color: var(--accent);
 }

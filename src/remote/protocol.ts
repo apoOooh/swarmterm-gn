@@ -253,7 +253,7 @@ export type Pane = {
   status: string
   generation?: string
   action?: string
-  /** Opaque capability for this idle interval. Absent on older desktops. */
+  /** Opaque capability for this idle or working interval. Absent on older desktops. */
   slash?: string
   /** Current idle interval eligible for confirmed in-place resume. */
   resumeHere?: string

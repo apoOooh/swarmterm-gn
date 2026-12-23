@@ -6,7 +6,7 @@ import { ModelButton, type Commands } from './cli'
 
 type SessionHeaderProps = {
   pc: string
-  connection: 'Online' | 'Offline' | 'Connecting'
+  connection: 'Online' | 'Offline' | 'Connecting' | 'In use'
   workspace?: string
   pane?: Pane
   busy: boolean
@@ -51,6 +51,7 @@ export function SessionHeader({
       <button className="connection-device" title="Back to PCs" disabled={busy}
         onClick={(e) => leave(e.currentTarget)}>
         <Monitor className="device-icon" aria-hidden="true" size={16} />
+        <span aria-hidden="true">PCs</span>
         <span className="pc-id">{pc.slice(0, 8)}</span>
         <span data-connection={connection}>{connection}</span>
         <ChevronDown aria-hidden="true" size={14} />

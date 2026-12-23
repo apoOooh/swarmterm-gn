@@ -69,6 +69,7 @@ function AgentList({ trigger, choices, agents, partial, busy, refreshing, error,
     return () => clearInterval(timer)
   }, [])
   const visible = showCompleted ? agents : agents.filter(a => a.state !== 'completed')
+  const names = new Map(agents.map(a => [a.id, a.title]))
   const entries = visible.filter(a => [a.title, a.role, a.model, a.effort, a.state]
     .join(' ').toLowerCase().includes(query.trim().toLowerCase()))
   return <dialog className="remote-dialog agent-list" ref={dialog} aria-label="Agents" onCancel={close}>
@@ -88,11 +89,11 @@ function AgentList({ trigger, choices, agents, partial, busy, refreshing, error,
     <div className="agent-rows">
       {!entries.length && <p>{!visible.length && agents.length ? 'All agents completed.' : 'No matching agents.'}</p>}
       {entries.map(a => <button key={a.id} aria-label={a.title} aria-describedby={'agent-' + a.id}
+        data-nested={a.parent && names.has(a.parent) || undefined}
         disabled={busy || error} onClick={() => { close(); select(a.id) }}>
         <strong dir="auto">{a.title}</strong>
         <span id={'agent-' + a.id}>
-          {a.parent && agents.some(p => p.id === a.parent) &&
-            <small>Under {agents.find(p => p.id === a.parent)?.title}</small>}
+          {a.parent && names.has(a.parent) && <small>Under {names.get(a.parent)}</small>}
           <small>{[a.role, a.model, a.effort].filter(Boolean).join(' · ')}</small>
           <small data-state={a.state}>{status(a, now)}</small>
         </span>
@@ -180,6 +181,7 @@ function Reader({ client, workspace, pane, branch, busy, select, onTree, cache }
   const all = reply?.agents ?? []
   const nodes = branch ? all.filter(a => a.parent === branch) : all
   const count = nodes.filter(a => a.state !== 'completed').length
+  const pill = count ? `Agents (${count})` : nodes.length ? 'Agents (0 active)' : 'Agents'
   const ancestors = path(all, branch)
   const current = useRef<HTMLSpanElement>(null)
   useEffect(() => { current.current?.scrollIntoView({ inline: 'nearest', block: 'nearest' }) }, [ancestors.length])
@@ -205,7 +207,7 @@ function Reader({ client, workspace, pane, branch, busy, select, onTree, cache }
       </nav>}
       {!!(nodes.length || trigger || reply?.partial) &&
         <button className="agent-pill" aria-haspopup="dialog" disabled={busy} onClick={e => show({ trigger: e.currentTarget })}>
-          <Users size={16} aria-hidden="true" /> {nodes.length ? `Agents (${count})` : 'Agents'}
+          <Users size={16} aria-hidden="true" /> {pill}
         </button>}
     </div>
     {branch && timedOut && !error && <div className="session-notices">
@@ -216,6 +218,7 @@ function Reader({ client, workspace, pane, branch, busy, select, onTree, cache }
       choices={menu?.choices} agents={menu?.choices ? nodes.filter(a => matchesAgent(a, branch, pane.agent, menu.choices!)) : nodes}
       close={() => show(undefined)} />}
     {branch && (error ? <div className="agent-error">
+      <small>Main chat · {pane.name}</small>
       <p role="alert">Agent conversation unavailable.</p>
       {allowed && <button disabled={refreshing} onClick={refresh}>Retry</button>}
     </div> : reply ? <Thread history={history} agent={pane.agent} /> : <p role="status">Reading agent…</p>)}

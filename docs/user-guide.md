@@ -900,7 +900,7 @@ appears when the PC cannot find a suitable name.
   room, the controls collapse as you start typing. The chevron stays
   visible. On wide screens you can also switch panes in the sidebar.
 - On a phone, tap the right-pointing tab at the upper left to **Switch
-  panes**, or swipe right from just inside the left edge of the chat.
+  panes**, or swipe right across the conversation. The outer edge stays available for system Back.
   Search by workspace, agent or pane name. Tap a pane to open it. Your
   draft stays with its original pane. Tap outside the drawer to dismiss it.
 - Use browser **Back** and **Forward** to revisit views in this tab.
@@ -929,12 +929,13 @@ appears when the PC cannot find a suitable name.
   activity the PC has observed.
 - Tap **Agents** above an open Codex or Claude Code chat to browse its
   recorded agents. The count and list hide completed agents by default.
-  Even at **Agents (0)**, open the list and turn on **Show completed**
+  Even at **Agents (0 active)**, open the list and turn on **Show completed**
   to read finished conversations. Search by name, role, model,
   effort or status. Details and timing depend on what the CLI records.
   The list can be incomplete for large archives or missing session files.
 - Tap a **Subagent** card with an arrow to read its chat directly, even
-  after completion. If several children match, select one from the chooser.
+  after completion. The card shows the child’s model and effort when
+  recorded and matched to one child. If several children match, select one from the chooser.
   Cards without a matching recorded conversation have no arrow.
 - **Message body unavailable (encrypted by Codex)** means the saved
   conversation includes an agent message header and an encrypted body.
@@ -1092,7 +1093,7 @@ check means the agent finished the work. If delivery is unknown, check the
 pane before sending again. Reloading clears the temporary indicators.
 
 **Queued in CLI** means the CLI reported a queue. When it offers an immediate
-shortcut, tap **Send now** and confirm. This can interrupt work and submit
+shortcut, tap **Send queued** and confirm. This can interrupt work and submit
 all queued messages, including ones entered on the PC. **Waiting for chat**
 means the phone is holding a message until the CLI can accept it.
 
@@ -1113,8 +1114,8 @@ is in the way, the message stays in your field and the phone says why:
   the selection carefully before granting permissions. Use **Close with Esc**
   or **Decline** to dismiss the prompt. The phone
   asks first, because Esc can also decline a request or interrupt the agent.
-- **Unsent text in the message field on the PC.** Tap **Send it** or
-  **Clear it**. The phone asks first if the text did not come from it. Some
+- **Unsent text in the message field on the PC.** Tap **Send PC draft** or
+  **Clear PC draft**. The phone asks first if the text did not come from it. Some
   numbered text looks like a list and can only be cleared.
 - **Somebody is typing on the PC.** Wait a moment and send again.
 - **The agent is starting.** You can go on writing and send in a moment.
@@ -1205,11 +1206,16 @@ uncertain. Recheck the pane and select the files again if needed.
 
 ### Use CLI commands from your phone
 
-In an **Idle** Claude Code or Codex pane, type `/` at the start of the
+In an idle or working Claude Code or Codex pane, type `/` at the start of the
 message or tap **Slash commands**. Keep typing to search. Choose a
 command, add any text it needs and tap **Send**. You can also type and
 send a command that is not in the list. Update the PC and reload Remote
-if commands are missing or refused.
+if commands are missing or refused. Resolve any open question first.
+
+Commands such as `/model` and `/status` can open menus during a turn.
+For `/compact` during active Codex work, tap **Queue**. Remote uses Tab to
+defer compaction until the turn ends. Claude Code manages its own queue.
+Check Live output for the CLI’s response before trying again.
 
 - **Claude Code** lists its own commands, your commands and skills, and
   the values for `/model` and `/effort`. The first time takes a few
@@ -1279,7 +1285,7 @@ output before retrying. Delivery to a pane does not confirm agent completion.
 - **Revoke phone** on the PC removes the pairing. Use it for a lost phone,
   a new browser profile or an isolated home-screen installation. If browser
   key storage fails, enable site storage, revoke the phone and pair again
-  with a fresh QR code. **Manage access → Forget phone** on the website
+  with a fresh QR code. **Manage access → Unpair browser** on the website
   only clears that browser's key.
 - **Turn off and forget credentials** removes local PC credentials. To remove
   the registration, open **Your computers → Manage access → Revoke PC**.
