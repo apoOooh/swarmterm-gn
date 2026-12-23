@@ -14,15 +14,23 @@
 }
 .agent-path {
   display: flex;
-  overflow-x: auto;
+  flex: 1;
+  flex-wrap: wrap;
+  max-height: 88px;
+  overflow: auto;
   scrollbar-width: thin;
 }
 .agent-step, .agent-bar button {
   flex: none;
   white-space: nowrap;
 }
+.agent-step {
+  max-width: 100%;
+  min-height: 44px;
+}
 .agent-step > span, .agent-step button {
-  max-width: min(45vw, 230px);
+  min-width: 0;
+  max-width: 260px;
   overflow: hidden;
   text-overflow: ellipsis;
   display: block;
@@ -96,4 +104,16 @@
 .agent-error {
   margin: auto;
   text-align: center;
+}
+
+@media (max-width: 480px) {
+  .agent-bar nav + .agent-pill {
+    padding-inline: 8px;
+  }
+  .agent-bar nav + .agent-pill svg {
+    display: none;
+  }
+  .agent-bar nav button, .agent-step > span {
+    padding-inline: 4px;
+  }
 }

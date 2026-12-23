@@ -70,6 +70,8 @@ export function registerAgents(mobile) {
     await item(page, 'Nested reply').waitFor()
     assert.equal(await item(page, 'Parent agent reply').count(), 0)
     if (process.env.AGENT_SCREEN) await page.screenshot({ path: process.env.AGENT_SCREEN + '-child.png' })
+    assert.ok(await trail(page).evaluate(el => el.scrollWidth <= el.clientWidth &&
+      [...el.querySelectorAll('button')].every(b => b.getBoundingClientRect().left >= el.getBoundingClientRect().left)))
     assert.equal(await trail(page).locator('[aria-current=page]').innerText(), 'Check inherited access')
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
     assert.doesNotMatch(await page.evaluate(() => JSON.stringify(window.history.state)), /permission|inherited|aaaaaa|draft/i)
@@ -130,6 +132,63 @@ export function registerAgents(mobile) {
     await button(page, 'Agents (3)').waitFor()
     assert.equal(await item(page, 'Stale branch answer').count(), 0)
     assert.equal(await trail(page).count(), 0)
+  }, paired())
+
+  mobile('agent tree keeps verified text on a timeout and clears it on a refusal', async f => {
+    const { page } = f
+    await enter(page)
+    await visit(page, 3, 'Review permissions')
+    await item(page, 'Parent agent reply').waitFor()
+    f.respond = () => ({ error: 'The PC did not answer. Try again.' })
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await item(page, 'Showing the last agent conversation received.').waitFor()
+    assert.ok(await item(page, 'Parent agent reply').isVisible())
+    f.respond = () => ({ error: 'No longer available' })
+    await button(page, 'Retry').tap()
+    await item(page, 'Agent conversation unavailable.').waitFor()
+    assert.equal(await item(page, 'Parent agent reply').count(), 0)
+  }, paired())
+
+  mobile('agent tree tolerates a partial list and ignores a replaced pane on Forward', async f => {
+    const { page, snapshot } = f
+    const original = f.respond
+    f.respond = () => ({ agents: [], partial: true })
+    await enter(page)
+    await button(page, 'Agents').tap()
+    await item(menu(page), 'Some agents may be missing.').waitFor()
+    f.respond = original
+    await button(menu(page), 'Refresh agents').tap()
+    await button(menu(page), 'Review permissions').tap()
+    await item(page, 'Parent agent reply').waitFor()
+    await page.goBack()
+    await item(page, 'All tests passed.').waitFor()
+    await button(page, 'Agents (3)').waitFor()
+    const pane = snapshot.workspaces[0].panes[1]
+    pane.generation = 'replacement'
+    delete pane.agentTree
+    await f.push(snapshot)
+    await item(page, 'Session changed. Check the conversation before sending.').waitFor()
+    await page.goForward()
+    await item(page, 'Remote access').waitFor()
+    assert.equal(await item(page, 'Parent agent reply').count(), 0)
+    assert.equal(await trail(page).count(), 0)
+  }, paired())
+
+  mobile('agent tree scopes a new selection to the replacement generation', async f => {
+    const { page, snapshot } = f
+    await enter(page)
+    await button(page, 'Agents (3)').waitFor()
+    snapshot.workspaces[0].panes[1].generation = 'g2'
+    f.respond = q => {
+      assert.equal(q.generation, 'g2')
+      return { agents: nodes(), ...(q.branch ? history('New generation', '5') : {}) }
+    }
+    await f.push(snapshot)
+    await item(page, 'Session changed. Check the conversation before sending.').waitFor()
+    await visit(page, 3, 'Review permissions')
+    await item(page, 'New generation').waitFor()
+    await button(trail(page), 'Main chat').tap()
+    await page.getByLabel('Message codex').waitFor()
   }, paired())
 
   mobile('agent tree leaves older PCs alone and hides the bubble for an empty tree', async f => {

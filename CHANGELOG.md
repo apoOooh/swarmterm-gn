@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [1.35.9] - 2026-12-23
+
+### Added
+
+- Open **Agents** above a Codex or Claude Code chat in Remote. Search
+  linked agents by name, role, model, effort or status. See elapsed time
+  and available settings for each agent.
+- Read child and grandchild conversations without switching panes. Follow
+  the breadcrumbs or use Back and Forward to retrace your steps. **Main
+  chat** returns to the composer and its draft.
+
 ## [1.35.8] - 2026-12-23
 
 ### Added

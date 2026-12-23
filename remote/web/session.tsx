@@ -572,7 +572,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const branch = restored?.target === target && restored?.generation === p?.generation ? restored?.branch : undefined
   function selectAgent(id?: string) {
     if (!target || busy || pressing || trail.current.target !== target) return
-    const route = { ...trail.current, branch: id }
+    const route = { ...trail.current, generation: p?.generation, branch: id }
     trail.visit(route)
     restoreView(route)
   }
