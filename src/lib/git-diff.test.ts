@@ -137,6 +137,10 @@ index 123..456 100644
     ])
   })
 
+  it('adds no line for the newline that ends the output', () => {
+    expect(parseDiff('@@ -1 +1 @@\n-old\n+new\n')).toHaveLength(3)
+  })
+
   it('carries counters forward (does not throw) on an unmatched hunk header', () => {
     const raw = `@@ garbage @@
 +x`

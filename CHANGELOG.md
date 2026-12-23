@@ -6,7 +6,9 @@
 
 - The Git panel's diff no longer leaves out changed lines that start with
   `-- ` or `++ `, such as removed SQL or Lua comments. The line numbers
-  after them are correct again.
+  after them are correct again, and no empty line follows the last one.
+- Paths printed as `file.ts(3).` or `file.ts(3,4),` open again. Folders whose
+  name starts with a number and a space are links in directory listings.
 - A program in a pane can no longer empty the clipboard with a copy that
   holds only a byte order mark. Copied text keeps a leading mark.
 

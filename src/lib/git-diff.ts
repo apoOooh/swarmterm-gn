@@ -23,7 +23,8 @@ export function parseDiff(raw: string): DiffLine[] {
   let oldNo = 0
   let newNo = 0
   let inHunk = false
-  for (const line of raw.split('\n')) {
+  // Git ends its output with a newline; that is no further line.
+  for (const line of raw.replace(/\n$/, '').split('\n')) {
     // Hunk lines start with ' ', '+', '-' or '\', so `diff ` starts the next file.
     if (line.startsWith('diff ')) inHunk = false
     if (!inHunk && META_PREFIXES.some(p => line.startsWith(p))) continue
