@@ -14,7 +14,7 @@ export async function seedCodexAgents(dir, cwd, root) {
   let parent = root
   for (const [i, title] of [first, second].entries()) {
     const id = randomUUID()
-    const agent_path = i ? '/root/reviewer/researcher' : '/root/reviewer'
+    const agent_path = '/root/' + (i ? first + '/' : '') + title
     const thread_spawn = { parent_thread_id: parent, depth: i + 1, agent_path, agent_nickname: title, agent_role: 'tester' }
     const rows = [
       { type: 'session_meta', payload: { id, cwd, parent_thread_id: parent, agent_nickname: title,

@@ -52,6 +52,8 @@ export function registerAgents(mobile) {
     await field.fill('Keep this parent draft')
     await button(page, 'Agents (3)').tap()
     const dialog = menu(page)
+    await button(dialog, 'Review permissions').waitFor()
+    if (process.env.AGENT_SCREEN) await page.screenshot({ path: process.env.AGENT_SCREEN + '-list.png' })
     const list = await dialog.innerText()
     for (const word of ['Reviewer', 'gpt-6.3-astra', 'medium', 'Running', '2m', 'Completed', '42s']) {
       assert.ok(list.toLowerCase().includes(word.toLowerCase()), word)
@@ -67,6 +69,7 @@ export function registerAgents(mobile) {
     await visit(page, 1, 'Check inherited access')
     await item(page, 'Nested reply').waitFor()
     assert.equal(await item(page, 'Parent agent reply').count(), 0)
+    if (process.env.AGENT_SCREEN) await page.screenshot({ path: process.env.AGENT_SCREEN + '-child.png' })
     assert.equal(await trail(page).locator('[aria-current=page]').innerText(), 'Check inherited access')
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
     assert.doesNotMatch(await page.evaluate(() => JSON.stringify(window.history.state)), /permission|inherited|aaaaaa|draft/i)
@@ -97,6 +100,37 @@ export function registerAgents(mobile) {
     await button(trail(page), 'Main chat').tap()
     await page.getByLabel('Message claude-code').waitFor()
   }, paired('claude-code'))
+
+  mobile('agent tree refreshes metadata and active child text, then ignores a late reply after leaving', async f => {
+    const { page } = f
+    await enter(page)
+    await button(page, 'Agents (3)').tap()
+    const original = f.respond
+    f.respond = q => {
+      const result = original(q)
+      result.agents[0].title = 'Revised title'
+      return result
+    }
+    await button(menu(page), 'Refresh agents').tap()
+    await button(menu(page), 'Revised title').tap()
+    await item(page, 'Parent agent reply').waitFor()
+    f.respond = q => ({ ...original(q), ...history('Updated reply', '3') })
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await item(page, 'Updated reply').waitFor()
+    const pending = Promise.withResolvers()
+    f.respond = q => {
+      if (!q.branch) return original(q)
+      pending.resolve(q)
+    }
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    const q = await pending.promise
+    await button(trail(page), 'Main chat').tap()
+    await item(page, 'All tests passed.').waitFor()
+    await f.push({ id: q.id, ...original(q), ...history('Stale branch answer', '4') })
+    await button(page, 'Agents (3)').waitFor()
+    assert.equal(await item(page, 'Stale branch answer').count(), 0)
+    assert.equal(await trail(page).count(), 0)
+  }, paired())
 
   mobile('agent tree leaves older PCs alone and hides the bubble for an empty tree', async f => {
     const { page, snapshot } = f

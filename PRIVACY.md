@@ -32,6 +32,9 @@ Remote control is optional and requires a Rudelbruder account.
   and pending account switches. It also sees account pools: their names, the
   order of account names, settings and whether each account is available. A confirmed switch can copy a conversation
   between local agent profiles.
+  For open Codex and Claude Code chats the phone also receives linked agent
+  titles, roles, model settings, timing and status when available. Opening
+  a child conversation requests its recorded messages from the PC.
   Account display names and gallery filenames can identify people or projects.
   The phone receives these labels, media types, display times and available
   sizes before you open a preview. For visible chat links and gallery items
