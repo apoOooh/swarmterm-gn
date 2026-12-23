@@ -1,0 +1,420 @@
+//! Windows owner and child lifetime. No handles to this job may escape.
+//! In particular, assigning *after* CreateProcessW would leak a suspended
+//! root if the console owner were killed between those two calls.
+use crate::Priority;
+use std::{
+    ffi::{OsStr, OsString},
+    io,
+    mem::{size_of_val, zeroed},
+    os::windows::{
+        ffi::{OsStrExt, OsStringExt},
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
+    path::{Path, PathBuf},
+    ptr::{null, null_mut},
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    System::{Console::*, JobObjects::*, SystemInformation::GetSystemDirectoryW, Threading::*},
+};
+
+fn error(what: &str) -> String {
+    format!("{what}: {}", io::Error::last_os_error())
+}
+
+fn own(h: HANDLE, what: &str) -> Result<OwnedHandle, String> {
+    if h.is_null() || h == INVALID_HANDLE_VALUE {
+        Err(error(what))
+    } else {
+        // SAFETY: only called on a freshly created non-pseudo handle.
+        Ok(unsafe { OwnedHandle::from_raw_handle(h) })
+    }
+}
+
+pub fn affinity(h: HANDLE) -> Result<usize, String> {
+    let (mut process, mut system) = (0, 0);
+    if unsafe { GetProcessAffinityMask(h, &mut process, &mut system) } == 0 {
+        return Err(error("GetProcessAffinityMask"));
+    }
+    Ok(process)
+}
+
+fn born(h: HANDLE) -> Result<u64, String> {
+    unsafe {
+        let (mut a, mut b, mut c, mut d) = (zeroed(), zeroed(), zeroed(), zeroed());
+        if GetProcessTimes(h, &mut a, &mut b, &mut c, &mut d) == 0 {
+            return Err(error("GetProcessTimes"));
+        }
+        Ok((u64::from(a.dwHighDateTime) << 32) | u64::from(a.dwLowDateTime))
+    }
+}
+pub fn birth() -> Result<u64, String> {
+    born(unsafe { GetCurrentProcess() })
+}
+pub fn alive(pid: u32, birth: u64) -> Option<bool> {
+    let handle = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        )
+    };
+    if handle.is_null() {
+        return (io::Error::last_os_error().raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32))
+            .then_some(false);
+    }
+    let h = own(handle, "open owner").ok()?;
+    match unsafe { WaitForSingleObject(h.as_raw_handle(), 0) } {
+        WAIT_OBJECT_0 => Some(false),
+        WAIT_TIMEOUT => Some(born(h.as_raw_handle()).ok()? == birth),
+        _ => None,
+    }
+}
+
+fn wide(text: &OsStr) -> Vec<u16> {
+    text.encode_wide().chain([0]).collect()
+}
+fn system_cmd() -> Result<PathBuf, String> {
+    let mut buf = [0; 512];
+    let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if len == 0 || len >= buf.len() {
+        return Err("cannot resolve Windows system directory".into());
+    }
+    Ok(PathBuf::from(OsString::from_wide(&buf[..len])).join("cmd.exe"))
+}
+
+fn environment(threads: usize, cache: &Path) -> Vec<u16> {
+    let mut vars = std::collections::BTreeMap::new();
+    for (name, value) in std::env::vars_os() {
+        let key = name.to_string_lossy().to_uppercase();
+        if key.starts_with("SWARMTERM_") || key == "OPENCODE_CONFIG_CONTENT" {
+            continue;
+        }
+        vars.insert(key, (name, value));
+    }
+    for key in [
+        "CARGO_BUILD_JOBS",
+        "GOMAXPROCS",
+        "RAYON_NUM_THREADS",
+        "HEAVY_THREADS",
+    ] {
+        vars.insert(key.into(), (key.into(), threads.to_string().into()));
+    }
+    vars.insert(
+        "SWARMTERM_TASK_ACTIVE".into(),
+        ("SWARMTERM_TASK_ACTIVE".into(), "1".into()),
+    );
+    for (name, value) in [
+        ("SCCACHE_DIR", cache.as_os_str()),
+        ("SCCACHE_CACHE_SIZE", OsStr::new("80G")),
+    ] {
+        vars.entry(name.into())
+            .or_insert_with(|| (name.into(), value.into()));
+    }
+    let mut result = Vec::new();
+    for (_, (name, value)) in vars {
+        result.extend(name.encode_wide());
+        result.push(b'=' as u16);
+        result.extend(wide(&value));
+    }
+    result.push(0);
+    result
+}
+
+fn stream(id: u32) -> Result<OwnedHandle, String> {
+    // Restrict inheritance to fresh handles for the three standard streams.
+    unsafe {
+        let this = GetCurrentProcess();
+        let std = GetStdHandle(id);
+        if std.is_null() || std == INVALID_HANDLE_VALUE {
+            let nul = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open("NUL")
+                .map_err(|e| e.to_string())?;
+            return duplicate(this, nul.as_raw_handle());
+        }
+        duplicate(this, std)
+    }
+}
+
+fn duplicate(this: HANDLE, source: HANDLE) -> Result<OwnedHandle, String> {
+    let mut result = null_mut();
+    if unsafe { DuplicateHandle(this, source, this, &mut result, 0, 1, DUPLICATE_SAME_ACCESS) } == 0
+    {
+        return Err(error("duplicate standard handle"));
+    }
+    own(result, "duplicate standard handle")
+}
+
+struct Attributes(Vec<usize>);
+impl Attributes {
+    fn new() -> Result<Self, String> {
+        let mut size = 0;
+        unsafe {
+            InitializeProcThreadAttributeList(null_mut(), 2, 0, &mut size);
+            if size == 0 || size > 1024 * 1024 {
+                return Err(error("attribute size"));
+            }
+            let mut buf: Vec<usize> = vec![0; size.div_ceil(size_of::<usize>())];
+            if InitializeProcThreadAttributeList(buf.as_mut_ptr().cast(), 2, 0, &mut size) == 0 {
+                return Err(error("initialize process attributes"));
+            }
+            Ok(Self(buf))
+        }
+    }
+    // SAFETY: handles and the slice backing them must outlive the list.
+    unsafe fn add(&mut self, attribute: u32, handles: &[HANDLE]) -> Result<(), String> {
+        if UpdateProcThreadAttribute(
+            self.0.as_mut_ptr().cast(),
+            0,
+            attribute as usize,
+            handles.as_ptr().cast(),
+            std::mem::size_of_val(handles),
+            null_mut(),
+            null(),
+        ) == 0
+        {
+            return Err(error("set process attribute"));
+        }
+        Ok(())
+    }
+}
+impl Drop for Attributes {
+    fn drop(&mut self) {
+        unsafe { DeleteProcThreadAttributeList(self.0.as_mut_ptr().cast()) }
+    }
+}
+
+pub struct Job {
+    handle: OwnedHandle,
+    class: u32,
+}
+
+impl Job {
+    pub fn new(priority: Priority, mask: usize) -> Result<Self, String> {
+        let class = match priority {
+            Priority::Idle => IDLE_PRIORITY_CLASS,
+            Priority::BelowNormal => BELOW_NORMAL_PRIORITY_CLASS,
+        };
+        let handle = own(
+            unsafe { CreateJobObjectW(null(), null()) },
+            "CreateJobObject",
+        )?;
+        let job = Self { handle, class };
+        job.limit(mask)?;
+        Ok(job)
+    }
+    fn limit(&self, mask: usize) -> Result<(), String> {
+        if mask == 0 {
+            return Err("empty task affinity".into());
+        }
+        // SAFETY: fixed-size POD, job is owned until this method returns.
+        unsafe {
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                | JOB_OBJECT_LIMIT_AFFINITY
+                | JOB_OBJECT_LIMIT_PRIORITY_CLASS;
+            info.BasicLimitInformation.PriorityClass = self.class;
+            info.BasicLimitInformation.Affinity = mask;
+            if SetInformationJobObject(
+                self.handle.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                size_of_val(&info) as u32,
+            ) == 0
+            {
+                return Err(error("set task job limits"));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn spawn(
+        &self,
+        request: &crate::cli::Request,
+        entry: &crate::Entry,
+        cache: &Path,
+        before_resume: impl FnOnce(u32),
+    ) -> Result<OwnedHandle, String> {
+        let cmd = system_cmd()?;
+        let exe = wide(cmd.as_os_str());
+        let line = format!("\"{}\" /d /s /c \"{}\"", cmd.display(), request.run);
+        let mut line = wide(OsStr::new(&line));
+        let cwd = wide(request.cwd.as_os_str());
+        let env = environment(entry.threads, cache);
+        let input = stream(STD_INPUT_HANDLE)?;
+        let output = stream(STD_OUTPUT_HANDLE)?;
+        let error_output = stream(STD_ERROR_HANDLE)?;
+        let handles = [
+            input.as_raw_handle(),
+            output.as_raw_handle(),
+            error_output.as_raw_handle(),
+        ];
+        let jobs = [self.handle.as_raw_handle()];
+        let mut attrs = Attributes::new()?;
+        // SAFETY: all arrays and handles outlive attrs and CreateProcessW.
+        // The narrow inheritance list never includes the job handle itself.
+        unsafe {
+            attrs.add(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
+            attrs.add(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles)?;
+            let mut startup: STARTUPINFOEXW = zeroed();
+            startup.StartupInfo.cb = size_of_val(&startup) as u32;
+            startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+            startup.StartupInfo.hStdInput = handles[0];
+            startup.StartupInfo.hStdOutput = handles[1];
+            startup.StartupInfo.hStdError = handles[2];
+            startup.lpAttributeList = attrs.0.as_mut_ptr().cast();
+            let mut pi: PROCESS_INFORMATION = zeroed();
+            if CreateProcessW(
+                exe.as_ptr(),
+                line.as_mut_ptr(),
+                null(),
+                null(),
+                1,
+                EXTENDED_STARTUPINFO_PRESENT
+                    | CREATE_SUSPENDED
+                    | CREATE_UNICODE_ENVIRONMENT
+                    | self.class,
+                env.as_ptr().cast(),
+                cwd.as_ptr(),
+                &startup.StartupInfo,
+                &mut pi,
+            ) == 0
+            {
+                return Err(error("create suspended cmd.exe in task job"));
+            }
+            let process = own(pi.hProcess, "task process")?;
+            let thread = own(pi.hThread, "task thread")?;
+            before_resume(pi.dwProcessId);
+            let mut member = 0;
+            let class = GetPriorityClass(pi.hProcess);
+            if IsProcessInJob(pi.hProcess, self.handle.as_raw_handle(), &mut member) == 0
+                || member == 0
+                || (class != self.class && class != IDLE_PRIORITY_CLASS)
+                || affinity(pi.hProcess)? != crate::topology::mask(&entry.cpus)?
+            {
+                TerminateProcess(pi.hProcess, 1);
+                return Err(
+                    "task job containment, priority or affinity could not be verified".into(),
+                );
+            }
+            // Release exactly our creation suspension. A scanner/debugger
+            // can hold additional suspensions. Only DWORD(-1) signals
+            // API failure, in which case GetLastError is meaningful.
+            match ResumeThread(thread.as_raw_handle()) {
+                u32::MAX => return Err(error("resume task")),
+                0 => return Err("task was already resumed externally".into()),
+                _ => {}
+            }
+            Ok(process)
+        }
+    }
+
+    pub fn terminate(&self) {
+        unsafe {
+            TerminateJobObject(self.handle.as_raw_handle(), 98);
+        }
+    }
+    pub fn drain(&self) -> Result<(), String> {
+        self.terminate();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            unsafe {
+                let mut accounting: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = zeroed();
+                if QueryInformationJobObject(
+                    self.handle.as_raw_handle(),
+                    JobObjectBasicAccountingInformation,
+                    (&raw mut accounting).cast(),
+                    size_of_val(&accounting) as u32,
+                    null_mut(),
+                ) == 0
+                {
+                    return Err(error("query terminated job"));
+                }
+                if accounting.ActiveProcesses == 0 {
+                    return Ok(());
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err("task job did not drain in 30 seconds".into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+pub fn wait(child: &OwnedHandle, timeout: Duration) -> Result<Option<i32>, String> {
+    let h = child.as_raw_handle();
+    match unsafe { WaitForSingleObject(h, timeout.as_millis().min(3000) as u32) } {
+        WAIT_OBJECT_0 => {
+            let mut code = 0;
+            if unsafe { GetExitCodeProcess(h, &mut code) } == 0 {
+                return Err(error("read task exit status"));
+            }
+            Ok(Some(code as i32))
+        }
+        WAIT_TIMEOUT => Ok(None),
+        _ => Err(error("wait for task")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{cli::Request, topology::cpus, Entry, Kind, State};
+
+    #[test]
+    fn nested_job_changes_affinity_without_restarting() {
+        let cwd = tempfile::tempdir().unwrap();
+        let inherited = affinity(unsafe { GetCurrentProcess() }).unwrap();
+        let one = inherited.isolate_lowest_one();
+        let rest = inherited ^ one;
+        let two = one | rest.isolate_lowest_one();
+        let priority = Priority::BelowNormal;
+        let request = Request {
+            kind: Kind::Test,
+            run: "ping -n 31 127.0.0.1 >nul".into(),
+            cwd: cwd.path().into(),
+            max: 1,
+            wait: 1,
+            priority,
+            no_rebalance: false,
+            urgent: false,
+        };
+        let entry = Entry {
+            id: "test".into(),
+            pid: 0,
+            kind: Kind::Test,
+            state: State::Running,
+            cwd: String::new(),
+            max_run_minutes: 1,
+            queued_ms: 0,
+            started_ms: Some(0),
+            cpus: cpus(two),
+            threads: 1,
+            priority,
+            urgent: false,
+            no_rebalance: false,
+        };
+        let task = Job::new(priority, two).unwrap();
+        let child = task.spawn(&request, &entry, cwd.path(), |_| {}).unwrap();
+        let handle = child.as_raw_handle();
+        let class = unsafe { GetPriorityClass(handle) };
+        // The outer heavy wrapper may force Idle. Never try to loosen it.
+        assert!(matches!(
+            class,
+            IDLE_PRIORITY_CLASS | BELOW_NORMAL_PRIORITY_CLASS
+        ));
+        assert_eq!(affinity(handle).unwrap(), two);
+        for bits in [one, two] {
+            task.limit(bits).unwrap();
+            assert_eq!(affinity(handle).unwrap(), bits);
+            assert_eq!(unsafe { GetPriorityClass(handle) }, class);
+        }
+        assert!(wait(&child, Duration::ZERO).unwrap().is_none());
+        task.drain().unwrap();
+        assert_eq!(wait(&child, Duration::from_secs(2)).unwrap(), Some(98));
+    }
+}

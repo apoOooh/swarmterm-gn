@@ -1,0 +1,205 @@
+//! Exercise the real console and kernel inside a separate, disposable queue.
+//! All helpers block or sleep. None of the tests creates CPU load deliberately.
+#![cfg(all(windows, debug_assertions))]
+
+use std::{
+    fs,
+    path::Path,
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+use swarmterm_task::{Snapshot, State};
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, WAIT_OBJECT_0},
+    System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
+};
+
+fn console(dir: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_swarmterm-task"));
+    cmd.current_dir(dir)
+        .env("SWARMTERM_TASK_TEST_DIR", dir)
+        .env("SWARMTERM_TASK_TEST_SINGLE_CORE", "1")
+        .env_remove("SWARMTERM_TASK_TEST_BARRIER")
+        .env_remove("SWARMTERM_TASK_QUEUE_ID")
+        .env_remove("SWARMTERM_TASK_ACTIVE");
+    cmd
+}
+fn status(dir: &Path) -> Snapshot {
+    let out = console(dir).args(["-Status", "-Json"]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn run(dir: &Path, line: &str) -> Command {
+    let mut cmd = console(dir);
+    cmd.args(["-Kind", "test", "-MaxRunMinutes", "1", "-Run", line]);
+    cmd
+}
+
+fn until(mut ready: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(8);
+    while !ready() {
+        assert!(Instant::now() < end, "state deadline");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+// Drop cleans up the test owner even on assertion failure.
+struct Owner(Child);
+impl Drop for Owner {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn pass_through_and_mismatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let queue = status(dir);
+    assert_eq!(queue.version, 1);
+    let out = run(
+        dir,
+        r#"(echo %HEAVY_THREADS%)>"file with spaces.txt" && echo token && echo err 1>&2 && exit 7"#,
+    )
+    .env("SWARMTERM_TASK_QUEUE_ID", &queue.queue_id)
+    .output()
+    .unwrap();
+    assert_eq!(out.status.code(), Some(7), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("token"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("err"));
+    assert!(
+        fs::read_to_string(dir.join("file with spaces.txt"))
+            .unwrap()
+            .trim()
+            .parse::<usize>()
+            .unwrap()
+            > 0
+    );
+    assert!(status(dir).entries.is_empty());
+    let history = fs::read_to_string(dir.join("heavy-history.log")).unwrap();
+    assert_eq!(history.matches(" finished ").count(), 1);
+    assert!(history.contains("exit=7"));
+    assert!(!history.contains("token"));
+    let other = dir.join("mismatch");
+    let out = run(dir, "echo bad > bad")
+        .env("SWARMTERM_TASK_TEST_DIR", &other)
+        .env("SWARMTERM_TASK_QUEUE_ID", queue.queue_id)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(!other.exists());
+    assert!(!dir.join("bad").exists());
+}
+
+#[test]
+fn rejects_bad_requests_before_enqueue() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    for args in [
+        vec!["-Kind", "test", "-Run", "echo bad > bad"],
+        vec![
+            "-Kind",
+            "test",
+            "-MaxRunMinutes",
+            "121",
+            "-Run",
+            "echo bad > bad",
+        ],
+        vec![
+            "-Kind",
+            "test",
+            "-MaxRunMinutes",
+            "1",
+            "-Run",
+            "echo bad > bad",
+            "-Priority",
+            "Normal",
+        ],
+        vec![
+            "-Kind",
+            "test",
+            "-MaxRunMinutes",
+            "1",
+            "-Run",
+            "echo bad > bad",
+            "-WaitMinutes",
+            "0",
+        ],
+    ] {
+        let out = console(dir).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+    }
+    assert!(fs::read_dir(dir).unwrap().next().is_none());
+}
+
+#[test]
+fn suspended_root_dies_with_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let mut owner = Owner(
+        run(dir, "echo bad > bad")
+            .env("SWARMTERM_TASK_TEST_BARRIER", "1")
+            .spawn()
+            .unwrap(),
+    );
+    let marker = dir.join("suspended");
+    until(|| fs::read_to_string(&marker).is_ok_and(|s| !s.is_empty()));
+    let pid = fs::read_to_string(marker).unwrap().parse().unwrap();
+    // Open the process while still live to distinguish a reused PID.
+    let root = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    assert!(!root.is_null());
+    owner.0.kill().unwrap();
+    owner.0.wait().unwrap();
+    let wait = unsafe { WaitForSingleObject(root, 3000) };
+    unsafe { CloseHandle(root) };
+    assert_eq!(wait, WAIT_OBJECT_0);
+    assert!(!dir.join("bad").exists());
+    assert!(status(dir).entries.is_empty());
+    assert!(run(dir, "exit 0").status().unwrap().success());
+}
+
+#[test]
+fn cancel_then_abort_by_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let mut first = Owner(
+        run(dir, "ping -n 31 127.0.0.1")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    until(|| {
+        status(dir)
+            .entries
+            .iter()
+            .any(|e| e.state == State::Running && e.pid == first.0.id())
+    });
+    let mut second = Owner(run(dir, "echo bad > bad").spawn().unwrap());
+    until(|| {
+        status(dir)
+            .entries
+            .iter()
+            .any(|e| e.state == State::Waiting && e.pid == second.0.id())
+    });
+    let wrong = console(dir)
+        .args(["-Cancel", &first.0.id().to_string()])
+        .output()
+        .unwrap();
+    assert_eq!(wrong.status.code(), Some(3));
+    let cancelled = console(dir)
+        .args(["-Cancel", &second.0.id().to_string()])
+        .output()
+        .unwrap();
+    assert!(cancelled.status.success(), "{cancelled:?}");
+    assert_eq!(second.0.wait().unwrap().code(), Some(97));
+    assert!(!dir.join("bad").exists());
+    let aborted = console(dir)
+        .args(["-Abort", &first.0.id().to_string()])
+        .output()
+        .unwrap();
+    assert!(aborted.status.success(), "{aborted:?}");
+    assert_eq!(first.0.wait().unwrap().code(), Some(96));
+    assert!(status(dir).entries.is_empty());
+}
