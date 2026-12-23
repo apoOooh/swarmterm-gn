@@ -23,3 +23,16 @@ updates:
     groups:
       npm-minor-patch:
         update-types: [minor, patch]
+  - package-ecosystem: npm
+    directory: /remote/gateway
+    schedule:
+      interval: weekly
+    groups:
+      gateway-npm-minor-patch:
+        update-types: [minor, patch]
+  # The gateway's base image is pinned by digest, so its security fixes only
+  # arrive through these PRs, followed by a new deployment.
+  - package-ecosystem: docker
+    directory: /remote/gateway
+    schedule:
+      interval: weekly

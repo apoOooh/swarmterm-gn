@@ -131,6 +131,8 @@ and [scoped coverage, browser and Windows checks](TESTING.md).
 3. Copy gateway/, deploy/ and the compiled web/dist/ under /opt/swarmterm-remote
    on the VPS. Exclude node_modules, tests and local credentials. From deploy/
    run `docker compose config --quiet`, then `docker compose up -d --build`.
+   The Dockerfile pins the Node image by digest. Its security fixes arrive as
+   Dependabot PRs and take effect with the next deployment.
    Confirm container health and the loopback-only binding on port 3080.
 4. Install the included Apache vhost, matching the certificate location. Enable
    proxy, proxy_http, ssl and headers. Verify configuration before graceful
