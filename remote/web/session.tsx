@@ -598,22 +598,22 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           <div className="session-bar">
             {!desktop && <PaneDrawer key={inChat} {...directoryProps} />}
             {branch ? <span className="agent-readonly">Read only</span> : <>
-            {!w.saved && p.account && (
-              <PaneAccounts key={draftIdentity(target, p.generation)} pane={p} busy={busy} refresh={refresh}
-                options={inventory?.launch?.find(row => row.agent === p.agent)}
-                edit={(trigger, pool) => editPool({ trigger, pool })}
-                change={(change, trigger, name) => confirmation.act(paneRequest(w.id, p, {
-                  ...change, agent: p.agent, accountRevision: p.account!.revision,
-                }), trigger, name)} />
-            )}
-            <button
-              className="session-toggle"
-              aria-expanded={controlsOpen}
-              aria-label={controlsOpen ? 'Hide session controls' : 'Show session controls'}
-              onClick={() => setControlsOpen(open => !open)}
-            >
-              {controlsOpen ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
-            </button>
+              {!w.saved && p.account && (
+                <PaneAccounts key={draftIdentity(target, p.generation)} pane={p} busy={busy} refresh={refresh}
+                  options={inventory?.launch?.find(row => row.agent === p.agent)}
+                  edit={(trigger, pool) => editPool({ trigger, pool })}
+                  change={(change, trigger, name) => confirmation.act(paneRequest(w.id, p, {
+                    ...change, agent: p.agent, accountRevision: p.account!.revision,
+                  }), trigger, name)} />
+              )}
+              <button
+                className="session-toggle"
+                aria-expanded={controlsOpen}
+                aria-label={controlsOpen ? 'Hide session controls' : 'Show session controls'}
+                onClick={() => setControlsOpen(open => !open)}
+              >
+                {controlsOpen ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
+              </button>
             </>}
           </div>
         )}
@@ -759,7 +759,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           directory
         ) : (
           <>
-          {(branch || !readLive && !w.saved) && <Agents key={JSON.stringify([target, p.generation, branch])}
+          {(branch || !readLive && !w.saved) && <Agents key={JSON.stringify([target, p.generation, p.agentTree])}
             client={ref.current!} workspace={w.id} pane={p} branch={branch}
             busy={busy || !!pressing} select={selectAgent} />}
           {!branch && <MediaScope key={draftIdentity(target, p.generation)} client={ref.current!}
