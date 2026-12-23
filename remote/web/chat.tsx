@@ -10,10 +10,11 @@ import { AttachedFiles, useFilePicker } from './file-picker'
 import { InputContext, WaitingList } from './input-context'
 import { MenuControls, type Commands, type MenuInput } from './cli'
 import { MediaButton } from './media'
-import { LiveOutput } from './live-output'
+import { LiveOutput, type Reading } from './live-output'
 import { Thread, type useHistory } from './thread'
 
 type ChatProps = {
+  bookmark: { current?: Reading }
   pane: Pane
   saved: boolean
   readLive: boolean
@@ -34,7 +35,7 @@ type ChatProps = {
 
 export function Chat({
   pane: p, saved, readLive, setMode, history, output, boundary, earlierOutput, contentError, composer, busy, act,
-  commands, press, pressing, resumeHere,
+  commands, press, pressing, resumeHere, bookmark,
 }: ChatProps) {
   // Keys only fit a menu the CLI opened itself. InputContext covers the rest.
   const [reading, setReading] = useState(false)
@@ -81,7 +82,7 @@ export function Chat({
         )}
       </nav>
       {readLive && !saved && !contentError ? (
-        <LiveOutput setReading={setReading} boundary={boundary} output={output} read={earlierOutput} pages={p.menu?.pages} disabled={busy || pressing} press={press} />
+        <LiveOutput bookmark={bookmark} setReading={setReading} boundary={boundary} output={output} read={earlierOutput} pages={p.menu?.pages} disabled={busy || pressing} press={press} />
       ) : (
         <Thread agent={p.agent} history={history} receipts={composer.receipts}>
           {contentError && !history.stale ? (

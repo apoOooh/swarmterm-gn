@@ -1,0 +1,88 @@
+import { useLayoutEffect } from 'react'
+
+// Only opaque keys go in browser state. Routes, device IDs and selection
+// handles live in this document and expire on reload. No commands are stored.
+export type Route = {
+  pc?: string
+  saved?: boolean
+  target?: string
+  generation?: string
+  live?: boolean
+  media?: string
+  recent?: { id: string; scope: string; resume?: string }
+  preview?: string
+}
+
+type Entry = { id: string; route: Route }
+type Browser = Pick<History, 'go' | 'pushState' | 'replaceState'>
+export class Trail {
+  private entries: Entry[] = []
+  private index = -1
+  constructor(private browser: Browser) {}
+  get current(): Route { return this.entries[this.index]?.route ?? {} }
+  get previous(): Route | undefined { return this.entries[this.index - 1]?.route }
+  visit(route: Route, replace = false) {
+    const id = crypto.randomUUID()
+    const rewrite = replace || this.index < 0
+    try {
+      if (rewrite) this.browser.replaceState({ visit: id }, '')
+      else this.browser.pushState({ visit: id }, '')
+    } catch {
+      // Navigation must still work when a browser rate limits pushState.
+      this.entries = [{ id, route }]
+      this.index = 0
+      return
+    }
+    if (rewrite) {
+      this.index = Math.max(0, this.index)
+      this.entries[this.index] = { id, route }
+    } else {
+      this.entries.splice(++this.index, Infinity, { id, route })
+      if (this.entries.length > 128) {
+        this.entries.shift()
+        this.index--
+      }
+    }
+  }
+  back(steps = 1) {
+    if (steps <= 0 || this.index < steps) return false
+    this.browser.go(-steps)
+    return true
+  }
+  restore(state: unknown, blocked: (next: Route) => boolean) {
+    const id = (state as { visit?: unknown } | null)?.visit
+    const index = this.entries.findIndex(entry => entry.id === id)
+    if (index < 0 || index === this.index) return false
+    if (blocked(this.entries[index].route)) {
+      this.browser.go(this.index - index)
+      return false
+    }
+    this.index = index
+    return true
+  }
+}
+
+export const trail = new Trail(globalThis.history)
+
+// Exactly one active owner, either the PC list or a connected session.
+// Back cancels an open decision first, and can never accept a dialog.
+export function useTraversal(restore: ((route: Route) => void) | undefined, block: (route: Route) => boolean) {
+  useLayoutEffect(() => {
+    if (!restore) return
+    function traverse(event: PopStateEvent) {
+      if (location.hash) return
+      const moved = trail.restore(event.state, route => {
+        if (!window.dispatchEvent(new Event('remote-before-navigate', { cancelable: true }))) return true
+        const modal = document.querySelector('dialog[open]:not(.media-dialog)')
+        if (modal) {
+          modal.dispatchEvent(new Event('cancel', { cancelable: true }))
+          return true
+        }
+        return block(route)
+      })
+      if (moved) restore?.(trail.current)
+    }
+    window.addEventListener('popstate', traverse)
+    return () => window.removeEventListener('popstate', traverse)
+  })
+}

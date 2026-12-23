@@ -1,3 +1,5 @@
+import type { Reading } from './live-output'
+import { trail, useTraversal, type Route } from './navigation'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { NAVIGATION, notSent, paneRequest, paneTarget, type Pane, type RemotePool, type Request, type Response, type Workspace } from '../../src/remote/protocol'
@@ -126,6 +128,13 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       identity.current !== p.generation || watching.current !== 'chat') return { id: '', error: 'Session changed.' }
     return ref.current.request(paneRequest(w.id, p, read))
   })
+  // A few reading positions can include earlier pages. Keep these in
+  // this connection only, never URL, history.state or browser storage.
+  const lastReading = useRef<{ key: string; bookmark: { current?: Reading } }>(undefined)
+  const [bookmark, setBookmark] = useState<{ current?: Reading }>({})
+  const chats = useRef(new Map<string, ReturnType<typeof history.snapshot>>())
+  const pendingRoute = useRef(trail.current.target || trail.current.recent || trail.current.saved ? trail.current : undefined)
+  const [restored, restoreView] = useState<Route>()
   function resetContent(resume = false) {
     confirmation.cancel()
     menuUntil.current = 0
@@ -256,6 +265,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             suspended.current = false
             if (current.current && (!p || p.generation !== identity.current || (needsChat && !p.history))) {
               resetContent()
+              lastReading.current = undefined
+              setBookmark({})
               choose(undefined)
               notify('Session changed. Check the conversation before sending.')
               if (!p) {
@@ -285,6 +296,9 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           rejected = !client.readyMs && message === pcReconnected ? rejected + 1 : 0
           setPcQuiet(false)
           setProblem(recovery === 'expired' || recovery === 'inUse' ? recovery : undefined)
+          chats.current.clear()
+          lastReading.current = undefined
+          setBookmark({})
           updateDrafts()
           confirmation.update()
           resetContent(recovery !== 'stop' && recovery !== 'retry')
@@ -341,9 +355,23 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     }
     void subscribe()
   }, [ready, target, readLive, w?.id, p?.id, p?.generation])
-  function navigate(value?: string, output = false) {
+  function navigate(value?: string, output = false, restoring = false) {
     if (value === target && (live === output || !p?.history)) return
     const generation = findPane(rows, value).p?.generation
+    if (readLive && target) lastReading.current = { key: draftIdentity(target, p?.generation), bookmark }
+    const last = lastReading.current
+    setBookmark(restoring && last && value && last.key === draftIdentity(value, generation) ? last.bookmark : {})
+    if (target && !readLive && history.sections.length) {
+      const key = draftIdentity(target, p?.generation)
+      const cache = chats.current
+      cache.delete(key)
+      cache.set(key, history.snapshot())
+      if (cache.size > 4) cache.delete(cache.keys().next().value!)
+    }
+    if (!restoring) {
+      trail.visit({ pc, target: value, generation, live: output, saved: directoryView.saved })
+      restoreView(undefined)
+    }
     if (value !== target) {
       setControlsOpen(false)
       dispatch({ type: 'navigate', destination: value && draftIdentity(value, generation) })
@@ -352,10 +380,66 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     choose(undefined)
     resetContent()
     notify('')
+    const prior = value && restoring && !output && chats.current.get(draftIdentity(value, generation))
+    if (prior) history.restore(prior)
     setLive(output)
     current.current = value
     identity.current = generation
     pick(value)
+  }
+  function restoreRoute(route: Route) {
+    confirmation.cancel()
+    choose(undefined)
+    editPool(undefined)
+    if (route.pc !== pc) {
+      leave('')
+      return
+    }
+    if (!inventory || !ready) {
+      pendingRoute.current = route
+      return
+    }
+    const next = findPane(rows, route.target).p
+    const scope = route.recent
+    const workspace = scope && rows.find(row => row.id === scope.id)
+    if ((route.target && (!next || next.generation !== route.generation)) ||
+        (scope && (!workspace || recentScope(workspace) !== scope.scope ||
+          (scope.resume && next?.resumeHere !== scope.resume)))) {
+      trail.visit({ pc }, true)
+      restoreView(undefined)
+      browse(undefined)
+      navigate(undefined, false, true)
+      notify('Session changed. Check the conversation before sending.')
+      return
+    }
+    directoryView.select(!!route.saved)
+    navigate(route.target, !!route.live, true)
+    browse(workspace && (scope?.resume ? { ...workspace, destination: next } : workspace))
+    restoreView({ ...route })
+  }
+  useLayoutEffect(() => {
+    if (!inventory || !ready || !pendingRoute.current) return
+    const route = pendingRoute.current
+    pendingRoute.current = undefined
+    restoreRoute(route)
+  })
+  useTraversal(restoreRoute, route => {
+    if (busy || pressing || poolEdit || creating) return true
+    if (route.pc !== pc && (draft || messages.active.files?.length || messages.previous.length || messages.waiting.length)) {
+      notify('Keep this PC open or use Back to PCs to review unsent messages.')
+      return true
+    }
+    return false
+  })
+  function recentList(workspace: Workspace, destination?: Pane) {
+    confirmation.cancel()
+    choose(undefined)
+    notify('')
+    trail.visit({ ...trail.current, recent: {
+      id: workspace.id, scope: recentScope(workspace), resume: destination?.resumeHere,
+    } })
+    restoreView(undefined)
+    browse({ ...workspace, destination })
   }
   const menuId = p?.menu?.id
   useEffect(() => {
@@ -432,8 +516,11 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           workspace={recent}
           destination={recent.destination}
           confirmResume={confirmation.resume}
+          restored={restored}
           close={(message) => {
             confirmation.cancel()
+            if (!message && trail.current.recent && trail.back()) return
+            trail.visit({ pc, target, generation: p?.generation, live, saved: directoryView.saved }, true)
             browse(undefined)
             notify(message ?? '')
           }}
@@ -456,15 +543,16 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   }
   const recovered = messages.previous.filter((d) => !d.origin)
   const directoryProps: DirectoryProps = {
-    view: directoryView, unread: seen.unread, current: target, rows, note: inventory?.note,
+    view: { ...directoryView, select: saved => {
+      if (saved !== directoryView.saved) {
+        trail.visit({ ...trail.current, saved })
+        directoryView.select(saved)
+      }
+    } },
+    unread: seen.unread, current: target, rows, note: inventory?.note,
     previous: messages.previous, expired: recent === 'expired', busy: busy || !inventory,
     navigate, create, act: confirmation.act,
-    browse(workspace) {
-      confirmation.cancel()
-      choose(undefined)
-      notify('')
-      browse(workspace)
-    },
+    browse: workspace => recentList(workspace),
   }
   const directory = <Directory {...directoryProps} />
   const inChat = ready && w && p && target
@@ -514,7 +602,11 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           pane={p}
           busy={busy}
           create={create}
-          back={target ? () => navigate() : undefined}
+          previous={target && trail.previous?.target ? () => trail.back() : undefined}
+          back={target ? () => {
+            if (!trail.previous?.target && trail.previous?.pc === pc && trail.back()) return
+            navigate()
+          } : undefined}
           leave={leavePC}
           commands={commands}
           sendCommand={text => {
@@ -643,14 +735,11 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           directory
         ) : (
           <MediaScope key={draftIdentity(target, p.generation)} client={ref.current!}
-            workspace={w.id} pane={p} seen={seen}>
+            workspace={w.id} pane={p} seen={seen} restored={restored}>
             <Chat
+              bookmark={bookmark}
               pane={p}
-              resumeHere={() => {
-                confirmation.cancel()
-                notify('')
-                browse({ ...w, destination: p })
-              }}
+              resumeHere={() => recentList(w, p)}
               saved={w.saved}
               readLive={readLive}
               setMode={(mode) => navigate(target, mode)}

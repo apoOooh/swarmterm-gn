@@ -1,4 +1,4 @@
-import { ArrowLeft, ChevronDown, Monitor, Plus, SquareTerminal } from 'lucide-react'
+import { ArrowLeft, PanelsTopLeft, ChevronDown, Monitor, Plus, SquareTerminal } from 'lucide-react'
 import type { Pane } from '../../src/remote/protocol'
 import type { CreateIntent } from './create'
 import { PaneState } from './directory'
@@ -12,19 +12,22 @@ type SessionHeaderProps = {
   busy: boolean
   create: (intent: CreateIntent) => void
   back?: () => void
+  previous?: () => void
   leave: (trigger: HTMLButtonElement) => void
   commands: Commands
   sendCommand: (text: string) => void
 }
 
 export function SessionHeader({
-  pc, connection, workspace, pane, busy, create, back, leave, commands, sendCommand,
+  pc, connection, workspace, pane, busy, create, back, previous, leave, commands, sendCommand,
 }: SessionHeaderProps) {
   if (back) return (
     <header className="connection-header">
+      {previous && <button className="connection-back" aria-label="Back" title="Back"
+        disabled={busy} onClick={previous}><ArrowLeft size={20} aria-hidden="true" /></button>}
       <button className="connection-back" aria-label="Back to workspaces" title="Back to workspaces"
         disabled={busy} onClick={back}>
-        <ArrowLeft size={20} aria-hidden="true" />
+        {previous ? <PanelsTopLeft size={20} aria-hidden="true" /> : <ArrowLeft size={20} aria-hidden="true" />}
       </button>
       <div className={pane?.model ? 'title with-model' : 'title'}>
         {workspace && <small title={workspace}>{workspace}</small>}

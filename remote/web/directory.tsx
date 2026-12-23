@@ -210,7 +210,6 @@ export function WorkspaceList({
 
   function openPane(target: string) {
     if (target === current && !switchOnly) return
-    view.select(saved)
     navigate(target)
   }
   function clearSearch() {
