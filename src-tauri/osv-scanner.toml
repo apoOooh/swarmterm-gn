@@ -1,0 +1,53 @@
+# Exceptions for OSV-Scanner (https://google.github.io/osv-scanner/configuration/),
+# which OpenSSF Scorecard uses for its Vulnerabilities check. It reads this file
+# for the Cargo.lock next to it.
+#
+# Difference to deny.toml: cargo-deny (CI) only looks at the crates in the
+# shipped x86_64-pc-windows-msvc build. OSV-Scanner reads every Cargo.lock
+# entry, including Linux/macOS crates and optional ones no build enables. An
+# advisory that concerns the Windows build needs an entry in both files.
+#
+# Rule: list an id only if no fixed version is reachable AND it was checked why
+# it does not affect us. "Not in the Windows build" means:
+#   cargo tree --workspace --all-features --target x86_64-pc-windows-msvc -i <crate>
+# prints nothing. Everything else gets fixed or stays visible.
+
+# --- In the Windows build, unmaintained only (same entries in deny.toml) ---
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2017-0008"
+reason = "serial: unmaintained, no vulnerability. Via portable-pty 0.8; we never open serial ports. Goes away with the portable-pty 0.9 upgrade, tracked separately."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0441"
+reason = "pin-utils: unmaintained, no vulnerability. Via nix 0.25 <- portable-pty 0.8; nix is empty on Windows, so nothing uses it. Goes away with the portable-pty 0.9 upgrade, tracked separately."
+
+# --- Not in the Windows build ---
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+reason = "chrono: unmaintained, no vulnerability. Only an optional dependency of serde_with that no target enables, so it is never compiled."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0429"
+reason = "glib 0.18: unsound VariantStrIter. Linux GTK 3 stack of tauri only, not in the Windows build; the gtk 0.18 crates cannot use the fixed glib 0.20."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0370"
+reason = "proc-macro-error: unmaintained, no vulnerability. Build-time macro of the Linux GTK 3 stack only, not in the Windows build."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0370"
+reason = "zvariant: unmaintained (merged into zbus 6), no vulnerability. Linux/BSD D-Bus only, not in the Windows build; the tauri plugins still require zbus 5."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0371"
+reason = "zbus_names: unmaintained (merged into zbus 6), no vulnerability. Linux/BSD D-Bus only, not in the Windows build; the tauri plugins still require zbus 5."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0372"
+reason = "zvariant_derive: unmaintained (merged into zbus 6), no vulnerability. Linux/BSD D-Bus only, not in the Windows build; the tauri plugins still require zbus 5."
+
+# Deliberately not listed, because the Tauri 2.12 upgrade fixes them: tao
+# (RUSTSEC-2026-0717, Linux/BSD code only) and the unic-* crates
+# (RUSTSEC-2025-0075, -0080, -0081, -0098, -0100, unmaintained only).

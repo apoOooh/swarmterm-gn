@@ -2,6 +2,8 @@
 # Run from src-tauri/: `cargo deny check`. CI runs it on every push and PR.
 # Swarmterm GN is GPL-3.0-only, so every dependency licence below must be
 # compatible with distribution under GPL-3.0.
+# Exceptions for advisories outside the Windows build (OSV-Scanner, OpenSSF
+# Scorecard) are in osv-scanner.toml; keep the entries both files share in step.
 
 [graph]
 targets = ["x86_64-pc-windows-msvc"]
@@ -16,32 +18,25 @@ yanked = "deny"
 unmaintained = "all"
 ignore = [
     # Unmaintained, no vulnerability. The unic-* crates are pulled only by
-    # urlpattern 0.3 <- tauri-utils 2.9 (tauri, tauri-build); no urlpattern
-    # release without them is reachable from tauri 2.11. They do Unicode
+    # urlpattern 0.3 <- tauri-utils 2.9 (tauri, tauri-build). They do Unicode
     # identifier tables for URL patterns, compiled in, no untrusted input
-    # from us. Revisit when tauri-utils moves off urlpattern 0.3.
-    { id = "RUSTSEC-2025-0075", reason = "unic-char-range: unmaintained, via urlpattern <- tauri-utils; no fixed tauri release yet" },
-    { id = "RUSTSEC-2025-0080", reason = "unic-common: unmaintained, via urlpattern <- tauri-utils; no fixed tauri release yet" },
-    { id = "RUSTSEC-2025-0081", reason = "unic-char-property: unmaintained, via urlpattern <- tauri-utils; no fixed tauri release yet" },
-    { id = "RUSTSEC-2025-0098", reason = "unic-ucd-version: unmaintained, via urlpattern <- tauri-utils; no fixed tauri release yet" },
-    { id = "RUSTSEC-2025-0100", reason = "unic-ucd-ident: unmaintained, via urlpattern <- tauri-utils; no fixed tauri release yet" },
+    # from us. Goes away with the Tauri 2.12 upgrade (urlpattern 0.6).
+    { id = "RUSTSEC-2025-0075", reason = "unic-char-range: unmaintained, via urlpattern <- tauri-utils; fixed by the Tauri 2.12 upgrade" },
+    { id = "RUSTSEC-2025-0080", reason = "unic-common: unmaintained, via urlpattern <- tauri-utils; fixed by the Tauri 2.12 upgrade" },
+    { id = "RUSTSEC-2025-0081", reason = "unic-char-property: unmaintained, via urlpattern <- tauri-utils; fixed by the Tauri 2.12 upgrade" },
+    { id = "RUSTSEC-2025-0098", reason = "unic-ucd-version: unmaintained, via urlpattern <- tauri-utils; fixed by the Tauri 2.12 upgrade" },
+    { id = "RUSTSEC-2025-0100", reason = "unic-ucd-ident: unmaintained, via urlpattern <- tauri-utils; fixed by the Tauri 2.12 upgrade" },
     # Unmaintained, no vulnerability. serial 0.4 is an unconditional
     # dependency of portable-pty 0.8 (our direct dep, in swarmterm and
     # swarmterm-host); we never open serial ports, only ConPTY. Fixed by the
     # portable-pty 0.9 upgrade, which is an API change tracked separately.
     { id = "RUSTSEC-2017-0008", reason = "serial: unmaintained, via portable-pty 0.8; serial ports unused; revisit with portable-pty 0.9 upgrade" },
     # Unmaintained (archived 2026-10-01), no vulnerability. pin-utils 0.1.0
-    # comes only through nix 0.25 <- portable-pty 0.8, and nix is a unix-only
-    # dependency of portable-pty: the Windows-only build never compiles it.
+    # comes only through nix 0.25 <- portable-pty 0.8. The whole nix crate is
+    # cfg(unix), so on Windows it is empty and nothing uses pin-utils.
     # No pin-utils release fixes it; goes away with the portable-pty 0.9
     # upgrade (newer nix) together with the serial entry above.
-    { id = "RUSTSEC-2026-0441", reason = "pin-utils: unmaintained, via nix 0.25 <- portable-pty 0.8 (unix-only, not built on Windows); revisit with portable-pty 0.9 upgrade" },
-    # Unmaintained (announced 2026-11), no vulnerability. chrono 0.4 is not a
-    # direct dependency: it comes only through rmcp 3.9 (and its schemars
-    # feature) for timestamp types in the MCP model. We parse no dates with it
-    # ourselves. Goes away when rmcp moves to jiff/time; revisit on the next
-    # rmcp upgrade.
-    { id = "RUSTSEC-2026-0543", reason = "chrono: unmaintained, via rmcp 3.9 (+ schemars); not used directly; revisit on the next rmcp upgrade" },
+    { id = "RUSTSEC-2026-0441", reason = "pin-utils: unmaintained, via nix 0.25 <- portable-pty 0.8 (unix-only code, unused on Windows); revisit with portable-pty 0.9 upgrade" },
 ]
 
 [licenses]
