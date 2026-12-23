@@ -1,3 +1,4 @@
+import { seedCodexAgents } from './agents.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { appendFile, mkdir, writeFile } from 'node:fs/promises'
@@ -47,6 +48,7 @@ async function rollout(home, cwd, id, label, active = false) {
   const file = join(dir, 'rollout-2026-01-01T10-00-00-' + id + '.jsonl')
   await writeFile(file,
     records.map((r) => JSON.stringify({ timestamp, ...r })).join('\n') + '\n')
+  if (active) await seedCodexAgents(dir, cwd, id)
   const reply = records.at(-1)
   return () => appendFile(file, JSON.stringify({
     ...reply,

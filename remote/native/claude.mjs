@@ -1,3 +1,4 @@
+import { seedClaudeAgents, checkAgents } from './agents.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { appendFile, mkdir, writeFile } from 'node:fs/promises'
@@ -33,6 +34,7 @@ export async function seedClaude(home) {
   ]
   const lines = records.map((record) => JSON.stringify({ ...record, sessionId: id, cwd }))
   await writeFile(join(dir, id + '.jsonl'), lines.join('\n') + '\n', { flag: 'wx' })
+  await seedClaudeAgents(dir, cwd, id)
   return { cwd, id, transcript: join(dir, id + '.jsonl'), agentId: 'claude-code', name: 'Offline Claude' }
 }
 
@@ -119,6 +121,7 @@ export async function checkClaude(page, mobile, claude, step) {
   assert.equal(await tools.locator('li[data-action="call"]').getByText('Read', { exact: true }).count(), 10)
   assert.equal(await tools.locator('.tool-summary').filter({ hasText: 'sample.txt' }).count(), 10)
   assert(!/private-marker|toolu_private/.test(await thread.textContent()))
+  await checkAgents(mobile, step, 'claude-code')
   await checkPools(page, mobile, claude, step)
   await checkSteering(mobile, claude.agentId, step)
   step('reconcile phone receipts with delayed Claude history after switching from live output')

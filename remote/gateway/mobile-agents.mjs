@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict'
+import { history, inventory } from './mobile-fixture.mjs'
+
+const button = (page, name) => page.getByRole('button', { name, exact: true })
+const item = (page, text) => page.getByText(text, { exact: true })
+const menu = page => page.getByRole('dialog', { name: 'Agents' })
+const trail = page => page.getByRole('navigation', { name: 'Agent breadcrumb' })
+const first = 'a'.repeat(64)
+const second = 'b'.repeat(64)
+const third = 'c'.repeat(64)
+const nodes = () => [
+  { id: first, title: 'Review permissions', role: 'Reviewer', model: 'gpt-6.3-astra', effort: 'medium',
+    startedAt: Date.now() - 124000, state: 'running' },
+  { id: second, parent: first, title: 'Check inherited access', state: 'completed',
+    startedAt: Date.now() - 100000, endedAt: Date.now() - 58000 },
+  { id: third, title: 'Another task', state: 'unknown' },
+]
+function paired(agent = 'codex') {
+  const snapshot = inventory()
+  Object.assign(snapshot.workspaces[0].panes[1], { agent, agentTree: true })
+  const agents = nodes()
+  return { snapshot, respond(q) {
+    assert.equal(q.op, 'agent.tree')
+    assert.equal(q.workspaceId, 'w')
+    assert.equal(q.paneId, 'p')
+    assert.equal(q.generation, 'g1')
+    if (!q.branch) return { agents }
+    if (q.before) {
+      assert.equal(q.before, 'older')
+      assert.equal(q.branch, first)
+      return { agents, ...history('Earlier child response', '1') }
+    }
+    assert.ok([first, second, third].includes(q.branch))
+    return { agents, ...history(q.branch === first ? 'Parent agent reply' : 'Nested reply', '2',
+      q.branch === first ? 'older' : undefined) }
+  } }
+}
+async function enter(page) {
+  await page.setViewportSize({ width: 320, height: 640 })
+  await item(page, 'Remote access').tap()
+  await item(page, 'All tests passed.').waitFor()
+}
+async function visit(page, count, name) {
+  await button(page, 'Agents (' + count + ')').tap()
+  await button(menu(page), name).tap()
+}
+export function registerAgents(mobile) {
+  mobile('agent tree shows metadata, pages a read-only chat and navigates grandchildren without losing a draft', async f => {
+    const { page } = f
+    await enter(page)
+    const field = page.getByLabel('Message codex')
+    await field.fill('Keep this parent draft')
+    await button(page, 'Agents (3)').tap()
+    const dialog = menu(page)
+    const list = await dialog.innerText()
+    for (const word of ['Reviewer', 'gpt-6.3-astra', 'medium', 'Running', '2m', 'Completed', '42s']) {
+      assert.ok(list.toLowerCase().includes(word.toLowerCase()), word)
+    }
+    assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth))
+    await dialog.getByRole('searchbox').fill('permission')
+    assert.equal(await button(dialog, 'Another task').count(), 0)
+    await button(dialog, 'Review permissions').tap()
+    await item(page, 'Parent agent reply').waitFor()
+    assert.equal(await field.isVisible(), false)
+    await button(page, 'Earlier messages').tap()
+    await item(page, 'Earlier child response').waitFor()
+    await visit(page, 1, 'Check inherited access')
+    await item(page, 'Nested reply').waitFor()
+    assert.equal(await item(page, 'Parent agent reply').count(), 0)
+    assert.equal(await trail(page).locator('[aria-current=page]').innerText(), 'Check inherited access')
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    assert.doesNotMatch(await page.evaluate(() => JSON.stringify(window.history.state)), /permission|inherited|aaaaaa|draft/i)
+    await page.goBack()
+    await item(page, 'Parent agent reply').waitFor()
+    await page.goForward()
+    await item(page, 'Nested reply').waitFor()
+    await button(trail(page), 'Review permissions').tap()
+    await item(page, 'Parent agent reply').waitFor()
+    await button(trail(page), 'Main chat').tap()
+    await item(page, 'All tests passed.').waitFor()
+    assert.equal(await field.inputValue(), 'Keep this parent draft')
+    assert.ok(f.requests.every(q => ['watch', 'agent.tree'].includes(q.op)))
+  }, paired())
+
+  mobile('agent tree opens a Claude descendant directly and handles a missing transcript with retry', async f => {
+    const { page } = f
+    await enter(page)
+    const original = f.respond
+    f.respond = q => q.branch ? { error: 'Unavailable' } : original(q)
+    await visit(page, 3, 'Check inherited access')
+    await item(page, 'Agent conversation unavailable.').waitFor()
+    f.respond = original
+    await button(page, 'Retry').tap()
+    await item(page, 'Nested reply').waitFor()
+    await button(trail(page), 'Review permissions').tap()
+    await item(page, 'Parent agent reply').waitFor()
+    await button(trail(page), 'Main chat').tap()
+    await page.getByLabel('Message claude-code').waitFor()
+  }, paired('claude-code'))
+
+  mobile('agent tree leaves older PCs alone and hides the bubble for an empty tree', async f => {
+    const { page, snapshot } = f
+    await enter(page)
+    assert.equal(f.requests.filter(q => q.op === 'agent.tree').length, 0)
+    const requested = Promise.withResolvers()
+    f.respond = () => {
+      requested.resolve()
+      return { agents: [] }
+    }
+    snapshot.workspaces[0].panes[1].agentTree = true
+    await f.push(snapshot)
+    await requested.promise
+    await page.getByLabel('Message codex').fill('Still editable')
+    assert.equal(await page.getByRole('button', { name: /^Agents/ }).count(), 0)
+  })
+}
