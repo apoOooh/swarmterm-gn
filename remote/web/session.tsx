@@ -357,7 +357,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     }
     void subscribe()
   }, [ready, target, readLive, w?.id, p?.id, p?.generation])
-  function navigate(value?: string, output = false, restoring = false) {
+  function navigate(value?: string, output = false, source?: 'history' | 'create') {
+    const restoring = source === 'history'
     if (value === target && (live === output || !p?.history)) return
     const destination = findPane(rows, value)
     const generation = destination.p?.generation
@@ -374,7 +375,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     }
     if (!restoring) {
       trail.visit({ pc, target: value, generation: destination.w?.saved ? destination.w.generation : generation,
-        live: output, saved: directoryView.saved })
+        live: output, saved: source === 'create' ? false : directoryView.saved })
       restoreView(undefined)
     }
     if (value !== target) {
@@ -415,12 +416,12 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       trail.visit({ pc }, true)
       restoreView(undefined)
       browse(undefined)
-      navigate(undefined, false, true)
+      navigate(undefined, false, 'history')
       notify('Session changed. Check the conversation before sending.')
       return
     }
     directoryView.select(!!route.saved)
-    navigate(route.target, !!route.live, true)
+    navigate(route.target, !!route.live, 'history')
     browse(workspace && (scope?.resume ? { ...workspace, destination: next } : workspace))
     restoreView({ ...route })
   }
@@ -636,13 +637,15 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
               choose(undefined)
               if (reveal) {
                 directoryView.reveal(reveal)
-                navigate()
+                if (!target) trail.visit({ pc }, true)
+                else navigate(undefined, false, 'create')
               }
               if (message) notify(message)
             }}
             open={({ workspaceId, paneId }) => {
               directoryView.reveal(workspaceId)
-              navigate(workspaceId + '/' + paneId)
+              if (!target && directoryView.saved) trail.visit({ pc }, true)
+              navigate(workspaceId + '/' + paneId, false, 'create')
             }}
           />
         )}
