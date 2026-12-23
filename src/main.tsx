@@ -57,5 +57,15 @@ if (import.meta.env.DEV) {
   })
 }
 
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(<><App /><RemoteIndicator /></>);
-void startRemote()
+async function mountDesktop() {
+  const takeover = '__SWARM_BOOT_HANDOFF__' in window
+  if (takeover) {
+    const { invoke } = await import('@tauri-apps/api/core')
+    await invoke('remote_desktop_ready', { complete: false })
+    await startRemote()
+    await invoke('remote_desktop_ready', { complete: true })
+  }
+  ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(<><App /><RemoteIndicator /></>)
+  if (!takeover) void startRemote()
+}
+void mountDesktop()

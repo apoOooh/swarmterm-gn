@@ -320,6 +320,27 @@ impl HostHub {
         self.booted_cv.notify_all();
     }
 
+    #[cfg(windows)]
+    pub(crate) fn adopted(&self, expected: &[(String, String)]) -> bool {
+        let (done, _) = self
+            .booted_cv
+            .wait_timeout_while(
+                self.booted.lock().unwrap(),
+                std::time::Duration::from_secs(30),
+                |done| !*done,
+            )
+            .unwrap();
+        if !*done {
+            return false;
+        }
+        let panes = self.detached.lock().unwrap().list();
+        expected.iter().all(|(id, spawn)| {
+            panes
+                .iter()
+                .any(|p| &p.terminal_id == id && &p.spawn_id == spawn)
+        })
+    }
+
     fn wait_booted(&self) {
         let guard = self.booted.lock().unwrap();
         let _ = self

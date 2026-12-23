@@ -55,7 +55,10 @@ try {
     try { & $run -Mode Disable } catch { $blocked = $true }
     Assert-Boot ($blocked -and (Test-Path $config))
     Set-Content -LiteralPath (Join-Path $profilePath 'remote-boot.bin') -Value 'snapshot'
+    Set-Content -LiteralPath (Join-Path $profilePath 'remote-boot.pending') -Value 'guard'
+    Set-Content -LiteralPath (Join-Path $profilePath 'remote-boot.tmp') -Value 'partial'
     & $run -Mode Disable -ConfirmDisable
+    Assert-Boot (!(Test-Path (Join-Path $profilePath 'remote-boot.pending')) -and !(Test-Path (Join-Path $profilePath 'remote-boot.tmp')))
     Assert-Boot (!(Test-Path $config) -and (Test-Path $pair) -and !(Test-Path (Join-Path $profilePath 'remote-boot.bin')))
     'PASS isolated Remote Boot config and in-memory Task Scheduler XML.'
 } finally {

@@ -84,7 +84,7 @@ if ($Mode -eq 'Plan') {
 if ($Mode -eq 'Disable') {
     if (!$ConfirmDisable) { throw 'Disable both imported tasks first, then specify -ConfirmDisable.' }
     if ($PSCmdlet.ShouldProcess($dir, 'Remove Remote boot config and encrypted boot snapshot')) {
-        foreach ($name in 'remote-boot.json','remote-boot.bin') {
+        foreach ($name in 'remote-boot.json','remote-boot.bin','remote-boot.pending','remote-boot.tmp') {
             $path = Join-Path $dir $name
             if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
         }
