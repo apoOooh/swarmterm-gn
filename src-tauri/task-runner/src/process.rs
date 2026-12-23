@@ -2,6 +2,27 @@
 //! In particular, assigning *after* CreateProcessW would leak a suspended
 //! root if the console owner were killed between those two calls.
 use crate::Priority;
+use std::collections::BTreeSet;
+use std::sync::Mutex;
+use windows_sys::Win32::System::SystemInformation::GROUP_AFFINITY;
+
+#[link(name = "ntdll")]
+extern "system" {
+    fn NtSetInformationProcess(process: HANDLE, class: u32, data: *const u32, length: u32) -> i32;
+}
+
+fn lower_priority(h: HANDLE) -> u32 {
+    let io = 1u32;
+    let memory = 2u32;
+    // ProcessIoPriority (33) and MEMORY_PRIORITY_INFORMATION are DWORDs.
+    // Both requests are best effort and independent of hard CPU containment.
+    unsafe {
+        u32::from(NtSetInformationProcess(h, 33, &io, 4) < 0)
+            + u32::from(
+                SetProcessInformation(h, ProcessMemoryPriority, (&raw const memory).cast(), 4) == 0,
+            )
+    }
+}
 use std::{
     ffi::{OsStr, OsString},
     io,
@@ -87,10 +108,41 @@ fn system_cmd() -> Result<PathBuf, String> {
     Ok(PathBuf::from(OsString::from_wide(&buf[..len])).join("cmd.exe"))
 }
 
-fn environment(threads: usize, cache: &Path) -> Vec<u16> {
+fn environment(threads: usize, cache: &Path, isolated: bool) -> Vec<u16> {
     let mut vars = std::collections::BTreeMap::new();
     for (name, value) in std::env::vars_os() {
         let key = name.to_string_lossy().to_uppercase();
+        if isolated
+            && !matches!(
+                key.as_str(),
+                "SYSTEMROOT"
+                    | "WINDIR"
+                    | "SYSTEMDRIVE"
+                    | "COMSPEC"
+                    | "OS"
+                    | "NUMBER_OF_PROCESSORS"
+                    | "PROCESSOR_ARCHITECTURE"
+                    | "PATH"
+                    | "PATHEXT"
+                    | "PROGRAMDATA"
+                    | "PROGRAMFILES"
+                    | "PROGRAMFILES(X86)"
+                    | "PROGRAMW6432"
+                    | "COMMONPROGRAMFILES"
+                    | "COMMONPROGRAMFILES(X86)"
+                    | "COMMONPROGRAMW6432"
+                    | "APPDATA"
+                    | "LOCALAPPDATA"
+                    | "HOME"
+                    | "USERPROFILE"
+                    | "HOMEDRIVE"
+                    | "HOMEPATH"
+                    | "TEMP"
+                    | "TMP"
+            )
+        {
+            continue;
+        }
         if key.starts_with("SWARMTERM_") || key == "OPENCODE_CONFIG_CONTENT" {
             continue;
         }
@@ -112,8 +164,9 @@ fn environment(threads: usize, cache: &Path) -> Vec<u16> {
         ("SCCACHE_DIR", cache.as_os_str()),
         ("SCCACHE_CACHE_SIZE", OsStr::new("80G")),
     ] {
-        vars.entry(name.into())
-            .or_insert_with(|| (name.into(), value.into()));
+        if vars.get(name).is_none_or(|(_, v)| v.is_empty()) {
+            vars.insert(name.into(), (name.into(), value.into()));
+        }
     }
     let mut result = Vec::new();
     for (_, (name, value)) in vars {
@@ -125,12 +178,12 @@ fn environment(threads: usize, cache: &Path) -> Vec<u16> {
     result
 }
 
-fn stream(id: u32) -> Result<OwnedHandle, String> {
+fn stream(id: u32, isolated: bool) -> Result<OwnedHandle, String> {
     // Restrict inheritance to fresh handles for the three standard streams.
     unsafe {
         let this = GetCurrentProcess();
         let std = GetStdHandle(id);
-        if std.is_null() || std == INVALID_HANDLE_VALUE {
+        if isolated || std.is_null() || std == INVALID_HANDLE_VALUE {
             let nul = std::fs::OpenOptions::new()
                 .read(true)
                 .write(true)
@@ -193,6 +246,8 @@ impl Drop for Attributes {
 pub struct Job {
     handle: OwnedHandle,
     class: u32,
+    tuned: Mutex<BTreeSet<(u32, u64)>>,
+    failures: std::sync::atomic::AtomicU32,
 }
 
 fn private_usage(process: HANDLE) -> Option<u64> {
@@ -210,6 +265,67 @@ fn private_usage(process: HANDLE) -> Option<u64> {
 }
 
 impl Job {
+    pub fn tune_members(&self) {
+        let Some(pids) = self.members() else { return };
+        let Ok(mut tuned) = self.tuned.lock() else {
+            return;
+        };
+        let mut current = BTreeSet::new();
+        for pid in pids {
+            let opened = unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION,
+                    0,
+                    pid,
+                )
+            };
+            let Ok(h) = own(opened, "open for priority") else {
+                self.failures
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                continue;
+            };
+            let mut member = 0;
+            if unsafe {
+                IsProcessInJob(h.as_raw_handle(), self.handle.as_raw_handle(), &mut member)
+            } == 0
+                || member == 0
+            {
+                continue;
+            }
+            let Ok(stamp) = born(h.as_raw_handle()) else {
+                continue;
+            };
+            current.insert((pid, stamp));
+            if !tuned.contains(&(pid, stamp)) {
+                self.failures.fetch_add(
+                    lower_priority(h.as_raw_handle()),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+            }
+        }
+        *tuned = current;
+    }
+
+    pub fn tuning_failures(&self) -> u32 {
+        self.failures.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn peak(&self) -> Option<u64> {
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
+        if unsafe {
+            QueryInformationJobObject(
+                self.handle.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&raw mut info).cast(),
+                size_of_val(&info) as u32,
+                null_mut(),
+            )
+        } == 0
+        {
+            return None;
+        }
+        (info.PeakJobMemoryUsed > 0).then_some(info.PeakJobMemoryUsed as u64)
+    }
     fn members(&self) -> Option<Vec<u32>> {
         // JobObjectBasicProcessIdList is two DWORDs followed by a variable
         // number of ULONG_PTRs. A truncated enumeration is never a sample.
@@ -280,30 +396,85 @@ impl Job {
             unsafe { CreateJobObjectW(null(), null()) },
             "CreateJobObject",
         )?;
-        let job = Self { handle, class };
-        job.limit(mask)?;
+        let job = Self {
+            handle,
+            class,
+            tuned: Mutex::default(),
+            failures: Default::default(),
+        };
+        if unsafe { GetActiveProcessorGroupCount() } > 1 {
+            let group = 0u16;
+            if unsafe {
+                SetInformationJobObject(
+                    job.handle.as_raw_handle(),
+                    JobObjectGroupInformation,
+                    (&raw const group).cast(),
+                    2,
+                )
+            } == 0
+            {
+                return Err(error("cannot restrict job to processor group 0"));
+            }
+        }
+        job.set_limits(mask, true)?;
         Ok(job)
     }
-    fn limit(&self, mask: usize) -> Result<(), String> {
+    fn set_limits(&self, mask: usize, initial: bool) -> Result<(), String> {
         if mask == 0 {
             return Err("empty task affinity".into());
         }
         // SAFETY: fixed-size POD, job is owned until this method returns.
         unsafe {
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-                | JOB_OBJECT_LIMIT_AFFINITY
-                | JOB_OBJECT_LIMIT_PRIORITY_CLASS;
+            let grouped = GetActiveProcessorGroupCount() > 1;
+            info.BasicLimitInformation.LimitFlags =
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PRIORITY_CLASS;
             info.BasicLimitInformation.PriorityClass = self.class;
-            info.BasicLimitInformation.Affinity = mask;
-            if SetInformationJobObject(
-                self.handle.as_raw_handle(),
-                JobObjectExtendedLimitInformation,
-                (&raw const info).cast(),
-                size_of_val(&info) as u32,
-            ) == 0
+            if !grouped {
+                info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_AFFINITY;
+                info.BasicLimitInformation.Affinity = mask;
+            }
+            // On multi-group hardware resizes update only group affinity.
+            // Replacing unrelated extended limits can temporarily remove
+            // the existing group mask before its successor takes effect.
+            if (initial || !grouped)
+                && SetInformationJobObject(
+                    self.handle.as_raw_handle(),
+                    JobObjectExtendedLimitInformation,
+                    (&raw const info).cast(),
+                    size_of_val(&info) as u32,
+                ) == 0
             {
                 return Err(error("set task job limits"));
+            }
+            if grouped {
+                let group = GROUP_AFFINITY {
+                    Mask: mask,
+                    Group: 0,
+                    Reserved: [0; 3],
+                };
+                if SetInformationJobObject(
+                    self.handle.as_raw_handle(),
+                    JobObjectGroupInformationEx,
+                    (&raw const group).cast(),
+                    size_of_val(&group) as u32,
+                ) == 0
+                {
+                    return Err(error("set group 0 job affinity"));
+                }
+                let mut actual: GROUP_AFFINITY = zeroed();
+                if QueryInformationJobObject(
+                    self.handle.as_raw_handle(),
+                    JobObjectGroupInformationEx,
+                    (&raw mut actual).cast(),
+                    size_of_val(&actual) as u32,
+                    null_mut(),
+                ) == 0
+                    || actual.Group != 0
+                    || actual.Mask != mask
+                {
+                    return Err("unverified group 0 job affinity".into());
+                }
             }
         }
         Ok(())
@@ -314,6 +485,7 @@ impl Job {
         request: &crate::cli::Request,
         entry: &crate::Entry,
         cache: &Path,
+        isolated: bool,
         before_resume: impl FnOnce(u32),
     ) -> Result<OwnedHandle, String> {
         let cmd = system_cmd()?;
@@ -321,10 +493,10 @@ impl Job {
         let line = format!("\"{}\" /d /s /c \"{}\"", cmd.display(), request.run);
         let mut line = wide(OsStr::new(&line));
         let cwd = wide(request.cwd.as_os_str());
-        let env = environment(entry.threads, cache);
-        let input = stream(STD_INPUT_HANDLE)?;
-        let output = stream(STD_OUTPUT_HANDLE)?;
-        let error_output = stream(STD_ERROR_HANDLE)?;
+        let env = environment(entry.threads, cache, isolated);
+        let input = stream(STD_INPUT_HANDLE, isolated)?;
+        let output = stream(STD_OUTPUT_HANDLE, isolated)?;
+        let error_output = stream(STD_ERROR_HANDLE, isolated)?;
         let handles = [
             input.as_raw_handle(),
             output.as_raw_handle(),
@@ -371,12 +543,22 @@ impl Job {
             if IsProcessInJob(pi.hProcess, self.handle.as_raw_handle(), &mut member) == 0
                 || member == 0
                 || (class != self.class && class != IDLE_PRIORITY_CLASS)
+                || !group_zero(pi.hProcess)
                 || affinity(pi.hProcess)? != crate::topology::mask(&entry.cpus)?
             {
                 TerminateProcess(pi.hProcess, 1);
                 return Err(
                     "task job containment, priority or affinity could not be verified".into(),
                 );
+            }
+            self.failures.fetch_add(
+                lower_priority(pi.hProcess),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            if let Ok(stamp) = born(pi.hProcess) {
+                if let Ok(mut seen) = self.tuned.lock() {
+                    seen.insert((pi.dwProcessId, stamp));
+                }
             }
             // Release exactly our creation suspension. A scanner/debugger
             // can hold additional suspensions. Only DWORD(-1) signals
@@ -390,6 +572,13 @@ impl Job {
         }
     }
 
+    pub fn resize(&self, root: &OwnedHandle, mask: usize) -> Result<(), String> {
+        self.set_limits(mask, false)?;
+        if !group_zero(root.as_raw_handle()) || affinity(root.as_raw_handle())? != mask {
+            return Err("task affinity change could not be verified".into());
+        }
+        Ok(())
+    }
     pub fn terminate(&self) {
         unsafe {
             TerminateJobObject(self.handle.as_raw_handle(), 98);
@@ -421,6 +610,12 @@ impl Job {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
+}
+
+fn group_zero(h: HANDLE) -> bool {
+    let mut count = 1u16;
+    let mut group = u16::MAX;
+    unsafe { GetProcessGroupAffinity(h, &mut count, &mut group) != 0 && count == 1 && group == 0 }
 }
 
 pub fn wait(child: &OwnedHandle, timeout: Duration) -> Result<Option<i32>, String> {
@@ -482,9 +677,20 @@ mod tests {
             priority,
             urgent: false,
             no_rebalance: false,
+            demand: 1,
+            physical_cores: 1,
+            estimate_gb: 1.0,
+            peak_bytes: None,
+            tuning_failures: 0,
+            wait_reason: None,
+            pending: None,
+            topology: String::new(),
+            label: String::new(),
         };
         let task = Job::new(priority, two).unwrap();
-        let child = task.spawn(&request, &entry, cwd.path(), |_| {}).unwrap();
+        let child = task
+            .spawn(&request, &entry, cwd.path(), false, |_| {})
+            .unwrap();
         let handle = child.as_raw_handle();
         // Wait for cmd.exe's ping child, then verify the job includes
         // more memory than the single root process accounts for.
@@ -507,7 +713,7 @@ mod tests {
         ));
         assert_eq!(affinity(handle).unwrap(), two);
         for bits in [one, two] {
-            task.limit(bits).unwrap();
+            task.resize(&child, bits).unwrap();
             assert_eq!(affinity(handle).unwrap(), bits);
             assert_eq!(unsafe { GetPriorityClass(handle) }, class);
         }
