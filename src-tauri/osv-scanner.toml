@@ -5,7 +5,8 @@
 # Difference to deny.toml: cargo-deny (CI) only looks at the crates in the
 # shipped x86_64-pc-windows-msvc build. OSV-Scanner reads every Cargo.lock
 # entry, including Linux/macOS crates and optional ones no build enables. An
-# advisory that concerns the Windows build needs an entry in both files.
+# advisory that concerns the Windows build needs an entry in both files, except
+# those named at the end.
 #
 # Rule: list an id only if no fixed version is reachable AND it was checked why
 # it does not affect us. "Not in the Windows build" means:

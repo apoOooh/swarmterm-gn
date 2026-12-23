@@ -65,7 +65,8 @@ Out of scope:
 ## Verifying releases
 
 Each release ships `SHA256SUMS.txt`, CycloneDX SBOMs and Sigstore-signed build
-provenance created by the release workflow. Check a download with
+provenance created by the release workflow (after 1.35.13 also attached as
+`*.intoto.jsonl`). Check a download with
 `Get-FileHash -Algorithm SHA256 <file>` against `SHA256SUMS.txt` and
 `gh attestation verify <file> --repo apoOooh/swarmterm-gn`; details in
 [docs/enterprise-deployment.md](docs/enterprise-deployment.md#verify-a-download).

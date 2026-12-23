@@ -10,7 +10,8 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   - Dependencies with a fix are updated. An advisory is ignored only if no
     fix is reachable and it was checked why it does not affect us. Each entry
     in `src-tauri/osv-scanner.toml` (whole lockfile) and `src-tauri/deny.toml`
-    (Windows build) states the reason.
+    (Windows build) states the reason. The older `unic-*` entries in
+    `deny.toml` stay until the Tauri 2.12 upgrade.
   - Every release attaches its signed provenance as `*.intoto.jsonl`.
   - The Remote gateway image is pinned by digest. Dependabot proposes updates.
   - OSV-Scanner does not run in CI. A new advisory for a crate outside the
