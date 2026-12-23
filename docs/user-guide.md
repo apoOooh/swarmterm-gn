@@ -899,6 +899,19 @@ appears when the PC cannot find a suitable name.
   Tap the chevron again to hide them. When the keyboard leaves little
   room, the controls collapse as you start typing. The chevron stays
   visible. On wide screens you can also switch panes in the sidebar.
+- On a phone, tap the right-pointing tab at the upper left to **Switch
+  panes**, or swipe right from just inside the left edge of the chat.
+  Search by workspace, agent or pane name. Tap a pane to open it. Your
+  draft stays with its original pane. Tap outside the drawer to dismiss it.
+- Use browser **Back** and **Forward** to revisit views in this tab.
+  For example, open a chat, then **Live output**. Back returns to the
+  chat, and another Back returns to the workspace list. Forward retraces
+  those steps. The left arrow follows the previous view, while **Back to
+  workspaces** opens the list directly. Back dismisses an open confirmation
+  without sending the command.
+- Navigation records expire when you reload. If a session was replaced,
+  choose it again from the workspace list. Remote keeps recent reading
+  positions in memory and checks that the original pane still exists.
 - **Chat** shows recorded Claude Code or Codex messages when available.
   Scroll up to load more or tap **Earlier messages**. The phone reads pages
   of up to 60 messages from the transcript. A message shows up to 20,000

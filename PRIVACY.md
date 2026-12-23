@@ -25,6 +25,9 @@ Remote control is optional and requires a Rudelbruder account.
   On request the PC also sends earlier lines retained in the terminal.
   The tab keeps loaded history, terminal pages, drafts, waiting messages
   and up to 100 recent outgoing messages with delivery checks in memory.
+  Browser history stores opaque visit IDs. The tab keeps the corresponding
+  views in memory, including up to four recently viewed chats for restoring
+  reading positions. Reloading clears those mappings.
   The paired browser can see usage percentages, reset times, sample ages
   and pending account switches. It also sees account pools: their names, the
   order of account names, settings and whether each account is available. A confirmed switch can copy a conversation
