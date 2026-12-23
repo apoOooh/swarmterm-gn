@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [1.35.11] - 2026-12-23
+
+### Fixed
+
+- Remote recognizes the wrapped `[default]` footer in ongoing Codex sessions
+  so both the model picker and `/model` can open the model and effort menus.
+- Remote submits long messages in named Claude Code chats when the draft
+  scrolls above the field and the visible text matches the pasted message.
+
 ## [1.35.10] - 2026-12-23
 
 ### Changed
