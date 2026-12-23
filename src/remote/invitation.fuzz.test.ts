@@ -1,0 +1,81 @@
+import * as fc from 'fast-check'
+import { afterAll, beforeAll, describe, expect, vi } from 'vitest'
+import { fuzz, hostileText, memoryStorage } from '../../tests/fuzz'
+import { beginPairing, invalidLink, openInvitation, pendingCredentials } from '../../remote/web/invitation'
+
+const storage = memoryStorage()
+beforeAll(() => { vi.stubGlobal('sessionStorage', storage) })
+afterAll(() => { vi.unstubAllGlobals() })
+
+const CREDENTIALS = ['enroll', 'setup', 'pair', 'invitationExpires', 'reauth']
+const heldCredentials = (): string[] => CREDENTIALS.filter((name) => storage.items.has(name))
+
+const token = fc.stringMatching(/^[0-9a-f]{64}$/)
+const kind = fc.constantFrom('enroll', 'setup', 'pair')
+const link = fc.tuple(kind, token, token).map(([name, id, secret]) => ({ name, id, secret, hash: `#${name}=${id}${name === 'enroll' ? '' : `.${secret}`}` }))
+
+/** A valid link with one spot replaced, cut or extended. */
+const nearlyValid = fc.tuple(link, fc.nat(), fc.nat(3), fc.oneof(fc.constantFrom('', '.', '=', '.setup', '#', 'A', '0', '\n'), hostileText))
+  .map(([{ hash }, at, cut, text]) => {
+    const start = at % (hash.length + 1)
+    return hash.slice(0, start) + text + hash.slice(start + cut)
+  })
+
+function acceptable(hash: string): boolean {
+  const match = /^#(?:enroll=[0-9a-f]{64}|(?:setup|pair)=([0-9a-f]{64})\.([0-9a-f]{64}))$/.exec(hash)
+  return match !== null && (match[1] === undefined || match[1] !== match[2])
+}
+
+describe('invitation links (fuzz)', () => {
+  fuzz('a link is accepted only in its exact form, and a refused one leaves nothing behind', fc.property(
+    fc.option(link, { nil: undefined }), fc.oneof(link.map((l) => l.hash), nearlyValid, hostileText.map((text) => `#${text}`)),
+    (earlier, hash) => {
+      storage.items.clear()
+      if (earlier) openInvitation(earlier.hash)
+      const result = openInvitation(hash)
+      if (acceptable(hash)) {
+        expect(result.invitation).toBeDefined()
+        expect(heldCredentials()).toHaveLength(2)
+      } else {
+        expect(result).toEqual({ problem: invalidLink })
+        expect(heldCredentials()).toEqual([])
+      }
+      if (earlier && !hash.includes(earlier.secret)) expect(JSON.stringify([...storage.items])).not.toContain(earlier.secret)
+    },
+  ))
+
+  fuzz('the interface never receives a secret', fc.property(link, ({ name, id, secret, hash }) => {
+    storage.items.clear()
+    fc.pre(id !== secret)
+    const shown = JSON.stringify(openInvitation(hash))
+    expect(shown).not.toContain(secret)
+    // An enrolment or setup id is a credential too; only its prefix is compared by eye.
+    if (name === 'pair') expect(shown).toContain(id)
+    else {
+      expect(shown).not.toContain(id)
+      expect(shown).toContain(id.slice(0, 8))
+    }
+  }))
+
+  fuzz('a link cannot claim the internal setup marker', fc.property(token, token, (id, secret) => {
+    fc.pre(id !== secret)
+    storage.items.clear()
+    expect(openInvitation(`#pair=${id}.${secret}.setup`)).toEqual({ problem: invalidLink })
+    beginPairing(id, secret)
+    expect(pendingCredentials(id)).toMatchObject({ kind: 'pair', id, secret, numbered: true })
+  }))
+
+  fuzz('damaged tab storage is refused and cleared', fc.property(
+    fc.dictionary(fc.constantFrom('enroll', 'setup', 'pair'), fc.oneof(hostileText, link.map((l) => l.hash.split('=')[1])), { minKeys: 1 }),
+    fc.oneof(hostileText, fc.constantFrom('', '0', '-1', 'Infinity', '1e999', '1.5', 'NaN')),
+    (stored, expires) => {
+      storage.items.clear()
+      for (const [name, value] of Object.entries(stored)) storage.setItem(name, value)
+      storage.setItem('invitationExpires', expires)
+      // Generated text could spell a time in the future.
+      fc.pre(!(Number(expires) > Date.now() && Number.isSafeInteger(Number(expires))))
+      expect(openInvitation('')).toEqual({ problem: invalidLink })
+      expect(heldCredentials()).toEqual([])
+    },
+  ))
+})

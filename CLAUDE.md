@@ -46,6 +46,7 @@ Run from the repo root unless noted.
 | `npm run tauri dev` | Run the full app (Vite HMR frontend + Rust auto-rebuild). |
 | `npm run tauri:dev:isolated` | Same, as a **separate instance** (`com.apooooh.swarmterm.gn.dev`). Use this whenever Swarmterm is already running — see below. |
 | `npm test` | Run the JS/TS unit suite (Vitest, run-once). |
+| `npx vitest run fuzz` | Only the property-based `*.fuzz.test.ts` suites (part of `npm test`, fixed seed). `FUZZ_RUNS=20000` tries more inputs with a new seed, `FUZZ_SEED` repeats one. Helpers: `tests/fuzz.ts`. |
 | `npm run test:watch` | Vitest in watch mode. |
 | `npx tsc --noEmit` | Type-check the whole frontend (strict). |
 | `npm run build` | Frontend-only build (`tsc && vite build`) — no Rust. |

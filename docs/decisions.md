@@ -3,6 +3,19 @@
 Decisions made by the maintainer that every contributor follows. Newest
 first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
+## 2026-12-23
+
+- **Fuzzing runs as property-based tests in the unit suite.** Parsers of
+  text the app does not control (terminal output, clipboard sequences, links,
+  Git output, saved data, phone invitations and media) have a
+  `*.fuzz.test.ts` next to their normal tests. They use `fast-check` and the
+  generators in `tests/fuzz.ts`. Coverage-guided fuzzing with `cargo-fuzz` is
+  left out: it needs a nightly toolchain and the app is Windows only.
+  CI uses a fixed seed, so a pull request never fails on an input its change
+  has nothing to do with. New inputs come from longer local runs with
+  `FUZZ_RUNS`, which pick a new seed each time and print it on failure. Every
+  bug found gets a fixed example in the normal test file.
+
 ## 2026-12-22
 
 - **Remote conversation controls.** Make retained terminal output readable
