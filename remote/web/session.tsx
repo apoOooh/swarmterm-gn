@@ -41,7 +41,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const refresh = useCallback(() => { void ref.current?.request({ op: 'account.refresh' }) }, [])
   const { ready, connectionError, problem, pcQuiet, takeOver, pairingCode, fallback, showFallback } =
     usePcConnection(pc, ref, { receive, disconnected, resetContent, notify: message => notify(message) })
-  const [inventory, setInventory] = useState<Pick<Response, 'workspaces' | 'launch' | 'note'>>()
+  const [inventory, setInventory] = useState<Pick<Response, 'workspaces' | 'launch' | 'note' | 'tasksAvailable'>>()
   const rows = inventory?.workspaces ?? []
   const received = useRef<Workspace[]>(undefined)
   const [recent, browse] = useState<(Workspace & { destination?: Pane }) | 'expired'>()
@@ -172,7 +172,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
         }
       }
       identity.current = p?.generation
-      setInventory({ workspaces: rows, launch: r.launch, note: r.note })
+      setInventory({ workspaces: rows, launch: r.launch, note: r.note, tasksAvailable: r.tasksAvailable })
     }
     if (r.target && r.target === current.current && r.generation === identity.current && watching.current) {
       const chat = watching.current === 'chat'
@@ -405,6 +405,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
         directoryView.select(saved)
       }
     } },
+    tasks: ready && ref.current && inventory
+      ? { client: ref.current, available: inventory.tasksAvailable === true, quiet: pcQuiet } : undefined,
     unread: seen.unread, current: target, rows, note: inventory?.note,
     previous: messages.previous, expired: recent === 'expired', busy: busy || !inventory,
     navigate, create, act: confirmation.act,

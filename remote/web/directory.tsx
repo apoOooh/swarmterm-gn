@@ -8,9 +8,11 @@ import { AgentIcon, agentName } from './agent'
 import { sessionUnavailable, type CreateIntent } from './create'
 import { draftIdentity, type Draft } from './drafts'
 import './navigator.css'
+import { Tasks, type TaskAccess } from './tasks'
 
 export type DirectoryProps = {
   switchOnly?: boolean
+  tasks?: TaskAccess
   unread: (workspace: string, pane: Pane) => number
   rows: Workspace[]
   note?: string
@@ -181,7 +183,7 @@ export function Directory(props: DirectoryProps) {
 }
 
 export function WorkspaceList({
-  unread, rows, note, previous, expired, busy, view, current, navigate, browse, create, act, switchOnly,
+  unread, rows, note, previous, expired, busy, view, current, navigate, browse, create, act, switchOnly, tasks,
 }: DirectoryProps) {
   const { filter, search, collapsed, toggle, scroll } = view
   const list = useRef<HTMLElement>(null)
@@ -226,6 +228,7 @@ export function WorkspaceList({
       <div className="workspace-heading">
         <h1>Workspaces</h1>
         <span>{count} {count === 1 ? 'pane' : 'panes'}</span>
+        {!switchOnly && tasks && <Tasks {...tasks} />}
         {visible.length > 1 && (
           <button title={foldLabel} aria-label={foldLabel} onClick={() => toggle(visible)}>
             <FoldIcon aria-hidden="true" size={18} />

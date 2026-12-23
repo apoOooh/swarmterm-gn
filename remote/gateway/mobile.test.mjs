@@ -21,6 +21,7 @@ import { confirmation, registerConfirmations } from './mobile-confirmations.mjs'
 import { registerActivity } from './mobile-activity.mjs'
 import { registerConnection } from './mobile-connection.mjs'
 import { registerTools } from './mobile-tools.mjs'
+import { registerTasks } from './mobile-tasks.mjs'
 
 const engine = process.env.REMOTE_BROWSER ?? 'chromium'
 const browserType = [chromium, firefox, webkit].find((type) => type.name() === engine)
@@ -52,6 +53,7 @@ registerConfirmations(mobile)
 registerActivity(mobile)
 registerConnection(mobile)
 registerTools(mobile)
+registerTasks(mobile)
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 const back = (page) => button(page, 'Back to workspaces').click()
