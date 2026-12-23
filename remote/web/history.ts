@@ -17,6 +17,7 @@ export type History = {
 }
 type Action =
   | { type: 'reset' }
+  | { type: 'restore'; previous: History }
   | { type: 'suspend' }
   | { type: 'watch'; page?: Page }
   | { type: 'earlier'; before: string }
@@ -192,6 +193,7 @@ function prepend(state: History, read: Read, response: Response): History {
 
 export function history(state: History, action: Action): History {
   switch (action.type) {
+    case 'restore': return history(action.previous, { type: 'suspend' })
     case 'reset': return initialHistory
     case 'suspend':
       // Discard the request identity. A fresh, verified watch can resume

@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [1.35.8] - 2026-12-23
+
+### Added
+
+- On small screens, tap the arrow at the left of the chat header or swipe
+  right near the left edge of the chat. Search open and saved workspaces
+  and switch panes without returning to the main list.
+- Use Back and Forward to revisit PCs, workspaces, chats, Live output,
+  attachments and recent sessions. Navigation history stays in the current
+  tab and resets on reload. Going back never repeats a command.
+
+### Fixed
+
+- Codex model and effort controls and `/model` now work when a narrow pane
+  wraps the project and branch across status lines. If the PC cannot
+  recognize the prompt, Remote explains how to check it in Live output.
+
 ## [1.35.7] - 2026-12-23
 
 ### Fixed

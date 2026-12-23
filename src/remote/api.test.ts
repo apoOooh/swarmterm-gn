@@ -2729,6 +2729,32 @@ test('pane accounts refresh local Codex samples only on explicit request and sto
     useAgentAccountsStore.setState({ refreshStatus: original })
   }
 })
+test('slash Codex explains an unfamiliar prompt without submitting the command', async () => {
+  mock.agent = 'codex'
+  const rule = '─'.repeat(44)
+  show([rule, '› ', rule, 'Unrecognized status text'], 1)
+  mock.view!.cols = 44
+  const { generation, slash } = await currentPane()
+  await expect(execute({ ...request, generation, slash, agent: 'codex', op: 'slash.send', text: '/model' }, connected)).rejects.toThrow(/could not verify the Codex prompt/)
+  expect(mock.write).not.toHaveBeenCalled()
+})
+test('slash Codex reads /model in a narrow pane with project and branch status', async () => {
+  mock.agent = 'codex'
+  const rule = '─'.repeat(44)
+  const prompt = (draft = '') => {
+    show([rule, '› ' + draft, rule, '  GPT-6.3-Astra medium · claude · dev'], 1)
+    mock.view!.cols = 44
+  }
+  prompt()
+  const { generation, slash } = await currentPane()
+  mock.write.mockImplementationOnce(() => prompt('/model')).mockImplementationOnce(() => {
+    show(['Select Model and Effort', '› 1. GPT-6.3-Astra', '  2. GPT-6.2-Sol', 'enter select · esc back'], 3)
+    mock.view!.cols = 44
+  })
+  await execute({ ...request, generation, slash, agent: 'codex', op: 'slash.send', text: '/model' }, connected)
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~/model \x1b[201~', '\r'])
+  expect((await currentPane()).menu?.id).toBeTruthy()
+})
 test.each(['codex', 'claude-code'])('slash send reads back idle %s before Enter', async agent => {
   mock.agent = agent
   const prompt = (draft = '') => agent === 'codex'

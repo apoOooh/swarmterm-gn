@@ -2,7 +2,9 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import type { Response } from '../../src/remote/protocol'
 import type { MenuInput } from './cli'
 
+export type Reading = { frozen: string; history: string[]; marker?: number; top: number }
 type Props = {
+  bookmark: { current?: Reading }
   setReading: (reading: boolean) => void
   output: string
   boundary?: number
@@ -12,11 +14,11 @@ type Props = {
   press: (input: MenuInput, trigger: HTMLButtonElement, done?: () => void) => void
 }
 
-export function LiveOutput({ setReading, output, boundary, read, pages, disabled, press }: Props) {
+export function LiveOutput({ bookmark, setReading, output, boundary, read, pages, disabled, press }: Props) {
   const box = useRef<HTMLDivElement>(null)
-  const [frozen, freeze] = useState<string>()
-  const [history, setHistory] = useState<string[]>([])
-  const [marker, setOffset] = useState<number>()
+  const [frozen, freeze] = useState(bookmark.current?.frozen)
+  const [history, setHistory] = useState<string[]>(bookmark.current?.history ?? [])
+  const [marker, setOffset] = useState(bookmark.current?.marker)
   const [error, fail] = useState(false)
   const [pending, setPending] = useState(false)
   const request = useRef<symbol>(undefined)
@@ -24,6 +26,16 @@ export function LiveOutput({ setReading, output, boundary, read, pages, disabled
   const prepend = useRef<number>(undefined)
   const reading = frozen !== undefined
   const offset = reading ? marker : boundary
+
+  useLayoutEffect(() => {
+    if (box.current && bookmark.current) box.current.scrollTop = bookmark.current.top
+  }, [bookmark])
+  useLayoutEffect(() => {
+    const el = box.current!
+    return () => {
+      bookmark.current = frozen === undefined ? undefined : { frozen, history, marker, top: el.scrollTop }
+    }
+  }, [bookmark, frozen, history, marker])
 
   useLayoutEffect(() => {
     setReading(reading)

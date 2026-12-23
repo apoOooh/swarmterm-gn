@@ -14,6 +14,7 @@ const notices = {
   stale: 'Not sent. The task or selection changed. Review the conversation before sending again.',
   late: 'Not sent. The PC took too long. Try again.',
   invalid: 'Not sent. Enter a message of up to 16,000 characters without a leading slash.',
+  codexPrompt: 'Not sent. The PC could not verify the Codex prompt. Check Live output, then retry when the prompt is ready.',
   slash: 'Not sent. Use one line with a valid command, short enough to fit the pane.',
   files: 'Not sent. The attached files could not be used. Attach them again.',
   menu: 'No key sent. The menu closed or changed. Check the live screen.',

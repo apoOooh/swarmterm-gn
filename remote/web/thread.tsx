@@ -19,6 +19,14 @@ export function useHistory(request: (read: ThreadRead) => Promise<Response>) {
   const [choices, setChoices] = useState(() => new Map<string, boolean>())
   const rows = useMemo(() => timeline(state.sections, choices), [state.sections, choices])
   const { clear: closeTools, ...tools } = useToolDetails(request, state.sections)
+  function snapshot() {
+    return { previous: state, anchor: position.current, choices }
+  }
+  function restore(saved: ReturnType<typeof snapshot>) {
+    position.current = saved.anchor
+    setChoices(saved.choices)
+    dispatch({ type: 'restore', previous: saved.previous })
+  }
   function clear() {
     closeTools()
     position.current = null
@@ -42,7 +50,7 @@ export function useHistory(request: (read: ThreadRead) => Promise<Response>) {
     const timer = window.setTimeout(() => warn(true), 6500)
     return () => clearTimeout(timer)
   }, [stale])
-  return { ...state, dispatch, clear, position, rows, setChoices, tools, delayed: stale && delayed }
+  return { ...state, dispatch, clear, snapshot, restore, position, rows, setChoices, tools, delayed: stale && delayed }
 }
 
 type Props = {

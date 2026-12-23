@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { trail, type Route } from './navigation'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowLeft, ChevronRight, Eye, RefreshCw } from 'lucide-react'
 import {
   RECENT_SCAN_INTERVAL_MS, RECENT_TTL_MS, recentListRequest, recentRequest, recentToolRequest,
@@ -14,7 +15,8 @@ let nextScan = 0
 const stale = 'Session unavailable. Refresh recent sessions and try again.'
 
 // Only a user click mounts this view. Inventory changes never trigger a listing.
-export function RecentSessions({ client, workspace, destination, confirmResume, close }: {
+export function RecentSessions({ client, workspace, destination, confirmResume, close, restored }: {
+  restored?: Route
   client: Client
   workspace: Workspace
   destination?: Pane
@@ -45,7 +47,11 @@ export function RecentSessions({ client, workspace, destination, confirmResume, 
     return r.error || !r.page?.found ? { id: r.id, error: stale } : r
   })
 
+  const request = useRef(0)
+  const pendingPreview = useRef(restored?.preview)
   function list() {
+    if (!pendingPreview.current && trail.current.preview) trail.visit({ ...trail.current, preview: undefined }, true)
+    request.current++
     lock(true)
     select(undefined)
     history.clear()
@@ -83,18 +89,40 @@ export function RecentSessions({ client, workspace, destination, confirmResume, 
     warn(stale)
     return true
   }
-  async function open(item: Recent, resume = false) {
+  useLayoutEffect(() => {
+    if (!restored) return
+    if (busy && items.length) {
+      request.current++
+      lock(false)
+    }
+    pendingPreview.current = restored.preview
+    if (!restored.preview && selected) {
+      select(undefined)
+      history.clear()
+    }
+  }, [restored])
+  useEffect(() => {
+    const preview = pendingPreview.current
+    if (!preview || busy || error) return
+    pendingPreview.current = undefined
+    const item = items.find(row => row.id === preview)
+    if (item) void open(item, false, true)
+    else warn(stale)
+  }, [busy, items, restored, error])
+  async function open(item: Recent, resume = false, restoring = false) {
     if (busy || expired()) return
+    const revision = ++request.current
     lock(true)
     const r = await client.request(
       resume ? resumeCommand(item) : recentRequest('thread.get', workspaceId, item.id),
     )
-    if (!mounted.current) return
+    if (!mounted.current || request.current !== revision) return
     lock(false)
     if (r.error) warn(stale)
     else if (resume) close(pane ? 'Restarting this pane with the selected session.' : 'Session resumed on PC.')
     else if (!r.page?.found) warn('History unavailable. Refresh recent sessions to try again.')
     else {
+      if (!restoring) trail.visit({ ...trail.current, preview: item.id })
       select(item)
       history.dispatch({ type: 'watch', page: r.page })
     }
@@ -111,6 +139,7 @@ export function RecentSessions({ client, workspace, destination, confirmResume, 
           onClick={() => {
             if (!selected || error) close()
             else {
+              if (trail.current.preview && trail.back()) return
               select(undefined)
               history.clear()
             }

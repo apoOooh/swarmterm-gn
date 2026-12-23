@@ -9,7 +9,8 @@ import { sessionUnavailable, type CreateIntent } from './create'
 import { draftIdentity, type Draft } from './drafts'
 import './navigator.css'
 
-type DirectoryProps = {
+export type DirectoryProps = {
+  switchOnly?: boolean
   unread: (workspace: string, pane: Pane) => number
   rows: Workspace[]
   note?: string
@@ -30,8 +31,8 @@ type DirectoryProps = {
 
 // Retain navigation across conversations, history previews and transient disconnects.
 // Scope this to the connected PC. No workspace data goes into browser storage.
-export function useDirectoryView() {
-  const [saved, select] = useState(false)
+export function useDirectoryView(initialSaved = false) {
+  const [saved, select] = useState(initialSaved)
   const [filter, setFilter] = useState('')
   const [normal, setNormal] = useState<string[]>([])
   const [matches, setMatches] = useState<string[]>([])
@@ -179,8 +180,8 @@ export function Directory(props: DirectoryProps) {
   )
 }
 
-function WorkspaceList({
-  unread, rows, note, previous, expired, busy, view, current, navigate, browse, create, act,
+export function WorkspaceList({
+  unread, rows, note, previous, expired, busy, view, current, navigate, browse, create, act, switchOnly,
 }: DirectoryProps) {
   const { filter, search, collapsed, toggle, scroll } = view
   const list = useRef<HTMLElement>(null)
@@ -208,8 +209,7 @@ function WorkspaceList({
   }, [current, scroll, loaded])
 
   function openPane(target: string) {
-    if (target === current) return
-    view.select(saved)
+    if (target === current && !switchOnly) return
     navigate(target)
   }
   function clearSearch() {
@@ -286,7 +286,7 @@ function WorkspaceList({
                     <span className="pane-count">{panes.length}</span>
                   </button>
                 </h2>
-                {!saved && (
+                {!switchOnly && !saved && (
                   <button className="workspace-add" disabled={busy || !!reason} title={reason ?? 'New session'}
                     aria-label={'New session in ' + name} aria-haspopup="dialog"
                     onClick={(e) => create({ op: 'session.create', workspaceId: id, trigger: e.currentTarget })}>
