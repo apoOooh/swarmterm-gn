@@ -54,6 +54,7 @@
   margin-top: 2px;
   color: #c8c4ff;
   font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
 .subagent-event bdi {
   display: block;
