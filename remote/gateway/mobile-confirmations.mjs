@@ -10,7 +10,6 @@ const focused = (control) => control.evaluate((el) => document.activeElement ===
 async function working(f) {
   const { page } = f
   await page.getByText('Remote access', { exact: true }).click()
-  await button(page, 'Show session controls').click()
   await page.getByText('All tests passed.').waitFor()
   const pane = f.snapshot.workspaces[0].panes[1]
   Object.assign(pane, { status: 'working', action: 'first' })
@@ -106,6 +105,7 @@ export function registerConfirmations(mobile) {
     await button(interrupt, 'Interrupt').tap()
     await page.getByText('Interrupted once').waitFor()
     const close = confirmation(page, 'Close pane?')
+    await button(page, 'Show session controls').tap()
     await button(page, 'Close pane').tap()
     await close.waitFor()
     Object.assign(sibling, { status: 'idle', action: undefined })
@@ -156,10 +156,12 @@ export function registerConfirmations(mobile) {
     const close = button(page, 'Close pane')
     const dialog = confirmation(page, 'Close pane?')
     await field.fill('Save me')
+    await button(page, 'Show session controls').tap()
     await close.tap()
     await button(dialog, 'Cancel').tap()
     assert.equal(await field.inputValue(), 'Save me')
-    assert.ok(await focused(close))
+    assert.ok(await focused(button(page, 'Show session controls')))
+    await button(page, 'Show session controls').tap()
     await close.tap()
     pane.action = 'new-task'
     await f.push(f.snapshot)
@@ -167,12 +169,14 @@ export function registerConfirmations(mobile) {
     assert.equal(writes(f).length, 0)
     const sent = Promise.withResolvers()
     f.respond = (q) => sent.resolve(q)
+    await button(page, 'Show session controls').tap()
     await close.tap()
     await button(dialog, 'Close pane').evaluate((el) => { el.click(); el.click() })
     const { id, ...request } = await sent.promise
     assert.deepEqual(request, {
       op: 'pane.close', workspaceId: 'w', paneId: 'p', generation: 'g1', action: 'new-task', lastPane: false,
     })
+    await button(page, 'Show session controls').tap()
     for (const name of ['Interrupt agent', 'Close pane', 'Back to workspaces', 'Send'])
       assert.ok(await button(page, name).isDisabled())
     await f.push({ id, note: 'Closed once' })
@@ -187,12 +191,14 @@ export function registerConfirmations(mobile) {
     workspace.panes.shift()
     workspace.name = 'Single pane'
     await f.push(f.snapshot)
-    await page.getByText('Single pane', { exact: true }).waitFor()
+    await page.locator('.session-workspace').filter({ hasText: 'Single pane' }).waitFor({ state: 'attached' })
+    await button(page, 'Show session controls').tap()
     await button(page, 'Close pane').tap()
     const dialog = confirmation(page, 'Close pane?')
     await dialog.getByText(/last pane.*closes the workspace/).waitFor()
     await button(dialog, 'Cancel').tap()
     assert.equal(writes(f).length, 0)
+    await button(page, 'Show session controls').tap()
     await button(page, 'Close pane').tap()
     await button(dialog, 'Close pane').tap()
     await page.getByRole('searchbox').waitFor()
@@ -222,7 +228,6 @@ export function registerConfirmations(mobile) {
 
   mobile('workspace restore confirmation pins the exact saved snapshot', async (f) => {
     const { page } = f
-    await page.getByLabel(/^Workspace actions for /).tap()
     const restore = button(page, 'Restore workspace')
     const dialog = confirmation(page, 'Restore workspace?')
     await restore.tap()
@@ -250,6 +255,7 @@ export function registerConfirmations(mobile) {
     await resume.tap()
     await button(dialog, 'Cancel').tap()
     assert.equal(writes(f).length, 0)
+    await button(page, 'Show session controls').tap()
     await resume.tap()
     await button(dialog, 'Resume on PC').tap()
     await page.getByRole('searchbox').waitFor()
@@ -277,10 +283,12 @@ export function registerConfirmations(mobile) {
     await working(f)
     const field = page.getByLabel('Message codex')
     await field.fill('Return to me')
+    await button(page, 'Show session controls').tap()
     await button(page, 'Back to workspaces').tap()
     const leave = page.getByTitle('Back to PCs')
-    const dialog = confirmation(page, 'Discard messages and leave?')
+    const dialog = confirmation(page, 'Discard local drafts and leave?')
     await leave.tap()
+    await dialog.getByText(/Remote access/).waitFor()
     await button(dialog, 'Cancel').tap()
     await page.getByText('Remote access', { exact: true }).tap()
     assert.equal(await field.inputValue(), 'Return to me')

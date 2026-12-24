@@ -295,13 +295,11 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
   }, [pc, invite, posting])
 
   if (expired && !pc) return (
-    <section className="computers">
-      <article>
-        <h1>SwarmTerm Remote</h1>
-        <p role="alert">Session ended. Sign in to continue.</p>
-        <button className="primary" onClick={signIn}>Sign in</button>
-      </article>
-    </section>
+    <div className="auth-card">
+      <h1>SwarmTerm Remote</h1>
+      <p role="alert">Session ended. Sign in to continue.</p>
+      <button className="primary" onClick={signIn}>Sign in</button>
+    </div>
   )
   if (pc) return <Session key={pc} pc={pc} leave={cancel} />
   return (
@@ -362,7 +360,11 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
                 <h2>PC · {d.id.slice(0, 8)}</h2>
                 <small className={d.online ? 'online' : ''}>
                   {d.online ? 'Online' : <>
-                    Offline<br />Last seen {new Date(d.seen).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })}
+                    Offline<br />Last seen <time title={new Date(d.seen).toLocaleString()}>
+                      {new Date(d.seen).toDateString() === new Date().toDateString()
+                        ? new Date(d.seen).toLocaleTimeString(undefined, { timeStyle: 'short' })
+                        : new Date(d.seen).toLocaleDateString(undefined, { dateStyle: 'short' })}
+                    </time>
                   </>}
                 </small>
               </div>
@@ -372,6 +374,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
             </div>
             <details>
               <summary>Manage access</summary>
+              {!d.online && <p>Last seen {new Date(d.seen).toLocaleString()}</p>}
               <button aria-haspopup="dialog" onClick={(e) => manage(e.currentTarget, d, false)}>
                 Unpair browser
               </button>
@@ -391,10 +394,10 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
 function start() {
   const root = document.getElementById('root')!
   function notice(message: string) {
-    createRoot(root).render(<main className="auth-card">
+    createRoot(root).render(<div className="auth-card">
       <h1>SwarmTerm Remote</h1>
       <p role="status">{message}</p>
-    </main>)
+    </div>)
   }
   const hash = location.hash
   history.replaceState(null, '', '/')
@@ -405,7 +408,7 @@ function start() {
       return
     }
     if (auth === 'return') {
-      notice('Return to your original tab to reconnect.')
+      notice('Return to your original tab to reconnect. You can close this tab.')
       return
     }
     trail.visit({})

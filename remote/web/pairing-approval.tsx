@@ -8,7 +8,7 @@ export function PairingApproval({ code, cancel }: { code: string; cancel: () => 
         <MonitorSmartphone size={30} aria-hidden="true" />
         <h1>Approve on your PC</h1>
         <div className="pairing-code" role="status" aria-atomic="true">
-          Pairing code · <strong>{code}</strong>
+          Pairing code <strong>{code}</strong>
         </div>
         <p>
           Compare this code with the one in SwarmTerm on your PC.

@@ -2,20 +2,16 @@
   flex: none;
   width: 44px;
   min-height: 44px;
-  margin-left: -6px;
   padding: 0;
   background: transparent;
   touch-action: pan-y;
-  color: var(--accent);
+  color: inherit;
 }
-.pane-handle svg {
-  box-sizing: content-box;
-  background: #19363a;
-  border: 1px solid #326065;
-  border-left: none;
-  border-radius: 0 24px 24px 0;
-  margin-right: auto;
-  padding: 7px 8px 7px 6px;
+.pane-drawer .create-bar {
+  padding: 8px 12px;
+}
+.pane-drawer .create-bar button {
+  max-width: none;
 }
 .remote-dialog.pane-drawer {
   left: var(--view-left, 0px);
@@ -51,3 +47,5 @@
   .pane-drawer[open] { animation: reveal-panes 160ms ease-out; }
   @keyframes reveal-panes { from { transform: translateX(-100%); } }
 }
+
+.pane-drawer .create-bar button:first-child { flex: 0 0 48px; }

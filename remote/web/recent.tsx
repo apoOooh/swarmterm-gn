@@ -170,6 +170,7 @@ export function RecentSessions({ client, workspace, destination, confirmResume, 
       {error === uncertain ? (
         <article>
           <h1>{error}</h1>
+          <p>Check whether the session opened on your PC before trying again.</p>
           <button className="primary" onClick={() => close(true)}>{pane ? 'Return to pane' : 'Return to open sessions'}</button>
         </article>
       ) : error ? (
@@ -185,7 +186,7 @@ export function RecentSessions({ client, workspace, destination, confirmResume, 
                 confirmResume(e.currentTarget, workspace, selected.name, () => void open(selected, true),
                   pane ? resumeCommand(selected) : undefined)
               }}>
-              {pane ? 'Resume here' : 'Resume on PC'}
+              {busy && resumeStatus.pending ? 'Resuming…' : pane ? 'Resume here' : 'Resume on PC'}
             </button>
           </nav>
         </>

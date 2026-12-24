@@ -1,7 +1,8 @@
 import { useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, X } from 'lucide-react'
 import {
-  POOL_RISK_TEXT, POOL_THRESHOLD_DEFAULT, addMember, moveMember, removeMember, validateDraft, type PoolMember,
+  POOL_RISK_TEXT, POOL_THRESHOLD_DEFAULT, POOL_THRESHOLD_MIN, POOL_THRESHOLD_MAX,
+  addMember, moveMember, removeMember, validateDraft, type PoolMember,
 } from '../../src/lib/account-pool-edit'
 import {
   MAX_ALIAS_LENGTH, type LaunchAgent, type PoolCommand, type RemotePool, type Response,
@@ -33,7 +34,7 @@ type Props = {
  * Account handles and names can change meanwhile, so the form holds the
  * PC's member keys. */
 export function PoolDialog({ trigger, pool, options, manage, close }: Props) {
-  const dialog = useDialog(trigger, 'h2', '.pane-account')
+  const dialog = useDialog(trigger, 'h2', '.session-toggle')
   const latest = options?.pools?.pools.find(row => row.id === pool?.id)
   const names = useRef(new Map<PoolMember, string>())
   // Without keys the PC has no pools to offer now: locked, or not readable.
@@ -137,7 +138,7 @@ export function PoolDialog({ trigger, pool, options, manage, close }: Props) {
             </select>
           )}
         </div>
-        <label>Move on at percent used
+        <label>Move on at percent used ({POOL_THRESHOLD_MIN}–{POOL_THRESHOLD_MAX}%)
           <input inputMode="numeric" value={threshold} disabled={busy} maxLength={2}
             onChange={e => limit(e.target.value)} />
         </label>

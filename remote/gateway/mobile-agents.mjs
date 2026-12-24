@@ -204,7 +204,7 @@ export function registerAgents(mobile) {
     await page.getByLabel('Message codex').waitFor()
   }, paired())
 
-  mobile('agent tree leaves older PCs alone and hides the bubble for an empty tree', async f => {
+  mobile('agent tree leaves older PCs alone and shows zero active agents for an empty tree', async f => {
     const { page, snapshot } = f
     await enter(page)
     assert.equal(f.requests.filter(q => q.op === 'agent.tree').length, 0)
@@ -217,6 +217,10 @@ export function registerAgents(mobile) {
     await f.push(snapshot)
     await requested.promise
     await page.getByLabel('Message codex').fill('Still editable')
-    assert.equal(await page.getByRole('button', { name: /^Agents/ }).count(), 0)
+    const agents = page.getByRole('button', { name: 'Agents', exact: true })
+    await agents.waitFor()
+    assert.equal(await agents.innerText(), '0')
+    await agents.tap()
+    await page.getByRole('dialog', { name: 'Agents' }).waitFor()
   })
 }

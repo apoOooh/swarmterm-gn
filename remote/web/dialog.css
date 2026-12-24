@@ -33,7 +33,7 @@
 }
 
 /* Scroll shadows fade out as the corresponding edge comes into view. */
-.remote-dialog :is(.create-fields, .account-list, .model-choices, .agent-rows) {
+.remote-dialog :is(.create-fields, .account-list, .model-choices, .agent-rows, .tasks-body) {
   background:
     linear-gradient(var(--panel), transparent) top / 100% 28px local,
     linear-gradient(transparent, var(--panel)) bottom / 100% 28px local,
@@ -44,4 +44,27 @@
 }
 .remote-dialog :is(input, select, button):focus-visible {
   outline-offset: -2px;
+}
+
+/* Keep pickers against the same edge as the session sheet on phones.
+   The visual viewport can move independently of the layout viewport. */
+@media (max-width: 640px) {
+  .remote-dialog:is(.tasks-dialog, .create-dialog, .account-picker, .model-picker, .agent-list) {
+    --left: env(safe-area-inset-left);
+    --right: env(safe-area-inset-right);
+    --bottom: env(safe-area-inset-bottom);
+    top: calc(var(--view-top, 0px) + var(--view-height));
+    transform: translate(-50%, -100%);
+    max-height: calc(var(--view-height) - var(--top));
+    width: 580px;
+    padding-bottom: var(--bottom);
+    border-radius: 24px 24px 0 0;
+  }
+  .remote-dialog.agent-list[open] {
+    padding-bottom: max(14px, var(--bottom));
+  }
+  .remote-dialog :is(.account-heading, .tasks-header, .model-heading, .agent-heading) button {
+    min-width: 44px;
+    background: transparent;
+  }
 }

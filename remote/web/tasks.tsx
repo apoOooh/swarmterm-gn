@@ -118,7 +118,6 @@ function Summary({ tasks }: { tasks: RemoteTasks }) {
       <strong>{tasks.running} running</strong>
       <span>{tasks.waiting} waiting</span>
     </div>
-    {tasks.truncated && <p>Showing {tasks.rows.length} of {tasks.running + tasks.waiting} tasks.</p>}
     {!tasks.running && !tasks.waiting && <p>{tasks.uninitialized
       ? 'The task runner has not been used yet.' : 'No running or waiting tasks.'}</p>}
   </>
@@ -131,11 +130,13 @@ function TaskRow({ row, age }: { row: RemoteTasks['rows'][number]; age: number }
     <div>
       <strong>{row.kind === 'build' ? 'Build' : 'Test'} #{ticket}</strong>
       {urgent && <strong className="task-urgent">Urgent</strong>}
-      <span data-state={state}>{state === 'running' ? 'Running' : 'Waiting'}</span>
+      <span data-state={state}>{state === 'running' ? 'Running' : 'Waiting ' + duration(elapsedMs)}</span>
     </div>
-    <div>{duration(elapsedMs)} · {cpus} logical {cpus === 1 ? 'CPU' : 'CPUs'}</div>
-    <div>Private memory · {privateBytes !== undefined && memoryAge !== undefined && memoryAge < STALE_MS
-      ? bytes(privateBytes) + ' (' + duration(memoryAge) + ' ago)' : unavailable}</div>
+    {state === 'running' && <>
+      <div>{duration(elapsedMs)} · {cpus} logical {cpus === 1 ? 'CPU' : 'CPUs'}</div>
+      <div>Private memory · {privateBytes !== undefined && memoryAge !== undefined && memoryAge < STALE_MS
+        ? bytes(privateBytes) + ' (' + duration(memoryAge) + ' ago)' : unavailable}</div>
+    </>}
   </li>
 }
 
@@ -166,6 +167,7 @@ function TaskDialog({ client, quiet, trigger, close }: Omit<TaskAccess, 'availab
       </>}
     </div>
     {tasks && <small className="tasks-timestamp">
+      {tasks.truncated && <strong>Showing {tasks.rows.length} of {tasks.running + tasks.waiting} tasks.</strong>}
       {issue ? 'Last reading' : 'Updated'}{' '}
       <time dateTime={new Date(tasks.sampledAtMs).toISOString()}>{new Date(tasks.sampledAtMs).toLocaleTimeString()}</time>
       {' · '}{issue ? 'Out of date' : 'Updates every 3 s'}
@@ -176,7 +178,7 @@ function TaskDialog({ client, quiet, trigger, close }: Omit<TaskAccess, 'availab
 export function Tasks({ client, available, quiet }: TaskAccess) {
   const [trigger, show] = useState<HTMLButtonElement>()
   useLayoutEffect(() => { show(undefined) }, [client, available])
-  if (!available) return <small className="tasks-upgrade">Update PC for Tasks</small>
+  if (!available) return <TaskUpgrade />
   return <>
     <button className="tasks-open" aria-haspopup="dialog" disabled={quiet} onClick={event => show(event.currentTarget)}>
       <Activity aria-hidden="true" size={17} />Tasks
@@ -184,4 +186,28 @@ export function Tasks({ client, available, quiet }: TaskAccess) {
     {trigger && createPortal(<TaskDialog client={client} quiet={quiet} trigger={trigger}
       close={() => show(undefined)} />, document.body)}
   </>
+}
+
+function TaskUpgrade() {
+  const [trigger, show] = useState<HTMLButtonElement>()
+  return <>
+    <button className="tasks-upgrade" aria-haspopup="dialog" onClick={event => show(event.currentTarget)}>
+      Update PC for Tasks
+    </button>
+    {trigger && createPortal(<UpgradeDialog trigger={trigger} close={() => show(undefined)} />, document.body)}
+  </>
+}
+
+function UpgradeDialog({ trigger, close }: { trigger: HTMLButtonElement; close: () => void }) {
+  const dialog = useDialog(trigger, 'h2')
+  return <dialog ref={dialog} className="remote-dialog tasks-dialog" aria-labelledby="upgrade-title" onCancel={close}>
+    <div className="tasks-header">
+      <h2 id="upgrade-title" tabIndex={-1}>Update PC for Tasks</h2>
+      <button aria-label="Close instructions" onClick={close}><X size={20} aria-hidden="true" /></button>
+    </div>
+    <div className="tasks-body">
+      <p>Update SwarmTerm on the connected PC, then reconnect this phone.</p>
+      <p>Open Tasks from Workspaces to see CPU and memory usage and the queue for all panes.</p>
+    </div>
+  </dialog>
 }

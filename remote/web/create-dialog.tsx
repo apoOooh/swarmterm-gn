@@ -171,7 +171,7 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
           <p id="create-description">
             {workspace
               ? (session ? 'Add a pane to ' : 'Use the folder from ') + labelFor(workspace, workspaces)
-              : session ? 'Add a pane to an open workspace.' : 'Use the source workspace’s folder.'}
+              : session ? 'Choose an open workspace' : 'Use a workspace’s folder'}
           </p>
         </div>
         <button aria-label="Close dialog" onClick={dismiss}><X size={20} aria-hidden="true" /></button>

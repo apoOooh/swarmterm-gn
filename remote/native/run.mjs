@@ -2,12 +2,12 @@
 // private enrollment links, QR values or verification codes.
 import { checkAgents } from './agents.mjs'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { copyFile, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { run, until } from './environment.mjs'
 import { activeTitle, button, checkCatalog, checkHistory } from './catalog.mjs'
 import { checkControls, checkSteering, seedProfile } from './controls.mjs'
-import { checkMedia, seedMedia } from './media.mjs'
+import { checkInlineImage, checkMedia, seedMedia } from './media.mjs'
 import { checkFiles, seedFiles } from './files.mjs'
 import { checkPaneResume } from './resume.mjs'
 import { checkClaude } from './claude.mjs'
@@ -115,7 +115,7 @@ async function pairPhone(page, mobile, relay, navigate) {
     copy.querySelector('button')?.remove()
     return copy.textContent.trim()
   })
-  assert(message === 'Pairing code · ' + desktopCode)
+  assert(message === 'Pairing code ' + desktopCode)
   await checkInventory(mobile, false)
   step('approve phone and wait for authenticated workspaces')
   await approval.dispatchEvent('click')
@@ -220,8 +220,12 @@ async function exercise({ page, mobile, cwd, id, bin, catalog, claude, queueId }
     await ack.waitFor()
     assert(relay.joins > before)
     step('check restored live output and single delivery after reconnect')
+    await button(mobile, 'Show session controls').click()
     await button(mobile, 'Chat').click()
     await text(mobile, 'Offline history updated').waitFor()
+    await catalog.appendTurn(true)
+    await checkInlineImage(mobile, step, 'Codex')
+    await button(mobile, 'Show session controls').click()
     await button(mobile, 'Live output').click()
     await ack.waitFor()
     const verdict = (session, dir = cwd) => readFile(join(dir, 'prompt-verdict-' + session + '.txt'), 'utf8')
@@ -233,6 +237,7 @@ async function exercise({ page, mobile, cwd, id, bin, catalog, claude, queueId }
     step('open separate offline Claude workspace')
     await openFixture(page, bin, claude)
     assert.equal(await verdict(claude.id, claude.cwd), 'no input')
+    await copyFile(join(cwd, 'offline-screen.png'), join(claude.cwd, 'offline-screen.png'))
     await checkClaude(page, mobile, claude, step)
     await checkDelivery()
     assert.equal(await verdict(claude.id, claude.cwd), 'prompt and steering once')

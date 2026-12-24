@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile, rename } from 'node:fs/promises'
 import { join } from 'node:path'
-import { approve } from './catalog.mjs'
+import { approve, button } from './catalog.mjs'
 
 export async function checkQueuedSwitch({ page, mobile, claude, id, dir, step, until, retry }) {
   step(retry ? 'switch Claude account with a scrolled draft during automatic retry' : 'queue a phone account switch behind a synthetic subagent start')
@@ -20,10 +20,11 @@ export async function checkQueuedSwitch({ page, mobile, claude, id, dir, step, u
   }, { id, name, retry })
   assert.ok(before.profile.id && before.spawn)
   const title = 'Offline account check'
-  await mobile.locator('.connection-header').getByText(title, { exact: true }).first().waitFor({ state: 'attached' })
+  await mobile.locator('.session-toggle').getByText(title, { exact: true }).first().waitFor({ state: 'attached' })
   const target = 'Default → ' + name
   const context = title + ' · ' + claude.name
   const picker = mobile.locator('.pane-account')
+  await button(mobile, 'Show session controls').click()
   await picker.click()
   await approve(mobile, mobile.locator('.account-row').filter({ hasText: name }),
     'Switch account?', target, 'Switch account', context)
@@ -59,7 +60,14 @@ export async function checkQueuedSwitch({ page, mobile, claude, id, dir, step, u
       readScreenText(tid, true).includes('Native fixture ready')
   }, { ...before, id }))
   step('verify active profile on phone and copied transcript in isolated profile')
-  await picker.getByText(name, { exact: true }).waitFor()
+  // The phone can receive the replacement generation after the desktop is
+  // already ready. A replacement closes the old sheet, including during polling.
+  await until(async () => {
+    const collapsed = mobile.locator('.session-toggle[aria-expanded=false]')
+    if (await collapsed.isVisible()) await collapsed.click()
+    return picker.getByText(name, { exact: true }).isVisible()
+  })
+  await button(mobile, 'Hide session controls').click()
   const to = join(before.profile.configDir, 'projects', claude.cwd.replace(/[^a-zA-Z0-9]/gu, '-'))
   assert.notEqual(to, dir)
   assert.deepEqual(await readFile(join(to, id + '.jsonl')), await readFile(join(dir, id + '.jsonl')))

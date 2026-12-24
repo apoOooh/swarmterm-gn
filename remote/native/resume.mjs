@@ -30,6 +30,7 @@ export async function checkPaneResume({ page, mobile, claude, step, until }) {
   assert.ok(before.spawn)
   const field = mobile.getByLabel('Message claude-code', { exact: true })
   await field.fill('Keep this old draft separate')
+  await button(mobile, 'Show session controls').click()
   await button(mobile, 'Resume session').click()
   await mobile.getByLabel('Search recent sessions').fill('offline review')
   await mobile.locator('button.recent').getByText(title, { exact: true }).click()

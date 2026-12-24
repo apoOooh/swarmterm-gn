@@ -229,6 +229,36 @@ pre {
   display: block;
   padding-block: 10px;
 }
+.unsent-draft {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.unsent-draft textarea {
+  color: #cbd6e5;
+  background: var(--panel);
+}
+@media (max-width: 440px) {
+  .connection-header .connection-device {
+    display: grid;
+    grid-template-columns: auto auto auto;
+    padding-block: 2px;
+    gap: 0 6px;
+  }
+  .connection-header .connection-device .device-icon {
+    display: none;
+  }
+  .connection-device [data-connection] {
+    grid-area: 2 / 1 / 3 / 3;
+    justify-self: end;
+  }
+  .connection-device svg:last-child {
+    grid-area: 1 / 3 / 3 / 4;
+  }
+  .connection-header .connection-back + .brand svg {
+    display: none;
+  }
+}
 .computers article {
   padding-top: clamp(20px, 6dvh, 60px);
 }

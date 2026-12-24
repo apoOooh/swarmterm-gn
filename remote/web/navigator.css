@@ -13,32 +13,6 @@
   display: flex;
   flex-direction: column;
 }
-.session-toggle {
-  flex: 1;
-  min-width: 44px;
-  padding: 0;
-  background: transparent;
-  color: var(--accent);
-  outline-offset: -3px;
-}
-.session-toggle > span {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--text);
-}
-.session-toggle svg {
-  flex: none;
-}
-.session-bar + .connection-header {
-  padding-top: 0;
-}
-.compact-viewport .session-bar + .connection-header {
-  padding-bottom: 1px;
-}
-.session-bar:has(.session-toggle[aria-expanded='false']) ~ :is(.connection-header, .session-controls) {
-  display: none;
-}
 .connection-back,
 .connection-device {
   background: transparent;
@@ -530,5 +504,31 @@
   }
   .connection-device .device-icon {
     display: none;
+  }
+}
+
+.workspace-head .workspace-name {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+}
+.workspace-directory .card[data-current] {
+  border-color: var(--accent);
+}
+.workspace-directory .card[data-saved] .workspace-head {
+  padding-right: 4px;
+  flex-wrap: wrap;
+}
+.workspace-head .restore-workspace {
+  color: var(--accent);
+  font-size: 14px;
+  min-height: 44px;
+}
+@container workspace-card (max-width: 425px) {
+  .card[data-saved] .workspace-head h2,
+  .workspace-head .restore-workspace {
+    flex-basis: 100%;
   }
 }

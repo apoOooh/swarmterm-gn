@@ -111,6 +111,7 @@ function savedInventory(entries: SavedWorkspace[]) {
 // A PTY can switch conversations without respawning. Keep the identity tuple
 // local and issue a new opaque handle whenever the observed target changes.
 type Target = {
+  lastMediaProbe?: string
   accountStamp?: AccountStamp
   layout: string
   /** The conversation and process, each unknown until first reported. */
@@ -462,7 +463,7 @@ async function createSession(q: Request, active: () => boolean): Promise<Respons
 const treeReads: number[] = []
 const treeFields = new Set(['id', 'op', 'workspaceId', 'paneId', 'generation', 'action', 'branch', 'before'])
 
-export type Cursor = { version?: string }
+export type Cursor = { version?: string; media?: string }
 export async function execute(q: Request, active: () => boolean, cursor?: Cursor): Promise<Response> {
   const { id, op, workspaceId, paneId, generation, text } = q
   if (!active() || typeof id !== 'string' || id.length > 80) fail()
@@ -706,7 +707,22 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   }
   if (op === 'thread.get') {
     if (!sid || !supported(agent)) fail()
+    // A detection can finish after the transcript was last written.
+    const handles = item.panes[index].media?.map(m => m.id).join(',')
+    if (cursor && cursor.media !== handles) {
+      delete cursor.version
+      cursor.media = handles
+    }
     const result = await thread(agent, sid, leaf.accountId, guard)
+    const latest = result.page?.messages.at(-1)
+    const owner = targets.get(tid)
+    if (!q.before && latest?.role === 'assistant' && !latest.activity && owner && owner.lastMediaProbe !== latest.key &&
+        leaf.sessionId && (agent === 'codex' || agent === 'claude-code') && isRunning(leaf)) {
+      await media.detect(tid, w.cwd, leaf.name ?? agent, latest, () => stillCurrent() && isRunning(leaf))
+      guard()
+      owner.lastMediaProbe = latest.key
+    }
+    if (result.page) media.annotate(issued.generation, result.page.messages)
     return { ...(sid === leaf.resumeSessionId ? resumed(result) : result), generation }
   }
   if (op === 'pane.read' && q.manual === true) {

@@ -23,6 +23,32 @@ async function swipe(page, x, dx, dy) {
 }
 
 export function registerNavigation(mobile) {
+  mobile('pane drawer creates in the current or a collapsed workspace without losing a draft', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 320, height: 640 })
+    await overview(page).tap()
+    await field(page).fill('Keep this draft')
+    for (const [action, name] of [['New session', 'Client'], ['New session in Server', 'Server']]) {
+      await switcher(page).tap()
+      const panel = drawer(page)
+      if (name === 'Server') await button(panel, 'Server').tap()
+      await button(panel, action).tap()
+      await panel.waitFor({ state: 'detached' })
+      const dialog = page.getByRole('dialog', { name: 'New session' })
+      await item(dialog, 'Add a pane to ' + name).waitFor()
+      await button(dialog, 'Close dialog').tap()
+      await dialog.waitFor({ state: 'detached' })
+      assert.equal(await field(page).inputValue(), 'Keep this draft')
+    }
+    assert.ok(!f.requests.some(q => q.op === 'session.create'))
+  }, { snapshot: (() => {
+    const data = inventory()
+    data.workspaces[0].name = 'Client'
+    data.workspaces.push({ id: 's', name: 'Server', saved: false, panes: [{ ...data.workspaces[0].panes[0], id: 'second' }] })
+    data.launch = [{ agent: 'codex', accounts: [{ id: 'a', name: 'Default' }] }]
+    return data
+  })() })
+
   mobile('pane drawer opens by tap, gutter and mid-chat swipe, isolates search and preserves drafts', async f => {
     const { page } = f
     await page.setViewportSize({ width: 320, height: 640 })
@@ -150,10 +176,12 @@ export function registerNavigation(mobile) {
     const before = await position()
     await button(page, 'Live output').tap()
     await item(page, '12 passed').waitFor()
+    await button(page, 'Show session controls').tap()
     await button(page, 'Back').tap()
     await page.locator('.latest').waitFor()
     await page.waitForFunction(() => document.querySelector('.thread')?.scrollTop > 0)
     assert.ok(Math.abs((await position()) - before) < 3)
+    await button(page, 'Show session controls').tap()
     await page.getByRole('button', { name: /^Open media/ }).tap()
     const gallery = page.getByRole('dialog', { name: 'Session media' })
     await item(gallery, 'clip.webm').tap()

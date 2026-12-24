@@ -54,12 +54,14 @@ export function registerLayout(mobile) {
     assert.ok(await button(page, 'New session').isDisabled())
     assert.ok(await button(page, 'New workspace').isDisabled())
     await f.push({ ...snapshot, workspaces: [{ id: 'old', name: 'Archive', saved: true, panes: [] }] })
-    await button(page, 'New workspace').tap()
-    const dialog = page.getByRole('dialog')
-    await dialog.getByText(/Open or restore a workspace/).waitFor()
-    assert.equal(await dialog.getByRole('combobox').count(), 0)
-    assert.equal(await dialog.getByRole('group').count(), 0)
-    assert.ok(await button(dialog, 'Create workspace').isDisabled())
+    await button(page, 'Restore workspace').waitFor()
+    const heading = await button(page, 'Archive').boundingBox()
+    const restore = await button(page, 'Restore workspace').boundingBox()
+    assert.ok(heading?.width > 100 && restore.y >= heading.y + heading.height - 1)
+    assert.ok(await button(page, 'New session').isDisabled())
+    assert.ok(await button(page, 'New workspace').isDisabled())
+    await button(page, 'Restore workspace').tap()
+    await page.getByRole('dialog', { name: 'Restore workspace?' }).waitFor()
   })
 
   mobile('layout reveals invalid names above the footer and requires a fresh choice after pool refusal', async f => {
@@ -165,7 +167,6 @@ export function registerLayout(mobile) {
     await f.push(snapshot)
     await open(page)
     await button(page, 'Show screen').tap()
-    await button(page, 'Show session controls').tap()
     await button(page, 'Enter').waitFor()
     for (const [width, height] of [[320, 600], [320, 400], [390, 844]]) {
       await resize(page, width, height)
@@ -201,7 +202,6 @@ export function registerLayout(mobile) {
     await f.push(snapshot)
     await open(page)
     await page.locator('.agent-pill').waitFor()
-    await button(page, 'Show session controls').tap()
     const field = page.locator('.composer textarea')
     await field.fill('Review the release notes')
     assert.ok(await page.locator('.thread').evaluate(el => el.clientHeight >= 96))
@@ -273,6 +273,7 @@ export function registerLayout(mobile) {
     ] } }]
     await f.push(snapshot)
     await open(page)
+    await button(page, 'Show session controls').tap()
     const bar = page.locator('.pane-account')
     const fits = () => bar.evaluate(el => {
       const box = el.getBoundingClientRect()

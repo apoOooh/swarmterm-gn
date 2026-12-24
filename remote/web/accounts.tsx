@@ -79,6 +79,7 @@ export function PaneAccounts({ pane, options, busy, refresh, change, edit }: Pro
       <button className="pane-account" aria-haspopup="dialog" title="Change account or pool" disabled={busy}
         onClick={e => { show(e.currentTarget); if (codex) refresh() }}>
         {view.pooled ? <Repeat size={16} aria-label="Account pool" /> : <UserRound size={16} aria-hidden="true" />}
+        <b>Account</b>
         <bdi>{pool && <span className="account-prefix">{pool.name} › </span>}{current.name}</bdi>
         {status ? <span className="pane-account-status">{status}</span> : age && <Clock3 size={15} data-age aria-label={age} />}
         <span className="pane-account-usage">5h {percent(usage?.fiveHour)}</span>

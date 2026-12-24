@@ -167,7 +167,7 @@ impl ServerHandler for SwarmtermMcpServer {
             // per-project CLAUDE.md edits. Instructions are server-wide and
             // static; the tools themselves stay gated per-workspace, hence
             // the "when the workspace enables them" hedge.
-            .with_instructions(
+            .with_instructions(format!(
                 "Swarmterm in-app tools: control the desktop terminal app from an agent \
                  running inside one of its panes. Because this server is connected, the \
                  user is working inside Swarmterm, which has a built-in web-preview column \
@@ -191,8 +191,9 @@ impl ServerHandler for SwarmtermMcpServer {
                  call war_room.wait_peer (afterChange true) to block until it needs input or \
                  finishes instead of polling; war_room.read_peer shows the last lines of a \
                  peer's screen. For builds and tests, tasks.help checks whether this pane \
-                 has local queue guidance.",
-            )
+                 has local queue guidance.\n\n{}",
+                crate::hook::IMAGE_GUIDANCE,
+            ))
     }
 
     // `#[rmcp::tool_handler]` wires `call_tool`/`list_tools` to `self.tool_router`

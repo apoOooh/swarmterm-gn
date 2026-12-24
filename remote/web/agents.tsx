@@ -79,7 +79,7 @@ function AgentList({ trigger, choices, agents, partial, busy, refreshing, error,
     {partial && <small>Some agents may be missing.</small>}
     {error && <small role="alert">Could not refresh agents.</small>}
     <div className="agent-rows">
-      {!entries.length && <p>{!visible.length && agents.length ? 'All agents completed.' : 'No matching agents.'}</p>}
+      {!entries.length && <p>{!agents.length ? 'No agents yet.' : !visible.length ? 'All agents completed.' : 'No matching agents.'}</p>}
       {entries.map(a => <button key={a.id} aria-label={a.title} aria-describedby={'agent-' + a.id}
         data-nested={a.parent && names.has(a.parent) || undefined}
         disabled={busy || error} onClick={() => { close(); select(a.id) }}>
@@ -186,8 +186,8 @@ function Reader({ client, workspace, pane, branch, busy, select, onTree, cache }
   }, [reply, error, onTree])
   if (!branch && (!allowed || !nodes.length && !trigger && !reply?.partial)) return null
   return <>
-    <div className="agent-bar">
-      {branch && <nav aria-label="Agent breadcrumb">
+    {branch && <div className="agent-bar">
+      <nav aria-label="Agent breadcrumb">
         <button disabled={busy} onClick={() => select()}>Main chat</button>
         <span className="agent-path">
           {ancestors.map(a => <span className="agent-step" key={a.id}>
@@ -196,12 +196,12 @@ function Reader({ client, workspace, pane, branch, busy, select, onTree, cache }
               <button disabled={busy} onClick={() => select(a.id)}>{a.title}</button>}
           </span>)}
         </span>
-      </nav>}
+      </nav>
       {!!(nodes.length || trigger || reply?.partial) &&
         <button className="agent-pill" aria-haspopup="dialog" disabled={busy} onClick={e => show({ trigger: e.currentTarget })}>
           <Users size={16} aria-hidden="true" /> {pill}
         </button>}
-    </div>
+    </div>}
     {branch && timedOut && !error && <div className="session-notices">
       <span role="status">Showing the last agent conversation received.</span>
       <button disabled={refreshing} onClick={refresh}>Retry</button>

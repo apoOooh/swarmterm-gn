@@ -4,7 +4,7 @@ import { mediaInventory } from './media-read'
 import type { Reading } from './live-output'
 import { pruneReadings, readingKey, trail, useTraversal, type Route } from './navigation'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { ChevronDown, ChevronUp } from 'lucide-react'
+import { Ellipsis, MessagesSquare } from 'lucide-react'
 import { NAVIGATION, notSent, paneRequest, paneTarget, supported, type Pane, type RemotePool, type Request, type Response, type Workspace } from '../../src/remote/protocol'
 import { ManualAnswer } from './manual-answer'
 import type { ReadScreen } from './live-screen'
@@ -19,8 +19,8 @@ import { RecoveredFile } from './file-picker'
 import { CreateDialog } from './create-dialog'
 import type { CreateIntent } from './create'
 import { PaneDrawer } from './pane-drawer'
-import { Directory, type DirectoryProps, useDirectoryView } from './directory'
-import { SessionHeader } from './session-header'
+import { Directory, PaneState, type DirectoryProps, useDirectoryView } from './directory'
+import { SessionHeader, SessionSheet, AgentButton } from './session-header'
 import { recentScope, useSessionConfirmation } from './session-confirmation'
 import { PairingApproval } from './pairing-approval'
 import { draftIdentity } from './drafts'
@@ -49,20 +49,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const received = useRef<Workspace[]>(undefined)
   const [recent, browse] = useState<(Workspace & { destination?: Pane }) | 'expired'>()
   const [target, pick] = useState<string>()
-  const [controlsOpen, setControlsOpen] = useState(false)
-  // The keyboard may already be open when editing starts, or shrink only
-  // the visual viewport afterwards. Leave the arrow available in either case.
-  const makeRoomForEditor = useCallback(() => {
-    if (document.activeElement?.matches(
-      '.short-viewport .composer textarea, .compact-viewport .input-context + .composer textarea',
-    )) setControlsOpen(false)
-  }, [])
-  useEffect(() => {
-    if (!controlsOpen) return
-    const viewport = window.visualViewport ?? window
-    viewport.addEventListener('resize', makeRoomForEditor)
-    return () => viewport.removeEventListener('resize', makeRoomForEditor)
-  }, [controlsOpen, makeRoomForEditor])
+  const [controls, showControls] = useState<HTMLButtonElement>()
   const [live, setLive] = useState(false)
   const seen = useMediaSeen()
   const directoryView = useDirectoryView()
@@ -103,11 +90,6 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     selected: () => current.current === target && identity.current === p?.generation,
     paused: !ready || acting || !!creating || !!confirmation.dialog || !!answer || !!pressing,
   })
-  // Questions and queued messages can insert InputContext while the editor
-  // stays focused. Match the compact layout before the next paint.
-  useLayoutEffect(() => {
-    makeRoomForEditor()
-  }, [makeRoomForEditor, p?.status, p?.cliQueue?.id, composer.waiting.length])
   const busy = acting || sending
   const draft = messages.active.text
   const readLive = live || !p?.history
@@ -129,6 +111,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const [restored, restoreView] = useState<Route>()
   function resetContent(resume = false) {
     confirmation.cancel()
+    showControls(undefined)
     setAnswer(undefined)
     menuUntil.current = 0
     revision.current++
@@ -230,7 +213,6 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       restoreView(undefined)
     }
     if (value !== target) {
-      setControlsOpen(false)
       dispatch({ type: 'navigate', destination: value && draftIdentity(value, generation) })
     }
     browse(undefined)
@@ -291,6 +273,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     return false
   })
   function recentList(workspace: Workspace, destination?: Pane) {
+    showControls(undefined)
     confirmation.cancel()
     choose(undefined)
     notify('')
@@ -395,8 +378,13 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       if (ready && trail.previous && !trail.previous.pc && trail.back()) return
       return leave('')
     }
+    const origins = new Set([messages.active, ...messages.previous, ...messages.waiting].map(d => d.origin))
+    const panes = rows.flatMap(workspace => workspace.panes
+      .filter(pane => origins.has(draftIdentity(workspace.id + '/' + pane.id, pane.generation)))
+      .map(pane => pane.name))
+    const names = panes.slice(0, 2).join(', ') + (panes.length > 2 ? ' and ' + (panes.length - 2) + ' more' : '')
     confirmation.ask({
-      trigger, title: 'Discard messages and leave?', target: 'PC · ' + pc.slice(0, 8),
+      trigger, title: 'Discard local drafts and leave?', target: 'PC · ' + pc.slice(0, 8) + (names ? ' · ' + names : ''),
       detail: 'Leaving discards unsent drafts and recovered text from this tab. The PC keeps your conversation history.',
       action: 'Discard and leave', accept: () => leave(''),
     })
@@ -430,6 +418,37 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     trail.visit(route)
     restoreView(route)
   }
+  function backToChat() {
+    // Restore the reader's place when Live output was opened from this chat.
+    const prior = trail.previous
+    if (prior && prior.pc === pc && prior.target === target && prior.generation === p?.generation &&
+      !prior.live && !prior.branch && !prior.recent && !prior.media && trail.back()) return
+    navigate(target, false)
+  }
+  function backToWorkspaces() {
+    if (!trail.previous?.target && trail.previous?.pc === pc && trail.back()) return
+    navigate()
+  }
+  // Native modal dialogs make the chat inert. Keep action results in the
+  // active surface, including when a reply arrives after closing the sheet.
+  const notices = <>
+    {ready && pcQuiet && (
+      <div className="session-notices">
+        <div role="status">The PC is not responding. What you see may be out of date.</div>
+      </div>
+    )}
+    {(notice || messages.active.status === 'unknown') && (
+      <div className="session-notices">
+        <div className="notice-text">
+          {notice && <div role="status">{notice}</div>}
+          {messages.active.status === 'unknown' && (
+            <div role="alert">Send unconfirmed. Check the conversation before retrying.</div>
+          )}
+        </div>
+        {notice && <button aria-label="Dismiss notice" onClick={() => notify('')}>×</button>}
+      </div>
+    )}
+  </>
   const showRail = desktop && inChat
   return (
     <section className={'remote-connection' + (showRail ? ' split-view' : '')}>
@@ -447,28 +466,22 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           close={() => editPool(open => open === poolEdit ? undefined : open)} />
       )}
       {showRail && directory}
-      <div className="chat-panel" onFocus={makeRoomForEditor}>
+      <div className="chat-panel">
         {inChat && (
           <div className="session-bar">
-            {!desktop && <PaneDrawer key={inChat} {...directoryProps} />}
+            {!desktop && <PaneDrawer key={inChat} {...directoryProps} allWorkspaces={() => navigate()} />}
             {branch ? <span className="agent-readonly">Read only</span> : <>
-              {!w.saved && p.account && (
-                <PaneAccounts key={draftIdentity(target, p.generation)} pane={p} busy={busy} refresh={refresh}
-                  options={inventory?.launch?.find(row => row.agent === p.agent)}
-                  edit={(trigger, pool) => editPool({ trigger, pool })}
-                  change={(change, trigger, name) => confirmation.act(paneRequest(w.id, p, {
-                    ...change, agent: p.agent, accountRevision: p.account!.revision,
-                  }), trigger, name)} />
-              )}
-              <button
-                className="session-toggle"
-                aria-expanded={controlsOpen}
-                aria-label={controlsOpen ? 'Hide session controls' : 'Show session controls'}
-                onClick={() => setControlsOpen(open => !open)}
-              >
-                {!desktop && !controlsOpen && <span>{p.name}</span>}
-                {controlsOpen ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
+              <button className="session-toggle" aria-label="Show session controls" aria-haspopup="dialog"
+                aria-description={p.name} aria-expanded={!!controls} onClick={e => showControls(e.currentTarget)}>
+                <b title={p.name}>{p.name}</b>
+                <span><PaneState pane={p} />
+                  <span className="session-workspace"> · {w.name}</span>
+                  {readLive ? ' · Live output' : p.model && ' · ' + [p.model.name, p.model.effort].filter(Boolean).join(' · ')}
+                </span>
               </button>
+              {readLive && p.history && <button aria-label="Back to chat" title="Back to chat"
+                disabled={busy || !!pressing} onClick={backToChat}><MessagesSquare size={18} /><span>Back to chat</span></button>}
+              <AgentButton tree={agentTree} busy={busy || !!pressing} />
               {!w.saved && supported(p.agent) && p.phase !== 'exited' && (
                 <button className="answer-trigger" aria-haspopup="dialog" disabled={busy || !!pressing}
                   onClick={e => {
@@ -479,6 +492,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                   Answer
                 </button>
               )}
+              <button className="session-more" aria-label="More session actions" aria-haspopup="dialog"
+                onClick={e => showControls(e.currentTarget)}><Ellipsis size={20} aria-hidden="true" /></button>
             </>}
           </div>
         )}
@@ -488,24 +503,9 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
               op: 'menu.key', agent: p.agent, menu: 'manual', view, ...input, confirmed,
             }))} />
         )}
-        {!branch && <SessionHeader
-          pc={pc}
-          connection={problem === 'inUse' ? 'In use' : connectionError || problem ? 'Offline' : ready && !pcQuiet ? 'Online' : 'Connecting'}
-          workspace={w?.name}
-          pane={p}
-          busy={busy}
-          create={create}
-          previous={target && trail.previous?.target ? () => trail.back() : undefined}
-          back={target ? () => {
-            if (!trail.previous?.target && trail.previous?.pc === pc && trail.back()) return
-            navigate()
-          } : undefined}
-          leave={leavePC}
-          commands={commands}
-          sendCommand={text => {
-            if (w && p?.slash) void act(paneRequest(w.id, p, { op: 'slash.send', text, agent: p.agent, slash: p.slash }))
-          }}
-        />}
+        {!branch && !inChat && <SessionHeader pc={pc} busy={busy} leave={leavePC}
+          back={target ? backToWorkspaces : undefined}
+          connection={problem === 'inUse' ? 'In use' : connectionError || problem ? 'Offline' : ready && !pcQuiet ? 'Online' : 'Connecting'} />}
         {creating && ready && ref.current && (
           <CreateDialog
             intent={creating}
@@ -530,22 +530,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             }}
           />
         )}
-        {ready && pcQuiet && (
-          <div className="session-notices">
-            <div role="status">The PC is not responding. What you see may be out of date.</div>
-          </div>
-        )}
-        {(notice || messages.active.status === 'unknown') && (
-          <div className="session-notices">
-            <div className="notice-text">
-              {notice && <div role="status">{notice}</div>}
-              {messages.active.status === 'unknown' && (
-                <div role="alert">Send unconfirmed. Check the conversation before retrying.</div>
-              )}
-            </div>
-            {notice && <button aria-label="Dismiss notice" onClick={() => notify('')}>×</button>}
-          </div>
-        )}
+        {!controls && notices}
         {!branch && recovered.length > 0 && (
           <div className="previous">
             {recovered.map((m, i) => (
@@ -584,9 +569,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           <article>
             {connectionError ? (
               <p role="alert">{connectionError}</p>
-            ) : (
-              <h2>{problem === 'inUse' ? 'In use elsewhere' : problem === 'expired' ? 'Signed out' :
-                'Connecting to PC'} · {pc.slice(0, 8)}</h2>
+            ) : problem && (
+              <h2>{problem === 'inUse' ? 'In use elsewhere' : 'Signed out'} · {pc.slice(0, 8)}</h2>
             )}
             {!connectionError && pendingPair(pc) && (
               <>
@@ -601,15 +585,21 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                   : problem === 'expired' ? 'Keep this tab open to retain your draft. Return here after signing in.'
                     : 'Your draft is kept in this tab.'}</p>
                 {messages.active.files?.map((file, i) => <RecoveredFile key={i} file={file} />)}
-                <textarea aria-label="Unsent draft" readOnly value={draft} onFocus={(e) => e.target.select()} />
+                {draft && <label className="unsent-draft">
+                  <small>Unsent draft · Read only</small>
+                  <textarea aria-label="Unsent draft" readOnly value={draft} onFocus={(e) => e.target.select()} />
+                </label>}
               </>
             ) : null}
             {connectionError ? (
               <button onClick={(e) => leavePC(e.currentTarget)}>Back to PCs</button>
             ) : problem === 'inUse' ? (
-              <button className="primary" onClick={() => takeOver.current()}>Use here</button>
+              <>
+                <p>Using this PC here will disconnect the other tab or phone.</p>
+                <button className="primary" onClick={() => takeOver.current()}>Use here</button>
+              </>
             ) : problem === 'expired' && (
-              <button
+              <button className="primary"
                 onClick={() => {
                   // noopener can return null even when the new tab opens.
                   showFallback(true)
@@ -644,10 +634,30 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             busy={busy || !!pressing} select={selectAgent} onTree={setAgentTree} />}
           {!branch && <MediaScope key={draftIdentity(target, p.generation)} client={ref.current!}
             workspace={w.id} pane={p} seen={seen} restored={restored}>
+            {controls && <SessionSheet trigger={controls} close={() => showControls(undefined)}
+              pane={p} workspace={w.name} busy={busy} commands={commands}
+              saved={w.saved} readLive={readLive} setMode={mode => navigate(target, mode)}
+              resumeHere={() => recentList(w, p)} pressing={!!pressing}
+              tree={agentTree} create={create}
+              act={op => confirmation.act(paneRequest(w.id, p, { op }), controls, undefined, undefined, screen(endpoint))}
+              previous={target && trail.previous?.target ? () => trail.back() : undefined}
+              back={backToWorkspaces}
+              sendCommand={text => {
+                if (p.slash) void act(paneRequest(w.id, p, { op: 'slash.send', text, agent: p.agent, slash: p.slash }))
+              }}>
+              {notices}
+              {!w.saved && p.account && (
+                <PaneAccounts key={draftIdentity(target, p.generation)} pane={p} busy={busy} refresh={refresh}
+                  options={inventory?.launch?.find(row => row.agent === p.agent)}
+                  edit={(trigger, pool) => editPool({ trigger, pool })}
+                  change={(change, trigger, name) => confirmation.act(paneRequest(w.id, p, {
+                    ...change, agent: p.agent, accountRevision: p.account!.revision,
+                  }), trigger, name)} />
+              )}
+            </SessionSheet>}
             <Chat
               bookmark={bookmark}
               pane={p}
-              resumeHere={() => recentList(w, p)}
               saved={w.saved}
               readLive={readLive}
               setMode={(mode) => navigate(target, mode)}

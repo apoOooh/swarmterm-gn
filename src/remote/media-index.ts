@@ -1,13 +1,13 @@
 import { fileName, MEDIA_GALLERY_MAX, type MediaItem } from '@/lib/media-gallery'
 import { useMediaStore } from '@/store/media-store'
-import { readRemoteImage, readRemoteMediaChunk } from '@/tauri/files'
+import { checkDetectedMedia, readRemoteImage, readRemoteMediaChunk } from '@/tauri/files'
 import { isTerminalAgentAlive } from '@/tauri/terminal'
 import { random, valid } from './channel'
 import { refuse } from './reason'
 import { thumbnail } from './thumbnail'
 import {
   fail, MEDIA_CHUNK_BYTES, MEDIA_IMAGE_BYTES, MEDIA_PER_PANE, MEDIA_SMALL_CHUNK_BYTES, MEDIA_VERSION, MEDIA_VIDEO_BYTES,
-  type MediaRef, type Request, type Response,
+  type MediaRef, type Message, type Request, type Response,
 } from './protocol'
 
 const target = ['id', 'op', 'workspaceId', 'paneId', 'generation', 'mediaId']
@@ -25,11 +25,16 @@ type Entry = {
   thumb?: string
 }
 
+function eligiblePath(path: string) {
+  if (!/^[a-z]:[\\/][^:]+$/i.test(path) || /[\\/]swarmterm-(clipboard|marked|paste|phone-[a-z0-9]+)[\\/]/i.test(path)) return false
+  const name = fileName(path)
+  return name.length <= 96 && !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}<>?"*|]/u.test(name)
+}
+
 function describe({ path, terminalId, label, kind, shownAt, version }: MediaItem): MediaRef | undefined {
   if (!terminalId || label !== undefined || !Number.isSafeInteger(shownAt) || shownAt < 0) return
-  if (!/^[a-z]:[\\/][^:]+$/i.test(path) || /[\\/]swarmterm-(clipboard|marked|paste|phone-[a-z0-9]+)[\\/]/i.test(path)) return
+  if (!eligiblePath(path)) return
   const name = fileName(path)
-  if (name.length > 96 || /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}<>?"*|]/u.test(name)) return
   if (kind === 'image' ? !/\.(png|jpe?g|gif|webp)$/i.test(name) : !/\.(mp4|mov|webm)$/i.test(name)) return
   // Ctrl+click-only rows have no detection stamp to pin the first read.
   if (typeof version !== 'string' || !/^\d{1,20}:[1-9]\d{0,7}$/.test(version)) return
@@ -151,5 +156,88 @@ export function createMediaIndex(generationOf: (terminal: string) => string | un
     }
   }
 
-  return { list, read, thumb, reset }
+  const normalize = (s: string) => s.replaceAll('\\', '/').toLowerCase()
+
+  function* references(m: Message) {
+    if (m.role !== 'assistant' || m.activity) return
+    // An entire path line is literal, even if the filename contains spaces,
+    // percent escapes or an earlier extension. Never scan inside HTTP URLs.
+    for (const line of m.text.matchAll(/[^\r\n]+/g)) {
+      const whole = line[0].trim()
+      if (/^[a-z]:[\\/][^"<>|?*:]+\.(?:png|jpe?g|gif|webp|mp4|mov|webm)$/i.test(whole)) {
+        const start = line.index + line[0].indexOf(whole)
+        yield { value: whole, start, end: start + whole.length, standalone: true }
+        continue
+      }
+      // Prose and links may only match a previously registered gallery file.
+      const paths = /(?:^|[\s"'\x60(\[{<])([a-z]:[\\/][^"<>|?*:]+?\.(?:png|jpe?g|gif|webp|mp4|mov|webm))(?=$|[\s"'\x60)\]}>,;!]|\.(?:\s|$))/gi
+      for (const hit of line[0].matchAll(paths)) {
+        const raw = hit[1]
+        const end = line.index + hit.index + hit[0].length
+        const start = end - raw.length
+        const prefix = m.text.slice(Math.max(line.index, start - 64), start)
+        if (/https?:\/\/\S*$/i.test(prefix)) continue
+        let value = raw
+        if (/\]\(\s*<?$/.test(prefix)) {
+          try { value = decodeURIComponent(raw) } catch { continue }
+        }
+        yield { value, start, end, standalone: false }
+      }
+    }
+  }
+
+  // A TUI may abbreviate the path or omit it altogether. Only consider
+  // recent files in the workspace from the latest live reply. Check both
+  // spelling and canonical result before entering normal gallery detection.
+  async function detect(terminalId: string, cwd: string, source: string, message: Message, current: () => boolean) {
+    const age = 5 * 60_000
+    const now = Date.now()
+    const at = Date.parse(message.at ?? '')
+    if (!(at >= now - age && at <= now) || !/^[a-z]:\//i.test(normalize(cwd))) return
+    const root = normalize(cwd).replace(/\/+$/, '') + '/'
+    const paths = new Set<string>()
+    for (const { value, standalone } of references(message)) {
+      if (!standalone) continue
+      const decoded = normalize(value)
+      if (!decoded.startsWith(root) || !/\.(png|jpe?g|gif|webp)$/i.test(decoded) ||
+          decoded.split('/').some(part => !part || /[. ]$/.test(part)) ||
+          /[\p{C}<>?"*|]/u.test(decoded) || !eligiblePath(decoded)) continue
+      paths.add(value)
+      if (paths.size >= MEDIA_PER_PANE) break
+    }
+    if (!paths.size) return
+    const offered = [...paths]
+    const hits = await checkDetectedMedia(terminalId, offered).catch(() => [])
+    if (!current()) return
+    hits.forEach((hit, i) => {
+      if (!hit || normalize(hit.path) !== normalize(offered[i]) || hit.mtimeMs < now - age ||
+          hit.mtimeMs > now || hit.size <= 0 || hit.size > MEDIA_IMAGE_BYTES) return
+      useMediaStore.getState().detect({
+        terminalId, source, path: hit.path, kind: 'image', shownAt: now, opened: false,
+        version: hit.mtimeMs + ':' + hit.size,
+      })
+    })
+  }
+
+  // Annotation only uses existing handles, even while detection is pending.
+  function annotate(generation: string, messages: Message[]) {
+    const eligible = entries.filter(e => e.generation === generation && e.ref)
+    for (const m of messages) {
+      if (m.role !== 'assistant' || m.activity) continue
+      // An empty array tells the phone not to guess by basename, including
+      // Markdown destinations containing encoded drive letters or extensions.
+      const refs: NonNullable<Message['media']> = []
+      m.media = refs
+      for (const { value, start, end } of references(m)) {
+        const decoded = normalize(value)
+        const matches = eligible.filter(e => normalize(e.item.path) === decoded)
+        if (matches.length !== 1) continue
+        const id = matches[0].ref!.id
+        if (!refs.some(r => r.id === id)) refs.push({ start, end, id })
+        if (refs.length === eligible.length) break
+      }
+    }
+  }
+
+  return { list, read, thumb, reset, annotate, detect }
 }

@@ -39,6 +39,10 @@ Swarmterm accepts up to four active requests per pane, 16 across the app and 4,0
 
 The last six clients were unavailable on the test PC. Their launch environments are covered by capture tests. No unverified command-line flags are inserted. [Copilot's session MCP flag](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference) can override a server of the same name. [Gemini's server allowlist](https://geminicli.com/docs/cli/cli-reference/) selects existing entries. [Antigravity](https://antigravity.google/docs/settings/?tab=cli) describes user and workspace configuration files. [OMP](https://github.com/can1357/oh-my-pi/blob/main/docs/cli-reference.md) offers a system-prompt override or append. None of those mechanisms establishes an additive, conflict-free integration for an unknown installed version. We have no verified compatible per-launch connector for Amp or Cursor Agent.
 
+## Image sharing
+
+The MCP server also supplies fixed instructions for [sharing finished images](user-guide.md#read-replies-and-preview-media). Claude Code and Codex receive the same text alongside the queue hint when the existing SessionStart checks pass. The hook accepts no instruction text from the server. These instructions grant no file access and do not change hook trust, profile settings or queue eligibility. A client that skips the hook can still read the MCP instructions.
+
 ## When guidance is unavailable
 
 - Turning the profile off stops future tool and hook answers immediately. Restart the pane to clear its inherited hint. Earlier context already delivered to the agent cannot be recalled.

@@ -32,6 +32,10 @@ export function registerTasks(mobile) {
     const { page } = f
     await page.getByText('Update PC for Tasks').waitFor()
     assert.equal(await button(page, 'Tasks').count(), 0)
+    await button(page, 'Update PC for Tasks').tap()
+    await page.getByText(/Update SwarmTerm on the connected PC/).waitFor()
+    await button(page, 'Close instructions').tap()
+    assert.equal(reads(f).length, 0)
     await f.push({ ...f.snapshot, tasksAvailable: true, workspaces: [] })
     f.respond = () => empty()
     const dialog = await open(page)
@@ -69,6 +73,9 @@ export function registerTasks(mobile) {
     for (const label of [cpu, '10 GiB of 16 GiB', '6 of 26', '1 running', '114 waiting', 'Urgent', '2m 5s · 6 logical CPUs'])
       await dialog.getByText(label, { exact: true }).waitFor()
     assert.match(await dialog.locator('li').first().innerText(), /Private memory · 512 MiB/)
+    const queued = await dialog.locator('li').nth(1).innerText()
+    assert.match(queued, /Waiting 12s/)
+    assert.doesNotMatch(queued, /Private memory|logical CPUs/)
     assert.equal(await dialog.getByRole('listitem').count(), 100)
     if (process.env.REMOTE_TASKS_SCREEN) await page.screenshot({ path: process.env.REMOTE_TASKS_SCREEN })
     for (const [width, height] of [[320, 640], [640, 320]]) {
@@ -78,10 +85,12 @@ export function registerTasks(mobile) {
         const area = el.querySelector('.tasks-body')
         const end = el.querySelector('li:last-child').getBoundingClientRect()
         const close = el.querySelector('button').getBoundingClientRect()
+        const limit = el.querySelector('.tasks-timestamp strong').getBoundingClientRect()
         const body = area.getBoundingClientRect()
         return [el, area].every(node => node.scrollWidth <= node.clientWidth) &&
           body.height >= 120 && end.bottom <= body.bottom + 1 && close.top >= 0 &&
-          close.height >= 44 && close.right <= innerWidth && el.getBoundingClientRect().bottom <= innerHeight
+          close.height >= 44 && close.right <= innerWidth && limit.top >= body.bottom - 1 &&
+          limit.bottom <= innerHeight && el.getBoundingClientRect().bottom <= innerHeight
       })
       assert.ok(fit, width + 'px')
     }

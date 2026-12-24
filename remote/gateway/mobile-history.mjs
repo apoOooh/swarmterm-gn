@@ -157,7 +157,6 @@ export function registerHistory(mobile) {
       workspace.generation = pane.action = 'first'
       await f.push(f.snapshot)
       await open(f, range(21, 40))
-      await page.getByRole('button', { name: 'Show session controls' }).click()
       f.respond = (q) => q.op === 'thread.get' ? { page: range(5, 20) } : {}
       await toTop(page)
       await row(page, 5).waitFor()
@@ -166,6 +165,7 @@ export function registerHistory(mobile) {
       const y = await position(page, 12)
       const resume = page.getByRole('button', { name: 'Resume', exact: true })
       const dialog = page.getByRole('dialog', { name: 'Resume session?' })
+      await page.getByRole('button', { name: 'Show session controls' }).tap()
       await resume.tap()
       await dialog.waitFor()
       workspace.generation = pane.action = 'second'
@@ -192,6 +192,7 @@ export function registerHistory(mobile) {
         await rows(page, 5, 46)
         assert.ok(Math.abs(await position(page, 12) - y) < 2)
         assert.deepEqual(cursors(f), ['before-21'])
+        await page.getByRole('button', { name: 'Show session controls' }).tap()
         await resume.tap()
         await dialog.getByRole('button', { name: 'Resume on PC' }).tap()
         await page.getByRole('searchbox').waitFor()
@@ -279,7 +280,6 @@ export function registerHistory(mobile) {
     const { page } = f
     await page.clock.install()
     await open(f, range(1, 20))
-    await page.getByRole('button', { name: 'Show session controls' }).click()
     for (const found of [false, true]) {
       await pushPage(f, { found, messages: [], truncated: false })
       f.snapshot.workspaces[0].panes[1].name = 'Tick ' + found
@@ -307,7 +307,6 @@ export function registerHistory(mobile) {
     const { page } = f
     await page.clock.install()
     await open(f, range(1, 21))
-    await page.getByRole('button', { name: 'Show session controls' }).click()
     const unavailable = page.getByText(/History unavailable|Transcript unavailable|Showing the last conversation/)
     const reading = page.getByText(/Reading conversation/)
     async function change(generation, reply) {

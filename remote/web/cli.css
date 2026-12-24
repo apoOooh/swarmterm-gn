@@ -1,15 +1,3 @@
-/* Keep the workspace readable above the pane. On narrow screens the
-   model gets its own row instead of squeezing the workspace into a sliver. */
-.title.with-model {
-  display: grid;
-  grid-template-columns: minmax(0, auto) auto;
-  justify-content: start;
-  align-items: center;
-  column-gap: 8px;
-}
-.with-model small {
-  grid-column: 1 / -1;
-}
 .model-button {
   min-height: 44px;
   min-width: 0;
@@ -33,20 +21,6 @@
 }
 .model-button span + span {
   color: var(--text);
-}
-@media (max-width: 640px) {
-  .title.with-model {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .with-model .model-button {
-    justify-self: start;
-    max-width: 100%;
-    padding-inline: 5px;
-    gap: 3px;
-  }
-  .compact-viewport .with-model small {
-    display: none;
-  }
 }
 .model-heading {
   display: flex;

@@ -58,7 +58,10 @@ registerTools(mobile)
 registerTasks(mobile)
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
-const back = (page) => button(page, 'Back to workspaces').click()
+const back = async page => {
+  if (await page.locator('.session-toggle[aria-expanded=false]').isVisible()) await button(page, 'Show session controls').tap()
+  await button(page, 'Back to workspaces').click()
+}
 const actions = (page) => page.getByLabel(/^Workspace actions for SwarmTerm GN /)
 const requests = (f, op) => f.requests.filter((q) => q.op === op)
 async function chat(page) {
@@ -101,7 +104,6 @@ test('phone teardown lets a pending device list finish before disposing its resp
 mobile('phone pairs, reads chat, sends to the selected generation, reconnects and reads live output', async (f) => {
   const { page } = f
   await chat(page)
-  await button(page, 'Show session controls').click()
   if (process.env.REMOTE_SCREEN) await page.screenshot({ path: process.env.REMOTE_SCREEN })
   await page.getByLabel('Message codex').fill('Review again')
   await button(page, 'Send').tap()
@@ -109,6 +111,7 @@ mobile('phone pairs, reads chat, sends to the selected generation, reconnects an
   f.disconnect()
   await page.getByText(/Connecting to PC/).waitFor()
   await page.getByText('All tests passed.').waitFor()
+  await button(page, 'Show session controls').tap()
   await button(page, 'Live output').click()
   await page.getByText('12 passed').waitFor()
   const writes = requests(f, 'prompt.send')
@@ -145,6 +148,7 @@ mobile('narrow chat keeps drafts, ignores old history and scrolls to latest', as
   await page.getByText('12 passed').waitFor()
   const earlier = await pending()
   assert.equal(earlier.generation, 'g1')
+  await button(page, 'Show session controls').tap()
   await button(page, 'Chat').click()
   await page.getByText('All tests passed.').waitFor()
   await f.push({ id: earlier.id, ...history('Stale history', '0') })
@@ -197,7 +201,7 @@ mobile('lost acknowledgement preserves the draft without resending after reconne
   await chat(page)
   f.respond = () => { f.disconnect() }
   await page.locator('textarea').fill('Unconfirmed')
-  await page.getByText('Send', { exact: true }).click()
+  await button(page, 'Send').click()
   await page.getByText(/Connecting to PC/).waitFor()
   assert.equal(await page.getByLabel('Unsent draft').inputValue(), 'Unconfirmed')
   await page.getByText('All tests passed.').waitFor({ timeout: 10000 })
@@ -294,7 +298,6 @@ mobile('phone scopes workspaces and keeps collapsed groups and search across a p
   await search.fill('claude code')
   await duplicatePane(page, 'Server').tap()
   await page.getByText('All tests passed.').waitFor()
-  await button(page, 'Show session controls').click()
   assert.equal(await heading.count(), 0)
   const watched = requests(f, 'watch').filter((q) => q.paneId)
   assert.deepEqual(watched.map((q) => [q.workspaceId, q.paneId, q.generation]), [['server', 'api', 'api1']])
@@ -335,7 +338,6 @@ mobile('wide navigation switches only the watched pane and locks switching durin
   assert.equal(await server.getAttribute('aria-current'), 'true')
   assert.equal(await client.getAttribute('aria-current'), null)
   await client.getByText('Draft', { exact: true }).waitFor()
-  await button(page, 'Show session controls').click()
   const composer = page.getByLabel('Message claude-code')
   assert.equal(await composer.inputValue(), '')
   await composer.fill('Check server')
@@ -398,8 +400,8 @@ mobile('resume in pane searches, previews and confirms the selected conversation
     return {}
   }
   await chat(page)
-  await button(page, 'Show session controls').click()
   await page.getByLabel('Message codex').fill('My old draft')
+  await button(page, 'Show session controls').tap()
   await button(page, 'Resume session').waitFor()
   assert.ok(await page.locator('.session-controls').evaluate(el => el.scrollWidth <= el.clientWidth))
   await button(page, 'Resume session').click()
@@ -501,8 +503,8 @@ mobile('recent sessions respect the three-second throttle, refresh stale handles
     return q.before ? history('First entry', q.before) : history('Last entry', 'tail', 'cursor')
   }
   await chat(page)
-  await button(page, 'Show session controls').click()
   await page.getByLabel('Message codex').fill('Stay with original session')
+  await button(page, 'Show session controls').tap()
   await back(page)
   await recentButton(page).click()
   await page.getByText('No inactive sessions found.').waitFor()
@@ -636,7 +638,7 @@ mobile('new session and workspace stay reachable on narrow phones, with the keyb
     await workspace.tap()
     assert.ok(await dialog.evaluate((el) => {
       const box = el.getBoundingClientRect()
-      return Math.abs(box.y + box.height / 2 - innerHeight / 2) <= 1 &&
+      return box.y >= 0 && Math.abs(box.bottom - innerHeight) <= 1 &&
         Math.abs(box.x + box.width / 2 - innerWidth / 2) <= 1 &&
         el.scrollWidth <= el.clientWidth && document.documentElement.scrollWidth <= innerWidth
     }))
@@ -652,7 +654,7 @@ mobile('new session and workspace stay reachable on narrow phones, with the keyb
   })
   await page.waitForFunction(() => {
     const box = document.querySelector('dialog').getBoundingClientRect()
-    return box.y >= 35 && box.bottom <= 295 && Math.abs(box.y + box.height / 2 - 165) <= 1
+    return box.y >= 35 && box.bottom <= 295 && Math.abs(box.bottom - 295) <= 1
   })
   await button(dialog, 'Cancel').tap()
   await page.evaluate(() => {
@@ -708,6 +710,7 @@ mobile('new session uses the full workspace, skips parked panes and opens exactl
   assert.deepEqual(requests(f, 'watch').filter((q) => q.paneId).map((q) =>
     [q.workspaceId, q.paneId, q.generation, q.text]), [['server', 'new', 'start-new', 'live']])
   await page.getByLabel('Message claude-code').waitFor()
+  await button(page, 'Hide session controls').tap()
   await back(page)
   assert.equal(await page.getByRole('searchbox').inputValue(), '')
   await group(page, 'Server').getByText('Fresh pane', { exact: true }).first().waitFor()
@@ -754,8 +757,8 @@ mobile('new workspace requires an open source and accepts inventory before the r
 mobile('new session from chat preserves drafts and ignores a late reply after dismissal', async (f) => {
   const { page, snapshot } = f
   await chat(page)
-  await button(page, 'Show session controls').click()
   await page.getByLabel('Message codex').fill('Keep this draft')
+  await button(page, 'Show session controls').tap()
   await button(page, 'New session').tap()
   const dialog = page.getByRole('dialog')
   const pending = delay(f, 'session.create')
@@ -773,7 +776,7 @@ mobile('new session from chat preserves drafts and ignores a late reply after di
   await f.push({ id: q.id, created: { workspaceId: 'w', paneId: 'delayed' } })
   snapshot.workspaces[1].name = 'Renamed server'
   await f.push(snapshot)
-  await page.getByText('Renamed server').waitFor()
+  await page.getByText('Renamed server', { exact: true }).waitFor()
   assert.equal(requests(f, 'watch').at(-1).paneId, 'api')
   await back(page)
   await chat(page)
@@ -796,12 +799,12 @@ for (const [reason, created, waitForInventory] of [
   mobile('new session keeps the chat and draft when the PC reports ' + reason, async (f) => {
     const { page } = f
     await chat(page)
-    await button(page, 'Show session controls').click()
     if (waitForInventory) await page.clock.install()
     const composer = page.getByLabel('Message codex')
     await composer.fill('Still editing')
     const before = f.requests.length
     f.respond = () => ({ created })
+    await button(page, 'Show session controls').tap()
     await button(page, 'New session').tap()
     const dialog = page.getByRole('dialog')
     await button(dialog, 'Start session').tap()
@@ -875,9 +878,8 @@ mobile('new session guards partial, parked, empty and saved-only workspaces', as
   await f.push(snapshot)
   await button(page, 'Archive').waitFor()
   assert.equal(await page.getByRole('button', { name: /^New session in / }).count(), 0)
-  await button(page, 'New workspace').tap()
-  await dialog.getByText(/Open or restore a workspace/).waitFor()
-  await disabled(dialog, 'Create workspace')
+  await disabled(page, 'New session', 'New workspace')
+  assert.ok(await button(page, 'Restore workspace').isEnabled())
   assert.ok(f.requests.every((q) => q.op === 'watch'))
 }, { snapshot: launchInventory() })
 
@@ -1205,7 +1207,12 @@ mobile('cancelling failed pairing preserves the previously saved key', async (f)
 })
 
 async function disabled(page, ...names) {
-  for (const name of names) assert.ok(await button(page, name).isDisabled(), name)
+  for (const name of names) {
+    const sheet = ['Close pane', 'Back to workspaces'].includes(name)
+    if (sheet) await button(page, 'Show session controls').tap()
+    assert.ok(await button(page, name).isDisabled(), name)
+    if (sheet) await button(page, 'Hide session controls').tap()
+  }
 }
 
 async function noSendControls(page) {
@@ -1222,13 +1229,12 @@ mobile('a working pane keeps the focused draft and accepts steering without inte
   const { page } = f
   await page.setViewportSize({ width: 320, height: 480 })
   await chat(page)
-  await button(page, 'Show session controls').click()
   const composer = page.getByLabel('Message codex')
   await composer.fill('Check tests')
   await composer.evaluate((el) => el.setSelectionRange(2, 5))
   for (const status of ['working', 'idle', 'working']) {
     await updatePane(f, { status, action: status === 'working' ? 'first' : undefined })
-    await page.locator('header [data-state="' + status + '"]').waitFor()
+    await page.locator('.session-bar [data-state="' + status + '"]').waitFor()
     assert.deepEqual(await composer.evaluate((el) =>
       [document.activeElement === el, el.value, el.selectionStart, el.selectionEnd]), [true, 'Check tests', 2, 5])
   }
@@ -1253,11 +1259,10 @@ mobile('a working pane keeps the focused draft and accepts steering without inte
 mobile('unknown status suspends input without discarding the draft', async (f) => {
   const { page } = f
   await chat(page)
-  await button(page, 'Show session controls').click()
   const composer = page.getByLabel('Message codex')
   await composer.fill('Hold this')
   await updatePane(f, { status: 'unknown' })
-  await page.locator('header [data-state="unknown"]').waitFor()
+  await page.locator('.session-bar [data-state="unknown"]').waitFor()
   // Still readable and editable, with the reason why it cannot go out.
   assert.equal(await composer.inputValue(), 'Hold this')
   assert.ok(await button(page, 'Send').isDisabled())
@@ -1328,6 +1333,8 @@ mobile('saved history is read-only and restore targets the saved workspace', asy
   assert.equal(await button(page, 'Saved').getAttribute('aria-pressed'), 'true')
   assert.equal(await recentButton(page).count(), 0)
   await chat(page)
+  await button(page, 'Resume on PC').tap()
+  await button(confirmation(page, 'Resume session?'), 'Cancel').tap()
   await button(page, 'Show session controls').click()
   assert.equal(await page.locator('textarea').count(), 0)
   for (const name of ['Live output', 'Close pane', 'Send'])
@@ -1339,7 +1346,6 @@ mobile('saved history is read-only and restore targets the saved workspace', asy
   await button(page, 'Show session controls').click()
   assert.equal(await button(page, 'Resume').count(), 0)
   await back(page)
-  await actions(page).click()
   const pending = delay(f, 'workspace.restore')
   await button(page, 'Restore workspace').click()
   await button(confirmation(page, 'Restore workspace?'), 'Restore workspace').tap()
@@ -1425,7 +1431,7 @@ mobile('missing browser key asks for a new pairing', async (f) => {
     }
   }))
   f.disconnect()
-  await page.getByText(/revoke this phone on the PC and pair again/).waitFor()
+  await page.getByText(/On your PC, open Settings → Remote control\. Revoke this phone, then pair again\./).waitFor()
 })
 
 mobile('storage that refuses writes does not end a paired connection', async (f) => {
@@ -1477,7 +1483,7 @@ mobile('visual keyboard keeps room for chat and mode switches retain focus', asy
   await live.focus()
   await live.press('Enter')
   await page.getByText('12 passed').waitFor()
-  assert.ok(await live.evaluate((el) => document.activeElement === el))
+  assert.ok(await button(page, 'Show session controls').evaluate((el) => document.activeElement === el))
 })
 
 mobile('foreground status check detects expired access on an open connection', async (f) => {
@@ -1493,7 +1499,7 @@ mobile('foreground status check detects expired access on an open connection', a
 
 mobile('first approval consumes the temporary QR even if saving the phone key fails', async (f) => {
   const { page } = f
-  await page.getByText(/revoke this phone on the PC and pair again/i).waitFor()
+  await page.getByText(/On your PC, open Settings → Remote control\. Revoke this phone, then pair again\./).waitFor()
   assert.equal(await page.evaluate(() => sessionStorage.getItem('pair') === null), true)
   assert.equal(await page.getByText(/Confirm pairing on your computer/).count(), 0)
   await page.clock.fastForward(6000)
@@ -1602,11 +1608,11 @@ mobile('phone steering keeps two complete lines and separate touch targets with 
 import { registerPolish } from './mobile-polish.mjs'
 registerPolish(mobile)
 
-mobile('chat header collapses on entry and toggles by touch and keyboard', async ({ page }) => {
+mobile('session actions open over chat and return focus by touch and keyboard', async ({ page }) => {
   const panel = page.locator('.chat-panel')
   const show = button(page, 'Show session controls')
   const hide = button(page, 'Hide session controls')
-  for (const width of [320, 1280]) {
+  for (const width of [320, 555, 820, 1280]) {
     await page.setViewportSize({ width, height: 760 })
     assert.equal(await show.count(), 0)
     await chat(page)
@@ -1618,16 +1624,27 @@ mobile('chat header collapses on entry and toggles by touch and keyboard', async
     if (shot) await page.screenshot({ path: shot + '-' + width + '.png' })
     await show.tap()
     if (shot) await page.screenshot({ path: shot + '-' + width + '-open.png' })
-    assert.equal(await hide.getAttribute('aria-expanded'), 'true')
+    assert.ok(await hide.isVisible())
     assert.ok(await panel.locator('header').isVisible())
     assert.ok(await button(page, 'Live output').isVisible())
-    assert.ok((await thread.boundingBox()).height < height)
+    assert.equal((await thread.boundingBox()).height, height)
+    const sheet = page.getByRole('dialog', { name: 'Session actions' })
+    assert.ok(await sheet.evaluate(el => el.matches(':modal') && el.scrollWidth <= el.clientWidth))
     await button(page, 'Live output').click()
     await page.getByText('12 passed').waitFor()
+    await button(page, 'Back to chat').tap()
+    await page.getByText('All tests passed.').waitFor()
+    const more = button(page, 'More session actions')
+    await more.tap()
+    await page.keyboard.press('Escape')
+    await sheet.waitFor({ state: 'detached' })
+    assert.ok(await more.evaluate(el => document.activeElement === el))
+    await show.tap()
     await hide.press('Enter')
     assert.ok(await show.evaluate(el => document.activeElement === el))
     assert.equal((await thread.boundingBox()).height, height)
     await show.press('Space')
     await back(page)
+    await show.waitFor({ state: 'detached' })
   }
 })
