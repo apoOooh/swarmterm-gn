@@ -2422,16 +2422,16 @@ pub async fn remote_attachment(
 /// No launch strings, executable paths, or credentials from the WebView.
 #[tauri::command]
 pub async fn save_boot_panes(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     panes: serde_json::Value,
 ) -> Result<(), String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     #[cfg(windows)]
     {
-        if cfg!(feature = "corp") || window.config().identifier != "com.apooooh.swarmterm.gn" {
+        if cfg!(feature = "corp") || webview.config().identifier != "com.apooooh.swarmterm.gn" {
             return Ok(());
         }
-        let dir = window
+        let dir = webview
             .path()
             .app_local_data_dir()
             .map_err(|e| e.to_string())?;
@@ -2440,7 +2440,7 @@ pub async fn save_boot_panes(
             .try_exists()
             .map_err(|_| "Cannot inspect boot configuration")?
         {
-            let permitted = window
+            let permitted = webview
                 .state::<AppState>()
                 .admin_policy
                 .check(crate::policy::Lock::RemoteControl)
@@ -2458,14 +2458,14 @@ pub async fn save_boot_panes(
 
 #[tauri::command]
 pub async fn remote_desktop_ready(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     complete: bool,
     force: Option<bool>,
 ) -> Result<Option<Vec<(String, String)>>, String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     #[cfg(windows)]
-    if window.config().identifier == "com.apooooh.swarmterm.gn" {
-        let handle = window.app_handle().clone();
+    if webview.config().identifier == "com.apooooh.swarmterm.gn" {
+        let handle = webview.app_handle().clone();
         return tauri::async_runtime::spawn_blocking(move || {
             crate::remote_boot::ready(&handle, complete, force.unwrap_or(false))
         })
