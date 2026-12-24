@@ -283,6 +283,13 @@ export function registerLayout(mobile) {
     })
     await bar.waitFor()
     assert.ok(await fits())
+    // Phones often use wider fonts than Windows. Both are Verdana-sized.
+    await page.evaluate(() => {
+      const wide = new CSSStyleSheet()
+      wide.replaceSync('* { font-family: Verdana, "DejaVu Sans" !important }')
+      document.adoptedStyleSheets = [wide]
+    })
+    assert.ok(await fits())
     pane.account.rotation = { status: 'Waiting for idle', next: 'b', canSwitch: true, canSkip: true }
     await f.push(snapshot)
     await bar.getByText('Waiting for idle').waitFor()

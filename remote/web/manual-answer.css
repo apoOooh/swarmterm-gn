@@ -3,6 +3,13 @@
   padding: 0 8px;
   color: var(--accent);
 }
+/* Leave the account bar room for its text on small phones. */
+@media (max-width: 640px) {
+  .answer-trigger {
+    padding: 0 4px;
+    font-size: 12px;
+  }
+}
 .remote-dialog.manual-answer {
   width: 720px;
   height: 800px;
