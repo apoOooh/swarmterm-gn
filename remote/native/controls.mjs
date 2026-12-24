@@ -127,7 +127,7 @@ export async function checkSteering(mobile, agent, step, cwd) {
     await output.filter({ hasText: 'Paste code here if prompted' }).waitFor()
     await button(mobile, 'Answer').click()
     await answer.getByLabel('Claude login code', { exact: true }).fill('offline-only#fixture')
-    await button(answer, 'Paste code').click()
+    await button(answer, 'Send code').click()
     await preview.filter({ hasText: 'Code received' }).waitFor()
     await button(answer, 'Enter').click()
     await button(answer, 'Send Enter').click()

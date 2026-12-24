@@ -66,8 +66,16 @@
 }
 .login-code {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 4px 6px;
+}
+.login-code input {
+  min-width: 0;
+  width: 100%;
+}
+.login-code button {
+  padding-inline: 8px;
+  touch-action: manipulation;
 }
 .login-code small {
   grid-column: 1 / -1;

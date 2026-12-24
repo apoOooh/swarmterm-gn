@@ -33,20 +33,55 @@ type Props = {
 function LoginCode({ disabled, paste }: { disabled: boolean; paste: (code: string) => void }) {
   const field = useRef<HTMLInputElement>(null)
   const [valid, setValid] = useState<boolean>()
+  const [hint, setHint] = useState('')
+  const revision = useRef(0)
   useLayoutEffect(() => {
     const input = field.current!
     function clear() {
+      revision.current++
       input.value = ''
       setValid(undefined)
+      setHint('')
     }
-    window.addEventListener('blur', clear)
+    // A clipboard permission prompt or the keyboard can blur the window.
+    // The parent closes on visibility loss. Also clear on page navigation.
     window.addEventListener('pagehide', clear)
     return () => {
+      revision.current++
       input.value = ''
-      window.removeEventListener('blur', clear)
       window.removeEventListener('pagehide', clear)
     }
   }, [])
+
+  function update(raw: string, pasted = false) {
+    const input = field.current
+    if (!input) return
+    revision.current++
+    const code = raw.trim()
+    const ok = validLoginCode(code)
+    if (pasted) input.value = ok ? code : ''
+    setValid(ok || (raw || pasted ? false : undefined))
+    setHint(ok ? 'Code ready. Send code types it into Claude without Enter.' :
+      raw || pasted ? 'Paste one code without internal spaces or line breaks.' : '')
+  }
+
+  async function fromClipboard() {
+    const attempt = ++revision.current
+    const input = field.current!
+    input.value = ''
+    setValid(undefined)
+    setHint('Reading clipboard…')
+    try {
+      const value = await navigator.clipboard.readText()
+      if (attempt !== revision.current || document.hidden) return
+      if (value) return update(value, true)
+    } catch {
+      // The browser may restrict direct clipboard access. Native paste still works.
+    }
+    if (attempt !== revision.current || document.hidden) return
+    setHint('Clipboard unavailable. Touch and hold the code field, then choose Paste.')
+    input.focus()
+  }
   return (
     <div className="login-code">
       <input ref={field} type="password" aria-label="Claude login code" placeholder="Claude login code"
@@ -54,22 +89,21 @@ function LoginCode({ disabled, paste }: { disabled: boolean; paste: (code: strin
         aria-invalid={valid === false} aria-describedby="code-hint"
         onDrop={e => e.preventDefault()}
         onPaste={e => {
-          // A single-line input silently strips newlines. Reject before
-          // that conversion can turn a multiline paste into a different code.
-          if (!validLoginCode(e.clipboardData.getData('text/plain'))) {
-            e.preventDefault()
-            e.currentTarget.value = ''
-            setValid(false)
-          }
+          // Some mobile keyboards expose the text only in the subsequent
+          // input event. Do not cancel native paste when the payload is absent.
+          const raw = e.clipboardData?.getData('text/plain')
+          if (!raw) return
+          e.preventDefault()
+          update(raw, true)
         }}
-        onChange={e => setValid(e.target.value ? validLoginCode(e.target.value) : undefined)} />
+        onChange={e => update(e.currentTarget.value)} />
+      <button type="button" onClick={() => void fromClipboard()}>Paste</button>
       <button type="button" className="primary" disabled={disabled || !valid} onClick={() => {
-        const code = field.current?.value
+        const code = field.current?.value.trim()
         if (!disabled && validLoginCode(code)) paste(code)
-      }}>Paste code</button>
+      }}>Send code</button>
       <small id="code-hint" aria-live="polite">
-        {valid === false ? 'Use one login code without spaces or line breaks.'
-          : 'Claude may display the code. Paste code types it without pressing Enter.'}
+        {hint || 'Claude may display the code. Paste fills this field only.'}
       </small>
     </div>
   )

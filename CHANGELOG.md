@@ -7,7 +7,8 @@
 ### Fixed
 
 - Remote now lets you paste a Claude Code login code from **Answer** when
-  the CLI asks for one. The masked field sends the code directly to the
+  the CLI asks for one. **Paste** fills the masked field from the clipboard.
+  **Send code** sends the code directly to the
   verified empty login prompt. Enter remains a separate action.
 - The Remote account bar keeps the account name readable beside Answer.
 

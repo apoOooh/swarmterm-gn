@@ -377,7 +377,8 @@ ask for confirmation. Closing Answer leaves the phone draft in place.
 If the screen changes, check the selection again before pressing a key.
 
 When Claude Code shows **Paste code here if prompted**, open **Answer**.
-Paste into **Claude login code** and tap **Paste code**. If the CLI is
+Tap **Paste** to read the clipboard, or long-press **Claude login code**
+and paste there. When the field says “Code ready”, tap **Send code**. If the CLI is
 still waiting for submission, use **Enter** and confirm. Claude may echo
 the code in Live output. Keep it out of the chat composer. Remote clears
 the masked field when the screen changes or the dialog closes.
