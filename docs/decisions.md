@@ -35,6 +35,20 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
 - **Remote Tasks.** Share PC-wide CPU and physical memory use plus a
   read-only view of this user's queue on demand. Use connection-specific
   task labels and omit paths, commands, process IDs and approval controls.
+- **Webviews are created outside commands**. A synchronous
+  command runs in a WebView2 callback, and a webview created there waits
+  forever for its own completion. Preview commands only enqueue; the `preview`
+  thread runs each job as an event-loop task, in call order, and
+  `src/lib/preview-registry.ts` sends one call at a time.
+- **Main-only commands take `tauri::Webview`**. With a preview
+  open the main window has two webviews: Tauri then rejects commands taking
+  `WebviewWindow`, `get_webview_window("main")` returns `None`, and drag-drop
+  events go to the window. `tauri::Window` would be wrong, because a preview's
+  window is "main" too. Use the webview's label, and `get_window("main")`
+  elsewhere (`src-tauri/tests/multi_webview.rs`).
+- **App commands answer the main webview only**. Tauri allows
+  them for any page or frame of a local origin, so
+  `preview::main_webview_only` stays around `generate_handler!`.
 
 ## 2026-12-23
 
@@ -615,17 +629,3 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   desktop's account and pool controls: pick an account or pool from a bar that
   stays visible at the top of a chat, steer the rotation, configure pools, and
   start sessions in a pool. Signing in to accounts stays on the PC.
-- **Webviews are created outside commands** (2026-12-24). A synchronous
-  command runs in a WebView2 callback, and a webview created there waits
-  forever for its own completion. Preview commands only enqueue; the `preview`
-  thread runs each job as an event-loop task, in call order, and
-  `src/lib/preview-registry.ts` sends one call at a time.
-- **Main-only commands take `tauri::Webview`** (2026-12-24). With a preview
-  open the main window has two webviews: Tauri then rejects commands taking
-  `WebviewWindow`, `get_webview_window("main")` returns `None`, and drag-drop
-  events go to the window. `tauri::Window` would be wrong, because a preview's
-  window is "main" too. Use the webview's label, and `get_window("main")`
-  elsewhere (`src-tauri/tests/multi_webview.rs`).
-- **App commands answer the main webview only** (2026-12-24). Tauri allows
-  them for any page or frame of a local origin, so
-  `preview::main_webview_only` stays around `generate_handler!`.
