@@ -141,6 +141,34 @@ const squash = (text: string) => text.toLowerCase().replace(/\s/g, '')
 
 const markerAt = (row: string) => row.length - row.trimStart().length
 
+/** Claude's login is a separate field. A quoted prompt, a previous login
+ * above the chat, or a code already present must never accept a paste.
+ * Inspect the original cells, since a masked or dim value is not empty. */
+export function isClaudeLoginCode({ rows, cursor, drawnCursor, choice }: RemoteScreen): boolean {
+  if (choice?.length) return false
+  const lines = rows.map(row => row.trim())
+  const field = lines.lastIndexOf('>')
+  if (field < 0 || squash(lines.slice(field + 1).join('')) !== 'esctocancel') return false
+  const drawn = drawnCursor?.(field)
+  if (drawn === undefined ? cursor !== field : drawn !== markerAt(rows[field]) + 2) return false
+
+  const title = lines.lastIndexOf('Login', field - 1)
+  if (title < 0) return false
+  const previous = lines.slice(0, title).filter(Boolean).at(-1)
+  if (previous && !/^(?:─{3,}|▔{3,})$/.test(previous)) return false
+  const body = lines.slice(title + 1, field).filter(Boolean)
+  const url = body.findIndex(row => row.startsWith('https://'))
+  if (url < 1 || !/^browserdidn['’]topen\?usetheurlbelowtosignin\(ctocopy\)$/.test(squash(body.slice(0, url).join(''))))
+    return false
+  // The URL and the copy instructions wrap independently. Keep the URL
+  // local and require the exact site and path, including the query boundary.
+  const hint = body.findIndex((row, i) => i > url && /^(?:hold shift|paste code)/i.test(row))
+  if (hint < 0 || !/^https:\/\/claude\.ai\/oauth\/authorize\?[a-zA-Z0-9._~:/@!$&'()*+,;=%-]+$/.test(body.slice(url, hint).join('')))
+    return false
+  return /^(?:holdshiftwhileselectingtouseyourterminal['’]snativecopy)?pastecodehereifprompted$/.test(
+    squash(body.slice(hint).join('')))
+}
+
 /** The text behind the marker of a prompt row, without its placeholder. The
  * marker is found in the full row: it can be dim. A CLI that draws its own
  * cursor inverts the first placeholder cell, which therefore is not DIM. */
