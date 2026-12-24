@@ -14,6 +14,10 @@
 
 ### Security
 
+- Updated Tauri from 2.11 to 2.13 with its plugins, window and WebView
+  libraries. This includes the fix for GHSA-w28w-mhc8-qvjv (a web view could
+  read queued data meant for another one) and removes seven unmaintained
+  crates.
 - Updated dependencies with published advisories, among them the MCP library
   `rmcp` to 3.12 and `anyhow`. Most of the other affected crates are not part
   of the Windows app. The remaining exceptions and their reasons are in

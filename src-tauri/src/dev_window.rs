@@ -4,10 +4,10 @@
 //! (`tauri:dev:isolated`) while the user works in another window. A plain
 //! `show()` there is `SW_SHOW`: the new 1280×920 window takes the foreground
 //! and lands on top of whatever the user was typing into. So a debug build
-//! builds its window with `focused(false)` (tao then shows with
-//! `SW_SHOWNOACTIVATE` and wry skips `MoveFocus`) and sinks it behind the
-//! active window. `SWARMTERM_DEV_HIDDEN=1` goes further for unattended runs:
-//! the window is never shown by the app itself; CDP drives the webview.
+//! builds its window with `focused(false)` (wry then skips `MoveFocus`), shows
+//! it with `SW_SHOWNOACTIVATE` and sinks it behind the active window.
+//! `SWARMTERM_DEV_HIDDEN=1` goes further for unattended runs: the window is
+//! never shown by the app itself; CDP drives the webview.
 //!
 //! Release builds never read the variable and keep today's behaviour. Tray
 //! "Show" and a second launch still call `set_focus`, so an explicit request
@@ -92,10 +92,15 @@ pub fn reveal_action(mode: StartMode, first: bool) -> Reveal {
 static REVEALED: AtomicBool = AtomicBool::new(false);
 
 /// The renderer's "boot finished, show me" (`window_reveal`). Background runs
-/// on the main thread so tao's `show()` executes inline between the two
-/// z-order calls: sinking the still-hidden window first keeps it from
-/// flashing on top, sinking again after the show covers a show that
-/// re-inserted it. `HWND_BOTTOM` = behind every window, not just the active
+/// on the main thread so tao's `show()` executes inline between the z-order
+/// calls: sinking the still-hidden window first keeps it from flashing on
+/// top, sinking again after the show covers a show that re-inserted it.
+///
+/// `show_no_activate` comes before tao's `show()`: since 0.37.1 tao forgets
+/// `focused(false)` once the window is built and shows with `SW_SHOW`, which
+/// takes the foreground. On a window that is already visible `SW_SHOW` does
+/// nothing, so the second call only makes tao record the window as visible
+/// (without that a later `hide()` would be a no-op). `HWND_BOTTOM` = behind every window, not just the active
 /// one: inserting after the foreground window would make ours topmost
 /// whenever that one is.
 pub fn reveal(win: &tauri::WebviewWindow) -> Result<(), String> {
@@ -107,6 +112,7 @@ pub fn reveal(win: &tauri::WebviewWindow) -> Result<(), String> {
             let w = win.clone();
             win.run_on_main_thread(move || {
                 sink(&w);
+                show_no_activate(&w);
                 let _ = w.show();
                 sink(&w);
             })
@@ -114,6 +120,21 @@ pub fn reveal(win: &tauri::WebviewWindow) -> Result<(), String> {
         }
     }
 }
+
+/// Shows the window without giving it the foreground.
+#[cfg(windows)]
+fn show_no_activate(win: &tauri::WebviewWindow) {
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
+    if let Ok(hwnd) = win.hwnd() {
+        // SAFETY: as in `sink`.
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn show_no_activate(_win: &tauri::WebviewWindow) {}
 
 /// Moves the window to the bottom of the z-order without activating it.
 /// Not tao's `always_on_bottom`: switching that off again uses

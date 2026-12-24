@@ -17,26 +17,18 @@ version = 2
 yanked = "deny"
 unmaintained = "all"
 ignore = [
-    # Unmaintained, no vulnerability. The unic-* crates are pulled only by
-    # urlpattern 0.3 <- tauri-utils 2.9 (tauri, tauri-build). They do Unicode
-    # identifier tables for URL patterns, compiled in, no untrusted input
-    # from us. Goes away with the Tauri 2.12 upgrade (urlpattern 0.6).
-    { id = "RUSTSEC-2025-0075", reason = "unic-char-range: unmaintained, via urlpattern <- tauri-utils; fixed by the Tauri 2.12 upgrade" },
-    { id = "RUSTSEC-2025-0080", reason = "unic-common: unmaintained, via urlpattern <- tauri-utils; fixed by the Tauri 2.12 upgrade" },
-    { id = "RUSTSEC-2025-0081", reason = "unic-char-property: unmaintained, via urlpattern <- tauri-utils; fixed by the Tauri 2.12 upgrade" },
-    { id = "RUSTSEC-2025-0098", reason = "unic-ucd-version: unmaintained, via urlpattern <- tauri-utils; fixed by the Tauri 2.12 upgrade" },
-    { id = "RUSTSEC-2025-0100", reason = "unic-ucd-ident: unmaintained, via urlpattern <- tauri-utils; fixed by the Tauri 2.12 upgrade" },
     # Unmaintained, no vulnerability. serial 0.4 is an unconditional
     # dependency of portable-pty 0.8 (our direct dep, in swarmterm and
-    # swarmterm-host); we never open serial ports, only ConPTY. Fixed by the
-    # portable-pty 0.9 upgrade, which is an API change tracked separately.
-    { id = "RUSTSEC-2017-0008", reason = "serial: unmaintained, via portable-pty 0.8; serial ports unused; revisit with portable-pty 0.9 upgrade" },
+    # swarmterm-host); we never open serial ports, only ConPTY. portable-pty
+    # 0.9 drops it but cannot be used: it blocks new shells until the terminal
+    # answers a cursor query (docs/decisions.md, 2026-12-24).
+    { id = "RUSTSEC-2017-0008", reason = "serial: unmaintained, via portable-pty 0.8; serial ports unused; portable-pty 0.9 cannot be used, see docs/decisions.md" },
     # Unmaintained (archived 2026-10-01), no vulnerability. pin-utils 0.1.0
     # comes only through nix 0.25 <- portable-pty 0.8. The whole nix crate is
     # cfg(unix), so on Windows it is empty and nothing uses pin-utils.
-    # No pin-utils release fixes it; goes away with the portable-pty 0.9
-    # upgrade (newer nix) together with the serial entry above.
-    { id = "RUSTSEC-2026-0441", reason = "pin-utils: unmaintained, via nix 0.25 <- portable-pty 0.8 (unix-only code, unused on Windows); revisit with portable-pty 0.9 upgrade" },
+    # No pin-utils release fixes it; it goes away together with the serial
+    # entry above.
+    { id = "RUSTSEC-2026-0441", reason = "pin-utils: unmaintained, via nix 0.25 <- portable-pty 0.8 (unix-only code, unused on Windows); portable-pty 0.9 cannot be used, see docs/decisions.md" },
 ]
 
 [licenses]
