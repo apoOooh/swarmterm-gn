@@ -1318,7 +1318,8 @@ output before retrying. Delivery to a pane does not confirm agent completion.
 Normally Remote works only while Swarmterm runs, so a restarted PC stays
 offline until someone signs in. An experimental setup script can start a
 background worker with Windows that reopens saved Codex and Claude Code
-sessions for the paired phone. At sign-in the app takes them over. If that
+sessions for the paired phone, each in the launch mode of its pane, also in
+Bypass or YOLO. At sign-in the app takes them over. If that
 fails, a dialog offers **Try again**, **Start anyway** and **Close**. Choosing
 **Quit** in the tray keeps the worker off until the next restart. Standard
 edition only. See [Remote before sign-in](remote-before-login.md) for setup,

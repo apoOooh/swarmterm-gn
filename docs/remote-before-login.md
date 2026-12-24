@@ -57,6 +57,9 @@ with limited rights. "Swarmterm GN Desktop" opens the app when you sign in.
 - Answer menus and permission dialogs and interrupt an agent with the same
   keys and the same confirmations as with the desktop app.
 
+The keys and the code field in the **Answer** dialog need the desktop app, it
+only shows the screen before. Use the ordinary menu keys instead.
+
 Creating sessions, files, account switching, pools, the slash command list,
 the transcript view and pairing another phone need the desktop app. An
 expired CLI login also needs you at the PC.
@@ -66,10 +69,18 @@ have a recorded session id are reopened, at most 64. Worktree panes and plain
 terminals are skipped. The conversation is resumed. Work that was only in
 memory does not survive a restart.
 
+Each session starts in the launch mode you chose for its pane, otherwise in
+your default for that agent. **That includes Bypass and YOLO:** such a session
+works without asking, also while nobody is signed in. If your administrator
+[blocks these modes](admin-policy.md), the session is not reopened.
+
 ## When you sign in
 
 The desktop takes over the running sessions: same processes, nothing typed
-twice, one connection to the gateway. A session you changed with `/clear` or
+twice, one connection to the gateway. If this takes a moment, a message says
+so. A session that has ended in the meantime does not hold anything up. A pane
+whose workspace no longer opens on start keeps running and is attached when
+you open that workspace. A session you changed with `/clear` or
 `/resume` is still recognised. If the takeover does not work, a dialog appears:
 
 | The dialog says | Buttons | Without a choice |
@@ -95,6 +106,7 @@ restart the pane. Until then:
   your clipboard;
 - the Swarmterm MCP tools and the usage display do not work before you sign
   in. Afterwards they work if the app could take over the same local port.
+  The CLI is told to load the tools within about 30 seconds.
 
 Panes you open yourself run in your own session as usual.
 
@@ -104,13 +116,27 @@ Panes you open yourself run in your own session as usual.
 |---|---|
 | Worker crashed or stopped answering | Restarted after 1 to 30 seconds |
 | Gateway or network lost | Stays, reconnects with increasing delays |
-| App crashed or you signed out | Returns once the app's own terminal host has ended, so no session runs twice |
+| You signed out | Returns once the app's own terminal host has ended, so no session runs twice |
+| App crashed | Stays off while the app's own terminal host still holds sessions, which can last until you sign out. Start Swarmterm again |
 | You chose Quit in the tray after a takeover | Stays off until the next restart of Windows |
 | Installer or [remote upgrade](remote-upgrade.md) ran | Stays off until the next restart of Windows |
 | Pairing revoked | Stops |
 
 `remote-boot.status` in `%LOCALAPPDATA%\com.apooooh.swarmterm.gn` holds the
-last state with its reason. It is never proof of a working connection.
+last state with its reason. "Desktop sessions still running" is the crash case
+above. A second line tells how many saved sessions were left out and why, such
+as a missing account or a blocked launch mode. The file is never proof of a
+working connection.
+
+## Restart, shut down, sleep
+
+- Use **Restart**. **Shut down** with Windows Fast Startup switched on is
+  closer to hibernation. Whether the boot task then runs has not been tested.
+  Switch Fast Startup off if you depend on it.
+- The worker does not keep the PC awake. While the PC sleeps or hibernates it
+  cannot be reached. The worker reconnects when it wakes.
+- "Until the next restart" follows Windows' own count of its starts, so a
+  corrected clock changes nothing.
 
 ## Turn off or roll back
 
@@ -155,6 +181,9 @@ the tasks.
   over its panes and never starts new ones there.
 - **Ownership.** A running session belongs to its pane: terminal id, agent,
   folder and account. The recorded session id may change while it runs.
+- **Launch modes.** The session list holds the id of a mode, never arguments.
+  The supervisor has its own fixed table and checks the admin policy at every
+  start. A session with a mode it does not know is left out.
 - **Takeover.** The worker stops accepting phone input, waits for unfinished
   terminal creations and reports terminal and generation ids. The app shows
   its window but stays locked until every reported pane is attached with the
@@ -164,7 +193,7 @@ the tasks.
   pairing and at most 64 KiB. The app writes it at start, when saved
   workspaces change and after a new pairing. `remote-boot.pending` marks an
   unfinished write and blocks the worker, so old permissions are never used.
-  If saving fails, the app warns. Fix the cause and save again. Do not delete
+  An unusable entry is left out and counted. If saving fails, the app warns. Fix the cause and save again. Do not delete
   the marker by hand.
 
 ## Tests

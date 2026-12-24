@@ -4,7 +4,7 @@ import type { Choice } from './boot-recovery'
 
 const mocks = vi.hoisted(() => ({
   takeOverDesktop: vi.fn(), acceptDesktop: vi.fn(), confirmQuit: vi.fn(), prepare: vi.fn(),
-  commit: vi.fn(), allowPhone: vi.fn(), release: vi.fn(), hide: vi.fn(), cancel: vi.fn(),
+  commit: vi.fn(), allowPhone: vi.fn(), release: vi.fn(), hide: vi.fn(), hideProgress: vi.fn(), showProgress: vi.fn(), cancel: vi.fn(),
   dialogs: [] as { reason: string; choose: (choice: Choice) => Promise<void> }[],
   startup: undefined as Startup | undefined,
 }))
@@ -12,7 +12,7 @@ vi.mock('@/tauri/remote-boot', () => ({ takeOverDesktop: mocks.takeOverDesktop, 
 vi.mock('@/tauri/app', () => ({ confirmQuit: mocks.confirmQuit }))
 vi.mock('@/tauri/window', () => ({ showWindow: async () => {} }))
 vi.mock('@/lib/terminal-registry', () => ({
-  getTerminalStatus: (id: string) => ({ kind: id === 'gone' ? 'exited' : 'running' }), getTerminalSpawnId: () => 'spawn',
+  getTerminalStatus: (id: string) => ({ kind: ({ ended: 'exited', new: 'connecting' } as Record<string, string>)[id] ?? 'running' }), getTerminalSpawnId: () => 'spawn',
 }))
 vi.mock('@/store/saved-workspaces-store', () => ({
   prepareWorkspaceHandoff: mocks.prepare, useSavedWorkspacesStore: { getState: vi.fn() },
@@ -21,6 +21,7 @@ vi.mock('./desktop', () => ({ deferPhoneAccess: () => mocks.allowPhone, useRemot
 vi.mock('./boot-snapshot', () => ({ deferBootWrites: () => mocks.release }))
 vi.mock('./boot-ready', () => ({ waitForStartup: (startup: Startup) => { mocks.startup = startup; return mocks.cancel } }))
 vi.mock('./boot-recovery', () => ({
+  showProgress: () => { mocks.showProgress(); return mocks.hideProgress },
   showRecovery: (reason: string, choose: (choice: Choice) => Promise<void>) => {
     mocks.dialogs.push({ reason, choose })
     return mocks.hide
@@ -31,7 +32,7 @@ import { takeOver } from './boot-takeover'
 const expected = [['p', 'spawn']]
 const root = () => ({ inert: false }) as HTMLElement
 beforeEach(() => {
-  mocks.prepare.mockResolvedValue(mocks.commit)
+  mocks.prepare.mockImplementation(async (panes: [string, string][]) => ({ expected: panes, commit: mocks.commit }))
   mocks.acceptDesktop.mockResolvedValue(undefined)
 })
 afterEach(() => {
@@ -47,7 +48,8 @@ test('phone access, saved workspaces and the window open only after native accep
   expect(el.inert).toBe(true)
   hydrated!()
   expect(mocks.startup!.generation('p')).toBe('spawn')
-  expect(mocks.startup!.generation('gone')).toBeUndefined()
+  expect(mocks.startup!.generation('ended')).toBe('spawn')
+  expect(mocks.startup!.generation('new')).toBeUndefined()
   mocks.acceptDesktop.mockRejectedValueOnce(new Error('busy'))
   await expect(mocks.startup!.acknowledge()).rejects.toThrow()
   expect(mocks.allowPhone).not.toHaveBeenCalled()
@@ -55,6 +57,32 @@ test('phone access, saved workspaces and the window open only after native accep
   await mocks.startup!.acknowledge()
   for (const step of [mocks.allowPhone, mocks.commit, mocks.release]) expect(step).toHaveBeenCalledOnce()
   expect(el.inert).toBe(false)
+})
+
+test('only panes that open on start hold the desktop back', async () => {
+  mocks.takeOverDesktop.mockResolvedValue([['p', 'spawn'], ['unpinned', 'spawn']])
+  mocks.prepare.mockResolvedValue({ expected, commit: mocks.commit })
+  ;(await takeOver(root()))!()
+  expect(mocks.startup!.expected).toEqual(expected)
+})
+
+test('a slow handover says what is going on, a quick one shows nothing', async () => {
+  vi.useFakeTimers()
+  try {
+    let finish!: (value: unknown) => void
+    mocks.takeOverDesktop.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    for (const [ms, shown] of [[1000, 0], [2000, 1]]) {
+      const mounted = takeOver(root())
+      await vi.advanceTimersByTimeAsync(ms)
+      expect(mocks.showProgress).toHaveBeenCalledTimes(shown)
+      expect(mocks.hideProgress).not.toHaveBeenCalled()
+      finish(expected)
+      await mounted
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(mocks.showProgress).toHaveBeenCalledTimes(shown)
+      expect(mocks.hideProgress).toHaveBeenCalledTimes(shown)
+    }
+  } finally { vi.useRealTimers() }
 })
 
 test('an ordinary start is never inert and has nothing to prepare', async () => {

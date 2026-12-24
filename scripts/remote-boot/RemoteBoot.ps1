@@ -178,6 +178,10 @@ foreach ($name in 'swarmterm-host.exe','swarmterm-boot.mjs') {
     $null = Get-BootFile (Join-Path $InstallDirectory $name) $name
 }
 $settings = [ordered]@{ node = Get-BootFile $Node 'node.exe' }
+# The worker is built for Node 24. An older one would fail only after a restart.
+if ((Get-Item -LiteralPath $settings.node).VersionInfo.FileMajorPart -lt 24) {
+    throw 'This node.exe is older than Node 24 or has no version. Install Node 24 or later and specify its node.exe.'
+}
 if ($Codex) { $settings.codex = Get-BootFile $Codex 'codex.exe' }
 if ($Claude) { $settings.claude = Get-BootFile $Claude 'claude.exe' }
 $null = Get-BootFile (Join-Path $dir 'remote-control.bin') 'remote-control.bin'

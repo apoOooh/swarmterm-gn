@@ -10,11 +10,12 @@ const lifetime = new AbortController()
 const chunks = []
 // 64 panes, each with its complete environment.
 const limit = 8 * 1024 * 1024
-let size = 0, launched = false, dir, startup
+let size = 0, launched = false, dir, startup, note = ''
 // A worker whose event loop hangs falls silent, and the supervisor replaces it.
 const heartbeat = setInterval(() => process.stdout.write('alive\n'), 5000)
 function report(state) {
-  try { if (dir) writeFileSync(join(dir, 'remote-boot.status'), state) } catch { /* diagnostic only */ }
+  // The supervisor's second line: how many saved sessions it left out and why.
+  try { if (dir) writeFileSync(join(dir, 'remote-boot.status'), state + note) } catch { /* diagnostic only */ }
 }
 async function stop(reason) {
   if (lifetime.signal.aborted) return
@@ -40,9 +41,10 @@ process.stdin.on('data', chunk => {
   launched = true
   try {
     const bytes = Buffer.concat(chunks)
-    const { device, dataDir, hostDir, version, mcp, panes } = JSON.parse(bytes.toString())
+    const { device, dataDir, hostDir, version, mcp, panes, ...rest } = JSON.parse(bytes.toString())
     for (const part of [bytes, ...chunks.splice(0)]) part.fill(0)
     dir = dataDir
+    if (rest.note) note = '\n' + rest.note
     // A half-finished update must not pair this worker with another app.
     if (version !== BOOT_VERSION) return stop('version mismatch, reinstall Swarmterm')
     report('starting')

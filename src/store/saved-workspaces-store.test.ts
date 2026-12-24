@@ -54,7 +54,7 @@ describe('transfer after successful native host discovery', () => {
     layout: { ...entry('pinned', 1).layout, agentId: 'codex', terminalId: 'original',
       sessionId: '12345678-0000-4000-8000-123456789abc' },
   }
-  function fixture(result: unknown, workspaces = [startup]) {
+  function fixture(result: unknown, workspaces: SavedWorkspace[] = [startup]) {
     const invoke = vi.fn(async (command: string) => {
       if (command !== 'terminal_host_detached') return
       if (result instanceof Error) throw result
@@ -113,7 +113,7 @@ describe('transfer after successful native host discovery', () => {
     const leaves = () => useAppStore.getState().workspaces.flatMap(w => collectLeaves(w.layout))
     useAppStore.setState({ workspaces: [] })
     try {
-      const commit = await prepareWorkspaceHandoff([['original', 'generation']])
+      const { commit } = await prepareWorkspaceHandoff([['original', 'generation']])
       const store = useSavedWorkspacesStore.getState()
       store.hydrate()
       await store.open(cleared.id)
@@ -132,10 +132,22 @@ describe('transfer after successful native host discovery', () => {
     }
   })
 
+  it('leaves a pane alone whose workspace no longer opens on start', async () => {
+    const { autoOpen: _, ...unpinned } = startup
+    const other = { ...fact, terminalId: 'second', spawnId: 'other' }
+    const second = { ...startup, id: 'second', layout: { ...startup.layout, terminalId: 'second',
+      sessionId: '12345678-0000-4000-8000-123456789abe' } }
+    fixture([fact, other], [unpinned, second])
+    try {
+      const { expected } = await prepareWorkspaceHandoff([['original', 'generation'], ['second', 'other']])
+      expect(expected).toEqual([['second', 'other']])
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it('pins verified storage and defers all writes until desktop acknowledgement', async () => {
     const { invoke, storage } = fixture([fact])
     try {
-      const commit = await prepareWorkspaceHandoff([['original', 'generation']])
+      const { commit } = await prepareWorkspaceHandoff([['original', 'generation']])
       storage.getItem.mockReturnValue('{}')
       const store = useSavedWorkspacesStore.getState()
       store.hydrate()

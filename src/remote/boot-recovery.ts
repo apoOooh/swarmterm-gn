@@ -13,10 +13,9 @@ const choices: Record<keyof typeof texts, Choice[]> = {
   lease: ['retry', 'close'], mismatch: ['retry', 'anyway', 'close'], stalled: ['anyway', 'close'],
 }
 
-/** One dialog. Its buttons stay usable until the returned function removes it. */
-export function showRecovery(reason: keyof typeof texts, choose: (choice: Choice) => Promise<void>) {
+function openCard(role: string, title: string, text: string) {
   const box = document.createElement('div')
-  box.setAttribute('role', 'alertdialog')
+  box.setAttribute('role', role)
   box.setAttribute('aria-labelledby', 'boot-recovery-title')
   box.setAttribute('aria-describedby', 'boot-recovery-text')
   box.style.cssText = 'position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;' +
@@ -30,14 +29,28 @@ export function showRecovery(reason: keyof typeof texts, choose: (choice: Choice
     card.appendChild(el)
     return el
   }
-  add('div', 'Swarmterm could not take over yet', 'boot-recovery-title').style.cssText = 'font-size:16px;font-weight:600'
+  add('div', title, 'boot-recovery-title').style.cssText = 'font-size:16px;font-weight:600'
+  add('p', text, 'boot-recovery-text')
+  box.appendChild(card)
+  document.body.appendChild(box)
+  return { add, close: () => box.remove() }
+}
+
+/** Nothing to decide yet: the worker may need a moment to end its work. */
+export function showProgress() {
+  return openCard('status', 'Taking over your sessions',
+    'Swarmterm is taking over the sessions that ran before sign-in. They keep running.').close
+}
+
+/** One dialog. Its buttons stay usable until the returned function removes it. */
+export function showRecovery(reason: keyof typeof texts, choose: (choice: Choice) => Promise<void>) {
   let text = texts[reason]
   if (choices[reason].includes('anyway')) {
     text += ' Start anyway closes sessions that cannot be reached or that belong to no saved workspace. You can resume them afterwards.'
   }
   text += ' Close gives control back to the background worker.'
   if (reason !== 'lease') text += ' Without a choice, Swarmterm closes by itself after about two minutes.'
-  add('p', text, 'boot-recovery-text')
+  const { add, close } = openCard('alertdialog', 'Swarmterm could not take over yet', text)
   const error = add('p', '')
   error.setAttribute('role', 'alert')
   error.style.color = '#f48771'
@@ -53,8 +66,6 @@ export function showRecovery(reason: keyof typeof texts, choose: (choice: Choice
     }
     return button
   })
-  box.appendChild(card)
-  document.body.appendChild(box)
   buttons[0].focus()
-  return () => box.remove()
+  return close
 }

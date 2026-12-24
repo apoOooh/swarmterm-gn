@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { showRecovery } from './boot-recovery'
+import { showProgress, showRecovery } from './boot-recovery'
 
 type El = { tag: string; textContent: string; disabled?: boolean; children: El[]; onclick?: () => Promise<void> }
 function fakePage() {
@@ -26,6 +26,15 @@ test.each([
   // The lease dialog waits: only a desktop that holds the sessions gives them back.
   expect(page.text().includes('after about two minutes')).toBe(reason !== 'lease')
   expect(page.text().includes('closes sessions that cannot be reached')).toBe(reason !== 'lease')
+  hide()
+  expect(page.body.children).toEqual([])
+})
+
+test('waiting shows that sessions keep running and asks for nothing', () => {
+  const page = fakePage()
+  const hide = showProgress()
+  expect(page.text()).toContain('They keep running')
+  expect(page.buttons()).toEqual([])
   hide()
   expect(page.body.children).toEqual([])
 })

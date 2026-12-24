@@ -578,6 +578,10 @@ the rights of the user who set it up. The controls:
 - The worker reopens only sessions from a DPAPI-protected list bound to the
   current pairing. The phone cannot name a program, a folder or a new session.
   It cannot pair another phone. Revoking the PC or the phone stops access.
+- A session comes back in the launch mode of its pane, also in Bypass or YOLO.
+  It then acts without asking while nobody is signed in. The list holds mode
+  ids, the supervisor alone knows the arguments. `DisableBypassModes` and
+  unknown ids keep the session from being reopened.
 - Menu keys follow the same rules and confirmations as in the app
   (`src/remote/menu-rules.ts`). Prompts need a recognised empty message field.
 - The worker file in the install folder has the same protection as the

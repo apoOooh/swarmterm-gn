@@ -4,7 +4,7 @@ import { confirmQuit } from '@/tauri/app'
 import { acceptDesktop, takeOverDesktop } from '@/tauri/remote-boot'
 import { showWindow } from '@/tauri/window'
 import { waitForStartup } from './boot-ready'
-import { showRecovery, type Choice } from './boot-recovery'
+import { showProgress, showRecovery, type Choice } from './boot-recovery'
 import { deferBootWrites } from './boot-snapshot'
 import { deferPhoneAccess, useRemote } from './desktop'
 
@@ -12,21 +12,38 @@ import { deferPhoneAccess, useRemote } from './desktop'
  * again because this desktop was never accepted. */
 const giveBack = () => confirmQuit(true)
 
+/** An ordinary start is quicker and must not flash a message. */
+const PROGRESS_MS = 1500
+
 type Prepared = { expected: [string, string][] | null; commit?: () => void; forced?: true }
+
+/** The window is still hidden: App reveals it, and App is not mounted. */
+const reveal = () => { void showWindow().catch(() => {}) }
+
+/** Says what is going on if `work` takes long. Gone when it settles. */
+async function withProgress<T>(work: () => Promise<T>): Promise<T> {
+  let hide: (() => void) | undefined
+  const timer = setTimeout(() => { reveal(); hide = showProgress() }, PROGRESS_MS)
+  try { return await work() } finally {
+    clearTimeout(timer)
+    hide?.()
+  }
+}
 
 /** Settles only once there is something to mount. */
 async function prepare(): Promise<Prepared> {
   let leased = false
   try {
-    const expected = await takeOverDesktop()
-    leased = true
-    // A replacement generation must stop here, before React can open
-    // workspaces, keep detached panes, or publish snapshots.
-    return { expected, ...(expected ? { commit: await prepareWorkspaceHandoff(expected) } : {}) }
+    return await withProgress(async () => {
+      const expected = await takeOverDesktop()
+      leased = true
+      // A replacement generation must stop here, before React can open
+      // workspaces, keep detached panes, or publish snapshots.
+      return expected ? prepareWorkspaceHandoff(expected) : { expected }
+    })
   } catch (error) {
     const reason = !leased && /lease/i.test(String(error)) ? 'lease' : 'mismatch'
-    // The window is still hidden: App reveals it, and App is not mounted.
-    void showWindow().catch(() => {})
+    reveal()
     return new Promise(resolve => {
       const hide = showRecovery(reason, async (choice: Choice) => {
         if (choice === 'close') return giveBack()
@@ -64,11 +81,12 @@ export async function takeOver(root: HTMLElement): Promise<(() => () => void) | 
   return () => {
     const cancel = waitForStartup({
       expected, workspace: useSavedWorkspacesStore.getState, remote: useRemote.getState,
-      generation: id => getTerminalStatus(id).kind === 'running' ? getTerminalSpawnId(id) : undefined,
+      // A CLI that ended after its pane was attached was taken over as well.
+      generation: id => ['running', 'exited'].includes(getTerminalStatus(id).kind) ? getTerminalSpawnId(id) : undefined,
       acknowledge: async () => { await acceptDesktop(); accepted() },
       stalled: () => {
         if (done) return
-        void showWindow().catch(() => {})
+        reveal()
         hide = showRecovery('stalled', async choice => {
           if (choice === 'close') return giveBack()
           await acceptDesktop(true)

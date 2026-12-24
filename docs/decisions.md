@@ -5,6 +5,13 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
 ## 2026-12-24
 
+- **Sessions reopened before sign-in keep their launch mode, including Bypass
+  and YOLO** (user). A session must not come back stricter or looser than its
+  pane. The admin policy still decides: a blocked or unknown mode means the
+  session is not reopened, never that it runs in another mode. The list holds
+  mode ids only. The arguments are fixed in `src-tauri/src/remote_boot.rs`,
+  and a test compares them with `src/lib/templates.ts`. See
+  [Remote before sign-in](remote-before-login.md).
 - **Pane text reaches a network share only if the pane was started there**
   (user). Printed paths, links and reported folders on any other share are
   refused before Windows is asked about them. The backend decides from the

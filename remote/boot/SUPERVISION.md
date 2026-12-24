@@ -21,8 +21,9 @@ command or launch path from the browser.
   It waits for the current host operation and reports a single stdout line
   beginning with `drained ` followed by a JSON array of acknowledged
   terminal and spawn IDs. A lost create acknowledgment prevents a success
-  report. The supervisor must independently validate adoption of the listed
-  generations. A successful drain alone cannot establish desktop readiness.
+  report. The desktop validates adoption of the listed generations. One that its
+  connected hosts no longer list has ended. The same terminal with another
+  generation, or a running worker host without a connection, is refused. A successful drain alone cannot establish desktop readiness.
 
 The simulated-host regression suite covers retries, exits, shutdown during a
 delayed creation and refusal to claim a drain after an uncertain creation.
@@ -41,6 +42,9 @@ expired list deadline, even when no generation report survived the worker.
 Trying again asks a worker host that did not answer once more. A forced start
 does the same and ends a host that still does not answer, found by its
 executable path. If that fails, the desktop is not accepted.
+A desktop that has not accepted ends by itself after 110 seconds, but never in
+the middle of accepting. The two minutes after which unclaimed panes are
+closed start with the acceptance.
 Without a handoff the desktop starts as usual. Use the matching host binary
 for this test. Earlier hosts lack the ledger.
 
@@ -55,7 +59,7 @@ All in local app data. Scripts use only the last two.
 | `boot-worker.lock` | Locked while a handoff is pending |
 | `boot-ready.lock` | Locked by a desktop that has accepted |
 | `boot-drained.json` | Generations of the last worker, removed on acceptance |
-| `boot-quit` | The user quit an accepted desktop: no worker until the next restart. Checked before every attempt. One from before the last restart is ignored, a new desktop removes it |
-| `remote-boot.status` | Last state and reason, for people |
+| `boot-quit` | The user quit an accepted desktop: no worker until the next restart. Checked before every attempt. Holds the number Windows gave this start (`BootId`), another number is ignored. Empty if Windows names none, then its time decides. A new desktop removes it |
+| `remote-boot.status` | Last state and reason, for people. The second line counts sessions that were left out |
 | `remote-boot.stop` | Request to end. The supervisor removes it when it starts |
 | `remote-boot.running` | Held open by a live supervisor. A script that can delete it knows that none runs |

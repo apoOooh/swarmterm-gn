@@ -56,9 +56,11 @@ $config = Join-Path $profilePath 'remote-boot.json'
 $pair = Join-Path $profilePath 'remote-control.bin'
 try {
     $null = New-Item -ItemType Directory -Path $install,$profilePath
-    foreach ($n in 'swarmterm.exe','swarmterm-host.exe','swarmterm-boot.mjs','node.exe','codex.exe','claude.exe') {
+    foreach ($n in 'swarmterm.exe','swarmterm-host.exe','swarmterm-boot.mjs','codex.exe','claude.exe') {
         Set-Content -LiteralPath (Join-Path $install $n) -Value 'fixture'
     }
+    # Never started. Only its version is read.
+    Copy-Item -LiteralPath (& node.exe -p process.execPath) -Destination (Join-Path $install 'node.exe')
     $params = @{InstallDirectory=$install; OutputDirectory=$out; Node=(Join-Path $install 'node.exe'); Codex=(Join-Path $install 'codex.exe')}
     $null = & $run @params
     Assert-Boot (!(Test-Path $out) -and !(Test-Path $config))
@@ -66,6 +68,15 @@ try {
     try { & $run @params -Mode Stage } catch { $blocked = $true }
     Assert-Boot ($blocked -and !(Test-Path $out))
     Set-Content -LiteralPath $pair -Value 'private-fixture'
+    # No version, and one that is too old.
+    foreach ($source in (Join-Path $install 'codex.exe'), "$env:SystemRoot\System32\where.exe") {
+        $old = New-Item -ItemType Directory -Path (Join-Path $root ([guid]::NewGuid()))
+        Copy-Item -LiteralPath $source -Destination (Join-Path $old.FullName 'node.exe')
+        $wrong = $params.Clone()
+        $wrong.Node = Join-Path $old.FullName 'node.exe'
+        Assert-Refused { & $run @wrong -Mode Stage }
+        Assert-Boot (!(Test-Path $out) -and !(Test-Path $config))
+    }
     & $run @params -Mode Stage -WhatIf
     Assert-Boot (!(Test-Path $config))
     & $run @params -Mode Stage

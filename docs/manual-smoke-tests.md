@@ -1083,12 +1083,18 @@ Use a test PC with its own pairing and console access. Follow the
 - [ ] Install works in an administrator console. Windows asks for the password.
 - [ ] Restart and stay at the sign-in screen. The phone shows the saved
       sessions. The worker runs as the right user in session 0.
+- [ ] A pane in plan mode, one in Bypass or YOLO and one without a choice come
+      back in that mode. With `DisableBypassModes` the second one is missing
+      and `remote-boot.status` says why.
 - [ ] Send a prompt to Claude Code and to Codex, answer a permission dialog,
       interrupt a turn. Check that both CLIs find their login.
 - [ ] Repeat with the network unplugged at start and plugged in later.
 - [ ] End the `node` process. The worker returns within a minute.
 - [ ] Sign in. The same process ids, complete output, one gateway connection,
       no second session. A new pane runs in your session, not in session 0.
+- [ ] In Claude Code from before sign-in, `/mcp` lists the Swarmterm tools within
+      a minute after signing in.
+- [ ] End one of the sessions while the desktop opens. No dialog appears.
 - [ ] Sign in within the first 30 seconds after a restart.
 - [ ] After signing in, run `/clear` in one of these sessions, send nothing and
       sign out. Remote returns with that pane. Sign in again: the desktop takes
@@ -1098,8 +1104,14 @@ Use a test PC with its own pairing and console access. Follow the
       appears. "Try again" works after resuming it. Suspended again, "Start
       anyway" ends it and each session runs once.
 - [ ] Revoke the phone, restart, sign in. The desktop opens normally.
-- [ ] End `swarmterm.exe` in Task Manager. Remote returns. Choose Quit in the
-      tray. Remote stays off until the next restart.
+- [ ] End `swarmterm.exe` in Task Manager with a pane of your own open. The
+      status says "Desktop sessions still running". Start Swarmterm again, all
+      panes are there. Sign out: Remote returns.
+- [ ] Choose Quit in the tray. Remote stays off until the next restart, then
+      returns.
+- [ ] Shut down with Fast Startup on, then start the PC. Note whether Remote
+      returns. Repeat after choosing Quit before the shutdown.
+- [ ] Let the PC sleep before signing in and wake it. Remote reconnects.
 - [ ] Install a newer version while the worker runs. No file is locked. After
       a restart the worker has the new version.
 - [ ] Disable, then restart. No worker, no tasks, the pairing still works.

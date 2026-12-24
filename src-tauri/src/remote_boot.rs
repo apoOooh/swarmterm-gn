@@ -3,7 +3,7 @@
 //! its worker lease before the app can start a second gateway connection.
 use crate::host_client::launch;
 use crate::{accounts, policy, remote, sessions, terminal_env};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
@@ -40,14 +40,34 @@ const OWNER: &str = "boot-owner.lock";
 /// until the next boot. A crash or a sign-out leaves none, so it returns.
 const QUIT: &str = "boot-quit";
 
+/// Windows' own count of its starts. Unlike a time, it stays right when the
+/// clock is corrected after a start (time sync, a second operating system).
+fn boot_id() -> Option<u32> {
+    use policy::registry::{read, Hive};
+    let key =
+        r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters";
+    match read(Hive::LocalMachine, key).get("BootId") {
+        Some(policy::RegValue::Dword(id)) => Some(*id),
+        _ => None,
+    }
+}
+
 /// Whether the user chose Quit since Windows started. The supervisor may
 /// have been waiting for its next attempt during the desktop's whole life,
 /// or may start only after it. A file from before the last boot is stale.
 fn quit_requested(dir: &Path) -> bool {
     use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+    let file = dir.join(QUIT);
+    let Ok(text) = fs::read_to_string(&file) else {
+        return false;
+    };
+    if let (Ok(written), Some(now)) = (text.trim().parse::<u32>(), boot_id()) {
+        return written == now;
+    }
+    // Windows did not name its start. The times are the next best thing.
     // SAFETY: no arguments, cannot fail.
     let uptime = Duration::from_millis(unsafe { GetTickCount64() });
-    fs::metadata(dir.join(QUIT))
+    fs::metadata(file)
         .and_then(|m| m.modified())
         .is_ok_and(|written| after_boot(written, SystemTime::now(), uptime))
 }
@@ -90,6 +110,7 @@ pub(crate) struct Handoff {
     /// A worker's panes wait for this desktop. Only then may the watchdog
     /// end the process to give them back.
     pending: AtomicBool,
+    accepted: std::sync::Mutex<Option<Instant>>,
 }
 impl Handoff {
     /// First step, repeatable: take the leases once (`start` keeps them and
@@ -141,13 +162,27 @@ impl Handoff {
         }
         let ack = wait_lease(dir, READY, Duration::from_secs(3)).map_err(|_| "Ack failed")?;
         retire_drain(dir)?;
+        *self.accepted.lock().map_err(|_| "Startup failed")? = Some(Instant::now());
         self.pending.store(false, Ordering::SeqCst);
         Ok(Accepted { _ack: ack })
     }
 
-    /// Whether the watchdog has to end this process.
+    /// Whether the watchdog has to end this process. Waits for a step that
+    /// is under way: a choice made in time must not be cut off halfway.
     fn abandoned(&self) -> bool {
+        let _step = self.takeover.lock();
         self.pending.load(Ordering::SeqCst)
+    }
+
+    /// How long panes nobody has claimed may still wait for the renderer's
+    /// report. The time a takeover needed does not count, or a late "Start
+    /// anyway" would leave none for opening the workspaces.
+    pub(crate) fn keep_left(&self, began: Instant, limit: Duration) -> Duration {
+        if self.pending.load(Ordering::SeqCst) {
+            return limit;
+        }
+        let accepted = self.accepted.lock().ok().and_then(|at| *at);
+        limit.saturating_sub(accepted.map_or(began, |at| at.max(began)).elapsed())
     }
 }
 struct DesktopLease {
@@ -231,21 +266,21 @@ fn expected_panes(
         Err(_) => return Err("Worker state unavailable".into()),
     };
     let draining = draining && !report.is_empty();
-    let mut expected = if draining {
+    let reported = if draining {
         generations(&report)?
     } else {
         Vec::new()
     };
-    let discovered = discover(&expected).ok_or("Terminal host discovery failed")?;
-    for pair in discovered {
-        if !valid_key(&pair.0) || !valid_key(&pair.1) {
-            return Err("Invalid discovered generation".into());
-        }
-        if !expected.contains(&pair) {
-            expected.push(pair);
-        }
+    // The host's list is what can be attached. A reported session that ended
+    // since is not in it and must not block the takeover.
+    let running = discover(&reported).ok_or("Terminal host discovery failed")?;
+    if running
+        .iter()
+        .any(|(id, spawn)| !valid_key(id) || !valid_key(spawn))
+    {
+        return Err("Invalid discovered generation".into());
     }
-    Ok((draining || !expected.is_empty()).then_some(expected))
+    Ok((draining || !running.is_empty()).then_some(running))
 }
 
 struct Accepted {
@@ -261,8 +296,13 @@ pub(crate) fn quitting(app: &tauri::AppHandle) {
     }
 }
 fn record_quit(dir: &Path, accepted: Option<&Accepted>) {
-    if accepted.is_some() {
-        let _ = File::create(dir.join(QUIT));
+    // Without CONFIG the feature was turned off while this desktop was open,
+    // and Disable has already removed the state files.
+    if accepted.is_some() && matches!(dir.join(CONFIG).try_exists(), Ok(true)) {
+        let _ = fs::write(
+            dir.join(QUIT),
+            boot_id().map(|id| id.to_string()).unwrap_or_default(),
+        );
     }
 }
 
@@ -308,7 +348,7 @@ pub(crate) fn ready(
         |expected| hub.adopted_worker_panes(app, expected),
     )
 }
-/// Below `KEEP_DEADLINE`, after which unclaimed panes would be closed.
+/// The dialogs announce it as "about two minutes" (`boot-recovery.ts`).
 const WATCHDOG: Duration = Duration::from_secs(110);
 
 #[derive(Deserialize)]
@@ -319,7 +359,7 @@ struct Config {
     claude: Option<PathBuf>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Saved {
     terminal_id: String,
@@ -330,6 +370,55 @@ pub(crate) struct Saved {
     session_id: String,
     cwd: PathBuf,
     account_id: Option<String>,
+    /// An id from `LAUNCH_MODES`, never arguments.
+    launch_mode: Option<String>,
+}
+
+/// The arguments a launch mode stands for. Mirrors `launchModes` in
+/// `src/lib/templates.ts` (a test compares them). The first mode of an agent
+/// is its default.
+const LAUNCH_MODES: [(&str, &str, &[&str]); 8] = [
+    ("claude-code", "default", &["--permission-mode", "default"]),
+    (
+        "claude-code",
+        "acceptEdits",
+        &["--permission-mode", "acceptEdits"],
+    ),
+    ("claude-code", "plan", &["--permission-mode", "plan"]),
+    ("claude-code", "auto", &["--permission-mode", "auto"]),
+    ("claude-code", "bypass", &["--dangerously-skip-permissions"]),
+    (
+        "codex",
+        "auto",
+        &["-s", "workspace-write", "-a", "on-request"],
+    ),
+    ("codex", "safe", &["-s", "read-only", "-a", "on-request"]),
+    (
+        "codex",
+        "yolo",
+        &["--dangerously-bypass-approvals-and-sandbox"],
+    ),
+];
+
+/// None for a mode this version does not know: the session is then left out,
+/// because any other mode could allow more than the user chose.
+fn mode_args(agent: &str, mode: Option<&str>) -> Option<&'static [&'static str]> {
+    LAUNCH_MODES
+        .iter()
+        .find(|(a, id, _)| *a == agent && mode.is_none_or(|m| m == *id))
+        .map(|(_, _, args)| *args)
+}
+
+/// Why a saved session is not reopened. Shown in STATUS, so without names,
+/// paths or command lines.
+type Skip = &'static str;
+
+/// The same refusal a desktop pane gets for a mode the administrator locked.
+fn permitted(p: &Saved, policy: &policy::AdminPolicy) -> Result<(), Skip> {
+    let args = mode_args(&p.agent_id, p.launch_mode.as_deref()).ok_or("unknown launch mode")?;
+    policy
+        .check_launch_line(&args.join(" "))
+        .map_err(|_| "launch mode blocked by policy")
 }
 
 fn valid_key(s: &str) -> bool {
@@ -347,18 +436,42 @@ fn valid(p: &Saved) -> bool {
         && p.name.len() <= 1024
         && p.workspace_name.len() <= 1024
 }
-fn checked(raw: Value) -> Result<Vec<Saved>, String> {
-    let panes: Vec<Saved> = serde_json::from_value(raw).map_err(|_| "Invalid saved panes")?;
-    let mut ids = std::collections::HashSet::new();
-    let mut sessions = std::collections::HashSet::new();
-    if panes.len() > 64
-        || !panes.iter().all(|p| {
-            valid(p) && ids.insert(&p.terminal_id) && sessions.insert((&p.agent_id, &p.session_id))
-        })
+const MAX_PANES: usize = 64;
+
+/// The rows a worker may open and how many it may not. One bad row must not
+/// keep all other sessions offline: an invalid one, a second pane with the
+/// same session, or more than the limit is left out.
+fn checked(raw: Value) -> Result<(Vec<Saved>, usize), String> {
+    let rows: Vec<Value> = serde_json::from_value(raw).map_err(|_| "Invalid saved panes")?;
+    let total = rows.len();
+    let mut seen = std::collections::HashSet::new();
+    let mut panes = Vec::new();
+    for p in rows
+        .into_iter()
+        .filter_map(|row| serde_json::from_value::<Saved>(row).ok())
     {
-        return Err("Invalid or duplicate boot panes".into());
+        let id = (String::new(), p.terminal_id.clone());
+        let session = (p.agent_id.clone(), p.session_id.to_ascii_lowercase());
+        if panes.len() < MAX_PANES && valid(&p) && !seen.contains(&id) && !seen.contains(&session) {
+            seen.extend([id, session]);
+            panes.push(p);
+        }
     }
-    Ok(panes)
+    let skipped = total - panes.len();
+    Ok((panes, skipped))
+}
+
+/// "Skipped 2 of 5: 1 account missing, 1 launch mode blocked by policy".
+fn skipped_note(total: usize, skips: &[Skip]) -> String {
+    if skips.is_empty() {
+        return String::new();
+    }
+    let mut counts = std::collections::BTreeMap::new();
+    for skip in skips {
+        *counts.entry(*skip).or_insert(0) += 1;
+    }
+    let list: Vec<_> = counts.iter().map(|(why, n)| format!("{n} {why}")).collect();
+    format!("Skipped {} of {total}: {}", skips.len(), list.join(", "))
 }
 
 // Never apply a previous pairing's list to a newly paired controller.
@@ -406,14 +519,16 @@ pub(crate) fn save_if_allowed(dir: &Path, raw: Value, permitted: bool) -> Result
         return Err("Remote control disabled".into());
     }
     let snapshot = dir.join(SNAPSHOT);
-    if checked(raw.clone())?.is_empty() {
+    let (panes, skipped) = checked(raw)?;
+    if panes.is_empty() {
         match fs::remove_file(&snapshot) {
             Ok(()) => (),
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
             Err(_) => return Err("Cannot clear boot snapshot".into()),
         }
     } else {
-        let data = json!({"binding": binding(dir)?, "panes": raw}).to_string();
+        let data =
+            json!({"binding": binding(dir)?, "panes": panes, "skipped": skipped}).to_string();
         if data.len() > SNAPSHOT_LIMIT {
             return Err("Snapshot too large".into());
         }
@@ -449,20 +564,22 @@ fn resolve(
     home: &Path,
     probe: impl FnOnce(&Path) -> Option<bool>,
     usage_mod: impl FnOnce(&Path) -> Option<PathBuf>,
-) -> Option<Value> {
+) -> Result<Value, Skip> {
     let (shell, name, key) = if p.agent_id == "codex" {
-        (config.codex.as_deref()?, "codex.exe", "CODEX_HOME")
+        (config.codex.as_deref(), "codex.exe", "CODEX_HOME")
     } else {
-        (config.claude.as_deref()?, "claude.exe", "CLAUDE_CONFIG_DIR")
+        (config.claude.as_deref(), "claude.exe", "CLAUDE_CONFIG_DIR")
     };
-    if !executable(shell, name) || !p.cwd.is_absolute() {
-        return None;
-    }
+    let shell = shell
+        .filter(|path| executable(path, name))
+        .ok_or("CLI not set up or missing")?;
+    let mode = mode_args(&p.agent_id, p.launch_mode.as_deref()).ok_or("unknown launch mode")?;
     let account = match &p.account_id {
         Some(id) => Some(
             profiles
                 .iter()
-                .find(|a| a.id == *id && a.agent_id == p.agent_id)?,
+                .find(|a| a.id == *id && a.agent_id == p.agent_id)
+                .ok_or("account missing")?,
         ),
         None => None,
     };
@@ -490,9 +607,9 @@ fn resolve(
         .as_deref()
         .is_some_and(|d| !Path::new(d).is_absolute())
     {
-        return None;
+        return Err("profile folder not absolute");
     }
-    let args = if p.agent_id == "codex" {
+    let mut args = if p.agent_id == "codex" {
         let (isolate, warn) = crate::hook::codex::spawn_isolation(probe(shell));
         if warn {
             eprintln!("[codex] boot isolation undecided, starting without --no-daemon");
@@ -505,7 +622,9 @@ fn resolve(
     } else {
         vec!["--resume", p.session_id.as_str()]
     };
-    Some(json!({
+    // Neither CLI restores the mode of a resumed session by itself.
+    args.extend(mode);
+    Ok(json!({
         "workspaceId":p.workspace_id,"workspaceName":p.workspace_name,"name":p.name,
         "terminalId":p.terminal_id,"sessionId":p.session_id,"agentId":p.agent_id,
         "cwd":p.cwd,"shell":shell,"args":args,"env":env.into_map(),"profile":pointer,"cols":100,"rows":35,
@@ -522,6 +641,9 @@ fn status(dir: &Path, state: &str) {
 fn worker_ended(dir: &Path) -> String {
     let last = fs::read_to_string(dir.join(STATUS)).unwrap_or_default();
     let last: String = last
+        .lines()
+        .next()
+        .unwrap_or_default()
         .chars()
         .filter(|c| c.is_ascii_graphic() || *c == ' ')
         .take(40)
@@ -710,39 +832,51 @@ fn run(dir: &Path, roaming: &Path, bin: &Path) -> Result<End, String> {
     let isolation = std::cell::OnceCell::new();
     let usage_mod = std::cell::OnceCell::new();
     let home = dirs::home_dir().unwrap_or_default();
-    let panes: Vec<_> = checked(saved["panes"].take())?
+    let (rows, invalid) = checked(saved["panes"].take())?;
+    let earlier = saved["skipped"].as_u64().unwrap_or(0) as usize;
+    let mut skips: Vec<Skip> = vec!["duplicate, invalid or above the limit"; invalid + earlier];
+    let total = rows.len() + skips.len();
+    let panes: Vec<_> = rows
         .into_iter()
         .filter_map(|p| {
-            resolve(
-                p,
-                &config,
-                &profiles,
-                &inherited,
-                &home,
-                |binary| {
-                    *isolation.get_or_init(|| {
-                        crate::hook::codex::supported_for_binary(binary, &environment)
-                    })
-                },
-                |binary| {
-                    usage_mod
-                        .get_or_init(|| {
-                            crate::claude_mod::wanted(
-                                Some("claude-code"),
-                                !policy.disable_mcp,
-                                policy.is_locked(policy::Lock::AccountPool),
-                                crate::hook::claude_version::version_of(binary),
-                            )
-                            .then(|| crate::claude_mod::install(&dir.join("claude-mod")).ok())
-                            .flatten()
-                        })
-                        .clone()
-                },
-            )
+            permitted(&p, &policy)
+                .and_then(|()| {
+                    resolve(
+                        p,
+                        &config,
+                        &profiles,
+                        &inherited,
+                        &home,
+                        |binary| {
+                            *isolation.get_or_init(|| {
+                                crate::hook::codex::supported_for_binary(binary, &environment)
+                            })
+                        },
+                        |binary| {
+                            usage_mod
+                                .get_or_init(|| {
+                                    crate::claude_mod::wanted(
+                                        Some("claude-code"),
+                                        !policy.disable_mcp,
+                                        policy.is_locked(policy::Lock::AccountPool),
+                                        crate::hook::claude_version::version_of(binary),
+                                    )
+                                    .then(|| {
+                                        crate::claude_mod::install(&dir.join("claude-mod")).ok()
+                                    })
+                                    .flatten()
+                                })
+                                .clone()
+                        },
+                    )
+                })
+                .map_err(|why| skips.push(why))
+                .ok()
         })
         .collect();
+    let note = skipped_note(total, &skips);
     if panes.is_empty() {
-        return Err("No eligible sessions".into());
+        return Err(format!("No eligible sessions. {note}").trim_end().into());
     }
     launch::install(&host)?;
     // A nonempty worker lease requires a fresh, successful drain. Publish
@@ -764,7 +898,7 @@ fn run(dir: &Path, roaming: &Path, bin: &Path) -> Result<End, String> {
     let (writer, lines) = std::sync::mpsc::channel();
     std::thread::spawn(move || read_lines(stdout, &writer));
     let payload = json!({"device":device,"dataDir":dir,"hostDir":host.data_dir,
-        "version":env!("CARGO_PKG_VERSION"),"mcp":!policy.disable_mcp,"panes":panes});
+        "version":env!("CARGO_PKG_VERSION"),"mcp":!policy.disable_mcp,"note":note,"panes":panes});
     let mut input = child.stdin.take().ok_or("Worker pipe unavailable")?;
     if writeln!(input, "{payload}").is_err() {
         let _ = child.kill();
@@ -906,8 +1040,27 @@ mod tests {
     }
     #[test]
     fn rejects_commands_traversal_and_duplicate_sessions() {
-        assert!(checked(json!([pane()])).is_ok());
-        assert!(checked(json!([pane(), pane()])).is_err());
+        let kept = |raw| {
+            let (panes, skipped) = checked(raw).unwrap();
+            (panes.len(), skipped)
+        };
+        assert!(checked(json!("text")).is_err());
+        assert_eq!(kept(json!([pane()])), (1, 0));
+        // The same session in a second pane, or the same pane twice.
+        for key in ["terminalId", "sessionId"] {
+            let mut twin = pane();
+            twin[key] = json!("87654321-0000-0000-0000-123456789abc");
+            assert_eq!(kept(json!([pane(), twin])), (1, 1));
+        }
+        let many: Vec<_> = (0..70)
+            .map(|n| {
+                let mut row = pane();
+                row["terminalId"] = json!(format!("term{n}"));
+                row["sessionId"] = json!(format!("12345678-0000-0000-0000-{n:012}"));
+                row
+            })
+            .collect();
+        assert_eq!(kept(json!(many)), (64, 6));
         for (key, bad) in [
             ("agentId", "shell"),
             ("sessionId", "--help"),
@@ -918,7 +1071,7 @@ mod tests {
         ] {
             let mut item = pane();
             item[key] = json!(bad);
-            assert!(checked(json!([item])).is_err());
+            assert_eq!(kept(json!([item, pane()])), (1, 1), "{key}");
         }
     }
     #[test]
@@ -947,6 +1100,7 @@ mod tests {
             ("first".to_string(), "a".to_string()),
             ("second".to_string(), "b".to_string()),
         ]);
+        let first = || Some(vec![("first".to_string(), "a".to_string())]);
         // An unexpected worker exit releases ACTIVE and leaves an invalid
         // drain. The desktop can still prove ownership via the host ledger.
         fs::write(dir.join(DRAIN), []).unwrap();
@@ -961,6 +1115,15 @@ mod tests {
         fs::write(dir.join(DRAIN), r#"[{"terminalId":"first","spawnId":"z"}]"#).unwrap();
         assert!(expected_panes(dir, true, discover).is_err());
         assert_eq!(expected_panes(dir, false, discover).unwrap(), both);
+        // One of them ended while the desktop started.
+        fs::write(
+            dir.join(DRAIN),
+            r#"[{"terminalId":"first","spawnId":"a"},{"terminalId":"ended","spawnId":"e"}]"#,
+        )
+        .unwrap();
+        let left = |_: &[(String, String)]| first();
+        assert_eq!(expected_panes(dir, true, left).unwrap(), first());
+        assert_eq!(expected_panes(dir, true, discover).unwrap(), both);
         retire_drain(dir).unwrap();
         assert_eq!(expected_panes(dir, false, discover).unwrap(), None);
     }
@@ -1057,6 +1220,11 @@ mod tests {
         assert!(!handoff.abandoned() && !dir.join(DRAIN).exists());
         record_quit(dir, Some(&accepted));
         assert!(quit_requested(dir));
+        // Turned off while this desktop was open: leave nothing behind.
+        fs::remove_file(dir.join(QUIT)).unwrap();
+        fs::remove_file(dir.join(CONFIG)).unwrap();
+        record_quit(dir, Some(&accepted));
+        assert!(!dir.join(QUIT).exists());
     }
 
     #[test]
@@ -1102,6 +1270,115 @@ mod tests {
         let hour = Duration::from_secs(3600);
         assert!(after_boot(now - hour, now, 2 * hour));
         assert!(!after_boot(now - 2 * hour, now, hour));
+    }
+
+    #[test]
+    fn a_quit_from_an_earlier_start_is_stale_whatever_the_clock_says() {
+        let id = boot_id().expect("Windows counts its starts");
+        let d = tempfile::tempdir().unwrap();
+        let quit = d.path().join(QUIT);
+        let hour = Duration::from_secs(3600);
+        for (written, stamp, requested) in [
+            (id - 1, SystemTime::now() + hour, false),
+            (id, SystemTime::now() - 10_000 * hour, true),
+        ] {
+            fs::write(&quit, written.to_string()).unwrap();
+            let file = File::options().write(true).open(&quit).unwrap();
+            file.set_modified(stamp).unwrap();
+            drop(file);
+            assert_eq!(quit_requested(d.path()), requested);
+        }
+    }
+
+    #[test]
+    fn unclaimed_panes_wait_from_the_acceptance_on_not_from_the_start() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        fs::write(dir.join(CONFIG), "{}").unwrap();
+        fs::write(dir.join(DRAIN), []).unwrap();
+        let limit = Duration::from_secs(120);
+        let began = Instant::now().checked_sub(limit).unwrap();
+        let handoff = Handoff::default();
+        assert!(handoff.keep_left(began, limit).is_zero());
+        let mut kept = None;
+        assert!(handoff.begin(dir, |l| kept = l, |_| None).is_err());
+        assert_eq!(handoff.keep_left(began, limit), limit);
+        handoff.accept(dir, true, || Ok(())).unwrap();
+        assert!(handoff.keep_left(began, limit) > limit / 2);
+    }
+
+    #[test]
+    fn the_watchdog_waits_for_a_decision_that_is_being_carried_out() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        fs::write(dir.join(CONFIG), "{}").unwrap();
+        fs::write(dir.join(DRAIN), []).unwrap();
+        let handoff = Handoff::default();
+        let mut kept = None;
+        assert!(handoff.begin(dir, |l| kept = l, |_| None).is_err());
+        std::thread::scope(|s| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let handoff = &handoff;
+            s.spawn(move || {
+                handoff.accept(dir, true, || {
+                    tx.send(()).unwrap();
+                    std::thread::sleep(Duration::from_millis(200));
+                    Ok(())
+                })
+            });
+            rx.recv().unwrap();
+            assert!(!handoff.abandoned());
+        });
+    }
+
+    #[test]
+    fn launch_modes_match_the_desktop_and_obey_the_policy() {
+        let source = include_str!("../../src/lib/templates.ts").replace("\r\n", "\n");
+        let field = |line: &str, key: &str| {
+            let rest = line.split_once(&format!("{key}: '"))?.1;
+            Some(rest.split_once('\'')?.0.to_owned())
+        };
+        let mut desktop = Vec::new();
+        for agent in ["claude-code", "codex"] {
+            let template = source.split_once(&format!("    id: '{agent}',")).unwrap().1;
+            let modes = template.split_once("launchModes: [").unwrap().1;
+            for line in modes.split_once("\n    ]").unwrap().0.lines() {
+                if let (Some(id), Some(args)) = (field(line, "id"), field(line, "args")) {
+                    desktop.push((agent, id, args, line.contains("dangerous: true")));
+                }
+            }
+        }
+        let locked = policy::AdminPolicy {
+            disable_bypass_modes: true,
+            ..Default::default()
+        };
+        let free = policy::AdminPolicy::default();
+        let worker: Vec<_> = LAUNCH_MODES
+            .iter()
+            .map(|(agent, id, args)| {
+                let mut row = pane();
+                row["agentId"] = json!(agent);
+                row["launchMode"] = json!(id);
+                let p: Saved = serde_json::from_value(row).unwrap();
+                assert_eq!(permitted(&p, &free), Ok(()));
+                let refused = permitted(&p, &locked).is_err();
+                (*agent, id.to_string(), args.join(" "), refused)
+            })
+            .collect();
+        assert_eq!(worker, desktop);
+        assert_eq!(mode_args("codex", None), mode_args("codex", Some("auto")));
+        for unknown in ["bypass", "", "--yolo"] {
+            assert_eq!(mode_args("codex", Some(unknown)), None);
+        }
+    }
+
+    #[test]
+    fn sessions_left_out_are_counted_by_reason() {
+        assert_eq!(skipped_note(3, &[]), "");
+        assert_eq!(
+            skipped_note(5, &["account missing", "b", "account missing"]),
+            "Skipped 3 of 5: 2 account missing, 1 b"
+        );
     }
 
     #[test]
@@ -1195,7 +1472,8 @@ mod tests {
         fs::write(root.join(CONFIG), "{}").unwrap();
         fs::write(root.join("remote-control.bin"), "device").unwrap();
         let mut row = pane();
-        let bytes = json!({"binding": binding(root).unwrap(), "panes":[row]})
+        let stored: Saved = serde_json::from_value(row.clone()).unwrap();
+        let bytes = json!({"binding": binding(root).unwrap(), "panes":[stored], "skipped": 0})
             .to_string()
             .len();
         let mut cwd = row["cwd"].as_str().unwrap().to_string();
@@ -1278,7 +1556,7 @@ mod tests {
         assert!(save_if_allowed(root, json!([]), false).is_err());
         assert!(load_snapshot(root).is_err());
         assert_eq!(fs::read(root.join(SNAPSHOT)).unwrap(), sealed);
-        assert!(save(root, json!([pane(), pane()])).is_err());
+        assert!(save(root, json!("no list")).is_err());
         assert_eq!(fs::read(root.join(SNAPSHOT)).unwrap(), sealed);
         assert!(load_snapshot(root).is_err());
         fs::create_dir(root.join("remote-boot.tmp")).unwrap();
@@ -1286,11 +1564,14 @@ mod tests {
         assert_eq!(fs::read(root.join(SNAPSHOT)).unwrap(), sealed);
         assert!(load_snapshot(root).is_err());
         fs::remove_dir(root.join("remote-boot.tmp")).unwrap();
-        save(root, json!([pane()])).unwrap();
+        save(root, json!([pane(), pane()])).unwrap();
         assert!(load_snapshot(root).is_ok());
-        let stored: Value =
-            serde_json::from_slice(&remote::protect(sealed, false).unwrap()).unwrap();
+        let stored: Value = serde_json::from_slice(
+            &remote::protect(fs::read(root.join(SNAPSHOT)).unwrap(), false).unwrap(),
+        )
+        .unwrap();
         assert_eq!(stored["binding"], binding(root).unwrap());
+        assert_eq!(stored["skipped"], 1);
         fs::write(root.join("remote-control.bin"), "different-device").unwrap();
         assert_ne!(stored["binding"], binding(root).unwrap());
         save(root, json!([])).unwrap();
@@ -1316,6 +1597,7 @@ mod tests {
         let mut p: Saved = serde_json::from_value(pane()).unwrap();
         p.agent_id = "claude-code".into();
         p.account_id = Some("primary".into());
+        p.launch_mode = Some("bypass".into());
         let inherited = terminal_env::EnvPlan::default();
         let plan = resolve(
             p,
@@ -1334,7 +1616,14 @@ mod tests {
             plan["env"]["CLAUDE_CODE_PLUGIN_DIRS"],
             json!(d.path().join("usage"))
         );
-        assert_eq!(plan["args"], json!(["--resume", pane()["sessionId"]]));
+        assert_eq!(
+            plan["args"],
+            json!([
+                "--resume",
+                pane()["sessionId"],
+                "--dangerously-skip-permissions"
+            ])
+        );
         assert_eq!(plan["env"]["CLAUDE_CONFIG_DIR"], json!(d.path()));
         assert_eq!(plan["profile"], json!(d.path()));
         // Like a desktop pane, not a bare service environment.
@@ -1353,7 +1642,7 @@ mod tests {
             |_| unreachable!(),
             |_| None
         )
-        .is_none());
+        .is_err());
     }
 
     #[test]
@@ -1401,7 +1690,7 @@ mod tests {
             assert_eq!(default["profile"], json!(d.path()));
             assert_eq!(default["meta"].get("accountId"), Some(&Value::Null));
             assert!(default["meta"]["claudeConfigDir"].is_null());
-            assert!(plan(Some("missing"), &env).is_none());
+            assert_eq!(plan(Some("missing"), &env), Err("account missing"));
             env.set(key, d.path().join("missing").to_str().unwrap());
             let pending = plan(None, &env).unwrap();
             assert_eq!(pending["profile"], json!(d.path().join("missing")));
@@ -1459,9 +1748,24 @@ mod tests {
             )
             .unwrap();
             let expected = if verdict == Some(true) {
-                json!(["--no-daemon", "resume", pane()["sessionId"]])
+                json!([
+                    "--no-daemon",
+                    "resume",
+                    pane()["sessionId"],
+                    "-s",
+                    "workspace-write",
+                    "-a",
+                    "on-request"
+                ])
             } else {
-                json!(["resume", pane()["sessionId"]])
+                json!([
+                    "resume",
+                    pane()["sessionId"],
+                    "-s",
+                    "workspace-write",
+                    "-a",
+                    "on-request"
+                ])
             };
             assert_eq!(plan["args"], expected);
             assert_eq!(plan["profile"], Value::Null);

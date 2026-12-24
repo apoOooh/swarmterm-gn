@@ -71,8 +71,7 @@ impl Discovery {
     }
 
     /// Only the pre-login worker's own host can hide a session it started.
-    /// Failures of other hosts remain diagnostic; any explicitly expected
-    /// pane must independently match the adopted set in `verified`.
+    /// Failures of other hosts remain diagnostic.
     fn hidden_workers(&self) -> Vec<std::path::PathBuf> {
         let list = self.unreachable.lock().unwrap();
         list.iter()
@@ -101,6 +100,9 @@ impl Discovery {
         Ok(())
     }
 
+    /// The worker's panes that still run. A reported pane that is not listed
+    /// has ended, because every running worker host was asked. One that runs
+    /// as another generation was replaced, which nobody else may do.
     pub(crate) fn verified(
         &self,
         done: bool,
@@ -113,7 +115,7 @@ impl Discovery {
         let verified = expected.iter().all(|(id, spawn)| {
             panes
                 .iter()
-                .any(|p| &p.terminal_id == id && &p.spawn_id == spawn)
+                .all(|p| &p.terminal_id != id || &p.spawn_id == spawn)
         });
         verified.then(|| {
             panes
@@ -429,6 +431,16 @@ impl HostHub {
         let done = self.discovered();
         if done {
             let _slot = self.client.lock().unwrap();
+            // A connection may have been lost since the boot connection.
+            // Without it "not listed" would not mean "ended".
+            let local = app.path().app_local_data_dir().ok()?;
+            for dir in launch::running(&local, std::path::Path::new("")).ok()? {
+                let connected = |c: &Client| c.dir == dir && c.conn.is_alive();
+                if launch::is_boot_dir(&dir) && !self.legacy.lock().unwrap().iter().any(connected) {
+                    self.discovery
+                        .record_discovery_failure(&dir, "not connected");
+                }
+            }
             let _ = self.discovery.settle(|dir| self.readopt(app, dir), None);
         }
         self.discovery
@@ -1111,7 +1123,18 @@ fn boot(app: &AppHandle) {
     if !hub.detached.lock().unwrap().list().is_empty() {
         let app = app.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(KEEP_DEADLINE);
+            let began = std::time::Instant::now();
+            loop {
+                let left = app
+                    .try_state::<crate::remote_boot::Handoff>()
+                    .map_or(KEEP_DEADLINE.saturating_sub(began.elapsed()), |h| {
+                        h.keep_left(began, KEEP_DEADLINE)
+                    });
+                if left.is_zero() {
+                    break;
+                }
+                std::thread::sleep(left);
+            }
             let hub = app.state::<HostHub>();
             let expired = hub.detached.lock().unwrap().expire();
             if !expired.is_empty() {
@@ -1318,7 +1341,11 @@ mod older_hosts_tests {
         discovery.record_discovery_failure(&host.data_dir, "legacy server unreachable");
         assert!(discovery.verified(true, panes.list(), &[]).is_some());
         let expected = [("pane".to_string(), "generation".to_string())];
-        assert!(discovery.verified(true, panes.list(), &expected).is_none());
+        // Every worker host was asked, so a pane that is not listed ended.
+        assert_eq!(
+            discovery.verified(true, panes.list(), &expected),
+            Some(Vec::new())
+        );
         panes.add(
             &[serde_json::json!({"terminalId": "pane", "spawnId": "generation"})],
             &temp.path().join("current"),

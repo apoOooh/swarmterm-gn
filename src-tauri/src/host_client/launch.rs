@@ -142,20 +142,26 @@ pub fn locate_boot(local: &Path, app_version: &str, bundled: &Path) -> Result<Ho
 /// decides, not the pid: a discovery file outlives a reboot and its pid can
 /// belong to any process by then.
 pub fn another_is_running(local: &Path, own: &Path) -> std::io::Result<bool> {
-    let pipes: std::collections::HashSet<String> = others(local, own)
-        .iter()
-        .filter_map(|d| read_endpoint(d))
-        .filter_map(|ep| Some(ep.pipe.strip_prefix(PIPES)?.to_lowercase()))
+    Ok(!running(local, own)?.is_empty())
+}
+
+/// Data dirs of the hosts other than `own` whose pipe exists.
+pub fn running(local: &Path, own: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut pipes: std::collections::HashMap<String, PathBuf> = others(local, own)
+        .into_iter()
+        .filter_map(|d| {
+            let pipe = read_endpoint(&d)?.pipe;
+            Some((pipe.strip_prefix(PIPES)?.to_lowercase(), d))
+        })
         .collect();
+    let mut found = Vec::new();
     if pipes.is_empty() {
-        return Ok(false);
+        return Ok(found);
     }
     for entry in std::fs::read_dir(PIPES)? {
-        if pipes.contains(&entry?.file_name().to_string_lossy().to_lowercase()) {
-            return Ok(true);
-        }
+        found.extend(pipes.remove(&entry?.file_name().to_string_lossy().to_lowercase()));
     }
-    Ok(false)
+    Ok(found)
 }
 
 /// Copy the shipped binary into the version directory unless an intact
@@ -618,6 +624,7 @@ mod tests {
         let _guard = runtime.enter();
         let _server = ServerOptions::new().create(&pipe).unwrap();
         assert!(another_is_running(tmp.path(), &own).unwrap());
+        assert_eq!(running(tmp.path(), &own).unwrap().len(), 1);
         std::fs::remove_dir_all(&other).unwrap();
         assert!(!another_is_running(tmp.path(), &own).unwrap());
     }

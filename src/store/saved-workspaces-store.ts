@@ -83,6 +83,9 @@ export async function prepareWorkspaceHandoff(expected: [string, string][]) {
   const saved = savedPaneIds(entries)
   const required: RequiredPanes = new Map()
   for (const [id, spawn] of expected) {
+    // Taken over once, then its workspace no longer opens on start. It keeps
+    // running for that workspace like any other pane and blocks nothing.
+    if (!boot.some(p => p.terminalId === id) && saved.includes(id)) continue
     const matches = list.filter(p => p.terminalId === id)
     const pinned = boot.find(p => p.terminalId === id)
     if (required.has(id) || matches.length !== 1 || matches[0].spawnId !== spawn ||
@@ -95,11 +98,15 @@ export async function prepareWorkspaceHandoff(expected: [string, string][]) {
   detached = Promise.resolve(list)
   hostPaneIds = true
   const transfer = handoff = { entries, required }
-  return () => {
-    if (handoff !== transfer) return
-    handoff = undefined
-    const saved = useSavedWorkspacesStore.getState()
-    if (saved.writable) persist(saved.entries)
+  return {
+    /** The panes that have to be attached before the desktop is accepted. */
+    expected: expected.filter(([id]) => required.has(id)),
+    commit: () => {
+      if (handoff !== transfer) return
+      handoff = undefined
+      const saved = useSavedWorkspacesStore.getState()
+      if (saved.writable) persist(saved.entries)
+    },
   }
 }
 
