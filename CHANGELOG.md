@@ -37,7 +37,9 @@
 
 - A web preview can no longer navigate to Swarmterm's own pages, and app
   commands answer only the main view, never a previewed page or a frame inside it.
-- Paths on a network share become links only in panes started on that share.
+- Paths and links printed in a pane can no longer make Windows connect to a
+  network share, unless the pane was started on that share. Mapped drives and
+  WSL folders work as before.
 - Updated Tauri from 2.11 to 2.13 with its plugins, window and WebView
   libraries. This includes the fix for GHSA-w28w-mhc8-qvjv (a web view could
   read queued data meant for another one) and removes seven unmaintained
