@@ -340,8 +340,9 @@ impl HostHub {
     /// flight, no live or pending route. The host then has no client and,
     /// once its last PTY is gone, idles out. Checked under the `detached`
     /// lock, which `take_detached` also holds while it counts an attach, so
-    /// a pane can never be between the two. A dead connection has no routes
-    /// either, but `lost` still needs its entry to clean up the host.
+    /// a pane can never be between the two. A dead connection is only hung
+    /// up: `lost` still needs its entry to clean up the host. Its reader may
+    /// be alive if just the writer failed, and would keep the host busy.
     #[cfg(windows)]
     pub fn retire_idle(&self) {
         let legacy = self.legacy.lock().unwrap().clone();
@@ -353,14 +354,17 @@ impl HostHub {
             legacy
                 .into_iter()
                 .filter(|c| {
-                    c.conn.is_alive()
-                        && !detached.any_on(&c.dir)
+                    !detached.any_on(&c.dir)
                         && c.sink.attaching.load(std::sync::atomic::Ordering::Acquire) == 0
                         && c.sink.routes.lock().unwrap().is_empty()
                 })
                 .collect()
         };
         for c in idle {
+            if !c.conn.is_alive() {
+                c.conn.close();
+                continue;
+            }
             self.legacy
                 .lock()
                 .unwrap()
@@ -398,11 +402,15 @@ impl HostHub {
     /// that host may still be attached. False: a worker's host still runs
     /// but did not answer, so its sessions need another try.
     #[cfg(windows)]
-    fn reconnect_legacy(&self, app: &AppHandle, dir: &std::path::Path) -> bool {
-        let asked = std::time::Instant::now();
+    fn reconnect_legacy(
+        &self,
+        app: &AppHandle,
+        dir: &std::path::Path,
+        asked: std::time::Instant,
+    ) -> bool {
         let _slot = self.client.lock().unwrap();
         // Every pane waiting for this host asks. While one attempt ran into
-        // its timeout the others queued here, and share its result.
+        // its timeout the others queued for the slot, and share its result.
         if self.discovery.failed_since(dir, asked) {
             return false;
         }
@@ -478,10 +486,7 @@ impl HostHub {
         // Off the detached list does not mean ended: an attach may have
         // failed. Only the hosts know, so ask them as well.
         let unseen = self.unseen_worker_panes(app).ok()?;
-        if self.detached.lock().unwrap().any_attaching() {
-            return None;
-        }
-        let mut panes = self.detached.lock().unwrap().list();
+        let mut panes = self.detached.lock().unwrap().list_at_rest()?;
         for (_, pane) in unseen {
             if !panes.iter().any(|p| p.terminal_id == pane.terminal_id) {
                 panes.push(pane);
@@ -642,6 +647,8 @@ impl HostHub {
         let Some(host) = self.detached.lock().unwrap().host(id) else {
             return Ok(None);
         };
+        // Before `all`, which waits for the slot as well.
+        let asked = std::time::Instant::now();
         let connected = || self.all().into_iter().find(|c| c.dir == host);
         let mut client = connected();
         if client.is_none()
@@ -650,7 +657,7 @@ impl HostHub {
         {
             // The connection was lost a moment ago. Waits for the reconnect
             // that is under way, or does it.
-            self.reconnect_legacy(app, &host);
+            self.reconnect_legacy(app, &host, asked);
             client = Some(connected().ok_or("the worker's host does not answer")?);
         }
         let mut detached = self.detached.lock().unwrap();
@@ -664,7 +671,7 @@ impl HostHub {
             .sink
             .attaching
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        detached.begin_attach(id);
+        detached.begin_attach(id, &host);
         drop(detached);
         let ticket = AttachTicket(client.sink.clone(), id.to_string());
         Ok(Some((pane, client, ticket)))
@@ -1189,7 +1196,8 @@ impl conn::Sink for AppSink {
                     Held::Legacy(dir) => {
                         // Ends with the host at the latest.
                         let mut pause = std::time::Duration::from_secs(1);
-                        while !hub.reconnect_legacy(&app, &dir) {
+                        let now = std::time::Instant::now;
+                        while !hub.reconnect_legacy(&app, &dir, now()) {
                             std::thread::sleep(pause);
                             pause = (pause * 2).min(std::time::Duration::from_secs(60));
                         }

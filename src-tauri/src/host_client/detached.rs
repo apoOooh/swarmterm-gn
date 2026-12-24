@@ -62,7 +62,8 @@ pub struct Detached {
     closing: HashSet<(String, String)>,
     /// Taken, and the host has not answered the attach yet. Such a pane is
     /// in no other list, and a cleanup must not mistake it for an orphan.
-    attaching: HashSet<String>,
+    /// Pane id to the host's data dir.
+    attaching: HashMap<String, PathBuf>,
 }
 
 impl Detached {
@@ -100,7 +101,9 @@ impl Detached {
 
     /// Whether any detached pane runs on the host with this data dir.
     pub fn any_on(&self, host: &Path) -> bool {
-        self.panes.values().any(|p| p.host == host)
+        // A cut-off attach is tried again on the host's next connection.
+        let waiting = self.panes.values().map(|p| &p.host);
+        waiting.chain(self.attaching.values()).any(|h| h == host)
     }
 
     pub fn contains(&self, id: &str) -> bool {
@@ -123,8 +126,8 @@ impl Detached {
         self.listed.contains(host)
     }
 
-    pub fn begin_attach(&mut self, id: &str) {
-        self.attaching.insert(id.to_string());
+    pub fn begin_attach(&mut self, id: &str, host: &Path) {
+        self.attaching.insert(id.to_string(), host.to_owned());
     }
 
     /// Answered: shown by now, put back or gone.
@@ -132,13 +135,15 @@ impl Detached {
         self.attaching.remove(id);
     }
 
-    pub fn any_attaching(&self) -> bool {
-        !self.attaching.is_empty()
+    /// `list`, or nothing while a pane is being attached: it is in no list.
+    pub fn list_at_rest(&self) -> Option<Vec<DetachedPane>> {
+        self.attaching.is_empty().then(|| self.list())
     }
 
     /// Panes the app still wants: not opened yet or being attached.
     pub fn wanted(&self) -> HashSet<String> {
-        self.panes.keys().chain(&self.attaching).cloned().collect()
+        let attaching = self.attaching.keys();
+        self.panes.keys().chain(attaching).cloned().collect()
     }
 
     /// The connection broke before the attach was answered.
@@ -274,14 +279,16 @@ mod tests {
         let list = [info("a", "g1")];
         let mut d = Detached::from_list(&list);
         let pane = d.take("a").unwrap();
-        d.begin_attach("a");
+        d.begin_attach("a", Path::new("h"));
         // Another pane reconnects meanwhile and looks for orphans.
         let orphans =
             |d: &Detached| unseen(&list, Path::new("h"), &d.wanted(), &HashMap::new()).len();
-        assert!(d.any_attaching() && orphans(&d) == 0);
+        assert!(d.list_at_rest().is_none() && orphans(&d) == 0);
+        assert!(d.any_on(Path::new("h")) && !d.any_on(Path::new("other")));
         d.put_back(pane.clone());
         d.end_attach("a");
-        assert!(!d.any_attaching() && orphans(&d) == 0);
+        assert_eq!(d.list_at_rest(), Some(vec![pane.clone()]));
+        assert_eq!(orphans(&d), 0);
         assert_eq!(d.take("a"), Some(pane.clone()));
         assert_eq!(orphans(&d), 1);
         // A newer list may already hold it.
