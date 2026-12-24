@@ -498,7 +498,11 @@ export function registerCli(mobile) {
   mobile('cli model and effort stay readable beside the name, follow changes and can be changed', async f => {
     const { page } = f
     await page.setViewportSize({ width: 320, height: 640 })
-    f.respond = q => q.op === 'command.list' ? { catalog } : {}
+    const changed = Promise.withResolvers()
+    f.respond = q => {
+      if (q.op === 'slash.send' && q.text === '/model haiku') changed.resolve()
+      return q.op === 'command.list' ? { catalog } : {}
+    }
     await open(f)
     await button(page, 'Show session controls').tap()
     const model = page.locator('.model-button')
@@ -513,14 +517,17 @@ export function registerCli(mobile) {
     await button(dialog, 'high').tap()
     await dialog.waitFor({ state: 'detached' })
     pane(f).model = { name: 'Opus 5.6', effort: 'high' }
+    await button(page, 'Show session controls').tap()
     await f.push(f.snapshot)
     await model.getByText('high').waitFor()
     await model.tap()
     await dialog.getByRole('button', { name: /Haiku 5.5/ }).tap()
     await dialog.waitFor({ state: 'detached' })
+    await changed.promise
     assert.deepEqual(sent(f, 'slash.send').map(q => [q.text, q.agent, q.slash, q.confirmed]), [
       ['/effort high', 'claude-code', 'ready', undefined], ['/model haiku', 'claude-code', 'ready', undefined],
     ])
+    await button(page, 'Show session controls').tap()
     Object.assign(pane(f), { status: 'working', action: 'turn', slash: undefined })
     await f.push(f.snapshot)
     await model.tap()

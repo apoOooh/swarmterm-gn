@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ChevronDown, MessagesSquare, Square, SquareTerminal, X } from 'lucide-react'
+import { ArrowUp, ChevronDown, Eye, Slash, Square } from 'lucide-react'
 import { MAX_PROMPT_LENGTH, supported, type Pane, type PaneCommand, type Response } from '../../src/remote/protocol'
 import { argumentOptions, parseSlash, slashOptions } from '../../src/remote/slash'
 import { agentName } from './agent'
@@ -9,7 +9,6 @@ import { allowsFiles } from './composer-files'
 import { AttachedFiles, useFilePicker } from './file-picker'
 import { InputContext, WaitingList } from './input-context'
 import { MenuControls, type Commands, type MenuInput } from './cli'
-import { MediaButton } from './media'
 import { LiveOutput, type Reading } from './live-output'
 import { Thread, type useHistory } from './thread'
 
@@ -19,7 +18,6 @@ type ChatProps = {
   saved: boolean
   readLive: boolean
   setMode: (live: boolean) => void
-  resumeHere: () => void
   history: ReturnType<typeof useHistory>
   output: string
   boundary?: number
@@ -36,7 +34,7 @@ type ChatProps = {
 
 export function Chat({
   pane: p, saved, readLive, setMode, history, output, boundary, earlierOutput, newSession, contentError, composer, busy, act,
-  commands, press, pressing, resumeHere, bookmark,
+  commands, press, pressing, bookmark,
 }: ChatProps) {
   // Keys only fit a menu the CLI opened itself. InputContext covers the rest.
   const [reading, setReading] = useState(false)
@@ -46,42 +44,6 @@ export function Chat({
     : composer.draft.trim() ? !composer.draft.trimStart().startsWith('/') : composer.waiting.length > 0
   return (
     <>
-      <nav className="session-controls" aria-label="Session controls">
-        {p.history && (
-          <button aria-pressed={!readLive} onClick={() => setMode(false)}>
-            <MessagesSquare size={16} aria-hidden="true" />
-            Chat
-          </button>
-        )}
-        {!saved && (
-          <button aria-pressed={readLive} onClick={() => setMode(true)}>
-            <SquareTerminal size={16} aria-hidden="true" />
-            Live output
-          </button>
-        )}
-        {!saved && <MediaButton />}
-        {!saved && p.resumeHere && (
-          <button disabled={busy || pressing} onClick={resumeHere}>Resume session</button>
-        )}
-        {saved ? (
-          p.history && (
-            <button className="primary" disabled={busy} aria-haspopup="dialog"
-              onClick={(e) => act({ op: 'session.resume' }, e.currentTarget)}>Resume</button>
-          )
-        ) : (
-          <button
-            disabled={busy}
-            className="danger"
-            aria-label="Close pane"
-            title="Close pane"
-            aria-haspopup="dialog"
-            onClick={(e) => act({ op: 'pane.close' }, e.currentTarget)}
-          >
-            <X size={18} aria-hidden="true" />
-            <span>Close pane</span>
-          </button>
-        )}
-      </nav>
       {readLive && !saved && !contentError ? (
         <LiveOutput bookmark={bookmark} setReading={setReading} boundary={boundary} output={output} menu={!!p.menu}
           read={earlierOutput} pages={p.menu?.pages} disabled={busy || pressing} press={press} />
@@ -93,6 +55,13 @@ export function Chat({
             <p>Restore this workspace to view its live panes.</p>
           ) : null}
         </Thread>
+      )}
+      {saved && p.history && (
+        <nav className="preview-controls" aria-label="Preview controls">
+          <small><Eye size={16} aria-hidden="true" />Read only</small>
+          <button className="primary" disabled={busy} aria-haspopup="dialog"
+            onClick={e => act({ op: 'session.resume' }, e.currentTarget)}>Resume on PC</button>
+        </nav>
       )}
       {!saved && p.phase === 'exited' && (
         <button disabled={busy} onClick={e => newSession(e.currentTarget)}>Start a new session</button>
@@ -226,7 +195,7 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
       {picker.popup}
       {supported(agent) && !draft && !files?.length && (
         <button className="slash-trigger" aria-label="Slash commands" title="Slash commands"
-          disabled={sending} onClick={() => insert('/')}>/</button>
+          disabled={sending} onClick={() => insert('/')}><Slash size={16} aria-hidden="true" /></button>
       )}
       {working && (
         <button
@@ -289,10 +258,11 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
       <button
         className="primary"
         disabled={busy || !ready || picker.reading || (files?.length ? !enabled : !draft.trim() || (slash && !command))}
+        aria-label={deferCompact || queue || retry ? undefined : 'Send'}
         aria-haspopup={command && command.confirm ? 'dialog' : undefined}
         onClick={e => send(e.currentTarget)}
       >
-        {deferCompact || queue ? 'Queue' : retry ? 'Retry' : 'Send'}
+        {deferCompact || queue ? 'Queue' : retry ? 'Retry' : <ArrowUp size={21} aria-hidden="true" />}
       </button>
     </footer>
   )

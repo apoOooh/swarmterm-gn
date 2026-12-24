@@ -60,6 +60,7 @@ export function registerConnection(mobile) {
     const other = await page.context().newPage()
     await other.goto(page.url())
     await other.getByText('In use elsewhere').waitFor()
+    await other.getByText(/will disconnect the other tab or phone/).waitFor()
     await other.waitForTimeout(3000)
     assert.equal(await page.getByText('All tests passed.').count(), 1)
     await button(other, 'Use here').click()
@@ -183,7 +184,7 @@ export function registerConnection(mobile) {
     await page.evaluate(() => sessionStorage.setItem('invitationExpires', '1'))
     await button(page, 'Use here').click()
     await page.getByText(/Link expired or invalid/).waitFor()
-    assert.equal(await page.getByText(/revoke this phone/).count(), 0)
+    assert.equal(await page.getByText(/revoke this phone/i).count(), 0)
   }, { fast: true })
 
   mobile('connection keeps an idle PC behind an old gateway while a search takes long', async (f) => {

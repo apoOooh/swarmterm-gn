@@ -14,9 +14,10 @@
   min-width: 0;
 }
 .create-heading p {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   margin: 3px 0 0;
   font-size: 13px;
   line-height: 1.4;
@@ -51,6 +52,8 @@
 }
 .create-label {
   display: flex;
+  flex-wrap: wrap;
+  column-gap: 6px;
   grid-column: 1 / -1;
   justify-content: space-between;
   align-items: center;
@@ -189,6 +192,10 @@
 @media (max-width: 355px) {
   .create-heading {
     gap: 9px;
+    padding-block: 10px;
+  }
+  .create-fields {
+    gap: 14px;
   }
   .create-mark {
     width: 36px;

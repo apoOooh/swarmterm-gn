@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import {
-  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronDown, CornerDownLeft, Delete, Keyboard, X,
+  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronDown, CornerDownLeft, Delete, Keyboard, SlidersHorizontal, X,
 } from 'lucide-react'
 import {
   MAX_MENU_TEXT, NAVIGATION, paneRequest, type CliCatalog, type CliMenu, type MenuKey, type Pane, type Workspace,
@@ -64,6 +64,7 @@ export function ModelButton({ pane, commands, busy, send }: ModelProps) {
       <button className="model-button" aria-haspopup="dialog" title="Change model or effort"
         aria-label={'Model ' + model.name + (model.effort ? ', effort ' + model.effort : '') + '. Change'}
         onClick={e => { show(e.currentTarget); commands.load() }}>
+        <SlidersHorizontal size={18} /><b>Model &amp; effort</b>
         <span>{model.name}</span>
         {model.effort && <span>{model.effort}</span>}
         <ChevronDown size={12} aria-hidden="true" />

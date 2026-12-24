@@ -3,7 +3,7 @@
   padding: 0 8px;
   color: var(--accent);
 }
-/* Leave the account bar room for its text on small phones. */
+/* Reserve room for the pane title on small phones. */
 @media (max-width: 640px) {
   .answer-trigger {
     min-width: 44px;
@@ -14,8 +14,8 @@
 .remote-dialog.manual-answer {
   width: 720px;
   height: 800px;
-  padding: 4px 10px 10px;
-  gap: 6px;
+  padding: 6px 14px 14px;
+  gap: 8px;
 }
 .answer-heading {
   display: flex;
@@ -48,7 +48,7 @@
   overflow: auto;
   overscroll-behavior: contain;
   border: 1px solid var(--edge);
-  border-radius: 8px;
+  border-radius: 12px;
   background: var(--bg);
   font-size: 13px;
   line-height: 1.4;
@@ -155,4 +155,25 @@
   .short-viewport .manual-answer:has(.login-code) .answer-keys button {
     font-size: inherit;
   }
+}
+
+.manual-answer > small {
+  color: var(--muted);
+}
+.manual-answer > small [role='alert'] {
+  color: var(--warn);
+}
+@media (max-width: 600px) {
+  .remote-dialog.manual-answer {
+    top: calc(var(--view-top, 0px) + var(--view-height));
+    transform: translate(-50%, -100%);
+    max-width: calc(var(--view-width) - env(safe-area-inset-left) - env(safe-area-inset-right));
+    max-height: calc(var(--view-height) - var(--top));
+    border-radius: 22px 22px 0 0;
+    padding-bottom: var(--bottom);
+  }
+}
+.short-viewport .remote-dialog.manual-answer {
+  padding: 0 8px max(4px, env(safe-area-inset-bottom));
+  gap: 3px;
 }

@@ -1,6 +1,6 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest'
 import { useMediaStore } from '@/store/media-store'
-import { readRemoteImage, readRemoteMediaChunk } from '@/tauri/files'
+import { checkDetectedMedia, readRemoteImage, readRemoteMediaChunk } from '@/tauri/files'
 import { MEDIA_CHUNK_BYTES, MEDIA_SMALL_CHUNK_BYTES } from './protocol'
 import { workspaceGeneration } from './close'
 import { useAppStore, type Workspace } from '@/store/app-store'
@@ -2351,6 +2351,7 @@ test('detached agent scope is rechecked on resume and does not hide unrelated fo
 
 vi.mock('@/tauri/files', async importOriginal => ({
   ...await importOriginal<typeof import('@/tauri/files')>(),
+  checkDetectedMedia: vi.fn(),
   readRemoteMediaChunk: vi.fn(),
   readRemoteImage: vi.fn(),
 }))
@@ -4439,4 +4440,61 @@ test('Tasks only accepts an authenticated PC-wide read without additional fields
   await expect(execute(request, () => false)).rejects.toBeDefined()
   for (const extra of [{ text: 'launch' }, { paneId: 'target' }, { action: 'abort' }, { workspaceId: 'w' }])
     await expect(execute({ ...request, ...extra }, connected)).rejects.toBeDefined()
+})
+
+test('media binds only exact registered assistant paths and refreshes after late registration', async () => {
+  historyProfile()
+  mock.session = 'first'
+  const q = { ...request, generation: await generation(), op: 'thread.get' as const }
+  const cursor = {}
+  const path = 'C:/private/' + 'long/'.repeat(70) + 'frame.png'
+  const messages = [
+    { role: 'assistant', text: 'Saved ' + path + '.', key: 'a' },
+    { role: 'assistant', text: '![shot](C:/elsewhere/frame.png)', key: 'b' },
+    { role: 'user', text: path, key: 'c' },
+    { role: 'assistant', text: 'https://example.org/' + path, key: 'd' },
+    { role: 'assistant', text: '[Result](C:/other/frame%2Epng)', key: 'e' },
+  ]
+  mock.read.mockResolvedValueOnce(['v', { ...page, messages }])
+  await execute(q, connected, cursor)
+  useMediaStore.setState({ items: [{ ...shot, path }, shot] })
+  mock.read.mockResolvedValueOnce(['v', { ...page, messages }])
+  const result = await execute(q, connected, cursor)
+  expect(mock.read.mock.lastCall?.[3]).toBeUndefined()
+  const id = (await currentPane()).media![0].id
+  expect(result.page?.messages.map(m => m.media)).toEqual([
+    [{ start: 6, end: 6 + path.length, id }], [], undefined, [], [],
+  ])
+})
+
+test.each(['codex', 'claude-code'])('media checks only fresh workspace images once per live %s reply', async agent => {
+  mock.agent = agent
+  const w = snapshot()
+  w.cwd = 'C:\\work'
+  if (w.layout.type !== 'leaf') throw Error()
+  delete w.layout.accountId
+  w.layout.sessionId = 'live'
+  const q = { ...request, generation: await generation(), op: 'thread.get' as const }
+  const timestamp = Date.now()
+  const path = 'C:/work/frame.png'
+  const text = [path, 'D:/other/x.png', 'C:/work/../x.png', 'C:/workspace/x.png', 'C:/work/link.png',
+    'C:/work/old.png', 'C:/work/swarmterm-clipboard/x.png', 'C:/work/a%20b.png', '[link](C:/work/c%20d.png)',
+    'https://example.org/a_(C:/work/a.png)', 'C:/work/source.png (edited).png'].join('\n')
+  const message = { text, key: 'latest', role: 'assistant', at: new Date(timestamp).toISOString() }
+  const probe = vi.mocked(checkDetectedMedia).mockReset().mockResolvedValueOnce([
+    { path, mtimeMs: timestamp, size: 40 },
+    { path: 'D:/elsewhere/link.png', mtimeMs: timestamp, size: 40 },
+    { path: 'C:/work/old.png', mtimeMs: timestamp - 3600000, size: 40 },
+  ])
+  const detect = vi.spyOn(useMediaStore.getState(), 'detect').mockReturnValue(false)
+  try {
+    for (const row of [{ ...message, key: 'stale', at: new Date(0).toISOString() }, message, message]) {
+      mock.read.mockResolvedValueOnce(['v', { ...page, messages: [row] }])
+      await execute(q, connected)
+    }
+    expect(probe).toHaveBeenCalledExactlyOnceWith('secret', [path, 'C:/work/link.png', 'C:/work/old.png', 'C:/work/a%20b.png', 'C:/work/source.png (edited).png'])
+    expect(detect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path, terminalId: 'secret', opened: false }))
+  } finally {
+    detect.mockRestore()
+  }
 })

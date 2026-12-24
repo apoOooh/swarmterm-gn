@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [1.35.19] - 2026-12-24
+
+### Added
+
+- Open session controls from the chat title or the three dots. The sheet groups Chat, Live output, account, model, agents, media and session actions.
+- Start a session from the pane drawer or the plus beside an open workspace. Restore saved workspaces directly from the list.
+- Preview generated images directly in Codex and Claude Code replies. Swarmterm gives image-sharing instructions to connected agents at startup.
+
+### Fixed
+
+- The agent count stays in the header without covering messages. The composer, answer controls, account picker, task monitor and session forms use space more consistently on narrow screens.
+- Keep account feedback visible when the session sheet is open. Clarify reconnection, pairing and saved-session actions.
+
 ## [1.35.18] - 2026-12-24
 
 ### Fixed

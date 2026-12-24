@@ -72,6 +72,7 @@ export async function checkMedia({ page, mobile, tid, until, step, relay }) {
   const open = mobile.getByRole('button', { name: /^Open media/ })
   step('show a small preview made by the desktop and leave the video alone')
   assert.equal(relay.largeFrames, 0)
+  await button(mobile, 'Show session controls').click()
   await open.click()
   const thumb = button(dialog, screen).locator('img')
   await thumb.waitFor()
@@ -108,6 +109,7 @@ export async function checkMedia({ page, mobile, tid, until, step, relay }) {
   await image.waitFor({ state: 'detached' })
 
   step('open the matching inline chat link')
+  await button(mobile, 'Show session controls').click()
   await button(mobile, 'Chat').click()
   const link = button(mobile.locator('.thread'), 'Offline clip')
   await link.scrollIntoViewIfNeeded()
@@ -115,7 +117,9 @@ export async function checkMedia({ page, mobile, tid, until, step, relay }) {
   await video.waitFor()
   await button(dialog, 'Close media').click()
   step('verify video playback before losing the connection')
+  await button(mobile, 'Show session controls').click()
   await button(mobile, 'Live output').click()
+  await button(mobile, 'Show session controls').click()
   await open.click()
   await button(dialog, clip).click()
   await video.waitFor()
@@ -143,4 +147,20 @@ export async function checkMedia({ page, mobile, tid, until, step, relay }) {
       el.videoWidth === 160 && el.videoHeight === 96 && el.currentTime > 0
   }))
   return video
+}
+
+export async function checkInlineImage(mobile, step, agent) {
+  step('decode the inline ' + agent + ' screenshot and open its original')
+  const tile = mobile.locator('.thread .media-inline button[aria-description="Preview offline-screen.png"]')
+  await tile.scrollIntoViewIfNeeded()
+  await tile.locator('img').evaluate(img => img.decode())
+  await tile.click()
+  const dialog = mobile.getByRole('dialog')
+  const image = dialog.getByAltText(screen, { exact: true })
+  assert.deepEqual(await image.evaluate(async img => {
+    await img.decode()
+    return [img.naturalWidth, img.naturalHeight]
+  }), [384, 320])
+  await button(dialog, 'Close media').click()
+  await dialog.waitFor({ state: 'hidden' })
 }

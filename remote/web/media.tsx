@@ -56,18 +56,18 @@ export function MediaButton() {
   )
 }
 
-export function MediaLink({ name, children }: { name: string; children: ReactNode }) {
+export function MediaLink({ name, id, children }: { name?: string; id?: string; children: ReactNode }) {
   const gallery = useContext(Gallery)
-  const matches = gallery?.list.filter((item) => item.name === name)
+  const matches = gallery?.list.filter((item) => id ? item.id === id : item.name === name)
   if (!gallery || matches?.length !== 1) return <>{children}</>
-  return <button className="media-reference" aria-haspopup="dialog" aria-description={'Preview ' + name}
+  return <button className="media-reference" aria-haspopup="dialog" aria-description={'Preview ' + matches[0].name}
     onClick={() => gallery.open(matches[0])}>{children}</button>
 }
 
-export function MediaPreview({ name }: { name: string }) {
-  const matches = useContext(Gallery)?.list.filter(item => item.name === name)
+export function MediaPreview({ name, id }: { name?: string; id?: string }) {
+  const matches = useContext(Gallery)?.list.filter(item => id ? item.id === id : item.name === name)
   if (matches?.length !== 1) return null
-  return <Tile key={stamp(matches[0])} item={matches[0]}><bdi>{name}</bdi></Tile>
+  return <Tile key={stamp(matches[0])} item={matches[0]}><bdi>{matches[0].name}</bdi></Tile>
 }
 
 function Tile({ item, children, fresh, restore }: {
