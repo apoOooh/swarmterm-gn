@@ -25,6 +25,7 @@ export type Region =
   | 'osc_title'
   | 'osc_progress'
   | 'after_last_horizontal_rule'
+  | 'claude_scrolled_prompt'
   | 'prompt_box_body'
   | 'after_last_prompt_marker'
   | { bottomNonEmptyLines: number }

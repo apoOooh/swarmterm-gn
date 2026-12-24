@@ -1,0 +1,45 @@
+/* These pages must work without the application bundle or JavaScript. */
+:root {
+  color-scheme: dark;
+  background: #0d1016;
+  color: #f1f5f9;
+  font: 16px/1.5 system-ui, sans-serif;
+}
+body {
+  margin: 0;
+  padding: max(24px, 8dvh) 16px 24px;
+}
+main {
+  max-width: 26rem;
+  margin: auto;
+  padding: clamp(18px, 5vw, 28px);
+  border: 1px solid #2a333f;
+  border-radius: 16px;
+  background: #151a22;
+}
+main > strong {
+  font-size: 15px;
+  color: #83e2ba;
+}
+h1 {
+  margin: 12px 0;
+  font-size: 26px;
+  line-height: 1.25;
+  letter-spacing: -.03em;
+}
+p {
+  color: #b7c3d6;
+}
+a {
+  display: inline-block;
+  background: #83e2ba;
+  color: #0a2b20;
+  text-decoration: none;
+  padding: 10px 16px;
+  border-radius: 10px;
+  font-weight: 650;
+}
+a:focus-visible {
+  outline: 2px solid #83e2ba;
+  outline-offset: 3px;
+}

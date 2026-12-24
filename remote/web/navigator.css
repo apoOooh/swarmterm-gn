@@ -14,16 +14,27 @@
   flex-direction: column;
 }
 .session-toggle {
-  flex: none;
-  margin-inline: auto;
-  width: 60px;
+  flex: 1;
+  min-width: 44px;
   padding: 0;
   background: transparent;
   color: var(--accent);
   outline-offset: -3px;
 }
+.session-toggle > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+.session-toggle svg {
+  flex: none;
+}
 .session-bar + .connection-header {
   padding-top: 0;
+}
+.compact-viewport .session-bar + .connection-header {
+  padding-bottom: 1px;
 }
 .session-bar:has(.session-toggle[aria-expanded='false']) ~ :is(.connection-header, .session-controls) {
   display: none;
@@ -149,6 +160,32 @@
     font-size: 14px;
   }
 }
+.create-hint {
+  padding: 8px 14px;
+  color: var(--warn);
+  background: var(--panel);
+}
+.workspace-directory .card > p {
+  margin: 0;
+  padding: 0 14px 14px;
+  font-size: 14px;
+}
+.directory-tools[hidden],
+.workspace-heading button span,
+.workspace-history span {
+  display: none;
+}
+@container (min-width: 432px) {
+  .workspace-heading button span,
+  .workspace-history span {
+    display: inline;
+  }
+  .workspace-directory .workspace-heading button,
+  .workspace-directory .workspace-history {
+    flex-basis: auto;
+    padding-inline: 8px;
+  }
+}
 .workspace-heading,
 .directory-tools,
 .workspace-scope,
@@ -240,6 +277,9 @@
 .workspace-search button {
   flex: 0 0 44px;
 }
+.directory-empty button {
+  color: var(--accent);
+}
 .directory-empty {
   padding: 36px 12px;
   text-align: center;
@@ -263,6 +303,7 @@
   }
 }
 .workspace-directory .card {
+  container: workspace-card / inline-size;
   min-width: 0;
   position: relative;
   background: var(--panel);
@@ -285,7 +326,8 @@
 .workspace-head h2 button {
   width: 100%;
   justify-content: start;
-  padding: 6px;
+  align-items: flex-start;
+  padding: 10px 6px;
   text-align: left;
   background: none;
   font-size: 16px;
@@ -294,6 +336,7 @@
   line-height: 1.3;
 }
 .workspace-head h2 svg {
+  margin-top: 2px;
   flex: none;
   color: var(--accent);
 }
@@ -343,7 +386,7 @@
 }
 .collapsed-alert {
   display: block;
-  padding: 0 14px 12px;
+  padding: 0 14px 12px 61px;
   font-size: 13px;
 }
 
@@ -416,8 +459,11 @@
     display: none;
   }
 }
-/* Use the space left after the actions, which differs across cards, saved layouts and the rail. */
-@container (max-width: 235px) {
+/* Open and saved cards need the same title indent, despite different actions. */
+@container workspace-card (max-width: 449px) {
+  .collapsed-alert {
+    padding-left: 24px;
+  }
   .workspace-head h2 button {
     padding-inline: 2px;
     gap: 3px;
@@ -429,6 +475,8 @@
   .workspace-head h2 svg:nth-child(2) {
     display: none;
   }
+}
+@container (max-width: 235px) {
   .workspace-head .pane-count {
     min-width: 20px;
     padding-inline: 3px;

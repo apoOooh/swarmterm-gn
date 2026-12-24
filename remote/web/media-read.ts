@@ -1,8 +1,12 @@
 import {
   MEDIA_CHUNK_BYTES, MEDIA_IMAGE_BYTES, MEDIA_SMALL_CHUNK_BYTES, MEDIA_THUMB_BYTES, MEDIA_VIDEO_BYTES, MEDIA_VERSION,
-  type MediaChunk, type MediaRef, type Request, type Response,
+  type MediaChunk, type MediaRef, type Request, type Response, type Workspace,
 } from '../../src/remote/protocol'
 import type { Client } from './client'
+
+export function stamp(m: MediaRef) {
+  return JSON.stringify([m.id, m.name, m.kind, m.shownAt, m.bytes])
+}
 
 const formats = {
   image: ['image/png', 'image/jpeg', 'image/gif', 'image/webp'],
@@ -33,13 +37,24 @@ function decode(item: MediaRef, chunk: MediaChunk, offset: number, length: numbe
 // A cancelled request still has a reply in flight. Serialize across dialog
 // lifetimes without retaining any response in the queue. The client decides
 // how long to wait for a reply.
+// A late chunk can arrive before React unmounts the previous viewer.
+// Fence the next read as soon as the authenticated inventory changes.
+const inventories = new WeakMap<Client, Workspace[]>()
+export function mediaInventory(client: Client, rows: Workspace[]) {
+  inventories.set(client, rows)
+}
+
 const pending = new WeakMap<Client, Promise<void>>()
-function request(client: Client, payload: Omit<Request, 'id'>, signal: AbortSignal) {
+function request(client: Client, item: MediaRef, payload: Omit<Request, 'id'>, signal: AbortSignal) {
   const reply = (pending.get(client) ?? Promise.resolve()).then(() => {
     signal.throwIfAborted()
+    const rows = inventories.get(client)
+    if (rows && !rows.find(w => w.id === payload.workspaceId)?.panes.some(p =>
+      p.id === payload.paneId && p.generation === payload.generation &&
+      p.media?.some(m => stamp(m) === stamp(item)))) throw Error('Media no longer available')
     return client.request(payload)
   })
-  pending.set(client, reply.then(() => new Promise<void>((resolve) => window.setTimeout(resolve, 55)), () => {}))
+  pending.set(client, reply.then(() => {}, () => {}))
   return reply
 }
 
@@ -47,7 +62,7 @@ type Target = { workspaceId: string; paneId: string; generation: string }
 
 /** The small preview a PC makes of an image. */
 export async function readThumbnail(client: Client, target: Target, item: MediaRef, signal: AbortSignal) {
-  const { error, thumb } = await request(client, { op: 'media.thumb', ...target, mediaId: item.id }, signal)
+  const { error, thumb } = await request(client, item, { op: 'media.thumb', ...target, mediaId: item.id }, signal)
   signal.throwIfAborted()
   if (error !== undefined || thumb?.mime !== 'image/webp') throw Error('Preview unavailable')
   const bytes = binary(thumb.data)
@@ -70,7 +85,7 @@ export async function readMedia(
     let length = item.small ? MEDIA_SMALL_CHUNK_BYTES : MEDIA_CHUNK_BYTES
     do {
       const started = performance.now()
-      const { error, chunk }: Response = await request(client, {
+      const { error, chunk }: Response = await request(client, item, {
         op: 'media.read', ...target, mediaId: item.id, offset, ...(item.small && { length }),
         ...(previous && { version: previous.version }),
       }, signal)

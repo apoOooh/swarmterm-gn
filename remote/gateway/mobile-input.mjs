@@ -14,7 +14,7 @@ async function changeInDirectory(f, agent) {
   await f.page.locator('button.row').filter({ hasText: 'Remote access' }).getByText('Working').waitFor()
 }
 
-const send = (page) => page.getByRole('button', { name: 'Send', exact: true })
+const send = (page) => page.locator('.composer').getByRole('button', { name: /^(Send|Queue|Retry)$/ })
 const empty = (page) => page.waitForFunction(() => document.querySelector('.composer textarea')?.value === '')
 const writes = (f) => f.requests.filter((q) => q.op !== 'watch')
 const queue = (page) => page.getByRole('region', { name: 'Waiting messages' })
@@ -203,6 +203,31 @@ export function registerInput(mobile) {
       ['choice', 'Delayed'], [undefined, 'Delayed'],
     ])
     assert.equal(await queue(page).count(), 0)
+  })
+
+  mobile('answer confirmation displays the exact question and disarms when only the selection changes', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 320, height: 480 })
+    await open(page)
+    const question = 'Apply changes?\n❯ 1. Yes\n  2. No'
+    const replacement = 'Apply changes?\n  1. Yes\n❯ 2. No'
+    await change(f, { ...menu, question })
+    await page.getByLabel('Current question').locator('.question-selected').waitFor()
+    const answer = page.getByRole('button', { name: 'Confirm highlighted answer' })
+    const dialog = page.getByRole('dialog', { name: 'Submit highlighted answer?' })
+    await answer.tap()
+    assert.equal(await dialog.locator('pre').textContent(), question)
+    assert.equal(await dialog.locator('.question-selected').textContent(), '❯ 1. Yes')
+    await change(f, { ...menu, question: replacement })
+    await dialog.waitFor({ state: 'detached' })
+    assert.equal(writes(f).length, 0)
+    await answer.tap()
+    assert.equal(await dialog.locator('pre').textContent(), replacement)
+    assert.equal(await dialog.locator('.question-selected').textContent(), '❯ 2. No')
+    f.respond = () => ({ note: 'Answered' })
+    await dialog.getByRole('button', { name: 'Submit answer' }).tap()
+    await page.getByText('Answered', { exact: true }).waitFor()
+    assert.deepEqual(writes(f).map(q => [q.op, q.text]), [['agent.answer', replacement]])
   })
 
   mobile('waiting composer waits for separate answer consent and for the PC to finish that action', async (f) => {

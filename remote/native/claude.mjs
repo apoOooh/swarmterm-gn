@@ -76,10 +76,15 @@ async function checkPools(page, mobile, claude, step) {
   await dialog.getByText(pool.name, { exact: true }).click()
   await button(mobile, 'Use pool').click()
   await until(async () => (await read()).joined === id)
-  await bar.getByText(/^Offline pool › /).waitFor()
+  // Phone headers hide the pool prefix. Verify the visible account and
+  // active pool in the picker before editing, plus the native PTY identity.
+  assert.equal((await read()).spawn, before.spawn)
+  await closed()
 
   step('edit the pool of an open pane')
   await bar.click()
+  await dialog.getByRole('heading', { name: 'Using Default in ' + pool.name, exact: true }).waitFor()
+  await dialog.locator('.account-row[aria-current="true"]').getByText(pool.name, { exact: true }).waitFor()
   await button(dialog, 'Edit ' + pool.name).click()
   await dialog.getByLabel('Move on at percent used').fill('75')
   await button(dialog, 'Save pool').click()

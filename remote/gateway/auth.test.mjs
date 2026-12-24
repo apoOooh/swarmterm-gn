@@ -24,6 +24,7 @@ async function start({
     'swarmterm',
     'fixture',
   )
+  const challenges = new Map()
   const requests = []
   config[oidc.customFetch] = async (url, options) => {
     requests.push(String(url))
@@ -35,7 +36,8 @@ async function start({
     assert.equal(body.get('code'), 'fixture-code')
     assert.equal(body.get('redirect_uri'), origin + '/auth/callback')
     const challenge = createHash('sha256').update(body.get('code_verifier')).digest('base64url')
-    assert.ok(challenge === params.get('code_challenge'))
+    const params = challenges.get(challenge)
+    assert.ok(params)
     const iat = Math.floor(Date.now() / 1000)
     const claims = {
       ...profile,
@@ -51,7 +53,7 @@ async function start({
     })
   }
   const events = []
-  const { authenticate, renew, oidc: login, close } = createAuth(origin, config, (event) => events.push(event))
+  const { authenticate, renew, logout, oidc: login, close } = createAuth(origin, config, (event) => events.push(event))
   const response = {
     writeHead(status, headers) {
       this.status = status
@@ -68,11 +70,17 @@ async function start({
   assert.equal(params.get('redirect_uri'), origin + '/auth/callback')
   assert.ok(params.get('nonce') && params.get('state'))
   const cookie = response.headers['Set-Cookie'].split(';')[0]
-  assert.ok(cookie === '__Host-flow=' + params.get('state'))
+  challenges.set(params.get('code_challenge'), params)
   const callback = (state = params.get('state'), result = 'code=fixture-code', headers = { cookie }) =>
     login({ method: 'GET', url: '/auth/callback?' + result + '&state=' + state, headers }, response)
-  const begin = () => login({ method: 'GET', url: '/auth/login', headers: {} }, response)
-  return { begin, callback, authenticate, renew, events, requests, response, close }
+  const begin = async (headers = {}) => {
+    await login({ method: 'GET', url: '/auth/login', headers }, response)
+    if (response.status !== 302) return
+    const next = new URL(response.headers.Location).searchParams
+    challenges.set(next.get('code_challenge'), next)
+    return next.get('state')
+  }
+  return { cookie, logout, begin, callback, authenticate, renew, events, requests, response, close }
 }
 
 async function expectFailure(result, response) {
@@ -105,7 +113,7 @@ async function signedIn(t, lifetime) {
   assert.equal(f.response.status, 303)
   assert.equal(f.response.headers.Location, '/')
   const [flow, session] = f.response.headers['Set-Cookie']
-  assert.match(flow, /^__Host-flow=; .*Max-Age=0$/)
+  assert.match(flow, /^__Host-flow-\w+=; .*Max-Age=0$/)
   assert.match(session, /^__Host-remote=\w+; Secure; HttpOnly; Path=\/; SameSite=Lax; Max-Age=43200$/)
   return { ...f, req: { headers: { cookie: session.split(';')[0] } } }
 }
@@ -198,4 +206,33 @@ test('pending sign-in cap rejects new flows and frees a slot after completion', 
   assert.equal(response.headers.Location, '/')
   await begin()
   assert.equal(response.status, 302)
+})
+
+for (const reverse of [false, true]) {
+  test('overlapping sign-ins retire earlier sessions, reverse=' + reverse, async t => {
+    const { cookie, begin, callback, response, authenticate, close } = await start()
+    t.after(close)
+    const second = await begin({ cookie })
+    const jar = { cookie: cookie + '; ' + response.headers['Set-Cookie'].split(';')[0] }
+    await callback(reverse ? second : undefined, undefined, jar)
+    assert.equal(response.headers.Location, '/')
+    const previous = response.headers['Set-Cookie'][1].split(';')[0]
+    const user = authenticate({ headers: { cookie: previous } })
+    jar.cookie += '; ' + previous
+    await callback(reverse ? undefined : second, undefined, jar)
+    assert.equal(response.headers.Location, '/')
+    assert.equal(user.expires, 0)
+    assert.equal(authenticate({ headers: { cookie: previous } }), undefined)
+  })
+}
+
+test('logout invalidates pending callbacks in the same browser', async t => {
+  const { begin, callback, response, authenticate, logout, req, requests } = await signedIn(t)
+  const pending = await begin(req.headers)
+  req.headers.cookie += '; ' + response.headers['Set-Cookie'].split(';')[0]
+  logout(req, authenticate(req))
+  const count = requests.length
+  await expectFailure(callback(pending, undefined, req.headers), response)
+  assert.equal(requests.length, count)
+  assert.equal(authenticate(req), undefined)
 })

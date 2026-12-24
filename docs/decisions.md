@@ -3,6 +3,49 @@
 Decisions made by the maintainer that every contributor follows. Newest
 first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
+## 2026-12-24
+
+- **Shared task runner.** Ship a native Windows console runner with both
+  editions so shells, agents and the desktop can share a queue across
+  worktrees. Discover usable physical cores and their logical siblings
+  from Windows. Keep ordinary commands outside the queue. Existing project
+  wrappers take precedence. Require explicit enrollment for a compatible
+  legacy queue. See the [runner guide](task-runner.md).
+- **Agent permissions.** Announce the runner through existing per-profile
+  MCP and hook integrations. Preserve the CLI's shell permissions. A separate
+  [MCP request](task-guidance.md) can run outside that sandbox only after
+  one focused desktop approval of the command, directory and limits.
+  Scope task status and controls to the requesting pane generation.
+- **Remote Tasks.** Share PC-wide CPU and physical memory use plus a
+  read-only view of this user's queue on demand. Use connection-specific
+  task labels and omit paths, commands, process IDs and approval controls.
+
+## 2026-12-23
+
+- **Fuzzing runs as property-based tests in the unit suite.** Parsers of
+  text the app does not control (terminal output, clipboard sequences, links,
+  Git output, saved data, phone invitations and media) have a
+  `*.fuzz.test.ts` next to their normal tests. They use `fast-check` and the
+  generators in `tests/fuzz.ts`. Coverage-guided fuzzing with `cargo-fuzz` is
+  left out: it needs a nightly toolchain and the app is Windows only.
+  CI uses a fixed seed, so a pull request never fails on an input its change
+  has nothing to do with. New inputs come from longer local runs with
+  `FUZZ_RUNS`, which pick a new seed each time and print it on failure. Every
+  bug found gets a fixed example in the normal test file.
+- **Improve the OpenSSF Scorecard result honestly.** Work on known
+  vulnerabilities, signed releases, pinned dependencies and fuzzing (user).
+  - Dependencies with a fix are updated. An advisory is ignored only if no
+    fix is reachable and it was checked why it does not affect us. Each entry
+    in `src-tauri/osv-scanner.toml` (whole lockfile) and `src-tauri/deny.toml`
+    (Windows build) states the reason. The older `unic-*` entries in
+    `deny.toml` stay until the Tauri 2.12 upgrade.
+  - Every release attaches its signed provenance as `*.intoto.jsonl`.
+  - The Remote gateway image is pinned by digest. Dependabot proposes updates.
+  - OSV-Scanner does not run in CI. A new advisory for a crate outside the
+    Windows build would block releases; `cargo deny` covers the shipped crates
+    and Scorecard reports the rest weekly.
+  - The OpenSSF Best Practices badge and Authenticode signing stay declined.
+
 ## 2026-12-22
 
 - **Remote conversation controls.** Make retained terminal output readable

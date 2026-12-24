@@ -40,6 +40,7 @@
 }
 .attachments button {
   flex: none;
+  min-width: 0;
   max-width: 75%;
   padding: 3px 8px;
 }
@@ -53,7 +54,33 @@
   max-width: 55%;
   color: var(--warn);
 }
+.attachments [role='status'] {
+  padding: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+}
+@media (max-width: 420px) {
+  .attachments [role='status'] span {
+    display: none;
+  }
+  .attachments:has(button + button) [role='status'] {
+    width: 52px;
+    text-align: center;
+    line-height: 1.25;
+  }
+  .attachments:has(button + button) button {
+    max-width: calc(50% - 33px);
+    gap: 4px;
+    padding-inline: 5px;
+  }
+  .attachments:has(button + button) img {
+    width: 26px;
+    height: 26px;
+  }
+}
 .recovered-file {
+  margin-bottom: 8px;
   display: flex;
   align-items: center;
   gap: 8px;

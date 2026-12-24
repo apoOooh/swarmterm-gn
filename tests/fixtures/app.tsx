@@ -23,6 +23,11 @@ const defaultNames: Record<string, string> = {}
 const accounts: { id: string; agentId: string; name: string; configDir: string }[] = []
 const mcpConfigurations: Record<string, Record<string, 'configured' | 'conflict'>> = {}
 const mcpWrites: Record<string, any>[] = []
+const tasks = {
+  requests: [] as Record<string, unknown>[],
+  decisions: [] as Record<string, unknown>[],
+  failDecision: false
+}
 const swarmtermMcpOff = new Set<string>()
 let nativeFiles: string[] = []
 let textClipboard = ''
@@ -31,6 +36,14 @@ const changes = async (id: string, paths: string[]): Promise<void> => { await em
 mockWindows('main'); mockConvertFileSrc('windows')
 mockIPC(async (command, raw) => {
   const args = raw as Record<string, any>
+  if (command === 'task_requests') return structuredClone(tasks.requests)
+  if (command === 'tasks_snapshot') return { version: 1, queueId: 'fixture', entries: [] }
+  if (command === 'task_decide') {
+    tasks.decisions.push(args)
+    if (tasks.failDecision) throw new Error('test-only unconfirmed decision')
+    tasks.requests = tasks.requests.filter(item => item.taskId !== args.taskId)
+    return
+  }
   if (command === 'plugin:path|resolve_directory') return '/project'
   if (command === 'create_terminal') { counters.created++; counters.spawns.push({ ...args.options, terminalId: args.id }); terminals.set(args.id, { cwd: args.options.cwd, channel: args.onData }); return { ok: true, pid: counters.created, shell: '/bin/bash' } }
   if (command === 'inspect_saved_workspace') return { rootAvailable: !!files[args.cwd]?.dir, panes: args.panes.map((p: any) => ({ directoryAvailable: !!files[p.cwd]?.dir, sessionAvailable: !missingSessions.has(p.sessionId), accountAvailable: !p.accountId || !unavailableAccountDirs.has(p.accountId) && accounts.some(account => account.id === p.accountId && account.agentId === p.agentId) })) }
@@ -124,7 +137,7 @@ function output(id: string, text: string, replay?: { cols: number; rows: number 
   const frame = new Uint8Array([...body, ...header, header.length & 255, header.length >> 8, replay ? 1 : 0])
   ;(terminals.get(id)!.channel as { onmessage: (raw: ArrayBuffer) => void }).onmessage(frame.buffer)
 }
-Object.assign(window, { fixture: { output, sizes, counters, accounts, mcpConfigurations, mcpWrites, files, missingSessions, unavailableAgents, unavailableAccountDirs, emit, useAppStore, useAgentAccountsStore, useDocumentStore, useExplorerStore, useAppearanceStore,
+Object.assign(window, { fixture: { output, sizes, counters, tasks, accounts, mcpConfigurations, mcpWrites, files, missingSessions, unavailableAgents, unavailableAccountDirs, emit, useAppStore, useAgentAccountsStore, useDocumentStore, useExplorerStore, useAppearanceStore,
   change: async (path: string, content: string) => { const e = files[path]; e.content = content; e.version!++; await changes(path.startsWith('/worktree/') ? 'worktree' : 'project', [path]) },
   setNativeFiles: (paths: string[]) => { nativeFiles = paths }, textClipboard: () => textClipboard } })
 const { default: App } = await import('../../src/App')

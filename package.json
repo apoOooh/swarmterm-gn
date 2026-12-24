@@ -1,7 +1,7 @@
 {
   "name": "swarmterm-gn",
   "private": true,
-  "version": "1.35.9",
+  "version": "1.35.15",
   "description": "One window for a whole swarm of AI coding agents — split terminals, per-agent git worktrees, live web previews, and a War Room where agents collaborate",
   "license": "GPL-3.0-only",
   "homepage": "https://github.com/apoOooh/swarmterm-gn",
@@ -12,6 +12,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:runner": "node scripts/prepare-dev-runner.mjs",
     "build": "tsc && vite build",
     "build:corp": "tsc && vite build --mode corp",
     "preview": "vite preview",
@@ -100,6 +101,7 @@
     "@vitest/coverage-v8": "^5.1.0",
     "@xterm/headless": "6.0.0",
     "autoprefixer": "^10.5.0",
+    "fast-check": "^5.0.1",
     "postcss": "^8.5.15",
     "tailwindcss": "^3.4.19",
     "tailwindcss-animate": "^1.0.7",

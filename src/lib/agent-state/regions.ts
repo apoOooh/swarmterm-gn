@@ -50,8 +50,36 @@ export function isHorizontalRule(line: string): boolean {
 /** Claude scrolls a draft that is taller than its field. The rule on that side
  *  then says how many rows are out of view, and the `❯` row can be one of them. */
 // A named session prints its title in this same upper rule.
-export const MORE_ABOVE = /^─{3,} ↑ [\d.,]+k? more ─+(?: .+ ─+)?$/
+export const MORE_ABOVE = /^─{3,} ↑ [\d.,]+k? more (?:─+|─* \S.* ─+)$/
 export const MORE_BELOW = /^─{3,} ↓ [\d.,]+k? more ─+$/
+
+// In Claude's usage-limit banner Esc cancels the timer, not a choice.
+// Require the whole footer, matching reset times, and only optional usage
+// meters below it. A partial redraw or additional control must fail closed.
+export function claudeRetryFooter(rows: readonly string[]): boolean {
+  const footer = rows.join('').replace(/\s/g, '').toLowerCase()
+  const banner = /^⚠\uFE0F?usagelimitreached·limitresets(\d{1,2}(?::\d{2})?(?:am|pm))continuingautomaticallyat\1·esctocancel·\/usage-creditstocontinuenow/u.exec(footer)
+  if (!banner) return false
+  const meters = footer.slice(banner[0].length)
+  // Swarmterm's short status omits "left" and wide panes pack both meters.
+  const meter = /^(?:5h|7d)[█░]{1,32}\d{1,3}%(?:(?:now|(?:\d+[dhm]){1,2})(?:left)?)?$/
+  return !meters || meters.split(/\|?(?=7d[█░])/).every(part => meter.test(part))
+}
+
+// The prompt marker can be above the viewport. Only the last closed
+// composer can establish idle, never a scrolled box in older output.
+function scrolledClaudePrompt(screen: string): string {
+  const lines = screen.split('\n')
+  const rules = lines.map((row, i) => isHorizontalRule(row) ? i : -1).filter(i => i >= 0)
+  const top = rules.at(-2)
+  const bottom = rules.at(-1)
+  if (top === undefined || bottom === undefined || bottom <= top + 1 ||
+      !MORE_ABOVE.test(lines[top].trim()) || !/^─{3,}$/.test(lines[bottom].trim())) return ''
+  if (lines.slice(top + 1, bottom).some(row => row.trim() && (!row.startsWith('  ') || /^\s*[❯›]/.test(row)))) return ''
+  const footer = lines.slice(bottom + 1)
+  if (!claudeRetryFooter(footer) && /enterto(?:select|confirm)|esctocancel|arrowkeys|↑\/↓tonavigate/i.test(footer.join('').replace(/\s/g, ''))) return ''
+  return lines[top].trim()
+}
 
 export function afterLastHorizontalRule(content: string): string {
   const lines = content.split('\n')
@@ -100,6 +128,8 @@ export function resolveRegion(region: Region, input: DetectionInput): string {
       return input.oscProgress
     case 'after_last_horizontal_rule':
       return afterLastHorizontalRule(input.screen)
+    case 'claude_scrolled_prompt':
+      return scrolledClaudePrompt(input.screen)
     case 'prompt_box_body':
       return promptBoxBody(input.screen)
     case 'after_last_prompt_marker':

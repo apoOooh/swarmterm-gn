@@ -1,12 +1,14 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { Response } from '../../src/remote/protocol'
 import type { MenuInput } from './cli'
+import { ChoiceText, followScreen } from './live-screen'
 
 export type Reading = { frozen: string; history: string[]; marker?: number; top: number }
 type Props = {
   bookmark: { current?: Reading }
   setReading: (reading: boolean) => void
   output: string
+  menu: boolean
   boundary?: number
   read: (offset: number) => Promise<Response>
   pages?: boolean
@@ -14,8 +16,9 @@ type Props = {
   press: (input: MenuInput, trigger: HTMLButtonElement, done?: () => void) => void
 }
 
-export function LiveOutput({ bookmark, setReading, output, boundary, read, pages, disabled, press }: Props) {
+export function LiveOutput({ bookmark, setReading, output, menu, boundary, read, pages, disabled, press }: Props) {
   const box = useRef<HTMLDivElement>(null)
+  const followed = useRef(0)
   const [frozen, freeze] = useState(bookmark.current?.frozen)
   const [history, setHistory] = useState<string[]>(bookmark.current?.history ?? [])
   const [marker, setOffset] = useState(bookmark.current?.marker)
@@ -54,12 +57,17 @@ export function LiveOutput({ bookmark, setReading, output, boundary, read, pages
 
   useLayoutEffect(() => {
     const el = box.current!
-    const follow = () => { if (!reading) el.scrollTop = el.scrollHeight }
+    const follow = () => {
+      if (reading) return
+      followScreen(el)
+      // Following the selected row must not enter scrollback and lock keys.
+      followed.current = el.scrollTop
+    }
     follow()
     const observer = new ResizeObserver(follow)
     observer.observe(el)
     return () => observer.disconnect()
-  }, [reading, output])
+  }, [reading, output, menu])
 
   useLayoutEffect(() => {
     const el = box.current!
@@ -109,7 +117,7 @@ export function LiveOutput({ bookmark, setReading, output, boundary, read, pages
         onScroll={e => {
           const el = e.currentTarget
           const gap = el.scrollHeight - el.scrollTop - el.clientHeight
-          if (!reading && gap > 8) { setOffset(boundary); freeze(output) }
+          if (!reading && gap > 8 && Math.abs(el.scrollTop - followed.current) > 1) { setOffset(boundary); freeze(output) }
           if (reading && !pending && gap <= 1 && el.scrollTop > 0) latest()
         }}>
         {(boundary || reading) && <button className="earlier" disabled={pending || error || offset === undefined} onClick={earlier}>
@@ -117,11 +125,11 @@ export function LiveOutput({ bookmark, setReading, output, boundary, read, pages
             : offset === undefined ? 'Start of terminal history' : 'Earlier output'}
         </button>}
         {history.map((text, i) => <pre className="output" key={history.length - i}>{text}</pre>)}
-        <pre className="output">{frozen ?? (output || 'Waiting for output…')}</pre>
+        <pre className="output">{frozen ?? (menu && output ? <ChoiceText text={output} /> : output || 'Waiting for output…')}</pre>
       </div>
       {(reading || pages) && (
         <div className="dialog-pages" role="group" aria-label="Scroll output">
-          {reading && <button className="latest" onClick={latest}>↓ Latest</button>}
+          {reading && <button className="latest" aria-label="↓ Latest" onClick={latest}>Paused · ↓ Latest</button>}
           {pages && (!reading || frozen === output) && (['pageUp', 'pageDown'] as const).map(key => (
             <button key={key} disabled={disabled} onClick={e => {
               latest()

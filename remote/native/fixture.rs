@@ -139,9 +139,42 @@ fn check_commands(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &st
         status = format!("Received {}", command.trim_end());
         if agent == "claude" && command == "/goal clear" {
             check_model(bytes, verdict, &status);
+        } else if agent == "codex" && command == "/goal clear" {
+            check_codex_model(bytes, verdict, &status);
         } else {
             command_screen(agent, &status, "");
         }
+    }
+}
+
+// Replay an ongoing narrow session, including the separate default label.
+// Require each route to deliver exactly one command and both menu choices.
+fn check_codex_model(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &str, status: &str) {
+    let rule = "─".repeat(36);
+    let mut model = "GPT-6.3-Astra low";
+    let render = |model: &str, text: &str| {
+        print!("\x1b[2J\x1b[H{status}\r\n{rule}\r\n› {text}\r\n{rule}");
+        print!("\r\n  {model} · weekly 54% left ·\r\n  1.87M used · 249M in · 276K out");
+        print!("\r\n  [default]\r\n  ← for agents    ⚠ 1 warning · f2 to view\x1b[3;{}H", 3 + text.len());
+        io::stdout().flush().unwrap();
+    };
+    render(model, "");
+    for next in ["GPT-6.2-Sol high", "GPT-6.3-Astra low"] {
+        expect_paste(bytes, verdict, "/model ");
+        render(model, "/model ");
+        expect_enter(bytes);
+        for (heading, first, second) in [
+            ("Select Model and Effort", model.split(' ').next().unwrap(), next.split(' ').next().unwrap()),
+            ("Select Reasoning Level", model.split(' ').last().unwrap(), next.split(' ').last().unwrap()),
+        ] {
+            for (a, b, key) in [("›", " ", "\x1b[B"), (" ", "›", "\r")] {
+                print!("\x1b[2J\x1b[H  {heading}\r\n\r\n{a} 1. {first} (current)\r\n{b} 2. {second}\r\n  enter select · esc back\x1b[H");
+                io::stdout().flush().unwrap();
+                expect_literal(bytes, key);
+            }
+        }
+        model = next;
+        render(model, "");
     }
 }
 
@@ -285,6 +318,20 @@ fn main() {
     };
     print!("\x1b]0;{title}\x07\x1b[?2004h");
     let mut bytes = io::stdin().lock().bytes();
+    let retry = format!("retry-{id}.test");
+    if agent == "claude" && std::path::Path::new(&retry).try_exists().unwrap() {
+        std::fs::remove_file(retry).unwrap();
+        print!("\x1b[2J\x1b[HNative fixture ready\r\nDo you want to run? Yes.\r\n");
+        print!("─── ↑ 9 more  Earlier work… ─\r\n  still a draft\r\n────────────────────\r\n");
+        print!("  ⚠ Usage limit reached · limit resets 1am\r\n    Continuing automatically at 1am · esc\r\n");
+        print!("    to cancel · /usage-credits to continue\r\n    now\r\n");
+        print!("  5h ████████ 100% 2h 42m left\r\n  7d ███████░ 91% 5d 5h left\x1b[4;16H");
+        io::stdout().flush().unwrap();
+        if bytes.next().is_some() {
+            std::fs::write(&verdict, "unexpected input").unwrap();
+        }
+        return;
+    }
     let marker = format!("files-{id}.test");
     if agent == "codex" && std::path::Path::new(&marker).try_exists().unwrap() {
         command_screen(agent, "Native fixture ready for files", "");
@@ -303,9 +350,22 @@ fn main() {
     // until the second framed message arrives, without a timer or interrupt.
     print!("\x1b]0;\u{280b} {agent}\x07");
     command_screen(agent, acknowledgement, "");
-    let steering = format!("{agent} steer");
+    let steering = if agent == "claude" {
+        "A long draft that wraps while two background agents finish working. Check every item before proceeding and keep the previous results. Continue playing.".to_string()
+    } else {
+        format!("{agent} steer")
+    };
     expect_paste(&mut bytes, &verdict, &steering);
-    command_screen(agent, acknowledgement, &steering);
+    if agent == "claude" {
+        // A named Claude conversation in a narrow pane hides the first rows
+        // and draws the title directly after the scrolled row counter.
+        print!("\x1b[2J\x1b[H{acknowledgement}\r\n─── ↑ 3 more  So what work is remaining u… ─");
+        print!("\r\n  previous results. Continue\r\n  playing.\r\n──────────────────────────────");
+        print!("\r\n  Opus 5.6 medium\r\n  agents 2 (18 total)\x1b[4;11H");
+        io::stdout().flush().unwrap();
+    } else {
+        command_screen(agent, acknowledgement, &steering);
+    }
     expect_enter(&mut bytes);
     if agent == "codex" {
         // The agent clears the composer before a later turn opens a question.

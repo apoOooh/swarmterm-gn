@@ -88,13 +88,15 @@ export async function checkHistory(mobile, step) {
 }
 
 // Never approve an unexpected action or target, even on the isolated origin.
-export async function approve(mobile, control, title, target, action) {
+export async function approve(mobile, control, title, target, action, secondary = '') {
   await control.click()
   const dialog = mobile.getByRole('dialog', { name: title, exact: true })
   await dialog.waitFor()
   assert.equal(await mobile.getByRole('dialog').count(), 1)
   assert.ok(await dialog.evaluate((el) => el.matches(':modal')))
-  assert.equal(await dialog.locator('#confirm-target').textContent(), target)
+  const summary = dialog.locator('#confirm-target')
+  assert.equal(await summary.textContent(), target + secondary)
+  assert.deepEqual(await summary.locator('small').allTextContents(), secondary ? [secondary] : [])
   assert.ok(await button(dialog, 'Cancel').evaluate((el) => document.activeElement === el))
   await button(dialog, action).click()
   await dialog.waitFor({ state: 'detached' })
@@ -129,6 +131,7 @@ export async function checkCatalog({ page, mobile, catalog, step, until }) {
 
   step('list only inactive chats in the selected workspace')
   await button(mobile, 'Recent sessions for ' + original).click()
+  step('wait for the inactive synthetic rollout')
   const row = mobile.locator('button.recent')
   await row.getByText(recentTitle, { exact: true }).waitFor()
   assert.equal(await row.count(), 1)

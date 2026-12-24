@@ -23,7 +23,7 @@ async function swipe(page, x, dx, dy) {
 }
 
 export function registerNavigation(mobile) {
-  mobile('pane drawer opens by tap and edge swipe, isolates search and preserves drafts', async f => {
+  mobile('pane drawer opens by tap, gutter and mid-chat swipe, isolates search and preserves drafts', async f => {
     const { page } = f
     await page.setViewportSize({ width: 320, height: 640 })
     await page.getByRole('searchbox').fill('Remote access')
@@ -34,6 +34,13 @@ export function registerNavigation(mobile) {
     await swipe(page, 4, 90, 2)
     await swipe(page, 35, 18, 110)
     assert.equal(await drawer(page).count(), 0)
+    await swipe(page, 160, -82, 3)
+    await swipe(page, 160, 45, 70)
+    assert.equal(await drawer(page).count(), 0)
+    await swipe(page, 160, 92, 4)
+    await drawer(page).waitFor()
+    await button(page, 'Close pane switcher').tap()
+    await drawer(page).waitFor({ state: 'detached' })
     await swipe(page, 33, 88, 8)
     const panel = drawer(page)
     await panel.waitFor()

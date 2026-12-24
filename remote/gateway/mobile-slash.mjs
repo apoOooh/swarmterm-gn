@@ -18,6 +18,31 @@ function snapshot(agent) {
 }
 
 export function registerSlash(mobile) {
+  mobile('working Codex shows Queue before compacting after the turn', async f => {
+    const field = await open(f)
+    Object.assign(f.snapshot.workspaces[0].panes[1], { status: 'working', action: 'current', slash: 'work' })
+    await f.push(f.snapshot)
+    await field.fill('/compact')
+    await f.page.getByText('Codex will compact the conversation after this task finishes.').waitFor()
+    await button(f.page, 'Queue').tap()
+    await empty(f.page)
+    assert.equal(writes(f)[0].text, '/compact')
+  }, snapshot('codex'))
+
+  for (const agent of ['codex', 'claude-code']) {
+    const setup = snapshot(agent)
+    Object.assign(setup.snapshot.workspaces[0].panes[1], { status: 'working', action: 'current' })
+    mobile('slash opens and submits during active ' + agent + ' work', async f => {
+      const field = await open(f)
+      await button(f.page, 'Slash commands').tap()
+      await field.fill('/model')
+      await button(f.page, 'Send').tap()
+      await empty(f.page)
+      assert.deepEqual(writes(f).map(q => [q.op, q.text, q.action, q.slash]),
+        [['slash.send', '/model', 'current', 'ready']])
+    }, setup)
+  }
+
   mobile('slash discovery, search and Send stay separate on narrow screens', async f => {
     const { page } = f
     await page.setViewportSize({ width: 320, height: 446 })
@@ -77,7 +102,7 @@ export function registerSlash(mobile) {
     await field.fill('/goal clear')
     await send.tap()
     const dialog = page.getByRole('dialog', { name: 'Clear goal?' })
-    await dialog.waitFor()
+    await dialog.getByText('/goal clear', { exact: true }).waitFor()
     const pane = f.snapshot.workspaces[0].panes[1]
     pane.slash = 'changed'
     await f.push(f.snapshot)
@@ -113,7 +138,7 @@ export function registerSlash(mobile) {
     const { page } = f
     const field = await open(f)
     const request = Promise.withResolvers()
-    f.respond = q => request.resolve(q)
+    f.respond = q => q.op === 'slash.send' ? request.resolve(q) : {}
     const send = button(page, 'Send')
     const confirm = button(page.getByRole('dialog'), 'Change mode')
     await field.fill('/persistent')
@@ -148,11 +173,11 @@ export function registerSlash(mobile) {
     const pane = f.snapshot.workspaces[0].panes[1]
     Object.assign(pane, { status: 'blocked', action: 'current', input: 'wait', slash: 'stale' })
     await f.push(f.snapshot)
-    await page.getByText('Wait for an idle pane to send commands.').waitFor()
+    await page.getByText('Finish the open prompt before sending a command.').waitFor()
     assert.ok(await send.isDisabled())
     assert.equal(writes(f).length, 0)
     await field.fill('normal /draft')
-    await send.tap()
+    await button(page, 'Queue').tap()
     await empty(page)
     assert.equal(writes(f)[0].op, 'prompt.send')
   })

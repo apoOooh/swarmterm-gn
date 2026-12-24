@@ -9,6 +9,7 @@ export interface DiffLine {
   newLineNo?: number
 }
 
+// Only ahead of a file's first hunk: inside one, `--- x` is a removed `-- x`.
 const META_PREFIXES = ['diff ', 'index ', '--- ', '+++ ']
 
 // Captures the two start lines from a hunk header. The ,count parts are
@@ -21,12 +22,17 @@ export function parseDiff(raw: string): DiffLine[] {
   // Running counters, re-seeded from each hunk header as we walk the diff.
   let oldNo = 0
   let newNo = 0
-  for (const line of raw.split('\n')) {
-    if (META_PREFIXES.some(p => line.startsWith(p))) continue
+  let inHunk = false
+  // Git ends its output with a newline; that is no further line.
+  for (const line of raw.replace(/\n$/, '').split('\n')) {
+    // Hunk lines start with ' ', '+', '-' or '\', so `diff ` starts the next file.
+    if (line.startsWith('diff ')) inHunk = false
+    if (!inHunk && META_PREFIXES.some(p => line.startsWith(p))) continue
     // "\ No newline at end of file" — a git marker, never real file content.
     // Dropping it keeps the line counters from drifting on the lines that follow.
     if (line.startsWith('\\')) continue
     if (line.startsWith('@@')) {
+      inHunk = true
       const m = HUNK_RE.exec(line)
       if (m) {
         oldNo = Number(m[1])

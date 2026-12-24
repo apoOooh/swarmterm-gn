@@ -45,7 +45,7 @@ function ScanPhone({ code }: { code: string }) {
 
 export function RemotePanel() {
   const {
-    enabled, paused, paired, code, signInNotice, checkingRegistration, status,
+    enabled, removalFailed, paused, paired, code, signInNotice, checkingRegistration, status,
     pairingMode, connected, pending, savingPair, verification,
   } = useRemote()
   const canPair = enabled && !paused && !code && !checkingRegistration && !paired && !savingPair && !pending
@@ -100,6 +100,7 @@ export function RemotePanel() {
         </div>
       )}
       <div className="flex flex-wrap gap-3">
+        {removalFailed && <Button onClick={disable}>Retry credential removal</Button>}
         {!enabled && status === 'Off' && <Button onClick={enable}>Enable remote control</Button>}
         {paused && <Button onClick={resume}>Resume remote control</Button>}
         {canPair && pairingMode !== 'pair' && <Button onClick={pair}>Pair a phone</Button>}

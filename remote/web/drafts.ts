@@ -29,7 +29,7 @@ type Action =
    * `kept`: it was removed, or was other text. `unknown`: maybe sent. */
   | { type: 'leftover'; origin: string; result: 'sent' | 'kept' | 'unknown' }
   | { type: 'cancel'; item: Waiting }
-  | { type: 'stop' }
+  | { type: 'stop'; unsent?: symbol }
   | { type: 'discard'; draft: Draft }
 
 const empty: Draft = { text: '', status: 'draft' }
@@ -103,7 +103,7 @@ export function drafts(state: State, action: Action): State {
       // Invalidate outstanding IDs now, before accepting any more results.
       const disconnected = stop(state)
       const lost = (d: Draft): Draft => d.pending
-        ? { ...d, pending: undefined, status: 'unknown' } : d
+        ? { ...d, pending: undefined, status: d.pending === action.unsent ? 'unsent' : 'unknown' } : d
       return { ...disconnected, active: lost(active), previous: disconnected.previous.map(lost) }
     }
     case 'cancel': {

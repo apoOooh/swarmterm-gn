@@ -49,6 +49,7 @@ pub fn post_signal(mcp_url: &str, token: &str, signal: Signal, timeout: Duration
             choice: None,
             limit: None,
             tool_session: None,
+            session_start: false,
         },
         timeout,
     )

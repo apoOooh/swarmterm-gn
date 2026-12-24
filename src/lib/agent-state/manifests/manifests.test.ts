@@ -283,3 +283,12 @@ describe('opencode manifest', () => {
     expect(evaluateManifest(opencodeManifest, input('$ ready')).state).toBe('idle')
   })
 })
+
+it('recognizes the scrolled Claude draft above a timed retry despite old approval text', () => {
+  const view = ['Do you want to run? Yes.', '─── ↑ 9 more  Earlier work… ─', '  still a draft', '────────',
+    '⚠ Usage limit reached · limit resets 1am', 'Continuing automatically at 1am · esc',
+    'to cancel · /usage-credits to continue', 'now'].join('\n')
+  expect(evaluateManifest(claudeCodeManifest, input(view))).toMatchObject({ state: 'idle', visibleIdle: true })
+  expect(evaluateManifest(claudeCodeManifest, input(view, '⠋ Claude Code')).state).toBe('working')
+  expect(evaluateManifest(claudeCodeManifest, input(view + '\nEnter to confirm · Esc to cancel')).state).toBe('blocked')
+})

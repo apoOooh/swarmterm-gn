@@ -1,4 +1,6 @@
-.session-controls .media-open,
+.session-controls .media-open {
+  color: var(--text);
+}
 .media-link,
 .media-list svg,
 .media-list strong,
@@ -17,6 +19,25 @@
   background: var(--accent);
   color: #0a2b20;
 }
+.answer .media-reference {
+  display: inline;
+  min-height: 0;
+  max-width: 100%;
+  border: none;
+  border-radius: 2px;
+  padding: 0;
+  vertical-align: baseline;
+  color: var(--accent);
+  background: transparent;
+  font: inherit;
+  text-align: inherit;
+  text-decoration: underline;
+  text-underline-offset: .2em;
+  overflow-wrap: anywhere;
+}
+.media-reference .image-label {
+  color: inherit;
+}
 .media-inline,
 .media-tile {
   display: inline-flex;
@@ -27,8 +48,9 @@
   vertical-align: middle;
 }
 .media-inline {
-  width: 220px;
-  margin-block: 4px;
+  width: min(220px, 100%);
+  margin: 4px 8px 4px 0;
+  max-width: calc(100% - 8px);
 }
 .media-link,
 .media-card {
@@ -146,8 +168,25 @@
   overflow: hidden;
 }
 .media-preview {
+  --frame-height: clamp(72px, 100dvh - 220px - env(safe-area-inset-top) - env(safe-area-inset-bottom), 65dvh);
   text-align: center;
   overflow-wrap: anywhere;
+}
+/* Loading and errors keep the carousel arrows and close target still. */
+.media-preview:has(progress),
+.media-preview:has([role='alert']) {
+  min-height: calc(var(--frame-height) + 116px);
+  grid-template-rows: auto 1fr auto;
+}
+.media-preview progress {
+  align-self: center;
+}
+.media-preview:has([role='alert']) {
+  grid-template-rows: auto 1fr auto auto;
+}
+.media-preview [role='alert'] {
+  align-self: center;
+  margin: 0;
 }
 .media-tools {
   display: flex;
@@ -165,13 +204,19 @@
   overflow: auto;
   border-radius: 10px;
   background: var(--bg);
-  height: clamp(72px, 100dvh - 220px - env(safe-area-inset-top) - env(safe-area-inset-bottom), 65dvh);
+  height: var(--frame-height);
 }
 .media-frame img {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+.media-frame[data-actual='true'] {
+  display: grid;
+  align-items: center;
+  justify-items: safe center;
+  scrollbar-color: var(--muted) var(--raised);
 }
 .media-frame[data-actual='true'] img {
   width: auto;
@@ -181,7 +226,7 @@
 }
 .media-preview video {
   width: 100%;
-  height: clamp(72px, 100dvh - 220px - env(safe-area-inset-top) - env(safe-area-inset-bottom), 65dvh);
+  height: var(--frame-height);
   border-radius: 10px;
   background: var(--bg);
   object-fit: contain;
@@ -195,25 +240,16 @@
     padding: 4px 8px;
     gap: 4px;
   }
-  .media-preview video, .media-frame {
-    height: max(72px, 100dvh - 170px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  .media-preview {
+    --frame-height: max(72px, 100dvh - 170px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  }
+  .media-preview:has(progress),
+  .media-preview:has([role='alert']) {
+    min-height: calc(var(--frame-height) + 84px);
   }
 }
 @media (max-width: 540px) {
-  .session-controls:has(.media-open) .danger span {
-    display: none;
-  }
-  .session-controls:has(.media-open) .danger svg {
-    display: block;
-  }
-  .session-controls:has(.media-open) button {
-    gap: 4px;
-    padding-inline: 5px;
-    min-width: 44px;
-  }
-}
-@media (max-width: 440px) {
-  .session-controls:has(.media-open) button:not(.danger) svg {
+  .session-controls:has(.media-open) button svg {
     display: none;
   }
   .session-controls:has(.media-open) {

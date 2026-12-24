@@ -92,7 +92,7 @@ export function registerAccounts(mobile) {
       return q.op === 'prompt.send' ? { waitingForInput: true } : {}
     }
     await field.fill('Wait for chat')
-    await button(page, 'Send').click()
+    await button(page, 'Queue').click()
     await page.getByRole('region', { name: 'Waiting messages' }).getByText('Wait for chat').waitFor()
     await field.fill('Unsent draft')
     await field.press('Escape')
@@ -124,6 +124,9 @@ export function registerAccounts(mobile) {
     await bar.getByText(/Subagents/).click()
     await button(page, 'Switch now').click({ timeout: 3000 })
     await page.getByText(/unsent PC input/).waitFor()
+    const dialog = page.getByRole('dialog', { name: 'Switch account now?' })
+    await dialog.locator('#confirm-target').filter({ hasText: 'Work → Personal' }).waitFor()
+    assert.ok(await button(dialog, 'Switch now').evaluate(el => el.classList.contains('confirm-danger')))
     pane.account.revision = 'new'
     pane.account.pending.hold = 'draft'
     await f.push(f.snapshot)
@@ -143,6 +146,7 @@ export function registerAccounts(mobile) {
 
   mobile('pane accounts explain Claude holds and guard cancellation', async f => {
     const { page } = f
+    await page.setViewportSize({ width: 320, height: 480 })
     const pane = await open(f, 'claude-code')
     pane.status = 'blocked'
     pane.action = 'question'
@@ -154,10 +158,18 @@ export function registerAccounts(mobile) {
     await page.getByText(/Queued · Personal · Agent working/).waitFor()
     assert.equal(await button(page, 'Switch now').count(), 0)
     await button(page, 'Cancel switch').click()
-    await page.getByText('Cancel queued switch?').waitFor()
+    const dialog = page.getByRole('dialog', { name: 'Cancel queued switch?' })
+    await dialog.getByText(/Keep Work · Cancel switch to Personal/).waitFor()
+    assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth))
+    assert.equal(await dialog.locator('.confirm-danger').count(), 0)
+    await button(dialog, 'Keep queued').click()
+    await dialog.waitFor({ state: 'detached' })
+    assert.equal(f.requests.some(q => q.op === 'account.cancel'), false)
+    await page.locator('.pane-account').click()
+    await button(page, 'Cancel switch').click()
     const confirmed = Promise.withResolvers()
     f.respond = q => { confirmed.resolve(q); return {} }
-    await button(page, 'Cancel switch').click()
+    await button(dialog, 'Cancel switch').click()
     const q = await confirmed.promise
     assert.equal(q.op, 'account.cancel')
     assert.equal(q.accountRevision, 'queued')
@@ -203,6 +215,7 @@ export function registerAccounts(mobile) {
     const shot = process.env.REMOTE_ACCOUNT_SCREEN
     if (shot) await page.screenshot({ path: shot + '-pools.png' })
     await picker.getByText('Rotation', { exact: true }).tap()
+    await picker.getByText(/Work → Rotation at 90%/).waitFor()
     await button(page, 'Use pool').tap()
     await picker.waitFor({ state: 'detached' })
     await joined.promise
@@ -216,8 +229,10 @@ export function registerAccounts(mobile) {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= 320))
     if (shot) await page.screenshot({ path: shot + '-pooled.png' })
     await bar.tap()
-    await button(page, 'Switch now to Personal').tap()
-    await button(page, 'Switch now').tap()
+    await picker.getByText('Using Work in Rotation').waitFor()
+    await button(page, 'Switch to Personal when idle').tap()
+    await picker.locator('#confirm-target').filter({ hasText: 'Work → Personal' }).waitFor()
+    await button(page, 'Switch when idle').tap()
     await bar.tap()
     await button(page, 'Skip Personal').tap()
     await bar.tap()
@@ -225,6 +240,7 @@ export function registerAccounts(mobile) {
     await bar.tap()
     await button(page, 'Leave pool').tap()
     await page.getByText('Leave account pool?').waitFor()
+    await picker.locator('#confirm-target').filter({ hasText: 'Rotation · Keep Work' }).waitFor()
     await button(page, 'Leave pool').tap()
     await picker.waitFor({ state: 'detached' })
     await left.promise

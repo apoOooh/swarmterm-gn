@@ -1,7 +1,8 @@
+import type { Delivery } from './protocol'
+
 // Only these fixed messages may cross the channel. IPC errors can include
 // command arguments, paths or terminal content and are never forwarded.
-// `notSent` in protocol.ts reads the first words: they decide whether the
-// phone may offer the text again without a warning.
+// Preserve prefixes for phones predating the typed delivery outcome.
 const notices = {
   busy: 'Not sent. Another delivery is in progress in this pane.',
   gone: 'Not sent. The pane changed or was closed. Reopen it and try again.',
@@ -49,5 +50,25 @@ export function stopDelivery(reason: Reason, check?: Reason): never {
 }
 
 export function deliveryError(error: unknown) {
-  return notices[error instanceof DeliveryError ? error.reason : 'gone']
+  return notices[error instanceof DeliveryError ? error.reason : 'submitted']
+}
+
+/** Keep retry safety independent of user-facing copy. New reasons must
+ * explicitly account for any side effects before the failure. */
+export function deliveryOutcome(error: unknown): Delivery {
+  if (!(error instanceof DeliveryError)) return 'unknown'
+  const code = error.reason
+  switch (code) {
+    case 'pasted': case 'covered': case 'unproven': case 'unsubmitted':
+      return 'left'
+    case 'key': case 'uncleared': case 'submitted': case 'unseen': case 'hidden':
+      return 'unknown'
+    case 'busy': case 'gone': case 'inactive': case 'draft': case 'held': case 'unread':
+    case 'composing': case 'input': case 'stale': case 'late': case 'invalid': case 'codexPrompt':
+    case 'slash': case 'files': case 'menu': case 'view': case 'request': case 'consent':
+    case 'left': case 'pasteMode': case 'moved':
+      return 'unsent'
+    default:
+      return code satisfies never
+  }
 }

@@ -103,6 +103,8 @@ $RollbackInstallerSha256 = "$RollbackInstallerSha256".ToLowerInvariant()
 
 $script:ScriptPath = $PSCommandPath
 $script:ExeName = 'swarmterm.exe'
+$script:RunnerName = 'swarmterm-task.exe'
+$script:Payload = @($script:ExeName, 'swarmterm-host.exe', $script:RunnerName)
 $script:HelperFlags = @('--mcp-stdio', '--hook', '--statusline', '--codex-session-hook', '--dump-ui')
 $script:Steps = [System.Collections.Generic.List[string]]::new()
 $script:GatewayIps = @()
@@ -132,7 +134,7 @@ function Write-Result([string]$Outcome, [string]$Detail) {
     $link = $null; $ver = $null; $hashes = $null
     try { $link = [bool](Test-Link) } catch { }
     try { $ver = Get-InstalledVersion } catch { }
-    try { $hashes = Get-FileHashes $InstallDir @($OldHashes.Keys) } catch { }
+    try { $hashes = Get-FileHashes $InstallDir $script:Payload } catch { }
     $result = [ordered]@{
         outcome          = $Outcome
         detail           = $Detail
@@ -156,18 +158,32 @@ function Write-Result([string]$Outcome, [string]$Detail) {
 
 # ---------------------------------------------------------------- facts
 
-# SHA-256 of swarmterm.exe and swarmterm-host.exe inside an NSIS installer, extracted with 7-Zip.
+# The installed runner first shipped in 1.35.14. A missing runner must never
+# make a damaged new package look like a valid earlier release.
+function Assert-PayloadHashes([string]$Version, [hashtable]$Hashes) {
+    if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "invalid package version: $Version" }
+    $required = if ([version]$Version -ge [version]'1.35.14') { $script:Payload } else { $script:Payload[0..1] }
+    foreach ($n in $required) {
+        if ($Hashes[$n] -isnot [string] -or $Hashes[$n] -notmatch '^[a-f0-9]{64}$') {
+            throw "$Version missing or invalid SHA-256 for $n"
+        }
+    }
+    if ($Hashes.Count -ne $required.Count) { throw "$Version has unexpected executable hashes" }
+}
+
+# Read only installed payload names from the root of the verified NSIS installer.
 function Get-PayloadHashes([string]$Setup) {
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ('swarmterm-payload-' + [guid]::NewGuid().ToString('n'))
     try {
         # `x` without -r extracts only these names at the archive root, where the NSIS payload keeps them,
         # so a same-named file in a subfolder can never stand in for them.
-        & $SevenZip x -y "-o$tmp" $Setup 'swarmterm.exe' 'swarmterm-host.exe' 2>&1 | Out-Null
+        & $SevenZip x -y "-o$tmp" $Setup $script:Payload 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "7-Zip could not read $Setup (exit $LASTEXITCODE)" }
         $h = @{}
-        foreach ($n in 'swarmterm.exe', 'swarmterm-host.exe') {
+        foreach ($n in $script:Payload) {
             $f = Join-Path $tmp $n
-            if (-not (Test-Path -LiteralPath $f)) { throw "$n not found in $Setup" }
+            if ($n -eq $script:RunnerName -and -not (Test-Path -LiteralPath $f)) { continue }
+            if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "$n not found in $Setup" }
             $h[$n] = (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant()
         }
         $h
@@ -185,6 +201,8 @@ function Resolve-ExpectedHashes {
     }
     if ($script:NewHashes.Count -eq 0) { $script:NewHashes = Get-PayloadHashes $Installer }
     if ($script:OldHashes.Count -eq 0) { $script:OldHashes = Get-PayloadHashes $RollbackInstaller }
+    Assert-PayloadHashes $NewVersion $NewHashes
+    Assert-PayloadHashes $OldVersion $OldHashes
     $short = { param($h) @($h.Values | ForEach-Object { "$_".Substring(0, [Math]::Min(12, "$_".Length)) }) -join ',' }
     Write-Log "expected files: old $(& $short $OldHashes) new $(& $short $NewHashes)"
 }
@@ -201,6 +219,10 @@ function Get-FileHashes([string]$Dir, [string[]]$Names) {
 }
 
 function Test-Hashes([string]$Dir, [hashtable]$Expected) {
+    # Refuse a stray runner on a legacy install. This also ensures rollback
+    # never silently leaves a newly installed executable on a two-file build.
+    if (-not $Expected.ContainsKey($script:RunnerName) -and
+        (Test-Path -LiteralPath (Join-Path $Dir $script:RunnerName))) { return $false }
     foreach ($n in $Expected.Keys) {
         if ((Get-Sha256 (Join-Path $Dir $n)) -ne $Expected[$n].ToLowerInvariant()) { return $false }
     }
@@ -376,17 +398,21 @@ function Stop-App {
 # Renames the installed exe aside. Windows allows renaming an exe that a process runs from, so a hook
 # helper started at the wrong moment cannot block the installer or the restore from writing a fresh file.
 function Move-ExeAside([string]$Tag) {
-    $exe = Join-Path $InstallDir $script:ExeName
-    if (-not (Test-Path -LiteralPath $exe)) { return }
-    $aside = "$exe.$Tag-$(Get-Date -Format 'HHmmssfff')"
-    Move-Item -LiteralPath $exe -Destination $aside
-    Write-Log "renamed exe aside to $(Split-Path $aside -Leaf)"
+    # The staged copies under the data directory keep running. Move only
+    # the installed names, including a runner absent in the old installer.
+    foreach ($n in $script:ExeName, $script:RunnerName) {
+        $exe = Join-Path $InstallDir $n
+        if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { continue }
+        $aside = "$exe.$Tag-$(Get-Date -Format 'HHmmssfff')"
+        Move-Item -LiteralPath $exe -Destination $aside
+        Write-Log "renamed exe aside to $(Split-Path $aside -Leaf)"
+    }
 }
 
 # Renamed-aside copies only: exact regex, never Get-ChildItem -Filter (a trailing '.*' wildcard also
 # matches the bare swarmterm.exe under Windows rules).
 function Get-AsideExes {
-    $re = '^(swarmterm\.exe|swarmterm-host\.exe|uninstall\.exe)\.(pre-upgrade|failed|locked)-[0-9]+$'
+    $re = '^(swarmterm\.exe|swarmterm-host\.exe|swarmterm-task\.exe|uninstall\.exe)\.(pre-upgrade|failed|locked)-[0-9]+$'
     @(Get-ChildItem -LiteralPath $InstallDir -File | Where-Object { $_.Name -match $re })
 }
 
@@ -399,6 +425,12 @@ function Remove-AsideExes {
 
 # Starts the app through Explorer so it runs with the shell's environment and outside this task.
 function Start-App {
+    # Rollback also makes a last-resort restart attempt from finally. Never
+    # launch an unknown mixture of app, host and runner after a failed copy.
+    if (-not (Test-Hashes $InstallDir $OldHashes) -and -not (Test-Hashes $InstallDir $NewHashes)) {
+        Write-Log 'refusing to start an unverified installation'
+        return $false
+    }
     $exe = Join-Path $InstallDir $script:ExeName
     $script:LinkSince = (Get-Date).AddSeconds(-1)
     Write-Log "starting $exe via explorer"
@@ -436,9 +468,10 @@ function Invoke-Installer([string]$Path, [string]$Expected) {
 function Backup-State([string]$Dir) {
     $files = Join-Path $Dir 'install'
     New-Item -ItemType Directory -Path $files -Force | Out-Null
-    foreach ($n in 'swarmterm.exe', 'swarmterm-host.exe', 'uninstall.exe') {
+    foreach ($n in @($OldHashes.Keys) + 'uninstall.exe') {
         Copy-Item -LiteralPath (Join-Path $InstallDir $n) -Destination $files
     }
+    if (-not (Test-Hashes $files $OldHashes)) { throw 'backup does not match rollback payload' }
     $cred = Join-Path $DataDir 'remote-control.bin'
     Copy-Item -LiteralPath $cred -Destination (Join-Path $Dir 'remote-control.bin')
     # Start menu and desktop shortcuts share a file name: back them up by position.
@@ -479,7 +512,9 @@ function Restore-State([string]$Dir) {
     Move-ExeAside 'failed'
     $files = Join-Path $Dir 'install'
     $manifest = Get-Content -LiteralPath (Join-Path $Dir 'backup-manifest.json') -Raw | ConvertFrom-Json -AsHashtable
-    foreach ($f in Get-ChildItem -LiteralPath $files -File) {
+    if (-not (Test-Hashes $files $OldHashes)) { throw 'backup does not match rollback payload' }
+    foreach ($name in @($OldHashes.Keys) + 'uninstall.exe') {
+        $f = Get-Item -LiteralPath (Join-Path $files $name)
         $dest = Join-Path $InstallDir $f.Name
         $deadline = (Get-Date).AddSeconds(60)
         while ($true) {
@@ -591,6 +626,9 @@ function Invoke-RollbackSteps([string]$Reason) {
     Add-Step "rollback: $Reason"
     try {
         Restore-State $script:RunDir
+        if (-not (Test-Hashes $InstallDir $OldHashes) -or (Get-InstalledVersion) -ne $OldVersion) {
+            throw 'restored installation does not match rollback version and payload'
+        }
         Add-Step "restored $OldVersion files"
         if (Start-App) {
             if ((Wait-LinkUp (Get-Date).AddSeconds($RollbackLinkTimeoutSec)) -and (Test-LinkStable 20 -Reconnects 2)) {
@@ -617,7 +655,7 @@ function Invoke-RollbackSteps([string]$Reason) {
         $ok = Invoke-Installer $RollbackInstaller $RollbackInstallerSha256
         Add-Step "rollback installer ok=$ok"
         Restore-Credential
-        if ((Test-Hashes $InstallDir $OldHashes) -and (Start-App) -and
+        if ($ok -and (Test-Hashes $InstallDir $OldHashes) -and (Get-InstalledVersion) -eq $OldVersion -and (Start-App) -and
             (Wait-LinkUp (Get-Date).AddSeconds($RollbackLinkTimeoutSec)) -and (Test-LinkStable 20 -Reconnects 2)) {
             Remove-AsideExes
             Write-Result 'rolled-back-installer' "upgrade failed ($Reason); pilot reinstalled, link up"
@@ -674,6 +712,9 @@ function Invoke-Upgrade {
     while ((Get-Date) -lt $deadline) {
         # Only a file written after awaiting-confirmation counts.
         if ((Test-Path -LiteralPath $confirm) -and (Get-Item -LiteralPath $confirm).LastWriteTime -gt $script:AwaitingSince) {
+            if (-not (Test-Hashes $InstallDir $NewHashes) -or (Get-InstalledVersion) -ne $NewVersion) {
+                return Invoke-Rollback 'installation changed while waiting for confirmation'
+            }
             Add-Step 'user confirmed'
             Remove-AsideExes
             Write-Result 'upgraded' "$NewVersion installed, remote confirmed by the user"

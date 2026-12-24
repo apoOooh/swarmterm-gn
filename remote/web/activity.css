@@ -14,6 +14,28 @@
   color: #c8c4ff;
   background: #1c1e30;
 }
+.subagent-event:has(.open-agent) {
+  position: relative;
+  box-shadow: inset 0 0 0 1px #575287;
+  padding-right: 36px;
+}
+.subagent-event .open-agent {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 10px;
+  background: transparent;
+  color: inherit;
+  border: 0;
+  border-radius: inherit;
+}
+.subagent-event .open-agent:active {
+  background: #ffffff10;
+}
 .subagent-icon {
   display: grid;
   place-items: center;
@@ -22,6 +44,16 @@
   flex: none;
   background: #30304a;
   border-radius: 9px;
+}
+.subagent-event > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.subagent-settings {
+  display: block;
+  margin-top: 2px;
+  color: #c8c4ff;
+  font-size: 13px;
 }
 .subagent-event bdi {
   display: block;

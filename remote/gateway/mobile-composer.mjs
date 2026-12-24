@@ -102,7 +102,7 @@ export function registerComposer(mobile) {
     })
     async function fits(limit) {
       assert.ok(await height(field) >= 120)
-      for (const control of [field, page.getByLabel('Interrupt agent'), page.getByRole('button', { name: 'Send', exact: true })]) {
+      for (const control of [field, page.getByLabel('Interrupt agent'), page.getByRole('button', { name: /^(Send|Retry)$/ })]) {
         const box = await control.boundingBox()
         assert.ok(box.y >= 0 && box.y + box.height <= limit && box.height >= 44 && box.width >= 44)
       }
@@ -128,6 +128,7 @@ export function registerComposer(mobile) {
     await page.getByText(/Send unconfirmed/).waitFor()
     assert.ok(await latest.isVisible())
     assert.equal(await field.inputValue(), draft)
+    await page.getByRole('button', { name: 'Retry', exact: true }).waitFor()
     await fits(304)
     assert.equal(f.requests.find((q) => q.op === 'prompt.send').action, 'steer')
   })

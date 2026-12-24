@@ -8,6 +8,7 @@
 
   pwsh -File Test-Upgrade.ps1            runs every scenario, each in its own pwsh process
   pwsh -File Test-Upgrade.ps1 -Scenario happy
+  pwsh -File Test-Upgrade.ps1 -Scenario payload   file-only release and rollback fixtures
 #>
 param([string]$Scenario, [switch]$SkipLive)
 
@@ -16,7 +17,7 @@ $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 $sandbox = Join-Path ([IO.Path]::GetTempPath()) 'swarmterm-upgrade-test'
 $regRoot = 'HKCU\Software\SwarmtermUpgradeTest'
-$scenarios = 'happy', 'locked-exe', 'second-attempt', 'no-confirm', 'bad-install', 'installer-exit-code',
+$scenarios = 'payload', 'happy', 'locked-exe', 'second-attempt', 'no-confirm', 'bad-install', 'installer-exit-code',
 'installer-hang', 'new-link-down', 'all-links-down', 'gateway-down', 'cred-deleted', 'panes-closed',
 'preflight-no-link', 'preflight-two-sockets', 'not-quiet', 'aside-safe', 'link-swap', 'restore-fails-gw-down',
 'rollback-throws', 'rollback-reconnect', 'lock-held', 'cred-changed', 'early-confirm', 'error-before-change', 'error-after-change', 'task-run',
@@ -44,16 +45,22 @@ if (-not $Scenario) {
     "ALL PASSED"; exit 0
 }
 
+if ($Scenario -eq 'payload') {
+    & (Join-Path $here 'Test-Payload.ps1')
+    'PASS payload'
+    exit
+}
+
 # ------------------------------------------------------------ live read-only checks
 $script:Upgrade = Join-Path $here 'Upgrade-Swarmterm.ps1'
 if ($Scenario -like 'live-*') {
     if ($Scenario -eq 'live-foreign-profile') {
         # Real check against the real app but a profile folder no WebView uses: must see no link.
-        . $script:Upgrade -Mode Library -OldVersion 1.33.0 -NewVersion 1.34.1 -Installer x -InstallerSha256 x -RollbackInstaller x -RollbackInstallerSha256 x -DataDir (Join-Path $sandbox 'nope')
+        . $script:Upgrade -Mode Library -OldVersion 1.35.13 -NewVersion 1.35.14 -Installer x -InstallerSha256 x -RollbackInstaller x -RollbackInstallerSha256 x -DataDir (Join-Path $sandbox 'nope')
         $script:GatewayIps = @(Resolve-GatewayIps)
         if (@(Get-LinkConnections).Count -eq 0) { "PASS $Scenario" } else { "FAIL $Scenario matched a foreign profile" }
     } else {
-        . $script:Upgrade -Mode Library -OldVersion 1.33.0 -NewVersion 1.34.1 -Installer x -InstallerSha256 x -RollbackInstaller x -RollbackInstallerSha256 x
+        . $script:Upgrade -Mode Library -OldVersion 1.35.13 -NewVersion 1.35.14 -Installer x -InstallerSha256 x -RollbackInstaller x -RollbackInstallerSha256 x
         $script:GatewayIps = @(Resolve-GatewayIps)
         $all = @(Get-LinkConnections).Count
         $script:LinkSince = Get-Date
@@ -86,6 +93,7 @@ if (-not (Test-Path (Join-Path $bin 'new.exe'))) {
         Set-Content (Join-Path $bin "$v-host.exe") "host-$v"
     }
 }
+Set-Content (Join-Path $bin 'new-task.exe') 'runner-new'
 function Get-H($p) { (Get-FileHash $p -Algorithm SHA256).Hash.ToLowerInvariant() }
 Copy-Item (Join-Path $bin 'old.exe') (Join-Path $inst 'swarmterm.exe')
 Copy-Item (Join-Path $bin 'old-host.exe') (Join-Path $inst 'swarmterm-host.exe')
@@ -98,7 +106,7 @@ Set-Content $shortcuts[0] 'lnk-a'; Set-Content $shortcuts[1] 'lnk-b'
 $uninstKey = "$regRoot\$Scenario\Uninstall"
 $prodKey = "$regRoot\$Scenario\Product"
 & reg.exe delete "$regRoot\$Scenario" /f 2>&1 | Out-Null
-& reg.exe add $uninstKey /v DisplayVersion /d 1.33.0 /f | Out-Null
+& reg.exe add $uninstKey /v DisplayVersion /d 1.35.13 /f | Out-Null
 & reg.exe add $prodKey /ve /d $inst /f | Out-Null
 
 # A fake pane process (stands in for a shell under swarmterm-host.exe).
@@ -114,6 +122,7 @@ function Stop-ByPath { Get-CimInstance Win32_Process | Where-Object { `$_.Execut
 function Install([string]`$v, [string]`$ver) {
   Copy-Item (Join-Path `$bin "`$v.exe") (Join-Path `$inst 'swarmterm.exe') -Force
   Copy-Item (Join-Path `$bin "`$v-host.exe") (Join-Path `$inst 'swarmterm-host.exe') -Force
+  if (`$v -eq 'new') { Copy-Item (Join-Path `$bin 'new-task.exe') (Join-Path `$inst 'swarmterm-task.exe') -Force }
   Set-Content (Join-Path `$inst 'uninstall.exe') "uninstaller-`$v"
   & reg.exe add `$key /v DisplayVersion /d `$ver /f | Out-Null
 }
@@ -126,16 +135,16 @@ $Body
 }
 $newBody = switch ($Scenario) {
     'bad-install' { 'Stop-ByPath' }                                   # exit 0 but files not written
-    'second-attempt' { 'Stop-ByPath; if ($n -ge 2) { Install new 1.34.1 }' }
-    'locked-exe' { 'Install new 1.34.1' }                              # no kill: relies on the rename
-    'cred-deleted' { "Stop-ByPath; Install new 1.34.1; Remove-Item (Join-Path `$data 'remote-control.bin')" }
-    'cred-changed' { "Stop-ByPath; Install new 1.34.1; Set-Content (Join-Path `$data 'remote-control.bin') 'changed-by-new'" }
+    'second-attempt' { 'Stop-ByPath; if ($n -ge 2) { Install new 1.35.14 }' }
+    'locked-exe' { 'Install new 1.35.14' }                              # no kill: relies on the rename
+    'cred-deleted' { "Stop-ByPath; Install new 1.35.14; Remove-Item (Join-Path `$data 'remote-control.bin')" }
+    'cred-changed' { "Stop-ByPath; Install new 1.35.14; Set-Content (Join-Path `$data 'remote-control.bin') 'changed-by-new'" }
     'installer-hang' { 'Stop-ByPath; Start-Sleep 60' }
-    'installer-exit-code' { 'Stop-ByPath; Install new 1.34.1; exit 2' }
-    default { 'Stop-ByPath; Install new 1.34.1' }
+    'installer-exit-code' { 'Stop-ByPath; Install new 1.35.14; exit 2' }
+    default { 'Stop-ByPath; Install new 1.35.14' }
 }
 $newInst = New-FakeInstaller 'new-setup' $newBody
-$oldInst = New-FakeInstaller 'old-setup' 'Stop-ByPath; Install old 1.33.0'
+$oldInst = New-FakeInstaller 'old-setup' 'Stop-ByPath; Install old 1.35.13'
 
 # The "running" old app.
 Start-Process (Join-Path $inst 'swarmterm.exe')
@@ -143,10 +152,10 @@ if ($Scenario -eq 'not-quiet') { Start-Process (Join-Path $inst 'swarmterm.exe')
 Start-Sleep -Milliseconds 800
 
 # ------------------------------------------------------------ load script with fake paths
-. $script:Upgrade -Mode Library -OldVersion 1.33.0 -NewVersion 1.34.1 -InstallDir $inst -DataDir $data -RunRoot $runs -RunDir $runDir `
+. $script:Upgrade -Mode Library -OldVersion 1.35.13 -NewVersion 1.35.14 -InstallDir $inst -DataDir $data -RunRoot $runs -RunDir $runDir `
     -Installer $newInst -InstallerSha256 (Get-H $newInst) -RollbackInstaller $oldInst -RollbackInstallerSha256 (Get-H $oldInst) `
     -OldHashes @{ 'swarmterm.exe' = (Get-H (Join-Path $bin 'old.exe')); 'swarmterm-host.exe' = (Get-H (Join-Path $bin 'old-host.exe')) } `
-    -NewHashes @{ 'swarmterm.exe' = (Get-H (Join-Path $bin 'new.exe')); 'swarmterm-host.exe' = (Get-H (Join-Path $bin 'new-host.exe')) } `
+    -NewHashes @{ 'swarmterm.exe' = (Get-H (Join-Path $bin 'new.exe')); 'swarmterm-host.exe' = (Get-H (Join-Path $bin 'new-host.exe')); 'swarmterm-task.exe' = (Get-H (Join-Path $bin 'new-task.exe')) } `
     -UninstallKey $uninstKey -ProductKey $prodKey -Shortcuts $shortcuts -TaskName "SwarmtermUpgradeTest-$Scenario" `
     -InstallerTimeoutSec 8 -AppStartTimeoutSec 8 -FirstLinkDeadlineSec 4 -KeepCheckSec 6 -LinkStableSec 2 -LinkPollSec 1 `
     -RollbackLinkTimeoutSec 4 -ConfirmMinutes 0.1 -QuietSec 1 -QuietTimeoutSec 4 -ExitTimeoutSec 8 -WebViewExitTimeoutSec 2
@@ -155,7 +164,7 @@ $script:RunDir = $runDir
 
 if ($Scenario -eq 'aside-safe') {
     foreach ($n in 'swarmterm.exe.pre-upgrade-123456', 'swarmterm.exe.failed-1', 'swarmterm.exe.locked-123', 'swarmterm.exe.bak', 'swarmterm.exe2',
-        'swarmterm-host.exe.locked-123456789', 'uninstall.exe.locked-1', 'swarmterm-host.exe.old') {
+        'swarmterm-task.exe.locked-123456789', 'swarmterm-task.exe.old', 'swarmterm-host.exe.locked-123456789', 'uninstall.exe.locked-1', 'swarmterm-host.exe.old') {
         Set-Content (Join-Path $inst $n) 'x'
     }
     Get-Process | Where-Object { $_.Path -eq (Join-Path $inst 'swarmterm.exe') } | Stop-Process -Force
@@ -163,7 +172,7 @@ if ($Scenario -eq 'aside-safe') {
     Remove-AsideExes
     $left = @(Get-ChildItem $inst -File | ForEach-Object Name | Sort-Object)
     "left: $($left -join ',')"
-    $want = @('swarmterm-host.exe', 'swarmterm-host.exe.old', 'swarmterm.exe', 'swarmterm.exe.bak', 'swarmterm.exe2', 'uninstall.exe')
+    $want = @('swarmterm-host.exe', 'swarmterm-host.exe.old', 'swarmterm-task.exe.old', 'swarmterm.exe', 'swarmterm.exe.bak', 'swarmterm.exe2', 'uninstall.exe')
     Stop-Fakes
     if (-not (Compare-Object $left $want)) { "PASS $Scenario" } else { "FAIL $Scenario" }
     exit
@@ -196,6 +205,7 @@ if ($Scenario -eq 'task-run') {
 # Replaced environment probes. Link "up" = one fake socket while a fake main runs, per scenario.
 $script:Calls = 0
 $script:GwCalls = 0
+function Resolve-GatewayIps { '127.0.0.1' }
 function Get-LinkConnections {
     $script:Calls++
     if (@(Get-MainProcesses).Count -eq 0) { return @() }
@@ -282,14 +292,14 @@ $rollbacks = ([regex]::Matches($steps, 'rollback: ')).Count
 $logText = Get-Content (Join-Path $runDir 'upgrade.log') -Raw
 $credAside = @(Get-ChildItem $data -Filter 'remote-control.bin.changed-*').Count
 $expect = @{
-    'happy'                 = { $res.outcome -eq 'upgraded' -and $isNew -and $ver -eq '1.34.1' -and $mains -eq 1 -and $credSame -and $asideLeft -eq 0 }
+    'happy'                 = { $res.outcome -eq 'upgraded' -and $isNew -and $ver -eq '1.35.14' -and $mains -eq 1 -and $credSame -and $asideLeft -eq 0 }
     'locked-exe'            = { $res.outcome -eq 'upgraded' -and $isNew -and $mains -eq 1 }
     'second-attempt'        = { $res.outcome -eq 'upgraded' -and $isNew -and $steps -match 'install attempt 2' }
-    'no-confirm'            = { $res.outcome -eq 'rolled-back' -and $isOld -and $ver -eq '1.33.0' -and $mains -eq 1 -and $credSame -and $steps -match 'no user confirmation' }
-    'bad-install'           = { $res.outcome -eq 'rolled-back' -and $isOld -and $ver -eq '1.33.0' -and $mains -eq 1 -and $credSame -and $steps -match 'install attempt 2' }
-    'installer-exit-code'   = { $res.outcome -eq 'rolled-back' -and $isOld -and $ver -eq '1.33.0' -and $mains -eq 1 }
+    'no-confirm'            = { $res.outcome -eq 'rolled-back' -and $isOld -and $ver -eq '1.35.13' -and $mains -eq 1 -and $credSame -and $steps -match 'no user confirmation' }
+    'bad-install'           = { $res.outcome -eq 'rolled-back' -and $isOld -and $ver -eq '1.35.13' -and $mains -eq 1 -and $credSame -and $steps -match 'install attempt 2' }
+    'installer-exit-code'   = { $res.outcome -eq 'rolled-back' -and $isOld -and $ver -eq '1.35.13' -and $mains -eq 1 }
     'installer-hang'        = { $res.outcome -eq 'rolled-back' -and $isOld -and $mains -eq 1 }
-    'new-link-down'         = { $res.outcome -eq 'rolled-back' -and $isOld -and $ver -eq '1.33.0' -and $uninst -eq 'uninstaller-old' -and $mains -eq 1 -and $credSame -and $lnk -and -not $ranPilot }
+    'new-link-down'         = { $res.outcome -eq 'rolled-back' -and $isOld -and $ver -eq '1.35.13' -and $uninst -eq 'uninstaller-old' -and $mains -eq 1 -and $credSame -and $lnk -and -not $ranPilot }
     'all-links-down'        = { $res.outcome -eq 'rollback-failed' -and $isOld -and $mains -eq 1 -and $credSame -and $ranPilot }
     'gateway-down'          = { $res.outcome -eq 'rollback-failed' -and $isOld -and $mains -eq 1 -and -not $ranPilot -and $res.detail -match 'gateway unreachable' }
     'link-swap'             = { $res.outcome -eq 'rolled-back' -and $isOld -and $mains -eq 1 -and $steps -match 'link not stable' }

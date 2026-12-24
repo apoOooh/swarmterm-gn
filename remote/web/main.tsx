@@ -6,8 +6,9 @@ import { ArrowRight, LogOut, Monitor, MonitorSmartphone, SquareTerminal } from '
 import { keyProblem, listDevices, post, pairing, forget, pendingPair, storageAdvice, type Device } from './client'
 import {
   beginPairing, clearInvitation, discardCredentials, invalidLink, openInvitation,
-  setupInProgress, setupStopped, takeRegistration, type Invitation,
+  setupStopped, takeRegistration, type Invitation,
 } from './invitation'
+import { ResumeProvider } from './resume-status'
 import { Session } from './session'
 import { useConfirmation } from './confirmation'
 import { valid } from '../../src/remote/channel'
@@ -25,6 +26,7 @@ const resizeTarget = viewport ?? window
 resizeTarget.addEventListener('resize', updateViewport)
 updateViewport()
 
+const logoutKey = 'remote.logout'
 const signIn = () => location.assign('/auth/login')
 const reload = () => location.reload()
 
@@ -36,6 +38,8 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
   const [loaded, show] = useState(false)
   const [posting, lock] = useState<'register' | 'logout' | 'access'>()
   const confirmation = useConfirmation<Device[]>()
+  const checked = useRef(false)
+  const [expired, setExpired] = useState(false)
   const auto = useRef(!problem)
   const revision = useRef(0)
 
@@ -62,12 +66,31 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
     }
   }
 
+  useEffect(() => {
+    function signedOut(event: StorageEvent) {
+      if (event.key !== logoutKey || !event.newValue) return
+      revision.current++
+      try {
+        clearInvitation()
+      } finally {
+        location.replace('/signed-out.html')
+      }
+    }
+    window.addEventListener('storage', signedOut)
+    return () => window.removeEventListener('storage', signedOut)
+  }, [])
+
   async function signOut() {
     cancel('')
     lock('logout')
     try {
       await post('logout')
-      location.assign('/signed-out.html')
+      try {
+        localStorage.setItem(logoutKey, String(Date.now()))
+      } catch {
+        // With storage blocked, other tabs still stop at the next 401.
+      }
+      location.replace('/signed-out.html')
     } catch {
       lock(undefined)
       warn('Logout failed')
@@ -96,6 +119,11 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
       lock(undefined)
     } catch (error) {
       if (attempt !== revision.current) return
+      if (error instanceof Error && error.cause === 409) {
+        cancel('You have 20 PCs. Find an unused PC in the list and choose Manage access → Revoke PC. ' +
+          'Then turn remote control off and on for a new QR code.', discardCredentials)
+        return
+      }
       const notice = error instanceof DOMException
         ? storageAdvice : 'Enrollment expired. Turn off and enable again on the PC.'
       cancel(notice, discardCredentials)
@@ -138,11 +166,11 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
     const { id, online } = device
     confirmation.ask({
       trigger, target: 'PC · ' + id.slice(0, 8),
-      title: revoke ? 'Revoke PC?' : 'Forget phone?',
+      title: revoke ? 'Disconnect all phones?' : 'Unpair this browser?',
       detail: revoke
-        ? 'Disconnect all phones. You’ll need to register this PC again to restore access.'
+        ? 'Revoking this PC disconnects every phone. You’ll need to register the PC again to restore access.'
         : 'Delete this browser’s key for this PC. You’ll need to pair again to connect.',
-      action: revoke ? 'Revoke PC' : 'Forget phone',
+      action: revoke ? 'Revoke PC' : 'Unpair browser',
       stillValid: (rows) => rows.some((d) => d.id === id && d.online === online),
       accept: async () => {
         revision.current++
@@ -215,11 +243,15 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
         if (stale()) return
         if (status === 401) {
           confirmation.update()
-          if (auto.current || setupInProgress()) signIn()
-          else warn('Session expired. Reload to sign in again.')
+          // Only a new visit may initiate SSO automatically. A background
+          // poll must never undo a sign-out, even without storage events.
+          if (!checked.current && auto.current) return signIn()
+          setExpired(true)
           return
         }
         if (!rows) throw Error()
+        checked.current = true
+        setExpired(false)
         confirmation.update(rows)
         set(rows)
         show(true)
@@ -262,13 +294,26 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
     }
   }, [pc, invite, posting])
 
+  if (expired && !pc) return (
+    <section className="computers">
+      <article>
+        <h1>SwarmTerm Remote</h1>
+        <p role="alert">Session ended. Sign in to continue.</p>
+        <button className="primary" onClick={signIn}>Sign in</button>
+      </article>
+    </section>
+  )
   if (pc) return <Session key={pc} pc={pc} leave={cancel} />
   return (
     <section className="computers">
       {confirmation.dialog}
       <header>
         <span className="brand"><SquareTerminal aria-hidden="true" size={22} />SwarmTerm</span>
-        <button disabled={posting === 'logout' || posting === 'access'} onClick={() => void signOut()}>
+        <button disabled={posting === 'logout' || posting === 'access'} onClick={e => confirmation.ask({
+          trigger: e.currentTarget, title: 'Sign out of Remote?', target: 'All Remote tabs in this browser',
+          detail: 'Copy any unsent drafts first. Signing out closes access in these tabs and discards their drafts.',
+          action: 'Sign out', accept: () => void signOut(),
+        })}>
           <LogOut size={16} aria-hidden="true" />Sign out
         </button>
       </header>
@@ -282,6 +327,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
             <MonitorSmartphone size={30} aria-hidden="true" />
             <h2>Waiting for your PC</h2>
             <p>Keep SwarmTerm running. When the pairing code appears, compare it and approve it on your PC.</p>
+            <p>If no code appears, check the PC’s connection or cancel and scan a new QR code.</p>
             <button onClick={() => cancel('Pairing cancelled. Connect with a saved key or scan a new code.')}>
               Cancel pairing
             </button>
@@ -293,16 +339,19 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
             <h2>Check the code on your PC</h2>
             <p>Only register your own PC. This code must match the one in Remote control settings.</p>
             <b>{invite.code}</b>
-            <button className="primary" disabled={!!posting} onClick={() => void register()}>
-              Register this PC
-            </button>
-            <button onClick={() => cancel('')}>Cancel</button>
+            <div className="registration-actions">
+              <button onClick={() => cancel('')}>Cancel</button>
+              <button className="primary" disabled={!!posting} onClick={() => void register()}>
+                Register this PC
+              </button>
+            </div>
           </div>
         )}
         {loaded && !devices.length && !invite && !posting && (
           <div className="empty-devices">
             <MonitorSmartphone size={30} aria-hidden="true" />
-            <p>Enable remote control in SwarmTerm settings on your PC to get started.</p>
+            <h2>Connect your first PC</h2>
+            <p>On your PC, open SwarmTerm → Settings → Remote control. Enable remote control and scan the QR code with this phone.</p>
           </div>
         )}
         {!invite && !posting && devices.map((d) => (
@@ -312,7 +361,9 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
               <div>
                 <h2>PC · {d.id.slice(0, 8)}</h2>
                 <small className={d.online ? 'online' : ''}>
-                  {d.online ? 'Online' : 'Last seen ' + new Date(d.seen).toLocaleString()}
+                  {d.online ? 'Online' : <>
+                    Offline<br />Last seen {new Date(d.seen).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })}
+                  </>}
                 </small>
               </div>
               <button className="primary" disabled={!d.online} onClick={() => void connect(d.id)}>
@@ -322,7 +373,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
             <details>
               <summary>Manage access</summary>
               <button aria-haspopup="dialog" onClick={(e) => manage(e.currentTarget, d, false)}>
-                Forget phone
+                Unpair browser
               </button>
               <button className="danger" aria-haspopup="dialog" onClick={(e) => manage(e.currentTarget, d, true)}>
                 Revoke PC
@@ -339,6 +390,12 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
 // competes with the original session for the PC's single browser connection.
 function start() {
   const root = document.getElementById('root')!
+  function notice(message: string) {
+    createRoot(root).render(<main className="auth-card">
+      <h1>SwarmTerm Remote</h1>
+      <p role="status">{message}</p>
+    </main>)
+  }
   const hash = location.hash
   history.replaceState(null, '', '/')
   try {
@@ -348,13 +405,13 @@ function start() {
       return
     }
     if (auth === 'return') {
-      root.textContent = 'Return to your original tab to reconnect.'
+      notice('Return to your original tab to reconnect.')
       return
     }
     trail.visit({})
-    createRoot(root).render(<Home invitation={invitation} problem={problem} />)
+    createRoot(root).render(<ResumeProvider><Home invitation={invitation} problem={problem} /></ResumeProvider>)
   } catch {
-    root.textContent = storageAdvice
+    notice(storageAdvice)
   }
 }
 start()

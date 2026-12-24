@@ -41,7 +41,7 @@ export function registerFormat(mobile) {
     }
     assert.ok(await page.locator('.thread').evaluate((el) => el.scrollWidth <= el.clientWidth))
     await answer.getByText('ts', { exact: true }).waitFor()
-    await answer.getByRole('button', { name: 'Copy code' }).click()
+    await answer.getByRole('button', { name: 'Copy', exact: true }).click()
     await answer.getByText('Copied', { exact: true }).waitFor()
     assert.equal(await page.evaluate(() => window.copied), code)
   })
@@ -55,7 +55,7 @@ export function registerFormat(mobile) {
     assert.equal(await answer.locator('blockquote').count(), 10)
     assert.equal(await answer.locator('ul').count(), 10)
     assert.ok(await f.page.locator('.thread').evaluate((el) => el.scrollWidth <= el.clientWidth))
-    const copy = answer.getByRole('button', { name: 'Copy code' })
+    const copy = answer.getByRole('button', { name: 'Copy', exact: true })
     assert.ok(await copy.evaluate((el) => el.getBoundingClientRect().right <= innerWidth))
     await copy.click({ trial: true })
   })

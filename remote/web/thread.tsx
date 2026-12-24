@@ -352,7 +352,7 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
         </div>
         {(error || (delayed && first)) && (
           <div className="session-notices">
-            <div className="notice-text" role={error ? 'alert' : 'status'}>
+            <div className={error ? "notice-text" : "notice-text stale-history"} role={error ? 'alert' : 'status'}>
               {error || 'Showing the last conversation received. Waiting for the PC…'}
             </div>
           </div>

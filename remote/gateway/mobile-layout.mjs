@@ -1,0 +1,301 @@
+import assert from 'node:assert/strict'
+import { history } from './mobile-fixture.mjs'
+
+const button = (page, name) => page.getByRole('button', { name, exact: true })
+async function open(page) {
+  await page.getByText('Remote access', { exact: true }).tap()
+  await page.getByText('All tests passed.').waitFor()
+}
+
+async function resize(page, width, height) {
+  await page.setViewportSize({ width, height })
+  await page.waitForFunction(h => document.documentElement.style.getPropertyValue('--height') === h + 'px', height)
+}
+
+// Never scroll the locator into view for this check. The highlighted line
+// must already fit both its own scroller and the surrounding panel.
+async function selectedVisible(page, selector, text) {
+  await page.waitForFunction(({ selector, text }) => {
+    const box = document.querySelector(selector)
+    const selected = box?.querySelector('.question-selected')
+    if (!selected || selected.textContent !== text || box.scrollHeight <= box.clientHeight) return false
+    const line = selected.getBoundingClientRect()
+    return [box, box.closest('.input-context, .confirm-content')].every(el => {
+      const bounds = el.getBoundingClientRect()
+      return line.height > 0 && line.top >= bounds.top - 1 && line.bottom <= bounds.bottom + 1
+    })
+  }, { selector, text })
+}
+
+// Measurements use real nested controls, including the scrollable phone panel.
+// An element fitting the document can still extend beyond its own scrollport.
+export function registerLayout(mobile) {
+  mobile('layout marks an offline PC and distinguishes browser access from revocation at 320px', async ({ page }) => {
+    await resize(page, 320, 640)
+    await page.route('**/api/devices', route => route.fulfill({ json: [
+      { id: 'a'.repeat(64), online: false, seen: Date.now() },
+    ] }))
+    await page.goto(new URL(page.url()).origin)
+    const pc = page.locator('.device')
+    await pc.getByText(/^Offline/).waitFor()
+    assert.match(await pc.innerText(), /Last seen/)
+    assert.ok(await button(pc, 'Connect').isDisabled())
+    await pc.getByText('Manage access').tap()
+    await button(pc, 'Unpair browser').waitFor()
+    await button(pc, 'Revoke PC').waitFor()
+    assert.ok(await pc.evaluate(el => el.scrollWidth <= el.clientWidth))
+  })
+
+  mobile('layout explains an empty directory and removes unavailable create options for a saved workspace', async f => {
+    const { page, snapshot } = f
+    await f.push({ ...snapshot, workspaces: [] })
+    await page.getByText(/^Open a workspace on your PC/).waitFor()
+    assert.equal(await page.getByRole('searchbox').count(), 0)
+    assert.ok(await button(page, 'New session').isDisabled())
+    assert.ok(await button(page, 'New workspace').isDisabled())
+    await f.push({ ...snapshot, workspaces: [{ id: 'old', name: 'Archive', saved: true, panes: [] }] })
+    await button(page, 'New workspace').tap()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByText(/Open or restore a workspace/).waitFor()
+    assert.equal(await dialog.getByRole('combobox').count(), 0)
+    assert.equal(await dialog.getByRole('group').count(), 0)
+    assert.ok(await button(dialog, 'Create workspace').isDisabled())
+  })
+
+  mobile('layout reveals invalid names above the footer and requires a fresh choice after pool refusal', async f => {
+    const { page, snapshot } = f
+    await resize(page, 320, 352)
+    snapshot.launch = [{ agent: 'codex', accounts: [{ id: 'a', name: 'Work' }],
+      pools: { keys: { a: 'key' }, pools: [{ id: 'pool', name: 'Rotation', revision: 'v1', threshold: 90,
+        whenExhausted: 'resume', members: [{ account: 'a', state: 'available' }] }] } }]
+    await f.push(snapshot)
+    await button(page, 'New workspace').tap()
+    const dialog = page.getByRole('dialog')
+    const name = dialog.getByLabel('Workspace name')
+    await name.fill('bad/path')
+    await dialog.getByRole('alert').waitFor()
+    assert.ok(await name.evaluate(input => {
+      const area = input.closest('.create-fields').getBoundingClientRect()
+      const warning = document.getElementById(input.getAttribute('aria-describedby')).getBoundingClientRect()
+      return input.getBoundingClientRect().top >= area.top && warning.bottom <= area.bottom + 1
+    }))
+    await name.fill('Next')
+    const pool = dialog.getByRole('button', { name: /^Pool: Rotation/ })
+    await pool.tap()
+    f.respond = () => ({ error: 'Pool unavailable.' })
+    await button(dialog, 'Create workspace').tap()
+    await dialog.getByText('Pool unavailable.').waitFor()
+    assert.ok(await button(dialog, 'Create workspace').isDisabled())
+    assert.equal(await dialog.locator('.create-accounts [aria-pressed=true]').count(), 0)
+    await button(dialog, 'Work').tap()
+    assert.ok(await button(dialog, 'Create workspace').isEnabled())
+    assert.equal(f.requests.filter(q => q.op === 'workspace.create').length, 1)
+  })
+
+  mobile('layout offers one resume progress message and direct recovery for an unknown result', async f => {
+    const { page } = f
+    const reply = Promise.withResolvers()
+    f.respond = q => {
+      if (q.op === 'session.list') return { recent: [{ id: 'previous', name: 'Older chat', agent: 'codex', updatedAtMs: 42 }] }
+      if (q.op === 'session.resume') return reply.promise
+      return history('Preview', 'preview')
+    }
+    await page.getByRole('button', { name: /^Recent sessions for SwarmTerm GN / }).tap()
+    const search = page.getByLabel('Search recent sessions')
+    await search.fill('missing')
+    await page.getByText('No matching sessions.').waitFor()
+    await button(page, 'Clear search').tap()
+    assert.equal(await search.inputValue(), '')
+    await page.getByText('Older chat', { exact: true }).tap()
+    await button(page, 'Refresh list').waitFor()
+    await button(page, 'Resume on PC').tap()
+    await button(page.getByRole('dialog'), 'Resume on PC').tap()
+    await page.getByText('You can go back while you wait.').waitFor()
+    assert.ok(await button(page, 'Back to recent sessions').isEnabled())
+    assert.equal(await page.getByText('Waiting for PC…').count(), 0)
+    reply.resolve({ error: 'Offline' })
+    await button(page, 'Return to open sessions').tap()
+    await page.getByRole('heading', { name: 'Workspaces' }).waitFor()
+    await page.getByText(/Resume unconfirmed/).waitFor()
+    assert.equal(f.requests.filter(q => q.op === 'session.resume').length, 1)
+  })
+
+  mobile('layout follows a late answer in the question and its confirmation after resizing', async f => {
+    const { page, snapshot } = f
+    const selected = '❯ 8. Review changes'
+    const question = ['Which option?', ...Array.from({ length: 7 }, (_, i) =>
+      '  ' + (i + 1) + '. Another option\n     Details of this choice'), selected, '  9. Skip'].join('\n')
+    Object.assign(snapshot.workspaces[0].panes[1], { status: 'blocked', action: 'choice', input: 'wait', question })
+    await f.push(snapshot)
+    await open(page)
+    await resize(page, 320, 400)
+    await selectedVisible(page, '.question pre', selected)
+    await button(page, 'Confirm highlighted answer').tap()
+    await selectedVisible(page, '#confirm-choice', selected)
+    await resize(page, 480, 320)
+    await selectedVisible(page, '#confirm-choice', selected)
+    assert.equal(await page.locator('#confirm-choice').textContent(), question)
+    await button(page, 'Cancel').tap()
+    assert.ok(!f.requests.some(q => q.op === 'agent.answer'))
+  })
+
+  mobile('layout preserves a selected menu entry above the final 60 screen rows', async f => {
+    const { page, snapshot } = f
+    const selected = '› 1. Review changes'
+    const output = ['Choose an action', selected, ...Array.from({ length: 72 }, (_, i) =>
+      '  ' + (i + 2) + '. Another choice'), 'Enter to confirm · Esc to cancel'].join('\n')
+    Object.assign(snapshot.workspaces[0].panes[1], { menu: { id: 'm1', view: 'v1', confirm: true } })
+    f.respond = q => q.op === 'pane.read' ? { output } : {}
+    await f.push(snapshot)
+    await open(page)
+    await resize(page, 320, 400)
+    await button(page, 'Open menu').tap()
+    await button(page, 'Enter').tap()
+    await selectedVisible(page, '.confirm-content pre', selected)
+    assert.equal(await page.locator('.confirm-content pre').textContent(), output)
+    await button(page, 'Cancel').tap()
+    assert.ok(!f.requests.some(q => q.op === 'menu.key'))
+  })
+
+  mobile('layout keeps held menu instructions and keys together with live output at narrow widths', async f => {
+    const { page, snapshot } = f
+    Object.assign(snapshot.workspaces[0].panes[1], {
+      status: 'blocked', action: 'turn', input: 'wait', menu: { id: 'm1', view: 'v1', confirm: true, held: 'dialog' },
+    })
+    await f.push(snapshot)
+    await open(page)
+    await button(page, 'Show screen').tap()
+    await button(page, 'Show session controls').tap()
+    await button(page, 'Enter').waitFor()
+    for (const [width, height] of [[320, 600], [320, 400], [390, 844]]) {
+      await resize(page, width, height)
+      const metrics = await page.locator('.question-actions').evaluate(el => {
+        const label = el.querySelector('small').getBoundingClientRect()
+        const box = el.closest('.input-context').getBoundingClientRect()
+        return {
+          label: label.width,
+          output: document.querySelector('.thread').clientHeight,
+          keys: [...el.querySelectorAll('button')].map(button => button.getBoundingClientRect().toJSON()),
+          visible: el.scrollWidth <= el.clientWidth && label.top >= box.top && label.bottom <= box.bottom,
+          bottom: box.bottom,
+        }
+      })
+      assert.ok(metrics.visible && metrics.label >= 180 && metrics.output >= 64, JSON.stringify(metrics))
+      assert.equal(metrics.keys.length, 4)
+      for (const key of metrics.keys) {
+        assert.ok(key.height >= 44 && key.width >= 44 && key.bottom <= metrics.bottom + 1, JSON.stringify(key))
+        assert.ok(key.left >= 0 && key.right <= width)
+      }
+    }
+  })
+
+  mobile('layout keeps room to read a landscape conversation above the focused composer', async f => {
+    const { page, snapshot } = f
+    await resize(page, 844, 390)
+    Object.assign(snapshot.workspaces[0].panes[1], {
+      agentTree: true, files: true, resumeHere: 'here',
+      media: [{ id: 'frame', name: 'shot.png', kind: 'image', shownAt: 12 }],
+    })
+    f.respond = q => q.op === 'agent.tree'
+      ? { agents: [{ id: 'a'.repeat(64), title: 'Review', state: 'running' }] } : {}
+    await f.push(snapshot)
+    await open(page)
+    await page.locator('.agent-pill').waitFor()
+    await button(page, 'Show session controls').tap()
+    const field = page.locator('.composer textarea')
+    await field.fill('Review the release notes')
+    assert.ok(await page.locator('.thread').evaluate(el => el.clientHeight >= 96))
+    assert.ok((await field.boundingBox()).height >= 44)
+    const send = await button(page, 'Send').boundingBox()
+    assert.ok(send.y + send.height <= 391)
+  })
+
+  mobile('layout keeps two staged files and their remove controls visible on a narrow phone', async f => {
+    const { page, snapshot } = f
+    await resize(page, 320, 360)
+    snapshot.workspaces[0].panes[1].files = true
+    await f.push(snapshot)
+    await open(page)
+    await button(page, 'Attachments and references').tap()
+    const files = page.waitForEvent('filechooser')
+    await button(page, 'Choose files').tap()
+    await (await files).setFiles(['notes.txt', 'release-notes.txt'].map(name =>
+      ({ name, mimeType: 'text/plain', buffer: Buffer.from('local') })))
+    const strip = page.locator('.attachments')
+    await strip.waitFor()
+    assert.match(await strip.innerText(), /2 files/)
+    assert.ok(await strip.evaluate(el => el.scrollWidth <= el.clientWidth))
+    const actions = await strip.locator('button').evaluateAll(rows => rows.map(row => row.getBoundingClientRect().toJSON()))
+    assert.equal(actions.length, 2)
+    assert.ok(actions.every(key => key.height >= 44 && key.right <= 320))
+  })
+
+  mobile('layout keeps media navigation stable while loading, failing and displaying a preview', async f => {
+    const { page, snapshot } = f
+    const png = await page.evaluate(() => document.createElement('canvas').toDataURL().split(',')[1])
+    const size = Buffer.from(png, 'base64').length
+    snapshot.workspaces[0].panes[1].media = [
+      { id: 'm1', name: 'shot.png', kind: 'image', shownAt: 12 },
+      { id: 'm2', name: 'clip.webm', kind: 'video', shownAt: 10 },
+    ]
+    await f.push(snapshot)
+    const pending = Promise.withResolvers()
+    f.respond = q => q.mediaId === 'm1'
+      ? { chunk: { mime: 'image/png', data: png, size, version: '10:' + size + ':' + 'a'.repeat(64) } }
+      : pending.promise
+    await open(page)
+    await button(page, 'Show session controls').tap()
+    await page.locator('.media-open').tap()
+    await button(page, 'shot.png').tap()
+    await page.getByAltText('shot.png').evaluate(el => el.decode())
+    const next = button(page, 'Next media')
+    const before = await next.boundingBox()
+    await next.tap()
+    await page.locator('.media-preview progress').waitFor()
+    const loading = await next.boundingBox()
+    pending.resolve({ error: 'Unavailable' })
+    await button(page, 'Retry').waitFor()
+    const failed = await next.boundingBox()
+    assert.ok([loading, failed].every(box => Math.abs(before.y - box.y) < 2), JSON.stringify({ before, loading, failed }))
+  })
+
+  mobile('layout contains usage and status in the account control and aligns blocked pool actions', async f => {
+    const { page, snapshot } = f
+    await resize(page, 320, 680)
+    const pane = snapshot.workspaces[0].panes[1]
+    pane.account = { revision: 'r', current: 'a', canSwitch: true, pooled: true, pool: 'pool' }
+    snapshot.launch = [{ agent: 'codex', usageAvailable: true, accounts: [
+      { id: 'a', name: 'Work', usage: { at: Date.now(), fiveHour: { pct: 32 }, sevenDay: { pct: 67 } } },
+      { id: 'b', name: 'Personal' },
+    ], pools: { keys: { a: 'ka', b: 'kb' }, pools: [
+      { id: 'pool', revision: 'v1', name: 'Rotation', threshold: 90, whenExhausted: 'resume',
+        members: [{ account: 'a', state: 'available' }, { account: 'b', state: 'unavailable', blocked: true }] },
+    ] } }]
+    await f.push(snapshot)
+    await open(page)
+    const bar = page.locator('.pane-account')
+    const fits = () => bar.evaluate(el => {
+      const box = el.getBoundingClientRect()
+      return box.height >= 44 && [...el.children].filter(child => child.getClientRects().length).every(child => {
+        const r = child.getBoundingClientRect()
+        return r.left >= box.left && r.right <= box.right && child.scrollWidth <= child.clientWidth + 1
+      })
+    })
+    await bar.waitFor()
+    assert.ok(await fits())
+    pane.account.rotation = { status: 'Waiting for idle', next: 'b', canSwitch: true, canSkip: true }
+    await f.push(snapshot)
+    await bar.getByText('Waiting for idle').waitFor()
+    assert.ok(await fits())
+    assert.match(await bar.innerText(), /Work/)
+    await bar.tap()
+    await button(page, 'Edit Rotation').tap()
+    const keys = await page.locator('.pool-editor li').last().locator('button:has(svg)').evaluateAll(rows =>
+      rows.map(row => row.getBoundingClientRect().toJSON()))
+    assert.equal(keys.length, 3)
+    assert.ok(keys.every(key => key.width >= 44 && key.height >= 44 && key.top === keys[0].top))
+    await button(page, 'Delete').tap()
+    const confirm = await button(page, 'Delete pool').boundingBox()
+    assert.ok(confirm.y >= 0 && confirm.y + confirm.height <= 680)
+  })
+}

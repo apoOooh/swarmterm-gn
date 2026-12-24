@@ -22,7 +22,12 @@
 .answer :is(ul, ol) { padding-inline-start: 1.45em; }
 .answer li + li { margin-top: .3em; }
 .answer li::marker { color: var(--accent); }
+.answer li.task-list-item {
+  list-style: none;
+}
 .answer input[type=checkbox] {
+  margin-inline: -1.45em .35em;
+  vertical-align: middle;
   width: 1em;
   min-height: 0;
   accent-color: var(--accent);
@@ -49,11 +54,6 @@
   border-top: 1px solid var(--edge);
 }
 .answer a { text-underline-offset: .2em; }
-.answer section {
-  display: block;
-  height: auto;
-  padding: 0;
-}
 .answer .image-label { color: var(--muted); }
 .answer :not(pre) > code {
   padding: .12em .3em;

@@ -13,17 +13,33 @@ type Upload = PhoneFile & {
   name: string
   size: number
   received: number
+  deadline: number
   expires: number
   timer: ReturnType<typeof setTimeout>
 }
 const pending = new Map<string, Upload>()
 const TTL = 5 * 60_000
+const MAX_AGE = 30 * 60_000
 // One send needs ATTACHMENT_COUNT. Interrupted sends leave the rest behind.
 const MAX_PENDING = ATTACHMENT_COUNT * 2
 
 function discard(handle: string) {
   clearTimeout(pending.get(handle)?.timer)
   pending.delete(handle)
+}
+
+// One prompt can span several sequential files. A valid chunk keeps its
+// siblings alive, but cannot revive expired handles or extend the hard cap.
+function progress(scope: string) {
+  const now = Date.now()
+  for (const [handle, item] of pending) {
+    if (item.scope !== scope || item.expires <= now) continue
+    const expires = Math.min(now + TTL, item.deadline)
+    if (expires <= item.expires) continue
+    clearTimeout(item.timer)
+    item.expires = expires
+    item.timer = setTimeout(() => discard(handle), expires - now)
+  }
 }
 
 export function clearUploads() {
@@ -53,10 +69,11 @@ export function upload(q: Request, scope: string) {
       if (pending.size < MAX_PENDING) break
       discard(handle)
     }
+    progress(scope)
     const handle = random()
     pending.set(handle, {
       extension, scope, name, size, received: bytes.length, chunks: [data],
-      expires: Date.now() + TTL, timer: setTimeout(() => discard(handle), TTL),
+      deadline: Date.now() + MAX_AGE, expires: Date.now() + TTL, timer: setTimeout(() => discard(handle), TTL),
     })
     return { id: q.id, handle }
   }
@@ -65,6 +82,7 @@ export function upload(q: Request, scope: string) {
   if (item.received !== offset || item.name !== name || item.size !== size) fail()
   item.chunks.push(data)
   item.received += bytes.length
+  progress(scope)
   return { id: q.id, handle }
 }
 

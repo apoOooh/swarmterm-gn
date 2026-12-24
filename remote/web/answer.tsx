@@ -1,4 +1,4 @@
-import { MediaLink } from './media'
+import { MediaLink, MediaPreview } from './media'
 import { createContext, useContext, memo, useEffect, useState, type ReactNode } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -79,7 +79,7 @@ export function CodeBlock({ source, language, children }: {
     <div className="snippet">
       <div className="snippet-bar">
         <span>{language || 'Code'}</span>
-        <button type="button" onClick={copy} aria-live="polite">{feedback || (children ? 'Copy' : 'Copy code')}</button>
+        <button type="button" onClick={copy} aria-live="polite">{feedback || 'Copy'}</button>
       </div>
       <pre tabIndex={0} aria-label={language || 'Code'}><code>{children ?? highlight(source)}</code></pre>
     </div>
@@ -88,6 +88,25 @@ export function CodeBlock({ source, language, children }: {
 
 const InsideLink = createContext(false)
 const components: Components = {
+  p: ({ node, children }) => {
+    // react-markdown has already applied markdownUrl. Only collect the same
+    // local basenames as the inline labels, and skip images nested in links.
+    const names = new Set<string>()
+    function collect(parent: NonNullable<typeof node>) {
+      for (const child of parent.children) {
+        if (child.type !== 'element') continue
+        if (child.tagName === 'a' || child.tagName === 'img') {
+          const ref = child.properties[child.tagName === 'a' ? 'href' : 'src']
+          if (typeof ref === 'string' && ref.startsWith('gallery:')) names.add(ref.slice(8))
+        } else collect(child)
+      }
+    }
+    if (node) collect(node)
+    return <>
+      <p>{children}</p>
+      {[...names].map(name => <MediaPreview key={name} name={name} />)}
+    </>
+  },
   a: ({ href, children }) => (
     <InsideLink.Provider value={true}>
       {href?.startsWith('gallery:') ? <MediaLink name={href.slice(8)}>{children}</MediaLink>

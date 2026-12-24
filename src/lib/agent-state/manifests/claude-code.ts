@@ -87,11 +87,9 @@ export const claudeCodeManifest: Manifest = {
       id: 'scrolled_prompt_box',
       state: 'idle',
       priority: 950,
-      region: 'whole_recent',
+      region: 'claude_scrolled_prompt',
       visibleIdle: true,
-      regex: [
-        /^─{3,} ↑ [\d.,]+k? more ─+[^\S\n]*\n(?:(?: {2}[^\n]*|[^\S\n]*)\n)+─{3,}(?![\s\S]*(?:enter to (?:select|confirm)|esc to cancel|arrow keys|↑\/↓ to navigate))/im
-      ]
+      contains: ['↑']
     },
     {
       id: 'model_picker_menu',

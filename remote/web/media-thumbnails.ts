@@ -1,6 +1,6 @@
 import type { MediaRef } from '../../src/remote/protocol'
 import type { Client } from './client'
-import { readMedia, readThumbnail } from './media-read'
+import { readMedia, readThumbnail, stamp } from './media-read'
 
 // An older PC only has originals. Load no more than this without a tap.
 const UNASKED_BYTES = 512 * 1024
@@ -10,9 +10,7 @@ export function hasThumbnail({ kind, small, bytes = 0 }: MediaRef) {
   return kind === 'image' && (!!small || bytes <= UNASKED_BYTES)
 }
 
-export function stamp(m: MediaRef) {
-  return JSON.stringify([m.id, m.name, m.kind, m.shownAt, m.bytes])
-}
+export { stamp } from './media-read'
 
 async function thumbnail(blob: Blob, signal: AbortSignal) {
   signal.throwIfAborted()

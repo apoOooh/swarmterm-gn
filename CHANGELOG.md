@@ -2,6 +2,113 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The Git panel's diff no longer leaves out changed lines that start with
+  `-- ` or `++ `, such as removed SQL or Lua comments. The line numbers
+  after them are correct again, and no empty line follows the last one.
+- Paths printed as `file.ts(3).` or `file.ts(3,4),` open again. Folders whose
+  name starts with a number and a space are links in directory listings.
+- A program in a pane can no longer empty the clipboard with a copy that
+  holds only a byte order mark. Copied text keeps a leading mark.
+
+### Security
+
+- Updated dependencies with published advisories, among them the MCP library
+  `rmcp` to 3.12 and `anyhow`. Most of the other affected crates are not part
+  of the Windows app. The remaining exceptions and their reasons are in
+  `src-tauri/osv-scanner.toml` and `src-tauri/deny.toml`.
+- Releases now include the signed build provenance as a file,
+  `Swarmterm.GN_<version>.intoto.jsonl`.
+- The Remote gateway's Node base image is pinned by digest.
+
+## [1.35.15] - 2026-12-24
+
+### Fixed
+
+- Development builds now trim Cargo build directories from the task runner’s
+  MCP environment, matching panes and routines. Long search paths could
+  prevent Command Prompt from finding installed tools.
+- Windows task tests locate their helper directly even when Cargo extends
+  PATH beyond Command Prompt’s limit. This fixes the release check that
+  blocked publication of 1.35.14.
+
+## [1.35.14] - 2026-12-24
+
+### Added
+
+- Run heavy builds and tests through the bundled Windows task runner. It
+  discovers the CPU layout, reserves desktop capacity and redistributes
+  cores between jobs. Track memory, history and CPU settings in **Tasks**.
+- Monitor running and queued tasks, CPU and RAM from the Remote Tasks view.
+- Codex and Claude Code can discover the runner through Swarmterm MCP.
+  Execution requests require a one-time decision in the desktop Tasks dialog.
+  Use a new pane for the bundled command-line runner.
+- Swipe right across the conversation to switch panes. The arrow remains available.
+- Subagent cards show the child’s model and effort when the CLI reports them
+  and the card identifies one child.
+- Open slash commands while Claude Code or Codex is working. For active Codex
+  turns, Queue submits `/compact` through the CLI’s native follow-up queue.
+
+### Fixed
+
+- Remote keeps the chosen answer and PC draft visible during confirmation,
+  distinguishes cancelling a switch from keeping it queued, and labels retries.
+- Narrow and landscape layouts leave more space for chat and terminal output.
+  Account selection, attachments, session recovery and sign-in use clearer labels.
+- Media previews follow the paragraph instead of breaking up sentences.
+  Changing a pane or replacing a file stops stale media reads.
+- The working Codex prompt recognizes the interrupt hint and wrapped status
+  while retaining checks for conflicting completions and approval menus.
+
+## [1.35.13] - 2026-12-23
+
+### Fixed
+
+- Remote drops expired requests before transmission and distinguishes
+  unsent messages from messages awaiting confirmation. File uploads now
+  share pacing with media reads and keep active transfers alive.
+- Send anyway and Press Enter anyway require a current screen preview.
+  Session resume results stay visible after navigating back.
+- Concurrent sign-ins no longer consume each other's callbacks. Signing
+  out warns about unsent drafts and signs out other tabs in the browser.
+- Registration explains the 20-PC limit. If removing local credentials
+  fails, Remote offers a retry and warns about access after restart.
+- Codex subagent chats label encrypted message bodies as unavailable.
+  Phone layout rules no longer resize nested sections to the full screen.
+
+## [1.35.12] - 2026-12-23
+
+### Fixed
+
+- Remote now recognizes Claude Code's scheduled retry after a usage limit.
+  Account switching shows the unsent draft and its confirmation controls
+  instead of treating the retry timer as an open question.
+
+## [1.35.11] - 2026-12-23
+
+### Fixed
+
+- Remote recognizes the wrapped `[default]` footer in ongoing Codex sessions
+  so both the model picker and `/model` can open the model and effort menus.
+- Remote submits long messages in named Claude Code chats when the draft
+  scrolls above the field and the visible text matches the pasted message.
+
+## [1.35.10] - 2026-12-23
+
+### Changed
+
+- Remote hides completed agents from the count and list by default.
+  Turn on **Show completed** to browse finished conversations.
+- Tap a linked subagent card in a Claude Code or Codex chat to open
+  its conversation. A chooser appears when several children match.
+
+### Fixed
+
+- Remote now finds copied agents in branched Claude Code sessions
+  and their nested reviewers. Verified children with missing parent
+  files remain accessible in a partial tree.
+
 ## [1.35.9] - 2026-12-23
 
 ### Added

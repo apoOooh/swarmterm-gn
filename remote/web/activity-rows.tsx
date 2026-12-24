@@ -1,6 +1,7 @@
-import { memo } from 'react'
+import type { AgentNode } from '../../src/remote/protocol'
+import { createContext, memo, useContext } from 'react'
 import {
-  ArrowDownLeft, ArrowUpRight, ChevronDown, CircleCheck, CircleStop, Clock3,
+  ArrowDownLeft, ArrowUpRight, ChevronDown, ChevronRight, CircleCheck, CircleStop, Clock3,
   GitFork, Play, TriangleAlert, Wrench,
 } from 'lucide-react'
 import { anonymousResult, MAX_PREVIEW_NAMES, sameEvent, sameRun, type Item, type Subagent, type ToolRun } from './activity'
@@ -16,7 +17,34 @@ const states = {
   stopped: ['Stopped', CircleStop],
 } as const
 
+export type AgentChoices = {
+  nodes: AgentNode[]
+  choose: (trigger: HTMLButtonElement, name: string) => void
+}
+
+export const AgentLinks = createContext<{
+  tree?: AgentChoices
+  branch?: string
+  agent: string
+  busy: boolean
+  select: (id: string) => void
+} | undefined>(undefined)
+
+export function matchesAgent(node: AgentNode, branch: string | undefined, agent: string, name: string) {
+    if (!/^[a-f0-9]{64}$/.test(node.id) || node.parent !== branch) return false
+    if (node.title === name) return true
+    // Codex can label the same child by task name or nickname.
+    const parts = agent === 'codex' && /^([\p{L}\p{N}_-]+) \(([^()]+)\)$/u.exec(node.title)
+    return parts && (parts[1] === name || parts[2] === name)
+}
+
 export const SubagentEvent = memo(function SubagentEvent({ id, event }: { id: string; event: Subagent }) {
+  const links = useContext(AgentLinks)
+  const name = event.name?.trim()
+  const matches = name && links?.tree ? links.tree.nodes.filter(node =>
+    matchesAgent(node, links.branch, links.agent, name)) : []
+  const child = matches.length === 1 ? matches[0] : undefined
+  const metadata = [child?.model?.trim(), child?.effort?.trim()].filter(Boolean).join(' · ')
   const [label, Icon] = Object.hasOwn(states, event.state) ? states[event.state] : ['Updated', GitFork] as const
   return (
     <div className="subagent-event" data-state={event.state} data-message={id}>
@@ -27,7 +55,15 @@ export const SubagentEvent = memo(function SubagentEvent({ id, event }: { id: st
           <span><Icon aria-hidden="true" size={14} />{label}</span>
         </div>
         {event.name && <bdi>{event.name}</bdi>}
+        {metadata && <small className="subagent-settings" dir="auto">{metadata}</small>}
       </div>
+      {links && name && matches.length > 0 && <button className="open-agent"
+        aria-label={(matches.length === 1 ? 'Open agent ' : 'Choose agent ') + event.name}
+        aria-description={metadata || undefined}
+        aria-haspopup={matches.length > 1 ? 'dialog' : undefined}
+        disabled={links.busy} onClick={e => child ? links.select(child.id) : links.tree?.choose(e.currentTarget, name)}>
+        <ChevronRight size={18} aria-hidden="true" />
+      </button>}
     </div>
   )
 }, (previous, next) => previous.id === next.id && sameEvent(previous.event, next.event))

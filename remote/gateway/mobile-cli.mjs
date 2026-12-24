@@ -166,6 +166,7 @@ export function registerCli(mobile) {
         await new Promise(resolve => setTimeout(resolve, 100))
         return { note: 'Sent to CLI. Check Live output for the result.' }
       }
+      if (q.op === 'pane.read') return { output: screen + '\nview ' + view }
       if (q.op !== 'menu.key') return {}
       if (q.key === 'escape') {
         delete pane(f).menu
@@ -200,6 +201,8 @@ export function registerCli(mobile) {
     await page.locator('.output').getByText('view 5').waitFor()
     await button(page, 'Enter').tap()
     const dialog = page.getByRole('dialog', { name: 'Confirm this choice?' })
+    await dialog.locator('.question-selected').filter({ hasText: 'Opus 5.6' }).waitFor()
+    assert.match(await dialog.locator('pre').textContent(), /view 5/)
     await button(dialog, 'Cancel').tap()
     await button(page, 'Enter').tap()
     await button(dialog, 'Send to menu').tap()
@@ -212,6 +215,27 @@ export function registerCli(mobile) {
     ])
   }, options())
 
+  mobile('cli menu follows the selection above the keyboard without locking the keys', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 320, height: 640 })
+    f.content = (q, data) => q.text === 'live' ? { ...data, output: screen } : data
+    await open(f)
+    pane(f).menu = { id: 'm1', view: 'v1', confirm: true }
+    await f.push(f.snapshot)
+    await button(page, 'Open menu').tap()
+    await button(page, 'Keyboard').tap()
+    await page.getByLabel('Text for the menu').fill('opus')
+    await page.setViewportSize({ width: 320, height: 400 })
+    await page.waitForFunction(() => {
+      const line = document.querySelector('.output .question-selected')?.getBoundingClientRect()
+      const box = document.querySelector('.thread')?.getBoundingClientRect()
+      return document.documentElement.style.getPropertyValue('--height') === '400px' &&
+        line && box && line.top >= box.top - 1 && line.bottom <= box.bottom + 1
+    })
+    assert.ok(await button(page, 'Enter').isEnabled())
+    assert.equal(await button(page, '↓ Latest').count(), 0)
+  }, options('codex'))
+
   mobile('cli menu opened on the PC never moves the phone and offers a way in', async f => {
     const { page } = f
     await open(f)
@@ -221,9 +245,11 @@ export function registerCli(mobile) {
     await button(page, 'Open menu').waitFor()
     await page.getByText('All tests passed.').waitFor()
     await button(page, 'Open menu').tap()
+    f.respond = q => q.op === 'pane.read' ? { error: 'Unavailable' } : {}
     await button(page, 'Enter').tap()
     const dialog = page.getByRole('dialog', { name: 'Confirm this choice?' })
-    await dialog.waitFor()
+    await dialog.getByRole('status').waitFor()
+    assert.ok(await button(dialog, 'Send to menu').isDisabled())
     // Another screen needs another decision.
     pane(f).menu = { id: 'm1', view: 'v2', confirm: true }
     await f.push(f.snapshot)

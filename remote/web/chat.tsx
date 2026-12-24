@@ -24,6 +24,7 @@ type ChatProps = {
   output: string
   boundary?: number
   earlierOutput: (offset: number) => Promise<Response>
+  newSession: (button: HTMLButtonElement) => void
   contentError: string
   composer: ReturnType<typeof useComposer>['composer']
   busy: boolean
@@ -34,7 +35,7 @@ type ChatProps = {
 }
 
 export function Chat({
-  pane: p, saved, readLive, setMode, history, output, boundary, earlierOutput, contentError, composer, busy, act,
+  pane: p, saved, readLive, setMode, history, output, boundary, earlierOutput, newSession, contentError, composer, busy, act,
   commands, press, pressing, resumeHere, bookmark,
 }: ChatProps) {
   // Keys only fit a menu the CLI opened itself. InputContext covers the rest.
@@ -82,7 +83,8 @@ export function Chat({
         )}
       </nav>
       {readLive && !saved && !contentError ? (
-        <LiveOutput bookmark={bookmark} setReading={setReading} boundary={boundary} output={output} read={earlierOutput} pages={p.menu?.pages} disabled={busy || pressing} press={press} />
+        <LiveOutput bookmark={bookmark} setReading={setReading} boundary={boundary} output={output} menu={!!p.menu}
+          read={earlierOutput} pages={p.menu?.pages} disabled={busy || pressing} press={press} />
       ) : (
         <Thread agent={p.agent} history={history} receipts={composer.receipts}>
           {contentError && !history.stale ? (
@@ -91,6 +93,9 @@ export function Chat({
             <p>Restore this workspace to view its live panes.</p>
           ) : null}
         </Thread>
+      )}
+      {!saved && p.phase === 'exited' && (
+        <button disabled={busy} onClick={e => newSession(e.currentTarget)}>Start a new session</button>
       )}
       {!saved && supported(p.agent) && (menu ? (
         <>
@@ -160,11 +165,16 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
   }, [sending, draft])
   // Keep the same editor, selection and IME through every live input state.
   const { agent, status } = pane
+  const last = composer.receipts.at(-1)
+  const retry = last?.status === 'Delivery unknown' && last.text === draft &&
+    last.files.length === (files?.length ?? 0) && last.files.every((name, i) => files?.[i].name === name)
   const working = status === 'working'
   const ready = acceptsMessages(pane)
-  const available = !!pane.slash && !!pane.generation && status === 'idle'
+  const available = !!pane.slash && !!pane.generation && (status === 'idle' || working)
   const command = slash && available && parseSlash(agent, draft)
-  const listing = expanded && slash && available
+  const deferCompact = working && agent === 'codex' && draft === '/compact' && !!command
+  const queue = !files?.length && !slash && status === 'blocked' && pane.input === 'wait'
+  const listing = expanded && slash && supported(agent)
   const { catalog, loading, load } = commands
   useEffect(() => {
     if (listing) load()
@@ -172,7 +182,8 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
   const options = listing
     ? [...argumentOptions(catalog, draft), ...slashOptions(agent, draft, catalog?.commands)] : []
   function help() {
-    if (status !== 'idle') return 'Wait for an idle pane to send commands.'
+    if (status !== 'idle' && !working) return 'Finish the open prompt before sending a command.'
+    if (deferCompact) return 'Codex will compact the conversation after this task finishes.'
     if (!available) return 'Update the desktop for slash commands.'
     if (draft === '/goal ') return 'Type a one-line objective, then tap Send.'
     if (draft.length > 1 && !command) return 'Use one line: / and a command name, then any options.'
@@ -213,7 +224,7 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
     >
       {picker.trigger}
       {picker.popup}
-      {available && !draft && !files?.length && (
+      {supported(agent) && !draft && !files?.length && (
         <button className="slash-trigger" aria-label="Slash commands" title="Slash commands"
           disabled={sending} onClick={() => insert('/')}>/</button>
       )}
@@ -281,7 +292,7 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
         aria-haspopup={command && command.confirm ? 'dialog' : undefined}
         onClick={e => send(e.currentTarget)}
       >
-        Send
+        {deferCompact || queue ? 'Queue' : retry ? 'Retry' : 'Send'}
       </button>
     </footer>
   )

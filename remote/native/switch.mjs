@@ -3,10 +3,10 @@ import { readFile, rename } from 'node:fs/promises'
 import { join } from 'node:path'
 import { approve } from './catalog.mjs'
 
-export async function checkQueuedSwitch({ page, mobile, claude, id, dir, step, until }) {
-  step('queue a phone account switch behind a synthetic subagent start')
+export async function checkQueuedSwitch({ page, mobile, claude, id, dir, step, until, retry }) {
+  step(retry ? 'switch Claude account with a scrolled draft during automatic retry' : 'queue a phone account switch behind a synthetic subagent start')
   const name = 'Offline switch profile'
-  const before = await page.evaluate(async ({ id, name }) => {
+  const before = await page.evaluate(async ({ id, name, retry }) => {
     const { useAgentAccountsStore } = await import('/src/store/agent-accounts-store.ts')
     const { useAppStore } = await import('/src/store/app-store.ts')
     const { useSubagentStore } = await import('/src/store/subagent-store.ts')
@@ -15,34 +15,39 @@ export async function checkQueuedSwitch({ page, mobile, claude, id, dir, step, u
     const { layout } = useAppStore.getState().workspaces.find(w => w.layout.resumeSessionId === id)
     useAppStore.getState().renamePane(layout.id, 'Offline account check')
     const tid = layout.terminalId
-    useSubagentStore.getState().note(tid, { generation: getTerminalGeneration(tid), edge: 'start' }, Date.now())
+    if (!retry) useSubagentStore.getState().note(tid, { generation: getTerminalGeneration(tid), edge: 'start' }, Date.now())
     return { profile, tid, leaf: layout.id, spawn: getTerminalSpawnId(tid) }
-  }, { id, name })
+  }, { id, name, retry })
   assert.ok(before.profile.id && before.spawn)
   const title = 'Offline account check'
   await mobile.locator('.connection-header').getByText(title, { exact: true }).first().waitFor({ state: 'attached' })
-  const target = name + ' · ' + title + ' · ' + claude.name
+  const target = 'Default → ' + name
+  const context = title + ' · ' + claude.name
   const picker = mobile.locator('.pane-account')
   await picker.click()
   await approve(mobile, mobile.locator('.account-row').filter({ hasText: name }),
-    'Switch account?', target, 'Switch account')
+    'Switch account?', target, 'Switch account', context)
   step('verify the queued hold before overriding it')
-  await picker.getByText('Queued · Subagents running', { exact: true }).waitFor()
+  await picker.getByText(retry ? 'Queued · Draft on PC' : 'Queued · Subagents running', { exact: true }).waitFor()
+  if (retry) {
+    await mobile.getByRole('button', { name: 'Clear PC draft', exact: true }).waitFor()
+    assert.equal(await mobile.getByText('A menu or question is open in this pane.', { exact: true }).count(), 0)
+  }
   await picker.click()
   const force = mobile.locator('.account-pending').getByRole('button', { name: 'Switch now', exact: true })
   await force.waitFor()
-  assert.ok(await page.evaluate(async ({ tid, profile, spawn }) => {
+  assert.ok(await page.evaluate(async ({ tid, profile, spawn, retry }) => {
     const { getTerminalSpawnId, getTerminalAccountId } = await import('/src/lib/terminal-registry.ts')
     const { byId, hold } = (await import('/src/store/pending-switch-store.ts')).usePendingSwitchStore.getState()
-    return byId[tid]?.to === profile.id && hold[tid] === 'subagents' &&
+    return byId[tid]?.to === profile.id && hold[tid] === (retry ? 'draft' : 'subagents') &&
       getTerminalSpawnId(tid) === spawn && !getTerminalAccountId(tid)
-  }, before))
+  }, { ...before, retry }))
 
   step('confirm Switch now and verify the restarted profile and copied transcript')
   // Preserve the first process verdict. The fixture exclusively creates a new file on restart.
   const verdict = join(claude.cwd, 'prompt-verdict-' + id + '.txt')
   await rename(verdict, verdict + '.before-switch')
-  await approve(mobile, force, 'Switch account now?', target, 'Switch now')
+  await approve(mobile, force, 'Switch account now?', target, 'Switch now', context)
   await until(() => page.evaluate(async ({ tid, profile, spawn, leaf, id }) => {
     const { useAppStore } = await import('/src/store/app-store.ts')
     const { getTerminalAccountId, getTerminalSpawnId, readScreenText } = await import('/src/lib/terminal-registry.ts')

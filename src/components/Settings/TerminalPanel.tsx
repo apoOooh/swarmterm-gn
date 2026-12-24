@@ -1,3 +1,5 @@
+import { TasksButton } from '@/components/TitleBar/Tasks'
+import { isWindowsPlatform } from '@/lib/platform'
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from 'react'
 import { MANAGED_LABEL, isLaunchModeLocked } from '@/lib/policy'
 import { useEdition, usePolicyStore } from '@/store/policy-store'
@@ -892,6 +894,7 @@ function BuildPrioritySettings(): ReactElement {
   return (
     <section className="rounded-xl border border-border bg-card/40 p-5 sm:p-6">
       <h2 className="text-sm font-semibold text-foreground">Process priority</h2>
+      {isWindowsPlatform() && <TasksButton settings />}
       <p className="mt-1 text-xs text-muted-foreground">
         Keeps heavy builds and tools started in a pane from making Windows unresponsive. Applies live to running
         panes. A workspace can opt out from its ⋮ menu.

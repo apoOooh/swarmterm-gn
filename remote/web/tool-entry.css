@@ -45,6 +45,9 @@
   color: var(--muted);
   font-size: 13px;
 }
+.tool-detail > p:has(button) {
+  padding-inline-start: 22px;
+}
 .tool-detail > .tool-field bdi {
   color: var(--text);
   white-space: pre-wrap;

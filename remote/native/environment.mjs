@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer as tcpServer } from 'node:net'
 import { existsSync } from 'node:fs'
-import { copyFile, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
@@ -163,10 +163,12 @@ async function attach(child, debugPort, step, diagnostics) {
   }
 }
 
-export async function run(exe, hosted, step, exercise) {
+export async function run(exe, hosted, step, exercise, { tasks = false, interactive = false, phone: withPhone = !tasks } = {}) {
   assert.equal(process.platform, 'win32')
   assert.match(exe, /[\\/]debug[\\/]swarmterm\.exe$/i)
-  const home = await mkdtemp(join(root, 'node_modules/.remote-native-'))
+  // Resolve junctions before seeding transcripts or creating the isolated queue.
+  const base = await realpath(join(root, tasks ? 'src-tauri/target' : 'node_modules'))
+  const home = await mkdtemp(join(base, tasks ? '.tasks-native-' : '.remote-native-'))
   let vite, child, phone, stopped
   const created = [home]
   const system = join(process.env.SystemRoot, 'System32')
@@ -179,6 +181,7 @@ export async function run(exe, hosted, step, exercise) {
     const debugPort = probe.address().port
     probe.close()
     const env = await environment(home, debugPort)
+    if (tasks && interactive) delete env.SWARMTERM_DEV_HIDDEN
     const cwd = join(home, 'workspace')
     const id = randomUUID()
     const catalog = await seedCatalog(home, cwd, id)
@@ -186,9 +189,18 @@ export async function run(exe, hosted, step, exercise) {
     await fixture(home)
     const app = join(home, 'bin/swarmterm.exe')
     await copyFile(resolve(exe), app)
+    if (tasks) {
+      env.SWARMTERM_TASK_TEST_DIR = join(home, 'queue')
+      env.SWARMTERM_TASK_QUEUE_ID = createHash('sha256').update(env.SWARMTERM_TASK_TEST_DIR.toLowerCase()).digest('hex')
+      const runner = join(home, 'bin/swarmterm-task.exe')
+      await copyFile(join(dirname(exe), 'swarmterm-task.exe'), runner)
+      assert((await readFile(runner)).includes('SWARMTERM_TASK_TEST_DIR'), 'expected a debug runner')
+    }
     if (hosted) await copyFile(join(dirname(exe), 'swarmterm-host.exe'), join(home, 'bin/swarmterm-host.exe'))
     const binary = await readFile(app)
     assert(binary.includes(identifier) && binary.includes(url) && binary.includes('SWARMTERM_DEV_HIDDEN'))
+    if (tasks) assert(binary.includes('SWARMTERM_TASK_TEST_DIR'), 'expected a debug Tasks build')
+    if (tasks && withPhone) assert(binary.includes('remote_task_sample'), 'expected a Remote Tasks build')
 
     step('isolated dev server')
     vite = await createServer({
@@ -197,7 +209,7 @@ export async function run(exe, hosted, step, exercise) {
       server: { host: devHost, port, strictPort: true, hmr: false, watch: null },
     })
     await vite.listen()
-    phone = await chromium.launch({ env, args: denyExternal })
+    if (withPhone) phone = await chromium.launch({ env, args: denyExternal })
     // Windows Known Folders may ignore APPDATA overrides. Claim only fresh
     // directories for this build; never reuse an installation or credentials.
     const folders = JSON.parse(execFileSync(join(system, 'WindowsPowerShell/v1.0/powershell.exe'),
@@ -216,7 +228,7 @@ export async function run(exe, hosted, step, exercise) {
     env.WEBVIEW2_USER_DATA_FOLDER = join(folders[1], identifier, 'webview')
     await mkdir(env.WEBVIEW2_USER_DATA_FOLDER)
 
-    step('hidden WebView2 launch and private CDP')
+    step('isolated WebView2 launch and private CDP')
     let requested = false
     vite.httpServer.on('request', () => { requested = true })
     child = spawn(join(home, 'target/debug/supervisor.exe'), [String(debugPort)], {
@@ -247,12 +259,12 @@ export async function run(exe, hosted, step, exercise) {
         'supervisor running', child.exitCode === null)
       throw error
     })
-    const mobile = await phone.newPage({
+    const mobile = await phone?.newPage({
       viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: 'block',
     })
     page.setDefaultTimeout(20000)
-    mobile.setDefaultTimeout(20000)
-    await exercise({ page, mobile, cwd, id, bin: dirname(app), catalog, claude })
+    mobile?.setDefaultTimeout(20000)
+    await exercise({ page, mobile, cwd, id, bin: dirname(app), catalog, claude, queueId: env.SWARMTERM_TASK_QUEUE_ID })
   } finally {
     // The supervisor outlives the app and confirms its whole job is empty.
     // A nonzero exit is inconclusive. Keep every profile and endpoint for recovery.

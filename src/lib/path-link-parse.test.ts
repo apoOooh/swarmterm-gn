@@ -52,6 +52,11 @@ describe('detectPathCandidates', () => {
     ])
   })
 
+  it('keeps a parenthesised position before sentence punctuation', () => {
+    expect(detectPathCandidates('see src/foo.ts(42).')).toEqual([{ text: 'src/foo.ts(42)', start: 4, end: 18 }])
+    expect(detectPathCandidates('in src/foo.ts(42,9), then')[0].text).toBe('src/foo.ts(42,9)')
+  })
+
   it('ignores a bare word with no separator', () => {
     expect(detectPathCandidates('foo.ts is fine')).toEqual([])
   })
@@ -78,6 +83,7 @@ describe('listingEntry', () => {
   it('marks folder rows and ignores headers and prose', () => {
     expect(listingEntry('d-----        10.10.2026     22:25                assets')).toMatchObject({ text: 'assets', dir: true })
     expect(listingEntry('d-----        10.10.2026     22:25                mit leerzeichen')?.text).toBe('mit leerzeichen')
+    expect(listingEntry('d-----        10.10.2026     22:25                2026 photos')).toMatchObject({ text: '2026 photos', dir: true })
     expect(listingEntry('Mode                 LastWriteTime         Length Name')).toBeNull()
     expect(listingEntry('see logo.svg')).toBeNull()
   })

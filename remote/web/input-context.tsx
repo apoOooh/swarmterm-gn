@@ -1,5 +1,6 @@
 import type { Pane, PaneCommand } from '../../src/remote/protocol'
 import { acceptsMessages, type Waiting } from './drafts'
+import { ChoiceBlock } from './live-screen'
 
 type WaitingProps = {
   waiting: Waiting[]
@@ -67,8 +68,8 @@ function Leftover({ pane, busy, act }: Pick<Props, 'pane' | 'busy' | 'act'>) {
     <div className="question-actions leftover" role="region" aria-label="Unsent text on the PC">
       <small>{draft.own ? 'Your last message is still unsent on the PC.'
         : draft.list ? 'A list, or unsent numbered text on the PC.' : 'Unsent text in the message field on the PC.'}</small>
-      {!draft.list && <button disabled={busy} aria-haspopup={popup} onClick={finish('draft.send')}>Send it</button>}
-      <button disabled={busy} aria-haspopup={popup} onClick={finish('draft.clear')}>Clear it</button>
+      {!draft.list && <button disabled={busy} aria-haspopup={popup} onClick={finish('draft.send')}>Send PC draft</button>}
+      <button disabled={busy} aria-haspopup={popup} onClick={finish('draft.clear')}>Clear PC draft</button>
     </div>
   )
 }
@@ -95,14 +96,14 @@ export function InputContext({ pane, live, busy, act, press, sendAnyway, openLiv
           {!live && <button onClick={openLive}>Show screen</button>}
           {cliQueue.steer && (
             <button disabled={busy} aria-haspopup="dialog"
-              onClick={e => act({ op: 'queue.steer', queue: cliQueue.id }, e.currentTarget)}>Send now</button>
+              onClick={e => act({ op: 'queue.steer', queue: cliQueue.id }, e.currentTarget)}>Send queued</button>
           )}
         </div>
       )}
       <Leftover pane={pane} busy={busy} act={act} />
       {asks && (
         <div className="question">
-          {question && <pre tabIndex={0} aria-label="Current question">{question}</pre>}
+          {question && <ChoiceBlock label="Current question" text={question} />}
           <div className="question-actions">
             <small id="input-mode" aria-live="polite">{mode(pane)}</small>
             {question && (

@@ -2662,6 +2662,41 @@ function queuedPick() {
     from: mock.account, to: undefined, sessionId: mock.session, source: 'user' as const, queuedAt: Date.now() }
 }
 
+test('Claude timed retry keeps a scrolled draft and permits only a confirmed account change', async () => {
+  const pending = { ...queuedPick(), agentId: 'claude-code' }
+  mock.agent = pending.agentId
+  useAgentAccountsStore.setState({
+    accounts: [{ id: 'private-id', name: 'Work', agentId: 'claude-code', configDir: 'private-dir' }],
+  })
+  const store = usePendingSwitchStore.getState()
+  const rows = [
+    'Agent stopped due to HTTP 429',
+    '─── ↑ 9 more  Earlier work… ─',
+    '  page and other versions drop down. And', '  then when I played it, played it from',
+    '  the wrong tracker.', '────────────────────────────',
+    '  ⚠ Usage limit reached · limit resets 1am',
+    '    Continuing automatically at 1am · esc',
+    '    to cancel · /usage-credits to continue', '    now',
+    '  5h ████████ 100% 2h 42m left', '  7d ███████░ 91% 5d 5h left',
+  ]
+  show(rows, 4)
+  store.queue(pending, 'draft')
+  try {
+    const pane = await currentPane()
+    expect(pane.menu).toBeUndefined()
+    expect(pane.account?.pending).toMatchObject({ hold: 'draft', canForce: true })
+    const q = { ...await accountRequest(), op: 'account.force' as const }
+    await expect(execute(q, connected)).rejects.toThrow()
+    await execute({ ...q, confirmed: true }, connected)
+    const { authorized } = mock.confirmSwitch.mock.calls[0][1]
+    expect(authorized()).toBe(true)
+    show([...rows, 'Enter to confirm · Esc to cancel'], 4)
+    expect(authorized()).toBe(false)
+    expect((await currentPane()).account?.pending?.canForce).toBeUndefined()
+    expect(mock.write).not.toHaveBeenCalled()
+  } finally { store.drop('secret') }
+})
+
 test.each(['subagents', 'draft'] as const)('pane accounts confirm exactly one manual %s hold', async hold => {
   const pending = queuedPick()
   mock.draft = hold === 'draft'
@@ -2819,18 +2854,48 @@ test('slash Codex reads /model in a narrow pane with project and branch status',
   expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~/model \x1b[201~', '\r'])
   expect((await currentPane()).menu?.id).toBeTruthy()
 })
-test.each(['codex', 'claude-code'])('slash send reads back idle %s before Enter', async agent => {
+test.each(['codex', 'claude-code'].flatMap(agent => [false, true].map(working => ({ agent, working }))))(
+  'slash send reads back $agent before Enter (working=$working)', async ({ agent, working }) => {
   mock.agent = agent
+  if (working) mock.state = 'working'
   const prompt = (draft = '') => agent === 'codex'
     ? show(['› ' + draft, '? for shortcuts'])
     : show(['──────────', '❯ ' + draft, '──────────', '? for shortcuts'], 1)
   prompt()
-  const { generation, slash } = await currentPane()
+  const { generation, slash, action, resumeHere } = await currentPane()
+  if (working) expect(resumeHere).toBeUndefined()
   expect(slash).toBeTruthy()
   mock.write.mockImplementationOnce(() => prompt('/goal clear'))
-  await execute({ ...request, generation, slash, agent, op: 'slash.send', text: '/goal clear', confirmed: true }, connected)
+  await execute({ ...request, generation, action, slash, agent, op: 'slash.send', text: '/goal clear', confirmed: true }, connected)
   expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~/goal clear\x1b[201~', '\r'])
 })
+test('working Codex defers /compact via Tab exactly once', async () => {
+  mock.agent = 'codex'
+  mock.state = 'working'
+  show(['› Explain this codebase', '? for shortcuts'])
+  const { generation, action, slash } = await currentPane()
+  mock.write.mockImplementationOnce(() => show(['› /compact', '? for shortcuts']))
+    .mockImplementationOnce(() => show(['› Explain this codebase', '? for shortcuts']))
+  const reply = await execute({ ...request, generation, slash, action, agent: 'codex', op: 'slash.send', text: '/compact' }, connected)
+  expect(reply.note).toContain('Codex queue')
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~/compact\x1b[201~', '\t'])
+})
+
+test.each(['changed turn', 'approval'])('working Codex never sends Tab into a %s', async reason => {
+  mock.agent = 'codex'
+  mock.state = 'working'
+  show(['› Explain this codebase', '? for shortcuts'])
+  const { generation, action, slash } = await currentPane()
+  mock.write.mockImplementationOnce(() => {
+    if (reason === 'changed turn') mock.state = 'idle'
+    show(reason === 'approval' ? ['Allow command?', '› 1. Yes', '2. No'] : ['› /compact', '? for shortcuts'])
+  })
+  const command = { ...request, generation, action, slash, agent: 'codex', op: 'slash.send' as const, text: '/compact' }
+  await execute(command, connected).catch(() => undefined)
+  expect(mock.write).toHaveBeenCalledTimes(1)
+  expect(mock.write.mock.calls[0][2]).toContain('/compact')
+})
+
 test('a send in a hidden window waits for the late redraw before Enter', async () => {
   mock.agent = 'codex'
   const prompt = (draft = '') => show(['› ' + draft, '? for shortcuts'])
@@ -4218,4 +4283,11 @@ test('a new session or workspace starts in the chosen pool', async () => {
   mock.create.mockReturnValue(created)
   await execute({ ...q, op: 'workspace.create' }, connected)
   expect(mock.create).toHaveBeenCalledWith(expect.objectContaining({ accountIds: ['second-id'], poolIds: ['private-pool'] }))
+})
+
+test('Tasks only accepts an authenticated PC-wide read without additional fields', async () => {
+  const request = { id: 'monitor', op: 'tasks.get' } as const
+  await expect(execute(request, () => false)).rejects.toBeDefined()
+  for (const extra of [{ text: 'launch' }, { paneId: 'target' }, { action: 'abort' }, { workspaceId: 'w' }])
+    await expect(execute({ ...request, ...extra }, connected)).rejects.toBeDefined()
 })

@@ -4,5 +4,6 @@
 
 pub mod browser;
 pub mod peers;
+pub mod tasks;
 pub mod warroom;
 pub mod worktree;

@@ -54,6 +54,32 @@ against the installed binary and copies it again if they differ
 like the rest of the profile; the check catches a damaged or swapped copy,
 not a same-user attacker racing the start.
 
+### Task runner
+
+Both Windows editions ship [`swarmterm-task.exe`](task-runner.md).
+New panes receive a hash-checked copy under
+`%LOCALAPPDATA%\<app id>\task-binaries\<digest>\` and an expected queue
+identity. A surviving terminal host can keep using its staged version.
+A mismatched queue or inaccessible state directory can prevent submission.
+The check protects against accidentally using another queue. Processes
+running as the same Windows user can already run commands and modify local
+user data. The queue is a scheduling aid, with no privilege separation.
+
+The runner launches the system `cmd.exe` under a Windows Job Object.
+A timeout or abort stops the job tree. Work handed off to an external
+service can outlive it. CPU assignments and priority limit contention.
+Memory figures are estimates and observations, with no memory limit.
+Owners hold separate core claims during execution and cleanup so losing
+a queue record does not immediately free a running job's cores.
+Queue controls match live identities and expected states. A waiter that
+has just started needs a new abort decision. Never delete live queue data.
+
+The default queue is private to the Windows user and edition. Legacy
+sharing requires explicit confirmation of the supported script digest,
+folder identity and CPU mapping. Swarmterm does not run that script.
+Other writers in the shared folder must be trusted. They can record
+complete commands. See [retention and previews](../PRIVACY.md#task-data-and-command-visibility).
+
 ### Local MCP server
 
 The MCP server binds only `127.0.0.1` on a random port
@@ -125,6 +151,37 @@ Tools: open a web preview (http/https URLs only), list/spawn/remove worktrees
 (only in workspaces with worktree isolation on; removal refuses uncommitted
 changes and paths outside `<repo>.worktrees`), and the War Room tools.
 Settings → MCP removes the server entry from an agent profile's configuration.
+
+The [task tools](task-guidance.md) require a live, enabled agent pane.
+Shared discovery text does not confer access. The server checks the
+pane's bearer, settled generation and agent profile. Any process with
+that bearer has the pane's authority.
+
+- `tasks.help` gives fixed guidance. `tasks.resources` reports aggregate
+  system and queue figures.
+- `tasks.execute` requests one command. `tasks.list`, `tasks.history` and
+  `tasks.status` cover only requests by this pane generation. `tasks.cancel`
+  applies to pending approval and queued work. `tasks.abort` stops a running
+  task tree. These controls use opaque IDs and cannot target shell jobs.
+- Only a user in the focused main desktop window can approve. Review the
+  full command, directory and limits. Urgency requires confirmation of lead
+  authorization. Closing the review denies it. Requests expire after two
+  minutes. `DisableRoutineCommands` blocks submission and launch.
+  `DisableMcp` prevents startup of the server. Both leave ordinary shell
+  access subject to the shell's permissions.
+
+**Approved commands run as the signed-in user outside the CLI sandbox.**
+The initial folder must be the configured pane startup folder or a
+descendant. Swarmterm refuses redirects such as junctions. This check
+sets the starting directory only. Commands can access other files,
+programs and networks with the user's permissions. Project scripts,
+the contents of a directory and programs found through PATH can change.
+The desktop rechecks the owner, queue, working directory, policy and
+staged executable before launch. The app keeps the verified image open
+through process creation. Identical request IDs and arguments return
+the existing record within that pane and app session. A changed payload
+is rejected. The record does not survive an app restart. Check the
+desktop queue after a lost response and avoid automatic retries.
 
 Claude Code and Codex reach the server through a local stdio proxy
 (`swarmterm.exe --mcp-stdio`, `src-tauri/src/mcp_stdio.rs`), which their
@@ -293,8 +350,9 @@ user presses a key while the dialog is open. A pane process could draw a fake
 dialog to receive those keys; they are arrow keys and Enter in its own pane,
 which it can already read from the user anyway.
 
-The same filter applies to every child process Swarmterm starts, through one
-helper (`terminal_env::command`, environment cleared, then the filtered copy):
+Swarmterm clears the inherited environment and applies the effective
+filter for the launches below. Most use `terminal_env::command`. Panes
+use the spawn plan.
 
 | Child process | Where |
 |---|---|
@@ -306,7 +364,27 @@ helper (`terminal_env::command`, environment cleared, then the filtered copy):
 | Codex `--help` probe, `opencode session list` | `hook/codex.rs`, `sessions/opencode.rs` |
 | Voice companion (buzzkey) launch and hardware probe | `voice/companion/system.rs` |
 
-Exceptions: the terminal host process (`swarmterm-host.exe`) is Swarmterm's own
+Approved MCP tasks use a separate launch path in `task_api.rs`. The app
+clears the environment and copies only the intersection of its effective
+environment policy with the following fixed list.
+
+- `SystemRoot`, `WINDIR`, `SystemDrive`, `COMSPEC`, `PATH`, `PATHEXT`
+- `USERPROFILE`, `LOCALAPPDATA`, `APPDATA`, `TEMP`, `TMP`
+- `PROGRAMFILES`, `PROGRAMFILES(X86)`, `PROGRAMDATA`
+- `NUMBER_OF_PROCESSORS`, `PROCESSOR_ARCHITECTURE`, `__PSLockdownPolicy`
+- `SCCACHE_DIR`, `SCCACHE_CACHE_SIZE`
+
+The app sends a bounded job description to the runner through standard
+input and receives status frames on its standard output. The runner
+checks the environment again, sets thread hints, marks the active job
+and supplies local cache defaults when needed. The approved command's
+standard input, output and error point to `NUL`. Explicit redirection can
+still create files. No command output is returned by MCP. Shell-launched
+tasks instead inherit the caller's shell environment and streams. The
+runner strips inherited `SWARMTERM_*` and `OPENCODE_CONFIG_CONTENT`
+before launching either kind of job.
+
+The terminal host process (`swarmterm-host.exe`) is Swarmterm's own
 binary and clears its environment before each pane; images, videos and HTML
 opened "in the default application", and web links opened in the default
 browser (the Tauri opener's `open_url`), go through the Windows shell
@@ -408,7 +486,8 @@ wins per value. The policy is read once at start and cannot be changed while
 the app runs. Each lock is enforced in the backend at the point of action
 (`src-tauri/src/policy.rs`): bypass launch lines, War Room execute,
 `worktree.spawn`, the MCP server and its enrollment, companion install and
-updates, speech-model downloads, command routines, the web preview, hang dumps, the team package, and a
+updates, speech-model downloads, command routines, MCP task execution,
+the web preview, hang dumps, the team package, and a
 forced environment filter with an admin allow list. The renderer only greys out
 locked controls. Details: [admin-policy.md](admin-policy.md).
 
@@ -416,7 +495,7 @@ locked controls. Details: [admin-policy.md](admin-policy.md).
 
 The Swarmterm GN Corp build (Cargo feature `corp`, own identifier
 `com.apooooh.swarmterm.gn.corp`) compiles the locks `DisableBypassModes`,
-`DisableWarRoomExecute`, `DisableCompanion`, `DisableModelDownload`,
+`DisableWarRoomExecute`, `DisableRemoteControl`, `DisableCompanion`, `DisableModelDownload`,
 `DisableHangDumps`, `DisableTeamPackage`, `DisableAccountPool` and `EnvPolicy=default` into the binary (`policy::Edition::locks`). They are
 combined with the registry policy, which can add locks but not lift these. The
 buzzkey download/installer and the speech-model download are compiled out, not
@@ -453,6 +532,13 @@ DisableRemoteControl prevents loading the desktop credentials and reading
 remote thread updates. The Corp edition always applies it. Local processes,
 the main WebView, the gateway web deployment and the paired browser are
 trusted. See the [pilot protocol and review checklist](../remote/README.md).
+
+The paired phone's `tasks.get` request is read-only. It returns PC-wide
+CPU and physical memory usage and a bounded snapshot of this user's task
+queue. The desktop replaces local task identities with connection-specific
+labels. Paths, command text, process IDs, history and approvals are omitted.
+Terminal screens and transcripts can still expose them. No task approval
+or control operation is available through this dashboard.
 
 A browser session on the gateway ends 60 minutes after its last use and at
 most 12 hours after sign-in. A live connection to a PC, registering and

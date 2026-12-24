@@ -63,6 +63,8 @@ const CANDIDATE_RE = new RegExp(
 
 /** Trailing characters that end a sentence rather than a path. */
 const TRAILING_PUNCTUATION = /[.,;:!?'")\]}]+$/
+/** The same after a `(42)` or `(42,9)` suffix, which stays (`$1`). */
+const PUNCTUATION_AFTER_SUFFIX = /(\(\d+(?:,\d+)?\))[.,;:!?'")\]}]+$/
 
 export interface PathCandidate {
   text: string
@@ -86,7 +88,8 @@ export function detectPathCandidates(lineText: string): PathCandidate[] {
     let text = m[0]
     const start = m.index
     // A parenthesised suffix ends in `)`, which the punctuation trim would eat.
-    if (!/\)$/.test(text)) text = text.replace(TRAILING_PUNCTUATION, '')
+    if (PUNCTUATION_AFTER_SUFFIX.test(text)) text = text.replace(PUNCTUATION_AFTER_SUFFIX, '$1')
+    else if (!/\)$/.test(text)) text = text.replace(TRAILING_PUNCTUATION, '')
     if (text.length === 0 || text.length > MAX_CANDIDATE_LENGTH) continue
     out.push({ text, start, end: start + text.length })
   }
@@ -100,13 +103,13 @@ export function detectPathCandidates(lineText: string): PathCandidate[] {
  * back with `dir: true`.
  */
 export function listingEntry(line: string): (PathCandidate & { dir: boolean }) | null {
-  const m = /^([-ad][-a-z]{5})\s+\S+\s+\S+\s+(?:(\d+)\s+)?(\S.*?)\s*$/.exec(line)
+  // A file row always has a Length; a folder row never does, so a number there
+  // belongs to the name (`2026 photos`).
+  const dir = line.startsWith('d')
+  const m = (dir ? /^d[-a-z]{5}\s+\S+\s+\S+\s+(\S.*?)\s*$/ : /^[-a][-a-z]{5}\s+\S+\s+\S+\s+\d+\s+(\S.*?)\s*$/).exec(line)
   if (!m) return null
-  const dir = m[1].startsWith('d')
-  // A file row always has a Length; a folder row never does.
-  if (dir === (m[2] !== undefined)) return null
-  const start = line.lastIndexOf(m[3])
-  return { text: m[3], start, end: start + m[3].length, dir }
+  const start = line.lastIndexOf(m[1])
+  return { text: m[1], start, end: start + m[1].length, dir }
 }
 
 const LISTING_HEADER = /^\s*(?:Directory|Verzeichnis|Répertoire|Directorio|Directory of)\s*:?\s+(\S.*?)\s*$/
