@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { autoOpenList, type SavedWorkspace } from '@/lib/saved-workspaces'
 import { prepareSavedWorkspace } from '@/lib/saved-workspace-restore'
-import { keepRunningSessions, verifyPreparedOwners, prepareWorkspaceHandoff, resetSeenWorkspaceIds, useSavedWorkspacesStore, wireSavedWorkspaces, flushSavedWorkspaces } from './saved-workspaces-store'
+import { collectLeaves } from '@/lib/layout-tree'
+import { useAppStore } from './app-store'
+import { verifyPreparedOwners, prepareWorkspaceHandoff, resetSeenWorkspaceIds, useSavedWorkspacesStore, wireSavedWorkspaces, flushSavedWorkspaces } from './saved-workspaces-store'
 
 const entry = (id: string, updatedAt: number): SavedWorkspace => ({
   id, name: id, cwd: '/p', worktreeMode: false, updatedAt,
@@ -102,19 +104,32 @@ describe('transfer after successful native host discovery', () => {
   it('recognises a running pane whose session changed since it started', async () => {
     const sessionId = '12345678-0000-4000-8000-123456789abd'
     const cleared = { ...startup, layout: { ...startup.layout, sessionId } }
-    fixture([fact], [cleared])
+    const { invoke } = fixture([fact], [cleared])
+    const answer = invoke.getMockImplementation()!
+    // No file for the new session exists before its first message.
+    invoke.mockImplementation(async command => command === 'inspect_saved_workspace'
+      ? { rootAvailable: true, panes: [{ directoryAvailable: true, sessionAvailable: false }] }
+      : answer(command))
+    const leaves = () => useAppStore.getState().workspaces.flatMap(w => collectLeaves(w.layout))
+    useAppStore.setState({ workspaces: [] })
     try {
       const commit = await prepareWorkspaceHandoff([['original', 'generation']])
+      const store = useSavedWorkspacesStore.getState()
+      store.hydrate()
+      await store.open(cleared.id)
+      expect(useSavedWorkspacesStore.getState().notice).toBeNull()
+      expect(leaves()).toMatchObject([{ terminalId: 'original', sessionId }])
       commit()
-      const required = new Map([[fact.terminalId, { workspaceId: cleared.id, pane: fact }]])
-      // No file for the new session exists before its first message.
-      const inspection = { rootAvailable: true, panes: [{ directoryAvailable: true, sessionAvailable: false }] }
-      const { saved, warnings } = prepareSavedWorkspace(cleared, keepRunningSessions(cleared, inspection, required), {}, {})
-      verifyPreparedOwners(saved, required)
-      expect(saved.layout).toMatchObject({ terminalId: 'original', sessionId })
-      expect(warnings).toEqual([])
-      expect(keepRunningSessions(cleared, inspection, new Map())).toEqual(inspection)
-    } finally { vi.unstubAllGlobals() }
+      // An ordinary open still starts fresh when the session file is missing.
+      useAppStore.setState({ workspaces: [] })
+      await store.open(cleared.id)
+      expect(useSavedWorkspacesStore.getState().notice).toBeTruthy()
+      expect(leaves()).toHaveLength(1)
+      expect(leaves()[0].sessionId).toBeUndefined()
+    } finally {
+      useAppStore.setState({ workspaces: [] })
+      vi.unstubAllGlobals()
+    }
   })
 
   it('pins verified storage and defers all writes until desktop acknowledgement', async () => {

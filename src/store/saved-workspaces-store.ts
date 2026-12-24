@@ -52,7 +52,7 @@ function sameOwner(pane: DetachedPane, saved: ReturnType<typeof bootPanes>[numbe
 
 /** A pane that still runs needs no session file to be resumed from. After
  * /clear there is none until the first message. */
-export function keepRunningSessions(saved: SavedWorkspace, inspection: SavedWorkspaceInspection,
+function keepRunningSessions(saved: SavedWorkspace, inspection: SavedWorkspaceInspection,
   required: RequiredPanes): SavedWorkspaceInspection {
   const leaves = savedLeaves(saved.layout)
   return { ...inspection, panes: inspection.panes.map((pane, i) =>
