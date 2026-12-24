@@ -1,12 +1,13 @@
-# Windows PowerShell 5.1+ or PowerShell 7. No task registration or password handling.
+# Windows PowerShell 5.1+ or PowerShell 7. Windows asks for the password itself; this script never sees it.
 [CmdletBinding(SupportsShouldProcess, ConfirmImpact='Medium')]
 param(
-    [ValidateSet('Plan','Stage','Disable')][string]$Mode = 'Plan',
+    [ValidateSet('Plan','Stage','Install','Disable')][string]$Mode = 'Plan',
     [string]$InstallDirectory = (Join-Path $env:LOCALAPPDATA 'Swarmterm GN'),
     [string]$Node,
     [string]$Codex,
     [string]$Claude,
     [string]$OutputDirectory,
+    [int]$StopTimeoutSec = 90,
     [switch]$ConfirmDisable
 )
 Set-StrictMode -Version Latest
@@ -48,6 +49,7 @@ function New-BootDefinition([bool]$Background) {
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
     <StartWhenAvailable>true</StartWhenAvailable>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>5</Priority>
     $restart
   </Settings>
   <Actions Context="Owner"><Exec><Command>$escaped</Command>$arguments<WorkingDirectory>$folder</WorkingDirectory></Exec></Actions>
@@ -62,6 +64,32 @@ function Write-NewBootFile($Path, $Text, $Encoding) {
     finally { $stream.Dispose() }
 }
 
+# The supervisor holds remote-boot.running open until it has handed its
+# sessions over and ended. The file can be deleted only when none runs.
+function Stop-BootWorker {
+    if (![IO.Directory]::Exists($dir)) { return }
+    $running = Join-Path $dir 'remote-boot.running'
+    $stop = Join-Path $dir 'remote-boot.stop'
+    $end = [DateTime]::UtcNow.AddSeconds($StopTimeoutSec)
+    try {
+        while ($true) {
+            try { [IO.File]::Delete($running); return }
+            catch [IO.IOException], [UnauthorizedAccessException] { }
+            if ([DateTime]::UtcNow -ge $end) { throw 'The background worker did not stop in time. Nothing was removed. Try again.' }
+            # Repeated: a supervisor that has just started removes older requests.
+            try { [IO.File]::WriteAllBytes($stop, [byte[]]@()) } catch [IO.IOException], [UnauthorizedAccessException] { }
+            Start-Sleep -Milliseconds 500
+        }
+    } finally { [IO.File]::Delete($stop) }
+}
+
+# schtasks reports a missing task and any other failure alike, on stderr.
+function Test-BootTask([string]$Name) {
+    $ErrorActionPreference = 'Continue'
+    $null = & schtasks.exe /Query /TN $Name 2>&1
+    return $LASTEXITCODE -eq 0
+}
+
 # Bind the actual operation to the signed-in user's known folder, never
 # the service account, an environment override or a supplied profile.
 $owner = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -71,24 +99,61 @@ if ($owner.IsSystem -or !$owner.IsAuthenticated -or ![Environment]::UserInteract
 }
 $dir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'com.apooooh.swarmterm.gn'
 $config = Join-Path $dir 'remote-boot.json'
+$tasks = [ordered]@{ 'Swarmterm GN Boot' = 'Swarmterm-Boot.xml'; 'Swarmterm GN Desktop' = 'Swarmterm-Desktop.xml' }
 if ($Mode -eq 'Plan') {
     "Owner $($owner.Name) ($sid). No writes or task registration."
     "Stage requires the matching Swarmterm build, Node 24+, and direct codex.exe or claude.exe paths."
     "Stage creates $config and two task XML files in a new output directory."
-    "Import manually in Task Scheduler. Boot runs after 30 seconds with Password and limited rights."
+    "Install registers both from an administrator console of the same user. Windows asks for the password once."
+    "Boot runs after 30 seconds with a password logon and limited rights."
     "Desktop takeover runs at owner sign-in. No password is stored by this helper."
     "Use only after pairing, opting into startup workspaces and arranging independent recovery."
     return
 }
 
 if ($Mode -eq 'Disable') {
-    if (!$ConfirmDisable) { throw 'Disable both imported tasks first, then specify -ConfirmDisable.' }
-    if ($PSCmdlet.ShouldProcess($dir, 'Remove Remote boot config and encrypted boot snapshot')) {
-        foreach ($name in 'remote-boot.json','remote-boot.bin','remote-boot.pending','remote-boot.tmp') {
-            $path = Join-Path $dir $name
-            if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
+    if (!$ConfirmDisable) { throw 'This removes both tasks and the startup configuration. Specify -ConfirmDisable.' }
+    if ($PSCmdlet.ShouldProcess($dir, 'Stop the worker and remove both tasks and the startup configuration')) {
+        Stop-BootWorker
+        $left = @()
+        foreach ($name in $tasks.Keys) {
+            if (!(Test-BootTask $name)) { continue }
+            $null = & schtasks.exe /Delete /TN $name /F
+            if ($LASTEXITCODE) { $left += $name }
         }
-        'Config removed. This does not stop running processes or remove registered tasks.'
+        # A desktop that is open keeps its lock files. They mean nothing without the rest.
+        foreach ($name in 'remote-boot.json','remote-boot.bin','remote-boot.pending','remote-boot.tmp','remote-boot.status',
+                'boot-quit','boot-drained.json','boot-owner.lock','boot-desktop.lock','boot-worker.lock','boot-ready.lock') {
+            $path = Join-Path $dir $name
+            try { [IO.File]::Delete($path) }
+            catch [IO.IOException], [UnauthorizedAccessException] { if ($name -notlike '*.lock') { throw } }
+        }
+        if ($left) { throw "Startup is off, but these tasks remain: $($left -join ', '). Run this again from an administrator console." }
+        'Remote before sign-in is off. The pairing is unchanged.'
+    }
+    return
+}
+
+if ($Mode -eq 'Install') {
+    if (![IO.File]::Exists($config)) { throw 'Stage first.' }
+    if (!$OutputDirectory) { throw 'Specify the -OutputDirectory used with Stage.' }
+    $admin = ([Security.Principal.WindowsPrincipal]$owner).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if (!$admin) { throw 'A task that starts with Windows needs an administrator console. Open one as this same user.' }
+    # Another administrator's console has another profile and another pairing.
+    foreach ($file in $tasks.Values) {
+        $xml = [IO.File]::ReadAllText((Join-Path $OutputDirectory $file))
+        if (!$xml.Contains("<UserId>$sid</UserId>")) { throw "$file belongs to another user." }
+    }
+    foreach ($name in $tasks.Keys) { if (Test-BootTask $name) { throw "'$name' exists already. Use Disable first." } }
+    if ($PSCmdlet.ShouldProcess($owner.Name, 'Register both tasks')) {
+        foreach ($name in $tasks.Keys) {
+            $arguments = @('/Create', '/TN', $name, '/XML', (Join-Path $OutputDirectory $tasks[$name]))
+            # The asterisk makes schtasks ask on the console.
+            if ($tasks[$name] -eq 'Swarmterm-Boot.xml') { $arguments += '/RU', $owner.Name, '/RP', '*' }
+            & schtasks.exe @arguments
+            if ($LASTEXITCODE) { throw "Could not register '$name'. Run Disable to clean up." }
+        }
+        'Both tasks are registered. Keep another way into this PC until you have tested a restart.'
     }
     return
 }
@@ -112,5 +177,5 @@ if ($PSCmdlet.ShouldProcess($dir, "Create config and export task definitions to 
     Write-NewBootFile (Join-Path $out.FullName 'Swarmterm-Boot.xml') (New-BootDefinition $true) ([Text.Encoding]::Unicode)
     Write-NewBootFile (Join-Path $out.FullName 'Swarmterm-Desktop.xml') (New-BootDefinition $false) ([Text.Encoding]::Unicode)
     Write-NewBootFile $config ($settings | ConvertTo-Json -Compress) ([Text.UTF8Encoding]::new($false))
-    'Staged only. No tasks registered. Restart the matching desktop and verify a fresh boot snapshot and paired Remote before importing.'
+    'Staged only. No tasks registered. Restart Swarmterm, check that Remote is paired, then run Install.'
 }

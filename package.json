@@ -34,6 +34,7 @@
     "remote:coverage": "npm run remote:test -- --coverage",
     "remote:coverage:gateway": "node --test --experimental-test-coverage --test-coverage-include=**/gateway/auth.mjs --test-coverage-include=**/gateway/relay.mjs remote/gateway/auth.test.mjs remote/gateway/relay.test.mjs",
     "remote:boot:build": "node remote/boot/build.mjs",
+    "remote:boot:test": "node remote/boot/build.mjs --test-runtime && node --test --test-concurrency=1 remote/boot/*.test.mjs",
     "remote:build": "tsc -p remote/web && vite build remote/web"
   },
   "dependencies": {
@@ -101,6 +102,7 @@
     "@vitest/coverage-v8": "^5.1.0",
     "@xterm/headless": "6.0.0",
     "autoprefixer": "^10.5.0",
+    "esbuild": "0.28.2",
     "fast-check": "^5.0.1",
     "postcss": "^8.5.15",
     "tailwindcss": "^3.4.19",

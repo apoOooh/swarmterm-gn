@@ -71,6 +71,7 @@ param(
     [int]$QuietSec = 10,
     [int]$QuietTimeoutSec = 600,
     [int]$ExitTimeoutSec = 30,
+    [int]$BootStopTimeoutSec = 90,
     [int]$WebViewExitTimeoutSec = 20,
     [string]$TaskName = "Swarmterm GN upgrade $NewVersion"
 )
@@ -105,6 +106,8 @@ $script:ScriptPath = $PSCommandPath
 $script:ExeName = 'swarmterm.exe'
 $script:RunnerName = 'swarmterm-task.exe'
 $script:Payload = @($script:ExeName, 'swarmterm-host.exe', $script:RunnerName)
+# Remote before sign-in: present only in the Standard edition from the first build that has it.
+$script:BootFile = 'swarmterm-boot.mjs'
 $script:HelperFlags = @('--mcp-stdio', '--hook', '--statusline', '--codex-session-hook', '--dump-ui')
 $script:Steps = [System.Collections.Generic.List[string]]::new()
 $script:GatewayIps = @()
@@ -380,9 +383,28 @@ function Wait-Until([scriptblock]$Condition, [int]$TimeoutSec, [int]$PollMs = 50
     [bool](& $Condition)
 }
 
+# The supervisor of Remote before sign-in runs from the same exe, but in session 0. It waits there while
+# the app runs. Ask it to end; it holds remote-boot.running open until then. It starts again with Windows.
+function Stop-BootWorker {
+    $running = Join-Path $DataDir 'remote-boot.running'
+    $stop = Join-Path $DataDir 'remote-boot.stop'
+    $gone = { try { [IO.File]::Delete($running); $true } catch { $false } }
+    if (& $gone) { return }
+    Write-Log 'asking the worker of Remote before sign-in to stop'
+    $ended = Wait-Until {
+        # Repeated: a supervisor that has just started removes older requests.
+        try { [IO.File]::WriteAllBytes($stop, [byte[]]@()) } catch { }
+        & $gone
+    } $BootStopTimeoutSec
+    try { [IO.File]::Delete($stop) } catch { }
+    if ($ended) { Add-Step 'stopped the worker of Remote before sign-in until the next restart' }
+    else { Add-Step 'WARNING: the worker of Remote before sign-in still runs from the old files' }
+}
+
 # Stops every swarmterm.exe of this install in this session (what the installer does too), then waits
 # for the app's WebView2 processes to exit (killing leftovers). Never touches swarmterm-host.exe.
 function Stop-App {
+    Stop-BootWorker
     foreach ($p in @(Get-AppProcesses)) {
         try { Stop-Process -Id $p.Id -Force -ErrorAction Stop; Write-Log "stopped pid $($p.Id) main=$($p.Main)" }
         catch { Write-Log "stop pid $($p.Id): $($_.Exception.Message)" }
@@ -472,6 +494,8 @@ function Backup-State([string]$Dir) {
         Copy-Item -LiteralPath (Join-Path $InstallDir $n) -Destination $files
     }
     if (-not (Test-Hashes $files $OldHashes)) { throw 'backup does not match rollback payload' }
+    $boot = Join-Path $InstallDir $script:BootFile
+    if (Test-Path -LiteralPath $boot) { Copy-Item -LiteralPath $boot -Destination $files }
     $cred = Join-Path $DataDir 'remote-control.bin'
     Copy-Item -LiteralPath $cred -Destination (Join-Path $Dir 'remote-control.bin')
     # Start menu and desktop shortcuts share a file name: back them up by position.
@@ -513,7 +537,11 @@ function Restore-State([string]$Dir) {
     $files = Join-Path $Dir 'install'
     $manifest = Get-Content -LiteralPath (Join-Path $Dir 'backup-manifest.json') -Raw | ConvertFrom-Json -AsHashtable
     if (-not (Test-Hashes $files $OldHashes)) { throw 'backup does not match rollback payload' }
-    foreach ($name in @($OldHashes.Keys) + 'uninstall.exe') {
+    # The worker refuses to run with an app of another version, so its file goes back with the app.
+    $names = @($OldHashes.Keys) + 'uninstall.exe'
+    if (Test-Path -LiteralPath (Join-Path $files $script:BootFile)) { $names += $script:BootFile }
+    else { Remove-Item -LiteralPath (Join-Path $InstallDir $script:BootFile) -Force -ErrorAction SilentlyContinue }
+    foreach ($name in $names) {
         $f = Get-Item -LiteralPath (Join-Path $files $name)
         $dest = Join-Path $InstallDir $f.Name
         $deadline = (Get-Date).AddSeconds(60)

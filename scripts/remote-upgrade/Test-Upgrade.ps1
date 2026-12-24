@@ -21,7 +21,7 @@ $scenarios = 'payload', 'happy', 'locked-exe', 'second-attempt', 'no-confirm', '
 'installer-hang', 'new-link-down', 'all-links-down', 'gateway-down', 'cred-deleted', 'panes-closed',
 'preflight-no-link', 'preflight-two-sockets', 'not-quiet', 'aside-safe', 'link-swap', 'restore-fails-gw-down',
 'rollback-throws', 'rollback-reconnect', 'lock-held', 'cred-changed', 'early-confirm', 'error-before-change', 'error-after-change', 'task-run',
-'live-foreign-profile', 'live-link'
+'boot-worker', 'boot-added', 'live-foreign-profile', 'live-link'
 
 function Stop-Fakes {
     Get-CimInstance Win32_Process | Where-Object {
@@ -122,6 +122,7 @@ function Stop-ByPath { Get-CimInstance Win32_Process | Where-Object { `$_.Execut
 function Install([string]`$v, [string]`$ver) {
   Copy-Item (Join-Path `$bin "`$v.exe") (Join-Path `$inst 'swarmterm.exe') -Force
   Copy-Item (Join-Path `$bin "`$v-host.exe") (Join-Path `$inst 'swarmterm-host.exe') -Force
+  if ('$Scenario' -like 'boot-*' -and `$v -eq 'new') { Set-Content (Join-Path `$inst 'swarmterm-boot.mjs') 'boot-new' }
   if (`$v -eq 'new') { Copy-Item (Join-Path `$bin 'new-task.exe') (Join-Path `$inst 'swarmterm-task.exe') -Force }
   Set-Content (Join-Path `$inst 'uninstall.exe') "uninstaller-`$v"
   & reg.exe add `$key /v DisplayVersion /d `$ver /f | Out-Null
@@ -150,6 +151,21 @@ $oldInst = New-FakeInstaller 'old-setup' 'Stop-ByPath; Install old 1.35.13'
 Start-Process (Join-Path $inst 'swarmterm.exe')
 if ($Scenario -eq 'not-quiet') { Start-Process (Join-Path $inst 'swarmterm.exe') -ArgumentList '--hook' }
 Start-Sleep -Milliseconds 800
+
+# Remote before sign-in: a supervisor that ends on request, and its file from the old build.
+$workerFile = Join-Path $inst 'swarmterm-boot.mjs'
+$worker = $null
+if ($Scenario -eq 'boot-worker') {
+    Set-Content $workerFile 'boot-old'
+    $worker = Start-Job -ArgumentList $data {
+        param($data)
+        $file = [IO.File]::Open((Join-Path $data 'remote-boot.running'), 'Create', 'Write', 'None')
+        'ready'
+        for ($i = 0; $i -lt 1200 -and -not (Test-Path (Join-Path $data 'remote-boot.stop')); $i++) { Start-Sleep -Milliseconds 50 }
+        $file.Dispose()
+    }
+    for ($i = 0; $i -lt 200 -and $worker.ChildJobs[0].Output -notcontains 'ready'; $i++) { Start-Sleep -Milliseconds 100 }
+}
 
 # ------------------------------------------------------------ load script with fake paths
 . $script:Upgrade -Mode Library -OldVersion 1.35.13 -NewVersion 1.35.14 -InstallDir $inst -DataDir $data -RunRoot $runs -RunDir $runDir `
@@ -212,7 +228,7 @@ function Get-LinkConnections {
     $isNew = Test-Hashes $InstallDir $NewHashes
     $up = switch ($Scenario) {
         'preflight-no-link' { $false }
-        { $_ -in 'new-link-down', 'cred-changed', 'rollback-reconnect' } { -not $isNew }
+        { $_ -in 'boot-worker', 'boot-added', 'new-link-down', 'cred-changed', 'rollback-reconnect' } { -not $isNew }
         { $_ -in 'all-links-down', 'gateway-down', 'restore-fails-gw-down', 'rollback-throws' } { $script:Calls -eq 1 }
         default { $true }
     }
@@ -273,6 +289,7 @@ if ($Scenario -notin 'no-confirm', 'early-confirm') {
 
 Invoke-Main
 if ($heldLock) { $heldLock.Dispose() }
+if ($worker) { Stop-Job $worker -ErrorAction SilentlyContinue; Remove-Job $worker -Force -ErrorAction SilentlyContinue }
 if ($confirmJob) { Stop-Job $confirmJob -ErrorAction SilentlyContinue; Remove-Job $confirmJob -Force -ErrorAction SilentlyContinue }
 
 # ------------------------------------------------------------ assertions
@@ -311,6 +328,9 @@ $expect = @{
     'early-confirm'         = { $res.outcome -eq 'rolled-back' -and $isOld -and $mains -eq 1 -and $steps -match 'no user confirmation' }
     'error-before-change'   = { $res.outcome -eq 'aborted-preflight' -and $isOld -and $mains -eq 1 -and $rollbacks -eq 0 }
     'error-after-change'    = { $res.outcome -eq 'rolled-back' -and $isOld -and $mains -eq 1 -and $rollbacks -eq 1 -and $steps -match 'unexpected error' }
+    'boot-worker'           = { $res.outcome -eq 'rolled-back' -and $isOld -and (Get-Content $workerFile) -eq 'boot-old' -and $steps -match 'stopped the worker' -and
+        $steps -notmatch 'WARNING: the worker' -and -not (Test-Path (Join-Path $data 'remote-boot.running')) -and -not (Test-Path (Join-Path $data 'remote-boot.stop')) }
+    'boot-added'            = { $res.outcome -eq 'rolled-back' -and $isOld -and -not (Test-Path $workerFile) -and $steps -notmatch 'the worker of Remote' }
     'cred-deleted'          = { $res.outcome -eq 'rolled-back' -and $isOld -and $credSame -and $mains -eq 1 }
     'panes-closed'          = { $res.outcome -eq 'rolled-back' -and $isOld -and $steps -match 'all panes closed' }
     'preflight-no-link'     = { $res.outcome -eq 'aborted-preflight' -and $isOld -and $mains -eq 1 -and -not (Test-Path (Join-Path $runDir 'backup-manifest.json')) }

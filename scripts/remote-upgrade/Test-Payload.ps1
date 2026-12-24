@@ -83,6 +83,17 @@ try {
     $binaryDir = Join-Path $root '1.35.14'
     & $verify -SetupPath $first -ReleaseVersion '1.35.14' -BinaryDir $binaryDir
     Assert-Rejected { & $verify -SetupPath $legacy -ReleaseVersion '1.35.14' -BinaryDir $binaryDir } 'nested decoy'
+    # The worker of Remote before sign-in: exactly the built file in Standard, none in Corp.
+    $bundle = Join-Path $root $script:BootFile
+    Set-Content -LiteralPath $bundle -Value 'worker'
+    Assert-Rejected { & $verify -SetupPath $first -ReleaseVersion '1.35.14' -BinaryDir $binaryDir -BootBundle $bundle } 'missing worker'
+    $withWorker = Join-Path $root 'worker.zip'
+    Copy-Item -LiteralPath $first -Destination $withWorker
+    Compress-Archive -LiteralPath $bundle -DestinationPath $withWorker -Update
+    & $verify -SetupPath $withWorker -ReleaseVersion '1.35.14' -BinaryDir $binaryDir -BootBundle $bundle
+    Assert-Rejected { & $verify -SetupPath $withWorker -ReleaseVersion '1.35.14' -BinaryDir $binaryDir } 'worker in Corp'
+    Set-Content -LiteralPath $bundle -Value 'other build'
+    Assert-Rejected { & $verify -SetupPath $withWorker -ReleaseVersion '1.35.14' -BinaryDir $binaryDir -BootBundle $bundle } 'worker of another build'
     Set-Content -LiteralPath (Join-Path $binaryDir $script:RunnerName) -Value 'changed'
     Assert-Rejected { & $verify -SetupPath $first -ReleaseVersion '1.35.14' -BinaryDir $binaryDir } 'package differs from release runner'
 

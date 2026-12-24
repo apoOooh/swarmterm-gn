@@ -3,7 +3,8 @@
   "productName": "Swarmterm GN Corp",
   "build": {
     "beforeDevCommand": "npm run dev:runner -- corp && npm run dev -- --mode corp",
-    "beforeBuildCommand": "npm run build:corp"
+    "beforeBuildCommand": "npm run build:corp",
+    "beforeBundleCommand": null
   },
   "bundle": {
     "windows": {

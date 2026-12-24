@@ -5,7 +5,9 @@ param(
     [Parameter(Mandatory)][string]$SetupPath,
     [Parameter(Mandatory)][string]$ReleaseVersion,
     [string]$BinaryDir = (Join-Path $PSScriptRoot '../../src-tauri/target/release'),
-    [string]$SevenZipPath = '7z'
+    [string]$SevenZipPath = '7z',
+    # The bundle of Remote before sign-in. Leave it out for Corp, which must not contain it.
+    [string]$BootBundle
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../remote-upgrade/Upgrade-Swarmterm.ps1') -Mode Library -SevenZip $SevenZipPath -Shortcuts @()
@@ -31,3 +33,14 @@ foreach ($name in $payloadHashes.Keys) {
     }
     Write-Output "$expected  $name"
 }
+
+$temp = Join-Path ([IO.Path]::GetTempPath()) ('swarmterm-boot-' + [guid]::NewGuid().ToString('n'))
+try {
+    & $SevenZipPath x -y "-o$temp" $SetupPath $script:BootFile | Out-Null
+    if ($LASTEXITCODE) { throw "7-Zip could not read $SetupPath" }
+    $packed = Get-Sha256 (Join-Path $temp $script:BootFile)
+} finally { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue }
+if ($BootBundle) {
+    if (-not $packed -or $packed -ne (Get-Sha256 $BootBundle)) { throw "$script:BootFile in the installer does not match the build" }
+    Write-Output "$packed  $script:BootFile"
+} elseif ($packed) { throw "$script:BootFile must not be in this edition" }
