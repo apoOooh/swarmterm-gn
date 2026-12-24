@@ -974,6 +974,9 @@ appears when the PC cannot find a suitable name.
   A full-screen app can keep its own history. In a recognized Claude dialog
   with hidden lines, use **Page up** and **Page down** to scroll the dialog.
   Rows discarded by the terminal or never drawn by the CLI are unavailable.
+- The Remote chat header shows the active account and percentage used over
+  five hours (**5H**) or, when only weekly usage is reported, seven days
+  (**7D**). **Usage —** means no current reading. Tap the title for details.
 - To switch conversations in an existing idle Claude Code or Codex pane,
   clear the CLI input and open **Resume session** in the session controls.
   Search by name, preview the conversation, tap **Resume here** and confirm.
