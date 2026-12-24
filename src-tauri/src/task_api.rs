@@ -279,8 +279,8 @@ fn control(owner: &Owner, id: &str, abort: bool) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub async fn task_requests(window: tauri::WebviewWindow) -> Result<Vec<Value>, String> {
-    if window.label() != "main" {
+pub async fn task_requests(webview: tauri::Webview) -> Result<Vec<Value>, String> {
+    if webview.label() != "main" {
         return Err(UNAVAILABLE.into());
     }
     Ok(ledger()?.iter().filter_map(Record::review).collect())
@@ -312,26 +312,26 @@ fn claim(
 }
 /// Asks Windows, not Tauri: with preview webviews open `is_focused` answers
 /// from a cache that can stay true after the window lost the focus.
-fn is_foreground(window: &tauri::WebviewWindow) -> bool {
+fn is_foreground(webview: &tauri::Webview) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     // SAFETY: no arguments; a null result matches no window.
     let foreground = unsafe { GetForegroundWindow() };
-    window.hwnd().is_ok_and(|h| h.0 == foreground)
+    webview.window().hwnd().is_ok_and(|h| h.0 == foreground)
 }
 #[tauri::command]
 pub async fn task_decide(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     task_id: String,
     approve: bool,
     lead_confirmed: bool,
 ) -> Result<(), String> {
-    if window.label() != "main" || (approve && !is_foreground(&window)) {
+    if webview.label() != "main" || (approve && !is_foreground(&webview)) {
         return Err(UNAVAILABLE.into());
     }
     let Some((owner, job)) = claim(&mut ledger()?[..], &task_id, approve, lead_confirmed)? else {
         return Ok(());
     };
-    let app = window.app_handle().clone();
+    let app = webview.app_handle().clone();
     tauri::async_runtime::spawn(async move {
         let limit =
             Duration::from_secs(120 + 60 * u64::from(job.max_run_minutes + job.wait_minutes));

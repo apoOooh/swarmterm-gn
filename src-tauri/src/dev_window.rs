@@ -103,7 +103,7 @@ static REVEALED: AtomicBool = AtomicBool::new(false);
 /// window is built (since 0.37.1) and shows with `SW_SHOW`, which activates.
 /// The show still has to go through tao: it tracks visibility itself, and a
 /// later `hide()` does nothing for a window it does not know to be visible.
-pub fn reveal(win: &tauri::WebviewWindow) -> Result<(), String> {
+pub fn reveal(win: &tauri::Window) -> Result<(), String> {
     let first = !REVEALED.swap(true, Ordering::SeqCst);
     match reveal_action(current(), first) {
         Reveal::Nothing => Ok(()),
@@ -168,7 +168,7 @@ impl Drop for NoActivation {
 /// Not tao's `always_on_bottom`: switching that off again uses
 /// `HWND_NOTOPMOST`, which raises the window above every other one.
 #[cfg(windows)]
-fn sink(win: &tauri::WebviewWindow) {
+fn sink(win: &tauri::Window) {
     use windows::Win32::UI::WindowsAndMessaging::{
         SetWindowPos, HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     };
@@ -190,7 +190,7 @@ fn sink(win: &tauri::WebviewWindow) {
 }
 
 #[cfg(not(windows))]
-fn sink(_win: &tauri::WebviewWindow) {}
+fn sink(_win: &tauri::Window) {}
 
 #[cfg(test)]
 mod tests {

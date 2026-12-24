@@ -32,10 +32,10 @@ pub struct Target {
 }
 
 pub async fn query(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     targets: Vec<Target>,
 ) -> Result<Vec<Option<String>>, String> {
-    window
+    webview
         .state::<crate::pty::AppState>()
         .admin_policy
         .check(crate::policy::Lock::RemoteControl)?;
@@ -44,7 +44,7 @@ pub async fn query(
     }
     tauri::async_runtime::spawn_blocking(move || {
         let accounts = if targets.iter().any(|t| t.account_id.is_some()) {
-            crate::accounts::list(window.app_handle()).unwrap_or_default()
+            crate::accounts::list(webview.app_handle()).unwrap_or_default()
         } else {
             Vec::new()
         };

@@ -67,16 +67,16 @@ impl TranscriptStore {
 }
 
 pub(crate) async fn secret(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     save: Option<String>,
 ) -> Result<String, String> {
     if save.as_deref() != Some("") {
-        window
+        webview
             .state::<crate::pty::AppState>()
             .admin_policy
             .check(crate::policy::Lock::RemoteControl)?;
     }
-    let dir = window
+    let dir = webview
         .path()
         .app_local_data_dir()
         .map_err(|e| e.to_string())?;
@@ -414,14 +414,14 @@ fn update(
 }
 
 pub(crate) async fn remote_thread_update(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     agent_id: String,
     session_id: String,
     account_id: Option<String>,
     previous: Option<String>,
     before: Option<String>,
 ) -> Result<Update, String> {
-    window
+    webview
         .state::<crate::pty::AppState>()
         .admin_policy
         .check(crate::policy::Lock::RemoteControl)?;
@@ -429,7 +429,7 @@ pub(crate) async fn remote_thread_update(
         return Err("Remote thread unavailable".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let path = transcript(&window, &agent_id, &session_id, account_id.as_deref())?;
+        let path = transcript(&webview, &agent_id, &session_id, account_id.as_deref())?;
         update(
             path,
             &agent_id,
@@ -447,13 +447,13 @@ pub(crate) async fn remote_thread_update(
 }
 
 fn transcript(
-    window: &tauri::WebviewWindow,
+    webview: &tauri::Webview,
     agent: &str,
     session: &str,
     account: Option<&str>,
 ) -> Result<Lookup, String> {
     let store = TranscriptStore::select(agent, account, || {
-        crate::accounts::list(window.app_handle())
+        crate::accounts::list(webview.app_handle())
     })?;
     let Some(root) = store.root() else {
         return Ok(Err(blocked()));
@@ -484,13 +484,13 @@ fn tool_detail(
 }
 
 pub(crate) async fn remote_tool_detail(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     agent_id: String,
     session_id: String,
     account_id: Option<String>,
     detail: String,
 ) -> Result<ToolDetail, String> {
-    window
+    webview
         .state::<crate::pty::AppState>()
         .admin_policy
         .check(crate::policy::Lock::RemoteControl)?;
@@ -501,7 +501,7 @@ pub(crate) async fn remote_tool_detail(
             before: None,
             detail: Some(&detail),
         };
-        transcript(&window, &agent_id, &session_id, account)?
+        transcript(&webview, &agent_id, &session_id, account)?
             .ok()
             .flatten()
             .and_then(|path| tool_detail(&path, &agent_id, &session_id, request))

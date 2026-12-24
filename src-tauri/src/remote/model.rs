@@ -170,12 +170,12 @@ fn tail(mut file: &File) -> Option<String> {
 }
 
 pub(crate) async fn query(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     agent_id: String,
     session_id: String,
     account_id: Option<String>,
 ) -> Result<Option<Model>, String> {
-    window
+    webview
         .state::<crate::pty::AppState>()
         .admin_policy
         .check(crate::policy::Lock::RemoteControl)?;
@@ -184,7 +184,7 @@ pub(crate) async fn query(
     }
     tauri::async_runtime::spawn_blocking(move || {
         let store = TranscriptStore::select(&agent_id, account_id.as_deref(), || {
-            crate::accounts::list(window.app_handle())
+            crate::accounts::list(webview.app_handle())
         })?;
         let Some(root) = store.root() else {
             return Ok(None);

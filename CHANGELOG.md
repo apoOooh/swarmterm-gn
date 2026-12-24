@@ -4,6 +4,11 @@
 
 ### Fixed
 
+- Opening a web preview no longer freezes the app.
+- With a web preview open, file access, tasks, quitting, showing the window
+  from the tray and dropping files on a pane would have been refused or
+  ignored. They now work, and a previewed page still cannot call them.
+- Opening a preview no longer takes the keyboard focus from the terminal.
 - The Git panel's diff no longer leaves out changed lines that start with
   `-- ` or `++ `, such as removed SQL or Lua comments. The line numbers
   after them are correct again, and no empty line follows the last one.

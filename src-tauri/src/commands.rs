@@ -3,8 +3,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::pty::{AppState, CreateTerminalOptions, CreateTerminalResult, PtyOut};
 
-fn files_main_only(window: &tauri::WebviewWindow) -> Result<(), String> {
-    if window.label() == "main" {
+fn files_main_only(webview: &tauri::Webview) -> Result<(), String> {
+    if webview.label() == "main" {
         Ok(())
     } else {
         Err("Files are available only in the main application".into())
@@ -34,10 +34,10 @@ enum TaskAction {
 
 #[tauri::command]
 pub async fn tasks_manage(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     request: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    if window.label() != "main" {
+    if webview.label() != "main" {
         return Err("Task controls require the main window".into());
     }
     #[cfg(windows)]
@@ -86,8 +86,8 @@ pub async fn tasks_manage(
 /// Read-only, local UI inspection. Disk contention and checking the owners
 /// of queue entries must never stall the webview thread.
 #[tauri::command]
-pub async fn tasks_snapshot(window: tauri::WebviewWindow) -> Result<serde_json::Value, String> {
-    if window.label() != "main" {
+pub async fn tasks_snapshot(webview: tauri::Webview) -> Result<serde_json::Value, String> {
+    if webview.label() != "main" {
         return Err("Tasks are available only in the main window".into());
     }
     #[cfg(windows)]
@@ -110,20 +110,20 @@ pub async fn tasks_snapshot(window: tauri::WebviewWindow) -> Result<serde_json::
 /// = plain show, debug = without focus behind the active window, debug with
 /// `SWARMTERM_DEV_HIDDEN=1` = not at all.
 #[tauri::command]
-pub fn window_reveal(window: tauri::WebviewWindow) -> Result<(), String> {
-    if window.label() != "main" {
+pub fn window_reveal(webview: tauri::Webview) -> Result<(), String> {
+    if webview.label() != "main" {
         return Err("window_reveal is available only in the main window".into());
     }
-    crate::dev_window::reveal(&window)
+    crate::dev_window::reveal(&webview.window())
 }
 
 #[tauri::command]
 pub fn confirm_quit(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     app: AppHandle,
     keep_terminals: Option<bool>,
 ) -> Result<(), String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     crate::tray::quit(&app, keep_terminals.unwrap_or(false));
     Ok(())
 }
@@ -133,23 +133,23 @@ pub fn confirm_quit(
 /// quitting and shows the choice only when this is non-zero (SWA-57).
 #[tauri::command]
 pub fn quit_hosted_count(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     state: State<'_, AppState>,
 ) -> Result<usize, String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     let map = state.terminals.lock().map_err(|e| e.to_string())?;
     Ok(map.values().filter(|t| t.is_hosted()).count())
 }
 
 #[tauri::command]
 pub async fn files_open_context(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     state: State<'_, AppState>,
     service: State<'_, std::sync::Arc<crate::files::FileService>>,
     terminal_id: String,
     expected_cwd: Option<String>,
 ) -> Result<crate::files::FileContext, String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     let cwd = state
         .terminals
         .lock()
@@ -167,12 +167,12 @@ pub async fn files_open_context(
 
 #[tauri::command]
 pub async fn files_request(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     app: AppHandle,
     service: State<'_, std::sync::Arc<crate::files::FileService>>,
     request: crate::files::FileRequest,
 ) -> Result<serde_json::Value, String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     let service = service.inner().clone();
     tauri::async_runtime::spawn_blocking(move || service.request(request, Some(&app)))
         .await
@@ -187,13 +187,13 @@ pub async fn files_request(
 /// `FileService::check_detected_media`). Disk work runs off the async executor.
 #[tauri::command]
 pub async fn media_check_detected(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     state: State<'_, AppState>,
     service: State<'_, std::sync::Arc<crate::files::FileService>>,
     terminal_id: String,
     paths: Vec<String>,
 ) -> Result<Vec<Option<serde_json::Value>>, String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     let (cwd, agent_cwd) = state
         .terminals
         .lock()
@@ -226,11 +226,11 @@ pub async fn media_check_detected(
 /// Returns the canonical display path.
 #[tauri::command]
 pub async fn media_open(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     service: State<'_, std::sync::Arc<crate::files::FileService>>,
     path: String,
 ) -> Result<String, String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     let service = service.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         service
@@ -245,11 +245,11 @@ pub async fn media_open(
 /// (raw IPC response; see `files::media::read_registered_image`).
 #[tauri::command]
 pub async fn media_read_opened_image(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     service: State<'_, std::sync::Arc<crate::files::FileService>>,
     path: String,
 ) -> Result<tauri::ipc::Response, String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     let service = service.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         crate::files::media::read_registered_image(&service, &path).map(tauri::ipc::Response::new)
@@ -262,7 +262,7 @@ pub async fn media_read_opened_image(
 /// gallery item. Neither disk errors nor paths belong in the response.
 #[tauri::command]
 pub async fn media_read_remote_chunk(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     state: State<'_, AppState>,
     service: State<'_, std::sync::Arc<crate::files::FileService>>,
     path: String,
@@ -270,7 +270,7 @@ pub async fn media_read_remote_chunk(
     version: Option<String>,
     length: Option<u64>,
 ) -> Result<crate::files::media::remote::Chunk, String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     state
         .admin_policy
         .check(crate::policy::Lock::RemoteControl)?;
@@ -288,13 +288,13 @@ pub async fn media_read_remote_chunk(
 /// the phone only a small preview made from them.
 #[tauri::command]
 pub async fn media_read_remote_image(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     state: State<'_, AppState>,
     service: State<'_, std::sync::Arc<crate::files::FileService>>,
     path: String,
     version: String,
 ) -> Result<tauri::ipc::Response, String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     state
         .admin_policy
         .check(crate::policy::Lock::RemoteControl)?;
@@ -315,12 +315,12 @@ pub async fn media_read_remote_image(
 /// image. Main webview only and no MCP counterpart: user-originated only.
 #[tauri::command]
 pub async fn media_save_marked(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     app: AppHandle,
     service: State<'_, std::sync::Arc<crate::files::FileService>>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<String, String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err("expected the PNG as a raw body".into());
     };
@@ -344,11 +344,11 @@ pub async fn media_save_marked(
 /// also deletes the saved PNGs (a few small files).
 #[tauri::command]
 pub fn clipboard_media_set_enabled(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     app: tauri::AppHandle,
     enabled: bool,
 ) -> Result<(), String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     #[cfg(windows)]
     {
         use tauri::Manager;
@@ -364,13 +364,13 @@ pub fn clipboard_media_set_enabled(
 
 #[tauri::command]
 pub async fn files_watch(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     app: AppHandle,
     service: State<'_, std::sync::Arc<crate::files::FileService>>,
     context_id: String,
     paths: Vec<String>,
 ) -> Result<(), String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     let service = service.inner().clone();
     tauri::async_runtime::spawn_blocking(move || service.watch(&context_id, paths, app))
         .await
@@ -379,11 +379,11 @@ pub async fn files_watch(
 
 #[tauri::command]
 pub fn files_unwatch(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     service: State<'_, std::sync::Arc<crate::files::FileService>>,
     context_id: String,
 ) -> Result<(), String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     service.unwatch(&context_id);
     Ok(())
 }
@@ -856,25 +856,25 @@ pub async fn set_session_share(
 
 #[tauri::command]
 pub async fn remote_session_titles(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     targets: Vec<crate::remote_titles::Target>,
 ) -> Result<Vec<Option<String>>, String> {
-    files_main_only(&window)?;
-    crate::remote_titles::query(window, targets).await
+    files_main_only(&webview)?;
+    crate::remote_titles::query(webview, targets).await
 }
 
 #[tauri::command]
 pub async fn remote_secret(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     save: Option<String>,
 ) -> Result<String, String> {
-    files_main_only(&window)?;
-    crate::remote::secret(window, save).await
+    files_main_only(&webview)?;
+    crate::remote::secret(webview, save).await
 }
 
 #[tauri::command]
 pub async fn remote_catalog(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     folder: String,
     agent_id: String,
     account_id: Option<String>,
@@ -882,69 +882,69 @@ pub async fn remote_catalog(
     before: Option<String>,
     detail: Option<String>,
 ) -> Result<crate::remote_catalog::Response, String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     crate::remote_catalog::query(
-        window, folder, agent_id, account_id, session_id, before, detail,
+        webview, folder, agent_id, account_id, session_id, before, detail,
     )
     .await
 }
 
 #[tauri::command]
 pub async fn remote_tool_detail(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     agent_id: String,
     session_id: String,
     account_id: Option<String>,
     detail: String,
 ) -> Result<crate::remote::pages::ToolDetail, String> {
-    files_main_only(&window)?;
-    crate::remote::remote_tool_detail(window, agent_id, session_id, account_id, detail).await
+    files_main_only(&webview)?;
+    crate::remote::remote_tool_detail(webview, agent_id, session_id, account_id, detail).await
 }
 
 #[tauri::command]
 pub async fn remote_agent_tree(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     agent_id: String,
     session_id: String,
     account_id: Option<String>,
     branch: Option<String>,
     before: Option<String>,
 ) -> Result<crate::remote::agents::Tree, String> {
-    files_main_only(&window)?;
-    crate::remote::agents::load(window, agent_id, session_id, account_id, branch, before).await
+    files_main_only(&webview)?;
+    crate::remote::agents::load(webview, agent_id, session_id, account_id, branch, before).await
 }
 
 #[tauri::command]
 pub async fn remote_thread_update(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     agent_id: String,
     session_id: String,
     account_id: Option<String>,
     previous: Option<String>,
     before: Option<String>,
 ) -> Result<crate::remote::Update, String> {
-    files_main_only(&window)?;
-    crate::remote::remote_thread_update(window, agent_id, session_id, account_id, previous, before)
+    files_main_only(&webview)?;
+    crate::remote::remote_thread_update(webview, agent_id, session_id, account_id, previous, before)
         .await
 }
 
 /// Current model and effort of a live conversation, from its own transcript.
 #[tauri::command]
 pub async fn remote_model(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     agent_id: String,
     session_id: String,
     account_id: Option<String>,
 ) -> Result<Option<crate::remote::model::Model>, String> {
-    files_main_only(&window)?;
-    crate::remote::model::query(window, agent_id, session_id, account_id).await
+    files_main_only(&webview)?;
+    crate::remote::model::query(webview, agent_id, session_id, account_id).await
 }
 
 /// Commands, skills and models the installed CLI reports for this pane's
 /// folder and account. Starts the CLI without a prompt (`remote_commands`).
 #[tauri::command]
 pub async fn remote_commands(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     state: State<'_, AppState>,
     terminal_id: String,
     spawn_id: String,
@@ -952,8 +952,8 @@ pub async fn remote_commands(
     agent_id: String,
     account_id: Option<String>,
 ) -> Result<Option<crate::remote_commands::Catalog>, String> {
-    files_main_only(&window)?;
-    let app = window.app_handle().clone();
+    files_main_only(&webview)?;
+    let app = webview.app_handle().clone();
     let cwd = remote_project(&state, &terminal_id, &spawn_id)?;
     tauri::async_runtime::spawn_blocking(move || {
         checked_project(&cwd, &expected_cwd)?;
@@ -991,11 +991,11 @@ pub async fn read_agent_thread(
 #[tauri::command]
 pub async fn inspect_saved_workspace(
     app: AppHandle,
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     cwd: String,
     panes: Vec<crate::sessions::SavedPane>,
 ) -> Result<crate::sessions::SavedInspection, String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     // A broken/unreadable account store is not evidence of deleted accounts.
     // Refuse restoration instead of clearing valid profile/session references.
     crate::sessions::inspect_saved(cwd, panes, accounts_blocking(app).await?).await
@@ -1618,43 +1618,43 @@ pub async fn save_clipboard_image() -> Result<Option<String>, String> {
 
 #[tauri::command]
 pub async fn list_agent_accounts(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     app: AppHandle,
 ) -> Result<Vec<crate::accounts::AgentAccount>, String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     tauri::async_runtime::spawn_blocking(move || crate::accounts::list(&app))
         .await
         .map_err(|_| "Account profile listing interrupted")?
 }
 #[tauri::command]
 pub async fn save_agent_account(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     app: AppHandle,
     account: crate::accounts::AccountInput,
 ) -> Result<crate::accounts::AgentAccount, String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     tauri::async_runtime::spawn_blocking(move || crate::accounts::save(&app, account))
         .await
         .map_err(|_| "Account profile save interrupted")?
 }
 #[tauri::command]
 pub async fn get_default_account_names(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     app: AppHandle,
 ) -> Result<crate::accounts::DefaultNames, String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     tauri::async_runtime::spawn_blocking(move || crate::accounts::default_names(&app))
         .await
         .map_err(|_| "Default account names read interrupted")?
 }
 #[tauri::command]
 pub async fn set_default_account_name(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     app: AppHandle,
     agent_id: String,
     name: String,
 ) -> Result<crate::accounts::DefaultNames, String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::accounts::set_default_name(&app, &agent_id, &name)
     })
@@ -1663,11 +1663,11 @@ pub async fn set_default_account_name(
 }
 #[tauri::command]
 pub async fn delete_agent_account(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     app: AppHandle,
     id: String,
 ) -> Result<(), String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     tauri::async_runtime::spawn_blocking(move || crate::accounts::delete(&app, &id))
         .await
         .map_err(|_| "Account profile deletion interrupted")?
@@ -1677,11 +1677,11 @@ pub async fn delete_agent_account(
 /// Same file lock as the profiles, off the UI thread.
 #[tauri::command]
 pub async fn list_account_pools(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<crate::account_pools::PoolStore, String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     // SWA-116: a locked build lists no pools (empty, not an error, so the
     // boot read and Settings simply show none).
     let locked = state
@@ -1694,12 +1694,12 @@ pub async fn list_account_pools(
 }
 #[tauri::command]
 pub async fn save_account_pool(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     app: AppHandle,
     state: State<'_, AppState>,
     pool: crate::account_pools::PoolInput,
 ) -> Result<crate::account_pools::AccountPool, String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     state.admin_policy.check(crate::policy::Lock::AccountPool)?;
     tauri::async_runtime::spawn_blocking(move || crate::account_pools::save(&app, pool))
         .await
@@ -1707,12 +1707,12 @@ pub async fn save_account_pool(
 }
 #[tauri::command]
 pub async fn delete_account_pool(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
 ) -> Result<(), String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     state.admin_policy.check(crate::policy::Lock::AccountPool)?;
     tauri::async_runtime::spawn_blocking(move || crate::account_pools::delete(&app, &id))
         .await
@@ -1721,13 +1721,13 @@ pub async fn delete_account_pool(
 /// `accountId` absent = the default profile; `until` absent clears the block.
 #[tauri::command]
 pub async fn set_account_block(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     app: AppHandle,
     state: State<'_, AppState>,
     account_id: Option<String>,
     until: Option<u64>,
 ) -> Result<(), String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     state.admin_policy.check(crate::policy::Lock::AccountPool)?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::account_pools::set_block(&app, account_id.as_deref(), until)
@@ -1753,14 +1753,14 @@ fn live_claude_generation(state: &AppState, terminal_id: &str, spawn_id: &str) -
 /// path — and runs the 14-day cleanup first (armed sessions are kept).
 #[tauri::command]
 pub async fn pool_wrapup_arm(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     app: AppHandle,
     terminal_id: String,
     spawn_id: String,
     session_id: String,
     cycle_key: String,
 ) -> Result<crate::pool_wrapup::ArmResult, String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     let state = app.state::<AppState>();
     crate::pool_wrapup::pool_allowed(&state.admin_policy)?;
     if !crate::sessions::is_uuid(&session_id) {
@@ -1826,13 +1826,13 @@ pub async fn pool_wrapup_arm(
 /// renderer then writes nothing.
 #[tauri::command]
 pub async fn pool_wrapup_claim(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     state: State<'_, AppState>,
     terminal_id: String,
     spawn_id: String,
     cycle_key: String,
 ) -> Result<Option<String>, String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     crate::pool_wrapup::pool_allowed(&state.admin_policy)?;
     Ok(state
         .wrap_up
@@ -1844,11 +1844,11 @@ pub async fn pool_wrapup_claim(
 /// SWA-113: the renderer gave the notice up (pane left the pool, cycle over).
 #[tauri::command]
 pub async fn pool_wrapup_disarm(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     state: State<'_, AppState>,
     terminal_id: String,
 ) -> Result<(), String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     state
         .wrap_up
         .lock()
@@ -1864,14 +1864,14 @@ pub async fn pool_wrapup_disarm(
 /// edition makes no such call.
 #[tauri::command]
 pub async fn get_account_status(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     app: AppHandle,
     state: State<'_, AppState>,
     agent_id: String,
     account_id: Option<String>,
     live_usage: Option<bool>,
 ) -> Result<crate::account_status::AccountStatus, String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     let live = crate::account_status::live_usage_allowed(
         live_usage,
         &agent_id,
@@ -1961,14 +1961,14 @@ fn account_mcp_path(
 
 #[tauri::command]
 pub async fn configure_account_mcp(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     app: AppHandle,
     agent_id: String,
     account_id: Option<String>,
     entry_id: String,
     directories: Vec<String>,
 ) -> Result<(), String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     tauri::async_runtime::spawn_blocking(move || {
         let path = account_mcp_path(&app, &agent_id, account_id.as_deref())?;
         crate::mcp::catalog::configure_catalog(&path, &agent_id, &entry_id, &directories)
@@ -1979,12 +1979,12 @@ pub async fn configure_account_mcp(
 
 #[tauri::command]
 pub async fn inspect_account_mcp(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     app: AppHandle,
     agent_id: String,
     account_id: Option<String>,
 ) -> Result<crate::mcp::catalog::CatalogStatus, String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     tauri::async_runtime::spawn_blocking(move || {
         let path = account_mcp_path(&app, &agent_id, account_id.as_deref())?;
         crate::mcp::catalog::inspect_catalog(&path, &agent_id)
@@ -2030,10 +2030,10 @@ fn swarmterm_mcp_path(
 
 #[tauri::command]
 pub async fn swarmterm_mcp_profiles(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     app: AppHandle,
 ) -> Result<Vec<SwarmtermMcpProfile>, String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     tauri::async_runtime::spawn_blocking(move || {
         let url = app.state::<AppState>().mcp_url.get().map(|u| u.to_string());
         let mut rows: Vec<(String, Option<String>, Option<String>)> = vec![
@@ -2095,13 +2095,13 @@ pub async fn swarmterm_mcp_profiles(
 /// so the next pane of that profile connects without a restart.
 #[tauri::command]
 pub async fn set_swarmterm_mcp(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     app: AppHandle,
     agent_id: String,
     account_id: Option<String>,
     enabled: bool,
 ) -> Result<(), String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     // Switching on under DisableMcp is refused here with the policy message;
     // `toggle::set_enabled` refuses it again as the backstop.
     if enabled {
@@ -2325,14 +2325,14 @@ fn checked_project(cwd: &std::path::Path, expected: &str) -> Result<std::path::P
 
 #[tauri::command]
 pub async fn remote_file_search(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     state: State<'_, AppState>,
     terminal_id: String,
     spawn_id: String,
     expected_cwd: String,
     query: String,
 ) -> Result<Vec<crate::remote_files::FileMatch>, String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     let cwd = remote_project(&state, &terminal_id, &spawn_id)?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::remote_files::search(&checked_project(&cwd, &expected_cwd)?, &query)
@@ -2343,14 +2343,14 @@ pub async fn remote_file_search(
 
 #[tauri::command]
 pub async fn remote_attachment(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     state: State<'_, AppState>,
     terminal_id: String,
     spawn_id: String,
     expected_cwd: String,
     file: crate::remote_files::Attachment,
 ) -> Result<String, String> {
-    files_main_only(&window)?;
+    files_main_only(&webview)?;
     // The renderer turns exactly this text into its own notice.
     let moved = |_| "attachment-target".to_owned();
     let cwd = remote_project(&state, &terminal_id, &spawn_id).map_err(moved)?;
