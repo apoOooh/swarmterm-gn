@@ -93,7 +93,10 @@ test('boot host rolls back a desktop resize and replays the same checked generat
       onData: (...args) => { order.push('data'); options.onData(...args) },
     })
     assert.equal((await fetch(url)).status, 503)
-    await assert.rejects(host.ensure({ ...pane, sessionId: randomUUID() }))
+    await assert.rejects(host.ensure({ ...pane, meta: { ...pane.meta, accountId: 'other' } }))
+    // The desktop recorded another session (/clear) in the same pane.
+    const sessionId = randomUUID()
+    assert.deepEqual(await host.ensure({ ...pane, sessionId, args: ['--resume', sessionId] }), { spawnId })
     // Another PATH after a restart does not disown the session.
     assert.deepEqual(await host.ensure({ ...pane, env: { ...pane.env, TERM: 'other' } }), { spawnId })
     await until(() => output.includes('got=sample'))
@@ -108,17 +111,14 @@ test('boot host rolls back a desktop resize and replays the same checked generat
   }
 })
 
-test('Codex adoption tolerates both isolation probe transitions only for the same resume', () => {
+test('a pane keeps its owner when its session or command line changes', () => {
   const pane = { agentId: 'codex', sessionId: randomUUID(), cwd: tmpdir(), shell: 'codex.exe',
-    profile: tmpdir(), meta: { accountId: 'owner' } }
-  const resume = ['resume', pane.sessionId]
-  const isolated = ['--no-daemon', ...resume]
-  for (const [before, after] of [[resume, isolated], [isolated, resume]]) {
-    const original = launchIdentity({ ...pane, args: before })
-    assert.equal(launchIdentity({ ...pane, args: after }), original)
-    for (const changed of [{ sessionId: randomUUID() }, { shell: 'other.exe' }, { cwd: 'other' },
-      { meta: { accountId: 'other' } }, { profile: null }, { args: [...after, '--other'] }, { args: ['resume', randomUUID()] }]) {
-      assert.notEqual(launchIdentity({ ...pane, args: after, ...changed }), original)
-    }
+    args: ['resume', 'x'], profile: tmpdir(), meta: { accountId: 'owner' } }
+  const original = launchIdentity(pane)
+  for (const same of [{ sessionId: randomUUID() }, { args: ['--no-daemon', 'resume', 'y'] }, { shell: 'updated.exe' }, { env: {} }]) {
+    assert.equal(launchIdentity({ ...pane, ...same }), original)
+  }
+  for (const other of [{ agentId: 'claude-code' }, { cwd: 'other' }, { meta: { accountId: 'other' } }, { profile: null }]) {
+    assert.notEqual(launchIdentity({ ...pane, ...other }), original)
   }
 })

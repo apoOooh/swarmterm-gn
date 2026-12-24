@@ -33,7 +33,7 @@ export function showRecovery(reason: keyof typeof texts, choose: (choice: Choice
   add('div', 'Swarmterm could not take over yet', 'boot-recovery-title').style.cssText = 'font-size:16px;font-weight:600'
   let text = texts[reason]
   if (choices[reason].includes('anyway')) {
-    text += ' Start anyway closes sessions that do not match. You can resume them afterwards.'
+    text += ' Start anyway closes sessions that cannot be reached or that belong to no saved workspace. You can resume them afterwards.'
   }
   text += ' Close gives control back to the background worker.'
   if (reason !== 'lease') text += ' Without a choice, Swarmterm closes by itself after about two minutes.'

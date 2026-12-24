@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { autoOpenList, type SavedWorkspace } from '@/lib/saved-workspaces'
 import { prepareSavedWorkspace } from '@/lib/saved-workspace-restore'
-import { verifyPreparedOwners, prepareWorkspaceHandoff, resetSeenWorkspaceIds, useSavedWorkspacesStore, wireSavedWorkspaces, flushSavedWorkspaces } from './saved-workspaces-store'
+import { keepRunningSessions, verifyPreparedOwners, prepareWorkspaceHandoff, resetSeenWorkspaceIds, useSavedWorkspacesStore, wireSavedWorkspaces, flushSavedWorkspaces } from './saved-workspaces-store'
 
 const entry = (id: string, updatedAt: number): SavedWorkspace => ({
   id, name: id, cwd: '/p', worktreeMode: false, updatedAt,
@@ -73,7 +73,6 @@ describe('transfer after successful native host discovery', () => {
     { name: 'replaced generation', result: [{ ...fact, spawnId: 'newer' }] },
     { name: 'changed cwd', result: [{ ...fact, cwd: '/other' }] },
     { name: 'changed agent', result: [{ ...fact, meta: { ...fact.meta, agentId: 'claude-code' } }] },
-    { name: 'stale session', result: [{ ...fact, meta: { ...fact.meta, sessionId: '12345678-0000-4000-8000-123456789abd' } }] },
     { name: 'wrong account', result: [{ ...fact, meta: { ...fact.meta, accountId: 'other' } }] },
     { name: 'unknown account', result: [{ ...fact, meta: { ...fact.meta, accountId: undefined } }] },
     { name: 'ambiguous response', result: [fact, fact] },
@@ -99,6 +98,24 @@ describe('transfer after successful native host discovery', () => {
       ] }, {}, {})
       expect(() => verifyPreparedOwners(result.saved, required)).toThrow('no longer matches')
     })
+
+  it('recognises a running pane whose session changed since it started', async () => {
+    const sessionId = '12345678-0000-4000-8000-123456789abd'
+    const cleared = { ...startup, layout: { ...startup.layout, sessionId } }
+    fixture([fact], [cleared])
+    try {
+      const commit = await prepareWorkspaceHandoff([['original', 'generation']])
+      commit()
+      const required = new Map([[fact.terminalId, { workspaceId: cleared.id, pane: fact }]])
+      // No file for the new session exists before its first message.
+      const inspection = { rootAvailable: true, panes: [{ directoryAvailable: true, sessionAvailable: false }] }
+      const { saved, warnings } = prepareSavedWorkspace(cleared, keepRunningSessions(cleared, inspection, required), {}, {})
+      verifyPreparedOwners(saved, required)
+      expect(saved.layout).toMatchObject({ terminalId: 'original', sessionId })
+      expect(warnings).toEqual([])
+      expect(keepRunningSessions(cleared, inspection, new Map())).toEqual(inspection)
+    } finally { vi.unstubAllGlobals() }
+  })
 
   it('pins verified storage and defers all writes until desktop acknowledgement', async () => {
     const { invoke, storage } = fixture([fact])

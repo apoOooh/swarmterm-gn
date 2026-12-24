@@ -23,7 +23,9 @@ test.each([
   const page = fakePage()
   const hide = showRecovery(reason, async () => {})
   expect(page.buttons().map(b => b.textContent)).toEqual(labels)
-  expect(page.text().includes('closes sessions that do not match')).toBe(reason !== 'lease')
+  // The lease dialog waits: only a desktop that holds the sessions gives them back.
+  expect(page.text().includes('after about two minutes')).toBe(reason !== 'lease')
+  expect(page.text().includes('closes sessions that cannot be reached')).toBe(reason !== 'lease')
   hide()
   expect(page.body.children).toEqual([])
 })

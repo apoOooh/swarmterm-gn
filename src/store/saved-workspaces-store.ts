@@ -2,7 +2,7 @@ import { bootPanes, flushBoot, syncBoot } from '@/remote/boot-snapshot'
 import { create } from 'zustand'
 import { autoOpenList, moveAutoOpen, pinIfNew, readPinNew, readSaved, setAutoOpen, storePinNew, storeSaved, upsertSaved, type SavedWorkspace } from '@/lib/saved-workspaces'
 import { startSavedWorkspaceSync } from '@/lib/saved-workspace-sync'
-import { prepareSavedWorkspace, savedLeaves } from '@/lib/saved-workspace-restore'
+import { prepareSavedWorkspace, savedLeaves, type SavedWorkspaceInspection } from '@/lib/saved-workspace-restore'
 import { inspectSavedWorkspace } from '@/tauri/sessions'
 import { getDetachedPanes, getTerminalHostSettings, keepDetachedPanes, releaseDetachedPanes, type DetachedPane } from '@/tauri/terminal-host'
 import { reattachResolver, savedPaneIds } from '@/lib/host-reattach'
@@ -41,11 +41,22 @@ function exportBoot(entries: SavedWorkspace[]) {
 }
 
 type RequiredPanes = Map<string, { workspaceId: string; pane: DetachedPane }>
+// Not the session id: /clear and /resume change it in a running pane, and the
+// host keeps the one the pane was started with. The pane itself is already
+// identified by its terminal id and natively verified generation.
 function sameOwner(pane: DetachedPane, saved: ReturnType<typeof bootPanes>[number]) {
   const meta = pane.meta
   return pane.terminalId === saved.terminalId && pane.cwd === saved.cwd &&
-    meta?.agentId === saved.agentId && meta.sessionId === saved.sessionId &&
-    meta.accountId === (saved.accountId ?? null)
+    meta?.agentId === saved.agentId && meta.accountId === (saved.accountId ?? null)
+}
+
+/** A pane that still runs needs no session file to be resumed from. After
+ * /clear there is none until the first message. */
+export function keepRunningSessions(saved: SavedWorkspace, inspection: SavedWorkspaceInspection,
+  required: RequiredPanes): SavedWorkspaceInspection {
+  const leaves = savedLeaves(saved.layout)
+  return { ...inspection, panes: inspection.panes.map((pane, i) =>
+    required.has(leaves[i]?.terminalId ?? '') ? { ...pane, sessionAvailable: true } : pane) }
 }
 
 // Inspection can legitimately clear a missing account or session for a fresh
@@ -156,7 +167,8 @@ export const useSavedWorkspacesStore = create<SavedState>((set, get) => ({
       // A user can forget/rename a card while inspection is in flight.
       const latest = get().entries.find(w => w.id === id)
       if (!latest) return
-      const result = prepareSavedWorkspace(latest, inspection, useAgentAvailabilityStore.getState().availability, useShellAvailabilityStore.getState().availability)
+      const checked = handoff ? keepRunningSessions(latest, inspection, handoff.required) : inspection
+      const result = prepareSavedWorkspace(latest, checked, useAgentAvailabilityStore.getState().availability, useShellAvailabilityStore.getState().availability)
       if (handoff) verifyPreparedOwners(result.saved, handoff.required)
       const taken = useAppStore.getState().workspaces.flatMap(w => collectLeaves(w.layout).map(l => l.terminalId))
       const reattach = reattachResolver(await detachedPanes(), taken)

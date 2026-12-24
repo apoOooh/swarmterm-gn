@@ -57,6 +57,8 @@ import {
   confirmPhone, disconnect, resume,
 } from './desktop'
 import * as setup from './setup'
+import { resyncBoot } from './boot-snapshot'
+vi.mock('./boot-snapshot', async original => ({ ...await original<typeof import('./boot-snapshot')>(), resyncBoot: vi.fn() }))
 
 class FakeSocket {
   static latest: FakeSocket
@@ -321,6 +323,31 @@ async function pendingApproval() {
   native.before.mockClear()
   return ws
 }
+
+// The sessions for the next start are bound to the stored pairing.
+test.each([['stored', 1], ['failed', 0]] as const)('a %s pairing rewrites the startup sessions %i times', async (outcome, times) => {
+  vi.stubGlobal('WebSocket', FakeSocket)
+  try {
+    await pendingApproval()
+    vi.mocked(resyncBoot).mockClear()
+    const release = holdNextOperation()
+    if (outcome === 'failed') native.before.mockReset().mockRejectedValueOnce(Error('disk'))
+    confirmPhone(useRemote.getState().verification)
+    await vi.waitFor(() => expect(native.before).toHaveBeenCalled())
+    // Never before the new pairing is on disk.
+    expect(resyncBoot).not.toHaveBeenCalled()
+    release()
+    if (times) await vi.waitFor(() => expect(resyncBoot).toHaveBeenCalledTimes(times))
+    else await vi.waitFor(() => expect(native.save).toBe(''))
+    expect(resyncBoot).toHaveBeenCalledTimes(times)
+    vi.mocked(resyncBoot).mockClear()
+    await disable()
+    expect(native.save).toBe('')
+    expect(resyncBoot).not.toHaveBeenCalled()
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
 
 test.each(['blocked', 'bad JSON', 'invalid secret', 'invalid token'])(
   'startup fails closed for %s',

@@ -144,13 +144,12 @@ export async function paneEnvironment({ env = {}, profile }, own) {
   return { ...Object.fromEntries(kept), ...own }
 }
 
-// Only the isolation flag is selected by a fallible local probe. A change
-// in probe availability cannot change which surviving session we own.
-// The same holds for the environment, of which only the profile counts.
-export function launchIdentity({ agentId, sessionId, cwd, shell, args, profile = null, meta = {} }) {
-  const stable = agentId === 'codex' && args.length === 3 && args[0] === '--no-daemon' &&
-    args[1] === 'resume' && args[2] === sessionId ? args.slice(1) : args
-  return digest(JSON.stringify([agentId, sessionId, cwd, shell, stable, profile, meta]))
+// Who a surviving pane belongs to, next to its terminal id: agent, folder
+// and account. Not the session id or the command line. /clear and /resume
+// change the session of a running pane, and the saved list follows it, while
+// the host keeps what the pane was created with.
+export function launchIdentity({ agentId, cwd, profile = null, meta = {} }) {
+  return digest(JSON.stringify([agentId, cwd, profile, meta]))
 }
 
 export async function openHost(options) {
@@ -179,7 +178,7 @@ export async function openHost(options) {
   return {
     drained: () => !uncertain,
     async ensure(pane, active = () => true) {
-      const { terminalId, shell, args, cwd, cols, rows, agentId, sessionId, meta = {} } = pane
+      const { terminalId, shell, args, cwd, cols, rows, agentId, meta = {} } = pane
       const bootIdentity = launchIdentity(pane)
       const old = (await send('list')).terminals.find(t => t.terminalId === terminalId)
       if (!active()) fail()
@@ -195,7 +194,7 @@ export async function openHost(options) {
         await send('create', { terminalId, shell, args, cwd, cols, rows,
           env: await paneEnvironment(pane, { SWARMTERM_SESSION: sessionToken,
             ...(mcp ? { SWARMTERM_MCP_URL: 'http://127.0.0.1:' + mcp.port + '/mcp' } : {}) }),
-          meta: { ...meta, agentId, sessionId, bootIdentity, sessionToken } }).catch(error => {
+          meta: { ...meta, agentId, bootIdentity, sessionToken } }).catch(error => {
           if (!error.refused) uncertain = true
           throw error
         })
