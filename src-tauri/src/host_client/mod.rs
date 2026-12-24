@@ -54,6 +54,10 @@ pub(crate) struct Discovery {
     unreachable: Mutex<Vec<(std::path::PathBuf, String)>>,
 }
 
+/// Closes the host in the given directory.
+#[cfg(windows)]
+type EndHost<'a> = &'a dyn Fn(&std::path::Path) -> Result<(), String>;
+
 #[cfg(windows)]
 impl Discovery {
     fn record_discovery_failure(&self, dir: &std::path::Path, error: &str) {
@@ -84,7 +88,7 @@ impl Discovery {
     fn settle(
         &self,
         reach: impl Fn(&std::path::Path) -> Result<(), String>,
-        end: Option<&dyn Fn(&std::path::Path) -> Result<(), String>>,
+        end: Option<EndHost>,
     ) -> Result<(), String> {
         for dir in self.hidden_workers() {
             if let Err(reason) = reach(&dir) {
@@ -1340,7 +1344,7 @@ mod older_hosts_tests {
             d.record_discovery_failure(&old, "old protocol");
             d.record_discovery_failure(&boot, "first");
             d.record_discovery_failure(&boot, "again");
-            assert_eq!(d.hidden_workers(), [boot.clone()]);
+            assert_eq!(d.hidden_workers(), std::slice::from_ref(&boot));
             d
         };
         // "Try again" reaches it, or leaves everything as it was.

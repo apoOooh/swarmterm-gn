@@ -587,7 +587,10 @@ mod tests {
         // The desktop finds it as a host of another build.
         install(&boot).unwrap();
         std::fs::write(boot.data_dir.join(ENDPOINT_FILE), "{}").unwrap();
-        assert_eq!(others(tmp.path(), &usual.data_dir), [boot.data_dir.clone()]);
+        assert_eq!(
+            others(tmp.path(), &usual.data_dir),
+            std::slice::from_ref(&boot.data_dir)
+        );
         // A damaged copy is replaced, not refused forever.
         std::fs::write(&boot.exe, "cut").unwrap();
         install(&boot).unwrap();
