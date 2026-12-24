@@ -540,6 +540,35 @@ describe('CLI menus', () => {
   })
 })
 describe('CLI status', () => {
+  it('recognizes narrow effort changes under a clipped Claude session title', () => {
+    const title = ' How many more open box or stuff to do is… ─'
+    const rows = ['✻ Waiting for 1 background agent to finish', '', title, '❯\u00a0', '─'.repeat(44),
+      '  5h █░ 13%', '  Opus 5.6 low ███░░░', '⏵⏵ auto mode on (shift+tab to cycle) · …']
+    const check = (expected?: string) => readInput('claude-code',
+      { rows, plain: i => rows[i], cursor: 3, cols: 44 }, expected).input
+    expect(check()).toBe('message')
+    expect(screenModel('claude-code', rows)).toEqual({ name: 'Opus 5.6', effort: 'low' })
+    rows[2] = title.replace('How many', '進行状況')
+    const rowWidth = (i: number) => rows[i].length + (i === 2 ? 4 : 0)
+    expect(readInput('claude-code', { rows, plain: i => rows[i], cursor: 3, cols: 44, rowWidth }).input).toBe('message')
+    expect(screenModel('claude-code', rows, rowWidth)?.effort).toBe('low')
+    rows[2] = title
+    rows[3] += '/effort low'
+    expect(check('/effort low')).toBe('message')
+    expect(check('/effort')).toBe('wait')
+    const wrapped = [title, '❯ /effort  <low|medium|high|xhigh|max|auto|', '  ultracode [on|off]>', rows[4], '  low    Less reasoning']
+    const slash = () => readInput('claude-code',
+      { rows: wrapped, plain: i => wrapped[i], cursor: 1, cols: 44 }, '/effort').input
+    expect(slash()).toBe('message')
+    wrapped[2] += ' extra'
+    expect(slash()).toBe('wait')
+    rows[2] = ' A quote from the chat… ─'
+    expect(check('/effort low')).toBe('wait')
+    expect(screenModel('claude-code', rows)).toBeUndefined()
+    rows.splice(0, 4, 'Allow editing?', '  ❯ 1. Yes', '    2. No', 'Enter to confirm · Esc to cancel', title, '❯')
+    expect(check()).not.toBe('message')
+  })
+
   it('reads model and effort only from the row below the composer', () => {
     const model = (agent: string, ...footer: string[]) => screenModel(agent, ['Opus 4.1 low', rule, '❯', rule, ...footer])
     expect(model('codex', '  GPT-6.3-Astra low · weekly 76% left · 0 in · 0 out')).toEqual({ name: 'GPT-6.3-Astra', effort: 'low' })

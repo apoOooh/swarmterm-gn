@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [1.35.18] - 2026-12-24
+
+### Fixed
+
+- Remote recognizes Claude Code’s input and current effort when a long session title fills the prompt border. Both the effort picker and `/effort` work in that layout.
+- A Claude effort selection can follow the same turn from working to idle if the input is unchanged. Swarmterm never retries a command after writing to the terminal.
+
 ## [1.35.17] - 2026-12-24
 
 ### Fixed

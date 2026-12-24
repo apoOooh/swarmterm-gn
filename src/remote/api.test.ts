@@ -20,10 +20,10 @@ import { beforeDialog, heldScreen, isClaudeLoginCode, remoteInput, remoteMenu, t
 import { MAX_PANES, MAX_PROMPT_LENGTH, MAX_WORKSPACE_NAME_LENGTH, MAX_WORKSPACES } from './protocol'
 
 type WorkspaceListener = Parameters<typeof useAppStore.subscribe>[0]
-type States = { byId: Record<string, { state: string }> }
+type States = { byId: Record<string, { state: string; sinceMs: number }> }
 type StateListener = (next: States, prev: States) => void
 const mock = vi.hoisted(() => ({
-  stateListener: undefined as StateListener | undefined,
+  stateListeners: new Set<StateListener>(),
   menu: undefined as RemoteMenu | undefined,
   held: undefined as HeldScreen | undefined,
   questions: 0,
@@ -145,7 +145,10 @@ vi.mock('@/store/app-store', async (importOriginal) => ({
 }))
 vi.mock('@/store/agent-state-store', () => ({
   useAgentStateStore: {
-    subscribe: (listener: StateListener) => { mock.stateListener = listener },
+    subscribe: (listener: StateListener) => {
+      mock.stateListeners.add(listener)
+      return () => mock.stateListeners.delete(listener)
+    },
     getState: () => ({
       byId: { secret: { state: mock.question ? 'blocked' : mock.state, sinceMs: mock.since } },
     }),
@@ -2871,6 +2874,58 @@ test.each(['codex', 'claude-code'].flatMap(agent => [false, true].map(working =>
   await execute({ ...request, generation, action, slash, agent, op: 'slash.send', text: '/goal clear', confirmed: true }, connected)
   expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~/goal clear\x1b[201~', '\r'])
 })
+async function workingEffort(text = '/effort', agent = 'claude-code') {
+  mock.agent = agent
+  publish('working')
+  const { generation, action, slash } = await currentPane()
+  return { ...request, generation, action, slash, agent, op: 'slash.send' as const, text }
+}
+
+test.each(['before arrival', 'after inventory', 'during liveness'])('Claude effort survives one direct completion %s', async when => {
+  const q = await workingEffort(when === 'during liveness' ? '/effort high' : '/effort')
+  const draw = (value: string) => show(['──────────', '❯ ' + value, '──────────', '? for shortcuts'], 1)
+  draw('')
+  if (when === 'during liveness') mock.aliveCheck.mockImplementationOnce(async () => { publish('idle'); return true })
+  else {
+    publish('idle')
+    if (when === 'after inventory') expect((await currentPane()).slash).not.toBe(q.slash)
+  }
+  mock.write.mockImplementationOnce(() => draw(q.text))
+  await execute(q, connected)
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~' + q.text + (q.text === '/effort' ? ' ' : '') + '\x1b[201~', '\r'])
+  await expect(execute(q, connected)).rejects.toThrow()
+  expect(mock.write).toHaveBeenCalledTimes(2)
+})
+
+test.each(['action', 'slash', 'generation', 'revision', 'blocked', 'unknown', 'another turn', 'expired', 'draft', 'menu',
+  'other command', 'other argument', 'codex', 'disconnect'])('Claude effort completion exception refuses %s', async reason => {
+  const q = await workingEffort('/effort high', reason === 'codex' ? 'codex' : 'claude-code')
+  if (reason === 'blocked' || reason === 'unknown') publish(reason)
+  publish('idle')
+  if (reason === 'another turn') { publish('working'); publish('idle') }
+  if (reason === 'action') q.action = undefined
+  if (reason === 'slash') q.slash = (await currentPane()).slash
+  if (reason === 'generation') mock.generation = 'run2'
+  if (reason === 'revision') typing.getState().clearTyping('secret')
+  if (reason === 'draft') mock.draft = true
+  if (reason === 'menu') mock.held = { kind: 'dialog', view: 'menu' }
+  if (reason === 'other command') q.text = '/model'
+  if (reason === 'other argument') q.text = '/effort high extra'
+  if (reason === 'disconnect') clearPeerCatalogs()
+  const clock = reason === 'expired' ? vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10000) : undefined
+  try {
+    await expect(execute(q, connected)).rejects.toThrow()
+    expect(mock.write).not.toHaveBeenCalled()
+  } finally { clock?.mockRestore() }
+})
+
+test('Claude effort never retries or sends Enter when the turn ends after paste', async () => {
+  const q = await workingEffort('/effort high')
+  mock.write.mockImplementationOnce(() => publish('idle'))
+  await expect(execute(q, connected)).rejects.toThrow('Enter was not sent')
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~/effort high\x1b[201~'])
+})
+
 test('working Codex defers /compact via Tab exactly once', async () => {
   mock.agent = 'codex'
   mock.state = 'working'
@@ -3262,10 +3317,10 @@ for (const change of ['new turn', 'desktop input']) {
 
 /** Publish a detector state the way the store does. */
 function publish(state: string) {
-  const prev = { byId: { secret: { state: mock.state } } }
+  const prev = { byId: { secret: { state: mock.state, sinceMs: mock.since } } }
   mock.state = state
   mock.since++
-  mock.stateListener!({ byId: { secret: { state } } }, prev)
+  for (const listener of mock.stateListeners) listener({ byId: { secret: { state, sinceMs: mock.since } } }, prev)
 }
 /** Let the desktop see the empty prompt, as it does before any command. */
 async function seePrompt() {

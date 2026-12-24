@@ -28,6 +28,7 @@ import { clearCli, cliState, commandList, liveOutput } from './cli'
 import { clearQueues, paneQueue, steerQueue } from './cli-queue'
 import { clearManualViews, manualOutput, pressMenuKey } from './menu-key'
 import { checkAlive, isSending, requireDrawn, typedJustNow, deliverInput, type Destination } from './delivery'
+import { DeliveryError } from './delivery-error'
 import { clearForce, deliverForced, honest, paneForce } from './force'
 import { clearDrafts, finishDraft, paneDraft } from './leftover'
 import {
@@ -70,6 +71,7 @@ export function clearPeerCatalogs({ keepSavedChats = false } = {}) {
   clearDrafts()
   clearForce()
   clearQueues()
+  for (const target of targets.values()) delete target.completedEffort
   // Keep the reading position on a transport retry, never an approval.
   if (keepSavedChats) {
     for (const target of savedTargets.values()) target.generation = random()
@@ -120,12 +122,35 @@ type Target = {
   generation: string
   action?: { key: string; token: string }
   slash?: { state: 'idle' | 'working'; since: number; revision?: number; token: string }
+  completedEffort?: { action: string; slash: string; revision?: number; idleSince: number; at: number }
   unknownSince?: number
   /** Recent action tokens of intervals in which the chat itself was open. */
   chat?: string[]
 }
 const RECENT_CHAT = 20
 const targets = new Map<string, Target>()
+// A tap on Claude's effort control can cross the end of the current turn.
+// Only a directly observed completion can carry its paired tokens forward.
+// A poll alone can miss a question or a second turn between two frames.
+const EFFORT_GRACE_MS = 3000
+useAgentStateStore.subscribe((next, prev) => {
+  if (next.byId === prev.byId) return
+  for (const [tid, entry] of targets) {
+    const from = prev.byId[tid], to = next.byId[tid]
+    if (from?.state === to?.state && from?.sinceMs === to?.sinceMs) continue
+    delete entry.completedEffort
+    const { action, slash } = entry
+    if (entry.boundAgent !== 'claude-code' || !entry.spawn || slash?.state !== 'working') continue
+    // Invalidate even a round trip through another state in the same ms.
+    delete entry.slash
+    if (from?.state === 'working' && to?.state === 'idle' && action && slash.since === from.sinceMs &&
+        typing().inputRev[tid] === slash.revision) {
+      entry.completedEffort = {
+        action: action.token, slash: slash.token, revision: slash.revision, idleSince: to.sinceMs, at: Date.now(),
+      }
+    }
+  }
+})
 // The store changes synchronously but the renderer respawns the PTY later.
 // Keep this barrier through peer changes, even for an unnamed first session.
 const retiring = new Map<string, string>()
@@ -730,5 +755,26 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     sawChat: () => q.action === undefined || !!targets.get(tid)?.chat?.includes(q.action),
     consumeAnswer: since => answered.set(tid, { since, questions: getRemoteQuestions(tid) }),
   }
-  return honest(q, tid, () => (q.anyway === undefined ? deliverInput : deliverForced)(q, destination))
+  return honest(q, tid, async () => {
+    if (q.anyway !== undefined) return deliverForced(q, destination)
+    if (op !== 'slash.send' || agent !== 'claude-code' || typeof text !== 'string' ||
+        !/^\/effort(?: (?:low|medium|high|xhigh|max|auto))?$/.test(text)) return deliverInput(q, destination)
+    try {
+      return await deliverInput(q, destination)
+    } catch (error) {
+      // deliverStrict converts *every* failure after attempting a write to
+      // a distinct delivery outcome. Only restart an unsent preflight.
+      if (!(error instanceof DeliveryError) || error.reason !== 'stale') throw error
+      const idle = guard()
+      const entry = targets.get(tid)
+      const edge = entry?.completedEffort
+      const now = useAgentStateStore.getState().byId[tid]
+      if (!entry || !edge || edge.action !== q.action || edge.slash !== q.slash ||
+          now?.state !== 'idle' || now.sinceMs !== edge.idleSince || !idle.slash || idle.action ||
+          typing().inputRev[tid] !== edge.revision || Date.now() < edge.at || Date.now() - edge.at >= EFFORT_GRACE_MS)
+        throw error
+      delete entry.completedEffort
+      return deliverInput({ ...q, action: undefined, slash: idle.slash }, destination)
+    }
+  })
 }
