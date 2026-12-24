@@ -100,12 +100,6 @@ jobs:
       # ci.yml keeps its cache for speed.
       # Only esbuild needs its install script; signatures are checked first.
       - run: npm ci --ignore-scripts && npm rebuild esbuild && npm audit signatures
-      # The worker of Remote before sign-in bundles the gateway's WebSocket
-      # library, from the gateway's own lockfile. Corp does not contain it.
-      - name: Install and verify gateway packages
-        if: matrix.edition == 'standard'
-        working-directory: remote/gateway
-        run: npm ci --ignore-scripts && npm audit signatures
       - name: Build NSIS installer
         # The corp overlay sets its own identifier, product name and
         # `npm run build:corp` renderer; the Cargo feature adds the locks.
