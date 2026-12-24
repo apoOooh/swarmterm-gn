@@ -5,7 +5,9 @@ import type { Reading } from './live-output'
 import { pruneReadings, readingKey, trail, useTraversal, type Route } from './navigation'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
-import { NAVIGATION, notSent, paneRequest, paneTarget, type Pane, type RemotePool, type Request, type Response, type Workspace } from '../../src/remote/protocol'
+import { NAVIGATION, notSent, paneRequest, paneTarget, supported, type Pane, type RemotePool, type Request, type Response, type Workspace } from '../../src/remote/protocol'
+import { ManualAnswer } from './manual-answer'
+import type { ReadScreen } from './live-screen'
 import { pcOffline, pendingPair, type Client, type Recovery } from './client'
 import { usePcConnection, usePaneWatch } from './use-pc-connection'
 import { MediaScope, useMediaSeen } from './media'
@@ -79,10 +81,10 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const confirmation = useSessionConfirmation(rows, act)
   const commands = useCommands(ref, w, p)
   // Read the original pane even when its live output is hidden in Chat.
-  function screen({ workspaceId, paneId, generation }: Omit<Request, 'id'>) {
+  function screen({ workspaceId, paneId, generation }: Pick<Request, 'workspaceId' | 'paneId' | 'generation'>, manual?: true) {
     return async () => {
       if (!ref.current || identity.current !== generation) return { id: '' }
-      return ref.current.request({ op: 'pane.read', workspaceId, paneId, generation })
+      return ref.current.request({ op: 'pane.read', workspaceId, paneId, generation, manual })
     }
   }
   // A sent command can open a menu shortly after. Bring the user there once.
@@ -94,11 +96,12 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     else if (menuUntil.current) menuUntil.current = Date.now() + 10000
   }
   const [pressing, setPressing] = useState(0)
+  const [answer, setAnswer] = useState<{ trigger: HTMLButtonElement; read: ReadScreen; agent: string }>()
   const { messages, dispatch, sending, composer, finishSelection, update: updateDrafts, observe } = useComposer({
     client: ref, workspace: w, pane: p, notify, expectMenu,
     confirm: (command, trigger, send) => confirmation.act(command, trigger, undefined, send, screen(command)),
     selected: () => current.current === target && identity.current === p?.generation,
-    paused: !ready || acting || !!creating || !!confirmation.dialog,
+    paused: !ready || acting || !!creating || !!confirmation.dialog || !!answer || !!pressing,
   })
   // Questions and queued messages can insert InputContext while the editor
   // stays focused. Match the compact layout before the next paint.
@@ -126,6 +129,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const [restored, restoreView] = useState<Route>()
   function resetContent(resume = false) {
     confirmation.cancel()
+    setAnswer(undefined)
     menuUntil.current = 0
     revision.current++
     // Several attempts can fail before the PC is back. Keep the first decision.
@@ -157,7 +161,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
         return updated && recentScope(updated) === recentScope(workspace) ? workspace : 'expired'
       })
       updateDrafts(rows)
-      const { p } = findPane(rows, current.current)
+      const { p, w } = findPane(rows, current.current)
+      setAnswer(open => open && !w?.saved && p?.agent === open.agent && p.phase !== 'exited' ? open : undefined)
       // Until this first authenticated inventory confirms the same
       // pane and generation, the offline view has no rendered chat.
       const needsChat = suspended.current || watching.current === 'chat'
@@ -319,9 +324,10 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     setPressing(n => n - 1)
     if (current.current !== target || identity.current !== command.generation) return
     notify(r.error ?? '')
-    if (r.error) return
+    if (r.error) return r
     done?.()
     if (r.output !== undefined && watching.current === 'live') display({ output: r.output, olderOutput: r.olderOutput })
+    if (command.menu === 'manual') return r
     // Show the redrawn menu now instead of at the next inventory. Consent
     // is checked against the same rows.
     const updated = received.current?.map(row => row.id !== command.workspaceId ? row : {
@@ -463,8 +469,24 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                 {!desktop && !controlsOpen && <span>{p.name}</span>}
                 {controlsOpen ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
               </button>
+              {!w.saved && supported(p.agent) && p.phase !== 'exited' && (
+                <button className="answer-trigger" aria-haspopup="dialog" disabled={busy || !!pressing}
+                  onClick={e => {
+                    // A late slash menu must not take over while answering.
+                    menuUntil.current = 0
+                    setAnswer({ trigger: e.currentTarget, read: screen(endpoint, true), agent: p.agent })
+                  }}>
+                  Answer
+                </button>
+              )}
             </>}
           </div>
+        )}
+        {inChat && answer && !branch && (
+          <ManualAnswer trigger={answer.trigger} read={answer.read} pane={p} close={() => setAnswer(undefined)}
+            press={(key, view, confirmed) => sendKey(paneRequest(w.id, p, {
+              op: 'menu.key', agent: p.agent, menu: 'manual', view, key, confirmed,
+            }))} />
         )}
         {!branch && <SessionHeader
           pc={pc}

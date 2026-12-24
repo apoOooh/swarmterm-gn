@@ -22,6 +22,82 @@ function codex(rows: string[], expected?: string, cursor = rows.map(row => /^\s*
 }
 
 describe('remote blocked input', () => {
+  it('keeps a Claude dialog above the message field in control, even after a paste', () => {
+    const form = (selected: number, draft: string, meter = '5h 61%') => {
+      const options = ['Yes', 'Not now', "Don't show again"]
+      const rows = ['  Auto mode works better when it knows', '  your environment. Takes about a minute.', '',
+        ...options.map((text, i) => (selected === i ? '  ❯ ' : '    ') + (i + 1) + '. ' + text),
+        '', '  enter to confirm · esc to cancel', rule, '❯ ' + draft, rule, meter, '⏵⏵ auto mode on']
+      return { rows, plain: (i: number) => rows[i], cursor: 9, cols: 52 }
+    }
+    const held = (selected: number, meter?: string) => heldScreen('claude-code', form(selected, '', meter))!
+    for (const draft of ['', 'merge it into dev']) {
+      const screen = form(0, draft)
+      const result = readInput('claude-code', screen, draft || undefined)
+      expect(result).toMatchObject({ input: 'wait', menu: true })
+      expect(result.composer).toBeUndefined()
+      expect(result.list).toBeUndefined()
+      expect(remoteMenu('claude-code', screen)).toBeUndefined()
+      expect(heldScreen('claude-code', screen)?.kind).toBe('dialog')
+      expect(heldScreen('claude-code', screen, true)?.kind).toBe('request')
+    }
+    expect(held(1).view).not.toBe(held(0).view)
+    expect(held(2, '5h 50%').view).toBe(held(2).view)
+    const screen = form(2, '')
+    screen.rows.splice(7, 1, '  Enter to select · ↑/↓ to navig', '  ate · Esc to cancel')
+    expect(readInput('claude-code', screen).menu).toBe(true)
+    screen.rows.splice(9, 0, '● Done.')
+    expect(readInput('claude-code', screen).input).toBe('message')
+    expect(heldScreen('claude-code', screen)).toBeUndefined()
+  })
+
+  it('never sends chat through an unfinished Codex question', () => {
+    for (const tail of [[], ['  enter to sub'], ['  enter to submit answer | esc to inter']]) {
+      const rows = [...freeform.slice(0, -1), ...tail]
+      const screen = { rows, cols: 50, cursor: 3, plain: (i: number) => rows[i].replace(placeholder, '') }
+      const result = readInput('codex', screen)
+      expect(result.input).toBe('wait')
+      expect(result.composer).toBeUndefined()
+      expect(heldScreen('codex', screen)).toBeDefined()
+      expect(remoteMenu('codex', screen)).toBeUndefined()
+    }
+    expect(codex([...freeform.slice(0, -1), '› Explain this codebase', status]).input).toBe('message')
+    for (const text of ['Add notes', 'Select an option to add notes', placeholder]) {
+      const rows = ['› ' + text, '  ? for shortcuts']
+      const screen = { rows, cols: 50, cursor: 0, plain: (i: number) => rows[i] }
+      expect(readInput('codex', screen).composer?.empty).toBe(false)
+      expect(readInput('codex', screen, text).input).toBe('message')
+      expect(heldScreen('codex', screen)).toBeUndefined()
+    }
+  })
+
+  it('keeps alternate decision rows and a partially drawn ruled choice out of drafts', () => {
+    for (const labels of [
+      [rule, '❯ 1. Yes', '  2. No', rule], [rule, '  1. Yes', '❯ 2. No', rule],
+      [rule, '❯ 1. Local', '  2. Remote', rule],
+      ['  ❯ Yes', '    No', "    Don't ask again", '', '  Enter to confirm · Esc to cancel', rule, '❯ ', rule],
+      ['    Yes', '    No', '  ❯ Don’t ask again', '', '  Enter to confirm · Esc to cancel', rule, '❯ ', rule],
+      ['  Yes', "❯ Don't ask again", '  No'], ['  Yes', '❯ Don’t ask again'],
+      ['  Yes', '❯ Not now'], ['  Yes', '❯ Don’t show again'],
+    ]) {
+      const screen = { rows: labels, plain: (i: number) => labels[i], cols: 80, cursor: 1 }
+      const result = readInput('claude-code', screen)
+      expect(result.composer, labels.join()).toBeUndefined()
+      expect(result.menu).toBe(true)
+      expect(heldScreen('claude-code', screen)).toBeDefined()
+    }
+  })
+
+  it('reads back a Codex answer with exact wrapped controls and rejects mixed forms', () => {
+    const rows = [...freeform.slice(0, -1), '  enter to sub', '  mit answer | esc to interrupt']
+    expect(codex(rows)).toEqual(codex(freeform))
+    expect(codex(rows.map(row => row.replace(placeholder, 'fast path')), 'fast path')).toEqual(codex(freeform))
+    expect(codex([...rows.slice(0, -1), '', rows.at(-1)!]).input).toBe('wait')
+    expect(codex([question, 'Which?', '  › 1. Yes', ...rows.slice(2)]).input).toBe('wait')
+    expect(codex([question, 'Allow command?', ...rows.slice(2)]).input).toBe('wait')
+    expect(codex([question, 'Old question', 'Question 2/2 (1 unanswered)', ...rows.slice(1)]).input).toBe('wait')
+  })
+
   it('vetoes live menu controls, including narrow wrapped footers, but not a transcript above a prompt', () => {
     for (const rows of [
       ['Allow command?'],

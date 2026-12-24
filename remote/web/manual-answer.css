@@ -1,0 +1,71 @@
+.answer-trigger {
+  flex: none;
+  padding: 0 8px;
+  color: var(--accent);
+}
+.remote-dialog.manual-answer {
+  width: 720px;
+  height: 800px;
+  padding: 4px 10px 10px;
+  gap: 6px;
+}
+.answer-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.answer-heading h2 {
+  flex: none;
+  outline: none;
+}
+.answer-heading bdi {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  font-size: 13px;
+}
+.answer-heading button {
+  flex: none;
+  background: transparent;
+  padding: 0;
+  width: 44px;
+}
+.manual-answer pre {
+  flex: 1;
+  min-height: 64px;
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.manual-answer small {
+  line-height: 1.35;
+  max-height: 5.4em;
+  overflow: auto;
+}
+.manual-answer strong {
+  color: var(--warn);
+}
+.answer-keys,
+.answer-confirm {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-inline: auto;
+  width: min(100%, 480px);
+}
+.answer-keys button,
+.answer-confirm button {
+  padding: 0;
+  touch-action: manipulation;
+}
+.answer-confirm {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
