@@ -913,21 +913,22 @@ when a search hides the first. Names come from your pane label, a useful
 live title, verified CLI metadata or an early user prompt. A numbered label
 appears when the PC cannot find a suitable name.
 
-- Tap a pane to open it without changing the PC's selection. Each chat
-  opens with its controls collapsed. Tap the chevron at the top (**Show
-  session controls**) to reveal **Back to workspaces**, **Live output**
-  for a live pane, **Resume** for a saved chat and other available actions.
-  Tap the chevron again to hide them. When the keyboard leaves little
-  room, the controls collapse as you start typing. The chevron stays
-  visible. On wide screens you can also switch panes in the sidebar.
-- On a phone, tap the right-pointing tab at the upper left to **Switch
-  panes**, or swipe right across the conversation. The outer edge stays available for system Back.
-  Search by workspace, agent or pane name. Tap a pane to open it. Your
-  draft stays with its original pane. Tap outside the drawer to dismiss it.
+- Tap a pane to open it without changing the PC's selection. Tap its
+  title or **More session actions** to open the session sheet. Switch
+  between **Chat** and **Live output**, check the account and model,
+  or choose **Resume session**. Tap outside the sheet to return.
+- Tap **Switch panes** at the upper left or swipe right in the conversation.
+  The outer edge stays available for system Back. Search by workspace,
+  agent or pane name. Your draft stays with its original pane.
+- Tap **+** beside an open workspace to start a session there, even when
+  collapsed. **New session** below the list starts with the current
+  workspace selected when available. Change it before submitting or
+  choose **New workspace**. For a saved workspace, use **Restore workspace**
+  and review the confirmation. **Resume on PC** resumes a single saved chat.
 - Use browser **Back** and **Forward** to revisit views in this tab.
   For example, open a chat, then **Live output**. Back returns to the
   chat, and another Back returns to the workspace list. Forward retraces
-  those steps. The left arrow follows the previous view, while **Back to
+  those steps. **Back** follows the previous view, while **Back to
   workspaces** opens the list directly. Back dismisses an open confirmation
   without sending the command.
 - Navigation records expire when you reload. If a session was replaced,
@@ -1075,7 +1076,7 @@ label without contacting the image host. Opening a web link visits that site.
 A new session shows **No messages yet** until its first message is recorded.
 **History unavailable** means that the PC could not read a conversation.
 
-Tap **Media** to browse the gallery. For visible images and matching local
+Open the session sheet and tap **Media** to browse the gallery. For visible images and matching local
 links in chat, the PC sends a small preview of at most 64 KiB. The original
 downloads only when you tap it. Videos show a film icon until you open them.
 An older PC sends whole images instead, so only those up to 512 KiB load on
@@ -1085,6 +1086,22 @@ from this live agent pane and registered in the PC's Media gallery. Names
 longer than 96 characters, files added only by Ctrl+click, clipboard items,
 annotations and private temporary files are excluded.
 Older PCs may offer no media previews.
+
+Swarmterm asks agents to save finished images intended for you under
+unique, short names in the workspace, print each full Windows path on its
+own line in the terminal and repeat it in the final reply. This guidance
+comes through Swarmterm MCP and, for eligible Claude Code and Codex
+panes, the existing SessionStart hook. Start a new pane after updating.
+The client decides whether to load these instructions and the agent may
+still omit a path. You can ask it to print the full path and include it in
+its reply. No change to your project instructions is required.
+
+If a reply includes an absolute Windows path to an item in this pane's
+gallery, a preview appears below the answer. Tap it to open the viewer.
+For live Claude Code and Codex panes, Remote also checks the latest reply
+for images in the workspace when the terminal omits the full path.
+Both the reply and the image must be at most five minutes old for that
+extra check. Earlier pages and tool output do not trigger it.
 
 - Tap **Actual size** to inspect a screenshot. Swipe or use the arrow keys
   to pan, then tap **Fit image** to see the whole image again.
@@ -1258,9 +1275,8 @@ yes or no question. A menu opened on the PC shows **Open menu**.
 For a recognized permission request or question, review **Live output**
 and use **Up**, **Down**, then **Enter** and **Send Enter**.
 
-**Switch model or effort.** Reveal the header with the top arrow. The
-model and effort appear beside the pane name when the PC knows them. Tap
-them to see the available Claude models, then scroll down for effort
+**Switch model or effort.** Tap the pane title, then **Model & effort**
+to see the available Claude models. Scroll down for effort
 settings and CLI menus. In Codex, open the CLI menu to choose a model.
 Claude Code may also save the choice as the default for new sessions.
 

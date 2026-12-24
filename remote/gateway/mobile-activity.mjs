@@ -135,7 +135,7 @@ export function registerActivity(mobile) {
       assert.ok(await header.evaluate((el) => el.scrollWidth <= el.clientWidth))
       assert.ok((await header.locator('.title').boundingBox()).width >= 90)
       for (const name of ['Back to workspaces', 'New session']) {
-        const box = await header.getByRole('button', { name, exact: true }).boundingBox()
+        const box = await page.locator('.session-controls').getByRole('button', { name, exact: true }).boundingBox()
         assert.ok(box.width >= 44 && box.height >= 44)
       }
     }

@@ -761,6 +761,14 @@ Media requests identify a gallery entry by opaque handle. The desktop checks
 the live terminal, pane generation and access before and after each chunk
 read. The native reader checks the local gallery grant, file signature, size
 and version. Only registered agent detections with a version stamp qualify.
+For a live Claude Code or Codex session, the latest assistant reply can
+also trigger gallery detection of up to 12 images. The reply timestamp
+and file modification time must fall within the last five minutes.
+Remote requires an absolute workspace path and checks that the canonical
+result matches it before gallery registration. History pages, tool output
+and user text cannot trigger this check. The desktop matches absolute
+paths in replies to registered handles in that pane and sends text offsets
+and opaque handles without adding gallery paths to the transcript.
 Ctrl+click alone, clipboard files and private temporary files including
 annotations do not grant remote access. Visible gallery and chat images
 request a small preview automatically. The same guarded reader hands the

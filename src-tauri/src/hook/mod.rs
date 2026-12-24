@@ -29,7 +29,7 @@
 //!   `pool_wrapup::WRAP_UP_INSTRUCTION` is printed, with only the handoff
 //!   folder filled in — and only after `valid_wrap_up_dir` proved it is the
 //!   local `…\handoffs\<this session>` folder.
-//!   Third, SessionStart may receive fixed queue guidance for this pane.
+//!   Third, SessionStart may receive fixed queue and image-sharing guidance.
 //!
 //! `--codex-session-hook` (SWA-71) is the same CLI for Codex: its
 //! `UserPromptSubmit`/`Stop`/`Interrupt` hooks carry `turn_id`, which plays
@@ -1072,6 +1072,16 @@ pub fn wants_voice(body: &[u8]) -> bool {
         == Some(true)
 }
 
+/// Shared by the MCP handshake and the authenticated main-session hook.
+/// Keep this literal independent of user input, paths and hook payloads.
+pub(crate) const IMAGE_GUIDANCE: &str =
+    "Swarmterm image sharing: only for generated images intended for the user, \
+save each finished image in the current workspace with a unique, short filename \
+(PNG, JPEG, GIF or WebP, up to 16 MiB). Print its exact absolute Windows path \
+on a line by itself in terminal output, then include that same path on a separate \
+line in your final reply, one image per line, without Markdown or abbreviations. \
+Do not share private files, intermediate images or unrelated inputs.";
+
 /// Only consume a boolean. Neither the network nor the environment supplies
 /// a single character of the returned instructions.
 fn task_context(
@@ -1090,7 +1100,7 @@ fn task_context(
         serde_json::json!({
             "hookSpecificOutput": {
                 "hookEventName": "SessionStart",
-                "additionalContext": crate::task_guidance::HINT,
+                "additionalContext": format!("{}\n\n{}", crate::task_guidance::HINT, IMAGE_GUIDANCE),
             }
         })
         .to_string(),
@@ -1165,8 +1175,21 @@ mod tests {
         assert_eq!(v["hookSpecificOutput"]["hookEventName"], "SessionStart");
         assert_eq!(
             v["hookSpecificOutput"]["additionalContext"],
-            crate::task_guidance::HINT
+            format!("{}\n\n{}", crate::task_guidance::HINT, IMAGE_GUIDANCE)
         );
+        for required in [
+            "generated images intended for the user",
+            "current workspace",
+            "unique",
+            "exact absolute Windows path",
+            "terminal output",
+            "separate line in your final reply",
+        ] {
+            assert!(IMAGE_GUIDANCE.contains(required), "missing {required}");
+        }
+        for invalid in [r#"{"taskHint":false}"#, r#"{"imageHint":true}"#, "{}"] {
+            assert!(task_context(Some(invalid.as_bytes()), exe, queue).is_none());
+        }
     }
 
     #[test]

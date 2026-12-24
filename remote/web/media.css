@@ -52,6 +52,17 @@
   margin: 4px 8px 4px 0;
   max-width: calc(100% - 8px);
 }
+/* Multiple adjacent drafts should fit side by side, including on phones. */
+.media-inline:has(+ .media-inline),
+.media-inline + .media-inline {
+  width: min(184px, calc(50% - 8px));
+}
+.media-inline bdi {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .media-link,
 .media-card {
   width: 100%;
@@ -246,14 +257,5 @@
   .media-preview:has(progress),
   .media-preview:has([role='alert']) {
     min-height: calc(var(--frame-height) + 84px);
-  }
-}
-@media (max-width: 540px) {
-  .session-controls:has(.media-open) button svg {
-    display: none;
-  }
-  .session-controls:has(.media-open) {
-    padding-inline: 5px;
-    gap: 2px;
   }
 }

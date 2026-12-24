@@ -1,3 +1,4 @@
+import type { Message } from '../../src/remote/protocol'
 import { MediaLink, MediaPreview } from './media'
 import { createContext, useContext, memo, useEffect, useState, type ReactNode } from 'react'
 import Markdown, { type Components } from 'react-markdown'
@@ -16,12 +17,16 @@ function withinBudget(text: string) {
     !/^(?:[ \t]|[-+*>]|\d{1,9}[.)]){96}/.test(line))
 }
 
-// The renderer receives only a basename for local references. Never put
+// The renderer receives a handle or basename for local references. Never put
 // a local address into an HTML attribute or a request.
-function markdownUrl(value: string) {
+function markdownUrl(value: string, paths: undefined | Map<string, string>) {
   if (!/^https?:/i.test(value)) {
     try {
       const path = decodeURIComponent(value).replaceAll('\\', '/')
+      if (paths && /^[a-z]:\//i.test(path)) {
+        const id = paths.get(path.toLowerCase())
+        return id ? 'registered:' + id : ''
+      }
       if (/^[a-z]:\//i.test(path) || !/^(?:\/\/|[a-z][a-z\d+.-]*:)/i.test(path)) {
         const name = path.split('/').pop()
         if (name && !/[?#]/.test(path)) return 'gallery:' + name
@@ -109,14 +114,17 @@ const components: Components = {
   },
   a: ({ href, children }) => (
     <InsideLink.Provider value={true}>
-      {href?.startsWith('gallery:') ? <MediaLink name={href.slice(8)}>{children}</MediaLink>
+      {href?.startsWith('registered:') ? <MediaLink id={href.slice(11)}>{children}</MediaLink>
+        : href?.startsWith('gallery:') ? <MediaLink name={href.slice(8)}>{children}</MediaLink>
         : href ? <a href={href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">{children}</a>
         : children}
     </InsideLink.Provider>
   ),
   img: function ImageLabel({ src, alt }) {
     const label = <span className="image-label">{alt || 'Image'}</span>
-    return !useContext(InsideLink) && typeof src === 'string' && src.startsWith('gallery:')
+    if (useContext(InsideLink) || typeof src !== 'string') return label
+    if (src.startsWith('registered:')) return <MediaLink id={src.slice(11)}>{label}</MediaLink>
+    return src.startsWith('gallery:')
       ? <MediaLink name={src.slice(8)}>{label}</MediaLink> : label
   },
   table: ({ children }) => (
@@ -137,13 +145,23 @@ const components: Components = {
   },
 }
 
-export const Answer = memo(function Answer({ text }: { text: string }) {
-  if (!withinBudget(text)) return <div>{text}</div>
+export const Answer = memo(function Answer({ text, media }: Pick<Message, 'text' | 'media'>) {
+  const paths = new Map<string, string>()
+  const previews = media?.map(({ start, end, id }) => {
+    let raw = text.slice(start, end)
+    if (/\]\(\s*<?$/.test(text.slice(Math.max(0, start - 64), start))) {
+      try { raw = decodeURIComponent(raw) } catch { /* malformed escapes */ }
+    }
+    paths.set(raw.replaceAll('\\', '/').toLowerCase(), id)
+    return <MediaPreview key={id} id={id} />
+  })
+  if (!withinBudget(text)) return <div>{text}{previews}</div>
   return (
     <div className="answer">
-      <Markdown remarkPlugins={[remarkGfm]} components={components} urlTransform={markdownUrl}>
+      <Markdown remarkPlugins={[remarkGfm]} components={components} urlTransform={value => markdownUrl(value, media ? paths : undefined)}>
         {text}
       </Markdown>
+      {previews}
     </div>
   )
 })

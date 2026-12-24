@@ -18,7 +18,7 @@ export async function post(url: string, id = '') {
 }
 
 export const storageAdvice =
-  'Browser key unavailable. Enable site storage, revoke this phone on the PC and pair again.'
+  'Browser key unavailable. Enable site storage. On your PC, open Settings → Remote control. Revoke this phone, then pair again.'
 
 /** The key may well be there. Only a successful read can tell that it is not. */
 export class KeyUnread extends Error {}
@@ -292,7 +292,7 @@ export class Client {
         // Never carry a view across a channel that failed verification.
         failed('Could not verify the connection to the PC. Reconnecting…', 'retry')
       } else {
-        const [message, recovery] = closures[code ?? 0] ?? ['Connection lost. Reconnecting…', 'resume']
+        const [message, recovery] = closures[code ?? 0] ?? ['Connection lost.', 'resume']
         failed(message, recovery)
       }
       this.close()

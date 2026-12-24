@@ -325,6 +325,7 @@ export type Message = {
   text: string
   at?: string
   key: string
+  media?: { start: number; end: number; id: string }[]
   activity?: Activity
 }
 export type Page = { messages: Message[]; older?: string; truncated: boolean; found: boolean; /** Not written yet, rather than unavailable. */ absent?: boolean }

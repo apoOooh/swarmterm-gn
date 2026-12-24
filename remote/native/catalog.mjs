@@ -50,11 +50,11 @@ async function rollout(home, cwd, id, label, active = false) {
     records.map((r) => JSON.stringify({ timestamp, ...r })).join('\n') + '\n')
   if (active) await seedCodexAgents(dir, cwd, id)
   const reply = records.at(-1)
-  return () => appendFile(file, JSON.stringify({
+  return (image = false) => appendFile(file, JSON.stringify({
     ...reply,
-    timestamp: '2026-01-01T10:01:00.000Z',
+    timestamp: image ? '2026-01-01T10:02:00.000Z' : '2026-01-01T10:01:00.000Z',
     payload: { ...reply.payload, content: [
-      { type: 'output_text', text: '[Offline clip](offline-clip.webm)\n\nOffline history updated' },
+      { type: 'output_text', text: image ? join(cwd, 'offline-screen.png') : '[Offline clip](offline-clip.webm)\n\nOffline history updated' },
     ] },
   }) + '\n')
 }
@@ -92,7 +92,7 @@ export async function approve(mobile, control, title, target, action, secondary 
   await control.click()
   const dialog = mobile.getByRole('dialog', { name: title, exact: true })
   await dialog.waitFor()
-  assert.equal(await mobile.getByRole('dialog').count(), 1)
+  assert.equal(await mobile.locator('dialog[open]:not(.session-sheet)').count(), 1)
   assert.ok(await dialog.evaluate((el) => el.matches(':modal')))
   const summary = dialog.locator('#confirm-target')
   assert.equal(await summary.textContent(), target + secondary)

@@ -1,5 +1,4 @@
 /* A chat and a recent-session preview share the same scrolling transcript. */
-.session-controls,
 .preview-controls,
 footer {
   display: flex;
@@ -8,27 +7,6 @@ footer {
   gap: 8px;
   padding-inline: 16px;
   background: var(--panel);
-}
-.session-controls {
-  flex-wrap: wrap;
-  padding-block: 6px;
-  gap: 4px;
-  border-bottom: 1px solid var(--edge);
-}
-.session-controls button {
-  padding-inline: 10px;
-}
-.session-controls [aria-pressed] {
-  background: transparent;
-  color: var(--muted);
-}
-.session-controls [aria-pressed='true'] {
-  background: #19332f;
-  border-color: #427666;
-  color: var(--accent);
-}
-.session-controls :is(.primary, .danger) {
-  margin-left: auto;
 }
 .thread {
   flex: 1;
@@ -289,39 +267,9 @@ footer p {
   flex: none;
 }
 @media (max-width: 420px) {
-  .session-controls,
   footer {
     padding-inline: 10px;
   }
-}
-@media (max-width: 380px) {
-  .session-controls svg {
-    display: none;
-  }
-}
-@media (max-width: 540px) {
-  .session-controls {
-    gap: 3px;
-    padding: 4px 6px;
-  }
-  .session-controls button {
-    min-width: 44px;
-    padding-inline: 5px;
-    font-size: 13px;
-    gap: 4px;
-  }
-}
-/* Mobile keyboards can shrink just the visual viewport, leaving media queries unchanged. */
-/* Hide navigation in the same layout pass as editor expansion. Doing
-   this on focus first can temporarily stretch the thread and clamp its
-   scroll position, which Firefox reports as a scroll away from Latest. */
-.short-viewport .title small,
-.short-viewport .chat-panel:has(.composer.expanded) .session-controls,
-.compact-viewport .chat-panel:has(.input-context + .composer.expanded) .session-controls {
-  display: none;
-}
-.compact-viewport .session-controls {
-  padding-block: 2px;
 }
 .compact-viewport .composer {
   padding-block: 4px max(4px, env(safe-area-inset-bottom));

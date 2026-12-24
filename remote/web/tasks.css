@@ -9,9 +9,14 @@
 .workspace-directory .workspace-heading .tasks-open:active {
   background: #2b4c47;
 }
-.tasks-upgrade {
+.workspace-heading .tasks-upgrade {
   line-height: 1.25;
   text-align: right;
+  white-space: normal;
+  padding: 2px;
+  font-size: 13px;
+  color: var(--accent);
+  background: transparent;
 }
 @container (max-width: 459px) {
   .workspace-heading:has(.tasks-open, .tasks-upgrade) {
@@ -146,6 +151,8 @@
 }
 .tasks-body li > div:first-child {
   color: var(--text);
+}
+.tasks-body li > div:first-child:not(:only-child) {
   margin-bottom: 4px;
 }
 .tasks-body [data-state] {
@@ -163,6 +170,10 @@
   padding: 10px var(--gutter);
   border-top: 1px solid var(--edge);
   text-align: center;
+}
+.tasks-timestamp strong {
+  display: block;
+  color: var(--text);
 }
 @media (min-width: 520px) {
   .task-system {
