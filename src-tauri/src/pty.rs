@@ -858,16 +858,7 @@ fn spawn_terminal_inner(
             // A pane of that kind that survived the last app instance in the
             // terminal host must not keep running detached: end it.
             #[cfg(windows)]
-            if let Some(hub) = app.try_state::<crate::host_client::HostHub>() {
-                match hub.take_detached(app, &id) {
-                    Ok(Some((_, client, _ticket))) => client.conn.kill(&id),
-                    Ok(None) => {}
-                    // Off the list, the next connection closes it.
-                    Err(_) => {
-                        crate::host_client::terminal_host_release(app.clone(), vec![id.clone()])
-                    }
-                }
-            }
+            crate::host_client::terminal_host_release(app.clone(), vec![id.clone()]);
             return CreateTerminalResult::err(e);
         }
     }
@@ -875,19 +866,9 @@ fn spawn_terminal_inner(
     // (SWA-56): take it over instead of starting a new one. No template line,
     // no resume — the program is still running.
     #[cfg(windows)]
-    let on_data = match app
-        .try_state::<crate::host_client::HostHub>()
-        .map_or(Ok(None), |hub| hub.take_detached(app, &id))
-    {
-        // The ticket lives until the attach is answered (`retire_idle`).
-        Ok(Some((pane, client, _ticket))) => {
-            match attach_hosted(app, state, &id, pane, on_data, client) {
-                Ok(result) => return result,
-                Err(on_data) => on_data,
-            }
-        }
-        Ok(None) => on_data,
-        Err(e) => return CreateTerminalResult::err(format!("terminal host: {e}")),
+    let on_data = match attach_surviving(app, state, &id, on_data) {
+        Ok(result) => return result,
+        Err(on_data) => on_data,
     };
     // The renderer quotes a brief for the shell the pane asked for. If that
     // shell is unavailable, `plan_spawn` falls back to the default one, which
@@ -1521,6 +1502,45 @@ fn spawn_hosted(
         shell: Some(plan.shell),
         error: None,
         spawn_id: Some(spawn_id.to_string()),
+    }
+}
+
+/// How long a pane waits for the worker's host to answer again. Failing it
+/// would hold up the takeover, and starting it anew would run it twice.
+#[cfg(windows)]
+const HOST_RETURN: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Attach the pane if a host still runs it. `Err` hands the channel back:
+/// nothing to attach, so the caller spawns one.
+#[cfg(windows)]
+fn attach_surviving(
+    app: &AppHandle,
+    state: &AppState,
+    id: &str,
+    on_data: Channel<PtyOut>,
+) -> Result<CreateTerminalResult, Channel<PtyOut>> {
+    let Some(hub) = app.try_state::<crate::host_client::HostHub>() else {
+        return Err(on_data);
+    };
+    let deadline = std::time::Instant::now() + HOST_RETURN;
+    loop {
+        let failed = match hub.take_detached(app, id) {
+            // The ticket lives until the attach is answered (`retire_idle`).
+            Ok(Some((pane, client, _ticket))) => {
+                let channel = on_data.clone();
+                match attach_hosted(app, state, id, pane.clone(), channel, client.clone()) {
+                    Ok(result) if result.ok => return Ok(result),
+                    answer if !hub.put_back(&client, pane) => return answer,
+                    _ => "terminal host: the connection was lost".to_string(),
+                }
+            }
+            Ok(None) => return Err(on_data),
+            Err(e) => format!("terminal host: {e}"),
+        };
+        if std::time::Instant::now() >= deadline {
+            return Ok(CreateTerminalResult::err(failed));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
     }
 }
 

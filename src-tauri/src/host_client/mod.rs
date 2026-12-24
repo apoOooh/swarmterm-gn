@@ -81,11 +81,6 @@ impl Discovery {
             .collect()
     }
 
-    /// Whether this worker host waits for `settle`.
-    fn hides(&self, dir: &std::path::Path) -> bool {
-        self.hidden_workers().iter().any(|d| d == dir)
-    }
-
     /// Give every hidden worker host another chance. `reach` connects and
     /// adopts, and says why it could not; `end` closes a host that stays out
     /// of reach, so that a forced start cannot run its sessions twice.
@@ -389,28 +384,45 @@ impl HostHub {
 
     /// `reconnect_for_cleanup` for a lost legacy connection: reap what no
     /// window shows, and keep the connection only while detached panes of
-    /// that host may still be attached.
+    /// that host may still be attached. False: a worker's host still runs
+    /// but did not answer, so its sessions need another try.
     #[cfg(windows)]
-    fn reconnect_legacy(&self, app: &AppHandle, dir: std::path::PathBuf) {
+    fn reconnect_legacy(&self, app: &AppHandle, dir: &std::path::Path) -> bool {
         let _slot = self.client.lock().unwrap();
-        let live = |c: &Client| c.dir == dir && c.conn.is_alive();
-        // The takeover waits for the same lock and reconnects as well. If it
-        // was first, a second connection would kick its one. If it failed,
-        // the panes are off the list, and `connect` would reap them.
-        if self.legacy.lock().unwrap().iter().any(live) || self.discovery.hides(&dir) {
-            return;
+        // The map is empty by now, so the reap would close the panes a quit
+        // leaves running (SWA-57).
+        if quitting(app) {
+            return true;
         }
-        let host = launch::HostDir::found(dir);
+        let mut clients = self.legacy.lock().unwrap().clone();
+        clients.retain(|c| c.dir == dir);
+        // Someone else was first. A second connection would kick that one.
+        if clients.iter().any(|c| c.conn.is_alive()) {
+            return true;
+        }
+        // `lost` may not have run yet. Its panes must be off the map, or the
+        // reap below would take them for shown and leave them running.
+        for c in &clients {
+            c.sink.end_panes();
+        }
+        let worker = launch::is_boot_dir(dir);
+        // Nobody has seen its list, so the reap would close every session.
+        // `settle` takes the list.
+        if worker && !self.detached.lock().unwrap().knows(dir) {
+            return true;
+        }
+        let host = launch::HostDir::found(dir.to_owned());
         match connect(app, &host, false, false) {
             Ok(c) => self.legacy.lock().unwrap().push(c),
-            Err(e) => {
-                if launch::is_boot_dir(&host.data_dir) && launch::endpoint_may_be_live(&host) {
-                    self.discovery.record_discovery_failure(&host.data_dir, &e);
-                }
-                return;
+            Err(e) if worker && launch::endpoint_may_be_live(&host) => {
+                self.discovery.record_discovery_failure(dir, &e);
+                return false;
             }
+            Err(_) => return true,
         }
+        self.discovery.forget(dir);
         self.retire_idle();
+        true
     }
 
     fn mark_booted(&self) {
@@ -440,21 +452,12 @@ impl HostHub {
         app: &AppHandle,
         expected: &[(String, String)],
     ) -> Option<Vec<(String, String)>> {
-        let done = self.discovered();
-        if done {
-            let _slot = self.client.lock().unwrap();
-            // A connection may have been lost since the boot connection.
-            // Without it "not listed" would not mean "ended".
-            let local = app.path().app_local_data_dir().ok()?;
-            for dir in launch::running(&local, std::path::Path::new("")).ok()? {
-                let connected = |c: &Client| c.dir == dir && c.conn.is_alive();
-                if launch::is_boot_dir(&dir) && !self.legacy.lock().unwrap().iter().any(connected) {
-                    self.discovery
-                        .record_discovery_failure(&dir, "not connected");
-                }
-            }
-            let _ = self.discovery.settle(|dir| self.readopt(app, dir), None);
+        if !self.discovered() {
+            return None;
         }
+        let _slot = self.client.lock().unwrap();
+        self.note_unconnected_workers(app).ok()?;
+        let _ = self.discovery.settle(|dir| self.readopt(app, dir), None);
         // Off the detached list does not mean ended: an attach may have
         // failed. Only the hosts know, so ask them as well.
         let unseen = self.unseen_worker_panes(app).ok()?;
@@ -464,52 +467,79 @@ impl HostHub {
                 panes.push(pane);
             }
         }
-        self.discovery.verified(done, panes, expected)
+        self.discovery.verified(true, panes, expected)
     }
 
-    /// What the connected worker hosts still run without this app showing or
-    /// awaiting it (`detached::unseen`), with the connection of each.
+    /// A connection may have been lost since the boot connection. Without it
+    /// "not listed" would not mean "ended".
+    #[cfg(windows)]
+    fn note_unconnected_workers(&self, app: &AppHandle) -> Result<(), String> {
+        let local = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+        let running = launch::running(&local, std::path::Path::new(""));
+        for dir in running.map_err(|e| e.to_string())? {
+            let connected = |c: &Client| c.dir == dir && c.conn.is_alive();
+            if launch::is_boot_dir(&dir) && !self.legacy.lock().unwrap().iter().any(connected) {
+                self.discovery
+                    .record_discovery_failure(&dir, "not connected");
+            }
+        }
+        Ok(())
+    }
+
+    /// What the worker hosts still run without this app showing or awaiting
+    /// it, with the connection of each. An error if one cannot be asked.
+    /// Called with the `client` slot held, so it must not use `all`. The app
+    /// only attaches to worker hosts, so the slot never holds one.
     #[cfg(windows)]
     fn unseen_worker_panes(
         &self,
         app: &AppHandle,
     ) -> Result<Vec<(Client, detached::DetachedPane)>, String> {
-        let state = app
-            .try_state::<crate::pty::AppState>()
-            .ok_or("not started")?;
-        let mut out = Vec::new();
-        // Not `all`: it takes the slot, which `end_hidden_workers` holds.
-        // The app only attaches to worker hosts, so none is ever in it.
         let workers = self.legacy.lock().unwrap().clone().into_iter();
-        for client in workers.filter(|c| launch::is_boot_dir(&c.dir) && c.conn.is_alive()) {
-            let listed = client.conn.list(conn::REQUEST_TIMEOUT)?;
-            // In this order: a pane leaves the detached set, counts as being
-            // attached and only then appears in the map. Not nested, because
-            // `reap` takes these two locks the other way round.
-            let waiting = {
-                let detached = self.detached.lock().unwrap();
-                if client
-                    .sink
-                    .attaching
-                    .load(std::sync::atomic::Ordering::Acquire)
-                    != 0
-                {
-                    return Err("a pane is being attached".into());
-                }
-                let ids = detached.list().into_iter().map(|p| p.terminal_id);
-                ids.collect()
-            };
-            let shown = {
-                let terminals = state.terminals.lock().unwrap();
-                let panes = terminals.iter();
-                panes
-                    .map(|(id, t)| (id.clone(), t.spawn_id.clone()))
-                    .collect()
-            };
-            let unseen = detached::unseen(&listed, &client.dir, &waiting, &shown);
+        let mut out = Vec::new();
+        // One that has ended runs nothing. Its connection may still be listed.
+        let running = |c: &Client| {
+            c.conn.is_alive()
+                || launch::endpoint_may_be_live(&launch::HostDir::found(c.dir.clone()))
+        };
+        for client in workers.filter(|c| launch::is_boot_dir(&c.dir) && running(c)) {
+            let unseen = self.unseen_on(app, &client)?;
             out.extend(unseen.into_iter().map(|p| (client.clone(), p)));
         }
         Ok(out)
+    }
+
+    /// `detached::unseen` for one host.
+    #[cfg(windows)]
+    fn unseen_on(
+        &self,
+        app: &AppHandle,
+        client: &Client,
+    ) -> Result<Vec<detached::DetachedPane>, String> {
+        let state = app
+            .try_state::<crate::pty::AppState>()
+            .ok_or("not started")?;
+        let listed = client.conn.list(conn::REQUEST_TIMEOUT)?;
+        // In this order: a pane leaves the detached set, counts as being
+        // attached and only then appears in the map. Not nested, because
+        // `reap` takes these two locks the other way round.
+        let waiting = {
+            let detached = self.detached.lock().unwrap();
+            let attaching = &client.sink.attaching;
+            if attaching.load(std::sync::atomic::Ordering::Acquire) != 0 {
+                return Err("a pane is being attached".into());
+            }
+            let ids = detached.list().into_iter().map(|p| p.terminal_id);
+            ids.collect()
+        };
+        let shown = {
+            let terminals = state.terminals.lock().unwrap();
+            let panes = terminals.iter();
+            panes
+                .map(|(id, t)| (id.clone(), t.spawn_id.clone()))
+                .collect()
+        };
+        Ok(detached::unseen(&listed, &client.dir, &waiting, &shown))
     }
 
     /// Before the user starts without a verified takeover: no worker host
@@ -521,6 +551,7 @@ impl HostHub {
             return Err("Terminal host discovery still runs".into());
         }
         let _slot = self.client.lock().unwrap();
+        self.note_unconnected_workers(app)?;
         self.discovery.settle(
             |dir| self.readopt(app, dir),
             Some(&|dir| {
@@ -545,16 +576,17 @@ impl HostHub {
         // start a cleanup that would close the panes.
         self.legacy.lock().unwrap().retain(|c| {
             if c.dir == dir {
+                c.sink.end_panes();
                 c.conn.close();
             }
             c.dir != dir
         });
-        // Entries of the lost connection would make the same panes look
-        // like duplicates, which are closed.
-        self.detached.lock().unwrap().drop_host(dir);
         if !launch::endpoint_may_be_live(&host) {
+            self.detached.lock().unwrap().drop_host(dir);
             return Ok(());
         }
+        // Until the new list is there the old entries stay. They keep an
+        // opened pane from starting its session a second time.
         let client = connect_once(app, &host, false)?;
         // Dropping a client does not hang up.
         adopt(app, &client).inspect_err(|_| client.conn.close())?;
@@ -607,7 +639,7 @@ impl HostHub {
         {
             // The connection was lost a moment ago. Waits for the reconnect
             // that is under way, or does it.
-            self.reconnect_legacy(app, host.clone());
+            self.reconnect_legacy(app, &host);
             client = Some(connected().ok_or("the worker's host does not answer")?);
         }
         let mut detached = self.detached.lock().unwrap();
@@ -624,6 +656,17 @@ impl HostHub {
         drop(detached);
         let ticket = AttachTicket(client.sink.clone());
         Ok(Some((pane, client, ticket)))
+    }
+
+    /// The attach was not answered with ok. True if only the connection to
+    /// the worker's host broke: the pane still runs there and waits again.
+    #[cfg(windows)]
+    pub fn put_back(&self, client: &Client, pane: detached::DetachedPane) -> bool {
+        let broken = launch::is_boot_dir(&client.dir) && !client.conn.is_alive();
+        if broken {
+            self.detached.lock().unwrap().put_back(pane);
+        }
+        broken
     }
 
     pub fn status(&self) -> HostStatus {
@@ -746,6 +789,7 @@ fn connect_once(app: &AppHandle, host: &launch::HostDir, start: bool) -> Result<
         conn: std::sync::OnceLock::new(),
         replays: PendingReplays::default(),
         attaching: std::sync::atomic::AtomicUsize::new(0),
+        ending: Mutex::new(()),
     });
     let try_connect = |ep: &launch::Endpoint| {
         tauri::async_runtime::block_on(conn::Conn::connect(&ep.pipe, &ep.token, sink.clone()))
@@ -826,6 +870,20 @@ fn reap(app: &AppHandle, client: &Client) {
         return;
     };
     let hub = app.state::<HostHub>();
+    // The desktop starts a session of the worker again on its own host, with
+    // the same id. The id alone would keep the old process as well.
+    if launch::is_boot_dir(&client.dir) {
+        match hub.unseen_on(app, client) {
+            Ok(panes) => {
+                for p in panes {
+                    eprintln!("[host] closing {}, which no window shows", p.terminal_id);
+                    client.conn.kill(&p.terminal_id);
+                }
+            }
+            Err(e) => eprintln!("[host] orphan check failed: {e}"),
+        }
+        return;
+    }
     let keep = |id: &str| {
         state.terminals.lock().unwrap().contains_key(id)
             || hub.detached.lock().unwrap().contains(id)
@@ -886,6 +944,8 @@ pub struct AppSink {
     replays: PendingReplays<ReplayFacts>,
     /// Attaches in flight on this connection (`AttachTicket`).
     attaching: std::sync::atomic::AtomicUsize,
+    /// Held while the panes of a lost connection are ended.
+    ending: Mutex<()>,
 }
 
 #[cfg(windows)]
@@ -954,6 +1014,25 @@ impl<T> PendingReplays<T> {
     fn flagged(&self) -> bool {
         self.has_pending_replay
             .load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+#[cfg(windows)]
+fn quitting(app: &AppHandle) -> bool {
+    app.try_state::<crate::pty::AppState>()
+        .is_some_and(|s| s.quitting.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+#[cfg(windows)]
+impl AppSink {
+    /// The connection is gone, so every pane shown over it ends. Returns
+    /// only once they are off the map, also if another thread got here first.
+    fn end_panes(&self) {
+        let _ending = self.ending.lock().unwrap();
+        let ended = self.routes.lock().unwrap().drain();
+        for (terminal_id, spawn_id, channel) in ended {
+            crate::pty::finish_generation(&self.app, &terminal_id, &spawn_id, -1, &channel);
+        }
     }
 }
 
@@ -1071,14 +1150,13 @@ impl conn::Sink for AppSink {
     }
 
     fn lost(&self) {
+        // First, so that whoever finds the connection gone from the hub also
+        // finds its panes ended.
+        self.end_panes();
         let held = match (self.app.try_state::<HostHub>(), self.conn.get()) {
             (Some(hub), Some(conn)) => hub.forget(conn),
             _ => Held::Neither,
         };
-        let ended = self.routes.lock().unwrap().drain();
-        for (terminal_id, spawn_id, channel) in ended {
-            crate::pty::finish_generation(&self.app, &terminal_id, &spawn_id, -1, &channel);
-        }
         // The host may live on (a write deadline, a kick): its PTYs for the
         // panes just ended would keep running and keep it from idling out.
         // Reconnect to clean up, without starting a host; off the reader
@@ -1091,11 +1169,7 @@ impl conn::Sink for AppSink {
         // Quitting: the cleanup reconnect would reap the panes a "keep
         // terminals running" quit leaves in the host (SWA-57), and a
         // closing quit already flushed its kills.
-        if self
-            .app
-            .try_state::<crate::pty::AppState>()
-            .is_some_and(|s| s.quitting.load(std::sync::atomic::Ordering::SeqCst))
-        {
+        if quitting(&self.app) {
             return;
         }
         let app = self.app.clone();
@@ -1103,7 +1177,14 @@ impl conn::Sink for AppSink {
             if let Some(hub) = app.try_state::<HostHub>() {
                 match held {
                     Held::Current => hub.reconnect_for_cleanup(&app),
-                    Held::Legacy(dir) => hub.reconnect_legacy(&app, dir),
+                    Held::Legacy(dir) => {
+                        // Ends with the host at the latest.
+                        let mut pause = std::time::Duration::from_secs(1);
+                        while !hub.reconnect_legacy(&app, &dir) {
+                            std::thread::sleep(pause);
+                            pause = (pause * 2).min(std::time::Duration::from_secs(60));
+                        }
+                    }
                     Held::Neither => {}
                 }
             }
@@ -1470,8 +1551,6 @@ mod older_hosts_tests {
         let d = lost();
         d.settle(|_| Err("busy".into()), None).unwrap();
         assert!(!seen(&d));
-        // The cleanup of a lost connection must leave it alone until then.
-        assert!(d.hides(&boot) && !d.hides(&old));
         d.settle(
             |asked| (asked == boot).then_some(()).ok_or("other".into()),
             None,

@@ -43,7 +43,13 @@ A desktop with a pending handoff rejects failed discovery, including an
 expired list deadline, even when no generation report survived the worker.
 Trying again asks a worker host that did not answer once more. A forced start
 does the same and ends a host that still does not answer, found by its
-executable path. If that fails, the desktop is not accepted.
+executable path. On a host that answers it closes the sessions the desktop
+neither shows nor waits for, such as one it has started again. If any of this
+fails, the desktop is not accepted.
+
+If the connection to the worker's host breaks later, its panes end, the
+desktop connects again until the host answers or has ended, and closes there
+what no window shows or waits for.
 A desktop that has not accepted ends by itself after 110 seconds, but never in
 the middle of accepting. The two minutes after which unclaimed panes are
 closed start with the acceptance.

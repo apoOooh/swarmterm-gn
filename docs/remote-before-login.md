@@ -91,10 +91,10 @@ you open that workspace. A session you changed with `/clear` or
 
 - **Try again** asks the worker and its terminal host again.
 - **Start anyway** opens the app without the match. Sessions that no saved
-  workspace contains are closed. If the worker's terminal host does not
-  answer, it is ended with all its sessions first, and a session the app
-  already started again is closed there, so none runs twice. You can resume
-  them. If that fails, the dialog stays.
+  workspace contains are closed. So that none runs twice, a session the app
+  has already started again is first closed in the worker's terminal host. If
+  that host does not answer, it is ended with all its sessions. You can resume
+  them. If that fails, the dialog stays. Restart a pane that shows an error.
 - **Close** ends the app.
 
 When the app ends, the worker continues, so a stuck start cannot cut off the
