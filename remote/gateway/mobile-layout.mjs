@@ -283,7 +283,8 @@ export function registerLayout(mobile) {
     })
     await bar.waitFor()
     assert.ok(await fits())
-    // Phones often use wider fonts than Windows. Both are Verdana-sized.
+    // Phones often use wider fonts than Windows. Windows has Verdana and the
+    // CI runner DejaVu Sans; without either this repeats the check above.
     await page.evaluate(() => {
       const wide = new CSSStyleSheet()
       wide.replaceSync('* { font-family: Verdana, "DejaVu Sans" !important }')

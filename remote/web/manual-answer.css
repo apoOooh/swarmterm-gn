@@ -6,6 +6,7 @@
 /* Leave the account bar room for its text on small phones. */
 @media (max-width: 640px) {
   .answer-trigger {
+    min-width: 44px;
     padding: 0 4px;
     font-size: 12px;
   }
