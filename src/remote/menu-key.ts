@@ -4,26 +4,20 @@ import { openMenu, liveOutput } from './cli'
 import { hidden, sleep } from './clock'
 import { checkAlive, claim, requireDrawn, within, type PaneTarget } from './delivery'
 import { stopDelivery } from './delivery-error'
-import { MAX_MENU_TEXT, MENU_KEYS, NAVIGATION, type CliMenu, type MenuKey, type Request, type Response } from './protocol'
-
-// The only place that turns a name from the phone into terminal input.
-const bytes: Record<MenuKey, string> = {
-  pageUp: '\x1b[5~', pageDown: '\x1b[6~',
-  up: '\x1b[A', down: '\x1b[B', right: '\x1b[C', left: '\x1b[D',
-  enter: '\r', escape: '\x1b', tab: '\t', space: ' ', backspace: '\x7f',
-}
+import { checkHeldKey, keyBytes } from './menu-rules'
+import { MAX_MENU_TEXT, NAVIGATION, type CliMenu, type Request, type Response } from './protocol'
 
 function input({ key, text }: Request) {
   if ((key === undefined) === (text === undefined)) stopDelivery('menu')
-  if (key !== undefined) return MENU_KEYS.includes(key) ? bytes[key] : stopDelivery('menu')
+  if (key !== undefined) return keyBytes(key)
   // One printable line. Nothing that a terminal could read as a control.
   if (typeof text !== 'string' || !text || text.length > MAX_MENU_TEXT ||
       /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(text)) stopDelivery('menu')
   return text
 }
 
-/** Dialogs and requests allow only selection movement and explicit confirmation.
- * Unknown screens still take only a confirmed Esc. */
+/** Presses one key in an open menu. Screens that hold the pane follow
+ * `checkHeldKey`, the CLI's own menus the rules below. */
 export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }: PaneTarget): Promise<Response> {
   const data = input(q)
   const moves = q.key !== undefined && NAVIGATION.includes(q.key)
@@ -34,22 +28,7 @@ export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }
     if (info.composing) stopDelivery('composing')
     const menu = openMenu(tid, generation)
     if (!menu || !q.menu || q.menu !== menu.id) stopDelivery('menu')
-    if (q.key === 'pageUp' || q.key === 'pageDown') {
-      if (!menu.pages) stopDelivery('request')
-      if (q.view !== menu.view) stopDelivery('view')
-      return menu
-    }
-    if (menu.review) stopDelivery('request')
-    // No exact view for Esc: a screen that keeps changing must stay closable.
-    if (menu.held) {
-      if (q.key !== 'escape') {
-        if (menu.held === 'other' || !['up', 'down', 'enter'].includes(q.key ?? '')) stopDelivery('request')
-        if (q.view !== menu.view) stopDelivery('view')
-        if (q.key !== 'enter') return menu
-      }
-      if (q.confirmed !== true) stopDelivery('consent')
-      return menu
-    }
+    if (checkHeldKey(q, menu)) return menu
     // A choice needs the exact screen it was made on, and separate consent
     // where the menu decides about permissions.
     if (!moves && (q.view !== menu.view || (menu.confirm && q.confirmed !== true))) stopDelivery('view')

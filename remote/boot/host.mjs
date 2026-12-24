@@ -1,11 +1,12 @@
 // Client of swarmterm-host protocol v1. The caller must own the boot
 // lease before hello: the host supports only one active renderer.
 import { execFileSync, spawn } from 'node:child_process'
-import { createHash, randomUUID, randomBytes } from 'node:crypto'
-import { mkdir, readFile, rename, rm, copyFile, stat } from 'node:fs/promises'
-import { isAbsolute, join, resolve } from 'node:path'
+import { createHash, randomBytes } from 'node:crypto'
+import { readFile, stat } from 'node:fs/promises'
+import { isAbsolute, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { connectPipe } from './host-pipe.mjs'
+import { reservePort } from './mcp-port.mjs'
 
 const fail = () => { throw new Error('Invalid terminal host') }
 const digest = value => createHash('sha256').update(value).digest('hex')
@@ -18,24 +19,7 @@ export function pipeName(sid, dir) {
   return '\\\\.\\pipe\\swarmterm-host-' + sid + '-' + hash.toString(16).padStart(16, '0')
 }
 
-async function stage(dataDir, hostExe, version) {
-  if (!isAbsolute(dataDir) || !isAbsolute(hostExe) || !/^\d+\.\d+\.\d+$/.test(version)) fail()
-  const hash = digest(await readFile(hostExe))
-  const dir = resolve(dataDir, 'host', version + '-' + hash.slice(0, 12))
-  const exe = join(dir, 'swarmterm-host.exe')
-  await mkdir(dir, { recursive: true })
-  const current = await readFile(exe).catch(e => { if (e.code !== 'ENOENT') throw e })
-  if (!current) {
-    const temp = exe + '.' + randomUUID()
-    try {
-      await copyFile(hostExe, temp)
-      if (digest(await readFile(temp)) !== hash) fail()
-      await rename(temp, exe)
-    } finally { await rm(temp, { force: true }) }
-  } else if (digest(current) !== hash) fail()
-  return { dir, exe }
-}
-
+// The supervisor staged and verified the executable in `dir`.
 async function endpoint(dir, exe) {
   const who = execFileSync(join(process.env.SystemRoot, 'System32/whoami.exe'), ['/user', '/fo', 'csv', '/nh'],
     { encoding: 'utf8', windowsHide: true })
@@ -150,42 +134,53 @@ export function session(child, { onData, onExit, onDisconnect }) {
   return { send, close, enable: () => { enabled = true } }
 }
 
-// Rust supplies the resolved profile for both default and named accounts.
-// Never let an inherited, differently cased key override that selection.
-export async function paneEnvironment(agentId, env, inherited) {
-  const key = agentId === 'codex' ? 'CODEX_HOME' : 'CLAUDE_CONFIG_DIR'
-  if (Object.keys(env).some(k => k !== key)) fail()
-  if (Object.hasOwn(env, key) && (!isAbsolute(env[key]) || !(await stat(env[key])).isDirectory())) fail()
-  const base = Object.fromEntries(Object.entries(inherited).filter(([k]) =>
-    !/^(?:SWARMTERM|CLAUDE|ANTHROPIC|OPENAI|CODEX|NODE_OPTIONS|SW_)|(?:TOKEN|PASSWORD|SECRET|API_KEY)$/i.test(k)))
-  return { ...base, ...env }
+// Rust supplies the complete environment of a desktop pane (pty.rs). Only the
+// values that exist once this worker runs are added. A profile on a drive
+// that is not mounted yet is retried, never replaced by the default one.
+export async function paneEnvironment({ env = {}, profile }, own) {
+  if (profile && (!isAbsolute(profile) || !(await stat(profile)).isDirectory())) fail()
+  const names = Object.keys(own).map(k => k.toUpperCase())
+  const kept = Object.entries(env).filter(([k]) => !names.includes(k.toUpperCase()))
+  return { ...Object.fromEntries(kept), ...own }
 }
 
 // Only the isolation flag is selected by a fallible local probe. A change
 // in probe availability cannot change which surviving session we own.
-export function launchIdentity({ agentId, sessionId, cwd, shell, args, env = {}, meta = {} }) {
+// The same holds for the environment, of which only the profile counts.
+export function launchIdentity({ agentId, sessionId, cwd, shell, args, profile = null, meta = {} }) {
   const stable = agentId === 'codex' && args.length === 3 && args[0] === '--no-daemon' &&
     args[1] === 'resume' && args[2] === sessionId ? args.slice(1) : args
-  return digest(JSON.stringify([agentId, sessionId, cwd, shell, stable, env, meta]))
+  return digest(JSON.stringify([agentId, sessionId, cwd, shell, stable, profile, meta]))
 }
 
 export async function openHost(options) {
-  const { dir, exe } = await stage(options.dataDir, options.hostExe, options.version)
+  const dir = options.hostDir
+  if (!isAbsolute(dir)) fail()
+  const exe = join(dir, 'swarmterm-host.exe')
   const ep = await endpoint(dir, exe)
   const link = session(connectPipe(ep, exe), options)
   const { send } = link
   const allowed = new Map()
-  let uncertain = false
+  let uncertain = false, mcp
   try {
     const hello = await send('hello', { token: ep.token, proto: [1] })
     if (hello.pid !== ep.pid || hello.proto !== 1 ||
         !['attach', 'write-checked', 'binary-data'].every(c => hello.capabilities.includes(c))) fail()
     link.enable()
-  } catch (e) { link.close(); throw e }
+    // Hooks and MCP clients keep the address they were started with. Hold it
+    // for the desktop, which reads the port from the host and binds it again.
+    if (options.mcp) mcp = await reservePort(hello.appState?.mcpPort)
+    if (mcp) await send('set_app_state', { state: { mcpPort: mcp.port } })
+  } catch (e) {
+    link.close()
+    await mcp?.close()
+    throw e
+  }
   return {
     drained: () => !uncertain,
-    async ensure({ terminalId, shell, args, cwd, cols, rows, agentId, sessionId, env = {}, meta = {} }, active = () => true) {
-      const bootIdentity = launchIdentity({ agentId, sessionId, cwd, shell, args, env, meta })
+    async ensure(pane, active = () => true) {
+      const { terminalId, shell, args, cwd, cols, rows, agentId, sessionId, meta = {} } = pane
+      const bootIdentity = launchIdentity(pane)
       const old = (await send('list')).terminals.find(t => t.terminalId === terminalId)
       if (!active()) fail()
       if (old && (old.meta?.bootIdentity !== bootIdentity || old.cwd !== cwd)) fail()
@@ -198,7 +193,8 @@ export async function openHost(options) {
         options.onAttach?.(terminalId, facts.spawnId, facts.cols, facts.rows)
       }) :
         await send('create', { terminalId, shell, args, cwd, cols, rows,
-          env: { ...await paneEnvironment(agentId, env, process.env), SWARMTERM_SESSION: sessionToken },
+          env: await paneEnvironment(pane, { SWARMTERM_SESSION: sessionToken,
+            ...(mcp ? { SWARMTERM_MCP_URL: 'http://127.0.0.1:' + mcp.port + '/mcp' } : {}) }),
           meta: { ...meta, agentId, sessionId, bootIdentity, sessionToken } }).catch(error => {
           if (!error.refused) uncertain = true
           throw error
@@ -211,6 +207,9 @@ export async function openHost(options) {
       if (!spawnId || allowed.get(terminalId) !== spawnId) fail()
       await send('write_checked', { terminalId, spawnId, data })
     },
-    close: () => link.close(),
+    async close() {
+      link.close()
+      await mcp?.close()
+    },
   }
 }

@@ -2,16 +2,24 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { startWorker } from './runtime.mjs'
 
+/* global BOOT_VERSION -- set by build.mjs */
+
 // The anonymous stdin pipe is also the lifetime signal. Losing the supervisor
 // must close the gateway and the host connection, even during startup.
 const lifetime = new AbortController()
-let bytes = Buffer.alloc(0), launched = false, dir, startup
+const chunks = []
+// 64 panes, each with its complete environment.
+const limit = 8 * 1024 * 1024
+let size = 0, launched = false, dir, startup
+// A worker whose event loop hangs falls silent, and the supervisor replaces it.
+const heartbeat = setInterval(() => process.stdout.write('alive\n'), 5000)
 function report(state) {
   try { if (dir) writeFileSync(join(dir, 'remote-boot.status'), state) } catch { /* diagnostic only */ }
 }
 async function stop(reason) {
   if (lifetime.signal.aborted) return
   lifetime.abort()
+  clearInterval(heartbeat)
   let drained
   try { drained = await (await startup)?.close() } catch { /* fail closed */ }
   report(reason)
@@ -25,16 +33,20 @@ async function stop(reason) {
 process.stdin.once('end', () => stop('stopped'))
 process.stdin.once('error', () => stop('unavailable'))
 process.stdin.on('data', chunk => {
-  if (launched || bytes.length + chunk.length > 2097152) return stop('invalid')
-  bytes = Buffer.concat([bytes, chunk])
-  if (!bytes.includes(10)) return
+  size += chunk.length
+  if (launched || size > limit) return stop('invalid')
+  chunks.push(chunk)
+  if (!chunk.includes(10)) return
   launched = true
   try {
-    const { device, dataDir, hostExe, version, panes } = JSON.parse(bytes.toString())
-    bytes.fill(0)
+    const bytes = Buffer.concat(chunks)
+    const { device, dataDir, hostDir, version, mcp, panes } = JSON.parse(bytes.toString())
+    for (const part of [bytes, ...chunks.splice(0)]) part.fill(0)
     dir = dataDir
+    // A half-finished update must not pair this worker with another app.
+    if (version !== BOOT_VERSION) return stop('version mismatch, reinstall Swarmterm')
     report('starting')
-    startup = startWorker({ device, dataDir, hostExe, version, panes }, report, stop, lifetime.signal)
+    startup = startWorker({ device, hostDir, mcp, panes }, report, stop, lifetime.signal)
     startup.catch(() => stop('unavailable'))
   } catch { stop('invalid') }
 })

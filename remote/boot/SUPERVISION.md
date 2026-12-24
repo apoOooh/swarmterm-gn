@@ -7,14 +7,16 @@ command or launch path from the browser.
 * The first attached or created pane starts the paired connection. An
   acknowledged spawn indicates a live terminal. It cannot prove the CLI
   has finished loading, authenticated, or reached an editable prompt.
-  Live output remains available during prompts, but message input requires
-  a recognized empty composer. An inverse cursor over Claude's dim
+  Live output and menu keys remain available during prompts, but message
+  input requires a recognized empty composer. An inverse cursor over Claude's dim
   placeholder is handled as in the desktop app.
 * If only some panes are available, the worker reports partial connectivity.
   If every pane exits, it disconnects and reports waiting. It rechecks missing
   and exited panes independently with increasing delays up to one minute.
   A restart gets a fresh terminal parser, generation and input authorization.
   An intentional CLI exit will also trigger a retry until the worker stops.
+* The worker prints `alive` every five seconds. A worker that stays silent
+  is ended and replaced. Time the PC spent asleep does not count.
 * On supervisor EOF the worker immediately stops accepting phone messages.
   It waits for the current host operation and reports a single stdout line
   beginning with `drained ` followed by a JSON array of acknowledged
@@ -34,7 +36,23 @@ when the worker closed its pipe before receiving a reply. New creates with
 the same terminal ID are refused while the old one is pending. A superseded
 connection cannot register a buffered create after the new hello succeeds.
 
-The pre-login desktop gate rejects failed discovery, including an expired
-list deadline, even when no generation report survived the worker. A normal
-desktop launch outside this gate keeps its existing startup behavior. Use
-the matching host binary for this test. Earlier hosts lack the ledger.
+A desktop with a pending handoff rejects failed discovery, including an
+expired list deadline, even when no generation report survived the worker.
+Without a handoff the desktop starts as usual. Use the matching host binary
+for this test. Earlier hosts lack the ledger.
+
+## Files
+
+All in local app data. Scripts use only the last two.
+
+| File | Meaning |
+|---|---|
+| `boot-owner.lock` | Locked by the supervisor or the desktop, whoever owns the sessions |
+| `boot-desktop.lock` | Locked by a desktop that wants to take over |
+| `boot-worker.lock` | Locked while a handoff is pending |
+| `boot-ready.lock` | Locked by a desktop that has accepted |
+| `boot-drained.json` | Generations of the last worker, removed on acceptance |
+| `boot-quit` | The user quit: no worker until the next restart |
+| `remote-boot.status` | Last state and reason, for people |
+| `remote-boot.stop` | Request to end. The supervisor removes it when it starts |
+| `remote-boot.running` | Held open by a live supervisor. A script that can delete it knows that none runs |

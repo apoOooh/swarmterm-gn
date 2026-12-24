@@ -109,7 +109,7 @@ export function startLink({ device, execute, watch, onStatus = () => {}, onRevok
         if (seen.size >= 5000) seen.delete(seen.values().next().value)
         seen.add(q.id)
         if (q.op === 'watch') return subscribe(q)
-        if (executing) return send({ id: q.id, error: 'Another request is in progress.' })
+        if (executing) return send({ id: q.id, delivery: 'unsent', error: 'Not sent. Another request is in progress.' })
         executing = true
         // Never queue a delayed write across a disconnect.
         void (async () => {

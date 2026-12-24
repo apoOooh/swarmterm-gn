@@ -65,6 +65,51 @@ test('boot panes refuse unverified requests before writing', async t => {
   assert.ok((await api.execute(request, active)).error)
   assert.deepEqual(writes, [])
 })
+const dialog = selected => '\x1b[2J\x1b[H' + rule + '\r\nDo you want to proceed?\r\n' +
+  ['1. Yes', '2. No'].map((row, i) => (i === selected ? '❯ ' : '  ') + row).join('\r\n') + '\r\n\r\nEsc to cancel · Tab to amend'
+test('boot panes answer an approval only with confirmed keys on the exact screen', async t => {
+  const { api, request, writes, feed, pane } = await fixture(t, 'claude-code')
+  assert.equal(pane().menu, undefined)
+  feed(dialog(0))
+  for (let n = 0; n < 100 && !pane().menu; n++) await sleep(10)
+  const first = pane().menu
+  assert.equal(first.held, 'request')
+  assert.equal(first.confirm, true)
+  const { generation, workspaceId, paneId } = request
+  const base = { op: 'menu.key', agent: 'claude-code', generation, workspaceId, paneId, menu: first.id, view: first.view }
+  const press = change => api.execute({ ...base, id: '2', ...change }, active)
+  for (const change of [{ key: 'enter' }, { key: 'escape' }, { key: 'left' }, { key: 'space', confirmed: true },
+    { key: 'constructor' }, { text: '1', confirmed: true }, { key: 'up', text: '1' }, { key: 'up', menu: 'x' },
+    { key: 'enter', confirmed: true, view: 'x' }, { key: 'pageUp' }, { key: 'up', generation: 'x' }]) {
+    const reply = await press(change)
+    assert.ok(reply.error, JSON.stringify(change))
+    assert.equal(reply.delivery, 'unsent')
+  }
+  assert.deepEqual(writes, [])
+  const moving = press({ key: 'down' })
+  await sleep(20)
+  feed(dialog(1))
+  const moved = await moving
+  assert.equal(moved.menu.id, first.id)
+  assert.notEqual(moved.menu.view, first.view)
+  assert.match(moved.output, /❯ 2\. No/)
+  // Consent to the first choice does not carry over to the second.
+  assert.ok((await press({ key: 'enter', confirmed: true })).error)
+  assert.deepEqual(writes, ['\x1b[B'])
+  const answered = press({ key: 'enter', confirmed: true, view: moved.menu.view })
+  await sleep(20)
+  feed(render('claude-code'))
+  assert.equal((await answered).menu, undefined)
+  assert.deepEqual(writes, ['\x1b[B', '\r'])
+})
+test('boot panes offer only a confirmed Esc on an unknown screen, and not while starting', async t => {
+  const { feed, pane } = await fixture(t, 'claude-code')
+  feed('\x1b[2J\x1b[HSomething nobody has seen before')
+  await sleep(100)
+  assert.equal(pane().menu, undefined)
+  await sleep(1600)
+  assert.equal(pane().menu.held, 'other')
+})
 for (const scenario of ['replaced', 'disconnect', 'exit', 'mismatch', 'close']) {
   test('boot panes withhold Enter on ' + scenario, async t => {
     const redraw = scenario === 'replaced' ? '\x1b[2J\x1b[HAllow command?\r\n› Yes\r\n  No'

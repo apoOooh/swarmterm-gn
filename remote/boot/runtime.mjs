@@ -4,7 +4,7 @@ import { createPanes } from './panes.mjs'
 
 // The only authority for launches is the supervisor's local DPAPI snapshot.
 // The phone sees pane handles, never command lines, profile paths or pipe credentials.
-export async function startWorker({ device, dataDir, hostExe, version, panes, origin },
+export async function startWorker({ device, hostDir, mcp, panes, origin },
   onState, onStop, signal, { open = openHost, connect = startLink, interval = 1000 } = {}) {
   if (!Array.isArray(panes) || !panes.length || panes.length > 64) throw Error('Invalid snapshot')
   let host, link, closed = false, timer, closing, pending, status
@@ -22,7 +22,7 @@ export async function startWorker({ device, dataDir, hostExe, version, panes, or
     // Never close the pipe between a create request and its acknowledgment.
     closing = (async () => {
       if (pending) await pending.catch(() => {})
-      host?.close()
+      await host?.close()
       if (host && !host.drained()) return null
       return Array.from(live, ([terminalId, spawnId]) => ({ terminalId, spawnId }))
     })()
@@ -91,7 +91,7 @@ export async function startWorker({ device, dataDir, hostExe, version, panes, or
   signal?.throwIfAborted()
   signal?.addEventListener('abort', close, { once: true })
   try {
-    host = await open({ dataDir, hostExe, version, onData: views.onData, onAttach: views.onAttach,
+    host = await open({ hostDir, mcp, onData: views.onData, onAttach: views.onAttach,
       onExit(id, spawn) {
         if (live.get(id) === spawn) live.delete(id)
         else earlyExit.set(id, spawn)
@@ -99,7 +99,7 @@ export async function startWorker({ device, dataDir, hostExe, version, panes, or
         if (host) publish()
       },
       onDisconnect: () => stop('host unavailable') })
-    if (closed) host.close()
+    if (closed) await host.close()
     else await supervise()
     return { close }
   } catch (e) {

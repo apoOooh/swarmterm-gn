@@ -1,10 +1,13 @@
 // Only the approved, directly launched CLI processes supplied by the supervisor.
-// No shell, command, menu, attachment or arbitrary key operation is exposed.
+// No shell, command, attachment or arbitrary key operation is exposed. An open
+// dialog or approval takes the same few confirmed keys as in the desktop app.
 import { Terminal } from '@xterm/headless'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { random } from '../../src/remote/channel.ts'
 import { draftRow } from '../../src/lib/prompt-draft.ts'
-import { remoteInput, canReadBack } from '../../src/lib/remote-input.ts'
+import { deliveryError, deliveryOutcome, stopDelivery } from '../../src/remote/delivery-error.ts'
+import { checkHeldKey, keyBytes } from '../../src/remote/menu-rules.ts'
+import { heldScreen, remoteInput, canReadBack } from '../../src/lib/remote-input.ts'
 import { liveBoundary, readBufferHistory } from '../../src/lib/terminal-scrollback.ts'
 
 function screen(term) {
@@ -36,9 +39,37 @@ function inspect(p, body) {
   return field
 }
 
+/** A redraw can hide the field for a frame, and a starting CLI shows none.
+ * Wait before calling an unknown screen a dead end (src/remote/cli.ts). */
+const UNKNOWN_MS = 1500
+
+/** What has the pane instead of the message field. No agent report exists
+ * before sign-in, so the screen alone decides and every choice is confirmed. */
+function openMenu(p) {
+  if (!p.ready || p.ended) p.menu = undefined
+  else if (!p.pending) {
+    const held = heldScreen(p.spec.agentId, screen(p.term))
+    if (held?.kind !== 'other') p.unknown = undefined
+    else p.unknown ??= performance.now()
+    const settled = held && (held.kind !== 'other' ||
+      held.quit || (p.prompted && performance.now() - p.unknown >= UNKNOWN_MS))
+    if (!settled) p.menu = undefined
+    else {
+      if (p.menu?.held !== held.kind) p.menu = { id: random(), held: held.kind }
+      if (p.menu.rows !== held.view) Object.assign(p.menu, { rows: held.view, view: random() })
+      p.menu.quit = held.quit
+      p.menu.review = held.review
+    }
+  }
+  if (!p.menu) return
+  const { id, view, held, review } = p.menu
+  return { id, view, held, confirm: true, ...(review ? { pages: true, review: true } : {}) }
+}
+
 function describe(p) {
   const field = !p.busy && inspect(p)
   if (field) {
+    p.prompted = true
     if (p.context !== field.context) p.action = random()
     p.context = field.context
   } else {
@@ -48,11 +79,12 @@ function describe(p) {
     id: p.spec.terminalId, name: p.spec.name, agent: p.spec.agentId, history: false,
     generation: p.generation, action: p.action, status: 'unknown',
     phase: p.ended ? 'exited' : !p.ready ? 'starting' : undefined,
-    input: field ? 'message' : 'wait',
+    input: field ? 'message' : 'wait', menu: field ? undefined : openMenu(p),
   }
 }
 
 const promptKeys = new Set(['id', 'op', 'workspaceId', 'paneId', 'generation', 'action', 'text'])
+const menuKeys = new Set(['id', 'op', 'workspaceId', 'paneId', 'generation', 'agent', 'menu', 'view', 'key', 'confirmed'])
 
 export function createPanes(panes, write) {
   const entries = new Map()
@@ -121,7 +153,7 @@ export function createPanes(panes, write) {
       if (!groups.has(id)) groups.set(id, { id, name, saved: false, panes: [] })
       groups.get(id).panes.push(describe(p))
     }
-    return { workspaces: [...groups.values()], note: 'Before sign-in · Live output and short messages only.' }
+    return { workspaces: [...groups.values()], note: 'Before sign-in · Live output, short messages and open prompts only.' }
   }
   function target(q) {
     const p = entries.get(q.paneId)
@@ -141,9 +173,45 @@ export function createPanes(panes, write) {
     })
     return frames
   }
+  async function press(q, p, active) {
+    const { id } = q
+    let mine = false
+    function check() {
+      if (closed || !active() || p.ended || target(q) !== p) stopDelivery('gone')
+      const menu = openMenu(p)
+      if (!menu || q.menu !== menu.id) stopDelivery('menu')
+      checkHeldKey(q, menu)
+      return menu
+    }
+    try {
+      if (p.busy) stopDelivery('busy')
+      if (q.key === undefined || Object.keys(q).some(k => !menuKeys.has(k))) stopDelivery('menu')
+      const data = keyBytes(q.key)
+      p.busy = mine = true
+      // Decide on a completely drawn screen only.
+      for (let n = 0; p.pending && n < 20; n++) await sleep(25)
+      if (p.pending) stopDelivery('unread')
+      const before = check().view
+      const quit = q.key === 'escape' && p.menu.quit
+      await write(q.paneId, p.spawn, quit ? 'q' : data).catch(() => stopDelivery('key'))
+      // Answer with the redrawn menu so the next key needs no extra round.
+      const deadline = performance.now() + 1000
+      let menu
+      do {
+        await sleep(50)
+        if (closed || !active() || target(q) !== p) return { id }
+        menu = openMenu(p)
+      } while (menu?.view === before && performance.now() < deadline)
+      return { id, ...live(p), menu }
+    } catch (e) {
+      return { id, error: deliveryError(e), delivery: deliveryOutcome(e) }
+    } finally {
+      if (mine) p.busy = false
+    }
+  }
   async function execute(q, active) {
     const id = q.id
-    const denied = { id, error: 'Unavailable before sign-in. Check Live output.' }
+    const denied = { id, error: 'Unavailable before sign-in. Check Live output.', delivery: 'unsent' }
     if (closed || !active()) return denied
     if (q.op === 'workspace.list') return { id, ...inventory() }
     const p = target(q)
@@ -153,6 +221,7 @@ export function createPanes(panes, write) {
       const page = readBufferHistory(p.term, q.offset)
       return page ? { id, generation: p.generation, ...page } : denied
     }
+    if (q.op === 'menu.key') return press(q, p, active)
     if (q.op !== 'prompt.send' || p.busy || !q.action || q.action !== p.action ||
         Object.keys(q).some(k => !promptKeys.has(k))) return denied
     const body = q.text
@@ -160,10 +229,10 @@ export function createPanes(panes, write) {
     if (!field || field.context !== p.context || typeof body !== 'string' || !body ||
         /^\s*[!/#]/.test(body) || /[\p{C}\p{Zl}\p{Zp}]/u.test(body) ||
         body.length > field.cols - 10 || !canReadBack(field, body))
-      return { id, error: 'Not sent. Use a short single-line message at an empty CLI prompt.' }
+      return { id, delivery: 'unsent', error: 'Not sent. Use a short single-line message at an empty CLI prompt.' }
     p.busy = true
     p.action = p.context = undefined
-    const uncertain = { id, error: 'Check Live output before retrying. The CLI may contain a draft or have received the message.' }
+    const uncertain = { id, delivery: 'unknown', error: 'Check Live output before retrying. The CLI may contain a draft or have received the message.' }
     try {
       await write(q.paneId, p.spawn, '\x1b[200~' + body + '\x1b[201~')
       const deadline = performance.now() + 2500
