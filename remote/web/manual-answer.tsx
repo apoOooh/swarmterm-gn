@@ -133,8 +133,8 @@ export function ManualAnswer({ trigger, read, pane, press, close }: Props) {
   const [error, fail] = useState('')
   const [changed, setChanged] = useState(false)
   const editingView = useRef<string>(undefined)
-  // The PC verifies the exact screen on every key. A slow phone can wait
-  // longer for a read without extending the lifetime of a displayed choice.
+  // Keep the controls stable through ordinary polling for up to ten seconds.
+  // The PC rechecks the exact view on every key and code submission.
   const preview = useLiveScreen(read, { paused: !!pending, maxReadMs: 10000 })
   const { text, view, waiting } = preview
   const disabled = !!pending || !preview.ready || !view
