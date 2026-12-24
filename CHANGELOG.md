@@ -10,6 +10,8 @@
   the CLI asks for one. **Paste** fills the masked field from the clipboard.
   **Send code** sends the code directly to the
   verified empty login prompt. Enter remains a separate action.
+- The masked code editor accepts Android keyboard input and long-press paste.
+  Answer keys stay enabled while the same live screen refreshes.
 - The Remote account bar keeps the account name readable beside Answer.
 
 ## [1.35.16] - 2026-12-24

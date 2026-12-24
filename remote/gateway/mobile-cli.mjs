@@ -39,6 +39,122 @@ async function open(f) {
 }
 
 export function registerCli(mobile) {
+  mobile('Claude login code accepts phone paste and Android keyboard composition in the focused field', async f => {
+    const { page } = f
+    f.respond = () => ({ output: 'Paste code here if prompted', manualView: 'entry', codeEntry: true })
+    await open(f)
+    const draft = page.locator('.composer textarea')
+    await draft.fill('Keep this message')
+    await button(page, 'Answer').tap()
+    const dialog = page.getByRole('dialog', { name: 'Answer prompt' })
+    const code = dialog.getByLabel('Claude login code')
+    const send = button(dialog, 'Send code')
+    await code.tap()
+    await page.setViewportSize({ width: 390, height: 330 })
+    const token = 'native-test#state'
+    // Keep the host clipboard untouched. An isolated paste event has no
+    // default action, so have the browser commit the text if it was allowed.
+    const allowed = await code.evaluate((el, text) => {
+      if (el !== document.activeElement) return false
+      const data = new DataTransfer()
+      data.setData('text/plain', text)
+      const event = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'clipboardData', { value: data })
+      return el.dispatchEvent(event)
+    }, token)
+    assert.ok(allowed)
+    await page.keyboard.insertText(token)
+    assert.equal(await code.inputValue(), token)
+    assert.ok(await code.evaluate(el => getComputedStyle(el).getPropertyValue('-webkit-text-security') === 'disc' ||
+      getComputedStyle(el).color === 'rgba(0, 0, 0, 0)' && !!el.parentElement.querySelector('.code-mask')?.getClientRects().length))
+    assert.ok(await send.isEnabled())
+    assert.equal(await code.evaluate(el => ['copy', 'cut', 'drop'].every(type =>
+      !el.dispatchEvent(new Event(type, { bubbles: true, cancelable: true })))), true)
+    await code.fill('')
+    if (page.context().browser().browserType().name() === 'chromium') {
+      const session = await page.context().newCDPSession(page)
+      try {
+        await session.send('Input.imeSetComposition', { text: 'test', selectionStart: 4, selectionEnd: 4 })
+        await session.send('Input.insertText', { text: 'committed#state' })
+      } finally {
+        await session.detach()
+      }
+      assert.equal(await code.inputValue(), 'committed#state')
+      assert.ok(await send.isEnabled())
+    }
+    // Some mobile keyboards write the value first and emit only input,
+    // bypassing React's change tracker and any clipboard event entirely.
+    await code.fill('')
+    await code.evaluate(el => {
+      el.value = 'keyboard#state'
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }))
+    })
+    assert.ok(await send.isEnabled())
+    assert.ok(await code.evaluate(el => document.activeElement === el))
+    assert.equal(await draft.inputValue(), 'Keep this message')
+    assert.equal(sent(f, 'prompt.send').length + sent(f, 'menu.key').length, 0)
+    await send.tap()
+    await dialog.getByLabel('Claude login code').waitFor()
+    assert.deepEqual(sent(f, 'menu.key').map(q => [q.view, q.text]), [['entry', 'keyboard#state']])
+  }, options())
+
+  mobile('Claude login code and manual answer keys stay usable through slow polls of the same view', async f => {
+    const { page } = f
+    const first = { output: 'Paste code here if prompted', manualView: 'entry', codeEntry: true }
+    const poll = Promise.withResolvers()
+    const next = Promise.withResolvers()
+    let reads = 0
+    f.respond = q => {
+      if (q.op !== 'pane.read') return first
+      reads++
+      if (reads === 2) { poll.resolve(q.id); return }
+      if (reads === 3) { next.resolve(q.id); return }
+      return first
+    }
+    await open(f)
+    await button(page, 'Answer').tap()
+    const dialog = page.getByRole('dialog', { name: 'Answer prompt' })
+    const code = dialog.getByLabel('Claude login code')
+    const send = button(dialog, 'Send code')
+    await code.tap()
+    await page.keyboard.insertText('pending#state')
+    assert.ok(await send.isEnabled())
+    const original = await code.elementHandle()
+    const watch = await dialog.evaluateHandle(el => {
+      const changes = []
+      const observer = new MutationObserver(records => {
+        for (const change of records) changes.push(change.target.textContent)
+      })
+      observer.observe(el, { subtree: true, attributes: true, attributeFilter: ['disabled'] })
+      return { observer, changes }
+    })
+    const id = await poll.promise
+    assert.ok(await button(dialog, 'Down').isEnabled())
+    assert.ok(await send.isEnabled())
+    await f.push({ id, ...first })
+    const later = await next.promise
+    assert.deepEqual(await watch.evaluate(({ observer, changes }) => {
+      observer.disconnect()
+      return changes
+    }), [])
+    assert.ok(await original.evaluate(el => el === document.activeElement && el.value === 'pending#state'))
+    // A changed desktop view with identical visible text must still clear
+    // the old code, including a clipboard read that resolves afterwards.
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+        readText: () => new Promise(resolve => { window.finishRead = resolve }),
+      } })
+    })
+    await button(dialog, 'Paste').tap()
+    await page.waitForFunction(() => !!window.finishRead)
+    await f.push({ id: later, ...first, manualView: 'replaced' })
+    await original.waitForElementState('hidden')
+    await page.evaluate(() => window.finishRead('late#state'))
+    assert.equal(await code.inputValue(), '')
+    assert.ok(await send.isDisabled())
+    assert.equal(sent(f, 'menu.key').length, 0)
+  }, options())
+
   mobile('Claude login code pastes from phone, native menu and delayed keyboard without submitting', async f => {
     const { page } = f
     await page.setViewportSize({ width: 320, height: 640 })
@@ -98,7 +214,8 @@ export function registerCli(mobile) {
     const code = dialog.getByLabel('Claude login code')
     const paste = button(dialog, 'Send code')
     await dialog.getByText(/Claude may display/).waitFor()
-    assert.equal(await code.getAttribute('type'), 'password')
+    assert.ok(await code.evaluate(el => el instanceof HTMLTextAreaElement && el.rows === 1))
+    assert.equal(await code.getAttribute('data-bwignore'), 'true')
     assert.equal(await code.getAttribute('autocomplete'), 'off')
     assert.ok(await paste.isDisabled())
     for (const invalid of ['two words', 'x'.repeat(2049), '€']) {
