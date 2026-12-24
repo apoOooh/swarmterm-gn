@@ -61,6 +61,20 @@
 .manual-answer strong {
   color: var(--warn);
 }
+.manual-answer > small:empty {
+  display: none;
+}
+.login-code {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 6px;
+}
+.login-code small {
+  grid-column: 1 / -1;
+}
+.login-code [aria-invalid='true'] ~ small {
+  color: var(--warn);
+}
 .answer-keys,
 .answer-confirm {
   display: grid;
@@ -76,4 +90,27 @@
 }
 .answer-confirm {
   grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+/* The software keyboard may leave only a few rows. Keep the live prompt
+   and Paste code above the key pad, using one row of keys when they fit. */
+.short-viewport .manual-answer:has(.login-code) {
+  gap: 3px;
+  padding-block: 0 4px;
+}
+.short-viewport .manual-answer:has(.login-code) pre {
+  min-height: 46px;
+  padding-block: 3px;
+}
+.short-viewport .login-code small {
+  font-size: 12px;
+}
+@media (min-width: 460px) {
+  .short-viewport .manual-answer:has(.login-code) .answer-keys {
+    grid-template-columns: repeat(8, minmax(44px, 1fr));
+    gap: 3px;
+    font-size: 12px;
+  }
+  .short-viewport .manual-answer:has(.login-code) .answer-keys button {
+    font-size: inherit;
+  }
 }

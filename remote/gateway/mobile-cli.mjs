@@ -39,6 +39,105 @@ async function open(f) {
 }
 
 export function registerCli(mobile) {
+  mobile('Claude login code goes to the verified screen once, outside chat and before a separate Enter', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 320, height: 640 })
+    pane(f).menu = { id: 'm', held: 'dialog', view: 'held' }
+    await f.push(f.snapshot)
+    await open(f)
+    await page.getByText(/Use Answer for prompts and login codes/).waitFor()
+    const draft = page.locator('.composer textarea')
+    await draft.fill('Keep this draft')
+    const prompt = 'Login\nPaste code here if prompted\n>\nesc to cancel'
+    let screen = { output: prompt, manualView: 'empty', codeEntry: true }
+    f.respond = q => {
+      if (q.op === 'menu.key') screen = q.key === 'enter'
+        ? { output: 'Done', manualView: 'done' } : { output: 'Code received', manualView: 'received' }
+      return screen
+    }
+    await button(page, 'Answer').tap()
+    const dialog = page.getByRole('dialog', { name: 'Answer prompt' })
+    const code = dialog.getByLabel('Claude login code')
+    const paste = button(dialog, 'Paste code')
+    await dialog.getByText(/Claude may display/).waitFor()
+    assert.equal(await code.getAttribute('type'), 'password')
+    assert.equal(await code.getAttribute('autocomplete'), 'off')
+    assert.ok(await paste.isDisabled())
+    for (const invalid of ['two words', 'x'.repeat(2049), '€']) {
+      await code.fill(invalid)
+      assert.ok(await paste.isDisabled())
+    }
+    await code.fill('valid')
+    assert.equal(await code.evaluate(input => {
+      const event = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'clipboardData', { value: { getData: () => 'one\ntwo' } })
+      return input.dispatchEvent(event)
+    }), false)
+    assert.equal(await code.inputValue(), '')
+    assert.ok(await paste.isDisabled())
+    const token = 'offline-only#' + 'x'.repeat(350)
+    await code.fill(token)
+    await page.setViewportSize({ width: 320, height: 304 })
+    await page.waitForFunction(() => {
+      const dialog = document.querySelector('.manual-answer')
+      return dialog.getBoundingClientRect().bottom <= 304 &&
+        dialog.querySelector('.login-code button').getBoundingClientRect().bottom <= 304 &&
+        dialog.scrollWidth <= dialog.clientWidth
+    })
+    await code.press('Enter')
+    assert.equal(sent(f, 'menu.key').length, 0)
+    await paste.tap()
+    await dialog.getByText('Code received').waitFor()
+    assert.equal(await code.count(), 0)
+    const [q] = sent(f, 'menu.key')
+    assert.deepEqual([q.agent, q.generation, q.menu, q.view, q.confirmed, q.text, q.key],
+      ['claude-code', 'g1', 'manual', 'empty', true, token, undefined])
+    await button(dialog, 'Enter').tap()
+    assert.equal(sent(f, 'menu.key').length, 1)
+    await button(dialog, 'Send Enter').tap()
+    await dialog.getByText('Done', { exact: true }).waitFor()
+    await button(dialog, 'Close answer controls').tap()
+    assert.deepEqual(sent(f, 'menu.key').map(q => [q.key, q.view]), [[undefined, 'empty'], ['enter', 'received']])
+    assert.equal(sent(f, 'prompt.send').length, 0)
+    assert.equal(await draft.inputValue(), 'Keep this draft')
+    assert.ok(!await page.evaluate(token => document.body.textContent.includes(token) ||
+      JSON.stringify([localStorage, sessionStorage, history.state, location.href]).includes(token), token))
+  }, options())
+
+  mobile('Claude login code requires desktop verification and clears on blur, stale view, failure and close', async f => {
+    const { page } = f
+    let screen = { output: 'Paste code here if prompted', manualView: 'unverified' }
+    f.respond = q => q.op === 'menu.key' ? { error: 'Login screen expired.' } : screen
+    await open(f)
+    await button(page, 'Answer').tap()
+    const dialog = page.getByRole('dialog', { name: 'Answer prompt' })
+    const code = dialog.getByLabel('Claude login code')
+    const paste = button(dialog, 'Paste code')
+    await dialog.getByText(screen.output).waitFor()
+    assert.equal(await code.count(), 0)
+    screen = { ...screen, manualView: 'v1', codeEntry: true }
+    await code.fill('offline-only')
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+    assert.equal(await code.inputValue(), '')
+    await code.fill('stale')
+    const old = await code.elementHandle()
+    screen = { ...screen, manualView: 'v2' }
+    await old.waitForElementState('hidden')
+    assert.equal(await code.inputValue(), '')
+    assert.ok(await paste.isDisabled())
+    assert.equal(sent(f, 'menu.key').length, 0)
+    await code.fill('fresh')
+    await paste.tap()
+    await dialog.getByText('Login screen expired.').waitFor()
+    assert.equal(await code.inputValue(), '')
+    assert.ok(await paste.isDisabled())
+    await code.fill('discard')
+    await button(dialog, 'Close answer controls').tap()
+    await button(page, 'Answer').tap()
+    assert.equal(await code.inputValue(), '')
+    assert.deepEqual(sent(f, 'menu.key').map(q => [q.view, q.text]), [['v2', 'fresh']])
+  }, options())
+
   mobile('manual answer in Chat reaches a missed Claude prompt after a blocked send and keeps the draft', async f => {
     const { page } = f
     await page.setViewportSize({ width: 320, height: 640 })

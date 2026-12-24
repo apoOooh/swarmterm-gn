@@ -56,6 +56,7 @@ export function ChoiceBlock({ text, id, label, waiting }: {
 export function useLiveScreen(read?: ReadScreen, { paused = false, maxReadMs = REFRESH_MS } = {}) {
   const [text, show] = useState<string>()
   const [view, setView] = useState<string>()
+  const [codeEntry, setCodeEntry] = useState(false)
   const [waiting, wait] = useState(true)
   const validUntil = useRef(0)
   useLayoutEffect(() => {
@@ -74,6 +75,7 @@ export function useLiveScreen(read?: ReadScreen, { paused = false, maxReadMs = R
         ? reply.output?.trimEnd() : undefined
       if (output) validUntil.current = Date.now() + REFRESH_MS
       setView(output ? reply?.manualView : undefined)
+      setCodeEntry(!!output && reply?.codeEntry === true)
       show(output || '')
       wait(false)
       timer = window.setTimeout(refresh, REFRESH_MS)
@@ -86,7 +88,7 @@ export function useLiveScreen(read?: ReadScreen, { paused = false, maxReadMs = R
     }
   }, [read, paused, maxReadMs])
   return {
-    text, view, waiting,
+    text, view, waiting, codeEntry,
     ready: !read || (!!text && !waiting),
     current: () => !read || Date.now() < validUntil.current,
     content: read && (text === ''

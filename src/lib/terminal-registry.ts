@@ -79,7 +79,7 @@ import {
 import { AgentStateDetector, type DetectorDeps } from '@/lib/agent-state/detector'
 import { draftRow, promptBoxDraftText, promptBoxHasDraft, type DraftRow } from '@/lib/prompt-draft'
 import { choiceFreeTextActive, choiceFreeTextFilled, type ChoiceQuestion } from '@/lib/choice-freetext'
-import { beforeDialog, heldScreen, remoteInput, remoteMenu, screenModel, type RemoteInput, type RemoteScreen } from '@/lib/remote-input'
+import { beforeDialog, heldScreen, isClaudeLoginCode, remoteInput, remoteMenu, screenModel, type RemoteInput, type RemoteScreen } from '@/lib/remote-input'
 import { nextChoice, nextRequest } from '@/lib/choice-hook'
 import { manifestForAgent } from '@/lib/agent-state/manifests'
 import { acceptsAgentHooks, BLOCKED_FIELD_MS } from '@/lib/agent-state/hook-signal'
@@ -2294,6 +2294,7 @@ export function getRemoteScreen(id: string) {
   const held = heldScreen(agent, screen, entry.requested)
   const fresh = entry.requestedAt !== undefined && Date.now() - entry.requestedAt < BLOCKED_FIELD_MS
   return {
+    codeEntry: agent === 'claude-code' && !entry.requested && !fresh && isClaudeLoginCode(screen),
     menu: entry.requested || !held || remoteInput(agent, screen).list ? undefined : remoteMenu(agent, screen),
     held,
     /** When the agent reported an approval that is still open. */

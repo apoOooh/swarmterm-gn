@@ -132,6 +132,10 @@ export type Request = {
 export const MENU_KEYS = ['up', 'down', 'left', 'right', 'enter', 'escape', 'tab', 'space', 'backspace', 'pageUp', 'pageDown'] as const
 export type MenuKey = (typeof MENU_KEYS)[number]
 export const MAX_MENU_TEXT = 200
+// OAuth codes may include a state suffix. No spaces, terminal controls or line breaks.
+export function validLoginCode(text: unknown): text is string {
+  return typeof text === 'string' && text.length > 0 && text.length <= 2048 && !/[^!-~]/.test(text)
+}
 /** Keys that only move or close. All others need the exact current view. */
 export const NAVIGATION: readonly MenuKey[] = ['up', 'down', 'tab', 'escape', 'pageUp', 'pageDown']
 export type CliMenu = {
@@ -390,6 +394,7 @@ export type Response = {
   chunk?: MediaChunk
   thumb?: { mime: string; data: string }
   manualView?: string
+  codeEntry?: true
   output?: string
   scrollback?: string
   olderOutput?: number

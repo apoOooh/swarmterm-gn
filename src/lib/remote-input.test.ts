@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { Terminal } from '@xterm/headless'
 import { draftRow } from './prompt-draft'
 import { BLOCKED_FIELD_MS } from './agent-state/hook-signal'
-import { beforeDialog, canReadBack, heldScreen, holdsPaste, remoteInput as readInput, remoteMenu, screenModel } from './remote-input'
+import { beforeDialog, canReadBack, heldScreen, holdsPaste, isClaudeLoginCode, remoteInput as readInput, remoteMenu, screenModel } from './remote-input'
 
 // The message field has its own tests below.
 function remoteInput(...args: Parameters<typeof readInput>) {
@@ -20,6 +20,44 @@ function codex(rows: string[], expected?: string, cursor = rows.map(row => /^\s*
   const plain = (i: number) => rows[i].replace(' ' + placeholder, '').replace(' Explain this codebase', '').replace(' Ask Codex to do anything', '')
   return remoteInput('codex', { rows, plain, cursor, cols: 100 }, expected)
 }
+
+describe('Claude login code', () => {
+  const url = 'https://claude.ai/oauth/authorize?code=true&client_id=example'
+  const rows = ['Earlier conversation', rule, '  Login', '', "  Browser didn't open? Use the URL below",
+    '  to sign in (c to copy)', '', url, '', '  Hold Shift while selecting to use your',
+    "  terminal's native copy", '', '  Paste code here if prompted', '  >', '', '  esc to cancel', '', '']
+  const view = (lines: string[], cursor = lines.indexOf('  >')) =>
+    ({ rows: lines, cursor, cols: 80, plain: (i: number) => lines[i] })
+
+  it('requires the empty field and accepts a wrapped authorization URL and controls', () => {
+    expect(isClaudeLoginCode(view(rows))).toBe(true)
+    expect(remoteMenu('claude-code', view(rows))).toBeUndefined()
+    expect(remoteMenu('claude-code', view(rows.map(r => r === '  >' ? '  > demo' : r)))).toBeUndefined()
+    const narrow = ['Login', "Browser didn’t open? Use the URL below to", 'sign in (c to copy)',
+      url.slice(0, 40), url.slice(40), 'Paste code here if promp', 'ted', '  >', 'Esc to', 'cancel']
+    expect(isClaudeLoginCode({ ...view(narrow), cols: 44 })).toBe(true)
+    // Ink can leave the terminal cursor at the bottom and draw its own.
+    expect(isClaudeLoginCode({ ...view(rows, 16), drawnCursor: i => i === 13 ? 4 : undefined })).toBe(true)
+  })
+
+  it('rejects filled, stale, partially drawn and conflicting screens', () => {
+    for (const change of ['  > code', '  > •••', '  ❯', '  ›', '  >\u200b']) {
+      expect(isClaudeLoginCode(view(rows.map(row => row === '  >' ? change : row), 13))).toBe(false)
+    }
+    for (const changed of [
+      rows.slice(3), rows.slice(0, 15), [...rows, rule, '❯ ', rule], [...rows, 'Done'],
+      [...rows.slice(0, 14), '    wrapped value', ...rows.slice(14)],
+      ['Quoted login transcript', ...rows.slice(2)], rows.filter(row => row !== url),
+      ...[2, 4, 5, 9, 12, 15].map(index => rows.filter((_, i) => i !== index)),
+      ...['http://claude.ai/oauth/authorize?a=b', 'https://claude.ai.example/oauth/authorize?a=b',
+        'https://claude.ai/oauth/authorize?', 'https://claude.ai/oauth/other?a=b']
+        .map(other => rows.map(row => row === url ? other : row))
+    ]) expect(isClaudeLoginCode(view(changed))).toBe(false)
+    expect(isClaudeLoginCode(view(rows, 15))).toBe(false)
+    expect(isClaudeLoginCode({ ...view(rows), drawnCursor: () => 6 })).toBe(false)
+    expect(isClaudeLoginCode({ ...view(rows), choice: [{ options: 2, multiSelect: false }] })).toBe(false)
+  })
+})
 
 describe('remote blocked input', () => {
   it('keeps a Claude dialog above the message field in control, even after a paste', () => {
