@@ -17,7 +17,11 @@
 }
 .session-bar .session-toggle {
   flex: 1;
-  display: block;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: repeat(2, minmax(21px, 1fr));
+  align-items: stretch;
+  row-gap: 0;
   min-width: 0;
   text-align: left;
 }
