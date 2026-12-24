@@ -154,6 +154,8 @@ describe('remoteChoiceScreen', () => {
     const wrapped = (...footer: string[]) => [...dialog(1).slice(0, -1), ...footer]
     const rows = wrapped('Enter to select · ↑/↓ to navigate · Esc to', 'cancel')
     expect(check(rows)).toBe(rows.join('\n'))
+    const split = wrapped('Enter to select · ↑/↓ to navig', 'ate · Esc to cancel')
+    expect(check(split)).toBe(split.join('\n'))
     for (const footer of [['Enter to select · ↑/↓ to navigate', 'Esc to cancel'], ['Allow? Enter to select · ↑/↓ to navigate · Esc to', 'cancel'],
       ['Enter to select · ↑/↓', 'to navigate · Esc to', 'cancel'],
       ['Enter to select · ↑/↓ to navigate · Esc to', '', 'cancel']]) expect(check(wrapped(...footer))).toBeUndefined()

@@ -15,7 +15,8 @@ export function registerAgentLinks(mobile) {
     const name = codex ? 'review' : 'Review permissions'
     const model = codex ? 'gpt-6.3-astra' : 'claude-opus-4-6'
     const agents = [
-      { id: first, model, effort: 'high', title: codex ? 'review (Ada)' : name, state: 'completed' },
+      { id: first, model, effort: 'high', title: codex ? 'review (Ada)' : name, state: 'completed',
+        startedAt: 1000, endedAt: 43000 },
       { id: nested, model: 'child-only', parent: first, title: 'Nested', state: 'running' },
       { id: 'c'.repeat(64), model: 'ambiguous', title: 'Repeat', state: 'completed' },
       { id: 'd'.repeat(64), title: 'Repeat', state: 'running' },
@@ -28,8 +29,8 @@ export function registerAgentLinks(mobile) {
       await page.getByText('Remote access', { exact: true }).tap()
       const open = title => page.getByRole('button', { name: 'Open agent ' + title, exact: true })
       await open(name).waitFor()
-      assert.equal(await open(name).getAttribute('aria-description'), model + ' · high')
-      assert.equal(await page.locator('.subagent-settings').first().textContent(), model + ' · high')
+      assert.equal(await open(name).getAttribute('aria-description'), model + ' · high · Completed in 42s')
+      assert.equal(await page.locator('.subagent-settings').first().textContent(), model + ' · high · Completed in 42s')
       assert.equal(await page.getByText('ambiguous', { exact: true }).count(), 0)
       assert.equal(await page.getByText('child-only', { exact: true }).count(), 0)
       assert.equal(await page.locator('.subagent-event button').count(), codex ? 3 : 2)
@@ -45,7 +46,7 @@ export function registerAgentLinks(mobile) {
       await dialog.getByRole('button', { name: 'Close agents' }).tap()
       await open(name).tap()
       await open('Nested').waitFor()
-      assert.equal(await open('Nested').getAttribute('aria-description'), 'child-only')
+      assert.equal(await open('Nested').getAttribute('aria-description'), 'child-only · Running')
       await open('Nested').tap()
       await page.getByText('Nested conversation', { exact: true }).waitFor()
       assert.equal(await page.locator('textarea').count(), 0)
@@ -56,5 +57,29 @@ export function registerAgentLinks(mobile) {
       assert.equal(q.branch, nested)
       return { agents, ...history('Nested conversation', '7') }
     } })
+
+    mobile(agent + ' cards time a running agent and freeze its duration when it finishes', async f => {
+      const { page } = f
+      await page.setViewportSize({ width: 320, height: 640 })
+      const start = Date.now() - 124000
+      const node = { id: first, model, effort: 'low', title: name, state: 'running', startedAt: start }
+      const waiting = card('1', name)
+      waiting.activity.state = 'waiting'
+      f.content = (_, data) => ({ ...data, page: { found: true, truncated: false, messages: [waiting] } })
+      f.respond = () => ({ agents: [node] })
+      await page.getByText('Remote access', { exact: true }).tap()
+      const details = page.locator('.subagent-settings')
+      await details.waitFor()
+      const before = await details.textContent()
+      assert.ok(before.startsWith(model + ' · low · Running for 2m '))
+      await page.waitForFunction(text => document.querySelector('.subagent-settings')?.textContent !== text, before)
+      Object.assign(node, { state: 'completed', endedAt: start + 126000 })
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+      await page.getByText('Waited for background work', { exact: true }).waitFor()
+      const final = model + ' · low · Completed in 2m 06s'
+      assert.equal(await details.textContent(), final)
+      assert.equal(await page.getByRole('button', { name: 'Open agent ' + name }).getAttribute('aria-description'), final)
+      assert.ok(await page.locator('.thread').evaluate(el => el.scrollWidth <= el.clientWidth))
+    }, { snapshot })
   }
 }

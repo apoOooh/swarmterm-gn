@@ -16,14 +16,14 @@ import { useSubagentStore } from '@/store/subagent-store'
 import { SUBAGENT_STALE_MS } from '@/lib/subagent-count'
 import { paneLayoutFor, splitLeaf, type LeafNode } from '@/lib/layout-tree'
 import { BLOCKED_FIELD_MS } from '@/lib/agent-state/hook-signal'
-import { beforeDialog, heldScreen, remoteInput, remoteMenu, type HeldScreen, type RemoteInput, type RemoteMenu, type RemoteScreen } from '@/lib/remote-input'
+import { beforeDialog, heldScreen, isClaudeLoginCode, remoteInput, remoteMenu, type HeldScreen, type RemoteInput, type RemoteMenu, type RemoteScreen } from '@/lib/remote-input'
 import { MAX_PANES, MAX_PROMPT_LENGTH, MAX_WORKSPACE_NAME_LENGTH, MAX_WORKSPACES } from './protocol'
 
 type WorkspaceListener = Parameters<typeof useAppStore.subscribe>[0]
-type States = { byId: Record<string, { state: string }> }
+type States = { byId: Record<string, { state: string; sinceMs: number }> }
 type StateListener = (next: States, prev: States) => void
 const mock = vi.hoisted(() => ({
-  stateListener: undefined as StateListener | undefined,
+  stateListeners: new Set<StateListener>(),
   menu: undefined as RemoteMenu | undefined,
   held: undefined as HeldScreen | undefined,
   questions: 0,
@@ -145,7 +145,10 @@ vi.mock('@/store/app-store', async (importOriginal) => ({
 }))
 vi.mock('@/store/agent-state-store', () => ({
   useAgentStateStore: {
-    subscribe: (listener: StateListener) => { mock.stateListener = listener },
+    subscribe: (listener: StateListener) => {
+      mock.stateListeners.add(listener)
+      return () => mock.stateListeners.delete(listener)
+    },
     getState: () => ({
       byId: { secret: { state: mock.question ? 'blocked' : mock.state, sinceMs: mock.since } },
     }),
@@ -193,10 +196,12 @@ vi.mock('@/lib/terminal-registry', () => ({
   getTerminalAccountId: () => mock.bound,
   getRemoteInput: (_: string, pasted?: string) => beforeDialog(liveInput(pasted), mock.requestedAt, Date.now()),
   getRemoteQuestions: () => mock.questions,
+  manualSelection: () => mock.menu?.view,
   readScreenText: mock.screen,
   outputBoundary: () => 99,
   readScrollback: (_: string, offset: number) => offset !== 99 ? undefined : { scrollback: 'older', olderOutput: 7 },
   getRemoteScreen: () => mock.view && !mock.menu && !mock.held ? {
+    codeEntry: mock.agent === 'claude-code' && !mock.requested && isClaudeLoginCode(mock.view),
     menu: heldScreen(mock.agent, mock.view) && remoteMenu(mock.agent, mock.view),
     model: mock.model, held: heldScreen(mock.agent, mock.view, mock.requested), requestedAt: requestedAt(),
   } : ({
@@ -2869,6 +2874,58 @@ test.each(['codex', 'claude-code'].flatMap(agent => [false, true].map(working =>
   await execute({ ...request, generation, action, slash, agent, op: 'slash.send', text: '/goal clear', confirmed: true }, connected)
   expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~/goal clear\x1b[201~', '\r'])
 })
+async function workingEffort(text = '/effort', agent = 'claude-code') {
+  mock.agent = agent
+  publish('working')
+  const { generation, action, slash } = await currentPane()
+  return { ...request, generation, action, slash, agent, op: 'slash.send' as const, text }
+}
+
+test.each(['before arrival', 'after inventory', 'during liveness'])('Claude effort survives one direct completion %s', async when => {
+  const q = await workingEffort(when === 'during liveness' ? '/effort high' : '/effort')
+  const draw = (value: string) => show(['──────────', '❯ ' + value, '──────────', '? for shortcuts'], 1)
+  draw('')
+  if (when === 'during liveness') mock.aliveCheck.mockImplementationOnce(async () => { publish('idle'); return true })
+  else {
+    publish('idle')
+    if (when === 'after inventory') expect((await currentPane()).slash).not.toBe(q.slash)
+  }
+  mock.write.mockImplementationOnce(() => draw(q.text))
+  await execute(q, connected)
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~' + q.text + (q.text === '/effort' ? ' ' : '') + '\x1b[201~', '\r'])
+  await expect(execute(q, connected)).rejects.toThrow()
+  expect(mock.write).toHaveBeenCalledTimes(2)
+})
+
+test.each(['action', 'slash', 'generation', 'revision', 'blocked', 'unknown', 'another turn', 'expired', 'draft', 'menu',
+  'other command', 'other argument', 'codex', 'disconnect'])('Claude effort completion exception refuses %s', async reason => {
+  const q = await workingEffort('/effort high', reason === 'codex' ? 'codex' : 'claude-code')
+  if (reason === 'blocked' || reason === 'unknown') publish(reason)
+  publish('idle')
+  if (reason === 'another turn') { publish('working'); publish('idle') }
+  if (reason === 'action') q.action = undefined
+  if (reason === 'slash') q.slash = (await currentPane()).slash
+  if (reason === 'generation') mock.generation = 'run2'
+  if (reason === 'revision') typing.getState().clearTyping('secret')
+  if (reason === 'draft') mock.draft = true
+  if (reason === 'menu') mock.held = { kind: 'dialog', view: 'menu' }
+  if (reason === 'other command') q.text = '/model'
+  if (reason === 'other argument') q.text = '/effort high extra'
+  if (reason === 'disconnect') clearPeerCatalogs()
+  const clock = reason === 'expired' ? vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10000) : undefined
+  try {
+    await expect(execute(q, connected)).rejects.toThrow()
+    expect(mock.write).not.toHaveBeenCalled()
+  } finally { clock?.mockRestore() }
+})
+
+test('Claude effort never retries or sends Enter when the turn ends after paste', async () => {
+  const q = await workingEffort('/effort high')
+  mock.write.mockImplementationOnce(() => publish('idle'))
+  await expect(execute(q, connected)).rejects.toThrow('Enter was not sent')
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~/effort high\x1b[201~'])
+})
+
 test('working Codex defers /compact via Tab exactly once', async () => {
   mock.agent = 'codex'
   mock.state = 'working'
@@ -3260,10 +3317,10 @@ for (const change of ['new turn', 'desktop input']) {
 
 /** Publish a detector state the way the store does. */
 function publish(state: string) {
-  const prev = { byId: { secret: { state: mock.state } } }
+  const prev = { byId: { secret: { state: mock.state, sinceMs: mock.since } } }
   mock.state = state
   mock.since++
-  mock.stateListener!({ byId: { secret: { state } } }, prev)
+  for (const listener of mock.stateListeners) listener({ byId: { secret: { state, sinceMs: mock.since } } }, prev)
 }
 /** Let the desktop see the empty prompt, as it does before any command. */
 async function seePrompt() {
@@ -3277,6 +3334,82 @@ async function menuRequest(fields: object) {
   return { id: 'k', op: 'menu.key' as const, workspaceId: 'one', paneId: 'pane', generation,
     agent: mock.agent, menu: menu?.id, view: menu?.view, ...fields }
 }
+
+async function manualKey() {
+  const request = await menuRequest({ key: 'enter', menu: 'manual', confirmed: true })
+  const { workspaceId, paneId, generation } = request
+  const read = { id: 'm', op: 'pane.read' as const, workspaceId, paneId, generation, manual: true as const }
+  const { manualView } = await execute(read, connected)
+  return { ...request, menu: 'manual', key: 'enter' as const, confirmed: true, view: manualView }
+}
+
+test('manual code entry types exactly once at an empty Claude login, with no Enter or chat send', async () => {
+  mock.agent = 'claude-code'
+  await seePrompt()
+  const rows = ['  Login', '', "  Browser didn't open? Use the URL below", '  to sign in (c to copy)', '',
+    'https://claude.ai/oauth/authorize?fixture=1', '', '  Hold Shift while selecting to use your',
+    "  terminal's native copy", '', '  Paste code here if prompted', '  > ', '', '  esc to cancel']
+  mock.view = { rows, plain: i => rows[i], cursor: 11, cols: 50 }
+  mock.screen.mockReturnValue(rows.join('\n'))
+  const menu = (await currentPane()).menu
+  expect(menu?.held).toBeTruthy()
+  await expect(execute(await menuRequest({ text: 'demo' }), connected)).rejects.toThrow()
+  const code = 'x'.repeat(256) + '#demo-state'
+  const q = { ...await manualKey(), key: undefined, text: code }
+  for (const text of ['', ' ', 'x\r', 'x\n', '\x1b[A', 'a b', 'x'.repeat(2049), 'x\u200b'])
+    await expect(execute({ ...q, text }, connected)).rejects.toThrow()
+  await expect(execute({ ...q, confirmed: false }, connected)).rejects.toThrow()
+  await expect(execute({ ...q, key: 'enter' }, connected)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+  const reply = await execute(q, connected)
+  expect(mock.write).toHaveBeenCalledWith('secret', 'run1', code)
+  expect(JSON.stringify(reply)).not.toContain(code)
+  await expect(execute(q, connected)).rejects.toThrow()
+  mock.drawn.mockImplementationOnce(async () => { rows[11] = '  > filled' })
+  await expect(execute({ ...q, view: reply.manualView }, connected)).rejects.toThrow()
+  expect(mock.write).toHaveBeenCalledTimes(1)
+})
+
+test('manual controls do not depend on detection, require consent and consume each view once', async () => {
+  await seePrompt()
+  expect((await currentPane()).menu).toBeUndefined()
+  const q = await manualKey()
+  expect(q.view).toBeTruthy()
+  expect((await manualKey()).view).toBe(q.view)
+  for (const key of ['enter', 'escape', 'tab', 'space'] as const) {
+    await expect(execute({ ...q, key, confirmed: false }, connected)).rejects.toThrow('confirmation')
+  }
+  for (const patch of [{ key: undefined, text: 'y' }, { key: 'backspace' }, { key: 'pageDown' },
+    { key: 'toString' }, { agent: 'wrong' }]) {
+    await expect(execute({ ...q, ...patch } as never, connected)).rejects.toThrow()
+  }
+  expect(mock.write).not.toHaveBeenCalled()
+  const reply = await execute({ ...q, key: 'down', confirmed: undefined }, connected)
+  expect(mock.write).toHaveBeenLastCalledWith('secret', 'run1', '\x1b[B')
+  expect(reply.manualView).toBeTruthy()
+  expect(reply.manualView).not.toEqual(q.view)
+  await expect(execute(q, connected)).rejects.toThrow('selection changed')
+  await execute({ ...q, view: reply.manualView }, connected)
+  expect(mock.write).toHaveBeenLastCalledWith('secret', 'run1', '\r')
+  expect(mock.write).toHaveBeenCalledTimes(2)
+})
+
+test('manual keys revalidate after the terminal drains, even for an identical-looking question', async () => {
+  await seePrompt()
+  for (const change of [
+    () => { mock.screen.mockReturnValue('different') },
+    () => { mock.questions++ },
+    () => { typing.setState({ inputRev: { secret: 77 } }) },
+    () => { mock.menu = { view: 'highlight only', confirm: false } },
+    () => { mock.composing = true },
+  ]) {
+    const req = await manualKey()
+    expect(req.view).toBeTruthy()
+    mock.drawn.mockImplementationOnce(async () => { change() })
+    await expect(execute(req, connected)).rejects.toThrow()
+  }
+  expect(mock.write).not.toHaveBeenCalled()
+})
 
 test('menu keys are named, reach only an open menu and answer with the redrawn screen', async () => {
   await seePrompt()
@@ -3335,6 +3468,7 @@ test('scrollback Claude review stays pageable without an active choice or draft'
   mock.view = { rows, plain: i => rows[i], cursor: 1, cols: 44 }
   expect(remoteInput(mock.agent, mock.view).input).toBe('wait')
   expect((await currentPane()).menu).toMatchObject({ pages: true, review: true })
+  expect((await manualKey()).view).toBeUndefined()
   for (const key of ['enter', 'escape', 'up', 'down']) {
     await expect(execute(await menuRequest({ key, confirmed: true }), connected)).rejects.toThrow()
   }
@@ -3748,6 +3882,21 @@ test('interrupt uses Esc when Ctrl+C would only clear a draft', async () => {
   const q = { ...request, op: 'agent.interrupt' as const, text: undefined, action: (await currentPane()).action }
   await execute(q, connected)
   expect(mock.write).toHaveBeenLastCalledWith('secret', 'run1', '\x1b')
+})
+
+test('consent expires on an identical next request or a controller reconnect', async () => {
+  await seePrompt()
+  mock.held = { kind: 'request', view: 'Allow?' }
+  for (const change of [() => { mock.questions++ }, () => { mock.requestedAt = Date.now() }, () => clearPeerCatalogs()]) {
+    const normal = await menuRequest({ key: 'enter', confirmed: true })
+    const manual = await manualKey()
+    expect(normal.menu).toBeTruthy()
+    expect(manual.view).toBeTruthy()
+    change()
+    await expect(execute(normal, connected)).rejects.toThrow()
+    await expect(execute(manual, connected)).rejects.toThrow()
+  }
+  expect(mock.write).not.toHaveBeenCalled()
 })
 
 test('menu choices about permissions need separate consent, and desktop input revokes the menu', async () => {

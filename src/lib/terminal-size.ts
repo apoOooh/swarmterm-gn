@@ -11,9 +11,8 @@ export interface TerminalSize {
  * and at xterm's own minimum of 2 columns no message field is recognisable,
  * so Remote refused every message until somebody widened the pane on the PC.
  *
- * 44 columns is the narrowest width at which `remote-input.ts` recognises
- * every known field and answerable question. Codex's question footer takes 43
- * and must fit in one row, one column is spare. A pane of the 2x5 grid on a
+ * 44 columns leaves a spare column beside Codex's 43-column question
+ * footer, avoiding a wrap. A pane of the 2x5 grid on a
  * Full HD screen is just wider, so it is not clipped. At 10 rows Claude's multiline status can push the
  * upper rule and prompt off screen. Reserve a standard terminal height.
  */

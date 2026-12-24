@@ -1,6 +1,27 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { sameEvent, sameMessage, sameRun, timeline, toggleRun } from '../web/activity.ts'
+import { agentElapsed, agentMetadata, sameEvent, sameMessage, sameRun, timeline, toggleRun } from '../web/activity.ts'
+
+test('agent cards use the child clock, stop on a recorded end and never invent a duration', () => {
+  const active = { state: 'running', startedAt: 1000, model: ' opus ', effort: 'low' }
+  assert.equal(agentMetadata(active, 1000), 'opus · low · Running for 0s')
+  assert.equal(agentMetadata(active, 125000), 'opus · low · Running for 2m 04s')
+  assert.equal(agentElapsed(active, 3901000), '1h 05m')
+  const done = { ...active, state: 'completed', endedAt: 43000 }
+  for (const now of [42000, 125000, 9000000]) {
+    assert.equal(agentMetadata(done, now), 'opus · low · Completed in 42s')
+    assert.equal(agentMetadata({ ...done, state: 'failed' }, now), 'opus · low · Failed after 42s')
+  }
+  for (const state of ['idle', 'unknown', 'completed', 'failed']) {
+    assert.equal(agentElapsed({ ...active, state }, 125000), undefined)
+  }
+  for (const startedAt of [undefined, -1, 150000, Infinity, NaN]) {
+    assert.equal(agentMetadata({ ...active, startedAt }, 125000), 'opus · low · Running')
+  }
+  assert.equal(agentMetadata({ ...done, endedAt: 800 }, 125000), 'opus · low · Completed')
+  assert.equal(agentMetadata({ state: 'unknown', effort: 'medium' }, 125000), 'medium')
+  assert.equal(agentMetadata({ state: 'unknown' }, 125000), '')
+})
 
 test('activity skips unchanged expanded lists on a watch or another toggle but compares every displayed item', () => {
   const tool = (key, text) => ({ key, role: 'tool', text })

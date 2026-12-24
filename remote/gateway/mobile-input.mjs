@@ -230,6 +230,35 @@ export function registerInput(mobile) {
     assert.deepEqual(writes(f).map(q => [q.op, q.text]), [['agent.answer', replacement]])
   })
 
+  mobile('manual answer keeps queued chat separate until the dialog closes and the PC finishes the key', async f => {
+    const { page } = f
+    const field = await hold(f)
+    await field.fill('Keep editing')
+    const key = Promise.withResolvers()
+    f.respond = q => {
+      if (q.op === 'pane.read') return { output: 'Choose an option', manualView: 'v1' }
+      if (q.op === 'menu.key') return key.resolve(q)
+      return {}
+    }
+    await page.getByRole('button', { name: 'Answer', exact: true }).tap()
+    const dialog = page.getByRole('dialog', { name: 'Answer prompt' })
+    await dialog.getByRole('button', { name: 'Enter' }).tap()
+    // Neither inventory changes nor closing during a write may release a
+    // queued message into the same prompt as the key.
+    await change(f, { status: 'idle' })
+    await dialog.getByRole('button', { name: 'Send Enter' }).tap()
+    const sent = await key.promise
+    await dialog.getByRole('button', { name: 'Close answer controls' }).tap()
+    await dialog.waitFor({ state: 'detached' })
+    assert.equal(writes(f).filter(q => q.op === 'prompt.send').length, 1)
+    await f.push({ id: sent.id, output: 'Ready' })
+    await queue(page).waitFor({ state: 'detached' })
+    assert.equal(await field.inputValue(), 'Keep editing')
+    assert.deepEqual(writes(f).filter(q => q.op !== 'pane.read').map(q => [q.op, q.text ?? q.key]), [
+      ['prompt.send', 'First message'], ['menu.key', 'enter'], ['prompt.send', 'First message'],
+    ])
+  })
+
   mobile('waiting composer waits for separate answer consent and for the PC to finish that action', async (f) => {
     const { page } = f
     const question = 'Apply changes?'

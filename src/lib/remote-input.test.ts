@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { Terminal } from '@xterm/headless'
 import { draftRow } from './prompt-draft'
 import { BLOCKED_FIELD_MS } from './agent-state/hook-signal'
-import { beforeDialog, canReadBack, heldScreen, holdsPaste, remoteInput as readInput, remoteMenu, screenModel } from './remote-input'
+import { beforeDialog, canReadBack, heldScreen, holdsPaste, isClaudeLoginCode, remoteInput as readInput, remoteMenu, screenModel } from './remote-input'
 
 // The message field has its own tests below.
 function remoteInput(...args: Parameters<typeof readInput>) {
@@ -21,7 +21,121 @@ function codex(rows: string[], expected?: string, cursor = rows.map(row => /^\s*
   return remoteInput('codex', { rows, plain, cursor, cols: 100 }, expected)
 }
 
+describe('Claude login code', () => {
+  const url = 'https://claude.ai/oauth/authorize?code=true&client_id=example'
+  const rows = ['Earlier conversation', rule, '  Login', '', "  Browser didn't open? Use the URL below",
+    '  to sign in (c to copy)', '', url, '', '  Hold Shift while selecting to use your',
+    "  terminal's native copy", '', '  Paste code here if prompted', '  >', '', '  esc to cancel', '', '']
+  const view = (lines: string[], cursor = lines.indexOf('  >')) =>
+    ({ rows: lines, cursor, cols: 80, plain: (i: number) => lines[i] })
+
+  it('requires the empty field and accepts a wrapped authorization URL and controls', () => {
+    expect(isClaudeLoginCode(view(rows))).toBe(true)
+    expect(remoteMenu('claude-code', view(rows))).toBeUndefined()
+    expect(remoteMenu('claude-code', view(rows.map(r => r === '  >' ? '  > demo' : r)))).toBeUndefined()
+    const narrow = ['Login', "Browser didn’t open? Use the URL below to", 'sign in (c to copy)',
+      url.slice(0, 40), url.slice(40), 'Paste code here if promp', 'ted', '  >', 'Esc to', 'cancel']
+    expect(isClaudeLoginCode({ ...view(narrow), cols: 44 })).toBe(true)
+    // Ink can leave the terminal cursor at the bottom and draw its own.
+    expect(isClaudeLoginCode({ ...view(rows, 16), drawnCursor: i => i === 13 ? 4 : undefined })).toBe(true)
+  })
+
+  it('rejects filled, stale, partially drawn and conflicting screens', () => {
+    for (const change of ['  > code', '  > •••', '  ❯', '  ›', '  >\u200b']) {
+      expect(isClaudeLoginCode(view(rows.map(row => row === '  >' ? change : row), 13))).toBe(false)
+    }
+    for (const changed of [
+      rows.slice(3), rows.slice(0, 15), [...rows, rule, '❯ ', rule], [...rows, 'Done'],
+      [...rows.slice(0, 14), '    wrapped value', ...rows.slice(14)],
+      ['Quoted login transcript', ...rows.slice(2)], rows.filter(row => row !== url),
+      ...[2, 4, 5, 9, 12, 15].map(index => rows.filter((_, i) => i !== index)),
+      ...['http://claude.ai/oauth/authorize?a=b', 'https://claude.ai.example/oauth/authorize?a=b',
+        'https://claude.ai/oauth/authorize?', 'https://claude.ai/oauth/other?a=b']
+        .map(other => rows.map(row => row === url ? other : row))
+    ]) expect(isClaudeLoginCode(view(changed))).toBe(false)
+    expect(isClaudeLoginCode(view(rows, 15))).toBe(false)
+    expect(isClaudeLoginCode({ ...view(rows), drawnCursor: () => 6 })).toBe(false)
+    expect(isClaudeLoginCode({ ...view(rows), choice: [{ options: 2, multiSelect: false }] })).toBe(false)
+  })
+})
+
 describe('remote blocked input', () => {
+  it('keeps a Claude dialog above the message field in control, even after a paste', () => {
+    const form = (selected: number, draft: string, meter = '5h 61%') => {
+      const options = ['Yes', 'Not now', "Don't show again"]
+      const rows = ['  Auto mode works better when it knows', '  your environment. Takes about a minute.', '',
+        ...options.map((text, i) => (selected === i ? '  ❯ ' : '    ') + (i + 1) + '. ' + text),
+        '', '  enter to confirm · esc to cancel', rule, '❯ ' + draft, rule, meter, '⏵⏵ auto mode on']
+      return { rows, plain: (i: number) => rows[i], cursor: 9, cols: 52 }
+    }
+    const held = (selected: number, meter?: string) => heldScreen('claude-code', form(selected, '', meter))!
+    for (const draft of ['', 'merge it into dev']) {
+      const screen = form(0, draft)
+      const result = readInput('claude-code', screen, draft || undefined)
+      expect(result).toMatchObject({ input: 'wait', menu: true })
+      expect(result.composer).toBeUndefined()
+      expect(result.list).toBeUndefined()
+      expect(remoteMenu('claude-code', screen)).toBeUndefined()
+      expect(heldScreen('claude-code', screen)?.kind).toBe('dialog')
+      expect(heldScreen('claude-code', screen, true)?.kind).toBe('request')
+    }
+    expect(held(1).view).not.toBe(held(0).view)
+    expect(held(2, '5h 50%').view).toBe(held(2).view)
+    const screen = form(2, '')
+    screen.rows.splice(7, 1, '  Enter to select · ↑/↓ to navig', '  ate · Esc to cancel')
+    expect(readInput('claude-code', screen).menu).toBe(true)
+    screen.rows.splice(9, 0, '● Done.')
+    expect(readInput('claude-code', screen).input).toBe('message')
+    expect(heldScreen('claude-code', screen)).toBeUndefined()
+  })
+
+  it('never sends chat through an unfinished Codex question', () => {
+    for (const tail of [[], ['  enter to sub'], ['  enter to submit answer | esc to inter']]) {
+      const rows = [...freeform.slice(0, -1), ...tail]
+      const screen = { rows, cols: 50, cursor: 3, plain: (i: number) => rows[i].replace(placeholder, '') }
+      const result = readInput('codex', screen)
+      expect(result.input).toBe('wait')
+      expect(result.composer).toBeUndefined()
+      expect(heldScreen('codex', screen)).toBeDefined()
+      expect(remoteMenu('codex', screen)).toBeUndefined()
+    }
+    expect(codex([...freeform.slice(0, -1), '› Explain this codebase', status]).input).toBe('message')
+    for (const text of ['Add notes', 'Select an option to add notes', placeholder]) {
+      const rows = ['› ' + text, '  ? for shortcuts']
+      const screen = { rows, cols: 50, cursor: 0, plain: (i: number) => rows[i] }
+      expect(readInput('codex', screen).composer?.empty).toBe(false)
+      expect(readInput('codex', screen, text).input).toBe('message')
+      expect(heldScreen('codex', screen)).toBeUndefined()
+    }
+  })
+
+  it('keeps alternate decision rows and a partially drawn ruled choice out of drafts', () => {
+    for (const labels of [
+      [rule, '❯ 1. Yes', '  2. No', rule], [rule, '  1. Yes', '❯ 2. No', rule],
+      [rule, '❯ 1. Local', '  2. Remote', rule],
+      ['  ❯ Yes', '    No', "    Don't ask again", '', '  Enter to confirm · Esc to cancel', rule, '❯ ', rule],
+      ['    Yes', '    No', '  ❯ Don’t ask again', '', '  Enter to confirm · Esc to cancel', rule, '❯ ', rule],
+      ['  Yes', "❯ Don't ask again", '  No'], ['  Yes', '❯ Don’t ask again'],
+      ['  Yes', '❯ Not now'], ['  Yes', '❯ Don’t show again'],
+    ]) {
+      const screen = { rows: labels, plain: (i: number) => labels[i], cols: 80, cursor: 1 }
+      const result = readInput('claude-code', screen)
+      expect(result.composer, labels.join()).toBeUndefined()
+      expect(result.menu).toBe(true)
+      expect(heldScreen('claude-code', screen)).toBeDefined()
+    }
+  })
+
+  it('reads back a Codex answer with exact wrapped controls and rejects mixed forms', () => {
+    const rows = [...freeform.slice(0, -1), '  enter to sub', '  mit answer | esc to interrupt']
+    expect(codex(rows)).toEqual(codex(freeform))
+    expect(codex(rows.map(row => row.replace(placeholder, 'fast path')), 'fast path')).toEqual(codex(freeform))
+    expect(codex([...rows.slice(0, -1), '', rows.at(-1)!]).input).toBe('wait')
+    expect(codex([question, 'Which?', '  › 1. Yes', ...rows.slice(2)]).input).toBe('wait')
+    expect(codex([question, 'Allow command?', ...rows.slice(2)]).input).toBe('wait')
+    expect(codex([question, 'Old question', 'Question 2/2 (1 unanswered)', ...rows.slice(1)]).input).toBe('wait')
+  })
+
   it('vetoes live menu controls, including narrow wrapped footers, but not a transcript above a prompt', () => {
     for (const rows of [
       ['Allow command?'],
@@ -426,6 +540,35 @@ describe('CLI menus', () => {
   })
 })
 describe('CLI status', () => {
+  it('recognizes narrow effort changes under a clipped Claude session title', () => {
+    const title = ' How many more open box or stuff to do is… ─'
+    const rows = ['✻ Waiting for 1 background agent to finish', '', title, '❯\u00a0', '─'.repeat(44),
+      '  5h █░ 13%', '  Opus 5.6 low ███░░░', '⏵⏵ auto mode on (shift+tab to cycle) · …']
+    const check = (expected?: string) => readInput('claude-code',
+      { rows, plain: i => rows[i], cursor: 3, cols: 44 }, expected).input
+    expect(check()).toBe('message')
+    expect(screenModel('claude-code', rows)).toEqual({ name: 'Opus 5.6', effort: 'low' })
+    rows[2] = title.replace('How many', '進行状況')
+    const rowWidth = (i: number) => rows[i].length + (i === 2 ? 4 : 0)
+    expect(readInput('claude-code', { rows, plain: i => rows[i], cursor: 3, cols: 44, rowWidth }).input).toBe('message')
+    expect(screenModel('claude-code', rows, rowWidth)?.effort).toBe('low')
+    rows[2] = title
+    rows[3] += '/effort low'
+    expect(check('/effort low')).toBe('message')
+    expect(check('/effort')).toBe('wait')
+    const wrapped = [title, '❯ /effort  <low|medium|high|xhigh|max|auto|', '  ultracode [on|off]>', rows[4], '  low    Less reasoning']
+    const slash = () => readInput('claude-code',
+      { rows: wrapped, plain: i => wrapped[i], cursor: 1, cols: 44 }, '/effort').input
+    expect(slash()).toBe('message')
+    wrapped[2] += ' extra'
+    expect(slash()).toBe('wait')
+    rows[2] = ' A quote from the chat… ─'
+    expect(check('/effort low')).toBe('wait')
+    expect(screenModel('claude-code', rows)).toBeUndefined()
+    rows.splice(0, 4, 'Allow editing?', '  ❯ 1. Yes', '    2. No', 'Enter to confirm · Esc to cancel', title, '❯')
+    expect(check()).not.toBe('message')
+  })
+
   it('reads model and effort only from the row below the composer', () => {
     const model = (agent: string, ...footer: string[]) => screenModel(agent, ['Opus 4.1 low', rule, '❯', rule, ...footer])
     expect(model('codex', '  GPT-6.3-Astra low · weekly 76% left · 0 in · 0 out')).toEqual({ name: 'GPT-6.3-Astra', effort: 'low' })

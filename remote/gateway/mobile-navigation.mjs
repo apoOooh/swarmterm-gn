@@ -66,6 +66,7 @@ export function registerNavigation(mobile) {
     await page.setViewportSize({ width: 1100, height: 720 })
     await page.locator('.workspace-rail').waitFor()
     assert.equal(await switcher(page).count(), 0)
+    await button(page, 'Search open workspaces, panes or agents').tap()
     assert.equal(await page.getByRole('searchbox').inputValue(), 'Remote access')
     assert.ok(f.requests.every(q => q.op === 'watch'))
   })

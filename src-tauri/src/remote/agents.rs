@@ -643,14 +643,14 @@ fn build(
     Some(tree)
 }
 pub(crate) async fn load(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     agent: String,
     session: String,
     account: Option<String>,
     branch: Option<String>,
     before: Option<String>,
 ) -> Result<Tree, String> {
-    window
+    webview
         .state::<crate::pty::AppState>()
         .admin_policy
         .check(crate::policy::Lock::RemoteControl)?;
@@ -658,7 +658,8 @@ pub(crate) async fn load(
         return Err(ERROR.into());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let path = transcript(&window, &agent, &session, account.as_deref())?.map_err(|_| ERROR)?;
+        let path =
+            transcript(&webview, &agent, &session, account.as_deref())?.map_err(|_| ERROR)?;
         let Some(path) = path else {
             return if branch.is_none() {
                 Ok(Tree::default())

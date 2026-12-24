@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseFileUrl } from './file-url'
+import { isPlainLocalPath, parseFileUrl } from './file-url'
 
 describe('parseFileUrl', () => {
   it('parses a posix path with an empty host', () => {
@@ -29,5 +29,17 @@ describe('parseFileUrl', () => {
   it('rejects malformed input', () => {
     expect(parseFileUrl('not a url')).toBeNull()
     expect(parseFileUrl('file:///a/%ZZ')).toBeNull()
+  })
+})
+
+describe('isPlainLocalPath', () => {
+  it('accepts drive and posix paths', () => {
+    for (const p of ['C:/Users/me', 'Z:\\work', '/home/me', '/']) expect(isPlainLocalPath(p), p).toBe(true)
+  })
+
+  it('leaves every share or device form to Rust', () => {
+    const urls = ['file:////srv/share', 'file://host//srv/share', 'file:///%5C%5Csrv/share', 'file:///%5Csrv/share', 'file:////%3F/UNC/srv/share', 'file:///%3F%3F/UNC/srv/share']
+    for (const u of urls) expect(isPlainLocalPath(parseFileUrl(u)!), u).toBe(false)
+    for (const p of ['\\\\srv\\share', '\\/srv/share', '\\\\?\\C:\\x', '\\??\\UNC\\srv\\share']) expect(isPlainLocalPath(p), p).toBe(false)
   })
 })

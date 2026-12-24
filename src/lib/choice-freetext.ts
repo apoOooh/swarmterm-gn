@@ -140,7 +140,10 @@ export function remoteChoice(rows: readonly string[], choice?: readonly ChoiceQu
   let footer = visible.pop()?.trim() ?? ''
   // A narrow pane wraps it onto the next row. Both together must be exactly
   // the footer.
-  if (wrapped && !REMOTE_FOOTER.test(footer)) footer = (visible.pop()?.trim() ?? '') + ' ' + footer
+  if (wrapped && !REMOTE_FOOTER.test(footer)) {
+    const first = visible.pop()?.trim() ?? ''
+    footer = REMOTE_FOOTER.test(first + footer) ? first + footer : first + ' ' + footer
+  }
   if (!REMOTE_FOOTER.test(footer)) return
   let questionVisible = false
   let numbered = 0

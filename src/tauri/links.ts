@@ -7,13 +7,18 @@ import { invoke } from '@tauri-apps/api/core'
  */
 
 /** Canonical path, or null when the candidate names no existing regular file. */
-export function resolvePathLink(cwd: string, candidate: string): Promise<string | null> {
-  return invoke<string | null>('resolve_path_link', { cwd, candidate })
+export function resolvePathLink(terminalId: string, cwd: string, candidate: string): Promise<string | null> {
+  return invoke<string | null>('resolve_path_link', { terminalId, cwd, candidate })
 }
 
 /** Canonical path of an existing folder, or null (drag source / reveal in Files only). */
-export function resolveDirLink(cwd: string, candidate: string): Promise<string | null> {
-  return invoke<string | null>('resolve_dir_link', { cwd, candidate })
+export function resolveDirLink(terminalId: string, cwd: string, candidate: string): Promise<string | null> {
+  return invoke<string | null>('resolve_dir_link', { terminalId, cwd, candidate })
+}
+
+/** Whether a not plainly local folder a pane reported may become its live cwd (its own share, WSL). */
+export function reportedCwdAllowed(terminalId: string, dir: string): Promise<boolean> {
+  return invoke<boolean>('reported_cwd_allowed', { terminalId, dir })
 }
 
 /** First allowlisted editor id found on PATH, or null. */
@@ -21,10 +26,11 @@ export function findAvailableEditor(candidates: readonly string[]): Promise<stri
   return invoke<string | null>('find_available_editor', { candidates })
 }
 
-export function openInEditor(bin: string, args: string[]): Promise<void> {
-  return invoke<void>('open_in_editor', { bin, args })
+export function openInEditor(terminalId: string, bin: string, args: string[]): Promise<void> {
+  return invoke<void>('open_in_editor', { terminalId, bin, args })
 }
 
-export function revealInFileManager(path: string): Promise<void> {
-  return invoke<void>('reveal_in_file_manager', { path })
+/** Pass `terminalId` for a path that came from a pane, so its network rule applies. */
+export function revealInFileManager(path: string, terminalId?: string): Promise<void> {
+  return invoke<void>('reveal_in_file_manager', { path, terminalId })
 }

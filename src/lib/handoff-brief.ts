@@ -130,8 +130,16 @@ export function buildHandoffBrief(ctx: HandoffContext, draft: HandoffDraft, opts
 
 /** Folder a brief/handoff is about: the shell's live cwd (the user may have
  *  `cd`'d since the pane started), else the configured one. Captured once when
- *  the dialog opens so Git data and the new pane agree. */
-export function handoffCwd(live: string | undefined, configured: string): string {
+ *  the dialog opens so Git data and the new pane agree. The live folder is
+ *  what the pane reported, so `resolveDir` (Rust, `resolve_dir_link`) must
+ *  find it first: it refuses a folder that leads to a foreign network share. */
+export async function handoffCwd(
+  live: string | undefined,
+  configured: string,
+  resolveDir: (dir: string) => Promise<string | null>
+): Promise<string> {
   const dir = live?.trim()
-  return dir ? dir : configured
+  if (!dir || dir === configured) return configured
+  const found = await resolveDir(dir).catch(() => null)
+  return found === null ? configured : dir
 }

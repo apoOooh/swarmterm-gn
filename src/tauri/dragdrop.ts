@@ -5,7 +5,7 @@
  * which is the only thing we actually want. So the native event is the sole
  * source.
  */
-import { getCurrentWebview } from '@tauri-apps/api/webview'
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import type { UnlistenFn } from '@tauri-apps/api/event'
 
 /** Physical-pixel cursor position reported by Tauri. */
@@ -20,9 +20,13 @@ export type FileDropEvent =
   | { type: 'drop'; paths: string[]; position: DropPosition }
   | { type: 'leave' }
 
-/** Subscribe to OS file drags over this window. Resolves to an unlisten fn. */
+/**
+ * Subscribe to OS file drags over this window. Resolves to an unlisten fn.
+ * On the window, not the webview: while a preview is open (a second webview)
+ * Tauri sends these events to the window only.
+ */
 export function onFileDrop(handler: (event: FileDropEvent) => void): Promise<UnlistenFn> {
-  return getCurrentWebview().onDragDropEvent((event) => {
+  return getCurrentWindow().onDragDropEvent((event) => {
     handler(event.payload as FileDropEvent)
   })
 }

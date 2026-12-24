@@ -47,23 +47,30 @@ export const claudeCodeManifest: Manifest = {
       ]
     },
     {
+      id: 'inline_dialog',
+      state: 'blocked',
+      priority: 980,
+      region: 'claude_inline_dialog',
+      visibleBlocker: true,
+      contains: ['❯']
+    },
+    {
       id: 'live_blocked_form',
       state: 'blocked',
       priority: 980,
-      region: 'after_last_horizontal_rule',
+      region: 'claude_controls',
       visibleBlocker: true,
-      // `\s+`: a pane at its minimum width wraps the footer anywhere.
-      regex: [/esc\s+to\s+cancel/i],
+      contains: ['esctocancel'],
       any: [
-        { regex: [/enter\s+to\s+confirm/i] },
-        { regex: [/enter\s+to\s+select/i, /(?:arrow\s+keys|arrows|↑\/?↓)\s+to\s+navigate/i] }
+        { contains: ['entertoconfirm'] },
+        { contains: ['entertoselect'], regex: [/(?:arrowkeys|arrows|↑\/?↓)tonavigate/i] }
       ]
     },
     {
       id: 'dynamic_workflow_prompt',
       state: 'blocked',
       priority: 980,
-      region: 'whole_recent',
+      region: 'after_last_horizontal_rule',
       visibleBlocker: true,
       contains: ['run a dynamic workflow?', 'esc to cancel']
     },

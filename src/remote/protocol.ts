@@ -89,6 +89,7 @@ export type Request = {
   lastPane?: boolean
   slash?: string
   confirmed?: boolean
+  manual?: true
   /** The open menu and the exact screen a choice was made on. */
   menu?: string
   view?: string
@@ -131,6 +132,10 @@ export type Request = {
 export const MENU_KEYS = ['up', 'down', 'left', 'right', 'enter', 'escape', 'tab', 'space', 'backspace', 'pageUp', 'pageDown'] as const
 export type MenuKey = (typeof MENU_KEYS)[number]
 export const MAX_MENU_TEXT = 200
+// OAuth codes may include a state suffix. No spaces, terminal controls or line breaks.
+export function validLoginCode(text: unknown): text is string {
+  return typeof text === 'string' && text.length > 0 && text.length <= 2048 && !/[^!-~]/.test(text)
+}
 /** Keys that only move or close. All others need the exact current view. */
 export const NAVIGATION: readonly MenuKey[] = ['up', 'down', 'tab', 'escape', 'pageUp', 'pageDown']
 export type CliMenu = {
@@ -388,6 +393,8 @@ export type Response = {
   handle?: string
   chunk?: MediaChunk
   thumb?: { mime: string; data: string }
+  manualView?: string
+  codeEntry?: true
   output?: string
   scrollback?: string
   olderOutput?: number
@@ -408,6 +415,7 @@ export type ThreadRead = { op: 'thread.get'; before?: string } | { op: 'tool.get
 export type PaneCommand =
   | { op: 'agent.tree'; branch?: string; before?: string }
   | { op: 'pane.read'; offset: number }
+  | { op: 'pane.read'; manual: true }
   | { op: 'account.force'; agent: string; account: string; accountRevision: string; confirmed?: true }
   | { op: 'account.switch' | 'account.cancel'; agent: string; account: string; accountRevision: string }
   | { op: 'pool.join'; agent: string; pool: string; poolRevision: string; accountRevision: string }

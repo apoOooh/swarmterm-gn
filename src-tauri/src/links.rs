@@ -13,43 +13,25 @@ use std::path::{Path, PathBuf};
 /// the renderer is not a trust boundary we want to rely on for FS work.
 const MAX_CANDIDATE_LEN: usize = 1024;
 
-pub fn resolve_candidate(cwd: &Path, candidate: &str) -> Option<PathBuf> {
+fn resolve(start: &Path, cwd: &Path, candidate: &str) -> Option<PathBuf> {
     if candidate.is_empty() || candidate.len() > MAX_CANDIDATE_LEN {
         return None;
     }
+    crate::pane_paths::resolve(start, cwd, candidate)
+}
 
-    let raw = Path::new(candidate);
-    let joined = if raw.is_absolute() {
-        raw.to_path_buf()
-    } else {
-        cwd.join(raw)
-    };
-
-    // canonicalize() both resolves `..`/symlinks and fails on a missing path, so
-    // it is the existence check and the normalisation in one call.
-    let canonical = std::fs::canonicalize(joined).ok()?;
-    if canonical.is_file() {
-        Some(canonical)
-    } else {
-        None
-    }
+/// Canonical path of the existing regular file `candidate` names, else `None`.
+/// `cwd` is what the pane reported; `start` is the folder the backend started
+/// it in and alone decides which network share is reachable (`pane_paths`).
+pub fn resolve_candidate(start: &Path, cwd: &Path, candidate: &str) -> Option<PathBuf> {
+    resolve(start, cwd, candidate).filter(|p| p.is_file())
 }
 
 /// Like [`resolve_candidate`] but for folders: canonical path of an existing
 /// directory, else `None`. Folder links are drag sources and reveal targets in
 /// Files; they are never handed to an editor or the OS opener.
-pub fn resolve_dir_candidate(cwd: &Path, candidate: &str) -> Option<PathBuf> {
-    if candidate.is_empty() || candidate.len() > MAX_CANDIDATE_LEN {
-        return None;
-    }
-    let raw = Path::new(candidate);
-    let joined = if raw.is_absolute() {
-        raw.to_path_buf()
-    } else {
-        cwd.join(raw)
-    };
-    let canonical = std::fs::canonicalize(joined).ok()?;
-    canonical.is_dir().then_some(canonical)
+pub fn resolve_dir_candidate(start: &Path, cwd: &Path, candidate: &str) -> Option<PathBuf> {
+    resolve(start, cwd, candidate).filter(|p| p.is_dir())
 }
 
 /// Mirrors EditorId in `src/lib/editor-command.ts`. Duplicated rather than
@@ -113,18 +95,27 @@ mod tests {
     #[test]
     fn dir_candidates_resolve_folders_only() {
         assert_eq!(
-            resolve_dir_candidate(&manifest_dir(), "src"),
+            resolve_dir_candidate(&manifest_dir(), &manifest_dir(), "src"),
             Some(manifest_dir().join("src").canonicalize().unwrap())
         );
-        assert_eq!(resolve_dir_candidate(&manifest_dir(), "Cargo.toml"), None);
-        assert_eq!(resolve_dir_candidate(&manifest_dir(), "no-such-dir"), None);
+        assert_eq!(
+            resolve_dir_candidate(&manifest_dir(), &manifest_dir(), "Cargo.toml"),
+            None
+        );
+        assert_eq!(
+            resolve_dir_candidate(&manifest_dir(), &manifest_dir(), "no-such-dir"),
+            None
+        );
         // and the file resolver keeps refusing folders
-        assert_eq!(resolve_candidate(&manifest_dir(), "src"), None);
+        assert_eq!(
+            resolve_candidate(&manifest_dir(), &manifest_dir(), "src"),
+            None
+        );
     }
 
     #[test]
     fn resolves_a_relative_file_against_cwd() {
-        let got = resolve_candidate(&manifest_dir(), "Cargo.toml");
+        let got = resolve_candidate(&manifest_dir(), &manifest_dir(), "Cargo.toml");
         assert_eq!(
             got,
             Some(manifest_dir().join("Cargo.toml").canonicalize().unwrap())
@@ -133,19 +124,21 @@ mod tests {
 
     #[test]
     fn resolves_a_nested_relative_file() {
-        assert!(resolve_candidate(&manifest_dir(), "src/lib.rs").is_some());
+        assert!(resolve_candidate(&manifest_dir(), &manifest_dir(), "src/lib.rs").is_some());
     }
 
     #[test]
     fn resolves_an_absolute_file() {
         let abs = manifest_dir().join("Cargo.toml");
-        assert!(resolve_candidate(&manifest_dir(), &abs.to_string_lossy()).is_some());
+        assert!(
+            resolve_candidate(&manifest_dir(), &manifest_dir(), &abs.to_string_lossy()).is_some()
+        );
     }
 
     #[test]
     fn rejects_a_missing_file() {
         assert_eq!(
-            resolve_candidate(&manifest_dir(), "definitely-not-here.toml"),
+            resolve_candidate(&manifest_dir(), &manifest_dir(), "definitely-not-here.toml"),
             None
         );
     }
@@ -154,18 +147,27 @@ mod tests {
     fn rejects_a_directory() {
         // A directory is not something the editor should be sent to, and letting
         // it through would make every path prefix in a line look clickable.
-        assert_eq!(resolve_candidate(&manifest_dir(), "src"), None);
+        assert_eq!(
+            resolve_candidate(&manifest_dir(), &manifest_dir(), "src"),
+            None
+        );
     }
 
     #[test]
     fn rejects_an_overlong_candidate() {
         let long = "a/".repeat(700);
-        assert_eq!(resolve_candidate(&manifest_dir(), &long), None);
+        assert_eq!(
+            resolve_candidate(&manifest_dir(), &manifest_dir(), &long),
+            None
+        );
     }
 
     #[test]
     fn rejects_an_empty_candidate() {
-        assert_eq!(resolve_candidate(&manifest_dir(), ""), None);
+        assert_eq!(
+            resolve_candidate(&manifest_dir(), &manifest_dir(), ""),
+            None
+        );
     }
 
     #[test]

@@ -1,10 +1,10 @@
 import type { AgentNode } from '../../src/remote/protocol'
-import { createContext, memo, useContext } from 'react'
+import { createContext, memo, useContext, useSyncExternalStore } from 'react'
 import {
   ArrowDownLeft, ArrowUpRight, ChevronDown, ChevronRight, CircleCheck, CircleStop, Clock3,
   GitFork, Play, TriangleAlert, Wrench,
 } from 'lucide-react'
-import { anonymousResult, MAX_PREVIEW_NAMES, sameEvent, sameRun, type Item, type Subagent, type ToolRun } from './activity'
+import { agentMetadata, anonymousResult, MAX_PREVIEW_NAMES, sameEvent, sameRun, type Item, type Subagent, type ToolRun } from './activity'
 import { ToolEntry } from './tool-entry'
 import './activity.css'
 
@@ -38,21 +38,37 @@ export function matchesAgent(node: AgentNode, branch: string | undefined, agent:
     return parts && (parts[1] === name || parts[2] === name)
 }
 
+// A long chat may have many events for one agent. Share a clock between
+// live cards and stop it as soon as the last timed agent leaves the view.
+const listeners = new Set<() => void>()
+let timer: number
+function onTick(update: () => void) {
+  if (!listeners.size) timer = window.setInterval(() => listeners.forEach(fn => fn()), 1000)
+  listeners.add(update)
+  return () => {
+    listeners.delete(update)
+    if (!listeners.size) clearInterval(timer)
+  }
+}
+const fixed = () => () => {}
+
 export const SubagentEvent = memo(function SubagentEvent({ id, event }: { id: string; event: Subagent }) {
   const links = useContext(AgentLinks)
   const name = event.name?.trim()
   const matches = name && links?.tree ? links.tree.nodes.filter(node =>
     matchesAgent(node, links.branch, links.agent, name)) : []
   const child = matches.length === 1 ? matches[0] : undefined
-  const metadata = [child?.model?.trim(), child?.effort?.trim()].filter(Boolean).join(' · ')
+  const live = child?.state === 'running' && !!child.startedAt && child.endedAt === undefined
+  const metadata = useSyncExternalStore(live ? onTick : fixed, () => child ? agentMetadata(child, Date.now()) : '')
   const [label, Icon] = Object.hasOwn(states, event.state) ? states[event.state] : ['Updated', GitFork] as const
+  const finished = child?.state === 'completed' || child?.state === 'failed'
   return (
     <div className="subagent-event" data-state={event.state} data-message={id}>
       <span className="subagent-icon"><GitFork aria-hidden="true" size={18} /></span>
       <div>
         <div className="subagent-meta">
           <span>{event.action === 'followup' ? 'Subagent follow-up' : 'Subagent'}</span>
-          <span><Icon aria-hidden="true" size={14} />{label}</span>
+          <span><Icon aria-hidden="true" size={14} />{finished && event.state === 'waiting' ? 'Waited for background work' : label}</span>
         </div>
         {event.name && <bdi>{event.name}</bdi>}
         {metadata && <small className="subagent-settings" dir="auto">{metadata}</small>}

@@ -5,6 +5,7 @@ import { noAnswer, type Client } from './client'
 import { useDialog } from './dialog'
 import { Thread, useHistory } from './thread'
 import { matchesAgent, type AgentChoices } from './activity-rows'
+import { agentElapsed } from './activity'
 import './agents.css'
 
 type Select = (id?: string) => void
@@ -18,21 +19,12 @@ type Props = {
   onTree: (tree?: AgentChoices) => void
 }
 
-function elapsed(agent: AgentNode, now: number) {
-  const end = agent.endedAt ?? (agent.state === 'running' ? now : undefined)
-  if (!agent.startedAt) return
-  if (!end) return 'Started ' + new Date(agent.startedAt).toLocaleString()
-  const seconds = Math.max(0, Math.floor((end - agent.startedAt) / 1000))
-  const minutes = Math.floor(seconds / 60)
-  const pad = (n: number) => String(n % 60).padStart(2, '0')
-  if (minutes >= 60) return Math.floor(minutes / 60) + 'h ' + pad(minutes) + 'm'
-  if (minutes) return minutes + 'm ' + pad(seconds) + 's'
-  return seconds + 's'
-}
-
 function status(agent: AgentNode, now: number) {
   const label = agent.state[0].toUpperCase() + agent.state.slice(1)
-  return [label, elapsed(agent, now)].filter(Boolean).join(' · ')
+  const elapsed = agentElapsed(agent, now)
+  const started = !elapsed && agent.startedAt && agent.startedAt > 0 && agent.startedAt <= now
+    ? 'Started ' + new Date(agent.startedAt).toLocaleString() : undefined
+  return [label, elapsed ?? started].filter(Boolean).join(' · ')
 }
 
 function path(list: AgentNode[], branch?: string) {

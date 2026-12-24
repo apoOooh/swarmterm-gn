@@ -16,7 +16,8 @@ export function keyBytes(key: MenuKey) {
 }
 
 /** Dialogs and requests allow only selection movement and explicit confirmation.
- * Unknown screens still take only a confirmed Esc. True: the rule is final
+ * Unknown screens take only a confirmed Esc here. Other keys need the separate
+ * manual preview of the desktop (menu-key.ts). True: the rule is final
  * for this key. False: `menu` is the CLI's own and needs the wider rules. */
 export function checkHeldKey(q: Request, menu: CliMenu) {
   if (q.key === 'pageUp' || q.key === 'pageDown') {

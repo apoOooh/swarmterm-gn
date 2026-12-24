@@ -56,6 +56,7 @@ async function checkCommands(mobile, claude, input, send, output, step) {
       ['❯ 1. Default', 'Down'], ['❯ 2. Opus', 'Up'],
       ['❯ 1. Default', 'Down'], ['❯ 2. Opus', 'Enter'],
     ]) {
+      step('wait for Claude model ' + highlight + ' and press ' + key)
       await output.filter({ hasText: highlight }).waitFor()
       await button(menu, key).click()
     }
@@ -100,6 +101,40 @@ export async function checkSteering(mobile, agent, step, cwd) {
   await button(mobile, 'Live output').click()
   await output.filter({ hasText: 'Native fixture ready' }).waitFor()
   assert.equal(await interrupt.count(), 0)
+  step('send manual Down and confirmed Enter in ' + name + ' without a detected question')
+  await button(mobile, 'Answer').click()
+  const answer = mobile.getByRole('dialog', { name: 'Answer prompt', exact: true })
+  const preview = answer.getByLabel('Screen of this pane')
+  await preview.filter({ hasText: 'Native fixture ready' }).waitFor()
+  await button(answer, 'Down').click()
+  await preview.filter({ hasText: 'Manual selection moved' }).waitFor()
+  await button(answer, 'Enter').click()
+  await button(answer, 'Send Enter').click()
+  await preview.filter({ hasText: 'Manual choice accepted' }).waitFor()
+  await button(answer, 'Close answer controls').click()
+  await output.filter({ hasText: 'Manual choice accepted' }).waitFor()
+  if (claude) {
+    step('answer the detected Claude decision above a filled composer')
+    await output.filter({ hasText: '❯ 1. Yes' }).waitFor()
+    await button(mobile, 'Down').click()
+    await output.filter({ hasText: '❯ 2. Not now' }).waitFor()
+    await button(mobile, 'Enter').click()
+    const dialog = mobile.getByRole('dialog', { name: 'Send Enter?' })
+    await dialog.getByText('❯ 2. Not now', { exact: false }).first().waitFor()
+    await button(dialog, 'Send Enter').click()
+    await output.filter({ hasText: 'unsent draft' }).waitFor({ state: 'hidden' })
+    step('paste a synthetic Claude login code and confirm Enter separately')
+    await output.filter({ hasText: 'Paste code here if prompted' }).waitFor()
+    await button(mobile, 'Answer').click()
+    await answer.getByLabel('Claude login code', { exact: true }).fill('offline-only#fixture')
+    await button(answer, 'Send code').click()
+    await preview.filter({ hasText: 'Code received' }).waitFor()
+    await button(answer, 'Enter').click()
+    await button(answer, 'Send Enter').click()
+    await preview.filter({ hasText: 'Manual choice accepted' }).waitFor()
+    await button(answer, 'Close answer controls').click()
+    await input.waitFor()
+  }
   await checkCommands(mobile, claude, input, send, output, step)
 
   step('send idle ' + name + ' prompt and check live ConPTY acknowledgement')
@@ -108,6 +143,23 @@ export async function checkSteering(mobile, agent, step, cwd) {
   await send.click()
   await output.filter({ hasText: (claude ? 'Claude' : 'Native') + ' fixture acknowledged' }).waitFor()
   await mobile.waitForFunction(() => document.querySelector('.composer textarea')?.value === '')
+
+  if (claude) {
+    step('choose low effort while Claude works under a clipped conversation title')
+    await interrupt.waitFor()
+    await output.filter({ hasText: 'How many more open box or stuff to do is… ─' }).waitFor()
+    await button(mobile, 'Model Opus 5.6, effort high. Change').click()
+    const picker = mobile.getByRole('dialog', { name: 'Model and effort' })
+    await button(picker, 'low').click()
+    await output.filter({ hasText: 'Effort set to low' }).waitFor()
+    await button(mobile, 'Model Opus 5.6, effort low. Change').waitFor()
+    step('submit /effort through Claude suggestions in the same working pane')
+    await input.fill('/effort')
+    await send.click()
+    await output.filter({ hasText: 'Received /effort' }).waitFor()
+    await mobile.waitForFunction(() => document.querySelector('.composer textarea')?.value === '')
+    assert.ok(await interrupt.isVisible())
+  }
 
   step('steer working ' + name + ' without interrupting or changing panes')
   await interrupt.waitFor()

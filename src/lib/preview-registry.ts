@@ -24,6 +24,18 @@ import { boundsEqual, toLogicalBounds, type PreviewBounds } from '@/lib/preview-
 const logSoft = (e: unknown): void => console.warn('preview:', e)
 
 /**
+ * Rust runs preview calls in the order they arrive, but separate invokes are
+ * separate requests with no order guarantee, and a show overtaking the open it
+ * belongs to would be lost. So each call leaves only once the one before it is
+ * acknowledged; Rust acknowledges on queueing, before the webview does
+ * anything, so the wait is short.
+ */
+let tail: Promise<void> = Promise.resolve()
+function send(call: () => Promise<void>): void {
+  tail = tail.then(call).catch(logSoft)
+}
+
+/**
  * Creation needs bounds before the placeholder has ever reported any (an MCP
  * open for a background pane): fall back to a hidden 1×1 — the webview is
  * created invisible and BrowserColumn syncs real bounds when it shows it.
@@ -33,27 +45,27 @@ const FALLBACK_BOUNDS: PreviewBounds = { x: 0, y: 0, width: 1, height: 1 }
 
 export function openPreview(terminalId: string, url: string): void {
   useBrowserStore.getState().openPreview(terminalId, url)
-  void previewOpen(terminalId, url, lastBounds.get(terminalId) ?? FALLBACK_BOUNDS).catch(logSoft)
+  send(() => previewOpen(terminalId, url, lastBounds.get(terminalId) ?? FALLBACK_BOUNDS))
 }
 
 export function closePreview(terminalId: string): void {
   useBrowserStore.getState().closePreview(terminalId)
   lastBounds.delete(terminalId)
-  void previewClose(terminalId).catch(logSoft)
+  send(() => previewClose(terminalId))
 }
 
 export function reloadPreview(terminalId: string): void {
-  void previewReload(terminalId).catch(logSoft)
+  send(() => previewReload(terminalId))
 }
 
 // Store updates arrive via the resulting preview:state event, not here —
 // history.back() on an empty session history produces no event and no change.
 export function previewGoBack(terminalId: string): void {
-  void previewBack(terminalId).catch(logSoft)
+  send(() => previewBack(terminalId))
 }
 
 export function previewGoForward(terminalId: string): void {
-  void previewForward(terminalId).catch(logSoft)
+  send(() => previewForward(terminalId))
 }
 
 export function syncPreviewBounds(
@@ -63,11 +75,11 @@ export function syncPreviewBounds(
   const bounds = toLogicalBounds(rect)
   if (boundsEqual(bounds, lastBounds.get(terminalId))) return
   lastBounds.set(terminalId, bounds)
-  void previewSetBounds(terminalId, bounds).catch(logSoft)
+  send(() => previewSetBounds(terminalId, bounds))
 }
 
 export function setPreviewVisible(terminalId: string, visible: boolean): void {
-  void previewSetVisible(terminalId, visible).catch(logSoft)
+  send(() => previewSetVisible(terminalId, visible))
 }
 
 /** Wire native webview events into the store. Call once at app mount. */
@@ -79,7 +91,7 @@ export function wirePreviewEvents(): () => void {
   // style): session history keeps Back working, and no native OS window can
   // pop over the terminal grid.
   const unPopup = onPreviewPopup((e) => {
-    void previewNavigate(e.terminalId, e.url).catch(logSoft)
+    send(() => previewNavigate(e.terminalId, e.url))
   })
   // Rust closed a webview we didn't ask it to (pane killed, shell exited, a
   // same-id respawn): fold that into the store the same way the user's own

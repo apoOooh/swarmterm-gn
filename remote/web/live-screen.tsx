@@ -53,25 +53,42 @@ export function ChoiceBlock({ text, id, label, waiting }: {
   return <pre ref={box} id={id} tabIndex={0} aria-label={label} aria-busy={waiting}><ChoiceText text={text} /></pre>
 }
 
-export function useLiveScreen(read?: ReadScreen) {
+export function useLiveScreen(read?: ReadScreen, { paused = false, maxReadMs = REFRESH_MS } = {}) {
   const [text, show] = useState<string>()
+  const [view, setView] = useState<string>()
+  const [codeEntry, setCodeEntry] = useState(false)
   const [waiting, wait] = useState(true)
   const validUntil = useRef(0)
   useLayoutEffect(() => {
-    if (!read) return
+    if (!read || paused) return
     let timer: number | undefined
+    let expiry: number | undefined
     let closed = false
     const refresh = async () => {
-      validUntil.current = 0
-      wait(true)
+      // Manual reads carry a single-use token that the desktop rechecks on
+      // every write. Keep that view interactive during an ordinary poll.
+      // Other confirmations, initial reads and post-write refreshes wait.
+      if (expiry === undefined || Date.now() >= validUntil.current) {
+        validUntil.current = 0
+        wait(true)
+      }
       const started = Date.now()
       const reply = await read().catch(() => undefined)
       if (closed) return
       // pane.read already limits the live viewport. A tall menu may have
       // its selected row near the top, far above the final 60 rows.
-      const output = reply && !reply.error && Date.now() - started < REFRESH_MS
+      const output = reply && !reply.error && Date.now() - started < maxReadMs
         ? reply.output?.trimEnd() : undefined
-      if (output) validUntil.current = Date.now() + REFRESH_MS
+      clearTimeout(expiry)
+      expiry = undefined
+      const keep = output && reply?.manualView
+      validUntil.current = output ? Date.now() + (keep ? maxReadMs : REFRESH_MS) : 0
+      if (keep) expiry = window.setTimeout(() => {
+        validUntil.current = 0
+        wait(true)
+      }, maxReadMs)
+      setView(output ? reply?.manualView : undefined)
+      setCodeEntry(!!output && reply?.codeEntry === true)
       show(output || '')
       wait(false)
       timer = window.setTimeout(refresh, REFRESH_MS)
@@ -81,9 +98,11 @@ export function useLiveScreen(read?: ReadScreen) {
       closed = true
       validUntil.current = 0
       clearTimeout(timer)
+      clearTimeout(expiry)
     }
-  }, [read])
+  }, [read, paused, maxReadMs])
   return {
+    text, view, waiting, codeEntry,
     ready: !read || (!!text && !waiting),
     current: () => !read || Date.now() < validUntil.current,
     content: read && (text === ''

@@ -27,7 +27,7 @@ Done on 2026-11-09 (verified through the GitHub API):
 
 Open, only when the condition applies:
 
-- [ ] **First release with a provenance file** (after 1.35.13): the release has `Swarmterm.GN_<version>.intoto.jsonl`,
+- [ ] **First release with a provenance file** (1.35.16): the release has `Swarmterm.GN_<version>.intoto.jsonl`,
       `gh attestation verify <installer> --repo apoOooh/swarmterm-gn --bundle <that file>` succeeds, and Scorecard's
       Signed-Releases score rises. Scorecard looks at the last five releases.
 - [ ] **Require code owner review** (Settings → Rules) once PR-based merges are used; `.github/CODEOWNERS`
