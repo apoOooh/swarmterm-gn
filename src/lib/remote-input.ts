@@ -686,7 +686,11 @@ export function remoteMenu(agent: string, screen: Pick<RemoteScreen, 'rows' | 'c
   if ((agent !== 'claude-code' && agent !== 'codex') || choice?.length || reviewing(agent, all) || isViewer(agent, all)) return
   if (agent === 'codex' && codexAnswerPrompt(all)) return
   if (agent === 'claude-code') {
+    // Login has its own masked, one-use input. Never offer the plain menu
+    // editor there, even after an idle prompt or once the code is echoed.
     if (claudeInlineDialog(all)) return
+    const loginTail = squash(all.slice(all.map(row => RULE.test(row.trim())).lastIndexOf(true) + 1).join(''))
+    if (loginTail.includes('pastecodehereifprompted>') && loginTail.endsWith('esctocancel')) return
     const frame = claudeFrame({ rows: all, cursor: -1 })
     if (frame && retryComposer(all, frame)) return
   }

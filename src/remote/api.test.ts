@@ -16,7 +16,7 @@ import { useSubagentStore } from '@/store/subagent-store'
 import { SUBAGENT_STALE_MS } from '@/lib/subagent-count'
 import { paneLayoutFor, splitLeaf, type LeafNode } from '@/lib/layout-tree'
 import { BLOCKED_FIELD_MS } from '@/lib/agent-state/hook-signal'
-import { beforeDialog, heldScreen, remoteInput, remoteMenu, type HeldScreen, type RemoteInput, type RemoteMenu, type RemoteScreen } from '@/lib/remote-input'
+import { beforeDialog, heldScreen, isClaudeLoginCode, remoteInput, remoteMenu, type HeldScreen, type RemoteInput, type RemoteMenu, type RemoteScreen } from '@/lib/remote-input'
 import { MAX_PANES, MAX_PROMPT_LENGTH, MAX_WORKSPACE_NAME_LENGTH, MAX_WORKSPACES } from './protocol'
 
 type WorkspaceListener = Parameters<typeof useAppStore.subscribe>[0]
@@ -198,6 +198,7 @@ vi.mock('@/lib/terminal-registry', () => ({
   outputBoundary: () => 99,
   readScrollback: (_: string, offset: number) => offset !== 99 ? undefined : { scrollback: 'older', olderOutput: 7 },
   getRemoteScreen: () => mock.view && !mock.menu && !mock.held ? {
+    codeEntry: mock.agent === 'claude-code' && !mock.requested && isClaudeLoginCode(mock.view),
     menu: heldScreen(mock.agent, mock.view) && remoteMenu(mock.agent, mock.view),
     model: mock.model, held: heldScreen(mock.agent, mock.view, mock.requested), requestedAt: requestedAt(),
   } : ({
@@ -3286,6 +3287,33 @@ async function manualKey() {
   const { manualView } = await execute(read, connected)
   return { ...request, menu: 'manual', key: 'enter' as const, confirmed: true, view: manualView }
 }
+
+test('manual code entry types exactly once at an empty Claude login, with no Enter or chat send', async () => {
+  mock.agent = 'claude-code'
+  await seePrompt()
+  const rows = ['  Login', '', "  Browser didn't open? Use the URL below", '  to sign in (c to copy)', '',
+    'https://claude.ai/oauth/authorize?fixture=1', '', '  Hold Shift while selecting to use your',
+    "  terminal's native copy", '', '  Paste code here if prompted', '  > ', '', '  esc to cancel']
+  mock.view = { rows, plain: i => rows[i], cursor: 11, cols: 50 }
+  mock.screen.mockReturnValue(rows.join('\n'))
+  const menu = (await currentPane()).menu
+  expect(menu?.held).toBeTruthy()
+  await expect(execute(await menuRequest({ text: 'demo' }), connected)).rejects.toThrow()
+  const code = 'x'.repeat(256) + '#demo-state'
+  const q = { ...await manualKey(), key: undefined, text: code }
+  for (const text of ['', ' ', 'x\r', 'x\n', '\x1b[A', 'a b', 'x'.repeat(2049), 'x\u200b'])
+    await expect(execute({ ...q, text }, connected)).rejects.toThrow()
+  await expect(execute({ ...q, confirmed: false }, connected)).rejects.toThrow()
+  await expect(execute({ ...q, key: 'enter' }, connected)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+  const reply = await execute(q, connected)
+  expect(mock.write).toHaveBeenCalledWith('secret', 'run1', code)
+  expect(JSON.stringify(reply)).not.toContain(code)
+  await expect(execute(q, connected)).rejects.toThrow()
+  mock.drawn.mockImplementationOnce(async () => { rows[11] = '  > filled' })
+  await expect(execute({ ...q, view: reply.manualView }, connected)).rejects.toThrow()
+  expect(mock.write).toHaveBeenCalledTimes(1)
+})
 
 test('manual controls do not depend on detection, require consent and consume each view once', async () => {
   await seePrompt()

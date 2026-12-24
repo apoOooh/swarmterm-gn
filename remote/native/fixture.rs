@@ -147,6 +147,16 @@ fn check_commands(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &st
             expect_literal(bytes, key);
         }
     }
+    if agent == "claude" {
+        print!("\x1b[2J\x1b[H  Login\r\n\r\n  Browser didn't open? Use the URL below\r\n  to sign in (c to copy)\r\n\r\n");
+        print!("https://claude.ai/oauth/authorize?fixture=1\r\n\r\n  Hold Shift while selecting to use your\r\n  terminal's native copy\r\n\r\n");
+        print!("  Paste code here if prompted\r\n  > \r\n\r\n  esc to cancel\x1b[12;5H");
+        io::stdout().flush().unwrap();
+        expect_literal(bytes, "offline-only#fixture");
+        print!("\x1b[12;5HCode received");
+        io::stdout().flush().unwrap();
+        expect_enter(bytes);
+    }
     command_screen(agent, "Manual choice accepted", "");
     for command in [goal, "/goal offline objective", provider, "/goal clear"] {
         expect_paste(bytes, verdict, command);

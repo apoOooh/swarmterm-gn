@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [1.35.17] - 2026-12-24
+
+### Fixed
+
+- Remote now lets you paste a Claude Code login code from **Answer** when
+  the CLI asks for one. The masked field sends the code directly to the
+  verified empty login prompt. Enter remains a separate action.
+- The Remote account bar keeps the account name readable beside Answer.
+
 ## [1.35.16] - 2026-12-24
 
 ### Added

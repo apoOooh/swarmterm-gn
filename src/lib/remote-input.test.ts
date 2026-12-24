@@ -31,6 +31,8 @@ describe('Claude login code', () => {
 
   it('requires the empty field and accepts a wrapped authorization URL and controls', () => {
     expect(isClaudeLoginCode(view(rows))).toBe(true)
+    expect(remoteMenu('claude-code', view(rows))).toBeUndefined()
+    expect(remoteMenu('claude-code', view(rows.map(r => r === '  >' ? '  > demo' : r)))).toBeUndefined()
     const narrow = ['Login', "Browser didn’t open? Use the URL below to", 'sign in (c to copy)',
       url.slice(0, 40), url.slice(40), 'Paste code here if promp', 'ted', '  >', 'Esc to', 'cancel']
     expect(isClaudeLoginCode({ ...view(narrow), cols: 44 })).toBe(true)
