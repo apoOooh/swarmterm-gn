@@ -17,8 +17,8 @@
 
 ### Security
 
-- A web preview can no longer load Swarmterm's own pages, and app commands
-  answer only the main view, never a previewed page or a frame inside it.
+- A web preview can no longer navigate to Swarmterm's own pages, and app
+  commands answer only the main view, never a previewed page or a frame inside it.
 - Updated Tauri from 2.11 to 2.13 with its plugins, window and WebView
   libraries. This includes the fix for GHSA-w28w-mhc8-qvjv (a web view could
   read queued data meant for another one) and removes seven unmaintained

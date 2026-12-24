@@ -521,7 +521,7 @@ Tauri's plugin commands. The app's own commands pass one gate in front of the
 handler that answers the `main` webview only (`preview::main_webview_only`),
 whatever page or frame a preview shows, and sensitive commands also check the
 caller's label themselves. A preview refuses to navigate to the app's own
-origin.
+origin as its top-level page; a frame may still load it, without commands.
 
 ## The user's responsibility
 

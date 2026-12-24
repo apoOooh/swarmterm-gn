@@ -31,23 +31,32 @@ fn is_type(ty: &syn::Type, name: &str) -> bool {
     }
 }
 
+/// Set by a `.label()` call or a call to a helper that makes one.
 #[derive(Default)]
-struct Idents(Vec<String>);
+struct LabelCheck(bool);
 
-impl<'ast> Visit<'ast> for Idents {
-    fn visit_ident(&mut self, ident: &'ast syn::Ident) {
-        self.0.push(ident.to_string());
+impl<'ast> Visit<'ast> for LabelCheck {
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        self.0 |= call.method == "label";
+        syn::visit::visit_expr_method_call(self, call);
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(p) = &*call.func {
+            self.0 |= p
+                .path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident == "files_main_only" || s.ident == "gate");
+        }
+        syn::visit::visit_expr_call(self, call);
     }
 }
 
-/// Compares the webview's label, itself or through a helper that does.
 fn checks_label(f: &syn::ItemFn) -> bool {
-    let mut idents = Idents::default();
-    idents.visit_block(&f.block);
-    idents
-        .0
-        .iter()
-        .any(|i| ["label", "files_main_only", "gate"].contains(&i.as_str()))
+    let mut check = LabelCheck::default();
+    check.visit_block(&f.block);
+    check.0
 }
 
 impl<'ast> Visit<'ast> for Finder {
@@ -119,7 +128,7 @@ fn the_finder_sees_every_forbidden_form() {
         fn b(w: tauri::WebviewWindow) {}
         fn c(app: tauri::AppHandle) { app.get_webview_window("main"); }
         #[tauri::command]
-        fn d(webview: tauri::Webview) {}
+        fn d(webview: tauri::Webview) { let label = preview_label(&id); }
         #[tauri::command]
         fn fine(webview: tauri::Webview) { files_main_only(&webview)?; }
     });

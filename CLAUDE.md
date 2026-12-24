@@ -328,18 +328,7 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   Back/forward are `eval("history.back()")` — there is no native API. Popups
   are denied and navigate the same preview in place. Webviews close on
   terminal death in `kill_terminal` AND `read_loop` (belt-and-braces, like the
-  War Room auto-leave). Never create a webview inside a synchronous command:
-  it runs in a WebView2 callback, and creation there waits forever for its own
-  completion. Preview commands only enqueue; the `preview` thread runs each
-  job as an event-loop task, in call order, and `preview-registry.ts` sends
-  one call at a time.
-- **The main window is not a `WebviewWindow` while a preview is open.** With a
-  second webview Tauri rejects every command that takes
-  `tauri::WebviewWindow`, `get_webview_window("main")` returns `None`, and
-  drag-drop events go to the window, not the webview. Main-only commands take
-  `tauri::Webview` and check its label (`tauri::Window` would be wrong: a
-  preview's window IS "main"); elsewhere use `get_window("main")`.
-  `tests/multi_webview.rs` rejects the other forms.
+  War Room auto-leave).
 - **No auto-update.** GN never updates itself: no updater plugin, no update
   checks. The tag-triggered Windows release workflow publishes standalone
   installers and checksums. Do not add an updater or update endpoints.

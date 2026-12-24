@@ -242,6 +242,15 @@ fn preview_commands_only_enqueue() {
     }
 }
 
+/// Without the gate a previewed page reaches app commands by framing the
+/// app's own origin.
+#[test]
+fn app_commands_pass_the_main_webview_gate() {
+    let lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs");
+    let lib = std::fs::read_to_string(lib).unwrap();
+    assert!(lib.contains(".invoke_handler(preview::main_webview_only(tauri::generate_handler!["));
+}
+
 #[test]
 fn no_synchronous_uri_scheme_protocol() {
     let (_, sources) = collect();
