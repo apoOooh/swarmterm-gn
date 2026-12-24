@@ -1900,6 +1900,32 @@ export function promptCellsForTest(id: string, lines = 12): { row: string; cells
   return out
 }
 
+// A selection can move by colour alone. Keep style runs and cursor position
+// local to the PC and inspect them only while manual controls are open.
+export function manualSelection(id: string) {
+  const term = entries.get(id)?.term
+  if (!term) return
+  const buffer = term.buffer.active
+  const cell = buffer.getNullCell()
+  const runs: number[] = [term.cols, term.rows, buffer.cursorX, buffer.cursorY]
+  let last = -1
+  for (let y = 0; y < term.rows; y++) {
+    const line = buffer.getLine(buffer.baseY + y)
+    if (!line) continue
+    for (let x = 0; x < term.cols; x++) {
+      if (!line.getCell(x, cell)) continue
+      const flags = (cell.isInverse() ? 1 : 0) | (cell.isBold() ? 2 : 0) | (cell.isDim() ? 4 : 0) |
+        (cell.isUnderline() ? 8 : 0) | (cell.isFgRGB() ? 16 : 0) | (cell.isBgRGB() ? 32 : 0)
+      const fg = cell.getFgColor(), bg = cell.getBgColor()
+      if (flags !== last || runs[runs.length - 2] !== fg || runs[runs.length - 1] !== bg) {
+        runs.push(y, x, flags, fg, bg)
+        last = flags
+      }
+    }
+  }
+  return runs
+}
+
 /** The whole visible screen, top to bottom. Unlike `readTerminalText` it
  *  does not stop at the cursor row: a full-screen TUI (Claude Code's menus)
  *  parks the cursor mid-screen, and the rows below it still matter. */

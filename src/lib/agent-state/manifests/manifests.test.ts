@@ -90,6 +90,16 @@ describe('antigravity manifest', () => {
 })
 
 describe('claude-code manifest', () => {
+  it('finds a live choice above a Claude composer, apart from choices in earlier output', () => {
+    const form = ['  Set this up?', '', '    1. Set up', '  ❯ 2. Later', '', '  enter to con', '  firm · esc to cancel']
+    const box = ['────────', '❯ draft', '────────', '5h 61%', '⏵⏵ auto mode on']
+    const detect = (rows: string[]) => evaluateManifest(claudeCodeManifest, input([...rows, ...box].join('\n'), '✳ Ready'))
+    expect(detect(form)).toMatchObject({ state: 'blocked', visibleBlocker: true })
+    expect(detect([...form, '● Done.']).state).toBe('idle')
+    expect(detect(['  enter to confirm · esc to cancel']).state).toBe('idle')
+    expect(detect(['Run a dynamic workflow?', 'Esc to cancel', '● Done.']).state).toBe('idle')
+  })
+
   it('braille or half-circle spinner in the OSC title means working', () => {
     expect(evaluateManifest(claudeCodeManifest, input('anything', '⠹ Reticulating…')).state).toBe('working')
     expect(evaluateManifest(claudeCodeManifest, input('anything', '◐ Thinking…')).state).toBe('working')
@@ -116,6 +126,8 @@ describe('claude-code manifest', () => {
   it('a confirm form after the last rule is blocked', () => {
     const screen = ['───', 'Create file src/foo.ts?', '', 'enter to confirm · esc to cancel'].join('\n')
     expect(evaluateManifest(claudeCodeManifest, input(screen)).state).toBe('blocked')
+    const wrapped = ['───', '  4. Chat about this', 'Enter to select · ↑/↓ to navig', 'ate · Esc to cancel'].join('\n')
+    expect(evaluateManifest(claudeCodeManifest, input(wrapped)).visibleBlocker).toBe(true)
   })
   it('the ❯ prompt box is PROVEN idle; a menu open inside it only falls back to idle', () => {
     const idleScreen = ['some output', '───', ' ❯ ', '───'].join('\n')
@@ -142,6 +154,15 @@ describe('claude-code manifest', () => {
 })
 
 describe('codex manifest', () => {
+  it('finds wrapped question controls and drops them when a new field replaces the question', () => {
+    const form = ['  Question 1/1 (1 unanswered)', 'Which?', '  › Type your answer (optional)', '',
+      '  enter to sub', '  mit answer | esc to interrupt']
+    const detect = (rows: string[]) => evaluateManifest(codexManifest, input(rows.join('\n')))
+    expect(detect(form)).toMatchObject({ state: 'blocked', visibleBlocker: true })
+    expect(detect([...form, '» New message', '  ? for shortcuts']).state).toBe('idle')
+    expect(detect(['enter to submit answer', '  › New message', '  ? for shortcuts']).state).toBe('idle')
+  })
+
   it('"Action Required" title beats the working spinner title', () => {
     const v = evaluateManifest(codexManifest, input('screen', '⠙ Action Required'))
     expect(v.state).toBe('blocked')

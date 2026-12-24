@@ -10,7 +10,82 @@ async function open(page) {
   return page.getByLabel('Message codex')
 }
 
+// Exercise both browser paste and keyboards that first look up an editable
+// text field. A synthetic paste has no default, so insert through the browser
+// keyboard only if the page allows it. Never touch the machine clipboard.
+async function pasteText(page, text, firstField = false) {
+  const allowed = await page.evaluate(({ text, firstField }) => {
+    if (firstField) {
+      const fields = document.querySelectorAll('input[type=search],input[type=text],textarea')
+      Array.from(fields).find(el => !el.readOnly && !el.disabled && el.getClientRects().length)?.focus()
+    }
+    const data = new DataTransfer()
+    data.setData('text/plain', text)
+    const event = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'clipboardData', { value: data })
+    return document.activeElement.dispatchEvent(event)
+  }, { text, firstField })
+  assert.ok(allowed)
+  await page.keyboard.insertText(text)
+}
+
 export function registerComposer(mobile) {
+  mobile('composer paste on a tablet reaches chat and Steer Codex instead of a workspace filter', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 1100, height: 740 })
+    await page.getByRole('searchbox').fill('Remote')
+    const field = await open(page)
+    await field.tap()
+    await pasteText(page, 'Check this', true)
+    assert.equal(await field.inputValue(), 'Check this')
+    const search = page.getByRole('button', { name: 'Search open workspaces, panes or agents' })
+    assert.equal(await search.innerText(), 'Remote')
+    await search.tap()
+    const filter = page.getByRole('searchbox')
+    assert.ok(await filter.evaluate(el => document.activeElement === el))
+    await filter.selectText()
+    await pasteText(page, 'codex')
+    assert.equal(await filter.inputValue(), 'codex')
+    await field.tap()
+    await field.evaluate(el => el.setSelectionRange(6, 10))
+    Object.assign(f.snapshot.workspaces[0].panes[1], { status: 'working', action: 'steer' })
+    await f.push(f.snapshot)
+    await page.getByPlaceholder('Steer Codex').waitFor()
+    assert.ok(await field.evaluate(el => document.activeElement === el))
+    await pasteText(page, 'both\nlines', true)
+    assert.equal(await field.inputValue(), 'Check both\nlines')
+    assert.equal(await search.innerText(), 'codex')
+    await page.getByRole('button', { name: 'Clear search' }).tap()
+    assert.equal(await filter.inputValue(), '')
+    assert.ok(await filter.evaluate(el => document.activeElement === el))
+    await field.tap()
+    assert.equal(await filter.count(), 0)
+    assert.ok(f.requests.every(q => q.op === 'watch'))
+  })
+
+  mobile('composer paste after phone drawer search and rotation stays in the focused draft', async f => {
+    const { page } = f
+    const field = await open(page)
+    await field.fill('Keep ')
+    await page.getByRole('button', { name: 'Switch panes' }).tap()
+    const drawer = page.getByRole('dialog', { name: 'Switch panes' })
+    await drawer.getByRole('searchbox').fill('Other')
+    await drawer.getByRole('button', { name: 'Close pane switcher' }).tap()
+    await drawer.waitFor({ state: 'detached' })
+    await field.tap()
+    await field.evaluate(el => el.setSelectionRange(5, 5))
+    await pasteText(page, 'writing')
+    await page.setViewportSize({ width: 1024, height: 600 })
+    await page.locator('.workspace-rail').waitFor()
+    assert.ok(await field.evaluate(el => document.activeElement === el))
+    await pasteText(page, ' here', true)
+    await page.setViewportSize({ width: 390, height: 640 })
+    await page.locator('.workspace-rail').waitFor({ state: 'detached' })
+    await pasteText(page, '.')
+    assert.equal(await field.inputValue(), 'Keep writing here.')
+    assert.ok(f.requests.every(q => q.op === 'watch'))
+  })
+
   mobile('composer grows on focus and wrapping, scrolls and compacts after confirmation', async (f) => {
     const { page } = f
     const field = await open(page)

@@ -53,12 +53,13 @@ export function ChoiceBlock({ text, id, label, waiting }: {
   return <pre ref={box} id={id} tabIndex={0} aria-label={label} aria-busy={waiting}><ChoiceText text={text} /></pre>
 }
 
-export function useLiveScreen(read?: ReadScreen) {
+export function useLiveScreen(read?: ReadScreen, { paused = false, maxReadMs = REFRESH_MS } = {}) {
   const [text, show] = useState<string>()
+  const [view, setView] = useState<string>()
   const [waiting, wait] = useState(true)
   const validUntil = useRef(0)
   useLayoutEffect(() => {
-    if (!read) return
+    if (!read || paused) return
     let timer: number | undefined
     let closed = false
     const refresh = async () => {
@@ -69,9 +70,10 @@ export function useLiveScreen(read?: ReadScreen) {
       if (closed) return
       // pane.read already limits the live viewport. A tall menu may have
       // its selected row near the top, far above the final 60 rows.
-      const output = reply && !reply.error && Date.now() - started < REFRESH_MS
+      const output = reply && !reply.error && Date.now() - started < maxReadMs
         ? reply.output?.trimEnd() : undefined
       if (output) validUntil.current = Date.now() + REFRESH_MS
+      setView(output ? reply?.manualView : undefined)
       show(output || '')
       wait(false)
       timer = window.setTimeout(refresh, REFRESH_MS)
@@ -82,8 +84,9 @@ export function useLiveScreen(read?: ReadScreen) {
       validUntil.current = 0
       clearTimeout(timer)
     }
-  }, [read])
+  }, [read, paused, maxReadMs])
   return {
+    text, view, waiting,
     ready: !read || (!!text && !waiting),
     current: () => !read || Date.now() < validUntil.current,
     content: read && (text === ''

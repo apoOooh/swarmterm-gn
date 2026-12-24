@@ -67,13 +67,13 @@ export const codexManifest: Manifest = {
       id: 'live_strong_blocker',
       state: 'blocked',
       priority: 900,
-      region: 'after_last_prompt_marker',
+      region: 'codex_controls',
       visibleBlocker: true,
       any: [
-        { contains: ['press enter to confirm or esc to cancel'] },
-        { contains: ['enter to submit answer'] },
-        { contains: ['enter to submit all'] },
-        { contains: ['allow command?'] }
+        { contains: ['pressentertoconfirmoresctocancel'] },
+        { contains: ['entertosubmitanswer'] },
+        { contains: ['entertosubmitall'] },
+        { contains: ['allowcommand?'] }
       ]
     },
     {
