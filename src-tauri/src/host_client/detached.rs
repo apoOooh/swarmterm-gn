@@ -60,6 +60,9 @@ pub struct Detached {
     /// Generations to be closed. The host may be out of reach just then, and
     /// must not bring them back with its next list.
     closing: HashSet<(String, String)>,
+    /// Taken, and the host has not answered the attach yet. Such a pane is
+    /// in no other list, and a cleanup must not mistake it for an orphan.
+    attaching: HashSet<String>,
 }
 
 impl Detached {
@@ -118,6 +121,24 @@ impl Detached {
 
     pub fn knows(&self, host: &Path) -> bool {
         self.listed.contains(host)
+    }
+
+    pub fn begin_attach(&mut self, id: &str) {
+        self.attaching.insert(id.to_string());
+    }
+
+    /// Answered: shown by now, put back or gone.
+    pub fn end_attach(&mut self, id: &str) {
+        self.attaching.remove(id);
+    }
+
+    pub fn any_attaching(&self) -> bool {
+        !self.attaching.is_empty()
+    }
+
+    /// Panes the app still wants: not opened yet or being attached.
+    pub fn wanted(&self) -> HashSet<String> {
+        self.panes.keys().chain(&self.attaching).cloned().collect()
     }
 
     /// The connection broke before the attach was answered.
@@ -250,10 +271,19 @@ mod tests {
 
     #[test]
     fn a_pane_whose_attach_was_cut_off_waits_again() {
-        let mut d = Detached::from_list(&[info("a", "g1")]);
+        let list = [info("a", "g1")];
+        let mut d = Detached::from_list(&list);
         let pane = d.take("a").unwrap();
+        d.begin_attach("a");
+        // Another pane reconnects meanwhile and looks for orphans.
+        let orphans =
+            |d: &Detached| unseen(&list, Path::new("h"), &d.wanted(), &HashMap::new()).len();
+        assert!(d.any_attaching() && orphans(&d) == 0);
         d.put_back(pane.clone());
+        d.end_attach("a");
+        assert!(!d.any_attaching() && orphans(&d) == 0);
         assert_eq!(d.take("a"), Some(pane.clone()));
+        assert_eq!(orphans(&d), 1);
         // A newer list may already hold it.
         d.add(&[info("a", "g2")], Path::new("h"));
         d.put_back(pane);

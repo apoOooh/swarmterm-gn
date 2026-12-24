@@ -51,7 +51,7 @@ use settings::HostSettings;
 #[derive(Default)]
 pub(crate) struct Discovery {
     /// Hosts that still run but whose panes are unknown, with the reason.
-    unreachable: Mutex<Vec<(std::path::PathBuf, String)>>,
+    unreachable: Mutex<Vec<(std::path::PathBuf, String, std::time::Instant)>>,
 }
 
 /// Closes the host in the given directory.
@@ -62,12 +62,18 @@ type EndHost<'a> = &'a dyn Fn(&std::path::Path) -> Result<(), String>;
 impl Discovery {
     fn record_discovery_failure(&self, dir: &std::path::Path, error: &str) {
         let mut list = self.unreachable.lock().unwrap();
-        list.retain(|(d, _)| d != dir);
-        list.push((dir.to_owned(), error.to_owned()));
+        list.retain(|(d, ..)| d != dir);
+        list.push((dir.to_owned(), error.to_owned(), std::time::Instant::now()));
+    }
+
+    /// Whether this host failed to answer after `asked`.
+    fn failed_since(&self, dir: &std::path::Path, asked: std::time::Instant) -> bool {
+        let list = self.unreachable.lock().unwrap();
+        list.iter().any(|(d, _, at)| d == dir && *at >= asked)
     }
 
     fn forget(&self, dir: &std::path::Path) {
-        self.unreachable.lock().unwrap().retain(|(d, _)| d != dir);
+        self.unreachable.lock().unwrap().retain(|(d, ..)| d != dir);
     }
 
     /// Only the pre-login worker's own host can hide a session it started.
@@ -75,7 +81,7 @@ impl Discovery {
     fn hidden_workers(&self) -> Vec<std::path::PathBuf> {
         let list = self.unreachable.lock().unwrap();
         list.iter()
-            .map(|(dir, _)| dir)
+            .map(|(dir, ..)| dir)
             .filter(|dir| launch::is_boot_dir(dir))
             .cloned()
             .collect()
@@ -174,12 +180,15 @@ pub struct Client {
 /// route is not bound yet, and `retire_idle` must not close that host's
 /// connection in between.
 #[cfg(windows)]
-pub struct AttachTicket(std::sync::Arc<AppSink>);
+pub struct AttachTicket(std::sync::Arc<AppSink>, String);
 
 #[cfg(windows)]
 impl Drop for AttachTicket {
     fn drop(&mut self) {
         use std::sync::atomic::Ordering;
+        if let Some(hub) = self.0.app.try_state::<HostHub>() {
+            hub.detached.lock().unwrap().end_attach(&self.1);
+        }
         if self.0.attaching.fetch_sub(1, Ordering::AcqRel) == 1 {
             // A failed attach may have been the host's last pane.
             if let Some(hub) = self.0.app.try_state::<HostHub>() {
@@ -331,7 +340,8 @@ impl HostHub {
     /// flight, no live or pending route. The host then has no client and,
     /// once its last PTY is gone, idles out. Checked under the `detached`
     /// lock, which `take_detached` also holds while it counts an attach, so
-    /// a pane can never be between the two.
+    /// a pane can never be between the two. A dead connection has no routes
+    /// either, but `lost` still needs its entry to clean up the host.
     #[cfg(windows)]
     pub fn retire_idle(&self) {
         let legacy = self.legacy.lock().unwrap().clone();
@@ -343,7 +353,8 @@ impl HostHub {
             legacy
                 .into_iter()
                 .filter(|c| {
-                    !detached.any_on(&c.dir)
+                    c.conn.is_alive()
+                        && !detached.any_on(&c.dir)
                         && c.sink.attaching.load(std::sync::atomic::Ordering::Acquire) == 0
                         && c.sink.routes.lock().unwrap().is_empty()
                 })
@@ -388,7 +399,13 @@ impl HostHub {
     /// but did not answer, so its sessions need another try.
     #[cfg(windows)]
     fn reconnect_legacy(&self, app: &AppHandle, dir: &std::path::Path) -> bool {
+        let asked = std::time::Instant::now();
         let _slot = self.client.lock().unwrap();
+        // Every pane waiting for this host asks. While one attempt ran into
+        // its timeout the others queued here, and share its result.
+        if self.discovery.failed_since(dir, asked) {
+            return false;
+        }
         // The map is empty by now, so the reap would close the panes a quit
         // leaves running (SWA-57).
         if quitting(app) {
@@ -461,6 +478,9 @@ impl HostHub {
         // Off the detached list does not mean ended: an attach may have
         // failed. Only the hosts know, so ask them as well.
         let unseen = self.unseen_worker_panes(app).ok()?;
+        if self.detached.lock().unwrap().any_attaching() {
+            return None;
+        }
         let mut panes = self.detached.lock().unwrap().list();
         for (_, pane) in unseen {
             if !panes.iter().any(|p| p.terminal_id == pane.terminal_id) {
@@ -520,18 +540,9 @@ impl HostHub {
             .try_state::<crate::pty::AppState>()
             .ok_or("not started")?;
         let listed = client.conn.list(conn::REQUEST_TIMEOUT)?;
-        // In this order: a pane leaves the detached set, counts as being
-        // attached and only then appears in the map. Not nested, because
-        // `reap` takes these two locks the other way round.
-        let waiting = {
-            let detached = self.detached.lock().unwrap();
-            let attaching = &client.sink.attaching;
-            if attaching.load(std::sync::atomic::Ordering::Acquire) != 0 {
-                return Err("a pane is being attached".into());
-            }
-            let ids = detached.list().into_iter().map(|p| p.terminal_id);
-            ids.collect()
-        };
+        // In this order: a pane is wanted until it appears in the map. Not
+        // nested, because `reap` takes these two locks the other way round.
+        let waiting = self.detached.lock().unwrap().wanted();
         let shown = {
             let terminals = state.terminals.lock().unwrap();
             let panes = terminals.iter();
@@ -653,8 +664,9 @@ impl HostHub {
             .sink
             .attaching
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        detached.begin_attach(id);
         drop(detached);
-        let ticket = AttachTicket(client.sink.clone());
+        let ticket = AttachTicket(client.sink.clone(), id.to_string());
         Ok(Some((pane, client, ticket)))
     }
 
@@ -704,7 +716,7 @@ impl HostHub {
                 .lock()
                 .unwrap()
                 .iter()
-                .map(|(_, reason)| reason.clone())
+                .map(|(_, reason, _)| reason.clone())
                 .collect();
             older_hosts_note(&legacy, &unreachable)
         };
@@ -749,7 +761,8 @@ fn connect(
         match connect_once(app, host, start) {
             Ok(c) => {
                 if !adopt {
-                    reap(app, &c);
+                    // Dropping a client does not hang up.
+                    reap(app, &c).inspect_err(|_| c.conn.close())?;
                 } else if let Err(e) = self::adopt(app, &c) {
                     app.state::<HostHub>()
                         .discovery
@@ -863,26 +876,21 @@ fn older_hosts_note(legacy: &[String], unreachable: &[String]) -> Option<String>
 /// A fresh connection tracks no pane yet, so every host pane neither the
 /// app's map nor the detached set holds is an orphan (see
 /// `Conn::reap_orphans`): a create whose answer timed out, or the panes of
-/// a lost connection.
+/// a lost connection. An error if a worker's host did not say what it runs.
 #[cfg(windows)]
-fn reap(app: &AppHandle, client: &Client) {
+fn reap(app: &AppHandle, client: &Client) -> Result<(), String> {
     let Some(state) = app.try_state::<crate::pty::AppState>() else {
-        return;
+        return Ok(());
     };
     let hub = app.state::<HostHub>();
     // The desktop starts a session of the worker again on its own host, with
     // the same id. The id alone would keep the old process as well.
     if launch::is_boot_dir(&client.dir) {
-        match hub.unseen_on(app, client) {
-            Ok(panes) => {
-                for p in panes {
-                    eprintln!("[host] closing {}, which no window shows", p.terminal_id);
-                    client.conn.kill(&p.terminal_id);
-                }
-            }
-            Err(e) => eprintln!("[host] orphan check failed: {e}"),
+        for p in hub.unseen_on(app, client)? {
+            eprintln!("[host] closing {}, which no window shows", p.terminal_id);
+            client.conn.kill(&p.terminal_id);
         }
-        return;
+        return Ok(());
     }
     let keep = |id: &str| {
         state.terminals.lock().unwrap().contains_key(id)
@@ -893,6 +901,7 @@ fn reap(app: &AppHandle, client: &Client) {
         Ok(n) => eprintln!("[host] closed {n} pane(s) no window shows"),
         Err(e) => eprintln!("[host] orphan check failed: {e}"),
     }
+    Ok(())
 }
 
 /// Boot: everything the host runs survived the previous app instance (this
@@ -1549,8 +1558,14 @@ mod older_hosts_tests {
         };
         // "Try again" reaches it, or leaves everything as it was.
         let d = lost();
+        let asked = std::time::Instant::now();
+        assert!(!d.failed_since(&dir.join("other-boot"), asked));
         d.settle(|_| Err("busy".into()), None).unwrap();
         assert!(!seen(&d));
+        // Who asked before that attempt shares its result.
+        assert!(d.failed_since(&boot, asked));
+        let later = std::time::Instant::now() + std::time::Duration::from_millis(1);
+        assert!(!d.failed_since(&boot, later));
         d.settle(
             |asked| (asked == boot).then_some(()).ok_or("other".into()),
             None,

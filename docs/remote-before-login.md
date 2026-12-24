@@ -60,9 +60,11 @@ with limited rights. "Swarmterm GN Desktop" opens the app when you sign in.
 The keys and the code field in the **Answer** dialog need the desktop app, it
 only shows the screen before. Use the ordinary menu keys instead.
 
-Creating sessions, files, account switching, pools, the slash command list,
-the transcript view and pairing another phone need the desktop app. An
-expired CLI login also needs you at the PC.
+Creating sessions, closing panes, renaming or closing workspaces, files,
+media, account switching, pools, the slash command list, the transcript view
+and pairing another phone need the desktop app. The phone may still show some
+of these buttons, the worker then refuses. An expired CLI login also needs you
+at the PC.
 
 Only Codex and Claude Code sessions in saved workspaces that open on start and
 have a recorded session id are reopened, at most 64. Worktree panes and plain
@@ -108,7 +110,8 @@ restart the pane. Until then:
 - the Swarmterm MCP tools and the usage display do not work before you sign
   in. Afterwards they work if the app could take over the same local port.
   Claude Code is told to load the tools within about 30 seconds. Codex does
-  not reload tools: restart its pane to get them.
+  not reload tools: restart its pane to get them. The instructions for
+  sharing generated images come with these tools.
 
 Panes you open yourself run in your own session as usual.
 
