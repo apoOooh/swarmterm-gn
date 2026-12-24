@@ -39,6 +39,44 @@ async function open(f) {
 }
 
 export function registerCli(mobile) {
+  mobile('Claude login code pastes from phone, native menu and delayed keyboard without submitting', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 320, height: 640 })
+    f.respond = () => ({ output: 'Paste code here if prompted', manualView: 'entry', codeEntry: true })
+    await open(f)
+    await button(page, 'Answer').tap()
+    const dialog = page.getByRole('dialog', { name: 'Answer prompt' })
+    const code = dialog.getByLabel('Claude login code')
+    const paste = button(dialog, 'Paste')
+    await code.waitFor()
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+        readText: async () => { window.dispatchEvent(new Event('blur')); return '  demo#state\r\n' },
+      } })
+    })
+    await paste.tap()
+    await dialog.getByText(/Code ready/).waitFor()
+    assert.equal(await code.inputValue(), 'demo#state')
+    const native = raw => code.evaluate((el, raw) => {
+      const e = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(e, 'clipboardData', { value: { getData: () => raw } })
+      return el.dispatchEvent(e)
+    }, raw)
+    assert.equal(await native('\nsecond#state\n'), false)
+    assert.equal(await code.inputValue(), 'second#state')
+    await page.evaluate(() => { navigator.clipboard.readText = async () => { throw Error('denied') } })
+    await paste.tap()
+    await dialog.getByText(/Clipboard unavailable/).waitFor()
+    assert.equal(await code.inputValue(), '')
+    assert.equal(await native(''), true)
+    await page.keyboard.insertText('keyboard#demo')
+    assert.equal(await code.inputValue(), 'keyboard#demo')
+    assert.equal(sent(f, 'menu.key').length, 0)
+    await button(dialog, 'Send code').tap()
+    await page.waitForTimeout(300)
+    assert.deepEqual(sent(f, 'menu.key').map(q => q.text), ['keyboard#demo'])
+  }, options())
+
   mobile('Claude login code goes to the verified screen once, outside chat and before a separate Enter', async f => {
     const { page } = f
     await page.setViewportSize({ width: 320, height: 640 })
@@ -58,7 +96,7 @@ export function registerCli(mobile) {
     await button(page, 'Answer').tap()
     const dialog = page.getByRole('dialog', { name: 'Answer prompt' })
     const code = dialog.getByLabel('Claude login code')
-    const paste = button(dialog, 'Paste code')
+    const paste = button(dialog, 'Send code')
     await dialog.getByText(/Claude may display/).waitFor()
     assert.equal(await code.getAttribute('type'), 'password')
     assert.equal(await code.getAttribute('autocomplete'), 'off')
@@ -104,7 +142,7 @@ export function registerCli(mobile) {
       JSON.stringify([localStorage, sessionStorage, history.state, location.href]).includes(token), token))
   }, options())
 
-  mobile('Claude login code requires desktop verification and clears on blur, stale view, failure and close', async f => {
+  mobile('Claude login code requires desktop verification and survives clipboard blur and clears on stale view, failure and close', async f => {
     const { page } = f
     let screen = { output: 'Paste code here if prompted', manualView: 'unverified' }
     f.respond = q => q.op === 'menu.key' ? { error: 'Login screen expired.' } : screen
@@ -112,13 +150,13 @@ export function registerCli(mobile) {
     await button(page, 'Answer').tap()
     const dialog = page.getByRole('dialog', { name: 'Answer prompt' })
     const code = dialog.getByLabel('Claude login code')
-    const paste = button(dialog, 'Paste code')
+    const paste = button(dialog, 'Send code')
     await dialog.getByText(screen.output).waitFor()
     assert.equal(await code.count(), 0)
     screen = { ...screen, manualView: 'v1', codeEntry: true }
     await code.fill('offline-only')
     await page.evaluate(() => window.dispatchEvent(new Event('blur')))
-    assert.equal(await code.inputValue(), '')
+    assert.equal(await code.inputValue(), 'offline-only')
     await code.fill('stale')
     const old = await code.elementHandle()
     screen = { ...screen, manualView: 'v2' }
