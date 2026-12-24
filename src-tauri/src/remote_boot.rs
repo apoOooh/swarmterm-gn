@@ -1,6 +1,7 @@
 //! An opt-in per-user boot task. No WebView, tray, new pairing or local listener.
 //! The interactive app announces itself before host discovery. The task yields
 //! its worker lease before the app can start a second gateway connection.
+use crate::host_client::launch;
 use crate::{accounts, policy, remote, sessions, terminal_env};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -9,6 +10,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const CONFIG: &str = "remote-boot.json";
@@ -34,14 +36,44 @@ const ACTIVE: &str = "boot-worker.lock";
 const READY: &str = "boot-ready.lock";
 const INTENT: &str = "boot-desktop.lock";
 const OWNER: &str = "boot-owner.lock";
+/// Written when the user quits an adopted desktop: the worker then stays off
+/// until the next boot. A crash or a sign-out leaves none, so it returns.
+const QUIT: &str = "boot-quit";
+/// Written by the installer, the upgrade and the disable script. The
+/// supervisor ends cleanly and removes it.
+const STOP: &str = "remote-boot.stop";
+/// Cannot be deleted while a supervisor runs, which is how a script tells
+/// "still stopping" from "none here". A leftover after a power loss can.
+const RUNNING: &str = "remote-boot.running";
+
+fn claim(dir: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(dir.join(RUNNING))
+}
 
 pub(crate) fn configured(dir: &Path) -> io::Result<bool> {
     Ok(dir.join(CONFIG).try_exists()?
         || (dir.join(OWNER).try_exists()? && lease(dir, OWNER)?.is_none()))
 }
 
+/// Progress of the takeover, kept across the renderer's retries.
 #[derive(Default)]
-pub(crate) struct Handoff(std::sync::Mutex<bool>);
+struct Takeover {
+    leased: bool,
+    verified: bool,
+}
+#[derive(Default)]
+pub(crate) struct Handoff {
+    takeover: std::sync::Mutex<Takeover>,
+    /// A worker's panes wait for this desktop. Only then may the watchdog
+    /// end the process to give them back.
+    pending: AtomicBool,
+}
 struct DesktopLease {
     _intent: File,
     _owner: File,
@@ -106,25 +138,29 @@ fn retire_drain(dir: &Path) -> Result<(), String> {
     }
 }
 
+//
+// No marker means no worker started since the last accepted desktop. Decide
+// that before anything that can fail: an ordinary start, also one right after
+// the last close, must not depend on the state of a terminal host.
+// An empty marker means the worker ended without a report. Its pipe is gone,
+// so the host's list is complete and authoritative.
 fn expected_panes(
     dir: &Path,
     draining: bool,
     discover: impl FnOnce(&[(String, String)]) -> Option<Vec<(String, String)>>,
 ) -> Result<Option<Vec<(String, String)>>, String> {
+    let report = match fs::read(dir.join(DRAIN)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("Worker state unavailable".into()),
+    };
+    let draining = draining && !report.is_empty();
     let mut expected = if draining {
-        generations(&fs::read(dir.join(DRAIN)).map_err(|_| "Worker did not drain")?)?
+        generations(&report)?
     } else {
         Vec::new()
     };
     let discovered = discover(&expected).ok_or("Terminal host discovery failed")?;
-    if !draining
-        && !dir
-            .join(DRAIN)
-            .try_exists()
-            .map_err(|_| "Worker state unavailable")?
-    {
-        return Ok(None);
-    }
     for pair in discovered {
         if !valid_key(&pair.0) || !valid_key(&pair.1) {
             return Err("Invalid discovered generation".into());
@@ -140,16 +176,31 @@ struct Accepted {
     _ack: File,
 }
 
+/// The user chose Quit. Leave the worker off, but only if this desktop had
+/// taken over: closing a failed takeover gives the sessions back.
+pub(crate) fn quitting(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    if app.try_state::<Accepted>().is_none() {
+        return;
+    }
+    if let Ok(dir) = app.path().app_local_data_dir() {
+        let _ = File::create(dir.join(QUIT));
+    }
+}
+
 // The WebView's entry point calls this only after all imports succeed. Until
 // then even a stalled WebView cannot disturb a running worker. A failed
 // mount exits without accepting the handoff so the supervisor retries.
+// Every step can be repeated: the renderer retries, and its recovery screen
+// lets the user try again or accept without a verified handoff (`force`).
 pub(crate) fn ready(
     app: &tauri::AppHandle,
     complete: bool,
+    force: bool,
 ) -> Result<Option<Vec<(String, String)>>, String> {
     use tauri::Manager;
     let handoff = app.try_state::<Handoff>().ok_or("Unexpected takeover")?;
-    let mut started = handoff.0.lock().map_err(|_| "Startup failed")?;
+    let mut takeover = handoff.takeover.lock().map_err(|_| "Startup failed")?;
     let dir = app
         .path()
         .app_local_data_dir()
@@ -158,7 +209,7 @@ pub(crate) fn ready(
         return Ok(None);
     }
     if complete {
-        if !*started {
+        if !takeover.leased || !(takeover.verified || force) {
             return Err("Desktop not ready".into());
         }
         let ack = wait_lease(&dir, READY, Duration::from_secs(3)).map_err(|_| "Ack failed")?;
@@ -166,29 +217,43 @@ pub(crate) fn ready(
         app.manage(Accepted { _ack: ack });
         return Ok(None);
     }
-    if *started {
-        return Err("Takeover already pending".into());
-    }
-    let watch = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(110));
-        if watch.try_state::<Accepted>().is_none() {
-            std::process::exit(1);
+    if !takeover.leased {
+        // None: disabled since this process started, so nothing to take over.
+        if let Some(acquired) = desktop(&dir).map_err(|_| "Desktop lease unavailable")? {
+            app.manage(acquired);
         }
-    });
-    let acquired = desktop(&dir)
-        .map_err(|_| "Desktop lease unavailable")?
-        .ok_or("Startup state changed")?;
-    app.manage(acquired);
+        let _ = fs::remove_file(dir.join(QUIT));
+        takeover.leased = true;
+        // The renderer's time starts only now. Waiting for the worker above
+        // can take a minute and must not count against it.
+        handoff.pending.store(true, Ordering::SeqCst);
+        let watch = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(WATCHDOG);
+            let pending = watch
+                .try_state::<Handoff>()
+                .is_some_and(|h| h.pending.load(Ordering::SeqCst));
+            if pending && watch.try_state::<Accepted>().is_none() {
+                std::process::exit(1);
+            }
+        });
+        crate::start_host_services(app);
+    }
     let draining = lease(&dir, ACTIVE)
         .map_err(|_| "Worker state unavailable")?
         .is_none();
-    crate::start_host_services(app);
     let hub = app.state::<crate::host_client::HostHub>();
-    let expected = expected_panes(&dir, draining, |expected| hub.adopted_worker_panes(expected))?;
-    *started = true;
+    let expected = expected_panes(&dir, draining, |expected| {
+        hub.adopted_worker_panes(expected)
+    })?;
+    takeover.verified = true;
+    if expected.is_none() {
+        handoff.pending.store(false, Ordering::SeqCst);
+    }
     Ok(expected)
 }
+/// Below `KEEP_DEADLINE`, after which unclaimed panes would be closed.
+const WATCHDOG: Duration = Duration::from_secs(110);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -325,6 +390,7 @@ fn resolve(
     config: &Config,
     profiles: &[accounts::AgentAccount],
     inherited: &terminal_env::EnvPlan,
+    home: &Path,
     probe: impl FnOnce(&Path) -> Option<bool>,
 ) -> Option<Value> {
     let (shell, name, key) = if p.agent_id == "codex" {
@@ -344,17 +410,23 @@ fn resolve(
         None => None,
     };
     let profile = account.map(|a| &a.config_dir);
-    // Keep only this agent's resolved pointer in the launch identity. The
-    // worker filters its inherited CLI variables before applying this map.
-    let mut env = terminal_env::EnvPlan::default();
-    if let Some(dir) = inherited.get(key) {
-        env.set(key, dir);
-    }
-    let env = crate::pty::pane_environment(env, account);
-    if let Some(dir) = env.get(key) {
-        if !Path::new(dir).is_absolute() {
-            return None;
-        }
+    // The same environment a desktop pane gets. The worker adds the session
+    // secret and the MCP address, which exist only once it runs.
+    let mut env = crate::pty::pane_environment(inherited.clone(), account);
+    crate::pty::complete_environment(
+        &mut env,
+        Some(&p.agent_id),
+        account.map(|a| Path::new(&a.config_dir)),
+        home,
+    );
+    // Only this agent's profile pointer belongs to the launch identity: a
+    // changed PATH must not disown a surviving session.
+    let pointer = env.get(key).map(str::to_owned);
+    if pointer
+        .as_deref()
+        .is_some_and(|d| !Path::new(d).is_absolute())
+    {
+        return None;
     }
     let args = if p.agent_id == "codex" {
         let (isolate, warn) = crate::hook::codex::spawn_isolation(probe(shell));
@@ -372,14 +444,25 @@ fn resolve(
     Some(json!({
         "workspaceId":p.workspace_id,"workspaceName":p.workspace_name,"name":p.name,
         "terminalId":p.terminal_id,"sessionId":p.session_id,"agentId":p.agent_id,
-        "cwd":p.cwd,"shell":shell,"args":args,"env":env.into_map(),"cols":100,"rows":35,
+        "cwd":p.cwd,"shell":shell,"args":args,"env":env.into_map(),"profile":pointer,"cols":100,"rows":35,
         "meta":{"agentId":p.agent_id,"accountId":p.account_id,"claudeConfigDir":profile,"worktreeMode":false}
     }))
 }
 
+const STATUS: &str = "remote-boot.status";
 fn status(dir: &Path, state: &str) {
     // Deliberately omit gateway data, workspace names, command lines and credentials.
-    let _ = fs::write(dir.join("remote-boot.status"), state);
+    let _ = fs::write(dir.join(STATUS), state);
+}
+/// The worker's own last word says more than its exit code.
+fn worker_ended(dir: &Path) -> String {
+    let last = fs::read_to_string(dir.join(STATUS)).unwrap_or_default();
+    let last: String = last
+        .chars()
+        .filter(|c| c.is_ascii_graphic() || *c == ' ')
+        .take(40)
+        .collect();
+    format!("Worker stopped ({last})")
 }
 fn session_zero() -> bool {
     #[link(name = "kernel32")]
@@ -391,31 +474,93 @@ fn session_zero() -> bool {
     unsafe { ProcessIdToSessionId(std::process::id(), &mut session) != 0 && session == 0 }
 }
 
-fn wait_for_desktop(dir: &Path) -> Result<(), String> {
+/// How a supervised run ended without an error.
+#[derive(Debug, PartialEq)]
+enum End {
+    /// The gateway no longer knows this PC.
+    Revoked,
+    /// A desktop took over and was quit on purpose.
+    Quit,
+    /// A desktop took over and disappeared (crash, sign-out).
+    Resume,
+    /// `STOP` was requested.
+    Stopped,
+}
+
+fn stop_requested(dir: &Path) -> bool {
+    matches!(dir.join(STOP).try_exists(), Ok(true))
+}
+
+/// `active` tells a desktop that this worker's report is current. Drop it on
+/// acceptance: held any longer, a desktop reopened right after closing would
+/// wait for a report nobody writes.
+fn wait_for_desktop(dir: &Path, mut active: Option<File>) -> Result<End, String> {
     let mut accepted = false;
     loop {
+        if stop_requested(dir) {
+            return Ok(End::Stopped);
+        }
         // The desktop takes READY before removing DRAIN. A stalled or
         // failed removal must still roll back on watchdog termination.
         if matches!(dir.join(DRAIN).try_exists(), Ok(false))
             && matches!(lease(dir, READY), Ok(None))
         {
             accepted = true;
+            drop(active.take());
         }
         if matches!(lease(dir, INTENT), Ok(Some(_))) {
-            return if accepted {
-                Ok(())
-            } else {
+            return if !accepted {
                 Err("Desktop startup abandoned".into())
+            } else if matches!(dir.join(QUIT).try_exists(), Ok(true)) {
+                Ok(End::Quit)
+            } else {
+                Ok(End::Resume)
             };
         }
         // Keep the task job alive until the desktop releases its lease.
-        std::thread::sleep(Duration::from_millis(if accepted { 2000 } else { 100 }));
+        std::thread::sleep(Duration::from_millis(if accepted { 1000 } else { 100 }));
+    }
+}
+
+/// The worker prints `alive` every five seconds and `drained [...]` at the
+/// end, one line each. Anything longer than a full report ends the reader.
+const LINE_LIMIT: u64 = 32768;
+fn read_lines(stdout: impl io::Read, lines: &std::sync::mpsc::Sender<Vec<u8>>) {
+    use io::{BufRead, Read};
+    let mut stdout = io::BufReader::new(stdout);
+    loop {
+        let mut line = Vec::new();
+        match (&mut stdout)
+            .take(LINE_LIMIT + 1)
+            .read_until(b'\n', &mut line)
+        {
+            Ok(n) if n > 0 && n as u64 <= LINE_LIMIT => {
+                if lines.send(line).is_err() {
+                    return;
+                }
+            }
+            _ => return,
+        }
+    }
+}
+
+/// Counts the supervisor's own turns, not time: a PC that slept must not
+/// take the pause for a hung worker.
+#[derive(Default)]
+struct Pulse(u32);
+const TICK: Duration = Duration::from_millis(500);
+const SILENT_TICKS: u32 = 180;
+impl Pulse {
+    /// False once the worker has been silent for too long.
+    fn beat(&mut self, heard: bool) -> bool {
+        self.0 = if heard { 0 } else { self.0 + 1 };
+        self.0 < SILENT_TICKS
     }
 }
 
 fn clean_drain(
     child: &mut std::process::Child,
-    reader: std::sync::mpsc::Receiver<Vec<u8>>,
+    lines: std::sync::mpsc::Receiver<Vec<u8>>,
 ) -> Result<Vec<u8>, String> {
     let end = Instant::now() + Duration::from_secs(60);
     loop {
@@ -423,12 +568,15 @@ fn clean_drain(
             if !exit.success() {
                 return Err("Worker drain failed".into());
             }
-            let raw = reader
-                .recv_timeout(Duration::from_secs(2))
-                .map_err(|_| "Missing drain")?;
-            let reply = raw.strip_prefix(b"drained ").ok_or("Malformed drain")?;
-            generations(reply)?;
-            return Ok(reply.to_vec());
+            loop {
+                let line = lines
+                    .recv_timeout(Duration::from_secs(2))
+                    .map_err(|_| "Missing drain")?;
+                if let Some(reply) = line.strip_prefix(b"drained ") {
+                    generations(reply)?;
+                    return Ok(reply.to_vec());
+                }
+            }
         }
         if Instant::now() >= end {
             let _ = child.kill();
@@ -439,7 +587,7 @@ fn clean_drain(
     }
 }
 
-fn run(dir: &Path, roaming: &Path, bin: &Path) -> Result<(), String> {
+fn run(dir: &Path, roaming: &Path, bin: &Path) -> Result<End, String> {
     let policy = policy::load();
     policy.check(policy::Lock::RemoteControl)?;
     if !crate::host_client::settings::load(&roaming.join("terminal-host.json")).enabled {
@@ -454,7 +602,7 @@ fn run(dir: &Path, roaming: &Path, bin: &Path) -> Result<(), String> {
     }
     let Some(owner) = lease(dir, OWNER).map_err(|_| "Boot lease failed")? else {
         if matches!(lease(dir, INTENT), Ok(None)) {
-            return wait_for_desktop(dir);
+            return wait_for_desktop(dir, None);
         }
         return Err("Boot lease busy".into());
     };
@@ -463,7 +611,13 @@ fn run(dir: &Path, roaming: &Path, bin: &Path) -> Result<(), String> {
         .is_none()
     {
         drop(owner);
-        return wait_for_desktop(dir);
+        return wait_for_desktop(dir, None);
+    }
+    let host = launch::locate_boot(dir, env!("CARGO_PKG_VERSION"), &bin.join(launch::HOST_EXE))?;
+    // A desktop that crashed or was quit with "Keep running" leaves its
+    // sessions there. Resuming them here would run them twice.
+    if launch::another_is_running(dir, &host.data_dir).map_err(|_| "Cannot list hosts")? {
+        return Err("Desktop sessions still running".into());
     }
     let linked = binding(dir)?;
     let snapshot = load_snapshot(dir)?;
@@ -490,10 +644,11 @@ fn run(dir: &Path, roaming: &Path, bin: &Path) -> Result<(), String> {
     let inherited = environment.inherited();
     // One configured Codex binary per launch, even with 64 saved sessions.
     let isolation = std::cell::OnceCell::new();
+    let home = dirs::home_dir().unwrap_or_default();
     let panes: Vec<_> = checked(saved["panes"].take())?
         .into_iter()
         .filter_map(|p| {
-            resolve(p, &config, &profiles, &inherited, |binary| {
+            resolve(p, &config, &profiles, &inherited, &home, |binary| {
                 *isolation
                     .get_or_init(|| crate::hook::codex::supported_for_binary(binary, &environment))
             })
@@ -502,10 +657,11 @@ fn run(dir: &Path, roaming: &Path, bin: &Path) -> Result<(), String> {
     if panes.is_empty() {
         return Err("No eligible sessions".into());
     }
+    launch::install(&host)?;
     // A nonempty worker lease requires a fresh, successful drain. Publish
     // an invalid record first, while still holding the exclusive owner.
     fs::write(dir.join(DRAIN), []).map_err(|_| "Cannot reset handoff")?;
-    let _active = wait_lease(dir, ACTIVE, Duration::from_secs(1)).map_err(|_| "Worker busy")?;
+    let active = wait_lease(dir, ACTIVE, Duration::from_secs(1)).map_err(|_| "Worker busy")?;
     let mut child = terminal_env::command_with(&environment, &config.node)
         .env_remove("NODE_OPTIONS")
         .env_remove("NODE_PATH")
@@ -518,50 +674,60 @@ fn run(dir: &Path, roaming: &Path, bin: &Path) -> Result<(), String> {
         .spawn()
         .map_err(|_| "Worker failed")?;
     let stdout = child.stdout.take().ok_or("Worker output unavailable")?;
-    let (writer, reader) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        use std::io::Read;
-        let mut bytes = Vec::new();
-        if stdout.take(32769).read_to_end(&mut bytes).is_ok() && bytes.len() <= 32768 {
-            let _ = writer.send(bytes);
-        }
-    });
-    let payload = json!({"device":device,"dataDir":dir,"hostExe":bin.join("swarmterm-host.exe"),
-        "version":env!("CARGO_PKG_VERSION"),"panes":panes});
+    let (writer, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || read_lines(stdout, &writer));
+    let payload = json!({"device":device,"dataDir":dir,"hostDir":host.data_dir,
+        "version":env!("CARGO_PKG_VERSION"),"mcp":!policy.disable_mcp,"panes":panes});
     let mut input = child.stdin.take().ok_or("Worker pipe unavailable")?;
     if writeln!(input, "{payload}").is_err() {
         let _ = child.kill();
         let _ = child.wait();
         return Err("Worker pipe failed".into());
     }
+    let mut pulse = Pulse::default();
     loop {
         if let Some(exit) = child.try_wait().map_err(|_| "Worker wait failed")? {
             return if exit.success() {
-                Ok(())
+                Ok(End::Revoked)
             } else {
-                Err("Worker stopped".into())
+                Err(worker_ended(dir))
             };
         }
+        if !pulse.beat(lines.try_iter().count() > 0) {
+            // The sessions live in the terminal host. The next worker
+            // attaches to them.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Worker not responding".into());
+        }
         let intent = lease(dir, INTENT).map(|probe| probe.is_none());
+        let stopping = stop_requested(dir);
         let valid = matches!(config_file.try_exists(), Ok(true))
             && matches!(dir.join(PENDING).try_exists(), Ok(false))
             && matches!(dir.join(SNAPSHOT).try_exists(), Ok(true))
             && binding(dir).as_ref() == Ok(&linked);
-        if !matches!(intent, Ok(false)) || !valid {
+        if !matches!(intent, Ok(false)) || !valid || stopping {
             // Closing stdin suspends Remote immediately. A clean worker
             // exit alone is insufficient: require its settled generations.
             drop(input);
-            let result = clean_drain(&mut child, reader).and_then(|list| {
+            // Without one the empty record stays, and the desktop reads the
+            // host's own list.
+            let result = clean_drain(&mut child, lines).and_then(|list| {
                 fs::write(dir.join(DRAIN), list).map_err(|_| "Cannot publish drain".to_owned())
             });
+            if let Err(reason) = &result {
+                status(dir, reason);
+            }
             drop(owner);
+            if stopping {
+                return Ok(End::Stopped);
+            }
             if matches!(intent, Ok(true)) || matches!(lease(dir, INTENT), Ok(None)) {
-                let ready = wait_for_desktop(dir);
-                return result.and(ready);
+                return wait_for_desktop(dir, Some(active));
             }
             return Err("Worker authorization or lease changed".into());
         }
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(TICK);
     }
 }
 pub fn main() -> i32 {
@@ -576,15 +742,54 @@ pub fn main() -> i32 {
         return 2;
     };
     let Some(bin) = exe.parent() else { return 2 };
-    // A missing user drive, DPAPI profile or startup manifest may be
-    // transient. Every attempt rechecks policy, pairing and snapshot.
+    // A request from before this start was meant for an earlier process.
+    let _ = fs::remove_file(dir.join(STOP));
+    let Ok(running) = claim(&dir) else { return 1 };
+    let code = supervise(
+        &dir,
+        || run(&dir, &roaming.join(ID), bin),
+        std::thread::sleep,
+    );
+    drop(running);
+    let _ = fs::remove_file(dir.join(RUNNING));
+    code
+}
+
+/// A missing user drive, DPAPI profile or startup manifest may be
+/// transient. Every attempt rechecks policy, pairing and snapshot.
+fn supervise(
+    dir: &Path,
+    mut attempt: impl FnMut() -> Result<End, String>,
+    mut pause: impl FnMut(Duration),
+) -> i32 {
     let mut seconds = 1;
     let mut missing = 0;
     loop {
-        if run(&dir, &roaming.join(ID), bin).is_ok() {
-            return 0;
+        let ended = if stop_requested(dir) {
+            Ok(End::Stopped)
+        } else {
+            attempt()
+        };
+        match ended {
+            Ok(End::Stopped) => {
+                status(dir, "stopped");
+                let _ = fs::remove_file(dir.join(STOP));
+                return 0;
+            }
+            Ok(End::Revoked) => {
+                status(dir, "revoked");
+                return 0;
+            }
+            Ok(End::Quit) => {
+                status(dir, "off until the next restart");
+                return 0;
+            }
+            Ok(End::Resume) => {
+                seconds = 1;
+                continue;
+            }
+            Err(reason) => status(dir, &format!("unavailable: {reason}")),
         }
-        status(&dir, "unavailable");
         missing = if matches!(dir.join(CONFIG).try_exists(), Ok(false)) {
             missing + 1
         } else {
@@ -593,7 +798,12 @@ pub fn main() -> i32 {
         if missing >= 10 {
             return 1;
         }
-        std::thread::sleep(Duration::from_secs(seconds));
+        for _ in 0..seconds * 2 {
+            if stop_requested(dir) {
+                break;
+            }
+            pause(TICK);
+        }
         seconds = (seconds * 2).min(30);
     }
 }
@@ -623,6 +833,16 @@ mod tests {
         }
     }
     #[test]
+    fn scripts_can_tell_a_live_supervisor_from_a_leftover() {
+        let tmp = tempfile::tempdir().unwrap();
+        let running = claim(tmp.path()).unwrap();
+        assert!(claim(tmp.path()).is_err());
+        assert!(fs::remove_file(tmp.path().join(RUNNING)).is_err());
+        drop(running);
+        drop(claim(tmp.path()).unwrap());
+        fs::remove_file(tmp.path().join(RUNNING)).unwrap();
+    }
+    #[test]
     fn backoff_and_incomplete_drain_include_surviving_worker_panes_until_acceptance() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
@@ -632,7 +852,8 @@ mod tests {
             json!({"terminalId":"normal","spawnId":"c","meta":{"agentId":"codex"}}),
         ]);
         let discovery = crate::host_client::Discovery::default();
-        let discover = |expected: &[(String, String)]| discovery.verified(true, panes.list(), expected);
+        let discover =
+            |expected: &[(String, String)]| discovery.verified(true, panes.list(), expected);
         let both = Some(vec![
             ("first".to_string(), "a".to_string()),
             ("second".to_string(), "b".to_string()),
@@ -641,6 +862,8 @@ mod tests {
         // drain. The desktop can still prove ownership via the host ledger.
         fs::write(dir.join(DRAIN), []).unwrap();
         assert_eq!(expected_panes(dir, false, discover).unwrap(), both);
+        assert_eq!(expected_panes(dir, true, discover).unwrap(), both);
+        fs::write(dir.join(DRAIN), "cut short").unwrap();
         assert!(expected_panes(dir, true, discover).is_err());
         fs::write(dir.join(DRAIN), "[]").unwrap();
         assert_eq!(expected_panes(dir, true, discover).unwrap(), both);
@@ -651,6 +874,128 @@ mod tests {
         assert_eq!(expected_panes(dir, false, discover).unwrap(), both);
         retire_drain(dir).unwrap();
         assert_eq!(expected_panes(dir, false, discover).unwrap(), None);
+    }
+
+    #[test]
+    fn a_desktop_without_a_worker_does_not_depend_on_host_discovery() {
+        let dir = tempfile::tempdir().unwrap();
+        for draining in [false, true] {
+            let expected = expected_panes(dir.path(), draining, |_| None);
+            assert_eq!(expected, Ok(None));
+        }
+        fs::write(dir.path().join(DRAIN), []).unwrap();
+        assert!(expected_panes(dir.path(), false, |_| None).is_err());
+    }
+
+    /// Accept like `ready` does and return what the desktop holds.
+    fn accept(dir: &Path) -> (DesktopLease, File) {
+        let gui = desktop(dir).unwrap().unwrap();
+        let ack = lease(dir, READY).unwrap().unwrap();
+        retire_drain(dir).unwrap();
+        (gui, ack)
+    }
+
+    #[test]
+    fn a_desktop_can_reopen_right_after_closing() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        fs::write(dir.join(CONFIG), "{}").unwrap();
+        fs::write(dir.join(DRAIN), "[]").unwrap();
+        let first = accept(dir);
+        let active = lease(dir, ACTIVE).unwrap().unwrap();
+        let root = dir.to_owned();
+        let supervisor = std::thread::spawn(move || wait_for_desktop(&root, Some(active)));
+        // The report is only current until the desktop accepted it.
+        let released = wait_lease(dir, ACTIVE, Duration::from_secs(5)).unwrap();
+        drop(released);
+        drop(first);
+        let second = desktop(dir).unwrap().unwrap();
+        let draining = lease(dir, ACTIVE).unwrap().is_none();
+        assert_eq!(expected_panes(dir, draining, |_| None), Ok(None));
+        drop(second);
+        assert_eq!(supervisor.join().unwrap(), Ok(End::Resume));
+    }
+
+    #[test]
+    fn the_worker_returns_after_a_crash_but_not_after_quit() {
+        for (quit, end) in [(false, End::Resume), (true, End::Quit)] {
+            let d = tempfile::tempdir().unwrap();
+            let dir = d.path();
+            fs::write(dir.join(CONFIG), "{}").unwrap();
+            let gui = accept(dir);
+            let root = dir.to_owned();
+            let supervisor = std::thread::spawn(move || wait_for_desktop(&root, None));
+            std::thread::sleep(Duration::from_millis(300));
+            if quit {
+                fs::write(dir.join(QUIT), []).unwrap();
+            }
+            drop(gui);
+            assert_eq!(supervisor.join().unwrap(), Ok(end));
+        }
+    }
+
+    #[test]
+    fn supervision_retries_reports_reasons_and_obeys_a_stop_request() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        fs::write(dir.join(CONFIG), "{}").unwrap();
+        let read = || fs::read_to_string(dir.join(STATUS)).unwrap();
+        let mut results = vec![
+            Ok(End::Quit),
+            Ok(End::Resume),
+            Err("Not paired".to_string()),
+            Err("Not paired".to_string()),
+        ];
+        let mut slept = Duration::ZERO;
+        let code = supervise(
+            dir,
+            || results.pop().unwrap(),
+            |time| {
+                assert_eq!(read(), "unavailable: Not paired");
+                slept += time;
+            },
+        );
+        assert_eq!((code, slept), (0, Duration::from_secs(3)));
+        assert_eq!(read(), "off until the next restart");
+        // Requested during a pause: no further attempt, and the file is gone.
+        let mut attempts = 0;
+        let code = supervise(
+            dir,
+            || {
+                attempts += 1;
+                Err("Not paired".into())
+            },
+            |_| fs::write(dir.join(STOP), []).unwrap(),
+        );
+        assert_eq!((code, attempts), (0, 1));
+        assert!(!dir.join(STOP).exists());
+        assert_eq!(read(), "stopped");
+        // Disabled without a request: give up in the end.
+        fs::remove_file(dir.join(CONFIG)).unwrap();
+        assert_eq!(supervise(dir, || Err("No boot config".into()), |_| ()), 1);
+    }
+
+    #[test]
+    fn only_a_silent_worker_counts_as_hung() {
+        let mut pulse = Pulse::default();
+        for _ in 0..3 {
+            assert!((1..SILENT_TICKS).all(|_| pulse.beat(false)));
+            assert!(pulse.beat(true));
+        }
+        assert!((1..SILENT_TICKS).all(|_| pulse.beat(false)));
+        assert!(!pulse.beat(false));
+    }
+
+    #[test]
+    fn worker_lines_are_split_and_bounded() {
+        let read = |bytes: &[u8]| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            read_lines(bytes, &tx);
+            drop(tx);
+            rx.into_iter().collect::<Vec<_>>()
+        };
+        assert_eq!(read(b"alive\nalive\ndrained []\n").len(), 3);
+        assert_eq!(read(&vec![b'x'; LINE_LIMIT as usize + 1]).len(), 0);
     }
 
     #[test]
@@ -701,7 +1046,7 @@ mod tests {
         let gui = desktop(dir).unwrap().unwrap();
         let ack = lease(dir, READY).unwrap().unwrap();
         let root = dir.to_owned();
-        let supervisor = std::thread::spawn(move || wait_for_desktop(&root));
+        let supervisor = std::thread::spawn(move || wait_for_desktop(&root, None));
         std::thread::sleep(Duration::from_millis(250));
         drop(ack);
         drop(gui);
@@ -716,7 +1061,7 @@ mod tests {
         let gui = desktop(dir).unwrap().unwrap();
         assert!(lease(dir, OWNER).unwrap().is_none());
         let root = dir.to_owned();
-        let supervisor = std::thread::spawn(move || wait_for_desktop(&root));
+        let supervisor = std::thread::spawn(move || wait_for_desktop(&root, None));
         std::thread::sleep(Duration::from_millis(100));
         assert!(!supervisor.is_finished());
         drop(gui);
@@ -802,13 +1147,26 @@ mod tests {
         p.agent_id = "claude-code".into();
         p.account_id = Some("primary".into());
         let inherited = terminal_env::EnvPlan::default();
-        let plan = resolve(p, &config, &[profile], &inherited, |_| unreachable!()).unwrap();
+        let plan = resolve(
+            p,
+            &config,
+            &[profile],
+            &inherited,
+            d.path(),
+            |_| unreachable!(),
+        )
+        .unwrap();
         assert_eq!(plan["args"], json!(["--resume", pane()["sessionId"]]));
         assert_eq!(plan["env"]["CLAUDE_CONFIG_DIR"], json!(d.path()));
+        assert_eq!(plan["profile"], json!(d.path()));
+        // Like a desktop pane, not a bare service environment.
+        assert_eq!(plan["env"]["TERM"], "xterm-256color");
+        assert_eq!(plan["env"]["COLORTERM"], "truecolor");
+        assert!(plan["env"]["PATH"].is_string());
         let mut p: Saved = serde_json::from_value(pane()).unwrap();
         p.agent_id = "claude-code".into();
         p.account_id = Some("gone".into());
-        assert!(resolve(p, &config, &[], &inherited, |_| unreachable!()).is_none());
+        assert!(resolve(p, &config, &[], &inherited, d.path(), |_| unreachable!()).is_none());
     }
 
     #[test]
@@ -823,13 +1181,13 @@ mod tests {
         };
         fs::write(config.codex.as_ref().unwrap(), "fake").unwrap();
         fs::write(config.claude.as_ref().unwrap(), "fake").unwrap();
-        for (agent, key) in [
-            ("codex", "CODEX_HOME"),
-            ("claude-code", "CLAUDE_CONFIG_DIR"),
+        for (agent, key, secret) in [
+            ("codex", "CODEX_HOME", "OPENAI_API_KEY"),
+            ("claude-code", "CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY"),
         ] {
             let mut env = terminal_env::EnvPlan::default();
             env.set(&key.to_lowercase(), d.path().to_str().unwrap());
-            env.set("OPENAI_API_KEY", "fake");
+            env.set(secret, "fake");
             let account = accounts::AgentAccount {
                 id: "custom".into(),
                 name: "Custom".into(),
@@ -840,32 +1198,40 @@ mod tests {
                 let mut p: Saved = serde_json::from_value(pane()).unwrap();
                 p.agent_id = agent.into();
                 p.account_id = id.map(str::to_owned);
-                resolve(p, &config, std::slice::from_ref(&account), env, |_| {
-                    Some(true)
-                })
+                resolve(
+                    p,
+                    &config,
+                    std::slice::from_ref(&account),
+                    env,
+                    d.path(),
+                    |_| Some(true),
+                )
             };
             let default = plan(None, &env).unwrap();
-            assert_eq!(default["env"][key], json!(d.path()));
-            assert_eq!(default["env"].as_object().unwrap().len(), 1);
+            // Windows names are case-insensitive, the inherited spelling stays.
+            assert_eq!(default["env"][key.to_lowercase()], json!(d.path()));
+            assert_eq!(default["profile"], json!(d.path()));
             assert_eq!(default["meta"].get("accountId"), Some(&Value::Null));
             assert!(default["meta"]["claudeConfigDir"].is_null());
             assert!(plan(Some("missing"), &env).is_none());
             env.set(key, d.path().join("missing").to_str().unwrap());
             let pending = plan(None, &env).unwrap();
-            assert_eq!(pending["env"][key], json!(d.path().join("missing")));
+            assert_eq!(pending["profile"], json!(d.path().join("missing")));
             let mut delayed: Saved = serde_json::from_value(pane()).unwrap();
             delayed.cwd = d.path().join("offline");
             delayed.agent_id = agent.into();
             let mixed = [
                 default,
-                resolve(delayed, &config, &[], &env, |_| Some(true)).unwrap(),
+                resolve(delayed, &config, &[], &env, d.path(), |_| Some(true)).unwrap(),
             ];
             assert_eq!(mixed[1]["cwd"], json!(d.path().join("offline")));
             let named = plan(Some("custom"), &env).unwrap();
             assert_eq!(named["env"][key], json!(custom));
             assert_eq!(named["meta"]["accountId"], "custom");
             assert_eq!(named["meta"]["claudeConfigDir"], json!(custom));
-            assert_eq!(named["env"].as_object().unwrap().len(), 1);
+            assert_eq!(named["profile"], json!(custom));
+            // A key in the environment would override the account's own login.
+            assert!(named["env"].get(secret).is_none());
         }
     }
 
@@ -882,7 +1248,7 @@ mod tests {
         let env = terminal_env::EnvPlan::default();
         for verdict in [Some(true), Some(false), None] {
             let p = serde_json::from_value(pane()).unwrap();
-            let plan = resolve(p, &config, &[], &env, |binary| {
+            let plan = resolve(p, &config, &[], &env, d.path(), |binary| {
                 assert_eq!(binary, cli.as_path());
                 verdict
             })
@@ -893,7 +1259,7 @@ mod tests {
                 json!(["resume", pane()["sessionId"]])
             };
             assert_eq!(plan["args"], expected);
-            assert_eq!(plan["env"], json!({}));
+            assert_eq!(plan["profile"], Value::Null);
         }
     }
     #[test]
@@ -922,6 +1288,7 @@ mod tests {
         item["agentId"] = json!("claude-code");
         item["accountId"] = json!(account_id);
         save(dir, json!([item])).unwrap();
+        fs::write(dir.join(launch::HOST_EXE), "not executed").unwrap();
         fs::write(dir.join("swarmterm-boot.mjs"),r#"
             import {writeFileSync} from 'node:fs'
             let raw = ''
@@ -930,9 +1297,10 @@ mod tests {
                 if(!raw.endsWith(String.fromCharCode(10))) return
                 const data = JSON.parse(raw)
                 if(data.device.secret !== 'c'.repeat(64) || data.panes[0].args[0] !== '--resume' ||
-                    data.panes[0].env.CLAUDE_CONFIG_DIR !== data.dataDir || process.argv.length !== 2)
+                    data.panes[0].profile !== data.dataDir || !data.hostDir.endsWith('-boot') || process.argv.length !== 2)
                     process.exit(2)
                 writeFileSync('ready', 'ok')
+                setInterval(() => console.log('alive'), 100).unref()
             })
             process.stdin.once('end',()=>setTimeout(()=>{
               writeFileSync('closed', 'ok')
@@ -988,8 +1356,15 @@ mod tests {
         let ack = lease(dir, READY).unwrap().unwrap();
         retire_drain(dir).unwrap();
         std::thread::sleep(Duration::from_millis(250));
+        fs::write(dir.join(QUIT), []).unwrap();
         drop(desktop);
-        t.join().unwrap().unwrap();
+        assert_eq!(t.join().unwrap(), Ok(End::Quit));
         drop(ack);
+        fs::remove_file(dir.join("closed")).unwrap();
+        fs::remove_file(dir.join("ready")).unwrap();
+        let t = launch();
+        fs::write(dir.join(STOP), []).unwrap();
+        assert_eq!(t.join().unwrap(), Ok(End::Stopped));
+        assert!(dir.join("closed").exists());
     }
 }

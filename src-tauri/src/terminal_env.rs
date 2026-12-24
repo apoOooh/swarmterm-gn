@@ -435,7 +435,10 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     command_with(&child_policy(), program)
 }
 
-pub(crate) fn command_with(policy: &EnvPolicy, program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+pub(crate) fn command_with(
+    policy: &EnvPolicy,
+    program: impl AsRef<std::ffi::OsStr>,
+) -> std::process::Command {
     let mut cmd = std::process::Command::new(program);
     cmd.env_clear();
     cmd.envs(policy.inherited().iter());

@@ -1033,6 +1033,41 @@ pub(crate) fn pane_environment(
     inherited
 }
 
+/// The part of a pane's environment that does not depend on the running
+/// app, shared with panes the pre-login worker starts.
+///
+/// PATH is the registry's as of now (SWA-83 V3): a CLI or Git installed while
+/// Swarmterm runs is found in a new pane without an app restart. Only
+/// appended, so whatever order the app's own PATH has keeps winning.
+/// Dev builds also drop Cargo's build-script folders (SWA-108), or agent
+/// shims run by cmd.exe miss `node` behind a PATH over 8191 chars.
+///
+/// Claude Code runs hooks through Git Bash and finds it only via `git` on
+/// PATH or the standard folders; tell it where ours is when it would not
+/// (registry install root, SWA-83). A value the user set always wins.
+pub(crate) fn complete_environment(
+    env: &mut crate::terminal_env::EnvPlan,
+    agent_id: Option<&str>,
+    profile_dir: Option<&std::path::Path>,
+    home: &std::path::Path,
+) {
+    let path_now = crate::runtime_path::for_children(&crate::runtime_path::refreshed(
+        env.get("PATH").unwrap_or_default(),
+    ));
+    env.set("PATH", path_now);
+    if agent_id == Some("claude-code") {
+        let config = crate::voice::completion::reader::claude_config_dir(profile_dir, home);
+        let found = crate::git_bash::find(Some(&config));
+        if let Some(value) =
+            crate::git_bash::pane_value(found.as_ref(), env.get("CLAUDE_CODE_GIT_BASH_PATH"))
+        {
+            env.set("CLAUDE_CODE_GIT_BASH_PATH", value);
+        }
+    }
+    env.set("COLORTERM", "truecolor");
+    env.set("TERM", "xterm-256color");
+}
+
 fn plan_spawn(
     app: &AppHandle,
     state: &AppState,
@@ -1084,31 +1119,12 @@ fn plan_spawn(
     let profile_dir = account
         .as_ref()
         .map(|a| std::path::PathBuf::from(&a.config_dir));
-    // The registry PATH as of now (SWA-83 V3): a CLI or Git installed while
-    // Swarmterm runs is found in a new pane without an app restart. Only
-    // appended, so whatever order the app's own PATH has keeps winning.
-    // Dev builds also drop Cargo's build-script folders (SWA-108), or agent
-    // shims run by cmd.exe miss `node` behind a PATH over 8191 chars.
-    let path_now = crate::runtime_path::for_children(&crate::runtime_path::refreshed(
-        env.get("PATH").unwrap_or_default(),
-    ));
-    env.set("PATH", path_now);
-    // Claude Code runs hooks through Git Bash and finds it only via `git` on
-    // PATH or the standard folders; tell it where ours is when it would not
-    // (registry install root, SWA-83). A value the user set always wins.
-    if options.agent_id.as_deref() == Some("claude-code") {
-        let home = app.path().home_dir().unwrap_or_default();
-        let config =
-            crate::voice::completion::reader::claude_config_dir(profile_dir.as_deref(), &home);
-        let found = crate::git_bash::find(Some(&config));
-        if let Some(value) =
-            crate::git_bash::pane_value(found.as_ref(), env.get("CLAUDE_CODE_GIT_BASH_PATH"))
-        {
-            env.set("CLAUDE_CODE_GIT_BASH_PATH", value);
-        }
-    }
-    env.set("COLORTERM", "truecolor");
-    env.set("TERM", "xterm-256color");
+    complete_environment(
+        &mut env,
+        options.agent_id.as_deref(),
+        profile_dir.as_deref(),
+        &app.path().home_dir().unwrap_or_default(),
+    );
     for (name, value) in extra_env(options.agent_id.as_deref(), options.extra_env.as_ref()) {
         env.set(name, value);
     }

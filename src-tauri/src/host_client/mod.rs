@@ -56,17 +56,15 @@ pub(crate) struct Discovery {
 
 #[cfg(windows)]
 impl Discovery {
-    fn record_discovery_failure(&self, current: bool, error: &str) {
-        // The worker launches only this build's host. A failed list there
-        // can hide a create even if worker death left no generation report.
-        // Legacy failures remain diagnostic; any explicitly expected pane
-        // must independently match the adopted set below.
-        if current {
+    fn record_discovery_failure(&self, dir: &std::path::Path, error: &str) {
+        // Only the pre-login worker's own host can hide a session it
+        // started. Failures of other hosts remain diagnostic; any explicitly
+        // expected pane must independently match the adopted set below.
+        if launch::is_boot_dir(dir) {
             self.adoption_failed
                 .store(true, std::sync::atomic::Ordering::Release);
-        } else {
-            self.unreachable.lock().unwrap().push(error.to_owned());
         }
+        self.unreachable.lock().unwrap().push(error.to_owned());
     }
 
     pub(crate) fn verified(
@@ -75,7 +73,11 @@ impl Discovery {
         panes: Vec<detached::DetachedPane>,
         expected: &[(String, String)],
     ) -> Option<Vec<(String, String)>> {
-        if !done || self.adoption_failed.load(std::sync::atomic::Ordering::Acquire) {
+        if !done
+            || self
+                .adoption_failed
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
             return None;
         }
         let verified = expected.iter().all(|(id, spawn)| {
@@ -586,14 +588,14 @@ fn older_hosts_note(legacy: &[String], unreachable: &[String]) -> Option<String>
     let mut parts = Vec::new();
     if !legacy.is_empty() {
         parts.push(format!(
-            "Panes from before the update still run on the terminal host {} until they are \
-             closed; new panes use the current host.",
+            "Panes from before the update or sign-in still run on the terminal host {} until \
+             they are closed; new panes use the current host.",
             legacy.join(", ")
         ));
     }
     if !unreachable.is_empty() {
         parts.push(format!(
-            "An older terminal host could not be reached ({}); its panes cannot be reopened.",
+            "Another terminal host could not be reached ({}); its panes cannot be reopened.",
             unreachable.join("; ")
         ));
     }
@@ -645,9 +647,9 @@ fn adopt(app: &AppHandle, client: &Client) {
             }
         }
         Err(e) => {
-            let hub = app.state::<HostHub>();
-            let current = hub.location(app).is_ok_and(|h| h.data_dir == client.dir);
-            hub.discovery.record_discovery_failure(current, &e);
+            app.state::<HostHub>()
+                .discovery
+                .record_discovery_failure(&client.dir, &e);
             eprintln!("[host] could not list surviving panes: {e}");
         }
     }
@@ -976,18 +978,21 @@ fn boot(app: &AppHandle) {
     {
         let mut slot = hub.client.lock().unwrap();
         let current = hub.location(app).ok();
-        if current.is_none() {
-            hub.discovery.adoption_failed
-                .store(true, std::sync::atomic::Ordering::Release);
-        }
         for host in every_host(app, &hub) {
             let this_build = current.as_ref() == Some(&host);
             match connect(app, &host, false, true) {
                 Ok(c) if this_build => *slot = Some(c),
                 Ok(c) => hub.legacy.lock().unwrap().push(c),
+                Err(_) if this_build => {}
+                // A discovery file whose host is gone is pruned below; one
+                // that runs but refuses us (a protocol we no longer speak)
+                // keeps its panes out of reach, which Settings says.
                 Err(e) if launch::endpoint_may_be_live(&host) => {
-                    eprintln!("[host] host at {} unreachable: {e}", host.data_dir.display());
-                    hub.discovery.record_discovery_failure(this_build, &e);
+                    eprintln!(
+                        "[host] host at {} unreachable: {e}",
+                        host.data_dir.display()
+                    );
+                    hub.discovery.record_discovery_failure(&host.data_dir, &e);
                 }
                 Err(_) => {}
             }
@@ -1208,7 +1213,7 @@ mod older_hosts_tests {
 
         let discovery = Discovery::default();
         let mut panes = Detached::default();
-        discovery.record_discovery_failure(false, "legacy server unreachable");
+        discovery.record_discovery_failure(&host.data_dir, "legacy server unreachable");
         assert!(discovery.verified(true, panes.list(), &[]).is_some());
         let expected = [("pane".to_string(), "generation".to_string())];
         assert!(discovery.verified(true, panes.list(), &expected).is_none());
@@ -1218,7 +1223,8 @@ mod older_hosts_tests {
         );
         assert!(discovery.verified(false, panes.list(), &expected).is_none());
         assert!(discovery.verified(true, panes.list(), &expected).is_some());
-        discovery.record_discovery_failure(true, "current host list timed out");
+        let boot = temp.path().join("host").join("1.0.0-abc-boot");
+        discovery.record_discovery_failure(&boot, "worker host list timed out");
         assert!(discovery.verified(true, panes.list(), &[]).is_none());
         assert!(discovery.verified(true, panes.list(), &expected).is_none());
     }

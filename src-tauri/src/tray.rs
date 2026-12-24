@@ -57,6 +57,8 @@ pub fn quit(app: &tauri::AppHandle, keep_hosted: bool) {
 
 fn quit_blocking(app: &tauri::AppHandle, keep_hosted: bool) {
     let state = app.state::<AppState>();
+    #[cfg(windows)]
+    crate::remote_boot::quitting(app);
     // Remove the voice discovery file so buzzkey never dials a dead pipe.
     crate::voice::shutdown(app);
     // Use `if let Ok` rather than `unwrap` so the process still exits even if the

@@ -110,6 +110,54 @@ pub fn locate(
     })
 }
 
+/// Marks the directory of a host the pre-login worker started. That host
+/// runs in Windows' service session, so it must never be this build's
+/// ordinary host: the desktop only attaches its panes, new ones run in the
+/// signed-in session.
+const BOOT_SUFFIX: &str = "-boot";
+const PIPES: &str = r"\\.\pipe\";
+
+pub fn is_boot_dir(dir: &Path) -> bool {
+    dir.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with(BOOT_SUFFIX))
+        && dir
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|n| n == HOSTS_DIR)
+}
+
+/// The host the pre-login worker uses, always in the versioned layout.
+pub fn locate_boot(local: &Path, app_version: &str, bundled: &Path) -> Result<HostDir, String> {
+    let mut host = locate(local, app_version, bundled, true)?;
+    let mut name = host.data_dir.into_os_string();
+    name.push(BOOT_SUFFIX);
+    host.data_dir = PathBuf::from(name);
+    host.exe = host.data_dir.join(HOST_EXE);
+    Ok(host)
+}
+
+/// Whether a host other than `own` runs. Asked by the pre-login worker,
+/// which must not resume a session such a host may still hold. The pipe
+/// decides, not the pid: a discovery file outlives a reboot and its pid can
+/// belong to any process by then.
+pub fn another_is_running(local: &Path, own: &Path) -> std::io::Result<bool> {
+    let pipes: std::collections::HashSet<String> = others(local, own)
+        .iter()
+        .filter_map(|d| read_endpoint(d))
+        .filter_map(|ep| Some(ep.pipe.strip_prefix(PIPES)?.to_lowercase()))
+        .collect();
+    if pipes.is_empty() {
+        return Ok(false);
+    }
+    for entry in std::fs::read_dir(PIPES)? {
+        if pipes.contains(&entry?.file_name().to_string_lossy().to_lowercase()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Copy the shipped binary into the version directory unless an intact
 /// copy is there. Checked by hash on every start, not by existence: a copy
 /// that was cut short or altered must not run. Written under a temporary
@@ -209,7 +257,11 @@ pub(super) fn endpoint_may_be_live(host: &HostDir) -> bool {
         PROCESS_QUERY_LIMITED_INFORMATION,
     };
     let Some(ep) = read_endpoint(&host.data_dir) else {
-        return host.data_dir.join(ENDPOINT_FILE).try_exists().unwrap_or(true);
+        return host
+            .data_dir
+            .join(ENDPOINT_FILE)
+            .try_exists()
+            .unwrap_or(true);
     };
     let mut image = vec![0u16; 32768];
     let mut len = image.len() as u32;
@@ -413,6 +465,51 @@ mod tests {
             line,
             r#""C:\Program Files\Swarmterm\swarmterm-host.exe" --data-dir "C:\Users\a b\AppData\Local\x\\""#
         );
+    }
+
+    #[test]
+    fn the_worker_host_is_never_this_builds_ordinary_host() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shipped = tmp.path().join("shipped.exe");
+        std::fs::write(&shipped, "host").unwrap();
+        let usual = locate(tmp.path(), "1.2.3", &shipped, true).unwrap();
+        let boot = locate_boot(tmp.path(), "1.2.3", &shipped).unwrap();
+        assert_ne!(usual.data_dir, boot.data_dir);
+        assert!(is_boot_dir(&boot.data_dir) && !is_boot_dir(&usual.data_dir));
+        assert!(!is_boot_dir(Path::new(r"C:\x\other-boot")));
+        // The desktop finds it as a host of another build.
+        install(&boot).unwrap();
+        std::fs::write(boot.data_dir.join(ENDPOINT_FILE), "{}").unwrap();
+        assert_eq!(others(tmp.path(), &usual.data_dir), [boot.data_dir.clone()]);
+        // A damaged copy is replaced, not refused forever.
+        std::fs::write(&boot.exe, "cut").unwrap();
+        install(&boot).unwrap();
+        assert_eq!(std::fs::read(&boot.exe).unwrap(), b"host");
+    }
+
+    #[test]
+    fn only_an_existing_pipe_counts_as_another_running_host() {
+        use tokio::net::windows::named_pipe::ServerOptions;
+        let tmp = tempfile::tempdir().unwrap();
+        let own = tmp.path().join(HOSTS_DIR).join("2-boot");
+        let other = tmp.path().join(HOSTS_DIR).join("1");
+        let pipe = format!(r"{PIPES}swarmterm-test-{}", uuid::Uuid::new_v4());
+        // This process lives, but it is not a host: a reused pid.
+        let endpoint = serde_json::json!({"pipe": pipe, "token": "t", "pid": std::process::id()});
+        for dir in [&own, &other] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(ENDPOINT_FILE), endpoint.to_string()).unwrap();
+        }
+        assert!(!another_is_running(tmp.path(), &own).unwrap());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let _server = ServerOptions::new().create(&pipe).unwrap();
+        assert!(another_is_running(tmp.path(), &own).unwrap());
+        std::fs::remove_dir_all(&other).unwrap();
+        assert!(!another_is_running(tmp.path(), &own).unwrap());
     }
 
     #[test]

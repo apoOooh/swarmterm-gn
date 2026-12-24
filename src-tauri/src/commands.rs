@@ -2411,17 +2411,18 @@ pub async fn save_boot_panes(
 pub async fn remote_desktop_ready(
     window: tauri::WebviewWindow,
     complete: bool,
+    force: Option<bool>,
 ) -> Result<Option<Vec<(String, String)>>, String> {
     files_main_only(&window)?;
     #[cfg(windows)]
     if window.config().identifier == "com.apooooh.swarmterm.gn" {
         let handle = window.app_handle().clone();
         return tauri::async_runtime::spawn_blocking(move || {
-            crate::remote_boot::ready(&handle, complete)
+            crate::remote_boot::ready(&handle, complete, force.unwrap_or(false))
         })
         .await
         .map_err(|_| "Boot handshake failed".to_owned())?;
     }
-    let _ = complete;
+    let _ = (complete, force);
     Ok(None)
 }
