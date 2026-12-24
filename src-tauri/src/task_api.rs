@@ -310,6 +310,14 @@ fn claim(
     row.status = "starting";
     Ok(Some((row.owner.clone(), job)))
 }
+/// Asks Windows, not Tauri: with preview webviews open `is_focused` answers
+/// from a cache that can stay true after the window lost the focus.
+fn is_foreground(window: &tauri::WebviewWindow) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    // SAFETY: no arguments; a null result matches no window.
+    let foreground = unsafe { GetForegroundWindow() };
+    window.hwnd().is_ok_and(|h| h.0 == foreground)
+}
 #[tauri::command]
 pub async fn task_decide(
     window: tauri::WebviewWindow,
@@ -317,7 +325,7 @@ pub async fn task_decide(
     approve: bool,
     lead_confirmed: bool,
 ) -> Result<(), String> {
-    if window.label() != "main" || (approve && !window.is_focused().unwrap_or(false)) {
+    if window.label() != "main" || (approve && !is_foreground(&window)) {
         return Err(UNAVAILABLE.into());
     }
     let Some((owner, job)) = claim(&mut ledger()?[..], &task_id, approve, lead_confirmed)? else {

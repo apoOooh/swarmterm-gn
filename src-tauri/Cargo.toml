@@ -117,6 +117,9 @@ windows-sys = { version = "0.59", features = [
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
   "Win32_Storage_FileSystem",
+  # Foreground window for task approval; the active window in a test.
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
   # Local drive types for remote gallery reads.
   "Win32_System_WindowsProgramming",
   # Clipboard sequence-number poll (clipboard_media.rs fallback).

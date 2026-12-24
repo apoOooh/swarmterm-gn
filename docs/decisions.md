@@ -18,9 +18,9 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   printed nothing after 20 seconds; with 0.8 it printed within 0.2 seconds.
   Our answer comes from xterm in the window, so a pane would hang while no
   window is attached or its history is being replayed, and the answer would
-  also reach the other panes of a broadcast group. Windows also no longer
-  clears the screen at the start. Check a newer release for this flag before
-  upgrading.
+  also reach the other panes of a broadcast group. With 0.9, Windows would
+  also no longer clear the screen at the start. Check a newer release for
+  this flag before upgrading.
 - **Shared task runner.** Ship a native Windows console runner with both
   editions so shells, agents and the desktop can share a queue across
   worktrees. Discover usable physical cores and their logical siblings

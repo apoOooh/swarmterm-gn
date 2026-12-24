@@ -5,7 +5,7 @@
 //! `show()` there is `SW_SHOW`: the new 1280×920 window takes the foreground
 //! and lands on top of whatever the user was typing into. So a debug build
 //! builds its window with `focused(false)` (wry then skips `MoveFocus`), shows
-//! it with `SW_SHOWNOACTIVATE` and sinks it behind the active window.
+//! it under `NoActivation` and sinks it behind the active window.
 //! `SWARMTERM_DEV_HIDDEN=1` goes further for unattended runs: the window is
 //! never shown by the app itself; CDP drives the webview.
 //!
@@ -96,13 +96,13 @@ static REVEALED: AtomicBool = AtomicBool::new(false);
 /// calls: sinking the still-hidden window first keeps it from flashing on
 /// top, sinking again after the show covers a show that re-inserted it.
 ///
-/// `show_no_activate` comes before tao's `show()`: since 0.37.1 tao forgets
-/// `focused(false)` once the window is built and shows with `SW_SHOW`, which
-/// takes the foreground. On a window that is already visible `SW_SHOW` does
-/// nothing, so the second call only makes tao record the window as visible
-/// (without that a later `hide()` would be a no-op). `HWND_BOTTOM` = behind every window, not just the active
-/// one: inserting after the foreground window would make ours topmost
-/// whenever that one is.
+/// `HWND_BOTTOM` = behind every window, not just the active one: inserting
+/// after the foreground window would make ours topmost whenever that one is.
+///
+/// `NoActivation` is needed because tao forgets `focused(false)` once the
+/// window is built (since 0.37.1) and shows with `SW_SHOW`, which activates.
+/// The show still has to go through tao: it tracks visibility itself, and a
+/// later `hide()` does nothing for a window it does not know to be visible.
 pub fn reveal(win: &tauri::WebviewWindow) -> Result<(), String> {
     let first = !REVEALED.swap(true, Ordering::SeqCst);
     match reveal_action(current(), first) {
@@ -111,8 +111,9 @@ pub fn reveal(win: &tauri::WebviewWindow) -> Result<(), String> {
         Reveal::ShowBehind => {
             let w = win.clone();
             win.run_on_main_thread(move || {
+                #[cfg(windows)]
+                let _guard = NoActivation::begin();
                 sink(&w);
-                show_no_activate(&w);
                 let _ = w.show();
                 sink(&w);
             })
@@ -121,20 +122,47 @@ pub fn reveal(win: &tauri::WebviewWindow) -> Result<(), String> {
     }
 }
 
-/// Shows the window without giving it the foreground.
+/// While alive, no window of the current thread can be activated: a thread
+/// CBT hook refuses `HCBT_ACTIVATE`. Showing and z-order changes still work.
 #[cfg(windows)]
-fn show_no_activate(win: &tauri::WebviewWindow) {
-    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
-    if let Ok(hwnd) = win.hwnd() {
-        // SAFETY: as in `sink`.
-        unsafe {
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+struct NoActivation(Option<windows::Win32::UI::WindowsAndMessaging::HHOOK>);
+
+#[cfg(windows)]
+impl NoActivation {
+    /// Without a hook (not expected) the show goes ahead and may activate.
+    fn begin() -> Self {
+        use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CallNextHookEx, SetWindowsHookExW, HCBT_ACTIVATE, WH_CBT,
+        };
+        unsafe extern "system" fn refuse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+            if code == HCBT_ACTIVATE as i32 {
+                return LRESULT(1);
+            }
+            // SAFETY: forwards the hook's own arguments unchanged.
+            unsafe { CallNextHookEx(None, code, w, l) }
         }
+        // SAFETY: a hook on the calling thread with a static procedure;
+        // removed on drop.
+        let hook = unsafe {
+            let thread = windows_sys::Win32::System::Threading::GetCurrentThreadId();
+            SetWindowsHookExW(WH_CBT, Some(refuse), None, thread)
+        };
+        NoActivation(hook.ok())
     }
 }
 
-#[cfg(not(windows))]
-fn show_no_activate(_win: &tauri::WebviewWindow) {}
+#[cfg(windows)]
+impl Drop for NoActivation {
+    fn drop(&mut self) {
+        if let Some(hook) = self.0.take() {
+            // SAFETY: the hook installed in `begin`, removed once.
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::UnhookWindowsHookEx(hook);
+            }
+        }
+    }
+}
 
 /// Moves the window to the bottom of the z-order without activating it.
 /// Not tao's `always_on_bottom`: switching that off again uses
@@ -167,6 +195,44 @@ fn sink(_win: &tauri::WebviewWindow) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `SW_SHOW`, which tao uses, must not activate under the guard. The
+    /// window is one pixel, off-screen and has no taskbar button.
+    #[cfg(windows)]
+    #[test]
+    fn no_activation_keeps_a_shown_window_inactive() {
+        use windows::core::w;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, IsWindowVisible, ShowWindow, SW_SHOW, WS_EX_TOOLWINDOW,
+            WS_POPUP,
+        };
+        // SAFETY: plain Win32 calls on a window this thread owns.
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                w!(""),
+                WS_POPUP,
+                -32000,
+                -32000,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let guard = NoActivation::begin();
+            assert!(guard.0.is_some());
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let active = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow();
+            assert!(active.is_null());
+            assert!(IsWindowVisible(hwnd).as_bool());
+            drop(guard);
+            DestroyWindow(hwnd).unwrap();
+        }
+    }
 
     #[test]
     fn release_is_always_foreground() {
