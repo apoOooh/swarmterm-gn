@@ -4,11 +4,9 @@
 
 ### Fixed
 
-- Opening a web preview no longer freezes the app.
-- With a web preview open, file access, tasks, quitting, showing the window
-  from the tray and dropping files on a pane would have been refused or
-  ignored. They now work, and a previewed page still cannot call them.
-- Opening a preview no longer takes the keyboard focus from the terminal.
+- Opening a web preview no longer freezes the app. Files, tasks, quitting, the
+  tray and dropping files on a pane keep working while it is open, and the
+  keyboard stays in the terminal.
 - The Git panel's diff no longer leaves out changed lines that start with
   `-- ` or `++ `, such as removed SQL or Lua comments. The line numbers
   after them are correct again, and no empty line follows the last one.
@@ -19,6 +17,8 @@
 
 ### Security
 
+- A web preview can no longer load Swarmterm's own pages, and app commands
+  answer only the main view, never a previewed page or a frame inside it.
 - Updated Tauri from 2.11 to 2.13 with its plugins, window and WebView
   libraries. This includes the fix for GHSA-w28w-mhc8-qvjv (a web view could
   read queued data meant for another one) and removes seven unmaintained

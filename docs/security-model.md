@@ -516,8 +516,12 @@ allow only the Corp installer's hash or path
 Preview pages run in native child webviews (`preview-<terminalId>`) inside the
 main window. The app's capability (`src-tauri/capabilities/default.json`) is
 scoped to the `main` webview by label (`webviews`, not `windows`), so preview
-webviews, which share the main window, get no IPC permissions; commands that
-must never be reached from a preview also check the caller's label.
+webviews, which share the main window, get no IPC permissions. That covers
+Tauri's plugin commands. The app's own commands pass one gate in front of the
+handler that answers the `main` webview only (`preview::main_webview_only`),
+whatever page or frame a preview shows, and sensitive commands also check the
+caller's label themselves. A preview refuses to navigate to the app's own
+origin.
 
 ## The user's responsibility
 

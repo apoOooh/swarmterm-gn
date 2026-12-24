@@ -443,6 +443,9 @@ Do not mark them passed from the in-memory fixture alone.
       shows.
 - [ ] Type `exit` in a pane with an open preview, then respawn/restart it →
       same: address bar clears, a new URL opens and shows.
+- [ ] With a preview open: drop a file from Explorer on a pane, open a file in
+      the Files panel, open Tasks, close the window to the tray and Show it,
+      then Quit. All of it works.
 
 ## War Room — basics
 

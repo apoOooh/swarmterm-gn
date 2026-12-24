@@ -120,8 +120,19 @@ const ALLOWED_SYNC: &[(&str, &str)] = &[
 #[derive(Default)]
 struct Commands {
     sync: BTreeMap<String, String>,
+    /// Identifiers in the body of each `preview_*` command.
+    preview: BTreeMap<String, BTreeSet<String>>,
     all: BTreeSet<String>,
     file: String,
+}
+
+#[derive(Default)]
+struct Idents(BTreeSet<String>);
+
+impl<'ast> Visit<'ast> for Idents {
+    fn visit_ident(&mut self, ident: &'ast syn::Ident) {
+        self.0.insert(ident.to_string());
+    }
 }
 
 fn command_attr(attr: &syn::Attribute) -> Option<bool> {
@@ -149,6 +160,11 @@ impl<'ast> Visit<'ast> for Commands {
             if let Some(declared_async) = command_attr(attr) {
                 let name = f.sig.ident.to_string();
                 self.all.insert(name.clone());
+                if name.starts_with("preview_") {
+                    let mut idents = Idents::default();
+                    idents.visit_block(&f.block);
+                    self.preview.insert(name.clone(), idents.0);
+                }
                 if f.sig.asyncness.is_none() && !declared_async {
                     self.sync.insert(name, self.file.clone());
                 }
@@ -210,6 +226,20 @@ fn synchronous_commands_are_on_the_allowlist() {
         stale.is_empty(),
         "ALLOWED_SYNC lists commands that are no longer synchronous: {stale:?}"
     );
+}
+
+/// Creating a webview inside a synchronous command deadlocks: the command
+/// runs in a WebView2 callback, which blocks the one creation waits for.
+#[test]
+fn preview_commands_only_enqueue() {
+    let (commands, _) = collect();
+    assert_eq!(commands.preview.len(), 8, "{:?}", commands.preview.keys());
+    for (name, idents) in &commands.preview {
+        assert!(idents.contains("enqueue"), "{name} does not enqueue");
+        for direct in ["add_child", "create", "apply", "get_webview", "get_window"] {
+            assert!(!idents.contains(direct), "{name} calls {direct}");
+        }
+    }
 }
 
 #[test]

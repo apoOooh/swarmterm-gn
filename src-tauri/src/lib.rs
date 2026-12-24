@@ -265,7 +265,7 @@ pub fn run() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(preview::main_webview_only(tauri::generate_handler![
             devlog::dev_log,
             diagnostics::diagnostics_get,
             diagnostics::diagnostics_set,
@@ -420,7 +420,7 @@ pub fn run() {
             preview::preview_set_bounds,
             preview::preview_set_visible,
             preview::preview_close,
-        ])
+        ]))
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|_app, event| {

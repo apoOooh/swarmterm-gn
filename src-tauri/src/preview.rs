@@ -29,9 +29,47 @@ pub fn preview_label(terminal_id: &str) -> String {
 }
 
 /// The preview renders the open web; anything that isn't http(s) (file:,
-/// javascript:, custom schemes) is refused at the navigation gate.
-fn is_http(url: &url::Url) -> bool {
+/// javascript:, custom schemes) is refused at the navigation gate. So is the
+/// app's own origin: a second copy of the app would run there, on the main
+/// window's stored state. Other `*.localhost` names stay allowed, they are
+/// common for dev servers.
+fn is_previewable(url: &url::Url, dev_url: Option<&url::Url>) -> bool {
+    const APP_HOSTS: [&str; 4] = [
+        "tauri.localhost",
+        "ipc.localhost",
+        "asset.localhost",
+        "swarmterm-media.localhost",
+    ];
     matches!(url.scheme(), "http" | "https")
+        && !url.host_str().is_some_and(|h| APP_HOSTS.contains(&h))
+        && dev_url.is_none_or(|dev| dev.origin() != url.origin())
+}
+
+/// Where a dev build loads the app from; `None` in a built app.
+fn dev_url(app: &AppHandle) -> Option<url::Url> {
+    app.config()
+        .build
+        .dev_url
+        .clone()
+        .filter(|_| tauri::is_dev())
+}
+
+/// App commands answer the main webview only. Tauri's capability covers
+/// plugin commands; ours it allows for every page of a local origin, and on
+/// Windows its scripts also run in subframes, so a previewed page could reach
+/// them by framing the app's origin.
+pub fn main_webview_only(
+    commands: impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static,
+) -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
+    move |invoke| {
+        if invoke.message.webview_ref().label() == "main" {
+            return commands(invoke);
+        }
+        invoke
+            .resolver
+            .reject("Commands are available only in the main webview");
+        true
+    }
 }
 
 /// Logical px relative to the main window — same convention the renderer's
@@ -208,12 +246,14 @@ impl Views for AppHandle {
         let tid_title = terminal_id.to_string();
         let tid_popup = terminal_id.to_string();
         let app_popup = self.clone();
+        let dev_nav = dev_url(self);
+        let dev_popup = dev_nav.clone();
         let builder = WebviewBuilder::new(preview_label(terminal_id), WebviewUrl::External(url))
             // A page opening must not take the keyboard from the terminal.
             .focused(false)
             // The gate agent-supplied and in-page navigations share; the omnibox
             // is looser (it turns junk into searches) but only ever submits http(s).
-            .on_navigation(is_http)
+            .on_navigation(move |url| is_previewable(url, dev_nav.as_ref()))
             .on_page_load(move |webview, payload| {
                 emit_state(
                     webview.app_handle(),
@@ -240,7 +280,7 @@ impl Views for AppHandle {
             // the OS window, hand the URL to the renderer, which navigates this
             // same preview — session history keeps Back working.
             .on_new_window(move |url, _features| {
-                if is_http(&url) {
+                if is_previewable(&url, dev_popup.as_ref()) {
                     let _ = app_popup.emit(
                         "preview:popup",
                         &PreviewPopupEvent {
@@ -301,14 +341,14 @@ impl Views for AppHandle {
     }
 }
 
-/// Admin policy, then the http(s) gate: every url a command brings in.
+/// Admin policy, then the address gate: every url a command brings in.
 fn checked_url(app: &AppHandle, url: &str) -> Result<url::Url, String> {
     app.state::<crate::pty::AppState>()
         .admin_policy
         .check(crate::policy::Lock::PreviewBrowser)?;
     let target: url::Url = url.parse().map_err(|e: url::ParseError| e.to_string())?;
-    if !is_http(&target) {
-        return Err(format!("scheme {} not allowed", target.scheme()));
+    if !is_previewable(&target, dev_url(app).as_ref()) {
+        return Err(format!("{target} is not allowed in a preview"));
     }
     Ok(target)
 }
@@ -408,11 +448,31 @@ mod tests {
     }
 
     #[test]
-    fn http_gate_rejects_other_schemes() {
-        assert!(is_http(&"http://a/".parse().unwrap()));
-        assert!(is_http(&"https://a/".parse().unwrap()));
-        assert!(!is_http(&"file:///etc/passwd".parse().unwrap()));
-        assert!(!is_http(&"javascript:alert(1)".parse().unwrap()));
+    fn address_gate_takes_the_web_but_no_other_scheme_or_the_app_itself() {
+        let dev = "http://localhost:1420".parse().unwrap();
+        let ok = |url: &str| is_previewable(&url.parse().unwrap(), Some(&dev));
+        for url in [
+            "http://a/",
+            "https://a/",
+            "http://localhost:3000/",
+            "http://shop.localhost/",
+        ] {
+            assert!(ok(url), "{url}");
+        }
+        for url in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "http://tauri.localhost/",
+            "https://TAURI.localhost/x",
+            "http://ipc.localhost/",
+            "http://asset.localhost/",
+            "http://swarmterm-media.localhost/",
+            "http://localhost:1420/x",
+        ] {
+            assert!(!ok(url), "{url}");
+        }
+        // In a built app that port is somebody else's dev server.
+        assert!(is_previewable(&dev, None));
     }
 
     use std::cell::RefCell;

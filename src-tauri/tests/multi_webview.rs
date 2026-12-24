@@ -4,7 +4,7 @@
 //! `Window` instead is worse, because a preview's window is "main" too, so a
 //! label check on it would let a web page through. Main-only commands take
 //! `tauri::Webview` and check its label. This test parses `src/` and fails
-//! for the other forms.
+//! for the other forms, and for a `Webview` command without the check.
 
 use std::path::Path;
 use syn::visit::Visit;
@@ -23,23 +23,50 @@ fn is_command(attr: &syn::Attribute) -> bool {
         .is_some_and(|s| s.ident == "command")
 }
 
-fn is_window(ty: &syn::Type) -> bool {
+fn is_type(ty: &syn::Type, name: &str) -> bool {
     match ty {
-        syn::Type::Path(p) => p.path.segments.last().is_some_and(|s| s.ident == "Window"),
-        syn::Type::Reference(r) => is_window(&r.elem),
+        syn::Type::Path(p) => p.path.segments.last().is_some_and(|s| s.ident == name),
+        syn::Type::Reference(r) => is_type(&r.elem, name),
         _ => false,
     }
+}
+
+#[derive(Default)]
+struct Idents(Vec<String>);
+
+impl<'ast> Visit<'ast> for Idents {
+    fn visit_ident(&mut self, ident: &'ast syn::Ident) {
+        self.0.push(ident.to_string());
+    }
+}
+
+/// Compares the webview's label, itself or through a helper that does.
+fn checks_label(f: &syn::ItemFn) -> bool {
+    let mut idents = Idents::default();
+    idents.visit_block(&f.block);
+    idents
+        .0
+        .iter()
+        .any(|i| ["label", "files_main_only", "gate"].contains(&i.as_str()))
 }
 
 impl<'ast> Visit<'ast> for Finder {
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
         if f.attrs.iter().any(is_command) {
             self.commands += 1;
-            for arg in &f.sig.inputs {
-                if matches!(arg, syn::FnArg::Typed(a) if is_window(&a.ty)) {
-                    self.hits
-                        .push(format!("{}: {} takes Window", self.file, f.sig.ident));
-                }
+            let takes = |name| {
+                f.sig
+                    .inputs
+                    .iter()
+                    .any(|arg| matches!(arg, syn::FnArg::Typed(a) if is_type(&a.ty, name)))
+            };
+            if takes("Window") {
+                self.hits
+                    .push(format!("{}: {} takes Window", self.file, f.sig.ident));
+            }
+            if takes("Webview") && !checks_label(f) {
+                self.hits
+                    .push(format!("{}: {} checks no label", self.file, f.sig.ident));
             }
         }
         syn::visit::visit_item_fn(self, f);
@@ -92,7 +119,9 @@ fn the_finder_sees_every_forbidden_form() {
         fn b(w: tauri::WebviewWindow) {}
         fn c(app: tauri::AppHandle) { app.get_webview_window("main"); }
         #[tauri::command]
-        fn fine(webview: tauri::Webview) {}
+        fn d(webview: tauri::Webview) {}
+        #[tauri::command]
+        fn fine(webview: tauri::Webview) { files_main_only(&webview)?; }
     });
-    assert_eq!(finder.hits.len(), 3, "{:?}", finder.hits);
+    assert_eq!(finder.hits.len(), 4, "{:?}", finder.hits);
 }
