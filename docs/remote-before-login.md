@@ -1,119 +1,169 @@
 # Remote before Windows sign-in
 
-Experimental Windows x64 Standard worktree. **Do not rely on this as the only
-way back into a remote PC.** Real cold boot, user-profile availability and
-terminal survival across sign-in still require a test machine with console
-recovery. Nothing registers a task during installation or normal app startup.
+Experimental, Windows x64, Standard edition only. After a restart of the PC a
+background worker reopens your saved Codex and Claude Code sessions and
+connects Remote while Windows still shows the sign-in screen. When you sign
+in, the desktop app takes the running sessions over.
 
-## Architecture
+**Do not rely on this as the only way back into a PC.** A real cold boot has
+not been verified yet ([open checks](#before-you-rely-on-it)). Keep a second
+way in, such as RustDesk or someone at the console.
 
-The Windows background task runs under the paired owner's limited account
-in session zero. It skips WebView2, tray and normal desktop initialization.
-The [Windows logon types](https://learn.microsoft.com/windows/win32/api/taskschd/ne-taskschd-task_logon_type)
-matter here. An interactive token is unavailable before login. S4U cannot
-access encrypted files or the network. The proposed password logon depends
-on the user's batch logon rights and a valid account password. The helper
-never handles passwords. No Windows automatic sign-in is involved.
+Installing or starting Swarmterm registers nothing. The feature is off until
+you run the setup script.
 
-Rust checks Remote policy, terminal host settings and exclusive ownership.
-It reads the user's protected pairing and encrypted startup snapshot. It
-hands the worker its configuration through a private stdin pipe. The worker
-reuses the existing terminal host and outbound encrypted gateway channel.
-It cannot enroll another phone. Connection loss triggers reconnect with
-backoff. A revoked device stops the worker.
+## Set up
 
-The desktop first loads its WebView and JavaScript. Only then does it
-request takeover. The worker suspends phone access, drains in-flight
-terminal creation and returns terminal and generation IDs. The desktop
-checks those generations against host discovery before rendering any
-workspace. During worker takeover the desktop stays
-non-interactive until React mounts, saved workspaces hydrate successfully,
-startup opens finish, every transferred pane has its original process
-generation, and Remote has a paired connection attempt or network retry
-underway. A failed credential read or disabled Remote cannot acknowledge
-takeover. Network availability is not required for local startup.
-A stalled handoff exits after 110 seconds to release the leases.
-An unacknowledged handoff causes the supervisor to
-retry. After acknowledgement the supervisor stays idle for the lifetime of
-the desktop to keep the scheduler job alive. Closing the desktop after
-takeover does not automatically restart pre-login Remote.
+You need the Standard edition with Remote paired, the terminal host switched
+on (Settings → Terminal, the default), [Node 24 or later](https://nodejs.org),
+and a Windows account with a password. A PIN is not enough. Run the script
+from a copy of this repository in PowerShell 7 or Windows PowerShell 5.1.
 
-Credential uncertainty suspends the worker. Before retrying, the supervisor
-checks policy, pairing and the protected manifest again. Delays increase
-from one second to 30 seconds. Ten consecutive missing-config checks stop
-the supervisor with a failure so the scheduler's bounded retries can apply.
-Disable both tasks before removing configuration.
+1. See what the script would do. This changes nothing:
 
-## Scope and dependencies
+   ```powershell
+   pwsh -File scripts\remote-boot\RemoteBoot.ps1
+   ```
 
-- The branch needs matching Standard desktop and host executables, Node 24,
-  Windows PowerShell, and the worker bundle from `npm run remote:boot:build`.
-  The worker bundle belongs beside the two executables. The release installer
-  does not include it. Build the desktop and host without local speech.
-- The setup helper in `scripts/remote-boot` defaults to a no-write plan.
-  Staging is a separate, explicit owner action. Task definitions are for
-  manual review in an isolated environment. Never test with an older desktop
-  binary or another account's profile.
-- The opted-in desktop snapshots startup workspaces at launch and when
-  saved workspaces change. Refresh the snapshot after changing the pairing.
-  Only Codex and Claude Code sessions with stable pane IDs and recorded UUIDs
-  are eligible. At most 64 distinct sessions are accepted. Worktree panes,
-  raw shells, unrecorded conversations and missing profiles are skipped.
-  Session history can be resumed. In-memory work cannot survive reboot.
-- The phone can see Live output and scrollback and send short single-line
-  prompts at an identified empty composer. Submission requires exact paste
-  readback. Approval menus, session creation, files, account switching,
-  MCP, transcript browsing and pool rotation require the desktop.
-  A trust prompt or expired CLI login can therefore block unattended use.
-- `remote-boot.status` records the last transition only. A stale status
-  file is never proof of a working connection.
+2. Stage the configuration and the two task definitions. Give the full paths
+   of `node.exe` and of `claude.exe`, `codex.exe` or both. Launchers such as
+   `claude.cmd` do not work:
 
-## Verification
+   ```powershell
+   pwsh -File scripts\remote-boot\RemoteBoot.ps1 -Mode Stage `
+     -Node 'C:\Program Files\nodejs\node.exe' -Claude <path>\claude.exe -Codex <path>\codex.exe `
+     -OutputDirectory <new folder>
+   ```
 
-The native unit tests cover lease contention, profile selection, DPAPI
-snapshot handling and invalid inputs. The opt-in supervisor test uses a
-temporary profile and a stub worker. The phone integration tests use a
-loopback relay, synthetic pairing, real Windows host, simulated CLIs and
-Chromium. Set `SW_TEST_HOST` to an isolated build's host executable and
-`SW_TEST_RUNTIME` to the absolute path of the test runtime generated by
-`node remote/boot/build.mjs --test-runtime`. Build the phone app before
-running `node --test --test-concurrency=1 remote/boot/*.test.mjs`.
-Check for skipped tests when the required paths are absent.
+3. Quit Swarmterm from the tray and start it again. It now saves an encrypted
+   copy of the sessions to open. Check that Remote still shows as paired.
+4. In an **administrator console of the same Windows user**, register the tasks:
 
-Before any rollout, use a disposable Windows machine with a separate
-test pairing and an independent console. Verify all of the following.
+   ```powershell
+   pwsh -File scripts\remote-boot\RemoteBoot.ps1 -Mode Install -OutputDirectory <the same folder>
+   ```
 
-1. Cold boot and leave the machine at the sign-in screen. Verify the
-   correct account, session zero, protected storage access, no interactive
-   desktop, and the expected panes on the phone.
-2. Verify a short prompt and one response on each actual CLI. Check startup
-   offline, later network availability, reconnect, worker failure, revocation,
-   missing profiles, expired credentials and a blocked permission dialog.
-3. Sign in as the owner. Verify one gateway connection, the same terminal
-   process IDs and intact output. Check early sign-in before the task delay.
-   Repeat the cold boot. Check for duplicate sessions and orphaned hosts.
-4. Verify disabling and removing the test tasks and startup configuration
-   leaves ordinary desktop pairing intact. Confirm a subsequent restart
-   leaves the background worker inactive.
+   Windows itself asks for your password. The script never sees it. If you
+   change the password later, run Disable, Stage and Install again: the
+   boot task cannot start with the old one.
 
-## Snapshot recovery
+Two tasks are registered. "Swarmterm GN Boot" starts 30 seconds after Windows,
+with limited rights. "Swarmterm GN Desktop" opens the app when you sign in.
 
-The desktop queues saves and waits for pending writes on normal quit. A failed
-workspace read leaves the existing snapshot alone. The protected file and its
-plaintext must each fit in 64 KiB. A failed update raises a workspace warning.
-A pending marker prevents booting from old permissions even if the previous
-encrypted copy remains. Check pairing, reduce pinned sessions if necessary,
-then resave in the desktop. Verify a fresh snapshot and absence of the pending
-marker before testing startup. Never manually clear the marker to bypass a
-failed save. Forced termination cannot guarantee a final flush.
+## What the phone can do before sign-in
 
-## Desktop adoption safeguards
+- See Live output and scrollback of the reopened sessions.
+- Send single-line prompts when the message field is recognised and empty.
+- Answer menus and permission dialogs and interrupt an agent with the same
+  keys and the same confirmations as with the desktop app.
 
-Before opening startup workspaces the renderer verifies the detached terminal
-IDs, generations and saved owners. An unavailable inventory aborts takeover.
-During adoption, saved workspace writes and phone readiness wait for native
-acceptance. Early phone commands are discarded. Stale endpoints from older
-builds cannot veto an independently verified current host. When reattaching a
-surviving Codex session, the optional isolation probe may change its result.
-The session, account environment, executable, folder and resume target must
-still match. New processes use the current probe result.
+Creating sessions, files, account switching, pools, the slash command list,
+the transcript view and pairing another phone need the desktop app. An
+expired CLI login also needs you at the PC.
+
+Only Codex and Claude Code sessions in saved workspaces that open on start and
+have a recorded session id are reopened, at most 64. Worktree panes and plain
+terminals are skipped. The conversation is resumed. Work that was only in
+memory does not survive a restart.
+
+## When you sign in
+
+The desktop takes over the running sessions: same processes, nothing typed
+twice, one connection to the gateway. If that does not work, a dialog offers:
+
+| Button | Effect |
+|---|---|
+| Try again | Asks the worker or compares the sessions again |
+| Start anyway | Opens the app without the match. Sessions that do not match are closed and can be resumed |
+| Close | Ends the app. The worker continues |
+
+Without a choice the app ends by itself after about two minutes and the
+worker continues, so a stuck start cannot cut off the phone. Remote does not
+have to be connected or paired for the takeover.
+
+Sessions that started before sign-in stay in Windows session 0 until you
+restart the pane. Until then:
+
+- programs they start cannot show windows, open a browser for a login or use
+  your clipboard;
+- the Swarmterm MCP tools and the usage display may not work in them.
+
+Panes you open yourself run in your own session as usual.
+
+## When the worker returns
+
+| What happened | Worker |
+|---|---|
+| Worker crashed or stopped answering | Restarted after 1 to 30 seconds |
+| Gateway or network lost | Stays, reconnects with increasing delays |
+| App crashed or you signed out | Returns once the app's own terminal host has ended, so no session runs twice |
+| You chose Quit in the tray | Stays off until the next restart of Windows |
+| Installer or [remote upgrade](remote-upgrade.md) ran | Stays off until the next restart of Windows |
+| Pairing revoked | Stops |
+
+`remote-boot.status` in `%LOCALAPPDATA%\com.apooooh.swarmterm.gn` holds the
+last state with its reason. It is never proof of a working connection.
+
+## Turn off or roll back
+
+```powershell
+pwsh -File scripts\remote-boot\RemoteBoot.ps1 -Mode Disable -ConfirmDisable
+```
+
+Run it from an administrator console. It stops the worker, removes both tasks
+and deletes all files of this feature. The pairing stays. If the worker does
+not stop within 90 seconds, nothing is removed. If Windows refuses to remove
+a task, the files are gone anyway, the task does nothing, and the script names
+it. Run Disable **before** uninstalling Swarmterm: the uninstaller cannot
+remove the tasks.
+
+## How it works
+
+- **Account.** The boot task runs as you with a
+  [password logon](https://learn.microsoft.com/windows/win32/api/taskschd/ne-taskschd-task_logon_type)
+  in session 0. An interactive token does not exist before sign-in, and S4U
+  has no access to DPAPI data or the network. Windows is never signed in
+  automatically.
+- **Supervisor and worker.** `swarmterm.exe --remote-boot` checks the admin
+  policy, the terminal host switch, the pairing and the encrypted list of
+  sessions. It passes them to a Node process over a private pipe. That
+  process, `swarmterm-boot.mjs`, starts the terminal host and opens the same
+  outbound encrypted gateway connection as the app. Nothing listens on the
+  network. The file must have the version of the app, otherwise the worker
+  refuses to start.
+- **Environment.** The supervisor builds each session's environment with the
+  same code as the app, including the environment filter, the account folder
+  and Git Bash.
+- **Separate host.** The worker's terminal host runs from its own
+  `host\<version>-<hash>-boot` folder. The app attaches to it only to take
+  over its panes and never starts new ones there.
+- **Takeover.** The worker stops accepting phone input, waits for unfinished
+  terminal creations and reports terminal and generation ids. The app shows
+  its window but stays locked until every reported pane is attached with the
+  same generation and the saved workspaces are open. Only then does it accept.
+  See the [worker lifecycle](../remote/boot/SUPERVISION.md).
+- **Session list.** `remote-boot.bin` is protected with DPAPI, bound to the
+  pairing and at most 64 KiB. The app writes it at start, when saved
+  workspaces change and after a new pairing. `remote-boot.pending` marks an
+  unfinished write and blocks the worker, so old permissions are never used.
+  If saving fails, the app warns. Fix the cause and save again. Do not delete
+  the marker by hand.
+
+## Tests
+
+| Command | Checks |
+|---|---|
+| `npm run remote:boot:test` | Worker logic. With `SW_TEST_HOST` (a built `swarmterm-host.exe`) and `SW_TEST_RUNTIME` (`remote\boot\dist\runtime.mjs`) also a real host, simulated CLIs and a phone in Chromium. Run `npm ci` in `remote/gateway` and `npm run remote:build` first |
+| `cargo test --lib -- --ignored isolated_supervisor` in `src-tauri` with `SW_BOOT_TEST_NODE` | Supervisor with a real worker process |
+| `scripts\remote-boot\Test-RemoteBoot.ps1` | Stage, Install and Disable with a fake `schtasks` |
+| `scripts\remote-boot\Test-Installer.ps1` | The installer and uninstaller hooks |
+
+CI runs the first three on Windows and fails instead of skipping. The release
+runs the last one and checks that the Standard installer contains exactly the
+built worker file and the Corp installer none.
+
+## Before you rely on it
+
+None of these tests restarts Windows. Use a test PC with a separate pairing
+and console access, and follow the
+[manual checklist](manual-smoke-tests.md#remote-before-windows-sign-in).

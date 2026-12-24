@@ -1069,6 +1069,29 @@ start it again after every change; remove the key at the end:
   Verify reauthentication and that no prompt is automatically sent twice.
   Test revocation from each side and confirm desktop sessions stay alive.
 
+### Remote before Windows sign-in
+
+Use a test PC with its own pairing and console access. Follow the
+[setup](remote-before-login.md#set-up).
+
+- [ ] Install works in an administrator console. Windows asks for the password.
+- [ ] Restart and stay at the sign-in screen. The phone shows the saved
+      sessions. The worker runs as the right user in session 0.
+- [ ] Send a prompt to Claude Code and to Codex, answer a permission dialog,
+      interrupt a turn. Check that both CLIs find their login.
+- [ ] Repeat with the network unplugged at start and plugged in later.
+- [ ] End the `node` process. The worker returns within a minute.
+- [ ] Sign in. The same process ids, complete output, one gateway connection,
+      no second session. A new pane runs in your session, not in session 0.
+- [ ] Sign in within the first 30 seconds after a restart.
+- [ ] Revoke the phone, restart, sign in. The desktop opens normally.
+- [ ] End `swarmterm.exe` in Task Manager. Remote returns. Choose Quit in the
+      tray. Remote stays off until the next restart.
+- [ ] Install a newer version while the worker runs. No file is locked. After
+      a restart the worker has the new version.
+- [ ] Disable, then restart. No worker, no tasks, the pairing still works.
+- [ ] Corp: the installer contains no `swarmterm-boot.mjs`.
+
 ### Remote agents after branching a Claude session
 
 Resume a copied agent in a branched Claude session and start a nested reviewer.

@@ -12,6 +12,9 @@ Remote control is optional and requires a Rudelbruder account.
 - When you enable remote control, Swarmterm connects to the gateway on each
   launch, even in the tray. Your Windows account protects the enrollment token
   and phone secret with DPAPI in `remote-control.bin` under local application data.
+- If you set up [Remote before sign-in](docs/remote-before-login.md), a Windows
+  task makes the same connection after every restart, before anyone signs in,
+  and reopens saved agent sessions. It is off until you run its setup script.
 - The gateway associates the OIDC issuer and subject with a random device ID,
   a token hash and last disconnect time. The registration remains until you
   revoke the PC on the website. Turning off access locally removes the desktop
@@ -92,6 +95,7 @@ same layout under that folder name.
 | Optional hang dumps (`ui-stall-1.dmp` to `ui-stall-3.dmp`, oldest replaced), written only after you turn on Settings → Terminal → Diagnostics → **Write a dump when the window stops responding** (off by default); the switch is saved in `diagnostics.json` | dumps in `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\diagnostics\`, switch in `%APPDATA%\com.apooooh.swarmterm.gn\diagnostics.json` | `src-tauri/src/dump_ui.rs`, `src-tauri/src/diagnostics.rs` |
 | Refused phone input (`remote-input.log`, rotated to `remote-input.old.log` above 256 KB): one line per message, file or key from Remote that the PC did not send, with time, reason code, agent, first 8 characters of the random pane ID, pane state, column count, window visibility, other flags and the length of the text, never the text. Only with Remote in use | `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\diagnostics\` | `src/remote/input-log.ts`, `src-tauri/src/diagnostics.rs` |
 | Voice endpoint description (pipe name, per-launch token, process id) | `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\` | `src-tauri/src/voice/pipe.rs` |
+| Remote before sign-in, only after you run its setup script: the sessions to reopen (`remote-boot.bin`: session ids, folders, agent and account folder, protected with DPAPI), the program paths (`remote-boot.json`), the last state (`remote-boot.status`) and lock and marker files (`remote-boot.*`, `boot-*`). No output or prompts. The setup script's Disable mode deletes them. Windows stores your account password for the task. Swarmterm never sees it | `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\` | `src-tauri/src/remote_boot.rs`, `scripts/remote-boot/RemoteBoot.ps1` |
 | Remote attachments (cleanup attempted after one hour or desktop exit) | `%TEMP%\swarmterm-phone-<random>\attachment.<extension>` | `src-tauri/src/remote_files.rs` |
 | Pasted clipboard images, annotated image copies, clipboard media | `%TEMP%\swarmterm-paste\`, `%TEMP%\swarmterm-marked\`, `%TEMP%\swarmterm-clipboard\` | `src-tauri/src/paste_image.rs`, `src-tauri/src/marked_media.rs`, `src-tauri/src/clipboard_media.rs` |
 
@@ -200,7 +204,7 @@ The table lists connections the application opens. See the remote control disclo
 
 | Connection | When | Default |
 |---|---|---|
-| Outbound WSS to swarmterm.rudelbruder.de and browser SSO through auth.rudelbruder.de | When remote control is enabled | Off |
+| Outbound WSS to swarmterm.rudelbruder.de and browser SSO through auth.rudelbruder.de | When remote control is enabled. With [Remote before sign-in](docs/remote-before-login.md) also after a restart, before sign-in | Off |
 | The installed `claude` or `codex` CLI, started without a prompt to list its commands, skills and models. The CLI may contact its own provider with the pane's account. The paired phone receives names and descriptions, no account data. | When you open the slash command list or the model picker on a paired phone | Off until remote control is enabled (`src-tauri/src/remote_commands.rs`) |
 | Local MCP server on `127.0.0.1` (random port). Panes and their agents connect to it with a per-pane token. It is not reachable from other computers. | While the app runs unless an administrator sets `DisableMcp` | On by default (`src-tauri/src/mcp/mod.rs`) |
 | Status line and hook commands call the same local server on `127.0.0.1`. The Claude hook sends lifecycle names and ids, a length + hash of each prompt and of the last reply, and, after a tool call, the agent's working folder plus the path of an image or video it read or wrote, and, when Claude opens a choice dialog, how many options each question has and whether it is multi-select (never file content, commands, prompt text or question and option texts). The app keeps the folder in memory only. | When an agent CLI runs them | On (`src-tauri/src/statusline/probe.rs`, `src-tauri/src/hook/post.rs`, `src-tauri/src/hook/mod.rs`) |

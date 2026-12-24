@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- Experimental: Remote before Windows sign-in. After a restart a background
+  worker reopens saved Codex and Claude Code sessions and connects the paired
+  phone, before anyone signs in. The desktop takes the running sessions over.
+  Off until you run its setup script. See `docs/remote-before-login.md` for
+  the limits. Do not use it as the only way into a PC.
+
 ### Fixed
 
 - The Git panel's diff no longer leaves out changed lines that start with

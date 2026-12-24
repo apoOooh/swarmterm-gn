@@ -600,3 +600,12 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   desktop's account and pool controls: pick an account or pool from a bar that
   stays visible at the top of a chat, steer the rotation, configure pools, and
   start sessions in a pool. Signing in to accounts stays on the PC.
+- **Remote before sign-in is opt-in and experimental** (lead decisions
+  2026-12-24, on the user's order to fix all review findings; the user merges
+  and deploys only after full tests and an independent approval). Only the
+  setup script registers tasks and Windows asks for the password. The worker
+  has its own terminal host, so panes the user opens never run in session 0.
+  A takeover depends on the sessions, not on Remote being paired. After a
+  crash or sign-out the worker returns. After Quit, an install or an upgrade
+  it stays off until the next restart. The installer ships the worker file in
+  the Standard edition only (`docs/remote-before-login.md`).

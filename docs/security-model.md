@@ -540,6 +540,29 @@ labels. Paths, command text, process IDs, history and approvals are omitted.
 Terminal screens and transcripts can still expose them. No task approval
 or control operation is available through this dashboard.
 
+### Remote before sign-in
+
+[Optional and experimental](remote-before-login.md). It widens the exposure:
+a paired phone can control agent sessions on a PC at the sign-in screen, with
+the rights of the user who set it up. The controls:
+
+- Nothing is registered by the installer or the app. Setup needs an
+  administrator console of the same user. The tasks run with limited rights.
+  Windows asks for and stores the password. Someone with administrator rights
+  can read stored task passwords, as with any such task.
+- The Corp edition, `DisableRemoteControl` and a switched-off terminal host
+  prevent the worker from running. The supervisor checks them at every start of a worker.
+- The worker reopens only sessions from a DPAPI-protected list bound to the
+  current pairing. The phone cannot name a program, a folder or a new session.
+  It cannot pair another phone. Revoking the PC or the phone stops access.
+- Menu keys follow the same rules and confirmations as in the app
+  (`src/remote/menu-rules.ts`). Prompts need a recognised empty message field.
+- The worker file in the install folder has the same protection as the
+  executables next to it: in the per-user Standard install, programs of that
+  user can change both.
+- No local or network listener serves requests. A loopback port is reserved
+  for the MCP address of the panes and answers 503 until the app takes over.
+
 A browser session on the gateway ends 60 minutes after its last use and at
 most 12 hours after sign-in. A live connection to a PC, registering and
 revoking count as use. A page that only polls the PC list does not.

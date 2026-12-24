@@ -96,6 +96,14 @@ after upgrading to use the new [task runner](task-runner.md).
      the upgrade rolls back.
 3. The agent that schedules the task stays idle until the result is `awaiting-confirmation`.
 
+### Remote before sign-in
+
+If the PC uses [Remote before sign-in](remote-before-login.md), the script
+first asks its background worker to stop and waits up to 90 seconds. The
+worker's file is backed up and restored together with the app. The worker
+starts again with the next restart of Windows, not after the upgrade. Until
+then Remote depends on the running app.
+
 ### After a final outcome
 
 1. Read `result.json` and `upgrade.log`.
