@@ -660,9 +660,12 @@ mod tests {
         );
         eprintln!("checking live affinity {two:#x} -> {one:#x} -> {two:#x}");
         let priority = Priority::BelowNormal;
+        // The Windows CI speech build adds more native build directories
+        // than cmd.exe can search. Resolve the fixture beside system cmd.
+        let ping = system_cmd().unwrap().with_file_name("PING.EXE");
         let request = Request {
             kind: Kind::Test,
-            run: "ping -n 31 127.0.0.1 >nul".into(),
+            run: format!(r#""{}" -n 31 127.0.0.1 >nul"#, ping.display()),
             cwd: cwd.path().into(),
             max: 1,
             wait: 1,
@@ -705,13 +708,21 @@ mod tests {
         // more memory than the single root process accounts for.
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
+            if let Some(code) = wait(&child, Duration::ZERO).unwrap() {
+                panic!("cmd.exe exited with code {code} before descendant memory was measurable for {ping:?}");
+            }
             let root = private_usage(handle).unwrap();
-            if task.members().is_some_and(|pids| pids.len() >= 2)
-                && task.private_bytes().is_some_and(|total| total > root)
+            let members = task.members();
+            let total = task.private_bytes();
+            if members.as_ref().is_some_and(|pids| pids.len() >= 2)
+                && total.is_some_and(|total| total > root)
             {
                 break;
             }
-            assert!(Instant::now() < deadline, "no descendant memory");
+            assert!(
+                Instant::now() < deadline,
+                "no descendant memory after 5s, members={members:?}, root={root}, total={total:?}"
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
         let class = unsafe { GetPriorityClass(handle) };

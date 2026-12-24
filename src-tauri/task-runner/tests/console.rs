@@ -1,6 +1,7 @@
 //! Exercise the real console and kernel inside a separate, disposable queue.
 //! All helpers block or sleep. None of the tests creates CPU load deliberately.
 #![cfg(all(windows, debug_assertions))]
+mod support;
 
 use std::{
     fs,
@@ -86,7 +87,7 @@ fn batch_controls_mark_all_tickets_before_waiting_for_the_first_ack() {
     let mut owners = Vec::new();
     for _ in 0..2 {
         let owner = Owner(
-            Command::new("ping")
+            Command::new(support::ping_exe())
                 .args(["-n", "31", "127.0.0.1"])
                 .stdout(Stdio::null())
                 .spawn()
@@ -149,6 +150,23 @@ fn batch_controls_mark_all_tickets_before_waiting_for_the_first_ack() {
     }
     until(|| controller.0.try_wait().unwrap().is_some());
     assert_eq!(controller.0.wait().unwrap().code(), Some(2));
+}
+
+#[test]
+fn ping_fixture_works_with_oversized_cargo_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Simulate Cargo prepending native build directories without touching
+    // this process or any concurrent test's environment.
+    let path = r"C:\ci\target\debug\build\native-dependency\out;".repeat(200);
+    assert!(path.len() > 8191);
+    let out = run(tmp.path(), &support::ping(1))
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "fixture did not run with a long PATH: {out:?}"
+    );
 }
 
 #[test]
@@ -223,7 +241,7 @@ fn losing_committed_pool_never_grants_live_cpus_twice() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let mut first = Owner(
-        run(dir, "echo ok>ready && ping -n 31 127.0.0.1")
+        run(dir, &format!("echo ok>ready && {}", support::ping(31)))
             .stdout(Stdio::null())
             .spawn()
             .unwrap(),
@@ -255,7 +273,7 @@ fn temporary_pool_read_denial_keeps_waiter_and_fifo_order() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let mut first = Owner(
-        run(dir, "ping -n 31 127.0.0.1")
+        run(dir, &support::ping(31))
             .stdout(Stdio::null())
             .spawn()
             .unwrap(),
@@ -299,7 +317,7 @@ fn waiter_restores_its_original_ticket_and_owner_reports_live_memory() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let mut first = Owner(
-        run(dir, "ping -n 31 127.0.0.1")
+        run(dir, &support::ping(31))
             .stdout(Stdio::null())
             .spawn()
             .unwrap(),
@@ -347,7 +365,7 @@ fn owner_consumes_durable_abort_after_ledger_loss() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let mut first = Owner(
-        run(dir, "echo ok>ready && ping -n 31 127.0.0.1")
+        run(dir, &format!("echo ok>ready && {}", support::ping(31)))
             .stdout(Stdio::null())
             .spawn()
             .unwrap(),
@@ -376,7 +394,7 @@ fn incomplete_marker_holds_waiter_until_a_complete_request_arrives() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let mut first = Owner(
-        run(dir, "echo ok>ready && ping -n 31 127.0.0.1")
+        run(dir, &format!("echo ok>ready && {}", support::ping(31)))
             .stdout(Stdio::null())
             .spawn()
             .unwrap(),
@@ -408,7 +426,7 @@ fn durable_controls_work_while_pool_replacement_is_denied() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let mut first = Owner(
-        run(dir, "ping -n 31 127.0.0.1")
+        run(dir, &support::ping(31))
             .stdout(Stdio::null())
             .spawn()
             .unwrap(),
@@ -510,7 +528,7 @@ fn cancel_then_abort_by_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     let mut first = Owner(
-        run(dir, "ping -n 31 127.0.0.1")
+        run(dir, &support::ping(31))
             .stdout(Stdio::null())
             .spawn()
             .unwrap(),
