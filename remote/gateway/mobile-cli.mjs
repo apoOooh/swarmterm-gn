@@ -39,6 +39,154 @@ async function open(f) {
 }
 
 export function registerCli(mobile) {
+  mobile('manual answer in Chat reaches a missed Claude prompt after a blocked send and keeps the draft', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 320, height: 640 })
+    let view = 1
+    function live() {
+      return { manualView: 'v' + view, output: [
+        'Previous output\n'.repeat(30), 'Auto mode works better when it knows your environment.',
+        view === 1 ? '❯ 1. Yes' : '  1. Yes', view === 1 ? '  2. Not now' : '❯ 2. Not now',
+        "  3. Don't show again", 'Enter to confirm · esc to cancel', '❯ merge it into dev',
+        'Usage details\n'.repeat(4), 'auto mode on',
+      ].join('\n') }
+    }
+    f.respond = q => {
+      if (q.op === 'prompt.send') return { error: 'Enter was not sent. Your text may be in the message field on the PC.' }
+      if (q.op === 'menu.key') view++
+      return live()
+    }
+    await open(f)
+    const field = page.locator('.composer textarea')
+    await field.fill('merge it into dev')
+    await button(page, 'Send').tap()
+    await page.getByText(/^Enter was not sent/).waitFor()
+    await button(page, 'Answer').tap()
+    const dialog = page.getByRole('dialog', { name: 'Answer prompt' })
+    await dialog.locator('pre').filter({ hasText: '❯ 1. Yes' }).waitFor()
+    assert.ok(await dialog.locator('pre').evaluate(el => {
+      return !el.querySelector('.question-selected') && el.scrollHeight - el.scrollTop <= el.clientHeight + 1 &&
+        el.textContent.endsWith('auto mode on')
+    }))
+    await shot(page, 'manual-answer')
+    await button(dialog, 'Down').tap()
+    await dialog.locator('pre').filter({ hasText: '❯ 2. Not now' }).waitFor()
+    await button(dialog, 'Enter').tap()
+    await dialog.getByText(/grant permission or send a draft/).waitFor()
+    await button(dialog, 'Cancel').tap()
+    assert.equal(sent(f, 'menu.key').length, 1)
+    await button(dialog, 'Enter').tap()
+    await button(dialog, 'Send Enter').tap()
+    await button(dialog, 'Enter').waitFor()
+    await button(dialog, 'Close answer controls').tap()
+    assert.equal(await field.inputValue(), 'merge it into dev')
+    assert.equal(sent(f, 'prompt.send').length, 1)
+    assert.ok(sent(f, 'pane.read').every(q => q.manual && q.generation === 'g1' && q.offset === undefined))
+    assert.deepEqual(sent(f, 'menu.key').map(q => [q.agent, q.generation, q.menu, q.key, q.view, q.confirmed]), [
+      ['claude-code', 'g1', 'manual', 'down', 'v1', undefined], ['claude-code', 'g1', 'manual', 'enter', 'v2', true],
+    ])
+  }, options())
+
+  mobile('slow answer preview accepts a current view received after the ordinary refresh interval', async f => {
+    const { page } = f
+    f.respond = async q => {
+      if (q.op === 'pane.read' && !sent(f, 'menu.key').length) {
+        await new Promise(resolve => setTimeout(resolve, 1800))
+        return { output: 'Slow connection', manualView: 'slow' }
+      }
+      return { output: 'Key received', manualView: 'next' }
+    }
+    await open(f)
+    await button(page, 'Answer').tap()
+    const dialog = page.getByRole('dialog', { name: 'Answer prompt' })
+    await dialog.getByText('Reading the screen…').waitFor()
+    assert.ok(await button(dialog, 'Down').isDisabled())
+    await dialog.getByText('Slow connection').waitFor()
+    await button(dialog, 'Down').tap()
+    await dialog.getByText('Key received').waitFor()
+    assert.deepEqual(sent(f, 'menu.key').map(q => [q.key, q.view]), [['down', 'slow']])
+  }, options('codex'))
+
+  mobile('manual answer never jumps to a numbered message above a different prompt', async f => {
+    const { page } = f
+    const output = ['› 1. old message', 'Previous output\n'.repeat(60),
+      '❯ Yes', '  No', 'Enter to confirm · Esc to cancel'].join('\n')
+    f.respond = () => ({ output, manualView: 'view' })
+    await open(f)
+    await button(page, 'Answer').tap()
+    const preview = page.getByLabel('Screen of this pane')
+    await preview.filter({ hasText: '❯ Yes' }).waitFor()
+    assert.ok(await preview.evaluate(el => !el.querySelector('.question-selected') &&
+      el.scrollTop > 0 && el.scrollHeight - el.scrollTop <= el.clientHeight + 1))
+  }, options('codex'))
+
+  mobile('manual answer in Live output uses fresh Codex screens and confirms each non-arrow key', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 568, height: 320 })
+    let view = 1
+    f.respond = q => {
+      if (q.op === 'menu.key') view++
+      return { output: 'Current screen ' + view, manualView: 'v' + view }
+    }
+    await open(f)
+    await button(page, 'Show session controls').tap()
+    await button(page, 'Live output').tap()
+    await page.getByText('12 passed').waitFor()
+    await button(page, 'Answer').tap()
+    const dialog = page.getByRole('dialog', { name: 'Answer prompt' })
+    await dialog.getByText('Current screen 1').waitFor()
+    const names = ['Up', 'Left', 'Right', 'Tab', 'Space', 'Esc', 'Enter']
+    for (const [i, name] of names.entries()) {
+      const key = button(dialog, name)
+      const box = await key.boundingBox()
+      assert.ok(box.height >= 44 && box.y + box.height <= 320)
+      await key.tap()
+      if (i >= 3) {
+        assert.equal(sent(f, 'menu.key').length, i)
+        await button(dialog, 'Send ' + name).tap()
+      }
+      await dialog.getByText('Current screen ' + (i + 2)).waitFor()
+    }
+    assert.deepEqual(sent(f, 'menu.key').map(q => [q.agent, q.key, q.view, q.confirmed]),
+      names.map((name, i) => ['codex', name === 'Esc' ? 'escape' : name.toLowerCase(), 'v' + (i + 1), i >= 3 || undefined]))
+  }, options('codex'))
+
+  mobile('manual answer withdraws stale consent and refuses unavailable or changed screens without replay', async f => {
+    const { page } = f
+    let screen = { output: 'Reviewing' }
+    f.respond = q => q.op === 'menu.key' ? { error: 'The PC refused this key.' } : screen
+    await open(f)
+    pane(f).menu = { id: 'm', view: 'old', held: 'dialog', review: true, pages: true }
+    await f.push(f.snapshot)
+    await button(page, 'Answer').tap()
+    const dialog = page.getByRole('dialog', { name: 'Answer prompt' })
+    await dialog.getByText(/Use Page down/).waitFor()
+    assert.ok(await button(dialog, 'Enter').isDisabled())
+    delete pane(f).menu
+    await f.push(f.snapshot)
+    screen = { output: 'Current screen', manualView: 'v1' }
+    await button(dialog, 'Enter').tap()
+    await button(dialog, 'Send Enter').waitFor()
+    // Same visible text, but a different selection on the PC.
+    screen = { ...screen, manualView: 'v2' }
+    await dialog.getByText(/Screen changed/).waitFor()
+    assert.equal(await button(dialog, 'Send Enter').count(), 0)
+    assert.equal(sent(f, 'menu.key').length, 0)
+    await button(dialog, 'Back to keys').tap()
+    await button(dialog, 'Down').tap()
+    await dialog.getByText('The PC refused this key.').waitFor()
+    screen = { error: 'Unavailable' }
+    await dialog.getByText(/No current screen/).waitFor()
+    assert.ok(await button(dialog, 'Down').isDisabled())
+    screen = { output: 'Another screen', manualView: 'v3' }
+    await button(dialog, 'Esc').tap()
+    await button(dialog, 'Send Esc').waitFor()
+    pane(f).generation = 'g2'
+    await f.push(f.snapshot)
+    await dialog.waitFor({ state: 'detached' })
+    assert.deepEqual(sent(f, 'menu.key').map(q => [q.key, q.view]), [['down', 'v2']])
+  }, options('codex'))
+
   mobile('cli model choices appear directly above effort and scroll in a short viewport', async f => {
     const { page } = f
     await page.setViewportSize({ width: 412, height: 780 })
