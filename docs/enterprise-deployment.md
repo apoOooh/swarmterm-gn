@@ -134,7 +134,7 @@ gh attestation verify .\Swarmterm.GN_<version>_x64-setup.exe --repo apoOooh/swar
   --signer-workflow apoOooh/swarmterm-gn/.github/workflows/release.yml
 ```
 
-Releases after 1.35.13 also attach the provenance as `Swarmterm.GN_<version>.intoto.jsonl`. With it, the check does
+Releases from 1.35.16 also attach the provenance as `Swarmterm.GN_<version>.intoto.jsonl`. With it, the check does
 not need GitHub's attestation API:
 
 ```powershell
