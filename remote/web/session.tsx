@@ -19,7 +19,7 @@ import { RecoveredFile } from './file-picker'
 import { CreateDialog } from './create-dialog'
 import type { CreateIntent } from './create'
 import { PaneDrawer } from './pane-drawer'
-import { Directory, PaneState, type DirectoryProps, useDirectoryView } from './directory'
+import { Directory, PaneState, paneStatusLabel, type DirectoryProps, useDirectoryView } from './directory'
 import { SessionHeader, SessionSheet, AgentButton } from './session-header'
 import { recentScope, useSessionConfirmation } from './session-confirmation'
 import { PairingApproval } from './pairing-approval'
@@ -479,10 +479,10 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             {!desktop && <PaneDrawer key={inChat} {...directoryProps} allWorkspaces={() => navigate()} />}
             {branch ? <><span className="agent-readonly">Read only</span>{quota}</> : <>
               <button className="session-toggle" aria-label="Show session controls" aria-haspopup="dialog"
-                aria-description={p.name} aria-expanded={!!controls} onClick={e => showControls(e.currentTarget)}>
+                aria-description={p.name + ' · ' + paneStatusLabel(p)} aria-expanded={!!controls} onClick={e => showControls(e.currentTarget)}>
                 <span className="session-heading"><b title={p.name}>{p.name}</b>{quota}</span>
                 <span className="session-meta">
-                  <PaneState pane={p} />
+                  <PaneState pane={p} compact />
                   {account && <bdi>{account.name}</bdi>}
                   {(readLive || p.model) && <span>{readLive ? 'Live output' :
                     [p.model?.name, p.model?.effort].filter(Boolean).join(' · ')}</span>}

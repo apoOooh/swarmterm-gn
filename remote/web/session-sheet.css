@@ -57,7 +57,7 @@
   color: var(--muted);
 }
 .session-meta > .pane-state { flex: none; }
-.session-meta > :not(:first-child)::before { content: '· '; }
+.session-meta > :nth-child(n+3)::before { content: '· '; }
 .session-meta > .session-workspace { flex-shrink: 3; }
 .session-toggle .pane-activity {
   align-items: center;
@@ -65,8 +65,11 @@
   gap: 6px;
   font-size: inherit;
 }
-.session-toggle .pane-state {
-  font-size: inherit;
+.session-toggle .pane-state { flex: none; }
+.session-toggle .pane-state::before { width: 9px; height: 9px; }
+.session-toggle .pane-state[data-state='saved'] { color: #bca8ff; }
+.session-toggle .pane-state:not([data-state='working'], [data-state='blocked'], [data-state='idle'], [data-state='saved']) {
+  color: #8bc6ff;
 }
 .session-bar .agent-pill, .session-more {
   color: #c5cfdd;
