@@ -27,7 +27,7 @@ describe('save() with the pin-new setting', () => {
   })
 })
 
-it.each([null, '{', '{}', '{"version":1,"workspaces":[{}]}'])(
+it.each([null, '{"version":2,"workspaces":[]}'])(
   'does not replace boot permissions after a failed workspace read %s', async raw => {
   const invoke = vi.fn().mockResolvedValue(undefined)
   vi.stubGlobal('window', {

@@ -1,6 +1,6 @@
 import { expect, test, vi } from 'vitest'
 import type { SavedWorkspace, SavedLeaf } from '@/lib/saved-workspaces'
-import { bootPanes, deferBootWrites, flushBoot, syncBoot } from './boot-snapshot'
+import { bootPanes, deferBootWrites, flushBoot, resyncBoot, syncBoot } from './boot-snapshot'
 
 const pane: SavedLeaf = { type: 'leaf', agentId: 'claude-code', accountId: 'profile1',
   terminalId: 'x', sessionId: '12345678-1000-4000-8000-000000000000', cwd: 'C:/demo', shellId: 'pwsh' }
@@ -54,4 +54,20 @@ test('a provisional desktop cannot overwrite the worker snapshot before acceptan
     expect(invoke).toHaveBeenCalledOnce()
     expect(invoke.mock.calls[0][1]).toEqual({ panes: bootPanes([ws]) })
   } finally { release(); vi.unstubAllGlobals() }
+})
+
+test('pairing repeats the last snapshot, which was refused before', async () => {
+  const invoke = vi.fn().mockRejectedValueOnce(new Error('not paired')).mockResolvedValue(undefined)
+  vi.stubGlobal('window', { __TAURI_INTERNALS__: { invoke } })
+  try {
+    const error = vi.fn()
+    syncBoot([ws], error)
+    await flushBoot()
+    expect(error).toHaveBeenCalledOnce()
+    resyncBoot()
+    await flushBoot()
+    expect(invoke).toHaveBeenCalledTimes(2)
+    expect(invoke.mock.calls[1][1]).toEqual({ panes: bootPanes([ws]) })
+    expect(error).toHaveBeenCalledOnce()
+  } finally { vi.unstubAllGlobals() }
 })

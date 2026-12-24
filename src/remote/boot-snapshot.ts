@@ -1,5 +1,5 @@
-import { invoke } from '@tauri-apps/api/core'
 import { autoOpenList, type SavedNode, type SavedWorkspace } from '@/lib/saved-workspaces'
+import { saveBootPanes } from '@/tauri/remote-boot'
 
 // Export references only. The native process independently validates the
 // snapshot and supplies the executable and resume argument vector.
@@ -38,14 +38,22 @@ export function deferBootWrites() {
     latest?.()
   }
 }
+let last: Parameters<typeof syncBoot> | undefined
 export function syncBoot(entries: SavedWorkspace[], onError: () => void) {
+  last = [entries, onError]
   if (!('__TAURI_INTERNALS__' in window)) return
   if (provisional) {
     deferred = () => syncBoot(entries, onError)
     return
   }
   const panes = bootPanes(entries)
-  writes = writes.then(() => invoke<void>('save_boot_panes', { panes })).catch(onError)
+  writes = writes.then(() => saveBootPanes(panes)).catch(onError)
+}
+
+/** The native side refuses a snapshot without a paired phone. Pairing later
+ * must not need another workspace change before the next reboot works. */
+export function resyncBoot() {
+  if (last) syncBoot(...last)
 }
 
 export async function flushBoot() {

@@ -67,7 +67,7 @@ export function verifyPreparedOwners(saved: SavedWorkspace, required: RequiredPa
 let handoff: { entries: SavedWorkspace[]; required: RequiredPanes } | undefined
 export async function prepareWorkspaceHandoff(expected: [string, string][]) {
   const list = await getDetachedPanes()
-  const entries = readSaved(window.localStorage, true)
+  const entries = readSaved(window.localStorage)
   const boot = bootPanes(entries)
   const saved = savedPaneIds(entries)
   const required: RequiredPanes = new Map()
@@ -131,7 +131,7 @@ export const useSavedWorkspacesStore = create<SavedState>((set, get) => ({
     try { storePinNew(window.localStorage, on) } catch { set({ notice: 'The startup default could not be saved and will reset on restart.' }) }
   },
   hydrate: () => {
-    try { const entries = handoff?.entries ?? readSaved(window.localStorage, true); entries.forEach(w => seenIds.add(w.id)); set({ entries, writable: true, error: null }) }
+    try { const entries = handoff?.entries ?? readSaved(window.localStorage); entries.forEach(w => seenIds.add(w.id)); set({ entries, writable: true, error: null }) }
     catch (e) { set({ writable: false, autostarting: false, error: e instanceof Error ? e.message : 'Saved workspaces could not be read.' }) }
   },
   save: (entries) => {

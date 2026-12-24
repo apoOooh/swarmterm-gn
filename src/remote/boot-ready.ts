@@ -1,30 +1,53 @@
 type WorkspaceState = { writable: boolean; autostarting: boolean; opening: string[] }
-type RemoteState = { enabled: boolean; paired: boolean; paused: boolean; status: string }
 
-// Called only from the committed App after wireSavedWorkspaces(). The
-// native watchdog handles failure or a stalled renderer. An offline socket
-// with an active retry loop is viable, a pending DPAPI read is not.
-export function waitForStartup(
-  expected: [string, string][] | null,
-  workspace: () => WorkspaceState,
-  remote: () => RemoteState,
-  generation: (id: string) => string | undefined,
-  acknowledge: () => Promise<void>,
-) {
-  function check() {
-    if (expected) {
-      const saved = workspace()
-      if (saved.autostarting || saved.opening.length) return
-      const current = remote()
-      if (!saved.writable || !current.enabled || !current.paired || current.paused ||
-          !['Connecting…', 'Online', 'Offline · retrying'].includes(current.status)) return
-      if (expected.some(([id, spawn]) => generation(id) !== spawn)) return
+/** Remote may still read its credentials. Longer is its own problem: a phone
+ * that cannot connect must not keep the user from the desktop. */
+const REMOTE_MS = 10_000
+/** Below the native limit (WATCHDOG in remote_boot.rs), which closes the app. */
+export const STALL_MS = 45_000
+
+export type Startup = {
+  expected: [string, string][] | null
+  workspace: () => WorkspaceState
+  remote: () => { status: string }
+  generation: (id: string) => string | undefined
+  acknowledge: () => Promise<void>
+  /** The user decides once this fires. Acknowledging stays possible. */
+  stalled: () => void
+}
+
+// Called only from the committed App after wireSavedWorkspaces(). Accepting
+// proves that the original panes are attached. Whether Remote is paired, paused
+// or blocked says nothing about that and never holds the desktop back.
+export function waitForStartup({ expected, workspace, remote, generation, acknowledge, stalled }: Startup) {
+  const began = Date.now()
+  let busy = false, reported = false, next = 0, delay = 500
+  function ready() {
+    if (!expected) return true
+    const saved = workspace()
+    return saved.writable && !saved.autostarting && !saved.opening.length &&
+      (remote().status !== 'Loading' || Date.now() - began >= REMOTE_MS) &&
+      expected.every(([id, spawn]) => generation(id) === spawn)
+  }
+  async function check() {
+    if (expected && !reported && Date.now() - began >= STALL_MS) {
+      reported = true
+      stalled()
     }
-    clearInterval(timer)
-    void acknowledge()
+    if (busy || Date.now() < next || !ready()) return
+    busy = true
+    try {
+      await acknowledge()
+      clearInterval(timer)
+    } catch {
+      // The native side can briefly fail to get a lease. An ordinary start
+      // needs no message, a takeover reports it through `stalled`.
+      next = Date.now() + delay
+      delay = Math.min(delay * 2, 10_000)
+    } finally { busy = false }
   }
   // Wait at least one event-loop turn after the effect. A failed mount or
   // unmount cancels this callback before it can accept the transfer.
-  const timer = setInterval(check, 100)
+  const timer = setInterval(() => void check(), 100)
   return () => clearInterval(timer)
 }

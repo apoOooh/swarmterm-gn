@@ -1,73 +1,101 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { waitForStartup } from './boot-ready'
+import { STALL_MS, waitForStartup } from './boot-ready'
 
 afterEach(() => { vi.useRealTimers() })
 
 function fixture(worker = true) {
   vi.useFakeTimers()
   const saved = { writable: true, autostarting: false, opening: [] as string[] }
-  const link = { enabled: true, paired: true, paused: false, status: 'Connecting…' }
+  const link = { status: 'Connecting…' }
   const generation = vi.fn(() => 'original')
-  const ack = vi.fn(async () => {})
-  const mount = () => waitForStartup(worker ? [['terminal', 'original']] : null,
-    () => saved, () => link, generation, ack)
-  return { saved, link, generation, ack, mount }
+  const acknowledge = vi.fn(async () => {})
+  const stalled = vi.fn()
+  const mount = () => waitForStartup({ expected: worker ? [['terminal', 'original']] : null,
+    workspace: () => saved, remote: () => link, generation, acknowledge, stalled })
+  return { saved, link, generation, acknowledge, stalled, mount }
 }
 
-test('failed or unmounted renderer cannot acknowledge a pre-login takeover', () => {
-  const { mount, ack } = fixture()
-  vi.advanceTimersByTime(110000)
-  expect(ack).not.toHaveBeenCalled()
+test('failed or unmounted renderer cannot acknowledge a pre-login takeover', async () => {
+  const { mount, acknowledge, stalled } = fixture()
   const dispose = mount()
   dispose()
-  vi.advanceTimersByTime(110000)
-  expect(ack).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(110_000)
+  expect(acknowledge).not.toHaveBeenCalled()
+  expect(stalled).not.toHaveBeenCalled()
 })
 
-test('handoff requires hydrated startup workspaces and every original spawn', () => {
-  const { saved, generation, mount, ack } = fixture()
+test('handoff requires hydrated startup workspaces and every original spawn', async () => {
+  const { saved, generation, mount, acknowledge } = fixture()
   saved.writable = false
   mount()
-  vi.advanceTimersByTime(200)
+  await vi.advanceTimersByTimeAsync(200)
   saved.writable = true
   saved.autostarting = true
-  vi.advanceTimersByTime(200)
+  await vi.advanceTimersByTimeAsync(200)
   saved.autostarting = false
   saved.opening.push('workspace')
-  vi.advanceTimersByTime(200)
+  await vi.advanceTimersByTimeAsync(200)
   saved.opening.pop()
   generation.mockReturnValue('replacement')
-  vi.advanceTimersByTime(200)
-  expect(ack).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(200)
+  expect(acknowledge).not.toHaveBeenCalled()
   generation.mockReturnValue('original')
-  vi.advanceTimersByTime(500)
-  expect(ack).toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(500)
+  expect(acknowledge).toHaveBeenCalledTimes(1)
 })
 
-test.each(['Off', 'Credentials unavailable · retrying', 'Blocked by administrator',
-  'Unavailable or blocked by administrator'])('no acknowledgement while Remote reports %s', status => {
-  const { link, mount, ack } = fixture()
+test.each(['Off', 'Credentials unavailable · retrying', 'Blocked by administrator', 'Paused until resumed or restarted',
+  'Online'])('Remote reporting %s does not hold the desktop back', async status => {
+  const { link, mount, acknowledge } = fixture()
   link.status = status
   mount()
-  vi.advanceTimersByTime(1000)
-  expect(ack).not.toHaveBeenCalled()
-  link.status = 'Online'
-  link.paired = false
-  vi.advanceTimersByTime(500)
-  expect(ack).not.toHaveBeenCalled()
-  link.paired = true
-  link.status = 'Offline · retrying'
-  vi.advanceTimersByTime(500)
-  expect(ack).toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(500)
+  expect(acknowledge).toHaveBeenCalledTimes(1)
 })
 
-test('desktop startup without a worker permits unpaired local use', () => {
-  const { link, mount, ack, saved } = fixture(false)
+test('waits only briefly for Remote to read its credentials', async () => {
+  const { link, mount, acknowledge } = fixture()
+  link.status = 'Loading'
+  mount()
+  await vi.advanceTimersByTimeAsync(9000)
+  expect(acknowledge).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1500)
+  expect(acknowledge).toHaveBeenCalledTimes(1)
+})
+
+test('a failed acknowledgement is repeated with growing pauses, never in parallel', async () => {
+  const { mount, acknowledge, stalled } = fixture()
+  acknowledge.mockRejectedValueOnce(new Error('busy')).mockRejectedValueOnce(new Error('busy'))
+  mount()
+  await vi.advanceTimersByTimeAsync(400)
+  expect(acknowledge).toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(acknowledge).toHaveBeenCalledTimes(3)
+  await vi.advanceTimersByTimeAsync(110_000)
+  expect(acknowledge).toHaveBeenCalledTimes(3)
+  expect(stalled).not.toHaveBeenCalled()
+})
+
+test('a takeover that cannot finish is reported once and can still succeed', async () => {
+  const { generation, mount, acknowledge, stalled } = fixture()
+  generation.mockReturnValue('replacement')
+  mount()
+  await vi.advanceTimersByTimeAsync(STALL_MS + 5000)
+  expect(stalled).toHaveBeenCalledTimes(1)
+  generation.mockReturnValue('original')
+  await vi.advanceTimersByTimeAsync(500)
+  expect(acknowledge).toHaveBeenCalledTimes(1)
+})
+
+test('desktop startup without a worker permits unpaired local use and never reports a stall', async () => {
+  const { link, mount, acknowledge, saved, stalled } = fixture(false)
   saved.autostarting = true
   saved.opening.push('stalled')
-  link.enabled = false
-  link.status = 'Off'
+  link.status = 'Loading'
+  acknowledge.mockRejectedValue(new Error('busy'))
   mount()
-  vi.advanceTimersByTime(500)
-  expect(ack).toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(500)
+  expect(acknowledge).toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(STALL_MS * 2)
+  expect(stalled).not.toHaveBeenCalled()
 })

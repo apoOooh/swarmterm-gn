@@ -1,0 +1,44 @@
+import { afterEach, expect, test, vi } from 'vitest'
+import { showRecovery } from './boot-recovery'
+
+type El = { tag: string; textContent: string; disabled?: boolean; children: El[]; onclick?: () => Promise<void> }
+function fakePage() {
+  const make = (tag: string) => {
+    const el = { tag, textContent: '', style: {}, children: [] as El[], setAttribute: vi.fn(), focus: vi.fn(),
+      appendChild: (child: El) => { el.children.push(child) }, remove: () => { body.children.length = 0 } }
+    return el
+  }
+  const body = make('body')
+  vi.stubGlobal('document', { createElement: make, body })
+  const card = () => body.children[0].children[0]
+  return { body, buttons: () => card().children.filter(e => e.tag === 'button'), text: () => card().children.map(e => e.textContent).join('\n') }
+}
+afterEach(() => { vi.unstubAllGlobals() })
+
+test.each([
+  ['lease', ['Try again', 'Close']],
+  ['mismatch', ['Try again', 'Start anyway', 'Close']],
+  ['stalled', ['Start anyway', 'Close']],
+] as const)('%s offers only what can work', (reason, labels) => {
+  const page = fakePage()
+  const hide = showRecovery(reason, async () => {})
+  expect(page.buttons().map(b => b.textContent)).toEqual(labels)
+  expect(page.text().includes('closes sessions that do not match')).toBe(reason !== 'lease')
+  hide()
+  expect(page.body.children).toEqual([])
+})
+
+test('one choice at a time, and a failed one can be repeated', async () => {
+  const page = fakePage()
+  let fail!: (error: Error) => void
+  const choose = vi.fn(() => new Promise<void>((_, reject) => { fail = reject }))
+  showRecovery('mismatch', choose)
+  const click = page.buttons()[1].onclick!()
+  expect(choose).toHaveBeenCalledWith('anyway')
+  expect(page.buttons().every(b => b.disabled)).toBe(true)
+  fail(new Error('C:\\private'))
+  await click
+  expect(page.buttons().some(b => b.disabled)).toBe(false)
+  expect(page.text()).toContain('Start anyway failed')
+  expect(page.text()).not.toContain('private')
+})

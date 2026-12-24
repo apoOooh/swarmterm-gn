@@ -2,6 +2,7 @@ import { remoteSecret } from '@/tauri/remote'
 import { writeClipboard } from '@/tauri/clipboard'
 import { openUrl } from '@/tauri/opener'
 import { create } from 'zustand'
+import { resyncBoot } from './boot-snapshot'
 import { channel, importSecret, MessageTooLarge, random, valid, type Channel } from './channel'
 import { clearPeerCatalogs, execute, type Cursor } from './api'
 import { hidden, later, sleep } from './clock'
@@ -77,7 +78,10 @@ const patch = state.setState
 let persisted = Promise.resolve('')
 function save(d?: Device) {
   const value = d ? JSON.stringify(d) : ''
-  persisted = persisted.catch(() => '').then(() => remoteSecret(value))
+  persisted = persisted.catch(() => '').then(() => remoteSecret(value)).then(saved => {
+    if (d) resyncBoot()
+    return saved
+  })
   return persisted
 }
 let startRetry = 5000
