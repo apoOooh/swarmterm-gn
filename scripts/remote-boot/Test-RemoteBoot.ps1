@@ -15,12 +15,29 @@ $isolated = $isolated.Replace($role, '$admin = $fakeAdmin')
 $fakeAdmin = $true
 $registered = @{}
 $denyDelete = $false
+# The real service must report a missing task the way the script expects.
+$create = "New-Object -ComObject 'Schedule.Service'"
+Assert-Boot ($isolated.Contains($create))
+$lookup = [regex]::Match($source, '(?ms)^function Get-BootTask.+?^\}').Value
+$missing = & ([scriptblock]::Create("$lookup; Get-BootTask 'swarmterm-test-$([guid]::NewGuid())'"))
+Assert-Boot ($null -eq $missing)
+$isolated = $isolated.Replace($create, '$scheduler')
+$queryError = 0
+$scheduler = [pscustomobject]@{}
+$scheduler | Add-Member ScriptMethod Connect { }
+$scheduler | Add-Member ScriptMethod GetFolder { $this }
+$scheduler | Add-Member ScriptMethod GetTask {
+    param($name)
+    if ($queryError) { throw [Runtime.InteropServices.COMException]::new('fixture', $queryError) }
+    if (!$registered.ContainsKey($name)) { throw [Runtime.InteropServices.COMException]::new('missing', 0x80070002) }
+    $file = $registered[$name][[array]::IndexOf($registered[$name], '/XML') + 1]
+    [pscustomobject]@{ Xml = [IO.File]::ReadAllText($file) }
+}
 # A function named like the program is found before the program.
 function schtasks.exe {
     $name = $args[[array]::IndexOf($args, '/TN') + 1]
     $global:LASTEXITCODE = 0
     switch ($args[0]) {
-        '/Query' { if (!$registered.ContainsKey($name)) { $global:LASTEXITCODE = 1 } }
         '/Create' { $registered[$name] = $args }
         '/Delete' { if ($denyDelete) { $global:LASTEXITCODE = 1 } else { $registered.Remove($name) } }
         default { throw "Unexpected schtasks $args" }
@@ -120,6 +137,19 @@ try {
         if ($worker.State -ne 'NotStarted' -and $worker.State -ne 'Running') { throw 'Fixture worker failed' }
         Start-Sleep -Milliseconds 50
     }
+    # An unanswered question, another user's task or a missing right is no "none".
+    $queryError = 0x80070005
+    Assert-Refused { & $run -Mode Disable -ConfirmDisable }
+    Assert-Refused { & $run -Mode Install -OutputDirectory $out }
+    $queryError = 0
+    $fakeAdmin = $false
+    Assert-Refused { & $run -Mode Disable -ConfirmDisable }
+    $fakeAdmin = $true
+    $own = $registered['Swarmterm GN Boot']
+    $registered['Swarmterm GN Boot'] = @('/XML', (Join-Path $foreign 'Swarmterm-Boot.xml'))
+    Assert-Refused { & $run -Mode Disable -ConfirmDisable }
+    $registered['Swarmterm GN Boot'] = $own
+    Assert-Boot ((Test-Path $config) -and $registered.Count -eq 2 -and $worker.State -eq 'Running')
     $denyDelete = $true
     Assert-Refused { & $run -Mode Disable -ConfirmDisable -StopTimeoutSec 20 }
     Assert-Boot ((Receive-Job $worker -Wait) -contains 'stopped')

@@ -83,11 +83,16 @@ function Stop-BootWorker {
     } finally { [IO.File]::Delete($stop) }
 }
 
-# schtasks reports a missing task and any other failure alike, on stderr.
-function Test-BootTask([string]$Name) {
-    $ErrorActionPreference = 'Continue'
-    $null = & schtasks.exe /Query /TN $Name 2>&1
-    return $LASTEXITCODE -eq 0
+# The definition of a task, or nothing if there is none. schtasks reports a
+# missing task and any other failure alike, so ask the service itself.
+function Get-BootTask([string]$Name) {
+    $service = New-Object -ComObject 'Schedule.Service'
+    $service.Connect()
+    try { return $service.GetFolder('\').GetTask($Name).Xml }
+    catch {
+        if ($_.Exception.GetBaseException().HResult -eq 0x80070002) { return }
+        throw "Cannot check the task '$Name'. Nothing was changed. $($_.Exception.Message)"
+    }
 }
 
 # Bind the actual operation to the signed-in user's known folder, never
@@ -99,6 +104,7 @@ if ($owner.IsSystem -or !$owner.IsAuthenticated -or ![Environment]::UserInteract
 }
 $dir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'com.apooooh.swarmterm.gn'
 $config = Join-Path $dir 'remote-boot.json'
+$admin = ([Security.Principal.WindowsPrincipal]$owner).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $tasks = [ordered]@{ 'Swarmterm GN Boot' = 'Swarmterm-Boot.xml'; 'Swarmterm GN Desktop' = 'Swarmterm-Desktop.xml' }
 if ($Mode -eq 'Plan') {
     "Owner $($owner.Name) ($sid). No writes or task registration."
@@ -113,11 +119,19 @@ if ($Mode -eq 'Plan') {
 
 if ($Mode -eq 'Disable') {
     if (!$ConfirmDisable) { throw 'This removes both tasks and the startup configuration. Specify -ConfirmDisable.' }
+    # Only an administrator sees every task. Without that a remaining one could look like none.
+    if (!$admin) { throw 'Disable needs an administrator console. Open one as the user who set this up.' }
+    $present = @($tasks.Keys | Where-Object {
+        $xml = Get-BootTask $_
+        if ($xml -and !$xml.Contains("<UserId>$sid</UserId>")) {
+            throw "'$_' belongs to another user. Run Disable as that user. Nothing was changed."
+        }
+        $xml
+    })
     if ($PSCmdlet.ShouldProcess($dir, 'Stop the worker and remove both tasks and the startup configuration')) {
         Stop-BootWorker
         $left = @()
-        foreach ($name in $tasks.Keys) {
-            if (!(Test-BootTask $name)) { continue }
+        foreach ($name in $present) {
             $null = & schtasks.exe /Delete /TN $name /F
             if ($LASTEXITCODE) { $left += $name }
         }
@@ -128,7 +142,7 @@ if ($Mode -eq 'Disable') {
             try { [IO.File]::Delete($path) }
             catch [IO.IOException], [UnauthorizedAccessException] { if ($name -notlike '*.lock') { throw } }
         }
-        if ($left) { throw "Startup is off, but these tasks remain: $($left -join ', '). Run this again from an administrator console." }
+        if ($left) { throw "Startup is off, but these tasks remain: $($left -join ', '). Run Disable again." }
         'Remote before sign-in is off. The pairing is unchanged.'
     }
     return
@@ -137,14 +151,13 @@ if ($Mode -eq 'Disable') {
 if ($Mode -eq 'Install') {
     if (![IO.File]::Exists($config)) { throw 'Stage first.' }
     if (!$OutputDirectory) { throw 'Specify the -OutputDirectory used with Stage.' }
-    $admin = ([Security.Principal.WindowsPrincipal]$owner).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     if (!$admin) { throw 'A task that starts with Windows needs an administrator console. Open one as this same user.' }
     # Another administrator's console has another profile and another pairing.
     foreach ($file in $tasks.Values) {
         $xml = [IO.File]::ReadAllText((Join-Path $OutputDirectory $file))
         if (!$xml.Contains("<UserId>$sid</UserId>")) { throw "$file belongs to another user." }
     }
-    foreach ($name in $tasks.Keys) { if (Test-BootTask $name) { throw "'$name' exists already. Use Disable first." } }
+    foreach ($name in $tasks.Keys) { if (Get-BootTask $name) { throw "'$name' exists already. Use Disable first." } }
     if ($PSCmdlet.ShouldProcess($owner.Name, 'Register both tasks')) {
         foreach ($name in $tasks.Keys) {
             $arguments = @('/Create', '/TN', $name, '/XML', (Join-Path $OutputDirectory $tasks[$name]))
