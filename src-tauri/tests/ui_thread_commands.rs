@@ -42,29 +42,14 @@ const ALLOWED_SYNC: &[(&str, &str)] = &[
         "map removal; graceful close and kill run off-thread",
     ),
     ("policy_get", "immutable snapshot"),
-    ("preview_back", "WebView2 call, must run on the UI thread"),
-    ("preview_close", "WebView2 call, must run on the UI thread"),
-    (
-        "preview_forward",
-        "WebView2 call, must run on the UI thread",
-    ),
-    (
-        "preview_navigate",
-        "WebView2 call, must run on the UI thread",
-    ),
-    (
-        "preview_open",
-        "WebView2 creation pumps messages while it waits",
-    ),
-    ("preview_reload", "WebView2 call, must run on the UI thread"),
-    (
-        "preview_set_bounds",
-        "WebView2 call, must run on the UI thread",
-    ),
-    (
-        "preview_set_visible",
-        "WebView2 call, must run on the UI thread",
-    ),
+    ("preview_back", "enqueue only, in call order"),
+    ("preview_close", "enqueue only, in call order"),
+    ("preview_forward", "enqueue only, in call order"),
+    ("preview_navigate", "enqueue only, in call order"),
+    ("preview_open", "enqueue only, in call order"),
+    ("preview_reload", "enqueue only, in call order"),
+    ("preview_set_bounds", "enqueue only, in call order"),
+    ("preview_set_visible", "enqueue only, in call order"),
     ("quit_hosted_count", "short lock"),
     ("report_agent_state", "two short locks"),
     (

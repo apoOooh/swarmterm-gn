@@ -647,15 +647,7 @@ pub fn kill_terminal(app: AppHandle, state: State<'_, AppState>, id: String) {
     // to fold it into browser-store — otherwise the address bar shows a stale
     // preview and the next preview_open recreates the webview hidden with no
     // effect re-run left to show it.
-    if let Some(webview) = app.get_webview(&crate::preview::preview_label(&id)) {
-        let _ = webview.close();
-        let _ = app.emit(
-            "preview:closed",
-            &crate::preview::PreviewClosedEvent {
-                terminal_id: id.clone(),
-            },
-        );
-    }
+    crate::preview::close_for_dead_pane(&app, &id);
     // A respawned pane reuses its id, so a stale `connected` verdict would
     // survive into the new shell and hide the very failure the status line
     // exists to show. Drop it here and in `read_loop`, mirroring the two

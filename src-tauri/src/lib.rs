@@ -135,6 +135,8 @@ pub fn run() {
                     .focused(start_mode.focused())
                     .build()?;
             }
+            // Before any pane exists that could ask for a preview.
+            preview::init(app.handle());
             // UI-stall watchdog (SWA-85): stall log always, dumps opt-in.
             crate::diagnostics::init(app.handle());
             // New install or not (SWA-83): decided from the app data dir

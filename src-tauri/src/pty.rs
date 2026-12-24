@@ -1797,16 +1797,7 @@ pub fn finish_generation(
         // their own setup/cleanup, and a Rust-side close they never observe
         // would leave a stale preview + a permanently hidden webview on the
         // next preview_open.
-        if let Some(webview) = app.get_webview(&crate::preview::preview_label(id)) {
-            let _ = webview.close();
-            use tauri::Emitter;
-            let _ = app.emit(
-                "preview:closed",
-                &crate::preview::PreviewClosedEvent {
-                    terminal_id: id.to_string(),
-                },
-            );
-        }
+        crate::preview::close_for_dead_pane(app, id);
     }
     let _ = on_data.send(PtyOut::Exit { exit_code });
 }
