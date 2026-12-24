@@ -26,6 +26,7 @@ mod mcp;
 // Public so `main.rs` can reach `--mcp-stdio` without booting Tauri.
 mod first_run;
 pub mod mcp_stdio;
+mod pane_paths;
 mod paste_image;
 mod policy;
 mod pool_wrapup;
@@ -399,6 +400,7 @@ pub fn run() {
             first_run::setup_api_key_vars,
             commands::resolve_path_link,
             commands::resolve_dir_link,
+            commands::reported_cwd_allowed,
             commands::list_folders,
             commands::find_available_editor,
             commands::open_in_editor,

@@ -5,6 +5,12 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
 ## 2026-12-24
 
+- **Pane text reaches a network share only if the pane was started there**
+  (user). Printed paths, links and reported folders on any other share are
+  refused before Windows is asked about them. The backend decides from the
+  pane's start folder. Mapped drive letters and WSL folders count as local.
+  The rule lives in `src-tauri/src/pane_paths.rs`; new features that open a
+  path named by a pane use it.
 - **Tauri 2.13 clears most open advisories.** The upgrade removes the
   `unic-*` crates, `chrono` and `proc-macro-error` and moves `tao` and `glib`
   to fixed versions. Only stable 2.x releases are used, no Tauri 3 previews.

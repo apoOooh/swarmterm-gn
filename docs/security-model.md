@@ -411,6 +411,25 @@ in a pane anyway. It keeps secrets that were only exported into Swarmterm's own
 launch environment away from agents. For corporate use set `EnvPolicy=strict`
 (`docs/admin-policy.md`) and allow-list what the agents need.
 
+### Paths named by a pane
+
+Printed paths, link targets and the folder a shell reports are chosen by
+whatever runs in the pane, possibly on another machine. Looking up a path on a
+network share makes Windows sign in to that server, so the backend refuses
+such a path before any filesystem call (`src-tauri/src/pane_paths.rs`). The
+exception is the share the pane was started on, taken from the backend's own
+record of the start folder and never from the window. The rule covers link
+detection and clicks, the editor and Explorer launch of a clicked path, media
+names, and the reported folder that handoffs use. It is applied to the joined
+and normalised path and to each symbolic link or junction on the way. Media
+names that spell out a share stay refused in every pane.
+
+Mapped drive letters count as local, because the user connected them.
+`\\wsl$` and `\\wsl.localhost` are the local WSL file system and stay
+reachable. A program running on this PC can still open network connections on
+its own; see
+"What Swarmterm GN protects, and what it does not".
+
 ### UI hang diagnostics
 
 A watchdog thread logs every stall of the UI thread of 2 s or more as one line (time and

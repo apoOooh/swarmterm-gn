@@ -234,12 +234,12 @@ impl FileService {
                 if i >= MAX_DETECTED_PER_CALL {
                     return None;
                 }
-                let path = media::resolve_media(raw, cwd).ok().or_else(|| {
+                let path = media::resolve_media(raw, cwd, cwd).ok().or_else(|| {
                     let other = fallback.filter(|f| *f != cwd)?;
                     if Path::new(raw.trim()).is_absolute() {
                         return None;
                     }
-                    media::resolve_media(raw, other).ok()
+                    media::resolve_media(raw, cwd, other).ok()
                 })?;
                 let meta = fs::metadata(&path).ok()?;
                 let mtime_ms = meta
@@ -278,7 +278,11 @@ impl FileService {
         cwd: &Path,
         grant: MediaGrant,
     ) -> Option<(PathBuf, bool)> {
-        let path = media::resolve_media(raw, cwd).ok()?;
+        let path = media::resolve_media(raw, cwd, cwd).ok()?;
+        // Serving needs a local file, and a mapped drive resolves to its share.
+        if grant == MediaGrant::Gallery && media::is_network_path(&path.to_string_lossy()) {
+            return None;
+        }
         // Check the canonical result as well as the supplied spelling. The
         // first registration may itself be an automatic gallery thumbnail.
         let private = private_media_store(&path) || private_media_store(Path::new(raw));

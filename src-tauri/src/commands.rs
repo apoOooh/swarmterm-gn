@@ -1204,9 +1204,15 @@ pub async fn ensure_repo_with_commit(app: AppHandle, path: String) -> Result<(),
 /// Async: `canonicalize` can take long on network drives / under AV hooks, and
 /// it runs per link candidate the renderer finds.
 #[tauri::command]
-pub async fn resolve_path_link(cwd: String, candidate: String) -> Option<String> {
+pub async fn resolve_path_link(
+    app: AppHandle,
+    terminal_id: String,
+    cwd: String,
+    candidate: String,
+) -> Option<String> {
+    let start = pane_start_folder(&app, &terminal_id);
     tauri::async_runtime::spawn_blocking(move || {
-        crate::links::resolve_candidate(std::path::Path::new(&cwd), &candidate)
+        crate::links::resolve_candidate(&start, std::path::Path::new(&cwd), &candidate)
             .map(|p| p.to_string_lossy().into_owned())
     })
     .await
@@ -1217,14 +1223,42 @@ pub async fn resolve_path_link(cwd: String, candidate: String) -> Option<String>
 /// Folder counterpart of [`resolve_path_link`]: canonical path of an existing
 /// directory, or `None`.
 #[tauri::command]
-pub async fn resolve_dir_link(cwd: String, candidate: String) -> Option<String> {
+pub async fn resolve_dir_link(
+    app: AppHandle,
+    terminal_id: String,
+    cwd: String,
+    candidate: String,
+) -> Option<String> {
+    let start = pane_start_folder(&app, &terminal_id);
     tauri::async_runtime::spawn_blocking(move || {
-        crate::links::resolve_dir_candidate(std::path::Path::new(&cwd), &candidate)
+        crate::links::resolve_dir_candidate(&start, std::path::Path::new(&cwd), &candidate)
             .map(|p| p.to_string_lossy().into_owned())
     })
     .await
     .ok()
     .flatten()
+}
+
+/// Folder the backend started this pane in: what decides which network share
+/// its links may reach (`pane_paths`). Empty for an unknown pane, which then
+/// reaches none.
+fn pane_start_folder(app: &AppHandle, terminal_id: &str) -> std::path::PathBuf {
+    app.state::<AppState>()
+        .terminals
+        .lock()
+        .ok()
+        .and_then(|map| map.get(terminal_id).map(|t| t.cwd.clone()))
+        .unwrap_or_default()
+}
+
+/// Whether a folder a pane reported (OSC 7) may become its live cwd. The
+/// renderer asks only for folders that are not plainly local.
+#[tauri::command]
+pub async fn reported_cwd_allowed(app: AppHandle, terminal_id: String, dir: String) -> bool {
+    let start = pane_start_folder(&app, &terminal_id);
+    tauri::async_runtime::spawn_blocking(move || crate::pane_paths::permitted(&start, &dir))
+        .await
+        .unwrap_or(false)
 }
 
 /// One level of subfolders for the in-app folder picker; `""` lists drive
@@ -1260,10 +1294,21 @@ fn find_available_editor_blocking(candidates: Vec<String>) -> Option<String> {
 /// Async (SWA-85): CreateProcess can take seconds under load and must not
 /// stall the UI thread.
 #[tauri::command]
-pub async fn open_in_editor(bin: String, args: Vec<String>) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || open_in_editor_blocking(bin, args))
-        .await
-        .map_err(|e| e.to_string())?
+pub async fn open_in_editor(
+    app: AppHandle,
+    terminal_id: String,
+    bin: String,
+    args: Vec<String>,
+) -> Result<(), String> {
+    let start = pane_start_folder(&app, &terminal_id);
+    tauri::async_runtime::spawn_blocking(move || {
+        if !args.iter().all(|a| crate::pane_paths::permitted(&start, a)) {
+            return Err("network path not allowed for this pane".into());
+        }
+        open_in_editor_blocking(bin, args)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn open_in_editor_blocking(bin: String, args: Vec<String>) -> Result<(), String> {
@@ -1288,12 +1333,24 @@ fn open_in_editor_blocking(bin: String, args: Vec<String>) -> Result<(), String>
 /// Show the file in the OS file manager. Used when no allowlisted editor is on
 /// PATH. Reveal-only: the file is selected, never opened, so this can't execute
 /// anything.
-/// Async like `open_in_editor` (spawns explorer.exe).
+/// Async like `open_in_editor` (spawns explorer.exe). `terminal_id` is set when
+/// the path came from a pane, whose network rule then applies; without it the
+/// path is the app's own (an account's folder in Settings).
 #[tauri::command]
-pub async fn reveal_in_file_manager(path: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || crate::links::reveal_in_file_manager(&path))
-        .await
-        .map_err(|e| e.to_string())?
+pub async fn reveal_in_file_manager(
+    app: AppHandle,
+    path: String,
+    terminal_id: Option<String>,
+) -> Result<(), String> {
+    let start = terminal_id.map(|id| pane_start_folder(&app, &id));
+    tauri::async_runtime::spawn_blocking(move || {
+        if start.is_some_and(|s| !crate::pane_paths::permitted(&s, &path)) {
+            return Err("network path not allowed for this pane".into());
+        }
+        crate::links::reveal_in_file_manager(&path)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Frontend drags a pane into one room's drop zone. Metadata is a frontend
