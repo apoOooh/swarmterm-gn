@@ -107,6 +107,11 @@ impl Detached {
         self.panes.remove(id)
     }
 
+    /// The host of this pane, if it is still detached.
+    pub fn host(&self, id: &str) -> Option<PathBuf> {
+        self.panes.get(id).map(|p| p.host.clone())
+    }
+
     /// The host reported this generation removed or exited.
     pub fn gone(&mut self, id: &str, spawn_id: &str) {
         if self.panes.get(id).is_some_and(|p| p.spawn_id == spawn_id) {
@@ -143,6 +148,26 @@ impl Detached {
         self.settled = true;
         self.panes.drain().map(|(_, p)| p).collect()
     }
+}
+
+/// Panes a host still runs although this app neither waits to attach them
+/// nor shows them. `shown` maps the app's panes to their generation. An id
+/// shown with another generation was started again here, so the listed one
+/// is a second run of the same session even while it is detached.
+pub fn unseen(
+    listed: &[Value],
+    host: &Path,
+    detached: &HashSet<String>,
+    shown: &HashMap<String, String>,
+) -> Vec<DetachedPane> {
+    listed
+        .iter()
+        .filter_map(|v| DetachedPane::from_info(v, host))
+        .filter(|p| match shown.get(&p.terminal_id) {
+            Some(spawn) => *spawn != p.spawn_id,
+            None => !detached.contains(&p.terminal_id),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -183,6 +208,28 @@ mod tests {
         // the dying generation must not be offered again.
         assert!(d.take("a").is_none());
         assert!(!d.contains("a"));
+    }
+
+    #[test]
+    fn a_pane_off_the_list_that_its_host_still_runs_is_found() {
+        let listed = [
+            info("waiting", "g1"),
+            info("attached", "g1"),
+            info("lost", "g1"),
+            info("restarted", "g1"),
+            info("restarted-and-listed-again", "g1"),
+        ];
+        let shown = [
+            ("attached", "g1"),
+            ("restarted", "g2"),
+            ("restarted-and-listed-again", "g2"),
+        ];
+        let shown = shown.map(|(id, g)| (id.to_string(), g.to_string())).into();
+        let detached = set(&["waiting", "restarted-and-listed-again"]);
+        let found = unseen(&listed, Path::new("h"), &detached, &shown);
+        let ids: Vec<_> = found.iter().map(|p| p.terminal_id.as_str()).collect();
+        assert_eq!(ids, ["lost", "restarted", "restarted-and-listed-again"]);
+        assert!(found.iter().all(|p| p.spawn_id == "g1"));
     }
 
     #[test]

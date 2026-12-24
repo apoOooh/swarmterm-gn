@@ -137,7 +137,7 @@ if ($Mode -eq 'Disable') {
         }
         # A desktop that is open keeps its lock files. They mean nothing without the rest.
         foreach ($name in 'remote-boot.json','remote-boot.bin','remote-boot.pending','remote-boot.tmp','remote-boot.status',
-                'boot-quit','boot-drained.json','boot-owner.lock','boot-desktop.lock','boot-worker.lock','boot-ready.lock') {
+                'boot-quit','boot-quit.tmp','boot-drained.json','boot-owner.lock','boot-desktop.lock','boot-worker.lock','boot-ready.lock') {
             $path = Join-Path $dir $name
             try { [IO.File]::Delete($path) }
             catch [IO.IOException], [UnauthorizedAccessException] { if ($name -notlike '*.lock') { throw } }

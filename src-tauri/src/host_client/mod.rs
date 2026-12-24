@@ -455,8 +455,61 @@ impl HostHub {
             }
             let _ = self.discovery.settle(|dir| self.readopt(app, dir), None);
         }
-        self.discovery
-            .verified(done, self.detached.lock().unwrap().list(), expected)
+        // Off the detached list does not mean ended: an attach may have
+        // failed. Only the hosts know, so ask them as well.
+        let unseen = self.unseen_worker_panes(app).ok()?;
+        let mut panes = self.detached.lock().unwrap().list();
+        for (_, pane) in unseen {
+            if !panes.iter().any(|p| p.terminal_id == pane.terminal_id) {
+                panes.push(pane);
+            }
+        }
+        self.discovery.verified(done, panes, expected)
+    }
+
+    /// What the connected worker hosts still run without this app showing or
+    /// awaiting it (`detached::unseen`), with the connection of each.
+    #[cfg(windows)]
+    fn unseen_worker_panes(
+        &self,
+        app: &AppHandle,
+    ) -> Result<Vec<(Client, detached::DetachedPane)>, String> {
+        let state = app
+            .try_state::<crate::pty::AppState>()
+            .ok_or("not started")?;
+        let mut out = Vec::new();
+        // Not `all`: it takes the slot, which `end_hidden_workers` holds.
+        // The app only attaches to worker hosts, so none is ever in it.
+        let workers = self.legacy.lock().unwrap().clone().into_iter();
+        for client in workers.filter(|c| launch::is_boot_dir(&c.dir) && c.conn.is_alive()) {
+            let listed = client.conn.list(conn::REQUEST_TIMEOUT)?;
+            // In this order: a pane leaves the detached set, counts as being
+            // attached and only then appears in the map. Not nested, because
+            // `reap` takes these two locks the other way round.
+            let waiting = {
+                let detached = self.detached.lock().unwrap();
+                if client
+                    .sink
+                    .attaching
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    != 0
+                {
+                    return Err("a pane is being attached".into());
+                }
+                let ids = detached.list().into_iter().map(|p| p.terminal_id);
+                ids.collect()
+            };
+            let shown = {
+                let terminals = state.terminals.lock().unwrap();
+                let panes = terminals.iter();
+                panes
+                    .map(|(id, t)| (id.clone(), t.spawn_id.clone()))
+                    .collect()
+            };
+            let unseen = detached::unseen(&listed, &client.dir, &waiting, &shown);
+            out.extend(unseen.into_iter().map(|p| (client.clone(), p)));
+        }
+        Ok(out)
     }
 
     /// Before the user starts without a verified takeover: no worker host
@@ -474,7 +527,13 @@ impl HostHub {
                 eprintln!("[host] ending unreachable worker host {}", dir.display());
                 launch::end(&launch::HostDir::found(dir.to_owned()))
             }),
-        )
+        )?;
+        for (client, pane) in self.unseen_worker_panes(app)? {
+            eprintln!("[host] closing {}, which no window shows", pane.terminal_id);
+            client.conn.kill(&pane.terminal_id);
+            client.conn.flush(conn::REQUEST_TIMEOUT)?;
+        }
+        Ok(())
     }
 
     /// Connect to a worker host again and take its panes as at boot. Called
@@ -527,23 +586,44 @@ impl HostHub {
 
     /// A detached pane `create_terminal` may attach to, with the connection
     /// of the host that runs it. Single use (`Detached::take`); the ticket
-    /// must live until the attach is answered.
+    /// must live until the attach is answered. An error means that the
+    /// worker's host still runs but cannot be reached: the pane stays
+    /// detached, and a new process would run its session twice.
     #[cfg(windows)]
+    #[allow(clippy::type_complexity)]
     pub fn take_detached(
         &self,
+        app: &AppHandle,
         id: &str,
-    ) -> Option<(detached::DetachedPane, Client, AttachTicket)> {
-        let clients = self.all();
+    ) -> Result<Option<(detached::DetachedPane, Client, AttachTicket)>, String> {
+        let Some(host) = self.detached.lock().unwrap().host(id) else {
+            return Ok(None);
+        };
+        let connected = || self.all().into_iter().find(|c| c.dir == host);
+        let mut client = connected();
+        if client.is_none()
+            && launch::is_boot_dir(&host)
+            && launch::endpoint_may_be_live(&launch::HostDir::found(host.clone()))
+        {
+            // The connection was lost a moment ago. Waits for the reconnect
+            // that is under way, or does it.
+            self.reconnect_legacy(app, host.clone());
+            client = Some(connected().ok_or("the worker's host does not answer")?);
+        }
         let mut detached = self.detached.lock().unwrap();
-        let pane = detached.take(id)?;
-        let client = clients.into_iter().find(|c| c.dir == pane.host)?;
+        let Some(pane) = detached.take(id) else {
+            return Ok(None);
+        };
+        let Some(client) = client else {
+            return Ok(None);
+        };
         client
             .sink
             .attaching
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         drop(detached);
         let ticket = AttachTicket(client.sink.clone());
-        Some((pane, client, ticket))
+        Ok(Some((pane, client, ticket)))
     }
 
     pub fn status(&self) -> HostStatus {

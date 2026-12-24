@@ -858,11 +858,15 @@ fn spawn_terminal_inner(
             // A pane of that kind that survived the last app instance in the
             // terminal host must not keep running detached: end it.
             #[cfg(windows)]
-            if let Some((_, client, _ticket)) = app
-                .try_state::<crate::host_client::HostHub>()
-                .and_then(|hub| hub.take_detached(&id))
-            {
-                client.conn.kill(&id);
+            if let Some(hub) = app.try_state::<crate::host_client::HostHub>() {
+                match hub.take_detached(app, &id) {
+                    Ok(Some((_, client, _ticket))) => client.conn.kill(&id),
+                    Ok(None) => {}
+                    // Off the list, the next connection closes it.
+                    Err(_) => {
+                        crate::host_client::terminal_host_release(app.clone(), vec![id.clone()])
+                    }
+                }
             }
             return CreateTerminalResult::err(e);
         }
@@ -873,16 +877,17 @@ fn spawn_terminal_inner(
     #[cfg(windows)]
     let on_data = match app
         .try_state::<crate::host_client::HostHub>()
-        .and_then(|hub| hub.take_detached(&id))
+        .map_or(Ok(None), |hub| hub.take_detached(app, &id))
     {
         // The ticket lives until the attach is answered (`retire_idle`).
-        Some((pane, client, _ticket)) => {
+        Ok(Some((pane, client, _ticket))) => {
             match attach_hosted(app, state, &id, pane, on_data, client) {
                 Ok(result) => return result,
                 Err(on_data) => on_data,
             }
         }
-        None => on_data,
+        Ok(None) => on_data,
+        Err(e) => return CreateTerminalResult::err(format!("terminal host: {e}")),
     };
     // The renderer quotes a brief for the shell the pane asked for. If that
     // shell is unavailable, `plan_spawn` falls back to the default one, which

@@ -110,6 +110,9 @@ pub(crate) fn configured(dir: &Path) -> io::Result<bool> {
 struct Takeover {
     leased: bool,
     verified: bool,
+    /// Panes were handed to the renderer. From then on only `accept` ends
+    /// the takeover, also when none of them is left.
+    named: bool,
 }
 type Panes = Vec<(String, String)>;
 #[derive(Default)]
@@ -146,7 +149,8 @@ impl Handoff {
             .is_none();
         let expected = expected_panes(dir, draining, discover)?;
         takeover.verified = true;
-        if expected.is_none() {
+        takeover.named |= expected.is_some();
+        if !takeover.named {
             self.pending.store(false, Ordering::SeqCst);
         }
         Ok(expected)
@@ -308,7 +312,10 @@ fn record_quit(dir: &Path, accepted: Option<&Accepted>) {
     // and Disable has already removed the state files.
     if accepted.is_some() && matches!(dir.join(CONFIG).try_exists(), Ok(true)) {
         let (id, uptime) = this_start();
-        let _ = fs::write(dir.join(QUIT), format!("{id} {uptime}"));
+        // In one step: a supervisor that reads half of it would remove it.
+        let tmp = dir.join("boot-quit.tmp");
+        let _ = fs::write(&tmp, format!("{id} {uptime}"))
+            .and_then(|()| fs::rename(tmp, dir.join(QUIT)));
     }
 }
 
@@ -1222,10 +1229,15 @@ mod tests {
         let found = handoff.begin(dir, |_| unreachable!(), |_| Some(pane.clone()));
         assert_eq!(found, Ok(Some(pane)));
         assert!(handoff.abandoned());
+        // All of them ended meanwhile: still nothing was accepted.
+        fs::write(dir.join(DRAIN), []).unwrap();
+        let found = handoff.begin(dir, |_| unreachable!(), |_| Some(Vec::new()));
+        assert_eq!(found, Ok(None));
+        assert!(handoff.abandoned());
         let accepted = handoff.accept(dir, false, settled).unwrap();
         assert!(!handoff.abandoned() && !dir.join(DRAIN).exists());
         record_quit(dir, Some(&accepted));
-        assert!(quit_requested(dir));
+        assert!(quit_requested(dir) && !dir.join("boot-quit.tmp").exists());
         // Turned off while this desktop was open: leave nothing behind.
         fs::remove_file(dir.join(QUIT)).unwrap();
         fs::remove_file(dir.join(CONFIG)).unwrap();

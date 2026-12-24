@@ -11,8 +11,8 @@ export type Startup = {
   workspace: () => WorkspaceState
   remote: () => { status: string }
   generation: (id: string) => string | undefined
-  /** The worker's panes that still wait to be attached. Rejects if a host of
-   * the worker cannot be asked. */
+  /** The worker's panes that still run without being attached. Rejects if a
+   * host of the worker cannot be asked. */
   waiting: () => Promise<[string, string][]>
   acknowledge: () => Promise<void>
   /** The user decides once this fires. Acknowledging stays possible. */
