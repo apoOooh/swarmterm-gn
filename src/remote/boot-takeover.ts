@@ -62,7 +62,7 @@ export async function takeOver(root: HTMLElement): Promise<(() => () => void) | 
   if (forced) return
   if (!expected) return () => waitForStartup({
     expected, workspace: useSavedWorkspacesStore.getState, remote: useRemote.getState,
-    generation: () => undefined, acknowledge: () => acceptDesktop(), stalled: () => {},
+    generation: () => undefined, waiting: async () => [], acknowledge: () => acceptDesktop(), stalled: () => {},
   })
   root.inert = true
   const allowPhone = deferPhoneAccess()
@@ -83,6 +83,8 @@ export async function takeOver(root: HTMLElement): Promise<(() => () => void) | 
       expected, workspace: useSavedWorkspacesStore.getState, remote: useRemote.getState,
       // A CLI that ended after its pane was attached was taken over as well.
       generation: id => ['running', 'exited'].includes(getTerminalStatus(id).kind) ? getTerminalSpawnId(id) : undefined,
+      // Asking again also reaches a host whose connection was lost.
+      waiting: async () => await takeOverDesktop() ?? [],
       acknowledge: async () => { await acceptDesktop(); accepted() },
       stalled: () => {
         if (done) return

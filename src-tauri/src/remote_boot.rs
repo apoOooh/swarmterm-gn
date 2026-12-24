@@ -11,7 +11,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 const CONFIG: &str = "remote-boot.json";
 const SNAPSHOT: &str = "remote-boot.bin";
@@ -40,8 +40,7 @@ const OWNER: &str = "boot-owner.lock";
 /// until the next boot. A crash or a sign-out leaves none, so it returns.
 const QUIT: &str = "boot-quit";
 
-/// Windows' own count of its starts. Unlike a time, it stays right when the
-/// clock is corrected after a start (time sync, a second operating system).
+/// Windows' own count of its starts, if it keeps one.
 fn boot_id() -> Option<u32> {
     use policy::registry::{read, Hive};
     let key =
@@ -52,27 +51,36 @@ fn boot_id() -> Option<u32> {
     }
 }
 
+/// Content of QUIT: the start it belongs to and how long that had lasted.
+/// Neither depends on the clock, which may be corrected after a start.
+fn this_start() -> (u32, u64) {
+    use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+    // SAFETY: no arguments, cannot fail.
+    (boot_id().unwrap_or(0), unsafe { GetTickCount64() })
+}
+fn same_start(written: &str, (id, uptime): (u32, u64)) -> bool {
+    let Some((then, lasted)) = written.split_once(' ') else {
+        return false;
+    };
+    // The count alone is not enough: Windows may keep none or not advance it.
+    // Then one Quit would keep the worker off for good.
+    then.parse() == Ok(id) && lasted.parse().is_ok_and(|lasted: u64| uptime >= lasted)
+}
+
 /// Whether the user chose Quit since Windows started. The supervisor may
 /// have been waiting for its next attempt during the desktop's whole life,
-/// or may start only after it. A file from before the last boot is stale.
+/// or may start only after it. A file from an earlier start is removed: this
+/// one will soon have lasted as long.
 fn quit_requested(dir: &Path) -> bool {
-    use windows_sys::Win32::System::SystemInformation::GetTickCount64;
     let file = dir.join(QUIT);
     let Ok(text) = fs::read_to_string(&file) else {
         return false;
     };
-    if let (Ok(written), Some(now)) = (text.trim().parse::<u32>(), boot_id()) {
-        return written == now;
+    let quit = same_start(&text, this_start());
+    if !quit {
+        let _ = fs::remove_file(file);
     }
-    // Windows did not name its start. The times are the next best thing.
-    // SAFETY: no arguments, cannot fail.
-    let uptime = Duration::from_millis(unsafe { GetTickCount64() });
-    fs::metadata(file)
-        .and_then(|m| m.modified())
-        .is_ok_and(|written| after_boot(written, SystemTime::now(), uptime))
-}
-fn after_boot(written: SystemTime, now: SystemTime, uptime: Duration) -> bool {
-    now.checked_sub(uptime).is_some_and(|boot| written >= boot)
+    quit
 }
 
 /// Written by the installer, the upgrade and the disable script. The
@@ -299,10 +307,8 @@ fn record_quit(dir: &Path, accepted: Option<&Accepted>) {
     // Without CONFIG the feature was turned off while this desktop was open,
     // and Disable has already removed the state files.
     if accepted.is_some() && matches!(dir.join(CONFIG).try_exists(), Ok(true)) {
-        let _ = fs::write(
-            dir.join(QUIT),
-            boot_id().map(|id| id.to_string()).unwrap_or_default(),
-        );
+        let (id, uptime) = this_start();
+        let _ = fs::write(dir.join(QUIT), format!("{id} {uptime}"));
     }
 }
 
@@ -1263,31 +1269,26 @@ mod tests {
                 attempts += 1;
                 Err("Boot lease busy".into())
             },
-            |_| fs::write(dir.join(QUIT), []).unwrap(),
+            |_| fs::write(dir.join(QUIT), format!("{} 0", this_start().0)).unwrap(),
         );
         assert_eq!((code, attempts), (0, 1));
-        let now = SystemTime::now();
-        let hour = Duration::from_secs(3600);
-        assert!(after_boot(now - hour, now, 2 * hour));
-        assert!(!after_boot(now - 2 * hour, now, hour));
     }
 
     #[test]
     fn a_quit_from_an_earlier_start_is_stale_whatever_the_clock_says() {
-        let id = boot_id().expect("Windows counts its starts");
+        assert!(same_start("7 5000", (7, 5000)) && same_start("7 5000", (7, 90_000)));
+        assert!(!same_start("6 5000", (7, 90_000)));
+        // Windows keeps no count, or did not advance it: a new start is young.
+        assert!(same_start("0 5000", (0, 5000)) && !same_start("0 5000", (0, 4000)));
+        for damaged in ["", "7", "7 x", " 5000"] {
+            assert!(!same_start(damaged, (7, 90_000)));
+        }
+        // Forgotten at once, before this start has lasted as long.
         let d = tempfile::tempdir().unwrap();
         let quit = d.path().join(QUIT);
-        let hour = Duration::from_secs(3600);
-        for (written, stamp, requested) in [
-            (id - 1, SystemTime::now() + hour, false),
-            (id, SystemTime::now() - 10_000 * hour, true),
-        ] {
-            fs::write(&quit, written.to_string()).unwrap();
-            let file = File::options().write(true).open(&quit).unwrap();
-            file.set_modified(stamp).unwrap();
-            drop(file);
-            assert_eq!(quit_requested(d.path()), requested);
-        }
+        let (id, uptime) = this_start();
+        fs::write(&quit, format!("{id} {}", uptime + 3_600_000)).unwrap();
+        assert!(!quit_requested(d.path()) && !quit.exists());
     }
 
     #[test]

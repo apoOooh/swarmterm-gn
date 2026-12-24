@@ -4,7 +4,7 @@
 import { Terminal } from '@xterm/headless'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { random } from '../../src/remote/channel.ts'
-import { draftRow } from '../../src/lib/prompt-draft.ts'
+import { draftRow, rowWidth } from '../../src/lib/prompt-draft.ts'
 import { deliveryError, deliveryOutcome, stopDelivery } from '../../src/remote/delivery-error.ts'
 import { checkHeldKey, keyBytes } from '../../src/remote/menu-rules.ts'
 import { heldScreen, remoteInput, canReadBack } from '../../src/lib/remote-input.ts'
@@ -17,6 +17,7 @@ function screen(term) {
     cols: term.cols, cursor: b.cursorY,
     rows: Array.from({ length: term.rows }, (_, i) => line(i)?.translateToString(true) ?? ''),
     plain: i => line(i) ? draftRow(line(i), b.getNullCell()).text : '',
+    rowWidth: i => line(i) ? rowWidth(line(i), b.getNullCell()) : 0,
     drawnCursor: i => {
       const row = line(i), cell = b.getNullCell()
       let found

@@ -9,10 +9,11 @@ function fixture(worker = true) {
   const link = { status: 'Connecting…' }
   const generation = vi.fn(() => 'original')
   const acknowledge = vi.fn(async () => {})
+  const waiting = vi.fn(async (): Promise<[string, string][]> => [['terminal', 'original']])
   const stalled = vi.fn()
   const mount = () => waitForStartup({ expected: worker ? [['terminal', 'original']] : null,
-    workspace: () => saved, remote: () => link, generation, acknowledge, stalled })
-  return { saved, link, generation, acknowledge, stalled, mount }
+    workspace: () => saved, remote: () => link, generation, waiting, acknowledge, stalled })
+  return { saved, link, generation, waiting, acknowledge, stalled, mount }
 }
 
 test('failed or unmounted renderer cannot acknowledge a pre-login takeover', async () => {
@@ -42,6 +43,29 @@ test('handoff requires hydrated startup workspaces and every original spawn', as
   generation.mockReturnValue('original')
   await vi.advanceTimersByTimeAsync(500)
   expect(acknowledge).toHaveBeenCalledTimes(1)
+})
+
+test('a session that ended before its pane was attached holds nothing up', async () => {
+  const { generation, waiting, mount, acknowledge, stalled } = fixture()
+  generation.mockReturnValue('replacement')
+  waiting.mockRejectedValueOnce(new Error('host unreachable')).mockResolvedValue([['other', 'x']])
+  mount()
+  await vi.advanceTimersByTimeAsync(400)
+  expect(waiting).toHaveBeenCalledTimes(1)
+  expect(acknowledge).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(waiting).toHaveBeenCalledTimes(2)
+  expect(acknowledge).toHaveBeenCalledTimes(1)
+  expect(stalled).not.toHaveBeenCalled()
+})
+
+test('a pane that is still starting is waited for, without asking the hosts', async () => {
+  const { generation, waiting, mount, acknowledge } = fixture()
+  generation.mockReturnValue(undefined as unknown as string)
+  mount()
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(waiting).not.toHaveBeenCalled()
+  expect(acknowledge).not.toHaveBeenCalled()
 })
 
 test.each(['Off', 'Credentials unavailable · retrying', 'Blocked by administrator', 'Paused until resumed or restarted',
@@ -83,7 +107,8 @@ test('a takeover that cannot finish is reported once and can still succeed', asy
   await vi.advanceTimersByTimeAsync(STALL_MS + 5000)
   expect(stalled).toHaveBeenCalledTimes(1)
   generation.mockReturnValue('original')
-  await vi.advanceTimersByTimeAsync(500)
+  // At most the longest pause between two attempts.
+  await vi.advanceTimersByTimeAsync(10_500)
   expect(acknowledge).toHaveBeenCalledTimes(1)
 })
 

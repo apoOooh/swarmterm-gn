@@ -28,6 +28,24 @@ test('a session keeps its launch mode, or gets the one the desktop would use', (
   } finally { useAgentPrefStore.setState({ defaultLaunchModes }) }
 })
 
+test('a changed default mode is saved at once', async () => {
+  const invoke = vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal('window', { __TAURI_INTERNALS__: { invoke } })
+  const { defaultLaunchModes } = useAgentPrefStore.getState()
+  try {
+    syncBoot([ws], vi.fn())
+    useAgentPrefStore.setState({ defaultLaunchModes: { 'claude-code': 'plan' } })
+    useAgentPrefStore.setState({ defaultAgentId: 'codex' })
+    await flushBoot()
+    expect(invoke).toHaveBeenCalledTimes(2)
+    expect(invoke.mock.calls[1][1].panes[0].launchMode).toBe('plan')
+  } finally {
+    useAgentPrefStore.setState({ defaultLaunchModes })
+    await flushBoot()
+    vi.unstubAllGlobals()
+  }
+})
+
 test('long names are cut without breaking a character', () => {
   const [row] = bootPanes([{ ...ws, name: '😀'.repeat(200) }])
   expect(row.workspaceName).toBe('😀'.repeat(80))

@@ -1093,7 +1093,7 @@ Use a test PC with its own pairing and console access. Follow the
 - [ ] Sign in. The same process ids, complete output, one gateway connection,
       no second session. A new pane runs in your session, not in session 0.
 - [ ] In Claude Code from before sign-in, `/mcp` lists the Swarmterm tools within
-      a minute after signing in.
+      a minute after signing in. A Codex pane has them after restarting it.
 - [ ] End one of the sessions while the desktop opens. No dialog appears.
 - [ ] Sign in within the first 30 seconds after a restart.
 - [ ] After signing in, run `/clear` in one of these sessions, send nothing and

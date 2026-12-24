@@ -21,9 +21,11 @@ command or launch path from the browser.
   It waits for the current host operation and reports a single stdout line
   beginning with `drained ` followed by a JSON array of acknowledged
   terminal and spawn IDs. A lost create acknowledgment prevents a success
-  report. The desktop validates adoption of the listed generations. One that its
-  connected hosts no longer list has ended. The same terminal with another
-  generation, or a running worker host without a connection, is refused. A successful drain alone cannot establish desktop readiness.
+  report. The desktop validates adoption of the listed generations. One that
+  its connected hosts no longer list has ended, also if that happens before
+  its pane is attached. The same terminal with another generation, or a
+  running worker host without a connection, is refused. A successful drain
+  alone cannot establish desktop readiness.
 
 The simulated-host regression suite covers retries, exits, shutdown during a
 delayed creation and refusal to claim a drain after an uncertain creation.
@@ -59,7 +61,7 @@ All in local app data. Scripts use only the last two.
 | `boot-worker.lock` | Locked while a handoff is pending |
 | `boot-ready.lock` | Locked by a desktop that has accepted |
 | `boot-drained.json` | Generations of the last worker, removed on acceptance |
-| `boot-quit` | The user quit an accepted desktop: no worker until the next restart. Checked before every attempt. Holds the number Windows gave this start (`BootId`), another number is ignored. Empty if Windows names none, then its time decides. A new desktop removes it |
+| `boot-quit` | The user quit an accepted desktop: no worker until the next restart. Checked before every attempt. Holds the number Windows gave this start (`BootId`, 0 if none) and its uptime in milliseconds. Another number or a shorter uptime means a restart, and the file is removed. A new desktop removes it as well |
 | `remote-boot.status` | Last state and reason, for people. The second line counts sessions that were left out |
 | `remote-boot.stop` | Request to end. The supervisor removes it when it starts |
 | `remote-boot.running` | Held open by a live supervisor. A script that can delete it knows that none runs |

@@ -81,6 +81,11 @@ impl Discovery {
             .collect()
     }
 
+    /// Whether this worker host waits for `settle`.
+    fn hides(&self, dir: &std::path::Path) -> bool {
+        self.hidden_workers().iter().any(|d| d == dir)
+    }
+
     /// Give every hidden worker host another chance. `reach` connects and
     /// adopts, and says why it could not; `end` closes a host that stays out
     /// of reach, so that a forced start cannot run its sessions twice.
@@ -388,6 +393,13 @@ impl HostHub {
     #[cfg(windows)]
     fn reconnect_legacy(&self, app: &AppHandle, dir: std::path::PathBuf) {
         let _slot = self.client.lock().unwrap();
+        let live = |c: &Client| c.dir == dir && c.conn.is_alive();
+        // The takeover waits for the same lock and reconnects as well. If it
+        // was first, a second connection would kick its one. If it failed,
+        // the panes are off the list, and `connect` would reap them.
+        if self.legacy.lock().unwrap().iter().any(live) || self.discovery.hides(&dir) {
+            return;
+        }
         let host = launch::HostDir::found(dir);
         match connect(app, &host, false, false) {
             Ok(c) => self.legacy.lock().unwrap().push(c),
@@ -1378,6 +1390,8 @@ mod older_hosts_tests {
         let d = lost();
         d.settle(|_| Err("busy".into()), None).unwrap();
         assert!(!seen(&d));
+        // The cleanup of a lost connection must leave it alone until then.
+        assert!(d.hides(&boot) && !d.hides(&old));
         d.settle(
             |asked| (asked == boot).then_some(()).ok_or("other".into()),
             None,

@@ -106,7 +106,8 @@ restart the pane. Until then:
   your clipboard;
 - the Swarmterm MCP tools and the usage display do not work before you sign
   in. Afterwards they work if the app could take over the same local port.
-  The CLI is told to load the tools within about 30 seconds.
+  Claude Code is told to load the tools within about 30 seconds. Codex does
+  not reload tools: restart its pane to get them.
 
 Panes you open yourself run in your own session as usual.
 
@@ -135,8 +136,8 @@ working connection.
   Switch Fast Startup off if you depend on it.
 - The worker does not keep the PC awake. While the PC sleeps or hibernates it
   cannot be reached. The worker reconnects when it wakes.
-- "Until the next restart" follows Windows' own count of its starts, so a
-  corrected clock changes nothing.
+- "Until the next restart" follows Windows' own count of its starts and how
+  long it has been running, so a corrected clock changes nothing.
 
 ## Turn off or roll back
 
@@ -187,13 +188,15 @@ the tasks.
 - **Takeover.** The worker stops accepting phone input, waits for unfinished
   terminal creations and reports terminal and generation ids. The app shows
   its window but stays locked until every reported pane is attached with the
-  same generation and the saved workspaces are open. Only then does it accept.
+  same generation, or its host confirms that it has ended, and the saved
+  workspaces are open. Only then does it accept.
   See the [worker lifecycle](../remote/boot/SUPERVISION.md).
 - **Session list.** `remote-boot.bin` is protected with DPAPI, bound to the
   pairing and at most 64 KiB. The app writes it at start, when saved
-  workspaces change and after a new pairing. `remote-boot.pending` marks an
-  unfinished write and blocks the worker, so old permissions are never used.
-  An unusable entry is left out and counted. If saving fails, the app warns. Fix the cause and save again. Do not delete
+  workspaces or the default launch modes change and after a new pairing.
+  `remote-boot.pending` marks an unfinished write and blocks the worker, so
+  old permissions are never used. An unusable entry is left out and counted.
+  If saving fails, the app warns. Fix the cause and save again. Do not delete
   the marker by hand.
 
 ## Tests

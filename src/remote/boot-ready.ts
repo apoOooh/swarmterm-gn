@@ -11,6 +11,9 @@ export type Startup = {
   workspace: () => WorkspaceState
   remote: () => { status: string }
   generation: (id: string) => string | undefined
+  /** The worker's panes that still wait to be attached. Rejects if a host of
+   * the worker cannot be asked. */
+  waiting: () => Promise<[string, string][]>
   acknowledge: () => Promise<void>
   /** The user decides once this fires. Acknowledging stays possible. */
   stalled: () => void
@@ -19,15 +22,25 @@ export type Startup = {
 // Called only from the committed App after wireSavedWorkspaces(). Accepting
 // proves that the original panes are attached. Whether Remote is paired, paused
 // or blocked says nothing about that and never holds the desktop back.
-export function waitForStartup({ expected, workspace, remote, generation, acknowledge, stalled }: Startup) {
+export function waitForStartup({ expected, workspace, remote, generation, waiting, acknowledge, stalled }: Startup) {
   const began = Date.now()
+  let open = expected
   let busy = false, reported = false, next = 0, delay = 500
   function ready() {
-    if (!expected) return true
+    if (!open) return true
     const saved = workspace()
     return saved.writable && !saved.autostarting && !saved.opening.length &&
       (remote().status !== 'Loading' || Date.now() - began >= REMOTE_MS) &&
-      expected.every(([id, spawn]) => generation(id) === spawn)
+      open.every(([id]) => generation(id))
+  }
+  /** A CLI can end after the check and before its pane is attached. The pane
+   * then starts a new one. The old one must be gone, or both would run. */
+  async function settle() {
+    const replaced = (open ?? []).filter(([id, spawn]) => generation(id) !== spawn)
+    if (!replaced.length) return
+    const left = await waiting()
+    if (replaced.some(([id]) => left.some(pane => pane[0] === id))) throw new Error('A session was replaced')
+    open = open!.filter(pane => !replaced.includes(pane))
   }
   async function check() {
     if (expected && !reported && Date.now() - began >= STALL_MS) {
@@ -37,11 +50,12 @@ export function waitForStartup({ expected, workspace, remote, generation, acknow
     if (busy || Date.now() < next || !ready()) return
     busy = true
     try {
+      await settle()
       await acknowledge()
       clearInterval(timer)
     } catch {
-      // The native side can briefly fail to get a lease. An ordinary start
-      // needs no message, a takeover reports it through `stalled`.
+      // The native side can briefly fail to get a lease or reach a host. An
+      // ordinary start needs no message, a takeover reports it through `stalled`.
       next = Date.now() + delay
       delay = Math.min(delay * 2, 10_000)
     } finally { busy = false }

@@ -56,6 +56,18 @@ test('boot panes distinguish Claude inverse cursor placeholder from typed text',
   await sleep(50)
   assert.equal(pane().input, 'wait')
 })
+test('boot panes recognise the message field under a session title with wide characters', async t => {
+  const { feed, pane } = await fixture(t, 'claude-code')
+  for (const title of [' How many more open box or stuff to do is… ', ' 進行状況 more open box or stuff to do is… ']) {
+    feed('\x1b[2J\x1b[Hnot a prompt')
+    for (let i = 0; i < 100 && pane().action; i++) await sleep(10)
+    assert.ok(!pane().action)
+    const width = [...title].reduce((n, c) => n + (c > '\u3000' ? 2 : 1), 0)
+    feed('\x1b[?2004h\x1b[2J\x1b[H' + title + '─'.repeat(78 - width) + '\r\n❯ \r\n' + rule + '\r\n? for shortcuts\x1b[2;3H')
+    for (let i = 0; i < 100 && !pane().action; i++) await sleep(10)
+    assert.ok(pane().action, title)
+  }
+})
 test('boot panes refuse unverified requests before writing', async t => {
   const { api, request, writes, feed } = await fixture(t, 'codex')
   for (const change of [{ op: 'menu.key' }, { text: 'a\nb' }, { text: '!shell' }, { text: ' !shell' }, { text: '/model' },

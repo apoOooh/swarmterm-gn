@@ -58,6 +58,12 @@ export function syncBoot(entries: SavedWorkspace[], onError: () => void) {
   writes = writes.then(() => saveBootPanes(panes)).catch(onError)
 }
 
+// The list holds the mode a pane without its own choice would get. A stricter
+// default must count for the next restart, not only after another change.
+useAgentPrefStore.subscribe((now, before) => {
+  if (now.defaultLaunchModes !== before.defaultLaunchModes) resyncBoot()
+})
+
 /** The native side refuses a snapshot without a paired phone. Pairing later
  * must not need another workspace change before the next reboot works. */
 export function resyncBoot() {
