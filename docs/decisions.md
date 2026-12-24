@@ -5,6 +5,22 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
 ## 2026-12-24
 
+- **Tauri 2.13 clears most open advisories.** The upgrade removes the
+  `unic-*` crates, `chrono` and `proc-macro-error` and moves `tao` and `glib`
+  to fixed versions. Only stable 2.x releases are used, no Tauri 3 previews.
+  Still open are `zvariant`, `zvariant_derive` and `zbus_names` (unmaintained,
+  Linux and BSD only) until the Tauri plugins move to zbus 6.
+- **portable-pty stays on 0.8.** 0.9 would drop the unmaintained crates
+  `serial` and `pin-utils`, but it creates every pseudo console with
+  `PSEUDOCONSOLE_INHERIT_CURSOR` and offers no way to turn that off. Windows
+  then sends a cursor query (`ESC[6n`) and holds back the shell until the
+  terminal answers. In a test on Windows 11 a shell without an answer had
+  printed nothing after 20 seconds; with 0.8 it printed within 0.2 seconds.
+  Our answer comes from xterm in the window, so a pane would hang while no
+  window is attached or its history is being replayed, and the answer would
+  also reach the other panes of a broadcast group. Windows also no longer
+  clears the screen at the start. Check a newer release for this flag before
+  upgrading.
 - **Shared task runner.** Ship a native Windows console runner with both
   editions so shells, agents and the desktop can share a queue across
   worktrees. Discover usable physical cores and their logical siblings
@@ -37,8 +53,7 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   - Dependencies with a fix are updated. An advisory is ignored only if no
     fix is reachable and it was checked why it does not affect us. Each entry
     in `src-tauri/osv-scanner.toml` (whole lockfile) and `src-tauri/deny.toml`
-    (Windows build) states the reason. The older `unic-*` entries in
-    `deny.toml` stay until the Tauri 2.12 upgrade.
+    (Windows build) states the reason.
   - Every release attaches its signed provenance as `*.intoto.jsonl`.
   - The Remote gateway image is pinned by digest. Dependabot proposes updates.
   - OSV-Scanner does not run in CI. A new advisory for a crate outside the

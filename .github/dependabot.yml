@@ -16,6 +16,10 @@ updates:
     groups:
       cargo-minor-patch:
         update-types: [minor, patch]
+    ignore:
+      # 0.9 blocks new shells, see docs/decisions.md (2026-12-24).
+      - dependency-name: portable-pty
+        versions: ["0.9.x"]
   - package-ecosystem: npm
     directory: /
     schedule:

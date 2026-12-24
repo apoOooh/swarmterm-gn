@@ -46,6 +46,8 @@ tauri = { version = "2", features = ["tray-icon", "unstable"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
+# Stay on 0.8: 0.9 blocks a new shell until the terminal answers a cursor query
+# (docs/decisions.md, 2026-12-24). Same in host/Cargo.toml.
 portable-pty = "0.8"
 serde = { version = "1", features = ["derive"] }
 # `preserve_order`: the three settings writers (mcp/config.rs,
