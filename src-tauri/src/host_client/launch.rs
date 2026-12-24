@@ -306,6 +306,83 @@ pub(super) fn endpoint_may_be_live(host: &HostDir) -> bool {
     }
 }
 
+/// End the host of this directory with everything it runs (its panes live in
+/// kill-on-close jobs). Found by its executable, not by the discovery file,
+/// whose pid may be missing, stale or reused.
+pub(super) fn end(host: &HostDir) -> Result<(), String> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
+        PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        PROCESS_TERMINATE,
+    };
+    let Ok(expected) = host.exe.canonicalize() else {
+        return Err("Terminal host executable not found".into());
+    };
+    let recorded = read_endpoint(&host.data_dir).map(|ep| ep.pid);
+    let mut pids = Vec::new();
+    // SAFETY: the snapshot handle is checked and closed here, and the entry
+    // has its size set as the API requires.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return Err("Cannot list processes".into());
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(snapshot, &mut entry) != 0;
+        while more {
+            let len = entry.szExeFile.iter().position(|c| *c == 0);
+            let name = String::from_utf16_lossy(&entry.szExeFile[..len.unwrap_or(0)]);
+            if name.eq_ignore_ascii_case(HOST_EXE) {
+                pids.push(entry.th32ProcessID);
+            }
+            more = Process32NextW(snapshot, &mut entry) != 0;
+        }
+        CloseHandle(snapshot);
+    }
+    for pid in pids {
+        let mut image = vec![0u16; 32768];
+        let mut len = image.len() as u32;
+        // SAFETY: every call uses the same live handle, which is closed on
+        // each path, and the buffer holds len UTF-16 code units.
+        let ended = unsafe {
+            let handle = OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE,
+                0,
+                pid,
+            );
+            if handle.is_null() {
+                // Another Windows user's host, unless this is the one we know.
+                recorded != Some(pid) || !is_running(pid)
+            } else {
+                let named = QueryFullProcessImageNameW(
+                    handle,
+                    PROCESS_NAME_WIN32,
+                    image.as_mut_ptr(),
+                    &mut len,
+                ) != 0;
+                let path = PathBuf::from(std::ffi::OsString::from_wide(&image[..len as usize]));
+                let ours = named && path.canonicalize().is_ok_and(|p| p == expected);
+                let ended = !ours
+                    || (TerminateProcess(handle, 1) != 0
+                        && WaitForSingleObject(handle, 5000) == WAIT_OBJECT_0);
+                CloseHandle(handle);
+                ended
+            }
+        };
+        if !ended {
+            return Err("Cannot end the terminal host".into());
+        }
+    }
+    Ok(())
+}
+
 /// Whether a process with this pid runs (or exists but may not be queried).
 pub fn is_running(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
@@ -453,6 +530,36 @@ fn command_line(args: &[&std::ffi::OsStr]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ending_a_host_spares_the_same_program_elsewhere() {
+        let temp = tempfile::tempdir().unwrap();
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        let run = |name: &str| {
+            let host = HostDir::found(temp.path().join(HOSTS_DIR).join(name));
+            std::fs::create_dir_all(&host.data_dir).unwrap();
+            std::fs::copy(system.join("ping.exe"), &host.exe).unwrap();
+            let child = crate::terminal_env::command(&host.exe)
+                .args(["-n", "60", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            (host, child)
+        };
+        let (host, mut child) = run("1.0.0-abc-boot");
+        let (_other, mut spared) = run("1.0.0-abc");
+        // The discovery file is not needed, and a stale pid in it is harmless.
+        let stale = serde_json::json!({"pid": std::process::id(), "token": "t", "pipe": "p"});
+        std::fs::write(host.data_dir.join(ENDPOINT_FILE), stale.to_string()).unwrap();
+        let ended = end(&host);
+        let survivor = spared.try_wait().unwrap();
+        let _ = spared.kill();
+        let _ = spared.wait();
+        assert_eq!(ended, Ok(()));
+        assert!(child.try_wait().unwrap().is_some());
+        assert!(survivor.is_none());
+        assert_eq!(end(&host), Ok(()), "nothing runs there any more");
+    }
 
     #[test]
     fn command_line_quotes_spaces_and_trailing_backslashes() {

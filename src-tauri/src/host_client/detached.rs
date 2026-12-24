@@ -81,6 +81,11 @@ impl Detached {
         dupes
     }
 
+    /// The connection to this host is gone and will list its panes again.
+    pub fn drop_host(&mut self, host: &Path) {
+        self.panes.retain(|_, p| p.host != host);
+    }
+
     /// Whether any detached pane runs on the host with this data dir.
     pub fn any_on(&self, host: &Path) -> bool {
         self.panes.values().any(|p| p.host == host)

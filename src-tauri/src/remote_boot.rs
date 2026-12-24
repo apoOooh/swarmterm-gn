@@ -11,7 +11,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const CONFIG: &str = "remote-boot.json";
 const SNAPSHOT: &str = "remote-boot.bin";
@@ -39,6 +39,22 @@ const OWNER: &str = "boot-owner.lock";
 /// Written when the user quits an adopted desktop: the worker then stays off
 /// until the next boot. A crash or a sign-out leaves none, so it returns.
 const QUIT: &str = "boot-quit";
+
+/// Whether the user chose Quit since Windows started. The supervisor may
+/// have been waiting for its next attempt during the desktop's whole life,
+/// or may start only after it. A file from before the last boot is stale.
+fn quit_requested(dir: &Path) -> bool {
+    use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+    // SAFETY: no arguments, cannot fail.
+    let uptime = Duration::from_millis(unsafe { GetTickCount64() });
+    fs::metadata(dir.join(QUIT))
+        .and_then(|m| m.modified())
+        .is_ok_and(|written| after_boot(written, SystemTime::now(), uptime))
+}
+fn after_boot(written: SystemTime, now: SystemTime, uptime: Duration) -> bool {
+    now.checked_sub(uptime).is_some_and(|boot| written >= boot)
+}
+
 /// Written by the installer, the upgrade and the disable script. The
 /// supervisor ends cleanly and removes it.
 const STOP: &str = "remote-boot.stop";
@@ -67,12 +83,72 @@ struct Takeover {
     leased: bool,
     verified: bool,
 }
+type Panes = Vec<(String, String)>;
 #[derive(Default)]
 pub(crate) struct Handoff {
     takeover: std::sync::Mutex<Takeover>,
     /// A worker's panes wait for this desktop. Only then may the watchdog
     /// end the process to give them back.
     pending: AtomicBool,
+}
+impl Handoff {
+    /// First step, repeatable: take the leases once (`start` keeps them and
+    /// starts the host services and the watchdog), then name the panes that
+    /// have to be attached. None: nothing to take over.
+    fn begin(
+        &self,
+        dir: &Path,
+        start: impl FnOnce(Option<DesktopLease>),
+        discover: impl FnOnce(&[(String, String)]) -> Option<Panes>,
+    ) -> Result<Option<Panes>, String> {
+        let mut takeover = self.takeover.lock().map_err(|_| "Startup failed")?;
+        if !takeover.leased {
+            // None: disabled since this process started, so nothing to take over.
+            let acquired = desktop(dir).map_err(|_| "Desktop lease unavailable")?;
+            let _ = fs::remove_file(dir.join(QUIT));
+            takeover.leased = true;
+            // The renderer's time starts only now. Waiting for the worker
+            // above can take a minute and must not count against it.
+            self.pending.store(true, Ordering::SeqCst);
+            start(acquired);
+        }
+        let draining = lease(dir, ACTIVE)
+            .map_err(|_| "Worker state unavailable")?
+            .is_none();
+        let expected = expected_panes(dir, draining, discover)?;
+        takeover.verified = true;
+        if expected.is_none() {
+            self.pending.store(false, Ordering::SeqCst);
+        }
+        Ok(expected)
+    }
+
+    /// Last step: the sessions belong to this desktop. `force` accepts
+    /// without a verified list, but only after `settle` made sure that no
+    /// session keeps running out of sight.
+    fn accept(
+        &self,
+        dir: &Path,
+        force: bool,
+        settle: impl FnOnce() -> Result<(), String>,
+    ) -> Result<Accepted, String> {
+        let takeover = self.takeover.lock().map_err(|_| "Startup failed")?;
+        if !takeover.leased || !(takeover.verified || force) {
+            return Err("Desktop not ready".into());
+        }
+        if force {
+            settle()?;
+        }
+        let ack = wait_lease(dir, READY, Duration::from_secs(3)).map_err(|_| "Ack failed")?;
+        retire_drain(dir)?;
+        self.pending.store(false, Ordering::SeqCst);
+        Ok(Accepted { _ack: ack })
+    }
+
+    /// Whether the watchdog has to end this process.
+    fn abandoned(&self) -> bool {
+        self.pending.load(Ordering::SeqCst)
+    }
 }
 struct DesktopLease {
     _intent: File,
@@ -180,10 +256,12 @@ struct Accepted {
 /// taken over: closing a failed takeover gives the sessions back.
 pub(crate) fn quitting(app: &tauri::AppHandle) {
     use tauri::Manager;
-    if app.try_state::<Accepted>().is_none() {
-        return;
-    }
     if let Ok(dir) = app.path().app_local_data_dir() {
+        record_quit(&dir, app.try_state::<Accepted>().as_deref());
+    }
+}
+fn record_quit(dir: &Path, accepted: Option<&Accepted>) {
+    if accepted.is_some() {
         let _ = File::create(dir.join(QUIT));
     }
 }
@@ -200,7 +278,6 @@ pub(crate) fn ready(
 ) -> Result<Option<Vec<(String, String)>>, String> {
     use tauri::Manager;
     let handoff = app.try_state::<Handoff>().ok_or("Unexpected takeover")?;
-    let mut takeover = handoff.takeover.lock().map_err(|_| "Startup failed")?;
     let dir = app
         .path()
         .app_local_data_dir()
@@ -208,49 +285,28 @@ pub(crate) fn ready(
     if app.try_state::<Accepted>().is_some() {
         return Ok(None);
     }
+    let hub = app.state::<crate::host_client::HostHub>();
     if complete {
-        if !takeover.leased || !(takeover.verified || force) {
-            return Err("Desktop not ready".into());
-        }
-        let ack = wait_lease(&dir, READY, Duration::from_secs(3)).map_err(|_| "Ack failed")?;
-        retire_drain(&dir)?;
-        app.manage(Accepted { _ack: ack });
+        app.manage(handoff.accept(&dir, force, || hub.end_hidden_workers(app))?);
         return Ok(None);
     }
-    if !takeover.leased {
-        // None: disabled since this process started, so nothing to take over.
-        if let Some(acquired) = desktop(&dir).map_err(|_| "Desktop lease unavailable")? {
-            app.manage(acquired);
-        }
-        let _ = fs::remove_file(dir.join(QUIT));
-        takeover.leased = true;
-        // The renderer's time starts only now. Waiting for the worker above
-        // can take a minute and must not count against it.
-        handoff.pending.store(true, Ordering::SeqCst);
-        let watch = app.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(WATCHDOG);
-            let pending = watch
-                .try_state::<Handoff>()
-                .is_some_and(|h| h.pending.load(Ordering::SeqCst));
-            if pending && watch.try_state::<Accepted>().is_none() {
-                std::process::exit(1);
+    handoff.begin(
+        &dir,
+        |acquired| {
+            if let Some(acquired) = acquired {
+                app.manage(acquired);
             }
-        });
-        crate::start_host_services(app);
-    }
-    let draining = lease(&dir, ACTIVE)
-        .map_err(|_| "Worker state unavailable")?
-        .is_none();
-    let hub = app.state::<crate::host_client::HostHub>();
-    let expected = expected_panes(&dir, draining, |expected| {
-        hub.adopted_worker_panes(expected)
-    })?;
-    takeover.verified = true;
-    if expected.is_none() {
-        handoff.pending.store(false, Ordering::SeqCst);
-    }
-    Ok(expected)
+            let watch = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(WATCHDOG);
+                if watch.try_state::<Handoff>().is_some_and(|h| h.abandoned()) {
+                    std::process::exit(1);
+                }
+            });
+            crate::start_host_services(app);
+        },
+        |expected| hub.adopted_worker_panes(app, expected),
+    )
 }
 /// Below `KEEP_DEADLINE`, after which unclaimed panes would be closed.
 const WATCHDOG: Duration = Duration::from_secs(110);
@@ -392,6 +448,7 @@ fn resolve(
     inherited: &terminal_env::EnvPlan,
     home: &Path,
     probe: impl FnOnce(&Path) -> Option<bool>,
+    usage_mod: impl FnOnce(&Path) -> Option<PathBuf>,
 ) -> Option<Value> {
     let (shell, name, key) = if p.agent_id == "codex" {
         (config.codex.as_deref()?, "codex.exe", "CODEX_HOME")
@@ -419,6 +476,13 @@ fn resolve(
         account.map(|a| Path::new(&a.config_dir)),
         home,
     );
+    // It reports to the address the worker adds, so it starts working once
+    // the desktop answers there.
+    if p.agent_id == "claude-code" {
+        if let Some(folder) = usage_mod(shell) {
+            crate::claude_mod::apply(&mut env, &folder);
+        }
+    }
     // Only this agent's profile pointer belongs to the launch identity: a
     // changed PATH must not disown a surviving session.
     let pointer = env.get(key).map(str::to_owned);
@@ -644,14 +708,37 @@ fn run(dir: &Path, roaming: &Path, bin: &Path) -> Result<End, String> {
     let inherited = environment.inherited();
     // One configured Codex binary per launch, even with 64 saved sessions.
     let isolation = std::cell::OnceCell::new();
+    let usage_mod = std::cell::OnceCell::new();
     let home = dirs::home_dir().unwrap_or_default();
     let panes: Vec<_> = checked(saved["panes"].take())?
         .into_iter()
         .filter_map(|p| {
-            resolve(p, &config, &profiles, &inherited, &home, |binary| {
-                *isolation
-                    .get_or_init(|| crate::hook::codex::supported_for_binary(binary, &environment))
-            })
+            resolve(
+                p,
+                &config,
+                &profiles,
+                &inherited,
+                &home,
+                |binary| {
+                    *isolation.get_or_init(|| {
+                        crate::hook::codex::supported_for_binary(binary, &environment)
+                    })
+                },
+                |binary| {
+                    usage_mod
+                        .get_or_init(|| {
+                            crate::claude_mod::wanted(
+                                Some("claude-code"),
+                                !policy.disable_mcp,
+                                policy.is_locked(policy::Lock::AccountPool),
+                                crate::hook::claude_version::version_of(binary),
+                            )
+                            .then(|| crate::claude_mod::install(&dir.join("claude-mod")).ok())
+                            .flatten()
+                        })
+                        .clone()
+                },
+            )
         })
         .collect();
     if panes.is_empty() {
@@ -767,6 +854,8 @@ fn supervise(
     loop {
         let ended = if stop_requested(dir) {
             Ok(End::Stopped)
+        } else if quit_requested(dir) {
+            Ok(End::Quit)
         } else {
             attempt()
         };
@@ -932,6 +1021,87 @@ mod tests {
             drop(gui);
             assert_eq!(supervisor.join().unwrap(), Ok(end));
         }
+    }
+
+    #[test]
+    fn a_takeover_is_accepted_only_after_verification_or_a_settled_decision() {
+        let settled = || -> Result<(), String> { panic!("only a forced start ends hosts") };
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        fs::write(dir.join(CONFIG), "{}").unwrap();
+        fs::write(dir.join(DRAIN), []).unwrap();
+        fs::write(dir.join(QUIT), []).unwrap();
+        let handoff = Handoff::default();
+        assert!(handoff.accept(dir, true, settled).is_err(), "no lease yet");
+        assert!(!handoff.abandoned(), "nothing taken, nothing to give back");
+        let mut kept = None;
+        let failed = handoff.begin(dir, |leases| kept = leases, |_| None);
+        assert!(failed.is_err() && kept.is_some());
+        // The process now owns the sessions until it accepts or ends.
+        assert!(handoff.abandoned() && !dir.join(QUIT).exists());
+        record_quit(dir, None);
+        assert!(
+            !dir.join(QUIT).exists(),
+            "closing a failed takeover is no Quit"
+        );
+        assert!(handoff.accept(dir, false, settled).is_err());
+        // A host that cannot be ended keeps the worker's claim.
+        assert!(handoff.accept(dir, true, || Err("alive".into())).is_err());
+        assert!(handoff.abandoned() && dir.join(DRAIN).exists());
+        // Trying again neither takes the leases nor starts anything twice.
+        let pane = vec![("term1".to_string(), "gen".to_string())];
+        let found = handoff.begin(dir, |_| unreachable!(), |_| Some(pane.clone()));
+        assert_eq!(found, Ok(Some(pane)));
+        assert!(handoff.abandoned());
+        let accepted = handoff.accept(dir, false, settled).unwrap();
+        assert!(!handoff.abandoned() && !dir.join(DRAIN).exists());
+        record_quit(dir, Some(&accepted));
+        assert!(quit_requested(dir));
+    }
+
+    #[test]
+    fn a_forced_start_settles_first_and_an_ordinary_one_never_waits() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        fs::write(dir.join(CONFIG), "{}").unwrap();
+        fs::write(dir.join(DRAIN), []).unwrap();
+        let handoff = Handoff::default();
+        let mut kept = None;
+        assert!(handoff.begin(dir, |l| kept = l, |_| None).is_err());
+        let mut ended = false;
+        let settle = || {
+            ended = true;
+            assert!(dir.join(DRAIN).exists());
+            Ok(())
+        };
+        handoff.accept(dir, true, settle).unwrap();
+        assert!(ended && !handoff.abandoned());
+        drop(kept.take());
+        // No worker ran since: the watchdog has nothing to do.
+        let handoff = Handoff::default();
+        assert_eq!(handoff.begin(dir, |l| kept = l, |_| None), Ok(None));
+        assert!(!handoff.abandoned());
+    }
+
+    #[test]
+    fn quit_counts_until_windows_restarts_also_for_a_supervisor_that_was_pausing() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        assert!(!quit_requested(dir));
+        let mut attempts = 0;
+        let code = supervise(
+            dir,
+            || {
+                attempts += 1;
+                Err("Boot lease busy".into())
+            },
+            |_| fs::write(dir.join(QUIT), []).unwrap(),
+        );
+        assert_eq!((code, attempts), (0, 1));
+        let now = SystemTime::now();
+        let hour = Duration::from_secs(3600);
+        assert!(after_boot(now - hour, now, 2 * hour));
+        assert!(!after_boot(now - 2 * hour, now, hour));
     }
 
     #[test]
@@ -1154,8 +1324,16 @@ mod tests {
             &inherited,
             d.path(),
             |_| unreachable!(),
+            |binary| {
+                assert_eq!(Some(binary), config.claude.as_deref());
+                Some(d.path().join("usage"))
+            },
         )
         .unwrap();
+        assert_eq!(
+            plan["env"]["CLAUDE_CODE_PLUGIN_DIRS"],
+            json!(d.path().join("usage"))
+        );
         assert_eq!(plan["args"], json!(["--resume", pane()["sessionId"]]));
         assert_eq!(plan["env"]["CLAUDE_CONFIG_DIR"], json!(d.path()));
         assert_eq!(plan["profile"], json!(d.path()));
@@ -1166,7 +1344,16 @@ mod tests {
         let mut p: Saved = serde_json::from_value(pane()).unwrap();
         p.agent_id = "claude-code".into();
         p.account_id = Some("gone".into());
-        assert!(resolve(p, &config, &[], &inherited, d.path(), |_| unreachable!()).is_none());
+        assert!(resolve(
+            p,
+            &config,
+            &[],
+            &inherited,
+            d.path(),
+            |_| unreachable!(),
+            |_| None
+        )
+        .is_none());
     }
 
     #[test]
@@ -1205,6 +1392,7 @@ mod tests {
                     env,
                     d.path(),
                     |_| Some(true),
+                    |_| None,
                 )
             };
             let default = plan(None, &env).unwrap();
@@ -1222,7 +1410,16 @@ mod tests {
             delayed.agent_id = agent.into();
             let mixed = [
                 default,
-                resolve(delayed, &config, &[], &env, d.path(), |_| Some(true)).unwrap(),
+                resolve(
+                    delayed,
+                    &config,
+                    &[],
+                    &env,
+                    d.path(),
+                    |_| Some(true),
+                    |_| None,
+                )
+                .unwrap(),
             ];
             assert_eq!(mixed[1]["cwd"], json!(d.path().join("offline")));
             let named = plan(Some("custom"), &env).unwrap();
@@ -1248,10 +1445,18 @@ mod tests {
         let env = terminal_env::EnvPlan::default();
         for verdict in [Some(true), Some(false), None] {
             let p = serde_json::from_value(pane()).unwrap();
-            let plan = resolve(p, &config, &[], &env, d.path(), |binary| {
-                assert_eq!(binary, cli.as_path());
-                verdict
-            })
+            let plan = resolve(
+                p,
+                &config,
+                &[],
+                &env,
+                d.path(),
+                |binary| {
+                    assert_eq!(binary, cli.as_path());
+                    verdict
+                },
+                |_| unreachable!("Codex has no usage mod"),
+            )
             .unwrap();
             let expected = if verdict == Some(true) {
                 json!(["--no-daemon", "resume", pane()["sessionId"]])

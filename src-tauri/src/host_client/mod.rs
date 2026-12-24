@@ -50,21 +50,51 @@ use settings::HostSettings;
 #[cfg(windows)]
 #[derive(Default)]
 pub(crate) struct Discovery {
-    unreachable: Mutex<Vec<String>>,
-    adoption_failed: std::sync::atomic::AtomicBool,
+    /// Hosts that still run but whose panes are unknown, with the reason.
+    unreachable: Mutex<Vec<(std::path::PathBuf, String)>>,
 }
 
 #[cfg(windows)]
 impl Discovery {
     fn record_discovery_failure(&self, dir: &std::path::Path, error: &str) {
-        // Only the pre-login worker's own host can hide a session it
-        // started. Failures of other hosts remain diagnostic; any explicitly
-        // expected pane must independently match the adopted set below.
-        if launch::is_boot_dir(dir) {
-            self.adoption_failed
-                .store(true, std::sync::atomic::Ordering::Release);
+        let mut list = self.unreachable.lock().unwrap();
+        list.retain(|(d, _)| d != dir);
+        list.push((dir.to_owned(), error.to_owned()));
+    }
+
+    fn forget(&self, dir: &std::path::Path) {
+        self.unreachable.lock().unwrap().retain(|(d, _)| d != dir);
+    }
+
+    /// Only the pre-login worker's own host can hide a session it started.
+    /// Failures of other hosts remain diagnostic; any explicitly expected
+    /// pane must independently match the adopted set in `verified`.
+    fn hidden_workers(&self) -> Vec<std::path::PathBuf> {
+        let list = self.unreachable.lock().unwrap();
+        list.iter()
+            .map(|(dir, _)| dir)
+            .filter(|dir| launch::is_boot_dir(dir))
+            .cloned()
+            .collect()
+    }
+
+    /// Give every hidden worker host another chance. `reach` connects and
+    /// adopts, and says why it could not; `end` closes a host that stays out
+    /// of reach, so that a forced start cannot run its sessions twice.
+    fn settle(
+        &self,
+        reach: impl Fn(&std::path::Path) -> Result<(), String>,
+        end: Option<&dyn Fn(&std::path::Path) -> Result<(), String>>,
+    ) -> Result<(), String> {
+        for dir in self.hidden_workers() {
+            if let Err(reason) = reach(&dir) {
+                self.record_discovery_failure(&dir, &reason);
+                let Some(end) = end else { continue };
+                end(&dir)?;
+            }
+            self.forget(&dir);
         }
-        self.unreachable.lock().unwrap().push(error.to_owned());
+        Ok(())
     }
 
     pub(crate) fn verified(
@@ -73,11 +103,7 @@ impl Discovery {
         panes: Vec<detached::DetachedPane>,
         expected: &[(String, String)],
     ) -> Option<Vec<(String, String)>> {
-        if !done
-            || self
-                .adoption_failed
-                .load(std::sync::atomic::Ordering::Acquire)
-        {
+        if !done || !self.hidden_workers().is_empty() {
             return None;
         }
         let verified = expected.iter().all(|(id, spawn)| {
@@ -356,10 +382,16 @@ impl HostHub {
     #[cfg(windows)]
     fn reconnect_legacy(&self, app: &AppHandle, dir: std::path::PathBuf) {
         let _slot = self.client.lock().unwrap();
-        let Ok(c) = connect(app, &launch::HostDir::found(dir), false, false) else {
-            return;
-        };
-        self.legacy.lock().unwrap().push(c);
+        let host = launch::HostDir::found(dir);
+        match connect(app, &host, false, false) {
+            Ok(c) => self.legacy.lock().unwrap().push(c),
+            Err(e) => {
+                if launch::is_boot_dir(&host.data_dir) && launch::endpoint_may_be_live(&host) {
+                    self.discovery.record_discovery_failure(&host.data_dir, &e);
+                }
+                return;
+            }
+        }
         self.retire_idle();
     }
 
@@ -368,11 +400,9 @@ impl HostHub {
         self.booted_cv.notify_all();
     }
 
+    /// Whether the boot connection finished. A cold start may take long.
     #[cfg(windows)]
-    pub(crate) fn adopted_worker_panes(
-        &self,
-        expected: &[(String, String)],
-    ) -> Option<Vec<(String, String)>> {
+    fn discovered(&self) -> bool {
         let (done, _) = self
             .booted_cv
             .wait_timeout_while(
@@ -381,8 +411,69 @@ impl HostHub {
                 |done| !*done,
             )
             .unwrap();
+        *done
+    }
+
+    /// The worker's panes, asking a host that did not answer before again:
+    /// the user's "Try again" has to be able to succeed.
+    #[cfg(windows)]
+    pub(crate) fn adopted_worker_panes(
+        &self,
+        app: &AppHandle,
+        expected: &[(String, String)],
+    ) -> Option<Vec<(String, String)>> {
+        let done = self.discovered();
+        if done {
+            let _slot = self.client.lock().unwrap();
+            let _ = self.discovery.settle(|dir| self.readopt(app, dir), None);
+        }
         self.discovery
-            .verified(*done, self.detached.lock().unwrap().list(), expected)
+            .verified(done, self.detached.lock().unwrap().list(), expected)
+    }
+
+    /// Before the user starts without a verified takeover: no worker host
+    /// may keep running sessions this app cannot see, or opening them here
+    /// would run them twice.
+    #[cfg(windows)]
+    pub(crate) fn end_hidden_workers(&self, app: &AppHandle) -> Result<(), String> {
+        if !self.discovered() {
+            return Err("Terminal host discovery still runs".into());
+        }
+        let _slot = self.client.lock().unwrap();
+        self.discovery.settle(
+            |dir| self.readopt(app, dir),
+            Some(&|dir| {
+                eprintln!("[host] ending unreachable worker host {}", dir.display());
+                launch::end(&launch::HostDir::found(dir.to_owned()))
+            }),
+        )
+    }
+
+    /// Connect to a worker host again and take its panes as at boot. Called
+    /// with the `client` slot held, like every other connect.
+    #[cfg(windows)]
+    fn readopt(&self, app: &AppHandle, dir: &std::path::Path) -> Result<(), String> {
+        let host = launch::HostDir::found(dir.to_owned());
+        // Out of the list first, so that losing it on purpose does not
+        // start a cleanup that would close the panes.
+        self.legacy.lock().unwrap().retain(|c| {
+            if c.dir == dir {
+                c.conn.close();
+            }
+            c.dir != dir
+        });
+        // Entries of the lost connection would make the same panes look
+        // like duplicates, which are closed.
+        self.detached.lock().unwrap().drop_host(dir);
+        if !launch::endpoint_may_be_live(&host) {
+            return Ok(());
+        }
+        let client = connect_once(app, &host, false)?;
+        // Dropping a client does not hang up.
+        adopt(app, &client).inspect_err(|_| client.conn.close())?;
+        greet(app, &client);
+        self.legacy.lock().unwrap().push(client);
+        Ok(())
     }
 
     fn wait_booted(&self) {
@@ -456,7 +547,14 @@ impl HostHub {
                 .filter(|c| c.conn.is_alive())
                 .map(|c| build_label(&c.dir))
                 .collect();
-            let unreachable = self.discovery.unreachable.lock().unwrap().clone();
+            let unreachable: Vec<String> = self
+                .discovery
+                .unreachable
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(_, reason)| reason.clone())
+                .collect();
             older_hosts_note(&legacy, &unreachable)
         };
         #[cfg(not(windows))]
@@ -499,20 +597,15 @@ fn connect(
         }
         match connect_once(app, host, start) {
             Ok(c) => {
-                if adopt {
-                    self::adopt(app, &c);
-                } else {
+                if !adopt {
                     reap(app, &c);
+                } else if let Err(e) = self::adopt(app, &c) {
+                    app.state::<HostHub>()
+                        .discovery
+                        .record_discovery_failure(&c.dir, &e);
+                    eprintln!("[host] could not list surviving panes: {e}");
                 }
-                // Before any create on this connection (requests are FIFO),
-                // so new hosted panes are born with the user's settings.
-                c.conn.set_priority(
-                    &app.state::<crate::child_priority::ChildPriority>()
-                        .settings(),
-                );
-                if let Some(port) = *app.state::<HostHub>().mcp_port.lock().unwrap() {
-                    c.conn.set_app_state(serde_json::json!({ "mcpPort": port }));
-                }
+                greet(app, &c);
                 return Ok(c);
             }
             Err(e) if start => last = e,
@@ -521,6 +614,19 @@ fn connect(
         }
     }
     Err(last)
+}
+
+/// Settings every connection starts with. Before any create on it (requests
+/// are FIFO), so new hosted panes are born with the user's settings.
+#[cfg(windows)]
+fn greet(app: &AppHandle, c: &Client) {
+    c.conn.set_priority(
+        &app.state::<crate::child_priority::ChildPriority>()
+            .settings(),
+    );
+    if let Some(port) = *app.state::<HostHub>().mcp_port.lock().unwrap() {
+        c.conn.set_app_state(serde_json::json!({ "mcpPort": port }));
+    }
 }
 
 #[cfg(windows)]
@@ -626,33 +732,25 @@ fn reap(app: &AppHandle, client: &Client) {
 /// Boot: everything the host runs survived the previous app instance (this
 /// one has created nothing yet), so it all becomes the detached set.
 #[cfg(windows)]
-fn adopt(app: &AppHandle, client: &Client) {
-    match client.conn.list(conn::REQUEST_TIMEOUT) {
-        Ok(list) => {
-            let dupes = app
-                .state::<HostHub>()
-                .detached
-                .lock()
-                .unwrap()
-                .add(&list, &client.dir);
-            for id in &dupes {
-                client.conn.kill(id);
-            }
-            let n = list.len() - dupes.len();
-            if n > 0 {
-                eprintln!(
-                    "[host] {n} pane(s) on host {} survived the last app instance",
-                    client.conn.host_version
-                );
-            }
-        }
-        Err(e) => {
-            app.state::<HostHub>()
-                .discovery
-                .record_discovery_failure(&client.dir, &e);
-            eprintln!("[host] could not list surviving panes: {e}");
-        }
+fn adopt(app: &AppHandle, client: &Client) -> Result<(), String> {
+    let list = client.conn.list(conn::REQUEST_TIMEOUT)?;
+    let dupes = app
+        .state::<HostHub>()
+        .detached
+        .lock()
+        .unwrap()
+        .add(&list, &client.dir);
+    for id in &dupes {
+        client.conn.kill(id);
     }
+    let n = list.len() - dupes.len();
+    if n > 0 {
+        eprintln!(
+            "[host] {n} pane(s) on host {} survived the last app instance",
+            client.conn.host_version
+        );
+    }
+    Ok(())
 }
 
 /// Mirror fields a pane needs once its generation exists; they ride along
@@ -1227,6 +1325,54 @@ mod older_hosts_tests {
         discovery.record_discovery_failure(&boot, "worker host list timed out");
         assert!(discovery.verified(true, panes.list(), &[]).is_none());
         assert!(discovery.verified(true, panes.list(), &expected).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_hidden_worker_host_is_asked_again_and_ended_only_when_forced() {
+        use super::Discovery;
+        use std::cell::Cell;
+        let dir = std::path::Path::new(r"C:\data\host");
+        let (boot, old) = (dir.join("1.0.0-abc-boot"), dir.join("0.9.0-abc"));
+        let seen = |d: &Discovery| d.verified(true, Vec::new(), &[]).is_some();
+        let lost = || {
+            let d = Discovery::default();
+            d.record_discovery_failure(&old, "old protocol");
+            d.record_discovery_failure(&boot, "first");
+            d.record_discovery_failure(&boot, "again");
+            assert_eq!(d.hidden_workers(), [boot.clone()]);
+            d
+        };
+        // "Try again" reaches it, or leaves everything as it was.
+        let d = lost();
+        d.settle(|_| Err("busy".into()), None).unwrap();
+        assert!(!seen(&d));
+        d.settle(
+            |asked| (asked == boot).then_some(()).ok_or("other".into()),
+            None,
+        )
+        .unwrap();
+        assert!(seen(&d));
+        assert_eq!(d.unreachable.lock().unwrap().len(), 1);
+        // "Start anyway" ends only a host that stays out of reach.
+        let d = lost();
+        let ended = Cell::new(0);
+        let end = |asked: &std::path::Path| {
+            assert_eq!(asked, boot);
+            ended.set(ended.get() + 1);
+            if ended.get() == 1 {
+                return Err("access denied".to_string());
+            }
+            Ok(())
+        };
+        assert!(d.settle(|_| Err("busy".into()), Some(&end)).is_err());
+        assert!(!seen(&d));
+        d.settle(|_| Err("busy".into()), Some(&end)).unwrap();
+        assert!(seen(&d));
+        let d = lost();
+        d.settle(|_| Ok(()), Some(&end)).unwrap();
+        assert!(seen(&d));
+        assert_eq!(ended.get(), 2);
     }
 
     #[test]

@@ -188,6 +188,12 @@ fn current_for(v: &Verdict, now: Option<Option<Stamp>>) -> bool {
     v.settled && now.is_some_and(|now| now == v.stamp)
 }
 
+/// The version of exactly this binary, for the pre-login worker, whose
+/// configured `claude.exe` need not be the one on PATH.
+pub(crate) fn version_of(binary: &Path) -> Option<(u32, u32, u32)> {
+    probe(binary)
+}
+
 /// `claude --version`, bounded. `None` when it fails or does not answer.
 fn probe(binary: &Path) -> Option<(u32, u32, u32)> {
     let mut command = crate::terminal_env::command(binary);
