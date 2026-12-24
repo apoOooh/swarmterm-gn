@@ -27,11 +27,15 @@ type Props = {
   close: () => void
 }
 
-// Keep the code in this one password field, never in the chat draft, React
-// state or a form. Each new view mounts a fresh field, even when the prompt
-// text looks the same. Polls of an unchanged view must preserve typing.
-function LoginCode({ disabled, paste }: { disabled: boolean; paste: (code: string) => void }) {
-  const field = useRef<HTMLInputElement>(null)
+// Android password managers can intercept paste in a password input. Use a
+// visually masked, single-row editor. Keep the code out of React state, forms
+// and chat. Only a new desktop view should replace the editor during polling.
+function LoginCode({ disabled, paste, editing }: {
+  disabled: boolean
+  paste: (code: string) => void
+  editing: (active: boolean) => void
+}) {
+  const field = useRef<HTMLTextAreaElement>(null)
   const [valid, setValid] = useState<boolean>()
   const [hint, setHint] = useState('')
   const revision = useRef(0)
@@ -59,7 +63,8 @@ function LoginCode({ disabled, paste }: { disabled: boolean; paste: (code: strin
     revision.current++
     const code = raw.trim()
     const ok = validLoginCode(code)
-    if (pasted) input.value = ok ? code : ''
+    if (pasted || /[\r\n]/.test(raw)) input.value = ok ? code : ''
+    editing(!!input.value)
     setValid(ok || (raw || pasted ? false : undefined))
     setHint(ok ? 'Code ready. Send code types it into Claude without Enter.' :
       raw || pasted ? 'Paste one code without internal spaces or line breaks.' : '')
@@ -69,6 +74,7 @@ function LoginCode({ disabled, paste }: { disabled: boolean; paste: (code: strin
     const attempt = ++revision.current
     const input = field.current!
     input.value = ''
+    editing(true)
     setValid(undefined)
     setHint('Reading clipboard…')
     try {
@@ -79,26 +85,35 @@ function LoginCode({ disabled, paste }: { disabled: boolean; paste: (code: strin
       // The browser may restrict direct clipboard access. Native paste still works.
     }
     if (attempt !== revision.current || document.hidden) return
+    editing(false)
     setHint('Clipboard unavailable. Touch and hold the code field, then choose Paste.')
     input.focus()
   }
   return (
     <div className="login-code">
-      <input ref={field} type="password" aria-label="Claude login code" placeholder="Claude login code"
+      <textarea ref={field} rows={1} wrap="off" aria-label="Claude login code" placeholder="Claude login code"
         autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false}
+        data-bwignore="true" data-lpignore="true" data-1p-ignore="true"
         aria-invalid={valid === false} aria-describedby="code-hint"
+        onCopy={e => e.preventDefault()} onCut={e => e.preventDefault()}
+        onDragStart={e => e.preventDefault()}
         onDrop={e => e.preventDefault()}
+        onKeyDown={e => {
+          if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.preventDefault()
+        }}
         onPaste={e => {
-          // Some mobile keyboards expose the text only in the subsequent
-          // input event. Do not cancel native paste when the payload is absent.
+          // Leave ordinary paste to the browser. Some keyboards only expose
+          // text in the input event. Intervene for whitespace or invalid data
+          // before a multiline paste can be mistaken for a different code.
           const raw = e.clipboardData?.getData('text/plain')
-          if (!raw) return
+          if (!raw || validLoginCode(raw)) return
           e.preventDefault()
           update(raw, true)
         }}
-        onChange={e => update(e.currentTarget.value)} />
-      <button type="button" onClick={() => void fromClipboard()}>Paste</button>
-      <button type="button" className="primary" disabled={disabled || !valid} onClick={() => {
+        onInput={e => update(e.currentTarget.value)} />
+      <span className="code-mask" aria-hidden="true">••••••••</span>
+      <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => void fromClipboard()}>Paste</button>
+      <button type="button" className="primary" disabled={disabled || !valid} onMouseDown={e => e.preventDefault()} onClick={() => {
         const code = field.current?.value.trim()
         if (!disabled && validLoginCode(code)) paste(code)
       }}>Send code</button>
@@ -117,12 +132,21 @@ export function ManualAnswer({ trigger, read, pane, press, close }: Props) {
   const [pending, setPending] = useState<'key' | 'code'>()
   const [error, fail] = useState('')
   const [changed, setChanged] = useState(false)
+  const editingView = useRef<string>(undefined)
   // The PC verifies the exact screen on every key. A slow phone can wait
   // longer for a read without extending the lifetime of a displayed choice.
   const preview = useLiveScreen(read, { paused: !!pending, maxReadMs: 10000 })
   const { text, view, waiting } = preview
   const disabled = !!pending || !preview.ready || !view
   const login = pane.agent === 'claude-code' && preview.codeEntry && !!view
+  useLayoutEffect(() => {
+    // A changed view unmounts the field and invalidates clipboard reads.
+    // Explain the reset without holding on to any part of the code.
+    if (editingView.current && (!login || editingView.current !== view)) {
+      editingView.current = undefined
+      fail('Login screen changed. Check the prompt and paste your code again.')
+    }
+  }, [login, view])
   useLayoutEffect(() => {
     function hide() {
       if (document.hidden) close()
@@ -145,6 +169,7 @@ export function ManualAnswer({ trigger, read, pane, press, close }: Props) {
     const code = 'text' in input
     if (code && (!login || !validLoginCode(input.text))) return
     if (!code && input.key in warnings && (choice?.key !== input.key || choice.view !== view)) return
+    editingView.current = undefined
     ask(undefined)
     fail('')
     setPending(code ? 'code' : 'key')
@@ -166,7 +191,11 @@ export function ManualAnswer({ trigger, read, pane, press, close }: Props) {
       <ChoiceBlock label="Screen of this pane" waiting={waiting || !!pending}
         text={text ?? 'Reading the screen…'} />
       {login && !pending && !choice && !changed &&
-        <LoginCode key={view} disabled={disabled} paste={text => void send({ text })} />}
+        <LoginCode key={view} disabled={disabled} paste={text => void send({ text })}
+          editing={active => {
+            editingView.current = active ? view : undefined
+            if (active) fail('')
+          }} />}
       <small aria-live="polite">
         {pending ? pending === 'code' ? 'Pasting code…' : 'Sending key…' : text === '' ? 'No current screen available. Retrying…'
           : text && !view ? pane.menu?.review ? 'Use Page down in Live output to return to the prompt.'
@@ -193,6 +222,7 @@ export function ManualAnswer({ trigger, read, pane, press, close }: Props) {
               onClick={() => {
                 if (!view || !preview.current()) return
                 if (key === 'escape' || key === 'tab' || key === 'space' || key === 'enter') {
+                  editingView.current = undefined
                   fail('')
                   ask({ key, name, view })
                 } else void send({ key })

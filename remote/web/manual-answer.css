@@ -69,9 +69,43 @@
   grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 4px 6px;
 }
-.login-code input {
+.login-code textarea {
+  grid-area: 1 / 1;
   min-width: 0;
   width: 100%;
+  height: 46px;
+  white-space: pre;
+  overflow: hidden;
+  -webkit-text-security: disc;
+}
+.login-code textarea::placeholder {
+  -webkit-text-security: none;
+}
+.login-code textarea:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.code-mask {
+  display: none;
+}
+/* Keep native editing and paste even when text-security isn't supported.
+   The overlay has a fixed length and contains no part of the actual code. */
+@supports not (-webkit-text-security: disc) {
+  .login-code textarea:not(:placeholder-shown),
+  .login-code textarea::selection {
+    color: transparent;
+    caret-color: var(--text);
+  }
+  .login-code textarea:not(:placeholder-shown) + .code-mask {
+    display: block;
+    grid-area: 1 / 1;
+    align-self: center;
+    z-index: 1;
+    padding-inline: 12px;
+    pointer-events: none;
+    overflow: hidden;
+    white-space: nowrap;
+  }
 }
 .login-code button {
   padding-inline: 8px;
