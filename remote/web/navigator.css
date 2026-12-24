@@ -277,6 +277,21 @@
 .workspace-search button {
   flex: 0 0 44px;
 }
+.workspace-search .search-trigger {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+  font: inherit;
+  cursor: text;
+}
+.search-trigger span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.search-trigger:not(:only-of-type) {
+  color: var(--text);
+}
 .directory-empty button {
   color: var(--accent);
 }
