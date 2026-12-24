@@ -974,6 +974,7 @@ appears when the PC cannot find a suitable name.
   A full-screen app can keep its own history. In a recognized Claude dialog
   with hidden lines, use **Page up** and **Page down** to scroll the dialog.
   Rows discarded by the terminal or never drawn by the CLI are unavailable.
+- Open **… → Answer** to send keys or enter text directly at a CLI prompt.
 - The Remote chat header shows the active account and percentage used over
   five hours (**5H**) or, when only weekly usage is reported, seven days
   (**7D**). **Usage —** means no current reading. Tap the title for details.

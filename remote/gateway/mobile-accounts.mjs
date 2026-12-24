@@ -36,6 +36,7 @@ export function registerAccounts(mobile) {
     const accounts = f.snapshot.launch[0].accounts
     accounts[0].name = 'Max (Apo)'
     await f.push(f.snapshot)
+    assert.equal(await page.locator('.session-bar').getByText('Answer', { exact: true }).count(), 0)
     const quota = page.locator('.session-quota')
     await page.locator('.session-meta bdi').filter({ hasText: 'Max (Apo)' }).waitFor()
     assert.equal(await quota.textContent(), '5H 32%')
@@ -45,6 +46,12 @@ export function registerAccounts(mobile) {
         const rect = el.getBoundingClientRect()
         const bar = el.closest('button').getBoundingClientRect()
         return rect.left >= bar.left && rect.right <= bar.right + 1 && bar.right <= innerWidth
+      }))
+      assert.ok(await page.locator('.session-toggle').evaluate(el => {
+        const [title, meta] = Array.from(el.children, child => child.getBoundingClientRect())
+        const box = el.getBoundingClientRect()
+        return Math.abs(title.height - meta.height) < 1 &&
+          Math.abs(meta.top + meta.height / 2 - box.top - box.height * 0.75) < 1
       }))
       if (width === 555) {
         const centers = await page.locator('.session-meta > *').evaluateAll(nodes =>

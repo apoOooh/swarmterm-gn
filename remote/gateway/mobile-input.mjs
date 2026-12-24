@@ -239,6 +239,7 @@ export function registerInput(mobile) {
       if (q.op === 'menu.key') return key.resolve(q)
       return {}
     }
+    await page.getByRole('button', { name: 'More session actions' }).tap()
     await page.getByRole('button', { name: 'Answer', exact: true }).tap()
     const dialog = page.getByRole('dialog', { name: 'Answer prompt' })
     await dialog.getByRole('button', { name: 'Enter' }).tap()

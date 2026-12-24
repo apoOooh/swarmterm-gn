@@ -4,7 +4,7 @@ import { mediaInventory } from './media-read'
 import type { Reading } from './live-output'
 import { pruneReadings, readingKey, trail, useTraversal, type Route } from './navigation'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Ellipsis, MessagesSquare } from 'lucide-react'
+import { Ellipsis, Keyboard, MessagesSquare } from 'lucide-react'
 import { NAVIGATION, notSent, paneRequest, paneTarget, supported, type Pane, type RemotePool, type Request, type Response, type Workspace } from '../../src/remote/protocol'
 import { ManualAnswer } from './manual-answer'
 import type { ReadScreen } from './live-screen'
@@ -492,16 +492,6 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
               {readLive && p.history && <button aria-label="Back to chat" title="Back to chat"
                 disabled={busy || !!pressing} onClick={backToChat}><MessagesSquare size={18} /><span>Back to chat</span></button>}
               <AgentButton tree={agentTree} busy={busy || !!pressing} />
-              {!w.saved && supported(p.agent) && p.phase !== 'exited' && (
-                <button className="answer-trigger" aria-haspopup="dialog" disabled={busy || !!pressing}
-                  onClick={e => {
-                    // A late slash menu must not take over while answering.
-                    menuUntil.current = 0
-                    setAnswer({ trigger: e.currentTarget, read: screen(endpoint, true), agent: p.agent })
-                  }}>
-                  Answer
-                </button>
-              )}
               <button className="session-more" aria-label="More session actions" aria-haspopup="dialog"
                 onClick={e => showControls(e.currentTarget)}><Ellipsis size={20} aria-hidden="true" /></button>
             </>}
@@ -656,6 +646,17 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                 if (p.slash) void act(paneRequest(w.id, p, { op: 'slash.send', text, agent: p.agent, slash: p.slash }))
               }}>
               {notices}
+              {!w.saved && supported(p.agent) && p.phase !== 'exited' && (
+                <button aria-haspopup="dialog" disabled={busy || !!pressing}
+                  onClick={() => {
+                    showControls(undefined)
+                    // A late slash menu must not take over while answering.
+                    menuUntil.current = 0
+                    setAnswer({ trigger: controls, read: screen(endpoint, true), agent: p.agent })
+                  }}>
+                  <Keyboard size={19} aria-hidden="true" />Answer
+                </button>
+              )}
               {!w.saved && p.account && (
                 <PaneAccounts key={draftIdentity(target, p.generation)} pane={p} busy={busy} refresh={refresh}
                   options={inventory?.launch?.find(row => row.agent === p.agent)}

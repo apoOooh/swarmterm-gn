@@ -4,7 +4,7 @@
 
 ### Changed
 
-- Remote chat aligns status, account and model and keeps the active account’s 5H or 7D usage visible beside the title.
+- Remote chat aligns status, account and model and keeps the active account’s 5H or 7D usage visible beside the title. **Answer** is now in the **…** menu.
 
 ## [1.35.19] - 2026-12-24
 
