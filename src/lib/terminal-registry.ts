@@ -2242,6 +2242,15 @@ function remoteScreen(entry: Entry): RemoteScreen {
       const line = buffer.getLine(buffer.baseY + i)
       return line ? draftRow(line, buffer.getNullCell()).text : ''
     },
+    rowWidth: i => {
+      const line = buffer.getLine(buffer.baseY + i)
+      if (!line) return 0
+      const cell = buffer.getNullCell()
+      for (let x = line.length - 1; x >= 0; x--) {
+        if (line.getCell(x, cell)?.getChars().trim()) return x + cell.getWidth()
+      }
+      return 0
+    },
     typed: i => {
       const line = buffer.getLine(buffer.baseY + i)
       const cell = buffer.getNullCell()
@@ -2300,6 +2309,6 @@ export function getRemoteScreen(id: string) {
     /** When the agent reported an approval that is still open. */
     requestedAt: entry.requested || fresh ? entry.requestedAt ?? 0 : undefined,
     pages: clippedDialog(agent, rows),
-    model: screenModel(agent, rows),
+    model: screenModel(agent, rows, screen.rowWidth),
   }
 }

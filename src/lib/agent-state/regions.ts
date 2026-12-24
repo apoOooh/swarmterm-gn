@@ -53,6 +53,10 @@ export function isHorizontalRule(line: string): boolean {
 export const MORE_ABOVE = /^─{3,} ↑ [\d.,]+k? more (?:─+|─* \S.* ─+)$/
 export const MORE_BELOW = /^─{3,} ↓ [\d.,]+k? more ─+$/
 
+// In narrow panes a session title can displace even the leading rule.
+// Only pair this shape with a real prompt and its closing rule.
+export const SHORT_CLAUDE_TITLE = /^─{0,2} \S.* ─+$/
+
 // Claude sometimes leaves a complete message field, including the draft,
 // *below* a question. Only the options immediately touching that field via
 // their controls can own the keys. Older choices in the transcript cannot.
@@ -60,7 +64,7 @@ const INLINE_KEYS = /^enterto(?:confirm|select)(?:·(?:(?:tab\/)?arrowkeys|arrow
 export const DECISION = /^(?:\d+\.\s+)?(?:yes|no|allow|deny|not now|don['’]t (?:ask|show) again)\b/i
 export function claudeInlineDialog(rows: readonly string[]): string[] | undefined {
   let top = rows.length - 2
-  while (top > 0 && !(isHorizontalRule(rows[top]) &&
+  while (top > 0 && !((isHorizontalRule(rows[top]) || SHORT_CLAUDE_TITLE.test(rows[top].trimEnd())) &&
     (MORE_ABOVE.test(rows[top].trim()) || /^\s*[❯!](?:\s|$)/.test(rows[top + 1])))) top--
   if (top < 3) return
   let at = top - 1

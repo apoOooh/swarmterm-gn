@@ -144,6 +144,23 @@ export async function checkSteering(mobile, agent, step, cwd) {
   await output.filter({ hasText: (claude ? 'Claude' : 'Native') + ' fixture acknowledged' }).waitFor()
   await mobile.waitForFunction(() => document.querySelector('.composer textarea')?.value === '')
 
+  if (claude) {
+    step('choose low effort while Claude works under a clipped conversation title')
+    await interrupt.waitFor()
+    await output.filter({ hasText: 'How many more open box or stuff to do is… ─' }).waitFor()
+    await button(mobile, 'Model Opus 5.6, effort high. Change').click()
+    const picker = mobile.getByRole('dialog', { name: 'Model and effort' })
+    await button(picker, 'low').click()
+    await output.filter({ hasText: 'Effort set to low' }).waitFor()
+    await button(mobile, 'Model Opus 5.6, effort low. Change').waitFor()
+    step('submit /effort through Claude suggestions in the same working pane')
+    await input.fill('/effort')
+    await send.click()
+    await output.filter({ hasText: 'Received /effort' }).waitFor()
+    await mobile.waitForFunction(() => document.querySelector('.composer textarea')?.value === '')
+    assert.ok(await interrupt.isVisible())
+  }
+
   step('steer working ' + name + ' without interrupting or changing panes')
   await interrupt.waitFor()
   await interrupt.click()
