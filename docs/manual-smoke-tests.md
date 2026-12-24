@@ -1084,6 +1084,13 @@ Use a test PC with its own pairing and console access. Follow the
 - [ ] Sign in. The same process ids, complete output, one gateway connection,
       no second session. A new pane runs in your session, not in session 0.
 - [ ] Sign in within the first 30 seconds after a restart.
+- [ ] After signing in, run `/clear` in one of these sessions, send nothing and
+      sign out. Remote returns with that pane. Sign in again: the desktop takes
+      it over without a dialog.
+- [ ] Before signing in, suspend the worker's `swarmterm-host.exe` (folder ending
+      in `-boot`, for example with Process Explorer). At sign-in a dialog
+      appears. "Try again" works after resuming it. Suspended again, "Start
+      anyway" ends it and each session runs once.
 - [ ] Revoke the phone, restart, sign in. The desktop opens normally.
 - [ ] End `swarmterm.exe` in Task Manager. Remote returns. Choose Quit in the
       tray. Remote stays off until the next restart.

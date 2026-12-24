@@ -69,24 +69,32 @@ memory does not survive a restart.
 ## When you sign in
 
 The desktop takes over the running sessions: same processes, nothing typed
-twice, one connection to the gateway. If that does not work, a dialog offers:
+twice, one connection to the gateway. A session you changed with `/clear` or
+`/resume` is still recognised. If the takeover does not work, a dialog appears:
 
-| Button | Effect |
-|---|---|
-| Try again | Asks the worker or compares the sessions again |
-| Start anyway | Opens the app without the match. Sessions that do not match are closed and can be resumed |
-| Close | Ends the app. The worker continues |
+| The dialog says | Buttons | Without a choice |
+|---|---|---|
+| The background worker has not handed over yet | Try again, Close | Waits. The worker keeps running and the phone stays connected |
+| The sessions could not be matched | Try again, Start anyway, Close | The app ends after about two minutes |
+| Opening the sessions takes longer than expected | Start anyway, Close | The app ends after about two minutes |
 
-Without a choice the app ends by itself after about two minutes and the
-worker continues, so a stuck start cannot cut off the phone. Remote does not
-have to be connected or paired for the takeover.
+- **Try again** asks the worker and its terminal host again.
+- **Start anyway** opens the app without the match. Sessions that no saved
+  workspace contains are closed. If the worker's terminal host does not
+  answer, it is ended with all its sessions first, so none runs twice. You
+  can resume them. If it cannot be ended, the dialog stays.
+- **Close** ends the app.
+
+When the app ends, the worker continues, so a stuck start cannot cut off the
+phone. Remote does not have to be connected or paired for the takeover.
 
 Sessions that started before sign-in stay in Windows session 0 until you
 restart the pane. Until then:
 
 - programs they start cannot show windows, open a browser for a login or use
   your clipboard;
-- the Swarmterm MCP tools and the usage display may not work in them.
+- the Swarmterm MCP tools and the usage display do not work before you sign
+  in. Afterwards they work if the app could take over the same local port.
 
 Panes you open yourself run in your own session as usual.
 
@@ -97,7 +105,7 @@ Panes you open yourself run in your own session as usual.
 | Worker crashed or stopped answering | Restarted after 1 to 30 seconds |
 | Gateway or network lost | Stays, reconnects with increasing delays |
 | App crashed or you signed out | Returns once the app's own terminal host has ended, so no session runs twice |
-| You chose Quit in the tray | Stays off until the next restart of Windows |
+| You chose Quit in the tray after a takeover | Stays off until the next restart of Windows |
 | Installer or [remote upgrade](remote-upgrade.md) ran | Stays off until the next restart of Windows |
 | Pairing revoked | Stops |
 
@@ -110,12 +118,19 @@ last state with its reason. It is never proof of a working connection.
 pwsh -File scripts\remote-boot\RemoteBoot.ps1 -Mode Disable -ConfirmDisable
 ```
 
-Run it from an administrator console. It stops the worker, removes both tasks
-and deletes all files of this feature. The pairing stays. If the worker does
-not stop within 90 seconds, nothing is removed. If Windows refuses to remove
-a task, the files are gone anyway, the task does nothing, and the script names
-it. Run Disable **before** uninstalling Swarmterm: the uninstaller cannot
-remove the tasks.
+Run it from an administrator console of the same Windows user. It stops the
+worker, removes both tasks and deletes the configuration, the session list and
+the state files. The pairing stays. Nothing is changed if the tasks cannot be
+checked, belong to another user, or the worker does not stop within 90 seconds.
+If Windows refuses to remove a task, the files are gone anyway, the task does
+nothing, and the script names it.
+
+The folder `host\<version>-<hash>-boot` with a copy of `swarmterm-host.exe`
+stays, because sessions may still run from it. Swarmterm deletes it at a later
+start, once nothing runs there.
+
+Run Disable **before** uninstalling Swarmterm: the uninstaller cannot remove
+the tasks.
 
 ## How it works
 
@@ -132,11 +147,14 @@ remove the tasks.
   network. The file must have the version of the app, otherwise the worker
   refuses to start.
 - **Environment.** The supervisor builds each session's environment with the
-  same code as the app, including the environment filter, the account folder
-  and Git Bash.
+  same code as the app, including the environment filter, the account folder,
+  Git Bash and the usage reports of Claude Code. The desktop's task runner is
+  not offered in these sessions.
 - **Separate host.** The worker's terminal host runs from its own
   `host\<version>-<hash>-boot` folder. The app attaches to it only to take
   over its panes and never starts new ones there.
+- **Ownership.** A running session belongs to its pane: terminal id, agent,
+  folder and account. The recorded session id may change while it runs.
 - **Takeover.** The worker stops accepting phone input, waits for unfinished
   terminal creations and reports terminal and generation ids. The app shows
   its window but stays locked until every reported pane is attached with the

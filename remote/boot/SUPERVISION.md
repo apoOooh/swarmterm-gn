@@ -38,6 +38,9 @@ connection cannot register a buffered create after the new hello succeeds.
 
 A desktop with a pending handoff rejects failed discovery, including an
 expired list deadline, even when no generation report survived the worker.
+Trying again asks a worker host that did not answer once more. A forced start
+does the same and ends a host that still does not answer, found by its
+executable path. If that fails, the desktop is not accepted.
 Without a handoff the desktop starts as usual. Use the matching host binary
 for this test. Earlier hosts lack the ledger.
 
@@ -52,7 +55,7 @@ All in local app data. Scripts use only the last two.
 | `boot-worker.lock` | Locked while a handoff is pending |
 | `boot-ready.lock` | Locked by a desktop that has accepted |
 | `boot-drained.json` | Generations of the last worker, removed on acceptance |
-| `boot-quit` | The user quit: no worker until the next restart |
+| `boot-quit` | The user quit an accepted desktop: no worker until the next restart. Checked before every attempt. One from before the last restart is ignored, a new desktop removes it |
 | `remote-boot.status` | Last state and reason, for people |
 | `remote-boot.stop` | Request to end. The supervisor removes it when it starts |
 | `remote-boot.running` | Held open by a live supervisor. A script that can delete it knows that none runs |
