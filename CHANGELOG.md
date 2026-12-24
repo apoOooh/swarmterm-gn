@@ -2,7 +2,22 @@
 
 ## [Unreleased]
 
+## [1.35.16] - 2026-12-24
+
+### Added
+
+- Open **Answer** in Chat or Live output to use the arrow keys, Enter, Esc,
+  Tab and Space with a live preview of a Claude Code or Codex pane. The
+  controls work even when Remote misses the question.
+
 ### Fixed
+
+- A Claude Code question above a draft keeps control of the keys. Moving to
+  “Don’t ask again” keeps the controls visible. Remote recognizes wrapped
+  question controls and waits for incomplete Codex forms to finish drawing.
+- Remote checks the live selection before sending a manual key and drops
+  stale confirmations when the prompt changes.
+
 
 - The Git panel's diff no longer leaves out changed lines that start with
   `-- ` or `++ `, such as removed SQL or Lua comments. The line numbers
