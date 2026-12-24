@@ -26,7 +26,7 @@ import { searchProject } from '@/tauri/remote-files'
 import { clearUploads, upload } from './attachments'
 import { clearCli, cliState, commandList, liveOutput } from './cli'
 import { clearQueues, paneQueue, steerQueue } from './cli-queue'
-import { pressMenuKey } from './menu-key'
+import { clearManualViews, manualOutput, pressMenuKey } from './menu-key'
 import { checkAlive, isSending, requireDrawn, typedJustNow, deliverInput, type Destination } from './delivery'
 import { clearForce, deliverForced, honest, paneForce } from './force'
 import { clearDrafts, finishDraft, paneDraft } from './leftover'
@@ -66,6 +66,7 @@ export function clearPeerCatalogs({ keepSavedChats = false } = {}) {
   if (!keepSavedChats) clearPools()
   clearTitles()
   clearCli()
+  clearManualViews()
   clearDrafts()
   clearForce()
   clearQueues()
@@ -462,6 +463,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   if (op !== 'queue.steer' && q.queue !== undefined) fail()
   if (!finishing && q.draft !== undefined) fail()
   if (q.anyway !== undefined && op !== 'prompt.send' && op !== 'draft.send') fail()
+  if (q.manual !== undefined && (op !== 'pane.read' || cursor || q.manual !== true || q.offset !== undefined)) fail()
   if (op !== 'menu.key' && [q.menu, q.view, q.key].some(v => v !== undefined)) fail()
   if (q.lastPane !== undefined && op !== 'pane.close') fail()
   if (q.before !== undefined && ((op !== 'thread.get' && op !== 'agent.tree') || cursor || !validCursor(q.before))) fail()
@@ -681,6 +683,10 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     if (!sid || !supported(agent)) fail()
     const result = await thread(agent, sid, leaf.accountId, guard)
     return { ...(sid === leaf.resumeSessionId ? resumed(result) : result), generation }
+  }
+  if (op === 'pane.read' && q.manual === true) {
+    if (!spawn || !supported(agent) || getTerminalAgentId(tid) !== agent || q.offset !== undefined) fail()
+    return { id, generation, ...manualOutput(tid, issued.generation) }
   }
   if (op === 'pane.read' && q.offset !== undefined) {
     const page = readScrollback(tid, q.offset)

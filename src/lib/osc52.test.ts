@@ -60,6 +60,11 @@ describe('parseOsc52', () => {
     expect(parseOsc52(`c;${b64(s)}`)).toEqual({ kind: 'write', text: s })
   })
 
+  it('keeps a leading byte order mark, so it never becomes an empty write', () => {
+    expect(parseOsc52('c;77u/')).toEqual({ kind: 'write', text: '\ufeff' })
+    expect(parseOsc52(`c;${b64('\ufeffid,name')}`)).toEqual({ kind: 'write', text: '\ufeffid,name' })
+  })
+
   it('refuses a payload above the cap BEFORE decoding it (too-large, not bad-base64)', () => {
     expect(OSC52_MAX_BYTES).toBe(1024 * 1024)
     expect(OSC52_MAX_BASE64_LENGTH).toBe(1_398_104)

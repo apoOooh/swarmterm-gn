@@ -50,6 +50,7 @@ import { startPointerDrag, type DragHit } from '@/lib/pointer-drag-session'
 import { insertExplorerPaths } from '@/components/FileDropListener'
 import { devLog } from '@/lib/dev-log'
 import { handoffCwd } from '@/lib/handoff-brief'
+import { resolveDirLink } from '@/tauri/links'
 import { toggleDictation } from '@/lib/voice-wiring'
 import { PaneStatusFrame } from '@/components/TerminalPane/PaneStatusFrame'
 import { useVoiceDictationStore } from '@/store/voice-dictation-store'
@@ -497,8 +498,11 @@ export function TerminalPane({
         splitAgentName={templateById(splitAgentFor(false)).name}
         onClose={() => closePane(leafId)}
         onHandoff={() => {
-          setBriefCwd(handoffCwd(getTerminalCwd(terminalId), resolvedCwd))
-          setHandoffOpen(true)
+          const resolveDir = (dir: string) => resolveDirLink(terminalId, '', dir)
+          void handoffCwd(getTerminalCwd(terminalId), resolvedCwd, resolveDir).then((dir) => {
+            setBriefCwd(dir)
+            setHandoffOpen(true)
+          })
         }}
         onThread={canShowThread(resolvedAgentId, leaf.sessionId) ? () => setThreadOpen(true) : undefined}
         onDrawer={() => useAppStore.getState().drawerPane(leafId)}

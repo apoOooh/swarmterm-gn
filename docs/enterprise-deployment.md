@@ -134,6 +134,14 @@ gh attestation verify .\Swarmterm.GN_<version>_x64-setup.exe --repo apoOooh/swar
   --signer-workflow apoOooh/swarmterm-gn/.github/workflows/release.yml
 ```
 
+Releases from 1.35.16 also attach the provenance as `Swarmterm.GN_<version>.intoto.jsonl`. With it, the check does
+not need GitHub's attestation API:
+
+```powershell
+gh attestation verify .\Swarmterm.GN_<version>_x64-setup.exe --repo apoOooh/swarmterm-gn `
+  --bundle .\Swarmterm.GN_<version>.intoto.jsonl
+```
+
 The same `gh attestation verify` works for `SHA256SUMS.txt` and each SBOM. The installer is **not Authenticode-signed**
 (decision 2026-10-29), so SmartScreen may warn about an unknown publisher; checksums and provenance replace the
 signature as proof of origin. If your policy only allows signed executables, sign the verified installer with your

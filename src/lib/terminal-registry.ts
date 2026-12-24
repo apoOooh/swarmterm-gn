@@ -36,7 +36,7 @@ import {
   type ClickPoint,
   type LinkKind
 } from '@/lib/terminal-links'
-import { parseFileUrl } from '@/lib/file-url'
+import { isPlainLocalPath, parseFileUrl } from '@/lib/file-url'
 import { parseOsc52 } from '@/lib/osc52'
 import { parseShellMark } from '@/lib/shell-marks'
 import { isPlainShellPane, templateById } from '@/lib/templates'
@@ -48,6 +48,7 @@ import {
   findAvailableEditor,
   openInEditor,
   resolveDirLink,
+  reportedCwdAllowed,
   resolvePathLink,
   revealInFileManager
 } from '@/tauri/links'
@@ -163,6 +164,8 @@ interface Entry {
    * makes the spawn value wrong within seconds.
    */
   cwd: string
+  /** Counts cwd reports, so a slow check never overwrites a newer one. */
+  cwdReport?: number
   /** Where the last press began, for the drag-vs-click guard. */
   lastMouseDown?: ClickPoint
   opened: boolean
@@ -591,6 +594,21 @@ function withSuffixOf(text: string, resolved: string): string {
   return line === undefined ? resolved : col === undefined ? `${resolved}:${line}` : `${resolved}:${line}:${col}`
 }
 
+/**
+ * The one gate for a folder a pane reports: everything that reads the live cwd
+ * (links, Git data and new pane of a handoff) trusts it afterwards. A folder on
+ * a network share is taken only if Rust confirms it is the share the pane was
+ * started on; until then, and otherwise, the previous folder stays.
+ */
+function acceptReportedCwd(id: string, entry: Entry, dir: string): void {
+  const report = (entry.cwdReport ?? 0) + 1
+  entry.cwdReport = report
+  if (isPlainLocalPath(dir)) { entry.cwd = dir; return }
+  reportedCwdAllowed(id, dir)
+    .then((ok) => { if (ok && entries.get(id) === entry && entry.cwdReport === report) entry.cwd = dir })
+    .catch(console.warn)
+}
+
 function getOrCreate(id: string): Entry {
   const existing = entries.get(id)
   if (existing) return existing
@@ -678,7 +696,7 @@ function getOrCreate(id: string): Entry {
   term.parser.registerOscHandler(7, (data) => {
     const dir = parseFileUrl(data)
     const entry = entries.get(id)
-    if (dir && entry) entry.cwd = dir
+    if (dir && entry) acceptReportedCwd(id, entry, dir)
     return true
   })
   // OSC 52 ("ESC ] 52 ; Pc ; Pd BEL") is how nvim `"+y`, tmux `set-clipboard`,
@@ -1029,7 +1047,11 @@ function getOrCreate(id: string): Entry {
   // which xterm pastes into the pty a second time (double-paste). So every
   // handled action also calls preventDefault(). Ctrl+C with no selection
   // returns true so the shell still receives SIGINT.
-  const linkDeps = { findAvailableEditor, openInEditor, revealInFileManager }
+  const linkDeps = {
+    findAvailableEditor,
+    openInEditor: (bin: string, args: string[]) => openInEditor(id, bin, args),
+    revealInFileManager: (path: string) => revealInFileManager(path, id)
+  }
 
   // Record where each press began. xterm's Linkifier already refuses a mouseup on
   // a different link than the mousedown, so dragging AWAY is handled; what it
@@ -1058,7 +1080,7 @@ function getOrCreate(id: string): Entry {
       return
     }
     const { path, line, col } = parsePathSuffix(target)
-    void resolvePathLink(getTerminalCwd(id) ?? '', path)
+    void resolvePathLink(id, getTerminalCwd(id) ?? '', path)
       .then(async (verbatim) => {
         if (!verbatim) return
         // Rust canonicalizes absolute Windows paths to `\\?\D:\…`; isSubPath
@@ -1146,20 +1168,20 @@ function getOrCreate(id: string): Entry {
           const bare = !/[\\/]/.test(path)
           // Files first (cwd, then the listing folder for bare names); a name that
           // is no file may still be a folder — the `d-----` rows and the header path.
-          let resolved = await resolvePathLink(cwd, path).catch(() => null)
-          if (!resolved && bare && listingDir()) resolved = await resolvePathLink(listingDir()!, path).catch(() => null)
+          let resolved = await resolvePathLink(id, cwd, path).catch(() => null)
+          if (!resolved && bare && listingDir()) resolved = await resolvePathLink(id, listingDir()!, path).catch(() => null)
           // Files only, one probe at a time in base order: bare names stay
           // listing-only (prose words would otherwise light up).
           if (!resolved && !bare && isRelativePath(path)) {
             for (const base of otherBases()) {
-              resolved = await resolvePathLink(base, path).catch(() => null)
+              resolved = await resolvePathLink(id, base, path).catch(() => null)
               if (resolved) break
             }
           }
           let isDir = false
           if (!resolved) {
-            resolved = await resolveDirLink(cwd, path).catch(() => null)
-            if (!resolved && bare && listingDir()) resolved = await resolveDirLink(listingDir()!, path).catch(() => null)
+            resolved = await resolveDirLink(id, cwd, path).catch(() => null)
+            if (!resolved && bare && listingDir()) resolved = await resolveDirLink(id, listingDir()!, path).catch(() => null)
             isDir = resolved !== null
           }
           if (!resolved) return null
@@ -1763,6 +1785,7 @@ export function respawnTerminal(id: string, config: AttachConfig): void {
   refreshDetector(id, entry)
   if (!entry.opened) {
     entry.cwd = config.cwd ?? ''
+    entry.cwdReport = (entry.cwdReport ?? 0) + 1
     return
   }
   entry.term.reset()
@@ -1788,6 +1811,7 @@ export function respawnTerminal(id: string, config: AttachConfig): void {
   // reads as "unknown" (⇒ `undefined` ⇒ leaf/workspace cwd, like a fresh
   // pane), not "same as before". Don't unify with attach's `||`.
   entry.cwd = config.cwd ?? ''
+  entry.cwdReport = (entry.cwdReport ?? 0) + 1
   // And to the detector: it holds evidence (title/progress/pending-idle) from
   // the dead pty, which the new one hasn't produced.
   entry.detector?.reset()
@@ -1898,6 +1922,32 @@ export function promptCellsForTest(id: string, lines = 12): { row: string; cells
     out.push({ row: line.translateToString(true), cells })
   }
   return out
+}
+
+// A selection can move by colour alone. Keep style runs and cursor position
+// local to the PC and inspect them only while manual controls are open.
+export function manualSelection(id: string) {
+  const term = entries.get(id)?.term
+  if (!term) return
+  const buffer = term.buffer.active
+  const cell = buffer.getNullCell()
+  const runs: number[] = [term.cols, term.rows, buffer.cursorX, buffer.cursorY]
+  let last = -1
+  for (let y = 0; y < term.rows; y++) {
+    const line = buffer.getLine(buffer.baseY + y)
+    if (!line) continue
+    for (let x = 0; x < term.cols; x++) {
+      if (!line.getCell(x, cell)) continue
+      const flags = (cell.isInverse() ? 1 : 0) | (cell.isBold() ? 2 : 0) | (cell.isDim() ? 4 : 0) |
+        (cell.isUnderline() ? 8 : 0) | (cell.isFgRGB() ? 16 : 0) | (cell.isBgRGB() ? 32 : 0)
+      const fg = cell.getFgColor(), bg = cell.getBgColor()
+      if (flags !== last || runs[runs.length - 2] !== fg || runs[runs.length - 1] !== bg) {
+        runs.push(y, x, flags, fg, bg)
+        last = flags
+      }
+    }
+  }
+  return runs
 }
 
 /** The whole visible screen, top to bottom. Unlike `readTerminalText` it

@@ -1,6 +1,33 @@
-import type { Activity, Message, Page } from '../../src/remote/protocol'
+import type { Activity, AgentNode, Message, Page } from '../../src/remote/protocol'
 
 export type Subagent = Extract<Activity, { kind: 'subagent' }>
+
+// An activity row records an event in the parent chat. Only the matching
+// child transcript knows when the agent actually started and stopped.
+export function agentElapsed({ startedAt, endedAt, state }: AgentNode, now: number) {
+  const end = endedAt ?? (state === 'running' ? now : undefined)
+  if (startedAt === undefined || !Number.isSafeInteger(startedAt) || startedAt <= 0 ||
+      end === undefined || !Number.isSafeInteger(end) || end < startedAt) return
+  const seconds = Math.floor((end - startedAt) / 1000)
+  const minutes = Math.floor(seconds / 60)
+  const pad = (n: number) => String(n % 60).padStart(2, '0')
+  if (minutes >= 60) return Math.floor(minutes / 60) + 'h ' + pad(minutes) + 'm'
+  if (minutes) return minutes + 'm ' + pad(seconds) + 's'
+  return seconds + 's'
+}
+
+export function agentMetadata(agent: AgentNode, now: number) {
+  const elapsed = agentElapsed(agent, now)
+  const status = {
+    running: elapsed ? 'Running for ' + elapsed : 'Running',
+    completed: elapsed ? 'Completed in ' + elapsed : 'Completed',
+    failed: elapsed ? 'Failed after ' + elapsed : 'Failed',
+    idle: 'Idle',
+    unknown: '',
+  }[agent.state]
+  return [agent.model?.trim(), agent.effort?.trim(), status].filter(Boolean).join(' · ')
+}
+
 export const MAX_PREVIEW_NAMES = 5
 type Tool = Extract<Activity, { kind: 'tool' }>
 export type Item = { key: string; action: Tool['action'] | 'literal'; label: string; summary?: string; detail?: string }

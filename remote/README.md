@@ -131,6 +131,8 @@ and [scoped coverage, browser and Windows checks](TESTING.md).
 3. Copy gateway/, deploy/ and the compiled web/dist/ under /opt/swarmterm-remote
    on the VPS. Exclude node_modules, tests and local credentials. From deploy/
    run `docker compose config --quiet`, then `docker compose up -d --build`.
+   The Dockerfile pins the Node image by digest. Its security fixes arrive as
+   Dependabot PRs and take effect with the next deployment.
    Confirm container health and the loopback-only binding on port 3080.
 4. Install the included Apache vhost, matching the certificate location. Enable
    proxy, proxy_http, ssl and headers. Verify configuration before graceful
@@ -366,6 +368,20 @@ Both require a current menu ID, exact view and `pages` capability.
 Claude replaces the choices with “Waiting for your answer” when paged up.
 Only paging keys are available there. Page down to see the choices again. A CLI
 that ignores these keys cannot reveal unrendered rows through scrollback.
+
+Choose **Answer** in a running Claude Code or Codex session to control a
+prompt even if the desktop did not recognize it. Check the live preview,
+move with the arrows and confirm Enter to select. Enter may also grant
+permission or submit a draft already on the PC. Tab, Space and Esc each
+ask for confirmation. Closing Answer leaves the phone draft in place.
+If the screen changes, check the selection again before pressing a key.
+
+The dialog requests a live `pane.read` with `manual: true`. The desktop
+returns a single-use `manualView` for `menu.key` with `menu: "manual"` and
+that token as `view`. Only the eight named keys above are accepted. Each
+key must target the same pane, process and screen. The desktop checks
+again after drawing pending terminal output. Scrollback reads never issue
+a token. During Claude's paged review, return to the choices first.
 
 A pane advertises `menu` while its CLI shows a menu of its own, after the
 PC has seen its empty prompt. The keys

@@ -42,29 +42,14 @@ const ALLOWED_SYNC: &[(&str, &str)] = &[
         "map removal; graceful close and kill run off-thread",
     ),
     ("policy_get", "immutable snapshot"),
-    ("preview_back", "WebView2 call, must run on the UI thread"),
-    ("preview_close", "WebView2 call, must run on the UI thread"),
-    (
-        "preview_forward",
-        "WebView2 call, must run on the UI thread",
-    ),
-    (
-        "preview_navigate",
-        "WebView2 call, must run on the UI thread",
-    ),
-    (
-        "preview_open",
-        "WebView2 creation pumps messages while it waits",
-    ),
-    ("preview_reload", "WebView2 call, must run on the UI thread"),
-    (
-        "preview_set_bounds",
-        "WebView2 call, must run on the UI thread",
-    ),
-    (
-        "preview_set_visible",
-        "WebView2 call, must run on the UI thread",
-    ),
+    ("preview_back", "enqueue only, in call order"),
+    ("preview_close", "enqueue only, in call order"),
+    ("preview_forward", "enqueue only, in call order"),
+    ("preview_navigate", "enqueue only, in call order"),
+    ("preview_open", "enqueue only, in call order"),
+    ("preview_reload", "enqueue only, in call order"),
+    ("preview_set_bounds", "enqueue only, in call order"),
+    ("preview_set_visible", "enqueue only, in call order"),
     ("quit_hosted_count", "short lock"),
     ("report_agent_state", "two short locks"),
     (
@@ -135,8 +120,19 @@ const ALLOWED_SYNC: &[(&str, &str)] = &[
 #[derive(Default)]
 struct Commands {
     sync: BTreeMap<String, String>,
+    /// Identifiers in the body of each `preview_*` command.
+    preview: BTreeMap<String, BTreeSet<String>>,
     all: BTreeSet<String>,
     file: String,
+}
+
+#[derive(Default)]
+struct Idents(BTreeSet<String>);
+
+impl<'ast> Visit<'ast> for Idents {
+    fn visit_ident(&mut self, ident: &'ast syn::Ident) {
+        self.0.insert(ident.to_string());
+    }
 }
 
 fn command_attr(attr: &syn::Attribute) -> Option<bool> {
@@ -164,6 +160,11 @@ impl<'ast> Visit<'ast> for Commands {
             if let Some(declared_async) = command_attr(attr) {
                 let name = f.sig.ident.to_string();
                 self.all.insert(name.clone());
+                if name.starts_with("preview_") {
+                    let mut idents = Idents::default();
+                    idents.visit_block(&f.block);
+                    self.preview.insert(name.clone(), idents.0);
+                }
                 if f.sig.asyncness.is_none() && !declared_async {
                     self.sync.insert(name, self.file.clone());
                 }
@@ -225,6 +226,29 @@ fn synchronous_commands_are_on_the_allowlist() {
         stale.is_empty(),
         "ALLOWED_SYNC lists commands that are no longer synchronous: {stale:?}"
     );
+}
+
+/// Creating a webview inside a synchronous command deadlocks: the command
+/// runs in a WebView2 callback, which blocks the one creation waits for.
+#[test]
+fn preview_commands_only_enqueue() {
+    let (commands, _) = collect();
+    assert_eq!(commands.preview.len(), 8, "{:?}", commands.preview.keys());
+    for (name, idents) in &commands.preview {
+        assert!(idents.contains("enqueue"), "{name} does not enqueue");
+        for direct in ["add_child", "create", "apply", "get_webview", "get_window"] {
+            assert!(!idents.contains(direct), "{name} calls {direct}");
+        }
+    }
+}
+
+/// Without the gate a previewed page reaches app commands by framing the
+/// app's own origin.
+#[test]
+fn app_commands_pass_the_main_webview_gate() {
+    let lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs");
+    let lib = std::fs::read_to_string(lib).unwrap();
+    assert!(lib.contains(".invoke_handler(preview::main_webview_only(tauri::generate_handler!["));
 }
 
 #[test]

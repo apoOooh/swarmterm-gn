@@ -25,7 +25,7 @@ fn tray_image() -> Image<'static> {
 }
 
 pub fn show_main(app: &tauri::AppHandle) {
-    if let Some(win) = app.get_webview_window("main") {
+    if let Some(win) = app.get_window("main") {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
@@ -110,10 +110,8 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
     let menu = MenuBuilder::new(app).items(&[&show, &quit_item]).build()?;
 
     TrayIconBuilder::with_id("main")
-        .icon(tray_image())
-        // No-op off macOS, so `cfg!` beats a second attribute-gated builder
-        // statement for readability.
-        .icon_as_template(cfg!(target_os = "macos"))
+        // Drawn as a template image on macOS, as a plain icon elsewhere.
+        .icon_templated(tray_image())
         .tooltip("Swarmterm GN")
         .menu(&menu)
         .show_menu_on_left_click(false)

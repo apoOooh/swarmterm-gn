@@ -1,7 +1,7 @@
 import { remoteChoice, type ChoiceQuestion } from '@/lib/choice-freetext'
 import { matchesPastedRows } from '@/lib/prompt-draft'
 import { BLOCKED_FIELD_MS } from '@/lib/agent-state/hook-signal'
-import { claudeRetryFooter, MORE_ABOVE, MORE_BELOW } from '@/lib/agent-state/regions'
+import { claudeInlineDialog, claudeRetryFooter, DECISION, MORE_ABOVE, MORE_BELOW } from '@/lib/agent-state/regions'
 
 /** Read the live buffer, independent of where the desktop user scrolled.
  * Only candidate prompt rows need the more expensive DIM-cell scan. */
@@ -74,6 +74,7 @@ export interface RemoteMenu {
 }
 
 const CODEX_ANSWER = 'Type your answer (optional)'
+const CODEX_PROGRESS = /^\s*Question \d+\/\d+ \(\d+ unanswered\)/
 const CODEX_SUBMIT = /^enter to submit answer \| esc to interrupt$/i
 const SHORTCUTS = /^(?:\S+ (?:for|\d+) agents? · )?\? for shortcuts(?:\s+(?:· )?\d{1,3}% context left)?$/i
 // Codex's context counter, alone or in Swarmterm's status line presets.
@@ -93,7 +94,6 @@ const MENU = /enter to |enter(?:\/esc)? (?:select|confirm)|esc back|esc to (?:ca
 const CONTROLS = /enter(?:to|\/esc)?(?:confirm|select|submitanswer|submitall|setasdefault|save)|escto(?:cancel|close|goback|exit|dismiss)|(?<!d)escback|tabtoamend|ctrl\+etoexplain/
 const APPROVAL = /(?:allowcommand\?|doyouwanttoproceed\?|doyoutrustthecontentsofthisdirectory\?|\[y\/n\])$/
 const NUMBERED = /^\d+\.\s+\S/
-const DECISION = /^(?:\d+\.\s+)?(?:yes|no|allow|deny)\b/i
 
 function highlightedMenu(rows: readonly string[], marker: number, verifiedPaste: boolean) {
   const label = rows[marker].trim().slice(1).trim()
@@ -233,14 +233,44 @@ function conflictingCompletion(rows: string[], top: number, pasted: string) {
   return false
 }
 
+// An incomplete question can already show a dim placeholder with the same
+// marker and cursor as an empty message. Do not recover it as a chat draft.
+function codexAnswerPrompt(rows: readonly string[], plain?: RemoteScreen['plain']) {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i].trim()
+    if (/^[›»]/.test(row)) {
+      if (!/^[›»]\s+(?:Type your answer \(optional\)|Add notes|Select an option to add notes)$/i.test(row)) return false
+      // Real typed text can say "Add notes" too. The dim cells of a
+      // placeholder or the form's progress line distinguish those cases.
+      if (!plain || plain(i).trim() !== row) return true
+      for (let j = i - 1; j >= 0; j--) {
+        if (CODEX_PROGRESS.test(rows[j])) return true
+        if (/^\s*(?:[›»]|─{3})/.test(rows[j])) break
+      }
+      return false
+    }
+    if (RULE.test(row)) break
+  }
+  return false
+}
+
+function codexSubmit(rows: readonly string[]) {
+  const parts = rows.map(row => row.trim())
+  while (parts.length && !parts.at(-1)) parts.pop()
+  const end = parts.pop() ?? ''
+  if (CODEX_SUBMIT.test(end)) return !parts.some(Boolean)
+  const first = parts.pop()
+  return !!first && !parts.some(Boolean) && (CODEX_SUBMIT.test(first + end) || CODEX_SUBMIT.test(first + ' ' + end))
+}
+
 function codexField(screen: RemoteScreen, pasted?: string) {
   const { rows, cursor } = screen
   let start = cursor
   if (pasted !== undefined) while (start > 0 && !/^\s*[›»]/.test(rows[start])) start--
   const prompt = rows[start]?.trim()
   if (!prompt || !/^[›»](?: |$)/.test(prompt) || !matchesPrompt(screen, start, cursor, pasted)) return
-  const after = rows.slice(cursor + 1).map(row => row.trim()).filter(Boolean)
-  if (after.length === 1 && CODEX_SUBMIT.test(after[0])) {
+  const tail = rows.slice(cursor + 1)
+  if (codexSubmit(tail)) {
     // Codex request_user_input also accepts pastes as *notes* on a selected
     // option. Enter would commit both. Only its single freeform layout has
     // this placeholder, progress line and plain Enter/interrupt footer.
@@ -248,9 +278,13 @@ function codexField(screen: RemoteScreen, pasted?: string) {
     const header = rows.map(row => row.trim()).lastIndexOf('Question 1/1 (1 unanswered)')
     if (header < 0 || header >= start) return
     const question = rows.slice(header + 1, start).filter(row => row.trim())
-    if (!question.length || question.some(row => /^\s*(?:[›»❯>]|\d+\.)/.test(row) || MENU.test(row) || /permission/i.test(row))) return
+    if (!question.length || question.some(row => CODEX_PROGRESS.test(row) || /^\s*(?:[›»❯>]|\d+\.)/.test(row) ||
+        MENU.test(row) || /permission/i.test(row)) ||
+        APPROVAL.test(squash(question.join('')))) return
     return { input: 'answer' as const, context: JSON.stringify(question) }
   }
+  if (codexAnswerPrompt(rows, screen.plain)) return
+  const after = tail.map(row => row.trim()).filter(Boolean)
   // A numbered list is ordinary text only after matching the complete
   // non-dim paste through the cursor and ruling out approval controls.
   if (pasted !== undefined && highlightedMenu(rows, start, true)) return
@@ -432,6 +466,13 @@ function findField(agent: string, screen: RemoteScreen, pasted?: string): Compos
       const ours = pasted !== undefined && holdsPaste(cut, pasted)
       return !frame.scrolled && highlightedMenu(rows, frame.start, ours) ? undefined : cut
     }
+    if (frame && !frame.scrolled) {
+      // The ruled message field uses a non-breaking space after its
+      // marker. This also distinguishes a real numbered draft from
+      // partially drawn options. A decision pair always vetoes the field.
+      const typed = /^\s*❯\u00a0/.test(rows[frame.start]) || (pasted !== undefined && holdsPaste(read(frame), pasted))
+      if (highlightedMenu(rows.slice(frame.start, frame.end + 1), 0, typed)) return
+    }
     // Hints and custom status lines are fine. Keys of a form, numbered
     // choices or a highlighted row below the field could take the Enter.
     if (frame && !screen.choice?.length && retryComposer(rows, frame)) return read(frame)
@@ -439,6 +480,7 @@ function findField(agent: string, screen: RemoteScreen, pasted?: string): Compos
         !frame.footer.some(row => NUMBERED.test(row) || /^(?:[❯›]|▔{3})/.test(row))) return read(frame)
     if (frame || rows.some(row => /^▔{3}/.test(row.trim()))) return
   } else if (agent !== 'codex') return
+  else if (codexAnswerPrompt(rows, screen.plain)) return
   // A layout known in every detail needs no weaker proof.
   else if (codexField(screen, pasted)?.input === 'message') return { empty: pasted === undefined, text: pasted ?? '' }
   const found = agent === 'codex' ? codexFrame(screen) : openField(rows, /^\s{0,2}❯(?:[ \u00a0]|$)/)
@@ -540,6 +582,8 @@ function cliQueue(agent: string, screen: RemoteScreen): RemoteInput['queue'] {
 export function remoteInput(agent: string, screen: RemoteScreen, pasted?: string): RemoteInput {
   const { rows, choice, cols } = screen
   if (reviewing(agent, rows)) return { input: 'wait', steps: 0, cols, context: '' }
+  if (agent === 'claude-code' && claudeInlineDialog(rows))
+    return { input: 'wait', steps: 0, cols, context: '', menu: true }
   const own = composer(agent, screen, pasted)
   const queue = own?.empty && !choice?.length ? cliQueue(agent, screen) : undefined
   if (agent === 'claude-code' && choice) {
@@ -557,7 +601,7 @@ export function remoteInput(agent: string, screen: RemoteScreen, pasted?: string
   return {
     input: 'wait', steps: 0, cols, context: markers.join(','), composer: own, queue,
     ...(found ? { list: { empty: found.empty, text: found.text } } : {}),
-    menu: !own && (!!choice?.length || liveMenu(rows, markers.at(-1))),
+    menu: !own && (!!choice?.length || liveMenu(rows, markers.at(-1)) || (agent === 'codex' && codexAnswerPrompt(rows, screen.plain))),
   }
 }
 
@@ -583,6 +627,11 @@ export function heldScreen(agent: string, screen: RemoteScreen, requested = fals
   const { rows, choice } = screen
   if ((agent !== 'claude-code' && agent !== 'codex') || !rows.some(row => row.trim())) return
   if (reviewing(agent, rows)) return { kind: 'request', review: true, view: JSON.stringify(rows) }
+  const inline = agent === 'claude-code' && claudeInlineDialog(rows)
+  if (inline) return {
+    kind: requested || REQUEST.test(squash(inline.join(''))) ? 'request' : 'dialog',
+    view: JSON.stringify(inline),
+  }
   if (composer(agent, screen)) return
   // Its old messages can look like a list or an approval.
   if (isViewer(agent, rows)) return { kind: 'other', view: JSON.stringify(rows.map(row => row.trimEnd())), quit: true }
@@ -607,7 +656,9 @@ export function remoteMenu(agent: string, screen: Pick<RemoteScreen, 'rows' | 'c
   const { choice } = screen
   const all = screen.rows
   if ((agent !== 'claude-code' && agent !== 'codex') || choice?.length || reviewing(agent, all) || isViewer(agent, all)) return
+  if (agent === 'codex' && codexAnswerPrompt(all)) return
   if (agent === 'claude-code') {
+    if (claudeInlineDialog(all)) return
     const frame = claudeFrame({ rows: all, cursor: -1 })
     if (frame && retryComposer(all, frame)) return
   }

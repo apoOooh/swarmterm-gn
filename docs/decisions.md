@@ -5,6 +5,28 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
 ## 2026-12-24
 
+- **Pane text reaches a network share only if the pane was started there**
+  (user). Printed paths, links and reported folders on any other share are
+  refused before Windows is asked about them. The backend decides from the
+  pane's start folder. Mapped drive letters and WSL folders count as local.
+  The rule lives in `src-tauri/src/pane_paths.rs`; new features that open a
+  path named by a pane use it.
+- **Tauri 2.13 clears most open advisories.** The upgrade removes the
+  `unic-*` crates, `chrono` and `proc-macro-error` and moves `tao` and `glib`
+  to fixed versions. Only stable 2.x releases are used, no Tauri 3 previews.
+  Still open are `zvariant`, `zvariant_derive` and `zbus_names` (unmaintained,
+  Linux and BSD only) until the Tauri plugins move to zbus 6.
+- **portable-pty stays on 0.8.** 0.9 would drop the unmaintained crates
+  `serial` and `pin-utils`, but it creates every pseudo console with
+  `PSEUDOCONSOLE_INHERIT_CURSOR` and offers no way to turn that off. Windows
+  then sends a cursor query (`ESC[6n`) and holds back the shell until the
+  terminal answers. In a test on Windows 11 a shell without an answer had
+  printed nothing after 20 seconds; with 0.8 it printed within 0.2 seconds.
+  Our answer comes from xterm in the window, so a pane would hang while no
+  window is attached or its history is being replayed, and the answer would
+  also reach the other panes of a broadcast group. With 0.9, Windows would
+  also no longer clear the screen at the start. Check a newer release for
+  this flag before upgrading.
 - **Shared task runner.** Ship a native Windows console runner with both
   editions so shells, agents and the desktop can share a queue across
   worktrees. Discover usable physical cores and their logical siblings
@@ -19,6 +41,45 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
 - **Remote Tasks.** Share PC-wide CPU and physical memory use plus a
   read-only view of this user's queue on demand. Use connection-specific
   task labels and omit paths, commands, process IDs and approval controls.
+- **Webviews are created outside commands**. A synchronous
+  command runs in a WebView2 callback, and a webview created there waits
+  forever for its own completion. Preview commands only enqueue; the `preview`
+  thread runs each job as an event-loop task, in call order, and
+  `src/lib/preview-registry.ts` sends one call at a time.
+- **Main-only commands take `tauri::Webview`**. With a preview
+  open the main window has two webviews: Tauri then rejects commands taking
+  `WebviewWindow`, `get_webview_window("main")` returns `None`, and drag-drop
+  events go to the window. `tauri::Window` would be wrong, because a preview's
+  window is "main" too. Use the webview's label, and `get_window("main")`
+  elsewhere (`src-tauri/tests/multi_webview.rs`).
+- **App commands answer the main webview only**. Tauri allows
+  them for any page or frame of a local origin, so
+  `preview::main_webview_only` stays around `generate_handler!`.
+
+## 2026-12-23
+
+- **Fuzzing runs as property-based tests in the unit suite.** Parsers of
+  text the app does not control (terminal output, clipboard sequences, links,
+  Git output, saved data, phone invitations and media) have a
+  `*.fuzz.test.ts` next to their normal tests. They use `fast-check` and the
+  generators in `tests/fuzz.ts`. Coverage-guided fuzzing with `cargo-fuzz` is
+  left out: it needs a nightly toolchain and the app is Windows only.
+  CI uses a fixed seed, so a pull request never fails on an input its change
+  has nothing to do with. New inputs come from longer local runs with
+  `FUZZ_RUNS`, which pick a new seed each time and print it on failure. Every
+  bug found gets a fixed example in the normal test file.
+- **Improve the OpenSSF Scorecard result honestly.** Work on known
+  vulnerabilities, signed releases, pinned dependencies and fuzzing (user).
+  - Dependencies with a fix are updated. An advisory is ignored only if no
+    fix is reachable and it was checked why it does not affect us. Each entry
+    in `src-tauri/osv-scanner.toml` (whole lockfile) and `src-tauri/deny.toml`
+    (Windows build) states the reason.
+  - Every release attaches its signed provenance as `*.intoto.jsonl`.
+  - The Remote gateway image is pinned by digest. Dependabot proposes updates.
+  - OSV-Scanner does not run in CI. A new advisory for a crate outside the
+    Windows build would block releases; `cargo deny` covers the shipped crates
+    and Scorecard reports the rest weekly.
+  - The OpenSSF Best Practices badge and Authenticode signing stay declined.
 
 ## 2026-12-22
 

@@ -41,6 +41,17 @@ locally first:
 | npm registry signatures | `npm audit signatures` |
 | Licence metadata (REUSE) | `reuse lint` *(`pipx install reuse`)* |
 
+`npm test` includes property-based fuzz tests (`*.fuzz.test.ts`) with a fixed
+seed. After changing a parser they cover, run more inputs with a new seed:
+
+```powershell
+$env:FUZZ_RUNS = 5000; npx vitest run fuzz; Remove-Item Env:FUZZ_RUNS
+```
+
+A failure prints the smallest input it found and its seed. Set `FUZZ_SEED` to
+that seed, with the same `FUZZ_RUNS`, to repeat it. New suites use the helpers in
+`tests/fuzz.ts`.
+
 New dependencies must use a licence on the allow list in `src-tauri/deny.toml`.
 A change that adds a network connection or stores new data updates
 [`PRIVACY.md`](PRIVACY.md) in the same pull request.

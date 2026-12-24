@@ -193,6 +193,7 @@ vi.mock('@/lib/terminal-registry', () => ({
   getTerminalAccountId: () => mock.bound,
   getRemoteInput: (_: string, pasted?: string) => beforeDialog(liveInput(pasted), mock.requestedAt, Date.now()),
   getRemoteQuestions: () => mock.questions,
+  manualSelection: () => mock.menu?.view,
   readScreenText: mock.screen,
   outputBoundary: () => 99,
   readScrollback: (_: string, offset: number) => offset !== 99 ? undefined : { scrollback: 'older', olderOutput: 7 },
@@ -3278,6 +3279,55 @@ async function menuRequest(fields: object) {
     agent: mock.agent, menu: menu?.id, view: menu?.view, ...fields }
 }
 
+async function manualKey() {
+  const request = await menuRequest({ key: 'enter', menu: 'manual', confirmed: true })
+  const { workspaceId, paneId, generation } = request
+  const read = { id: 'm', op: 'pane.read' as const, workspaceId, paneId, generation, manual: true as const }
+  const { manualView } = await execute(read, connected)
+  return { ...request, menu: 'manual', key: 'enter' as const, confirmed: true, view: manualView }
+}
+
+test('manual controls do not depend on detection, require consent and consume each view once', async () => {
+  await seePrompt()
+  expect((await currentPane()).menu).toBeUndefined()
+  const q = await manualKey()
+  expect(q.view).toBeTruthy()
+  expect((await manualKey()).view).toBe(q.view)
+  for (const key of ['enter', 'escape', 'tab', 'space'] as const) {
+    await expect(execute({ ...q, key, confirmed: false }, connected)).rejects.toThrow('confirmation')
+  }
+  for (const patch of [{ key: undefined, text: 'y' }, { key: 'backspace' }, { key: 'pageDown' },
+    { key: 'toString' }, { agent: 'wrong' }]) {
+    await expect(execute({ ...q, ...patch } as never, connected)).rejects.toThrow()
+  }
+  expect(mock.write).not.toHaveBeenCalled()
+  const reply = await execute({ ...q, key: 'down', confirmed: undefined }, connected)
+  expect(mock.write).toHaveBeenLastCalledWith('secret', 'run1', '\x1b[B')
+  expect(reply.manualView).toBeTruthy()
+  expect(reply.manualView).not.toEqual(q.view)
+  await expect(execute(q, connected)).rejects.toThrow('selection changed')
+  await execute({ ...q, view: reply.manualView }, connected)
+  expect(mock.write).toHaveBeenLastCalledWith('secret', 'run1', '\r')
+  expect(mock.write).toHaveBeenCalledTimes(2)
+})
+
+test('manual keys revalidate after the terminal drains, even for an identical-looking question', async () => {
+  await seePrompt()
+  for (const change of [
+    () => { mock.screen.mockReturnValue('different') },
+    () => { mock.questions++ },
+    () => { typing.setState({ inputRev: { secret: 77 } }) },
+    () => { mock.menu = { view: 'highlight only', confirm: false } },
+    () => { mock.composing = true },
+  ]) {
+    const req = await manualKey()
+    expect(req.view).toBeTruthy()
+    mock.drawn.mockImplementationOnce(async () => { change() })
+    await expect(execute(req, connected)).rejects.toThrow()
+  }
+  expect(mock.write).not.toHaveBeenCalled()
+})
+
 test('menu keys are named, reach only an open menu and answer with the redrawn screen', async () => {
   await seePrompt()
   expect((await currentPane()).menu).toBeUndefined()
@@ -3335,6 +3385,7 @@ test('scrollback Claude review stays pageable without an active choice or draft'
   mock.view = { rows, plain: i => rows[i], cursor: 1, cols: 44 }
   expect(remoteInput(mock.agent, mock.view).input).toBe('wait')
   expect((await currentPane()).menu).toMatchObject({ pages: true, review: true })
+  expect((await manualKey()).view).toBeUndefined()
   for (const key of ['enter', 'escape', 'up', 'down']) {
     await expect(execute(await menuRequest({ key, confirmed: true }), connected)).rejects.toThrow()
   }
@@ -3748,6 +3799,21 @@ test('interrupt uses Esc when Ctrl+C would only clear a draft', async () => {
   const q = { ...request, op: 'agent.interrupt' as const, text: undefined, action: (await currentPane()).action }
   await execute(q, connected)
   expect(mock.write).toHaveBeenLastCalledWith('secret', 'run1', '\x1b')
+})
+
+test('consent expires on an identical next request or a controller reconnect', async () => {
+  await seePrompt()
+  mock.held = { kind: 'request', view: 'Allow?' }
+  for (const change of [() => { mock.questions++ }, () => { mock.requestedAt = Date.now() }, () => clearPeerCatalogs()]) {
+    const normal = await menuRequest({ key: 'enter', confirmed: true })
+    const manual = await manualKey()
+    expect(normal.menu).toBeTruthy()
+    expect(manual.view).toBeTruthy()
+    change()
+    await expect(execute(normal, connected)).rejects.toThrow()
+    await expect(execute(manual, connected)).rejects.toThrow()
+  }
+  expect(mock.write).not.toHaveBeenCalled()
 })
 
 test('menu choices about permissions need separate consent, and desktop input revokes the menu', async () => {

@@ -1269,7 +1269,7 @@ mobile('unknown status suspends input without discarding the draft', async (f) =
   assert.equal(await button(page, 'Confirm highlighted answer').count(), 0)
   await updatePane(f, { status: 'idle', phase: undefined })
   assert.equal(await composer.inputValue(), 'Hold this')
-  assert.ok(await button(page, 'Send').isEnabled())
+  await button(page, 'Send').and(page.locator(':enabled')).waitFor()
   assert.ok(f.requests.every((q) => q.op === 'watch'))
 })
 

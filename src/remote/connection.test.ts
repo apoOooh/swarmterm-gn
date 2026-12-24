@@ -147,11 +147,14 @@ test('a stuck message loses its permission to act and never starts the ones the 
   await send({ id: 'stuck', op: 'prompt.send' })
   await send({ id: 'stale', op: 'prompt.send' })
   await send({ id: 'key', op: 'menu.key' })
-  await vi.waitFor(() => expect(started).toEqual(['stuck']))
+  // Requests are read in order: this reply proves all three arrived before the clock jumps.
+  await send({ id: 'probe', op: 'thread.get' })
+  await receive(2)
+  expect(started).toEqual(['stuck', 'probe'])
   expect(permitted()).toBe(true)
   await vi.advanceTimersByTimeAsync(30000)
   expect(permitted()).toBe(false)
-  const replies = await receive(4)
+  const replies = await receive(5)
   // Only what never started is proven unsent.
   expect(reply(replies, 'stale')?.error).toMatch(/^Not sent\. The PC is busy/)
   expect(reply(replies, 'key')?.error).toMatch(/^No key sent\. The PC is busy/)
@@ -165,8 +168,8 @@ test('a stuck message loses its permission to act and never starts the ones the 
     { op: 'prompt.send', reason: 'lane', check: 'timeout' },
   ])
   await send({ id: 'next', op: 'prompt.send' })
-  await receive(5)
-  expect(started).toEqual(['stuck', 'next'])
+  await receive(6)
+  expect(started).toEqual(['stuck', 'probe', 'next'])
   expect(ws.readyState).toBe(1)
 })
 

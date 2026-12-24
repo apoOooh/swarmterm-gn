@@ -127,8 +127,10 @@ describe('agents at the minimum size', () => {
     expect(heldScreen('claude-code', await draw(menu, cols, MIN_AGENT_ROWS, 2))?.kind).toBe('dialog')
   })
 
-  it('is not larger than needed: two columns less lose the question of Codex', async () => {
+  it('reads a wrapped Codex footer after resizing but refuses one with a missing line', async () => {
     const narrow = await draw(codexQuestion('\x1b[2mType your answer (optional)\x1b[0m', cols - 2), cols - 2, MIN_AGENT_ROWS, 3)
+    expect(remoteInput('codex', narrow).input).toBe('answer')
+    narrow.rows[6] = ''
     expect(remoteInput('codex', narrow).input).toBe('wait')
   })
 })

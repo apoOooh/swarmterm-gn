@@ -26,6 +26,7 @@ mod mcp;
 // Public so `main.rs` can reach `--mcp-stdio` without booting Tauri.
 mod first_run;
 pub mod mcp_stdio;
+mod pane_paths;
 mod paste_image;
 mod policy;
 mod pool_wrapup;
@@ -89,7 +90,7 @@ pub fn run() {
         .manage(voice::companion::Companion::default())
         .manage(voice_speech_hub())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(win) = app.get_webview_window("main") {
+            if let Some(win) = app.get_window("main") {
                 let _ = win.unminimize();
                 let _ = win.show();
                 let _ = win.set_focus();
@@ -122,7 +123,7 @@ pub fn run() {
             // here from that same entry, because whether it may take focus is
             // a build-type fact (SWA-84, `dev_window`), not config: a second
             // copy of the whole `windows` array in a dev config would drift.
-            // Built first so every `get_webview_window("main")` below finds it.
+            // Built first so every `get_window("main")` below finds it.
             {
                 let config = app
                     .config()
@@ -135,6 +136,8 @@ pub fn run() {
                     .focused(start_mode.focused())
                     .build()?;
             }
+            // Before any pane exists that could ask for a preview.
+            preview::init(app.handle());
             // UI-stall watchdog (SWA-85): stall log always, dumps opt-in.
             crate::diagnostics::init(app.handle());
             // New install or not (SWA-83): decided from the app data dir
@@ -161,7 +164,7 @@ pub fn run() {
             // fact, so the binary sets it rather than a second config copy of
             // the whole `windows` array.
             if policy::EDITION == policy::Edition::Corp {
-                if let Some(win) = app.get_webview_window("main") {
+                if let Some(win) = app.get_window("main") {
                     let _ = win.set_title(policy::EDITION.product_name());
                 }
             }
@@ -174,7 +177,7 @@ pub fn run() {
             // monitor's work area and center it. The window is created with
             // `visible: false` and shown later by the renderer, so resizing
             // here never flashes.
-            if let Some(win) = app.get_webview_window("main") {
+            if let Some(win) = app.get_window("main") {
                 let monitor = win
                     .current_monitor()
                     .ok()
@@ -263,7 +266,7 @@ pub fn run() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(preview::main_webview_only(tauri::generate_handler![
             devlog::dev_log,
             diagnostics::diagnostics_get,
             diagnostics::diagnostics_set,
@@ -397,6 +400,7 @@ pub fn run() {
             first_run::setup_api_key_vars,
             commands::resolve_path_link,
             commands::resolve_dir_link,
+            commands::reported_cwd_allowed,
             commands::list_folders,
             commands::find_available_editor,
             commands::open_in_editor,
@@ -418,7 +422,7 @@ pub fn run() {
             preview::preview_set_bounds,
             preview::preview_set_visible,
             preview::preview_close,
-        ])
+        ]))
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|_app, event| {

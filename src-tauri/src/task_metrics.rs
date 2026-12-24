@@ -1,7 +1,7 @@
 //! Local OS sampling for the authenticated Remote Tasks page.
 #[tauri::command]
-pub async fn remote_task_sample(window: tauri::WebviewWindow) -> Result<serde_json::Value, String> {
-    if window.label() != "main" {
+pub async fn remote_task_sample(webview: tauri::Webview) -> Result<serde_json::Value, String> {
+    if webview.label() != "main" {
         return Err("unavailable".into());
     }
     #[cfg(windows)]

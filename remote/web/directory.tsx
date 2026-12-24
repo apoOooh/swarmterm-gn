@@ -196,9 +196,16 @@ export function WorkspaceList({
   const list = useRef<HTMLElement>(null)
   const loaded = rows.length > 0
   const input = useRef<HTMLInputElement>(null)
+  // The wide rail precedes the chat in document order. Some tablet input
+  // tools target the first editable field even with the caret in the draft.
+  // Keep the filter visible but only mount its editor for explicit searches.
+  const rail = !!current && !switchOnly
+  const [editing, setEditing] = useState(false)
   const savedCount = rows.filter((x) => x.saved).length
   const openCount = rows.length - savedCount
   const saved = savedCount > 0 && (view.saved || !openCount)
+  const searchLabel = 'Search ' + (saved ? 'saved' : 'open') + ' workspaces, panes or agents'
+  const placeholder = 'Search workspaces or panes'
   const query = loaded ? filter.trim().toLowerCase() : ''
   const groups = rows.filter((w) => w.saved === saved)
     .map((workspace) => ({ workspace, panes: matchingPanes(workspace, query) }))
@@ -217,12 +224,18 @@ export function WorkspaceList({
     if (current) list.current?.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' })
   }, [current, scroll, loaded])
 
+  useLayoutEffect(() => {
+    if (editing) input.current?.focus()
+  }, [editing])
+
   function openPane(target: string) {
+    setEditing(false)
     if (target === current && !switchOnly) return
     navigate(target)
   }
   function clearSearch() {
     search('')
+    if (rail) setEditing(true)
     input.current?.focus()
   }
 
@@ -258,14 +271,21 @@ export function WorkspaceList({
         </div>
         <div className="workspace-search">
           <Search size={18} aria-hidden="true" />
-          <input
-            ref={input}
-            type="search"
-            aria-label={'Search ' + (saved ? 'saved' : 'open') + ' workspaces, panes or agents'}
-            placeholder="Search workspaces or panes"
-            value={filter}
-            onChange={(e) => search(e.target.value)}
-          />
+          {rail && !editing ? (
+            <button type="button" className="search-trigger" aria-label={searchLabel} onClick={() => setEditing(true)}>
+              <span>{filter || placeholder}</span>
+            </button>
+          ) : (
+            <input
+              ref={input}
+              type="search"
+              aria-label={searchLabel}
+              placeholder={placeholder}
+              value={filter}
+              onChange={(e) => search(e.target.value)}
+              onBlur={() => setEditing(false)}
+            />
+          )}
           {filter && groups.length > 0 && <button aria-label="Clear search" title="Clear search" onClick={clearSearch}>
             <X size={18} aria-hidden="true" />
           </button>}

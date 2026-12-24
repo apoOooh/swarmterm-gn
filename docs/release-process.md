@@ -75,10 +75,12 @@ Tags inherited from before the fork are retained; the first GN release is `v1.1.
    dependencies), rename the installers to
    `Swarmterm.GN_<version>_x64-setup.exe` and
    `Swarmterm.GN.Corp_<version>_x64-setup.exe`, and add
-   `SHA256SUMS.txt` over all assets.
+   `SHA256SUMS.txt` over the installers and SBOMs.
 5. Create signed build provenance (`actions/attest-build-provenance`, Sigstore)
    for every installer, SBOM and `SHA256SUMS.txt`; it is stored in the
-   repository's attestations and checked with `gh attestation verify`.
+   repository's attestations and checked with `gh attestation verify`. The
+   same signed bundle is attached as `Swarmterm.GN_<version>.intoto.jsonl`. It
+   is not in `SHA256SUMS.txt`, because it attests that file.
 6. Create a draft, upload all files, then publish the release only after all
    checks and the installer build succeed.
 7. Optional: submit the new version to winget (see below). This step is

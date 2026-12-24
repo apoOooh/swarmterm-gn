@@ -72,7 +72,7 @@ pub struct Recent {
 }
 
 pub async fn query(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     folder: String,
     agent: String,
     account: Option<String>,
@@ -80,13 +80,13 @@ pub async fn query(
     before: Option<String>,
     detail: Option<String>,
 ) -> Result<Response, String> {
-    window
+    webview
         .state::<crate::pty::AppState>()
         .admin_policy
         .check(crate::policy::Lock::RemoteControl)?;
     tauri::async_runtime::spawn_blocking(move || {
         let root = crate::remote::TranscriptStore::select(&agent, account.as_deref(), || {
-            crate::accounts::list(window.app_handle())
+            crate::accounts::list(webview.app_handle())
         })
         .ok()?
         .root()?;

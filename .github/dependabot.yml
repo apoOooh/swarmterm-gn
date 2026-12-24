@@ -16,6 +16,10 @@ updates:
     groups:
       cargo-minor-patch:
         update-types: [minor, patch]
+    ignore:
+      # 0.9 blocks new shells, see docs/decisions.md (2026-12-24).
+      - dependency-name: portable-pty
+        versions: ["0.9.x"]
   - package-ecosystem: npm
     directory: /
     schedule:
@@ -23,3 +27,16 @@ updates:
     groups:
       npm-minor-patch:
         update-types: [minor, patch]
+  - package-ecosystem: npm
+    directory: /remote/gateway
+    schedule:
+      interval: weekly
+    groups:
+      gateway-npm-minor-patch:
+        update-types: [minor, patch]
+  # The gateway's base image is pinned by digest, so its security fixes only
+  # arrive through these PRs, followed by a new deployment.
+  - package-ecosystem: docker
+    directory: /remote/gateway
+    schedule:
+      interval: weekly

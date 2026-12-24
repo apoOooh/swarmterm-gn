@@ -53,6 +53,50 @@ export function isHorizontalRule(line: string): boolean {
 export const MORE_ABOVE = /^─{3,} ↑ [\d.,]+k? more (?:─+|─* \S.* ─+)$/
 export const MORE_BELOW = /^─{3,} ↓ [\d.,]+k? more ─+$/
 
+// Claude sometimes leaves a complete message field, including the draft,
+// *below* a question. Only the options immediately touching that field via
+// their controls can own the keys. Older choices in the transcript cannot.
+const INLINE_KEYS = /^enterto(?:confirm|select)(?:·(?:(?:tab\/)?arrowkeys|arrows|↑\/?↓)tonavigate)?·esctocancel$/i
+export const DECISION = /^(?:\d+\.\s+)?(?:yes|no|allow|deny|not now|don['’]t (?:ask|show) again)\b/i
+export function claudeInlineDialog(rows: readonly string[]): string[] | undefined {
+  let top = rows.length - 2
+  while (top > 0 && !(isHorizontalRule(rows[top]) &&
+    (MORE_ABOVE.test(rows[top].trim()) || /^\s*[❯!](?:\s|$)/.test(rows[top + 1])))) top--
+  if (top < 3) return
+  let at = top - 1
+  let keys = rows[at].replace(/\s/g, '')
+  if (!INLINE_KEYS.test(keys)) keys = rows[--at].replace(/\s/g, '') + keys
+  if (!INLINE_KEYS.test(keys)) return
+
+  // The dialog has an inset or a spacer above the controls. A transcript
+  // can contain a compact, left-aligned copy of a previous confirmation.
+  const spaced = !rows[at - 1].trim()
+  if (spaced) at--
+  let selected = false
+  let expected: number | undefined
+  while (at > 0) {
+    const row = rows[at - 1].trim()
+    const label = row.replace(/^❯\s*/, '')
+    const number = /^(\d+)\.\s+\S/.exec(label)
+    if (!number && !DECISION.test(label)) break
+    if (label !== row) {
+      if (selected || (!spaced && rows[at - 1].startsWith('❯'))) return
+      selected = true
+    }
+    if (number) {
+      if (expected !== undefined && Number(number[1]) !== expected) return
+      expected = Number(number[1]) - 1
+    }
+    at--
+  }
+  if (!selected) return
+  // Include the heading in the consent check, excluding ticking meters
+  // below the draft. A new question may have exactly the same choices.
+  if (at && !rows[at - 1].trim()) at--
+  while (at && rows[at - 1].trim() && !isHorizontalRule(rows[at - 1])) at--
+  return rows.slice(at, top)
+}
+
 // In Claude's usage-limit banner Esc cancels the timer, not a choice.
 // Require the whole footer, matching reset times, and only optional usage
 // meters below it. A partial redraw or additional control must fail closed.
@@ -102,8 +146,8 @@ export function promptBoxBody(content: string): string {
   return lines.slice(top + 1, bottom).join('\n')
 }
 
-/** Codex draws its composer as a line that IS `›` or starts with `› `. */
-const isCodexPromptLine = (line: string): boolean => line === '›' || line.startsWith('› ')
+/** Match both Codex markers, including the inset prompt in a form. */
+const isCodexPromptLine = (line: string): boolean => /^\s*[›»](?:\s|$)/.test(line)
 
 export function afterLastPromptMarker(content: string): string {
   const lines = content.split('\n')
@@ -130,9 +174,16 @@ export function resolveRegion(region: Region, input: DetectionInput): string {
       return afterLastHorizontalRule(input.screen)
     case 'claude_scrolled_prompt':
       return scrolledClaudePrompt(input.screen)
+    case 'claude_inline_dialog':
+      return claudeInlineDialog(input.screen.split('\n'))?.join('\n') ?? ''
     case 'prompt_box_body':
       return promptBoxBody(input.screen)
     case 'after_last_prompt_marker':
       return afterLastPromptMarker(input.screen)
+    // The terminal can split a shortcut even in the middle of a word.
+    case 'claude_controls':
+      return afterLastHorizontalRule(input.screen).replace(/\s/g, '')
+    case 'codex_controls':
+      return afterLastPromptMarker(input.screen).replace(/\s/g, '')
   }
 }

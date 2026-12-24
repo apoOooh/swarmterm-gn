@@ -78,11 +78,16 @@ describe('trimExcerpt', () => {
 })
 
 describe('handoffCwd', () => {
-  it('prefers the live shell cwd over the configured folder', () => {
-    expect(handoffCwd('D:/repo/sub', 'D:/repo')).toBe('D:/repo/sub')
+  const found = async (dir: string): Promise<string | null> => dir
+  it('prefers the live shell cwd over the configured folder', async () => {
+    expect(await handoffCwd('D:/repo/sub', 'D:/repo', found)).toBe('D:/repo/sub')
   })
-  it('falls back to the configured folder when the live cwd is unknown', () => {
-    expect(handoffCwd(undefined, 'D:/repo')).toBe('D:/repo')
-    expect(handoffCwd('  ', 'D:/repo')).toBe('D:/repo')
+  it('falls back to the configured folder when the live cwd is unknown', async () => {
+    expect(await handoffCwd(undefined, 'D:/repo', found)).toBe('D:/repo')
+    expect(await handoffCwd('  ', 'D:/repo', found)).toBe('D:/repo')
+  })
+  it('falls back when the reported folder is refused or cannot be checked', async () => {
+    expect(await handoffCwd('//srv/share', 'D:/repo', async () => null)).toBe('D:/repo')
+    expect(await handoffCwd('D:/x', 'D:/repo', async () => { throw new Error('ipc') })).toBe('D:/repo')
   })
 })

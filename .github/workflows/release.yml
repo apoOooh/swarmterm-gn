@@ -222,12 +222,29 @@ jobs:
       # Sigstore-signed SLSA provenance for every published file, so users can
       # check an asset came from this workflow at this tag:
       # gh attestation verify <file> --repo apoOooh/swarmterm-gn
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      - name: Attest build provenance
+        id: provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             release-assets/*.exe
             release-assets/*.cdx.json
             release-assets/SHA256SUMS.txt
+      # The same signed bundle as a release file, for checks without GitHub's
+      # attestation API (`gh attestation verify <file> --bundle <this file>`)
+      # and for OpenSSF Scorecard, which looks for `*.intoto.jsonl`. It is not
+      # in SHA256SUMS.txt: that file is attested by this bundle, so it has to
+      # exist first. The bundle carries its own signature.
+      - name: Add provenance file
+        env:
+          BUNDLE_PATH: ${{ steps.provenance.outputs.bundle-path }}
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          provenance="release-assets/Swarmterm.GN_${RELEASE_VERSION}.intoto.jsonl"
+          cp -- "$BUNDLE_PATH" "$provenance"
+          # JSON Lines with exactly one Sigstore bundle.
+          test "$(wc -l < "$provenance")" -eq 1
+          jq -e '.dsseEnvelope.payloadType == "application/vnd.in-toto+json"' "$provenance"
       - name: Publish after all checks pass
         env:
           GH_TOKEN: ${{ github.token }}

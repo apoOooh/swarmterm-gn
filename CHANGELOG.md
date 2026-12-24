@@ -2,6 +2,56 @@
 
 ## [Unreleased]
 
+## [1.35.16] - 2026-12-24
+
+### Added
+
+- Open **Answer** in Chat or Live output to use the arrow keys, Enter, Esc,
+  Tab and Space with a live preview of a Claude Code or Codex pane. The
+  controls work even when Remote misses the question.
+- Subagent cards in chat show the current state and elapsed time beside
+  model and effort when the agent reports them. Completed runs show their
+  final duration.
+
+### Fixed
+
+- Opening a web preview no longer freezes the app. Files, tasks, quitting, the
+  tray and dropping files on a pane keep working while it is open, and the
+  keyboard stays in the terminal.
+- On tablets and wide screens, workspace search becomes editable when you
+  open it. This keeps it from taking pasted chat messages and steering text.
+- A Claude Code question above a draft keeps control of the keys. Moving to
+  “Don’t ask again” keeps the controls visible. Remote recognizes wrapped
+  question controls and waits for incomplete Codex forms to finish drawing.
+- Remote checks the live selection before sending a manual key and drops
+  stale confirmations when the prompt changes.
+- The Git panel's diff no longer leaves out changed lines that start with
+  `-- ` or `++ `, such as removed SQL or Lua comments. The line numbers
+  after them are correct again, and no empty line follows the last one.
+- Paths printed as `file.ts(3).` or `file.ts(3,4),` open again. Folders whose
+  name starts with a number and a space are links in directory listings.
+- A program in a pane can no longer empty the clipboard with a copy that
+  holds only a byte order mark. Copied text keeps a leading mark.
+
+### Security
+
+- A web preview can no longer navigate to Swarmterm's own pages, and app
+  commands answer only the main view, never a previewed page or a frame inside it.
+- Paths and links printed in a pane can no longer make Windows connect to a
+  network share, unless the pane was started on that share. Mapped drives and
+  WSL folders work as before.
+- Updated Tauri from 2.11 to 2.13 with its plugins, window and WebView
+  libraries. This includes the fix for GHSA-w28w-mhc8-qvjv (a web view could
+  read queued data meant for another one) and removes seven unmaintained
+  crates.
+- Updated dependencies with published advisories, among them the MCP library
+  `rmcp` to 3.12 and `anyhow`. Most of the other affected crates are not part
+  of the Windows app. The remaining exceptions and their reasons are in
+  `src-tauri/osv-scanner.toml` and `src-tauri/deny.toml`.
+- Releases now include the signed build provenance as a file,
+  `Swarmterm.GN_<version>.intoto.jsonl`.
+- The Remote gateway's Node base image is pinned by digest.
+
 ## [1.35.15] - 2026-12-24
 
 ### Fixed

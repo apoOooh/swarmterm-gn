@@ -26,3 +26,12 @@ export function parseFileUrl(url: string): string | null {
   if (/^\/[A-Za-z]:/.test(pathname)) return pathname.slice(1)
   return pathname
 }
+
+/**
+ * False for anything Windows may read as a network share or device: two leading
+ * slashes of either kind, or `\??\`. Only decides whether Rust has to be asked
+ * (`reportedCwdAllowed`); the rule itself lives there (`pane_paths.rs`).
+ */
+export function isPlainLocalPath(path: string): boolean {
+  return !/^[\\/](?:[\\/]|\?\?)/.test(path.trimStart())
+}

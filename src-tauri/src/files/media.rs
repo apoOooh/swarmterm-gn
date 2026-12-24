@@ -66,18 +66,20 @@ pub(super) const UNROOTED_ID: &str = "unrooted";
 
 /// Whether `raw` names a network share or a device: `\\server\share`,
 /// `//server/share`, the verbatim `\\?\UNC\server\share` and device
-/// namespace `\\.\` forms. Only `\\?\C:\...` (a local verbatim path) is
-/// allowed among the `\\` prefixes.
+/// namespace `\\.\` forms, and `\??\`, which Windows reads like `\\?\`. Only
+/// `\\?\C:\...` (a local verbatim path) is allowed among these prefixes, and
+/// only without `..`, which can climb out of the drive in the `//?/` spelling.
 pub(crate) fn is_network_path(raw: &str) -> bool {
     let norm = raw.replace('/', "\\");
-    if !norm.starts_with(r"\\") {
-        return false;
-    }
-    let Some(rest) = norm.strip_prefix(r"\\?\") else {
-        return true;
+    let Some(rest) = norm
+        .strip_prefix(r"\\?\")
+        .or_else(|| norm.strip_prefix(r"\??\"))
+    else {
+        return norm.starts_with(r"\\");
     };
     let b = rest.as_bytes();
-    !(b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+    let drive = b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':';
+    !drive || rest.split('\\').any(|part| part.trim_end() == "..")
 }
 
 /// Resolve a path a pane printed or the user opened (absolute, or relative to
@@ -85,7 +87,13 @@ pub(crate) fn is_network_path(raw: &str) -> bool {
 /// check (screenshots land in scratch/temp dirs); the safety net is instead the
 /// canonical regular-file + image/video extension rule, so only media can
 /// ever be allow-listed — never HTML/SVG or arbitrary files.
-pub(super) fn resolve_media(raw: &str, cwd: &Path) -> Result<std::path::PathBuf, String> {
+/// `start` is the pane's start folder: `cwd` and links on the way may lead to
+/// that network share only (`pane_paths`).
+pub(super) fn resolve_media(
+    raw: &str,
+    start: &Path,
+    cwd: &Path,
+) -> Result<std::path::PathBuf, String> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Err("path must not be empty".into());
@@ -95,13 +103,9 @@ pub(super) fn resolve_media(raw: &str, cwd: &Path) -> Result<std::path::PathBuf,
     if is_network_path(raw) {
         return Err("network (UNC) paths are not supported".into());
     }
-    let given = Path::new(raw);
-    let joined = if given.is_absolute() {
-        given.to_path_buf()
-    } else {
-        cwd.join(given)
-    };
-    let path = canonical(&joined)?;
+    let allowed = crate::pane_paths::checked(start, cwd, raw)
+        .ok_or("missing, or on a network share this pane was not started on")?;
+    let path = canonical(&allowed)?;
     if !fs::metadata(&path).map_err(|e| e.to_string())?.is_file() {
         return Err(format!("{} is not a regular file", path.display()));
     }
@@ -767,10 +771,14 @@ mod tests {
             r"\\?\unc\srv\share\a.png",
             "//?/UNC/srv/share/a.png",
             r"\\.\pipe\x.png",
+            r"\??\UNC\srv\share\a.png",
+            "//?/C:/../UNC/srv/share/a.png",
         ] {
             assert!(is_network_path(p), "{p}");
             assert!(
-                resolve_media(p, Path::new("")).unwrap_err().contains("UNC"),
+                resolve_media(p, Path::new(""), Path::new(""))
+                    .unwrap_err()
+                    .contains("UNC"),
                 "{p}"
             );
         }
@@ -805,18 +813,18 @@ mod tests {
         fs::create_dir(t.path().join("dir.png")).unwrap();
         let expected = canonical(&t.path().join("up.PNG")).unwrap();
         // Relative to the terminal cwd, `..` traversal allowed but canonicalised.
-        assert_eq!(resolve_media("../up.PNG", &cwd).unwrap(), expected);
+        assert_eq!(resolve_media("../up.PNG", &cwd, &cwd).unwrap(), expected);
         assert_eq!(
-            resolve_media(&expected.to_string_lossy(), Path::new("/elsewhere")).unwrap(),
+            resolve_media(&expected.to_string_lossy(), &cwd, Path::new("/elsewhere")).unwrap(),
             expected
         );
         // Traversal onto a non-media file is still refused.
-        assert!(resolve_media("../notes.txt", &cwd).is_err());
-        assert!(resolve_media("../page.svg", &cwd).is_err());
-        assert!(resolve_media("../dir.png", &cwd).is_err());
-        assert!(resolve_media("../missing.png", &cwd).is_err());
-        assert!(resolve_media("  ", &cwd).is_err());
-        assert!(resolve_media(r"\\host\share\x.png", &cwd).is_err());
+        assert!(resolve_media("../notes.txt", &cwd, &cwd).is_err());
+        assert!(resolve_media("../page.svg", &cwd, &cwd).is_err());
+        assert!(resolve_media("../dir.png", &cwd, &cwd).is_err());
+        assert!(resolve_media("../missing.png", &cwd, &cwd).is_err());
+        assert!(resolve_media("  ", &cwd, &cwd).is_err());
+        assert!(resolve_media(r"\\host\share\x.png", &cwd, &cwd).is_err());
     }
 
     #[test]
