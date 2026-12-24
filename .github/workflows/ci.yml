@@ -94,6 +94,32 @@ jobs:
       - run: cargo clippy --locked --all-targets --no-default-features --features corp -- -D warnings
       - run: cargo test --locked --no-default-features --features corp --lib
       - run: cargo test --locked
+      # Remote before sign-in: real host and supervisor, stub CLIs. In CI a
+      # missing path fails these tests instead of skipping them.
+      - name: Install gateway packages and browser
+        working-directory: .
+        shell: bash
+        run: npm --prefix remote/gateway ci --ignore-scripts && npm run remote:build && npx playwright install chromium
+      - name: Boot supervisor with a real worker process
+        shell: pwsh
+        run: |
+          $env:SW_BOOT_TEST_NODE = (Get-Command node).Source
+          cargo test --locked --lib -- --ignored --exact remote_boot::tests::isolated_supervisor_handshake_and_desktop_handoff
+      - name: Boot worker, terminal host and phone
+        working-directory: .
+        shell: pwsh
+        run: |
+          cargo build --locked --manifest-path src-tauri/Cargo.toml -p swarmterm-host
+          $env:SW_TEST_HOST = "$PWD\src-tauri\target\debug\swarmterm-host.exe"
+          $env:SW_TEST_RUNTIME = "$PWD\remote\boot\dist\runtime.mjs"
+          npm run remote:boot:test
+      - name: Boot setup script (PowerShell 7 and 5.1)
+        working-directory: .
+        shell: pwsh
+        run: |
+          ./scripts/remote-boot/Test-RemoteBoot.ps1
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/remote-boot/Test-RemoteBoot.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Compile desktop application
         run: npx tauri build --no-bundle -- --locked
         shell: bash
