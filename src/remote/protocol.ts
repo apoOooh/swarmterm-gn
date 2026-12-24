@@ -89,6 +89,7 @@ export type Request = {
   lastPane?: boolean
   slash?: string
   confirmed?: boolean
+  manual?: true
   /** The open menu and the exact screen a choice was made on. */
   menu?: string
   view?: string
@@ -388,6 +389,7 @@ export type Response = {
   handle?: string
   chunk?: MediaChunk
   thumb?: { mime: string; data: string }
+  manualView?: string
   output?: string
   scrollback?: string
   olderOutput?: number
@@ -408,6 +410,7 @@ export type ThreadRead = { op: 'thread.get'; before?: string } | { op: 'tool.get
 export type PaneCommand =
   | { op: 'agent.tree'; branch?: string; before?: string }
   | { op: 'pane.read'; offset: number }
+  | { op: 'pane.read'; manual: true }
   | { op: 'account.force'; agent: string; account: string; accountRevision: string; confirmed?: true }
   | { op: 'account.switch' | 'account.cancel'; agent: string; account: string; accountRevision: string }
   | { op: 'pool.join'; agent: string; pool: string; poolRevision: string; accountRevision: string }

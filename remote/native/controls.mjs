@@ -56,6 +56,7 @@ async function checkCommands(mobile, claude, input, send, output, step) {
       ['❯ 1. Default', 'Down'], ['❯ 2. Opus', 'Up'],
       ['❯ 1. Default', 'Down'], ['❯ 2. Opus', 'Enter'],
     ]) {
+      step('wait for Claude model ' + highlight + ' and press ' + key)
       await output.filter({ hasText: highlight }).waitFor()
       await button(menu, key).click()
     }
@@ -100,6 +101,30 @@ export async function checkSteering(mobile, agent, step, cwd) {
   await button(mobile, 'Live output').click()
   await output.filter({ hasText: 'Native fixture ready' }).waitFor()
   assert.equal(await interrupt.count(), 0)
+  step('send manual Down and confirmed Enter in ' + name + ' without a detected question')
+  await button(mobile, 'Answer').click()
+  const answer = mobile.getByRole('dialog', { name: 'Answer prompt', exact: true })
+  const preview = answer.getByLabel('Screen of this pane')
+  await preview.filter({ hasText: 'Native fixture ready' }).waitFor()
+  await button(answer, 'Down').click()
+  await preview.filter({ hasText: 'Manual selection moved' }).waitFor()
+  await button(answer, 'Enter').click()
+  await button(answer, 'Send Enter').click()
+  await preview.filter({ hasText: 'Manual choice accepted' }).waitFor()
+  await button(answer, 'Close answer controls').click()
+  await output.filter({ hasText: 'Manual choice accepted' }).waitFor()
+  if (claude) {
+    step('answer the detected Claude decision above a filled composer')
+    await output.filter({ hasText: '❯ 1. Yes' }).waitFor()
+    await button(mobile, 'Down').click()
+    await output.filter({ hasText: '❯ 2. Not now' }).waitFor()
+    await button(mobile, 'Enter').click()
+    const dialog = mobile.getByRole('dialog', { name: 'Send Enter?' })
+    await dialog.getByText('❯ 2. Not now', { exact: false }).first().waitFor()
+    await button(dialog, 'Send Enter').click()
+    await output.filter({ hasText: 'unsent draft' }).waitFor({ state: 'hidden' })
+    await input.waitFor()
+  }
   await checkCommands(mobile, claude, input, send, output, step)
 
   step('send idle ' + name + ' prompt and check live ConPTY acknowledgement')

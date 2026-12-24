@@ -132,6 +132,22 @@ fn check_commands(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &st
     };
     let mut status = String::from("Native fixture ready");
     command_screen(agent, &status, "");
+    // Manual controls must reach the PTY even without a recognized menu.
+    expect_literal(bytes, "\x1b[B");
+    command_screen(agent, "Manual selection moved", "");
+    expect_enter(bytes);
+    if agent == "claude" {
+        // A live decision above a filled composer. Never submit the draft.
+        let rule = "─".repeat(43);
+        for (a, b, key) in [("❯", " ", "\x1b[B"), (" ", "❯", "\r")] {
+            print!("\x1b[2J\x1b[HManual choice accepted\r\n  Set up auto mode?\r\n\r\n");
+            print!("  {a} 1. Yes\r\n  {b} 2. Not now\r\n    3. Don't ask again\r\n\r\n");
+            print!("  enter to confirm · esc to cancel\r\n{rule}\r\n❯ unsent draft\r\n{rule}\r\n  ? for shortcuts\x1b[10;15H");
+            io::stdout().flush().unwrap();
+            expect_literal(bytes, key);
+        }
+    }
+    command_screen(agent, "Manual choice accepted", "");
     for command in [goal, "/goal offline objective", provider, "/goal clear"] {
         expect_paste(bytes, verdict, command);
         command_screen(agent, &status, command);

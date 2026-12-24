@@ -1,4 +1,4 @@
-import { getRemoteInput, getRemoteScreen, outputBoundary, readScreenText } from '@/lib/terminal-registry'
+import { getRemoteInput, getRemoteQuestions, getRemoteScreen, outputBoundary, readScreenText } from '@/lib/terminal-registry'
 import type { HeldScreen } from '@/lib/remote-input'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
@@ -132,7 +132,9 @@ function currentModel(source: Source, screen?: CliModel) {
 
 function currentMenu(tid: string, generation: string, live: ReturnType<typeof getRemoteScreen>): CliMenu | undefined {
   const state = useAgentStateStore.getState().byId[tid]?.state
-  const base = JSON.stringify([generation, useTerminalTypingStore.getState().inputRev[tid]])
+  // Two successive approvals can render the same text and cursor.
+  const base = JSON.stringify([generation, useTerminalTypingStore.getState().inputRev[tid],
+    getRemoteQuestions(tid), live?.requestedAt])
   let open = menus.get(tid)
   // Only a menu that followed an empty prompt is known to be the CLI's own.
   const settledHere = settled.get(tid) === generation && (state === 'idle' || state === 'blocked')
