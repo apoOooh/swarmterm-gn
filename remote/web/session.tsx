@@ -484,8 +484,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
         )}
         {inChat && answer && !branch && (
           <ManualAnswer trigger={answer.trigger} read={answer.read} pane={p} close={() => setAnswer(undefined)}
-            press={(key, view, confirmed) => sendKey(paneRequest(w.id, p, {
-              op: 'menu.key', agent: p.agent, menu: 'manual', view, key, confirmed,
+            press={(input, view, confirmed) => sendKey(paneRequest(w.id, p, {
+              op: 'menu.key', agent: p.agent, menu: 'manual', view, ...input, confirmed,
             }))} />
         )}
         {!branch && <SessionHeader
