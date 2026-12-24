@@ -21,8 +21,25 @@
   min-width: 0;
   text-align: left;
 }
-.session-toggle > * {
-  display: block;
+.session-toggle > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  line-height: 1.35;
+}
+.session-heading b {
+  color: var(--text);
+  flex: 0 1 auto;
+}
+.session-quota {
+  flex: none;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+.session-meta > *, .session-heading b {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -35,7 +52,11 @@
   font-weight: 400;
   color: var(--muted);
 }
+.session-meta > .pane-state { flex: none; }
+.session-meta > :not(:first-child)::before { content: '· '; }
+.session-meta > .session-workspace { flex-shrink: 3; }
 .session-toggle .pane-activity {
+  align-items: center;
   display: inline-flex;
   gap: 6px;
   font-size: inherit;

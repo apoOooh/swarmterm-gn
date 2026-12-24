@@ -411,6 +411,13 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   }
   const directory = <Directory {...directoryProps} />
   const inChat = ready && w && p && target
+  const account = p?.account && inventory?.launch?.find(row => row.agent === p.agent)
+    ?.accounts.find(row => row.id === p.account?.current)
+  const usage = account?.usage
+  const limit = usage?.fiveHour ?? usage?.sevenDay
+  const quota = account && <span className="session-quota" title={limit ? 'Percentage used' : 'Usage unavailable'}>
+    {limit ? (usage?.fiveHour ? '5H ' : '7D ') + Math.round(limit.pct) + '%' : 'Usage —'}
+  </span>
   const branch = restored?.target === target && restored?.generation === p?.generation ? restored?.branch : undefined
   function selectAgent(id?: string) {
     if (!target || busy || pressing || trail.current.target !== target) return
@@ -470,13 +477,16 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
         {inChat && (
           <div className="session-bar">
             {!desktop && <PaneDrawer key={inChat} {...directoryProps} allWorkspaces={() => navigate()} />}
-            {branch ? <span className="agent-readonly">Read only</span> : <>
+            {branch ? <><span className="agent-readonly">Read only</span>{quota}</> : <>
               <button className="session-toggle" aria-label="Show session controls" aria-haspopup="dialog"
                 aria-description={p.name} aria-expanded={!!controls} onClick={e => showControls(e.currentTarget)}>
-                <b title={p.name}>{p.name}</b>
-                <span><PaneState pane={p} />
-                  <span className="session-workspace"> · {w.name}</span>
-                  {readLive ? ' · Live output' : p.model && ' · ' + [p.model.name, p.model.effort].filter(Boolean).join(' · ')}
+                <span className="session-heading"><b title={p.name}>{p.name}</b>{quota}</span>
+                <span className="session-meta">
+                  <PaneState pane={p} />
+                  {account && <bdi>{account.name}</bdi>}
+                  {(readLive || p.model) && <span>{readLive ? 'Live output' :
+                    [p.model?.name, p.model?.effort].filter(Boolean).join(' · ')}</span>}
+                  {account?.name !== w.name && <span className="session-workspace">{w.name}</span>}
                 </span>
               </button>
               {readLive && p.history && <button aria-label="Back to chat" title="Back to chat"

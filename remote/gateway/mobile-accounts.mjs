@@ -26,6 +26,43 @@ async function open(f, agent = 'codex') {
 }
 
 export function registerAccounts(mobile) {
+  mobile('header aligns account and model and reserves usage through account changes', async f => {
+    const { page } = f
+    const pane = await open(f, 'claude-code')
+    await button(page, 'Hide session controls').tap()
+    pane.model = { name: 'Opus 5.6', effort: 'medium' }
+    pane.status = 'working'
+    pane.name = 'Continue (Branch 5)'
+    const accounts = f.snapshot.launch[0].accounts
+    accounts[0].name = 'Max (Apo)'
+    await f.push(f.snapshot)
+    const quota = page.locator('.session-quota')
+    await page.locator('.session-meta bdi').filter({ hasText: 'Max (Apo)' }).waitFor()
+    assert.equal(await quota.textContent(), '5H 32%')
+    for (const width of [320, 390, 555, 1024]) {
+      await page.setViewportSize({ width, height: 740 })
+      assert.ok(await quota.evaluate(el => {
+        const rect = el.getBoundingClientRect()
+        const bar = el.closest('button').getBoundingClientRect()
+        return rect.left >= bar.left && rect.right <= bar.right + 1 && bar.right <= innerWidth
+      }))
+      if (width === 555) {
+        const centers = await page.locator('.session-meta > *').evaluateAll(nodes =>
+          nodes.map(n => n.getBoundingClientRect().top + n.offsetHeight / 2))
+        assert.ok(centers.length >= 3 && Math.max(...centers) - Math.min(...centers) <= 1)
+      }
+    }
+    pane.account.current = 'b'
+    await f.push(f.snapshot)
+    await quota.filter({ hasText: '5H 0%' }).waitFor()
+    accounts[1].usage = { at: Date.now(), sevenDay: { pct: 100 } }
+    await f.push(f.snapshot)
+    await quota.filter({ hasText: '7D 100%' }).waitFor()
+    pane.account.current = 'c'
+    await f.push(f.snapshot)
+    await quota.filter({ hasText: 'Usage —' }).waitFor()
+  })
+
   mobile('pane accounts show resets, preserve drafts and withdraw stale consent at 320px', async f => {
     const { page } = f
     await page.setViewportSize({ width: 320, height: 680 })
