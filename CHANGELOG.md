@@ -9,9 +9,14 @@
 - Open **Answer** in Chat or Live output to use the arrow keys, Enter, Esc,
   Tab and Space with a live preview of a Claude Code or Codex pane. The
   controls work even when Remote misses the question.
+- Subagent cards in chat show the current state and elapsed time beside
+  model and effort when the agent reports them. Completed runs show their
+  final duration.
 
 ### Fixed
 
+- On tablets and wide screens, workspace search becomes editable when you
+  open it. This keeps it from taking pasted chat messages and steering text.
 - A Claude Code question above a draft keeps control of the keys. Moving to
   “Don’t ask again” keeps the controls visible. Remote recognizes wrapped
   question controls and waits for incomplete Codex forms to finish drawing.
