@@ -1,5 +1,6 @@
 //! One isolated process exercises the public configuration + lifecycle path.
 #![cfg(all(windows, debug_assertions))]
+mod support;
 use std::{
     fs,
     path::Path,
@@ -59,7 +60,7 @@ fn live_shrink_restore_history_memory_and_corruption() {
         5 * 1024 * 1024
     );
     let peaks = fs::read(dir.join("heavy-mem.json")).unwrap();
-    let out = console(dir, "ping -n 31 127.0.0.1")
+    let out = console(dir, &support::ping(31))
         .env("SWARMTERM_TASK_TEST_TIMEOUT_MS", "500")
         .output()
         .unwrap();
@@ -115,8 +116,10 @@ fn live_shrink_restore_history_memory_and_corruption() {
     let pool = configure(config).unwrap();
     assert_eq!(pool.total, 2);
     assert_eq!(policy().unwrap().max_share, Some(1));
-    let batch =
-        "@echo off\r\n:wait\r\nif exist %1 exit /b 7\r\nping -n 2 127.0.0.1 >nul\r\ngoto wait\r\n";
+    let batch = format!(
+        "@echo off\r\n:wait\r\nif exist %1 exit /b 7\r\n{} >nul || exit /b 8\r\ngoto wait\r\n",
+        support::ping(2)
+    );
     fs::write(dir.join("wait.cmd"), batch).unwrap();
     let mut first = Runner(console(dir, "wait.cmd release-one").spawn().unwrap());
     wait(|| {

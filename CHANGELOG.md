@@ -22,6 +22,17 @@
   `Swarmterm.GN_<version>.intoto.jsonl`.
 - The Remote gateway's Node base image is pinned by digest.
 
+## [1.35.15] - 2026-12-24
+
+### Fixed
+
+- Development builds now trim Cargo build directories from the task runner’s
+  MCP environment, matching panes and routines. Long search paths could
+  prevent Command Prompt from finding installed tools.
+- Windows task tests locate their helper directly even when Cargo extends
+  PATH beyond Command Prompt’s limit. This fixes the release check that
+  blocked publication of 1.35.14.
+
 ## [1.35.14] - 2026-12-24
 
 ### Added

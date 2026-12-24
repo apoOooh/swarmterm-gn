@@ -365,10 +365,14 @@ fn prepare(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let inherited = app
+    let mut inherited = app
         .state::<crate::pty::AppState>()
         .env_policy_snapshot()
         .inherited();
+    // Match pane and routine PATH handling after enforcing the environment policy.
+    if let Some(path) = inherited.get("PATH").map(crate::runtime_path::for_children) {
+        inherited.set("PATH", path);
+    }
     for name in [
         "SystemRoot",
         "WINDIR",
