@@ -975,6 +975,9 @@ appears when the PC cannot find a suitable name.
   with hidden lines, use **Page up** and **Page down** to scroll the dialog.
   Rows discarded by the terminal or never drawn by the CLI are unavailable.
 - Open **… → Answer** to send keys or enter text directly at a CLI prompt.
+- The chat status dot is green while working, amber when input is needed,
+  gray when idle, purple for saved sessions and blue for other states.
+  Tap **…** for the full status.
 - The Remote chat header shows the active account and percentage used over
   five hours (**5H**) or, when only weekly usage is reported, seven days
   (**7D**). **Usage —** means no current reading. Tap the title for details.

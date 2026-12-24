@@ -59,6 +59,20 @@ export function registerAccounts(mobile) {
         assert.ok(centers.length >= 3 && Math.max(...centers) - Math.min(...centers) <= 1)
       }
     }
+    const colors = new Set()
+    for (const [status, label] of [['working', 'Working'], ['blocked', 'Needs input'], ['idle', 'Idle']]) {
+      pane.status = status
+      await f.push(f.snapshot)
+      const dot = page.locator('.session-meta .pane-state[data-state="' + status + '"]')
+      await dot.waitFor()
+      assert.equal(await dot.innerText(), '')
+      assert.match(await page.locator('.session-toggle').getAttribute('aria-description'), new RegExp(label))
+      colors.add(await dot.evaluate(el => getComputedStyle(el, '::before').backgroundColor))
+      await button(page, 'More session actions').tap()
+      await page.locator('.session-controls header').getByText(label, { exact: true }).waitFor()
+      await button(page, 'Hide session controls').tap()
+    }
+    assert.equal(colors.size, 3)
     pane.account.current = 'b'
     await f.push(f.snapshot)
     await quota.filter({ hasText: '5H 0%' }).waitFor()
