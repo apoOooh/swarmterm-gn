@@ -44,7 +44,7 @@ impl Disk for RealDisk {
             Ok(_) => match std::fs::read_link(path) {
                 Ok(target) if is_volume(&target) => Entry::Plain,
                 Ok(target) => Entry::Link(target),
-                Err(_) => Entry::Unusable,
+                Err(_) => unreadable_link(path),
             },
             // A folder we may pass through but not inspect is no reason to
             // drop a link to a readable file below it.
@@ -58,13 +58,27 @@ impl Disk for RealDisk {
     }
 }
 
-/// Target of a drive mounted in a folder: `\\?\Volume{guid}\`, always local.
+/// Linux symlinks have their own reparse type, which std cannot read. Their
+/// targets are Linux paths inside the distribution, so on WSL they are fine.
+fn unreadable_link(path: &Path) -> Entry {
+    match share_of(&path.to_string_lossy()) {
+        Some((server, _)) if WSL_SERVERS.contains(&server.as_str()) => Entry::Plain,
+        _ => Entry::Unusable,
+    }
+}
+
+/// Target of a drive mounted in a folder: the bare root `\\?\Volume{guid}\`,
+/// always local. With more behind it the target could hold further links.
 fn is_volume(target: &Path) -> bool {
     let raw = target.to_string_lossy();
     ["\\\\?\\", "\\??\\"].iter().any(|p| {
         raw.strip_prefix(p)
-            .and_then(|rest| rest.get(..7))
-            .is_some_and(|name| name.eq_ignore_ascii_case("volume{"))
+            .map(|rest| rest.trim_end_matches('\\'))
+            .is_some_and(|name| {
+                name.get(..7)
+                    .is_some_and(|head| head.eq_ignore_ascii_case("volume{"))
+                    && name.find('}') == Some(name.len() - 1)
+            })
     })
 }
 
@@ -404,6 +418,13 @@ mod tests {
         assert!(try_resolve(&disk, r"\\srv\share", r"C:\w", r"l\f").is_some());
         assert!(is_volume(Path::new(r"\\?\Volume{0-1}\")));
         assert!(!is_volume(Path::new(r"\\?\UNC\srv\share")));
+        assert!(!is_volume(Path::new(r"\\?\Volume{0-1}\dir\link")));
+        // Such a target is then a device path, which is refused.
+        let disk = FakeDisk::default().link(r"C:\w\l", r"\\?\Volume{0-1}\dir");
+        assert_eq!(try_resolve(&disk, r"C:\w", r"C:\w", r"l\f"), None);
+        // Linux symlinks: std cannot read them, WSL resolves them itself.
+        assert_eq!(unreadable_link(Path::new(r"\\wsl$\Ubuntu\l")), Entry::Plain);
+        assert_eq!(unreadable_link(Path::new(r"C:\w\l")), Entry::Unusable);
     }
 
     #[test]

@@ -258,6 +258,9 @@ Do not mark them passed from the in-memory fixture alone.
 - [ ] Drag-select that URL with the mouse → text selects, no browser opens.
 - [ ] Absolute path: `ls $PWD/package.json` → plain click does nothing;
       `⌘/Ctrl + click` opens it in the editor.
+- [ ] Network paths: a file on a mapped drive and one under `\\wsl$\<distro>`
+      (also below a symlinked folder there) are links. In a pane started on a
+      share its files are links; the same path in a pane started on `C:` is not.
 - [ ] Relative path with line: `echo "src/lib/terminal-links.ts:15:1"` →
       `⌘/Ctrl + click` opens line 15. Then `cd src`, `echo
       "lib/terminal-links.ts:15"` → still resolves (bash/zsh; not PowerShell —

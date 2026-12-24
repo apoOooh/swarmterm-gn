@@ -498,7 +498,8 @@ export function TerminalPane({
         splitAgentName={templateById(splitAgentFor(false)).name}
         onClose={() => closePane(leafId)}
         onHandoff={() => {
-          void handoffCwd(getTerminalCwd(terminalId), resolvedCwd, (dir) => resolveDirLink(terminalId, '', dir)).then((dir) => {
+          const resolveDir = (dir: string) => resolveDirLink(terminalId, '', dir)
+          void handoffCwd(getTerminalCwd(terminalId), resolvedCwd, resolveDir).then((dir) => {
             setBriefCwd(dir)
             setHandoffOpen(true)
           })
