@@ -26,6 +26,24 @@ async function open(f, agent = 'codex') {
 }
 
 export function registerAccounts(mobile) {
+  mobile('session menu shows local reset times for only the active account windows', async f => {
+    const { page } = f
+    const pane = await open(f, 'claude-code')
+    const rows = page.locator('.pane-account .account-window')
+    const usage = f.snapshot.launch[0].accounts[0].usage
+    const expected = await page.evaluate(seconds => new Intl.DateTimeFormat(undefined,
+      { weekday: 'short', hour: 'numeric', minute: '2-digit' }).format(seconds * 1000), usage.sevenDay.resetsAt)
+    delete usage.fiveHour
+    await f.push(f.snapshot)
+    await rows.filter({ hasText: expected }).waitFor()
+    await rows.nth(1).waitFor({ state: 'detached' })
+    assert.match(await rows.textContent(), /7d 67% usedResets /)
+    pane.account.current = 'b'
+    await f.push(f.snapshot)
+    await rows.filter({ hasText: 'Reset unknown' }).waitFor()
+    assert.equal(await rows.count(), 1)
+  })
+
   mobile('header aligns account and model and reserves usage through account changes', async f => {
     const { page } = f
     const pane = await open(f, 'claude-code')
@@ -90,6 +108,9 @@ export function registerAccounts(mobile) {
     const pane = await open(f)
     const bar = page.locator('.pane-account')
     assert.match(await bar.textContent(), /Work.*5h 32%.*7d 67%/)
+    assert.equal(await bar.getByText(/Resets /).count(), 2)
+    assert.ok(await bar.locator('.account-window span').evaluateAll(nodes =>
+      nodes.every(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1)))
     const screenshot = process.env.REMOTE_ACCOUNT_SCREEN
     if (screenshot) await page.screenshot({ path: screenshot + '-chat.png' })
     await button(page, 'Hide session controls').tap()
