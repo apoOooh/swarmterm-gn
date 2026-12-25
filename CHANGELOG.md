@@ -4,11 +4,12 @@
 
 ### Added
 
-- Experimental: Remote before Windows sign-in. After a restart a background
-  worker reopens saved Codex and Claude Code sessions and connects the paired
-  phone, before anyone signs in. The desktop takes the running sessions over.
-  Off until you run its setup script. See `docs/remote-before-login.md` for
-  the limits. Do not use it as the only way into a PC.
+- Experimental: Remote before Windows sign-in. After a restart the paired
+  phone reaches the PC while nobody is signed in, without a stored password. A
+  Windows service starts a background worker with your limited rights. It
+  reopens saved Codex and Claude Code sessions, and the phone can start new
+  ones. The desktop takes the running sessions over. Off until you run its
+  set-up script. See `docs/remote-before-login.md`, also for the limits.
 
 ### Changed
 

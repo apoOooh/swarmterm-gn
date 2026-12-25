@@ -71,7 +71,7 @@ change for that.
 | | Standard | Corp |
 |---|---|---|
 | Release asset | `Swarmterm.GN_<version>_x64-setup.exe` | `Swarmterm.GN.Corp_<version>_x64-setup.exe` |
-| SBOMs | `sbom-rust.cdx.json`, `sbom-rust-host.cdx.json`, `sbom-rust-task.cdx.json`, `sbom-npm.cdx.json` | same files (the `corp` feature adds no dependencies) |
+| SBOMs | `sbom-rust.cdx.json`, `sbom-rust-host.cdx.json`, `sbom-rust-task.cdx.json`, `sbom-rust-boot-service.cdx.json`, `sbom-npm.cdx.json` | same files without `sbom-rust-boot-service.cdx.json` (the `corp` feature adds no dependencies) |
 | App identifier | `com.apooooh.swarmterm.gn` | `com.apooooh.swarmterm.gn.corp` |
 | Product name, window title, Start menu | Swarmterm GN | Swarmterm GN Corp |
 | Install mode | per user, no administrator rights, `%LOCALAPPDATA%\Swarmterm GN\` | per machine, needs administrator rights, `%ProgramFiles%\Swarmterm GN Corp\` (not writable by users) |
@@ -79,7 +79,9 @@ change for that.
 | Task data and staged runner copies | `tasks` and `task-binaries` under `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\` | Same folders under `%LOCALAPPDATA%\com.apooooh.swarmterm.gn.corp\` |
 | Registry policy key | `Software\Policies\SwarmtermGN` | same key |
 
-Both installers include `swarmterm.exe`, `swarmterm-host.exe` and `swarmterm-task.exe`.
+Both installers include `swarmterm.exe`, `swarmterm-host.exe` and `swarmterm-task.exe`. Standard adds the two files of
+[Remote before sign-in](remote-before-login.md), `swarmterm-boot.mjs` and `swarmterm-boot-service.exe`. The installer
+never installs that service; only the user's own set-up does.
 Installers and SBOMs are listed in `SHA256SUMS.txt` on the release. One signed provenance file,
 `Swarmterm.GN_<version>.intoto.jsonl`, covers both editions.
 

@@ -738,7 +738,11 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   skips its reaping reconnect while `quitting`, or it would kill them.
   `input.rs` and `output.rs` are copies of `pty.rs` parts until the
   in-process backend goes away: change both or neither (`job.rs` is shared).
-- **Remote before sign-in (`docs/remote-before-login.md`).** Opt-in task →
+- **Remote before sign-in (`docs/remote-before-login.md`).** Remote may be the
+  ONLY way into the PC, so nothing but revoke, policy, switched-off host,
+  Disable and Quit may keep the worker away. Opt-in service
+  (`src-tauri/boot-service`, LocalSystem, password-free NETWORK logon, limited
+  token; never a batch logon, it destroys the owner's saved passwords) →
   `swarmterm --remote-boot` (`remote_boot.rs`, supervisor) → Node worker
   (`remote/boot/`, bundled as `swarmterm-boot.mjs`, same version as the app or
   it refuses) → own terminal host in `host\<version>-<hash>-boot`, which the
@@ -748,7 +752,9 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   workspaces, never on Remote's state. The environment comes from
   `pty::complete_environment` for both. File protocol for installer, upgrade
   and setup scripts: `remote/boot/SUPERVISION.md`. Changing it means changing
-  `hooks.nsh`, `Upgrade-Swarmterm.ps1` and `RemoteBoot.ps1`.
+  `hooks.nsh`, `Upgrade-Swarmterm.ps1` and `RemoteBoot.ps1`. The service is
+  updated far less often than the app: its contract (marker text, two
+  arguments, stdin pipe, exit codes 0/78/other, control 200) stays compatible.
 - **Child process priority (`docs/adr/0005`).** Enforced by the pane's
   kill-on-close Job Object (`host/src/job.rs`, used by the host AND the
   in-process backend via `pty::job`): `JOB_OBJECT_LIMIT_PRIORITY_CLASS`

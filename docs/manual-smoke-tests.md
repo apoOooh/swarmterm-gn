@@ -1080,9 +1080,19 @@ start it again after every change; remove the key at the end:
 Use a test PC with its own pairing and console access. Follow the
 [setup](remote-before-login.md#set-up).
 
-- [ ] Install works in an administrator console. Windows asks for the password.
+- [ ] Install works in an ordinary pane, with one administrator prompt and no
+      password. Refusing the prompt changes nothing. The check says `Ready.`
+- [ ] Rehearse: the phone reaches the Recovery session, the app comes back.
 - [ ] Restart and stay at the sign-in screen. The phone shows the saved
-      sessions. The worker runs as the right user in session 0.
+      sessions within three minutes. The worker runs as the right user in
+      session 0 with medium integrity and without administrator rights.
+- [ ] Start a new session from the phone with each CLI and account. After
+      signing in they are saved workspaces and still run.
+- [ ] Before signing in, run `cmdkey /list` in a session and read a saved
+      password with a program. After signing in all saved passwords are there.
+- [ ] Restart once without saved sessions and once after renaming the folder of
+      a saved one. The phone reaches the Recovery session.
+- [ ] Rename `node.exe` and start Swarmterm. The bell warns within two minutes.
 - [ ] A pane in plan mode, one in Bypass or YOLO and one without a choice come
       back in that mode. With `DisableBypassModes` the second one is missing
       and `remote-boot.status` says why.
@@ -1096,6 +1106,7 @@ Use a test PC with its own pairing and console access. Follow the
       a minute after signing in. A Codex pane has them after restarting it.
 - [ ] End one of the sessions while the desktop opens. No dialog appears.
 - [ ] Sign in within the first 30 seconds after a restart.
+- [ ] End the service's process in Task Manager. It returns, the sessions run on.
 - [ ] After signing in, run `/clear` in one of these sessions, send nothing and
       sign out. Remote returns with that pane. Sign in again: the desktop takes
       it over without a dialog.
@@ -1105,7 +1116,7 @@ Use a test PC with its own pairing and console access. Follow the
       anyway" ends it and each session runs once.
 - [ ] Revoke the phone, restart, sign in. The desktop opens normally.
 - [ ] End `swarmterm.exe` in Task Manager with a pane of your own open. The
-      status says "Desktop sessions still running". Start Swarmterm again, all
+      phone gets new sessions within two minutes. Start Swarmterm again, all
       panes are there. Sign out: Remote returns.
 - [ ] Choose Quit in the tray. Remote stays off until the next restart, then
       returns.
@@ -1113,9 +1124,9 @@ Use a test PC with its own pairing and console access. Follow the
       returns. Repeat after choosing Quit before the shutdown.
 - [ ] Let the PC sleep before signing in and wake it. Remote reconnects.
 - [ ] Install a newer version while the worker runs. No file is locked. After
-      a restart the worker has the new version.
-- [ ] Disable, then restart. No worker, no tasks, the pairing still works.
-- [ ] Corp: the installer contains no `swarmterm-boot.mjs`.
+      it the service runs again and the phone reaches the PC at the next restart.
+- [ ] Disable, then restart. No worker, no service, the pairing still works.
+- [ ] Corp: the installer contains no `swarmterm-boot*` file.
 
 ### Remote agents after branching a Claude session
 

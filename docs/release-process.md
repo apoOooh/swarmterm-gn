@@ -70,7 +70,7 @@ Tags inherited from before the fork are retained; the first GN release is `v1.1.
    the Corp exe also for the buzzkey and speech-model download endpoints.
 4. Download both build artifacts in a separate publishing job, generate the
    CycloneDX SBOMs `sbom-rust.cdx.json`, `sbom-rust-host.cdx.json`,
-   `sbom-rust-task.cdx.json` and
+   `sbom-rust-task.cdx.json`, `sbom-rust-boot-service.cdx.json` (Standard only) and
    `sbom-npm.cdx.json` (they cover both editions; `corp` adds no
    dependencies), rename the installers to
    `Swarmterm.GN_<version>_x64-setup.exe` and

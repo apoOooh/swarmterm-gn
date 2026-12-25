@@ -3,7 +3,7 @@
 This file lists components whose code or data was copied or ported into this
 repository, and bundled assets with their own notices. The complete list of
 Rust and npm dependencies with their licences ships with every release as
-CycloneDX SBOMs (`sbom-rust.cdx.json`, `sbom-rust-host.cdx.json`, `sbom-npm.cdx.json`, covered by
+CycloneDX SBOMs (`sbom-rust*.cdx.json`, one per program, and `sbom-npm.cdx.json`, covered by
 `SHA256SUMS.txt`). CI enforces the dependency licence allow list in
 `src-tauri/deny.toml`.
 

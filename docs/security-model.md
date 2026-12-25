@@ -569,15 +569,33 @@ or control operation is available through this dashboard.
 a paired phone can control agent sessions on a PC at the sign-in screen, with
 the rights of the user who set it up. The controls:
 
-- Nothing is registered by the installer or the app. Setup needs an
-  administrator console of the same user. The tasks run with limited rights.
-  Windows asks for and stores the password. Someone with administrator rights
-  can read stored task passwords, as with any such task.
+- Neither the installer nor the app installs the service. The user's own
+  set-up does, with one step that needs administrator rights. No password is
+  asked for or stored.
+- `swarmterm-boot-service.exe` runs as LocalSystem from a folder in Program
+  Files that only administrators can change, with seven privileges. It has
+  no network, no pipe server and no script, and its only dependency is the
+  Windows bindings. Its settings (one account, one program path) can be
+  changed by administrators only. The owner may start and stop it and ask for
+  a check, nothing else.
+- Windows gives an administrator's password-free logon full rights. The
+  service removes the administrator group and all but six harmless
+  privileges, sets medium integrity and checks the result before it starts
+  anything. The supervisor refuses administrator rights as a second check. So
+  whoever can replace the per-user `swarmterm.exe` gains nothing beyond that user.
+- The logon is a network logon. It has no access to the owner's saved
+  passwords or DPAPI secrets, and cannot damage them.
+- For the time it is set up, `remote-boot.bin` holds a copy of the pairing
+  encrypted with machine-scope DPAPI, readable by the owner and SYSTEM only.
+  Someone with the disk of a PC without BitLocker can decrypt it. Removing the
+  pairing deletes the copy first.
 - The Corp edition, `DisableRemoteControl` and a switched-off terminal host
   prevent the worker from running. The supervisor checks them at every start of a worker.
-- The worker reopens only sessions from a DPAPI-protected list bound to the
-  current pairing. The phone cannot name a program, a folder or a new session.
-  It cannot pair another phone. Revoking the PC or the phone stops access.
+- The worker reopens only sessions from the protected list. For a new session
+  the phone picks a CLI and an account from a list the supervisor has built,
+  and an existing workspace. It cannot send a program, an argument or a path.
+  New sessions never start in Bypass or YOLO, and at most 16 run. It cannot
+  pair another phone. Revoking the PC or the phone stops access.
 - A session comes back in the launch mode of its pane, also in Bypass or YOLO.
   It then acts without asking while nobody is signed in. The list holds mode
   ids, the supervisor alone knows the arguments. `DisableBypassModes` and

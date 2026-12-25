@@ -1,80 +1,111 @@
 # Remote before Windows sign-in
 
-Experimental, Windows x64, Standard edition only. After a restart of the PC a
-background worker reopens your saved Codex and Claude Code sessions and
-connects Remote while Windows still shows the sign-in screen. When you sign
-in, the desktop app takes the running sessions over.
+Experimental, Windows x64, Standard edition only. After a restart the paired
+phone reaches the PC while Windows still shows the sign-in screen. **Nobody
+has to sign in, and no password or PIN is typed or stored.** A small Windows
+service starts a background worker with your limited rights. The worker
+connects Remote, reopens your saved Codex and Claude Code sessions and lets
+the phone start new ones. When someone signs in, the desktop app takes the
+running sessions over.
 
-**Do not rely on this as the only way back into a PC.** A real cold boot has
-not been verified yet ([open checks](#before-you-rely-on-it)). Keep a second
-way in, such as RustDesk or someone at the console.
-
-Installing or starting Swarmterm registers nothing. The feature is off until
-you run the setup script.
+Installing or starting Swarmterm sets nothing up. The feature is off until
+you run the set-up script. Read [what it cannot do](#what-no-software-can-solve)
+before you make it your only way in.
 
 ## Set up
 
-You need the Standard edition with Remote paired, the terminal host switched
-on (Settings → Terminal, the default), [Node 24 or later](https://nodejs.org),
-and a Windows account with a password. A PIN is not enough. Run the script
-from a copy of this repository in PowerShell 7 or Windows PowerShell 5.1.
+You need:
 
-1. See what the script would do. This changes nothing:
+- the Standard edition with a paired phone, running, and the terminal host
+  switched on (Settings → Terminal, the default);
+- [Node 24 or later](https://nodejs.org), and `claude.exe` or `codex.exe` with
+  a signed-in account. Launchers such as `claude.cmd` do not work;
+- a **local** Windows account. Accounts linked to a Microsoft account, and
+  domain and Entra accounts, are refused: Windows cannot start them this way,
+  or nobody has tested what happens to their saved passwords.
+
+Run the script from a copy of this repository, in PowerShell 7 or Windows
+PowerShell 5.1, as yourself and not as administrator. A pane in Swarmterm
+works, also through Remote. If that pane began before sign-in, open a new one.
+
+1. See what the script can do. This changes nothing:
 
    ```powershell
    pwsh -File scripts\remote-boot\RemoteBoot.ps1
    ```
 
-2. Stage the configuration and the two task definitions. Give the full paths
-   of `node.exe` and of `claude.exe`, `codex.exe` or both. Launchers such as
-   `claude.cmd` do not work:
+2. Set it up. Programs that are not on `PATH` are named with `-Node`, `-Claude`
+   and `-Codex` and their full paths:
 
    ```powershell
-   pwsh -File scripts\remote-boot\RemoteBoot.ps1 -Mode Stage `
-     -Node 'C:\Program Files\nodejs\node.exe' -Claude <path>\claude.exe -Codex <path>\codex.exe `
-     -OutputDirectory <new folder>
+   pwsh -File scripts\remote-boot\RemoteBoot.ps1 -Mode Install
    ```
 
-3. Quit Swarmterm from the tray and start it again. It now saves an encrypted
-   copy of the sessions to open. Check that Remote still shows as paired.
-4. In an **administrator console of the same Windows user**, register the tasks:
+   One step needs administrator rights. Windows asks for them **on the screen
+   of the PC**, unless its account control is set not to ask. If a step fails,
+   everything is set back.
+
+   At the end the script checks everything where the worker will run later:
+   the pairing, Node, the terminal host, that both CLIs start, their logins
+   and the gateway. It prints `Ready.` or what to repair.
+
+3. Try it with the phone, without a restart:
 
    ```powershell
-   pwsh -File scripts\remote-boot\RemoteBoot.ps1 -Mode Install -OutputDirectory <the same folder>
+   pwsh -File scripts\remote-boot\RemoteBoot.ps1 -Mode Rehearse -ConfirmRehearse
    ```
 
-   Windows itself asks for your password. The script never sees it. If you
-   change the password later, run Disable, Stage and Install again: the
-   boot task cannot start with the old one.
+   This closes the app for five minutes. The worker takes the connection, the
+   phone shows a workspace named Recovery, and you send a prompt there. Your
+   open sessions keep running unseen. The app comes back by itself, after
+   90 seconds if the phone cannot be reached. `-Mode Status` shows the result.
 
-Two tasks are registered. "Swarmterm GN Boot" starts 30 seconds after Windows,
-with limited rights. "Swarmterm GN Desktop" opens the app when you sign in.
+Swarmterm repeats the check a minute after each start and once a day. The bell
+tells you when something would not work after a restart.
+
+**After an update of Swarmterm** nothing has to be done. If release notes ask
+for it, run Install again. That updates the service.
 
 ## What the phone can do before sign-in
 
-- See Live output and scrollback of the reopened sessions.
+- See Live output and scrollback of the sessions.
 - Send single-line prompts when the message field is recognised and empty.
 - Answer menus and permission dialogs and interrupt an agent with the same
   keys and the same confirmations as with the desktop app.
+- **Start new sessions** and workspaces, with each installed CLI and each
+  account set up in Swarmterm. This is the way out when a login has expired, a
+  usage limit is reached or a provider is down. New sessions always start in the
+  careful mode, never in Bypass or YOLO, and in the folder of an existing
+  workspace. At most 16 new sessions run at the same time.
 
 The keys and the code field in the **Answer** dialog need the desktop app, it
 only shows the screen before. Use the ordinary menu keys instead.
 
-Creating sessions, closing panes, renaming or closing workspaces, files,
-media, account switching, pools, the slash command list, the transcript view
-and pairing another phone need the desktop app. The phone may still show some
-of these buttons, the worker then refuses. An expired CLI login also needs you
-at the PC.
+Closing panes, renaming or closing workspaces, files, media, account
+switching, pools, the slash command list, the transcript view and pairing
+another phone need the desktop app. The phone may still show some of these
+buttons, the worker then refuses. A new login of a CLI also needs you at the
+PC.
 
-Only Codex and Claude Code sessions in saved workspaces that open on start and
-have a recorded session id are reopened, at most 64. Worktree panes and plain
-terminals are skipped. The conversation is resumed. Work that was only in
-memory does not survive a restart.
+**Reopened sessions.** Codex and Claude Code sessions in saved workspaces that
+open on start and have a recorded session id are reopened, at most 64.
+Worktree panes and plain terminals are skipped. The conversation is resumed.
+Work that was only in memory does not survive a restart.
 
-Each session starts in the launch mode you chose for its pane, otherwise in
-your default for that agent. **That includes Bypass and YOLO:** such a session
+Each comes back in the launch mode you chose for its pane, otherwise in your
+default for that agent. **That includes Bypass and YOLO:** such a session
 works without asking, also while nobody is signed in. If your administrator
 [blocks these modes](admin-policy.md), the session is not reopened.
+
+**Recovery.** The workspace Recovery on your home folder is always there. If
+no saved session runs a minute after the start, the worker opens one there by
+itself and tries your CLIs and accounts in turn. A broken session list, folder
+or account therefore costs sessions, never the connection.
+
+**Saved passwords.** Windows unlocks your saved passwords only when you sign
+in. Until then the credential manager, browsers and the saved login of Git
+are not available to these sessions, and they cannot change them. CLIs that
+keep their login in a file, as Claude Code and Codex do on Windows, work.
 
 ## When you sign in
 
@@ -115,33 +146,46 @@ restart the pane. Until then:
 
 Panes you open yourself run in your own session as usual.
 
+Sessions the phone started appear as saved workspaces. They keep running and
+are attached when you open the workspace.
+
 ## When the worker returns
 
 | What happened | Worker |
 |---|---|
-| Worker crashed or stopped answering | Restarted after 1 to 30 seconds |
-| Gateway or network lost | Stays, reconnects with increasing delays |
-| You signed out | Returns once the app's own terminal host has ended, so no session runs twice |
-| App crashed | Stays off while the app's own terminal host still holds sessions, which can last until you sign out. Start Swarmterm again |
-| You chose Quit in the tray after a takeover | Stays off until the next restart of Windows |
-| Installer or [remote upgrade](remote-upgrade.md) ran | Stays off until the next restart of Windows |
-| Pairing revoked | Stops |
+| Worker, supervisor or service crashed or hangs | Restarted within seconds, at most minutes. Sessions keep running and are attached again |
+| Gateway or network lost, also at the start | Keeps trying, every 15 seconds at most |
+| Terminal host failed | The connection stays, the phone shows the reason, the host is started again |
+| You signed out | Returns |
+| App crashed, or its window hangs for ten minutes | The app starts itself again once. Otherwise the worker returns with new sessions. Saved ones follow when the app's terminal host has ended, so no session runs twice |
+| Installer or [remote upgrade](remote-upgrade.md) ran | The service is stopped for that time and started again |
+| You chose Quit in the tray | Stays off until the next restart of Windows |
+| The gateway does not know this PC (pairing revoked) | Asks again every 15 minutes |
+| Administrator policy, terminal host switched off, set-up file removed | Off as long as that lasts |
 
-`remote-boot.status` in `%LOCALAPPDATA%\com.apooooh.swarmterm.gn` holds the
-last state with its reason. "Desktop sessions still running" is the crash case
-above. A second line tells how many saved sessions were left out and why, such
-as a missing account or a blocked launch mode. The file is never proof of a
-working connection.
+`-Mode Status` shows the service, the last state of the worker, the last check
+and the service's log. The state is never proof of a working connection.
 
 ## Restart, shut down, sleep
 
-- Use **Restart**. **Shut down** with Windows Fast Startup switched on is
-  closer to hibernation. Whether the boot task then runs has not been tested.
-  Switch Fast Startup off if you depend on it.
-- The worker does not keep the PC awake. While the PC sleeps or hibernates it
-  cannot be reached. The worker reconnects when it wakes.
-- "Until the next restart" follows Windows' own count of its starts and how
-  long it has been running, so a corrected clock changes nothing.
+- **Restart** is the tested way, also one by Windows Update.
+- **Shut down** with Windows Fast Startup switched on is closer to
+  hibernation. If someone presses the power button after it, the service
+  starts as well. This has not been tested.
+- The PC does not fall asleep by itself while the worker is in charge. Someone
+  can still send it to sleep. The worker reconnects when it wakes.
+
+## What no software can solve
+
+The phone cannot reach a PC that is switched off, that has hung, or that has
+no network before sign-in. Check these once, best before you leave:
+
+- The network: a cable works. A Wi-Fi or VPN that only connects after sign-in
+  does not.
+- A BitLocker PIN or a firmware password that is asked at the start.
+- The gateway at `swarmterm.rudelbruder.de` has to run.
+
+If all of this is out of your hands and the PC matters, keep a second way in.
 
 ## Turn off or roll back
 
@@ -149,34 +193,52 @@ working connection.
 pwsh -File scripts\remote-boot\RemoteBoot.ps1 -Mode Disable -ConfirmDisable
 ```
 
-Run it from an administrator console of the same Windows user. It stops the
-worker, removes both tasks and deletes the configuration, the session list and
-the state files. The pairing stays. Nothing is changed if the tasks cannot be
-checked, belong to another user, or the worker does not stop within 90 seconds.
-If Windows refuses to remove a task, the files are gone anyway, the task does
-nothing, and the script names it.
+This asks for administrator rights again. It removes the service and its
+folder, the start of the app at sign-in, the set-up file, the copy of the
+pairing and the state files. The pairing and your sessions stay. If Windows
+refuses the rights, nothing has changed.
 
 The folder `host\<version>-<hash>-boot` with a copy of `swarmterm-host.exe`
 stays, because sessions may still run from it. Swarmterm deletes it at a later
 start, once nothing runs there.
 
-Run Disable **before** uninstalling Swarmterm: the uninstaller cannot remove
-the tasks.
+Run Disable **before** you uninstall Swarmterm: the uninstaller has no
+administrator rights to remove the service. A service left behind finds no app
+and does nothing. To remove it later, install Swarmterm again and run Disable.
 
 ## How it works
 
-- **Account.** The boot task runs as you with a
-  [password logon](https://learn.microsoft.com/windows/win32/api/taskschd/ne-taskschd-task_logon_type)
-  in session 0. An interactive token does not exist before sign-in, and S4U
-  has no access to DPAPI data or the network. Windows is never signed in
-  automatically.
-- **Supervisor and worker.** `swarmterm.exe --remote-boot` checks the admin
-  policy, the terminal host switch, the pairing and the encrypted list of
-  sessions. It passes them to a Node process over a private pipe. That
-  process, `swarmterm-boot.mjs`, starts the terminal host and opens the same
-  outbound encrypted gateway connection as the app. Nothing listens on the
-  network. The file must have the version of the app, otherwise the worker
-  refuses to start.
+- **Service.** `SwarmtermGNBoot` runs
+  `%ProgramFiles%\Swarmterm GN Boot\swarmterm-boot-service.exe`, which only
+  administrators can change. VNC and similar programs start the same way.
+  Windows lets a service log a user on without a password (S4U). The service
+  does so for the one account that was set up, takes the administrator
+  rights and nearly all privileges out of the result, checks that, and starts
+  the installed `swarmterm.exe --remote-boot` with it. Nothing of Swarmterm,
+  Node or a CLI runs as SYSTEM or administrator.
+- **Logon type.** It is a network logon, like that of Windows' own SSH server.
+  Such a logon [has no store of saved passwords](https://learn.microsoft.com/en-us/windows/win32/api/wincred/nf-wincred-credreadw).
+  With a batch logon, as scheduled tasks use it, one attempt to read a saved
+  password before sign-in made Windows delete the stored ones.
+- **Contract.** The service starts only an app that contains the marker
+  `swarmterm-remote-boot-contract:1;`. The app is updated without
+  administrator rights and the service is not, so they share nothing else than
+  two arguments, a pipe that ends the worker when it closes, and exit codes.
+- **Supervisor and worker.** `swarmterm.exe --remote-boot` refuses
+  administrator rights, checks the admin policy and the terminal host switch,
+  and passes the pairing and the sessions to a Node process over a private
+  pipe. That process, `swarmterm-boot.mjs`, opens the same outbound encrypted
+  gateway connection as the app **first** and then starts the terminal host.
+  Nothing listens on the network. The file must have the version of the app.
+- **Copy of the pairing.** Windows cannot unlock `remote-control.bin` without
+  your password. While the feature is set up, the app keeps a copy of the
+  pairing with the list of sessions in `remote-boot.bin`, at most 64 KiB,
+  encrypted for this PC instead of for you. Only you and Windows may read the
+  file. Someone who takes the disk of a PC without BitLocker can decrypt it,
+  as they can read the login files of the CLIs. If that happens, revoke the PC
+  on the phone.
+- **Phone requests.** For a new session the phone picks from a list the
+  supervisor has built. It never sends a program, an argument or a path.
 - **Environment.** The supervisor builds each session's environment with the
   same code as the app, including the environment filter, the account folder,
   Git Bash and the usage reports of Claude Code. The desktop's task runner is
@@ -195,29 +257,22 @@ the tasks.
   same generation, or its host confirms that it has ended, and the saved
   workspaces are open. Only then does it accept.
   See the [worker lifecycle](../remote/boot/SUPERVISION.md).
-- **Session list.** `remote-boot.bin` is protected with DPAPI, bound to the
-  pairing and at most 64 KiB. The app writes it at start, when saved
-  workspaces or the default launch modes change and after a new pairing.
-  `remote-boot.pending` marks an unfinished write and blocks the worker, so
-  old permissions are never used. An unusable entry is left out and counted.
-  If saving fails, the app warns. Fix the cause and save again. Do not delete
-  the marker by hand.
 
 ## Tests
 
 | Command | Checks |
 |---|---|
+| `cargo test -p swarmterm-boot-service` in `src-tauri` | The limited token, the start contract, retries |
 | `npm run remote:boot:test` | Worker logic. With `SW_TEST_HOST` (a built `swarmterm-host.exe`) and `SW_TEST_RUNTIME` (`remote\boot\dist\runtime.mjs`) also a real host, simulated CLIs and a phone in Chromium. Run `npm ci` in `remote/gateway` and `npm run remote:build` first |
 | `cargo test --lib -- --ignored isolated_supervisor` in `src-tauri` with `SW_BOOT_TEST_NODE` | Supervisor with a real worker process |
-| `scripts\remote-boot\Test-RemoteBoot.ps1` | Stage, Install and Disable with a fake `schtasks` |
+| `scripts\remote-boot\Test-RemoteBoot.ps1` | Set-up, check, rehearsal and removal, with a stand-in for Windows' services |
 | `scripts\remote-boot\Test-Installer.ps1` | The installer and uninstaller hooks |
+| `scripts\remote-upgrade\Test-Upgrade.ps1` | Among others the scenarios `boot-*` |
 
-CI runs the first three on Windows and fails instead of skipping. The release
-runs the last one and checks that the Standard installer contains exactly the
-built worker file and the Corp installer none.
+CI runs the first four on Windows and fails instead of skipping. The release
+runs the installer test and checks that the Standard installer contains
+exactly the built worker and service files and the Corp installer none.
 
-## Before you rely on it
-
-None of these tests restarts Windows. Use a test PC with a separate pairing
-and console access, and follow the
-[manual checklist](manual-smoke-tests.md#remote-before-windows-sign-in).
+None of these restarts Windows. Before a release that changes the feature,
+follow the [manual checklist](manual-smoke-tests.md#remote-before-windows-sign-in)
+on a virtual or spare PC.

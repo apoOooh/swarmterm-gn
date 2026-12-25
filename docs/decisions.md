@@ -3,6 +3,28 @@
 Decisions made by the maintainer that every contributor follows. Newest
 first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
+## 2026-12-25
+
+- **Remote before sign-in works without anyone at the PC** (user). Remote can
+  be the only way into a PC: after a restart nobody can sign in, type a
+  password or PIN, or use another remote tool, and the phone must still get
+  in. This replaces the scheduled task with a stored password.
+  Lead decisions that follow from it:
+  - A small Windows service starts the worker, as VNC does. It uses a
+    password-free **network** logon and removes the administrator rights.
+    Never a batch logon: reading a saved password in one made Windows delete
+    the owner's saved passwords (measured on a test PC).
+  - **A broken session, list, folder or account never cuts the connection.**
+    The worker connects first and always offers a Recovery session. Only
+    revoking, an administrator policy, a switched-off terminal host, Disable
+    and Quit keep it away.
+  - The phone may start **new** sessions before sign-in, from a fixed list of
+    installed CLIs and configured accounts and never in Bypass or YOLO.
+    Otherwise an expired login or a usage limit would lock the owner out.
+  - While it is set up, a copy of the pairing is encrypted for the PC, not for
+    the user, because Windows cannot unlock the user's secrets before sign-in.
+  - Only purely local Windows accounts. Others are refused.
+
 ## 2026-12-24
 
 - **Sessions reopened before sign-in keep their launch mode, including Bypass
@@ -645,9 +667,9 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
 - **Remote before sign-in is opt-in and experimental** (lead decisions
   2026-12-24, on the user's order to fix all review findings; the user merges
   and deploys only after full tests and an independent approval). Only the
-  setup script registers tasks and Windows asks for the password. The worker
+  set-up script switches it on (a service, see 2026-12-25). The worker
   has its own terminal host, so panes the user opens never run in session 0.
   A takeover depends on the sessions, not on Remote being paired. After a
-  crash or sign-out the worker returns. After Quit, an install or an upgrade
+  crash, a sign-out, an install or an upgrade the worker returns. After Quit
   it stays off until the next restart. The installer ships the worker file in
   the Standard edition only (`docs/remote-before-login.md`).

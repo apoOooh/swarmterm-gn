@@ -99,10 +99,14 @@ after upgrading to use the new [task runner](task-runner.md).
 ### Remote before sign-in
 
 If the PC uses [Remote before sign-in](remote-before-login.md), the script
-first asks its background worker to stop and waits up to 90 seconds. The
-worker's file is backed up and restored together with the app. The worker
-starts again with the next restart of Windows, not after the upgrade. Until
-then Remote depends on the running app.
+stops its service after the app and starts it again once the app is up, also
+after a rollback or an error. The marker `remote-boot.hold` keeps the app from
+starting the service in between. The two files of the feature are backed up and
+restored together with the app. While the service is installed the script refuses
+
+- to run from a pane that began before sign-in. Open a new one;
+- a rollback installer or a new version that does not know the service: after
+  the next restart nobody could reach the PC.
 
 ### After a final outcome
 
