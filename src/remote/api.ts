@@ -24,7 +24,7 @@ import {
 } from '@/lib/terminal-registry'
 import { searchProject } from '@/tauri/remote-files'
 import { clearUploads, upload } from './attachments'
-import { clearCli, cliState, commandList, liveOutput } from './cli'
+import { clearCli, cliState, commandList, liveOutput, refreshClaudeModel } from './cli'
 import { clearQueues, paneQueue, steerQueue } from './cli-queue'
 import { clearManualViews, manualOutput, pressMenuKey } from './menu-key'
 import { checkAlive, isSending, requireDrawn, typedJustNow, deliverInput, type Destination } from './delivery'
@@ -763,6 +763,9 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   if (['slash.send', 'menu.key', 'command.list'].includes(op) && q.agent !== agent) fail()
   if (op === 'command.list') return { id, generation, ...commandList(agent, fileTarget, issued.generation, leaf.accountId) }
   if (op === 'queue.steer') return steerQueue(q, { tid, spawn, generation: issued.generation, guard })
+  if (agent === 'claude-code' && ((op === 'menu.key' && q.key === 'enter') ||
+      (op === 'slash.send' && typeof text === 'string' && /^\/(model|effort)(?: |$)/.test(text))))
+    refreshClaudeModel(tid, issued.generation)
   if (op === 'menu.key') return pressMenuKey(q, { tid, spawn, generation: issued.generation, guard })
   if (finishing && q.anyway === undefined)
     return honest(q, tid, () => finishDraft(q, { tid, spawn, generation: issued.generation, guard }))

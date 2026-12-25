@@ -3970,6 +3970,63 @@ test('command lists come from the CLI in the background and survive a failed ref
   }
 })
 
+test.each(['high', undefined])('Claude transcript advances past a frozen footer with effort %s', async effort => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  try {
+    mock.agent = 'claude-code'
+    const { layout } = snapshot()
+    if (layout.type !== 'leaf') throw Error()
+    layout.sessionId = 'boot'
+    mock.model = { name: 'Opus 5.6', effort }
+    const observe = async (model: string, level: string | null) => {
+      mock.transcript.mockResolvedValue({ model, effort: level })
+      vi.setSystemTime(Date.now() + 11_000)
+      await currentPane()
+      await new Promise(resolve => setTimeout(resolve))
+      return (await currentPane()).model
+    }
+    expect(await observe('claude-opus-5-6', 'high')).toEqual({ name: 'Opus 5.6', effort: 'high' })
+    expect(await observe('claude-opus-5-6', null)).toEqual({ name: 'Opus 5.6' })
+    expect(await observe('Sonnet 5.6', null)).toEqual({ name: 'Sonnet 5.6' })
+    mock.model = { name: 'Opus 5.6' }
+    expect(await observe('Sonnet 5.6', null)).toEqual({ name: 'Sonnet 5.6' })
+    mock.model = { name: 'Opus 5.6', effort: 'low' }
+    expect(await observe('Sonnet 5.6', null)).toEqual({ name: 'Sonnet 5.6' })
+    expect(await observe('Sonnet 5.5', null)).toEqual({ name: 'Sonnet 5.5' })
+    expect(await observe('claude-sonnet-5-5', 'high')).toEqual({ name: 'Sonnet 5.5', effort: 'high' })
+    mock.model = undefined
+    expect(await observe('claude-sonnet-5-5', 'low')).toEqual({ name: 'Sonnet 5.5', effort: 'low' })
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('a late Claude transcript cannot undo a newer footer on this or the next poll', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  try {
+    mock.agent = 'claude-code'
+    const { layout } = snapshot()
+    if (layout.type !== 'leaf') throw Error()
+    layout.sessionId = 'boot'
+    const stale = { model: 'claude-opus-5-6', effort: 'high' }
+    let resolveRead!: (value: typeof stale) => void
+    const pending = new Promise<typeof stale>(resolve => { resolveRead = resolve })
+    mock.transcript.mockResolvedValue(stale).mockReturnValueOnce(pending)
+    mock.model = { name: 'Opus 5.6', effort: 'high' }
+    await currentPane()
+    mock.model = { name: 'Sonnet 5.5', effort: 'low' }
+    expect((await currentPane()).model).toEqual(mock.model)
+    resolveRead(stale)
+    await new Promise(resolve => setTimeout(resolve))
+    vi.setSystemTime(Date.now() + 11_000)
+    await currentPane()
+    await new Promise(resolve => setTimeout(resolve))
+    expect((await currentPane()).model).toEqual(mock.model)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 test('model follows the status line first, then a changed transcript, and is never guessed', async () => {
   vi.useFakeTimers({ toFake: ['Date'] })
   try {

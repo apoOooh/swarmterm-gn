@@ -8,7 +8,7 @@ async function checkCommands(mobile, claude, input, send, output, step) {
   // selection before opening the picker and verify every confirmation.
   const header = mobile.locator('.session-toggle')
   const pane = await header.locator('b').textContent()
-  const target = pane + await header.locator('.session-workspace').textContent()
+  const target = pane + ' · ' + await header.locator('.session-workspace').textContent()
   // Live output can arrive before the next pane snapshot refreshes
   // the slash token. Allow a poll before starting the next command.
   const settle = () => new Promise(resolve => setTimeout(resolve, 1500))
