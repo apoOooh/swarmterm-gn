@@ -328,6 +328,10 @@ describe('remote framed prompts', () => {
     for (const footer of [
       [model + ' · weekly 54% left ·', '1.87M used · 249M in · 276K out', '[default]', '← for agents    ⚠ 1 warning · f2 to view'],
       [model + ' · 276K out · $123.45 [default]'],
+      [model + ' · weekly 22% left · 584…', '← for agents    ⚠ 2 warnings · f2 to view'],
+      [model + ' · weekly 22% left ·', '584M in · 653K out · ~$1,234.56', '[default]'],
+      [model + ' · weekly 22% left ·', '584M in · 653K out · ~$123.45'],
+      [model + ' · weekly 22% left ·', '584M in · 653K out', '[default]  ⚠ 2 warnings · f2 to view'],
       [model + ' · claude'],
       [model + ' · 0 in · 0 out', '← for agents     ⚠ 1 warning · f2 to view'],
       [model + ' · claude · master ·', '0 in · 0 out', '← for agents'],
@@ -352,6 +356,25 @@ describe('remote framed prompts', () => {
       [rule, '›', rule, model + ' · claude', '1. Yes', '2. No'],
       [rule, '› draft', rule, model + ' · claude'],
     ]) expect(codex(rows).input).toBe('wait')
+  })
+
+  it('uses the framed Codex model, independent of decorative widgets but never over controls', () => {
+    const border = '─'.repeat(44)
+    const frame = [border, '›', border, '  GPT-6.3-Astra low · weekly 22% left ·', '  584M in · 653K out · cost $1,234.56']
+    const check = (rows: string[], cursor = 1) =>
+      readInput('codex', { rows, cursor, cols: 44, plain: i => rows[i] }).input
+    expect(check(frame)).toBe('message')
+    for (const hint of ['← 3 agents · esc to interrupt', '← 3 agents · ? for shortcuts']) {
+      expect(check([...frame, hint, '⚠ 2 warnings · f2 to view'])).toBe('message')
+    }
+    expect(check(frame, 0)).toBe('wait')
+    for (const control of ['[y/n]', 'Do you want to proceed', 'Press ent', 'Allow command?']) {
+      expect(check([...frame, control, '[default]'])).toBe('wait')
+    }
+    expect(check([border, '›', border, 'GPT-6.3-Astra low · weekly 22% left · › …'])).toBe('wait')
+    for (const tail of ['1. Yes', 'Enter to select', 'Allow command?', 'esc back', '› pending']) {
+      expect(check([...frame, tail])).toBe('wait')
+    }
   })
 
   it('rejects mismatched Codex completions above the composer', () => {

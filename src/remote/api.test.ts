@@ -2863,20 +2863,28 @@ test('slash Codex explains an unfamiliar prompt without submitting the command',
   await expect(execute({ ...request, generation, slash, agent: 'codex', op: 'slash.send', text: '/model' }, connected)).rejects.toThrow(/could not verify the Codex prompt/)
   expect(mock.write).not.toHaveBeenCalled()
 })
-test('slash Codex reads /model in a narrow pane with project and branch status', async () => {
+test.each([
+  { working: false, footer: ['  GPT-6.3-Astra medium · claude · dev'] },
+  ...[false, true].map(working => ({ working, footer: [
+    '  GPT-6.3-Astra low · weekly 22% left ·',
+    '  3.92M used · 584M in · 653K out ·',
+    '  ~$1,234.56 [default]', working ? '  ← 2 agents · esc to interrupt' : '  ← for agents    ⚠ 2 warnings · f2 to view',
+  ] })),
+])('slash Codex reads /model in a narrow pane with status $footer (working=$working)', async ({ working, footer }) => {
+  if (working) mock.state = 'working'
   mock.agent = 'codex'
   const rule = '─'.repeat(44)
   const prompt = (draft = '') => {
-    show([rule, '› ' + draft, rule, '  GPT-6.3-Astra medium · claude · dev'], 1)
+    show([rule, '› ' + draft, rule, ...footer], 1)
     mock.view!.cols = 44
   }
   prompt()
-  const { generation, slash } = await currentPane()
+  const { generation, action, slash } = await currentPane()
   mock.write.mockImplementationOnce(() => prompt('/model')).mockImplementationOnce(() => {
     show(['Select Model and Effort', '› 1. GPT-6.3-Astra', '  2. GPT-6.2-Sol', 'enter select · esc back'], 3)
     mock.view!.cols = 44
   })
-  await execute({ ...request, generation, slash, agent: 'codex', op: 'slash.send', text: '/model' }, connected)
+  await execute({ ...request, generation, action, slash, agent: 'codex', op: 'slash.send', text: '/model' }, connected)
   expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~/model \x1b[201~', '\r'])
   expect((await currentPane()).menu?.id).toBeTruthy()
 })
