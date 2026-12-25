@@ -101,17 +101,29 @@ export function claudeInlineDialog(rows: readonly string[]): string[] | undefine
   return rows.slice(at, top)
 }
 
-// In Claude's usage-limit banner Esc cancels the timer, not a choice.
-// Require the whole footer, matching reset times, and only optional usage
-// meters below it. A partial redraw or additional control must fail closed.
+// Esc cancels the retry timer. Require both matching reset times, then
+// consume only complete status segments. Never ignore a trailing dialog.
+const retryStatus = [
+  /^(?:5h|7d)(?:--|[█░]{1,32}\d{1,3}%(?:(?:now|(?:\d+[dhm]){1,2})(?:left)?)?)$/,
+  /^(?:opus|sonnet|haiku|fable)\d+(?:\.\d+)?(?:\(\d+[km]\))?(?:low|medium|high|xhigh|max|auto)?(?:[█░]{1,32}|ctx)(?:—|\d+(?:\.\d+)?[km]?\/\d+(?:\.\d+)?[km]?(?:\d{1,3}%)?)(?:\(\$\d+\.\d\d\))?$/,
+  /^cache(?:\d{1,3}%)?\((?:cold|warm(?:now|(?:\d+[dhm]){1,2})(?:left)?)\)$/,
+  /^agents(?:loading\.{3}|\d+(?:\(\d+total(?:,\d+(?:\.\d+)?[km]?,\$\d+\.\d\d)?\))?)$/,
+  /^agents\d+\(≈\d+(?:\.\d+)?[km]?,≈\$\d+\.\d\d\)$/,
+  /^(?:in|out|tools)[█░]{1,32}\d+(?:\.\d+)?[km]?$/,
+  /^■(?:cached|written|input|output|thinking|text|tools)\d{1,3}%$/,
+  /^mcp[✓✗…]$/,
+]
+
 export function claudeRetryFooter(rows: readonly string[]): boolean {
-  const footer = rows.join('').replace(/\s/g, '').toLowerCase()
+  const footer = rows.join('').replace(/[\s\u2800]/gu, '').toLowerCase()
   const banner = /^⚠\uFE0F?usagelimitreached·limitresets(\d{1,2}(?::\d{2})?(?:am|pm))continuingautomaticallyat\1·esctocancel·\/usage-creditstocontinuenow/u.exec(footer)
   if (!banner) return false
-  const meters = footer.slice(banner[0].length)
-  // Swarmterm's short status omits "left" and wide panes pack both meters.
-  const meter = /^(?:5h|7d)[█░]{1,32}\d{1,3}%(?:(?:now|(?:\d+[dhm]){1,2})(?:left)?)?$/
-  return !meters || meters.split(/\|?(?=7d[█░])/).every(part => meter.test(part))
+  // Reassemble wrapped rows first. Wide layouts use pipes, while narrow
+  // layouts put the same status segments directly after one another.
+  const status = footer.slice(banner[0].length)
+  if (!status) return true
+  const boundary = /\|?(?=(?:5h|7d)(?:[█░]|--)|opus|sonnet|haiku|fable|cache(?=[\d(])|agents|mcp|(?:in|out|tools)[█░]|■)/
+  return status.split(boundary).every(part => retryStatus.some(pattern => pattern.test(part)))
 }
 
 // The prompt marker can be above the viewport. Only the last closed

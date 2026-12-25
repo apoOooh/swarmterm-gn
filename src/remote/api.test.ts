@@ -2668,6 +2668,26 @@ function queuedPick() {
     from: mock.account, to: undefined, sessionId: mock.session, source: 'user' as const, queuedAt: Date.now() }
 }
 
+test('Claude timed retry with a custom model status accepts a message without cancelling the timer', async () => {
+  mock.agent = 'claude-code'
+  const draw = (text = '') => {
+    const rule = '─'.repeat(44)
+    show(["You've hit your 5-hour limit", rule, '❯\u00a0' + text, rule,
+      '  ⚠ Usage limit reached · limit resets', '  2:30pm',
+      '    Continuing automatically at 2:30pm ·', '    esc to cancel · /usage-credits to',
+      '    continue now', '  5h ████████ 100% 3h 40m left', '  7d ████████ 99% 5d 1h left',
+      '  Opus 5.6 low ██░░░░░░ 240.8k/1.0M ($4.24)'], 2)
+    mock.view!.cols = 44
+  }
+  draw()
+  const pane = await currentPane()
+  expect(pane.menu).toBeUndefined()
+  mock.write.mockImplementationOnce(() => draw('Continue after reset'))
+  const send = { ...request, generation: pane.generation, text: 'Continue after reset' }
+  expect(await execute(send, connected)).toMatchObject({ note: 'Sent to pane' })
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~Continue after reset\x1b[201~', '\r'])
+})
+
 test('Claude timed retry keeps a scrolled draft and permits only a confirmed account change', async () => {
   const pending = { ...queuedPick(), agentId: 'claude-code' }
   mock.agent = pending.agentId
