@@ -17,13 +17,41 @@ Releases are cut from **`main`**. Branches:
 - `main` holds only released states. It changes only by merging `dev` for a
   release, and each release tag sits on that merge commit.
 
-Steps, starting from a tested `dev`:
+### Local Windows push gate
+
+Install once per clone from the repository root with `node scripts/local-ci.mjs install`.
+This shares one hook across linked worktrees and preserves unrelated hooks.
+After reviewing changes to the three gate modules, reinstall from the updated checkout.
+Use Node 24, PowerShell 7, authenticated GitHub CLI, Rust with the desktop
+build prerequisites, Gitleaks and Python with REUSE installed. Set
+`SWARM_HEAVY` to the absolute path of the workspace heavy.ps1 if outside the
+standard workspace layout. Install the CI version of cargo-deny privately with
+`cargo install cargo-deny --locked --version 0.20.2 --root "$(git rev-parse --git-common-dir)/swarm-ci"`.
+
+Run `node scripts/local-ci.mjs check dev` before connecting to GitHub. The hook
+otherwise runs the checks while the push connection is open. A successful result
+is reusable for one hour for that exact commit, gate and tool fingerprint.
+The isolated checkout runs dependency, licensing and history checks, both
+renderers, unit tests, the complete Remote gateway suite, Playwright, Rust
+formatting, Clippy, tests and a desktop build through the shared queue.
+This Windows workstation excludes speech. GitHub still verifies speech and
+Linux behavior. When ci.yml changes, reconcile the commands and update the
+reviewed blob ID in local-ci.mjs with `git rev-parse HEAD:.github/workflows/ci.yml`.
+
+See `swarm-ci/run-*` in the common Git directory for logs. If interrupted,
+check the heavy queue and running processes before removing a stale empty
+`swarm-ci/running` lock. Identify any leftover detached `swarm-check-*`
+checkout by its run suffix with `git worktree list` and inspect it before cleanup.
+Local hooks are a workstation safeguard. Other clones require installation.
+Never skip the hook or combine protected pushes.
+
+### Release steps
 
 1. Prepare the release on a topic branch (`chore/release-<version>`): bump the
    version, write the notes, update the changelog. Merge it into `dev` and
-   push `dev`.
+   run the local gate and push `dev`. Wait for green CI on that commit.
 2. Merge `dev` into `main` with a merge commit titled `Release GN <version>`,
-   and push `main`.
+   and push `main`. Wait for green CI on the merge commit.
 3. Tag that merge commit on `main` and push the tag. The tag starts the
    workflow.
 
@@ -33,11 +61,14 @@ npm run bump -- 1.20.0
 # Commit them on chore/release-1.20.0, then:
 git switch dev
 git merge --no-ff chore/release-1.20.0
+node scripts/local-ci.mjs check dev
 git push origin dev
+node scripts/release-check.mjs --wait dev
 git switch main
 git pull --ff-only origin main
 git merge --no-ff dev -m "Release GN 1.20.0"
 git push origin main
+node scripts/release-check.mjs --wait main
 git tag -a v1.20.0 -m "Swarmterm GN 1.20.0: <summary>"
 git push origin v1.20.0
 git switch dev
