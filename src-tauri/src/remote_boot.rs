@@ -1032,7 +1032,13 @@ fn run(dir: &Path, roaming: &Path, bin: &Path, life: &Life) -> Result<End, Strin
     notes.extend(setup.notes.iter().map(|note| (*note).to_owned()));
     notes.retain(|note| !note.is_empty());
     // Without its host the worker still connects and says so.
-    let mut installed = launch::install(&host).is_ok();
+    let mut installed = match launch::install(&host) {
+        Ok(()) => true,
+        Err(why) => {
+            notes.push(format!("The terminal host could not be prepared ({why})"));
+            false
+        }
+    };
     // A nonempty worker lease requires a fresh, successful drain. Publish
     // an invalid record first, while still holding the exclusive owner.
     fs::write(dir.join(DRAIN), []).map_err(|_| "Cannot reset handoff")?;
