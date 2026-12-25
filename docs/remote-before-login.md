@@ -215,7 +215,7 @@ pwsh -File scripts\remote-boot\RemoteBoot.ps1 -Mode Disable -ConfirmDisable
 
 This asks for administrator rights again. It removes the service and its
 folder, the start of the app at sign-in, the set-up file, the copy of the
-pairing and the state files. The pairing and your sessions stay. If Windows
+pairing and the state files (not the empty `boot-*.lock` files). The pairing and your sessions stay. If Windows
 refuses the rights, nothing has changed.
 
 The folder `host\<version>-<hash>-boot` with a copy of `swarmterm-host.exe`

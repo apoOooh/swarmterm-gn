@@ -1110,6 +1110,9 @@ Use a test PC with its own pairing and console access. Follow the
 - [ ] After signing in, run `/clear` in one of these sessions, send nothing and
       sign out. Remote returns with that pane. Sign in again: the desktop takes
       it over without a dialog.
+- [ ] Before signing in, start a session from the phone. Sign in, sign out, and
+      check that the phone reaches the same process again (same session, no
+      second copy).
 - [ ] Before signing in, suspend the worker's `swarmterm-host.exe` (folder ending
       in `-boot`, for example with Process Explorer). At sign-in a dialog
       appears. "Try again" works after resuming it. Suspended again, "Start

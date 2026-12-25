@@ -250,7 +250,7 @@ if ($Mode -eq 'Disable') {
         # The set-up file first: without it the app writes no new copy.
         foreach ($name in 'remote-boot.json','remote-boot.json.new','remote-boot.bin','remote-boot.tmp','remote-boot.status',
                 'remote-boot.check','remote-boot.check.tmp','remote-boot.hold','remote-boot.relaunched','remote-boot.rehearsal',
-                'boot-quit','boot-quit.tmp','boot-drained.json','boot-owner.lock','boot-desktop.lock','boot-worker.lock','boot-ready.lock') {
+                'boot-quit','boot-quit.tmp','boot-drained.json') {
             Remove-BootFile $name
         }
         Remove-Once $rehearsal
@@ -350,7 +350,8 @@ $oldRun = Get-RunEntry
 # First what can be refused. Then nothing has changed. An earlier service keeps running if the new one does not.
 # An open app starts a stopped service again within a minute. Not while the service file is replaced.
 $holdFile = Join-Path $dir 'remote-boot.hold'
-$ownHold = $first -eq $false -and ![IO.File]::Exists($holdFile)
+# One older than the app's 15 minutes is a leftover of an aborted run and counts as nobody's.
+$ownHold = !$first -and (![IO.File]::Exists($holdFile) -or ((Get-Date) - [IO.File]::GetLastWriteTime($holdFile)).TotalMinutes -ge 15)
 if (!$first) { [IO.File]::WriteAllBytes($holdFile, [byte[]]@()) }
 try { Invoke-ServiceStep $setup "install $sid `"$exe`"" 'Installing the service' }
 finally { if ($ownHold) { Remove-BootFile 'remote-boot.hold' } }

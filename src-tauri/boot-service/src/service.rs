@@ -35,6 +35,9 @@ fn keep_awake(on: bool) {
     unsafe { SetThreadExecutionState(ES_CONTINUOUS | state) };
 }
 
+/// A worker that runs at least this long counts as started.
+const STABLE_START: Duration = Duration::from_secs(30);
+
 /// How long a PC is kept awake for a worker that cannot be started.
 const AWAKE_FOR_FAILURES: Duration = Duration::from_secs(600);
 
@@ -212,7 +215,6 @@ fn serve(shared: &Shared, log: &Arc<Log>) {
         let began = Instant::now();
         match start(&session, launch::WORKER) {
             Ok(mut child) => {
-                failing = None;
                 keep_awake(false);
                 log.write("worker started");
                 loop {
@@ -226,6 +228,12 @@ fn serve(shared: &Shared, log: &Arc<Log>) {
                 }
                 let code = child.exit_code();
                 log.write(&format!("worker ended with {code:#x}"));
+                // One that ends within seconds is a failing start, whatever its code.
+                if began.elapsed() < STABLE_START {
+                    failing.get_or_insert(began);
+                } else {
+                    failing = None;
+                }
                 match code {
                     0 => return,
                     UNSUPPORTED => log.write("this Swarmterm does not know this service"),

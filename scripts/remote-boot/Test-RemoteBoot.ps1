@@ -49,7 +49,7 @@ $data = Join-Path $root 'com.apooooh.swarmterm.gn'
 $config = Join-Path $data 'remote-boot.json'
 $copy = Join-Path $data 'remote-boot.bin'
 $check = Join-Path $data 'remote-boot.check'
-$fake = @{ Interactive = $true; Account = 'Local'; Service = $null; Elevated = @(); Code = 0; Refuse = $false
+$fake = @{ Held = @(); Interactive = $true; Account = 'Local'; Service = $null; Elevated = @(); Code = 0; Refuse = $false
     Apps = @(1); AppStarts = 0; Copy = $true; Tasks = @{}; Report = $null; Order = @() }
 
 function New-FakeService {
@@ -74,6 +74,8 @@ function Invoke-Elevated([string]$Program, [string]$Arguments) {
     Assert-Boot (!$swapped)
     if ($fake.Refuse) { throw 'The operation was canceled by the user.' }
     $fake.Elevated += "$([IO.Path]::GetFileName($Program)) $Arguments"
+    # The app must be held back while an existing service file is replaced, and never on a first set-up.
+    if ($Arguments -like 'install *') { $fake.Held += [string](Test-Path (Join-Path $data 'remote-boot.hold')) }
     if ($fake.Code) { return $fake.Code }
     if ($Arguments -like 'install *') {
         $fake.Service = New-FakeService
@@ -148,6 +150,7 @@ try {
     $fake.Copy = $false
     Assert-Refused 'did not save the copy' { & $run @params @set }
     Assert-Boot (($fake.Elevated -join '|') -eq "swarmterm-boot-service.exe install $sid `"$exe`"|swarmterm-boot-service.exe remove $sid")
+    Assert-Boot (!(Test-Path (Join-Path $data 'remote-boot.hold')))
     Assert-Boot (!(Test-Path $config) -and !(Get-Item $testKey).GetValue('Swarmterm GN') -and !$fake.Service)
     $fake.Copy = $true; $fake.Elevated = @()
 
@@ -226,6 +229,7 @@ try {
     $fake.Elevated = @()
     $null = & $run @params -Mode Disable -ConfirmDisable
     Assert-Boot (!$fake.Elevated.Count)
+    Assert-Boot ($fake.Held[0] -eq 'False' -and $fake.Held -contains 'True')
     'PASS Remote before sign-in: set-up, check, rehearsal and removal.'
 } finally {
     if (Test-Path $testKey) { Remove-Item -LiteralPath $testKey -Recurse }

@@ -89,7 +89,6 @@ export function startWorker({ device, hostDir, mcp, panes, launches = [], home, 
     extra.set(pane.terminalId, pane)
     try {
       views.add(pane)
-
       await run(pane.terminalId, () => create ? own.ensure(pane, () => !closed) : own.attach(pane))
     } catch (e) {
       if (!closed) forget(pane.terminalId)
