@@ -329,6 +329,11 @@ if ($source -ne 'Local') {
     throw "Only a local account of this PC can be started without a password. This one is: $(if ($source) { $source } else { 'not of this PC' })."
 }
 $settings.GetEnumerator() | ForEach-Object { "$($_.Key): $($_.Value)" }
+if ([Security.Principal.WindowsIdentity]::GetCurrent().Groups.Value -contains 'S-1-5-32-544') {
+    Write-Warning ('This account is an administrator. Windows cannot limit a password-free logon to the rights of the desktop: a program in the worker (also an agent ' +
+        'the phone starts) can reach administrator rights through the PC''s own network share. A desktop is held back only by the question Windows asks. ' +
+        'If a paired phone must never get this, run Windows with a standard account.')
+}
 if (!$PSCmdlet.ShouldProcess($serviceName, "Install the service for $($owner.Name), start Swarmterm at sign-in")) { return }
 
 $first = !(Get-BootService)

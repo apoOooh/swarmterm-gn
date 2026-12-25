@@ -583,6 +583,15 @@ the rights of the user who set it up. The controls:
   privileges, sets medium integrity and checks the result before it starts
   anything. The supervisor refuses administrator rights as a second check. So
   whoever can replace the per-user `swarmterm.exe` gains nothing beyond that user.
+  **Residual risk, measured:** that is the token, not the logon session.
+  A connection of a worker process to its own PC (`\\localhost\C$`) is answered
+  with the full token of the session, so such a process, including an agent the
+  phone starts, can reach administrator rights when the owner is an
+  administrator. A separate session, other logon types (Windows refuses all but
+  network and batch for S4U) and direct calls (services, WMI, tasks, remote
+  registry, pipes, SSPI, linked token) were tested: only this path is open. A
+  standard Windows account has none of it. The set-up script warns, and the
+  paired phone is trusted like an administrator of that PC.
 - The logon is a network logon. It has no access to the owner's saved
   passwords or DPAPI secrets, and cannot damage them.
 - For the time it is set up, `remote-boot.bin` holds a copy of the pairing

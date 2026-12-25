@@ -61,8 +61,8 @@ for this test. Earlier hosts lack the ledger.
 
 ## Files
 
-All in local app data. Installer and upgrade use only the last two, the set-up
-script also the ones above them that say so.
+All in local app data. Installer and upgrade use only the last two. The set-up
+script also uses those that name it.
 
 | File | Meaning |
 |---|---|

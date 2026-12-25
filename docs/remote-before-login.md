@@ -187,6 +187,22 @@ no network before sign-in. Check these once, best before you leave:
 
 If all of this is out of your hands and the PC matters, keep a second way in.
 
+## Rights of the worker
+
+The worker runs as you, without the administrator group, with six harmless
+privileges and medium integrity, like your desktop. Windows services, remote
+registry, scheduled tasks and the Windows folder refuse it.
+
+One limit cannot be closed by software. Windows answers a program that connects
+to its own PC (for example `\\localhost\C$`) with the full token it saved for
+the logon, and the only password-free logons Windows offers (network and batch)
+have a full token for an administrator. A program in the worker, such as an
+agent that the phone starts, can reach administrator rights this way. Your
+desktop is held back only by the question that Windows asks, and not at all
+if it is set not to ask. Whoever is paired is therefore as trusted as an
+administrator of this PC. If that is too much, use a standard Windows account for
+your daily work.
+
 ## Turn off or roll back
 
 ```powershell

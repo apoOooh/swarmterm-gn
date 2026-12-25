@@ -1,7 +1,8 @@
 # Remote before sign-in: review history
 
 The reviews were static plus local fixtures. None included a real restart of
-Windows. That check is still [open](remote-before-login.md#before-you-rely-on-it).
+Windows. That check is part of the
+[manual checklist](manual-smoke-tests.md#remote-before-windows-sign-in).
 
 ## First review (c95d5d8..a634547)
 
