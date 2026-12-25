@@ -93,7 +93,7 @@ describe('transfer after successful native host discovery', () => {
       const named: SavedWorkspace = { ...startup, layout: { type: 'leaf', cwd: fact.cwd,
         terminalId: fact.terminalId, shellId: 'default', ...fact.meta, accountId: 'named' } }
       const pane = { ...fact, meta: { ...fact.meta, accountId: 'named' } }
-      const required = new Map([[fact.terminalId, { workspaceId: named.id, pane }]])
+      const required = new Map([[fact.terminalId, { workspaceId: named.id, sessionId: fact.meta.sessionId, pane }]])
       verifyPreparedOwners(named, required)
       const result = prepareSavedWorkspace(named, { rootAvailable: true, panes: [
         { directoryAvailable: true, sessionAvailable: true, accountAvailable: true, [key]: false },
@@ -126,6 +126,34 @@ describe('transfer after successful native host discovery', () => {
       expect(useSavedWorkspacesStore.getState().notice).toBeTruthy()
       expect(leaves()).toHaveLength(1)
       expect(leaves()[0].sessionId).toBeUndefined()
+    } finally {
+      useAppStore.setState({ workspaces: [] })
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('takes over a session the phone started, before Codex named its id', async () => {
+    const fresh = { ...fact, terminalId: 'fresh', spawnId: 'other', meta: { agentId: 'codex', accountId: null,
+      fresh: { workspaceId: 'recovery', workspaceName: 'Recovery', name: 'Codex' } } }
+    const { invoke, storage } = fixture([fact, fresh])
+    const answer = invoke.getMockImplementation()!
+    invoke.mockImplementation(async command => command === 'inspect_saved_workspace'
+      ? { rootAvailable: true, panes: [{ directoryAvailable: true, sessionAvailable: false }] }
+      : answer(command))
+    useAppStore.setState({ workspaces: [] })
+    const all: [string, string][] = [['original', 'generation'], ['fresh', 'other']]
+    try {
+      const { expected, commit } = await prepareWorkspaceHandoff(all)
+      expect(expected).toEqual(all)
+      const store = useSavedWorkspacesStore.getState()
+      store.hydrate()
+      await store.openAutostart()
+      expect(useSavedWorkspacesStore.getState().notice).toBeNull()
+      expect(useAppStore.getState().workspaces.map(w => [w.savedId, collectLeaves(w.layout).map(l => l.terminalId)]))
+        .toEqual([['pinned', ['original']], ['recovery', ['fresh']]])
+      expect(storage.setItem).not.toHaveBeenCalled()
+      commit()
+      expect(storage.setItem.mock.calls[0][1]).toContain('"recovery"')
     } finally {
       useAppStore.setState({ workspaces: [] })
       vi.unstubAllGlobals()

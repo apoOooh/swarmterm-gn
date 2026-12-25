@@ -1,11 +1,12 @@
-import { bootPanes, flushBoot, syncBoot } from '@/remote/boot-snapshot'
+import { flushBoot, syncBoot } from '@/remote/boot-snapshot'
 import { create } from 'zustand'
-import { autoOpenList, moveAutoOpen, pinIfNew, readPinNew, readSaved, setAutoOpen, storePinNew, storeSaved, upsertSaved, type SavedWorkspace } from '@/lib/saved-workspaces'
+import { autoOpenList, moveAutoOpen, pinIfNew, readPinNew, readSaved, setAutoOpen, storePinNew, storeSaved, upsertSaved, type SavedLeaf, type SavedWorkspace } from '@/lib/saved-workspaces'
 import { startSavedWorkspaceSync } from '@/lib/saved-workspace-sync'
 import { prepareSavedWorkspace, savedLeaves, type SavedWorkspaceInspection } from '@/lib/saved-workspace-restore'
 import { inspectSavedWorkspace } from '@/tauri/sessions'
 import { getDetachedPanes, getTerminalHostSettings, keepDetachedPanes, releaseDetachedPanes, type DetachedPane } from '@/tauri/terminal-host'
 import { reattachResolver, savedPaneIds } from '@/lib/host-reattach'
+import { adoptFreshPanes } from '@/lib/boot-adoption'
 import { collectLeaves } from '@/lib/layout-tree'
 import { useAppStore } from './app-store'
 import { useTerminalPrefStore } from './terminal-pref-store'
@@ -40,11 +41,11 @@ function exportBoot(entries: SavedWorkspace[]) {
   }))
 }
 
-type RequiredPanes = Map<string, { workspaceId: string; pane: DetachedPane }>
+type RequiredPanes = Map<string, { workspaceId: string; sessionId?: string; pane: DetachedPane }>
 // Not the session id: /clear and /resume change it in a running pane, and the
 // host keeps the one the pane was started with. The pane itself is already
 // identified by its terminal id and natively verified generation.
-function sameOwner(pane: DetachedPane, saved: ReturnType<typeof bootPanes>[number]) {
+function sameOwner(pane: DetachedPane, saved: SavedLeaf) {
   const meta = pane.meta
   return pane.terminalId === saved.terminalId && pane.cwd === saved.cwd &&
     meta?.agentId === saved.agentId && meta.accountId === (saved.accountId ?? null)
@@ -62,11 +63,12 @@ function keepRunningSessions(saved: SavedWorkspace, inspection: SavedWorkspaceIn
 // Inspection can legitimately clear a missing account or session for a fresh
 // launch. Never attach a running CLI to that fallback workspace.
 export function verifyPreparedOwners(saved: SavedWorkspace, required: RequiredPanes) {
-  const owners = bootPanes([saved])
-  for (const [id, { workspaceId, pane }] of required) {
+  const owners = savedLeaves(saved.layout)
+  for (const [id, { workspaceId, sessionId, pane }] of required) {
     const matches = owners.filter(p => p.terminalId === id)
     if (workspaceId !== saved.id && !matches.length) continue
-    if (workspaceId !== saved.id || matches.length !== 1 || !sameOwner(pane, matches[0])) {
+    if (workspaceId !== saved.id || matches.length !== 1 || !sameOwner(pane, matches[0]) ||
+        matches[0].sessionId !== sessionId) {
       throw new Error('The saved session no longer matches the original startup pane.')
     }
   }
@@ -78,22 +80,23 @@ export function verifyPreparedOwners(saved: SavedWorkspace, required: RequiredPa
 let handoff: { entries: SavedWorkspace[]; required: RequiredPanes } | undefined
 export async function prepareWorkspaceHandoff(expected: [string, string][]) {
   const list = await getDetachedPanes()
-  const entries = readSaved(window.localStorage)
-  const boot = bootPanes(entries)
+  const running = list.filter(p => expected.some(([id, spawn]) => p.terminalId === id && p.spawnId === spawn))
+  const entries = adoptFreshPanes(readSaved(window.localStorage), running, Date.now())
+  const boot = autoOpenList(entries).flatMap(w => savedLeaves(w.layout).map(leaf => ({ workspaceId: w.id, leaf })))
   const saved = savedPaneIds(entries)
   const required: RequiredPanes = new Map()
   for (const [id, spawn] of expected) {
     // Taken over once, then its workspace no longer opens on start. It keeps
     // running for that workspace like any other pane and blocks nothing.
-    if (!boot.some(p => p.terminalId === id) && saved.includes(id)) continue
+    if (!boot.some(p => p.leaf.terminalId === id) && saved.includes(id)) continue
     const matches = list.filter(p => p.terminalId === id)
-    const pinned = boot.find(p => p.terminalId === id)
+    const pinned = boot.find(p => p.leaf.terminalId === id)
     if (required.has(id) || matches.length !== 1 || matches[0].spawnId !== spawn ||
-        !pinned || !sameOwner(matches[0], pinned) ||
+        !pinned || !sameOwner(matches[0], pinned.leaf) ||
         saved.filter(key => key === id).length !== 1) {
       throw new Error('Cannot verify all startup panes. Returning control to the background worker.')
     }
-    required.set(id, { workspaceId: pinned.workspaceId, pane: matches[0] })
+    required.set(id, { workspaceId: pinned.workspaceId, sessionId: pinned.leaf.sessionId, pane: matches[0] })
   }
   detached = Promise.resolve(list)
   hostPaneIds = true

@@ -13,6 +13,7 @@ const native = vi.hoisted(() => ({
   prompt: vi.fn(),
   inputLog: vi.fn(),
   before: vi.fn<(_value?: string) => Promise<void>>(),
+  boot: vi.fn(async () => false),
   catalog: vi.fn(),
   update: vi.fn(),
   tool: vi.fn(),
@@ -21,6 +22,7 @@ const native = vi.hoisted(() => ({
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (_command: string, args?: { save: string }) => {
     if (_command === 'diagnostics_remote_input_log') return native.inputLog(args)
+    if (_command === 'remote_boot_pulse') return native.boot()
     if (_command === 'remote_catalog') return native.catalog(args)
     if (_command === 'remote_thread_update') return native.update(args)
     if (_command === 'remote_tool_detail') return native.tool(args)
@@ -414,6 +416,41 @@ test.each(['revoke', 'disable', 'revoked'])('approval write is serialized before
       release()
     }
   } finally {
+    await disable()
+    vi.unstubAllGlobals()
+  }
+})
+
+test('a refused pairing is kept where it may be the only way to this PC', async () => {
+  vi.stubGlobal('WebSocket', FakeSocket)
+  vi.useFakeTimers()
+  try {
+    const pairing = JSON.stringify({ id: random(), token: random(), secret: random() })
+    native.save = pairing
+    native.boot.mockResolvedValue(true)
+    await startRemote()
+    const first = FakeSocket.latest
+    first.message('revoked')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(first.readyState).toBe(3)
+    expect(useRemote.getState()).toMatchObject({ enabled: true, paired: true, connected: false })
+    expect(useRemote.getState().status).toContain('trying again')
+    await vi.advanceTimersByTimeAsync(14 * 60000)
+    expect(FakeSocket.latest).toBe(first)
+    await vi.advanceTimersByTimeAsync(60000)
+    const second = FakeSocket.latest
+    expect(second).not.toBe(first)
+    second.message('online')
+    expect(useRemote.getState().status).toBe('Online')
+    expect(native.save).toBe(pairing)
+    native.boot.mockRejectedValueOnce(Error('unknown'))
+    second.message('revoked')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(native.save).toBe('')
+    expect(useRemote.getState()).toMatchObject({ enabled: false, status: 'Off' })
+  } finally {
+    native.boot.mockResolvedValue(false)
+    vi.useRealTimers()
     await disable()
     vi.unstubAllGlobals()
   }

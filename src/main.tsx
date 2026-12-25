@@ -4,6 +4,7 @@ import './boot-guard'
 import ReactDOM from "react-dom/client";
 import { RemoteIndicator } from "./remote/Panel"
 import { startRemote } from "./remote/desktop"
+import { watchBoot } from "./remote/boot-health"
 import App from "./App";
 import './index.css'
 import { installScrollbarActivity } from './lib/scrollbar-activity'
@@ -64,5 +65,6 @@ async function mountDesktop() {
     : undefined
   ReactDOM.createRoot(root).render(<><App onHydrated={onHydrated} /><RemoteIndicator /></>)
   void startRemote()
+  watchBoot()
 }
 void mountDesktop()

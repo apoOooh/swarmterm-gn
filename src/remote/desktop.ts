@@ -2,6 +2,7 @@ import { remoteSecret } from '@/tauri/remote'
 import { writeClipboard } from '@/tauri/clipboard'
 import { openUrl } from '@/tauri/opener'
 import { create } from 'zustand'
+import { bootPulse } from '@/tauri/remote-boot'
 import { resyncBoot } from './boot-snapshot'
 import { channel, importSecret, MessageTooLarge, random, valid, type Channel } from './channel'
 import { clearPeerCatalogs, execute, type Cursor } from './api'
@@ -37,6 +38,8 @@ const requestHistory = 5000
 // leave more than a few of them behind.
 const stuckRetry = 30000
 const stuckReads = 3
+// The same pause as the worker before sign-in takes (ASK_AGAIN, remote_boot.rs).
+const refusedRetry = 15 * 60000
 const refusals = {
   superseded: 'A newer search replaced this one.',
   busy: 'The PC is busy. Wait a moment.',
@@ -231,13 +234,27 @@ export function resume() {
   patch({ paused: false })
   connect()
 }
-function restartConnection(reason: string, details: Parameters<typeof remoteLog>[1] = {}) {
+function restartConnection(reason: string, details: Parameters<typeof remoteLog>[1] = {}, pause = 0) {
   if (socket) remoteLog('restart', { reason, buffered: socket.bufferedAmount, hidden: hidden(), ...details })
   epoch++
   resetPeer()
   socket?.close()
   socket = undefined
-  if (device) connect()
+  if (!device) return
+  if (!pause) return connect()
+  const version = epoch
+  retryNow = () => { if (version === epoch) connect() }
+  later(retryNow, pause)
+}
+/** The gateway does not know this PC. Usually its owner removed it there. But a
+ * gateway started with the wrong database says the same, and where Remote
+ * before sign-in is set up, this pairing can be the only way to the PC. */
+async function refused(version: number) {
+  const only = device?.secret && !enrollment && await bootPulse().catch(() => false)
+  if (version !== epoch) return
+  if (!only) return void disable()
+  restartConnection('refused', {}, refusedRetry)
+  patch({ status: 'Not accepted by the gateway · trying again every 15 minutes' })
 }
 let removing: Promise<void> | undefined
 export function disable() {
@@ -605,7 +622,7 @@ function connect() {
         ws.send('{"kind":"pong"}')
       } else if (msg.kind === 'revoked') {
         if (state.getState().checkingRegistration) return registrationFailed()
-        void disable()
+        void refused(version)
         return
       }
       if (msg.kind === 'online') {
