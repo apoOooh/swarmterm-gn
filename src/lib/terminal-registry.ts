@@ -1873,6 +1873,10 @@ export function getKeyEventCount(id: string): number {
   return lastKeyEventAt.get(id) ?? 0
 }
 
+export function getTerminalStartedAt(id: string): number | undefined {
+  return entries.get(id)?.ptyStartedAt
+}
+
 /** Spawn id of the pane's running pty, for `write_terminal_checked`. */
 export function getTerminalSpawnId(id: string): string | undefined {
   return entries.get(id)?.session.getSpawnId() ?? undefined

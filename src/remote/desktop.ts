@@ -459,7 +459,7 @@ function connect() {
     async function tick() {
       if (!watching()) return
       try {
-        const inventory = await execute({ id: 'inventory', op: 'workspace.list' }, watching)
+        const inventory = await execute({ id: 'inventory', op: 'workspace.list' }, watching, undefined, q)
         const serialized = JSON.stringify(inventory)
         if (serialized !== previous && watching()) {
           await send(session, { ...inventory, tasksAvailable: true, event: 'workspace.changed' })

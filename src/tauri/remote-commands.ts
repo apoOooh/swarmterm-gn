@@ -1,3 +1,4 @@
+import type { AccountUsage } from '@/lib/account-usage'
 import { invoke } from '@tauri-apps/api/core'
 import type { CliCatalog } from '@/remote/protocol'
 import type { FileTarget } from './remote-files'
@@ -12,4 +13,8 @@ export type TranscriptModel = { model: string | null; effort: string | null }
 
 export function remoteModel(agentId: string, sessionId: string, accountId?: string) {
   return invoke<TranscriptModel | null>('remote_model', { agentId, sessionId, accountId })
+}
+
+export function remoteCodexUsage(sessionId: string, accountId?: string, previous?: string) {
+  return invoke<[string, AccountUsage | null] | null>('remote_codex_usage', { sessionId, accountId, previous })
 }

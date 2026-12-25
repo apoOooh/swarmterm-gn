@@ -47,7 +47,7 @@ import { readToolDetail } from './tool-detail'
 import { detachedConflicts } from './detached'
 import { observeProfile } from './profile'
 import { changePool, paneAccount, switchAccount, type AccountStamp } from './pane-account'
-import { usageCatalog, refreshUsage } from './usage'
+import { usageCatalog, refreshUsage, watchUsage, type UsageCursor } from './usage'
 import { clearRecent, executeRecent, listRecent } from './recent'
 import { clearLaunch, inspectLaunch, launchOptions, resolveLaunch, resolvePool, sameLaunch } from './launch'
 import { clearPools, managePools, pickedPool } from './pools'
@@ -73,6 +73,7 @@ export function clearPeerCatalogs({ keepSavedChats = false } = {}) {
   clearQueues()
   for (const target of targets.values()) {
     delete target.completedEffort
+    delete target.usageCursor
     delete target.lastMediaProbe
   }
   // Keep the reading position on a transport retry, never an approval.
@@ -114,6 +115,7 @@ function savedInventory(entries: SavedWorkspace[]) {
 // A PTY can switch conversations without respawning. Keep the identity tuple
 // local and issue a new opaque handle whenever the observed target changes.
 type Target = {
+  usageCursor?: UsageCursor
   lastMediaProbe?: { paths: string; at: number }
   accountStamp?: AccountStamp
   layout: string
@@ -320,7 +322,7 @@ function resumeHere(p: LeafNode, idle?: string) {
   if (screen && !screen.menu && !screen.held && screen.requestedAt === undefined) return idle
 }
 
-function inventory(): Workspace[] {
+function inventory(watching?: () => boolean, watched?: Request): Workspace[] {
   const open = app().workspaces
   const snapshots = savedInventory(saved().entries.filter((w) => !open.some((o) => o.savedId === w.id)))
   const { titles } = useTerminalTitleStore.getState()
@@ -337,6 +339,16 @@ function inventory(): Workspace[] {
           const number = numbers.get(p.id) ?? null
           const current = target(w, p)
           const running = isRunning(p)
+          const tid = p.terminalId
+          const session = p.sessionId ?? p.resumeSessionId
+          if (watching && running && p.agentId === 'codex' && session && p.accountId === getTerminalAccountId(tid)) {
+            const owner = targets.get(tid)!
+            const cursor = owner.usageCursor ??= {}
+            void watchUsage(cursor, tid, session, p.accountId,
+              status(tid) === 'working' || (watched?.workspaceId === w.id && watched.paneId === p.id), () =>
+              watching() && targets.get(tid) === owner && owner.usageCursor === cursor &&
+              owner.spawn === getTerminalSpawnId(tid) && isRunning(p) && p.accountId === getTerminalAccountId(tid))
+          }
           const why = phase(p.terminalId)
           const draft = running ? paneDraft(p.terminalId, current.generation) : undefined
           const cliQueue = running ? paneQueue(p.terminalId, current.generation) : undefined
@@ -467,7 +479,7 @@ const treeReads: number[] = []
 const treeFields = new Set(['id', 'op', 'workspaceId', 'paneId', 'generation', 'action', 'branch', 'before'])
 
 export type Cursor = { version?: string; media?: string }
-export async function execute(q: Request, active: () => boolean, cursor?: Cursor): Promise<Response> {
+export async function execute(q: Request, active: () => boolean, cursor?: Cursor, watched?: Request): Promise<Response> {
   const { id, op, workspaceId, paneId, generation, text } = q
   if (!active() || typeof id !== 'string' || id.length > 80) fail()
   if (op === 'tasks.get') {
@@ -579,7 +591,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
       profile?.unsubscribe()
     }
   }
-  const all = inventory()
+  const all = inventory(op === 'workspace.list' ? active : undefined, watched)
   if (['workspace.list', 'pane.list', 'session.list'].includes(op)) return inventoryReply(id, all, usageCatalog(launchOptions()))
   const item = all.find((w) => w.id === workspaceId) ?? fail()
   if (op === 'workspace.get') return inventoryReply(id, [item])
