@@ -7,7 +7,7 @@ license = "GPL-3.0-only"
 homepage = "https://github.com/apoOooh/swarmterm-gn"
 repository = "https://github.com/apoOooh/swarmterm-gn"
 edition = "2021"
-# The workspace builds three binaries (app, host and task runner), so `cargo run` —
+# The workspace builds four binaries (app, boot service, host and task runner), so `cargo run` —
 # and with it `tauri dev` — needs to be told which one is the app.
 default-run = "swarmterm"
 
@@ -113,6 +113,8 @@ windows-sys = { version = "0.59", features = [
   "Win32_Security_Authorization",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_JobObjects",
+  "Win32_System_Power",
+  "Win32_System_Services",
   "Win32_System_Registry",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
@@ -133,8 +135,8 @@ windows-sys = { version = "0.59", features = [
 # Terminal host sidecar (ADR 0001). A workspace member so `cargo test` /
 # `clippy` / `fmt` in src-tauri cover it, and it shares Cargo.lock and target/.
 [workspace]
-members = ["host", "task-runner"]
-default-members = [".", "host", "task-runner"]
+members = ["boot-service", "host", "task-runner"]
+default-members = [".", "boot-service", "host", "task-runner"]
 
 [dev-dependencies]
 # Paused-clock tests for the `wait_peer` loop (stall/deadline timers).
