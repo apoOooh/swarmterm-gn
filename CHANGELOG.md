@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.35.20] - 2026-12-25
+
+### Fixed
+
+- Remote now follows Claude Code model and effort changes when the terminal footer freezes or disappears during a switch.
+
 ### Changed
 
 - Remote chat aligns status, account and model and keeps the active account’s 5H or 7D usage visible beside the title. The compact header uses a colored status dot. The **…** menu includes the full status and **Answer**.
