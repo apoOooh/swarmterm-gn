@@ -1,5 +1,5 @@
 //! The model and effort of one live conversation, read from the end of its
-//! own transcript. Only two short labels leave this module.
+//! own transcript. Account usage shares the verified file lookup.
 use super::{guard_existing, locate, sessions, try_open_plain, Location, TranscriptStore};
 use serde::Serialize;
 use serde_json::Value;
@@ -169,12 +169,13 @@ fn tail(mut file: &File) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-pub(crate) async fn query(
+async fn with_transcript<T: Send + 'static>(
     webview: tauri::Webview,
     agent_id: String,
     session_id: String,
     account_id: Option<String>,
-) -> Result<Option<Model>, String> {
+    read: impl FnOnce(&File, &str, bool) -> Option<T> + Send + 'static,
+) -> Result<Option<T>, String> {
     webview
         .state::<crate::pty::AppState>()
         .admin_policy
@@ -193,7 +194,10 @@ pub(crate) async fn query(
             let mut slots = LOCATIONS.lock().map_err(|_| "Remote thread unavailable")?;
             let slots = slots.get_or_insert_default();
             if slots.len() >= MAX_LOCATIONS && !slots.contains_key(&session_id) {
-                slots.clear();
+                // Keep hot sessions cached when a large workspace exceeds the cap.
+                if let Some(key) = slots.keys().next().cloned() {
+                    slots.remove(&key);
+                }
             }
             let slot = slots.entry(session_id.clone()).or_default();
             locate(slot, root, &agent_id, &session_id, Instant::now())
@@ -207,21 +211,70 @@ pub(crate) async fn query(
         let Ok(Some(file)) = try_open_plain(&path, false) else {
             return Ok(None);
         };
-        let is_codex = agent_id == "codex";
-        if is_codex && !sessions::codex::rollout_matches(&file, &session_id) {
-            return Ok(None);
-        }
-        let Some(text) = tail(&file) else {
-            return Ok(None);
-        };
-        Ok(if is_codex {
-            codex(&text)
-        } else {
-            claude(&text)
-        })
+        Ok(read(&file, &session_id, agent_id == "codex"))
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+pub(crate) async fn query(
+    webview: tauri::Webview,
+    agent_id: String,
+    session_id: String,
+    account_id: Option<String>,
+) -> Result<Option<Model>, String> {
+    with_transcript(
+        webview,
+        agent_id,
+        session_id,
+        account_id,
+        |file, session, is_codex| {
+            if is_codex && !sessions::codex::rollout_matches(file, session) {
+                return None;
+            }
+            let text = tail(file)?;
+            if is_codex {
+                codex(&text)
+            } else {
+                claude(&text)
+            }
+        },
+    )
+    .await
+}
+
+type Sample = (String, Option<crate::account_status::Usage>);
+
+// The existing Remote watch detects appends by length even while Windows
+// defers the rollout's modification time until the CLI closes its handle.
+// Never read the JSONL or the large session header again on an unchanged tick.
+fn changed_usage(file: &File, session: &str, previous: Option<&str>) -> Option<Sample> {
+    let meta = file.metadata().ok()?;
+    let version = format!("{}:{:?}", meta.len(), meta.modified().ok()?);
+    let mut start = file;
+    start.rewind().ok()?;
+    if previous == Some(version.as_str()) || !sessions::codex::rollout_matches(file, session) {
+        return None;
+    }
+    let text = tail(file)?;
+    let sample = crate::account_status::parse_codex_rollout_tail(&text).map(|(usage, _)| usage);
+    Some((version, sample))
+}
+
+pub(crate) async fn usage(
+    webview: tauri::Webview,
+    session_id: String,
+    account_id: Option<String>,
+    previous: Option<String>,
+) -> Result<Option<Sample>, String> {
+    with_transcript(
+        webview,
+        "codex".into(),
+        session_id,
+        account_id,
+        move |file, session, _| changed_usage(file, session, previous.as_deref()),
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -310,6 +363,29 @@ mod tests {
         assert_eq!(codex(&text(&rows)), found(Some("gpt-6.3-astra"), None));
         assert_eq!(codex(&text(&rows[2..])), None);
         assert_eq!(codex(&text(&[turn("C:\\private", json!("low"))])), None);
+    }
+
+    #[test]
+    fn remote_model_usage_follows_appends_on_the_same_session() {
+        use std::io::Write;
+        let mut file = tempfile::tempfile().unwrap();
+        let header = json!({"type":"session_meta","payload":{"id":"session"}});
+        let event = |pct: u8| {
+            json!({"timestamp":"2026-12-25T09:10:11Z","type":"event_msg",
+            "payload":{"type":"token_count","rate_limits":{"secondary":{"window_minutes":10080,"used_percent":pct}}}})
+        };
+        writeln!(file, "{header}\n{}", event(72)).unwrap();
+        assert!(changed_usage(&file, "other", None).is_none());
+        let (version, first) = changed_usage(&file, "session", None).unwrap();
+        assert_eq!(first.unwrap().seven_day.unwrap().pct, 72);
+        assert!(changed_usage(&file, "session", Some(&version)).is_none());
+        file.seek(SeekFrom::End(0)).unwrap();
+        let mut ignored = event(99);
+        ignored["payload"]["type"] = json!("other");
+        writeln!(file, "{}\n{ignored}\n{{", event(78)).unwrap();
+        let (next, sample) = changed_usage(&file, "session", Some(&version)).unwrap();
+        assert_ne!(next, version);
+        assert_eq!(sample.unwrap().seven_day.unwrap().pct, 78);
     }
 
     #[test]

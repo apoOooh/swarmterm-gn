@@ -306,6 +306,7 @@ pub fn run() {
             commands::remote_thread_update,
             commands::remote_tool_detail,
             commands::remote_model,
+            commands::remote_codex_usage,
             commands::remote_commands,
             commands::remote_catalog,
             commands::remote_file_search,

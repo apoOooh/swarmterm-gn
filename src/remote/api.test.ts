@@ -36,6 +36,7 @@ const mock = vi.hoisted(() => ({
   model: undefined as { name: string; effort?: string } | undefined,
   commands: vi.fn(),
   transcript: vi.fn(),
+  usage: vi.fn(),
   bound: 'private-id',
   switch: vi.fn(),
   confirmSwitch: vi.fn(),
@@ -178,7 +179,7 @@ vi.mock('@/tauri/remote', () => ({
   },
   remoteRecentThread: mock.readRecent,
 }))
-vi.mock('@/tauri/remote-commands', () => ({ remoteCommands: mock.commands, remoteModel: mock.transcript }))
+vi.mock('@/tauri/remote-commands', () => ({ remoteCommands: mock.commands, remoteModel: mock.transcript, remoteCodexUsage: mock.usage }))
 vi.mock('@/tauri/sessions', () => ({ inspectSavedWorkspace: mock.inspect }))
 import { sleep } from './clock'
 import { useTerminalTypingStore as typing } from '@/store/terminal-typing-store'
@@ -189,6 +190,7 @@ vi.mock('./clock', async (importOriginal) => {
 })
 vi.mock('@/lib/terminal-registry', () => ({
   resetTerminalInputSegment: mock.reset,
+  getTerminalStartedAt: () => Date.now() - 60000,
   getTerminalSpawnId: () => mock.generation,
   getTerminalGeneration: () => mock.terminalGeneration,
   getTerminalStatus: () => ({ kind: mock.alive ? 'running' : 'exited' }),
@@ -2837,6 +2839,50 @@ test('pane accounts leave a Claude pool only on a verified fixed pick and bind t
   expect(authorized()).toBe(false)
 })
 
+test('a working Codex pane publishes usage without the picker and rejects a late read after switching', async () => {
+  mock.state = 'working'
+  mock.account = mock.bound = 'private-id'
+  const { id, layout } = snapshot()
+  if (layout.type !== 'leaf') throw Error()
+  layout.sessionId = 'private-session'
+  const sample = { at: Date.now() - 1000, sevenDay: { pct: 78 } }
+  mock.usage.mockResolvedValueOnce(['version', sample])
+  const q = { id: 'list', op: 'workspace.list' as const }
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(10000)
+  try {
+    await execute(q, connected)
+    expect(mock.usage).toHaveBeenCalledWith('private-session', 'private-id', undefined)
+    const data = await execute(q, connected)
+    expect(data.launch![0].accounts[1].usage).toEqual(sample)
+    expect(JSON.stringify(data)).not.toMatch(/version|private-session/)
+    expect(mock.usage).toHaveBeenCalledTimes(1)
+    mock.state = 'idle'
+    const watched = { ...q, workspaceId: id, paneId: layout.id }
+    clock.mockReturnValue(11000)
+    mock.usage.mockResolvedValueOnce(['copy', { ...sample, at: Date.now() - 120000 }])
+    useAccountUsageStore.setState({ byAccount: {} })
+    await execute(q, connected, undefined, watched)
+    expect(useAccountUsageStore.getState().byAccount['codex:private-id']).toBeUndefined()
+    clock.mockReturnValue(12000)
+    mock.usage.mockResolvedValueOnce(['version', sample])
+    await execute(q, connected, undefined, watched)
+    clock.mockReturnValue(13000)
+    let resolve!: (value: unknown) => void
+    const pending = new Promise<unknown>(done => { resolve = done })
+    mock.usage.mockReturnValueOnce(pending)
+    await execute(q, connected, undefined, watched)
+    expect(mock.usage).toHaveBeenLastCalledWith('private-session', 'private-id', 'version')
+    mock.bound = 'other'
+    resolve(['later', { at: Date.now(), sevenDay: { pct: 99 } }])
+    await pending
+    expect(useAccountUsageStore.getState().byAccount['codex:private-id']).toEqual(sample)
+  } finally {
+    clock.mockRestore()
+    mock.bound = 'private-id'
+    mock.usage.mockReset()
+    useAccountUsageStore.setState({ byAccount: {} })
+  }
+})
 test('pane accounts refresh local Codex samples only on explicit request and stop on owner loss', async () => {
   const refreshStatus = vi.fn(async () => undefined)
   const original = useAgentAccountsStore.getState().refreshStatus

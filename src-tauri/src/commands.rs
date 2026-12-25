@@ -928,6 +928,18 @@ pub async fn remote_thread_update(
         .await
 }
 
+/// Local rollout events for an active Codex pane. No network request.
+#[tauri::command]
+pub async fn remote_codex_usage(
+    webview: tauri::Webview,
+    session_id: String,
+    account_id: Option<String>,
+    previous: Option<String>,
+) -> Result<Option<(String, Option<crate::account_status::Usage>)>, String> {
+    files_main_only(&webview)?;
+    crate::remote::model::usage(webview, session_id, account_id, previous).await
+}
+
 /// Current model and effort of a live conversation, from its own transcript.
 #[tauri::command]
 pub async fn remote_model(

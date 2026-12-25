@@ -3,7 +3,7 @@ import { inventory } from './mobile-fixture.mjs'
 
 const accountDialog = page => page.locator('dialog[open]:not(.session-sheet)')
 const button = (page, name) => page.getByRole('button', { name, exact: true })
-async function open(f, agent = 'codex') {
+async function open(f, agent = 'codex', controls = true) {
   const snapshot = inventory()
   const at = Date.now() - 600000
   const seconds = Math.floor(at / 1000)
@@ -20,12 +20,29 @@ async function open(f, agent = 'codex') {
   await f.push(snapshot)
   await f.page.getByText('Remote access', { exact: true }).click()
   await f.page.getByText('All tests passed.').waitFor()
-  await button(f.page, 'Show session controls').tap()
-  await f.page.locator('.pane-account').waitFor()
+  if (controls) {
+    await button(f.page, 'Show session controls').tap()
+    await f.page.locator('.pane-account').waitFor()
+  }
   return pane
 }
 
 export function registerAccounts(mobile) {
+  for (const agent of ['codex', 'claude-code']) mobile(agent + ' live usage follows working chat with controls closed', async f => {
+    const pane = await open(f, agent, false)
+    const quota = f.page.locator('.session-quota')
+    await quota.filter({ hasText: '5H 32%' }).waitFor()
+    pane.status = 'working'
+    const account = f.snapshot.launch[0].accounts[0]
+    account.usage = { at: Date.now(), fiveHour: { pct: 48 }, sevenDay: { pct: 78 } }
+    await f.push(f.snapshot)
+    await quota.filter({ hasText: '5H 48%' }).waitFor()
+    delete account.usage.fiveHour
+    await f.push(f.snapshot)
+    await quota.filter({ hasText: '7D 78%' }).waitFor()
+    assert.equal(f.requests.some(q => q.op === 'account.refresh'), false)
+  })
+
   mobile('session menu shows local reset times for only the active account windows', async f => {
     const { page } = f
     const pane = await open(f, 'claude-code')

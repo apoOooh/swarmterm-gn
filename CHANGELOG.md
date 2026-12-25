@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [1.35.26] - 2026-12-25
+
+- Remote chat updates the account limit from live Codex session data while work continues, including sessions started on earlier days. The account menu can stay closed. No extra provider requests are needed.
+
 ## [1.35.25] - 2026-12-25
 
 - Remote recognizes Codex model and effort controls in narrow panes when usage counters, costs, provider labels and warnings change or wrap. Both the picker and the /model command verify the live composer before submitting.
