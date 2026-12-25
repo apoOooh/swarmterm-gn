@@ -177,6 +177,20 @@ export async function openHost(options) {
   }
   return {
     drained: () => !uncertain,
+    /** Sessions an earlier worker started itself. Only the host knows them. */
+    async fresh() {
+      return (await send('list')).terminals.filter(t => t.meta?.fresh)
+    },
+    /** Attach a running session and never replace it. */
+    async attach({ terminalId, spawnId }) {
+      const reply = await send('attach', { terminalId }, facts => {
+        if (!spawnId || facts.spawnId !== spawnId) fail()
+        options.onAttach?.(terminalId, spawnId, facts.cols, facts.rows)
+      })
+      if (reply.spawnId !== spawnId) fail()
+      allowed.set(terminalId, spawnId)
+      return { spawnId }
+    },
     async ensure(pane, active = () => true) {
       const { terminalId, shell, args, cwd, cols, rows, agentId, meta = {} } = pane
       const bootIdentity = launchIdentity(pane)

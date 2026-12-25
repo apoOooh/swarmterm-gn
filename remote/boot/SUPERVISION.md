@@ -4,14 +4,17 @@ The boot worker reads one supervisor-approved launch snapshot. Changing the
 snapshot or pairing requires restarting the worker. It never accepts a shell
 command or launch path from the browser.
 
-* The first attached or created pane starts the paired connection. An
-  acknowledged spawn indicates a live terminal. It cannot prove the CLI
+* The paired connection starts first, before the terminal host and any
+  session, and stays up whatever happens to them. The phone sees the reason
+  while the host is retried. Without a live saved session a Recovery session
+  starts after a minute.
+* An acknowledged spawn indicates a live terminal. It cannot prove the CLI
   has finished loading, authenticated, or reached an editable prompt.
   Live output and menu keys remain available during prompts, but message
   input requires a recognized empty composer. An inverse cursor over Claude's dim
   placeholder is handled as in the desktop app.
 * If only some panes are available, the worker reports partial connectivity.
-  If every pane exits, it disconnects and reports waiting. It rechecks missing
+  It rechecks missing
   and exited panes independently with increasing delays up to one minute.
   A restart gets a fresh terminal parser, generation and input authorization.
   An intentional CLI exit will also trigger a retry until the worker stops.
@@ -58,7 +61,8 @@ for this test. Earlier hosts lack the ledger.
 
 ## Files
 
-All in local app data. Scripts use only the last two.
+All in local app data. Installer and upgrade use only the last two, the set-up
+script also the ones above them that say so.
 
 | File | Meaning |
 |---|---|
@@ -69,5 +73,9 @@ All in local app data. Scripts use only the last two.
 | `boot-drained.json` | Generations of the last worker, removed on acceptance |
 | `boot-quit` | The user quit an accepted desktop: no worker until the next restart. Checked before every attempt. Holds the number Windows gave this start (`BootId`, 0 if none) and its uptime in milliseconds. Another number or a shorter uptime means a restart, and the file is removed. A new desktop removes it as well |
 | `remote-boot.status` | Last state and reason, for people. The second line counts sessions that were left out |
-| `remote-boot.stop` | Request to end. The supervisor removes it when it starts |
+| `remote-boot.json` | The set-up script's program paths. Without it the feature is off |
+| `remote-boot.bin` | Copy of the pairing and the sessions to open. Written by the app |
+| `remote-boot.check` | Result of the last check, codes only. Read by the app and the set-up script |
+| `remote-boot.relaunched` | When a hung window was last started again |
+| `remote-boot.hold` | Written by an installer or upgrade before it stops the service, deleted when it starts it again. The app does not start the service while the file is younger than 15 minutes |
 | `remote-boot.running` | Held open by a live supervisor. A script that can delete it knows that none runs |

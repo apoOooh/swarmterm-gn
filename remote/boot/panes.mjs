@@ -1,6 +1,8 @@
 // Only the approved, directly launched CLI processes supplied by the supervisor.
 // No shell, command, attachment or arbitrary key operation is exposed. An open
 // dialog or approval takes the same few confirmed keys as in the desktop app.
+// A new session is one of the supervisor's launches in the folder of a
+// workspace the phone already sees (fresh.mjs).
 import { Terminal } from '@xterm/headless'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { random } from '../../src/remote/channel.ts'
@@ -8,6 +10,7 @@ import { draftRow, rowWidth } from '../../src/lib/prompt-draft.ts'
 import { deliveryError, deliveryOutcome, stopDelivery } from '../../src/remote/delivery-error.ts'
 import { checkHeldKey, keyBytes } from '../../src/remote/menu-rules.ts'
 import { heldScreen, remoteInput, canReadBack } from '../../src/lib/remote-input.ts'
+import { RECOVERY, RECOVERY_NAME } from './fresh.mjs'
 import { liveBoundary, readBufferHistory } from '../../src/lib/terminal-scrollback.ts'
 
 function screen(term) {
@@ -87,10 +90,11 @@ function describe(p) {
 const promptKeys = new Set(['id', 'op', 'workspaceId', 'paneId', 'generation', 'action', 'text'])
 const menuKeys = new Set(['id', 'op', 'workspaceId', 'paneId', 'generation', 'agent', 'menu', 'view', 'key', 'confirmed'])
 
-export function createPanes(panes, write) {
+export function createPanes(panes, write, fresh) {
   const entries = new Map()
   let closed = false
-  for (const spec of panes) {
+  for (const spec of panes) add(spec)
+  function add(spec) {
     const { terminalId, agentId, cols, rows } = spec
     if (!terminalId || entries.has(terminalId) || !['codex', 'claude-code'].includes(agentId) ||
       !Number.isInteger(cols) || cols < 12 || cols > 320 || !Number.isInteger(rows) || rows < 3 || rows > 120)
@@ -105,6 +109,11 @@ export function createPanes(panes, write) {
     }
     entries.set(spec.terminalId, { spec, generation: random(), pending: 0,
       term: new Terminal({ cols: spec.cols, rows: spec.rows, scrollback: 5000, allowProposedApi: true }) })
+  }
+
+  function remove(id) {
+    entries.get(id)?.term.dispose()
+    entries.delete(id)
   }
 
   // Replay can precede ensure(). Bind once and never reuse a parser across spawns.
@@ -154,7 +163,8 @@ export function createPanes(panes, write) {
       if (!groups.has(id)) groups.set(id, { id, name, saved: false, panes: [] })
       groups.get(id).panes.push(describe(p))
     }
-    return { workspaces: [...groups.values()], note: 'Before sign-in · Live output, short messages and open prompts only.' }
+    if (fresh && !groups.has(RECOVERY)) groups.set(RECOVERY, { id: RECOVERY, name: RECOVERY_NAME, saved: false, panes: [] })
+    return { workspaces: [...groups.values()], ...(fresh ? { launch: fresh.options } : {}), note: 'Before sign-in · Live output, short messages, open prompts and new sessions only.' }
   }
   function target(q) {
     const p = entries.get(q.paneId)
@@ -215,6 +225,11 @@ export function createPanes(panes, write) {
     const denied = { id, error: 'Unavailable before sign-in. Check Live output.', delivery: 'unsent' }
     if (closed || !active()) return denied
     if (q.op === 'workspace.list') return { id, ...inventory() }
+    if (fresh && (q.op === 'session.create' || q.op === 'workspace.create')) {
+      const source = q.op === 'session.create' ? target(q)?.spec
+        : [...entries.values()].find(p => p.spec.workspaceId === q.workspaceId)?.spec
+      return fresh.create(q, source)
+    }
     const p = target(q)
     if (!p) return denied
     if (q.op === 'pane.read') {
@@ -263,5 +278,6 @@ export function createPanes(panes, write) {
     entries.clear()
   }
   const isLive = id => entries.get(id)?.ready && !entries.get(id)?.ended
-  return { onAttach, onData, onExit, unavailable, ready, watch, execute, close, reset, live: isLive }
+  const ended = id => !!entries.get(id)?.ended
+  return { onAttach, onData, onExit, unavailable, ready, watch, execute, close, reset, add, remove, live: isLive, ended }
 }

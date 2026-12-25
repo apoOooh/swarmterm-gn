@@ -4,7 +4,7 @@ import { WebSocket } from '../gateway/boot-ws.mjs'
 import { channel, importSecret, random, valid } from '../../src/remote/channel.ts'
 
 
-const production = 'https://swarmterm.rudelbruder.de'
+export const production = 'https://swarmterm.rudelbruder.de'
 
 export function startLink({ device, execute, watch, onStatus = () => {}, onRevoked = () => {}, origin = production }) {
   if (origin !== production && !/^http:\/\/127\.0\.0\.1:[0-9]{1,5}$/.test(origin)) throw Error('Invalid gateway')
