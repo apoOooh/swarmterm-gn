@@ -4,13 +4,26 @@
 
 ## [1.35.22] - 2026-12-25
 
-### Fixed
+[Changes since the previous GitHub release, 1.35.16](https://github.com/apoOooh/swarmterm-gn/compare/v1.35.16...v1.35.22)
 
-- Remote now recognizes linked workspace images and videos regardless of age, including earlier chat pages. The **Media** action stays visible in live sessions with an empty gallery.
+This release includes the local builds 1.35.17 through 1.35.21. Their individual entries follow below.
 
 ### Changed
 
-- Open Tasks directly from the chat **…** menu or swipe right and tap **Tasks** in the pane drawer. The Workspaces shortcut now aligns with the other heading controls.
+- Open the PC-wide Tasks dashboard directly from the chat **…** menu or swipe right and tap **Tasks** in the pane drawer. The Workspaces shortcut aligns with the other heading controls.
+- The chat title opens session controls. The compact header shows a status dot, active account, model, effort and available 5H or 7D usage. Open **…** for the full status and **Answer**.
+- Start a session from the drawer or the **+** beside a workspace. Restore saved workspaces from the list.
+
+### Added
+
+- Open inline previews in Claude Code and Codex replies. Older workspace images and videos are eligible, including links on earlier chat pages. **Media** stays visible in live sessions with an empty gallery.
+- Paste a Claude Code login code in the masked **Answer** field using Android long-press, keyboard paste or **Paste**. **Send code** and **Enter** remain separate actions.
+
+### Fixed
+
+- Claude model and effort changes now reach Remote even when the terminal footer freezes or disappears. The effort picker and `/effort` work with narrow, titled prompts.
+- A Claude usage-limit retry timer with model and usage indicators no longer blocks sending to an empty composer. Real dialogs and existing drafts remain protected.
+- Answer keys remain usable during background refreshes. Narrow layouts keep account feedback and session actions readable.
 
 ## [1.35.21] - 2026-12-25
 
