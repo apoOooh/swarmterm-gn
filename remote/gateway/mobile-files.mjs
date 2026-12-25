@@ -113,6 +113,12 @@ export function registerFiles(mobile) {
     await button(page, 'Remove log.txt').tap()
     await pasteImage(field)
     await page.locator('.attachments img').evaluate(img => img.decode())
+    await button(page, 'Preview screen.png').tap()
+    const preview = page.getByRole('dialog', { name: 'Attachment preview' })
+    await preview.locator('img').evaluate(img => img.decode())
+    await button(preview, 'Actual size').tap()
+    await button(preview, 'Fit image').tap()
+    await button(preview, 'Close').tap()
     await field.fill('Compare the screenshot and notes')
     await page.setViewportSize({ width: 320, height: 360 })
     await page.waitForSelector('html.short-viewport')
@@ -131,6 +137,23 @@ export function registerFiles(mobile) {
     assert.equal(requests[0].data, notes.buffer.toString('base64'))
     assert.equal(requests[2].text, '')
     assert.deepEqual(requests[2].attachments, ['notes.txt-id', 'screen.png-id'])
+    const bubble = page.locator('.thread .user').filter({ hasText: 'screen.png' })
+    await button(bubble, 'Preview screen.png').tap()
+    await preview.locator('img').evaluate(img => img.decode())
+    await f.push({ id: 'content', target: 'w/p', generation: 'g1', page: {
+      found: true, messages: [
+        { role: 'assistant', text: 'All tests passed.', key: '2' },
+        { role: 'user', text: '"C:/Temp/swarmterm-phone-a/attachment.txt" "C:/Temp/swarmterm-phone-b/attachment.png"', key: '3' },
+      ],
+    } })
+    await bubble.getByLabel('In conversation').waitFor()
+    await button(preview, 'Close').tap()
+    await button(bubble, 'Preview screen.png').tap()
+    await preview.locator('img').evaluate(img => img.decode())
+    await button(preview, 'Close').tap()
+    if (process.env.SENT_SCREENSHOT) await page.screenshot({ path: process.env.SENT_SCREENSHOT })
+    assert.equal(await bubble.locator('a[download="notes.txt"]').count(), 1)
+    assert.equal(writes(f).length, 3)
   }, supported())
 
   mobile('file composer asks for clipboard images only on tap and handles denial', async f => {

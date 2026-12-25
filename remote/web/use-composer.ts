@@ -97,7 +97,7 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
     dispatch({ type: 'send', id, item })
     if (!slash) record({ type: 'start', item: {
       id, origin, key: ++sequence.current, status: attached ? 'Uploading' : 'Sending',
-      text: draft.text, files: files?.map(f => f.name) ?? [],
+      text: draft.text, previews: files, files: files?.map(f => f.name) ?? [],
     } })
     notify('')
     if (slash) expectMenu(true)

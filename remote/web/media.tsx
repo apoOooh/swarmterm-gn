@@ -1,3 +1,4 @@
+import { FileScope } from './file-preview'
 import { trail, type Route } from './navigation'
 import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Touch } from 'react'
 import { ChevronLeft, ChevronRight, Film, Image as Picture, Images, Minimize, X, ZoomIn } from 'lucide-react'
@@ -187,7 +188,7 @@ export function MediaScope({ client, workspace, pane, seen, children, restored }
   }
   return (
     <Gallery.Provider value={{ list, queue, opened, foreground, count: seen.unread(workspace, pane), open }}>
-      {children}
+      <FileScope>{children}</FileScope>
       {visible && (
         <dialog ref={dialog} className="media-dialog" aria-label="Session media"
           onKeyDown={(event) => {

@@ -1,0 +1,112 @@
+import { execFile } from 'node:child_process'
+import { once } from 'node:events'
+import { readFile } from 'node:fs/promises'
+import { createServer } from 'node:net'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+
+const exec = promisify(execFile)
+
+async function browserPort() {
+  const server = createServer().listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const { port } = server.address()
+  server.close()
+  await once(server, 'close')
+  // Vite strictPort and Playwright's CI setting forbid fallback or reuse
+  // if another process takes the port before the queued job starts.
+  return String(port)
+}
+
+// Drain every child before the caller removes the detached checkout.
+async function parallel(...jobs) {
+  const results = await Promise.allSettled(jobs)
+  const failures = results.filter(result => result.status === 'rejected')
+  if (failures.length) throw new Error(failures.map(result => result.reason.message).join('\n'))
+}
+
+export async function runJobs(cwd, heavy, logs) {
+  if (process.versions.node.split('.')[0] !== '24') throw new Error('Local CI requires Node 24')
+  const { stdout } = await exec('git', ['rev-parse', '--is-shallow-repository'], { cwd })
+  if (stdout.trim() !== 'false') throw new Error('Gitleaks requires the full commit history')
+  const deny = await exec('cargo', ['deny', '--version'], { cwd })
+  if (deny.stdout.trim() !== 'cargo-deny 0.20.2') throw new Error('Install cargo-deny 0.20.2 as described in docs/release-process.md')
+
+  const env = { ...process.env, CI: 'true', PYTHONUTF8: '1' }
+  for (const key of ['TAURI_DEV_HOST', 'RUSTUP_TOOLCHAIN', 'CARGO_TARGET_DIR', 'GITLEAKS_CONFIG', 'GITLEAKS_CONFIG_TOML']) {
+    delete env[key]
+  }
+
+  async function job(name, kind, minutes, commands) {
+    const log = join(logs, name + '.log')
+    console.log('[local CI]', name, 'started')
+    // heavy.ps1 passes -Run to cmd.exe. Keep checkout paths out of the
+    // command string and expand the quoted log path only inside cmd.
+    const run = `(${commands.join(' && ')} && echo passed> "%SWARMTERM_CI_LOG%.done") > "%SWARMTERM_CI_LOG%" 2>&1`
+    try {
+      await exec('pwsh', ['-NoProfile', '-File', heavy, '-Cwd', cwd, '-Kind', kind,
+        '-MaxRunMinutes', String(minutes), '-Run', run], {
+        cwd, windowsHide: true, env: { ...env, SWARMTERM_CI_LOG: log },
+      })
+    } catch (error) {
+      throw new Error(`${name} failed (${error.code ?? error.signal}). See ${log}\n${error.stdout ?? ''}${error.stderr ?? ''}`)
+    }
+    // A wrapper returning zero without executing the entire chain is not a pass.
+    if ((await readFile(log + '.done', 'utf8')).trim() !== 'passed') throw new Error(`Incomplete ${name} job. See ${log}`)
+    console.log('[local CI]', name, 'passed')
+  }
+
+  // Scan only the outgoing commit and its ancestors, excluding unrelated
+  // local refs. Both npm trees are verified before running project scripts.
+  await parallel(
+    job('secrets', 'test', 15, ['gitleaks git --log-opts=HEAD --redact --verbose']),
+    job('licensing', 'test', 10, ['python -m reuse lint']),
+    job('rust-policy', 'test', 20, [
+      'rustup toolchain install',
+      'cd src-tauri',
+      'cargo fmt --check',
+      'cargo deny check advisories licenses bans sources',
+    ]),
+    job('npm', 'build', 20, [
+      'npm ci --ignore-scripts',
+      'npm rebuild esbuild',
+      'npm audit signatures',
+      'npm audit --omit=dev --audit-level=high',
+      'cd remote\\gateway',
+      'npm ci --ignore-scripts',
+      'npm audit signatures',
+      'npm audit --omit=dev --audit-level=high',
+    ]),
+  )
+
+  // Both renderers write dist. Leave the standard one in place for Rust.
+  await parallel(
+    job('frontend', 'test', 20, [
+      'node --test scripts/test-local-ci.mjs',
+      'npx tsc --noEmit',
+      'npm test -- --maxWorkers=4',
+    ]),
+    job('renderers', 'build', 20, ['npm run build:corp', 'npm run build']),
+    job('gateway', 'test', 20, [
+      'npm run remote:build',
+      'npx playwright install chromium',
+      'cd remote\\gateway',
+      'npm test',
+    ]),
+  )
+
+  env.SWARMTERM_CI_PORT = await browserPort()
+  env.SWARMTERM_CI_TRACES = join(logs, 'test-results')
+  // This Windows host builds both editions without the speech engine.
+  await parallel(
+    job('e2e', 'test', 30, ['npm run test:e2e -- --workers=2 --output "%SWARMTERM_CI_TRACES%"']),
+    job('rust', 'test', 90, [
+      'cd src-tauri',
+      'cargo clippy --locked --all-targets --no-default-features -- -D warnings',
+      'cargo clippy --locked --all-targets --no-default-features --features corp -- -D warnings',
+      'cargo test --locked --no-default-features --features corp --lib',
+      'cargo test --locked --no-default-features',
+    ]),
+  )
+  await job('desktop', 'build', 90, ['npx tauri build --no-bundle -- --locked --no-default-features'])
+}

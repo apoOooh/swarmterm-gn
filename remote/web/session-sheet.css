@@ -171,29 +171,30 @@
   .session-toggle > span { font-size: 11px; }
   .session-workspace { display: none; }
   .session-controls > button:not(.primary), .session-controls .sheet-media button { gap: 6px; font-size: 13px; }
-  .session-controls > .pane-account .account-prefix,
-  .session-controls > .pane-account .pane-account-usage:has(+ .pane-account-usage),
-  .session-controls > .pane-account:has(.pane-account-status) .pane-account-usage {
-    display: none;
-  }
-  .session-controls > .pane-account:has(.pane-account-status) {
-    display: grid;
-    grid-template-columns: auto auto minmax(0, 1fr) auto;
-    gap: 0 6px;
-  }
-  .session-controls > .pane-account bdi {
-    text-align: right;
-  }
-  .session-controls > .pane-account > svg:last-child {
-    grid-area: 1 / 4;
-  }
-  .session-controls > .pane-account > .pane-account-status {
-    grid-column: 2 / 4;
-    text-align: right;
-  }
-  .session-controls > .pane-account > .pane-account-usage {
-    flex: none;
-  }
+  .session-controls > .pane-account .account-prefix { display: none; }
+}
+.session-controls > button.pane-account:not(.primary) {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+  row-gap: 4px;
+  padding-block: 9px;
+}
+.session-controls > .pane-account > bdi { text-align: right; }
+.session-controls > .pane-account > svg:last-child { grid-area: 1 / 5; }
+.session-controls > .pane-account > .pane-account-status,
+.session-controls > .pane-account > .account-window {
+  grid-column: 2 / 6;
+  text-align: left;
+}
+.session-controls > .pane-account > .account-window {
+  grid-template-columns: 2em auto minmax(0, 1fr);
+  column-gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.session-controls > .pane-account .account-window > span:last-child {
+  text-align: right;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .short-viewport .session-bar {
   padding-block: env(safe-area-inset-top) 0;
