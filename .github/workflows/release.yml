@@ -122,13 +122,13 @@ jobs:
         run: ./scripts/release/verify-windows-payload.ps1 -SetupPath $env:SETUP_PATH -ReleaseVersion $env:RELEASE_VERSION -BootBundle $env:BOOT_BUNDLE
       # GN sends no telemetry (decision 2026-10-29); fail the release if an
       # analytics endpoint ever finds its way back into either edition. The
-      # scan covers all three Rust executables and the built renderer in dist/
+      # scan covers every Rust executable and the built renderer in dist/
       # (the plain files the exe embeds; this matrix leg built them with its
       # own edition's `vite --mode`).
       - name: Check build has no telemetry endpoint
         shell: pwsh
         run: |
-          $files = @('src-tauri/target/release/swarmterm.exe', 'src-tauri/target/release/swarmterm-host.exe', 'src-tauri/target/release/swarmterm-task.exe') +
+          $files = @('swarmterm', 'swarmterm-host', 'swarmterm-task', 'swarmterm-boot-service' | ForEach-Object { "src-tauri/target/release/$_.exe" }) +
             (Get-ChildItem dist, remote/boot/dist -Recurse -File -ErrorAction SilentlyContinue).FullName
           foreach ($f in $files) {
             $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($f))
@@ -194,6 +194,8 @@ jobs:
           mv src-tauri/swarmterm.cdx.json release-assets/sbom-rust.cdx.json
           mv src-tauri/host/swarmterm-host.cdx.json release-assets/sbom-rust-host.cdx.json
           mv src-tauri/task-runner/swarmterm-task.cdx.json release-assets/sbom-rust-task.cdx.json
+          # Standard only.
+          mv src-tauri/boot-service/swarmterm-boot-service.cdx.json release-assets/sbom-rust-boot-service.cdx.json
           # The SBOMs describe the dependency trees resolved from the tagged
           # source and lockfiles (Cargo.lock, package-lock.json), not a scan of
           # the built installers. The build jobs use the same tag and

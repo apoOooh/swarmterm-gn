@@ -52,6 +52,7 @@ param(
     [hashtable]$NewHashes = @{},
     [string]$SevenZip = '7z',
     [string]$UninstallKey = 'HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Swarmterm GN',
+    [string]$BootService = 'SwarmtermGNBoot',
     [string]$ProductKey = 'HKCU\Software\apooooh\Swarmterm GN',
     [string[]]$Shortcuts = @(
         (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Swarmterm GN.lnk'),
@@ -107,7 +108,7 @@ $script:ExeName = 'swarmterm.exe'
 $script:RunnerName = 'swarmterm-task.exe'
 $script:Payload = @($script:ExeName, 'swarmterm-host.exe', $script:RunnerName)
 # Remote before sign-in: present only in the Standard edition from the first build that has it.
-$script:BootFile = 'swarmterm-boot.mjs'
+$script:BootFiles = 'swarmterm-boot.mjs', 'swarmterm-boot-service.exe'
 $script:HelperFlags = @('--mcp-stdio', '--hook', '--statusline', '--codex-session-hook', '--dump-ui')
 $script:Steps = [System.Collections.Generic.List[string]]::new()
 $script:GatewayIps = @()
@@ -383,28 +384,51 @@ function Wait-Until([scriptblock]$Condition, [int]$TimeoutSec, [int]$PollMs = 50
     [bool](& $Condition)
 }
 
-# The supervisor of Remote before sign-in runs from the same exe, but in session 0. It waits there while
-# the app runs. Ask it to end; it holds remote-boot.running open until then. It starts again with Windows.
-function Stop-BootWorker {
+# ---- Remote before sign-in: a Windows service starts the supervisor from the same exe, in session 0.
+
+function Get-BootService { Get-Service -Name $BootService -ErrorAction SilentlyContinue }
+
+# The service refuses an app without this text, so such a build would cut the phone off after a restart.
+function Test-BootContract([string]$Exe) {
+    [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($Exe)).Contains('swarmterm-remote-boot-contract:1;')
+}
+
+# Keeps the service away from the files while they change. The app would start a stopped service again, so it
+# has to be gone before, and a new one respects the hold file. Windows restarts only a service that failed.
+function Stop-BootService {
+    [IO.File]::WriteAllBytes((Join-Path $DataDir 'remote-boot.hold'), [byte[]]@())
+    $service = Get-BootService
+    if (-not $service) { return }
+    if ($service.Status -ne 'Stopped') {
+        Write-Log 'stopping the service of Remote before sign-in'
+        # Repeated: a service that is still starting takes no request.
+        $stopped = Wait-Until {
+            $service.Refresh()
+            if ($service.Status -eq 'Running') { try { $service.Stop() } catch { Write-Log "stop service: $($_.Exception.Message)" } }
+            $service.Status -eq 'Stopped'
+        } $BootStopTimeoutSec
+        if (-not $stopped) { throw 'the service of Remote before sign-in did not stop' }
+    }
+    # Held open by the supervisor until it has handed its sessions over.
     $running = Join-Path $DataDir 'remote-boot.running'
-    $stop = Join-Path $DataDir 'remote-boot.stop'
-    $gone = { try { [IO.File]::Delete($running); $true } catch { $false } }
-    if (& $gone) { return }
-    Write-Log 'asking the worker of Remote before sign-in to stop'
-    $ended = Wait-Until {
-        # Repeated: a supervisor that has just started removes older requests.
-        try { [IO.File]::WriteAllBytes($stop, [byte[]]@()) } catch { }
-        & $gone
-    } $BootStopTimeoutSec
-    try { [IO.File]::Delete($stop) } catch { }
-    if ($ended) { Add-Step 'stopped the worker of Remote before sign-in until the next restart' }
-    else { Add-Step 'WARNING: the worker of Remote before sign-in still runs from the old files' }
+    if (-not (Wait-Until { try { [IO.File]::Delete($running); $true } catch { $false } } 10)) {
+        throw 'the worker of Remote before sign-in still runs'
+    }
+    Add-Step 'stopped the service of Remote before sign-in'
+}
+
+# On every way out: also without a running app the phone then still reaches this PC.
+function Start-BootService {
+    Remove-Item -LiteralPath (Join-Path $DataDir 'remote-boot.hold') -Force -ErrorAction SilentlyContinue
+    $service = Get-BootService
+    if (-not $service -or $service.Status -ne 'Stopped') { return }
+    try { $service.Start(); Add-Step 'started the service of Remote before sign-in' }
+    catch { Add-Step "WARNING: the service of Remote before sign-in did not start: $($_.Exception.Message)" }
 }
 
 # Stops every swarmterm.exe of this install in this session (what the installer does too), then waits
 # for the app's WebView2 processes to exit (killing leftovers). Never touches swarmterm-host.exe.
 function Stop-App {
-    Stop-BootWorker
     foreach ($p in @(Get-AppProcesses)) {
         try { Stop-Process -Id $p.Id -Force -ErrorAction Stop; Write-Log "stopped pid $($p.Id) main=$($p.Main)" }
         catch { Write-Log "stop pid $($p.Id): $($_.Exception.Message)" }
@@ -415,6 +439,7 @@ function Stop-App {
         Write-Log 'killed leftover WebView2 processes of the app profile'
         Wait-Until { @(Get-AppWebViews).Count -eq 0 } 10 | Out-Null
     }
+    Stop-BootService
 }
 
 # Renames the installed exe aside. Windows allows renaming an exe that a process runs from, so a hook
@@ -457,7 +482,10 @@ function Start-App {
     $script:LinkSince = (Get-Date).AddSeconds(-1)
     Write-Log "starting $exe via explorer"
     Start-Process -FilePath (Join-Path $env:WINDIR 'explorer.exe') -ArgumentList "`"$exe`""
-    if (-not (Wait-Until { @(Get-MainProcesses).Count -gt 0 } $AppStartTimeoutSec)) { Write-Log 'app did not start'; return $false }
+    $up = Wait-Until { @(Get-MainProcesses).Count -gt 0 } $AppStartTimeoutSec
+    # After the app, so that the worker finds a desktop and waits. Without one it takes over the connection.
+    Start-BootService
+    if (-not $up) { Write-Log 'app did not start'; return $false }
     $true
 }
 
@@ -494,8 +522,10 @@ function Backup-State([string]$Dir) {
         Copy-Item -LiteralPath (Join-Path $InstallDir $n) -Destination $files
     }
     if (-not (Test-Hashes $files $OldHashes)) { throw 'backup does not match rollback payload' }
-    $boot = Join-Path $InstallDir $script:BootFile
-    if (Test-Path -LiteralPath $boot) { Copy-Item -LiteralPath $boot -Destination $files }
+    foreach ($n in $script:BootFiles) {
+        $boot = Join-Path $InstallDir $n
+        if (Test-Path -LiteralPath $boot) { Copy-Item -LiteralPath $boot -Destination $files }
+    }
     $cred = Join-Path $DataDir 'remote-control.bin'
     Copy-Item -LiteralPath $cred -Destination (Join-Path $Dir 'remote-control.bin')
     # Start menu and desktop shortcuts share a file name: back them up by position.
@@ -537,10 +567,12 @@ function Restore-State([string]$Dir) {
     $files = Join-Path $Dir 'install'
     $manifest = Get-Content -LiteralPath (Join-Path $Dir 'backup-manifest.json') -Raw | ConvertFrom-Json -AsHashtable
     if (-not (Test-Hashes $files $OldHashes)) { throw 'backup does not match rollback payload' }
-    # The worker refuses to run with an app of another version, so its file goes back with the app.
+    # The worker refuses to run with an app of another version, so these files go back with the app.
     $names = @($OldHashes.Keys) + 'uninstall.exe'
-    if (Test-Path -LiteralPath (Join-Path $files $script:BootFile)) { $names += $script:BootFile }
-    else { Remove-Item -LiteralPath (Join-Path $InstallDir $script:BootFile) -Force -ErrorAction SilentlyContinue }
+    foreach ($n in $script:BootFiles) {
+        if (Test-Path -LiteralPath (Join-Path $files $n)) { $names += $n }
+        else { Remove-Item -LiteralPath (Join-Path $InstallDir $n) -Force -ErrorAction SilentlyContinue }
+    }
     foreach ($name in $names) {
         $f = Get-Item -LiteralPath (Join-Path $files $name)
         $dest = Join-Path $InstallDir $f.Name
@@ -575,6 +607,10 @@ function Test-Preflight {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     if (([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
         $errors.Add('running elevated; run as the normal user')
+    }
+    if ((Get-SessionId) -eq 0) { $errors.Add('running before sign-in; an upgrade needs the desktop. Sign in first') }
+    if ((Get-BootService) -and -not (Test-BootContract (Join-Path $InstallDir $script:ExeName))) {
+        $errors.Add('the installed build does not know the service of Remote before sign-in, so it cannot be the way back; run RemoteBoot.ps1 -Mode Disable first')
     }
     $v = Get-InstalledVersion
     if ($v -ne $OldVersion) { $errors.Add("installed version is '$v', expected $OldVersion") }
@@ -704,6 +740,10 @@ function Install-New {
         Move-ExeAside 'pre-upgrade'
         $ok = $false
         try { $ok = Invoke-Installer $Installer $InstallerSha256 } catch { Add-Step "installer error: $($_.Exception.Message)" }
+        if ($ok -and (Get-BootService) -and -not (Test-BootContract (Join-Path $InstallDir $script:ExeName))) {
+            Add-Step "$NewVersion does not know the service of Remote before sign-in"
+            return $false
+        }
         if ($ok -and (Test-Hashes $InstallDir $NewHashes) -and (Get-InstalledVersion) -eq $NewVersion) { return $true }
         Add-Step "attempt $attempt failed: ok=$ok newFiles=$(Test-Hashes $InstallDir $NewHashes) version=$(Get-InstalledVersion)"
     }
@@ -797,6 +837,8 @@ function Invoke-Main {
     } finally {
         if ($lock) {
             try { if ($Mode -eq 'Run' -and $script:Changed -and @(Get-MainProcesses).Count -eq 0) { Start-App | Out-Null } } catch { }
+            # Also after an error between the two. The service itself checks what it starts.
+            try { if ($Mode -eq 'Run' -and $script:Changed) { Start-BootService } } catch { }
             $lock.Dispose()
         }
         # The task is left registered (it never triggers again); the lead removes it after reading the result.

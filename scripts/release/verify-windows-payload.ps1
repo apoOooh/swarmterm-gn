@@ -6,7 +6,7 @@ param(
     [Parameter(Mandatory)][string]$ReleaseVersion,
     [string]$BinaryDir = (Join-Path $PSScriptRoot '../../src-tauri/target/release'),
     [string]$SevenZipPath = '7z',
-    # The bundle of Remote before sign-in. Leave it out for Corp, which must not contain it.
+    # The bundle of Remote before sign-in. Leave it out for Corp, which must contain nothing of it.
     [string]$BootBundle
 )
 $ErrorActionPreference = 'Stop'
@@ -36,11 +36,20 @@ foreach ($name in $payloadHashes.Keys) {
 
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('swarmterm-boot-' + [guid]::NewGuid().ToString('n'))
 try {
-    & $SevenZipPath x -y "-o$temp" $SetupPath $script:BootFile | Out-Null
+    & $SevenZipPath x -y "-o$temp" $SetupPath @script:BootFiles | Out-Null
     if ($LASTEXITCODE) { throw "7-Zip could not read $SetupPath" }
-    $packed = Get-Sha256 (Join-Path $temp $script:BootFile)
+    foreach ($name in $script:BootFiles) {
+        $packed = Get-Sha256 (Join-Path $temp $name)
+        if (-not $BootBundle) {
+            if ($packed) { throw "$name must not be in this edition" }
+            continue
+        }
+        $built = if ($name -like '*.mjs') { $BootBundle } else { Join-Path $BinaryDir $name }
+        if (-not $packed -or $packed -ne (Get-Sha256 $built)) { throw "$name in the installer does not match the build" }
+        Write-Output "$packed  $name"
+    }
 } finally { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue }
-if ($BootBundle) {
-    if (-not $packed -or $packed -ne (Get-Sha256 $BootBundle)) { throw "$script:BootFile in the installer does not match the build" }
-    Write-Output "$packed  $script:BootFile"
-} elseif ($packed) { throw "$script:BootFile must not be in this edition" }
+# The service starts only an app that carries this marker, and Corp must never be started by it.
+if ([bool]$BootBundle -ne (Test-BootContract (Join-Path $BinaryDir $script:ExeName))) {
+    throw "$script:ExeName has the wrong start contract for this edition"
+}

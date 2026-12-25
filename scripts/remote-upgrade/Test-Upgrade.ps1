@@ -21,7 +21,7 @@ $scenarios = 'payload', 'happy', 'locked-exe', 'second-attempt', 'no-confirm', '
 'installer-hang', 'new-link-down', 'all-links-down', 'gateway-down', 'cred-deleted', 'panes-closed',
 'preflight-no-link', 'preflight-two-sockets', 'not-quiet', 'aside-safe', 'link-swap', 'restore-fails-gw-down',
 'rollback-throws', 'rollback-reconnect', 'lock-held', 'cred-changed', 'early-confirm', 'error-before-change', 'error-after-change', 'task-run',
-'boot-worker', 'boot-added', 'live-foreign-profile', 'live-link'
+'boot-service', 'boot-stuck', 'boot-old-app', 'boot-new-app', 'boot-added', 'live-foreign-profile', 'live-link'
 
 function Stop-Fakes {
     Get-CimInstance Win32_Process | Where-Object {
@@ -90,12 +90,18 @@ if (-not (Test-Path (Join-Path $bin 'new.exe'))) {
         Set-Content (Join-Path $bin "$v.cs") "class P { static void Main(string[] a) { string v = `"$v`"; System.Threading.Thread.Sleep(300000); } }"
         & $csc /nologo /target:winexe "/out:$(Join-Path $bin "$v.exe")" (Join-Path $bin "$v.cs") | Out-Null
         if ($LASTEXITCODE) { throw 'csc failed' }
+        # Appended text does not change how the program runs.
+        Copy-Item (Join-Path $bin "$v.exe") (Join-Path $bin "$v-contract.exe")
+        Add-Content (Join-Path $bin "$v-contract.exe") 'swarmterm-remote-boot-contract:1;'
         Set-Content (Join-Path $bin "$v-host.exe") "host-$v"
     }
 }
 Set-Content (Join-Path $bin 'new-task.exe') 'runner-new'
+# Which builds know the service of Remote before sign-in.
+$oldApp = if ($Scenario -in 'boot-service', 'boot-stuck', 'boot-new-app') { 'old-contract.exe' } else { 'old.exe' }
+$newApp = if ($Scenario -in 'boot-service', 'boot-stuck', 'boot-old-app') { 'new-contract.exe' } else { 'new.exe' }
 function Get-H($p) { (Get-FileHash $p -Algorithm SHA256).Hash.ToLowerInvariant() }
-Copy-Item (Join-Path $bin 'old.exe') (Join-Path $inst 'swarmterm.exe')
+Copy-Item (Join-Path $bin $oldApp) (Join-Path $inst 'swarmterm.exe')
 Copy-Item (Join-Path $bin 'old-host.exe') (Join-Path $inst 'swarmterm-host.exe')
 Set-Content (Join-Path $inst 'uninstall.exe') 'uninstaller-old'
 Set-Content (Join-Path $data 'remote-control.bin') 'sealed-credential'
@@ -120,7 +126,7 @@ function New-FakeInstaller([string]$Name, [string]$Body) {
 `$inst = '$inst'; `$bin = '$bin'; `$data = '$data'; `$key = '$uninstKey'; `$root = '$root'
 function Stop-ByPath { Get-CimInstance Win32_Process | Where-Object { `$_.ExecutablePath -eq (Join-Path `$inst 'swarmterm.exe') } | ForEach-Object { Stop-Process -Id `$_.ProcessId -Force }; Start-Sleep -Milliseconds 500 }
 function Install([string]`$v, [string]`$ver) {
-  Copy-Item (Join-Path `$bin "`$v.exe") (Join-Path `$inst 'swarmterm.exe') -Force
+  Copy-Item (Join-Path `$bin @{ old = '$oldApp'; new = '$newApp' }[`$v]) (Join-Path `$inst 'swarmterm.exe') -Force
   Copy-Item (Join-Path `$bin "`$v-host.exe") (Join-Path `$inst 'swarmterm-host.exe') -Force
   if ('$Scenario' -like 'boot-*' -and `$v -eq 'new') { Set-Content (Join-Path `$inst 'swarmterm-boot.mjs') 'boot-new' }
   if (`$v -eq 'new') { Copy-Item (Join-Path `$bin 'new-task.exe') (Join-Path `$inst 'swarmterm-task.exe') -Force }
@@ -152,29 +158,38 @@ Start-Process (Join-Path $inst 'swarmterm.exe')
 if ($Scenario -eq 'not-quiet') { Start-Process (Join-Path $inst 'swarmterm.exe') -ArgumentList '--hook' }
 Start-Sleep -Milliseconds 800
 
-# Remote before sign-in: a supervisor that ends on request, and its file from the old build.
+# Remote before sign-in: a service whose worker holds its file open, and that file from the old build.
 $workerFile = Join-Path $inst 'swarmterm-boot.mjs'
 $worker = $null
-if ($Scenario -eq 'boot-worker') {
+if ($Scenario -in 'boot-service', 'boot-stuck', 'boot-old-app', 'boot-new-app') {
     Set-Content $workerFile 'boot-old'
-    $worker = Start-Job -ArgumentList $data {
-        param($data)
-        $file = [IO.File]::Open((Join-Path $data 'remote-boot.running'), 'Create', 'Write', 'None')
-        'ready'
-        for ($i = 0; $i -lt 1200 -and -not (Test-Path (Join-Path $data 'remote-boot.stop')); $i++) { Start-Sleep -Milliseconds 50 }
-        $file.Dispose()
+    $worker = [pscustomobject]@{ Status = 'Running'; Log = [System.Collections.Generic.List[string]]::new(); File = $null }
+    $worker.File = [IO.File]::Open((Join-Path $data 'remote-boot.running'), 'Create', 'Write', 'None')
+    $worker | Add-Member ScriptMethod Refresh { }
+    $worker | Add-Member ScriptMethod Stop {
+        if ($Scenario -eq 'boot-stuck') { throw 'simulated refusal' }
+        # Order: the app is gone and may not come back before the service stops.
+        $held = Test-Path (Join-Path $data 'remote-boot.hold')
+        $this.Log.Add("stop apps=$(@(Get-MainProcesses).Count) held=$held")
+        $this.File.Dispose()
+        $this.Status = 'Stopped'
     }
-    for ($i = 0; $i -lt 200 -and $worker.ChildJobs[0].Output -notcontains 'ready'; $i++) { Start-Sleep -Milliseconds 100 }
+    $worker | Add-Member ScriptMethod Start {
+        $this.Log.Add("start apps=$(@(Get-MainProcesses).Count) held=$(Test-Path (Join-Path $data 'remote-boot.hold'))")
+        $this.File = [IO.File]::Open((Join-Path $data 'remote-boot.running'), 'Create', 'Write', 'None')
+        $this.Status = 'Running'
+    }
 }
 
 # ------------------------------------------------------------ load script with fake paths
 . $script:Upgrade -Mode Library -OldVersion 1.35.13 -NewVersion 1.35.14 -InstallDir $inst -DataDir $data -RunRoot $runs -RunDir $runDir `
     -Installer $newInst -InstallerSha256 (Get-H $newInst) -RollbackInstaller $oldInst -RollbackInstallerSha256 (Get-H $oldInst) `
-    -OldHashes @{ 'swarmterm.exe' = (Get-H (Join-Path $bin 'old.exe')); 'swarmterm-host.exe' = (Get-H (Join-Path $bin 'old-host.exe')) } `
-    -NewHashes @{ 'swarmterm.exe' = (Get-H (Join-Path $bin 'new.exe')); 'swarmterm-host.exe' = (Get-H (Join-Path $bin 'new-host.exe')); 'swarmterm-task.exe' = (Get-H (Join-Path $bin 'new-task.exe')) } `
+    -OldHashes @{ 'swarmterm.exe' = (Get-H (Join-Path $bin $oldApp)); 'swarmterm-host.exe' = (Get-H (Join-Path $bin 'old-host.exe')) } `
+    -NewHashes @{ 'swarmterm.exe' = (Get-H (Join-Path $bin $newApp)); 'swarmterm-host.exe' = (Get-H (Join-Path $bin 'new-host.exe')); 'swarmterm-task.exe' = (Get-H (Join-Path $bin 'new-task.exe')) } `
     -UninstallKey $uninstKey -ProductKey $prodKey -Shortcuts $shortcuts -TaskName "SwarmtermUpgradeTest-$Scenario" `
     -InstallerTimeoutSec 8 -AppStartTimeoutSec 8 -FirstLinkDeadlineSec 4 -KeepCheckSec 6 -LinkStableSec 2 -LinkPollSec 1 `
-    -RollbackLinkTimeoutSec 4 -ConfirmMinutes 0.1 -QuietSec 1 -QuietTimeoutSec 4 -ExitTimeoutSec 8 -WebViewExitTimeoutSec 2
+    -RollbackLinkTimeoutSec 4 -ConfirmMinutes 0.1 -QuietSec 1 -QuietTimeoutSec 4 -ExitTimeoutSec 8 -WebViewExitTimeoutSec 2 `
+    -BootStopTimeoutSec 2 -BootService 'swarmterm-upgrade-test-none'
 $Mode = 'Run'
 $script:RunDir = $runDir
 
@@ -222,13 +237,14 @@ if ($Scenario -eq 'task-run') {
 $script:Calls = 0
 $script:GwCalls = 0
 function Resolve-GatewayIps { '127.0.0.1' }
+if ($worker) { function Get-BootService { $worker } }
 function Get-LinkConnections {
     $script:Calls++
     if (@(Get-MainProcesses).Count -eq 0) { return @() }
     $isNew = Test-Hashes $InstallDir $NewHashes
     $up = switch ($Scenario) {
         'preflight-no-link' { $false }
-        { $_ -in 'boot-worker', 'boot-added', 'new-link-down', 'cred-changed', 'rollback-reconnect' } { -not $isNew }
+        { $_ -in 'boot-service', 'boot-stuck', 'boot-added', 'new-link-down', 'cred-changed', 'rollback-reconnect' } { -not $isNew }
         { $_ -in 'all-links-down', 'gateway-down', 'restore-fails-gw-down', 'rollback-throws' } { $script:Calls -eq 1 }
         default { $true }
     }
@@ -289,7 +305,7 @@ if ($Scenario -notin 'no-confirm', 'early-confirm') {
 
 Invoke-Main
 if ($heldLock) { $heldLock.Dispose() }
-if ($worker) { Stop-Job $worker -ErrorAction SilentlyContinue; Remove-Job $worker -Force -ErrorAction SilentlyContinue }
+if ($worker) { $worker.File.Dispose(); $worker.Log | ForEach-Object { "  service: $_" } }
 if ($confirmJob) { Stop-Job $confirmJob -ErrorAction SilentlyContinue; Remove-Job $confirmJob -Force -ErrorAction SilentlyContinue }
 
 # ------------------------------------------------------------ assertions
@@ -328,9 +344,15 @@ $expect = @{
     'early-confirm'         = { $res.outcome -eq 'rolled-back' -and $isOld -and $mains -eq 1 -and $steps -match 'no user confirmation' }
     'error-before-change'   = { $res.outcome -eq 'aborted-preflight' -and $isOld -and $mains -eq 1 -and $rollbacks -eq 0 }
     'error-after-change'    = { $res.outcome -eq 'rolled-back' -and $isOld -and $mains -eq 1 -and $rollbacks -eq 1 -and $steps -match 'unexpected error' }
-    'boot-worker'           = { $res.outcome -eq 'rolled-back' -and $isOld -and (Get-Content $workerFile) -eq 'boot-old' -and $steps -match 'stopped the worker' -and
-        $steps -notmatch 'WARNING: the worker' -and -not (Test-Path (Join-Path $data 'remote-boot.running')) -and -not (Test-Path (Join-Path $data 'remote-boot.stop')) }
-    'boot-added'            = { $res.outcome -eq 'rolled-back' -and $isOld -and -not (Test-Path $workerFile) -and $steps -notmatch 'the worker of Remote' }
+    # Stopped for the new build, again for the way back, and running at the end.
+    'boot-service'          = { $res.outcome -eq 'rolled-back' -and $isOld -and $mains -eq 1 -and (Get-Content $workerFile) -eq 'boot-old' -and
+        ($worker.Log -join '|') -eq ((@('stop apps=0 held=True', 'start apps=1 held=False') * 2) -join '|') -and -not (Test-Path (Join-Path $data 'remote-boot.hold')) }
+    # A service that does not let go of the files: nothing is copied, and the old app comes back.
+    'boot-stuck'            = { $isOld -and $mains -eq 1 -and $worker.Status -eq 'Running' -and -not (Test-Path (Join-Path $data 'remote-boot.hold')) -and
+        -not (Test-Path (Join-Path $root 'new-setup.count')) }
+    'boot-old-app'          = { $res.outcome -eq 'aborted-preflight' -and $isOld -and $mains -eq 1 -and $logText -match 'cannot be the way back' -and -not $worker.Log.Count }
+    'boot-new-app'          = { $res.outcome -eq 'rolled-back' -and $isOld -and $mains -eq 1 -and $steps -match 'does not know the service' -and $worker.Status -eq 'Running' }
+    'boot-added'            = { $res.outcome -eq 'rolled-back' -and $isOld -and -not (Test-Path $workerFile) -and $steps -notmatch 'of Remote before' }
     'cred-deleted'          = { $res.outcome -eq 'rolled-back' -and $isOld -and $credSame -and $mains -eq 1 }
     'panes-closed'          = { $res.outcome -eq 'rolled-back' -and $isOld -and $steps -match 'all panes closed' }
     'preflight-no-link'     = { $res.outcome -eq 'aborted-preflight' -and $isOld -and $mains -eq 1 -and -not (Test-Path (Join-Path $runDir 'backup-manifest.json')) }
