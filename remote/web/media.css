@@ -259,3 +259,18 @@
     min-height: calc(var(--frame-height) + 84px);
   }
 }
+
+.media-empty {
+  grid-column: 1 / -1;
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 18px 10px;
+}
+.media-empty p {
+  margin: 0;
+  max-width: 40ch;
+  line-height: 1.5;
+  color: var(--muted);
+}

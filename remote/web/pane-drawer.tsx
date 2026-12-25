@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { MessageSquarePlus, PanelLeft, PanelsTopLeft, X } from 'lucide-react'
 import { useDialog } from './dialog'
 import { type DirectoryProps, useDirectoryView, WorkspaceList } from './directory'
+import { Tasks } from './tasks'
 import './pane-drawer.css'
 
 // Keep the outer edge free for system Back. Only a deliberate horizontal
@@ -74,6 +75,7 @@ function Switcher({ trigger, close, ...props }: DirectoryProps & { trigger: HTML
       onClick={e => { if (e.target === e.currentTarget && e.clientX >= e.currentTarget.getBoundingClientRect().right) close() }}>
       <div className="drawer-heading">
         <strong>Switch panes</strong>
+        {props.tasks?.available && <Tasks {...props.tasks} />}
         <button aria-label="Close pane switcher" onClick={close}><X size={20} aria-hidden="true" /></button>
       </div>
       <div className="directory-panel workspace-rail">

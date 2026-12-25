@@ -18,6 +18,7 @@ import { useCommands, type MenuInput } from './cli'
 import { RecoveredFile } from './file-picker'
 import { CreateDialog } from './create-dialog'
 import type { CreateIntent } from './create'
+import { Tasks } from './tasks'
 import { PaneDrawer } from './pane-drawer'
 import { Directory, PaneState, paneStatusLabel, type DirectoryProps, useDirectoryView } from './directory'
 import { SessionHeader, SessionSheet, AgentButton } from './session-header'
@@ -665,6 +666,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                     ...change, agent: p.agent, accountRevision: p.account!.revision,
                   }), trigger, name)} />
               )}
+              {directoryProps.tasks?.available && <Tasks {...directoryProps.tasks} />}
             </SessionSheet>}
             <Chat
               bookmark={bookmark}

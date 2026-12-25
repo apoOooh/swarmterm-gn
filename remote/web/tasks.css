@@ -1,13 +1,23 @@
-.workspace-directory .workspace-heading .tasks-open {
+.workspace-directory .workspace-heading .tasks-open,
+.drawer-heading .tasks-open {
   flex: none;
-  padding-inline: 10px;
+  gap: 6px;
+  padding-inline: 8px;
+  margin-block: 0;
   color: var(--accent);
-  -webkit-tap-highlight-color: transparent;
-  background: #19332f;
-  border-color: #326055;
+  background: transparent;
+  white-space: nowrap;
 }
-.workspace-directory .workspace-heading .tasks-open:active {
-  background: #2b4c47;
+.drawer-heading .tasks-open {
+  margin-left: auto;
+  margin-right: 4px;
+}
+.workspace-heading .tasks-open:is(:hover, :active),
+.drawer-heading .tasks-open:is(:hover, :active) {
+  background: var(--raised);
+}
+.workspace-heading:has(.tasks-open) {
+  margin-bottom: 10px;
 }
 .workspace-heading .tasks-upgrade {
   line-height: 1.25;

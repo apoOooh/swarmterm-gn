@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [1.35.22] - 2026-12-25
+
+### Fixed
+
+- Remote now recognizes linked workspace images and videos regardless of age, including earlier chat pages. The **Media** action stays visible in live sessions with an empty gallery.
+
+### Changed
+
+- Open Tasks directly from the chat **…** menu or swipe right and tap **Tasks** in the pane drawer. The Workspaces shortcut now aligns with the other heading controls.
+
 ## [1.35.21] - 2026-12-25
 
 ### Fixed

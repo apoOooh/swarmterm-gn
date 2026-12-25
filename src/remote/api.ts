@@ -71,7 +71,10 @@ export function clearPeerCatalogs({ keepSavedChats = false } = {}) {
   clearDrafts()
   clearForce()
   clearQueues()
-  for (const target of targets.values()) delete target.completedEffort
+  for (const target of targets.values()) {
+    delete target.completedEffort
+    delete target.lastMediaProbe
+  }
   // Keep the reading position on a transport retry, never an approval.
   if (keepSavedChats) {
     for (const target of savedTargets.values()) target.generation = random()
@@ -111,7 +114,7 @@ function savedInventory(entries: SavedWorkspace[]) {
 // A PTY can switch conversations without respawning. Keep the identity tuple
 // local and issue a new opaque handle whenever the observed target changes.
 type Target = {
-  lastMediaProbe?: string
+  lastMediaProbe?: { paths: string; at: number }
   accountStamp?: AccountStamp
   layout: string
   /** The conversation and process, each unknown until first reported. */
@@ -714,13 +717,11 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
       cursor.media = handles
     }
     const result = await thread(agent, sid, leaf.accountId, guard)
-    const latest = result.page?.messages.at(-1)
     const owner = targets.get(tid)
-    if (!q.before && latest?.role === 'assistant' && !latest.activity && owner && owner.lastMediaProbe !== latest.key &&
-        leaf.sessionId && (agent === 'codex' || agent === 'claude-code') && isRunning(leaf)) {
-      await media.detect(tid, w.cwd, leaf.name ?? agent, latest, () => stillCurrent() && isRunning(leaf))
+    if (result.page && owner && leaf.sessionId && supported(agent) && isRunning(leaf)) {
+      await media.detect(tid, w.cwd, leaf.name ?? agent, result.page.messages, owner,
+        () => stillCurrent() && isRunning(leaf))
       guard()
-      owner.lastMediaProbe = latest.key
     }
     if (result.page) media.annotate(issued.generation, result.page.messages)
     return { ...(sid === leaf.resumeSessionId ? resumed(result) : result), generation }
