@@ -174,7 +174,7 @@ async fn with_transcript<T: Send + 'static>(
     agent_id: String,
     session_id: String,
     account_id: Option<String>,
-    read: impl FnOnce(&File, &str, bool) -> Option<T> + Send + 'static,
+    read: impl FnOnce(&File, &str, bool, &std::path::Path) -> Option<T> + Send + 'static,
 ) -> Result<Option<T>, String> {
     webview
         .state::<crate::pty::AppState>()
@@ -211,10 +211,22 @@ async fn with_transcript<T: Send + 'static>(
         let Ok(Some(file)) = try_open_plain(&path, false) else {
             return Ok(None);
         };
-        Ok(read(&file, &session_id, agent_id == "codex"))
+        Ok(read(&file, &session_id, agent_id == "codex", &path))
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[derive(Serialize)]
+pub(crate) struct Header {
+    version: String,
+    model: Option<Model>,
+    dirty: bool,
+}
+
+fn version(file: &File) -> Option<String> {
+    let meta = file.metadata().ok()?;
+    Some(format!("{}:{:?}", meta.len(), meta.modified().ok()?))
 }
 
 pub(crate) async fn query(
@@ -222,22 +234,34 @@ pub(crate) async fn query(
     agent_id: String,
     session_id: String,
     account_id: Option<String>,
-) -> Result<Option<Model>, String> {
+    previous: Option<String>,
+    watched: bool,
+) -> Result<Option<Header>, String> {
     with_transcript(
         webview,
         agent_id,
         session_id,
         account_id,
-        |file, session, is_codex| {
-            if is_codex && !sessions::codex::rollout_matches(file, session) {
-                return None;
-            }
-            let text = tail(file)?;
-            if is_codex {
-                codex(&text)
+        move |file, session, is_codex, path| {
+            let version = version(file)?;
+            let model = if previous.as_ref() == Some(&version) {
+                None
             } else {
-                claude(&text)
-            }
+                if is_codex && !sessions::codex::rollout_matches(file, session) {
+                    return None;
+                }
+                let text = tail(file)?;
+                if is_codex {
+                    codex(&text)
+                } else {
+                    claude(&text)
+                }
+            };
+            Some(Header {
+                version,
+                model,
+                dirty: watched && super::agents::changed(path),
+            })
         },
     )
     .await
@@ -249,8 +273,7 @@ type Sample = (String, Option<crate::account_status::Usage>);
 // defers the rollout's modification time until the CLI closes its handle.
 // Never read the JSONL or the large session header again on an unchanged tick.
 fn changed_usage(file: &File, session: &str, previous: Option<&str>) -> Option<Sample> {
-    let meta = file.metadata().ok()?;
-    let version = format!("{}:{:?}", meta.len(), meta.modified().ok()?);
+    let version = version(file)?;
     let mut start = file;
     start.rewind().ok()?;
     if previous == Some(version.as_str()) || !sessions::codex::rollout_matches(file, session) {
@@ -272,7 +295,7 @@ pub(crate) async fn usage(
         "codex".into(),
         session_id,
         account_id,
-        move |file, session, _| changed_usage(file, session, previous.as_deref()),
+        move |file, session, _, _| changed_usage(file, session, previous.as_deref()),
     )
     .await
 }

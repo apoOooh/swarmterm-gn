@@ -947,9 +947,19 @@ pub async fn remote_model(
     agent_id: String,
     session_id: String,
     account_id: Option<String>,
-) -> Result<Option<crate::remote::model::Model>, String> {
+    previous: Option<String>,
+    watched: Option<bool>,
+) -> Result<Option<crate::remote::model::Header>, String> {
     files_main_only(&webview)?;
-    crate::remote::model::query(webview, agent_id, session_id, account_id).await
+    crate::remote::model::query(
+        webview,
+        agent_id,
+        session_id,
+        account_id,
+        previous,
+        watched.unwrap_or(false),
+    )
+    .await
 }
 
 /// Commands, skills and models the installed CLI reports for this pane's

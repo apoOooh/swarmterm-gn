@@ -341,11 +341,12 @@ function inventory(watching?: () => boolean, watched?: Request): Workspace[] {
           const running = isRunning(p)
           const tid = p.terminalId
           const session = p.sessionId ?? p.resumeSessionId
+          const selected = watched?.workspaceId === w.id && watched.paneId === p.id
           if (watching && running && p.agentId === 'codex' && session && p.accountId === getTerminalAccountId(tid)) {
             const owner = targets.get(tid)!
             const cursor = owner.usageCursor ??= {}
             void watchUsage(cursor, tid, session, p.accountId,
-              status(tid) === 'working' || (watched?.workspaceId === w.id && watched.paneId === p.id), () =>
+              status(tid) === 'working' || selected, () =>
               watching() && targets.get(tid) === owner && owner.usageCursor === cursor &&
               owner.spawn === getTerminalSpawnId(tid) && isRunning(p) && p.accountId === getTerminalAccountId(tid))
           }
@@ -370,7 +371,7 @@ function inventory(watching?: () => boolean, watched?: Request): Workspace[] {
             phase: why,
             ...(running && cliState({
               tid: p.terminalId, generation: current.generation, agent: p.agentId!,
-              sessionId: p.sessionId, accountId: p.accountId,
+              sessionId: session, accountId: p.accountId, watched: selected,
             })),
             media: getTerminalStatus(p.terminalId).kind === 'running' ? media.list(current.generation) : undefined,
           }

@@ -251,6 +251,7 @@ export type LaunchAgent = {
 }
 export type Pane = {
   agentTree?: true
+  agentRevision?: number
   id: string
   /** One-based desktop position, null for a parked pane. Saved and legacy inventories omit it. */
   number?: number | null

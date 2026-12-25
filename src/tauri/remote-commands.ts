@@ -11,8 +11,13 @@ export function remoteCommands(target: FileTarget, agentId: string, accountId?: 
 /** A null model means the CLI switched to one the reader cannot name. */
 export type TranscriptModel = { model: string | null; effort: string | null }
 
-export function remoteModel(agentId: string, sessionId: string, accountId?: string) {
-  return invoke<TranscriptModel | null>('remote_model', { agentId, sessionId, accountId })
+type Header = { version: string; model: TranscriptModel | null; dirty: boolean }
+
+export async function remoteModel(agentId: string, sessionId: string, accountId: string | undefined,
+  previous: string | undefined, watched: boolean, observe: (header: Header) => void) {
+  const header = await invoke<Header | null>('remote_model', { agentId, sessionId, accountId, previous, watched })
+  if (header) observe(header)
+  return header?.model
 }
 
 export function remoteCodexUsage(sessionId: string, accountId?: string, previous?: string) {
