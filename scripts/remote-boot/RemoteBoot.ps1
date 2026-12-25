@@ -1,198 +1,360 @@
-# Windows PowerShell 5.1+ or PowerShell 7. Windows asks for the password itself; this script never sees it.
+# Remote before sign-in: set up, check, rehearse, switch off (docs/remote-before-login.md).
+# Windows PowerShell 5.1+ or PowerShell 7, as the paired user, without administrator rights: only one short step
+# asks Windows for them. No password is needed or stored.
 [CmdletBinding(SupportsShouldProcess, ConfirmImpact='Medium')]
 param(
-    [ValidateSet('Plan','Stage','Install','Disable')][string]$Mode = 'Plan',
+    [ValidateSet('Plan','Install','Status','Check','Rehearse','Disable','RehearseTask')][string]$Mode = 'Plan',
     [string]$InstallDirectory = (Join-Path $env:LOCALAPPDATA 'Swarmterm GN'),
+    # Empty = found on PATH.
     [string]$Node,
     [string]$Codex,
     [string]$Claude,
-    [string]$OutputDirectory,
+    [ValidateRange(2, 30)][int]$Minutes = 5,
+    [int]$CopyTimeoutSec = 90,
+    [int]$CheckTimeoutSec = 150,
     [int]$StopTimeoutSec = 90,
+    [switch]$ConfirmRehearse,
     [switch]$ConfirmDisable
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+$serviceName = 'SwarmtermGNBoot'
+$contract = 'swarmterm-remote-boot-contract:1;'
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+# The name the uninstaller removes.
+$runName = 'Swarmterm GN'
+$rehearsal = 'Swarmterm GN Remote rehearsal'
+$rehearsalBack = 'Swarmterm GN Remote rehearsal, way back'
+
+# ---------------------------------------------------------------- Windows, replaced in the tests
+
+function Get-BootService { Get-Service -Name $serviceName -ErrorAction SilentlyContinue }
+
+# Runs the service program once with administrator rights. Its exit code is a Windows error code.
+function Invoke-Elevated([string]$Program, [string]$Arguments) {
+    $process = Start-Process -FilePath $Program -ArgumentList $Arguments -Verb RunAs -WindowStyle Hidden -PassThru -Wait
+    return $process.ExitCode
+}
+
+# Where this account comes from: 'Local', 'MicrosoftAccount', 'ActiveDirectory', 'AzureAD' or nothing.
+function Get-AccountSource {
+    $user = Get-LocalUser -SID $sid -ErrorAction SilentlyContinue
+    if ($user) { "$($user.PrincipalSource)" }
+}
+
+function Get-MainApp([string]$Exe) {
+    $session = (Get-Process -Id $PID).SessionId
+    # Helpers of running agents (--mcp-stdio, --hook) use the same program.
+    @(Get-CimInstance Win32_Process -Filter "Name='swarmterm.exe'" | Where-Object {
+        $_.SessionId -eq $session -and $_.ExecutablePath -ieq $Exe -and "$($_.CommandLine)" -notmatch '\s--[a-z]'
+    } | ForEach-Object ProcessId)
+}
+
+function Start-MainApp([string]$Exe) {
+    # Through Explorer, so that it does not belong to this console or task.
+    Start-Process -FilePath (Join-Path $env:SystemRoot 'explorer.exe') -ArgumentList "`"$Exe`""
+}
+
+# One-time task of this user. It removes itself some time after it was due.
+function Register-Once([string]$Name, [datetime]$At, [string]$Program, [string]$Arguments) {
+    $trigger = New-ScheduledTaskTrigger -Once -At $At
+    $trigger.EndBoundary = $At.AddHours(2).ToString('s')
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
+        -ExecutionTimeLimit (New-TimeSpan -Hours 1) -DeleteExpiredTaskAfter (New-TimeSpan -Minutes 1)
+    $null = Register-ScheduledTask -TaskName $Name -Force -Trigger $trigger -Settings $settings `
+        -Action (New-ScheduledTaskAction -Execute $Program -Argument $Arguments) `
+        -Principal (New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive -RunLevel Limited)
+    $task = Get-ScheduledTask -TaskName $Name
+    if ("$($task.State)" -ne 'Ready' -or !($task | Get-ScheduledTaskInfo).NextRunTime) { throw "Windows does not plan to run '$Name'." }
+}
+
+function Remove-Once([string]$Name) {
+    Unregister-ScheduledTask -TaskName $Name -Confirm:$false -ErrorAction SilentlyContinue
+}
+
+# ---------------------------------------------------------------- end of Windows
+
 function Get-BootFile([string]$Path, [string]$Name) {
-    if ($Path -notmatch '^[A-Za-z]:\\' -or $Path.Contains('%') -or
-        [IO.Path]::GetFileName($Path) -ine $Name) {
+    if ($Path -notmatch '^[A-Za-z]:\\' -or $Path.Contains('%') -or [IO.Path]::GetFileName($Path) -ine $Name) {
         throw "Provide a local absolute path to $Name."
     }
-    $file = Get-Item -LiteralPath $Path
-    if ($file -isnot [IO.FileInfo] -or !$file.Length) { throw "Missing or empty $Name." }
+    $file = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
+    if ($file -isnot [IO.FileInfo] -or !$file.Length) { throw "Missing or empty: $Path" }
     return $file.FullName
 }
 
-function New-BootDefinition([bool]$Background) {
-    $escaped = [Security.SecurityElement]::Escape($exe)
-    $folder = [Security.SecurityElement]::Escape([IO.Path]::GetDirectoryName($exe))
-    if ($Background) {
-        $trigger = '<BootTrigger><Enabled>true</Enabled><Delay>PT30S</Delay></BootTrigger>'
-        $logon = 'Password'
-        $arguments = '<Arguments>--remote-boot</Arguments>'
-        $restart = '<RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure>'
-    } else {
-        $trigger = "<LogonTrigger><Enabled>true</Enabled><UserId>$sid</UserId></LogonTrigger>"
-        $logon = 'InteractiveToken'
-        $arguments = ''
-        $restart = ''
-    }
-    return @"
-<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>Swarmterm GN Remote ($logon) for $sid</Description></RegistrationInfo>
-  <Triggers>$trigger</Triggers>
-  <Principals><Principal id="Owner"><UserId>$sid</UserId><LogonType>$logon</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <StartWhenAvailable>true</StartWhenAvailable>
-    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <Priority>5</Priority>
-    $restart
-  </Settings>
-  <Actions Context="Owner"><Exec><Command>$escaped</Command>$arguments<WorkingDirectory>$folder</WorkingDirectory></Exec></Actions>
-</Task>
-"@
-}
-
-function Write-NewBootFile($Path, $Text, $Encoding) {
-    $bytes = $Encoding.GetPreamble() + $Encoding.GetBytes($Text)
-    $stream = [IO.File]::Open($Path, 'CreateNew', 'Write', 'None')
-    try { $stream.Write($bytes, 0, $bytes.Length) }
-    finally { $stream.Dispose() }
-}
-
-# The supervisor holds remote-boot.running open until it has handed its
-# sessions over and ended. The file can be deleted only when none runs.
-function Stop-BootWorker {
-    if (![IO.Directory]::Exists($dir)) { return }
-    $running = Join-Path $dir 'remote-boot.running'
-    $stop = Join-Path $dir 'remote-boot.stop'
-    $end = [DateTime]::UtcNow.AddSeconds($StopTimeoutSec)
-    try {
-        while ($true) {
-            try { [IO.File]::Delete($running); return }
-            catch [IO.IOException], [UnauthorizedAccessException] { }
-            if ([DateTime]::UtcNow -ge $end) { throw 'The background worker did not stop in time. Nothing was removed. Try again.' }
-            # Repeated: a supervisor that has just started removes older requests.
-            try { [IO.File]::WriteAllBytes($stop, [byte[]]@()) } catch [IO.IOException], [UnauthorizedAccessException] { }
-            Start-Sleep -Milliseconds 500
-        }
-    } finally { [IO.File]::Delete($stop) }
-}
-
-# The definition of a task, or nothing if there is none. schtasks reports a
-# missing task and any other failure alike, so ask the service itself.
-function Get-BootTask([string]$Name) {
-    $service = New-Object -ComObject 'Schedule.Service'
-    $service.Connect()
-    try { return $service.GetFolder('\').GetTask($Name).Xml }
-    catch {
-        if ($_.Exception.GetBaseException().HResult -eq 0x80070002) { return }
-        throw "Cannot check the task '$Name'. Nothing was changed. $($_.Exception.Message)"
+function Find-Program([string]$Given, [string]$Name) {
+    if ($Given) { return Get-BootFile $Given $Name }
+    foreach ($found in @(Get-Command $Name -CommandType Application -All -ErrorAction SilentlyContinue)) {
+        try { return Get-BootFile $found.Source $Name } catch { continue }
     }
 }
 
-# Bind the actual operation to the signed-in user's known folder, never
-# the service account, an environment override or a supplied profile.
+function Write-BootConfig([byte[]]$Bytes) {
+    $new = "$config.new"
+    [IO.File]::WriteAllBytes($new, $Bytes)
+    if ([IO.File]::Exists($config)) { [IO.File]::Replace($new, $config, [NullString]::Value) } else { [IO.File]::Move($new, $config) }
+}
+
+function Remove-BootFile([string]$Name) {
+    try { [IO.File]::Delete((Join-Path $dir $Name)) }
+    # A desktop that is open keeps its lock files. They mean nothing without the rest.
+    catch [IO.IOException], [UnauthorizedAccessException] { if ($Name -notlike '*.lock') { throw } }
+}
+
+function Wait-Until([scriptblock]$Test, [int]$Seconds) {
+    $end = [DateTime]::UtcNow.AddSeconds($Seconds)
+    while ($true) {
+        if (& $Test) { return $true }
+        if ([DateTime]::UtcNow -ge $end) { return $false }
+        Start-Sleep -Milliseconds 500
+    }
+}
+
+function Invoke-ServiceStep([string]$Program, [string]$Arguments, [string]$What) {
+    Write-Host 'Windows may now ask for administrator rights, on the screen of this PC.'
+    # Nothing may exchange the file between this moment and its end.
+    $lock = [IO.File]::Open($Program, 'Open', 'Read', 'Read')
+    try { $code = Invoke-Elevated $Program $Arguments }
+    catch { throw "$What needs administrator rights, and Windows did not grant them. $($_.Exception.Message)" }
+    finally { $lock.Dispose() }
+    if ($code) { throw "$What failed. Windows reports: $(([ComponentModel.Win32Exception][int]$code).Message) ($code)" }
+}
+
+function Get-RunEntry {
+    $key = Get-ItemProperty -LiteralPath $runKey -ErrorAction SilentlyContinue
+    if ($key -and $key.PSObject.Properties[$runName]) { $key.$runName }
+}
+
+function Get-CheckReport { try { Get-Content -LiteralPath (Join-Path $dir 'remote-boot.check') -Raw | ConvertFrom-Json } catch { } }
+
+function Get-WorkerStatus {
+    try { @(Get-Content -LiteralPath (Join-Path $dir 'remote-boot.status') -ErrorAction Stop) } catch { @() }
+}
+
+# The words the worker uses while its connection to the gateway is up.
+function Test-WorkerOnline { "$(Get-WorkerStatus | Select-Object -First 1)" -match '^(online|partial|recovery|terminal host unavailable)\b' }
+
+$texts = @{
+    'elevated' = 'It would run with administrator rights and refuses to.'
+    'switched-off' = 'It is switched off: no set-up file, or an administrator policy.'
+    'pairing' = 'The encrypted copy of the pairing is missing or unreadable.'
+    'node' = 'Node.js 24 or later was not found.'
+    'gateway' = 'The gateway did not answer.'
+    'terminal-host' = 'Terminals do not start in the background.'
+    'worker' = 'The background worker did not answer.'
+    'installation' = 'Files of the installation are missing.'
+    'no-cli' = 'Neither Claude Code nor Codex starts in the background.'
+    'login' = 'No Claude Code or Codex account is signed in.'
+    'files' = 'The account list or the set-up file is damaged.'
+    'sessions' = 'Some saved sessions would not open again.'
+    'cli:codex' = 'Codex does not start in the background.'
+    'cli:claude-code' = 'Claude Code does not start in the background.'
+}
+function Get-Text([string]$Code) { if ($texts.ContainsKey($Code)) { $texts[$Code] } else { $Code } }
+
+# A rehearsal where the worker would run. It opens no connection to the phone and disturbs nothing.
+function Invoke-Check {
+    $service = Get-BootService
+    if (!$service) { throw 'Not set up. Run Install first.' }
+    if ("$($service.Status)" -ne 'Running') { $service.Start(); $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(20)) }
+    $file = Join-Path $dir 'remote-boot.check'
+    $before = [IO.File]::GetLastWriteTimeUtc($file)
+    $service.ExecuteCommand(200)
+    Write-Host 'Checking in the background, up to two minutes ...'
+    if (!(Wait-Until { [IO.File]::GetLastWriteTimeUtc($file) -ne $before } $CheckTimeoutSec)) {
+        throw "The check gave no answer. See $log"
+    }
+    Get-CheckReport
+}
+function Show-Check($Report) {
+    if (!$Report) { 'Check: none yet.'; return }
+    $at = [DateTimeOffset]::FromUnixTimeSeconds([long]$Report.at).LocalDateTime
+    "Check of $($at.ToString('yyyy-MM-dd HH:mm')), version $($Report.version): $($Report.sessions) saved sessions would open again, $($Report.left_out) would not."
+    foreach ($code in @($Report.problems)) { "PROBLEM: $(Get-Text $code)" }
+    foreach ($code in @($Report.warnings)) { "Note: $(Get-Text $code)" }
+    if (@($Report.problems).Count) { 'NOT READY. Do not restart this PC before the problem is solved.' } else { 'Ready.' }
+}
+
+# ---------------------------------------------------------------- who and where
+
+# Bind the operation to the signed-in user's known folder, never the
+# service account, an environment override or a supplied profile.
 $owner = [Security.Principal.WindowsIdentity]::GetCurrent()
 $sid = $owner.User.Value
-if ($owner.IsSystem -or !$owner.IsAuthenticated -or ![Environment]::UserInteractive) {
-    throw 'Run this helper in the paired user desktop.'
-}
+if ($owner.IsSystem -or !$owner.IsAuthenticated) { throw 'Run this as the user who paired the phone.' }
 $dir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'com.apooooh.swarmterm.gn'
 $config = Join-Path $dir 'remote-boot.json'
-$admin = ([Security.Principal.WindowsPrincipal]$owner).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-$tasks = [ordered]@{ 'Swarmterm GN Boot' = 'Swarmterm-Boot.xml'; 'Swarmterm GN Desktop' = 'Swarmterm-Desktop.xml' }
+$log = Join-Path $env:ProgramFiles 'Swarmterm GN Boot\service.log'
+$exe = Join-Path $InstallDirectory 'swarmterm.exe'
+$setup = Join-Path $InstallDirectory 'swarmterm-boot-service.exe'
+$interactive = [Environment]::UserInteractive
+if ($Mode -notin 'Plan','Status','Check' -and !$interactive) {
+    throw 'This pane began before sign-in, where Windows cannot show its question. Open a new pane after signing in.'
+}
+
 if ($Mode -eq 'Plan') {
-    "Owner $($owner.Name) ($sid). No writes or task registration."
-    "Stage requires the matching Swarmterm build, Node 24+, and direct codex.exe or claude.exe paths."
-    "Stage creates $config and two task XML files in a new output directory."
-    "Install registers both from an administrator console of the same user. Windows asks for the password once."
-    "Boot runs after 30 seconds with a password logon and limited rights."
-    "Desktop takeover runs at owner sign-in. No password is stored by this helper."
-    "Use only after pairing, opting into startup workspaces and arranging independent recovery."
+    "Owner $($owner.Name) ($sid). Nothing is written or installed in this mode."
+    'Install    puts a small Windows service into Program Files (administrator rights, no password), starts Swarmterm at'
+    '           sign-in, and checks everything in the background. Run it again after an update of the service.'
+    'Status     shows the service, the worker and the last check.'
+    'Check      runs the check again. It disturbs nothing.'
+    'Rehearse   closes the app for some minutes, so that you can try the phone without a restart (-ConfirmRehearse).'
+    'Disable    removes all of it (-ConfirmDisable). The pairing and your sessions stay.'
+    return
+}
+
+if ($Mode -eq 'Status') {
+    $service = Get-BootService
+    "Service: $(if ($service) { $service.Status } else { 'not installed' })"
+    "Set-up file: $(if ([IO.File]::Exists($config)) { 'present' } else { 'missing' })"
+    "Start at sign-in: $(if (Get-RunEntry) { 'yes' } else { 'no' })"
+    "Worker: $((Get-WorkerStatus) -join ' | ')"
+    Show-Check (Get-CheckReport)
+    if ([IO.File]::Exists($log)) { 'Service log:'; Get-Content -LiteralPath $log -Tail 5 -ErrorAction SilentlyContinue }
+    $last = Join-Path $dir 'remote-boot.rehearsal'
+    if ([IO.File]::Exists($last)) { 'Last rehearsal:'; Get-Content -LiteralPath $last }
+    return
+}
+
+if ($Mode -eq 'Check') {
+    $report = Invoke-Check
+    Show-Check $report
+    if (@($report.problems).Count) { throw 'Remote before sign-in is not ready.' }
     return
 }
 
 if ($Mode -eq 'Disable') {
-    if (!$ConfirmDisable) { throw 'This removes both tasks and the startup configuration. Specify -ConfirmDisable.' }
-    # Only an administrator sees every task. Without that a remaining one could look like none.
-    if (!$admin) { throw 'Disable needs an administrator console. Open one as the user who set this up.' }
-    $present = @($tasks.Keys | Where-Object {
-        $xml = Get-BootTask $_
-        if ($xml -and !$xml.Contains("<UserId>$sid</UserId>")) {
-            throw "'$_' belongs to another user. Run Disable as that user. Nothing was changed."
+    if (!$ConfirmDisable) { throw 'After this the phone cannot reach the PC before sign-in. Specify -ConfirmDisable.' }
+    if ($PSCmdlet.ShouldProcess($dir, 'Remove the service, the start at sign-in and the set-up files')) {
+        # First what can be refused. Then nothing has changed.
+        if (Get-BootService) {
+            if (![IO.File]::Exists($setup)) { throw "Missing: $setup. Install Swarmterm again, then run Disable." }
+            Invoke-ServiceStep $setup "remove $sid" 'Removing the service'
         }
-        $xml
-    })
-    if ($PSCmdlet.ShouldProcess($dir, 'Stop the worker and remove both tasks and the startup configuration')) {
-        Stop-BootWorker
-        $left = @()
-        foreach ($name in $present) {
-            $null = & schtasks.exe /Delete /TN $name /F
-            if ($LASTEXITCODE) { $left += $name }
+        $running = Join-Path $dir 'remote-boot.running'
+        # The supervisor holds it open until it has handed its sessions over.
+        if (!(Wait-Until { try { [IO.File]::Delete($running); $true } catch { ![IO.Directory]::Exists($dir) } } $StopTimeoutSec)) {
+            throw 'The service is gone, but its worker still runs. Run Disable again in a minute.'
         }
-        # A desktop that is open keeps its lock files. They mean nothing without the rest.
-        foreach ($name in 'remote-boot.json','remote-boot.bin','remote-boot.pending','remote-boot.tmp','remote-boot.status',
+        if ((Get-RunEntry) -eq "`"$exe`"") { Remove-ItemProperty -LiteralPath $runKey -Name $runName }
+        # The set-up file first: without it the app writes no new copy.
+        foreach ($name in 'remote-boot.json','remote-boot.json.new','remote-boot.bin','remote-boot.tmp','remote-boot.status',
+                'remote-boot.check','remote-boot.check.tmp','remote-boot.hold','remote-boot.relaunched','remote-boot.rehearsal',
                 'boot-quit','boot-quit.tmp','boot-drained.json','boot-owner.lock','boot-desktop.lock','boot-worker.lock','boot-ready.lock') {
-            $path = Join-Path $dir $name
-            try { [IO.File]::Delete($path) }
-            catch [IO.IOException], [UnauthorizedAccessException] { if ($name -notlike '*.lock') { throw } }
+            Remove-BootFile $name
         }
-        if ($left) { throw "Startup is off, but these tasks remain: $($left -join ', '). Run Disable again." }
-        'Remote before sign-in is off. The pairing is unchanged.'
+        Remove-Once $rehearsal
+        Remove-Once $rehearsalBack
+        'Remote before sign-in is off. The pairing and your sessions are unchanged.'
     }
     return
 }
 
-if ($Mode -eq 'Install') {
-    if (![IO.File]::Exists($config)) { throw 'Stage first.' }
-    if (!$OutputDirectory) { throw 'Specify the -OutputDirectory used with Stage.' }
-    if (!$admin) { throw 'A task that starts with Windows needs an administrator console. Open one as this same user.' }
-    # Another administrator's console has another profile and another pairing.
-    foreach ($file in $tasks.Values) {
-        $xml = [IO.File]::ReadAllText((Join-Path $OutputDirectory $file))
-        if (!$xml.Contains("<UserId>$sid</UserId>")) { throw "$file belongs to another user." }
-    }
-    foreach ($name in $tasks.Keys) { if (Get-BootTask $name) { throw "'$name' exists already. Use Disable first." } }
-    if ($PSCmdlet.ShouldProcess($owner.Name, 'Register both tasks')) {
-        foreach ($name in $tasks.Keys) {
-            $arguments = @('/Create', '/TN', $name, '/XML', (Join-Path $OutputDirectory $tasks[$name]))
-            # The asterisk makes schtasks ask on the console.
-            if ($tasks[$name] -eq 'Swarmterm-Boot.xml') { $arguments += '/RU', $owner.Name, '/RP', '*' }
-            & schtasks.exe @arguments
-            if ($LASTEXITCODE) { throw "Could not register '$name'. Run Disable to clean up." }
+if ($Mode -eq 'RehearseTask') {
+    # Runs as a task of its own, outside every pane: it ends the app, and it has to bring it back whatever happens.
+    $result = Join-Path $dir 'remote-boot.rehearsal'
+    function Write-Result([string]$Text) { "$([DateTime]::Now.ToString('HH:mm:ss')) $Text" | Add-Content -LiteralPath $result }
+    [IO.File]::WriteAllText($result, '')
+    try {
+        $closed = [DateTime]::UtcNow
+        # Like a crash: no Quit is recorded, and the terminals stay in their host.
+        foreach ($id in Get-MainApp $exe) { Stop-Process -Id $id -Force }
+        Write-Result 'The app is closed. The service takes over.'
+        $status = Join-Path $dir 'remote-boot.status'
+        if (Wait-Until { [IO.File]::GetLastWriteTimeUtc($status) -gt $closed -and (Test-WorkerOnline) } 90) {
+            Write-Result "The phone is connected to the background worker for $Minutes minutes. Send a prompt now."
+            Start-Sleep -Seconds ($Minutes * 60)
+        } else { Write-Result "FAILED: no connection within 90 seconds. Last state: $((Get-WorkerStatus) -join ' | ')" }
+    } catch { Write-Result "FAILED: $($_.Exception.Message)" }
+    finally {
+        for ($try = 0; $try -lt 5; $try++) {
+            Start-MainApp $exe
+            if (Wait-Until { @(Get-MainApp $exe).Count } 30) { break }
         }
-        'Both tasks are registered. Keep another way into this PC until you have tested a restart.'
+        if (@(Get-MainApp $exe).Count) { Write-Result 'The app runs again.'; Remove-Once $rehearsalBack }
+        else { Write-Result 'FAILED: the app did not start. The service keeps the connection.' }
     }
     return
 }
 
-if (!$OutputDirectory -or [IO.Directory]::Exists($OutputDirectory)) { throw 'Choose a new -OutputDirectory.' }
-if (!$Codex -and !$Claude) { throw 'Supply -Codex or -Claude or both.' }
-$exe = Get-BootFile (Join-Path $InstallDirectory 'swarmterm.exe') 'swarmterm.exe'
-foreach ($name in 'swarmterm-host.exe','swarmterm-boot.mjs') {
+$exe = Get-BootFile $exe 'swarmterm.exe'
+
+if ($Mode -eq 'Rehearse') {
+    if (!$ConfirmRehearse) { throw 'This closes the app and the desktop''s connection to the phone for some minutes. Specify -ConfirmRehearse.' }
+    $report = Invoke-Check
+    Show-Check $report
+    if (@($report.problems).Count) { throw 'Not ready, so nothing was closed.' }
+    if (!@(Get-MainApp $exe).Count) { throw 'Start Swarmterm first.' }
+    if ($PSCmdlet.ShouldProcess($exe, "Close the app for up to $Minutes minutes")) {
+        $shell = (Get-Process -Id $PID).Path
+        $now = [DateTime]::Now
+        # The way back first. Starting an app that runs already only shows its window.
+        Register-Once $rehearsalBack $now.AddMinutes($Minutes + 5) (Join-Path $env:SystemRoot 'explorer.exe') "`"$exe`""
+        Register-Once $rehearsal $now.AddSeconds(20) $shell ("-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`"" +
+            " -Mode RehearseTask -Minutes $Minutes -InstallDirectory `"$([IO.Path]::GetDirectoryName($exe))`"")
+        "In 20 seconds the app closes for $Minutes minutes, or for 90 seconds if the phone cannot be reached."
+        'Then the phone shows new sessions and a session named Recovery. Send a prompt there. Your open sessions keep'
+        'running meanwhile, they are not shown. Afterwards the app comes back by itself. Result: -Mode Status'
+    }
+    return
+}
+
+# ---------------------------------------------------------------- Install
+
+foreach ($name in 'swarmterm-host.exe','swarmterm-boot.mjs','swarmterm-boot-service.exe') {
     $null = Get-BootFile (Join-Path $InstallDirectory $name) $name
 }
-$settings = [ordered]@{ node = Get-BootFile $Node 'node.exe' }
+if (![Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($exe)).Contains($contract)) {
+    throw 'This Swarmterm is too old for Remote before sign-in. Install the current version.'
+}
+$settings = [ordered]@{}
+$settings.node = Find-Program $Node 'node.exe'
 # The worker is built for Node 24. An older one would fail only after a restart.
-if ((Get-Item -LiteralPath $settings.node).VersionInfo.FileMajorPart -lt 24) {
-    throw 'This node.exe is older than Node 24 or has no version. Install Node 24 or later and specify its node.exe.'
+if (!$settings.node -or (Get-Item -LiteralPath $settings.node).VersionInfo.FileMajorPart -lt 24) {
+    throw 'Node 24 or later is needed. Install it, or name its node.exe with -Node.'
 }
-if ($Codex) { $settings.codex = Get-BootFile $Codex 'codex.exe' }
-if ($Claude) { $settings.claude = Get-BootFile $Claude 'claude.exe' }
-$null = Get-BootFile (Join-Path $dir 'remote-control.bin') 'remote-control.bin'
-if ([IO.File]::Exists($config) -or [IO.File]::Exists((Join-Path $dir 'remote-boot.bin'))) {
-    throw 'Existing boot state found. Disable it explicitly before staging again.'
+foreach ($cli in @{ codex = $Codex; claude = $Claude }.GetEnumerator()) {
+    $path = Find-Program $cli.Value "$($cli.Key).exe"
+    if ($path) { $settings[$cli.Key] = $path }
 }
-if ($OutputDirectory -notmatch '^[A-Za-z]:\\') { throw 'Use an absolute local output path.' }
-if ($PSCmdlet.ShouldProcess($dir, "Create config and export task definitions to $OutputDirectory")) {
-    $out = New-Item -ItemType Directory -Path $OutputDirectory
-    Write-NewBootFile (Join-Path $out.FullName 'Swarmterm-Boot.xml') (New-BootDefinition $true) ([Text.Encoding]::Unicode)
-    Write-NewBootFile (Join-Path $out.FullName 'Swarmterm-Desktop.xml') (New-BootDefinition $false) ([Text.Encoding]::Unicode)
-    Write-NewBootFile $config ($settings | ConvertTo-Json -Compress) ([Text.UTF8Encoding]::new($false))
-    'Staged only. No tasks registered. Restart Swarmterm, check that Remote is paired, then run Install.'
+if (!$settings.Contains('codex') -and !$settings.Contains('claude')) {
+    throw 'Found neither codex.exe nor claude.exe. Name one with -Codex or -Claude. Launchers such as claude.cmd do not work.'
 }
+if (![IO.File]::Exists((Join-Path $dir 'remote-control.bin'))) { throw 'Pair a phone first (Settings, Remote).' }
+if (!@(Get-MainApp $exe).Count) { throw 'Start Swarmterm first. It has to hand its pairing over.' }
+$source = Get-AccountSource
+if ($source -ne 'Local') {
+    throw "Only a local account of this PC can be started without a password. This one is: $(if ($source) { $source } else { 'not of this PC' })."
+}
+$settings.GetEnumerator() | ForEach-Object { "$($_.Key): $($_.Value)" }
+if (!$PSCmdlet.ShouldProcess($serviceName, "Install the service for $($owner.Name), start Swarmterm at sign-in")) { return }
+
+$first = !(Get-BootService)
+$oldConfig = if ([IO.File]::Exists($config)) { [IO.File]::ReadAllBytes($config) }
+$oldRun = Get-RunEntry
+# First what can be refused. Then nothing has changed. An earlier service keeps running if the new one does not.
+Invoke-ServiceStep $setup "install $sid `"$exe`"" 'Installing the service'
+try {
+    Write-BootConfig ([Text.UTF8Encoding]::new($false).GetBytes(($settings | ConvertTo-Json -Compress)))
+    if (!(Test-Path -LiteralPath $runKey)) { $null = New-Item -Path $runKey -Force }
+    Set-ItemProperty -LiteralPath $runKey -Name $runName -Value "`"$exe`""
+    Write-Host 'Waiting for the app to save its encrypted copy of the pairing ...'
+    if (!(Wait-Until { [IO.File]::Exists((Join-Path $dir 'remote-boot.bin')) } $CopyTimeoutSec)) {
+        throw 'The app did not save the copy. Check that Remote is paired and switched on, restart Swarmterm and try again.'
+    }
+} catch {
+    $why = $_.Exception.Message
+    if ($oldRun) { Set-ItemProperty -LiteralPath $runKey -Name $runName -Value $oldRun }
+    else { Remove-ItemProperty -LiteralPath $runKey -Name $runName -ErrorAction SilentlyContinue }
+    if ($oldConfig) { Write-BootConfig $oldConfig }
+    else { foreach ($name in 'remote-boot.json','remote-boot.json.new','remote-boot.bin','remote-boot.tmp') { Remove-BootFile $name } }
+    if ($first) { Invoke-ServiceStep $setup "remove $sid" 'Removing the service again' }
+    throw "Set back to what it was: $why"
+}
+# From here on it is set up. What the check finds can be repaired and checked again.
+$report = Invoke-Check
+Show-Check $report
+if (@($report.problems).Count) { throw 'Set up, but not ready. Solve the problem and run Check, or run Disable.' }
+'Next: -Mode Rehearse -ConfirmRehearse tries it with the phone without a restart.'
