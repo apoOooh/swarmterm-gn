@@ -885,7 +885,7 @@ code. You can also use this path after revoking an old phone.
 
 ### Check PC usage and queued tasks
 
-On the phone, open **Tasks** from the directory. **Whole PC** shows CPU
+On the phone, open **Tasks** from Workspaces, the chat **…** menu, or the top of the pane drawer. Swipe right in chat to open the drawer. **Whole PC** shows CPU
 and physical memory use across Windows. The queue totals cover builds
 and tests for this Windows user across all Swarmterm workspaces. The
 number of allocated logical CPUs can differ from actual CPU use.
@@ -1083,7 +1083,7 @@ label without contacting the image host. Opening a web link visits that site.
 A new session shows **No messages yet** until its first message is recorded.
 **History unavailable** means that the PC could not read a conversation.
 
-Open the session sheet and tap **Media** to browse the gallery. For visible images and matching local
+Open **… → Media** to browse the gallery, even when it is empty. For visible images and matching local
 links in chat, the PC sends a small preview of at most 64 KiB. The original
 downloads only when you tap it. Videos show a film icon until you open them.
 An older PC sends whole images instead, so only those up to 512 KiB load on
@@ -1105,10 +1105,11 @@ its reply. No change to your project instructions is required.
 
 If a reply includes an absolute Windows path to an item in this pane's
 gallery, a preview appears below the answer. Tap it to open the viewer.
-For live Claude Code and Codex panes, Remote also checks the latest reply
-for images in the workspace when the terminal omits the full path.
-Both the reply and the image must be at most five minutes old for that
-extra check. Earlier pages and tool output do not trigger it.
+In live Claude Code and Codex panes, Remote also checks assistant replies
+on the page you open, including earlier pages. Media files and replies can
+be any age. Use a full Windows path in the workspace on its own line,
+in backticks or as a Markdown link. Tool output and unrelated PC files
+are excluded from this check.
 
 - Tap **Actual size** to inspect a screenshot. Swipe or use the arrow keys
   to pan, then tap **Fit image** to see the whole image again.

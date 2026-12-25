@@ -1,6 +1,6 @@
 import { fileName, MEDIA_GALLERY_MAX, type MediaItem } from '@/lib/media-gallery'
 import { useMediaStore } from '@/store/media-store'
-import { checkDetectedMedia, readRemoteImage, readRemoteMediaChunk } from '@/tauri/files'
+import { checkDetectedMedia, registerOpenedMedia, readRemoteImage, readRemoteMediaChunk } from '@/tauri/files'
 import { isTerminalAgentAlive } from '@/tauri/terminal'
 import { random, valid } from './channel'
 import { refuse } from './reason'
@@ -15,6 +15,8 @@ const fields = new Set([...target, 'offset', 'version', 'length'])
 const limit = (kind: MediaItem['kind']) => kind === 'image' ? MEDIA_IMAGE_BYTES : MEDIA_VIDEO_BYTES
 
 type Entry = {
+  /** Another live pane independently linked the same registered file. */
+  base?: Entry
   item: MediaItem
   generation?: string
   ref?: MediaRef
@@ -47,7 +49,8 @@ export function createMediaIndex(generationOf: (terminal: string) => string | un
   let entries: Entry[] = []
 
   function sync(items: MediaItem[]) {
-    const previous = new Map(entries.map(entry => [entry.item.path, entry]))
+    const links = entries.filter(e => e.base)
+    const previous = new Map(entries.filter(e => !e.base).map(entry => [entry.item.path, entry]))
     entries = items.slice(0, MEDIA_GALLERY_MAX).map(item => {
       const old = previous.get(item.path)
       // markOpened clones the row. Preserve even a failed binding, so a
@@ -59,6 +62,9 @@ export function createMediaIndex(generationOf: (terminal: string) => string | un
       }
       return { item, generation: item.terminalId ? generationOf(item.terminalId) : undefined }
     })
+    // A linked handle expires with the original gallery item or version.
+    const retained = links.filter(e => e.base && entries.includes(e.base) && e.base.item.opened)
+    entries = [...entries, ...retained].sort((a, b) => b.item.shownAt - a.item.shownAt)
     // Falling out of the visible window invalidates a handle permanently.
     const counts = new Map<string, number>()
     for (const entry of entries) {
@@ -166,57 +172,93 @@ export function createMediaIndex(generationOf: (terminal: string) => string | un
       const whole = line[0].trim()
       if (/^[a-z]:[\\/][^"<>|?*:]+\.(?:png|jpe?g|gif|webp|mp4|mov|webm)$/i.test(whole)) {
         const start = line.index + line[0].indexOf(whole)
-        yield { value: whole, start, end: start + whole.length, standalone: true }
+        yield { value: whole, start, end: start + whole.length, linked: true }
         continue
       }
-      // Prose and links may only match a previously registered gallery file.
+      // Plain prose may only match an existing gallery item.
       const paths = /(?:^|[\s"'\x60(\[{<])([a-z]:[\\/][^"<>|?*:]+?\.(?:png|jpe?g|gif|webp|mp4|mov|webm))(?=$|[\s"'\x60)\]}>,;!]|\.(?:\s|$))/gi
-      for (const hit of line[0].matchAll(paths)) {
+      for (let hit = paths.exec(line[0]); hit; hit = paths.exec(line[0])) {
         const raw = hit[1]
         const end = line.index + hit.index + hit[0].length
         const start = end - raw.length
         const prefix = m.text.slice(Math.max(line.index, start - 64), start)
         if (/https?:\/\/\S*$/i.test(prefix)) continue
-        let value = raw
-        if (/\]\(\s*<?$/.test(prefix)) {
-          try { value = decodeURIComponent(raw) } catch { continue }
-        }
-        yield { value, start, end, standalone: false }
+        const markdown = /\]\(\s*(<?)$/.exec(prefix)
+        const code = prefix.endsWith('\x60')
+        if (markdown || code) {
+          // Consume the whole delimited filename, including spaces, earlier
+          // extensions and balanced parentheses. Never probe a partial path.
+          const tail = line[0].slice(start - line.index)
+          const match = code ? /^([^\x60]+)\x60/.exec(tail)
+            : markdown?.[1] ? /^([^<>]+)>\s*\)/.exec(tail)
+            : /^((?:[^()]|\([^()]*\))+)\)/.exec(tail)
+          if (!match) continue
+          paths.lastIndex = start - line.index + match[0].length
+          let value = match[1]
+          if (markdown) {
+            try { value = decodeURIComponent(value) } catch { continue }
+          }
+          if (/\.(?:png|jpe?g|gif|webp|mp4|mov|webm)$/i.test(value))
+            yield { value, start, end: start + match[1].length, linked: true }
+        } else yield { value: raw, start, end, linked: false }
       }
     }
   }
 
-  // A TUI may abbreviate the path or omit it altogether. Only consider
-  // recent files in the workspace from the latest live reply. Check both
-  // spelling and canonical result before entering normal gallery detection.
-  async function detect(terminalId: string, cwd: string, source: string, message: Message, current: () => boolean) {
-    const age = 5 * 60_000
-    const now = Date.now()
-    const at = Date.parse(message.at ?? '')
-    if (!(at >= now - age && at <= now) || !/^[a-z]:\//i.test(normalize(cwd))) return
+  // Inspect assistant links in the page actually being read, newest first.
+  // Never take a path from the phone or infer one from a basename.
+  async function detect(terminalId: string, cwd: string, source: string, messages: Message[],
+    owner: { generation: string; lastMediaProbe?: { paths: string; at: number } }, current: () => boolean) {
+    if (!/^[a-z]:\//i.test(normalize(cwd))) return
     const root = normalize(cwd).replace(/\/+$/, '') + '/'
-    const paths = new Set<string>()
-    for (const { value, standalone } of references(message)) {
-      if (!standalone) continue
-      const decoded = normalize(value)
-      if (!decoded.startsWith(root) || !/\.(png|jpe?g|gif|webp)$/i.test(decoded) ||
-          decoded.split('/').some(part => !part || /[. ]$/.test(part)) ||
-          /[\p{C}<>?"*|]/u.test(decoded) || !eligiblePath(decoded)) continue
-      paths.add(value)
-      if (paths.size >= MEDIA_PER_PANE) break
+    const paths = new Map<string, string>()
+    for (let i = messages.length - 1; i >= 0 && paths.size < MEDIA_PER_PANE; --i) {
+      for (const { value, linked } of references(messages[i])) {
+        if (!linked || value.length > 4096) continue
+        const decoded = normalize(value)
+        if (!decoded.startsWith(root) || decoded.split('/').some(part => !part || /[. ]$/.test(part)) ||
+            /[\p{C}<>?"*|]/u.test(decoded) || !eligiblePath(decoded)) continue
+        if (!paths.has(decoded)) paths.set(decoded, value)
+        if (paths.size >= MEDIA_PER_PANE) break
+      }
     }
-    if (!paths.size) return
-    const offered = [...paths]
-    const hits = await checkDetectedMedia(terminalId, offered).catch(() => [])
-    if (!current()) return
-    hits.forEach((hit, i) => {
-      if (!hit || normalize(hit.path) !== normalize(offered[i]) || hit.mtimeMs < now - age ||
-          hit.mtimeMs > now || hit.size <= 0 || hit.size > MEDIA_IMAGE_BYTES) return
-      useMediaStore.getState().detect({
-        terminalId, source, path: hit.path, kind: 'image', shownAt: now, opened: false,
-        version: hit.mtimeMs + ':' + hit.size,
-      })
-    })
+    const offered = [...paths.values()]
+    const probe = JSON.stringify(offered)
+    if (!offered.length || (owner.lastMediaProbe?.paths === probe &&
+        Date.now() - owner.lastMediaProbe.at < 5000)) return
+    const hits = await checkDetectedMedia(terminalId, offered).catch(() => undefined)
+    if (!hits || !current()) return
+    // Older pages are not polled again. Register before annotating the
+    // response so links on those pages receive an exact handle too.
+    for (let i = hits.length - 1; i >= 0; --i) {
+      if (!current()) return
+      const hit = hits[i]
+      if (!hit || normalize(hit.path) !== normalize(offered[i])) continue
+      const kind = /\.(mp4|mov|webm)$/i.test(hit.path) ? 'video' : 'image'
+      if (!Number.isSafeInteger(hit.mtimeMs) || hit.mtimeMs < 0 ||
+          !Number.isSafeInteger(hit.size) || hit.size <= 0 || hit.size > limit(kind)) continue
+      const version = hit.mtimeMs + ':' + hit.size
+      const same = (e: Entry) => normalize(e.item.path) === normalize(hit.path) && e.item.version === version
+      const bound = () => entries.some(e => e.ref && e.generation === owner.generation && same(e))
+      if (bound()) continue
+      try {
+        if (normalize(await registerOpenedMedia(hit.path)) !== normalize(hit.path)) continue
+      } catch { continue }
+      if (!current()) return
+      if (bound()) continue
+      const item: MediaItem = { terminalId, source, path: hit.path, kind, shownAt: Date.now(), opened: true, version }
+      const base = entries.find(e => !e.base && same(e))
+      if (!base) useMediaStore.getState().detect(item)
+      else if (base.item.opened && describe(base.item)) {
+        // Desktop storage deduplicates by path. Keep a separate handle
+        // instead of moving the desktop item out of the original pane.
+        const others = entries.filter(e => e.base && !(same(e) && e.item.terminalId === terminalId))
+        entries = [{ item, generation: owner.generation, base }, ...others.slice(0, MEDIA_GALLERY_MAX - 1),
+          ...entries.filter(e => !e.base)]
+        sync(useMediaStore.getState().items)
+      }
+    }
+    owner.lastMediaProbe = { paths: probe, at: Date.now() }
   }
 
   // Annotation only uses existing handles, even while detection is pending.

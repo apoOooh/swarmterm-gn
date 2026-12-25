@@ -2351,7 +2351,7 @@ test('detached agent scope is rechecked on resume and does not hide unrelated fo
 
 vi.mock('@/tauri/files', async importOriginal => ({
   ...await importOriginal<typeof import('@/tauri/files')>(),
-  checkDetectedMedia: vi.fn(),
+  checkDetectedMedia: vi.fn(), registerOpenedMedia: vi.fn(async (path: string) => path),
   readRemoteMediaChunk: vi.fn(),
   readRemoteImage: vi.fn(),
 }))
@@ -4544,7 +4544,38 @@ test('media binds only exact registered assistant paths and refreshes after late
   ])
 })
 
-test.each(['codex', 'claude-code'])('media checks only fresh workspace images once per live %s reply', async agent => {
+test('an earlier page binds an independently linked media file to a new session and expires on removal', async () => {
+  mock.agent = 'claude-code'
+  const w = snapshot()
+  w.cwd = 'C:/private'
+  if (w.layout.type !== 'leaf') throw Error()
+  delete w.layout.accountId
+  w.layout.sessionId = 'original'
+  useMediaStore.setState({ items: [shot] })
+  const previous = (await currentPane()).media![0].id
+  w.layout.sessionId = 'next'
+  const pane = await currentPane()
+  expect(pane.media).toBeUndefined()
+  const probe = vi.mocked(checkDetectedMedia).mockReset().mockResolvedValueOnce([
+    { path: shot.path, mtimeMs: 42, size: 196609 }, null, null,
+  ])
+  const text = '[old](C:/private/frame.png) [edit](<C:/private/frame.png (edited).png>) [clip](C:/private/frame.png!other.mp4)'
+  mock.read.mockResolvedValueOnce(['v', { ...page, messages: [{ role: 'assistant', text, key: 'old' }] }])
+  const result = await execute({ ...request, generation: pane.generation, op: 'thread.get', before: older }, connected)
+  expect(probe).toHaveBeenCalledExactlyOnceWith('secret', [shot.path, 'C:/private/frame.png (edited).png', 'C:/private/frame.png!other.mp4'])
+  const id = (await currentPane()).media![0].id
+  expect(id).not.toBe(previous)
+  expect(result.page?.messages[0].media).toEqual([{ start: 6, end: 6 + shot.path.length, id }])
+  const recent = Array.from({ length: 12 }, (_, i) => ({
+    ...shot, shownAt: Date.now() + 100 + i, path: 'C:/private/new' + i + '.png',
+  }))
+  useMediaStore.setState({ items: [...recent, shot] })
+  expect((await currentPane()).media?.map(item => item.name)).not.toContain('frame.png')
+  useMediaStore.setState({ items: [] })
+  expect((await currentPane()).media).toBeUndefined()
+})
+
+test.each(['codex', 'claude-code'])('media checks older workspace links once per live %s page, ignoring activity and traversal', async agent => {
   mock.agent = agent
   const w = snapshot()
   w.cwd = 'C:\\work'
@@ -4562,15 +4593,20 @@ test.each(['codex', 'claude-code'])('media checks only fresh workspace images on
     { path, mtimeMs: timestamp, size: 40 },
     { path: 'D:/elsewhere/link.png', mtimeMs: timestamp, size: 40 },
     { path: 'C:/work/old.png', mtimeMs: timestamp - 3600000, size: 40 },
+    null, { path: 'C:/work/c d.png', mtimeMs: 100, size: 20 },
   ])
   const detect = vi.spyOn(useMediaStore.getState(), 'detect').mockReturnValue(false)
   try {
     for (const row of [{ ...message, key: 'stale', at: new Date(0).toISOString() }, message, message]) {
-      mock.read.mockResolvedValueOnce(['v', { ...page, messages: [row] }])
+      mock.read.mockResolvedValueOnce(['v', { ...page, messages: [row,
+        { role: 'user', text: 'C:/work/ignored.png', key: 'next' },
+        { role: 'assistant', activity: { kind: 'tool' }, text: 'C:/work/tool.png', key: 'tool' }] }])
       await execute(q, connected)
     }
-    expect(probe).toHaveBeenCalledExactlyOnceWith('secret', [path, 'C:/work/link.png', 'C:/work/old.png', 'C:/work/a%20b.png', 'C:/work/source.png (edited).png'])
-    expect(detect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path, terminalId: 'secret', opened: false }))
+    expect(probe).toHaveBeenCalledExactlyOnceWith('secret', [path, 'C:/work/link.png', 'C:/work/old.png', 'C:/work/a%20b.png', 'C:/work/c d.png', 'C:/work/source.png (edited).png'])
+    expect(detect).toHaveBeenCalledTimes(3)
+    for (const file of [path, 'C:/work/old.png', 'C:/work/c d.png'])
+      expect(detect).toHaveBeenCalledWith(expect.objectContaining({ path: file, terminalId: 'secret', opened: true }))
   } finally {
     detect.mockRestore()
   }

@@ -150,7 +150,7 @@ export function MediaScope({ client, workspace, pane, seen, children, restored }
   }, [])
   const [restore, setRestore] = useState<string>()
   const dialog = useRef<HTMLDialogElement>(null)
-  const visible = opened && !!list.length
+  const visible = opened && (!selected || !!list.length)
   useLayoutEffect(() => {
     if (!item && selected) select(undefined)
     if (!visible && opened) show(false)
@@ -186,7 +186,7 @@ export function MediaScope({ client, workspace, pane, seen, children, restored }
     if (list.length > 1) open(list[(index + list.length + step) % list.length])
   }
   return (
-    <Gallery.Provider value={list.length ? { list, queue, opened, foreground, count: seen.unread(workspace, pane), open } : null}>
+    <Gallery.Provider value={{ list, queue, opened, foreground, count: seen.unread(workspace, pane), open }}>
       {children}
       {visible && (
         <dialog ref={dialog} className="media-dialog" aria-label="Session media"
@@ -217,6 +217,11 @@ export function MediaScope({ client, workspace, pane, seen, children, restored }
               viewed={() => seen.mark(workspace, pane, item)} />
           ) : (
             <div className="media-list">
+              {!list.length && <div className="media-empty" role="status">
+                <Images size={26} aria-hidden="true" />
+                <strong>No media yet</strong>
+                <p>Ask the agent to link an image in this workspace and put its full path on a separate line in the reply.</p>
+              </div>}
               {list.map((m) => (
                 <Tile key={stamp(m)} item={m} fresh={!seen.viewed(workspace, pane, m)} restore={stamp(m) === restore} />
               ))}

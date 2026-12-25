@@ -170,7 +170,7 @@
   .session-toggle b { font-size: 14px; }
   .session-toggle > span { font-size: 11px; }
   .session-workspace { display: none; }
-  .session-controls > button:not(.primary) { gap: 6px; font-size: 13px; }
+  .session-controls > button:not(.primary), .session-controls .sheet-media button { gap: 6px; font-size: 13px; }
   .session-controls > .pane-account .account-prefix,
   .session-controls > .pane-account .pane-account-usage:has(+ .pane-account-usage),
   .session-controls > .pane-account:has(.pane-account-status) .pane-account-usage {
