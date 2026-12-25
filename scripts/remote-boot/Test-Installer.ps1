@@ -121,11 +121,17 @@ class Sc {
         Assert-Hook ((Invoke-Setup $setup $state) -eq 'query stop+hold')
         Assert-Hook ((Get-State) -eq $state -and !(Test-Path $hold))
     }
-    # An upgrade script has its own hold and starts the service itself.
+    # An upgrade script has its own hold, has stopped the service and starts it itself. The hold stays, renewed.
     Set-Content $hold ''
-    Assert-Hook ((Invoke-Setup $setup 'running') -eq 'query+hold stop+hold stop+hold')
-    Assert-Hook (Test-Path $hold)
+    (Get-Item $hold).LastWriteTime = (Get-Date).AddHours(-1)
+    Assert-Hook ((Invoke-Setup $setup 'stopped') -eq 'query+hold stop+hold')
+    Assert-Hook ((Test-Path $hold) -and ((Get-Date) - (Get-Item $hold).LastWriteTime).TotalMinutes -lt 5)
     Remove-Item $hold
+    # A hold left by an aborted run does not keep a running service stopped: the installer owns the restart.
+    Set-Content $hold ''
+    (Get-Item $hold).LastWriteTime = (Get-Date).AddHours(-1)
+    Assert-Hook ((Invoke-Setup $setup 'running') -match '^query\+hold( stop\+hold){2,} start$')
+    Assert-Hook ((Get-State) -eq 'running' -and !(Test-Path $hold))
 
     # One that never ends cannot block the installation for good.
     Assert-Hook ((Invoke-Setup $setup 'stuck') -match ' start$')

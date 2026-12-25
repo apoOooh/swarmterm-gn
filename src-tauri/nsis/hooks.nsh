@@ -29,8 +29,12 @@ Var SwarmtermBootStopped
 ; The service runs the app's files in session 0, where the user sees no window
 ; to close. Stop it, so its sessions are handed over cleanly before files
 ; change. Its worker holds `remote-boot.running` open until it has ended.
-; `remote-boot.hold` keeps a running app from starting the service again. An
-; upgrade script that has written it before us also starts the service itself.
+; `remote-boot.hold` keeps a running app from starting the service again (the
+; app ignores one older than 15 minutes, so a write renews it). Who starts the
+; service afterwards is decided by what happened, never by the file: this
+; installer does if its own stop request was accepted, so the service was
+; running. An upgrade script has stopped it before and starts it itself, and a
+; hold left by an aborted run cannot keep the service stopped.
 !macro SWARMTERM_STOP_BOOT
   !if "${BUNDLEID}" == "${SWARMTERM_BOOT_ID}"
     Push $0
@@ -47,7 +51,9 @@ Var SwarmtermBootStopped
       ${IfNot} ${FileExists} "$1\remote-boot.hold"
         StrCpy $3 1
       ${EndIf}
+      ; A byte renews the date. Opening alone would not.
       FileOpen $0 "$1\remote-boot.hold" a
+      FileWrite $0 "x"
       FileClose $0
     ${EndIf}
     ${Do}
@@ -56,7 +62,7 @@ Var SwarmtermBootStopped
       ; 0 = asked, 1052 and 1061 = still starting or stopping. Anything else:
       ; stopped, not there, or another user's.
       ${If} $0 == 0
-        StrCpy $SwarmtermBootStopped $3
+        StrCpy $SwarmtermBootStopped 1
       ${ElseIf} $0 != 1052
       ${AndIf} $0 != 1061
         ClearErrors
