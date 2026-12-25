@@ -5,7 +5,7 @@ import { SubagentEvent, ToolGroup, type ToggleTools } from './activity-rows'
 import { AgentIcon, agentName } from './agent'
 import { Answer } from './answer'
 import './conversation.css'
-import { Outgoing, ReceiptMark, type Receipts } from './receipts'
+import { Outgoing, ReceiptMark, SentFiles, type Receipts } from './receipts'
 
 // Keep a single list of keyed siblings: when a gap closes neither side
 // should remount, lose an expanded tool, or invalidate the scroll anchor.
@@ -27,7 +27,7 @@ export const Messages = memo(function Messages({ sections, agent, pending, earli
     if (row.kind === 'tools') for (const item of row.items) positions.set(item.key, count)
     else positions.set(row.kind === 'message' ? row.message.key : row.key, count)
   }
-  const acknowledged = new Set<string>()
+  const acknowledged = new Map<string, Receipts[number]>()
   const pendingAt = new Map<number, Receipts>()
   // A send from Live output may have no chat anchor. Bound it by the
   // next known send, so it cannot push that send below its reply.
@@ -35,7 +35,7 @@ export const Messages = memo(function Messages({ sections, agent, pending, earli
   const placement = new Map<number, number>()
   for (const receipt of [...receipts ?? []].reverse()) {
     if (receipt.matched) {
-      acknowledged.add(receipt.matched)
+      acknowledged.set(receipt.matched, receipt)
       const row = positions.get(receipt.matched)
       if (row !== undefined) ceiling = row - 1
     } else {
@@ -73,7 +73,7 @@ export const Messages = memo(function Messages({ sections, agent, pending, earli
       } else if (row.kind === 'subagent') {
         rows.push(<SubagentEvent key={row.key} id={row.key} event={row.event} />)
       } else {
-        rows.push(<Row key={row.message.key} m={row.message} agent={agent} acknowledged={acknowledged.has(row.message.key)} />)
+        rows.push(<Row key={row.message.key} m={row.message} agent={agent} acknowledged={acknowledged.get(row.message.key)} />)
       }
       outgoing()
     }
@@ -81,14 +81,15 @@ export const Messages = memo(function Messages({ sections, agent, pending, earli
   return rows
 })
 
-const Row = memo(function Row({ m, agent, acknowledged }: { m: Message; agent: string; acknowledged: boolean }) {
+const Row = memo(function Row({ m, agent, acknowledged }: { m: Message; agent: string; acknowledged?: Receipts[number] }) {
   return (
     <div className={m.role} data-message={m.key}>
       <small>
         {m.role === 'user' ? 'You' : <><AgentIcon agent={agent} />{agentName(agent)}</>}
         {acknowledged && <ReceiptMark status="In conversation" />}
       </small>
-      {m.role === 'assistant' ? <Answer text={m.text} media={m.media} /> : <div>{m.text}</div>}
+      {m.role === 'assistant' ? <Answer text={m.text} media={m.media} />
+        : acknowledged?.previews?.length ? <SentFiles row={acknowledged} /> : <div>{m.text}</div>}
     </div>
   )
 }, (previous, next) => previous.acknowledged === next.acknowledged &&
