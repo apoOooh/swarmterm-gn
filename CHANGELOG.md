@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [1.35.24] - 2026-12-25
+
+[Changes since 1.35.23](https://github.com/apoOooh/swarmterm-gn/compare/v1.35.23...v1.35.24)
+
+- Remote shows inline previews of your screenshots and image attachments before and after sending. Tap to zoom or use the separate × to remove a draft attachment. Other sent files have download links. Reloading clears local previews and links.
+- The session menu shows usage and local reset times for each available account limit, including weekly-only accounts.
+- The development workflow adds a shared pre-push hook for local CI and checks GitHub CI before promoting releases.
+
 ## [1.35.23] - 2026-12-25
 
 [Changes since the previous GitHub release, 1.35.16](https://github.com/apoOooh/swarmterm-gn/compare/v1.35.16...v1.35.23)
