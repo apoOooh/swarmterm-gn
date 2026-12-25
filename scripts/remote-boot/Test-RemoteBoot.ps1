@@ -179,6 +179,11 @@ try {
     Assert-Boot ($fake.Service.Status -eq 'Running' -and $said -match '2 saved sessions would open again, 1 would not')
     $fake.Report = $null
     Assert-Refused 'gave no answer' { & $run @params -Mode Check }
+    # A policy that refuses the network logon is named, not left to the log.
+    $refusal = Join-Path $root 'service.log'
+    Set-Content -LiteralPath $refusal -Value '2026-12-25 00:00:00 +1s worker: logon failed (0xc000015b)'
+    Assert-Refused 'network logon' { & $run @params -Mode Check -ServiceLog $refusal }
+    Remove-Item -LiteralPath $refusal
     Start-Sleep -Milliseconds 50
     $fake.Report = Get-Report 'gateway'
     Assert-Refused 'not ready' { & $run @params -Mode Check }

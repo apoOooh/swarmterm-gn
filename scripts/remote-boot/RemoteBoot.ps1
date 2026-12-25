@@ -13,6 +13,8 @@ param(
     [int]$CopyTimeoutSec = 90,
     [int]$CheckTimeoutSec = 150,
     [int]$StopTimeoutSec = 90,
+    # Only the tests name another one.
+    [string]$ServiceLog = (Join-Path $env:ProgramFiles 'Swarmterm GN Boot\service.log'),
     [switch]$ConfirmRehearse,
     [switch]$ConfirmDisable
 )
@@ -164,7 +166,12 @@ function Invoke-Check {
     $service.ExecuteCommand(200)
     Write-Host 'Checking in the background, up to two minutes ...'
     if (!(Wait-Until { [IO.File]::GetLastWriteTimeUtc($file) -ne $before } $CheckTimeoutSec)) {
-        throw "The check gave no answer. See $log"
+        # 0xc000015b: Windows does not grant this account a network logon, which the service needs. Local security policy:
+        # "Access this computer from the network" must include it and "Deny access to this computer from the network" must not.
+        $why = if ([IO.File]::Exists($log) -and (Get-Content -LiteralPath $log -Tail 5 -ErrorAction SilentlyContinue) -match '0xc000015b') {
+            ' Windows does not allow this account a network logon (local security policy: Access this computer from the network).'
+        }
+        throw "The check gave no answer.$why See $log"
     }
     Get-CheckReport
 }
@@ -186,7 +193,7 @@ $sid = $owner.User.Value
 if ($owner.IsSystem -or !$owner.IsAuthenticated) { throw 'Run this as the user who paired the phone.' }
 $dir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'com.apooooh.swarmterm.gn'
 $config = Join-Path $dir 'remote-boot.json'
-$log = Join-Path $env:ProgramFiles 'Swarmterm GN Boot\service.log'
+$log = $ServiceLog
 $exe = Join-Path $InstallDirectory 'swarmterm.exe'
 $setup = Join-Path $InstallDirectory 'swarmterm-boot-service.exe'
 $interactive = [Environment]::UserInteractive
