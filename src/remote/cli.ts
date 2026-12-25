@@ -64,6 +64,8 @@ type Known = {
   identity: string
   screen?: CliModel
   refreshUntil?: number
+  version?: string
+  agentRevision?: number
 }
 const models = new Map<string, Known>()
 const MODEL_MS = 10_000
@@ -82,13 +84,16 @@ function transcriptModel({ model, effort }: TranscriptModel): CliModel | undefin
   return model ? { name: modelName(model), ...(effort ? { effort } : {}) } : undefined
 }
 
-type Source = { tid: string; generation: string; agent: string; sessionId?: string; accountId?: string }
+type Source = { watched?: boolean; tid: string; generation: string; agent: string; sessionId?: string; accountId?: string }
 
-async function readTranscript(known: Known, { agent, sessionId, accountId }: Source) {
+async function readTranscript(known: Known, { tid: knownTid, agent, sessionId, accountId, watched }: Source) {
   known.checked = Date.now()
   const screenAtStart = known.screen
   try {
-    const found = await remoteModel(agent, sessionId!, accountId)
+    const found = await remoteModel(agent, sessionId!, accountId, known.version, !!watched, header => {
+      known.version = header.version
+      if (header.dirty) known.agentRevision = (known.agentRevision ?? 0) + 1
+    })
     if (!found) return
     if (agent === 'claude-code') {
       // Only a transition is news. The footer can stay frozen across a
@@ -110,8 +115,12 @@ async function readTranscript(known: Known, { agent, sessionId, accountId }: Sou
     const first = known.read === undefined
     known.read = read
     known.transcript = transcriptModel(found)
+    // Keep the baseline even when a complete Codex footer wins this read.
+    const live = getRemoteScreen(knownTid)?.model
+    if (live && (live.effort || modelName(live.name) !== known.transcript?.name)) return
     // The status line is newer than the first record this reader ever sees.
-    if (changed || (first && !known.shown)) known.shown = known.transcript
+    if (changed || (first && (!known.shown ||
+      (!known.shown.effort && known.shown.name === known.transcript?.name)))) known.shown = known.transcript
   } catch {
     // Optional metadata. Keep what is known and ask again later.
   }
@@ -150,13 +159,13 @@ function currentModel(source: Source, screen?: CliModel) {
   if (screen && (!claude || known.screen?.name !== screen.name ||
       (screen.effort && screen.effort !== known.screen.effort && known.shown?.name === screen.name))) {
     const name = modelName(screen.name)
-    const effort = screen.effort ?? (known.transcript?.name === name ? known.transcript.effort : undefined)
+    const retained = !claude && known.shown?.name === name ? known.shown.effort : undefined
+    const effort = screen.effort ?? retained ?? (known.transcript?.name === name ? known.transcript.effort : undefined)
     known.shown = { name, ...(effort ? { effort } : {}) }
     if (claude) known.screen = { ...screen }
-    else known.read = undefined
   }
-  const interval = (known.refreshUntil ?? 0) > Date.now() ? 1500 : MODEL_MS
-  if ((claude || !screen?.effort) && source.sessionId && Date.now() - known.checked >= interval) {
+  const interval = source.watched ? 900 : (known.refreshUntil ?? 0) > Date.now() ? 1500 : MODEL_MS
+  if ((source.watched || claude || !screen?.effort) && source.sessionId && Date.now() - known.checked >= interval) {
     waiting.set(known, source)
     void readWaiting()
   }
@@ -194,10 +203,11 @@ function currentMenu(tid: string, generation: string, live: ReturnType<typeof ge
   }
 }
 
-export function cliState(source: Source): { menu?: CliMenu; model?: CliModel } {
+export function cliState(source: Source): { menu?: CliMenu; model?: CliModel; agentRevision?: number } {
   const live = getRemoteScreen(source.tid)
   if (!live?.menu && atPrompt(source.tid)) settled.set(source.tid, source.generation)
-  return { menu: currentMenu(source.tid, source.generation, live), model: currentModel(source, live?.model) }
+  return { menu: currentMenu(source.tid, source.generation, live), model: currentModel(source, live?.model),
+    agentRevision: models.get(source.tid)?.agentRevision }
 }
 
 /** The menu right now, for the check before a key is written. */

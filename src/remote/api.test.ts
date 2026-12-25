@@ -4101,6 +4101,66 @@ test('a late Claude transcript cannot undo a newer footer on this or the next po
   }
 })
 
+test('watched Codex keeps clipped effort and follows the next turn with its footer hidden', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  try {
+    const { id, layout } = snapshot()
+    if (layout.type !== 'leaf') throw Error()
+    layout.sessionId = 'session'
+    const list = { id: 'list', op: 'workspace.list' as const }
+    const tick = async () => {
+      vi.setSystemTime(Date.now() + 1000)
+      const result = await execute(list, connected, undefined, { ...list, workspaceId: id, paneId: layout.id })
+      await new Promise(resolve => setTimeout(resolve))
+      return result.workspaces!.find(w => w.id === id)!.panes[0].model
+    }
+    mock.model = { name: 'gpt-test', effort: 'low' }
+    mock.transcript.mockResolvedValueOnce({ model: 'gpt-test', effort: 'low' })
+    expect((await tick())?.effort).toBe('low')
+    mock.model = { name: 'gpt-test' }
+    expect((await tick())?.effort).toBe('low')
+    mock.model = undefined
+    mock.transcript.mockResolvedValueOnce({ model: 'gpt-test', effort: 'high' })
+    await tick()
+    expect((await tick())?.effort).toBe('high')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('watched header follows agent changes and effort on the next inventory', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  try {
+    mock.agent = 'claude-code'
+    const { id, layout } = snapshot()
+    if (layout.type !== 'leaf') throw Error()
+    layout.sessionId = 'session'
+    const list = { id: 'list', op: 'workspace.list' as const }
+    const watch = { ...list, workspaceId: id, paneId: layout.id }
+    const tick = async () => {
+      const result = await execute(list, connected, undefined, watch)
+      await new Promise(resolve => setTimeout(resolve))
+      return result.workspaces!.find(w => w.id === id)!.panes[0]
+    }
+    mock.transcript.mockImplementation(async (...args: unknown[]) => {
+      const previous = args[3]
+      expect(args[4]).toBe(true)
+      const observe = args[5] as (header: object) => void
+      observe({ version: 'v1', dirty: !!previous })
+      return { model: 'claude-opus-5-6', effort: previous ? 'high' : 'low' }
+    })
+    await tick()
+    vi.setSystemTime(Date.now() + 1000)
+    expect((await tick()).model?.effort).toBe('low')
+    const next = await tick()
+    expect(next.model?.effort).toBe('high')
+    expect(next.agentRevision).toBe(1)
+    expect(mock.transcript).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 test('model follows the status line first, then a changed transcript, and is never guessed', async () => {
   vi.useFakeTimers({ toFake: ['Date'] })
   try {

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [1.35.27] - 2026-12-25
+
+- Remote chat checks the watched session for agent starts, completions, model and effort changes alongside the existing live account, usage and status updates. Unchanged transcript tails are skipped.
+
 ## [1.35.26] - 2026-12-25
 
 - Remote chat updates the account limit from live Codex session data while work continues, including sessions started on earlier days. The account menu can stay closed. No extra provider requests are needed.
