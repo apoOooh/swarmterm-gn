@@ -24,6 +24,9 @@ footer {
   margin: 20px 0;
   white-space: pre-wrap;
 }
+.thread .user:has(> .media-inline) {
+  min-width: min(260px, 90%);
+}
 .thread .user {
   background: #19332f;
   border-radius: 16px 16px 4px 16px;
