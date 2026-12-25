@@ -12,10 +12,10 @@ function prerequisite(remoteUrl, branch, run) {
   const ref = `refs/heads/${branch}`
   const [sha, name] = run('git', 'ls-remote', '--refs', '--', remoteUrl, ref).split(/\s+/)
   if (name !== ref || !/^[0-9a-f]{40}$/.test(sha)) throw new Error(`Missing remote ${branch} tip.`)
-  return { repo, branch, sha }
+  return { repo, branch, sha, remoteUrl }
 }
 
-function green({ repo, branch, sha }, run) {
+function green({ repo, branch, sha, remoteUrl }, run) {
   // Only the latest push run counts. Filtering by success would hide failed reruns.
   const [ci] = JSON.parse(run('gh', 'run', 'list', '--repo', `github.com/${repo}`,
     '--workflow', 'ci.yml', '--event', 'push', '--branch', branch, '--commit', sha,
@@ -26,18 +26,17 @@ function green({ repo, branch, sha }, run) {
   }
   if (ci.status !== 'completed') return false
   if (ci.conclusion !== 'success') throw new Error(`CI on ${branch} at ${sha} ended with ${ci.conclusion}: ${ci.url}`)
+  if (prerequisite(remoteUrl, branch, run).sha !== sha) throw new Error(`Remote ${branch} moved. Check again.`)
   return true
 }
 
-export function checkRelease(ref, sha, remoteUrl, run = command) {
+export function checkRelease(ref, sha, remoteUrl, run = command, oldMain) {
   const main = ref === 'refs/heads/main'
   const tip = prerequisite(remoteUrl, main ? 'dev' : 'main', run)
   const resolve = (rev) => run('git', 'rev-parse', '--verify', rev)
   if (main) {
-    try {
-      run('git', 'merge-base', '--is-ancestor', tip.sha, sha)
-    } catch {
-      throw new Error(`Fetch and merge remote dev (${tip.sha}) into main first.`)
+    if (run('git', 'show', '-s', '--format=%P', sha) !== `${oldMain} ${tip.sha}`) {
+      throw new Error(`Use git merge --no-ff to merge remote dev (${tip.sha}) into the current remote main.`)
     }
     if (resolve(`${sha}^{tree}`) !== resolve(`${tip.sha}^{tree}`)) {
       throw new Error('The main tree must match remote dev exactly.')
@@ -48,6 +47,8 @@ export function checkRelease(ref, sha, remoteUrl, run = command) {
     }
     if (run('git', 'cat-file', '-t', sha) !== 'tag') throw new Error('Create an annotated release tag with git tag -a.')
     if (resolve(`${sha}^{commit}`) !== tip.sha) throw new Error(`Tag the remote main tip (${tip.sha}).`)
+    const { version } = JSON.parse(run('git', 'show', `${tip.sha}:package.json`))
+    if (ref !== `refs/tags/v${version}`) throw new Error(`Release tag must match package.json version ${version}.`)
   }
   if (!green(tip, run)) {
     throw new Error(`No completed CI for ${tip.branch} at ${tip.sha}. Run node scripts/release-check.mjs --wait ${tip.branch}`)
@@ -68,7 +69,6 @@ async function cli(args) {
     if (!wait || Date.now() >= deadline) throw new Error(`No completed CI for ${branch} at ${tip.sha}.`)
     await sleep(15_000)
   }
-  if (prerequisite(url, branch, command).sha !== tip.sha) throw new Error(`Remote ${branch} moved. Check again.`)
   console.log('CI passed.')
 }
 

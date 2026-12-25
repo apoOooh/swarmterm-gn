@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { runJobs } from './ci-jobs.mjs'
 import { checkRelease } from './release-check.mjs'
 
@@ -38,6 +38,7 @@ async function verify(sha) {
   }
   const heavy = process.env.SWARM_HEAVY || resolve(common, '../../../scripts/heavy.ps1')
   hash.update(read(heavy))
+  process.env.PATH = join(state, 'bin') + delimiter + process.env.PATH
   if (process.platform === 'win32') {
     for (const command of ['rustc -Vv', 'cargo deny --version', 'gitleaks version', 'python -m reuse --version', 'npm --version']) {
       hash.update(execFileSync('cmd.exe', ['/d', '/c', command]))
@@ -74,7 +75,7 @@ async function main(updates) {
     git('merge-base', '--is-ancestor', old, sha)
   }
   if (ref === 'refs/heads/dev') await verify(sha)
-  else checkRelease(ref, sha, url)
+  else checkRelease(ref, sha, url, undefined, old)
 }
 
 // Git exports the parent repository context to hooks. Child checkouts must resolve their own.

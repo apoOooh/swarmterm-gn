@@ -861,3 +861,7 @@ first for anything non-trivial.
 - `docs/remote-upgrade.md` — unattended upgrade of a PC reached only through
   remote (`scripts/remote-upgrade/`, with scenario tests). Lists the app
   behaviour it relies on: changing any of it updates the script and the page.
+
+## Swarmterm GN release checks
+
+Before pushing Swarmterm GN dev, follow docs/release-process.md. Install the shared pre-push gate, run node scripts/local-ci.mjs check dev, and fix failures. Never bypass it. Wait for successful GitHub CI on each exact remote tip before promoting dev to main and main to an annotated version tag.

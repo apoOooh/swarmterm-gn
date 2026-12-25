@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 import { once } from 'node:events'
+import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -28,6 +29,8 @@ export async function runJobs(cwd, heavy, logs) {
   if (process.versions.node.split('.')[0] !== '24') throw new Error('Local CI requires Node 24')
   const { stdout } = await exec('git', ['rev-parse', '--is-shallow-repository'], { cwd })
   if (stdout.trim() !== 'false') throw new Error('Gitleaks requires the full commit history')
+  const deny = await exec('cargo', ['deny', '--version'], { cwd })
+  if (deny.stdout.trim() !== 'cargo-deny 0.20.2') throw new Error('Install cargo-deny 0.20.2 as described in docs/release-process.md')
 
   const env = { ...process.env, CI: 'true', PYTHONUTF8: '1' }
   for (const key of ['TAURI_DEV_HOST', 'RUSTUP_TOOLCHAIN', 'CARGO_TARGET_DIR', 'GITLEAKS_CONFIG', 'GITLEAKS_CONFIG_TOML']) {
@@ -39,7 +42,7 @@ export async function runJobs(cwd, heavy, logs) {
     console.log('[local CI]', name, 'started')
     // heavy.ps1 passes -Run to cmd.exe. Keep checkout paths out of the
     // command string and expand the quoted log path only inside cmd.
-    const run = `(${commands.join(' && ')}) > "%SWARMTERM_CI_LOG%" 2>&1`
+    const run = `(${commands.join(' && ')} && echo passed> "%SWARMTERM_CI_LOG%.done") > "%SWARMTERM_CI_LOG%" 2>&1`
     try {
       await exec('pwsh', ['-NoProfile', '-File', heavy, '-Cwd', cwd, '-Kind', kind,
         '-MaxRunMinutes', String(minutes), '-Run', run], {
@@ -48,6 +51,8 @@ export async function runJobs(cwd, heavy, logs) {
     } catch (error) {
       throw new Error(`${name} failed (${error.code ?? error.signal}). See ${log}\n${error.stdout ?? ''}${error.stderr ?? ''}`)
     }
+    // A wrapper returning zero without executing the entire chain is not a pass.
+    if ((await readFile(log + '.done', 'utf8')).trim() !== 'passed') throw new Error(`Incomplete ${name} job. See ${log}`)
     console.log('[local CI]', name, 'passed')
   }
 
@@ -76,7 +81,11 @@ export async function runJobs(cwd, heavy, logs) {
 
   // Both renderers write dist. Leave the standard one in place for Rust.
   await parallel(
-    job('frontend', 'test', 20, ['npx tsc --noEmit', 'npm test']),
+    job('frontend', 'test', 20, [
+      'node --test scripts/test-local-ci.mjs',
+      'npx tsc --noEmit',
+      'npm test -- --maxWorkers=4',
+    ]),
     job('renderers', 'build', 20, ['npm run build:corp', 'npm run build']),
     job('gateway', 'test', 20, [
       'npm run remote:build',
@@ -90,7 +99,7 @@ export async function runJobs(cwd, heavy, logs) {
   env.SWARMTERM_CI_TRACES = join(logs, 'test-results')
   // This Windows host builds both editions without the speech engine.
   await parallel(
-    job('e2e', 'test', 30, ['npm run test:e2e -- --output "%SWARMTERM_CI_TRACES%"']),
+    job('e2e', 'test', 30, ['npm run test:e2e -- --workers=2 --output "%SWARMTERM_CI_TRACES%"']),
     job('rust', 'test', 90, [
       'cd src-tauri',
       'cargo clippy --locked --all-targets --no-default-features -- -D warnings',
