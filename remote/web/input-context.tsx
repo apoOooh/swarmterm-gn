@@ -23,9 +23,11 @@ const modes = {
   wait: 'Messages wait until this is answered',
 }
 
-function mode({ status, phase, input, question, menu, anyway }: Pane) {
+function mode({ agent, status, phase, input, question, menu, anyway }: Pane) {
   if (anyway?.own) return 'Your message may be in the message field. The PC cannot read it.'
   if (menu?.held === 'request') return 'Review the request in Live output.'
+  if (agent === 'claude-code' && menu?.held && !question && input !== 'answer')
+    return 'Use … → Answer for prompts and login codes. Keep codes out of chat.'
   if (menu?.held === 'other') return 'The PC cannot read the message field.'
   if (menu?.held && !question && input !== 'answer') return 'A menu or question is open in this pane.'
   if (status === 'blocked') return input ? modes[input] : 'Check input on the PC'

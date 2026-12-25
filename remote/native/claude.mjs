@@ -1,7 +1,8 @@
+import { checkInlineImage } from './media.mjs'
 import { seedClaudeAgents, checkAgents } from './agents.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { appendFile, mkdir, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { until } from './environment.mjs'
 import { button, card } from './catalog.mjs'
@@ -56,11 +57,12 @@ async function checkPools(page, mobile, claude, step) {
   const before = await read()
   assert.deepEqual([before.pools, before.joined], [[], null])
   const bar = mobile.locator('.pane-account')
-  const dialog = mobile.getByRole('dialog')
+  const dialog = mobile.locator('dialog[open]:not(.session-sheet)')
   const closed = () => dialog.waitFor({ state: 'detached' })
   const pool = { name: 'Offline pool', members: [null], threshold: 90, whenExhausted: 'resume' }
 
   step('create an account pool from the phone in the native store')
+  await button(mobile, 'Show session controls').click()
   await bar.click()
   await button(dialog, 'New pool').click()
   await dialog.getByLabel('Name').fill(pool.name)
@@ -105,11 +107,13 @@ async function checkPools(page, mobile, claude, step) {
   await button(dialog, 'Delete').click()
   await button(dialog, 'Delete pool').click()
   await closed()
+  await button(mobile, 'Hide session controls').click()
   assert.deepEqual(await read(), before)
 }
 
 export async function checkClaude(page, mobile, claude, step) {
   step('select Claude after the native idle detector recognizes its prompt')
+  await button(mobile, 'Show session controls').click()
   await button(mobile, 'Back to workspaces').click()
   const workspace = card(mobile, claude.name)
   await workspace.locator('button.row:has([data-state="idle"])').getByText(title, { exact: true }).click()
@@ -130,6 +134,7 @@ export async function checkClaude(page, mobile, claude, step) {
   await checkPools(page, mobile, claude, step)
   await checkSteering(mobile, claude.agentId, step)
   step('reconcile phone receipts with delayed Claude history after switching from live output')
+  await button(mobile, 'Show session controls').click()
   await button(mobile, 'Chat').click()
   const pending = thread.locator('.user').filter({ hasText: 'claude ping' })
   await pending.getByLabel('Sent to pane').waitFor()
@@ -139,4 +144,11 @@ export async function checkClaude(page, mobile, claude, step) {
   }) + '\n')
   await pending.getByLabel('In conversation').waitFor()
   assert.equal(await pending.count(), 1)
+  const old = new Date('2020-01-01T00:00:00Z')
+  await utimes(join(claude.cwd, 'offline-screen.png'), old, old)
+  await appendFile(claude.transcript, JSON.stringify({
+    type: 'assistant', sessionId: claude.id, cwd: claude.cwd, timestamp: old.toISOString(),
+    message: { role: 'assistant', content: [{ type: 'text', text: join(claude.cwd, 'offline-screen.png') }] },
+  }) + '\n')
+  await checkInlineImage(mobile, step, 'Claude')
 }

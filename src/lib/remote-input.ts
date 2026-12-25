@@ -1,7 +1,7 @@
 import { remoteChoice, type ChoiceQuestion } from '@/lib/choice-freetext'
 import { matchesPastedRows } from '@/lib/prompt-draft'
 import { BLOCKED_FIELD_MS } from '@/lib/agent-state/hook-signal'
-import { claudeInlineDialog, claudeRetryFooter, DECISION, MORE_ABOVE, MORE_BELOW } from '@/lib/agent-state/regions'
+import { claudeInlineDialog, claudeRetryFooter, DECISION, MORE_ABOVE, MORE_BELOW, SHORT_CLAUDE_TITLE } from '@/lib/agent-state/regions'
 
 /** Read the live buffer, independent of where the desktop user scrolled.
  * Only candidate prompt rows need the more expensive DIM-cell scan. */
@@ -10,6 +10,8 @@ export interface RemoteScreen {
   cursor: number
   cols: number
   plain: (row: number) => string
+  /** Occupied terminal columns, including double-width glyphs. */
+  rowWidth?: (row: number) => number
   /** The row with every cell in a non-default colour blanked. Typed text
    * uses the default colour, Claude's argument hints do not. */
   typed?: (row: number) => string
@@ -140,6 +142,34 @@ export function canReadBack(field: RemoteInput, body: string): boolean {
 const squash = (text: string) => text.toLowerCase().replace(/\s/g, '')
 
 const markerAt = (row: string) => row.length - row.trimStart().length
+
+/** Claude's login is a separate field. A quoted prompt, a previous login
+ * above the chat, or a code already present must never accept a paste.
+ * Inspect the original cells, since a masked or dim value is not empty. */
+export function isClaudeLoginCode({ rows, cursor, drawnCursor, choice }: RemoteScreen): boolean {
+  if (choice?.length) return false
+  const lines = rows.map(row => row.trim())
+  const field = lines.lastIndexOf('>')
+  if (field < 0 || squash(lines.slice(field + 1).join('')) !== 'esctocancel') return false
+  const drawn = drawnCursor?.(field)
+  if (drawn === undefined ? cursor !== field : drawn !== markerAt(rows[field]) + 2) return false
+
+  const title = lines.lastIndexOf('Login', field - 1)
+  if (title < 0) return false
+  const previous = lines.slice(0, title).filter(Boolean).at(-1)
+  if (previous && !/^(?:─{3,}|▔{3,})$/.test(previous)) return false
+  const body = lines.slice(title + 1, field).filter(Boolean)
+  const url = body.findIndex(row => row.startsWith('https://'))
+  if (url < 1 || !/^browserdidn['’]topen\?usetheurlbelowtosignin\(ctocopy\)$/.test(squash(body.slice(0, url).join(''))))
+    return false
+  // The URL and the copy instructions wrap independently. Keep the URL
+  // local and require the exact site and path, including the query boundary.
+  const hint = body.findIndex((row, i) => i > url && /^(?:hold shift|paste code)/i.test(row))
+  if (hint < 0 || !/^https:\/\/claude\.ai\/oauth\/authorize\?[a-zA-Z0-9._~:/@!$&'()*+,;=%-]+$/.test(body.slice(url, hint).join('')))
+    return false
+  return /^(?:holdshiftwhileselectingtouseyourterminal['’]snativecopy)?pastecodehereifprompted$/.test(
+    squash(body.slice(hint).join('')))
+}
 
 /** The text behind the marker of a prompt row, without its placeholder. The
  * marker is found in the full row: it can be dim. A CLI that draws its own
@@ -321,7 +351,9 @@ function field(rows: readonly string[], start: number, end: number): Field {
  * of a dialog has a marker. */
 const hangs = (row: string) => !row.trim() || (row.startsWith('  ') && !/^\s*[❯›]/.test(row))
 
-function claudeFrame({ rows, cursor }: Pick<RemoteScreen, 'rows' | 'cursor'>): Field | undefined {
+function claudeFrame({ rows, cursor, rowWidth }: {
+  rows: readonly string[]; cursor: number; rowWidth?: RemoteScreen['rowWidth']
+}): Field | undefined {
   /** `closed`: does a lower rule prove that the frame is complete? */
   function inside(top: number, bottom: number, closed: boolean) {
     const scrolled = MORE_ABOVE.test(rows[top].trim())
@@ -340,7 +372,12 @@ function claudeFrame({ rows, cursor }: Pick<RemoteScreen, 'rows' | 'cursor'>): F
     const row = rows[bottom].trim()
     if (!RULE.test(row) && !MORE_BELOW.test(row)) continue
     let top = bottom - 1
-    while (top >= 0 && !TOP_RULE.test(rows[top].trim())) top--
+    while (top >= 0 && !TOP_RULE.test(rows[top].trim())) {
+      const title = rows[top].trimEnd()
+      if (RULE.test(row) && SHORT_CLAUDE_TITLE.test(title) && /^❯(?:\s|$)/.test(rows[top + 1]) &&
+          (rowWidth?.(top) ?? title.length) === row.length) break
+      top--
+    }
     if (top < 0) return
     const found = inside(top, bottom, true)
     if (found) {
@@ -383,7 +420,7 @@ function argumentList(footer: readonly string[], pasted?: string) {
   if (!footer.length || !pasted) return false
   const command = pasted.split(' ', 1)[0]
   if (command === '/model') return /^(?:default|opus|sonnet|haiku|fable|claude-[\w.-]+)(?:\s|$)/i.test(footer[0])
-  if (command === '/effort') return /^(?:low|medium|high|xhigh|max|auto)(?:\s|$)/i.test(footer[0])
+  if (command === '/effort') return /^(?:low|medium|high|xhigh|max|auto|ultracode)(?:\s|$)/i.test(footer[0])
   return false
 }
 
@@ -401,6 +438,8 @@ function claudeField(screen: RemoteScreen, pasted?: string) {
     : suggestions && pasted === '/effort' ? '  [low|medium|high|xhigh|max|auto]' : undefined
   if (!matchesPrompt(screen, start, end, pasted) &&
       !(usage && start === end && matchesPrompt(screen, start, end, pasted + usage)) &&
+      !(suggestions && pasted === '/effort' && matchesPrompt(screen, start, end,
+        '/effort  <low|medium|high|xhigh|max|auto|ultracode [on|off]>')) &&
       !(pasted?.startsWith('/') && hintedCommand(screen, start, end, pasted))) return
   // Pin the mode across readback so Enter cannot follow a mode change.
   const mode = claudeMode(footer)
@@ -652,14 +691,18 @@ export function heldScreen(agent: string, screen: RemoteScreen, requested = fals
 
 /** Recognise an open CLI menu. The caller also has to prove from the pane's
  * state that the menu cannot belong to a running turn. */
-export function remoteMenu(agent: string, screen: Pick<RemoteScreen, 'rows' | 'choice'>): RemoteMenu | undefined {
+export function remoteMenu(agent: string, screen: Pick<RemoteScreen, 'rows' | 'choice' | 'rowWidth'>): RemoteMenu | undefined {
   const { choice } = screen
   const all = screen.rows
   if ((agent !== 'claude-code' && agent !== 'codex') || choice?.length || reviewing(agent, all) || isViewer(agent, all)) return
   if (agent === 'codex' && codexAnswerPrompt(all)) return
   if (agent === 'claude-code') {
+    // Login has its own masked, one-use input. Never offer the plain menu
+    // editor there, even after an idle prompt or once the code is echoed.
     if (claudeInlineDialog(all)) return
-    const frame = claudeFrame({ rows: all, cursor: -1 })
+    const loginTail = squash(all.slice(all.map(row => RULE.test(row.trim())).lastIndexOf(true) + 1).join(''))
+    if (loginTail.includes('pastecodehereifprompted>') && loginTail.endsWith('esctocancel')) return
+    const frame = claudeFrame({ rows: all, cursor: -1, rowWidth: screen.rowWidth })
     if (frame && retryComposer(all, frame)) return
   }
   const selected = all.map(row => /^\s*[›»❯>]/.test(row)).lastIndexOf(true)
@@ -702,8 +745,10 @@ export function remoteMenu(agent: string, screen: Pick<RemoteScreen, 'rows' | 'c
 }
 
 /** Model and effort as the CLI's own status line shows them right now. */
-export function screenModel(agent: string, rows: readonly string[]): { name: string; effort?: string } | undefined {
-  const rules = rows.flatMap((row, i) => RULE.test(row.trim()) ? [i] : [])
+export function screenModel(agent: string, rows: readonly string[], rowWidth?: RemoteScreen['rowWidth']): { name: string; effort?: string } | undefined {
+  const frame = agent === 'claude-code' ? claudeFrame({ rows, cursor: -1, rowWidth }) : undefined
+  const rules = frame ? [frame.start - 1, frame.end + 1]
+    : rows.flatMap((row, i) => RULE.test(row.trim()) ? [i] : [])
   const [top, rule] = rules.slice(-2)
   // Without a composer the text below a rule belongs to something else.
   if (rule === undefined || !/^\s*[❯›]/.test(rows[top + 1])) return

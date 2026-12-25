@@ -1,0 +1,252 @@
+.session-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: max(6px, env(safe-area-inset-top)) 8px 6px;
+  border-bottom: 1px solid var(--edge);
+  background: var(--panel);
+}
+.session-bar > button {
+  flex: none;
+  min-width: 44px;
+  padding: 0 6px;
+  background: transparent;
+  gap: 5px;
+  outline-offset: -3px;
+}
+.session-bar .session-toggle {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: repeat(2, minmax(21px, 1fr));
+  align-items: stretch;
+  row-gap: 0;
+  min-width: 0;
+  text-align: left;
+}
+.session-toggle > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  line-height: 1.35;
+}
+.session-heading b {
+  color: var(--text);
+  flex: 0 1 auto;
+}
+.session-quota {
+  flex: none;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+.session-meta > *, .session-heading b {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.session-toggle b {
+  font-size: 16px;
+}
+.session-toggle > span {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.session-meta > .pane-state { flex: none; }
+.session-meta > :nth-child(n+3)::before { content: '· '; }
+.session-meta > .session-workspace { flex-shrink: 3; }
+.session-toggle .pane-activity {
+  align-items: center;
+  display: inline-flex;
+  gap: 6px;
+  font-size: inherit;
+}
+.session-toggle .pane-state { flex: none; }
+.session-toggle .pane-state::before { width: 9px; height: 9px; }
+.session-toggle .pane-state[data-state='saved'] { color: #bca8ff; }
+.session-toggle .pane-state:not([data-state='working'], [data-state='blocked'], [data-state='idle'], [data-state='saved']) {
+  color: #8bc6ff;
+}
+.session-bar .agent-pill, .session-more {
+  color: #c5cfdd;
+}
+.remote-dialog.session-sheet {
+  top: calc(var(--view-top, 0px) + var(--view-height));
+  transform: translate(-50%, -100%);
+  border-radius: 24px 24px 0 0;
+  width: 580px;
+  max-width: calc(var(--view-width) - env(safe-area-inset-left) - env(safe-area-inset-right));
+  overflow: auto;
+}
+.session-controls {
+  padding: 0 var(--gutter) var(--bottom);
+}
+.session-controls::before {
+  content: '';
+  display: block;
+  width: 38px;
+  height: 4px;
+  margin: 10px auto 8px;
+  background: #54606e;
+  border-radius: 4px;
+}
+.session-controls > header {
+  padding: 0;
+  border: none;
+}
+.session-controls > header button {
+  width: 44px;
+  background: transparent;
+}
+.session-controls > nav {
+  display: flex;
+  padding: 4px;
+  background: var(--bg);
+  border-radius: 12px;
+  margin-block: 14px 5px;
+}
+.session-controls > nav button {
+  flex: 1;
+  background: transparent;
+  color: var(--muted);
+  padding: 0;
+}
+.session-controls > nav [aria-pressed=true] {
+  background: #213c39;
+  color: var(--accent);
+}
+.session-controls > button:not(.primary), .session-controls .sheet-media button {
+  width: 100%;
+  justify-content: flex-start;
+  background: transparent;
+  min-height: 46px;
+  gap: 10px;
+  padding: 0;
+  font-size: 14px;
+}
+.session-controls > button > svg {
+  flex: none;
+}
+.session-controls > button > b {
+  white-space: nowrap;
+  margin-right: auto;
+  font-weight: 500;
+  color: var(--text);
+}
+.session-controls > .pane-account :is(bdi, span) {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  color: var(--muted);
+}
+.session-controls > .pane-account .pane-account-status {
+  color: var(--warn);
+}
+.session-controls > button:not(.primary):hover {
+  background: var(--raised);
+}
+.session-controls > .session-notices {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  border-radius: 12px;
+}
+.session-controls hr {
+  border: none;
+  border-top: 1px solid var(--edge);
+  margin: 7px 0;
+}
+@media (max-width: 440px) {
+  .session-bar {
+    gap: 0;
+    padding-inline: 6px 3px;
+    padding-bottom: 4px;
+  }
+  .session-toggle b { font-size: 14px; }
+  .session-toggle > span { font-size: 11px; }
+  .session-workspace { display: none; }
+  .session-controls > button:not(.primary), .session-controls .sheet-media button { gap: 6px; font-size: 13px; }
+  .session-controls > .pane-account .account-prefix,
+  .session-controls > .pane-account .pane-account-usage:has(+ .pane-account-usage),
+  .session-controls > .pane-account:has(.pane-account-status) .pane-account-usage {
+    display: none;
+  }
+  .session-controls > .pane-account:has(.pane-account-status) {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    gap: 0 6px;
+  }
+  .session-controls > .pane-account bdi {
+    text-align: right;
+  }
+  .session-controls > .pane-account > svg:last-child {
+    grid-area: 1 / 4;
+  }
+  .session-controls > .pane-account > .pane-account-status {
+    grid-column: 2 / 4;
+    text-align: right;
+  }
+  .session-controls > .pane-account > .pane-account-usage {
+    flex: none;
+  }
+}
+.short-viewport .session-bar {
+  padding-block: env(safe-area-inset-top) 0;
+}
+.composer:not(.expanded) {
+  gap: 0;
+  padding-inline: 15px;
+  isolation: isolate;
+}
+.composer:not(.expanded)::before {
+  content: '';
+  position: absolute;
+  inset: 7px 10px max(7px, calc(env(safe-area-inset-bottom) - 5px));
+  border: 1px solid #323d4d;
+  border-radius: 17px;
+  background: var(--raised);
+  z-index: -1;
+}
+.composer:not(.expanded) .message-field::before {
+  height: 44px;
+}
+.composer:not(.expanded) textarea {
+  background: transparent;
+  border: none;
+  padding: 11px 6px;
+}
+.composer .primary[aria-label=Send] {
+  width: 44px;
+  padding: 0;
+  border-radius: 13px;
+}
+.composer .primary:disabled {
+  background: #33434a;
+  color: #a2b9ba;
+  opacity: 1;
+}
+.short-viewport .composer:not(.expanded)::before, .compact-viewport .composer:not(.expanded)::before {
+  inset-block: 0;
+}
+
+@media (max-width: 540px) {
+  .session-bar [aria-label="Back to chat"] span { display: none; }
+}
+.session-controls > .agent-pill span {
+  color: var(--muted);
+  font-size: 13px;
+}
+.session-controls > .model-button > span { color: var(--muted); }
+.session-controls > .model-button > svg:last-child,
+.session-controls > .pane-account > svg:last-child {
+  transform: rotate(-90deg);
+}
+.session-controls > .pane-account > [data-age] { color: var(--muted); }
+.session-controls > .pane-account > bdi { min-width: 0; }
+.session-bar [aria-label="Back to chat"] { color: var(--accent); }
+.composer:not(.expanded) .slash-trigger { color: #c5cfdd; }

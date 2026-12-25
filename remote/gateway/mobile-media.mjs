@@ -16,13 +16,13 @@ function chunk(bytes, offset = 0) {
 
 async function chat({ page }) {
   await page.getByText('Remote access', { exact: true }).click()
-  await button(page, 'Show session controls').click()
-  await page.locator('.assistant').waitFor()
+  await page.locator('.assistant').first().waitFor()
   return page.getByRole('dialog')
 }
 
 async function failedTiles(f, dialog) {
   f.respond = () => ({ error: 'Unavailable' })
+  await f.page.getByRole('button', { name: 'Show session controls' }).tap()
   await button(f.page, 'Open media, 2 new of 2').click()
   // A video never loads on its own, so its tile cannot fail either.
   await dialog.locator('.media-retry').waitFor()
@@ -53,7 +53,9 @@ export function registerMedia(mobile) {
     await page.getByLabel('Message codex').fill('keep')
     await page.locator('.media-link img').evaluate((el) => el.decode())
     assert.equal(await page.locator('video,.answer a').count(), 0)
+    await page.getByRole('button', { name: 'Show session controls' }).tap()
     await button(page, 'Open media, 2 new of 2').waitFor()
+    await page.getByRole('button', { name: 'Hide session controls' }).tap()
     assert.equal(reads(f).length, 2)
     await button(page, 'Result').click()
     const img = dialog.getByAltText('shot.png')
@@ -69,7 +71,9 @@ export function registerMedia(mobile) {
     await img.waitFor({ state: 'detached' })
     assert.equal(await page.evaluate(() => window.revoked), url)
     assert.equal(await page.getByLabel('Message codex').inputValue(), 'keep')
+    await page.getByRole('button', { name: 'Show session controls' }).tap()
     await button(page, 'Live output').click()
+    await page.getByRole('button', { name: 'Show session controls' }).tap()
     await button(page, 'Open media, 1 new of 2').click()
     await dialog.getByText('shot.png', { exact: true }).waitFor()
     assert.equal(reads(f).filter((q) => q.mediaId === screen.id).length, 2)
@@ -96,9 +100,25 @@ export function registerMedia(mobile) {
     other.media = [{ ...screen, id: 'media3', name: 'other.png' }]
     current.media.push({ ...screen, id: 'media4' })
     await f.push(changed)
+    await page.getByRole('button', { name: 'Show session controls' }).tap()
     await button(page, 'Open media, 3 new of 3').waitFor()
     assert.equal(await page.locator('.answer button, .answer a').count(), 0)
     assert.ok(reads(f).every((q) => q.mediaId === screen.id))
+  }, { snapshot })
+
+  mobile('media keeps legacy Windows links and rejects an unmatched annotated path', async f => {
+    f.content = (_, data) => {
+      data.page.messages = [
+        { role: 'assistant', key: 'a', text: '[Older PC](C:/workspace/shot.png)' },
+        { role: 'assistant', key: 'b', text: '[Wrong file](C:/elsewhere/shot.png)', media: [] },
+      ]
+      return data
+    }
+    await chat(f)
+    await button(f.page, 'Older PC').waitFor()
+    await f.page.getByText('Wrong file', { exact: true }).waitFor()
+    assert.equal(await button(f.page, 'Wrong file').count(), 0)
+    assert.equal(await f.page.locator('.media-inline').count(), 1)
   }, { snapshot })
 
   mobile('media gallery loads visible tiles, retries independently and navigates images', async (f) => {
@@ -125,6 +145,7 @@ export function registerMedia(mobile) {
     let unavailable = true
     f.respond = (q) => unavailable && q.mediaId === 'id1' ? { error: 'Unavailable' }
       : { chunk: chunk(Buffer.from(images[Number(q.mediaId.slice(2)) % 3], 'base64')) }
+    await page.getByRole('button', { name: 'Show session controls' }).tap()
     await button(page, 'Open media, 12 new of 12').click()
     await button(dialog, 'frame-3.png').locator('img').evaluate((el) => el.decode())
     assert.ok(!reads(f).some((q) => q.mediaId === 'id11'))
@@ -166,6 +187,7 @@ export function registerMedia(mobile) {
     const dialog = await chat(f)
     const pending = Promise.withResolvers()
     f.respond = (q) => { pending.resolve(q) }
+    await page.getByRole('button', { name: 'Show session controls' }).tap()
     await button(page, 'Open media, 2 new of 2').click()
     const first = await pending.promise
     const next = first.mediaId === screen.id ? movie : screen
@@ -199,6 +221,7 @@ export function registerMedia(mobile) {
       if (q.offset) return { error: 'Unavailable' }
       return { chunk: { ...chunk(bytes), mime: 'video/webm' } }
     }
+    await page.getByRole('button', { name: 'Show session controls' }).tap()
     await button(page, 'Open media, 2 new of 2').click()
     await button(dialog, screen.name).locator('img').evaluate((el) => el.decode())
     assert.equal(reads(f).length, 2)
@@ -286,6 +309,7 @@ export function registerMedia(mobile) {
       f.respond = (q) => q.mediaId === movie.id
         ? { chunk: { ...chunk(Buffer.from(bytes), q.offset), mime: 'video/webm' } }
         : { chunk: chunk(Buffer.from(png, 'base64')) }
+      await page.getByRole('button', { name: 'Show session controls' }).tap()
       await button(page, 'Open media, 2 new of 2').click()
       await button(dialog, screen.name).locator('img').evaluate((el) => el.decode())
       assert.equal(await button(dialog, movie.name).locator('img').count(), 0)

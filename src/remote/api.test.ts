@@ -1,6 +1,6 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest'
 import { useMediaStore } from '@/store/media-store'
-import { readRemoteImage, readRemoteMediaChunk } from '@/tauri/files'
+import { checkDetectedMedia, readRemoteImage, readRemoteMediaChunk } from '@/tauri/files'
 import { MEDIA_CHUNK_BYTES, MEDIA_SMALL_CHUNK_BYTES } from './protocol'
 import { workspaceGeneration } from './close'
 import { useAppStore, type Workspace } from '@/store/app-store'
@@ -16,14 +16,14 @@ import { useSubagentStore } from '@/store/subagent-store'
 import { SUBAGENT_STALE_MS } from '@/lib/subagent-count'
 import { paneLayoutFor, splitLeaf, type LeafNode } from '@/lib/layout-tree'
 import { BLOCKED_FIELD_MS } from '@/lib/agent-state/hook-signal'
-import { beforeDialog, heldScreen, remoteInput, remoteMenu, type HeldScreen, type RemoteInput, type RemoteMenu, type RemoteScreen } from '@/lib/remote-input'
+import { beforeDialog, heldScreen, isClaudeLoginCode, remoteInput, remoteMenu, type HeldScreen, type RemoteInput, type RemoteMenu, type RemoteScreen } from '@/lib/remote-input'
 import { MAX_PANES, MAX_PROMPT_LENGTH, MAX_WORKSPACE_NAME_LENGTH, MAX_WORKSPACES } from './protocol'
 
 type WorkspaceListener = Parameters<typeof useAppStore.subscribe>[0]
-type States = { byId: Record<string, { state: string }> }
+type States = { byId: Record<string, { state: string; sinceMs: number }> }
 type StateListener = (next: States, prev: States) => void
 const mock = vi.hoisted(() => ({
-  stateListener: undefined as StateListener | undefined,
+  stateListeners: new Set<StateListener>(),
   menu: undefined as RemoteMenu | undefined,
   held: undefined as HeldScreen | undefined,
   questions: 0,
@@ -145,7 +145,10 @@ vi.mock('@/store/app-store', async (importOriginal) => ({
 }))
 vi.mock('@/store/agent-state-store', () => ({
   useAgentStateStore: {
-    subscribe: (listener: StateListener) => { mock.stateListener = listener },
+    subscribe: (listener: StateListener) => {
+      mock.stateListeners.add(listener)
+      return () => mock.stateListeners.delete(listener)
+    },
     getState: () => ({
       byId: { secret: { state: mock.question ? 'blocked' : mock.state, sinceMs: mock.since } },
     }),
@@ -198,6 +201,7 @@ vi.mock('@/lib/terminal-registry', () => ({
   outputBoundary: () => 99,
   readScrollback: (_: string, offset: number) => offset !== 99 ? undefined : { scrollback: 'older', olderOutput: 7 },
   getRemoteScreen: () => mock.view && !mock.menu && !mock.held ? {
+    codeEntry: mock.agent === 'claude-code' && !mock.requested && isClaudeLoginCode(mock.view),
     menu: heldScreen(mock.agent, mock.view) && remoteMenu(mock.agent, mock.view),
     model: mock.model, held: heldScreen(mock.agent, mock.view, mock.requested), requestedAt: requestedAt(),
   } : ({
@@ -2347,6 +2351,7 @@ test('detached agent scope is rechecked on resume and does not hide unrelated fo
 
 vi.mock('@/tauri/files', async importOriginal => ({
   ...await importOriginal<typeof import('@/tauri/files')>(),
+  checkDetectedMedia: vi.fn(), registerOpenedMedia: vi.fn(async (path: string) => path),
   readRemoteMediaChunk: vi.fn(),
   readRemoteImage: vi.fn(),
 }))
@@ -2663,6 +2668,26 @@ function queuedPick() {
     from: mock.account, to: undefined, sessionId: mock.session, source: 'user' as const, queuedAt: Date.now() }
 }
 
+test('Claude timed retry with a custom model status accepts a message without cancelling the timer', async () => {
+  mock.agent = 'claude-code'
+  const draw = (text = '') => {
+    const rule = '─'.repeat(44)
+    show(["You've hit your 5-hour limit", rule, '❯\u00a0' + text, rule,
+      '  ⚠ Usage limit reached · limit resets', '  2:30pm',
+      '    Continuing automatically at 2:30pm ·', '    esc to cancel · /usage-credits to',
+      '    continue now', '  5h ████████ 100% 3h 40m left', '  7d ████████ 99% 5d 1h left',
+      '  Opus 5.6 low ██░░░░░░ 240.8k/1.0M ($4.24)'], 2)
+    mock.view!.cols = 44
+  }
+  draw()
+  const pane = await currentPane()
+  expect(pane.menu).toBeUndefined()
+  mock.write.mockImplementationOnce(() => draw('Continue after reset'))
+  const send = { ...request, generation: pane.generation, text: 'Continue after reset' }
+  expect(await execute(send, connected)).toMatchObject({ note: 'Sent to pane' })
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~Continue after reset\x1b[201~', '\r'])
+})
+
 test('Claude timed retry keeps a scrolled draft and permits only a confirmed account change', async () => {
   const pending = { ...queuedPick(), agentId: 'claude-code' }
   mock.agent = pending.agentId
@@ -2870,6 +2895,58 @@ test.each(['codex', 'claude-code'].flatMap(agent => [false, true].map(working =>
   await execute({ ...request, generation, action, slash, agent, op: 'slash.send', text: '/goal clear', confirmed: true }, connected)
   expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~/goal clear\x1b[201~', '\r'])
 })
+async function workingEffort(text = '/effort', agent = 'claude-code') {
+  mock.agent = agent
+  publish('working')
+  const { generation, action, slash } = await currentPane()
+  return { ...request, generation, action, slash, agent, op: 'slash.send' as const, text }
+}
+
+test.each(['before arrival', 'after inventory', 'during liveness'])('Claude effort survives one direct completion %s', async when => {
+  const q = await workingEffort(when === 'during liveness' ? '/effort high' : '/effort')
+  const draw = (value: string) => show(['──────────', '❯ ' + value, '──────────', '? for shortcuts'], 1)
+  draw('')
+  if (when === 'during liveness') mock.aliveCheck.mockImplementationOnce(async () => { publish('idle'); return true })
+  else {
+    publish('idle')
+    if (when === 'after inventory') expect((await currentPane()).slash).not.toBe(q.slash)
+  }
+  mock.write.mockImplementationOnce(() => draw(q.text))
+  await execute(q, connected)
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~' + q.text + (q.text === '/effort' ? ' ' : '') + '\x1b[201~', '\r'])
+  await expect(execute(q, connected)).rejects.toThrow()
+  expect(mock.write).toHaveBeenCalledTimes(2)
+})
+
+test.each(['action', 'slash', 'generation', 'revision', 'blocked', 'unknown', 'another turn', 'expired', 'draft', 'menu',
+  'other command', 'other argument', 'codex', 'disconnect'])('Claude effort completion exception refuses %s', async reason => {
+  const q = await workingEffort('/effort high', reason === 'codex' ? 'codex' : 'claude-code')
+  if (reason === 'blocked' || reason === 'unknown') publish(reason)
+  publish('idle')
+  if (reason === 'another turn') { publish('working'); publish('idle') }
+  if (reason === 'action') q.action = undefined
+  if (reason === 'slash') q.slash = (await currentPane()).slash
+  if (reason === 'generation') mock.generation = 'run2'
+  if (reason === 'revision') typing.getState().clearTyping('secret')
+  if (reason === 'draft') mock.draft = true
+  if (reason === 'menu') mock.held = { kind: 'dialog', view: 'menu' }
+  if (reason === 'other command') q.text = '/model'
+  if (reason === 'other argument') q.text = '/effort high extra'
+  if (reason === 'disconnect') clearPeerCatalogs()
+  const clock = reason === 'expired' ? vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10000) : undefined
+  try {
+    await expect(execute(q, connected)).rejects.toThrow()
+    expect(mock.write).not.toHaveBeenCalled()
+  } finally { clock?.mockRestore() }
+})
+
+test('Claude effort never retries or sends Enter when the turn ends after paste', async () => {
+  const q = await workingEffort('/effort high')
+  mock.write.mockImplementationOnce(() => publish('idle'))
+  await expect(execute(q, connected)).rejects.toThrow('Enter was not sent')
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~/effort high\x1b[201~'])
+})
+
 test('working Codex defers /compact via Tab exactly once', async () => {
   mock.agent = 'codex'
   mock.state = 'working'
@@ -3261,10 +3338,10 @@ for (const change of ['new turn', 'desktop input']) {
 
 /** Publish a detector state the way the store does. */
 function publish(state: string) {
-  const prev = { byId: { secret: { state: mock.state } } }
+  const prev = { byId: { secret: { state: mock.state, sinceMs: mock.since } } }
   mock.state = state
   mock.since++
-  mock.stateListener!({ byId: { secret: { state } } }, prev)
+  for (const listener of mock.stateListeners) listener({ byId: { secret: { state, sinceMs: mock.since } } }, prev)
 }
 /** Let the desktop see the empty prompt, as it does before any command. */
 async function seePrompt() {
@@ -3286,6 +3363,33 @@ async function manualKey() {
   const { manualView } = await execute(read, connected)
   return { ...request, menu: 'manual', key: 'enter' as const, confirmed: true, view: manualView }
 }
+
+test('manual code entry types exactly once at an empty Claude login, with no Enter or chat send', async () => {
+  mock.agent = 'claude-code'
+  await seePrompt()
+  const rows = ['  Login', '', "  Browser didn't open? Use the URL below", '  to sign in (c to copy)', '',
+    'https://claude.ai/oauth/authorize?fixture=1', '', '  Hold Shift while selecting to use your',
+    "  terminal's native copy", '', '  Paste code here if prompted', '  > ', '', '  esc to cancel']
+  mock.view = { rows, plain: i => rows[i], cursor: 11, cols: 50 }
+  mock.screen.mockReturnValue(rows.join('\n'))
+  const menu = (await currentPane()).menu
+  expect(menu?.held).toBeTruthy()
+  await expect(execute(await menuRequest({ text: 'demo' }), connected)).rejects.toThrow()
+  const code = 'x'.repeat(256) + '#demo-state'
+  const q = { ...await manualKey(), key: undefined, text: code }
+  for (const text of ['', ' ', 'x\r', 'x\n', '\x1b[A', 'a b', 'x'.repeat(2049), 'x\u200b'])
+    await expect(execute({ ...q, text }, connected)).rejects.toThrow()
+  await expect(execute({ ...q, confirmed: false }, connected)).rejects.toThrow()
+  await expect(execute({ ...q, key: 'enter' }, connected)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+  const reply = await execute(q, connected)
+  expect(mock.write).toHaveBeenCalledWith('secret', 'run1', code)
+  expect(JSON.stringify(reply)).not.toContain(code)
+  await expect(execute(q, connected)).rejects.toThrow()
+  mock.drawn.mockImplementationOnce(async () => { rows[11] = '  > filled' })
+  await expect(execute({ ...q, view: reply.manualView }, connected)).rejects.toThrow()
+  expect(mock.write).toHaveBeenCalledTimes(1)
+})
 
 test('manual controls do not depend on detection, require consent and consume each view once', async () => {
   await seePrompt()
@@ -3886,6 +3990,63 @@ test('command lists come from the CLI in the background and survive a failed ref
   }
 })
 
+test.each(['high', undefined])('Claude transcript advances past a frozen footer with effort %s', async effort => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  try {
+    mock.agent = 'claude-code'
+    const { layout } = snapshot()
+    if (layout.type !== 'leaf') throw Error()
+    layout.sessionId = 'boot'
+    mock.model = { name: 'Opus 5.6', effort }
+    const observe = async (model: string, level: string | null) => {
+      mock.transcript.mockResolvedValue({ model, effort: level })
+      vi.setSystemTime(Date.now() + 11_000)
+      await currentPane()
+      await new Promise(resolve => setTimeout(resolve))
+      return (await currentPane()).model
+    }
+    expect(await observe('claude-opus-5-6', 'high')).toEqual({ name: 'Opus 5.6', effort: 'high' })
+    expect(await observe('claude-opus-5-6', null)).toEqual({ name: 'Opus 5.6' })
+    expect(await observe('Sonnet 5.6', null)).toEqual({ name: 'Sonnet 5.6' })
+    mock.model = { name: 'Opus 5.6' }
+    expect(await observe('Sonnet 5.6', null)).toEqual({ name: 'Sonnet 5.6' })
+    mock.model = { name: 'Opus 5.6', effort: 'low' }
+    expect(await observe('Sonnet 5.6', null)).toEqual({ name: 'Sonnet 5.6' })
+    expect(await observe('Sonnet 5.5', null)).toEqual({ name: 'Sonnet 5.5' })
+    expect(await observe('claude-sonnet-5-5', 'high')).toEqual({ name: 'Sonnet 5.5', effort: 'high' })
+    mock.model = undefined
+    expect(await observe('claude-sonnet-5-5', 'low')).toEqual({ name: 'Sonnet 5.5', effort: 'low' })
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('a late Claude transcript cannot undo a newer footer on this or the next poll', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  try {
+    mock.agent = 'claude-code'
+    const { layout } = snapshot()
+    if (layout.type !== 'leaf') throw Error()
+    layout.sessionId = 'boot'
+    const stale = { model: 'claude-opus-5-6', effort: 'high' }
+    let resolveRead!: (value: typeof stale) => void
+    const pending = new Promise<typeof stale>(resolve => { resolveRead = resolve })
+    mock.transcript.mockResolvedValue(stale).mockReturnValueOnce(pending)
+    mock.model = { name: 'Opus 5.6', effort: 'high' }
+    await currentPane()
+    mock.model = { name: 'Sonnet 5.5', effort: 'low' }
+    expect((await currentPane()).model).toEqual(mock.model)
+    resolveRead(stale)
+    await new Promise(resolve => setTimeout(resolve))
+    vi.setSystemTime(Date.now() + 11_000)
+    await currentPane()
+    await new Promise(resolve => setTimeout(resolve))
+    expect((await currentPane()).model).toEqual(mock.model)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 test('model follows the status line first, then a changed transcript, and is never guessed', async () => {
   vi.useFakeTimers({ toFake: ['Date'] })
   try {
@@ -4356,4 +4517,97 @@ test('Tasks only accepts an authenticated PC-wide read without additional fields
   await expect(execute(request, () => false)).rejects.toBeDefined()
   for (const extra of [{ text: 'launch' }, { paneId: 'target' }, { action: 'abort' }, { workspaceId: 'w' }])
     await expect(execute({ ...request, ...extra }, connected)).rejects.toBeDefined()
+})
+
+test('media binds only exact registered assistant paths and refreshes after late registration', async () => {
+  historyProfile()
+  mock.session = 'first'
+  const q = { ...request, generation: await generation(), op: 'thread.get' as const }
+  const cursor = {}
+  const path = 'C:/private/' + 'long/'.repeat(70) + 'frame.png'
+  const messages = [
+    { role: 'assistant', text: 'Saved ' + path + '.', key: 'a' },
+    { role: 'assistant', text: '![shot](C:/elsewhere/frame.png)', key: 'b' },
+    { role: 'user', text: path, key: 'c' },
+    { role: 'assistant', text: 'https://example.org/' + path, key: 'd' },
+    { role: 'assistant', text: '[Result](C:/other/frame%2Epng)', key: 'e' },
+  ]
+  mock.read.mockResolvedValueOnce(['v', { ...page, messages }])
+  await execute(q, connected, cursor)
+  useMediaStore.setState({ items: [{ ...shot, path }, shot] })
+  mock.read.mockResolvedValueOnce(['v', { ...page, messages }])
+  const result = await execute(q, connected, cursor)
+  expect(mock.read.mock.lastCall?.[3]).toBeUndefined()
+  const id = (await currentPane()).media![0].id
+  expect(result.page?.messages.map(m => m.media)).toEqual([
+    [{ start: 6, end: 6 + path.length, id }], [], undefined, [], [],
+  ])
+})
+
+test('an earlier page binds an independently linked media file to a new session and expires on removal', async () => {
+  mock.agent = 'claude-code'
+  const w = snapshot()
+  w.cwd = 'C:/private'
+  if (w.layout.type !== 'leaf') throw Error()
+  delete w.layout.accountId
+  w.layout.sessionId = 'original'
+  useMediaStore.setState({ items: [shot] })
+  const previous = (await currentPane()).media![0].id
+  w.layout.sessionId = 'next'
+  const pane = await currentPane()
+  expect(pane.media).toBeUndefined()
+  const probe = vi.mocked(checkDetectedMedia).mockReset().mockResolvedValueOnce([
+    { path: shot.path, mtimeMs: 42, size: 196609 }, null, null,
+  ])
+  const text = '[old](C:/private/frame.png) [edit](<C:/private/frame.png (edited).png>) [clip](C:/private/frame.png!other.mp4)'
+  mock.read.mockResolvedValueOnce(['v', { ...page, messages: [{ role: 'assistant', text, key: 'old' }] }])
+  const result = await execute({ ...request, generation: pane.generation, op: 'thread.get', before: older }, connected)
+  expect(probe).toHaveBeenCalledExactlyOnceWith('secret', [shot.path, 'C:/private/frame.png (edited).png', 'C:/private/frame.png!other.mp4'])
+  const id = (await currentPane()).media![0].id
+  expect(id).not.toBe(previous)
+  expect(result.page?.messages[0].media).toEqual([{ start: 6, end: 6 + shot.path.length, id }])
+  const recent = Array.from({ length: 12 }, (_, i) => ({
+    ...shot, shownAt: Date.now() + 100 + i, path: 'C:/private/new' + i + '.png',
+  }))
+  useMediaStore.setState({ items: [...recent, shot] })
+  expect((await currentPane()).media?.map(item => item.name)).not.toContain('frame.png')
+  useMediaStore.setState({ items: [] })
+  expect((await currentPane()).media).toBeUndefined()
+})
+
+test.each(['codex', 'claude-code'])('media checks older workspace links once per live %s page, ignoring activity and traversal', async agent => {
+  mock.agent = agent
+  const w = snapshot()
+  w.cwd = 'C:\\work'
+  if (w.layout.type !== 'leaf') throw Error()
+  delete w.layout.accountId
+  w.layout.sessionId = 'live'
+  const q = { ...request, generation: await generation(), op: 'thread.get' as const }
+  const timestamp = Date.now()
+  const path = 'C:/work/frame.png'
+  const text = [path, 'D:/other/x.png', 'C:/work/../x.png', 'C:/workspace/x.png', 'C:/work/link.png',
+    'C:/work/old.png', 'C:/work/swarmterm-clipboard/x.png', 'C:/work/a%20b.png', '[link](C:/work/c%20d.png)',
+    'https://example.org/a_(C:/work/a.png)', 'C:/work/source.png (edited).png'].join('\n')
+  const message = { text, key: 'latest', role: 'assistant', at: new Date(timestamp).toISOString() }
+  const probe = vi.mocked(checkDetectedMedia).mockReset().mockResolvedValueOnce([
+    { path, mtimeMs: timestamp, size: 40 },
+    { path: 'D:/elsewhere/link.png', mtimeMs: timestamp, size: 40 },
+    { path: 'C:/work/old.png', mtimeMs: timestamp - 3600000, size: 40 },
+    null, { path: 'C:/work/c d.png', mtimeMs: 100, size: 20 },
+  ])
+  const detect = vi.spyOn(useMediaStore.getState(), 'detect').mockReturnValue(false)
+  try {
+    for (const row of [{ ...message, key: 'stale', at: new Date(0).toISOString() }, message, message]) {
+      mock.read.mockResolvedValueOnce(['v', { ...page, messages: [row,
+        { role: 'user', text: 'C:/work/ignored.png', key: 'next' },
+        { role: 'assistant', activity: { kind: 'tool' }, text: 'C:/work/tool.png', key: 'tool' }] }])
+      await execute(q, connected)
+    }
+    expect(probe).toHaveBeenCalledExactlyOnceWith('secret', [path, 'C:/work/link.png', 'C:/work/old.png', 'C:/work/a%20b.png', 'C:/work/c d.png', 'C:/work/source.png (edited).png'])
+    expect(detect).toHaveBeenCalledTimes(3)
+    for (const file of [path, 'C:/work/old.png', 'C:/work/c d.png'])
+      expect(detect).toHaveBeenCalledWith(expect.objectContaining({ path: file, terminalId: 'secret', opened: true }))
+  } finally {
+    detect.mockRestore()
+  }
 })

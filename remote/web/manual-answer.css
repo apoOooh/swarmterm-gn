@@ -1,21 +1,8 @@
-.answer-trigger {
-  flex: none;
-  padding: 0 8px;
-  color: var(--accent);
-}
-/* Leave the account bar room for its text on small phones. */
-@media (max-width: 640px) {
-  .answer-trigger {
-    min-width: 44px;
-    padding: 0 4px;
-    font-size: 12px;
-  }
-}
 .remote-dialog.manual-answer {
   width: 720px;
   height: 800px;
-  padding: 4px 10px 10px;
-  gap: 6px;
+  padding: 6px 14px 14px;
+  gap: 8px;
 }
 .answer-heading {
   display: flex;
@@ -48,7 +35,7 @@
   overflow: auto;
   overscroll-behavior: contain;
   border: 1px solid var(--edge);
-  border-radius: 8px;
+  border-radius: 12px;
   background: var(--bg);
   font-size: 13px;
   line-height: 1.4;
@@ -59,6 +46,62 @@
   overflow: auto;
 }
 .manual-answer strong {
+  color: var(--warn);
+}
+.manual-answer > small:empty {
+  display: none;
+}
+.login-code {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 4px 6px;
+}
+.login-code textarea {
+  grid-area: 1 / 1;
+  min-width: 0;
+  width: 100%;
+  height: 46px;
+  white-space: pre;
+  overflow: hidden;
+  -webkit-text-security: disc;
+}
+.login-code textarea::placeholder {
+  -webkit-text-security: none;
+}
+.login-code textarea:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.code-mask {
+  display: none;
+}
+/* Keep native editing and paste even when text-security isn't supported.
+   The overlay has a fixed length and contains no part of the actual code. */
+@supports not (-webkit-text-security: disc) {
+  .login-code textarea:not(:placeholder-shown),
+  .login-code textarea::selection {
+    color: transparent;
+    caret-color: var(--text);
+  }
+  .login-code textarea:not(:placeholder-shown) + .code-mask {
+    display: block;
+    grid-area: 1 / 1;
+    align-self: center;
+    z-index: 1;
+    padding-inline: 12px;
+    pointer-events: none;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+}
+.login-code button {
+  padding-inline: 8px;
+  touch-action: manipulation;
+}
+.login-code small {
+  grid-column: 1 / -1;
+}
+.login-code [aria-invalid='true'] ~ small {
   color: var(--warn);
 }
 .answer-keys,
@@ -76,4 +119,48 @@
 }
 .answer-confirm {
   grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+/* The software keyboard may leave only a few rows. Keep the live prompt
+   and Paste code above the key pad, using one row of keys when they fit. */
+.short-viewport .manual-answer:has(.login-code) {
+  gap: 3px;
+  padding-block: 0 4px;
+}
+.short-viewport .manual-answer:has(.login-code) pre {
+  min-height: 46px;
+  padding-block: 3px;
+}
+.short-viewport .login-code small {
+  font-size: 12px;
+}
+@media (min-width: 460px) {
+  .short-viewport .manual-answer:has(.login-code) .answer-keys {
+    grid-template-columns: repeat(8, minmax(44px, 1fr));
+    gap: 3px;
+    font-size: 12px;
+  }
+  .short-viewport .manual-answer:has(.login-code) .answer-keys button {
+    font-size: inherit;
+  }
+}
+
+.manual-answer > small {
+  color: var(--muted);
+}
+.manual-answer > small [role='alert'] {
+  color: var(--warn);
+}
+@media (max-width: 600px) {
+  .remote-dialog.manual-answer {
+    top: calc(var(--view-top, 0px) + var(--view-height));
+    transform: translate(-50%, -100%);
+    max-width: calc(var(--view-width) - env(safe-area-inset-left) - env(safe-area-inset-right));
+    max-height: calc(var(--view-height) - var(--top));
+    border-radius: 22px 22px 0 0;
+    padding-bottom: var(--bottom);
+  }
+}
+.short-viewport .remote-dialog.manual-answer {
+  padding: 0 8px max(4px, env(safe-area-inset-bottom));
+  gap: 3px;
 }

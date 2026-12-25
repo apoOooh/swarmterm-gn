@@ -6,7 +6,7 @@ import { openMenu, liveOutput } from './cli'
 import { hidden, sleep } from './clock'
 import { checkAlive, claim, requireDrawn, within, type PaneTarget } from './delivery'
 import { stopDelivery } from './delivery-error'
-import { MAX_MENU_TEXT, MENU_KEYS, NAVIGATION, type CliMenu, type MenuKey, type Request, type Response } from './protocol'
+import { validLoginCode, MAX_MENU_TEXT, MENU_KEYS, NAVIGATION, type CliMenu, type MenuKey, type Request, type Response } from './protocol'
 
 // The only place that turns a name from the phone into terminal input.
 const bytes: Record<MenuKey, string> = {
@@ -15,9 +15,10 @@ const bytes: Record<MenuKey, string> = {
   enter: '\r', escape: '\x1b', tab: '\t', space: ' ', backspace: '\x7f',
 }
 
-function input({ key, text }: Request) {
+function input({ key, text, menu }: Request) {
   if ((key === undefined) === (text === undefined)) stopDelivery('menu')
   if (key !== undefined) return MENU_KEYS.includes(key) ? bytes[key] : stopDelivery('menu')
+  if (menu === 'manual') return validLoginCode(text) ? text : stopDelivery('menu')
   // One printable line. Nothing that a terminal could read as a control.
   if (typeof text !== 'string' || !text || text.length > MAX_MENU_TEXT ||
       /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(text)) stopDelivery('menu')
@@ -38,7 +39,7 @@ export function manualOutput(tid: string, generation: string) {
     manualViews.delete(tid)
     return live
   }
-  const snapshot = JSON.stringify([generation, live.output, manualSelection(tid),
+  const snapshot = JSON.stringify([generation, screen.codeEntry, live.output, manualSelection(tid),
     useTerminalTypingStore.getState().inputRev[tid], getRemoteQuestions(tid), screen.requestedAt,
     screen.held?.view, screen.menu?.view])
   let entry = manualViews.get(tid)
@@ -47,7 +48,7 @@ export function manualOutput(tid: string, generation: string) {
     if (manualViews.size >= 8) manualViews.clear()
     manualViews.set(tid, entry = { token: random(), snapshot })
   }
-  return { ...live, manualView: entry.token }
+  return { ...live, manualView: entry.token, ...(screen.codeEntry ? { codeEntry: true as const } : {}) }
 }
 
 /** Dialogs and requests allow only selection movement and explicit confirmation.
@@ -55,7 +56,10 @@ export function manualOutput(tid: string, generation: string) {
 export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }: PaneTarget): Promise<Response> {
   const data = input(q)
   const manual = q.menu === 'manual'
-  if (manual) {
+  const login = manual && q.text !== undefined
+  if (login) {
+    if (q.confirmed !== true || q.agent !== 'claude-code') stopDelivery('consent')
+  } else if (manual) {
     if (!q.key || !['up', 'down', 'left', 'right', 'enter', 'escape', 'tab', 'space'].includes(q.key)) stopDelivery('request')
     if (!['up', 'down', 'left', 'right'].includes(q.key) && q.confirmed !== true) stopDelivery('consent')
   }
@@ -68,6 +72,7 @@ export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }
     if (manual) {
       const current = manualOutput(tid, generation)
       if (!q.view || !('manualView' in current) || q.view !== current.manualView) stopDelivery('view')
+      if (login && !current.codeEntry) stopDelivery('request')
       return { view: q.view }
     }
     const menu = openMenu(tid, generation)

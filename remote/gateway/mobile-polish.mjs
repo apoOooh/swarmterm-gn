@@ -38,7 +38,7 @@ export function registerPolish(mobile) {
   }, { snapshot })
 
   const long = { id: 'long', name: 'workspace'.repeat(8), saved: false, panes: [] }
-  mobile('workspace headers fit wider fonts and wrap long names clear of every action', async ({ page }) => {
+  mobile('workspace headers fit wider fonts and clamp long names to two accessible lines clear of every action', async ({ page }) => {
     // Reserve the width of the short name in DejaVu Sans Bold even on hosts with narrower fonts.
     await button(page, 'SwarmTerm GN').locator('span').first().evaluate((el) => { el.style.minWidth = '8.5em' })
     for (const width of [320, 328, 365, 375, 390, 412]) {
@@ -54,15 +54,19 @@ export function registerPolish(mobile) {
           .map((el) => el.getBoundingClientRect())
         return {
           wraps: name.offsetHeight > parseFloat(style.lineHeight) + 1,
+          wholeName: name.getAttribute('title') === name.textContent &&
+            toggle.getAttribute('aria-label') === name.textContent,
           fits: [name, toggle].every((el) => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth) &&
-            name.scrollHeight <= nameHeight && toggle.scrollHeight <= toggle.clientHeight,
+            (name.scrollHeight <= nameHeight || (style.overflowY === 'hidden' &&
+              style.webkitLineClamp === '2' && Math.abs(2 * parseFloat(style.lineHeight) - nameHeight) < 1)) &&
+            toggle.scrollHeight <= toggle.clientHeight,
           actions: targets.length === 4 && targets.every((box, i) => box.width >= 44 && box.height >= 44 &&
             box.right <= innerWidth && box.left >= (i ? targets[i - 1].right : 0)),
         }
       }))
       assert.deepEqual(layout, [
-        { wraps: false, fits: true, actions: true },
-        { wraps: true, fits: true, actions: true },
+        { wraps: false, fits: true, actions: true, wholeName: true },
+        { wraps: true, fits: true, actions: true, wholeName: true },
       ], `Workspace headers at ${width}px`)
     }
   }, { snapshot: { ...snapshot, workspaces: [...snapshot.workspaces, long] } })

@@ -88,7 +88,7 @@ const Row = memo(function Row({ m, agent, acknowledged }: { m: Message; agent: s
         {m.role === 'user' ? 'You' : <><AgentIcon agent={agent} />{agentName(agent)}</>}
         {acknowledged && <ReceiptMark status="In conversation" />}
       </small>
-      {m.role === 'assistant' ? <Answer text={m.text} /> : <div>{m.text}</div>}
+      {m.role === 'assistant' ? <Answer text={m.text} media={m.media} /> : <div>{m.text}</div>}
     </div>
   )
 }, (previous, next) => previous.acknowledged === next.acknowledged &&

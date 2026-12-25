@@ -376,9 +376,19 @@ permission or submit a draft already on the PC. Tab, Space and Esc each
 ask for confirmation. Closing Answer leaves the phone draft in place.
 If the screen changes, check the selection again before pressing a key.
 
+When Claude Code shows **Paste code here if prompted**, open **Answer**.
+Tap **Paste** to read the clipboard, or long-press **Claude login code**
+and paste there. When the field says “Code ready”, tap **Send code**. If the CLI is
+still waiting for submission, use **Enter** and confirm. Claude may echo
+the code in Live output. Keep it out of the chat composer. Remote clears
+the masked field when the screen changes or the dialog closes.
+
 The dialog requests a live `pane.read` with `manual: true`. The desktop
 returns a single-use `manualView` for `menu.key` with `menu: "manual"` and
-that token as `view`. Only the eight named keys above are accepted. Each
+that token as `view`. The desktop also advertises
+`codeEntry` on a verified empty Claude login screen. Only that screen
+accepts confirmed manual text, one printable ASCII code without spaces
+or line breaks, up to 2,048 characters. Each
 key must target the same pane, process and screen. The desktop checks
 again after drawing pending terminal output. Scrollback reads never issue
 a token. During Claude's paged review, return to the choices first.

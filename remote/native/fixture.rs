@@ -79,6 +79,16 @@ fn command_screen(agent: &str, status: &str, text: &str) {
     let rule = "──────────────────────────────";
     if agent == "claude" {
         print!("{rule}\r\n❯ {text}\r\n{rule}\r\n");
+        if status == "Selected model Opus" {
+            // The first message after switching models crosses a retry timer
+            // and the custom status line, both before and after paste.
+            print!("  ⚠ Usage limit reached · limit resets\r\n  2:30pm\r\n");
+            print!("    Continuing automatically at 2:30pm ·\r\n    esc to cancel · /usage-credits to\r\n    continue now\r\n");
+            print!("  5h ████████ 100% 3h 40m left\r\n  7d ████████ 99% 5d 1h left\r\n");
+            print!("  Opus 5.6 low ██░░░░░░ 240.8k/1.0M ($4.24)\x1b[3;{}H", 3 + text.len());
+            io::stdout().flush().unwrap();
+            return;
+        }
         // Claude's Detailed status spans multiple rows below the input box.
         print!("Opus 5.5 high ███░░░░░ 412k/1.0M\r\n5h █████░░░ 63% | 7d ███░░░░░ 41%\r\n");
         print!("⎇ dev | cache 91% (warm 4m left)\r\n\u{2800}\r\n");
@@ -146,6 +156,16 @@ fn check_commands(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &st
             io::stdout().flush().unwrap();
             expect_literal(bytes, key);
         }
+    }
+    if agent == "claude" {
+        print!("\x1b[2J\x1b[H  Login\r\n\r\n  Browser didn't open? Use the URL below\r\n  to sign in (c to copy)\r\n\r\n");
+        print!("https://claude.ai/oauth/authorize?fixture=1\r\n\r\n  Hold Shift while selecting to use your\r\n  terminal's native copy\r\n\r\n");
+        print!("  Paste code here if prompted\r\n  > \r\n\r\n  esc to cancel\x1b[12;5H");
+        io::stdout().flush().unwrap();
+        expect_literal(bytes, "offline-only#fixture");
+        print!("\x1b[12;5HCode received");
+        io::stdout().flush().unwrap();
+        expect_enter(bytes);
     }
     command_screen(agent, "Manual choice accepted", "");
     for command in [goal, "/goal offline objective", provider, "/goal clear"] {
@@ -236,6 +256,33 @@ fn check_model(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &str, 
     command_screen("claude", "Selected model Opus", "");
 }
 
+// A 44-column Claude title can consume the whole top border. Keep the
+// working spinner set through both deliveries, including their readbacks.
+fn check_working_effort(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &str) {
+    let rule = "─".repeat(44);
+    let render = |status: &str, effort: &str, text: &str| {
+        print!("\x1b[2J\x1b[H{status}\r\n✻ Waiting for 1 background agent to finish\r\n\r\n");
+        print!(" How many more open box or stuff to do is… ─\r\n❯\u{a0}{text}");
+        if text == "/effort " {
+            print!(" [low|medium|high|xhigh|max|auto]\r\n{rule}\r\n    low    Low effort\r\n    high   High effort");
+        } else {
+            print!("\r\n{rule}\r\n  5h █░ 13%\r\n  Opus 5.6 {effort} ███░░░");
+            print!("\r\n⏵⏵ auto mode on (shift+tab to cycle) · …");
+        }
+        print!("\x1b[5;{}H", 3 + text.len());
+        io::stdout().flush().unwrap();
+    };
+    render("Claude fixture acknowledged", "high", "");
+    expect_paste(bytes, verdict, "/effort low");
+    render("Claude fixture acknowledged", "high", "/effort low");
+    expect_enter(bytes);
+    render("Effort set to low", "low", "");
+    expect_paste(bytes, verdict, "/effort ");
+    render("Effort set to low", "low", "/effort ");
+    expect_enter(bytes);
+    render("Received /effort", "low", "");
+}
+
 fn codex_question(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &str) {
     // Match Codex's single freeform question. Leave the cursor on the dim
     // placeholder and redraw only after receiving the entire fixed paste.
@@ -271,6 +318,16 @@ fn main() {
         _ => return,
     };
     assert!(id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'));
+    // The isolated command catalog starts a second CLI with piped input.
+    // Reply to initialization only, without touching the live pane's verdict.
+    if name == "claude" && agent == "claude" && std::env::args().nth(1).as_deref() == Some("-p") {
+        let mut line = String::new();
+        io::stdin().read_line(&mut line).unwrap();
+        if line.contains(r#""request_id":"swarmterm-commands""#) && line.contains(r#""subtype":"initialize""#) {
+            println!("{}", r#"{"type":"control_response","response":{"request_id":"swarmterm-commands","subtype":"success","response":{"commands":[],"models":[{"value":"opus","displayName":"Opus 5.6","supportedEffortLevels":["low","high"]}]}}}"#);
+        }
+        return;
+    }
     if name == "pwsh" || name == "powershell" {
         // Never interpret the startup line. Only the fixed resume target
         // below may launch another fixture process.
@@ -365,7 +422,11 @@ fn main() {
     // Both agent manifests recognize this OSC title spinner. Remain busy
     // until the second framed message arrives, without a timer or interrupt.
     print!("\x1b]0;\u{280b} {agent}\x07");
-    command_screen(agent, acknowledgement, "");
+    if agent == "claude" {
+        check_working_effort(&mut bytes, &verdict);
+    } else {
+        command_screen(agent, acknowledgement, "");
+    }
     let steering = if agent == "claude" {
         "A long draft that wraps while two background agents finish working. Check every item before proceeding and keep the previous results. Continue playing.".to_string()
     } else {

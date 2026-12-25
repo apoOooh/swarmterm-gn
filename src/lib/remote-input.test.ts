@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { Terminal } from '@xterm/headless'
 import { draftRow } from './prompt-draft'
 import { BLOCKED_FIELD_MS } from './agent-state/hook-signal'
-import { beforeDialog, canReadBack, heldScreen, holdsPaste, remoteInput as readInput, remoteMenu, screenModel } from './remote-input'
+import { beforeDialog, canReadBack, heldScreen, holdsPaste, isClaudeLoginCode, remoteInput as readInput, remoteMenu, screenModel } from './remote-input'
 
 // The message field has its own tests below.
 function remoteInput(...args: Parameters<typeof readInput>) {
@@ -20,6 +20,44 @@ function codex(rows: string[], expected?: string, cursor = rows.map(row => /^\s*
   const plain = (i: number) => rows[i].replace(' ' + placeholder, '').replace(' Explain this codebase', '').replace(' Ask Codex to do anything', '')
   return remoteInput('codex', { rows, plain, cursor, cols: 100 }, expected)
 }
+
+describe('Claude login code', () => {
+  const url = 'https://claude.ai/oauth/authorize?code=true&client_id=example'
+  const rows = ['Earlier conversation', rule, '  Login', '', "  Browser didn't open? Use the URL below",
+    '  to sign in (c to copy)', '', url, '', '  Hold Shift while selecting to use your',
+    "  terminal's native copy", '', '  Paste code here if prompted', '  >', '', '  esc to cancel', '', '']
+  const view = (lines: string[], cursor = lines.indexOf('  >')) =>
+    ({ rows: lines, cursor, cols: 80, plain: (i: number) => lines[i] })
+
+  it('requires the empty field and accepts a wrapped authorization URL and controls', () => {
+    expect(isClaudeLoginCode(view(rows))).toBe(true)
+    expect(remoteMenu('claude-code', view(rows))).toBeUndefined()
+    expect(remoteMenu('claude-code', view(rows.map(r => r === '  >' ? '  > demo' : r)))).toBeUndefined()
+    const narrow = ['Login', "Browser didn’t open? Use the URL below to", 'sign in (c to copy)',
+      url.slice(0, 40), url.slice(40), 'Paste code here if promp', 'ted', '  >', 'Esc to', 'cancel']
+    expect(isClaudeLoginCode({ ...view(narrow), cols: 44 })).toBe(true)
+    // Ink can leave the terminal cursor at the bottom and draw its own.
+    expect(isClaudeLoginCode({ ...view(rows, 16), drawnCursor: i => i === 13 ? 4 : undefined })).toBe(true)
+  })
+
+  it('rejects filled, stale, partially drawn and conflicting screens', () => {
+    for (const change of ['  > code', '  > •••', '  ❯', '  ›', '  >\u200b']) {
+      expect(isClaudeLoginCode(view(rows.map(row => row === '  >' ? change : row), 13))).toBe(false)
+    }
+    for (const changed of [
+      rows.slice(3), rows.slice(0, 15), [...rows, rule, '❯ ', rule], [...rows, 'Done'],
+      [...rows.slice(0, 14), '    wrapped value', ...rows.slice(14)],
+      ['Quoted login transcript', ...rows.slice(2)], rows.filter(row => row !== url),
+      ...[2, 4, 5, 9, 12, 15].map(index => rows.filter((_, i) => i !== index)),
+      ...['http://claude.ai/oauth/authorize?a=b', 'https://claude.ai.example/oauth/authorize?a=b',
+        'https://claude.ai/oauth/authorize?', 'https://claude.ai/oauth/other?a=b']
+        .map(other => rows.map(row => row === url ? other : row))
+    ]) expect(isClaudeLoginCode(view(changed))).toBe(false)
+    expect(isClaudeLoginCode(view(rows, 15))).toBe(false)
+    expect(isClaudeLoginCode({ ...view(rows), drawnCursor: () => 6 })).toBe(false)
+    expect(isClaudeLoginCode({ ...view(rows), choice: [{ options: 2, multiSelect: false }] })).toBe(false)
+  })
+})
 
 describe('remote blocked input', () => {
   it('keeps a Claude dialog above the message field in control, even after a paste', () => {
@@ -502,6 +540,35 @@ describe('CLI menus', () => {
   })
 })
 describe('CLI status', () => {
+  it('recognizes narrow effort changes under a clipped Claude session title', () => {
+    const title = ' How many more open box or stuff to do is… ─'
+    const rows = ['✻ Waiting for 1 background agent to finish', '', title, '❯\u00a0', '─'.repeat(44),
+      '  5h █░ 13%', '  Opus 5.6 low ███░░░', '⏵⏵ auto mode on (shift+tab to cycle) · …']
+    const check = (expected?: string) => readInput('claude-code',
+      { rows, plain: i => rows[i], cursor: 3, cols: 44 }, expected).input
+    expect(check()).toBe('message')
+    expect(screenModel('claude-code', rows)).toEqual({ name: 'Opus 5.6', effort: 'low' })
+    rows[2] = title.replace('How many', '進行状況')
+    const rowWidth = (i: number) => rows[i].length + (i === 2 ? 4 : 0)
+    expect(readInput('claude-code', { rows, plain: i => rows[i], cursor: 3, cols: 44, rowWidth }).input).toBe('message')
+    expect(screenModel('claude-code', rows, rowWidth)?.effort).toBe('low')
+    rows[2] = title
+    rows[3] += '/effort low'
+    expect(check('/effort low')).toBe('message')
+    expect(check('/effort')).toBe('wait')
+    const wrapped = [title, '❯ /effort  <low|medium|high|xhigh|max|auto|', '  ultracode [on|off]>', rows[4], '  low    Less reasoning']
+    const slash = () => readInput('claude-code',
+      { rows: wrapped, plain: i => wrapped[i], cursor: 1, cols: 44 }, '/effort').input
+    expect(slash()).toBe('message')
+    wrapped[2] += ' extra'
+    expect(slash()).toBe('wait')
+    rows[2] = ' A quote from the chat… ─'
+    expect(check('/effort low')).toBe('wait')
+    expect(screenModel('claude-code', rows)).toBeUndefined()
+    rows.splice(0, 4, 'Allow editing?', '  ❯ 1. Yes', '    2. No', 'Enter to confirm · Esc to cancel', title, '❯')
+    expect(check()).not.toBe('message')
+  })
+
   it('reads model and effort only from the row below the composer', () => {
     const model = (agent: string, ...footer: string[]) => screenModel(agent, ['Opus 4.1 low', rule, '❯', rule, ...footer])
     expect(model('codex', '  GPT-6.3-Astra low · weekly 76% left · 0 in · 0 out')).toEqual({ name: 'GPT-6.3-Astra', effort: 'low' })
@@ -797,6 +864,21 @@ it('distinguishes Claude scheduled retry from a menu only inside a verified comp
     expect(readInput('claude-code', screen([...rows, meter])).composer?.empty).toBe(false)
   }
   expect(readInput('claude-code', screen([rule, '❯ ', rule, ...footer])).composer?.empty).toBe(true)
+  const status = ['5h ████████ 100% 3h 40m left', '7d ████████ 99% 5d 1h left',
+    'Opus 5.6 low ██░░░░░░ 240.8k/1.0M ($4.24)', '\u2800']
+  for (const extra of [status, ['5h ████ 100%', '1h 2m left |', '7d ███░ 91%'],
+    ['in ████████ 125k | out ████████ 13k', 'tools ████████ 11k', '■ cached 80% ■ written 20%'],
+    ['Sonnet 5.5 ctx 20k/1.0M 2% | mcp ✓'], [...status,
+    'cache 90% (warm 4m left) | agents 0'], ['cache 91% (warm 4m) | agents 2 (≈15k, ≈$0.32)']]) {
+    const live = screen([rule, '❯ ', rule, ...footer, ...extra])
+    expect(readInput('claude-code', live).input).toBe('message')
+    expect(heldScreen('claude-code', live)).toBeUndefined()
+    expect(remoteMenu('claude-code', live)).toBeUndefined()
+  }
+  for (const control of ['Enter to confirm', '❯ 1. Yes', '2. No', 'Opus 5.6 low Enter to select']) {
+    const live = screen([rule, '❯ ', rule, ...footer, ...status, control])
+    expect(readInput('claude-code', live).composer).toBeUndefined()
+  }
   for (const other of [footer, [rule, '❯ Switch account', '  ❯ 1. Yes', '  2. No', rule, ...footer],
     [...rows, 'Enter to confirm'], [...rows, '  1. Yes'],
     rows.map(row => row.replace('at 1am', 'at 2am')), [rule, '❯ 1. Allow', rule, ...footer]]) {

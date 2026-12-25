@@ -23,6 +23,83 @@ async function swipe(page, x, dx, dy) {
 }
 
 export function registerNavigation(mobile) {
+  mobile('empty media opens from the chat menu and returns to the draft', async f => {
+    const { page } = f
+    await overview(page).tap()
+    await answer(page).waitFor()
+    await field(page).fill('Stay here')
+    await button(page, 'More session actions').tap()
+    await button(page, 'Open media, 0 new of 0').tap()
+    await item(page, 'No media yet').waitFor()
+    await button(page, 'Close media').tap()
+    await page.locator('.media-dialog').waitFor({ state: 'detached' })
+    assert.equal(await field(page).inputValue(), 'Stay here')
+  })
+
+  mobile('tasks open from the swipe drawer and chat menu without losing a draft', async f => {
+    const { page } = f
+    const capture = async name => {
+      if (process.env.TASK_SHOTS) await page.screenshot({ path: process.env.TASK_SHOTS + name + '.png', animations: 'disabled' })
+    }
+    await page.setViewportSize({ width: 555, height: 780 })
+    await overview(page).waitFor()
+    await capture('workspaces')
+    await overview(page).tap()
+    await answer(page).waitFor()
+    await field(page).fill('Stay here')
+    await field(page).blur()
+    f.respond = q => q.op === 'tasks.get' ? { tasks: { sampledAtMs: Date.now(), cpuPercent: 37,
+      physicalTotalBytes: 16 * 1024 ** 3, physicalAvailableBytes: 6 * 1024 ** 3,
+      capacity: 20, allocated: 0, running: 0, waiting: 0, truncated: false, rows: [] } } : {}
+    for (const width of [320, 390, 555]) {
+      await page.setViewportSize({ width, height: 780 })
+      for (const origin of ['drawer', 'menu']) {
+        if (origin === 'drawer') await swipe(page, 160, 92, 4)
+        else await button(page, 'More session actions').tap()
+        const action = button(page, 'Tasks')
+        await action.waitFor()
+        await capture(origin + width)
+        assert.ok(await action.evaluate(el => el.getBoundingClientRect().right <= innerWidth &&
+          el.offsetHeight >= 44 && el.parentElement.scrollWidth <= el.parentElement.clientWidth))
+        await action.tap()
+        await item(page, 'No running or waiting tasks.').waitFor()
+        if (origin === 'drawer') await page.goBack()
+        else if (width === 390) await page.keyboard.press('Escape')
+        else await button(page, 'Close tasks').tap()
+        await page.locator('.tasks-dialog').waitFor({ state: 'detached' })
+        assert.ok(await action.evaluate(el => el === document.activeElement))
+        await button(page, origin === 'drawer' ? 'Close pane switcher' : 'Hide session controls').tap()
+        assert.equal(await field(page).inputValue(), 'Stay here')
+      }
+    }
+  }, { snapshot: { ...inventory(), tasksAvailable: true } })
+
+  mobile('pane drawer creates in the current or a collapsed workspace without losing a draft', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 320, height: 640 })
+    await overview(page).tap()
+    await field(page).fill('Keep this draft')
+    for (const [action, name] of [['New session', 'Client'], ['New session in Server', 'Server']]) {
+      await switcher(page).tap()
+      const panel = drawer(page)
+      if (name === 'Server') await button(panel, 'Server').tap()
+      await button(panel, action).tap()
+      await panel.waitFor({ state: 'detached' })
+      const dialog = page.getByRole('dialog', { name: 'New session' })
+      await item(dialog, 'Add a pane to ' + name).waitFor()
+      await button(dialog, 'Close dialog').tap()
+      await dialog.waitFor({ state: 'detached' })
+      assert.equal(await field(page).inputValue(), 'Keep this draft')
+    }
+    assert.ok(!f.requests.some(q => q.op === 'session.create'))
+  }, { snapshot: (() => {
+    const data = inventory()
+    data.workspaces[0].name = 'Client'
+    data.workspaces.push({ id: 's', name: 'Server', saved: false, panes: [{ ...data.workspaces[0].panes[0], id: 'second' }] })
+    data.launch = [{ agent: 'codex', accounts: [{ id: 'a', name: 'Default' }] }]
+    return data
+  })() })
+
   mobile('pane drawer opens by tap, gutter and mid-chat swipe, isolates search and preserves drafts', async f => {
     const { page } = f
     await page.setViewportSize({ width: 320, height: 640 })
@@ -150,10 +227,12 @@ export function registerNavigation(mobile) {
     const before = await position()
     await button(page, 'Live output').tap()
     await item(page, '12 passed').waitFor()
+    await button(page, 'Show session controls').tap()
     await button(page, 'Back').tap()
     await page.locator('.latest').waitFor()
     await page.waitForFunction(() => document.querySelector('.thread')?.scrollTop > 0)
     assert.ok(Math.abs((await position()) - before) < 3)
+    await button(page, 'Show session controls').tap()
     await page.getByRole('button', { name: /^Open media/ }).tap()
     const gallery = page.getByRole('dialog', { name: 'Session media' })
     await item(gallery, 'clip.webm').tap()

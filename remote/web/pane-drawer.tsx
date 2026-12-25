@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronRight, X } from 'lucide-react'
+import { MessageSquarePlus, PanelLeft, PanelsTopLeft, X } from 'lucide-react'
 import { useDialog } from './dialog'
 import { type DirectoryProps, useDirectoryView, WorkspaceList } from './directory'
+import { Tasks } from './tasks'
 import './pane-drawer.css'
 
 // Keep the outer edge free for system Back. Only a deliberate horizontal
@@ -54,7 +55,7 @@ export function PaneDrawer(props: DirectoryProps) {
   return <>
     <button ref={button} className="pane-handle" aria-label="Switch panes" title="Switch panes"
       aria-haspopup="dialog" aria-expanded={!!trigger} disabled={props.busy} onClick={e => show(e.currentTarget)}>
-      <ChevronRight size={20} aria-hidden="true" />
+      <PanelLeft size={21} aria-hidden="true" />
     </button>
     {trigger && <Switcher {...props} trigger={trigger} close={() => show(undefined)} />}
   </>
@@ -64,18 +65,34 @@ function Switcher({ trigger, close, ...props }: DirectoryProps & { trigger: HTML
   const dialog = useDialog(trigger, 'button')
   const view = useDirectoryView(props.rows.some(w =>
     w.saved && w.panes.some(p => w.id + '/' + p.id === props.current)))
+  // The drawer unmounts before creation. Restore focus to its persistent trigger.
+  const create: DirectoryProps['create'] = intent => {
+    close()
+    props.create({ ...intent, trigger, fromChat: true })
+  }
   return (
     <dialog ref={dialog} className="remote-dialog pane-drawer" aria-label="Switch panes" onCancel={close}
       onClick={e => { if (e.target === e.currentTarget && e.clientX >= e.currentTarget.getBoundingClientRect().right) close() }}>
       <div className="drawer-heading">
         <strong>Switch panes</strong>
+        {props.tasks?.available && <Tasks {...props.tasks} />}
         <button aria-label="Close pane switcher" onClick={close}><X size={20} aria-hidden="true" /></button>
       </div>
       <div className="directory-panel workspace-rail">
-        <WorkspaceList {...props} switchOnly view={view} navigate={target => {
+        <WorkspaceList {...props} switchOnly view={view} create={create} act={request => { close(); props.act(request, trigger) }} navigate={target => {
           close()
           if (target !== props.current) props.navigate(target)
         }} />
+        <div className="create-bar">
+          <button title="All workspaces" aria-label="All workspaces" disabled={props.busy}
+            onClick={() => { close(); props.allWorkspaces?.() }}>
+            <PanelsTopLeft aria-hidden="true" size={19} />
+          </button>
+          <button className="primary" aria-haspopup="dialog" disabled={props.busy || !props.rows.some(row => !row.saved)}
+            onClick={() => create({ op: 'session.create', trigger })}>
+            <MessageSquarePlus aria-hidden="true" size={19} /> New session
+          </button>
+        </div>
       </div>
     </dialog>
   )

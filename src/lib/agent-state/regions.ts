@@ -53,6 +53,10 @@ export function isHorizontalRule(line: string): boolean {
 export const MORE_ABOVE = /^─{3,} ↑ [\d.,]+k? more (?:─+|─* \S.* ─+)$/
 export const MORE_BELOW = /^─{3,} ↓ [\d.,]+k? more ─+$/
 
+// In narrow panes a session title can displace even the leading rule.
+// Only pair this shape with a real prompt and its closing rule.
+export const SHORT_CLAUDE_TITLE = /^─{0,2} \S.* ─+$/
+
 // Claude sometimes leaves a complete message field, including the draft,
 // *below* a question. Only the options immediately touching that field via
 // their controls can own the keys. Older choices in the transcript cannot.
@@ -60,7 +64,7 @@ const INLINE_KEYS = /^enterto(?:confirm|select)(?:·(?:(?:tab\/)?arrowkeys|arrow
 export const DECISION = /^(?:\d+\.\s+)?(?:yes|no|allow|deny|not now|don['’]t (?:ask|show) again)\b/i
 export function claudeInlineDialog(rows: readonly string[]): string[] | undefined {
   let top = rows.length - 2
-  while (top > 0 && !(isHorizontalRule(rows[top]) &&
+  while (top > 0 && !((isHorizontalRule(rows[top]) || SHORT_CLAUDE_TITLE.test(rows[top].trimEnd())) &&
     (MORE_ABOVE.test(rows[top].trim()) || /^\s*[❯!](?:\s|$)/.test(rows[top + 1])))) top--
   if (top < 3) return
   let at = top - 1
@@ -97,17 +101,29 @@ export function claudeInlineDialog(rows: readonly string[]): string[] | undefine
   return rows.slice(at, top)
 }
 
-// In Claude's usage-limit banner Esc cancels the timer, not a choice.
-// Require the whole footer, matching reset times, and only optional usage
-// meters below it. A partial redraw or additional control must fail closed.
+// Esc cancels the retry timer. Require both matching reset times, then
+// consume only complete status segments. Never ignore a trailing dialog.
+const retryStatus = [
+  /^(?:5h|7d)(?:--|[█░]{1,32}\d{1,3}%(?:(?:now|(?:\d+[dhm]){1,2})(?:left)?)?)$/,
+  /^(?:opus|sonnet|haiku|fable)\d+(?:\.\d+)?(?:\(\d+[km]\))?(?:low|medium|high|xhigh|max|auto)?(?:[█░]{1,32}|ctx)(?:—|\d+(?:\.\d+)?[km]?\/\d+(?:\.\d+)?[km]?(?:\d{1,3}%)?)(?:\(\$\d+\.\d\d\))?$/,
+  /^cache(?:\d{1,3}%)?\((?:cold|warm(?:now|(?:\d+[dhm]){1,2})(?:left)?)\)$/,
+  /^agents(?:loading\.{3}|\d+(?:\(\d+total(?:,\d+(?:\.\d+)?[km]?,\$\d+\.\d\d)?\))?)$/,
+  /^agents\d+\(≈\d+(?:\.\d+)?[km]?,≈\$\d+\.\d\d\)$/,
+  /^(?:in|out|tools)[█░]{1,32}\d+(?:\.\d+)?[km]?$/,
+  /^■(?:cached|written|input|output|thinking|text|tools)\d{1,3}%$/,
+  /^mcp[✓✗…]$/,
+]
+
 export function claudeRetryFooter(rows: readonly string[]): boolean {
-  const footer = rows.join('').replace(/\s/g, '').toLowerCase()
+  const footer = rows.join('').replace(/[\s\u2800]/gu, '').toLowerCase()
   const banner = /^⚠\uFE0F?usagelimitreached·limitresets(\d{1,2}(?::\d{2})?(?:am|pm))continuingautomaticallyat\1·esctocancel·\/usage-creditstocontinuenow/u.exec(footer)
   if (!banner) return false
-  const meters = footer.slice(banner[0].length)
-  // Swarmterm's short status omits "left" and wide panes pack both meters.
-  const meter = /^(?:5h|7d)[█░]{1,32}\d{1,3}%(?:(?:now|(?:\d+[dhm]){1,2})(?:left)?)?$/
-  return !meters || meters.split(/\|?(?=7d[█░])/).every(part => meter.test(part))
+  // Reassemble wrapped rows first. Wide layouts use pipes, while narrow
+  // layouts put the same status segments directly after one another.
+  const status = footer.slice(banner[0].length)
+  if (!status) return true
+  const boundary = /\|?(?=(?:5h|7d)(?:[█░]|--)|opus|sonnet|haiku|fable|cache(?=[\d(])|agents|mcp|(?:in|out|tools)[█░]|■)/
+  return status.split(boundary).every(part => retryStatus.some(pattern => pattern.test(part)))
 }
 
 // The prompt marker can be above the viewport. Only the last closed

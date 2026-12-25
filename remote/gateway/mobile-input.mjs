@@ -3,7 +3,6 @@ import { history } from './mobile-fixture.mjs'
 
 async function open(page) {
   await page.getByText('Remote access', { exact: true }).click()
-  await page.getByRole('button', { name: 'Show session controls' }).click()
   await page.getByText('All tests passed.').waitFor()
   return page.getByLabel('Message codex')
 }
@@ -24,7 +23,7 @@ const change = async (f, update) => {
   const pane = f.snapshot.workspaces[0].panes[1]
   Object.assign(pane, { question: undefined, input: undefined, action: undefined }, update)
   await f.push(f.snapshot)
-  await f.page.locator('header [data-state="' + pane.status + '"]').waitFor()
+  await f.page.locator('.session-bar [data-state="' + pane.status + '"]').waitFor()
 }
 
 async function submit(page, field, text) {
@@ -43,14 +42,12 @@ async function hold(f, question) {
 }
 
 export function registerInput(mobile) {
-  mobile('chat header collapses when a question arrives during compact editing', async f => {
+  mobile('chat header stays compact when a question arrives during compact editing', async f => {
     const { page } = f
     await page.setViewportSize({ width: 320, height: 424 })
     const field = await open(page)
     await field.fill('Keep this draft')
     await field.evaluate(el => el.setSelectionRange(2, 5))
-    assert.ok(await page.getByRole('button', { name: 'Hide session controls' }).isVisible())
-    assert.ok(await page.getByRole('button', { name: 'Live output' }).isVisible())
     Object.assign(f.snapshot.workspaces[0].panes[1], { ...menu, question: 'Choose a plan?' })
     await f.push(f.snapshot)
     await page.getByText('Choose a plan?').waitFor()
@@ -81,6 +78,7 @@ export function registerInput(mobile) {
         [el === document.activeElement, el.value, el.selectionStart, el.selectionEnd]), [true, 'My reply', 3, 5])
       await send(page).tap()
       await empty(page)
+      await page.getByRole('button', { name: 'Show session controls' }).tap()
       await page.getByRole('button', { name: 'Live output' }).tap()
       await page.getByText('12 passed').waitFor()
       await change(f, { status: 'blocked', action: 'chat', input: 'message' })
@@ -156,6 +154,7 @@ export function registerInput(mobile) {
     assert.equal(await field.inputValue(), 'Cancel this one')
     await change(f, { status: 'blocked', action: 'reply', input: 'answer', question: 'Choose a different plan?' })
     await page.getByText('Choose a different plan?').waitFor()
+    await page.getByRole('button', { name: 'Show session controls' }).tap()
     await page.getByRole('button', { name: 'Live output' }).tap()
     await page.getByText('12 passed').waitFor()
     assert.equal(await cancel(page).count(), 2)
@@ -240,6 +239,7 @@ export function registerInput(mobile) {
       if (q.op === 'menu.key') return key.resolve(q)
       return {}
     }
+    await page.getByRole('button', { name: 'More session actions' }).tap()
     await page.getByRole('button', { name: 'Answer', exact: true }).tap()
     const dialog = page.getByRole('dialog', { name: 'Answer prompt' })
     await dialog.getByRole('button', { name: 'Enter' }).tap()
@@ -333,6 +333,7 @@ export function registerInput(mobile) {
         Object.assign(pane, { status: 'idle', input: undefined, action: undefined })
         await page.getByText('All tests passed.').waitFor()
       } else if (reason === 'navigation') {
+        await page.getByRole('button', { name: 'Show session controls' }).tap()
         await page.getByRole('button', { name: 'Back to workspaces' }).tap()
         Object.assign(pane, { status: 'idle', input: undefined, action: undefined })
         await f.push(f.snapshot)
@@ -359,6 +360,7 @@ export function registerInput(mobile) {
     const prompts = () => f.requests.filter((q) => q.op === 'prompt.send')
     // The wide rail must not bypass the navigation that disarms waiting sends.
     await page.locator('.workspace-rail').waitFor()
+    await page.getByRole('button', { name: 'Show session controls' }).tap()
     assert.equal(await recent.count(), 0)
     await back.click()
     f.respond = (q) => {

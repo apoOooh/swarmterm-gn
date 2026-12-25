@@ -79,7 +79,7 @@ import {
 import { AgentStateDetector, type DetectorDeps } from '@/lib/agent-state/detector'
 import { draftRow, promptBoxDraftText, promptBoxHasDraft, type DraftRow } from '@/lib/prompt-draft'
 import { choiceFreeTextActive, choiceFreeTextFilled, type ChoiceQuestion } from '@/lib/choice-freetext'
-import { beforeDialog, heldScreen, remoteInput, remoteMenu, screenModel, type RemoteInput, type RemoteScreen } from '@/lib/remote-input'
+import { beforeDialog, heldScreen, isClaudeLoginCode, remoteInput, remoteMenu, screenModel, type RemoteInput, type RemoteScreen } from '@/lib/remote-input'
 import { nextChoice, nextRequest } from '@/lib/choice-hook'
 import { manifestForAgent } from '@/lib/agent-state/manifests'
 import { acceptsAgentHooks, BLOCKED_FIELD_MS } from '@/lib/agent-state/hook-signal'
@@ -2242,6 +2242,15 @@ function remoteScreen(entry: Entry): RemoteScreen {
       const line = buffer.getLine(buffer.baseY + i)
       return line ? draftRow(line, buffer.getNullCell()).text : ''
     },
+    rowWidth: i => {
+      const line = buffer.getLine(buffer.baseY + i)
+      if (!line) return 0
+      const cell = buffer.getNullCell()
+      for (let x = line.length - 1; x >= 0; x--) {
+        if (line.getCell(x, cell)?.getChars().trim()) return x + cell.getWidth()
+      }
+      return 0
+    },
     typed: i => {
       const line = buffer.getLine(buffer.baseY + i)
       const cell = buffer.getNullCell()
@@ -2294,11 +2303,12 @@ export function getRemoteScreen(id: string) {
   const held = heldScreen(agent, screen, entry.requested)
   const fresh = entry.requestedAt !== undefined && Date.now() - entry.requestedAt < BLOCKED_FIELD_MS
   return {
+    codeEntry: agent === 'claude-code' && !entry.requested && !fresh && isClaudeLoginCode(screen),
     menu: entry.requested || !held || remoteInput(agent, screen).list ? undefined : remoteMenu(agent, screen),
     held,
     /** When the agent reported an approval that is still open. */
     requestedAt: entry.requested || fresh ? entry.requestedAt ?? 0 : undefined,
     pages: clippedDialog(agent, rows),
-    model: screenModel(agent, rows),
+    model: screenModel(agent, rows, screen.rowWidth),
   }
 }

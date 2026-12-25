@@ -2,6 +2,77 @@
 
 ## [Unreleased]
 
+## [1.35.22] - 2026-12-25
+
+[Changes since the previous GitHub release, 1.35.16](https://github.com/apoOooh/swarmterm-gn/compare/v1.35.16...v1.35.22)
+
+This release includes the local builds 1.35.17 through 1.35.21. Their individual entries follow below.
+
+### Changed
+
+- Open the PC-wide Tasks dashboard directly from the chat **…** menu or swipe right and tap **Tasks** in the pane drawer. The Workspaces shortcut aligns with the other heading controls.
+- The chat title opens session controls. The compact header shows a status dot, active account, model, effort and available 5H or 7D usage. Open **…** for the full status and **Answer**.
+- Start a session from the drawer or the **+** beside a workspace. Restore saved workspaces from the list.
+
+### Added
+
+- Open inline previews in Claude Code and Codex replies. Older workspace images and videos are eligible, including links on earlier chat pages. **Media** stays visible in live sessions with an empty gallery.
+- Paste a Claude Code login code in the masked **Answer** field using Android long-press, keyboard paste or **Paste**. **Send code** and **Enter** remain separate actions.
+
+### Fixed
+
+- Claude model and effort changes now reach Remote even when the terminal footer freezes or disappears. The effort picker and `/effort` work with narrow, titled prompts.
+- A Claude usage-limit retry timer with model and usage indicators no longer blocks sending to an empty composer. Real dialogs and existing drafts remain protected.
+- Answer keys remain usable during background refreshes. Narrow layouts keep account feedback and session actions readable.
+
+## [1.35.21] - 2026-12-25
+
+### Fixed
+
+- Remote accepts messages in Claude Code’s empty composer during a scheduled usage-limit retry when model, context and usage indicators appear below the timer. Approval dialogs and existing drafts remain protected.
+
+## [1.35.20] - 2026-12-25
+
+### Fixed
+
+- Remote now follows Claude Code model and effort changes when the terminal footer freezes or disappears during a switch.
+
+### Changed
+
+- Remote chat aligns status, account and model and keeps the active account’s 5H or 7D usage visible beside the title. The compact header uses a colored status dot. The **…** menu includes the full status and **Answer**.
+
+## [1.35.19] - 2026-12-24
+
+### Added
+
+- Open session controls from the chat title or the three dots. The sheet groups Chat, Live output, account, model, agents, media and session actions.
+- Start a session from the pane drawer or the plus beside an open workspace. Restore saved workspaces directly from the list.
+- Preview generated images directly in Codex and Claude Code replies. Swarmterm gives image-sharing instructions to connected agents at startup.
+
+### Fixed
+
+- The agent count stays in the header without covering messages. The composer, answer controls, account picker, task monitor and session forms use space more consistently on narrow screens.
+- Keep account feedback visible when the session sheet is open. Clarify reconnection, pairing and saved-session actions.
+
+## [1.35.18] - 2026-12-24
+
+### Fixed
+
+- Remote recognizes Claude Code’s input and current effort when a long session title fills the prompt border. Both the effort picker and `/effort` work in that layout.
+- A Claude effort selection can follow the same turn from working to idle if the input is unchanged. Swarmterm never retries a command after writing to the terminal.
+
+## [1.35.17] - 2026-12-24
+
+### Fixed
+
+- Remote now lets you paste a Claude Code login code from **Answer** when
+  the CLI asks for one. **Paste** fills the masked field from the clipboard.
+  **Send code** sends the code directly to the
+  verified empty login prompt. Enter remains a separate action.
+- The masked code editor accepts Android keyboard input and long-press paste.
+  Answer keys stay enabled while the same live screen refreshes.
+- The Remote account bar keeps the account name readable beside Answer.
+
 ## [1.35.16] - 2026-12-24
 
 ### Added

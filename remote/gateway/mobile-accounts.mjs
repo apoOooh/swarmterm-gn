@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { inventory } from './mobile-fixture.mjs'
 
+const accountDialog = page => page.locator('dialog[open]:not(.session-sheet)')
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 async function open(f, agent = 'codex') {
   const snapshot = inventory()
@@ -19,13 +20,70 @@ async function open(f, agent = 'codex') {
   await f.push(snapshot)
   await f.page.getByText('Remote access', { exact: true }).click()
   await f.page.getByText('All tests passed.').waitFor()
-  // The account is the one control that never hides behind the arrow.
-  await button(f.page, 'Show session controls').waitFor()
+  await button(f.page, 'Show session controls').tap()
   await f.page.locator('.pane-account').waitFor()
   return pane
 }
 
 export function registerAccounts(mobile) {
+  mobile('header aligns account and model and reserves usage through account changes', async f => {
+    const { page } = f
+    const pane = await open(f, 'claude-code')
+    await button(page, 'Hide session controls').tap()
+    pane.model = { name: 'Opus 5.6', effort: 'medium' }
+    pane.status = 'working'
+    pane.name = 'Continue (Branch 5)'
+    const accounts = f.snapshot.launch[0].accounts
+    accounts[0].name = 'Max (Apo)'
+    await f.push(f.snapshot)
+    assert.equal(await page.locator('.session-bar').getByText('Answer', { exact: true }).count(), 0)
+    const quota = page.locator('.session-quota')
+    await page.locator('.session-meta bdi').filter({ hasText: 'Max (Apo)' }).waitFor()
+    assert.equal(await quota.textContent(), '5H 32%')
+    for (const width of [320, 390, 555, 1024]) {
+      await page.setViewportSize({ width, height: 740 })
+      assert.ok(await quota.evaluate(el => {
+        const rect = el.getBoundingClientRect()
+        const bar = el.closest('button').getBoundingClientRect()
+        return rect.left >= bar.left && rect.right <= bar.right + 1 && bar.right <= innerWidth
+      }))
+      assert.ok(await page.locator('.session-toggle').evaluate(el => {
+        const [title, meta] = Array.from(el.children, child => child.getBoundingClientRect())
+        const box = el.getBoundingClientRect()
+        return Math.abs(title.height - meta.height) < 1 &&
+          Math.abs(meta.top + meta.height / 2 - box.top - box.height * 0.75) < 1
+      }))
+      if (width === 555) {
+        const centers = await page.locator('.session-meta > *').evaluateAll(nodes =>
+          nodes.map(n => n.getBoundingClientRect().top + n.offsetHeight / 2))
+        assert.ok(centers.length >= 3 && Math.max(...centers) - Math.min(...centers) <= 1)
+      }
+    }
+    const colors = new Set()
+    for (const [status, label] of [['working', 'Working'], ['blocked', 'Needs input'], ['idle', 'Idle']]) {
+      pane.status = status
+      await f.push(f.snapshot)
+      const dot = page.locator('.session-meta .pane-state[data-state="' + status + '"]')
+      await dot.waitFor()
+      assert.equal(await dot.innerText(), '')
+      assert.match(await page.locator('.session-toggle').getAttribute('aria-description'), new RegExp(label))
+      colors.add(await dot.evaluate(el => getComputedStyle(el, '::before').backgroundColor))
+      await button(page, 'More session actions').tap()
+      await page.locator('.session-controls header').getByText(label, { exact: true }).waitFor()
+      await button(page, 'Hide session controls').tap()
+    }
+    assert.equal(colors.size, 3)
+    pane.account.current = 'b'
+    await f.push(f.snapshot)
+    await quota.filter({ hasText: '5H 0%' }).waitFor()
+    accounts[1].usage = { at: Date.now(), sevenDay: { pct: 100 } }
+    await f.push(f.snapshot)
+    await quota.filter({ hasText: '7D 100%' }).waitFor()
+    pane.account.current = 'c'
+    await f.push(f.snapshot)
+    await quota.filter({ hasText: 'Usage —' }).waitFor()
+  })
+
   mobile('pane accounts show resets, preserve drafts and withdraw stale consent at 320px', async f => {
     const { page } = f
     await page.setViewportSize({ width: 320, height: 680 })
@@ -34,9 +92,11 @@ export function registerAccounts(mobile) {
     assert.match(await bar.textContent(), /Work.*5h 32%.*7d 67%/)
     const screenshot = process.env.REMOTE_ACCOUNT_SCREEN
     if (screenshot) await page.screenshot({ path: screenshot + '-chat.png' })
+    await button(page, 'Hide session controls').tap()
     await page.getByLabel('Message codex').fill('My draft')
+    await button(page, 'Show session controls').tap()
     await bar.click()
-    const picker = page.getByRole('dialog')
+    const picker = accountDialog(page)
     await picker.getByText('Updated 10 min ago').waitFor()
     assert.equal(await picker.getByText(/Resets /).count(), 2)
     assert.equal(await picker.getByText('Unavailable').count(), 3)
@@ -54,9 +114,11 @@ export function registerAccounts(mobile) {
     await picker.getByText('Personal').click()
     await page.getByText(/leaves its account pool/).waitFor()
     await button(page, 'Cancel').click()
+    await button(page, 'Hide session controls').tap()
     assert.equal(await page.getByLabel('Message codex').inputValue(), 'My draft')
     await page.getByLabel('Message codex').focus()
     await button(page, 'Send').click({ trial: true })
+    await button(page, 'Show session controls').tap()
     await bar.click()
     await close.tap()
     assert.equal(await page.getByLabel('Message codex').inputValue(), 'My draft')
@@ -82,6 +144,7 @@ export function registerAccounts(mobile) {
     const { page } = f
     await page.setViewportSize({ width: 320, height: 680 })
     const pane = await open(f)
+    await button(page, 'Hide session controls').tap()
     Object.assign(pane, { status: 'blocked', action: 'pick', input: 'wait', question: 'Approve changes?' })
     await f.push(f.snapshot)
     await page.getByText('Approve changes?').waitFor()
@@ -98,13 +161,15 @@ export function registerAccounts(mobile) {
     await field.press('Escape')
     if (process.env.REMOTE_ACCOUNT_SCREEN)
       await page.screenshot({ path: process.env.REMOTE_ACCOUNT_SCREEN + '-waiting.png' })
+    await button(page, 'Show session controls').tap()
     await page.locator('.pane-account').click()
-    await page.getByRole('dialog').getByText('Personal').click()
+    await accountDialog(page).getByText('Personal').click()
     await button(page, 'Switch account').click()
     assert.equal((await confirmed.promise).action, 'pick')
     Object.assign(pane, { status: 'idle', generation: 'new', action: undefined, input: undefined, question: undefined })
     Object.assign(pane.account, { current: 'b', revision: 'new' })
     await f.push(f.snapshot)
+    await button(page, 'Show session controls').tap()
     await page.locator('.pane-account').getByText('Personal').waitFor()
     await page.getByText('Not sent · Previous message').waitFor()
     assert.deepEqual(await page.locator('.previous textarea').evaluateAll(rows => rows.map(row => row.value)),
@@ -135,8 +200,12 @@ export function registerAccounts(mobile) {
     await bar.click()
     await button(page, 'Switch now').click()
     const confirmed = Promise.withResolvers()
-    f.respond = q => { confirmed.resolve(q); return {} }
+    f.respond = q => { confirmed.resolve(q); return { error: 'Could not change account.' } }
     await button(page, 'Switch now').click()
+    const sheet = page.getByRole('dialog', { name: 'Session actions' })
+    await sheet.getByRole('status').filter({ hasText: 'Could not change account.' }).waitFor()
+    await button(sheet, 'Dismiss notice').tap()
+    assert.equal(await page.getByText('Could not change account.').count(), 0)
     const q = await confirmed.promise
     assert.equal(q.op, 'account.force')
     assert.equal(q.confirmed, true)
@@ -194,7 +263,7 @@ export function registerAccounts(mobile) {
   const changes = f => f.requests.filter(q => /^pool\.|\.create$/.test(q.op)).map(({ id, ...q }) => q)
   const target = { workspaceId: 'w', paneId: 'p', generation: 'g1', agent: 'claude-code', accountRevision: 'r' }
 
-  mobile('account pools can be joined, steered and left from the top bar at 320px', async f => {
+  mobile('account pools can be joined, steered and left from session actions at 320px', async f => {
     const { page } = f
     // Closing a dialog precedes encrypted delivery to the fixture.
     const joined = Promise.withResolvers()
@@ -202,14 +271,14 @@ export function registerAccounts(mobile) {
     f.respond = q => {
       if (q.op === 'pool.join') joined.resolve()
       if (q.op === 'pool.leave') left.resolve()
-      return {}
+      return q.op === 'pool.join' ? { note: 'Joined Rotation.' } : {}
     }
     await page.setViewportSize({ width: 320, height: 680 })
     const pane = await openPools(f)
     const bar = page.locator('.pane-account')
-    assert.ok((await bar.boundingBox()).y < 20)
+    assert.ok(await bar.isVisible())
     await bar.tap()
-    const picker = page.getByRole('dialog')
+    const picker = accountDialog(page)
     await picker.getByText('Work → Personal · moves on at 90%').waitFor()
     assert.ok(await picker.evaluate(el => el.scrollWidth <= el.clientWidth))
     const shot = process.env.REMOTE_ACCOUNT_SCREEN
@@ -219,6 +288,7 @@ export function registerAccounts(mobile) {
     await button(page, 'Use pool').tap()
     await picker.waitFor({ state: 'detached' })
     await joined.promise
+    await page.locator('.session-sheet').getByRole('status').filter({ hasText: 'Joined Rotation.' }).waitFor()
     assert.deepEqual(changes(f), [{ ...target, op: 'pool.join', pool: 'p1', poolRevision: 'v1' }])
 
     Object.assign(pane.account, { pooled: true, pool: 'p1', rotation: {
@@ -275,7 +345,7 @@ export function registerAccounts(mobile) {
     await page.getByLabel('When every account is used up').selectOption('notify')
     const shot = process.env.REMOTE_ACCOUNT_SCREEN
     if (shot) await page.screenshot({ path: shot + '-editor.png' })
-    assert.ok(await page.getByRole('dialog').evaluate(el => el.scrollWidth <= el.clientWidth))
+    assert.ok(await accountDialog(page).evaluate(el => el.scrollWidth <= el.clientWidth))
     f.respond = q => q.op === 'pool.save' ? { error: 'The pool changed.' } : {}
     await button(page, 'Save pool').tap()
     await page.getByText('The pool changed.').waitFor()
@@ -283,7 +353,7 @@ export function registerAccounts(mobile) {
     f.respond = () => ({})
     await button(page, 'Clear limit of Personal').tap()
     await button(page, 'Save pool').tap()
-    await page.getByRole('dialog').waitFor({ state: 'detached' })
+    await accountDialog(page).waitFor({ state: 'detached' })
     const saved = { op: 'pool.save', pool: 'p1', poolRevision: 'v1', name: 'Day', members: ['b', 'c'], threshold: 85,
       whenExhausted: 'notify' }
     assert.deepEqual(changes(f), [saved, { op: 'pool.unblock', pool: 'p1', poolRevision: 'v1', account: 'b' }, saved])
@@ -291,7 +361,7 @@ export function registerAccounts(mobile) {
     await button(page, 'Edit Night').tap()
     await button(page, 'Delete').tap()
     await button(page, 'Delete pool').tap()
-    await page.getByRole('dialog').waitFor({ state: 'detached' })
+    await accountDialog(page).waitFor({ state: 'detached' })
     assert.deepEqual(changes(f).at(-1), { op: 'pool.delete', pool: 'p2', poolRevision: 'v2' })
   })
 
@@ -307,7 +377,7 @@ export function registerAccounts(mobile) {
     await page.getByText('Confirm the terms risk first.').waitFor()
     await page.getByRole('checkbox').check()
     await button(page, 'Save pool').tap()
-    await page.getByRole('dialog').waitFor({ state: 'detached' })
+    await accountDialog(page).waitFor({ state: 'detached' })
     assert.deepEqual(changes(f), [{ op: 'pool.save', name: 'Night', members: ['a'], threshold: 90,
       whenExhausted: 'resume', confirmed: true }])
     f.snapshot.launch[0].pools = { pools: [], locked: true }
@@ -320,7 +390,6 @@ export function registerAccounts(mobile) {
   mobile('a new session can start in an account pool', async f => {
     const { page } = f
     await openPools(f)
-    await button(page, 'Show session controls').tap()
     await button(page, 'New session').tap()
     await page.getByRole('button', { name: /^Pool: Rotation/ }).tap()
     f.respond = q => q.op === 'session.create' ? { error: 'Stop here.' } : {}
@@ -367,10 +436,10 @@ export function registerAccounts(mobile) {
     await f.push(f.snapshot)
     await page.getByText('No longer available', { exact: true }).waitFor({ state: 'detached' })
     await button(page, 'Save pool').tap()
-    await page.getByRole('dialog').waitFor({ state: 'detached' })
+    await accountDialog(page).waitFor({ state: 'detached' })
     assert.deepEqual(changes(f), [{ op: 'pool.save', pool: 'p1', poolRevision: 'v1', name: 'Evening',
       members: ['new-a', 'new-b'], threshold: 90, whenExhausted: 'resume' }])
-    assert.ok(await page.locator('.pane-account').evaluate(el => el === document.activeElement))
+    assert.ok(await page.locator('.session-toggle').evaluate(el => el === document.activeElement))
   })
 
   mobile('a late save never closes another pool’s editor', async f => {
@@ -399,7 +468,7 @@ export function registerAccounts(mobile) {
     const { page } = f
     await open(f, 'claude-code')
     await page.locator('.pane-account').tap()
-    await page.getByRole('dialog').getByText('Personal').waitFor()
+    await accountDialog(page).getByText('Personal').waitFor()
     assert.equal(await page.getByText('Account pools').count(), 0)
     assert.equal(await button(page, 'New pool').count(), 0)
   })
@@ -430,7 +499,7 @@ export function registerAccounts(mobile) {
       await page.getByText(text).waitFor({ state: 'detached' })
     }
     await save.tap()
-    await page.getByRole('dialog').waitFor({ state: 'detached' })
+    await accountDialog(page).waitFor({ state: 'detached' })
     assert.deepEqual(changes(f).map(q => q.members), [['a']])
   })
 
@@ -444,13 +513,13 @@ export function registerAccounts(mobile) {
     await button(page, 'Edit Rotation').tap()
     await page.getByLabel('Move on at percent used').fill('75')
     await button(page, 'Save pool').tap()
-    await page.getByRole('dialog').waitFor({ state: 'detached' })
+    await accountDialog(page).waitFor({ state: 'detached' })
     await page.locator('.pane-account').tap()
     await button(page, 'Edit Rotation').tap()
     assert.equal(await page.getByLabel('Move on at percent used').inputValue(), '75')
     await button(page, 'Delete').tap()
     await button(page, 'Delete pool').tap()
-    await page.getByRole('dialog').waitFor({ state: 'detached' })
+    await accountDialog(page).waitFor({ state: 'detached' })
     assert.deepEqual(changes(f).at(-1), { op: 'pool.delete', pool: 'p1', poolRevision: 'v5' })
   })
 }

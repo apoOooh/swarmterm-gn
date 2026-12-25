@@ -64,7 +64,8 @@ export function sameRun(a: ToolRun, b: ToolRun) {
 
 // The same applies to rows that are not tools.
 export function sameMessage(a: Message, b: Message) {
-  return a.key === b.key && a.role === b.role && a.text === b.text && a.at === b.at
+  return a.key === b.key && a.role === b.role && a.text === b.text && a.at === b.at &&
+    (a.media === b.media || JSON.stringify(a.media) === JSON.stringify(b.media))
 }
 
 export function sameEvent(a: Subagent, b: Subagent) {

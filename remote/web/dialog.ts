@@ -14,7 +14,7 @@ export function useDialog(trigger: HTMLButtonElement, initialFocus: 'h2' | 'butt
       dialog.style.setProperty('--view-left', viewport.offsetLeft + 'px')
       dialog.style.setProperty('--view-width', viewport.width + 'px')
       dialog.style.setProperty('--view-height', viewport.height + 'px')
-      dialog.querySelector('input:focus')?.scrollIntoView({ block: 'nearest' })
+      dialog.querySelector('input:focus, textarea:focus')?.scrollIntoView({ block: 'nearest' })
     }
     fit()
     dialog.showModal()

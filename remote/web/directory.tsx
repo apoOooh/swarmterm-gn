@@ -12,6 +12,7 @@ import { Tasks, type TaskAccess } from './tasks'
 
 export type DirectoryProps = {
   switchOnly?: boolean
+  allWorkspaces?: () => void
   tasks?: TaskAccess
   unread: (workspace: string, pane: Pane) => number
   rows: Workspace[]
@@ -64,9 +65,15 @@ const states: Record<string, string> = {
   working: 'Working', blocked: 'Needs input', idle: 'Idle', saved: 'Saved',
 }
 
-export function PaneState({ pane }: { pane: Pane }) {
-  const label = states[pane.status] ?? (supported(pane.agent) ? 'Unknown' : 'Read only')
-  const status = <span className="pane-state" data-state={pane.status}>{label}</span>
+export function paneStatusLabel(pane: Pane) {
+  return states[pane.status] ?? (supported(pane.agent) ? 'Unknown' : 'Read only')
+}
+
+export function PaneState({ pane, compact = false }: { pane: Pane; compact?: boolean }) {
+  const label = paneStatusLabel(pane)
+  const status = <span className="pane-state" data-state={pane.status} title={compact ? label : undefined}>
+    {!compact && label}
+  </span>
   const count = pane.subagents
   if (pane.agent !== 'claude-code' || pane.status === 'saved' || !count || !Number.isSafeInteger(count) || count < 1)
     return status
@@ -82,7 +89,7 @@ export function PaneState({ pane }: { pane: Pane }) {
 function WorkspaceActions({ workspace, busy, act }: Pick<DirectoryProps, 'busy' | 'act'> & {
   workspace: Workspace
 }) {
-  const { id, name, saved } = workspace
+  const { id, name } = workspace
   function rename(trigger: HTMLButtonElement) {
     const text = prompt('Workspace name', name)
     if (text) act({ op: 'workspace.rename', workspaceId: id, text }, trigger)
@@ -93,22 +100,13 @@ function WorkspaceActions({ workspace, busy, act }: Pick<DirectoryProps, 'busy' 
         <Ellipsis aria-hidden="true" size={20} />
       </summary>
       <div>
-        {saved ? (
-          <button disabled={busy} aria-haspopup="dialog"
-            onClick={(e) => act({ op: 'workspace.restore', workspaceId: id }, e.currentTarget)}>
-            <ArchiveRestore aria-hidden="true" size={16} /> Restore workspace
-          </button>
-        ) : (
-          <>
-            <button disabled={busy} onClick={(e) => rename(e.currentTarget)}>
-              <Pencil aria-hidden="true" size={16} /> Rename
-            </button>
-            <button className="danger" disabled={busy} aria-haspopup="dialog"
-              onClick={(e) => act({ op: 'workspace.close', workspaceId: id }, e.currentTarget)}>
-              <PanelTopClose aria-hidden="true" size={16} /> Close workspace
-            </button>
-          </>
-        )}
+        <button disabled={busy} onClick={(e) => rename(e.currentTarget)}>
+          <Pencil aria-hidden="true" size={16} /> Rename
+        </button>
+        <button className="danger" disabled={busy} aria-haspopup="dialog"
+          onClick={(e) => act({ op: 'workspace.close', workspaceId: id }, e.currentTarget)}>
+          <PanelTopClose aria-hidden="true" size={16} /> Close workspace
+        </button>
       </div>
     </details>
   )
@@ -169,18 +167,19 @@ function matchingPanes(workspace: Workspace, query: string) {
 
 export function Directory(props: DirectoryProps) {
   const { current, busy, create, rows } = props
+  const savedOnly = rows.length > 0 && rows.every(w => w.saved)
   return (
     <div className={'directory-panel' + (current ? ' workspace-rail' : '')}>
       <WorkspaceList {...props} />
-      {!rows.some(w => !w.saved) && rows.length > 0 && (
+      {savedOnly && (
         <small className="create-hint">Restore a workspace before starting a new session or workspace.</small>
       )}
       <div className="create-bar" role="group" aria-label="Create">
-        <button className="primary" disabled={busy || !rows.length} aria-haspopup="dialog"
+        <button className="primary" disabled={busy || !rows.length || savedOnly} aria-haspopup="dialog"
           onClick={(e) => create({ op: 'session.create', trigger: e.currentTarget })}>
           <MessageSquarePlus aria-hidden="true" size={18} /> New session
         </button>
-        <button className="new-workspace" disabled={busy || !rows.length} aria-haspopup="dialog"
+        <button className="new-workspace" disabled={busy || !rows.length || savedOnly} aria-haspopup="dialog"
           onClick={(e) => create({ op: 'workspace.create', trigger: e.currentTarget })}>
           <FolderPlus aria-hidden="true" size={18} /> New workspace
         </button>
@@ -247,7 +246,7 @@ export function WorkspaceList({
     >
       <div className="workspace-heading">
         <h1>Workspaces</h1>
-        <span>{count} {count === 1 ? 'pane' : 'panes'}</span>
+        <span>{count} {query ? (count === 1 ? 'match' : 'matches') : (count === 1 ? 'pane' : 'panes')}</span>
         {!switchOnly && tasks && <Tasks {...tasks} />}
         {visible.length > 1 && (
           <button title={foldLabel} aria-label={foldLabel} onClick={() => toggle(visible)}>
@@ -302,22 +301,29 @@ export function WorkspaceList({
         {groups.map(({ workspace, panes }) => {
           const { id, name } = workspace
           const expanded = !collapsed.includes(id)
+          const here = !expanded && workspace.panes.some(p => id + '/' + p.id === current)
           const fresh = expanded || saved ? 0 : panes.reduce((n, p) => n + unread(id, p), 0)
           const needsInput = !expanded && panes.some((p) => p.status === 'blocked')
           const reason = sessionUnavailable(workspace)
           return (
-            <div key={id} className="card">
+            <div key={id} className="card" data-current={here || undefined} data-saved={saved || undefined}>
               <div className="workspace-head">
                 <h2 aria-label={name}>
                   <button aria-label={name} aria-description={panes.length === 1 ? '1 pane' : panes.length + ' panes'}
                     aria-expanded={expanded} onClick={() => toggle([id])}>
                     <ChevronDown aria-hidden="true" size={16} />
                     <Folder aria-hidden="true" size={18} />
-                    <span>{name}</span>
+                    <span className="workspace-name" title={name}>{name}</span>
                     <span className="pane-count">{panes.length}</span>
                   </button>
                 </h2>
-                {!switchOnly && !saved && (
+                {saved && (
+                  <button className="restore-workspace" disabled={busy} aria-haspopup="dialog"
+                    aria-description={name} onClick={e => act({ op: 'workspace.restore', workspaceId: id }, e.currentTarget)}>
+                    <ArchiveRestore aria-hidden="true" size={17} /> Restore workspace
+                  </button>
+                )}
+                {!saved && (
                   <button className="workspace-add" disabled={busy || !!reason} title={reason ?? 'New session in ' + name}
                     aria-label={'New session in ' + name} aria-haspopup="dialog"
                     onClick={(e) => create({ op: 'session.create', workspaceId: id, trigger: e.currentTarget })}>
@@ -332,7 +338,7 @@ export function WorkspaceList({
                   </button>
                 )}
               </div>
-              {!current && (
+              {!current && !saved && (
                 <WorkspaceActions workspace={workspace} busy={busy} act={act} />
               )}
               {fresh > 0 && <span className="collapsed-alert media-notice">{newFiles(fresh)}</span>}

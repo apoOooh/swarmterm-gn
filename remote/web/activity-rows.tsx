@@ -19,7 +19,7 @@ const states = {
 
 export type AgentChoices = {
   nodes: AgentNode[]
-  choose: (trigger: HTMLButtonElement, name: string) => void
+  choose: (trigger: HTMLButtonElement, name?: string) => void
 }
 
 export const AgentLinks = createContext<{

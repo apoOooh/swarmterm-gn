@@ -6,9 +6,9 @@ import { approve, button, card, openActions } from './catalog.mjs'
 async function checkCommands(mobile, claude, input, send, output, step) {
   // The Android fixture uses different conversation names. Pin this
   // selection before opening the picker and verify every confirmation.
-  const header = mobile.locator('.connection-header .title')
+  const header = mobile.locator('.session-toggle')
   const pane = await header.locator('b').textContent()
-  const target = pane + ' · ' + await header.locator('small').textContent()
+  const target = pane + ' · ' + await header.locator('.session-workspace').textContent()
   // Live output can arrive before the next pane snapshot refreshes
   // the slash token. Allow a poll before starting the next command.
   const settle = () => new Promise(resolve => setTimeout(resolve, 1500))
@@ -70,6 +70,7 @@ async function checkCommands(mobile, claude, input, send, output, step) {
         await input.fill('/model')
         await send.click()
       } else {
+        await button(mobile, 'Show session controls').click()
         await mobile.locator('.model-button').click()
         await button(mobile, 'Choose model and effort in the CLI').click()
       }
@@ -102,6 +103,7 @@ export async function checkSteering(mobile, agent, step, cwd) {
   await output.filter({ hasText: 'Native fixture ready' }).waitFor()
   assert.equal(await interrupt.count(), 0)
   step('send manual Down and confirmed Enter in ' + name + ' without a detected question')
+  await button(mobile, 'More session actions').click()
   await button(mobile, 'Answer').click()
   const answer = mobile.getByRole('dialog', { name: 'Answer prompt', exact: true })
   const preview = answer.getByLabel('Screen of this pane')
@@ -123,16 +125,48 @@ export async function checkSteering(mobile, agent, step, cwd) {
     await dialog.getByText('❯ 2. Not now', { exact: false }).first().waitFor()
     await button(dialog, 'Send Enter').click()
     await output.filter({ hasText: 'unsent draft' }).waitFor({ state: 'hidden' })
+    step('paste a synthetic Claude login code and confirm Enter separately')
+    await output.filter({ hasText: 'Paste code here if prompted' }).waitFor()
+    await button(mobile, 'More session actions').click()
+    await button(mobile, 'Answer').click()
+    await answer.getByLabel('Claude login code', { exact: true }).fill('offline-only#fixture')
+    await button(answer, 'Send code').click()
+    await preview.filter({ hasText: 'Code received' }).waitFor()
+    await button(answer, 'Enter').click()
+    await button(answer, 'Send Enter').click()
+    await preview.filter({ hasText: 'Manual choice accepted' }).waitFor()
+    await button(answer, 'Close answer controls').click()
     await input.waitFor()
   }
   await checkCommands(mobile, claude, input, send, output, step)
 
+  if (claude) await output.filter({ hasText: 'Usage limit reached' }).waitFor()
   step('send idle ' + name + ' prompt and check live ConPTY acknowledgement')
   if (claude) await input.pressSequentially('claude ping', { delay: 120 })
   else await input.fill('offline ping')
   await send.click()
   await output.filter({ hasText: (claude ? 'Claude' : 'Native') + ' fixture acknowledged' }).waitFor()
   await mobile.waitForFunction(() => document.querySelector('.composer textarea')?.value === '')
+
+  if (claude) {
+    step('choose low effort while Claude works under a clipped conversation title')
+    await interrupt.waitFor()
+    await output.filter({ hasText: 'How many more open box or stuff to do is… ─' }).waitFor()
+    await button(mobile, 'Show session controls').click()
+    await button(mobile, 'Model Opus 5.6, effort high. Change').click()
+    const picker = mobile.getByRole('dialog', { name: 'Model and effort' })
+    await button(picker, 'low').click()
+    await output.filter({ hasText: 'Effort set to low' }).waitFor()
+    await button(mobile, 'Show session controls').click()
+    await button(mobile, 'Model Opus 5.6, effort low. Change').waitFor()
+    await button(mobile, 'Hide session controls').click()
+    step('submit /effort through Claude suggestions in the same working pane')
+    await input.fill('/effort')
+    await send.click()
+    await output.filter({ hasText: 'Received /effort' }).waitFor()
+    await mobile.waitForFunction(() => document.querySelector('.composer textarea')?.value === '')
+    assert.ok(await interrupt.isVisible())
+  }
 
   step('steer working ' + name + ' without interrupting or changing panes')
   await interrupt.waitFor()
@@ -216,7 +250,7 @@ export async function seedProfile(page) {
 export async function checkControls({ page, mobile, cwd, original, profile, step, until }) {
   const desktop = await page.evaluateHandle(observeDesktop, cwd)
   const snapshot = () => desktop.evaluate((observer) => observer.snapshot())
-  const dialog = mobile.getByRole('dialog')
+  const dialog = mobile.locator('dialog[open]:not(.session-sheet)')
   async function create(marker, account, submit) {
     await button(dialog, 'Codex').click()
     const choice = dialog.getByRole('group', { name: 'Account' }).getByRole('button')
@@ -250,6 +284,7 @@ export async function checkControls({ page, mobile, cwd, original, profile, step
     await button(mobile, 'Show session controls').click()
     await button(mobile, 'Live output').click()
     await mobile.locator('pre').filter({ hasText: 'Offline workspace ready' }).waitFor()
+    await button(mobile, 'Show session controls').click()
     await button(mobile, 'Back to workspaces').click()
 
     step('start a second independent PTY from the phone')
@@ -270,6 +305,7 @@ export async function checkControls({ page, mobile, cwd, original, profile, step
     await button(mobile, 'Live output').click()
     await mobile.locator('pre').filter({ hasText: 'Offline split ready' }).waitFor()
     step('check selected pane profile and unavailable usage windows')
+    await button(mobile, 'Show session controls').click()
     await mobile.locator('.pane-account').filter({ hasText: 'Offline profile' }).click()
     const current = dialog.locator('.account-row[aria-current="true"]')
     await current.getByText('Offline profile', { exact: true }).waitFor()
