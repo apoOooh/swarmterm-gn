@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [1.35.25] - 2026-12-25
+
+- Remote recognizes Codex model and effort controls in narrow panes when usage counters, costs, provider labels and warnings change or wrap. Both the picker and the /model command verify the live composer before submitting.
+
 ## [1.35.24] - 2026-12-25
 
 [Changes since 1.35.23](https://github.com/apoOooh/swarmterm-gn/compare/v1.35.23...v1.35.24)
