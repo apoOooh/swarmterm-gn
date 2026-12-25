@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.35.21] - 2026-12-25
+
+### Fixed
+
+- Remote accepts messages in Claude Code’s empty composer during a scheduled usage-limit retry when model, context and usage indicators appear below the timer. Approval dialogs and existing drafts remain protected.
+
 ## [1.35.20] - 2026-12-25
 
 ### Fixed

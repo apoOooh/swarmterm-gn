@@ -864,6 +864,21 @@ it('distinguishes Claude scheduled retry from a menu only inside a verified comp
     expect(readInput('claude-code', screen([...rows, meter])).composer?.empty).toBe(false)
   }
   expect(readInput('claude-code', screen([rule, '❯ ', rule, ...footer])).composer?.empty).toBe(true)
+  const status = ['5h ████████ 100% 3h 40m left', '7d ████████ 99% 5d 1h left',
+    'Opus 5.6 low ██░░░░░░ 240.8k/1.0M ($4.24)', '\u2800']
+  for (const extra of [status, ['5h ████ 100%', '1h 2m left |', '7d ███░ 91%'],
+    ['in ████████ 125k | out ████████ 13k', 'tools ████████ 11k', '■ cached 80% ■ written 20%'],
+    ['Sonnet 5.5 ctx 20k/1.0M 2% | mcp ✓'], [...status,
+    'cache 90% (warm 4m left) | agents 0'], ['cache 91% (warm 4m) | agents 2 (≈15k, ≈$0.32)']]) {
+    const live = screen([rule, '❯ ', rule, ...footer, ...extra])
+    expect(readInput('claude-code', live).input).toBe('message')
+    expect(heldScreen('claude-code', live)).toBeUndefined()
+    expect(remoteMenu('claude-code', live)).toBeUndefined()
+  }
+  for (const control of ['Enter to confirm', '❯ 1. Yes', '2. No', 'Opus 5.6 low Enter to select']) {
+    const live = screen([rule, '❯ ', rule, ...footer, ...status, control])
+    expect(readInput('claude-code', live).composer).toBeUndefined()
+  }
   for (const other of [footer, [rule, '❯ Switch account', '  ❯ 1. Yes', '  2. No', rule, ...footer],
     [...rows, 'Enter to confirm'], [...rows, '  1. Yes'],
     rows.map(row => row.replace('at 1am', 'at 2am')), [rule, '❯ 1. Allow', rule, ...footer]]) {

@@ -140,6 +140,7 @@ export async function checkSteering(mobile, agent, step, cwd) {
   }
   await checkCommands(mobile, claude, input, send, output, step)
 
+  if (claude) await output.filter({ hasText: 'Usage limit reached' }).waitFor()
   step('send idle ' + name + ' prompt and check live ConPTY acknowledgement')
   if (claude) await input.pressSequentially('claude ping', { delay: 120 })
   else await input.fill('offline ping')
