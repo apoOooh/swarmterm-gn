@@ -45,6 +45,7 @@ export function registerCli(mobile) {
     await open(f)
     const draft = page.locator('.composer textarea')
     await draft.fill('Keep this message')
+    await page.getByRole('button', { name: 'More session actions' }).tap()
     await button(page, 'Answer').tap()
     const dialog = page.getByRole('dialog', { name: 'Answer prompt' })
     const code = dialog.getByLabel('Claude login code')
@@ -112,6 +113,7 @@ export function registerCli(mobile) {
       return first
     }
     await open(f)
+    await page.getByRole('button', { name: 'More session actions' }).tap()
     await button(page, 'Answer').tap()
     const dialog = page.getByRole('dialog', { name: 'Answer prompt' })
     const code = dialog.getByLabel('Claude login code')
@@ -160,6 +162,7 @@ export function registerCli(mobile) {
     await page.setViewportSize({ width: 320, height: 640 })
     f.respond = () => ({ output: 'Paste code here if prompted', manualView: 'entry', codeEntry: true })
     await open(f)
+    await page.getByRole('button', { name: 'More session actions' }).tap()
     await button(page, 'Answer').tap()
     const dialog = page.getByRole('dialog', { name: 'Answer prompt' })
     const code = dialog.getByLabel('Claude login code')
@@ -199,7 +202,7 @@ export function registerCli(mobile) {
     pane(f).menu = { id: 'm', held: 'dialog', view: 'held' }
     await f.push(f.snapshot)
     await open(f)
-    await page.getByText(/Use Answer for prompts and login codes/).waitFor()
+    await page.getByText(/Use … → Answer for prompts and login codes/).waitFor()
     const draft = page.locator('.composer textarea')
     await draft.fill('Keep this draft')
     const prompt = 'Login\nPaste code here if prompted\n>\nesc to cancel'
@@ -209,6 +212,7 @@ export function registerCli(mobile) {
         ? { output: 'Done', manualView: 'done' } : { output: 'Code received', manualView: 'received' }
       return screen
     }
+    await page.getByRole('button', { name: 'More session actions' }).tap()
     await button(page, 'Answer').tap()
     const dialog = page.getByRole('dialog', { name: 'Answer prompt' })
     const code = dialog.getByLabel('Claude login code')
@@ -264,6 +268,7 @@ export function registerCli(mobile) {
     let screen = { output: 'Paste code here if prompted', manualView: 'unverified' }
     f.respond = q => q.op === 'menu.key' ? { error: 'Login screen expired.' } : screen
     await open(f)
+    await page.getByRole('button', { name: 'More session actions' }).tap()
     await button(page, 'Answer').tap()
     const dialog = page.getByRole('dialog', { name: 'Answer prompt' })
     const code = dialog.getByLabel('Claude login code')
@@ -288,6 +293,7 @@ export function registerCli(mobile) {
     assert.ok(await paste.isDisabled())
     await code.fill('discard')
     await button(dialog, 'Close answer controls').tap()
+    await page.getByRole('button', { name: 'More session actions' }).tap()
     await button(page, 'Answer').tap()
     assert.equal(await code.inputValue(), '')
     assert.deepEqual(sent(f, 'menu.key').map(q => [q.view, q.text]), [['v2', 'fresh']])
@@ -315,6 +321,7 @@ export function registerCli(mobile) {
     await field.fill('merge it into dev')
     await button(page, 'Send').tap()
     await page.getByText(/^Enter was not sent/).waitFor()
+    await page.getByRole('button', { name: 'More session actions' }).tap()
     await button(page, 'Answer').tap()
     const dialog = page.getByRole('dialog', { name: 'Answer prompt' })
     await dialog.locator('pre').filter({ hasText: '❯ 1. Yes' }).waitFor()
@@ -351,6 +358,7 @@ export function registerCli(mobile) {
       return { output: 'Key received', manualView: 'next' }
     }
     await open(f)
+    await page.getByRole('button', { name: 'More session actions' }).tap()
     await button(page, 'Answer').tap()
     const dialog = page.getByRole('dialog', { name: 'Answer prompt' })
     await dialog.getByText('Reading the screen…').waitFor()
@@ -367,6 +375,7 @@ export function registerCli(mobile) {
       '❯ Yes', '  No', 'Enter to confirm · Esc to cancel'].join('\n')
     f.respond = () => ({ output, manualView: 'view' })
     await open(f)
+    await page.getByRole('button', { name: 'More session actions' }).tap()
     await button(page, 'Answer').tap()
     const preview = page.getByLabel('Screen of this pane')
     await preview.filter({ hasText: '❯ Yes' }).waitFor()
@@ -386,6 +395,7 @@ export function registerCli(mobile) {
     await button(page, 'Show session controls').tap()
     await button(page, 'Live output').tap()
     await page.getByText('12 passed').waitFor()
+    await page.getByRole('button', { name: 'More session actions' }).tap()
     await button(page, 'Answer').tap()
     const dialog = page.getByRole('dialog', { name: 'Answer prompt' })
     await dialog.getByText('Current screen 1').waitFor()
@@ -412,6 +422,7 @@ export function registerCli(mobile) {
     await open(f)
     pane(f).menu = { id: 'm', view: 'old', held: 'dialog', review: true, pages: true }
     await f.push(f.snapshot)
+    await page.getByRole('button', { name: 'More session actions' }).tap()
     await button(page, 'Answer').tap()
     const dialog = page.getByRole('dialog', { name: 'Answer prompt' })
     await dialog.getByText(/Use Page down/).waitFor()

@@ -65,9 +65,15 @@ const states: Record<string, string> = {
   working: 'Working', blocked: 'Needs input', idle: 'Idle', saved: 'Saved',
 }
 
-export function PaneState({ pane }: { pane: Pane }) {
-  const label = states[pane.status] ?? (supported(pane.agent) ? 'Unknown' : 'Read only')
-  const status = <span className="pane-state" data-state={pane.status}>{label}</span>
+export function paneStatusLabel(pane: Pane) {
+  return states[pane.status] ?? (supported(pane.agent) ? 'Unknown' : 'Read only')
+}
+
+export function PaneState({ pane, compact = false }: { pane: Pane; compact?: boolean }) {
+  const label = paneStatusLabel(pane)
+  const status = <span className="pane-state" data-state={pane.status} title={compact ? label : undefined}>
+    {!compact && label}
+  </span>
   const count = pane.subagents
   if (pane.agent !== 'claude-code' || pane.status === 'saved' || !count || !Number.isSafeInteger(count) || count < 1)
     return status

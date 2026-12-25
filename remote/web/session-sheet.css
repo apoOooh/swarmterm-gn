@@ -17,12 +17,33 @@
 }
 .session-bar .session-toggle {
   flex: 1;
-  display: block;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: repeat(2, minmax(21px, 1fr));
+  align-items: stretch;
+  row-gap: 0;
   min-width: 0;
   text-align: left;
 }
-.session-toggle > * {
-  display: block;
+.session-toggle > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  line-height: 1.35;
+}
+.session-heading b {
+  color: var(--text);
+  flex: 0 1 auto;
+}
+.session-quota {
+  flex: none;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+.session-meta > *, .session-heading b {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -35,13 +56,20 @@
   font-weight: 400;
   color: var(--muted);
 }
+.session-meta > .pane-state { flex: none; }
+.session-meta > :nth-child(n+3)::before { content: '· '; }
+.session-meta > .session-workspace { flex-shrink: 3; }
 .session-toggle .pane-activity {
+  align-items: center;
   display: inline-flex;
   gap: 6px;
   font-size: inherit;
 }
-.session-toggle .pane-state {
-  font-size: inherit;
+.session-toggle .pane-state { flex: none; }
+.session-toggle .pane-state::before { width: 9px; height: 9px; }
+.session-toggle .pane-state[data-state='saved'] { color: #bca8ff; }
+.session-toggle .pane-state:not([data-state='working'], [data-state='blocked'], [data-state='idle'], [data-state='saved']) {
+  color: #8bc6ff;
 }
 .session-bar .agent-pill, .session-more {
   color: #c5cfdd;

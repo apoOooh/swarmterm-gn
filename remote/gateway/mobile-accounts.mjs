@@ -26,6 +26,64 @@ async function open(f, agent = 'codex') {
 }
 
 export function registerAccounts(mobile) {
+  mobile('header aligns account and model and reserves usage through account changes', async f => {
+    const { page } = f
+    const pane = await open(f, 'claude-code')
+    await button(page, 'Hide session controls').tap()
+    pane.model = { name: 'Opus 5.6', effort: 'medium' }
+    pane.status = 'working'
+    pane.name = 'Continue (Branch 5)'
+    const accounts = f.snapshot.launch[0].accounts
+    accounts[0].name = 'Max (Apo)'
+    await f.push(f.snapshot)
+    assert.equal(await page.locator('.session-bar').getByText('Answer', { exact: true }).count(), 0)
+    const quota = page.locator('.session-quota')
+    await page.locator('.session-meta bdi').filter({ hasText: 'Max (Apo)' }).waitFor()
+    assert.equal(await quota.textContent(), '5H 32%')
+    for (const width of [320, 390, 555, 1024]) {
+      await page.setViewportSize({ width, height: 740 })
+      assert.ok(await quota.evaluate(el => {
+        const rect = el.getBoundingClientRect()
+        const bar = el.closest('button').getBoundingClientRect()
+        return rect.left >= bar.left && rect.right <= bar.right + 1 && bar.right <= innerWidth
+      }))
+      assert.ok(await page.locator('.session-toggle').evaluate(el => {
+        const [title, meta] = Array.from(el.children, child => child.getBoundingClientRect())
+        const box = el.getBoundingClientRect()
+        return Math.abs(title.height - meta.height) < 1 &&
+          Math.abs(meta.top + meta.height / 2 - box.top - box.height * 0.75) < 1
+      }))
+      if (width === 555) {
+        const centers = await page.locator('.session-meta > *').evaluateAll(nodes =>
+          nodes.map(n => n.getBoundingClientRect().top + n.offsetHeight / 2))
+        assert.ok(centers.length >= 3 && Math.max(...centers) - Math.min(...centers) <= 1)
+      }
+    }
+    const colors = new Set()
+    for (const [status, label] of [['working', 'Working'], ['blocked', 'Needs input'], ['idle', 'Idle']]) {
+      pane.status = status
+      await f.push(f.snapshot)
+      const dot = page.locator('.session-meta .pane-state[data-state="' + status + '"]')
+      await dot.waitFor()
+      assert.equal(await dot.innerText(), '')
+      assert.match(await page.locator('.session-toggle').getAttribute('aria-description'), new RegExp(label))
+      colors.add(await dot.evaluate(el => getComputedStyle(el, '::before').backgroundColor))
+      await button(page, 'More session actions').tap()
+      await page.locator('.session-controls header').getByText(label, { exact: true }).waitFor()
+      await button(page, 'Hide session controls').tap()
+    }
+    assert.equal(colors.size, 3)
+    pane.account.current = 'b'
+    await f.push(f.snapshot)
+    await quota.filter({ hasText: '5H 0%' }).waitFor()
+    accounts[1].usage = { at: Date.now(), sevenDay: { pct: 100 } }
+    await f.push(f.snapshot)
+    await quota.filter({ hasText: '7D 100%' }).waitFor()
+    pane.account.current = 'c'
+    await f.push(f.snapshot)
+    await quota.filter({ hasText: 'Usage —' }).waitFor()
+  })
+
   mobile('pane accounts show resets, preserve drafts and withdraw stale consent at 320px', async f => {
     const { page } = f
     await page.setViewportSize({ width: 320, height: 680 })

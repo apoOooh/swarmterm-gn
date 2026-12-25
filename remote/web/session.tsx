@@ -4,7 +4,7 @@ import { mediaInventory } from './media-read'
 import type { Reading } from './live-output'
 import { pruneReadings, readingKey, trail, useTraversal, type Route } from './navigation'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Ellipsis, MessagesSquare } from 'lucide-react'
+import { Ellipsis, Keyboard, MessagesSquare } from 'lucide-react'
 import { NAVIGATION, notSent, paneRequest, paneTarget, supported, type Pane, type RemotePool, type Request, type Response, type Workspace } from '../../src/remote/protocol'
 import { ManualAnswer } from './manual-answer'
 import type { ReadScreen } from './live-screen'
@@ -19,7 +19,7 @@ import { RecoveredFile } from './file-picker'
 import { CreateDialog } from './create-dialog'
 import type { CreateIntent } from './create'
 import { PaneDrawer } from './pane-drawer'
-import { Directory, PaneState, type DirectoryProps, useDirectoryView } from './directory'
+import { Directory, PaneState, paneStatusLabel, type DirectoryProps, useDirectoryView } from './directory'
 import { SessionHeader, SessionSheet, AgentButton } from './session-header'
 import { recentScope, useSessionConfirmation } from './session-confirmation'
 import { PairingApproval } from './pairing-approval'
@@ -411,6 +411,13 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   }
   const directory = <Directory {...directoryProps} />
   const inChat = ready && w && p && target
+  const account = p?.account && inventory?.launch?.find(row => row.agent === p.agent)
+    ?.accounts.find(row => row.id === p.account?.current)
+  const usage = account?.usage
+  const limit = usage?.fiveHour ?? usage?.sevenDay
+  const quota = account && <span className="session-quota" title={limit ? 'Percentage used' : 'Usage unavailable'}>
+    {limit ? (usage?.fiveHour ? '5H ' : '7D ') + Math.round(limit.pct) + '%' : 'Usage —'}
+  </span>
   const branch = restored?.target === target && restored?.generation === p?.generation ? restored?.branch : undefined
   function selectAgent(id?: string) {
     if (!target || busy || pressing || trail.current.target !== target) return
@@ -470,28 +477,21 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
         {inChat && (
           <div className="session-bar">
             {!desktop && <PaneDrawer key={inChat} {...directoryProps} allWorkspaces={() => navigate()} />}
-            {branch ? <span className="agent-readonly">Read only</span> : <>
+            {branch ? <><span className="agent-readonly">Read only</span>{quota}</> : <>
               <button className="session-toggle" aria-label="Show session controls" aria-haspopup="dialog"
-                aria-description={p.name} aria-expanded={!!controls} onClick={e => showControls(e.currentTarget)}>
-                <b title={p.name}>{p.name}</b>
-                <span><PaneState pane={p} />
-                  <span className="session-workspace"> · {w.name}</span>
-                  {readLive ? ' · Live output' : p.model && ' · ' + [p.model.name, p.model.effort].filter(Boolean).join(' · ')}
+                aria-description={p.name + ' · ' + paneStatusLabel(p)} aria-expanded={!!controls} onClick={e => showControls(e.currentTarget)}>
+                <span className="session-heading"><b title={p.name}>{p.name}</b>{quota}</span>
+                <span className="session-meta">
+                  <PaneState pane={p} compact />
+                  {account && <bdi>{account.name}</bdi>}
+                  {(readLive || p.model) && <span>{readLive ? 'Live output' :
+                    [p.model?.name, p.model?.effort].filter(Boolean).join(' · ')}</span>}
+                  {account?.name !== w.name && <span className="session-workspace">{w.name}</span>}
                 </span>
               </button>
               {readLive && p.history && <button aria-label="Back to chat" title="Back to chat"
                 disabled={busy || !!pressing} onClick={backToChat}><MessagesSquare size={18} /><span>Back to chat</span></button>}
               <AgentButton tree={agentTree} busy={busy || !!pressing} />
-              {!w.saved && supported(p.agent) && p.phase !== 'exited' && (
-                <button className="answer-trigger" aria-haspopup="dialog" disabled={busy || !!pressing}
-                  onClick={e => {
-                    // A late slash menu must not take over while answering.
-                    menuUntil.current = 0
-                    setAnswer({ trigger: e.currentTarget, read: screen(endpoint, true), agent: p.agent })
-                  }}>
-                  Answer
-                </button>
-              )}
               <button className="session-more" aria-label="More session actions" aria-haspopup="dialog"
                 onClick={e => showControls(e.currentTarget)}><Ellipsis size={20} aria-hidden="true" /></button>
             </>}
@@ -646,6 +646,17 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                 if (p.slash) void act(paneRequest(w.id, p, { op: 'slash.send', text, agent: p.agent, slash: p.slash }))
               }}>
               {notices}
+              {!w.saved && supported(p.agent) && p.phase !== 'exited' && (
+                <button aria-haspopup="dialog" disabled={busy || !!pressing}
+                  onClick={() => {
+                    showControls(undefined)
+                    // A late slash menu must not take over while answering.
+                    menuUntil.current = 0
+                    setAnswer({ trigger: controls, read: screen(endpoint, true), agent: p.agent })
+                  }}>
+                  <Keyboard size={19} aria-hidden="true" />Answer
+                </button>
+              )}
               {!w.saved && p.account && (
                 <PaneAccounts key={draftIdentity(target, p.generation)} pane={p} busy={busy} refresh={refresh}
                   options={inventory?.launch?.find(row => row.agent === p.agent)}

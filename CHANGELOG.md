@@ -10,6 +10,10 @@
   Off until you run its setup script. See `docs/remote-before-login.md` for
   the limits. Do not use it as the only way into a PC.
 
+### Changed
+
+- Remote chat aligns status, account and model and keeps the active account’s 5H or 7D usage visible beside the title. The compact header uses a colored status dot. The **…** menu includes the full status and **Answer**.
+
 ## [1.35.19] - 2026-12-24
 
 ### Added
