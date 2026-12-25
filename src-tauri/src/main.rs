@@ -3,8 +3,14 @@
 
 fn main() {
     #[cfg(windows)]
-    if std::env::args().skip(1).eq(["--remote-boot"]) {
-        std::process::exit(swarmterm_lib::remote_boot::main());
+    {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            ["--remote-boot"] => std::process::exit(swarmterm_lib::remote_boot::main(false)),
+            ["--remote-boot-check"] => std::process::exit(swarmterm_lib::remote_boot::main(true)),
+            ["--relaunch", pid] => std::process::exit(swarmterm_lib::remote_boot::relaunch(pid)),
+            _ => {}
+        }
     }
     if std::env::args()
         .skip(1)

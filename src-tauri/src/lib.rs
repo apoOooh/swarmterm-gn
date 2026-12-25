@@ -255,6 +255,8 @@ pub fn run() {
             if !defer_host {
                 start_host_services(app.handle());
             }
+            #[cfg(windows)]
+            remote_boot::attend(app.handle(), defer_host);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -305,6 +307,8 @@ pub fn run() {
             commands::remote_secret,
             commands::remote_desktop_ready,
             commands::save_boot_panes,
+            commands::remote_boot_pulse,
+            commands::remote_boot_report,
             commands::remote_agent_tree,
             commands::remote_thread_update,
             commands::remote_tool_detail,

@@ -2419,6 +2419,33 @@ pub async fn remote_attachment(
     .map_err(|e| e.to_string())?
 }
 
+/// The window runs. Without it for ten minutes the app gives the phone's
+/// connection back (`remote_boot/desktop.rs`). Answers whether Remote before
+/// sign-in is set up here.
+#[tauri::command]
+pub async fn remote_boot_pulse(webview: tauri::Webview) -> Result<bool, String> {
+    files_main_only(&webview)?;
+    #[cfg(windows)]
+    return Ok(crate::remote_boot::pulse(webview.app_handle()));
+    #[cfg(not(windows))]
+    Ok(false)
+}
+
+/// Codes of what would not work at the next restart, empty if all is well.
+#[tauri::command]
+pub async fn remote_boot_report(webview: tauri::Webview) -> Result<Vec<String>, String> {
+    files_main_only(&webview)?;
+    #[cfg(windows)]
+    {
+        let app = webview.app_handle().clone();
+        tauri::async_runtime::spawn_blocking(move || crate::remote_boot::report(&app))
+            .await
+            .map_err(|_| "Check unavailable".to_owned())
+    }
+    #[cfg(not(windows))]
+    Ok(Vec::new())
+}
+
 /// No launch strings, executable paths, or credentials from the WebView.
 #[tauri::command]
 pub async fn save_boot_panes(

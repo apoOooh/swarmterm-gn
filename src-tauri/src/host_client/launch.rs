@@ -137,15 +137,19 @@ pub fn locate_boot(local: &Path, app_version: &str, bundled: &Path) -> Result<Ho
     Ok(host)
 }
 
-/// Whether a host other than `own` runs. Asked by the pre-login worker,
-/// which must not resume a session such a host may still hold. The pipe
-/// decides, not the pid: a discovery file outlives a reboot and its pid can
-/// belong to any process by then.
-pub fn another_is_running(local: &Path, own: &Path) -> std::io::Result<bool> {
-    Ok(!running(local, own)?.is_empty())
+/// A verified copy of the shipped host in a folder of its own.
+pub fn at(data_dir: &Path, bundled: &Path) -> Result<HostDir, String> {
+    let hash = sha256_file(bundled).map_err(|e| format!("read {}: {e}", bundled.display()))?;
+    Ok(HostDir {
+        exe: data_dir.join(HOST_EXE),
+        data_dir: data_dir.to_path_buf(),
+        source: Some((bundled.to_path_buf(), hash)),
+    })
 }
 
-/// Data dirs of the hosts other than `own` whose pipe exists.
+/// Data dirs of the hosts other than `own` whose pipe exists. The pipe
+/// decides, not the pid: a discovery file outlives a reboot and its pid can
+/// belong to any process by then.
 pub fn running(local: &Path, own: &Path) -> std::io::Result<Vec<PathBuf>> {
     let mut pipes: std::collections::HashMap<String, PathBuf> = others(local, own)
         .into_iter()
@@ -315,7 +319,7 @@ pub(super) fn endpoint_may_be_live(host: &HostDir) -> bool {
 /// End the host of this directory with everything it runs (its panes live in
 /// kill-on-close jobs). Found by its executable, not by the discovery file,
 /// whose pid may be missing, stale or reused.
-pub(super) fn end(host: &HostDir) -> Result<(), String> {
+pub(crate) fn end(host: &HostDir) -> Result<(), String> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -616,17 +620,17 @@ mod tests {
             std::fs::create_dir_all(dir).unwrap();
             std::fs::write(dir.join(ENDPOINT_FILE), endpoint.to_string()).unwrap();
         }
-        assert!(!another_is_running(tmp.path(), &own).unwrap());
+        assert!(running(tmp.path(), &own).unwrap().is_empty());
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
         let _guard = runtime.enter();
         let _server = ServerOptions::new().create(&pipe).unwrap();
-        assert!(another_is_running(tmp.path(), &own).unwrap());
+        assert!(!running(tmp.path(), &own).unwrap().is_empty());
         assert_eq!(running(tmp.path(), &own).unwrap().len(), 1);
         std::fs::remove_dir_all(&other).unwrap();
-        assert!(!another_is_running(tmp.path(), &own).unwrap());
+        assert!(running(tmp.path(), &own).unwrap().is_empty());
     }
 
     #[test]
