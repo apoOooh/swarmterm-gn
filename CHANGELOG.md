@@ -2,11 +2,15 @@
 
 ## [Unreleased]
 
+## [1.35.23] - 2026-12-25
+
+[Changes since the previous GitHub release, 1.35.16](https://github.com/apoOooh/swarmterm-gn/compare/v1.35.16...v1.35.23)
+
+This release includes local builds 1.35.17 through 1.35.22. The only change
+since the 1.35.22 candidate is a browser test that now checks the renamed
+workspace inside the open session menu.
+
 ## [1.35.22] - 2026-12-25
-
-[Changes since the previous GitHub release, 1.35.16](https://github.com/apoOooh/swarmterm-gn/compare/v1.35.16...v1.35.22)
-
-This release includes the local builds 1.35.17 through 1.35.21. Their individual entries follow below.
 
 ### Changed
 

@@ -776,7 +776,7 @@ mobile('new session from chat preserves drafts and ignores a late reply after di
   await f.push({ id: q.id, created: { workspaceId: 'w', paneId: 'delayed' } })
   snapshot.workspaces[1].name = 'Renamed server'
   await f.push(snapshot)
-  await page.getByText('Renamed server', { exact: true }).waitFor()
+  await page.getByRole('dialog', { name: 'Session actions' }).getByText('Renamed server', { exact: true }).waitFor()
   assert.equal(requests(f, 'watch').at(-1).paneId, 'api')
   await back(page)
   await chat(page)
