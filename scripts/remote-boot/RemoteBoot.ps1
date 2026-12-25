@@ -100,9 +100,10 @@ function Write-BootConfig([byte[]]$Bytes) {
 }
 
 function Remove-BootFile([string]$Name) {
-    try { [IO.File]::Delete((Join-Path $dir $Name)) }
-    # A desktop that is open keeps its lock files. They mean nothing without the rest.
-    catch [IO.IOException], [UnauthorizedAccessException] { if ($Name -notlike '*.lock') { throw } }
+    # Never the boot-*.lock files: an open desktop holds a lock on them that Windows keeps when the name is deleted, and a
+    # new supervisor would then lock a new file of the same name and run beside the desktop. They are empty.
+    if ($Name -like '*.lock') { return }
+    [IO.File]::Delete((Join-Path $dir $Name))
 }
 
 function Wait-Until([scriptblock]$Test, [int]$Seconds) {
@@ -347,7 +348,12 @@ $first = !(Get-BootService)
 $oldConfig = if ([IO.File]::Exists($config)) { [IO.File]::ReadAllBytes($config) }
 $oldRun = Get-RunEntry
 # First what can be refused. Then nothing has changed. An earlier service keeps running if the new one does not.
-Invoke-ServiceStep $setup "install $sid `"$exe`"" 'Installing the service'
+# An open app starts a stopped service again within a minute. Not while the service file is replaced.
+$holdFile = Join-Path $dir 'remote-boot.hold'
+$ownHold = $first -eq $false -and ![IO.File]::Exists($holdFile)
+if (!$first) { [IO.File]::WriteAllBytes($holdFile, [byte[]]@()) }
+try { Invoke-ServiceStep $setup "install $sid `"$exe`"" 'Installing the service' }
+finally { if ($ownHold) { Remove-BootFile 'remote-boot.hold' } }
 try {
     Write-BootConfig ([Text.UTF8Encoding]::new($false).GetBytes(($settings | ConvertTo-Json -Compress)))
     if (!(Test-Path -LiteralPath $runKey)) { $null = New-Item -Path $runKey -Force }

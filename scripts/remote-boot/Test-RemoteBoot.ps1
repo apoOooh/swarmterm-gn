@@ -216,7 +216,8 @@ try {
     $held = [IO.File]::Open((Join-Path $data 'remote-boot.running'), 'Create', 'Write', 'None')
     try { Assert-Refused 'still runs' { & $run @params -Mode Disable -ConfirmDisable } } finally { $held.Dispose() }
     Assert-Boot ((Test-Path $config) -and !$fake.Service)
-    $lease = [IO.File]::Open((Join-Path $data 'boot-owner.lock'), 'Create', 'Write', 'None')
+    # Like the app: shared for reading, writing and deleting. The name must survive Disable, or a new lock file would be a second lock.
+    $lease = [IO.File]::Open((Join-Path $data 'boot-owner.lock'), 'OpenOrCreate', 'ReadWrite', 'ReadWrite, Delete')
     try { $null = & $run @params -Mode Disable -ConfirmDisable } finally { $lease.Dispose() }
     $left = @(Get-ChildItem -LiteralPath $data | ForEach-Object Name | Sort-Object)
     Assert-Boot (($left -join '|') -eq 'boot-owner.lock|remote-control.bin')

@@ -83,9 +83,13 @@ export function startWorker({ device, hostDir, mcp, panes, launches = [], home, 
   async function startExtra(pane, create) {
     if (closed || !host) throw Error('No host')
     const own = host
+    // A pane the saved list already carries is that pane. It must never be
+    // added twice, nor be forgotten because the second add failed.
+    if (extra.has(pane.terminalId) || panes.some(p => p.terminalId === pane.terminalId)) throw Error('Known pane')
     extra.set(pane.terminalId, pane)
-    views.add(pane)
     try {
+      views.add(pane)
+
       await run(pane.terminalId, () => create ? own.ensure(pane, () => !closed) : own.attach(pane))
     } catch (e) {
       if (!closed) forget(pane.terminalId)
@@ -155,7 +159,8 @@ export function startWorker({ device, hostDir, mcp, panes, launches = [], home, 
       if (closed) return
       // An earlier worker's own sessions. The host has them, nobody else.
       for (const t of await opened.fresh())
-        if (!extra.has(t.terminalId)) await startExtra(survivor(t), false).catch(() => {})
+        if (!extra.has(t.terminalId) && !panes.some(p => p.terminalId === t.terminalId))
+          await startExtra(survivor(t), false).catch(() => {})
       while (!closed && !lost) {
         await supervise()
         if (!closed && !lost) await pause(interval)

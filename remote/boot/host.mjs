@@ -149,7 +149,10 @@ export async function paneEnvironment({ env = {}, profile }, own) {
 // change the session of a running pane, and the saved list follows it, while
 // the host keeps what the pane was created with.
 export function launchIdentity({ agentId, cwd, profile = null, meta = {} }) {
-  return digest(JSON.stringify([agentId, cwd, profile, meta]))
+  // `fresh` only says that the phone started the pane. After a sign-in the
+  // desktop saves the same pane without it, and it must stay the same pane.
+  const { fresh: _, ...launch } = meta
+  return digest(JSON.stringify([agentId, cwd, profile, launch]))
 }
 
 export async function openHost(options) {

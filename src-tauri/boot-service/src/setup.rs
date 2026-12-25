@@ -437,7 +437,12 @@ pub fn install(owner: &str, app: &str) -> Res<()> {
     }
     let before = found.as_ref().and_then(|_| parameters().ok());
     if let Some(service) = &found {
-        stop(service)?;
+        if let Err(why) = stop(service) {
+            // An earlier service keeps running if the new one cannot be placed.
+            let _ = fs::remove_file(&fresh);
+            let _ = begin(service);
+            return Err(why);
+        }
     }
     let _ = fs::remove_file(&previous);
     let replaced = fs::rename(&target, &previous).is_ok();

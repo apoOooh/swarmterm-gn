@@ -119,6 +119,18 @@ test('saved sessions are retried past three attempts and again after they end', 
   assert.deepEqual(await worker.close(), [{ terminalId: 'p', spawnId: '2' }])
 })
 
+test('a session the phone started and the desktop saved comes back as that one pane', async t => {
+  const { host, link, states } = run(t, { panes, launches, home })
+  const saved = pane
+  // The host still runs it with the mark of the phone's start. The saved list has the same id without it.
+  host.running.set(saved.terminalId, { terminalId: saved.terminalId, spawnId: '9', cwd: saved.cwd, meta: { ...saved.meta, fresh: { sessionId: 's' } } })
+  await until(() => states.at(-1) === 'online')
+  await new Promise(r => setTimeout(r, 100))
+  assert.equal(link.panes().length, 1)
+  assert.notEqual(link.panes()[0].phase, 'exited')
+  assert.equal(host.created.length, 0, 'it was attached, not started again')
+})
+
 test('without any saved session a recovery session starts, the ones with a login first', async t => {
   const { host, link, states } = run(t, { panes: [], launches, home })
   await until(() => host.created.length)

@@ -111,6 +111,11 @@ test('boot host rolls back a desktop resize and replays the same checked generat
   }
 })
 
+test('a pane the phone started stays the same pane when the desktop saved it without the mark', () => {
+  const pane = { agentId: 'claude-code', cwd: tmpdir(), meta: { accountId: 'a', fresh: { sessionId: 'x', workspaceId: 'recovery' } } }
+  assert.equal(launchIdentity({ ...pane, meta: { accountId: 'a' } }), launchIdentity(pane))
+})
+
 test('a pane keeps its owner when its session or command line changes', () => {
   const pane = { agentId: 'codex', sessionId: randomUUID(), cwd: tmpdir(), shell: 'codex.exe',
     args: ['resume', 'x'], profile: tmpdir(), meta: { accountId: 'owner' } }

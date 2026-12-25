@@ -170,8 +170,12 @@ and the service's log. The state is never proof of a working connection.
 
 - **Restart** is the tested way, also one by Windows Update.
 - **Shut down** with Windows Fast Startup switched on is closer to
-  hibernation. If someone presses the power button after it, the service
-  starts as well. This has not been tested.
+  hibernation. Whether the service then runs again after the power button is
+  not known: Windows may resume the earlier state instead of starting its
+  services. If you used **Quit** in Swarmterm, the service was stopped, and a
+  shut down afterwards may leave Remote off until a real restart. Use
+  Restart, or switch Fast Startup off, if the PC must come back by itself.
+  This has not been tested.
 - The PC does not fall asleep by itself while the worker is in charge. Someone
   can still send it to sleep. The worker reconnects when it wakes.
 
@@ -219,8 +223,9 @@ stays, because sessions may still run from it. Swarmterm deletes it at a later
 start, once nothing runs there.
 
 Run Disable **before** you uninstall Swarmterm: the uninstaller has no
-administrator rights to remove the service. A service left behind finds no app
-and does nothing. To remove it later, install Swarmterm again and run Disable.
+administrator rights to remove the service. A service left behind finds no app,
+does nothing, and keeps the PC awake for ten minutes after each start, no
+longer. To remove it later, install Swarmterm again and run Disable.
 
 ## How it works
 

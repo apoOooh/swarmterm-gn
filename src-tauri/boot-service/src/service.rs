@@ -35,6 +35,15 @@ fn keep_awake(on: bool) {
     unsafe { SetThreadExecutionState(ES_CONTINUOUS | state) };
 }
 
+/// How long a PC is kept awake for a worker that cannot be started.
+const AWAKE_FOR_FAILURES: Duration = Duration::from_secs(600);
+
+/// Whether the power request stays: always at first, and for failing starts
+/// only for a bounded time.
+fn awake_wanted(failing: Option<Duration>) -> bool {
+    failing.is_none_or(|time| time < AWAKE_FOR_FAILURES)
+}
+
 /// 1, 2, 4 ... 60 seconds. A worker that ran for a while starts over.
 #[derive(Default)]
 struct Backoff(u32);
@@ -195,11 +204,15 @@ fn serve(shared: &Shared, log: &Arc<Log>) {
     let session = Session::default();
     let checking = Arc::new(AtomicBool::new(false));
     let mut backoff = Backoff::default();
+    // The PC stays awake while a worker is being started, but not for ever when none can be:
+    // after an uninstall, or a policy that refuses the logon, the service keeps trying quietly.
+    let mut failing = None::<Instant>;
     loop {
-        keep_awake(true);
+        keep_awake(awake_wanted(failing.map(|since| since.elapsed())));
         let began = Instant::now();
         match start(&session, launch::WORKER) {
             Ok(mut child) => {
+                failing = None;
                 keep_awake(false);
                 log.write("worker started");
                 loop {
@@ -219,7 +232,13 @@ fn serve(shared: &Shared, log: &Arc<Log>) {
                     _ => {}
                 }
             }
-            Err(why) => log.write(&format!("worker: {why}")),
+            Err(why) => {
+                failing.get_or_insert(began);
+                log.write(&format!("worker: {why}"));
+            }
+        }
+        if !awake_wanted(failing.map(|since| since.elapsed())) {
+            keep_awake(false);
         }
         let until = Instant::now() + backoff.next(began.elapsed());
         loop {
@@ -280,5 +299,12 @@ mod tests {
         assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
         assert_eq!(backoff.next(Duration::from_secs(301)).as_secs(), 1);
         assert_eq!(backoff.next(short).as_secs(), 2);
+    }
+
+    #[test]
+    fn the_pc_is_kept_awake_for_failing_starts_only_for_a_while() {
+        assert!(awake_wanted(None));
+        assert!(awake_wanted(Some(Duration::from_secs(599))));
+        assert!(!awake_wanted(Some(Duration::from_secs(600))));
     }
 }
