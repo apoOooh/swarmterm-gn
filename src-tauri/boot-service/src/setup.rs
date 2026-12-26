@@ -403,6 +403,14 @@ fn configure(manager: &Handle, found: Option<Handle>, exe: &Path, owner: &str) -
     }
 }
 
+fn preserve_binary(target: &Path, previous: &Path) -> Res<bool> {
+    match fs::rename(target, previous) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(io("backing up the service")(e)),
+    }
+}
+
 pub fn install(owner: &str, app: &str) -> Res<()> {
     let sid = Sid::parse(owner)?;
     authorized(&sid)?;
@@ -435,17 +443,31 @@ pub fn install(owner: &str, app: &str) -> Res<()> {
     if fs::read(&fresh).map_err(io("copying the service"))? != bytes {
         return Err(Fail("copying the service", ERROR_WRITE_FAULT));
     }
+    let repairing = found.is_some();
     let before = found.as_ref().and_then(|_| parameters().ok());
+    let restart = match &found {
+        Some(service) => state(service)? != SERVICE_STOPPED,
+        None => false,
+    };
     if let Some(service) = &found {
         if let Err(why) = stop(service) {
             // An earlier service keeps running if the new one cannot be placed.
             let _ = fs::remove_file(&fresh);
-            let _ = begin(service);
+            if restart {
+                let _ = begin(service);
+            }
             return Err(why);
         }
     }
     let _ = fs::remove_file(&previous);
-    let replaced = fs::rename(&target, &previous).is_ok();
+    // A sharing violation is not an absent installation. Until the old
+    // file is safe, leave both the executable and registration untouched.
+    let replaced = preserve_binary(&target, &previous).inspect_err(|_| {
+        let _ = fs::remove_file(&fresh);
+        if let Some(service) = found.as_ref().filter(|_| restart) {
+            let _ = begin(service);
+        }
+    })?;
     let result = fs::rename(&fresh, &target)
         .map_err(io("placing the service"))
         .and_then(|()| {
@@ -457,21 +479,29 @@ pub fn install(owner: &str, app: &str) -> Res<()> {
             begin(&service)
         });
     if result.is_err() {
-        // Back to what worked. Without an earlier one leave nothing behind.
-        match (replaced, before, existing(&manager)?) {
-            (true, Some(before), Some(service)) => {
-                let _ = stop(&service);
-                let _ = fs::remove_file(&target);
-                let _ = fs::rename(&previous, &target);
-                let _ = write_parameters(&before);
-                let _ = begin(&service);
+        let _ = fs::remove_file(&fresh);
+        if repairing {
+            let service = existing(&manager)?;
+            if let Some(service) = &service {
+                stop(service)?;
             }
-            _ => {
-                let _ = remove_all(&manager, &dir);
+            // Rename replaces the failed copy atomically. Keep the backup
+            // if Windows refuses the restore, even when setup already failed.
+            if replaced {
+                fs::rename(&previous, &target).map_err(io("restoring the service"))?;
             }
+            if let Some(before) = before {
+                write_parameters(&before)?;
+            }
+            if let Some(service) = service.filter(|_| restart) {
+                begin(&service)?;
+            }
+        } else {
+            let _ = remove_all(&manager, &dir);
         }
+    } else {
+        let _ = fs::remove_file(previous);
     }
-    let _ = fs::remove_file(previous);
     result
 }
 
@@ -516,4 +546,33 @@ pub fn remove(owner: &str) -> Res<()> {
         own_service(owner)?;
     }
     remove_all(&manager, &folder()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    #[test]
+    fn repair_locked_binary_is_not_a_fresh_install() {
+        let dir = std::env::temp_dir().join(format!("service-repair-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let target = dir.join(EXE);
+        let previous = dir.join("service.old");
+        assert_eq!(preserve_binary(&target, &previous), Ok(false));
+        fs::write(&target, b"installed").unwrap();
+        let locked = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&target)
+            .unwrap();
+        let result = preserve_binary(&target, &previous);
+        drop(locked);
+        assert_eq!(fs::read(&target).unwrap(), b"installed");
+        assert_eq!(preserve_binary(&target, &previous), Ok(true));
+        assert_eq!(fs::read(&previous).unwrap(), b"installed");
+        fs::remove_file(previous).unwrap();
+        fs::remove_dir(dir).unwrap();
+        assert!(result.is_err(), "never enter new-service cleanup on a lock");
+    }
 }
