@@ -60,7 +60,7 @@ export function showRecovery(reason: Reason, choose: (choice: Choice) => Promise
     text += ' Start anyway closes sessions that cannot be reached or that belong to no saved workspace. You can resume them afterwards.'
   }
   text += ' Close gives control back to the background worker.'
-  if (reason !== 'lease') text += ' Without a choice, Swarmterm closes by itself after about two minutes.'
+  if (reason !== 'lease' && reason !== 'unexpected') text += ' Without a choice, Swarmterm closes by itself after about two minutes.'
   const { add, close } = openCard('alertdialog', 'Swarmterm could not take over yet', text)
   add('p', 'Code: ' + reason)
   const error = add('p', '')

@@ -25,8 +25,8 @@ test.each([
   const hide = showRecovery(reason, async () => {})
   expect(page.buttons().map(b => b.textContent)).toEqual(labels)
   expect(page.text()).toContain('Code: ' + reason)
-  // The lease dialog waits: only a desktop that holds the sessions gives them back.
-  expect(page.text().includes('after about two minutes')).toBe(reason !== 'lease')
+  // Unknown failures can occur before the desktop acquires the lease and starts its timer.
+  expect(page.text().includes('after about two minutes')).toBe(reason !== 'lease' && reason !== 'unexpected')
   expect(page.text().includes('closes sessions that cannot be reached')).toBe(reason !== 'lease')
   hide()
   expect(page.body.children).toEqual([])

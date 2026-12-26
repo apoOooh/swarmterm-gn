@@ -128,7 +128,7 @@ you open that workspace. A session you changed with `/clear` or
 | `storage` | The saved workspaces could not be read | as above | as above |
 | `generation` | A session was replaced or is listed twice | as above | as above |
 | `workspace`, `owner` | A session does not belong to exactly one saved workspace, or its agent, account or folder differs | as above | as above |
-| `unexpected` | Any other error | as above | as above |
+| `unexpected` | Any other error | as above | Automatic closure depends on whether the app acquired the desktop lease. Choose Close to return control to the worker. |
 | `stalled` | Opening the sessions takes longer than expected | Start anyway, Close | The app ends after about two minutes |
 
 Note the code when you report a problem. It contains no names or paths. The app
