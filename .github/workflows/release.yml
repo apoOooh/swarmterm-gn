@@ -108,7 +108,11 @@ jobs:
       - name: Exercise the installer hooks
         if: matrix.edition == 'standard'
         shell: pwsh
-        run: ./scripts/remote-boot/Test-Installer.ps1
+        # Pass the compiler explicitly, including on retries of v1.36.1
+        # whose fixture default predates Tauri's versioned tool cache.
+        run: |
+          $compiler = Join-Path $env:LOCALAPPDATA 'tauri\NSIS-3.13\makensis.exe'
+          ./scripts/remote-boot/Test-Installer.ps1 -MakeNsis $compiler
       - name: Exercise Windows upgrade and rollback payloads
         if: matrix.edition == 'standard'
         shell: pwsh
