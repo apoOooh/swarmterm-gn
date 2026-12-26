@@ -111,7 +111,8 @@ test('a busy lease can be retried without starting over', async () => {
 
 test.each([
   ['Worker state unavailable', 'worker'],
-  ['Terminal host discovery failed', 'host'],
+  ['host-generation', 'host-generation'],
+  ['host-list-timeout', 'host-list-timeout'],
   ['C:\\private went wrong', 'unexpected'],
 ])('"%s" is no workspace mismatch and is never retried or forced by itself', async (error, reason) => {
   vi.useFakeTimers()

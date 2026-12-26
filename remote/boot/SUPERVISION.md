@@ -39,6 +39,30 @@ The simulated-host regression suite covers retries, exits, shutdown during a
 delayed creation and refusal to claim a drain after an uncertain creation.
 It does not exercise a real Windows boot or guarantee profile availability.
 
+## Desktop host recovery codes
+
+The recovery dialog shows a fixed code. Record it before choosing Try again.
+No code contains a path, process identifier, session identifier or raw error.
+
+| Code | Where the desktop stopped |
+| --- | --- |
+| `host-discovery-timeout` | Initial discovery did not finish in 30 seconds. |
+| `host-note` | The desktop could not locate its data directory or enumerate running hosts. |
+| `host-settle` | A previously unreachable host could not be accounted for during rediscovery. |
+| `host-hidden` | A host still has an unresolved discovery failure during verification. |
+| `host-busy` | The desktop was attaching a pane when it needed a stable inventory. |
+| `host-generation` | A reported terminal ID has a different live generation. |
+| `host-invalid` | A discovered terminal or generation identifier failed validation. |
+| `host-list-timeout`, `host-list-lost`, `host-list` | The list request timed out, lost its connection or failed for another reason, respectively. |
+| `host-reconnect` | A lost connection could not be restored with a fresh inventory. |
+| `host-retry-timeout`, `host-retry-lost`, `host-retry-list` | The list after reconnect timed out, disconnected or failed for another reason, respectively. |
+
+The desktop checks the previous inventory for replacement generations before
+rediscovery can overwrite it. During listing, only a confirmed dead connection
+with a lost-connection error gets one automatic reconnect. The desktop then
+checks the new inventory against the same report. It never starts anyway
+without an explicit choice.
+
 ## Lost worker acknowledgment
 
 The terminal host retains a ledger of admitted creates across authenticated

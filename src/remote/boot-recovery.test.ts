@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
+import { hostFailures } from './boot-failure'
 import { showProgress, showRecovery } from './boot-recovery'
 
 type El = { tag: string; textContent: string; disabled?: boolean; children: El[]; onclick?: () => Promise<void> }
@@ -17,7 +18,7 @@ afterEach(() => { vi.unstubAllGlobals() })
 
 test.each([
   ['lease', ['Try again', 'Close']],
-  ...(['worker', 'host', 'list', 'storage', 'missing', 'generation', 'workspace', 'owner', 'unexpected'] as const)
+  ...(['worker', ...Object.keys(hostFailures) as (keyof typeof hostFailures)[], 'list', 'storage', 'missing', 'generation', 'workspace', 'owner', 'unexpected'] as const)
     .map(reason => [reason, ['Try again', 'Start anyway', 'Close']] as const),
   ['stalled', ['Start anyway', 'Close']],
 ] as const)('%s names its code and offers only what can work', (reason, labels) => {

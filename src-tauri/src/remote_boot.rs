@@ -146,7 +146,7 @@ impl Handoff {
         &self,
         dir: &Path,
         start: impl FnOnce(Option<DesktopLease>),
-        discover: impl FnOnce(&[(String, String)]) -> Option<Panes>,
+        discover: impl FnOnce(&[(String, String)]) -> Result<Panes, &'static str>,
     ) -> Result<Option<Panes>, String> {
         let mut takeover = self.takeover.lock().map_err(|_| "Startup failed")?;
         if !takeover.leased {
@@ -285,7 +285,7 @@ fn retire_drain(dir: &Path) -> Result<(), String> {
 fn expected_panes(
     dir: &Path,
     draining: bool,
-    discover: impl FnOnce(&[(String, String)]) -> Option<Vec<(String, String)>>,
+    discover: impl FnOnce(&[(String, String)]) -> Result<Panes, &'static str>,
 ) -> Result<Option<Vec<(String, String)>>, String> {
     let report = match fs::read(dir.join(DRAIN)) {
         Ok(bytes) => bytes,
@@ -300,12 +300,12 @@ fn expected_panes(
     };
     // The host's list is what can be attached. A reported session that ended
     // since is not in it and must not block the takeover.
-    let running = discover(&reported).ok_or("Terminal host discovery failed")?;
+    let running = discover(&reported)?;
     if running
         .iter()
         .any(|(id, spawn)| !valid_key(id) || !valid_key(spawn))
     {
-        return Err("Invalid discovered generation".into());
+        return Err("host-invalid".into());
     }
     Ok((draining || !running.is_empty()).then_some(running))
 }
@@ -1311,7 +1311,10 @@ mod tests {
         fs::write(dir.join(DRAIN), r#"[{"terminalId":"first","spawnId":"a"}]"#).unwrap();
         assert_eq!(expected_panes(dir, true, discover).unwrap(), both);
         fs::write(dir.join(DRAIN), r#"[{"terminalId":"first","spawnId":"z"}]"#).unwrap();
-        assert!(expected_panes(dir, true, discover).is_err());
+        assert_eq!(
+            expected_panes(dir, true, discover),
+            Err("host-generation".into())
+        );
         assert_eq!(expected_panes(dir, false, discover).unwrap(), both);
         // One of them ended while the desktop started.
         fs::write(
@@ -1319,7 +1322,7 @@ mod tests {
             r#"[{"terminalId":"first","spawnId":"a"},{"terminalId":"ended","spawnId":"e"}]"#,
         )
         .unwrap();
-        let left = |_: &[(String, String)]| first();
+        let left = |_: &[(String, String)]| Ok(first().unwrap());
         assert_eq!(expected_panes(dir, true, left).unwrap(), first());
         assert_eq!(expected_panes(dir, true, discover).unwrap(), both);
         retire_drain(dir).unwrap();
@@ -1330,11 +1333,14 @@ mod tests {
     fn a_desktop_without_a_worker_does_not_depend_on_host_discovery() {
         let dir = tempfile::tempdir().unwrap();
         for draining in [false, true] {
-            let expected = expected_panes(dir.path(), draining, |_| None);
+            let expected = expected_panes(dir.path(), draining, |_| Err("host-hidden"));
             assert_eq!(expected, Ok(None));
         }
         fs::write(dir.path().join(DRAIN), []).unwrap();
-        assert!(expected_panes(dir.path(), false, |_| None).is_err());
+        assert_eq!(
+            expected_panes(dir.path(), false, |_| Err("host-hidden")),
+            Err("host-hidden".into())
+        );
     }
 
     /// Accept like `ready` does and return what the desktop holds.
@@ -1362,7 +1368,10 @@ mod tests {
         drop(first);
         let second = desktop(dir).unwrap().unwrap();
         let draining = lease(dir, ACTIVE).unwrap().is_none();
-        assert_eq!(expected_panes(dir, draining, |_| None), Ok(None));
+        assert_eq!(
+            expected_panes(dir, draining, |_| Err("host-hidden")),
+            Ok(None)
+        );
         drop(second);
         assert_eq!(supervisor.join().unwrap(), Ok(End::Resume));
     }
@@ -1398,7 +1407,7 @@ mod tests {
         assert!(handoff.accept(dir, true, settled).is_err(), "no lease yet");
         assert!(!handoff.abandoned(), "nothing taken, nothing to give back");
         let mut kept = None;
-        let failed = handoff.begin(dir, |leases| kept = leases, |_| None);
+        let failed = handoff.begin(dir, |leases| kept = leases, |_| Err("host-hidden"));
         assert!(failed.is_err() && kept.is_some());
         // The process now owns the sessions until it accepts or ends.
         assert!(handoff.abandoned() && !dir.join(QUIT).exists());
@@ -1413,12 +1422,12 @@ mod tests {
         assert!(handoff.abandoned() && dir.join(DRAIN).exists());
         // Trying again neither takes the leases nor starts anything twice.
         let pane = vec![("term1".to_string(), "gen".to_string())];
-        let found = handoff.begin(dir, |_| unreachable!(), |_| Some(pane.clone()));
+        let found = handoff.begin(dir, |_| unreachable!(), |_| Ok(pane.clone()));
         assert_eq!(found, Ok(Some(pane)));
         assert!(handoff.abandoned());
         // All of them ended meanwhile: still nothing was accepted.
         fs::write(dir.join(DRAIN), []).unwrap();
-        let found = handoff.begin(dir, |_| unreachable!(), |_| Some(Vec::new()));
+        let found = handoff.begin(dir, |_| unreachable!(), |_| Ok(Vec::new()));
         assert_eq!(found, Ok(None));
         assert!(handoff.abandoned());
         let accepted = handoff.accept(dir, false, settled).unwrap();
@@ -1440,7 +1449,9 @@ mod tests {
         fs::write(dir.join(DRAIN), []).unwrap();
         let handoff = Handoff::default();
         let mut kept = None;
-        assert!(handoff.begin(dir, |l| kept = l, |_| None).is_err());
+        assert!(handoff
+            .begin(dir, |l| kept = l, |_| Err("host-hidden"))
+            .is_err());
         let mut ended = false;
         let settle = || {
             ended = true;
@@ -1452,7 +1463,10 @@ mod tests {
         drop(kept.take());
         // No worker ran since: the watchdog has nothing to do.
         let handoff = Handoff::default();
-        assert_eq!(handoff.begin(dir, |l| kept = l, |_| None), Ok(None));
+        assert_eq!(
+            handoff.begin(dir, |l| kept = l, |_| Err("host-hidden")),
+            Ok(None)
+        );
         assert!(!handoff.abandoned());
     }
 
@@ -1499,7 +1513,9 @@ mod tests {
         let handoff = Handoff::default();
         assert!(handoff.keep_left(began, limit).is_zero());
         let mut kept = None;
-        assert!(handoff.begin(dir, |l| kept = l, |_| None).is_err());
+        assert!(handoff
+            .begin(dir, |l| kept = l, |_| Err("host-hidden"))
+            .is_err());
         assert_eq!(handoff.keep_left(began, limit), limit);
         handoff.accept(dir, true, || Ok(())).unwrap();
         assert!(handoff.keep_left(began, limit) > limit / 2);
@@ -1513,7 +1529,9 @@ mod tests {
         fs::write(dir.join(DRAIN), []).unwrap();
         let handoff = Handoff::default();
         let mut kept = None;
-        assert!(handoff.begin(dir, |l| kept = l, |_| None).is_err());
+        assert!(handoff
+            .begin(dir, |l| kept = l, |_| Err("host-hidden"))
+            .is_err());
         std::thread::scope(|s| {
             let (tx, rx) = std::sync::mpsc::channel();
             let handoff = &handoff;

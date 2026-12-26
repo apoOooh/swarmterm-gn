@@ -133,7 +133,22 @@ impl Discovery {
         // Hidden hosts can be reached again, but their old list must not
         // be overwritten before checking for a replacement generation.
         Self::check_generations(&before.ok_or("host-busy")?, expected)?;
-        self.settle(reach, None).map_err(|_| "host-settle")
+        self.settle(reach, None).map_err(|_| "host-settle")?;
+        if !self.hidden_workers().is_empty() {
+            return Err("host-settle");
+        }
+        Ok(())
+    }
+
+    fn list_failure(error: &str, retry: bool) -> &'static str {
+        match (error, retry) {
+            ("host-timeout", false) => "host-list-timeout",
+            ("host-timeout", true) => "host-retry-timeout",
+            ("target-gone" | "host-lost", false) => "host-list-lost",
+            ("target-gone" | "host-lost", true) => "host-retry-lost",
+            (_, false) => "host-list",
+            (_, true) => "host-retry-list",
+        }
     }
 
     /// The reader marks a connection dead and wakes list waiters before
@@ -143,23 +158,23 @@ impl Discovery {
         &self,
         list: impl Fn() -> WorkerListResult<T>,
         reach: impl Fn(&std::path::Path) -> Result<(), String>,
-    ) -> Option<T> {
+    ) -> Result<T, &'static str> {
         if !self.hidden_workers().is_empty() {
-            return None;
+            return Err("host-hidden");
         }
         let (dir, error) = match list() {
-            Ok(panes) => return Some(panes),
+            Ok(panes) => return Ok(panes),
             Err(failure) => failure,
         };
-        let dir = dir?;
-        if !matches!(error.as_str(), "host-lost" | "target-gone") {
-            return None;
-        }
+        let Some(dir) = dir.filter(|_| matches!(error.as_str(), "host-lost" | "target-gone"))
+        else {
+            return Err(Self::list_failure(&error, false));
+        };
         if let Err(reason) = reach(&dir) {
             self.record_discovery_failure(&dir, &reason);
-            return None;
+            return Err("host-reconnect");
         }
-        list().ok()
+        list().map_err(|(_, error)| Self::list_failure(&error, true))
     }
 
     /// The worker's panes that still run. A reported pane that is not listed
@@ -170,18 +185,19 @@ impl Discovery {
         done: bool,
         panes: Vec<detached::DetachedPane>,
         expected: &[(String, String)],
-    ) -> Option<Vec<(String, String)>> {
-        if !done || !self.hidden_workers().is_empty() {
-            return None;
+    ) -> Result<Vec<(String, String)>, &'static str> {
+        if !done {
+            return Err("host-discovery-timeout");
         }
-        Self::check_generations(&panes, expected).ok()?;
-        Some(
-            panes
-                .into_iter()
-                .filter(|p| p.meta.get("bootIdentity").is_some())
-                .map(|p| (p.terminal_id, p.spawn_id))
-                .collect(),
-        )
+        if !self.hidden_workers().is_empty() {
+            return Err("host-hidden");
+        }
+        Self::check_generations(&panes, expected)?;
+        Ok(panes
+            .into_iter()
+            .filter(|p| p.meta.get("bootIdentity").is_some())
+            .map(|p| (p.terminal_id, p.spawn_id))
+            .collect())
     }
 }
 
@@ -528,19 +544,24 @@ impl HostHub {
         &self,
         app: &AppHandle,
         expected: &[(String, String)],
-    ) -> Option<Vec<(String, String)>> {
+    ) -> Result<Vec<(String, String)>, &'static str> {
         if !self.discovered() {
-            return None;
+            return Err("host-discovery-timeout");
         }
         let _slot = self.client.lock().unwrap();
-        self.note_unconnected_workers(app).ok()?;
+        self.note_unconnected_workers(app)
+            .map_err(|_| "host-note")?;
         let snapshot = self.detached.lock().unwrap().list_at_rest();
         self.discovery
-            .settle_takeover(snapshot, expected, |dir| self.readopt(app, dir, false))
-            .ok()?;
+            .settle_takeover(snapshot, expected, |dir| self.readopt(app, dir, false))?;
         // A disconnected pipe must never mask an already visible
         // replacement generation by overwriting its detached list.
-        let before = self.detached.lock().unwrap().list_at_rest()?;
+        let before = self
+            .detached
+            .lock()
+            .unwrap()
+            .list_at_rest()
+            .ok_or("host-busy")?;
         self.discovery.verified(true, before, expected)?;
         // Off the detached list does not mean ended: an attach may have
         // failed. Only the hosts know, so ask them as well.
@@ -548,7 +569,12 @@ impl HostHub {
             || self.unseen_worker_panes(app),
             |dir| self.readopt(app, dir, true),
         )?;
-        let mut panes = self.detached.lock().unwrap().list_at_rest()?;
+        let mut panes = self
+            .detached
+            .lock()
+            .unwrap()
+            .list_at_rest()
+            .ok_or("host-busy")?;
         for (_, pane) in unseen {
             if !panes.iter().any(|p| p.terminal_id == pane.terminal_id) {
                 panes.push(pane);
@@ -1612,16 +1638,38 @@ mod older_hosts_tests {
 
     #[cfg(windows)]
     #[test]
+    fn takeover_subcodes_exclude_host_details() {
+        use super::Discovery;
+        let discovery = Discovery::default();
+        assert_eq!(
+            discovery.settle_takeover(None, &[], |_| unreachable!()),
+            Err("host-busy")
+        );
+        let boot = std::path::Path::new("host/1.0.0-abc-boot");
+        discovery.record_discovery_failure(boot, "not connected");
+        assert_eq!(
+            discovery.settle_takeover(Some(vec![]), &[], |_| Err("private".into())),
+            Err("host-settle")
+        );
+        assert_eq!(Discovery::list_failure("private", true), "host-retry-list");
+        assert_eq!(
+            Discovery::list_failure("host-timeout", true),
+            "host-retry-timeout"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn worker_list_recovers_once_only_from_a_lost_connection() {
         use super::Discovery;
         use std::cell::Cell;
         let boot = std::path::PathBuf::from("host/1.0.0-abc-boot");
-        for (error, persistent, expected_calls) in [
-            ("host-lost", false, 2),
-            ("target-gone", false, 2),
-            ("host-lost", true, 2),
-            ("host-timeout", false, 1),
-            ("invalid reply", false, 1),
+        for (error, persistent, expected_calls, expected) in [
+            ("host-lost", false, 2, Ok(3)),
+            ("target-gone", false, 2, Ok(3)),
+            ("host-lost", true, 2, Err("host-retry-lost")),
+            ("host-timeout", false, 1, Err("host-list-timeout")),
+            ("invalid reply", false, 1, Err("host-list")),
         ] {
             let discovery = Discovery::default();
             let calls = Cell::new(0);
@@ -1642,7 +1690,7 @@ mod older_hosts_tests {
                 },
             );
             assert_eq!(calls.get(), expected_calls, "{error}");
-            assert_eq!(result, (expected_calls == 2 && !persistent).then_some(3));
+            assert_eq!(result, expected);
         }
     }
 
@@ -1653,21 +1701,30 @@ mod older_hosts_tests {
         let boot = std::path::PathBuf::from("host/1.0.0-abc-boot");
         let discovery = Discovery::default();
         let live = || Err::<(), _>((None, "host-lost".to_string()));
-        assert!(discovery.worker_list(live, |_| unreachable!()).is_none());
+        assert_eq!(
+            discovery.worker_list(live, |_| unreachable!()),
+            Err("host-list-lost")
+        );
         let lost = || Err::<(), _>((Some(boot.clone()), "host-lost".to_string()));
-        assert!(discovery
-            .worker_list(lost, |_| Err("offline".into()))
-            .is_none());
+        assert_eq!(
+            discovery.worker_list(lost, |_| Err("offline".into())),
+            Err("host-reconnect")
+        );
         assert_eq!(
             discovery.hidden_workers().as_slice(),
             std::slice::from_ref(&boot)
         );
-        assert!(discovery.worker_list(|| Ok(()), |_| unreachable!()).is_none());
+        assert_eq!(
+            discovery.worker_list(|| Ok(()), |_| unreachable!()),
+            Err("host-hidden")
+        );
 
         let mut panes = Detached::default();
         panes.add(
-            &[serde_json::json!({"terminalId": "pane", "spawnId": "replacement",
-                "meta": {"bootIdentity": "worker"}})],
+            &[
+                serde_json::json!({"terminalId": "pane", "spawnId": "replacement",
+                "meta": {"bootIdentity": "worker"}}),
+            ],
             &boot,
         );
         discovery.forget(&boot);
@@ -1675,7 +1732,10 @@ mod older_hosts_tests {
         let listed = discovery
             .worker_list(|| Ok(panes.list()), |_| unreachable!())
             .unwrap();
-        assert!(discovery.verified(true, listed, &expected).is_none());
+        assert_eq!(
+            discovery.verified(true, listed, &expected),
+            Err("host-generation")
+        );
     }
 
     #[cfg(windows)]
@@ -1699,23 +1759,26 @@ mod older_hosts_tests {
         let discovery = Discovery::default();
         let mut panes = Detached::default();
         discovery.record_discovery_failure(&host.data_dir, "legacy server unreachable");
-        assert!(discovery.verified(true, panes.list(), &[]).is_some());
+        assert!(discovery.verified(true, panes.list(), &[]).is_ok());
         let expected = [("pane".to_string(), "generation".to_string())];
         // Every worker host was asked, so a pane that is not listed ended.
         assert_eq!(
             discovery.verified(true, panes.list(), &expected),
-            Some(Vec::new())
+            Ok(Vec::new())
         );
         panes.add(
             &[serde_json::json!({"terminalId": "pane", "spawnId": "generation"})],
             &temp.path().join("current"),
         );
-        assert!(discovery.verified(false, panes.list(), &expected).is_none());
-        assert!(discovery.verified(true, panes.list(), &expected).is_some());
+        assert_eq!(
+            discovery.verified(false, panes.list(), &expected),
+            Err("host-discovery-timeout")
+        );
+        assert!(discovery.verified(true, panes.list(), &expected).is_ok());
         let boot = temp.path().join("host").join("1.0.0-abc-boot");
         discovery.record_discovery_failure(&boot, "worker host list timed out");
-        assert!(discovery.verified(true, panes.list(), &[]).is_none());
-        assert!(discovery.verified(true, panes.list(), &expected).is_none());
+        assert!(discovery.verified(true, panes.list(), &[]).is_err());
+        assert!(discovery.verified(true, panes.list(), &expected).is_err());
     }
 
     #[cfg(windows)]
@@ -1725,7 +1788,7 @@ mod older_hosts_tests {
         use std::cell::Cell;
         let dir = std::path::Path::new(r"C:\data\host");
         let (boot, old) = (dir.join("1.0.0-abc-boot"), dir.join("0.9.0-abc"));
-        let seen = |d: &Discovery| d.verified(true, Vec::new(), &[]).is_some();
+        let seen = |d: &Discovery| d.verified(true, Vec::new(), &[]).is_ok();
         let lost = || {
             let d = Discovery::default();
             d.record_discovery_failure(&old, "old protocol");

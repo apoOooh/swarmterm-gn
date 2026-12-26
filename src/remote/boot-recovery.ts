@@ -1,7 +1,7 @@
 // Shown while the desktop has not accepted the sessions that ran before
 // sign-in. Plain DOM outside the React root: that root is inert or not mounted.
 
-import type { TakeoverFailure } from './boot-failure'
+import { hostFailures, type TakeoverFailure } from './boot-failure'
 
 export type Choice = 'retry' | 'anyway' | 'close'
 export type Reason = TakeoverFailure | 'stalled'
@@ -9,7 +9,7 @@ export type Reason = TakeoverFailure | 'stalled'
 const texts: Record<Reason, string> = {
   lease: 'The background worker has not handed over yet. Your sessions keep running.',
   worker: 'The state of the background worker could not be read.',
-  host: 'The terminal host of the sessions that started before sign-in could not be checked.',
+  ...hostFailures,
   list: 'The list of running sessions could not be read.',
   storage: 'Your saved workspaces could not be read.',
   missing: 'A session that started before sign-in is not in the list of running sessions.',
