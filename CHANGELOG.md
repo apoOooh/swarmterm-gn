@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Remote can draw on screenshots, draft attachments and gallery images by touch. Choose a pen, highlighter, arrow, line or shape, adjust color and width, undo or clear, and download a marked PNG or stage it in the current draft. Originals are preserved.
+
 ## [1.35.27] - 2026-12-25
 
 - Remote chat checks the watched session for agent starts, completions, model and effort changes alongside the existing live account, usage and status updates. Unchanged transcript tails are skipped.

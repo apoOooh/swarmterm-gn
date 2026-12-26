@@ -1,3 +1,5 @@
+import { DrawingScope } from './annotate'
+import { allowsFiles } from './composer-files'
 import { AgentLinks, type AgentChoices } from './activity-rows'
 import { Agents } from './agents'
 import { mediaInventory } from './media-read'
@@ -460,6 +462,9 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const showRail = desktop && inChat
   return (
     <section className={'remote-connection' + (showRail ? ' split-view' : '')}>
+      <DrawingScope origin={inChat && !branch ? JSON.stringify([pc, target, p.generation]) : undefined}
+        attach={inChat && !branch && allowsFiles(p) && !composer.sending && !draft.trimStart().startsWith('/')
+          ? composer.attachMarked : undefined}>
       <input ref={composer.fileInput} type="file" hidden multiple onChange={e => finishSelection(e.currentTarget)} />
       {confirmation.dialog}
       {poolEdit && (
@@ -695,6 +700,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           </AgentLinks.Provider>
         )}
       </div>
+      </DrawingScope>
     </section>
   )
 }

@@ -1,3 +1,4 @@
+import { DrawButton } from './annotate'
 import { createContext, useContext, useLayoutEffect, useState, type ReactNode } from 'react'
 import { FileText } from 'lucide-react'
 import { useDialog } from './dialog'
@@ -21,7 +22,7 @@ export function useLocalUrl(file: File, download: boolean) {
   return src
 }
 
-type Selection = { file: File; trigger: HTMLButtonElement }
+type Selection = { file: File; compact?: boolean; trigger: HTMLButtonElement }
 const Preview = createContext<(selection: Selection) => void>(() => {})
 
 export function FileScope({ children }: { children: ReactNode }) {
@@ -32,7 +33,7 @@ export function FileScope({ children }: { children: ReactNode }) {
   </Preview.Provider>
 }
 
-function Viewer({ file, trigger, close }: Selection & { close: () => void }) {
+function Viewer({ file, compact, trigger, close }: Selection & { close: () => void }) {
   const ref = useDialog(trigger, 'button', '.session-toggle')
   const src = useLocalUrl(file, false)
   const [actual, zoom] = useState(false)
@@ -46,6 +47,7 @@ function Viewer({ file, trigger, close }: Selection & { close: () => void }) {
         </div>}
       <div className="media-tools">
         <button onClick={close}>Close</button>
+        {src && !failed && <DrawButton blob={file} name={file.name} original={compact ? file : undefined} done={close} />}
         {!failed && <button onClick={() => zoom(!actual)}>{actual ? 'Fit image' : 'Actual size'}</button>}
       </div>
     </div>
@@ -61,7 +63,7 @@ export function FileTile({ file, compact }: { file: File; compact?: boolean }) {
     <FileText size={18} /><bdi>{file.name}</bdi>
   </a>
   const button = <button className={compact ? undefined : 'media-link'} aria-haspopup="dialog"
-    aria-label={'Preview ' + file.name} onClick={event => open({ file, trigger: event.currentTarget })}>
+    aria-label={'Preview ' + file.name} onClick={event => open({ file, compact, trigger: event.currentTarget })}>
     <span className={compact ? undefined : 'media-thumb'}>
       {src && !failed ? <img loading="lazy" src={src} alt="" onError={() => fail(true)} /> : <FileText size={18} />}
     </span>
