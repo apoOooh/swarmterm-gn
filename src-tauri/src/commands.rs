@@ -2489,6 +2489,26 @@ pub async fn remote_attachment(
     .map_err(|e| e.to_string())?
 }
 
+/// The signed-in owner can always inspect and remove a previous installation.
+#[tauri::command]
+pub async fn remote_boot_manage(
+    webview: tauri::Webview,
+    action: String,
+) -> Result<serde_json::Value, String> {
+    files_main_only(&webview)?;
+    #[cfg(windows)]
+    if !cfg!(feature = "corp") && webview.config().identifier == "com.apooooh.swarmterm.gn" {
+        let permitted = webview
+            .state::<AppState>()
+            .admin_policy
+            .check(crate::policy::Lock::RemoteControl)
+            .is_ok();
+        return crate::remote_boot::manage::manage(&action, permitted).await;
+    }
+    let _ = action;
+    Err("Remote before sign-in requires the standard Windows installation.".into())
+}
+
 /// The window runs. Without it for ten minutes the app gives the phone's
 /// connection back (`remote_boot/desktop.rs`). Answers whether Remote before
 /// sign-in is set up here.

@@ -5,7 +5,7 @@
 param(
     [ValidateSet('Plan','Install','Status','Check','Rehearse','Disable','RehearseTask')][string]$Mode = 'Plan',
     [string]$InstallDirectory = (Join-Path $env:LOCALAPPDATA 'Swarmterm GN'),
-    # Empty = found on PATH.
+    # The CLI prefers bundled Node, then PATH. Explicit CLI paths take precedence.
     [string]$Node,
     [string]$Codex,
     [string]$Claude,
@@ -16,7 +16,9 @@ param(
     # Only the tests name another one.
     [string]$ServiceLog = (Join-Path $env:ProgramFiles 'Swarmterm GN Boot\service.log'),
     [switch]$ConfirmRehearse,
-    [switch]$ConfirmDisable
+    [switch]$ConfirmDisable,
+    # The desktop supplies its own installation directory and runtime.
+    [switch]$FromSettings
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -32,6 +34,17 @@ $rehearsalBack = 'Swarmterm GN Remote rehearsal, way back'
 # ---------------------------------------------------------------- Windows, replaced in the tests
 
 function Get-BootService { Get-Service -Name $serviceName -ErrorAction SilentlyContinue }
+
+function Get-BootRegistration {
+    Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$serviceName\Parameters" -ErrorAction SilentlyContinue
+}
+
+function Test-StartupAllowed {
+    $key = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run' -ErrorAction SilentlyContinue
+    if (!$key -or !$key.PSObject.Properties[$runName]) { return $true }
+    $entry = $key.$runName
+    return ($entry -is [byte[]] -and $entry.Length -gt 0 -and $entry[0] -in 2,6)
+}
 
 # Runs the service program once with administrator rights. Its exit code is a Windows error code.
 function Invoke-Elevated([string]$Program, [string]$Arguments) {
@@ -157,12 +170,83 @@ $texts = @{
 }
 function Get-Text([string]$Code) { if ($texts.ContainsKey($Code)) { $texts[$Code] } else { $Code } }
 
+# Inspect the recorded runtime, including paths from earlier CLI installations.
+# Do not run any program from the settings file.
+function Test-SettingsConfig {
+    try {
+        $stored = [IO.File]::ReadAllText($config) | ConvertFrom-Json
+        $nodePath = [string]$stored.node
+        return ($nodePath -match '^[A-Za-z]:\\' -and [IO.Path]::GetFileName($nodePath) -ieq 'node.exe' -and [IO.File]::Exists($nodePath))
+    } catch { return $false }
+}
+
+# Settings reads only fixed messages. Never echo a report field, log, path or exception.
+function Get-SettingsStatus {
+    $service = Get-BootService
+    $registered = Get-BootRegistration
+    $hasConfig = [IO.File]::Exists($config)
+    $hasCopy = [IO.File]::Exists((Join-Path $dir 'remote-boot.bin'))
+    $hasRun = (Get-RunEntry) -eq "`"$exe`""
+    $state = [ordered]@{
+        installed = [bool]($service -or $registered -or $hasConfig -or $hasCopy -or $hasRun)
+        enabled = $false
+        running = [bool]($service -and "$($service.Status)" -eq 'Running')
+        ready = $null
+        message = 'Remote before sign-in is off.'
+    }
+    if (!$state.installed) { return [pscustomobject]$state }
+    $state.ready = $false
+    if (!$service -or !$registered -or !$hasConfig) {
+        $state.message = 'Setup is incomplete. Enable again to repair it or disable to remove it.'
+    } elseif (!$registered.PSObject.Properties['Owner'] -or $registered.Owner -ne $sid) {
+        $state.message = 'This service belongs to another Windows account or has no owner.'
+    } elseif (!$registered.PSObject.Properties['App'] -or $registered.App -ne $exe -or "$($service.StartType)" -ne 'Automatic') {
+        $state.message = 'The service startup settings need repair. Enable again.'
+    } elseif (!$hasRun) {
+        $state.message = 'Swarmterm is missing from startup at sign-in. Enable again to repair it.'
+    } elseif (!(Test-StartupAllowed)) {
+        $state.message = 'Allow Swarmterm GN in Windows Startup apps.'
+    } elseif (!(Test-SettingsConfig)) {
+        $state.message = 'The startup configuration or Node runtime is missing or damaged. Enable again to repair it.'
+    } elseif (!$hasCopy) {
+        $state.message = 'The encrypted pairing copy is missing. Check pairing and enable again.'
+    } else {
+        $state.enabled = $true
+        if (!$state.running) {
+            $state.message = 'The service is stopped. Run Check to start it.'
+        } else {
+            $state.ready = $null
+            $state.message = 'Run Check to verify readiness.'
+            $report = Get-CheckReport
+            try {
+                $age = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$report.at
+                if ($age -ge 0 -and $age -lt 172800 -and $report.problems -is [array] -and $report.warnings -is [array]) {
+                    $state.ready = $report.problems.Count -eq 0
+                    $state.message = 'The last background check passed.'
+                    if ($report.problems.Count -or $report.warnings.Count) {
+                        $code = [string](@($report.problems) + @($report.warnings))[0]
+                        $state.message = if ($texts.ContainsKey($code)) { $texts[$code] } else { 'Review the background check.' }
+                    }
+                }
+            } catch { $state.ready = $null; $state.message = 'Run Check to verify readiness.' }
+        }
+    }
+    [pscustomobject]$state
+}
+
 # A rehearsal where the worker would run. It opens no connection to the phone and disturbs nothing.
 function Invoke-Check {
     $service = Get-BootService
     if (!$service) { throw 'Not set up. Run Install first.' }
+    if ($FromSettings) {
+        $registered = Get-BootRegistration
+        if (!$registered -or $registered.Owner -ne $sid -or $registered.App -ne $exe) {
+            throw 'Not set up for this account and installation. Run Install first.'
+        }
+    }
     if ("$($service.Status)" -ne 'Running') { $service.Start(); $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(20)) }
     $file = Join-Path $dir 'remote-boot.check'
+    if ($FromSettings) { Remove-BootFile 'remote-boot.check' }
     $before = [IO.File]::GetLastWriteTimeUtc($file)
     $service.ExecuteCommand(200)
     Write-Host 'Checking in the background, up to two minutes ...'
@@ -214,6 +298,7 @@ if ($Mode -eq 'Plan') {
 }
 
 if ($Mode -eq 'Status') {
+    if ($FromSettings) { Get-SettingsStatus; return }
     $service = Get-BootService
     "Service: $(if ($service) { $service.Status } else { 'not installed' })"
     "Set-up file: $(if ([IO.File]::Exists($config)) { 'present' } else { 'missing' })"
@@ -228,6 +313,7 @@ if ($Mode -eq 'Status') {
 
 if ($Mode -eq 'Check') {
     $report = Invoke-Check
+    if ($FromSettings) { return }
     Show-Check $report
     if (@($report.problems).Count) { throw 'Remote before sign-in is not ready.' }
     return
@@ -317,6 +403,8 @@ foreach ($name in 'swarmterm-host.exe','swarmterm-boot.mjs','swarmterm-boot-serv
 if (![Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($exe)).Contains($contract)) {
     throw 'This Swarmterm is too old for Remote before sign-in. Install the current version.'
 }
+$bundledNode = Join-Path $InstallDirectory 'boot-runtime\node.exe'
+if ($FromSettings -or (!$Node -and [IO.File]::Exists($bundledNode))) { $Node = $bundledNode }
 $settings = [ordered]@{}
 $settings.node = Find-Program $Node 'node.exe'
 # The worker is built for Node 24. An older one would fail only after a restart.
@@ -375,6 +463,7 @@ try {
 }
 # From here on it is set up. What the check finds can be repaired and checked again.
 $report = Invoke-Check
+if ($FromSettings) { return }
 Show-Check $report
 if (@($report.problems).Count) { throw 'Set up, but not ready. Solve the problem and run Check, or run Disable.' }
 'Next: -Mode Rehearse -ConfirmRehearse tries it with the phone without a restart.'

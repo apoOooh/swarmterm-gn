@@ -10,6 +10,7 @@ mod check;
 mod copy;
 mod desktop;
 mod life;
+pub(crate) mod manage;
 
 pub(crate) use copy::{follow, pairing, save_if_allowed};
 pub use desktop::relaunch;

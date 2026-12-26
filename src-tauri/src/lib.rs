@@ -307,6 +307,7 @@ pub fn run() {
             commands::remote_secret,
             commands::remote_desktop_ready,
             commands::save_boot_panes,
+            commands::remote_boot_manage,
             commands::remote_boot_pulse,
             commands::remote_boot_report,
             commands::remote_agent_tree,

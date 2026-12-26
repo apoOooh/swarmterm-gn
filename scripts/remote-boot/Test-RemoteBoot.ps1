@@ -1,4 +1,5 @@
 # A temporary profile and registry key, and fakes for everything the script asks of Windows.
+param([switch]$SimulatedOnly)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 function Assert-Boot($Test) { if (!$Test) { throw "Boot assertion failed at $($MyInvocation.ScriptLineNumber)" } }
@@ -49,11 +50,11 @@ $data = Join-Path $root 'com.apooooh.swarmterm.gn'
 $config = Join-Path $data 'remote-boot.json'
 $copy = Join-Path $data 'remote-boot.bin'
 $check = Join-Path $data 'remote-boot.check'
-$fake = @{ Held = @(); Interactive = $true; Account = 'Local'; Service = $null; Elevated = @(); Code = 0; Refuse = $false
+$fake = @{ StartupBlocked = $false; Held = @(); Interactive = $true; Account = 'Local'; Service = $null; Elevated = @(); Code = 0; Refuse = $false
     Apps = @(1); AppStarts = 0; Copy = $true; Tasks = @{}; Report = $null; Order = @() }
 
 function New-FakeService {
-    $service = [pscustomobject]@{ Status = 'Running' }
+    $service = [pscustomobject]@{ Status = 'Running'; StartType = 'Automatic' }
     $service | Add-Member ScriptMethod Start { $this.Status = 'Running' }
     $service | Add-Member ScriptMethod WaitForStatus { }
     $service | Add-Member ScriptMethod ExecuteCommand {
@@ -63,6 +64,10 @@ function New-FakeService {
     $service
 }
 function Get-BootService { $fake.Service }
+function Get-BootRegistration {
+    if ($fake.Service) { [pscustomobject]@{ Owner = $sid; App = $exe } }
+}
+function Test-StartupAllowed { !$fake.StartupBlocked }
 function Get-AccountSource { $fake.Account }
 function Get-MainApp([string]$Exe) { $fake.Apps }
 function Start-MainApp([string]$Exe) { $fake.AppStarts++; $fake.Apps = @(2) }
@@ -89,7 +94,7 @@ function Get-Report([string[]]$Problems = @(), [string[]]$Warnings = @()) {
 }
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 try {
-    & $real
+    if (!$SimulatedOnly) { & $real }
     $null = New-Item -ItemType Directory -Path $install, $data
     foreach ($n in 'swarmterm-host.exe','swarmterm-boot.mjs','swarmterm-boot-service.exe','codex.exe','claude.exe') {
         Set-Content -LiteralPath (Join-Path $install $n) -Value 'fixture'
@@ -106,6 +111,8 @@ try {
     # Looking changes nothing.
     $null = & $run @params
     Assert-Boot ((& $run @params -Mode Status) -contains 'Service: not installed')
+    $off = & $run @params -Mode Status -FromSettings
+    Assert-Boot (!$off.installed -and !$off.enabled -and !$off.running -and $null -eq $off.ready)
     Assert-Untouched
 
     # Everything that would fail only after a restart is refused before.
@@ -166,6 +173,41 @@ try {
     Assert-Boot ([IO.File]::ReadAllBytes($config)[0] -eq 123)
     Assert-Boot ((Get-Item $testKey).GetValue('Swarmterm GN') -eq "`"$exe`"")
 
+    # Settings must not fall back to a supplied Node or PATH.
+    Assert-Refused 'node.exe' { & $run @params @set -FromSettings }
+    $runtime = New-Item -ItemType Directory -Path (Join-Path $install 'boot-runtime')
+    $bundled = Join-Path $runtime.FullName 'node.exe'
+    Copy-Item -LiteralPath $params.Node -Destination $bundled
+    $null = & $run @params @set -FromSettings
+    Assert-Boot ((Get-Content $config -Raw | ConvertFrom-Json).node -eq $bundled)
+    $cliParams = $params.Clone()
+    $cliParams.Remove('Node')
+    $null = & $run @cliParams @set
+    Assert-Boot ((Get-Content $config -Raw | ConvertFrom-Json).node -eq $bundled)
+    $state = & $run @params -Mode Status -FromSettings
+    Assert-Boot ($state.installed -and $state.enabled -and $state.running -and $state.ready)
+    Set-Content -LiteralPath $check -Value (Get-Report 'private-detail')
+    $badCheck = & $run @params -Mode Status -FromSettings
+    Assert-Boot ($badCheck.ready -eq $false -and $badCheck.message -notmatch 'private-detail')
+    $null = & $run @params -Mode Check -FromSettings
+    Assert-Boot ((& $run @params -Mode Status -FromSettings).ready)
+    $savedConfig = [IO.File]::ReadAllText($config)
+    [IO.File]::WriteAllText($config, 'broken')
+    Assert-Boot (!(& $run @params -Mode Status -FromSettings).enabled)
+    [IO.File]::WriteAllText($config, $savedConfig)
+    $fake.StartupBlocked = $true
+    Assert-Boot (!(& $run @params -Mode Status -FromSettings).enabled)
+    $fake.StartupBlocked = $false
+    Remove-ItemProperty -LiteralPath $testKey -Name 'Swarmterm GN'
+    $partial = & $run @params -Mode Status -FromSettings
+    Assert-Boot ($partial.installed -and !$partial.enabled -and $partial.ready -eq $false)
+    Set-ItemProperty -LiteralPath $testKey -Name 'Swarmterm GN' -Value "`"$exe`""
+    $fake.Service.Status = 'Stopped'
+    $stopped = & $run @params -Mode Status -FromSettings
+    Assert-Boot ($stopped.enabled -and !$stopped.running -and !$stopped.ready)
+    Assert-Boot ($fake.Service.Status -eq 'Stopped')
+    $fake.Service.Status = 'Running'
+
     # A failed repetition keeps the earlier set-up.
     $before = [IO.File]::ReadAllText($config)
     Remove-Item -LiteralPath $copy
@@ -219,12 +261,15 @@ try {
     $held = [IO.File]::Open((Join-Path $data 'remote-boot.running'), 'Create', 'Write', 'None')
     try { Assert-Refused 'still runs' { & $run @params -Mode Disable -ConfirmDisable } } finally { $held.Dispose() }
     Assert-Boot ((Test-Path $config) -and !$fake.Service)
+    $partial = & $run @params -Mode Status -FromSettings
+    Assert-Boot ($partial.installed -and !$partial.enabled -and !$partial.running)
     # Like the app: shared for reading, writing and deleting. The name must survive Disable, or a new lock file would be a second lock.
     $lease = [IO.File]::Open((Join-Path $data 'boot-owner.lock'), 'OpenOrCreate', 'ReadWrite', 'ReadWrite, Delete')
     try { $null = & $run @params -Mode Disable -ConfirmDisable } finally { $lease.Dispose() }
     $left = @(Get-ChildItem -LiteralPath $data | ForEach-Object Name | Sort-Object)
     Assert-Boot (($left -join '|') -eq 'boot-owner.lock|remote-control.bin')
     Assert-Boot (!(Get-Item $testKey).GetValue('Swarmterm GN'))
+    Assert-Boot (!(& $run @params -Mode Status -FromSettings).installed)
     # Again, with nothing there.
     $fake.Elevated = @()
     $null = & $run @params -Mode Disable -ConfirmDisable
