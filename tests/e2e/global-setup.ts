@@ -12,7 +12,8 @@ export default async function globalSetup(config: FullConfig): Promise<void> {
   const browser = await chromium.launch({ channel: config.projects[0]?.use.channel })
   try {
     const page = await browser.newPage()
-    await page.goto(`${baseURL}/tests/fixtures/app.html`)
+    // Include the initial navigation in the cold Vite startup allowance.
+    await page.goto(`${baseURL}/tests/fixtures/app.html`, { timeout: 120_000 })
     // The first terminal spawn means App has rendered past its lazy boot.
     await page.waitForFunction(() => ((window as any).fixture?.counters.created ?? 0) > 0, undefined, { timeout: 120_000 })
   } finally {
