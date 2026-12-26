@@ -22,6 +22,8 @@ export const MEDIA_PER_PANE = 12
 export const MEDIA_VERSION = /^\d{1,20}:[1-9]\d{0,7}:[0-9a-f]{64}$/
 
 export type MediaRef = {
+  /** Issued with a transcript row, independently of the recent gallery. */
+  inline?: true
   id: string
   name: string
   kind: 'image' | 'video'
@@ -251,6 +253,7 @@ export type LaunchAgent = {
 }
 export type Pane = {
   agentTree?: true
+  agentRevision?: number
   id: string
   /** One-based desktop position, null for a parked pane. Saved and legacy inventories omit it. */
   number?: number | null
@@ -325,7 +328,7 @@ export type Message = {
   text: string
   at?: string
   key: string
-  media?: { start: number; end: number; id: string }[]
+  media?: { start: number; end: number; id: string; item?: MediaRef }[]
   activity?: Activity
 }
 export type Page = { messages: Message[]; older?: string; truncated: boolean; found: boolean; /** Not written yet, rather than unavailable. */ absent?: boolean }

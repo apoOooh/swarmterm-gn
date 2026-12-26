@@ -86,7 +86,7 @@ export function upload(q: Request, scope: string) {
   return { id: q.id, handle }
 }
 
-export async function resolveAttachments(q: Request, target: FileTarget, scope: string, check: () => void) {
+export async function resolveAttachments(q: Request, target: FileTarget, scope: string, check: () => void, owner = q.paneId) {
   const handles = q.attachments
   if (!Array.isArray(handles) || !handles.length || handles.length > ATTACHMENT_COUNT ||
       new Set(handles).size !== handles.length) fail()
@@ -97,7 +97,7 @@ export async function resolveAttachments(q: Request, target: FileTarget, scope: 
   for (const { extension, chunks, expires } of items) {
     check()
     if (expires <= Date.now()) refuse('uploadLost')
-    const path = await saveAttachment(target, { extension, chunks })
+    const path = await saveAttachment(target, { extension, chunks }, owner)
       .catch(error => refuse(error === 'attachment-limit' ? 'uploadLimit'
         : error === 'attachment-target' ? 'uploadChanged' : 'uploadStorage'))
     if (!path || /[\p{C}"\p{Zl}\p{Zp}]/u.test(path)) fail()

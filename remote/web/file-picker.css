@@ -38,7 +38,17 @@
   background: var(--panel);
   flex: none;
 }
+.attachment-chip {
+  display: flex;
+  align-items: center;
+}
 .attachments button {
+  min-width: 0;
+  padding: 3px 6px;
+}
+.attachments button[aria-haspopup] { flex: 1; }
+.attachments button[aria-haspopup] + button { min-width: 44px; }
+.attachment-chip {
   flex: none;
   min-width: 0;
   max-width: 75%;
@@ -64,17 +74,20 @@
   .attachments [role='status'] span {
     display: none;
   }
-  .attachments:has(button + button) [role='status'] {
+  .attachments:has(.attachment-chip + .attachment-chip) [role='status'] {
     width: 52px;
     text-align: center;
     line-height: 1.25;
   }
-  .attachments:has(button + button) button {
+  .attachments:has(.attachment-chip + .attachment-chip) .attachment-chip {
     max-width: calc(50% - 33px);
     gap: 4px;
     padding-inline: 5px;
   }
-  .attachments:has(button + button) img {
+  .attachments:has(.attachment-chip + .attachment-chip) button[aria-haspopup] bdi {
+    display: none;
+  }
+  .attachments:has(.attachment-chip + .attachment-chip) img {
     width: 26px;
     height: 26px;
   }

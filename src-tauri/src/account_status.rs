@@ -266,6 +266,9 @@ pub fn parse_codex_rollout_tail(text: &str) -> Option<(Usage, Option<String>)> {
         let Ok(json) = serde_json::from_str::<Value>(line) else {
             continue;
         };
+        if json["type"] != "event_msg" || json["payload"]["type"] != "token_count" {
+            continue;
+        }
         let Some(limits) = json
             .pointer("/payload/rate_limits")
             .filter(|v| v.is_object())

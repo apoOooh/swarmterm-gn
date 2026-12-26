@@ -148,7 +148,7 @@ function TaskDialog({ client, quiet, trigger, close }: Omit<TaskAccess, 'availab
   const { tasks, error, age, loading, retry } = useTasks(client, quiet)
   const issue = quiet ? 'PC not responding. Updates paused.' : error || (age >= STALE_MS ? 'Update delayed.' : '')
   return <dialog ref={dialog} className="remote-dialog tasks-dialog" aria-labelledby="tasks-title"
-    onCancel={event => { event.preventDefault(); close() }}>
+    onCancel={event => { event.preventDefault(); event.stopPropagation(); close() }}>
     <div className="tasks-header">
       <Activity size={21} aria-hidden="true" />
       <h2 id="tasks-title" tabIndex={-1}>Tasks</h2>

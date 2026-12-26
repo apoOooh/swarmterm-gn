@@ -3,22 +3,10 @@ import { AtSign, ClipboardPaste, ImagePlus, FilePlus2, Folder, FileText, Papercl
 import { ATTACHMENT_EXTENSIONS, MAX_PROMPT_LENGTH, type Response } from '../../src/remote/protocol'
 import { fileProblem, latestOnly, referenceAt, replaceReference } from './composer-files'
 import type { useComposer } from './use-composer'
+import { FileTile, useLocalUrl, imageFile } from './file-preview'
 import './file-picker.css'
 
 type Composer = ReturnType<typeof useComposer>['composer']
-
-function useLocalUrl(file: File, download: boolean) {
-  const [src, set] = useState<string>()
-  useLayoutEffect(() => {
-    if (!download && !/^image\/(png|jpeg|webp)$/.test(file.type)) return set(undefined)
-    // Downloads must never render user-supplied active content in our origin.
-    const blob = download ? file.slice(0, file.size, 'application/octet-stream') : file
-    const url = URL.createObjectURL(blob)
-    set(url)
-    return () => URL.revokeObjectURL(url)
-  }, [file, download])
-  return src
-}
 
 export function RecoveredFile({ file }: { file: File }) {
   const url = useLocalUrl(file, true)
@@ -43,10 +31,13 @@ export function AttachedFiles({ composer, enabled }: { composer: Composer; enabl
       {!enabled && <small>Remove files or return to a regular message.</small>}
       {sending && <small role="status">Sending…</small>}
       {files.map((file, i) => (
-        <button key={i + file.name + file.lastModified} aria-label={'Remove ' + file.name} disabled={sending}
-          onClick={() => setFiles(files.filter((_, n) => n !== i))}>
-          <Preview file={file} /><bdi>{file.name}</bdi><X size={16} />
-        </button>
+        <span className="attachment-chip" key={i + file.name + file.lastModified}>
+          {imageFile(file) && <FileTile file={file} compact />}
+          <button aria-label={'Remove ' + file.name} disabled={sending}
+            onClick={() => setFiles(files.filter((_, n) => n !== i))}>
+            {!imageFile(file) && <><FileText size={18} /><bdi>{file.name}</bdi></>}<X size={16} />
+          </button>
+        </span>
       ))}
     </div>
   )

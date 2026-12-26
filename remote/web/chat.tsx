@@ -53,6 +53,8 @@ export function Chat({
             <p role="alert">{contentError}</p>
           ) : saved && !p.history ? (
             <p>Restore this workspace to view its live panes.</p>
+          ) : !p.history && !readLive ? (
+            <p>Chat history is not available yet. You can send a message here or check Live output.</p>
           ) : null}
         </Thread>
       )}

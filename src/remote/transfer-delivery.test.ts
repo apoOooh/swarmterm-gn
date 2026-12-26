@@ -73,6 +73,26 @@ describe('transfer delivery', () => {
     expect(sent).toHaveLength(1)
     expect(await result).toMatchObject({ delivery: 'unknown' })
   })
+  it('matches attachments in extension order when delayed receipts have identical text', () => {
+    const item = { id: Symbol(), origin: 'pane', key: 1, text: '', status: 'Delivery unknown' as const,
+      files: ['shot.PNG', 'notes.txt'], after: '', started: 1 }
+    const rows = reduceReceipts([item, { ...item, id: Symbol(), key: 2, files: ['notes.txt', 'shot.PNG'] }],
+      { type: 'page', origin: 'pane', messages: [{ role: 'user', key: 'new',
+        text: '"C:/Temp/swarmterm-phone-a/attachment.txt" "C:/Temp/swarmterm-phone-b/attachment.png"' }] })
+    expect(rows.map(row => row.matched)).toEqual([undefined, 'new'])
+  })
+  it('evicts old attachment bytes without losing receipts or breaking the newest set', () => {
+    const file = { name: 'shot.png', size: 8 * 1024 * 1024 } as File
+    const item = { id: Symbol(), origin: 'pane', key: 1, text: '', status: 'Uploading' as const,
+      files: [file.name], previews: [file] }
+    const rows = reduceReceipts([item], { type: 'start', item: {
+      ...item, id: Symbol(), key: 2, files: Array(4).fill(file.name), previews: Array(4).fill(file),
+    } })
+    expect(rows[0].previews).toBeUndefined()
+    expect(rows[0].files).toEqual(['shot.png'])
+    expect(rows[1].previews).toHaveLength(4)
+    expect(item.previews).toHaveLength(1)
+  })
   it('removes interrupted upload receipts and preserves uncertainty after submission', () => {
     const id = Symbol()
     const origin = 'pane'

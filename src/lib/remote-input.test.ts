@@ -328,6 +328,10 @@ describe('remote framed prompts', () => {
     for (const footer of [
       [model + ' · weekly 54% left ·', '1.87M used · 249M in · 276K out', '[default]', '← for agents    ⚠ 1 warning · f2 to view'],
       [model + ' · 276K out · $123.45 [default]'],
+      [model + ' · weekly 22% left · 584…', '← for agents    ⚠ 2 warnings · f2 to view'],
+      [model + ' · weekly 22% left ·', '584M in · 653K out · ~$1,234.56', '[default]'],
+      [model + ' · weekly 22% left ·', '584M in · 653K out · ~$123.45'],
+      [model + ' · weekly 22% left ·', '584M in · 653K out', '[default]  ⚠ 2 warnings · f2 to view'],
       [model + ' · claude'],
       [model + ' · 0 in · 0 out', '← for agents     ⚠ 1 warning · f2 to view'],
       [model + ' · claude · master ·', '0 in · 0 out', '← for agents'],
@@ -352,6 +356,25 @@ describe('remote framed prompts', () => {
       [rule, '›', rule, model + ' · claude', '1. Yes', '2. No'],
       [rule, '› draft', rule, model + ' · claude'],
     ]) expect(codex(rows).input).toBe('wait')
+  })
+
+  it('uses the framed Codex model, independent of decorative widgets but never over controls', () => {
+    const border = '─'.repeat(44)
+    const frame = [border, '›', border, '  GPT-6.3-Astra low · weekly 22% left ·', '  584M in · 653K out · cost $1,234.56']
+    const check = (rows: string[], cursor = 1) =>
+      readInput('codex', { rows, cursor, cols: 44, plain: i => rows[i] }).input
+    expect(check(frame)).toBe('message')
+    for (const hint of ['← 3 agents · esc to interrupt', '← 3 agents · ? for shortcuts']) {
+      expect(check([...frame, hint, '⚠ 2 warnings · f2 to view'])).toBe('message')
+    }
+    expect(check(frame, 0)).toBe('wait')
+    for (const control of ['[y/n]', 'Do you want to proceed', 'Press ent', 'Allow command?']) {
+      expect(check([...frame, control, '[default]'])).toBe('wait')
+    }
+    expect(check([border, '›', border, 'GPT-6.3-Astra low · weekly 22% left · › …'])).toBe('wait')
+    for (const tail of ['1. Yes', 'Enter to select', 'Allow command?', 'esc back', '› pending']) {
+      expect(check([...frame, tail])).toBe('wait')
+    }
   })
 
   it('rejects mismatched Codex completions above the composer', () => {
@@ -864,6 +887,21 @@ it('distinguishes Claude scheduled retry from a menu only inside a verified comp
     expect(readInput('claude-code', screen([...rows, meter])).composer?.empty).toBe(false)
   }
   expect(readInput('claude-code', screen([rule, '❯ ', rule, ...footer])).composer?.empty).toBe(true)
+  const status = ['5h ████████ 100% 3h 40m left', '7d ████████ 99% 5d 1h left',
+    'Opus 5.6 low ██░░░░░░ 240.8k/1.0M ($4.24)', '\u2800']
+  for (const extra of [status, ['5h ████ 100%', '1h 2m left |', '7d ███░ 91%'],
+    ['in ████████ 125k | out ████████ 13k', 'tools ████████ 11k', '■ cached 80% ■ written 20%'],
+    ['Sonnet 5.5 ctx 20k/1.0M 2% | mcp ✓'], [...status,
+    'cache 90% (warm 4m left) | agents 0'], ['cache 91% (warm 4m) | agents 2 (≈15k, ≈$0.32)']]) {
+    const live = screen([rule, '❯ ', rule, ...footer, ...extra])
+    expect(readInput('claude-code', live).input).toBe('message')
+    expect(heldScreen('claude-code', live)).toBeUndefined()
+    expect(remoteMenu('claude-code', live)).toBeUndefined()
+  }
+  for (const control of ['Enter to confirm', '❯ 1. Yes', '2. No', 'Opus 5.6 low Enter to select']) {
+    const live = screen([rule, '❯ ', rule, ...footer, ...status, control])
+    expect(readInput('claude-code', live).composer).toBeUndefined()
+  }
   for (const other of [footer, [rule, '❯ Switch account', '  ❯ 1. Yes', '  2. No', rule, ...footer],
     [...rows, 'Enter to confirm'], [...rows, '  1. Yes'],
     rows.map(row => row.replace('at 1am', 'at 2am')), [rule, '❯ 1. Allow', rule, ...footer]]) {

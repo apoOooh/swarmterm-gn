@@ -1,3 +1,4 @@
+import { FileTile } from './file-preview'
 import { useMemo, useReducer, useRef, useState } from 'react'
 import { Check, CheckCheck, Clock3, ListOrdered, CircleHelp } from 'lucide-react'
 import { sanitizePromptText } from '../../src/lib/prompt-sanitize'
@@ -10,6 +11,7 @@ type Receipt = {
   key: number
   text: string
   files: string[]
+  previews?: File[]
   status: Status
   matched?: string
   started?: number
@@ -27,6 +29,7 @@ const normalize = (s: string) => s.replace(/\r\n?/g, '\n').trim()
 function matches(row: Receipt, text: string) {
   const paths = row.files.length ? text.match(/"[^"\r\n]*[\\/]swarmterm-phone-[\w-]+[\\/]attachment\.\w+"/g) : undefined
   if (row.files.length && paths?.length !== row.files.length) return false
+  if (paths?.some((path, i) => !path.toLowerCase().endsWith('.' + row.files[i].split('.').pop()!.toLowerCase() + '"'))) return false
   const body = paths ? text.slice(0, -paths.join(' ').length) : text
   return (!paths || text.endsWith(paths.join(' '))) && normalize(body) === normalize(sanitizePromptText(row.text))
 }
@@ -35,7 +38,19 @@ function matches(row: Receipt, text: string) {
 // and earlier repeats of the same words must never consume another send.
 export function reduceReceipts(rows: Receipt[], action: Action): Receipt[] {
   switch (action.type) {
-    case 'start': return [...rows.slice(-99), action.item]
+    case 'start': {
+      // Retain original files only in memory. Keep the newest complete sets
+      // within 32 MiB (four maximum-size attachments), preserving older receipts.
+      let remaining = 32 * 1024 * 1024
+      const next = [...rows.slice(-99), action.item]
+      for (let i = next.length - 1; i >= 0; i--) {
+        const row = next[i]
+        if (!row.previews) continue
+        remaining -= row.previews.reduce((sum, file) => sum + file.size, 0)
+        if (remaining < 0) next[i] = { ...row, previews: undefined }
+      }
+      return next
+    }
     case 'submitted': return rows.map(r => r.id !== action.id ? r
       : { ...r, status: 'Sending', started: action.started, after: action.after })
     case 'stop': return rows.filter(r => r.id !== action.unsent && r.status !== 'Uploading')
@@ -115,12 +130,19 @@ export function ReceiptMark({ status }: { status: Status }) {
   </span>
 }
 
+export function SentFiles({ row }: { row: Receipts[number] }) {
+  return <>
+    <div>{row.text}</div>
+    {row.previews?.length ? row.previews.map((file, i) => <FileTile file={file} key={i} />)
+      : row.files.length > 0 && <div>{row.files.join(', ')}</div>}
+  </>
+}
+
 export function Outgoing({ receipts }: { receipts: Receipts }) {
   return receipts.map(r => !r.matched && (
     <div key={r.key} className="user" data-message={'outgoing-' + r.key}>
       <small>You <ReceiptMark status={r.status} /></small>
-      <div>{r.text}</div>
-      {r.files.length > 0 && <div>{r.files.join(', ')}</div>}
+      <SentFiles row={r} />
     </div>
   ))
 }

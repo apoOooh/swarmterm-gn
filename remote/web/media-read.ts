@@ -51,7 +51,7 @@ function request(client: Client, item: MediaRef, payload: Omit<Request, 'id'>, s
     const rows = inventories.get(client)
     if (rows && !rows.find(w => w.id === payload.workspaceId)?.panes.some(p =>
       p.id === payload.paneId && p.generation === payload.generation &&
-      p.media?.some(m => stamp(m) === stamp(item)))) throw Error('Media no longer available')
+      (item.inline || p.media?.some(m => stamp(m) === stamp(item))))) throw Error('Media no longer available')
     return client.request(payload)
   })
   pending.set(client, reply.then(() => {}, () => {}))
@@ -61,10 +61,20 @@ function request(client: Client, item: MediaRef, payload: Omit<Request, 'id'>, s
 type Target = { workspaceId: string; paneId: string; generation: string }
 
 /** The small preview a PC makes of an image. */
+const reasons = [
+  'Attachment unavailable. The PC copy expired or was removed.',
+  'Attachment changed. The original preview is unavailable.',
+  'This image could not be decoded.',
+]
+
+export function previewReason(error: unknown) {
+  return error instanceof Error && reasons.includes(error.message) ? error.message : undefined
+}
+
 export async function readThumbnail(client: Client, target: Target, item: MediaRef, signal: AbortSignal) {
   const { error, thumb } = await request(client, item, { op: 'media.thumb', ...target, mediaId: item.id }, signal)
   signal.throwIfAborted()
-  if (error !== undefined || thumb?.mime !== 'image/webp') throw Error('Preview unavailable')
+  if (error !== undefined || thumb?.mime !== 'image/webp') throw Error(error || 'Preview unavailable')
   const bytes = binary(thumb.data)
   if (!bytes.length || bytes.length > MEDIA_THUMB_BYTES) throw Error('Invalid preview size')
   return new Blob([bytes], { type: thumb.mime })
@@ -90,7 +100,7 @@ export async function readMedia(
         ...(previous && { version: previous.version }),
       }, signal)
       signal.throwIfAborted()
-      if (error !== undefined || !chunk) throw Error('Media unavailable')
+      if (error !== undefined || !chunk) throw Error(error || 'Media unavailable')
       if (chunk.size > limit) throw Error('Too large to load unasked')
       const bytes = decode(item, chunk, offset, length, previous)
       parts.push(bytes)

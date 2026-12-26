@@ -126,14 +126,18 @@ function Reader({ client, workspace, pane, branch, busy, select, onTree, cache }
     cache.set(branch, snapshot.current())
     if (cache.size > 4) cache.delete(cache.keys().next().value!)
   }, [branch, cache])
+  const wake = useRef<() => void>(undefined)
+  useEffect(() => { wake.current?.() }, [pane.agentRevision])
   const allowed = !!(pane.agentTree && pane.generation && pane.history)
   useEffect(() => {
     if (!allowed) return
-    let cancelled = false, pending = false
+    let cancelled = false, pending = false, queued = false
     let timer: number
     async function poll() {
       clearTimeout(timer)
-      if (document.hidden || pending) return
+      if (document.hidden || cancelled) return
+      if (pending) { queued = true; return }
+      queued = false
       loading(true)
       pending = true
       const result = await request()
@@ -160,12 +164,15 @@ function Reader({ client, workspace, pane, branch, busy, select, onTree, cache }
           }
         }
       }
-      timer = window.setTimeout(poll, 10000)
+      // Keep the slow fallback for older desktops and missed filesystem changes.
+      timer = window.setTimeout(poll, queued ? 0 : 10000)
     }
+    wake.current = poll
     void poll()
     document.addEventListener('visibilitychange', poll)
     return () => {
       cancelled = true
+      wake.current = undefined
       clearTimeout(timer)
       document.removeEventListener('visibilitychange', poll)
     }

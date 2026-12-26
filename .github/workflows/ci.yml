@@ -38,6 +38,7 @@ jobs:
       - name: Install and verify gateway packages
         working-directory: remote/gateway
         run: npm ci --ignore-scripts && npm audit signatures
+      - run: node --test scripts/test-local-ci.mjs
       - run: npx tsc --noEmit
       - run: npm test
       - run: npm run build

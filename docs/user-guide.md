@@ -885,7 +885,7 @@ code. You can also use this path after revoking an old phone.
 
 ### Check PC usage and queued tasks
 
-On the phone, open **Tasks** from the directory. **Whole PC** shows CPU
+On the phone, open **Tasks** from Workspaces, the chat **…** menu, or the top of the pane drawer. Swipe right in chat to open the drawer. **Whole PC** shows CPU
 and physical memory use across Windows. The queue totals cover builds
 and tests for this Windows user across all Swarmterm workspaces. The
 number of allocated logical CPUs can differ from actual CPU use.
@@ -1083,7 +1083,7 @@ label without contacting the image host. Opening a web link visits that site.
 A new session shows **No messages yet** until its first message is recorded.
 **History unavailable** means that the PC could not read a conversation.
 
-Open the session sheet and tap **Media** to browse the gallery. For visible images and matching local
+Open **… → Media** to browse the gallery, even when it is empty. For visible images and matching local
 links in chat, the PC sends a small preview of at most 64 KiB. The original
 downloads only when you tap it. Videos show a film icon until you open them.
 An older PC sends whole images instead, so only those up to 512 KiB load on
@@ -1105,10 +1105,11 @@ its reply. No change to your project instructions is required.
 
 If a reply includes an absolute Windows path to an item in this pane's
 gallery, a preview appears below the answer. Tap it to open the viewer.
-For live Claude Code and Codex panes, Remote also checks the latest reply
-for images in the workspace when the terminal omits the full path.
-Both the reply and the image must be at most five minutes old for that
-extra check. Earlier pages and tool output do not trigger it.
+In live Claude Code and Codex panes, Remote also checks assistant replies
+on the page you open, including earlier pages. Media files and replies can
+be any age. Use a full Windows path in the workspace on its own line,
+in backticks or as a Markdown link. Tool output and unrelated PC files
+are excluded from this check.
 
 - Tap **Actual size** to inspect a screenshot. Swipe or use the arrow keys
   to pan, then tap **Fit image** to see the whole image again.
@@ -1233,10 +1234,15 @@ with or without message text. Files are unavailable for slash commands
 and while the pane needs input. Sending uploads copies, including
 any embedded metadata, and adds quoted temporary PC paths to the prompt.
 The agent may read these files or send their contents to its provider.
-The PC attempts cleanup after one hour or when Swarmterm exits. It keeps
-at most 32 files. When that is reached, a new file replaces the oldest one
-that is at least 15 minutes old. If all are newer, nothing is sent and the
-phone says so. Keep the originals on your phone.
+The PC keeps uploads while the pane is open. Closing the pane starts a
+one-hour countdown. The next cleanup removes its copies unless you reopened
+the same saved pane. If SwarmTerm is offline, cleanup resumes when it runs.
+Storage is limited to 2 GiB or 8,192 files. Keep the originals on your phone.
+
+Tap an inline image, then **Draw**. One finger draws. Two fingers zoom and
+pan without marking the image. Tap the percentage to fit the image, or use
+the hand tool to pan with one finger. **Apply** replaces a draft attachment
+and **Attach** adds a marked copy from history. Neither sends a message.
 
 The tab keeps unsent attachments with the draft. While disconnected,
 you can copy the draft text and tap **Save [filename]** for each file.

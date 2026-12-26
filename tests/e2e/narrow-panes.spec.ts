@@ -4,18 +4,18 @@ import { test, expect, type Page } from '@playwright/test'
 const MIN_AGENT_COLS = 44
 const MIN_AGENT_ROWS = 24
 
-/** One Claude pane beside shells, split until it is a sliver. Returns its ids. */
-async function sliver(page: Page, direction: 'horizontal' | 'vertical'): Promise<{ leaf: string; terminal: string }> {
+/** One agent pane beside shells, split until it is a sliver. Returns its ids. */
+async function sliver(page: Page, direction: 'horizontal' | 'vertical', agent = 'claude-code'): Promise<{ leaf: string; terminal: string }> {
   await page.goto('/tests/fixtures/app.html')
   await expect(page.locator('[data-leaf-id]')).toHaveCount(2)
-  const ids = await page.evaluate(direction => {
+  const ids = await page.evaluate(({ direction, agent }) => {
     const store = (window as any).fixture.useAppStore
-    const { workspaceId, paneId } = store.getState().createWorkspace({ cwd: '/project', terminalCount: 1, agentIds: ['claude-code'] })
+    const { workspaceId, paneId } = store.getState().createWorkspace({ cwd: '/project', terminalCount: 1, agentIds: [agent] })
     for (let i = 0; i < 4; i++) store.getState().splitPane(paneId, direction, undefined, workspaceId)
     const find = (n: any): any => n.type === 'leaf' ? (n.id === paneId ? n : undefined) : find(n.children[0]) ?? find(n.children[1])
     const { layout } = store.getState().workspaces.find((w: any) => w.id === workspaceId)
     return { leaf: paneId, terminal: find(layout).terminalId }
-  }, direction)
+  }, { direction, agent })
   await expect.poll(() => size(page, ids.terminal)).toBeTruthy()
   return ids
 }
@@ -98,4 +98,32 @@ for (const replay of [false, true]) test('Remote submits a scrolling Claude draf
     return f.counters.writes
   }, terminal)
   expect(writes).toEqual(['\x1b[200~' + 'Checking the message field with some words. '.repeat(20).slice(0, 679) + '\x1b[201~', '\r'])
+})
+
+test('Remote opens the Codex model picker exactly once with a wrapped status at 44 columns', async ({ page }) => {
+  const { terminal } = await sliver(page, 'horizontal', 'codex')
+  await expect.poll(async () => (await size(page, terminal))?.[0]).toBe(MIN_AGENT_COLS)
+  const result = await page.evaluate(async id => {
+    const f = (window as any).fixture
+    const load = (path: string) => import(/* @vite-ignore */ path)
+    const registry = await load('/src/lib/terminal-registry.ts')
+    const { deliverInput } = await load('/src/remote/delivery.ts')
+    const { useAgentStateStore } = await load('/src/store/agent-state-store.ts')
+    const rule = '─'.repeat(44)
+    const paint = (rows: string[]) => f.output(id, '\x1b[?2004h\x1b[2J\x1b[H' + rows.join('\r\n'))
+    const prompt = (draft: string) => paint([rule, '› ' + draft, rule,
+      '  GPT-6.3-Astra low · weekly 22% left ·', '  584M in · 653K out · ~$1,234.56', '  [default]',
+      '  ← 3 agents · ? for shortcuts', '  ⚠ 2 warnings · f2 to view\x1b[2;3H'])
+    prompt('\x1b[2mAsk Codex to do anything\x1b[0m')
+    await registry.terminalDrawn(id)
+    useAgentStateStore.setState({ byId: { [id]: { state: 'idle', sinceMs: Date.now() } } })
+    f.onCheckedWrite = (_: string, data: string) => data === '\r'
+      ? paint(['Select Model and Effort', '› 1. GPT-6.3-Astra', '  2. GPT-6.2-Sol', 'enter select · esc back'])
+      : prompt('/model ')
+    await deliverInput({ id: 'test', agent: 'codex', op: 'slash.send', text: '/model', slash: 'ready' }, {
+      tid: id, spawn: registry.getTerminalSpawnId(id), sawChat: () => true, current: () => ({ slash: 'ready' }),
+    })
+    return { writes: f.counters.writes, menu: !!registry.getRemoteScreen(id)?.menu }
+  }, terminal)
+  expect(result).toEqual({ writes: ['\x1b[200~/model \x1b[201~', '\r'], menu: true })
 })

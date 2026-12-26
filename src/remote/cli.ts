@@ -61,6 +61,11 @@ type Known = {
   read?: string
   transcript?: CliModel
   checked: number
+  identity: string
+  screen?: CliModel
+  refreshUntil?: number
+  version?: string
+  agentRevision?: number
 }
 const models = new Map<string, Known>()
 const MODEL_MS = 10_000
@@ -79,20 +84,43 @@ function transcriptModel({ model, effort }: TranscriptModel): CliModel | undefin
   return model ? { name: modelName(model), ...(effort ? { effort } : {}) } : undefined
 }
 
-type Source = { tid: string; generation: string; agent: string; sessionId?: string; accountId?: string }
+type Source = { watched?: boolean; tid: string; generation: string; agent: string; sessionId?: string; accountId?: string }
 
-async function readTranscript(known: Known, { agent, sessionId, accountId }: Source) {
+async function readTranscript(known: Known, { tid: knownTid, agent, sessionId, accountId, watched }: Source) {
   known.checked = Date.now()
+  const screenAtStart = known.screen
   try {
-    const found = await remoteModel(agent, sessionId!, accountId)
+    const found = await remoteModel(agent, sessionId!, accountId, known.version, !!watched, header => {
+      known.version = header.version
+      if (header.dirty) known.agentRevision = (known.agentRevision ?? 0) + 1
+    })
     if (!found) return
+    if (agent === 'claude-code') {
+      // Only a transition is news. The footer can stay frozen across a
+      // /model command, even when it still contains a valid effort.
+      const next = transcriptModel(found)
+      const read = JSON.stringify(next ?? null)
+      // Even if a newer footer won the race, remember this baseline so
+      // the same delayed result cannot undo that footer on the next poll.
+      if (read !== known.read && known.screen === screenAtStart) {
+        // A missing effort can be an explicit /effort auto reset.
+        known.shown = next
+      }
+      known.read = read
+      known.transcript = next
+      return
+    }
     const read = JSON.stringify(found)
     const changed = known.read !== undefined && known.read !== read
     const first = known.read === undefined
     known.read = read
     known.transcript = transcriptModel(found)
+    // Keep the baseline even when a complete Codex footer wins this read.
+    const live = getRemoteScreen(knownTid)?.model
+    if (live && (live.effort || modelName(live.name) !== known.transcript?.name)) return
     // The status line is newer than the first record this reader ever sees.
-    if (changed || (first && !known.shown)) known.shown = known.transcript
+    if (changed || (first && (!known.shown ||
+      (!known.shown.effort && known.shown.name === known.transcript?.name)))) known.shown = known.transcript
   } catch {
     // Optional metadata. Keep what is known and ask again later.
   }
@@ -109,21 +137,35 @@ async function readWaiting() {
   reading = false
 }
 
+/** Briefly check more often after a potential CLI selection, without
+ * treating a key press as proof of the selected model. */
+export function refreshClaudeModel(tid: string, generation: string) {
+  const known = models.get(tid)
+  if (known?.generation === generation) known.refreshUntil = Date.now() + MODEL_MS
+}
+
 function currentModel(source: Source, screen?: CliModel) {
   const { tid, generation } = source
   let known = models.get(tid)
-  if (known?.generation !== generation) {
-    known = { generation, checked: -Infinity }
+  const identity = JSON.stringify([source.agent, source.sessionId, source.accountId])
+  if (known?.generation !== generation || known.identity !== identity) {
+    if (known) waiting.delete(known)
+    known = { generation, identity, checked: -Infinity }
     models.set(tid, known)
   }
-  if (screen) {
+  const claude = source.agent === 'claude-code'
+  // A clipped effort is not a switch. An effort-only repaint of an
+  // obsolete footer must not resurrect its superseded model either.
+  if (screen && (!claude || known.screen?.name !== screen.name ||
+      (screen.effort && screen.effort !== known.screen.effort && known.shown?.name === screen.name))) {
     const name = modelName(screen.name)
-    const effort = screen.effort ?? (known.transcript?.name === name ? known.transcript.effort : undefined)
+    const retained = !claude && known.shown?.name === name ? known.shown.effort : undefined
+    const effort = screen.effort ?? retained ?? (known.transcript?.name === name ? known.transcript.effort : undefined)
     known.shown = { name, ...(effort ? { effort } : {}) }
-    // What the transcript said before this moment is no news afterwards.
-    known.read = undefined
+    if (claude) known.screen = { ...screen }
   }
-  if (!screen?.effort && source.sessionId && Date.now() - known.checked >= MODEL_MS) {
+  const interval = source.watched ? 900 : (known.refreshUntil ?? 0) > Date.now() ? 1500 : MODEL_MS
+  if ((source.watched || claude || !screen?.effort) && source.sessionId && Date.now() - known.checked >= interval) {
     waiting.set(known, source)
     void readWaiting()
   }
@@ -161,10 +203,11 @@ function currentMenu(tid: string, generation: string, live: ReturnType<typeof ge
   }
 }
 
-export function cliState(source: Source): { menu?: CliMenu; model?: CliModel } {
+export function cliState(source: Source): { menu?: CliMenu; model?: CliModel; agentRevision?: number } {
   const live = getRemoteScreen(source.tid)
   if (!live?.menu && atPrompt(source.tid)) settled.set(source.tid, source.generation)
-  return { menu: currentMenu(source.tid, source.generation, live), model: currentModel(source, live?.model) }
+  return { menu: currentMenu(source.tid, source.generation, live), model: currentModel(source, live?.model),
+    agentRevision: models.get(source.tid)?.agentRevision }
 }
 
 /** The menu right now, for the check before a key is written. */

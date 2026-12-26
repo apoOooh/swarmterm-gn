@@ -1,6 +1,6 @@
 import type { MediaRef } from '../../src/remote/protocol'
 import type { Client } from './client'
-import { readMedia, readThumbnail, stamp } from './media-read'
+import { previewReason, readMedia, readThumbnail, stamp } from './media-read'
 
 // An older PC only has originals. Load no more than this without a tap.
 const UNASKED_BYTES = 512 * 1024
@@ -47,7 +47,7 @@ async function thumbnail(blob: Blob, signal: AbortSignal) {
   }
 }
 
-type Listener = (result: Blob | null) => void
+type Listener = (result: Blob | null, reason?: string) => void
 type Job = { item: MediaRef; listeners: Set<Listener>; controller: AbortController }
 
 // One queue per keyed MediaScope. Only visible tiles subscribe. Removing
@@ -67,6 +67,7 @@ export function thumbnails(client: Client, workspaceId: string, paneId: string, 
       for (const [key, job] of jobs) {
         const { item, controller: { signal } } = job
         let result: Blob | null = null
+        let reason: string | undefined
         try {
           const target = { workspaceId, paneId, generation }
           if (item.small) result = await readThumbnail(client, target, item, signal)
@@ -75,11 +76,14 @@ export function thumbnails(client: Client, workspaceId: string, paneId: string, 
             result = await thumbnail(data, signal)
             if (!signal.aborted) recent = { key, data }
           }
-        } catch { /* Notify just this tile, then continue. */ }
+        } catch (error) { reason = previewReason(error) }
         if (signal.aborted) continue
         jobs.delete(key)
-        if (result) cache.set(key, result)
-        for (const listener of job.listeners) listener(result)
+        if (result) {
+          if (cache.size >= 48) cache.delete(cache.keys().next().value!)
+          cache.set(key, result)
+        }
+        for (const listener of job.listeners) listener(result, reason)
       }
     } finally {
       running = false

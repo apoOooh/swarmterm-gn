@@ -1,9 +1,11 @@
+import { getTerminalStartedAt } from '@/lib/terminal-registry'
 import { accountUsageKey, dropExpiredWindows, type UsageWindow } from '@/lib/account-usage'
 import { useAccountUsageStore } from '@/store/account-usage-store'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { launchOptions, resolveLaunch } from './launch'
 import { poolCatalog } from './pools'
-import { profileDirectory } from './profile'
+import { remoteCodexUsage } from '@/tauri/remote-commands'
+import { observeProfile, profileDirectory } from './profile'
 import type { LaunchAgent, RemoteUsage } from './protocol'
 
 function sample(agent: string, accountId: string | undefined, now: number): RemoteUsage | undefined {
@@ -32,6 +34,38 @@ export function usageCatalog(options: LaunchAgent[]): LaunchAgent[] {
       ...row, usage: sample(agent, resolveLaunch(agent, row.id).profile?.accountId, now),
     })),
   }))
+}
+
+export type UsageCursor = { version?: string; directory?: string; last?: number; reading?: boolean }
+
+// Piggyback on Remote's one-second inventory. Never hold up chat on disk IO.
+// Only new token_count events from this exact session can update the account.
+export async function watchUsage(cursor: UsageCursor, tid: string, session: string, account: string | undefined, priority: boolean, current: () => boolean) {
+  if (cursor.reading || (cursor.last !== undefined && performance.now() - cursor.last < (priority ? 900 : 9900))) return
+  cursor.reading = true
+  cursor.last = performance.now()
+  let profile: ReturnType<typeof observeProfile>
+  try {
+    // Account transfers copy the old transcript. Only trust this PTY's lifetime.
+    const started = getTerminalStartedAt(tid)
+    if (!started) return
+    profile = observeProfile('codex', account)
+    const directory = profileDirectory('codex', account)
+    const update = await remoteCodexUsage(session, account, directory === cursor.directory ? cursor.version : undefined)
+    if (!update || !current() || (profile && !profile.current())) return
+    const [version, sample] = update
+    const cached = useAccountUsageStore.getState().byAccount[accountUsageKey('codex', account)]
+    if (sample && sample.at >= started && sample.at <= Date.now() && sample.at !== cached?.at) {
+      useAccountUsageStore.getState().apply('codex', account, sample)
+    }
+    cursor.version = version
+    cursor.directory = directory
+  } catch {
+    // A missing rollout or profile must not take down the inventory.
+  } finally {
+    profile?.unsubscribe()
+    cursor.reading = false
+  }
 }
 
 // Explicit picker opens only. One serial pass over the capped catalog at

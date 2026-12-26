@@ -8,7 +8,7 @@ async function checkCommands(mobile, claude, input, send, output, step) {
   // selection before opening the picker and verify every confirmation.
   const header = mobile.locator('.session-toggle')
   const pane = await header.locator('b').textContent()
-  const target = pane + await header.locator('.session-workspace').textContent()
+  const target = pane + ' · ' + await header.locator('.session-workspace').textContent()
   // Live output can arrive before the next pane snapshot refreshes
   // the slash token. Allow a poll before starting the next command.
   const settle = () => new Promise(resolve => setTimeout(resolve, 1500))
@@ -140,6 +140,7 @@ export async function checkSteering(mobile, agent, step, cwd) {
   }
   await checkCommands(mobile, claude, input, send, output, step)
 
+  if (claude) await output.filter({ hasText: 'Usage limit reached' }).waitFor()
   step('send idle ' + name + ' prompt and check live ConPTY acknowledgement')
   if (claude) await input.pressSequentially('claude ping', { delay: 120 })
   else await input.fill('offline ping')

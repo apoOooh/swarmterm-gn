@@ -173,7 +173,7 @@ export function usePcConnection(pc: string, ref: RefObject<Client | null>, callb
 }
 
 export function usePaneWatch(
-  ref: RefObject<Client | null>, ready: boolean, endpoint: ReturnType<typeof paneTarget>, readLive: boolean,
+  ref: RefObject<Client | null>, ready: boolean, endpoint: ReturnType<typeof paneTarget>, readLive: boolean | 'pending',
   revision: RefObject<number>, watching: RefObject<'chat' | 'live' | undefined>, notify: Events['notify'],
 ) {
   useEffect(() => {

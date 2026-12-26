@@ -226,3 +226,14 @@ describe('pane names (BUZ-5)', () => {
     expect([dropped.icon, dropped.color, dropped.headerTint]).toEqual([undefined, undefined, undefined])
   })
 })
+
+it('keeps the original upload owner when restored with fresh pane and terminal ids', () => {
+  const owner = crypto.randomUUID()
+  const ws = { ...workspace, layout: { type: 'leaf' as const, id: owner, terminalId: 'live', agentId: 'codex' } }
+  const snapshot = toSaved(ws, 'default', 1, true)!
+  const restored = fromSaved(snapshot, () => crypto.randomUUID())
+  const [leaf] = collectLeaves(restored.layout)
+  expect(leaf.id).not.toBe(owner)
+  expect(leaf.uploadOwner).toBe(owner)
+  expect(savedLeavesOf(toSaved(restored, 'default', 2)!)[0].uploadOwner).toBe(owner)
+})

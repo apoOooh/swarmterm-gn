@@ -1,6 +1,6 @@
 //! Phone file operations. Only the live PTY supplies a root. Never interpret
 //! the query, the upload name or file contents as a path.
-use crate::files::path::{canonical, validate_name, within};
+use crate::files::path::{validate_name, within};
 use crate::remote_catalog::{guard, open_plain};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
@@ -196,24 +196,11 @@ pub struct Attachment {
 
 const CHUNK: usize = 65536;
 const MAX_CHUNKS: usize = 128;
-// Limit outstanding files across controller changes, including failed sends.
-struct Stored {
-    dir: tempfile::TempDir,
-    saved: Instant,
-}
-static FILES: std::sync::Mutex<Option<Vec<Stored>>> = std::sync::Mutex::new(Some(Vec::new()));
-
-pub fn shutdown() {
-    if let Ok(mut files) = FILES.lock() {
-        files.take();
-    }
-}
-
 fn write_file(
     root: &Path,
     temp: &Path,
     file: Attachment,
-) -> Result<(tempfile::TempDir, String), ()> {
+) -> Result<(tempfile::TempDir, String, u64, String), ()> {
     if !matches!(
         file.extension.as_str(),
         "png" | "jpg" | "jpeg" | "webp" | "pdf" | "txt" | "md" | "csv" | "json" | "log"
@@ -229,6 +216,9 @@ fn write_file(
         .tempdir_in(temp)
         .map_err(|_| ())?;
     let path = dir.path().join(format!("attachment.{}", file.extension));
+    let mut hash = Sha256::new();
+    let mut size = 0;
+    let _guard = guard(dir.path()).ok_or(())?;
     let mut output = fs::File::create_new(&path).map_err(|_| ())?;
     for (index, chunk) in file.chunks.iter().enumerate() {
         if chunk.len() > 4 * CHUNK.div_ceil(3) {
@@ -241,59 +231,190 @@ fn write_file(
         {
             return Err(());
         }
+        size += data.len() as u64;
+        hash.update(&data);
         output.write_all(&data).map_err(|_| ())?;
     }
     output.flush().map_err(|_| ())?;
-    Ok((dir, path.to_str().ok_or(())?.to_owned()))
+    Ok((
+        dir,
+        path.to_str().ok_or(())?.to_owned(),
+        size,
+        format!("{:x}", hash.finalize()),
+    ))
 }
 
-// An agent normally opens a file right after its message. Free the oldest
-// place after this long, and refuse only a burst of new files.
-const KEEP: Duration = Duration::from_secs(15 * 60);
-const MAX_FILES: usize = 32;
-/// The renderer turns exactly this text into its own notice.
-const FULL: &str = "attachment-limit";
+// Keep uploads in an app-owned location. The path in a transcript is never
+// permission to read an arbitrary file. Only a recorded copy can be opened.
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
-// Files are stored in order of arrival.
-fn has_room(files: &[Stored], now: Instant) -> Result<(), String> {
-    if files.len() >= MAX_FILES && now.saturating_duration_since(files[0].saved) < KEEP {
-        return Err(FULL.into());
-    }
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct CopyInfo {
+    pane: String,
+    extension: String,
+    hash: String,
+    size: u64,
+    closed: Option<u64>,
+}
+
+type Catalog = HashMap<String, CopyInfo>;
+const GRACE: u64 = 3600;
+const CAPACITY: u64 = 2 * 1024 * 1024 * 1024;
+static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn store<T>(
+    root: &Path,
+    work: impl FnOnce(&mut Catalog) -> Result<T, String>,
+) -> Result<T, String> {
+    let _lock = LOCK.lock().map_err(|_| "Storage unavailable")?;
+    fs::create_dir_all(root).map_err(|_| "Storage unavailable")?;
+    let _guard = guard(root).ok_or("Storage unavailable")?;
+    let path = root.join("index.json");
+    let mut entries = match crate::remote_catalog::try_open_plain(&path, false) {
+        Ok(Some(file)) => serde_json::from_reader(file).map_err(|_| "Invalid upload index")?,
+        Ok(None) if !path.exists() => Catalog::new(),
+        _ => return Err("Storage unavailable".into()),
+    };
+    work(&mut entries)
+}
+
+fn commit(root: &Path, entries: &Catalog) -> Result<(), String> {
+    let mut temp = tempfile::NamedTempFile::new_in(root).map_err(|_| "Storage unavailable")?;
+    serde_json::to_writer(&mut temp, entries).map_err(|_| "Storage unavailable")?;
+    temp.as_file()
+        .sync_all()
+        .map_err(|_| "Storage unavailable")?;
+    temp.persist(root.join("index.json"))
+        .map_err(|_| "Storage unavailable")?;
     Ok(())
 }
 
-// Only a stored file may push out an old one.
-fn add(files: &mut Vec<Stored>, file: Stored) {
-    files.push(file);
-    if files.len() > MAX_FILES {
-        files.remove(0);
+fn location(root: &Path, folder: &str, extension: &str) -> Option<PathBuf> {
+    let token = folder.strip_prefix(UPLOAD_PREFIX)?;
+    if token.len() != 24
+        || !token.bytes().all(|b| b.is_ascii_alphanumeric())
+        || !matches!(
+            extension,
+            "png" | "jpg" | "jpeg" | "webp" | "pdf" | "txt" | "md" | "csv" | "json" | "log"
+        )
+    {
+        return None;
     }
+    Some(root.join(folder).join(format!("attachment.{extension}")))
 }
 
-pub fn save(root: &Path, file: Attachment) -> Result<String, String> {
-    let mut store = FILES.lock().map_err(|_| "Attachment storage unavailable")?;
-    let files = store.as_mut().ok_or("Shutting down")?;
-    has_room(files, Instant::now())?;
-    let temp = canonical(&std::env::temp_dir())?;
-    let _guard = guard(&temp).ok_or("Unavailable temporary folder")?;
-    let (dir, path) = write_file(root, &temp, file).map_err(|_| "Attachment unavailable")?;
-    let folder = dir.path().to_owned();
-    add(
-        files,
-        Stored {
-            dir,
-            saved: Instant::now(),
-        },
-    );
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(3600)).await;
-        if let Ok(mut store) = FILES.lock() {
-            if let Some(files) = store.as_mut() {
-                files.retain(|file| file.dir.path() != folder);
-            }
+pub fn save(base: &Path, root: &Path, pane: String, file: Attachment) -> Result<String, String> {
+    store(base, |entries| {
+        if pane.is_empty() || pane.len() > 256 || entries.len() >= 8192 {
+            return Err("attachment-limit".into());
         }
-    });
-    Ok(path)
+        let extension = file.extension.clone();
+        let (dir, path, size, hash) =
+            write_file(root, base, file).map_err(|_| "Attachment unavailable")?;
+        let folder = dir
+            .path()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("Invalid folder")?;
+        if location(base, folder, &extension).as_deref() != Some(Path::new(&path)) {
+            return Err("Invalid attachment path".into());
+        }
+        if entries
+            .values()
+            .fold(size, |n, row| n.saturating_add(row.size))
+            > CAPACITY
+        {
+            return Err("attachment-limit".into());
+        }
+        entries.insert(
+            folder.into(),
+            CopyInfo {
+                pane,
+                extension,
+                size,
+                hash,
+                closed: None,
+            },
+        );
+        commit(base, entries)?;
+        let _ = dir.keep();
+        Ok(path)
+    })
+}
+
+// Only the desktop layout drives retention. Disconnect, CLI respawn and
+// shutdown are not pane closures. An absent pane gets a full grace period.
+pub fn collect(base: &Path, panes: HashSet<String>, now: u64) -> Result<(), String> {
+    store(base, |entries| {
+        let mut dirty = false;
+        entries.retain(|folder, info| {
+            if panes.contains(&info.pane) {
+                dirty |= info.closed.take().is_some();
+                return true;
+            }
+            let Some(closed) = info.closed else {
+                info.closed = Some(now);
+                dirty = true;
+                return true;
+            };
+            if now.saturating_sub(closed) < GRACE {
+                return true;
+            }
+            let Some(path) = location(base, folder, &info.extension) else {
+                return true;
+            };
+            let dir = base.join(folder);
+            match crate::remote_catalog::guard_existing(&dir) {
+                Some(Some(_pin)) => {
+                    // Delete only our own filename. Never recursively remove a directory.
+                    if let Err(e) = fs::remove_file(path) {
+                        if e.kind() != std::io::ErrorKind::NotFound {
+                            return true;
+                        }
+                    }
+                }
+                Some(None) => (),
+                None => return true,
+            }
+            let _ = fs::remove_dir(dir);
+            dirty = true;
+            false
+        });
+        if dirty {
+            commit(base, entries)?;
+        }
+        Ok(())
+    })
+}
+
+pub fn image(base: &Path, pane: &str, path: &Path) -> Result<Vec<u8>, String> {
+    store(base, |entries| {
+        let missing = "attachment-missing";
+        let folder = path
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|s| s.to_str())
+            .ok_or(missing)?;
+        let info = entries.get(folder).ok_or(missing)?;
+        if info.pane != pane
+            || location(base, folder, &info.extension).as_deref() != Some(path)
+            || !matches!(info.extension.as_str(), "png" | "jpg" | "jpeg" | "webp")
+        {
+            return Err(missing.into());
+        }
+        let _pin = guard(path.parent().ok_or(missing)?).ok_or(missing)?;
+        let file = open_plain(path, false).ok_or(missing)?;
+        let mut data = Vec::new();
+        file.take((CHUNK * MAX_CHUNKS + 1) as u64)
+            .read_to_end(&mut data)
+            .map_err(|_| missing)?;
+        if data.len() as u64 != info.size || format!("{:x}", Sha256::digest(&data)) != info.hash {
+            return Err("attachment-changed".into());
+        }
+        Ok(data)
+    })
 }
 
 #[cfg(test)]
@@ -308,7 +429,7 @@ mod tests {
             chunks,
         };
         let save = |f| write_file(project.path(), temp.path(), f);
-        let (dir, path) = save(sample("txt", vec!["YQ==".into()])).unwrap();
+        let (dir, path, ..) = save(sample("txt", vec!["YQ==".into()])).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"a");
         assert!(Path::new(&path).starts_with(temp.path()));
         drop(dir);
@@ -351,24 +472,45 @@ mod tests {
     }
 
     #[test]
-    fn phone_files_replace_the_oldest_copy_only_after_the_agent_had_time() {
-        let start = Instant::now();
-        let stored = |n| Stored {
-            dir: tempfile::tempdir().unwrap(),
-            saved: start + Duration::from_secs(n as u64),
+    fn phone_files_follow_the_pane_and_survive_reopen() {
+        let project = tempfile::tempdir().unwrap();
+        let storage = tempfile::tempdir().unwrap();
+        let base = storage.path();
+        let upload = || {
+            save(
+                base,
+                project.path(),
+                "pane".into(),
+                Attachment {
+                    extension: "jpg".into(),
+                    chunks: vec![STANDARD.encode(b"image")],
+                },
+            )
+            .unwrap()
         };
-        let mut files = Vec::new();
-        for n in 0..MAX_FILES {
-            has_room(&files, start).unwrap();
-            add(&mut files, stored(n));
+        let path = PathBuf::from(upload());
+        for _ in 0..33 {
+            upload();
         }
-        let oldest = files[0].dir.path().to_owned();
-        assert_eq!(has_room(&files, start).unwrap_err(), FULL);
-        has_room(&files, start + KEEP).unwrap();
-        // Still there until the new file is stored.
-        assert!(oldest.exists() && files.len() == MAX_FILES);
-        add(&mut files, stored(MAX_FILES));
-        assert!(!oldest.exists() && files.len() == MAX_FILES);
+        let live = || HashSet::from(["pane".to_string()]);
+        collect(base, live(), 100000).unwrap();
+        assert_eq!(image(base, "pane", &path).unwrap(), b"image");
+        assert!(image(base, "other", &path).is_err());
+        collect(base, HashSet::new(), 100001).unwrap();
+        collect(base, HashSet::new(), 103600).unwrap();
+        assert!(path.exists());
+        collect(base, live(), 103601).unwrap();
+        collect(base, HashSet::new(), 200000).unwrap();
+        fs::write(&path, b"other").unwrap();
+        assert_eq!(
+            image(base, "pane", &path).unwrap_err(),
+            "attachment-changed"
+        );
+        fs::write(path.with_file_name("unrelated"), b"keep").unwrap();
+        collect(base, HashSet::new(), 203600).unwrap();
+        assert!(!path.exists());
+        assert!(path.with_file_name("unrelated").exists());
+        assert!(location(base, "../escape", "jpg").is_none());
     }
 
     #[test]
@@ -393,7 +535,7 @@ mod tests {
         let other = tempfile::tempdir().unwrap();
         let temp = other.path().join("Temp");
         fs::create_dir(&temp).unwrap();
-        let (upload, _) = write_file(
+        let (upload, ..) = write_file(
             project.path(),
             &temp,
             Attachment {

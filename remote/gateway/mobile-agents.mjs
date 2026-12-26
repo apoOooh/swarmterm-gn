@@ -49,6 +49,28 @@ async function visit(page, count, name) {
   await button(menu(page), name).tap()
 }
 export function registerAgents(mobile) {
+  for (const agent of ['codex', 'claude-code']) mobile(agent + ' live header follows starts and completions without opening controls', async f => {
+    const { page, snapshot } = f
+    const pane = snapshot.workspaces[0].panes[1]
+    await enter(page)
+    await button(page, 'Agents (2)').waitFor()
+    snapshot.launch = [{ agent, usageAvailable: true, accounts: [{ id: 'b', name: 'Work account' }] }]
+    pane.account = { revision: 'r', current: 'b', canSwitch: true }
+    pane.model = { name: 'New model', effort: 'high' }
+    pane.status = 'working'
+    f.respond = () => ({ agents: nodes().map(a => ({ ...a, state: 'completed' })) })
+    pane.agentRevision = 1
+    await f.push(snapshot)
+    await button(page, 'Agents (0 active)').waitFor({ timeout: 3000 })
+    assert.match(await page.locator('.session-meta').textContent(), /Work account.*New model · high/)
+    f.respond = () => ({ agents: nodes().slice(0, 1) })
+    pane.agentRevision++
+    await f.push(snapshot)
+    await button(page, 'Agents (1)').waitFor({ timeout: 3000 })
+    assert.equal(await menu(page).count(), 0)
+  }, paired(agent))
+
+
   mobile('agent tree shows metadata, pages a read-only chat and navigates grandchildren without losing a draft', async f => {
     const { page } = f
     await enter(page)

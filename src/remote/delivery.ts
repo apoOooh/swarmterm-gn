@@ -102,6 +102,7 @@ export interface Destination {
   tid: string
   spawn: string
   fileTarget: FileTarget
+  uploadOwner?: string
   fileScope: string
   /** Did the phone see the ordinary chat, now or in a recent interval? A
    * message belongs to the conversation, not to one task of its agent. */
@@ -194,7 +195,7 @@ export async function messageBody(q: Request, d: Destination, ready: () => void)
   let body = promptBody(q.text, attached)
   ready()
   if (attached) {
-    const paths = await resolveAttachments(q, d.fileTarget, d.fileScope, ready).catch(error => {
+    const paths = await resolveAttachments(q, d.fileTarget, d.fileScope, ready, d.uploadOwner).catch(error => {
       if (error instanceof DeliveryError || reasonCode(error)) throw error
       return stopDelivery('files')
     })

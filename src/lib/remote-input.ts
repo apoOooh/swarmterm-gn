@@ -87,7 +87,7 @@ const RULE = /^─{3,}$/
 const TOP_RULE = /^─{3,}(?:$|.*─$)/
 const CODEX_WARNING = /(?:^|\s+)⚠\s+\d+ warnings? · f2 to view$/i
 const CODEX_MODEL = /^(gpt-[\w.-]+(?: (?:terra|sol|luna|astra|codex|mini|nano|pro))?)(?: (none|minimal|low|medium|high|xhigh|max|ultra|persistent|default))?(?: fast)?$/i
-const CODEX_STATUS = /^(?:gpt-[\w.-]+(?: \w+){0,2}(?: fast)?|context \d{1,3}% left|\d{1,3}% context left|(?:5h|weekly) \d{1,3}%(?: left)?|\d+(?:\.\d+)?[km]? (?:used|in|out|window))$/i
+const CODEX_STATUS = /^(?:gpt-[\w.-]+(?: \w+){0,2}(?: fast)?|context \d{1,3}% left|\d{1,3}% context left|(?:5h|weekly) \d{1,3}%(?: left)?|\d+(?:\.\d+)?[kmb]? (?:used|in|out|window))$/i
 // A status line names the model first or after a separator, followed by the
 // effort. Read only below a composer, never from prose.
 const CLAUDE_MODEL = /(?:^|[|·]\s)((?:Opus|Sonnet|Haiku|Fable) \d+(?:\.\d+)?)(?: \([^)]*\))?(?: (low|medium|high|xhigh|max))?(?=\s|$)/
@@ -201,28 +201,21 @@ function matchesPrompt(screen: RemoteScreen, start: number, end: number, pasted?
   return matchesPastedRows(parts, pasted)
 }
 
-// Codex 0.179 lets users replace the context counter with a project
-// and branch, followed by usage counters. Only trust those free-form
-// identifiers inside a ruled composer and after an exact model field.
-function codexProjectStatus(row: string) {
-  // The provider label can wrap onto its own row after the output
-  // counter. Keep this suffix specific to the framed status line.
-  const status = row.replace(/( out)(?:\s+·\s+~?\$\d+(?:\.\d+)?)?(?:\s+·)?\s+\[default\]$/, '$1')
-  const [model, ...items] = status.split(/\s+·\s+/)
-  if (!items.length || !CODEX_MODEL.test(model) || MENU.test(row) || CONTROLS.test(squash(row))) return false
-  let counters = false
-  return items.every((part, i) => {
-    if (CODEX_STATUS.test(part)) {
-      counters = true
-      return true
-    }
-    if (part.endsWith('…') && i === items.length - 1 && !/[?›»❯]/.test(part)) return true
-    return !counters && i < 2 && /^[\p{L}\p{N}_.@/+-]+$/u.test(part)
-  })
+// Check the complete footer before any layout or truncation fallback.
+// Even a split permission hint must veto Enter when another badge follows.
+function safeCodexFooter(rows: string[]) {
+  const text = rows.join(' ')
+  const flat = squash(text)
+  return !MENU.test(text) && !CONTROLS.test(flat) && !REQUEST.test(flat) && !APPROVAL.test(flat) && !VIEWER.test(flat) &&
+    !/[?›»❯>|]/.test(text) && !/\b(?:enter|esc|tab|ctrl|confirm|approve|allow|trust|select|deny|cancel|press)\b/i.test(text) &&
+    !/(?:^|\s)\d+[.)]\s+\S/.test(text) && !rows.some(line => DECISION.test(line))
 }
 
-function codexFooter(rows: string[], pasted?: string, framed = false) {
-  const last = rows.at(-1)?.replace(CODEX_WARNING, '').trimEnd() ?? ''
+function codexFooter(rows: string[], pasted?: string, framed = false, fullWidth = false) {
+  // A warning can share the shortcut row or wrap onto its own row.
+  const tail = rows.pop()?.replace(CODEX_WARNING, '').trimEnd()
+  if (tail) rows.push(tail)
+  const last = rows.at(-1) ?? ''
   const shortcuts = SHORTCUTS.test(last)
   // During generation Codex replaces its shortcut hint. Only accept that
   // footer below a ruled composer, never on a question or approval screen.
@@ -230,18 +223,28 @@ function codexFooter(rows: string[], pasted?: string, framed = false) {
     rows.pop()
     if (!rows.length) return true
   }
+  // A narrow pane leaves out the shortcuts.
+  if (shortcuts || !last || /^← (?:for|\d+) agents?$/.test(last)) rows.pop()
+  if (!rows.length) return pasted !== undefined || shortcuts
+  if (framed && !safeCodexFooter(rows)) return false
   // With the autocomplete list open a long absolute path and the turn
   // title can wrap at the separator into a second status line.
   if (framed && rows.length === 2 && MODEL_PATH.test(rows[0]) &&
       / ·$/.test(rows[0]) && /^[\p{L}\p{N}_. -]+$/u.test(rows[1]) &&
       !NUMBERED.test(rows[1]) && !rows.some(row => MENU.test(row)) &&
       !CONTROLS.test(squash(rows.join('')))) return true
-  // A narrow pane leaves out the shortcuts.
-  if (shortcuts || !last || /^← (?:for|\d+) agents?$/.test(last)) rows.pop()
-  if (!rows.length) return pasted !== undefined || shortcuts
-  // At 44 columns the cut can fall on either side of a separator or
-  // inside a token counter. Reassemble only the known model-led layout.
-  if (framed && rows.length <= 4 && codexProjectStatus(rows.join(' '))) return true
+  // The configurable status line can wrap or truncate any widget. With
+  // two full-width rules, an enabled cursor marker and an empty field
+  // (or our exact paste), the first model cell identifies the composer.
+  if (framed && rows.length <= 6) {
+    if (fullWidth && CODEX_MODEL.test(rows[0].split(/\s+·(?:\s+|$)/)[0])) return true
+    // Cropped frames need positive evidence for every custom widget.
+    const [model, ...items] = rows.join(' ').replace(/\s+\[default\]$/, '').split(/\s+·\s+/)
+    if (CODEX_MODEL.test(model) && items.every((part, i) => CODEX_STATUS.test(part) ||
+      /^~?\$[\d,]+(?:\.\d+)?[kmb]?$/i.test(part) ||
+      (i < 2 && /^[\p{L}\p{N}_.@/+-]+$/u.test(part)) ||
+      (part.endsWith('…') && i === items.length - 1))) return true
+  }
   return rows.every(row => {
     if (MENU.test(row)) return false
     // A narrow pane wraps before a separator.
@@ -323,7 +326,8 @@ function codexField(screen: RemoteScreen, pasted?: string) {
   const framed = RULE.test(rows[cursor + 1]?.trim() ?? '')
   if (framed && !RULE.test(rows[start - 1]?.trim() ?? '')) return
   if (pasted?.startsWith('/') && conflictingCompletion(rows, framed ? start - 1 : start, pasted)) return
-  if (codexFooter(framed ? after.slice(1) : after, pasted, framed))
+  const fullWidth = framed && rows[start - 1].length === screen.cols && rows[cursor + 1].length === screen.cols
+  if (codexFooter(framed ? after.slice(1) : after, pasted, framed, fullWidth))
     return { input: 'message' as const, context: framed ? 'box' + prompt[0] : prompt[0] }
 }
 

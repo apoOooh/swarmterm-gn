@@ -82,8 +82,8 @@ export function PaneAccounts({ pane, options, busy, refresh, change, edit }: Pro
         <b>Account</b>
         <bdi>{pool && <span className="account-prefix">{pool.name} › </span>}{current.name}</bdi>
         {status ? <span className="pane-account-status">{status}</span> : age && <Clock3 size={15} data-age aria-label={age} />}
-        <span className="pane-account-usage">5h {percent(usage?.fiveHour)}</span>
-        <span className="pane-account-usage">7d {percent(usage?.sevenDay)}</span>
+        {usage?.fiveHour && <WindowLine label="5h " value={usage.fiveHour} />}
+        {usage?.sevenDay && <WindowLine label="7d " value={usage.sevenDay} />}
         <ChevronDown size={16} aria-hidden="true" />
       </button>
       {trigger && <AccountPicker trigger={trigger} close={() => show(undefined)} options={options}

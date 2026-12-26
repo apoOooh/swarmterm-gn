@@ -79,6 +79,16 @@ fn command_screen(agent: &str, status: &str, text: &str) {
     let rule = "──────────────────────────────";
     if agent == "claude" {
         print!("{rule}\r\n❯ {text}\r\n{rule}\r\n");
+        if status == "Selected model Opus" {
+            // The first message after switching models crosses a retry timer
+            // and the custom status line, both before and after paste.
+            print!("  ⚠ Usage limit reached · limit resets\r\n  2:30pm\r\n");
+            print!("    Continuing automatically at 2:30pm ·\r\n    esc to cancel · /usage-credits to\r\n    continue now\r\n");
+            print!("  5h ████████ 100% 3h 40m left\r\n  7d ████████ 99% 5d 1h left\r\n");
+            print!("  Opus 5.6 low ██░░░░░░ 240.8k/1.0M ($4.24)\x1b[3;{}H", 3 + text.len());
+            io::stdout().flush().unwrap();
+            return;
+        }
         // Claude's Detailed status spans multiple rows below the input box.
         print!("Opus 5.5 high ███░░░░░ 412k/1.0M\r\n5h █████░░░ 63% | 7d ███░░░░░ 41%\r\n");
         print!("⎇ dev | cache 91% (warm 4m left)\r\n\u{2800}\r\n");

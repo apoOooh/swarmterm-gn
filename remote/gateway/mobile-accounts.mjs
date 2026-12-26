@@ -3,7 +3,7 @@ import { inventory } from './mobile-fixture.mjs'
 
 const accountDialog = page => page.locator('dialog[open]:not(.session-sheet)')
 const button = (page, name) => page.getByRole('button', { name, exact: true })
-async function open(f, agent = 'codex') {
+async function open(f, agent = 'codex', controls = true) {
   const snapshot = inventory()
   const at = Date.now() - 600000
   const seconds = Math.floor(at / 1000)
@@ -20,12 +20,47 @@ async function open(f, agent = 'codex') {
   await f.push(snapshot)
   await f.page.getByText('Remote access', { exact: true }).click()
   await f.page.getByText('All tests passed.').waitFor()
-  await button(f.page, 'Show session controls').tap()
-  await f.page.locator('.pane-account').waitFor()
+  if (controls) {
+    await button(f.page, 'Show session controls').tap()
+    await f.page.locator('.pane-account').waitFor()
+  }
   return pane
 }
 
 export function registerAccounts(mobile) {
+  for (const agent of ['codex', 'claude-code']) mobile(agent + ' live usage follows working chat with controls closed', async f => {
+    const pane = await open(f, agent, false)
+    const quota = f.page.locator('.session-quota')
+    await quota.filter({ hasText: '5H 32%' }).waitFor()
+    pane.status = 'working'
+    const account = f.snapshot.launch[0].accounts[0]
+    account.usage = { at: Date.now(), fiveHour: { pct: 48 }, sevenDay: { pct: 78 } }
+    await f.push(f.snapshot)
+    await quota.filter({ hasText: '5H 48%' }).waitFor()
+    delete account.usage.fiveHour
+    await f.push(f.snapshot)
+    await quota.filter({ hasText: '7D 78%' }).waitFor()
+    assert.equal(f.requests.some(q => q.op === 'account.refresh'), false)
+  })
+
+  mobile('session menu shows local reset times for only the active account windows', async f => {
+    const { page } = f
+    const pane = await open(f, 'claude-code')
+    const rows = page.locator('.pane-account .account-window')
+    const usage = f.snapshot.launch[0].accounts[0].usage
+    const expected = await page.evaluate(seconds => new Intl.DateTimeFormat(undefined,
+      { weekday: 'short', hour: 'numeric', minute: '2-digit' }).format(seconds * 1000), usage.sevenDay.resetsAt)
+    delete usage.fiveHour
+    await f.push(f.snapshot)
+    await rows.filter({ hasText: expected }).waitFor()
+    await rows.nth(1).waitFor({ state: 'detached' })
+    assert.match(await rows.textContent(), /7d 67% usedResets /)
+    pane.account.current = 'b'
+    await f.push(f.snapshot)
+    await rows.filter({ hasText: 'Reset unknown' }).waitFor()
+    assert.equal(await rows.count(), 1)
+  })
+
   mobile('header aligns account and model and reserves usage through account changes', async f => {
     const { page } = f
     const pane = await open(f, 'claude-code')
@@ -90,6 +125,9 @@ export function registerAccounts(mobile) {
     const pane = await open(f)
     const bar = page.locator('.pane-account')
     assert.match(await bar.textContent(), /Work.*5h 32%.*7d 67%/)
+    assert.equal(await bar.getByText(/Resets /).count(), 2)
+    assert.ok(await bar.locator('.account-window span').evaluateAll(nodes =>
+      nodes.every(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1)))
     const screenshot = process.env.REMOTE_ACCOUNT_SCREEN
     if (screenshot) await page.screenshot({ path: screenshot + '-chat.png' })
     await button(page, 'Hide session controls').tap()

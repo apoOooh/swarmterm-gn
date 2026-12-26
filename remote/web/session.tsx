@@ -1,3 +1,5 @@
+import { DrawingScope } from './annotate'
+import { allowsFiles } from './composer-files'
 import { AgentLinks, type AgentChoices } from './activity-rows'
 import { Agents } from './agents'
 import { mediaInventory } from './media-read'
@@ -18,6 +20,7 @@ import { useCommands, type MenuInput } from './cli'
 import { RecoveredFile } from './file-picker'
 import { CreateDialog } from './create-dialog'
 import type { CreateIntent } from './create'
+import { Tasks } from './tasks'
 import { PaneDrawer } from './pane-drawer'
 import { Directory, PaneState, paneStatusLabel, type DirectoryProps, useDirectoryView } from './directory'
 import { SessionHeader, SessionSheet, AgentButton } from './session-header'
@@ -50,7 +53,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const [recent, browse] = useState<(Workspace & { destination?: Pane }) | 'expired'>()
   const [target, pick] = useState<string>()
   const [controls, showControls] = useState<HTMLButtonElement>()
-  const [live, setLive] = useState(false)
+  // Undefined follows the first transcript automatically. False is an explicit Chat choice.
+  const [live, setLive] = useState<boolean>()
   const seen = useMediaSeen()
   const directoryView = useDirectoryView()
   const desktop = useSyncExternalStore(onWidthChange, () => wide.matches)
@@ -92,7 +96,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   })
   const busy = acting || sending
   const draft = messages.active.text
-  const readLive = live || !p?.history
+  const canChat = !!p && (p.history || (!w?.saved && supported(p.agent)))
+  const readLive = !canChat || (live ?? !p?.history)
   const revision = useRef(0)
   const watching = useRef<'chat' | 'live' | undefined>(undefined)
   const suspended = useRef(false)
@@ -189,11 +194,11 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     received.current = undefined
     setInventory(undefined)
   }
-  usePaneWatch(ref, ready, endpoint, readLive, revision, watching, notify)
+  usePaneWatch(ref, ready, endpoint, !readLive && !p?.history ? 'pending' : readLive, revision, watching, notify)
 
-  function navigate(value?: string, output = false, source?: 'history' | 'create') {
+  function navigate(value?: string, output?: boolean, source?: 'history' | 'create') {
     const restoring = source === 'history'
-    if (value === target && (live === output || !p?.history)) return
+    if (value === target && (live === output || !canChat || (!restoring && output === readLive))) return
     const destination = findPane(rows, value)
     const generation = destination.p?.generation
     const key = readingKey(w, p)
@@ -254,7 +259,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       return
     }
     directoryView.select(!!route.saved)
-    navigate(route.target, !!route.live, 'history')
+    navigate(route.target, route.live, 'history')
     browse(workspace && (scope?.resume ? { ...workspace, destination: next } : workspace))
     restoreView({ ...route })
   }
@@ -429,7 +434,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     // Restore the reader's place when Live output was opened from this chat.
     const prior = trail.previous
     if (prior && prior.pc === pc && prior.target === target && prior.generation === p?.generation &&
-      !prior.live && !prior.branch && !prior.recent && !prior.media && trail.back()) return
+      (prior.live === false || (prior.live === undefined && p?.history)) && !prior.branch && !prior.recent && !prior.media && trail.back()) return
     navigate(target, false)
   }
   function backToWorkspaces() {
@@ -459,6 +464,9 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const showRail = desktop && inChat
   return (
     <section className={'remote-connection' + (showRail ? ' split-view' : '')}>
+      <DrawingScope origin={inChat && !branch ? JSON.stringify([pc, target, p.generation]) : undefined}
+        attach={inChat && !branch && allowsFiles(p) && !composer.sending && !draft.trimStart().startsWith('/')
+          ? composer.attachMarked : undefined}>
       <input ref={composer.fileInput} type="file" hidden multiple onChange={e => finishSelection(e.currentTarget)} />
       {confirmation.dialog}
       {poolEdit && (
@@ -489,7 +497,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                   {account?.name !== w.name && <span className="session-workspace">{w.name}</span>}
                 </span>
               </button>
-              {readLive && p.history && <button aria-label="Back to chat" title="Back to chat"
+              {readLive && canChat && <button aria-label="Back to chat" title="Back to chat"
                 disabled={busy || !!pressing} onClick={backToChat}><MessagesSquare size={18} /><span>Back to chat</span></button>}
               <AgentButton tree={agentTree} busy={busy || !!pressing} />
               <button className="session-more" aria-label="More session actions" aria-haspopup="dialog"
@@ -526,7 +534,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             open={({ workspaceId, paneId }) => {
               directoryView.reveal(workspaceId)
               if (!target && directoryView.saved) trail.visit({ pc }, true)
-              navigate(workspaceId + '/' + paneId, false, 'create')
+              navigate(workspaceId + '/' + paneId, undefined, 'create')
             }}
           />
         )}
@@ -633,7 +641,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             client={ref.current!} workspace={w.id} pane={p} branch={branch}
             busy={busy || !!pressing} select={selectAgent} onTree={setAgentTree} />}
           {!branch && <MediaScope key={draftIdentity(target, p.generation)} client={ref.current!}
-            workspace={w.id} pane={p} seen={seen} restored={restored}>
+            workspace={w.id} pane={p} seen={seen} restored={restored} sections={history.sections}>
             {controls && <SessionSheet trigger={controls} close={() => showControls(undefined)}
               pane={p} workspace={w.name} busy={busy} commands={commands}
               saved={w.saved} readLive={readLive} setMode={mode => navigate(target, mode)}
@@ -665,6 +673,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                     ...change, agent: p.agent, accountRevision: p.account!.revision,
                   }), trigger, name)} />
               )}
+              {directoryProps.tasks?.available && <Tasks {...directoryProps.tasks} />}
             </SessionSheet>}
             <Chat
               bookmark={bookmark}
@@ -693,6 +702,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           </AgentLinks.Provider>
         )}
       </div>
+      </DrawingScope>
     </section>
   )
 }

@@ -2,7 +2,7 @@ import { checkInlineImage } from './media.mjs'
 import { seedClaudeAgents, checkAgents } from './agents.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { appendFile, mkdir, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { until } from './environment.mjs'
 import { button, card } from './catalog.mjs'
@@ -144,8 +144,10 @@ export async function checkClaude(page, mobile, claude, step) {
   }) + '\n')
   await pending.getByLabel('In conversation').waitFor()
   assert.equal(await pending.count(), 1)
+  const old = new Date('2020-01-01T00:00:00Z')
+  await utimes(join(claude.cwd, 'offline-screen.png'), old, old)
   await appendFile(claude.transcript, JSON.stringify({
-    type: 'assistant', sessionId: claude.id, cwd: claude.cwd, timestamp: new Date().toISOString(),
+    type: 'assistant', sessionId: claude.id, cwd: claude.cwd, timestamp: old.toISOString(),
     message: { role: 'assistant', content: [{ type: 'text', text: join(claude.cwd, 'offline-screen.png') }] },
   }) + '\n')
   await checkInlineImage(mobile, step, 'Claude')
