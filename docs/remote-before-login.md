@@ -197,15 +197,28 @@ The worker runs as you, without the administrator group, with six harmless
 privileges and medium integrity, like your desktop. Windows services, remote
 registry, scheduled tasks and the Windows folder refuse it.
 
-One limit cannot be closed by software. Windows answers a program that connects
-to its own PC (for example `\\localhost\C$`) with the full token it saved for
+One limit remains if your account is an administrator. When a program connects to
+the file sharing of its own PC, Windows answers with the full token it saved for
 the logon, and the only password-free logons Windows offers (network and batch)
 have a full token for an administrator. A program in the worker, such as an
 agent that the phone starts, can reach administrator rights this way. Your
 desktop is held back only by the question that Windows asks, and not at all
 if it is set not to ask. Whoever is paired is therefore as trusted as an
-administrator of this PC. If that is too much, use a standard Windows account for
-your daily work.
+administrator of this PC.
+
+Swarmterm cannot close this path itself. You can:
+
+- **Turn off file sharing.** Set the Windows service "Server" (`LanmanServer`)
+  to Disabled and restart. In our test this closed the path. Other devices can
+  then no longer open folders or printers that this PC shares. The set-up does
+  not change this service. It closes the one path we found and is no proof that
+  there is no other.
+- **Use a standard Windows account** for your daily work. It has no administrator
+  token to answer with. We have not measured this case yet.
+
+Programs in the worker cannot use secrets that Windows protects with your
+password (user-scope DPAPI). Saving one there fails. With an earlier build it
+succeeded once, and the secret could not be read after sign-in.
 
 ## Turn off or roll back
 

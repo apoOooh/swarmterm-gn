@@ -584,16 +584,26 @@ the rights of the user who set it up. The controls:
   anything. The supervisor refuses administrator rights as a second check. So
   whoever can replace the per-user `swarmterm.exe` gains nothing beyond that user.
   **Residual risk, measured:** that is the token, not the logon session.
-  A connection of a worker process to its own PC (`\\localhost\C$`) is answered
+  A connection of a worker process to the file sharing of its own PC is answered
   with the full token of the session, so such a process, including an agent the
   phone starts, can reach administrator rights when the owner is an
-  administrator. A separate session, other logon types (Windows refuses all but
-  network and batch for S4U) and direct calls (services, WMI, tasks, remote
-  registry, pipes, SSPI, linked token) were tested: only this path is open. A
-  standard Windows account has none of it. The set-up script warns, and the
-  paired phone is trusted like an administrator of that PC.
-- The logon is a network logon. It has no access to the owner's saved
-  passwords or DPAPI secrets, and cannot damage them.
+  administrator. A separate session and other logon types (Windows refuses all
+  but network and batch for S4U) do not avoid it. Direct calls (services, WMI,
+  tasks, remote registry, pipes, SSPI, linked token) were refused, so this is the
+  only open path among those tested. **Optional mitigation, measured:** with the
+  Windows service `LanmanServer` (file sharing) disabled the path is closed. The
+  set-up leaves that to the owner, because it ends all sharing from that PC. It
+  is not a proof of full isolation. A standard Windows account has no
+  administrator token to answer with, but this case is not measured yet. The
+  set-up script warns, and the paired phone is trusted like an administrator of
+  that PC.
+- The logon is a network logon. In the tests it could not read or write the
+  owner's saved passwords (Credential Manager), and they were intact after
+  sign-in. A batch logon lost them. With the final build the worker cannot seal
+  user-scope DPAPI secrets. An earlier build could once, and the owner could not
+  read that secret after sign-in, while an older secret of the owner stayed
+  readable. Reading the owner's secrets after sign-in is not yet confirmed for
+  the final build.
 - For the time it is set up, `remote-boot.bin` holds a copy of the pairing
   encrypted with machine-scope DPAPI, readable by the owner and SYSTEM only.
   Someone with the disk of a PC without BitLocker can decrypt it. Removing the

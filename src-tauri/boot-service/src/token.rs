@@ -4,9 +4,11 @@
 //! administrator rights. The worker therefore gets a limited token: the full
 //! one is only used to load the profile and to derive it, and the result is
 //! checked again. This limits what the token can do directly. It does not
-//! limit the logon session: Windows answers a program's connection to its own
-//! PC (`\\localhost\C$`) with the full token cached for that session, and S4U
-//! offers no logon type without it (only network and batch work). The set-up
+//! limit the logon session: Windows answers a program's connection to the file
+//! sharing of its own PC with the full token cached for that session, and S4U
+//! offers no logon type without it (only network and batch work). Nothing here
+//! can close that. Disabling the `LanmanServer` service does (measured), but it
+//! ends all sharing from the PC, so it stays the owner's choice. The set-up
 //! script and `docs/remote-before-login.md` say so.
 use crate::win::*;
 use std::mem::{size_of, transmute, zeroed};

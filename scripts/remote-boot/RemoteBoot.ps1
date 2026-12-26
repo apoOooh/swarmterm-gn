@@ -340,7 +340,8 @@ $settings.GetEnumerator() | ForEach-Object { "$($_.Key): $($_.Value)" }
 if ([Security.Principal.WindowsIdentity]::GetCurrent().Groups.Value -contains 'S-1-5-32-544') {
     Write-Warning ('This account is an administrator. Windows cannot limit a password-free logon to the rights of the desktop: a program in the worker (also an agent ' +
         'the phone starts) can reach administrator rights through the PC''s own network share. A desktop is held back only by the question Windows asks. ' +
-        'If a paired phone must never get this, run Windows with a standard account.')
+        'Disabling the Windows service "Server" (LanmanServer) closes this path, but other devices can then no longer open folders or printers this PC shares. ' +
+        'This set-up does not change that service. A paired phone stays as trusted as an administrator of this PC. See docs/remote-before-login.md, "Rights of the worker".')
 }
 if (!$PSCmdlet.ShouldProcess($serviceName, "Install the service for $($owner.Name), start Swarmterm at sign-in")) { return }
 
