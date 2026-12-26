@@ -117,7 +117,7 @@ the backend, not only greyed out. ADMX/ADML templates and all values: [admin-pol
 
 ## Verify a download
 
-Every release has `SHA256SUMS.txt`, CycloneDX SBOMs (`sbom-rust.cdx.json`, `sbom-rust-host.cdx.json`,
+Every release has `SHA256SUMS.txt`, CycloneDX SBOMs (`sbom-rust*.cdx.json`, one per program, and
 `sbom-npm.cdx.json`) and Sigstore-signed SLSA build provenance created by the
 [release workflow](../.github/workflows/release.yml) for every installer, SBOM and the checksum file.
 

@@ -11,7 +11,7 @@ const state = join(common, 'swarm-ci')
 const files = ['local-ci.mjs', 'ci-jobs.mjs', 'release-check.mjs']
 const read = path => readFileSync(path, 'utf8').replaceAll('\r\n', '\n')
 const hook = '#!/bin/sh\n# Swarmterm local CI\nexec node "$(git rev-parse --git-common-dir)/swarm-ci/local-ci.mjs" hook "$@"\n'
-const workflow = '99f77d8139da6af9b5aa1e7023454ab1dc606bb7'
+const workflow = 'e57d62704cd21d2857b47494eb2efc946a692bcc'
 const [mode, arg, url] = process.argv.slice(2)
 mkdirSync(state, { recursive: true })
 

@@ -35,6 +35,8 @@ mod preview;
 mod prof;
 mod pty;
 mod remote;
+#[cfg(windows)]
+pub mod remote_boot;
 mod remote_catalog;
 mod remote_commands;
 mod remote_files;
@@ -118,6 +120,15 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init())
         .setup(move |app| {
+            #[cfg(windows)]
+            let defer_host = app.config().identifier == "com.apooooh.swarmterm.gn"
+                && remote_boot::configured(&app.path().app_local_data_dir()?)?;
+            #[cfg(not(windows))]
+            let defer_host = false;
+            #[cfg(windows)]
+            if defer_host {
+                app.manage(remote_boot::Handoff::default());
+            }
             crate::prof::start(app.handle());
             // The main window is `create: false` in tauri.conf.json and built
             // here from that same entry, because whether it may take focus is
@@ -132,9 +143,13 @@ pub fn run() {
                     .first()
                     .cloned()
                     .ok_or("tauri.conf.json defines no main window")?;
-                tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
-                    .focused(start_mode.focused())
-                    .build()?;
+                let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
+                    .focused(start_mode.focused());
+                if defer_host {
+                    builder =
+                        builder.initialization_script("window.__SWARM_BOOT_HANDOFF__ = true;");
+                }
+                builder.build()?;
             }
             // Before any pane exists that could ask for a preview.
             preview::init(app.handle());
@@ -237,23 +252,11 @@ pub fn run() {
             crate::voice::init(app.handle());
             // Terminal host switch (SWA-55); the host starts with the first
             // pane that needs it, not here.
-            crate::host_client::init(app.handle());
-            // Boot the MCP server. Any failure is logged and swallowed: browser
-            // preview via MCP just won't work for this run, but Swarmterm as a
-            // whole still functions.
-            let handle_for_mcp = app.handle().clone();
-            // DisableMcp: no listener at all, so panes get no SWARMTERM_MCP_URL.
-            let mcp_allowed = !app.state::<AppState>().admin_policy.disable_mcp;
-            tauri::async_runtime::spawn(async move {
-                if !mcp_allowed {
-                    eprintln!("mcp: disabled by admin policy");
-                    return;
-                }
-                match crate::mcp::start(handle_for_mcp).await {
-                    Ok(url) => eprintln!("mcp: listening on {url}"),
-                    Err(e) => eprintln!("mcp: {e}"),
-                }
-            });
+            if !defer_host {
+                start_host_services(app.handle());
+            }
+            #[cfg(windows)]
+            remote_boot::attend(app.handle(), defer_host);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -302,6 +305,11 @@ pub fn run() {
             commands::war_room_pane_labels_set,
             commands::remote_session_titles,
             commands::remote_secret,
+            commands::remote_desktop_ready,
+            commands::save_boot_panes,
+            commands::remote_boot_manage,
+            commands::remote_boot_pulse,
+            commands::remote_boot_report,
             commands::remote_agent_tree,
             commands::remote_thread_update,
             commands::remote_tool_detail,
@@ -477,4 +485,24 @@ fn install_named_runtime() {
     // Tauri only borrows a handle; the runtime must outlive the app.
     Box::leak(Box::new(rt));
     tauri::async_runtime::set(handle);
+}
+
+pub(crate) fn start_host_services(app: &tauri::AppHandle) {
+    crate::host_client::init(app);
+    // Boot the MCP server. Any failure is logged and swallowed: browser
+    // preview via MCP just won't work for this run, but Swarmterm as a
+    // whole still functions.
+    let handle_for_mcp = app.clone();
+    // DisableMcp: no listener at all, so panes get no SWARMTERM_MCP_URL.
+    let mcp_allowed = !app.state::<AppState>().admin_policy.disable_mcp;
+    tauri::async_runtime::spawn(async move {
+        if !mcp_allowed {
+            eprintln!("mcp: disabled by admin policy");
+            return;
+        }
+        match crate::mcp::start(handle_for_mcp).await {
+            Ok(url) => eprintln!("mcp: listening on {url}"),
+            Err(e) => eprintln!("mcp: {e}"),
+        }
+    });
 }

@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- Experimental: Remote before Windows sign-in. After a restart the paired
+  phone reaches the PC while nobody is signed in, without a stored password. A
+  Windows service starts a background worker with your limited rights. It
+  reopens saved Codex and Claude Code sessions, and the phone can start new
+  ones. The desktop takes the running sessions over. Off by default. Enable it in
+  Settings → Remote control. The installer includes the worker runtime. See `docs/remote-before-login.md`, also for the limits.
+
 ## [1.35.28] - 2026-12-26
 
 [Changes since 1.35.24](https://github.com/apoOooh/swarmterm-gn/compare/v1.35.24...v1.35.28)

@@ -69,6 +69,32 @@ export function inputDroppedEntry(paneLabel: string, at: number): NewCenterEntry
   }
 }
 
+export const BOOT_ALERT_ID = 'backend:remote-boot'
+const BOOT_FINDINGS: Record<string, string> = {
+  service: 'its Windows service is not installed. Run Set up Remote before sign-in again',
+  'no-check': 'the daily check did not run. Restart Swarmterm; if it stays, run the setup again',
+  elevated: 'it would run with administrator rights and refuses to',
+  'switched-off': 'it is switched off by an administrator',
+  pairing: 'no phone is paired',
+  node: 'Node.js 24 or later was not found',
+  gateway: 'the gateway did not answer',
+  'terminal-host': 'terminals do not start in the background',
+  worker: 'the background worker did not answer',
+  installation: 'files of the installation are missing. Install Swarmterm again',
+  'no-cli': 'neither Claude Code nor Codex starts in the background',
+  login: 'no Claude Code or Codex account is signed in',
+  files: 'the account list or setup file is damaged',
+  sessions: 'some saved sessions would not open again',
+  'cli:codex': 'Codex does not start in the background',
+  'cli:claude-code': 'Claude Code does not start in the background',
+}
+
+/** The next restart would leave the phone without access, or with less. */
+export function bootFindingsEntry(codes: string[], at: number): NewCenterEntry {
+  const known = codes.map(code => BOOT_FINDINGS[code] ?? 'the check failed')
+  return { kind: 'backend', terminalId: BOOT_ALERT_ID, title: 'Remote before sign-in needs attention', detail: 'After a restart: ' + [...new Set(known)].join('; ') + '.', at }
+}
+
 /** Minimum gap between two input-dropped alerts for the same pane. */
 export const INPUT_ALERT_INTERVAL_MS = 5_000
 

@@ -77,7 +77,7 @@ import {
   type SuppressState
 } from '@/lib/terminal-input-client'
 import { AgentStateDetector, type DetectorDeps } from '@/lib/agent-state/detector'
-import { draftRow, promptBoxDraftText, promptBoxHasDraft, type DraftRow } from '@/lib/prompt-draft'
+import { draftRow, promptBoxDraftText, promptBoxHasDraft, rowWidth, type DraftRow } from '@/lib/prompt-draft'
 import { choiceFreeTextActive, choiceFreeTextFilled, type ChoiceQuestion } from '@/lib/choice-freetext'
 import { beforeDialog, heldScreen, isClaudeLoginCode, remoteInput, remoteMenu, screenModel, type RemoteInput, type RemoteScreen } from '@/lib/remote-input'
 import { nextChoice, nextRequest } from '@/lib/choice-hook'
@@ -2248,12 +2248,7 @@ function remoteScreen(entry: Entry): RemoteScreen {
     },
     rowWidth: i => {
       const line = buffer.getLine(buffer.baseY + i)
-      if (!line) return 0
-      const cell = buffer.getNullCell()
-      for (let x = line.length - 1; x >= 0; x--) {
-        if (line.getCell(x, cell)?.getChars().trim()) return x + cell.getWidth()
-      }
-      return 0
+      return line ? rowWidth(line, buffer.getNullCell()) : 0
     },
     typed: i => {
       const line = buffer.getLine(buffer.baseY + i)

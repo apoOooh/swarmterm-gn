@@ -266,6 +266,24 @@ fn exit_log_line(code: Option<i32>, stderr: &[u8], stderr_len: u64) -> String {
 
 fn probe_help(timeout: Duration) -> Result<String, Undecided> {
     let binary = crate::agents::find_agent_binary("codex").ok_or(Undecided::NoBinary)?;
+    probe_binary(&binary, timeout, &crate::terminal_env::child_policy())
+}
+
+/// Boot runs the configured executable directly. It can differ from the
+/// desktop PATH binary, so never read or seed the desktop probe cache here.
+#[cfg(windows)]
+pub(crate) fn supported_for_binary(
+    binary: &Path,
+    policy: &crate::terminal_env::EnvPolicy,
+) -> Option<bool> {
+    classify(&probe_binary(binary, SPAWN_PROBE_TIMEOUT, policy)).map(Caps::spawn)
+}
+
+fn probe_binary(
+    binary: &Path,
+    timeout: Duration,
+    policy: &crate::terminal_env::EnvPolicy,
+) -> Result<String, Undecided> {
     let mut output = tempfile::tempfile().map_err(|_| Undecided::Io)?;
     let stdout = output.try_clone().map_err(|_| Undecided::Io)?;
     let mut errors = tempfile::tempfile().map_err(|_| Undecided::Io)?;
@@ -273,9 +291,9 @@ fn probe_help(timeout: Duration) -> Result<String, Undecided> {
     let path = probe_path(
         &crate::runtime_path::login(),
         &std::env::var("PATH").unwrap_or_default(),
-        &binary,
+        binary,
     );
-    let mut command = crate::terminal_env::command(&binary);
+    let mut command = crate::terminal_env::command_with(policy, binary);
     command
         .arg("--help")
         .env("PATH", path)

@@ -110,6 +110,64 @@ pub fn locate(
     })
 }
 
+/// Marks the directory of a host the pre-login worker started. That host
+/// runs in Windows' service session, so it must never be this build's
+/// ordinary host: the desktop only attaches its panes, new ones run in the
+/// signed-in session.
+const BOOT_SUFFIX: &str = "-boot";
+const PIPES: &str = r"\\.\pipe\";
+
+pub fn is_boot_dir(dir: &Path) -> bool {
+    dir.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with(BOOT_SUFFIX))
+        && dir
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|n| n == HOSTS_DIR)
+}
+
+/// The host the pre-login worker uses, always in the versioned layout.
+pub fn locate_boot(local: &Path, app_version: &str, bundled: &Path) -> Result<HostDir, String> {
+    let mut host = locate(local, app_version, bundled, true)?;
+    let mut name = host.data_dir.into_os_string();
+    name.push(BOOT_SUFFIX);
+    host.data_dir = PathBuf::from(name);
+    host.exe = host.data_dir.join(HOST_EXE);
+    Ok(host)
+}
+
+/// A verified copy of the shipped host in a folder of its own.
+pub fn at(data_dir: &Path, bundled: &Path) -> Result<HostDir, String> {
+    let hash = sha256_file(bundled).map_err(|e| format!("read {}: {e}", bundled.display()))?;
+    Ok(HostDir {
+        exe: data_dir.join(HOST_EXE),
+        data_dir: data_dir.to_path_buf(),
+        source: Some((bundled.to_path_buf(), hash)),
+    })
+}
+
+/// Data dirs of the hosts other than `own` whose pipe exists. The pipe
+/// decides, not the pid: a discovery file outlives a reboot and its pid can
+/// belong to any process by then.
+pub fn running(local: &Path, own: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut pipes: std::collections::HashMap<String, PathBuf> = others(local, own)
+        .into_iter()
+        .filter_map(|d| {
+            let pipe = read_endpoint(&d)?.pipe;
+            Some((pipe.strip_prefix(PIPES)?.to_lowercase(), d))
+        })
+        .collect();
+    let mut found = Vec::new();
+    if pipes.is_empty() {
+        return Ok(found);
+    }
+    for entry in std::fs::read_dir(PIPES)? {
+        found.extend(pipes.remove(&entry?.file_name().to_string_lossy().to_lowercase()));
+    }
+    Ok(found)
+}
+
 /// Copy the shipped binary into the version directory unless an intact
 /// copy is there. Checked by hash on every start, not by existence: a copy
 /// that was cut short or altered must not run. Written under a temporary
@@ -196,6 +254,143 @@ fn sha256_file(path: &Path) -> std::io::Result<String> {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect())
+}
+
+/// A discovery record can outlive a reboot. A live PID alone does not
+/// identify the server. Preserve uncertainty if Windows refuses inspection:
+/// the boot handoff must not treat a possibly outstanding create as absent.
+pub(super) fn endpoint_may_be_live(host: &HostDir) -> bool {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    let Some(ep) = read_endpoint(&host.data_dir) else {
+        return host
+            .data_dir
+            .join(ENDPOINT_FILE)
+            .try_exists()
+            .unwrap_or(true);
+    };
+    let mut image = vec![0u16; 32768];
+    let mut len = image.len() as u32;
+    // SAFETY: both queries use the same live handle. The buffer holds len
+    // UTF-16 code units, and the handle is closed before inspecting results.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, ep.pid);
+        if handle.is_null() {
+            return std::io::Error::last_os_error().raw_os_error() != Some(87);
+        }
+        let mut code = 0;
+        let known = GetExitCodeProcess(handle, &mut code) != 0;
+        let named =
+            QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, image.as_mut_ptr(), &mut len);
+        CloseHandle(handle);
+        if known && code != STILL_ACTIVE as u32 {
+            return false;
+        }
+        if named == 0 {
+            return true;
+        }
+    }
+    let actual = PathBuf::from(std::ffi::OsString::from_wide(&image[..len as usize]));
+    if actual
+        .file_name()
+        .is_some_and(|name| !name.eq_ignore_ascii_case(HOST_EXE))
+    {
+        return false;
+    }
+    // A pre-versioned host could run beside the desktop executable.
+    if host
+        .data_dir
+        .parent()
+        .and_then(Path::file_name)
+        .is_none_or(|name| name != HOSTS_DIR)
+    {
+        return true;
+    }
+    match (actual.canonicalize(), host.exe.canonicalize()) {
+        (Ok(actual), Ok(expected)) => actual == expected,
+        _ => true,
+    }
+}
+
+/// End the host of this directory with everything it runs (its panes live in
+/// kill-on-close jobs). Found by its executable, not by the discovery file,
+/// whose pid may be missing, stale or reused.
+pub(crate) fn end(host: &HostDir) -> Result<(), String> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
+        PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        PROCESS_TERMINATE,
+    };
+    let Ok(expected) = host.exe.canonicalize() else {
+        return Err("Terminal host executable not found".into());
+    };
+    let recorded = read_endpoint(&host.data_dir).map(|ep| ep.pid);
+    let mut pids = Vec::new();
+    // SAFETY: the snapshot handle is checked and closed here, and the entry
+    // has its size set as the API requires.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return Err("Cannot list processes".into());
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(snapshot, &mut entry) != 0;
+        while more {
+            let len = entry.szExeFile.iter().position(|c| *c == 0);
+            let name = String::from_utf16_lossy(&entry.szExeFile[..len.unwrap_or(0)]);
+            if name.eq_ignore_ascii_case(HOST_EXE) {
+                pids.push(entry.th32ProcessID);
+            }
+            more = Process32NextW(snapshot, &mut entry) != 0;
+        }
+        CloseHandle(snapshot);
+    }
+    for pid in pids {
+        let mut image = vec![0u16; 32768];
+        let mut len = image.len() as u32;
+        // SAFETY: every call uses the same live handle, which is closed on
+        // each path, and the buffer holds len UTF-16 code units.
+        let ended = unsafe {
+            let handle = OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE,
+                0,
+                pid,
+            );
+            if handle.is_null() {
+                // Another Windows user's host, unless this is the one we know.
+                recorded != Some(pid) || !is_running(pid)
+            } else {
+                let named = QueryFullProcessImageNameW(
+                    handle,
+                    PROCESS_NAME_WIN32,
+                    image.as_mut_ptr(),
+                    &mut len,
+                ) != 0;
+                let path = PathBuf::from(std::ffi::OsString::from_wide(&image[..len as usize]));
+                let ours = named && path.canonicalize().is_ok_and(|p| p == expected);
+                let ended = !ours
+                    || (TerminateProcess(handle, 1) != 0
+                        && WaitForSingleObject(handle, 5000) == WAIT_OBJECT_0);
+                CloseHandle(handle);
+                ended
+            }
+        };
+        if !ended {
+            return Err("Cannot end the terminal host".into());
+        }
+    }
+    Ok(())
 }
 
 /// Whether a process with this pid runs (or exists but may not be queried).
@@ -347,6 +542,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ending_a_host_spares_the_same_program_elsewhere() {
+        let temp = tempfile::tempdir().unwrap();
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        let run = |name: &str| {
+            let host = HostDir::found(temp.path().join(HOSTS_DIR).join(name));
+            std::fs::create_dir_all(&host.data_dir).unwrap();
+            std::fs::copy(system.join("ping.exe"), &host.exe).unwrap();
+            let child = crate::terminal_env::command(&host.exe)
+                .args(["-n", "60", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            (host, child)
+        };
+        let (host, mut child) = run("1.0.0-abc-boot");
+        let (_other, mut spared) = run("1.0.0-abc");
+        // The discovery file is not needed, and a stale pid in it is harmless.
+        let stale = serde_json::json!({"pid": std::process::id(), "token": "t", "pipe": "p"});
+        std::fs::write(host.data_dir.join(ENDPOINT_FILE), stale.to_string()).unwrap();
+        let ended = end(&host);
+        let survivor = spared.try_wait().unwrap();
+        let _ = spared.kill();
+        let _ = spared.wait();
+        assert_eq!(ended, Ok(()));
+        assert!(child.try_wait().unwrap().is_some());
+        assert!(survivor.is_none());
+        assert_eq!(end(&host), Ok(()), "nothing runs there any more");
+    }
+
+    #[test]
     fn command_line_quotes_spaces_and_trailing_backslashes() {
         let line = command_line(&[
             r"C:\Program Files\Swarmterm\swarmterm-host.exe".as_ref(),
@@ -357,6 +582,55 @@ mod tests {
             line,
             r#""C:\Program Files\Swarmterm\swarmterm-host.exe" --data-dir "C:\Users\a b\AppData\Local\x\\""#
         );
+    }
+
+    #[test]
+    fn the_worker_host_is_never_this_builds_ordinary_host() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shipped = tmp.path().join("shipped.exe");
+        std::fs::write(&shipped, "host").unwrap();
+        let usual = locate(tmp.path(), "1.2.3", &shipped, true).unwrap();
+        let boot = locate_boot(tmp.path(), "1.2.3", &shipped).unwrap();
+        assert_ne!(usual.data_dir, boot.data_dir);
+        assert!(is_boot_dir(&boot.data_dir) && !is_boot_dir(&usual.data_dir));
+        assert!(!is_boot_dir(Path::new(r"C:\x\other-boot")));
+        // The desktop finds it as a host of another build.
+        install(&boot).unwrap();
+        std::fs::write(boot.data_dir.join(ENDPOINT_FILE), "{}").unwrap();
+        assert_eq!(
+            others(tmp.path(), &usual.data_dir),
+            std::slice::from_ref(&boot.data_dir)
+        );
+        // A damaged copy is replaced, not refused forever.
+        std::fs::write(&boot.exe, "cut").unwrap();
+        install(&boot).unwrap();
+        assert_eq!(std::fs::read(&boot.exe).unwrap(), b"host");
+    }
+
+    #[test]
+    fn only_an_existing_pipe_counts_as_another_running_host() {
+        use tokio::net::windows::named_pipe::ServerOptions;
+        let tmp = tempfile::tempdir().unwrap();
+        let own = tmp.path().join(HOSTS_DIR).join("2-boot");
+        let other = tmp.path().join(HOSTS_DIR).join("1");
+        let pipe = format!(r"{PIPES}swarmterm-test-{}", uuid::Uuid::new_v4());
+        // This process lives, but it is not a host: a reused pid.
+        let endpoint = serde_json::json!({"pipe": pipe, "token": "t", "pid": std::process::id()});
+        for dir in [&own, &other] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(ENDPOINT_FILE), endpoint.to_string()).unwrap();
+        }
+        assert!(running(tmp.path(), &own).unwrap().is_empty());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let _server = ServerOptions::new().create(&pipe).unwrap();
+        assert!(!running(tmp.path(), &own).unwrap().is_empty());
+        assert_eq!(running(tmp.path(), &own).unwrap().len(), 1);
+        std::fs::remove_dir_all(&other).unwrap();
+        assert!(running(tmp.path(), &own).unwrap().is_empty());
     }
 
     #[test]

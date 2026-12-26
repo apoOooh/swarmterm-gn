@@ -13,6 +13,7 @@ const native = vi.hoisted(() => ({
   prompt: vi.fn(),
   inputLog: vi.fn(),
   before: vi.fn<(_value?: string) => Promise<void>>(),
+  boot: vi.fn(async () => false),
   catalog: vi.fn(),
   update: vi.fn(),
   tool: vi.fn(),
@@ -21,6 +22,7 @@ const native = vi.hoisted(() => ({
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (_command: string, args?: { save: string }) => {
     if (_command === 'diagnostics_remote_input_log') return native.inputLog(args)
+    if (_command === 'remote_boot_pulse') return native.boot()
     if (_command === 'remote_catalog') return native.catalog(args)
     if (_command === 'remote_thread_update') return native.update(args)
     if (_command === 'remote_tool_detail') return native.tool(args)
@@ -53,10 +55,12 @@ vi.mock('./api', () => ({
 }))
 import { clearPeerCatalogs } from './api'
 import {
-  startRemote, login, copyLogin, enable, disable, revoke, useRemote, pair, pairQr, setupQr,
+  startRemote, deferPhoneAccess, login, copyLogin, enable, disable, revoke, useRemote, pair, pairQr, setupQr,
   confirmPhone, disconnect, resume,
 } from './desktop'
 import * as setup from './setup'
+import { resyncBoot } from './boot-snapshot'
+vi.mock('./boot-snapshot', async original => ({ ...await original<typeof import('./boot-snapshot')>(), resyncBoot: vi.fn() }))
 
 class FakeSocket {
   static latest: FakeSocket
@@ -322,6 +326,31 @@ async function pendingApproval() {
   return ws
 }
 
+// The sessions for the next start are bound to the stored pairing.
+test.each([['stored', 1], ['failed', 0]] as const)('a %s pairing rewrites the startup sessions %i times', async (outcome, times) => {
+  vi.stubGlobal('WebSocket', FakeSocket)
+  try {
+    await pendingApproval()
+    vi.mocked(resyncBoot).mockClear()
+    const release = holdNextOperation()
+    if (outcome === 'failed') native.before.mockReset().mockRejectedValueOnce(Error('disk'))
+    confirmPhone(useRemote.getState().verification)
+    await vi.waitFor(() => expect(native.before).toHaveBeenCalled())
+    // Never before the new pairing is on disk.
+    expect(resyncBoot).not.toHaveBeenCalled()
+    release()
+    if (times) await vi.waitFor(() => expect(resyncBoot).toHaveBeenCalledTimes(times))
+    else await vi.waitFor(() => expect(native.save).toBe(''))
+    expect(resyncBoot).toHaveBeenCalledTimes(times)
+    vi.mocked(resyncBoot).mockClear()
+    await disable()
+    expect(native.save).toBe('')
+    expect(resyncBoot).not.toHaveBeenCalled()
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
 test.each(['blocked', 'bad JSON', 'invalid secret', 'invalid token'])(
   'startup fails closed for %s',
   async (scenario) => {
@@ -387,6 +416,41 @@ test.each(['revoke', 'disable', 'revoked'])('approval write is serialized before
       release()
     }
   } finally {
+    await disable()
+    vi.unstubAllGlobals()
+  }
+})
+
+test('a refused pairing is kept where it may be the only way to this PC', async () => {
+  vi.stubGlobal('WebSocket', FakeSocket)
+  vi.useFakeTimers()
+  try {
+    const pairing = JSON.stringify({ id: random(), token: random(), secret: random() })
+    native.save = pairing
+    native.boot.mockResolvedValue(true)
+    await startRemote()
+    const first = FakeSocket.latest
+    first.message('revoked')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(first.readyState).toBe(3)
+    expect(useRemote.getState()).toMatchObject({ enabled: true, paired: true, connected: false })
+    expect(useRemote.getState().status).toContain('trying again')
+    await vi.advanceTimersByTimeAsync(14 * 60000)
+    expect(FakeSocket.latest).toBe(first)
+    await vi.advanceTimersByTimeAsync(60000)
+    const second = FakeSocket.latest
+    expect(second).not.toBe(first)
+    second.message('online')
+    expect(useRemote.getState().status).toBe('Online')
+    expect(native.save).toBe(pairing)
+    native.boot.mockRejectedValueOnce(Error('unknown'))
+    second.message('revoked')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(native.save).toBe('')
+    expect(useRemote.getState()).toMatchObject({ enabled: false, status: 'Off' })
+  } finally {
+    native.boot.mockResolvedValue(false)
+    vi.useRealTimers()
     await disable()
     vi.unstubAllGlobals()
   }
@@ -788,6 +852,41 @@ describe('desktop sign-in link', () => {
       calculation.mockRestore()
     }
   })
+})
+
+test.each([false, true])('paired phone waits for workspace adoption, premature request %s', async early => {
+  vi.stubGlobal('WebSocket', FakeSocket)
+  native.prompt.mockReset()
+  const accept = deferPhoneAccess()
+  try {
+    const secret = random()
+    native.save = JSON.stringify({ id: random(), token: random(), secret })
+    await startRemote()
+    const ws = FakeSocket.latest
+    ws.message('online')
+    const link = await hello(ws, secret, secret)
+    const request = await link.seal({ id: 'command', op: 'prompt.send', paneId: 'original', text: 'test' })
+    if (early) ws.message('data', request)
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(ws.frames).toHaveLength(1)
+    expect(native.prompt).not.toHaveBeenCalled()
+    accept()
+    if (early) {
+      await vi.waitFor(() => expect(ws.readyState).toBe(3))
+      expect(native.prompt).not.toHaveBeenCalled()
+    } else {
+      await vi.waitFor(() => expect(ws.frames.length).toBe(2))
+      expect(await link.open(ws.frames[1])).toEqual({ id: 'ready' })
+      ws.message('data', request)
+      await vi.waitFor(() => expect(native.prompt).toHaveBeenCalledOnce())
+    }
+  } finally {
+    accept()
+    native.prompt.mockReset()
+    native.calls = []
+    await disable()
+    vi.unstubAllGlobals()
+  }
 })
 
 test('retry credential removal after a disk error', async () => {

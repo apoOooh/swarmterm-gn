@@ -462,39 +462,36 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Local credentials only. Boot probes must not scan transcripts or
+/// contact a provider to decide which profile can be tried.
+pub(crate) fn credential_status(agent_id: &str, config_dir: &Path) -> AccountStatus {
+    match agent_id {
+        "claude-code" => read_small(&config_dir.join(".credentials.json"))
+            .map(|raw| parse_claude_credentials(&raw, now_ms())),
+        _ => read_small(&config_dir.join("auth.json")).map(|raw| parse_codex_auth(&raw)),
+    }
+    .unwrap_or(AccountStatus {
+        state: LoginState::LoggedOut,
+        plan: None,
+        email: None,
+        usage: None,
+    })
+}
+
 /// Status for one profile folder. `config_dir` is the resolved folder
 /// (profile dir, or the default `~/.claude` / `~/.codex`).
 pub fn read_status(agent_id: &str, config_dir: &Path) -> AccountStatus {
-    match agent_id {
-        "claude-code" => read_small(&config_dir.join(".credentials.json"))
-            .map(|raw| parse_claude_credentials(&raw, now_ms()))
-            .unwrap_or(AccountStatus {
-                state: LoginState::LoggedOut,
-                plan: None,
-                email: None,
-                usage: None,
-            }),
-        _ => {
-            let mut status = read_small(&config_dir.join("auth.json"))
-                .map(|raw| parse_codex_auth(&raw))
-                .unwrap_or(AccountStatus {
-                    state: LoginState::LoggedOut,
-                    plan: None,
-                    email: None,
-                    usage: None,
-                });
-            if status.state != LoginState::LoggedOut {
-                if let Some((usage, plan)) = newest_rollout(config_dir)
-                    .and_then(|p| read_tail(&p))
-                    .and_then(|t| parse_codex_rollout_tail(&t))
-                {
-                    status.usage = Some(usage);
-                    status.plan = status.plan.or(plan);
-                }
-            }
-            status
+    let mut status = credential_status(agent_id, config_dir);
+    if agent_id != "claude-code" && status.state != LoginState::LoggedOut {
+        if let Some((usage, plan)) = newest_rollout(config_dir)
+            .and_then(|p| read_tail(&p))
+            .and_then(|t| parse_codex_rollout_tail(&t))
+        {
+            status.usage = Some(usage);
+            status.plan = status.plan.or(plan);
         }
     }
+    status
 }
 
 #[cfg(test)]

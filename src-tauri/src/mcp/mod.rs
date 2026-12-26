@@ -74,7 +74,7 @@ pub async fn start(app: AppHandle) -> Result<Arc<str>, String> {
         unsafe { SetHandleInformation(listener.as_raw_socket() as _, HANDLE_FLAG_INHERIT, 0) };
     }
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
-    crate::host_client::publish_mcp_port(&app, addr.port());
+    crate::host_client::publish_mcp_port(&app, addr.port()).await;
     let url: Arc<str> = Arc::from(format!("http://{addr}/mcp"));
 
     // Store before spawning so any race with early PTY creation still sees it.

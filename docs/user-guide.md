@@ -1342,6 +1342,21 @@ output before retrying. Delivery to a pane does not confirm agent completion.
   Do this if credential removal fails or the PC is unavailable. Signing out
   alone leaves the pairing in place.
 
+### Reach the PC after a restart, before sign-in
+
+Normally Remote works only while Swarmterm runs, so a restarted PC stays
+offline until someone signs in. Enable the experimental service in **Settings → Remote control**
+with **Enable before sign-in**. It is off by default. The phone
+reaches it at the sign-in screen, without a password: a Windows service starts
+a background worker that reopens saved Codex and Claude Code sessions, each in
+the launch mode of its pane, also in Bypass or YOLO. The phone can also start
+new sessions there. The bell warns if a daily check finds that this would not
+work after a restart. At sign-in the app takes the sessions over. If that
+fails, a dialog offers **Try again**, **Start anyway** and **Close**. Choosing
+**Quit** in the tray keeps the worker off until the next restart. Standard
+edition and local Windows administrator accounts only. See
+[Remote before sign-in](remote-before-login.md) for set-up, limits and removal.
+
 ### Upgrade a PC you only reach remotely
 
 Installing a new version restarts the app. The link drops until the app is
