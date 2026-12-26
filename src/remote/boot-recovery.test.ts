@@ -17,12 +17,14 @@ afterEach(() => { vi.unstubAllGlobals() })
 
 test.each([
   ['lease', ['Try again', 'Close']],
-  ['mismatch', ['Try again', 'Start anyway', 'Close']],
+  ...(['worker', 'host', 'list', 'storage', 'missing', 'generation', 'workspace', 'owner', 'unexpected'] as const)
+    .map(reason => [reason, ['Try again', 'Start anyway', 'Close']] as const),
   ['stalled', ['Start anyway', 'Close']],
-] as const)('%s offers only what can work', (reason, labels) => {
+] as const)('%s names its code and offers only what can work', (reason, labels) => {
   const page = fakePage()
   const hide = showRecovery(reason, async () => {})
   expect(page.buttons().map(b => b.textContent)).toEqual(labels)
+  expect(page.text()).toContain('Code: ' + reason)
   // The lease dialog waits: only a desktop that holds the sessions gives them back.
   expect(page.text().includes('after about two minutes')).toBe(reason !== 'lease')
   expect(page.text().includes('closes sessions that cannot be reached')).toBe(reason !== 'lease')
@@ -43,7 +45,7 @@ test('one choice at a time, and a failed one can be repeated', async () => {
   const page = fakePage()
   let fail!: (error: Error) => void
   const choose = vi.fn(() => new Promise<void>((_, reject) => { fail = reject }))
-  showRecovery('mismatch', choose)
+  showRecovery('owner', choose)
   const click = page.buttons()[1].onclick!()
   expect(choose).toHaveBeenCalledWith('anyway')
   expect(page.buttons().every(b => b.disabled)).toBe(true)

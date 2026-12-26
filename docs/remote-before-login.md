@@ -119,11 +119,20 @@ whose workspace no longer opens on start keeps running and is attached when
 you open that workspace. A session you changed with `/clear` or
 `/resume` is still recognised. If the takeover does not work, a dialog appears:
 
-| The dialog says | Buttons | Without a choice |
-|---|---|---|
-| The background worker has not handed over yet | Try again, Close | Waits. The worker keeps running and the phone stays connected |
-| The sessions could not be matched | Try again, Start anyway, Close | The app ends after about two minutes |
-| Opening the sessions takes longer than expected | Start anyway, Close | The app ends after about two minutes |
+| Code in the dialog | Meaning | Buttons | Without a choice |
+|---|---|---|---|
+| `lease` | The background worker has not handed over yet | Try again, Close | Waits. The worker keeps running and the phone stays connected |
+| `worker` | The worker's state or report could not be read | Try again, Start anyway, Close | The app ends after about two minutes |
+| `host` | The terminal host could not be checked, or runs another generation of a session than the worker reported | as above | as above |
+| `list`, `missing` | The app's list of running sessions could not be read, or lacks a session | as above | as above |
+| `storage` | The saved workspaces could not be read | as above | as above |
+| `generation` | A session was replaced or is listed twice | as above | as above |
+| `workspace`, `owner` | A session does not belong to exactly one saved workspace, or its agent, account or folder differs | as above | as above |
+| `unexpected` | Any other error | as above | as above |
+| `stalled` | Opening the sessions takes longer than expected | Start anyway, Close | The app ends after about two minutes |
+
+Note the code when you report a problem. It contains no names or paths. The app
+never tries again or starts anyway by itself.
 
 - **Try again** asks the worker and its terminal host again.
 - **Start anyway** opens the app without the match. Sessions that no saved

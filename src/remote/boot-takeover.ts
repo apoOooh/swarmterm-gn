@@ -3,6 +3,7 @@ import { prepareWorkspaceHandoff, useSavedWorkspacesStore } from '@/store/saved-
 import { confirmQuit } from '@/tauri/app'
 import { acceptDesktop, takeOverDesktop } from '@/tauri/remote-boot'
 import { showWindow } from '@/tauri/window'
+import { takeoverFailure } from './boot-failure'
 import { waitForStartup } from './boot-ready'
 import { showProgress, showRecovery, type Choice } from './boot-recovery'
 import { deferBootWrites } from './boot-snapshot'
@@ -32,17 +33,17 @@ async function withProgress<T>(work: () => Promise<T>): Promise<T> {
 
 /** Settles only once there is something to mount. */
 async function prepare(): Promise<Prepared> {
-  let leased = false
   try {
     return await withProgress(async () => {
       const expected = await takeOverDesktop()
-      leased = true
       // A replacement generation must stop here, before React can open
       // workspaces, keep detached panes, or publish snapshots.
       return expected ? prepareWorkspaceHandoff(expected) : { expected }
     })
   } catch (error) {
-    const reason = !leased && /lease/i.test(String(error)) ? 'lease' : 'mismatch'
+    // Only the user repeats this. One attempt can use up much of the
+    // watchdog's time, and a changed generation must not be asked away.
+    const reason = takeoverFailure(error)
     reveal()
     return new Promise(resolve => {
       const hide = showRecovery(reason, async (choice: Choice) => {

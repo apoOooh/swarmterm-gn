@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { autoOpenList, type SavedWorkspace } from '@/lib/saved-workspaces'
-import { prepareSavedWorkspace } from '@/lib/saved-workspace-restore'
+import { prepareSavedWorkspace, savedLeaves } from '@/lib/saved-workspace-restore'
 import { collectLeaves } from '@/lib/layout-tree'
 import { useAppStore } from './app-store'
 import { verifyPreparedOwners, prepareWorkspaceHandoff, resetSeenWorkspaceIds, useSavedWorkspacesStore, wireSavedWorkspaces, flushSavedWorkspaces } from './saved-workspaces-store'
@@ -154,6 +154,52 @@ describe('transfer after successful native host discovery', () => {
       expect(storage.setItem).not.toHaveBeenCalled()
       commit()
       expect(storage.setItem.mock.calls[0][1]).toContain('"recovery"')
+    } finally {
+      useAppStore.setState({ workspaces: [] })
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('takes over two saved sessions and a new one the phone added to their workspace', async () => {
+    const cwd = 'C:\\work'
+    const ids = ['677b83c9-69b7-4b70-a1f6-6dfe48e66a6b', 'a3c219b2-0135-4d23-9149-83b856b27e79', '5d0c7f0e-8a51-4c1e-9d0b-3f6a2b7c9e10']
+    const sessions = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', 'ebcebfb4-fe1e-4c1a-a038-45f8e32ef3b0']
+    // `meta` as host.mjs sends it: the supervisor's launch plus its own keys.
+    const pane = (i: number, agentId: string, more = {}) => ({ terminalId: ids[i], spawnId: `spawn-${i}`, pid: i + 1, cwd,
+      meta: { agentId, accountId: null, claudeConfigDir: null, worktreeMode: false, ...more,
+        bootIdentity: `identity-${i}`, sessionToken: `token-${i}` } })
+    const leaf = (i: number, agentId: string, launchMode: string, name: string) => ({ type: 'leaf' as const, agentId,
+      shellId: 'powershell' as const, cwd, launchMode, name, terminalId: ids[i], sessionId: sessions[i] })
+    const work: SavedWorkspace = { id: 'e2e-ws', name: 'Work', cwd, worktreeMode: false, updatedAt: 1, autoOpen: 1,
+      layout: { type: 'split', direction: 'horizontal', sizes: [50, 50],
+        children: [leaf(0, 'claude-code', 'default', 'Main Claude'), leaf(1, 'codex', 'auto', 'Main Codex')] } }
+    const { invoke, storage } = fixture([pane(0, 'claude-code'), pane(1, 'codex'), pane(2, 'claude-code',
+      { fresh: { workspaceId: work.id, workspaceName: work.name, name: 'Claude Code', sessionId: sessions[2] } })], [work])
+    const answer = invoke.getMockImplementation()!
+    // The new session has no file before its first message.
+    invoke.mockImplementation(async command => command === 'inspect_saved_workspace'
+      ? { rootAvailable: true, panes: [true, true, false].map(sessionAvailable => ({ directoryAvailable: true, sessionAvailable })) }
+      : answer(command))
+    useAppStore.setState({ workspaces: [] })
+    const all = ids.map((id, i): [string, string] => [id, `spawn-${i}`])
+    try {
+      const { expected, commit } = await prepareWorkspaceHandoff(all)
+      expect(expected).toEqual(all)
+      const store = useSavedWorkspacesStore.getState()
+      store.hydrate()
+      await store.openAutostart()
+      expect(useSavedWorkspacesStore.getState().notice).toBeNull()
+      const open = useAppStore.getState().workspaces
+      expect(open.map(w => w.savedId)).toEqual([work.id])
+      expect(collectLeaves(open[0].layout).map(l => [l.terminalId, l.sessionId])).toEqual(ids.map((id, i) => [id, sessions[i]]))
+      expect(storage.setItem).not.toHaveBeenCalled()
+      commit()
+      expect(storage.setItem).toHaveBeenCalledTimes(1)
+      const { workspaces } = JSON.parse(storage.setItem.mock.calls[0][1]) as { workspaces: SavedWorkspace[] }
+      expect(workspaces.map(w => w.id)).toEqual([work.id])
+      const stored = savedLeaves(workspaces[0].layout)
+      expect(stored.map(l => l.terminalId)).toEqual(ids)
+      expect(stored.map(l => l.sessionId)).toEqual(sessions)
     } finally {
       useAppStore.setState({ workspaces: [] })
       vi.unstubAllGlobals()

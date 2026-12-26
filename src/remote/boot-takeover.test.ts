@@ -27,6 +27,7 @@ vi.mock('./boot-recovery', () => ({
     return mocks.hide
   },
 }))
+import { TakeoverError } from './boot-failure'
 import { takeOver } from './boot-takeover'
 
 const expected = [['p', 'spawn']]
@@ -108,13 +109,30 @@ test('a busy lease can be retried without starting over', async () => {
   expect(mocks.hide).toHaveBeenCalledOnce()
 })
 
+test.each([
+  ['Worker state unavailable', 'worker'],
+  ['Terminal host discovery failed', 'host'],
+  ['C:\\private went wrong', 'unexpected'],
+])('"%s" is no workspace mismatch and is never retried or forced by itself', async (error, reason) => {
+  vi.useFakeTimers()
+  try {
+    mocks.takeOverDesktop.mockRejectedValue(error)
+    void takeOver(root())
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(mocks.dialogs.map(d => d.reason)).toEqual([reason])
+    expect(mocks.takeOverDesktop).toHaveBeenCalledOnce()
+    expect(mocks.prepare).not.toHaveBeenCalled()
+    expect(mocks.acceptDesktop).not.toHaveBeenCalled()
+  } finally { vi.useRealTimers() }
+})
+
 test('unverified sessions need a decision: force, or leave them to the worker', async () => {
   mocks.takeOverDesktop.mockResolvedValue(expected)
-  mocks.prepare.mockRejectedValue(new Error('Cannot verify all startup panes.'))
+  mocks.prepare.mockRejectedValue(new TakeoverError('generation'))
   const el = root()
   const mounted = takeOver(el)
   await vi.waitFor(() => expect(mocks.dialogs).toHaveLength(1))
-  expect(mocks.dialogs[0].reason).toBe('mismatch')
+  expect(mocks.dialogs[0].reason).toBe('generation')
   await mocks.dialogs[0].choose('close')
   expect(mocks.confirmQuit).toHaveBeenCalledWith(true)
   expect(mocks.acceptDesktop).not.toHaveBeenCalled()

@@ -1,17 +1,27 @@
 // Shown while the desktop has not accepted the sessions that ran before
 // sign-in. Plain DOM outside the React root: that root is inert or not mounted.
 
-export type Choice = 'retry' | 'anyway' | 'close'
+import type { TakeoverFailure } from './boot-failure'
 
-const texts = {
+export type Choice = 'retry' | 'anyway' | 'close'
+export type Reason = TakeoverFailure | 'stalled'
+
+const texts: Record<Reason, string> = {
   lease: 'The background worker has not handed over yet. Your sessions keep running.',
-  mismatch: 'The sessions that started before sign-in could not be matched with your saved workspaces.',
+  worker: 'The state of the background worker could not be read.',
+  host: 'The terminal host of the sessions that started before sign-in could not be checked.',
+  list: 'The list of running sessions could not be read.',
+  storage: 'Your saved workspaces could not be read.',
+  missing: 'A session that started before sign-in is not in the list of running sessions.',
+  generation: 'A session that started before sign-in was replaced or is listed twice.',
+  workspace: 'A session that started before sign-in does not belong to exactly one saved workspace.',
+  owner: 'A session that started before sign-in differs from its saved pane in agent, account or folder.',
+  unexpected: 'The takeover failed for an unknown reason.',
   stalled: 'Opening the sessions that started before sign-in takes longer than expected.',
 }
 const labels: Record<Choice, string> = { retry: 'Try again', anyway: 'Start anyway', close: 'Close' }
-const choices: Record<keyof typeof texts, Choice[]> = {
-  lease: ['retry', 'close'], mismatch: ['retry', 'anyway', 'close'], stalled: ['anyway', 'close'],
-}
+const choicesFor = (reason: Reason): Choice[] =>
+  reason === 'lease' ? ['retry', 'close'] : reason === 'stalled' ? ['anyway', 'close'] : ['retry', 'anyway', 'close']
 
 function openCard(role: string, title: string, text: string) {
   const box = document.createElement('div')
@@ -43,18 +53,20 @@ export function showProgress() {
 }
 
 /** One dialog. Its buttons stay usable until the returned function removes it. */
-export function showRecovery(reason: keyof typeof texts, choose: (choice: Choice) => Promise<void>) {
+export function showRecovery(reason: Reason, choose: (choice: Choice) => Promise<void>) {
+  const choices = choicesFor(reason)
   let text = texts[reason]
-  if (choices[reason].includes('anyway')) {
+  if (choices.includes('anyway')) {
     text += ' Start anyway closes sessions that cannot be reached or that belong to no saved workspace. You can resume them afterwards.'
   }
   text += ' Close gives control back to the background worker.'
   if (reason !== 'lease') text += ' Without a choice, Swarmterm closes by itself after about two minutes.'
   const { add, close } = openCard('alertdialog', 'Swarmterm could not take over yet', text)
+  add('p', 'Code: ' + reason)
   const error = add('p', '')
   error.setAttribute('role', 'alert')
   error.style.color = '#f48771'
-  const buttons = choices[reason].map(choice => {
+  const buttons = choices.map(choice => {
     const button = add('button', labels[choice]) as HTMLButtonElement
     button.type = 'button'
     button.style.cssText = 'margin-right:8px;padding:6px 14px;background:#0e639c;color:#fff;border:0;border-radius:3px;font:inherit'

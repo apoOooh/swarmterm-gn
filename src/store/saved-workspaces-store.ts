@@ -1,3 +1,4 @@
+import { TakeoverError } from '@/remote/boot-failure'
 import { flushBoot, syncBoot } from '@/remote/boot-snapshot'
 import { create } from 'zustand'
 import { autoOpenList, moveAutoOpen, pinIfNew, readPinNew, readSaved, setAutoOpen, storePinNew, storeSaved, upsertSaved, type SavedLeaf, type SavedWorkspace } from '@/lib/saved-workspaces'
@@ -79,9 +80,11 @@ export function verifyPreparedOwners(saved: SavedWorkspace, required: RequiredPa
 // Prime the ordinary cache once. Never downgrade an IPC failure to [] here.
 let handoff: { entries: SavedWorkspace[]; required: RequiredPanes } | undefined
 export async function prepareWorkspaceHandoff(expected: [string, string][]) {
-  const list = await getDetachedPanes()
+  const list = await getDetachedPanes().catch(() => { throw new TakeoverError('list') })
   const running = list.filter(p => expected.some(([id, spawn]) => p.terminalId === id && p.spawnId === spawn))
-  const entries = adoptFreshPanes(readSaved(window.localStorage), running, Date.now())
+  let stored: SavedWorkspace[]
+  try { stored = readSaved(window.localStorage) } catch { throw new TakeoverError('storage') }
+  const entries = adoptFreshPanes(stored, running, Date.now())
   const boot = autoOpenList(entries).flatMap(w => savedLeaves(w.layout).map(leaf => ({ workspaceId: w.id, leaf })))
   const saved = savedPaneIds(entries)
   const required: RequiredPanes = new Map()
@@ -91,11 +94,10 @@ export async function prepareWorkspaceHandoff(expected: [string, string][]) {
     if (!boot.some(p => p.leaf.terminalId === id) && saved.includes(id)) continue
     const matches = list.filter(p => p.terminalId === id)
     const pinned = boot.find(p => p.leaf.terminalId === id)
-    if (required.has(id) || matches.length !== 1 || matches[0].spawnId !== spawn ||
-        !pinned || !sameOwner(matches[0], pinned.leaf) ||
-        saved.filter(key => key === id).length !== 1) {
-      throw new Error('Cannot verify all startup panes. Returning control to the background worker.')
-    }
+    if (!matches.length) throw new TakeoverError('missing')
+    if (required.has(id) || matches.length !== 1 || matches[0].spawnId !== spawn) throw new TakeoverError('generation')
+    if (!pinned || saved.filter(key => key === id).length !== 1) throw new TakeoverError('workspace')
+    if (!sameOwner(matches[0], pinned.leaf)) throw new TakeoverError('owner')
     required.set(id, { workspaceId: pinned.workspaceId, sessionId: pinned.leaf.sessionId, pane: matches[0] })
   }
   detached = Promise.resolve(list)
