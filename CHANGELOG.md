@@ -8,6 +8,7 @@
 
 This GitHub release includes all four builds listed below, from 1.35.25 through 1.35.28.
 
+- Return from Live output to Chat in new Codex and Claude Code panes before the first message, including after opening the CLI model picker.
 - The chat header tracks agent activity, model, effort and live Codex usage without opening the session menu. Codex model and effort changes work in narrow panes even when the status line wraps.
 
 - Remote restores inline previews when returning to chat history, including after reloads and reconnects. Missing or changed images show an explanation.

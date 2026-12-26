@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { ArrowLeft, ChevronRight, CircleX, History, MessagesSquare, Monitor, PanelsTopLeft, Plus, SquareTerminal, Users, X, ChevronDown } from 'lucide-react'
-import type { Pane } from '../../src/remote/protocol'
+import { supported, type Pane } from '../../src/remote/protocol'
 import type { CreateIntent } from './create'
 import type { AgentChoices } from './activity-rows'
 import { PaneState } from './directory'
@@ -67,7 +67,7 @@ export function SessionSheet({
         <button aria-label="Hide session controls" onClick={close}><X size={20} /></button>
       </header>
       {(pane.history || !saved) && <nav aria-label="Session view">
-        {pane.history && <button aria-pressed={!readLive} onClick={() => mode(false)}>
+        {(pane.history || (!saved && supported(pane.agent))) && <button aria-pressed={!readLive} onClick={() => mode(false)}>
           <MessagesSquare size={17} />Chat
         </button>}
         {!saved && <button aria-pressed={readLive} onClick={() => mode(true)}>
