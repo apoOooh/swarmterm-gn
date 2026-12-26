@@ -69,6 +69,12 @@ Var SwarmtermBootStopped
     Var SwarmtermBootRunDir
     !define MUI_CUSTOMFUNCTION_GUIINIT SwarmtermRememberBoot
     Function SwarmtermRememberBoot
+      ; With /D= Tauri skips RestorePreviousInstallLocation. Read the
+      ; registered path without changing the chosen destination.
+      ${If} $PreviousInstallDir == ""
+        Call GetPreviousInstallLocation
+        ClearErrors
+      ${EndIf}
       ${If} $PreviousInstallDir != ""
       ${AndIf} ${FileExists} "${SWARMTERM_BOOT_DATA}\remote-boot.json"
         Push $0

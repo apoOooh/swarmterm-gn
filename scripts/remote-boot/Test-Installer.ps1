@@ -51,7 +51,7 @@ SilentUnInstall silent
 !define MAINBINARYSRCPATH "$root\bin\swarmterm.exe"
 Name "fixture"
 OutFile "$root\$Name.exe"
-InstallDir "$root\$Name"
+InstallDir "$root\placeholder"
 !macro CANCEL
   `${If} `${FileExists} "$root\cancel"
     Abort
@@ -62,8 +62,15 @@ Var UninstallExitCode
 !ifmacrodef NSIS_HOOK_PREFINISHPAGE
   !insertmacro NSIS_HOOK_PREFINISHPAGE
 !endif
+Function GetPreviousInstallLocation
+  StrCpy `$PreviousInstallDir "$root\$Name"
+FunctionEnd
 Section Install
-  StrCpy `$PreviousInstallDir `$INSTDIR
+  ; Tauri skips the registered directory lookup when /D= supplies a path.
+  `${If} `$INSTDIR == "$root\placeholder"
+    Call GetPreviousInstallLocation
+    StrCpy `$INSTDIR `$PreviousInstallDir
+  `${EndIf}
   !ifdef MUI_CUSTOMFUNCTION_GUIINIT
     Call `${MUI_CUSTOMFUNCTION_GUIINIT}
   !endif
@@ -196,6 +203,9 @@ class Sc {
     Set-Content "$root\data\remote-boot.json" '{}'
     Set-Content "$root\run" ''
     $null = Invoke-Setup $setup 'running'
+    Assert-Hook ((Get-State) -eq 'running' -and !(Test-Path $hold))
+    Assert-Hook (Test-Path "$root\run")
+    $null = Invoke-Setup $setup 'running' '/S', "/D=$root\standard"
     Assert-Hook ((Get-State) -eq 'running' -and !(Test-Path $hold))
     Assert-Hook (Test-Path "$root\run")
     $null = Invoke-Setup $setup 'stopped'
