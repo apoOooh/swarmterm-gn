@@ -232,6 +232,8 @@ export function registerLayout(mobile) {
 
   mobile('layout keeps media navigation stable while loading, failing and displaying a preview', async f => {
     const { page, snapshot } = f
+    // Exercise wider text metrics even on hosts with compact system fonts.
+    await page.addStyleTag({ content: '.media-tools button { font-family: monospace; letter-spacing: .7px }' })
     const png = await page.evaluate(() => document.createElement('canvas').toDataURL().split(',')[1])
     const size = Buffer.from(png, 'base64').length
     snapshot.workspaces[0].panes[1].media = [
