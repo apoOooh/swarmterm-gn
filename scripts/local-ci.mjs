@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
-import { delimiter, dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { runJobs } from './ci-jobs.mjs'
 import { checkRelease } from './release-check.mjs'
 
@@ -36,8 +36,9 @@ async function verify(sha) {
       throw Error('Gate differs from outgoing commit. Review changes and run node scripts/local-ci.mjs install.')
     hash.update(source)
   }
-  const heavy = process.env.SWARM_HEAVY || resolve(common, '../../../scripts/heavy.ps1')
-  hash.update(read(heavy))
+  const runner = process.env.SWARMTERM_TASK_RUNNER
+  if (!runner || !isAbsolute(runner)) throw Error('Open a Swarmterm pane or set SWARMTERM_TASK_RUNNER to the absolute task runner path.')
+  hash.update(readFileSync(runner))
   process.env.PATH = join(state, 'bin') + delimiter + process.env.PATH
   if (process.platform === 'win32') {
     for (const command of ['rustc -Vv', 'cargo deny --version', 'gitleaks version', 'python -m reuse --version', 'npm --version']) {
@@ -54,7 +55,7 @@ async function verify(sha) {
   console.log('Checking', sha, 'Logs:', logs)
   git('worktree', 'add', '--detach', cwd, sha)
   try {
-    await runJobs(cwd, heavy, logs)
+    await runJobs(cwd, runner, logs)
   } finally {
     if (git('-C', cwd, 'rev-parse', '--show-toplevel') !== cwd.replaceAll('\\', '/'))
       throw Error('Unexpected checkout path. Inspect ' + cwd)

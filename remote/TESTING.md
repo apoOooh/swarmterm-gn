@@ -2,7 +2,7 @@
 
 Run from the repository root with Node 24. Install the root dependencies with
 `npm ci` and gateway dependencies with `npm ci --prefix remote/gateway`. In the
-shared Windows workspace, run each build or test through the heavy queue.
+shared Windows workspace, run each build or test through the task queue.
 
 ## Continuous integration
 

@@ -23,9 +23,8 @@ Install once per clone from the repository root with `node scripts/local-ci.mjs 
 This shares one hook across linked worktrees and preserves unrelated hooks.
 After reviewing changes to the three gate modules, reinstall from the updated checkout.
 Use Node 24, PowerShell 7, authenticated GitHub CLI, Rust with the desktop
-build prerequisites, Gitleaks and Python with REUSE installed. Set
-`SWARM_HEAVY` to the absolute path of the workspace heavy.ps1 if outside the
-standard workspace layout. Install the CI version of cargo-deny privately with
+build prerequisites, Gitleaks and Python with REUSE installed. Run local CI in a Swarmterm pane with
+`SWARMTERM_TASK_RUNNER` pointing to the bundled executable. Install the CI version of cargo-deny privately with
 `cargo install cargo-deny --locked --version 0.20.2 --root "$(git rev-parse --git-common-dir)/swarm-ci"`.
 
 Run `node scripts/local-ci.mjs check dev` before connecting to GitHub. The hook
@@ -40,7 +39,7 @@ Linux behavior. When ci.yml changes, reconcile the commands and update the
 reviewed blob ID in local-ci.mjs with `git rev-parse HEAD:.github/workflows/ci.yml`.
 
 See `swarm-ci/run-*` in the common Git directory for logs. If interrupted,
-check the heavy queue and running processes before removing a stale empty
+check the task queue and running processes before removing a stale empty
 `swarm-ci/running` lock. Identify any leftover detached `swarm-check-*`
 checkout by its run suffix with `git worktree list` and inspect it before cleanup.
 Local hooks are a workstation safeguard. Other clones require installation.
