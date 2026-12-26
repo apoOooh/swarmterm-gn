@@ -1,5 +1,17 @@
 import { invoke } from '@tauri-apps/api/core'
 
+export type BootAction = 'status' | 'enable' | 'check' | 'disable'
+export interface BootStatus {
+  installed: boolean
+  enabled: boolean
+  running: boolean
+  ready: boolean | null
+  message: string
+}
+
+export const manageBoot = (action: BootAction): Promise<BootStatus> =>
+  invoke('remote_boot_manage', { action })
+
 /** Panes to adopt from the worker that ran before sign-in, as [pane id,
  * spawn id]. Null: an ordinary start with nothing to take over. */
 export const takeOverDesktop = (): Promise<[string, string][] | null> =>
