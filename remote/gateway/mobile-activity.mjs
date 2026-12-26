@@ -32,6 +32,28 @@ async function open(f, messages, older) {
 }
 
 export function registerActivity(mobile) {
+  mobile('working bubble follows agent state without moving a reader in history', async f => {
+    const { page } = f
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await open(f, [following])
+    const thread = page.locator('.thread')
+    const dots = thread.getByRole('status', { name: 'Working' })
+    const pane = f.snapshot.workspaces[0].panes[1]
+    await thread.evaluate(el => { el.scrollTop = 0 })
+    await settle(page)
+    for (const status of ['working', 'blocked', 'working', 'idle']) {
+      pane.status = status
+      await f.push(f.snapshot)
+      await dots.waitFor({ state: status === 'working' ? 'visible' : 'detached' })
+      if (status === 'working') {
+        assert.equal(await dots.locator('i').count(), 3)
+        assert.equal(await dots.evaluate(el => el.getAnimations({ subtree: true }).length), 0)
+      }
+      await settle(page)
+      assert.equal(await thread.evaluate(el => el.scrollTop), 0)
+    }
+  })
+
   mobile('activity folds ten calls and results into one accessible summary with errors', async (f) => {
     const { page } = f
     await page.setViewportSize({ width: 320, height: 640 })

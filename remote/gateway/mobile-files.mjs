@@ -36,6 +36,159 @@ function pasteImage(field, text) {
 }
 
 export function registerFiles(mobile) {
+  mobile('drawing pinch zooms without ink and keeps marks aligned when panned and reset', async f => {
+    const { page } = f
+    await pasteImage(await open(f))
+    await page.setViewportSize({ width: 390, height: 800 })
+    await button(page, 'Preview screen.png').tap()
+    await button(page, 'Draw').tap()
+    const editor = page.getByRole('dialog', { name: 'Annotate image' })
+    const canvas = editor.locator('canvas')
+    await page.waitForFunction(() => document.querySelector('.draw-stage canvas')?.style.width)
+    const box = await canvas.boundingBox()
+    const x = box.x + box.width / 2, y = box.y + box.height / 2
+    if (page.context().browser().browserType().name() === 'chromium') {
+      const session = await page.context().newCDPSession(page)
+      const gesture = (type, ...points) => session.send('Input.dispatchTouchEvent', {
+        type, touchPoints: points.map((dx, id) => ({ id, x: x + dx, y })),
+      })
+      await gesture('touchStart', -35)
+      await gesture('touchMove', -30)
+      await gesture('touchStart', -30, 30)
+      await gesture('touchMove', -60, 60)
+      await gesture('touchMove', -80, 80)
+      await gesture('touchMove', -40, 120)
+      await gesture('touchEnd')
+      await session.detach()
+      await page.waitForFunction(() => document.querySelector('.draw-stage canvas').getBoundingClientRect().width > 650)
+      const zoomed = await canvas.boundingBox()
+      assert.ok(zoomed.x + zoomed.width / 2 > x + 20)
+      assert.ok(await button(editor, 'Apply').isDisabled())
+      assert.ok(await button(editor, 'Undo').isDisabled())
+      await button(editor, 'Fit drawing').tap()
+    }
+    await button(editor, 'Zoom in').tap()
+    await button(editor, 'Zoom in').tap()
+    await button(editor, 'Pan image').tap()
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + 50, y, { steps: 4 })
+    await page.mouse.up()
+    assert.ok(await button(editor, 'Apply').isDisabled())
+    await button(editor, 'Pen').tap()
+    const shifted = await canvas.boundingBox()
+    assert.ok(Math.abs(shifted.x + shifted.width / 2 - x - 50) < 2)
+    await page.touchscreen.tap(x + 50, y)
+    await button(editor, 'Zoom out').tap()
+    await button(editor, 'Fit drawing').tap()
+    await page.waitForFunction(() => {
+      const c = document.querySelector('.draw-stage canvas')
+      return c.getContext('2d').getImageData(c.width / 2, c.height / 2, 1, 1).data[0] > 180
+    })
+    assert.equal(await button(editor, 'Fit drawing').textContent(), '100%')
+    await button(editor, 'Apply').tap()
+    const img = button(page, 'Preview screen (marked).png').locator('img')
+    assert.ok(await img.evaluate(async image => {
+      await image.decode()
+      const ctx = document.createElement('canvas').getContext('2d')
+      ctx.drawImage(image, 0, 0)
+      return ctx.getImageData(150, 75, 1, 1).data[0] > 120
+    }))
+  }, supported())
+
+  mobile('drawing on a draft screenshot survives rotation and replaces only the draft image', async f => {
+    const { page } = f
+    const field = await open(f)
+    await field.fill('Keep this text')
+    await pasteImage(field)
+    await button(page, 'Preview screen.png').tap()
+    await button(page, 'Draw').tap()
+    const editor = page.getByRole('dialog', { name: 'Annotate image' })
+    const canvas = editor.locator('canvas')
+    await page.waitForFunction(() => document.querySelector('.draw-stage canvas')?.style.width)
+    assert.ok(await editor.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight))
+    await button(editor, 'Green').tap()
+    await editor.getByRole('slider').fill('12')
+    const box = await canvas.boundingBox()
+    const x = box.x + box.width / 2, y = box.y + box.height / 2
+    if (page.context().browser().browserType().name() === 'chromium') {
+      const touch = await page.context().newCDPSession(page)
+      for (const [type, dx] of [['touchStart', -54], ['touchMove', 0], ['touchMove', 54], ['touchEnd', 0]])
+        await touch.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: x + dx, y }] })
+      await touch.detach()
+    } else await page.touchscreen.tap(x, y)
+    // Wait for the synthetic touch sequence to commit and paint before starting another gesture.
+    await page.waitForFunction(() => {
+      const c = document.querySelector('.draw-stage canvas')
+      return c.getContext('2d').getImageData(c.width / 2, c.height / 2, 1, 1).data[1] === 197 &&
+        !document.querySelector('.draw-apply').disabled
+    })
+    await button(editor, 'Clear drawing').tap()
+    await editor.locator('button:disabled').filter({ hasText: 'Apply' }).waitFor()
+    await button(editor, 'Undo').tap()
+    await page.setViewportSize({ width: 700, height: 320 })
+    assert.ok(await editor.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight))
+    await button(editor, 'Apply').tap()
+    const marked = button(page, 'Preview screen (marked).png')
+    await marked.waitFor()
+    const pixel = await marked.locator('img').evaluate(async img => {
+      await img.decode()
+      const canvas = document.createElement('canvas')
+      const ctx = canvas.getContext('2d')
+      ctx.drawImage(img, 0, 0)
+      return [...ctx.getImageData(150, 75, 1, 1).data]
+    })
+    assert.deepEqual(pixel, [34, 197, 94, 255])
+    assert.equal(await field.inputValue(), 'Keep this text')
+    assert.equal(await page.locator('.attachment-chip').count(), 1)
+    assert.deepEqual(writes(f), [])
+  }, supported())
+
+
+  mobile('drawing keeps shapes through a temporary phone disconnect', async f => {
+    const { page } = f
+    await pasteImage(await open(f))
+    await button(page, 'Preview screen.png').tap()
+    await button(page, 'Draw').tap()
+    const editor = page.getByRole('dialog', { name: 'Annotate image' })
+    await page.waitForFunction(() => document.querySelector('.draw-stage canvas')?.style.width)
+    const box = await editor.locator('canvas').boundingBox()
+    for (const tool of ['Highlighter', 'Rectangle', 'Ellipse', 'Line']) {
+      await button(editor, tool).tap()
+      if (tool === 'Rectangle') await button(editor, 'Fill').tap()
+      await page.mouse.move(box.x + 20, box.y + 20)
+      await page.mouse.down()
+      await page.mouse.move(box.x + 90, box.y + 90, { steps: 4 })
+      await page.mouse.up()
+    }
+    f.disconnect()
+    await page.locator('.composer').waitFor({ state: 'detached' })
+    await editor.locator('button:disabled').filter({ hasText: 'Apply' }).waitFor()
+    assert.ok(await button(editor, 'Download marked copy').isEnabled())
+    await button(editor, 'Apply').tap()
+    await button(page, 'Preview screen (marked).png').waitFor()
+    assert.deepEqual(writes(f), [])
+  }, supported())
+
+  mobile('drawing survives a changed generation without attaching to the replacement', async f => {
+    const { page } = f
+    await pasteImage(await open(f))
+    await button(page, 'Preview screen.png').tap()
+    await button(page, 'Draw').tap()
+    const editor = page.getByRole('dialog', { name: 'Annotate image' })
+    await page.waitForFunction(() => document.querySelector('.draw-stage canvas')?.style.width)
+    await editor.locator('canvas').tap()
+    await editor.locator('button:enabled').filter({ hasText: 'Apply' }).waitFor()
+    f.snapshot.workspaces[0].panes[1].generation = 'replacement'
+    await f.push(f.snapshot)
+    await editor.locator('button:disabled').filter({ hasText: 'Apply' }).waitFor()
+    assert.ok(await button(editor, 'Download marked copy').isEnabled())
+    await button(editor, 'Cancel drawing').tap()
+    await button(editor, 'Discard').tap()
+    await editor.waitFor({ state: 'detached' })
+    assert.deepEqual(writes(f), [])
+  }, supported())
+
   mobile('file composer leaves mixed clipboard text to native paste', async f => {
     const field = await open(f)
     for (const draft of ['check', '/diff']) {

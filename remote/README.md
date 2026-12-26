@@ -322,11 +322,16 @@ five-minute idle deadline of handles in the same scope. A handle expires
 after 30 minutes at most or immediately on peer reset. They are scoped to the
 workspace, pane and generation. The message itself checks the field again.
 The PC consumes handles before saving and appends quoted paths to the
-prompt. Each copy uses a separate random folder under `%TEMP%` and a
-generated basename. Storage is refused when the temporary folder lies
-inside the pane project. At 32 files a new one replaces the oldest that is
-at least 15 minutes old, and is refused if there is none. Cleanup is attempted
-after one hour or on desktop exit. The CLI or its provider may retain data.
+prompt. Each copy has a random folder under the app's local data directory
+and a generated filename. The PC stores the owning pane and a content hash.
+The phone cannot request an arbitrary path. Inline handles come from transcript
+pages and are independent of the twelve most recent gallery items.
+
+Open panes retain their uploads through Remote reconnects and desktop restarts.
+Closure starts a one-hour grace period. Reopening the same saved pane before
+cleanup cancels removal. The desktop sweeps every 30 seconds while running.
+At 2 GiB or 8,192 files the PC refuses new attachments instead of evicting an
+open pane's files. The CLI or its provider may retain separate copies.
 
 ### Input and confirmation
 

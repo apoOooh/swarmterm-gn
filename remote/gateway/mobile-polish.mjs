@@ -73,6 +73,8 @@ export function registerPolish(mobile) {
 
   mobile('actual size pans a single decoded screenshot inside the narrow media dialog', async (f) => {
     const { page } = f
+    // Exercise wider text metrics even on hosts with compact system fonts.
+    await page.addStyleTag({ content: '.media-tools button { font-family: monospace; letter-spacing: .7px }' })
     await page.setViewportSize({ width: 320, height: 640 })
     const data = await page.evaluate(() => {
       const canvas = document.createElement('canvas')

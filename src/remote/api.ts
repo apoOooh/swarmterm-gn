@@ -47,7 +47,7 @@ import { readToolDetail } from './tool-detail'
 import { detachedConflicts } from './detached'
 import { observeProfile } from './profile'
 import { changePool, paneAccount, switchAccount, type AccountStamp } from './pane-account'
-import { usageCatalog, refreshUsage } from './usage'
+import { usageCatalog, refreshUsage, watchUsage, type UsageCursor } from './usage'
 import { clearRecent, executeRecent, listRecent } from './recent'
 import { clearLaunch, inspectLaunch, launchOptions, resolveLaunch, resolvePool, sameLaunch } from './launch'
 import { clearPools, managePools, pickedPool } from './pools'
@@ -73,13 +73,14 @@ export function clearPeerCatalogs({ keepSavedChats = false } = {}) {
   clearQueues()
   for (const target of targets.values()) {
     delete target.completedEffort
+    delete target.usageCursor
     delete target.lastMediaProbe
   }
   // Keep the reading position on a transport retry, never an approval.
   if (keepSavedChats) {
     for (const target of savedTargets.values()) target.generation = random()
   } else savedTargets.clear()
-  media.reset()
+  media.reset(keepSavedChats)
 }
 
 const app = useAppStore.getState
@@ -114,6 +115,7 @@ function savedInventory(entries: SavedWorkspace[]) {
 // A PTY can switch conversations without respawning. Keep the identity tuple
 // local and issue a new opaque handle whenever the observed target changes.
 type Target = {
+  usageCursor?: UsageCursor
   lastMediaProbe?: { paths: string; at: number }
   accountStamp?: AccountStamp
   layout: string
@@ -320,7 +322,7 @@ function resumeHere(p: LeafNode, idle?: string) {
   if (screen && !screen.menu && !screen.held && screen.requestedAt === undefined) return idle
 }
 
-function inventory(): Workspace[] {
+function inventory(watching?: () => boolean, watched?: Request): Workspace[] {
   const open = app().workspaces
   const snapshots = savedInventory(saved().entries.filter((w) => !open.some((o) => o.savedId === w.id)))
   const { titles } = useTerminalTitleStore.getState()
@@ -337,6 +339,17 @@ function inventory(): Workspace[] {
           const number = numbers.get(p.id) ?? null
           const current = target(w, p)
           const running = isRunning(p)
+          const tid = p.terminalId
+          const session = p.sessionId ?? p.resumeSessionId
+          const selected = watched?.workspaceId === w.id && watched.paneId === p.id
+          if (watching && running && p.agentId === 'codex' && session && p.accountId === getTerminalAccountId(tid)) {
+            const owner = targets.get(tid)!
+            const cursor = owner.usageCursor ??= {}
+            void watchUsage(cursor, tid, session, p.accountId,
+              status(tid) === 'working' || selected, () =>
+              watching() && targets.get(tid) === owner && owner.usageCursor === cursor &&
+              owner.spawn === getTerminalSpawnId(tid) && isRunning(p) && p.accountId === getTerminalAccountId(tid))
+          }
           const why = phase(p.terminalId)
           const draft = running ? paneDraft(p.terminalId, current.generation) : undefined
           const cliQueue = running ? paneQueue(p.terminalId, current.generation) : undefined
@@ -358,7 +371,7 @@ function inventory(): Workspace[] {
             phase: why,
             ...(running && cliState({
               tid: p.terminalId, generation: current.generation, agent: p.agentId!,
-              sessionId: p.sessionId, accountId: p.accountId,
+              sessionId: session, accountId: p.accountId, watched: selected,
             })),
             media: getTerminalStatus(p.terminalId).kind === 'running' ? media.list(current.generation) : undefined,
           }
@@ -467,7 +480,7 @@ const treeReads: number[] = []
 const treeFields = new Set(['id', 'op', 'workspaceId', 'paneId', 'generation', 'action', 'branch', 'before'])
 
 export type Cursor = { version?: string; media?: string }
-export async function execute(q: Request, active: () => boolean, cursor?: Cursor): Promise<Response> {
+export async function execute(q: Request, active: () => boolean, cursor?: Cursor, watched?: Request): Promise<Response> {
   const { id, op, workspaceId, paneId, generation, text } = q
   if (!active() || typeof id !== 'string' || id.length > 80) fail()
   if (op === 'tasks.get') {
@@ -579,7 +592,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
       profile?.unsubscribe()
     }
   }
-  const all = inventory()
+  const all = inventory(op === 'workspace.list' ? active : undefined, watched)
   if (['workspace.list', 'pane.list', 'session.list'].includes(op)) return inventoryReply(id, all, usageCatalog(launchOptions()))
   const item = all.find((w) => w.id === workspaceId) ?? fail()
   if (op === 'workspace.get') return inventoryReply(id, [item])
@@ -718,12 +731,12 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     }
     const result = await thread(agent, sid, leaf.accountId, guard)
     const owner = targets.get(tid)
-    if (result.page && owner && leaf.sessionId && supported(agent) && isRunning(leaf)) {
+    if (result.page && owner && sid && supported(agent) && isRunning(leaf)) {
       await media.detect(tid, w.cwd, leaf.name ?? agent, result.page.messages, owner,
         () => stillCurrent() && isRunning(leaf))
       guard()
     }
-    if (result.page) media.annotate(issued.generation, result.page.messages)
+    if (result.page) media.annotate(issued.generation, result.page.messages, tid, leaf.id, leaf.uploadOwner ?? leaf.id)
     return { ...(sid === leaf.resumeSessionId ? resumed(result) : result), generation }
   }
   if (op === 'pane.read' && q.manual === true) {
@@ -771,7 +784,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   if (finishing && q.anyway === undefined)
     return honest(q, tid, () => finishDraft(q, { tid, spawn, generation: issued.generation, guard }))
   const destination: Destination = {
-    tid, spawn, fileTarget, fileScope, current: guard,
+    tid, spawn, fileTarget, fileScope, uploadOwner: leaf.uploadOwner ?? leaf.id, current: guard,
     sawChat: () => q.action === undefined || !!targets.get(tid)?.chat?.includes(q.action),
     consumeAnswer: since => answered.set(tid, { since, questions: getRemoteQuestions(tid) }),
   }

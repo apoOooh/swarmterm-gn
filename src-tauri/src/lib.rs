@@ -306,10 +306,13 @@ pub fn run() {
             commands::remote_thread_update,
             commands::remote_tool_detail,
             commands::remote_model,
+            commands::remote_codex_usage,
             commands::remote_commands,
             commands::remote_catalog,
             commands::remote_file_search,
             commands::remote_attachment,
+            commands::remote_attachment_panes,
+            commands::remote_attachment_image,
             commands::policy_get,
             commands::media_save_marked,
             commands::media_read_opened_image,
@@ -429,7 +432,6 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 crate::prof::dump("exit");
                 crate::mcp::shutdown();
-                remote_files::shutdown();
                 // Clipboard images are private: delete our PNGs on every exit.
                 #[cfg(windows)]
                 _app.state::<clipboard_media::ClipboardMedia>().shutdown();

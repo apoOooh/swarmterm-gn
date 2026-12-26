@@ -156,6 +156,7 @@ impl Child {
     }
 }
 struct Candidate {
+    sidecar_stamp: Stamp,
     id: String,
     parent: String,
     path: PathBuf,
@@ -231,6 +232,7 @@ fn codex(path: PathBuf, bytes: &mut u64) -> Option<Candidate> {
         }
     });
     Some(Candidate {
+        sidecar_stamp: None,
         id: id.to_owned(),
         parent,
         path,
@@ -253,7 +255,13 @@ fn claude(path: PathBuf, session: &str, bytes: &mut u64) -> Option<Candidate> {
         return None;
     }
     let meta = path.with_extension("meta.json");
-    let m = open_plain(&meta, false)
+    // Capture before parsing so a finish during discovery invalidates this tree.
+    let sidecar = open_plain(&meta, false);
+    let sidecar_stamp = sidecar.as_ref().and_then(|file| {
+        let info = file.metadata().ok()?;
+        Some((info.len(), info.modified().ok()?))
+    });
+    let m = sidecar
         .and_then(|f| limited_header(&f, bytes))
         .unwrap_or(Value::Null);
     let parent = m["parentAgentId"].as_str().unwrap_or(session).to_owned();
@@ -269,6 +277,7 @@ fn claude(path: PathBuf, session: &str, bytes: &mut u64) -> Option<Candidate> {
         "unknown"
     };
     Some(Candidate {
+        sidecar_stamp,
         id: id.to_owned(),
         parent,
         path,
@@ -284,7 +293,113 @@ fn claude(path: PathBuf, session: &str, bytes: &mut u64) -> Option<Candidate> {
     })
 }
 
+// Keep only change hints for the most recently viewed tree. Never reuse
+// authorization, ancestry, messages or agent handles across requests.
+type Stamp = Option<(u64, std::time::SystemTime)>;
+#[derive(Default)]
+struct Watch {
+    dirs: Vec<(PathBuf, Stamp)>,
+    files: Vec<(PathBuf, Stamp)>,
+    codex: Vec<(PathBuf, u64)>,
+    notified: bool,
+}
+fn stamp(path: &Path, dir: bool) -> Stamp {
+    let _guard = guard(path.parent()?)?;
+    let meta = open_plain(path, dir)?.metadata().ok()?;
+    Some((meta.len(), meta.modified().ok()?))
+}
+impl Watch {
+    fn directory(&mut self, path: &Path) {
+        // Discovery walks newest dates first. Include the year and month
+        // so creating a new day folder is visible across midnight.
+        if self.dirs.len() < 12 {
+            self.dirs.push((path.to_owned(), stamp(path, true)));
+        }
+    }
+    fn changed(&mut self) -> bool {
+        if self.notified {
+            return false;
+        }
+        let mut budget = 1024 * 1024;
+        self.notified = self.dirs.iter().any(|(p, old)| stamp(p, true) != *old)
+            || self.files.iter().any(|(p, old)| stamp(p, false) != *old)
+            || self
+                .codex
+                .iter_mut()
+                .any(|(p, offset)| relevant_append(p, offset, &mut budget).unwrap_or(true));
+        self.notified
+    }
+}
+
+// A child's ordinary output must not force another discovery walk. Only
+// inspect the appended suffix for lifecycle events or new model settings.
+// Never return content from this hint. The actual tree rechecks ancestry.
+fn relevant_append(path: &Path, offset: &mut u64, budget: &mut u64) -> Option<bool> {
+    let _guard = guard(path.parent()?)?;
+    let mut file = open_plain(path, false)?;
+    let len = file.metadata().ok()?.len();
+    if len <= *offset {
+        return Some(len != *offset);
+    }
+    let bytes = (len - *offset).min(128 * 1024).min(*budget);
+    if bytes == 0 {
+        return Some(false);
+    }
+    *budget -= bytes;
+    let start = len - bytes;
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut data = Vec::new();
+    file.take(bytes).read_to_end(&mut data).ok()?;
+    let mut pos = start;
+    for line in data.split_inclusive(|b| *b == b'\n') {
+        pos += line.len() as u64;
+        if line.ends_with(b"\n") {
+            *offset = pos;
+        }
+        let Ok(line) = std::str::from_utf8(line) else {
+            continue;
+        };
+        if !line.contains("turn_context") && !line.contains("event_msg") {
+            continue;
+        }
+        let Ok(row) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if row["type"] == "turn_context"
+            || (row["type"] == "event_msg"
+                && matches!(
+                    row["payload"]["type"].as_str(),
+                    Some(
+                        "task_started"
+                            | "turn_started"
+                            | "task_complete"
+                            | "turn_complete"
+                            | "turn_aborted"
+                            | "task_failed"
+                    )
+                ))
+        {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+type SharedWatch = std::sync::Arc<Mutex<Watch>>;
+static WATCH: Mutex<Option<(PathBuf, SharedWatch)>> = Mutex::new(None);
+
+pub(super) fn changed(path: &Path) -> bool {
+    let watch = WATCH.lock().ok().and_then(|slot| {
+        slot.as_ref()
+            .filter(|(p, _)| p == path)
+            .map(|(_, w)| w.clone())
+    });
+    watch.is_some_and(|w| w.lock().is_ok_and(|mut watch| watch.changed()))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn collect(
+    watch: &mut Watch,
     folder: &Path,
     depth: usize,
     session: &str,
@@ -293,6 +408,7 @@ fn collect(
     out: &mut Vec<Candidate>,
     partial: &mut bool,
 ) {
+    watch.directory(folder);
     let Some(_guard) = guard(folder) else { return };
     let Ok(dir) = std::fs::read_dir(folder) else {
         *partial = true;
@@ -320,7 +436,16 @@ fn collect(
         let path = entry.path();
         if depth > 0 {
             if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                collect(&path, depth - 1, session, codex_mode, budget, out, partial)
+                collect(
+                    watch,
+                    &path,
+                    depth - 1,
+                    session,
+                    codex_mode,
+                    budget,
+                    out,
+                    partial,
+                )
             }
         } else if let Some(c) = if codex_mode {
             codex(path, &mut budget.1)
@@ -576,7 +701,9 @@ fn build(
         path.with_extension("").join("subagents")
     };
     let mut candidates = Vec::new();
+    let mut watch = Watch::default();
     collect(
+        &mut watch,
         &folder,
         if codex_mode { 3 } else { 0 },
         session,
@@ -620,11 +747,22 @@ fn build(
                 ))
             );
             let selected = branch == Some(c.node.id.as_str());
+            let before = if codex_mode {
+                stamp(&c.path, false)
+            } else {
+                None
+            };
+            let sidecar = (!codex_mode).then(|| c.path.with_extension("meta.json"));
             let Some(page) = c.verify(codex_mode, &roots, request, selected, &mut bytes, &owner)
             else {
                 tree.partial = true;
                 continue;
             };
+            if let Some(sidecar) = sidecar {
+                watch.files.push((sidecar, c.sidecar_stamp));
+            } else if let Some((len, _)) = before {
+                watch.codex.push((c.path.clone(), len));
+            }
             if selected {
                 tree.page = page
             }
@@ -640,6 +778,11 @@ fn build(
         return None;
     }
     tree.agents.sort_by_key(|n| (n.started_at, n.id.clone()));
+    if request.before.is_none() {
+        if let Ok(mut slot) = WATCH.lock() {
+            *slot = Some((path.to_owned(), std::sync::Arc::new(Mutex::new(watch))));
+        }
+    }
     Some(tree)
 }
 pub(crate) async fn load(
@@ -693,6 +836,52 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::fs;
+    #[test]
+    fn header_watch_detects_first_agent_and_child_appends() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("subagents");
+        let mut watch = Watch::default();
+        watch.directory(&dir);
+        assert!(!watch.changed());
+        fs::create_dir(&dir).unwrap();
+        assert!(watch.changed());
+        let child = dir.join("agent-x.jsonl");
+        fs::write(&child, "running").unwrap();
+        let mut watch = Watch::default();
+        watch.files.push((child.clone(), stamp(&child, false)));
+        assert!(!watch.changed());
+        fs::write(&child, "completed").unwrap();
+        assert!(watch.changed());
+    }
+
+    #[test]
+    fn header_watch_ignores_token_counts_and_handles_split_completion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("child.jsonl");
+        let output = r#"{"type":"event_msg","payload":{"type":"token_count"}}"#;
+        let done = r#"{"type":"event_msg","payload":{"type":"task_complete"}}"#;
+        let mut watch = Watch::default();
+        watch.codex.push((path.clone(), 0));
+        fs::write(&path, format!("{output}\n{}", &done[..18])).unwrap();
+        assert!(!watch.changed());
+        fs::write(&path, format!("{output}\n{done}\n")).unwrap();
+        assert!(watch.changed());
+        assert!(!watch.changed());
+    }
+
+    #[test]
+    fn header_watch_detects_claude_finish_during_discovery() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("agent-child.jsonl");
+        let meta = path.with_extension("meta.json");
+        fs::write(&meta, "{}").unwrap();
+        let candidate = claude(path, ROOT, &mut 4096).unwrap();
+        fs::write(&meta, r#"{"finished":true}"#).unwrap();
+        let mut watch = Watch::default();
+        watch.files.push((meta, candidate.sidecar_stamp));
+        assert!(watch.changed());
+    }
+
     const ROOT: &str = "11111111-1111-4111-8111-111111111111";
     const A: &str = "22222222-2222-4222-8222-222222222222";
     const B: &str = "33333333-3333-4333-8333-333333333333";

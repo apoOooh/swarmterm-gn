@@ -36,6 +36,7 @@ const mock = vi.hoisted(() => ({
   model: undefined as { name: string; effort?: string } | undefined,
   commands: vi.fn(),
   transcript: vi.fn(),
+  usage: vi.fn(),
   bound: 'private-id',
   switch: vi.fn(),
   confirmSwitch: vi.fn(),
@@ -178,7 +179,7 @@ vi.mock('@/tauri/remote', () => ({
   },
   remoteRecentThread: mock.readRecent,
 }))
-vi.mock('@/tauri/remote-commands', () => ({ remoteCommands: mock.commands, remoteModel: mock.transcript }))
+vi.mock('@/tauri/remote-commands', () => ({ remoteCommands: mock.commands, remoteModel: mock.transcript, remoteCodexUsage: mock.usage }))
 vi.mock('@/tauri/sessions', () => ({ inspectSavedWorkspace: mock.inspect }))
 import { sleep } from './clock'
 import { useTerminalTypingStore as typing } from '@/store/terminal-typing-store'
@@ -189,6 +190,7 @@ vi.mock('./clock', async (importOriginal) => {
 })
 vi.mock('@/lib/terminal-registry', () => ({
   resetTerminalInputSegment: mock.reset,
+  getTerminalStartedAt: () => Date.now() - 60000,
   getTerminalSpawnId: () => mock.generation,
   getTerminalGeneration: () => mock.terminalGeneration,
   getTerminalStatus: () => ({ kind: mock.alive ? 'running' : 'exited' }),
@@ -2837,6 +2839,50 @@ test('pane accounts leave a Claude pool only on a verified fixed pick and bind t
   expect(authorized()).toBe(false)
 })
 
+test('a working Codex pane publishes usage without the picker and rejects a late read after switching', async () => {
+  mock.state = 'working'
+  mock.account = mock.bound = 'private-id'
+  const { id, layout } = snapshot()
+  if (layout.type !== 'leaf') throw Error()
+  layout.sessionId = 'private-session'
+  const sample = { at: Date.now() - 1000, sevenDay: { pct: 78 } }
+  mock.usage.mockResolvedValueOnce(['version', sample])
+  const q = { id: 'list', op: 'workspace.list' as const }
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(10000)
+  try {
+    await execute(q, connected)
+    expect(mock.usage).toHaveBeenCalledWith('private-session', 'private-id', undefined)
+    const data = await execute(q, connected)
+    expect(data.launch![0].accounts[1].usage).toEqual(sample)
+    expect(JSON.stringify(data)).not.toMatch(/version|private-session/)
+    expect(mock.usage).toHaveBeenCalledTimes(1)
+    mock.state = 'idle'
+    const watched = { ...q, workspaceId: id, paneId: layout.id }
+    clock.mockReturnValue(11000)
+    mock.usage.mockResolvedValueOnce(['copy', { ...sample, at: Date.now() - 120000 }])
+    useAccountUsageStore.setState({ byAccount: {} })
+    await execute(q, connected, undefined, watched)
+    expect(useAccountUsageStore.getState().byAccount['codex:private-id']).toBeUndefined()
+    clock.mockReturnValue(12000)
+    mock.usage.mockResolvedValueOnce(['version', sample])
+    await execute(q, connected, undefined, watched)
+    clock.mockReturnValue(13000)
+    let resolve!: (value: unknown) => void
+    const pending = new Promise<unknown>(done => { resolve = done })
+    mock.usage.mockReturnValueOnce(pending)
+    await execute(q, connected, undefined, watched)
+    expect(mock.usage).toHaveBeenLastCalledWith('private-session', 'private-id', 'version')
+    mock.bound = 'other'
+    resolve(['later', { at: Date.now(), sevenDay: { pct: 99 } }])
+    await pending
+    expect(useAccountUsageStore.getState().byAccount['codex:private-id']).toEqual(sample)
+  } finally {
+    clock.mockRestore()
+    mock.bound = 'private-id'
+    mock.usage.mockReset()
+    useAccountUsageStore.setState({ byAccount: {} })
+  }
+})
 test('pane accounts refresh local Codex samples only on explicit request and stop on owner loss', async () => {
   const refreshStatus = vi.fn(async () => undefined)
   const original = useAgentAccountsStore.getState().refreshStatus
@@ -2863,20 +2909,28 @@ test('slash Codex explains an unfamiliar prompt without submitting the command',
   await expect(execute({ ...request, generation, slash, agent: 'codex', op: 'slash.send', text: '/model' }, connected)).rejects.toThrow(/could not verify the Codex prompt/)
   expect(mock.write).not.toHaveBeenCalled()
 })
-test('slash Codex reads /model in a narrow pane with project and branch status', async () => {
+test.each([
+  { working: false, footer: ['  GPT-6.3-Astra medium · claude · dev'] },
+  ...[false, true].map(working => ({ working, footer: [
+    '  GPT-6.3-Astra low · weekly 22% left ·',
+    '  3.92M used · 584M in · 653K out ·',
+    '  ~$1,234.56 [default]', working ? '  ← 2 agents · esc to interrupt' : '  ← for agents    ⚠ 2 warnings · f2 to view',
+  ] })),
+])('slash Codex reads /model in a narrow pane with status $footer (working=$working)', async ({ working, footer }) => {
+  if (working) mock.state = 'working'
   mock.agent = 'codex'
   const rule = '─'.repeat(44)
   const prompt = (draft = '') => {
-    show([rule, '› ' + draft, rule, '  GPT-6.3-Astra medium · claude · dev'], 1)
+    show([rule, '› ' + draft, rule, ...footer], 1)
     mock.view!.cols = 44
   }
   prompt()
-  const { generation, slash } = await currentPane()
+  const { generation, action, slash } = await currentPane()
   mock.write.mockImplementationOnce(() => prompt('/model')).mockImplementationOnce(() => {
     show(['Select Model and Effort', '› 1. GPT-6.3-Astra', '  2. GPT-6.2-Sol', 'enter select · esc back'], 3)
     mock.view!.cols = 44
   })
-  await execute({ ...request, generation, slash, agent: 'codex', op: 'slash.send', text: '/model' }, connected)
+  await execute({ ...request, generation, action, slash, agent: 'codex', op: 'slash.send', text: '/model' }, connected)
   expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~/model \x1b[201~', '\r'])
   expect((await currentPane()).menu?.id).toBeTruthy()
 })
@@ -3195,8 +3249,8 @@ test('phone files advertise only live agent panes', async () => {
   expect((await currentPane()).files).toBeUndefined()
 })
 
-const phone = vi.hoisted(() => ({ search: vi.fn(), save: vi.fn() }))
-vi.mock('@/tauri/remote-files', () => ({ searchProject: phone.search, saveAttachment: phone.save }))
+const phone = vi.hoisted(() => ({ search: vi.fn(), save: vi.fn(), image: vi.fn() }))
+vi.mock('@/tauri/remote-files', () => ({ searchProject: phone.search, saveAttachment: phone.save, readAttachmentImage: phone.image }))
 
 function uploadRequest() {
   return { ...request, op: 'attachment.upload' as const, text: undefined,
@@ -3227,7 +3281,7 @@ test('phone files consume a complete upload once and send an attachment alone wi
   expect(await execute({ ...q, offset: 65536, data: 'Yg==', handle }, () => true)).toEqual(response)
   phone.save.mockResolvedValueOnce('C:/private path/attachment.png')
   expect(await execute(send, () => true)).toEqual({ id: q.id, note: 'Sent to pane' })
-  expect(phone.save).toHaveBeenCalledWith(expect.anything(), { extension: 'png', chunks: [q.data, 'Yg=='] })
+  expect(phone.save).toHaveBeenCalledWith(expect.anything(), { extension: 'png', chunks: [q.data, 'Yg=='] }, q.paneId)
   expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~"C:/private path/attachment.png"\x1b[201~', '\r'])
   await expect(execute(send, () => true)).rejects.toThrow()
   expect(mock.write).toHaveBeenCalledTimes(2)
@@ -3293,7 +3347,7 @@ test('phone files bound staging and reject handles after a workspace directory c
 })
 
 test.each([
-  ['attachment-limit', '32 files'], ['attachment-target', 'pane changed'], ['C:/private path/x denied', 'could not store'],
+  ['attachment-limit', 'storage is full'], ['attachment-target', 'pane changed'], ['C:/private path/x denied', 'could not store'],
 ])('phone files explain why the PC refused a copy: %s', async (cause, text) => {
   const { handle } = await execute(uploadRequest(), connected)
   phone.save.mockRejectedValueOnce(cause)
@@ -4047,6 +4101,66 @@ test('a late Claude transcript cannot undo a newer footer on this or the next po
   }
 })
 
+test('watched Codex keeps clipped effort and follows the next turn with its footer hidden', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  try {
+    const { id, layout } = snapshot()
+    if (layout.type !== 'leaf') throw Error()
+    layout.sessionId = 'session'
+    const list = { id: 'list', op: 'workspace.list' as const }
+    const tick = async () => {
+      vi.setSystemTime(Date.now() + 1000)
+      const result = await execute(list, connected, undefined, { ...list, workspaceId: id, paneId: layout.id })
+      await new Promise(resolve => setTimeout(resolve))
+      return result.workspaces!.find(w => w.id === id)!.panes[0].model
+    }
+    mock.model = { name: 'gpt-test', effort: 'low' }
+    mock.transcript.mockResolvedValueOnce({ model: 'gpt-test', effort: 'low' })
+    expect((await tick())?.effort).toBe('low')
+    mock.model = { name: 'gpt-test' }
+    expect((await tick())?.effort).toBe('low')
+    mock.model = undefined
+    mock.transcript.mockResolvedValueOnce({ model: 'gpt-test', effort: 'high' })
+    await tick()
+    expect((await tick())?.effort).toBe('high')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('watched header follows agent changes and effort on the next inventory', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  try {
+    mock.agent = 'claude-code'
+    const { id, layout } = snapshot()
+    if (layout.type !== 'leaf') throw Error()
+    layout.sessionId = 'session'
+    const list = { id: 'list', op: 'workspace.list' as const }
+    const watch = { ...list, workspaceId: id, paneId: layout.id }
+    const tick = async () => {
+      const result = await execute(list, connected, undefined, watch)
+      await new Promise(resolve => setTimeout(resolve))
+      return result.workspaces!.find(w => w.id === id)!.panes[0]
+    }
+    mock.transcript.mockImplementation(async (...args: unknown[]) => {
+      const previous = args[3]
+      expect(args[4]).toBe(true)
+      const observe = args[5] as (header: object) => void
+      observe({ version: 'v1', dirty: !!previous })
+      return { model: 'claude-opus-5-6', effort: previous ? 'high' : 'low' }
+    })
+    await tick()
+    vi.setSystemTime(Date.now() + 1000)
+    expect((await tick()).model?.effort).toBe('low')
+    const next = await tick()
+    expect(next.model?.effort).toBe('high')
+    expect(next.agentRevision).toBe(1)
+    expect(mock.transcript).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 test('model follows the status line first, then a changed transcript, and is never guessed', async () => {
   vi.useFakeTimers({ toFake: ['Date'] })
   try {
@@ -4540,7 +4654,7 @@ test('media binds only exact registered assistant paths and refreshes after late
   expect(mock.read.mock.lastCall?.[3]).toBeUndefined()
   const id = (await currentPane()).media![0].id
   expect(result.page?.messages.map(m => m.media)).toEqual([
-    [{ start: 6, end: 6 + path.length, id }], [], undefined, [], [],
+    [{ start: 6, end: 6 + path.length, id, item: expect.objectContaining({ id, inline: true }) }], [], undefined, [], [],
   ])
 })
 
@@ -4565,7 +4679,7 @@ test('an earlier page binds an independently linked media file to a new session 
   expect(probe).toHaveBeenCalledExactlyOnceWith('secret', [shot.path, 'C:/private/frame.png (edited).png', 'C:/private/frame.png!other.mp4'])
   const id = (await currentPane()).media![0].id
   expect(id).not.toBe(previous)
-  expect(result.page?.messages[0].media).toEqual([{ start: 6, end: 6 + shot.path.length, id }])
+  expect(result.page?.messages[0].media).toEqual([{ start: 6, end: 6 + shot.path.length, id, item: expect.objectContaining({ id, inline: true }) }])
   const recent = Array.from({ length: 12 }, (_, i) => ({
     ...shot, shownAt: Date.now() + 100 + i, path: 'C:/private/new' + i + '.png',
   }))
@@ -4610,4 +4724,82 @@ test.each(['codex', 'claude-code'])('media checks older workspace links once per
   } finally {
     detect.mockRestore()
   }
+})
+
+test.each(['codex', 'claude-code'])('media recovers earlier phone images for %s across a transport retry', async agent => {
+  mock.agent = agent
+  const w = snapshot()
+  if (w.layout.type !== 'leaf') throw Error()
+  delete w.layout.accountId
+  w.layout.sessionId = 'original'
+  w.layout.uploadOwner = 'original-pane'
+  const path = 'C:/app/swarmterm-phone-files/swarmterm-phone-' + 'A'.repeat(24) + '/attachment.jpg'
+  const text = 'Test "' + path + '"'
+  const q = { ...request, generation: await generation(), op: 'thread.get' as const, before: older }
+  const load = async () => {
+    mock.read.mockResolvedValueOnce(['v', { ...page, messages: [{ role: 'user', text, key: 'old' }] }])
+    const result = await execute(q, connected)
+    const ref = result.page!.messages[0].media![0]
+    expect(text.slice(ref.start, ref.end)).toBe('"' + path + '"')
+    expect(ref.item).toMatchObject({ name: 'attachment.jpg', inline: true, small: true, id: ref.id })
+    return ref.id
+  }
+  const mediaId = await load()
+  const read = { id: 'preview', op: 'media.read' as const, workspaceId: w.id, paneId: w.layout.id,
+    generation: q.generation, mediaId, offset: 0 }
+  clearPeerCatalogs({ keepSavedChats: true })
+  phone.image.mockResolvedValueOnce(new Uint8Array([1, 2, 3]).buffer)
+  expect((await execute(read, connected)).chunk?.data).toBe('AQID')
+  expect(phone.image).toHaveBeenLastCalledWith('original-pane', path)
+  phone.image.mockRejectedValueOnce('attachment-missing')
+  await expect(execute(read, connected)).rejects.toThrow('expired or was removed')
+  clearPeerCatalogs()
+  await expect(execute(read, connected)).rejects.toThrow()
+  expect(await load()).not.toBe(mediaId)
+})
+
+test('media keeps earlier assistant links independent of the recent gallery window', async () => {
+  const w = snapshot()
+  if (w.layout.type !== 'leaf') throw Error()
+  delete w.layout.accountId
+  w.layout.sessionId = 'active'
+  w.cwd = 'C:/private'
+  const paths = Array.from({ length: 23 }, (_, n) => 'C:/private/shot' + n + '.png')
+  const hits = paths.map(path => ({ path, mtimeMs: 42, size: 196609 }))
+  vi.mocked(checkDetectedMedia).mockReset().mockResolvedValueOnce(hits.slice(0, 20)).mockResolvedValueOnce(hits.slice(20))
+  const text = paths.join('\n')
+  mock.read.mockResolvedValueOnce(['v', { ...page, messages: [{ role: 'assistant', text, key: 'old' }] }])
+  const q = { ...request, generation: await generation(), op: 'thread.get' as const, before: older }
+  const result = await execute(q, connected)
+  const refs = result.page!.messages[0].media!
+  expect(refs).toHaveLength(23)
+  expect(refs[22].item).toMatchObject({ inline: true, name: 'shot22.png' })
+  vi.mocked(readRemoteMediaChunk).mockResolvedValueOnce(firstChunk)
+  const response = await execute({ id: 'check', workspaceId: w.id, paneId: w.layout.id,
+    generation: q.generation, op: 'media.read', mediaId: refs[22].id, offset: 0 }, connected)
+  expect(response.chunk).toEqual(firstChunk)
+})
+
+test('media preserves an active gallery transfer when history pins its handle and rotates after reconnect', async () => {
+  historyProfile()
+  mock.session = 'active'
+  const q = await mediaRequest()
+  const read = vi.mocked(readRemoteMediaChunk)
+  read.mockResolvedValueOnce(firstChunk).mockResolvedValueOnce({ ...firstChunk, data: 'AA==' })
+  expect((await execute(q, connected)).chunk).toEqual(firstChunk)
+  const pin = async () => {
+    mock.read.mockResolvedValueOnce(['v', { ...page, messages: [{ role: 'assistant', text: shot.path, key: 'photo' }] }])
+    const result = await execute({ ...request, op: 'thread.get', generation: q.generation }, connected)
+    return result.page!.messages[0].media![0].id
+  }
+  expect(await pin()).toBe(q.mediaId)
+  const next = { ...q, offset: MEDIA_CHUNK_BYTES, version: firstChunk.version }
+  expect((await execute(next, connected)).chunk?.data).toBe('AA==')
+  clearPeerCatalogs({ keepSavedChats: true })
+  await expect(execute(next, connected)).rejects.toThrow()
+  const mediaId = await pin()
+  expect(mediaId).not.toBe(q.mediaId)
+  read.mockResolvedValueOnce({ ...firstChunk, version: shot.version + ':' + 'c'.repeat(64) })
+  await expect(execute({ ...q, mediaId }, connected)).rejects.toThrow()
+  expect(read).toHaveBeenLastCalledWith(shot.path, 0, firstChunk.version, undefined)
 })

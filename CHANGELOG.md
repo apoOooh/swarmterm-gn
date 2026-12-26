@@ -2,6 +2,35 @@
 
 ## [Unreleased]
 
+## [1.35.28] - 2026-12-26
+
+[Changes since 1.35.24](https://github.com/apoOooh/swarmterm-gn/compare/v1.35.24...v1.35.28)
+
+This GitHub release includes all four builds listed below, from 1.35.25 through 1.35.28.
+
+- The image viewer keeps its navigation in place and fits the drawing and zoom controls on narrow phones with wider fonts.
+- The local Windows push checks run desktop browser tests before compiling Rust to reduce memory contention.
+- A three-dot bubble shows when an agent is working before its next reply appears. It respects reduced motion.
+- Return from Live output to Chat in new Codex and Claude Code panes before the first message, including after opening the CLI model picker.
+- The chat header tracks agent activity, model, effort and live Codex usage without opening the session menu. Codex model and effort changes work in narrow panes even when the status line wraps.
+
+- Remote restores inline previews when returning to chat history, including after reloads and reconnects. Missing or changed images show an explanation.
+- Phone uploads now stay on the PC while the pane is open. Closing it starts a one-hour cleanup timer. Reopening the same saved pane within the hour cancels cleanup. At 2 GiB or 8,192 files, new uploads stop to protect existing files. Older temporary copies that have already expired cannot be recovered.
+- Pinch to zoom and pan in Draw, or use the zoom buttons and hand tool. Tap the percentage to fit the image.
+- Remote can draw on screenshots, draft attachments and gallery images by touch. Choose a pen, highlighter, arrow, line or shape, adjust color and width, undo or clear, and download a marked PNG or stage it in the current draft. Originals are preserved.
+
+## [1.35.27] - 2026-12-25
+
+- Remote chat checks the watched session for agent starts, completions, model and effort changes alongside the existing live account, usage and status updates. Unchanged transcript tails are skipped.
+
+## [1.35.26] - 2026-12-25
+
+- Remote chat updates the account limit from live Codex session data while work continues, including sessions started on earlier days. The account menu can stay closed. No extra provider requests are needed.
+
+## [1.35.25] - 2026-12-25
+
+- Remote recognizes Codex model and effort controls in narrow panes when usage counters, costs, provider labels and warnings change or wrap. Both the picker and the /model command verify the live composer before submitting.
+
 ## [1.35.24] - 2026-12-25
 
 [Changes since 1.35.23](https://github.com/apoOooh/swarmterm-gn/compare/v1.35.23...v1.35.24)

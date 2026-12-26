@@ -274,3 +274,10 @@
   line-height: 1.5;
   color: var(--muted);
 }
+
+.missing-upload, .media-inline [role='status'] {
+  font-size: 0.88em;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.missing-upload summary { padding-block: 8px; cursor: pointer; }

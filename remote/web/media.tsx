@@ -1,10 +1,12 @@
+import { DrawButton } from './annotate'
 import { FileScope } from './file-preview'
 import { trail, type Route } from './navigation'
 import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Touch } from 'react'
 import { ChevronLeft, ChevronRight, Film, Image as Picture, Images, Minimize, X, ZoomIn } from 'lucide-react'
 import { MEDIA_PER_PANE, type MediaRef, type Pane } from '../../src/remote/protocol'
 import type { Client } from './client'
-import { readMedia } from './media-read'
+import type { History } from './history'
+import { previewReason, readMedia } from './media-read'
 import { hasThumbnail, stamp, thumbnails } from './media-thumbnails'
 import './media.css'
 
@@ -37,6 +39,7 @@ export function useMediaSeen() {
 
 const Gallery = createContext<{
   list: MediaRef[]
+  inline: Map<string, MediaRef>
   queue: ReturnType<typeof thumbnails>
   opened: boolean
   foreground: boolean
@@ -59,14 +62,17 @@ export function MediaButton() {
 
 export function MediaLink({ name, id, children }: { name?: string; id?: string; children: ReactNode }) {
   const gallery = useContext(Gallery)
-  const matches = gallery?.list.filter((item) => id ? item.id === id : item.name === name)
+  const exact = id && gallery && (gallery.list.find(m => m.id === id) ?? gallery.inline.get(id))
+  const matches = exact ? [exact] : gallery?.list.filter((item) => id ? item.id === id : item.name === name)
   if (!gallery || matches?.length !== 1) return <>{children}</>
   return <button className="media-reference" aria-haspopup="dialog" aria-description={'Preview ' + matches[0].name}
     onClick={() => gallery.open(matches[0])}>{children}</button>
 }
 
 export function MediaPreview({ name, id }: { name?: string; id?: string }) {
-  const matches = useContext(Gallery)?.list.filter(item => id ? item.id === id : item.name === name)
+  const gallery = useContext(Gallery)
+  const exact = id && gallery && (gallery.list.find(m => m.id === id) ?? gallery.inline.get(id))
+  const matches = exact ? [exact] : gallery?.list.filter(item => id ? item.id === id : item.name === name)
   if (matches?.length !== 1) return null
   return <Tile key={stamp(matches[0])} item={matches[0]}><bdi>{matches[0].name}</bdi></Tile>
 }
@@ -81,6 +87,7 @@ function Tile({ item, children, fresh, restore }: {
   const [visible, setVisible] = useState(false)
   const [url, display] = useState('')
   const [failed, fail] = useState(false)
+  const [reason, explain] = useState<string>()
   const [attempt, retry] = useState(0)
   useLayoutEffect(() => {
     const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting))
@@ -95,7 +102,8 @@ function Tile({ item, children, fresh, restore }: {
     if (!active) return
     let url = ''
     fail(false)
-    const stop = queue.subscribe(source.current, (result) => {
+    const stop = queue.subscribe(source.current, (result, problem) => {
+      explain(problem)
       if (!result) return fail(true)
       url = URL.createObjectURL(result)
       display(url)
@@ -120,6 +128,7 @@ function Tile({ item, children, fresh, restore }: {
         </span>
         {inline ? children : <bdi title={item.name}>{item.name}</bdi>}
       </button>
+      {failed && inline && <span role="status">{reason ?? 'Preview failed to load. Try again or open the full image.'}</span>}
       {failed && <button className="media-retry" aria-label={'Retry preview of ' + item.name}
         onClick={() => { retry(attempt + 1); button.current?.focus() }}>Retry</button>}
     </span>
@@ -128,6 +137,7 @@ function Tile({ item, children, fresh, restore }: {
 
 type Props = {
   restored?: Route
+  sections: History['sections']
   client: Client
   workspace: string
   pane: Pane
@@ -135,15 +145,29 @@ type Props = {
   children: ReactNode
 }
 
-export function MediaScope({ client, workspace, pane, seen, children, restored }: Props) {
+export function MediaScope({ client, workspace, pane, seen, children, restored, sections }: Props) {
   const list = items(pane)
+  // Transcript handles live with loaded pages, not the 12 most recent gallery entries.
+  // Never use a basename to resolve one, including when a different chat has the same file.
+  const inline = useMemo(() => {
+    const refs = new Map<string, MediaRef>()
+    if (pane.generation && pane.status !== 'saved') {
+      for (const section of sections) for (const message of section.messages) {
+        for (const { id, item } of message.media ?? []) {
+          if (item?.inline && item.id === id && id && item.name && Number.isSafeInteger(item.shownAt))
+            refs.set(id, item)
+        }
+      }
+    }
+    return refs
+  }, [sections, pane.generation, pane.status])
   const [opened, show] = useState(false)
   const [selected, select] = useState<string>()
-  const item = list.find((m) => stamp(m) === selected)
+  const item = selected ? list.find(m => stamp(m) === selected) ?? [...inline.values()].find(m => stamp(m) === selected) : undefined
   const [foreground, setForeground] = useState(!document.hidden)
   const queue = useMemo(() => thumbnails(client, workspace, pane.id, pane.generation ?? ''),
     [client, workspace, pane.id, pane.generation])
-  useLayoutEffect(() => queue.prune(list), [queue, list])
+  useLayoutEffect(() => queue.prune([...list, ...inline.values()]), [queue, list, inline])
   useLayoutEffect(() => {
     const changed = () => setForeground(!document.hidden)
     document.addEventListener('visibilitychange', changed)
@@ -151,7 +175,7 @@ export function MediaScope({ client, workspace, pane, seen, children, restored }
   }, [])
   const [restore, setRestore] = useState<string>()
   const dialog = useRef<HTMLDialogElement>(null)
-  const visible = opened && (!selected || !!list.length)
+  const visible = opened && (!selected || !!item || !!list.length)
   useLayoutEffect(() => {
     if (!item && selected) select(undefined)
     if (!visible && opened) show(false)
@@ -184,10 +208,10 @@ export function MediaScope({ client, workspace, pane, seen, children, restored }
   }
   const index = item ? list.indexOf(item) : -1
   function move(step: number) {
-    if (list.length > 1) open(list[(index + list.length + step) % list.length])
+    if (index >= 0 && list.length > 1) open(list[(index + list.length + step) % list.length])
   }
   return (
-    <Gallery.Provider value={{ list, queue, opened, foreground, count: seen.unread(workspace, pane), open }}>
+    <Gallery.Provider value={{ list, inline, queue, opened, foreground, count: seen.unread(workspace, pane), open }}>
       <FileScope>{children}</FileScope>
       {visible && (
         <dialog ref={dialog} className="media-dialog" aria-label="Session media"
@@ -201,7 +225,7 @@ export function MediaScope({ client, workspace, pane, seen, children, restored }
           }}
           onCancel={(event) => { event.preventDefault(); close() }}>
           <div className="media-heading">
-            {item ? (
+            {item?.inline ? <h2>Chat attachment</h2> : item ? (
               <div className="media-nav">
                 <button aria-label="Previous media" disabled={list.length < 2}
                   onClick={() => move(-1)}><ChevronLeft /></button>
@@ -214,8 +238,8 @@ export function MediaScope({ client, workspace, pane, seen, children, restored }
           </div>
           {item && pane.generation ? (
             <Preview key={selected} client={client} workspace={workspace} paneId={pane.id}
-              generation={pane.generation} item={item} foreground={foreground} move={move} back={all}
-              viewed={() => seen.mark(workspace, pane, item)} />
+              done={close} generation={pane.generation} item={item} foreground={foreground} move={move} back={all}
+              viewed={() => { if (!item.inline) seen.mark(workspace, pane, item) }} />
           ) : (
             <div className="media-list">
               {!list.length && <div className="media-empty" role="status">
@@ -234,9 +258,10 @@ export function MediaScope({ client, workspace, pane, seen, children, restored }
   )
 }
 
-function Preview({ client, workspace, paneId, generation, item, viewed, back, move, foreground }: {
+function Preview({ client, workspace, paneId, generation, item, viewed, back, move, foreground, done }: {
   client: Client; workspace: string; paneId: string; generation: string
   foreground: boolean
+  done: () => void
   move: (step: number) => void
   item: MediaRef; viewed: () => void; back: () => void
 }) {
@@ -254,7 +279,9 @@ function Preview({ client, workspace, paneId, generation, item, viewed, back, mo
   const [attempt, retry] = useState(0)
   const [progress, update] = useState(0)
   const [url, display] = useState('')
+  const original = useRef<Blob>(undefined)
   const [failed, fail] = useState(false)
+  const [reason, explain] = useState<string>()
   // The parent keys this component by the complete media stamp and session.
   // Polling replaces inventory objects even when the file has not changed.
   const source = useRef(item)
@@ -282,10 +309,11 @@ function Preview({ client, workspace, paneId, generation, item, viewed, back, mo
     void read
       .then((data) => {
         if (signal.aborted) return
+        original.current = data
         blob = URL.createObjectURL(data)
         display(blob)
       })
-      .catch(() => { if (!signal.aborted) fail(true) })
+      .catch(error => { if (!signal.aborted) { explain(previewReason(error)); fail(true) } })
     return () => {
       controller.abort()
       if (blob) URL.revokeObjectURL(blob)
@@ -311,8 +339,8 @@ function Preview({ client, workspace, paneId, generation, item, viewed, back, mo
       <bdi>{item.name}</bdi>
       {failed ? (
         <>
-          <p role="alert">Unable to preview this file. It may have changed or use an unsupported format.</p>
-          <button onClick={() => { fail(false); retry(attempt + 1) }}>Retry</button>
+          <p role="alert">{reason ?? 'Unable to preview this file. It may have changed or use an unsupported format.'}</p>
+          <button onClick={() => { fail(false); explain(undefined); retry(attempt + 1) }}>Retry</button>
         </>
       ) : !url ? (
         <progress aria-label="Loading media" value={progress} />
@@ -326,6 +354,7 @@ function Preview({ client, workspace, paneId, generation, item, viewed, back, mo
       )}
       <div className="media-tools">
         <button onClick={back}>{url || failed ? 'All media' : 'Cancel'}</button>
+        {url && !failed && item.kind === 'image' && original.current && <DrawButton blob={original.current} name={item.name} done={done} />}
         {url && !failed && item.kind === 'image' && (
           <button onClick={() => setActual(!actual)}>
             {actual ? <Minimize size={17} aria-hidden="true" /> : <ZoomIn size={17} aria-hidden="true" />}
