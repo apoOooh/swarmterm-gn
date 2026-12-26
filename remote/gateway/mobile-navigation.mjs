@@ -23,6 +23,37 @@ async function swipe(page, x, dx, dy) {
 }
 
 export function registerNavigation(mobile) {
+  mobile('wide workspace sidebar slides away and back without losing drafts or filters', async ({ page }) => {
+    await page.setViewportSize({ width: 1080, height: 680 })
+    await overview(page).tap()
+    await answer(page).waitFor()
+    await field(page).fill('Keep this draft')
+    const search = page.getByPlaceholder('Search workspaces or panes')
+    await page.locator('.search-trigger').tap()
+    await search.fill('Remote')
+    const panel = page.locator('.chat-panel')
+    const before = await panel.boundingBox()
+    const hide = button(page, 'Hide workspace sidebar')
+    const show = button(page, 'Show workspace sidebar')
+    await hide.tap()
+    await page.waitForFunction(() => document.querySelector('.workspace-rail').getBoundingClientRect().right <= 1)
+    assert.ok((await panel.boundingBox()).width > before.width + 350)
+    assert.equal(await show.getAttribute('aria-expanded'), 'false')
+    await show.press('Enter')
+    await page.waitForFunction(() => document.querySelector('.workspace-rail').getBoundingClientRect().left === 0)
+    assert.equal(await page.locator('.search-trigger').innerText(), 'Remote')
+    assert.equal(await field(page).inputValue(), 'Keep this draft')
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await hide.tap()
+    await page.setViewportSize({ width: 390, height: 680 })
+    await switcher(page).waitFor()
+    assert.equal(await show.count(), 0)
+    await page.setViewportSize({ width: 1080, height: 680 })
+    await show.tap()
+    await hide.waitFor()
+    assert.equal(await field(page).inputValue(), 'Keep this draft')
+  })
+
   mobile('empty media opens from the chat menu and returns to the draft', async f => {
     const { page } = f
     await overview(page).tap()

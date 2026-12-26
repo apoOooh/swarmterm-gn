@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- On wide screens, use the arrow on the chat divider to hide or restore the workspace sidebar without losing your search or message draft.
+- Sending a Remote message clears the text and attachments from the editor immediately. Follow delivery in the chat bubble. Failed sends remain recoverable.
+
 ## [1.36.1] - 2026-12-26
 
 [Changes since 1.35.28](https://github.com/apoOooh/swarmterm-gn/compare/v1.35.28...v1.36.1)

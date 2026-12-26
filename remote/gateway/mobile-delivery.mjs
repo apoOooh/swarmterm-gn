@@ -169,6 +169,7 @@ export function registerDelivery(mobile) {
     const bubbles = page.locator('.thread .user')
     try {
       await bubbles.getByLabel('Sending', { exact: true }).waitFor({ timeout: 2000 })
+      assert.equal(await field.inputValue(), '')
       assert.equal(await bubbles.count(), 2)
     } finally { pending.resolve({ queued: true }) }
     await bubbles.getByLabel('Queued in CLI').waitFor()

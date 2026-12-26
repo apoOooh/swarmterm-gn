@@ -184,7 +184,9 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
       beginSelection() {
         selection.current = origin ? { origin, selected } : undefined
       },
-      files: active.files,
+      // Pending content belongs to the receipt. Keep the reducer copy for
+      // recovery until this exact upload or send is acknowledged.
+      files: active.pending ? undefined : active.files,
       attachMarked(copy: File, original?: File): string | undefined {
         if (!origin || !allowsFiles(currentPane()) || active.pending || (active.origin && active.origin !== origin))
           return 'The draft changed. Download a copy or return to the original message.'
@@ -207,7 +209,7 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
         if (!workspace || !pane || !allowsFiles(currentPane()) || !client.current) return { id: '', matches: [] }
         return client.current.request(paneRequest(workspace.id, pane, { op: 'file.search', text }))
       },
-      draft: active.text, sending: !!active.pending, waiting,
+      draft: active.pending ? '' : active.text, sending: !!active.pending, waiting,
       edit(text: string) {
         if (origin && currentPane()) dispatch({ type: 'edit', origin, text })
       },

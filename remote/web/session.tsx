@@ -6,7 +6,7 @@ import { mediaInventory } from './media-read'
 import type { Reading } from './live-output'
 import { pruneReadings, readingKey, trail, useTraversal, type Route } from './navigation'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Ellipsis, Keyboard, MessagesSquare } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Ellipsis, Keyboard, MessagesSquare } from 'lucide-react'
 import { NAVIGATION, notSent, paneRequest, paneTarget, supported, type Pane, type RemotePool, type Request, type Response, type Workspace } from '../../src/remote/protocol'
 import { ManualAnswer } from './manual-answer'
 import type { ReadScreen } from './live-screen'
@@ -57,6 +57,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const [live, setLive] = useState<boolean>()
   const seen = useMediaSeen()
   const directoryView = useDirectoryView()
+  const [railHidden, setRailHidden] = useState(false)
   const desktop = useSyncExternalStore(onWidthChange, () => wide.matches)
   const [notice, notify] = useState('')
   const [acting, lock] = useState(false)
@@ -462,6 +463,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     )}
   </>
   const showRail = desktop && inChat
+  const railLabel = railHidden ? 'Show workspace sidebar' : 'Hide workspace sidebar'
   return (
     <section className={'remote-connection' + (showRail ? ' split-view' : '')}>
       <DrawingScope origin={inChat && !branch ? JSON.stringify([pc, target, p.generation]) : undefined}
@@ -480,7 +482,15 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           }}
           close={() => editPool(open => open === poolEdit ? undefined : open)} />
       )}
-      {showRail && directory}
+      {showRail && <>
+        <div className="rail-slide" id="workspace-sidebar" inert={railHidden}>{directory}</div>
+        <div className="rail-edge">
+          <button type="button" aria-label={railLabel} title={railLabel} aria-expanded={!railHidden}
+            aria-controls="workspace-sidebar" onClick={() => setRailHidden(hidden => !hidden)}>
+            {railHidden ? <ChevronRight size={19} /> : <ChevronLeft size={19} />}
+          </button>
+        </div>
+      </>}
       <div className="chat-panel">
         {inChat && (
           <div className="session-bar">

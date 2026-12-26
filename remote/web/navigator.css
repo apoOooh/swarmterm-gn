@@ -3,9 +3,41 @@
   margin: auto;
 }
 .remote-connection.split-view {
+  --rail-width: clamp(360px, 33%, 430px);
+  overflow: clip;
   max-width: 1380px;
   flex-direction: row;
 }
+.rail-slide {
+  display: flex;
+  flex: 0 0 var(--rail-width);
+  min-width: 0;
+}
+.rail-slide > .workspace-rail { flex: 1; }
+.rail-slide[inert] { margin-left: calc(-1 * var(--rail-width)); }
+@media (prefers-reduced-motion: no-preference) {
+  .rail-slide { transition: margin-left 200ms ease-out; }
+}
+.rail-edge {
+  position: relative;
+  flex: 0 0 0;
+  align-self: center;
+  z-index: 2;
+}
+.rail-edge button {
+  position: absolute;
+  top: -28px;
+  left: 0;
+  width: 26px;
+  height: 56px;
+  padding: 0;
+  border: 1px solid var(--edge);
+  border-left: none;
+  border-radius: 0 16px 16px 0;
+  background: var(--raised);
+  color: var(--accent);
+}
+.rail-edge button:focus-visible { outline-offset: -3px; }
 .chat-panel {
   flex: 1;
   min-width: 0;
