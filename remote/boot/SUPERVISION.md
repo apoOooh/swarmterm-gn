@@ -8,6 +8,11 @@ command or launch path from the browser.
   session, and stays up whatever happens to them. The phone sees the reason
   while the host is retried. Without a live saved session a Recovery session
   starts after a minute.
+* Every ten seconds the worker requests a terminal list if no other host
+  request is pending. A 15-second timeout closes only the pipe bridge.
+  The phone directory reports the outage while the worker reconnects.
+  A permanently frozen host stays unavailable. The worker never kills it
+  or retries an unconfirmed message.
 * An acknowledged spawn indicates a live terminal. It cannot prove the CLI
   has finished loading, authenticated, or reached an editable prompt.
   Live output and menu keys remain available during prompts, but message

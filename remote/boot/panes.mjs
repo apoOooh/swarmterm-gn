@@ -70,7 +70,7 @@ function openMenu(p) {
   return { id, view, held, confirm: true, ...(review ? { pages: true, review: true } : {}) }
 }
 
-function describe(p) {
+function describe(p, available) {
   const field = !p.busy && inspect(p)
   if (field) {
     p.prompted = true
@@ -82,7 +82,7 @@ function describe(p) {
   return {
     id: p.spec.terminalId, name: p.spec.name, agent: p.spec.agentId, history: false,
     generation: p.generation, action: p.action, status: 'unknown',
-    phase: p.ended ? 'exited' : !p.ready ? 'starting' : undefined,
+    phase: !available ? 'starting' : p.ended ? 'exited' : !p.ready ? 'starting' : undefined,
     input: field ? 'message' : 'wait', menu: field ? undefined : openMenu(p),
   }
 }
@@ -90,7 +90,7 @@ function describe(p) {
 const promptKeys = new Set(['id', 'op', 'workspaceId', 'paneId', 'generation', 'action', 'text'])
 const menuKeys = new Set(['id', 'op', 'workspaceId', 'paneId', 'generation', 'agent', 'menu', 'view', 'key', 'confirmed'])
 
-export function createPanes(panes, write, fresh) {
+export function createPanes(panes, write, fresh, connected = () => true) {
   const entries = new Map()
   let closed = false
   for (const spec of panes) add(spec)
@@ -157,14 +157,17 @@ export function createPanes(panes, write, fresh) {
     if (p) p.ended = true
   }
   function inventory() {
+    const available = connected()
     const groups = new Map()
     for (const p of entries.values()) {
       const { workspaceId: id, workspaceName: name } = p.spec
       if (!groups.has(id)) groups.set(id, { id, name, saved: false, panes: [] })
-      groups.get(id).panes.push(describe(p))
+      groups.get(id).panes.push(describe(p, available))
     }
     if (fresh && !groups.has(RECOVERY)) groups.set(RECOVERY, { id: RECOVERY, name: RECOVERY_NAME, saved: false, panes: [] })
-    return { workspaces: [...groups.values()], ...(fresh ? { launch: fresh.options } : {}), note: 'Before sign-in · Live output, short messages, open prompts and new sessions only.' }
+    const note = available ? 'Before sign-in · Live output, short messages, open prompts and new sessions only.'
+      : 'Before sign-in · Terminal host unavailable. Reconnecting…'
+    return { workspaces: [...groups.values()], ...(fresh ? { launch: fresh.options } : {}), note }
   }
   function target(q) {
     const p = entries.get(q.paneId)

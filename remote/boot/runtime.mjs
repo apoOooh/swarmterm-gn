@@ -29,7 +29,8 @@ export function startWorker({ device, hostDir, mcp, panes, launches = [], home, 
   let recovery
   const fresh = launches.length ? createFresh({ launches, home },
     known, pane => startExtra(pane, true)) : undefined
-  const views = createPanes(panes, (...args) => host ? host.write(...args) : Promise.reject(Error('No host')), fresh)
+  const views = createPanes(panes, (...args) => host ? host.write(...args) : Promise.reject(Error('No host')),
+    fresh, () => !!host)
   const attempts = panes.map(pane => ({ pane, due: 0, failures: 0 }))
   const again = { due: 0, failures: 0 }
   const backoff = a => performance.now() + Math.min(60000, interval * 2 ** Math.min(6, a.failures++))

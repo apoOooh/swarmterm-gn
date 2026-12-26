@@ -90,6 +90,21 @@ test('the link is up before the terminal host, stays up without it and needs one
   assert.deepEqual([link.connects, link.closes], [1, 0])
 })
 
+test('a silent host returning after disconnect restores the same saved process', async t => {
+  const { host, link, states, worker } = run(t, { panes })
+  await until(() => states.at(-1) === 'online')
+  host.down = true
+  host.events.onDisconnect()
+  await until(() => states.at(-1) === 'terminal host unavailable')
+  assert.match(link.list().note, /Terminal host unavailable/)
+  assert.equal(link.panes()[0].phase, 'starting')
+  host.down = false
+  await until(() => states.at(-1) === 'online')
+  assert.doesNotMatch(link.list().note, /unavailable/)
+  assert.equal(host.created.length, 1)
+  assert.deepEqual(await worker.close(), [{ terminalId: 'p', spawnId: '1' }])
+})
+
 test('a lost host connection is reopened and finds its sessions again', async t => {
   const { host, link, states } = run(t, { panes, launches, home })
   await until(() => states.at(-1) === 'online')

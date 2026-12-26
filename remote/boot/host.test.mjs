@@ -1,4 +1,6 @@
 import test from 'node:test'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm, readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -10,6 +12,31 @@ import { connectPipe } from './host-pipe.mjs'
 import { session, openHost, launchIdentity, paneEnvironment, pipeName } from './host.mjs'
 import { reservePort } from './mcp-port.mjs'
 import { stageHost, stopHost } from './test-host.mjs'
+
+test('an idle frozen host loses only the bridge after a single unanswered list probe', t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
+  const child = new EventEmitter()
+  const requests = []
+  let kills = 0, losses = 0
+  child.kill = () => kills++
+  child.stdout = new PassThrough()
+  child.stdin = new PassThrough()
+  child.stdin.on('data', frame => requests.push(JSON.parse(frame.subarray(5)).op))
+  const link = session(child, { onDisconnect: () => losses++ })
+  t.mock.timers.tick(30000)
+  assert.deepEqual(requests, [])
+  link.enable()
+  t.mock.timers.tick(10000)
+  t.mock.timers.tick(14000)
+  assert.deepEqual(requests, ['list'])
+  assert.equal(losses, 0)
+  t.mock.timers.tick(1000)
+  assert.deepEqual([kills, losses], [1, 1])
+  link.close()
+  t.mock.timers.tick(30000)
+  assert.deepEqual(requests, ['list'])
+  assert.deepEqual([kills, losses], [1, 1])
+})
 
 test('boot host pipe identifies both Windows owner and data directory', () => {
   assert.equal(pipeName('S-1','C:\\A'), pipeName('S-1','c:\\a'))

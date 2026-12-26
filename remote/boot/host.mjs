@@ -54,10 +54,12 @@ async function endpoint(dir, exe) {
 
 export function session(child, { onData, onExit, onDisconnect }) {
   const pending = new Map()
+  let probe
   let seq = 0, closed = false, enabled = false
   function close(unexpected = false) {
     if (closed) return
     closed = true
+    clearInterval(probe)
     child.stdin.destroy()
     child.kill()
     for (const p of pending.values()) p.reject(new Error('Host disconnected'))
@@ -131,7 +133,17 @@ export function session(child, { onData, onExit, onDisconnect }) {
       })
     } finally { clearTimeout(timer) }
   }
-  return { send, close, enable: () => { enabled = true } }
+  function enable() {
+    if (closed || enabled) return
+    enabled = true
+    // A frozen host can keep the pipe open indefinitely. Pending calls
+    // already have deadlines. Otherwise check the same authenticated pipe
+    // without injecting input or replaying an unacknowledged request.
+    probe = setInterval(() => {
+      if (!pending.size) void send('list').catch(lost)
+    }, 10000)
+  }
+  return { send, close, enable }
 }
 
 // Rust supplies the complete environment of a desktop pane (pty.rs). Only the
