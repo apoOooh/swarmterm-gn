@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 /// Debug-only switch for unattended runs (testlab, agent instances).
+#[cfg(debug_assertions)]
 pub const HIDDEN_ENV: &str = "SWARMTERM_DEV_HIDDEN";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
