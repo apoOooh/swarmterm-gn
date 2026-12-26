@@ -346,10 +346,17 @@ mod tests {
             .chain(Some(0))
             .collect();
         let sid = swarmterm_host::security::current_user_sid().unwrap();
-        // SAFETY: valid names and out-pointers. The few bytes are left to the
-        // test process.
-        let text = unsafe {
-            let (mut sd, mut out) = (std::ptr::null_mut(), std::ptr::null_mut());
+        // Windows renders some SIDs as aliases (LA for the built-in
+        // administrator). Canonicalize both DACLs with the same API.
+        let expected: Vec<u16> = format!("D:P(A;;FA;;;{sid})(A;;FA;;;SY)")
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        // SAFETY: both inputs are NUL-terminated. Windows allocates the
+        // descriptors and rendered strings, each freed after its last use.
+        unsafe {
+            use windows_sys::Win32::Foundation::LocalFree;
+            let (mut sd, mut wanted) = (std::ptr::null_mut(), std::ptr::null_mut());
             let code = GetNamedSecurityInfoW(
                 name.as_ptr(),
                 SE_FILE_OBJECT,
@@ -361,17 +368,37 @@ mod tests {
                 &mut sd,
             );
             assert_eq!(code, 0);
-            let ok = ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                sd,
-                SDDL_REVISION_1,
-                DACL_SECURITY_INFORMATION,
-                &mut out,
-                std::ptr::null_mut(),
+            assert_ne!(
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    expected.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut wanted,
+                    std::ptr::null_mut()
+                ),
+                0
             );
-            assert_ne!(ok, 0);
-            let len = (0..).take_while(|n| *out.add(*n) != 0).count();
-            String::from_utf16_lossy(std::slice::from_raw_parts(out, len))
-        };
-        assert_eq!(text, format!("D:P(A;;FA;;;{sid})(A;;FA;;;SY)"));
+            let render = |descriptor| {
+                let mut out = std::ptr::null_mut();
+                assert_ne!(
+                    ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                        descriptor,
+                        SDDL_REVISION_1,
+                        DACL_SECURITY_INFORMATION,
+                        &mut out,
+                        std::ptr::null_mut(),
+                    ),
+                    0
+                );
+                let len = (0..).take_while(|n| *out.add(*n) != 0).count();
+                let text = String::from_utf16_lossy(std::slice::from_raw_parts(out, len));
+                LocalFree(out.cast());
+                text
+            };
+            let actual = render(sd);
+            let expected = render(wanted);
+            LocalFree(sd);
+            LocalFree(wanted);
+            assert_eq!(actual, expected);
+        }
     }
 }
