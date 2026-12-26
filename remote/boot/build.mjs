@@ -44,5 +44,5 @@ if (!test && process.platform === 'win32') {
     }
     await writeFile(target, bytes)
   }
-  await copyFile(resolve(here, '../../LICENSES/Node.js-' + release + '.txt'), resolve(dir, 'LICENSE.txt'))
+  await copyFile(resolve(here, '../../third-party-licenses/Node.js-' + release + '.txt'), resolve(dir, 'LICENSE.txt'))
 }

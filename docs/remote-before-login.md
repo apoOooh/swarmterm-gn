@@ -85,8 +85,8 @@ for it, run Install again. That updates the service.
 
 - See Live output and scrollback of the sessions.
 - Send single-line prompts when the message field is recognised and empty.
-- Answer menus and permission dialogs and interrupt an agent with the same
-  keys and the same confirmations as with the desktop app.
+- Answer recognised menus and permission dialogs. The phone cannot tell
+  when a turn is running before sign-in, so Interrupt is unavailable.
 - **Start new sessions** and workspaces, with each installed CLI and each
   account set up in Swarmterm. This is the way out when a login has expired, a
   usage limit is reached or a provider is down. New sessions always start in the

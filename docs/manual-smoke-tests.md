@@ -1092,12 +1092,12 @@ Use a test PC with its own pairing and console access. Follow the
       password with a program. After signing in all saved passwords are there.
 - [ ] Restart once without saved sessions and once after renaming the folder of
       a saved one. The phone reaches the Recovery session.
-- [ ] Rename `node.exe` and start Swarmterm. The bell warns within two minutes.
+- [ ] Rename `node.exe` and start Swarmterm. Check the bell after five minutes for the background check warning.
 - [ ] A pane in plan mode, one in Bypass or YOLO and one without a choice come
       back in that mode. With `DisableBypassModes` the second one is missing
       and `remote-boot.status` says why.
-- [ ] Send a prompt to Claude Code and to Codex, answer a permission dialog,
-      interrupt a turn. Check that both CLIs find their login.
+- [ ] Send a prompt to Claude Code and to Codex, answer a permission dialog
+      and verify Interrupt stays hidden before sign-in. Check that both CLIs find their login.
 - [ ] Repeat with the network unplugged at start and plugged in later.
 - [ ] End the `node` process. The worker returns within a minute.
 - [ ] Sign in. The same process ids, complete output, one gateway connection,

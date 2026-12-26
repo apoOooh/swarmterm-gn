@@ -77,3 +77,9 @@ filesystem backend and Swarmterm integration are new implementations.
 Unmodified Geist, IBM Plex Sans/Mono, Public Sans and JetBrains Mono font files
 were bundled from Astera. Their SIL Open Font License texts are in `third-party-licenses/fonts/`.
 Their original copyright and reserved-font-name notices are retained there.
+
+## Node.js
+
+The Standard Windows installer includes Node.js v24.20.0 for the optional
+Remote worker. Its [license and bundled component notices](third-party-licenses/Node.js-v24.20.0.txt)
+ship beside the runtime in `boot-runtime/LICENSE.txt`.
