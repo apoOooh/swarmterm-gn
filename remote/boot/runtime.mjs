@@ -18,6 +18,7 @@ export function startWorker({ device, hostDir, mcp, panes, launches = [], home, 
   if (!Array.isArray(panes) || panes.length > 64) throw Error('Invalid snapshot')
   signal?.throwIfAborted()
   const began = performance.now()
+  let available = false
   let host, link, linked = 'connecting', closed = false, closing, status, wake, serving
   /** A create was sent and its answer never came. The host's list settles it. */
   let uncertain = false
@@ -30,7 +31,7 @@ export function startWorker({ device, hostDir, mcp, panes, launches = [], home, 
   const fresh = launches.length ? createFresh({ launches, home },
     known, pane => startExtra(pane, true)) : undefined
   const views = createPanes(panes, (...args) => host ? host.write(...args) : Promise.reject(Error('No host')),
-    fresh, () => !!host)
+    fresh, () => available)
   const attempts = panes.map(pane => ({ pane, due: 0, failures: 0 }))
   const again = { due: 0, failures: 0 }
   const backoff = a => performance.now() + Math.min(60000, interval * 2 ** Math.min(6, a.failures++))
@@ -54,7 +55,7 @@ export function startWorker({ device, hostDir, mcp, panes, launches = [], home, 
   function publish() {
     if (closed) return
     const count = panes.filter(p => views.live(p.terminalId)).length
-    const next = linked !== 'online' ? linked : !host ? 'terminal host unavailable'
+    const next = linked !== 'online' ? linked : !available ? 'terminal host unavailable'
       : count === panes.length && count ? 'online' : count ? 'partial' : 'recovery'
     if (next !== status) onState(status = next)
   }
@@ -82,7 +83,7 @@ export function startWorker({ device, hostDir, mcp, panes, launches = [], home, 
     views.remove(id)
   }
   async function startExtra(pane, create) {
-    if (closed || !host) throw Error('No host')
+    if (closed || !available) throw Error('No host')
     const own = host
     // A pane the saved list already carries is that pane. It must never be
     // added twice, nor be forgotten because the second add failed.
@@ -152,13 +153,16 @@ export function startWorker({ device, hostDir, mcp, panes, launches = [], home, 
         views.onExit(id, spawn)
         publish()
       },
-      onDisconnect: () => { lost = true; wake?.() } })
+      onDisconnect: () => { available = false; lost = true; wake?.() } })
     host = opened
-    uncertain = false
     try {
       if (closed) return
       // An earlier worker's own sessions. The host has them, nobody else.
-      for (const t of await opened.fresh())
+      const survivors = await opened.fresh()
+      if (closed || lost) return
+      uncertain = false
+      available = true
+      for (const t of survivors)
         if (!extra.has(t.terminalId) && !panes.some(p => p.terminalId === t.terminalId))
           await startExtra(survivor(t), false).catch(() => {})
       while (!closed && !lost) {
@@ -168,9 +172,10 @@ export function startWorker({ device, hostDir, mcp, panes, launches = [], home, 
     } finally {
       // On close the caller still needs this host's verdict.
       if (!closed) {
+        available = false
         host = undefined
         await opened.close()
-        uncertain = !opened.drained()
+        uncertain ||= !opened.drained()
         live.clear()
         earlyExit.clear()
         for (const id of [...extra.keys()]) forget(id)

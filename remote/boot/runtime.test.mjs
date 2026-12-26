@@ -41,7 +41,10 @@ function fakeHost() {
     if (h.down) throw Error('No host')
     h.events = options
     return {
-      fresh: async () => [...h.running.values()].filter(t => t.meta?.fresh),
+      fresh: async () => {
+        await h.beforeList?.()
+        return [...h.running.values()].filter(t => t.meta?.fresh)
+      },
       attach: async t => { options.onAttach(t.terminalId, t.spawnId, 80, 24); return { spawnId: t.spawnId } },
       async ensure(p) {
         if (h.refuse(p)) throw Error('Refused')
@@ -98,7 +101,16 @@ test('a silent host returning after disconnect restores the same saved process',
   await until(() => states.at(-1) === 'terminal host unavailable')
   assert.match(link.list().note, /Terminal host unavailable/)
   assert.equal(link.panes()[0].phase, 'starting')
+  let release
+  host.beforeList = () => new Promise(resolve => { release = resolve })
   host.down = false
+  await until(() => !!release)
+  try {
+    host.events.onExit('old', 'old')
+    assert.equal(states.at(-1), 'terminal host unavailable')
+    assert.match(link.list().note, /Terminal host unavailable/)
+    assert.equal(link.panes()[0].phase, 'starting')
+  } finally { release() }
   await until(() => states.at(-1) === 'online')
   assert.doesNotMatch(link.list().note, /unavailable/)
   assert.equal(host.created.length, 1)
