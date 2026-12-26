@@ -4,10 +4,15 @@
 
 ## [1.35.28] - 2026-12-26
 
-- Remote restores inline previews when returning to chat history, including after reloads and reconnects. Missing or changed images show an explanation.
-- Phone uploads now stay on the PC while the pane is open. Closing it starts a one-hour cleanup timer. Older temporary copies that have already expired cannot be recovered.
-- Pinch to zoom and pan in Draw, or use the zoom buttons and hand tool. Tap the percentage to fit the image.
+[Changes since 1.35.24](https://github.com/apoOooh/swarmterm-gn/compare/v1.35.24...v1.35.28)
 
+This GitHub release includes all four builds listed below, from 1.35.25 through 1.35.28.
+
+- The chat header tracks agent activity, model, effort and live Codex usage without opening the session menu. Codex model and effort changes work in narrow panes even when the status line wraps.
+
+- Remote restores inline previews when returning to chat history, including after reloads and reconnects. Missing or changed images show an explanation.
+- Phone uploads now stay on the PC while the pane is open. Closing it starts a one-hour cleanup timer. Reopening the same saved pane within the hour cancels cleanup. At 2 GiB or 8,192 files, new uploads stop to protect existing files. Older temporary copies that have already expired cannot be recovered.
+- Pinch to zoom and pan in Draw, or use the zoom buttons and hand tool. Tap the percentage to fit the image.
 - Remote can draw on screenshots, draft attachments and gallery images by touch. Choose a pen, highlighter, arrow, line or shape, adjust color and width, undo or clear, and download a marked PNG or stage it in the current draft. Originals are preserved.
 
 ## [1.35.27] - 2026-12-25
