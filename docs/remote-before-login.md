@@ -60,9 +60,10 @@ works, also through Remote. If that pane began before sign-in, open a new one.
    of the PC**, unless its account control is set not to ask. Confirm with your
    own account, not another one. If a step fails, everything is set back.
 
-   At the end the script checks everything where the worker will run later:
-   the pairing, Node, the terminal host, that both CLIs start, their logins
-   and the gateway. It prints `Ready.` or what to repair.
+   The background check verifies the pairing copy, Node, terminal host and
+   gateway health. At least one CLI must report its version and have readable
+   login data in the same profile. A `Ready.` result cannot verify that the
+   provider accepts that login or that your phone can send a prompt.
 
 3. Try it with the phone, without a restart:
 
