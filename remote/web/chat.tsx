@@ -13,6 +13,7 @@ import { LiveOutput, type Reading } from './live-output'
 import { Thread, type useHistory } from './thread'
 
 type ChatProps = {
+  online: boolean
   bookmark: { current?: Reading }
   pane: Pane
   saved: boolean
@@ -33,7 +34,7 @@ type ChatProps = {
 }
 
 export function Chat({
-  pane: p, saved, readLive, setMode, history, output, boundary, earlierOutput, newSession, contentError, composer, busy, act,
+  online, pane: p, saved, readLive, setMode, history, output, boundary, earlierOutput, newSession, contentError, composer, busy, act,
   commands, press, pressing, bookmark,
 }: ChatProps) {
   // Keys only fit a menu the CLI opened itself. InputContext covers the rest.
@@ -48,7 +49,8 @@ export function Chat({
         <LiveOutput bookmark={bookmark} setReading={setReading} boundary={boundary} output={output} menu={!!p.menu}
           read={earlierOutput} pages={p.menu?.pages} disabled={busy || pressing} press={press} />
       ) : (
-        <Thread agent={p.agent} history={history} receipts={composer.receipts}>
+        <Thread working={online && !saved && !readLive && !contentError && !p.menu && !p.anyway &&
+          p.status === 'working' && p.phase !== 'exited'} agent={p.agent} history={history} receipts={composer.receipts}>
           {contentError && !history.stale ? (
             <p role="alert">{contentError}</p>
           ) : saved && !p.history ? (

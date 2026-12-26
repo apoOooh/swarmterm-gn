@@ -447,3 +447,28 @@ footer p {
 .previous button { margin-block: 4px; }
 
 button.receipt-help { background: transparent; padding: 2px 6px; min-height: 28px; border: 0; white-space: normal; text-align: left; }
+
+.working-bubble {
+  display: flex;
+  width: fit-content;
+  gap: 5px;
+  padding: 14px 16px;
+  border-radius: 16px 16px 16px 4px;
+  background: var(--panel);
+  color: var(--accent);
+}
+.working-bubble i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .working-bubble i { animation: working-dot 1.2s ease-in-out infinite; }
+  .working-bubble i:nth-child(2) { animation-delay: 150ms; }
+  .working-bubble i:nth-child(3) { animation-delay: 300ms; }
+}
+@keyframes working-dot {
+  0%, 60%, 100% { opacity: .45; }
+  30% { opacity: 1; transform: translateY(-3px); }
+}
