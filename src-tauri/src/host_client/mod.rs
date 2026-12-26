@@ -109,6 +109,33 @@ impl Discovery {
         Ok(())
     }
 
+    fn check_generations(
+        panes: &[detached::DetachedPane],
+        expected: &[(String, String)],
+    ) -> Result<(), &'static str> {
+        for (id, spawn) in expected {
+            if panes
+                .iter()
+                .any(|p| &p.terminal_id == id && &p.spawn_id != spawn)
+            {
+                return Err("host-generation");
+            }
+        }
+        Ok(())
+    }
+
+    fn settle_takeover(
+        &self,
+        before: Option<Vec<detached::DetachedPane>>,
+        expected: &[(String, String)],
+        reach: impl Fn(&std::path::Path) -> Result<(), String>,
+    ) -> Result<(), &'static str> {
+        // Hidden hosts can be reached again, but their old list must not
+        // be overwritten before checking for a replacement generation.
+        Self::check_generations(&before.ok_or("host-busy")?, expected)?;
+        self.settle(reach, None).map_err(|_| "host-settle")
+    }
+
     /// The reader marks a connection dead and wakes list waiters before
     /// lost() can acquire the client slot. We still hold that slot. Recover
     /// that one connection here, once, before verifying any generations.
@@ -147,18 +174,14 @@ impl Discovery {
         if !done || !self.hidden_workers().is_empty() {
             return None;
         }
-        let verified = expected.iter().all(|(id, spawn)| {
-            panes
-                .iter()
-                .all(|p| &p.terminal_id != id || &p.spawn_id == spawn)
-        });
-        verified.then(|| {
+        Self::check_generations(&panes, expected).ok()?;
+        Some(
             panes
                 .into_iter()
                 .filter(|p| p.meta.get("bootIdentity").is_some())
                 .map(|p| (p.terminal_id, p.spawn_id))
-                .collect()
-        })
+                .collect(),
+        )
     }
 }
 
@@ -511,8 +534,9 @@ impl HostHub {
         }
         let _slot = self.client.lock().unwrap();
         self.note_unconnected_workers(app).ok()?;
+        let snapshot = self.detached.lock().unwrap().list_at_rest();
         self.discovery
-            .settle(|dir| self.readopt(app, dir, false), None)
+            .settle_takeover(snapshot, expected, |dir| self.readopt(app, dir, false))
             .ok()?;
         // A disconnected pipe must never mask an already visible
         // replacement generation by overwriting its detached list.
@@ -1553,6 +1577,38 @@ fn decode_same_len(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod older_hosts_tests {
     use super::older_hosts_note;
+
+    #[cfg(windows)]
+    #[test]
+    fn takeover_checks_existing_generation_before_rediscovery_can_empty_the_list() {
+        use super::{detached::Detached, Discovery};
+        use std::cell::RefCell;
+        let boot = std::path::Path::new("host/1.0.0-abc-boot");
+        let discovery = Discovery::default();
+        discovery.record_discovery_failure(boot, "not connected");
+        let panes = RefCell::new(Detached::default());
+        panes.borrow_mut().add(
+            &[serde_json::json!({"terminalId": "pane", "spawnId": "replacement"})],
+            boot,
+        );
+        let rediscover = |dir: &std::path::Path| {
+            panes.borrow_mut().add(&[], dir);
+            Ok(())
+        };
+        let snapshot = panes.borrow().list_at_rest();
+        let original = [("pane".into(), "original".into())];
+        let result = discovery.settle_takeover(snapshot, &original, rediscover);
+        assert_eq!(result, Err("host-generation"));
+        assert!(panes.borrow().contains("pane"));
+
+        let snapshot = panes.borrow().list_at_rest();
+        let matching = [("pane".into(), "replacement".into())];
+        discovery
+            .settle_takeover(snapshot, &matching, rediscover)
+            .unwrap();
+        assert!(panes.borrow().list().is_empty());
+        assert!(discovery.hidden_workers().is_empty());
+    }
 
     #[cfg(windows)]
     #[test]
