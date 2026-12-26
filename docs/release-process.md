@@ -33,7 +33,8 @@ otherwise runs the checks while the push connection is open. A successful result
 is reusable for one hour for that exact commit, gate and tool fingerprint.
 The isolated checkout runs dependency, licensing and history checks, both
 renderers, unit tests, the complete Remote gateway suite, Playwright, Rust
-formatting, Clippy, tests and a desktop build through the shared queue.
+formatting, Clippy, tests and both Windows installer builds through the shared queue.
+It verifies the compiled payload and service marker of each edition without launching the installer.
 This Windows workstation excludes speech. GitHub still verifies speech and
 Linux behavior. When ci.yml changes, reconcile the commands and update the
 reviewed blob ID in local-ci.mjs with `git rev-parse HEAD:.github/workflows/ci.yml`.
