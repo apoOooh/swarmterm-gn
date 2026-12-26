@@ -45,7 +45,8 @@ pub trait Sink: Send + Sync {
     fn removed(&self, terminal_id: &str, spawn_id: &str);
     fn exit(&self, terminal_id: &str, spawn_id: &str, exit_code: i32);
     fn input_dropped(&self, terminal_id: &str);
-    /// The connection ended; called once, after every pending call failed.
+    /// The connection ended; called once on a blocking thread after
+    /// every pending call failed.
     fn lost(&self);
 }
 
@@ -181,7 +182,10 @@ impl Conn {
                     let _ = tx.send(Err("host-lost".into()));
                 }
             }
-            sink.lost();
+            // The last callback can wait for the hub slot held by a
+            // list request on another connection. Its pipe tasks need
+            // this worker. Keep the callback after all pending replies.
+            let _ = tokio::task::spawn_blocking(move || sink.lost()).await;
         });
         Ok(conn)
     }
@@ -456,6 +460,7 @@ mod tests {
     struct Recorder {
         events: Mutex<Vec<String>>,
         lost: AtomicBool,
+        on_lost: Option<Box<dyn Fn() + Send + Sync>>,
     }
 
     impl Sink for Recorder {
@@ -493,6 +498,9 @@ mod tests {
             self.events.lock().unwrap().push(format!("dropped {id}"));
         }
         fn lost(&self) {
+            if let Some(callback) = &self.on_lost {
+                callback();
+            }
             self.lost.store(true, Ordering::Release);
         }
     }
@@ -556,6 +564,87 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         panic!("timed out; events: {:?}", rec.events.lock().unwrap());
+    }
+
+    // The desktop on one CPU has a single Tokio worker. Takeover holds
+    // the client slot on a blocking thread while the pipe tasks must run.
+    fn single_worker() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn takeover_list_runs_while_mcp_publishes_on_one_worker() {
+        let host = start_host();
+        let rt = single_worker();
+        let conn = rt
+            .block_on(Conn::connect(
+                &host.pipe,
+                &host.token,
+                Arc::new(Recorder::default()),
+            ))
+            .unwrap();
+        let hub = Arc::new(super::super::HostHub::default());
+        let slot = hub.client.lock().unwrap();
+        let publisher = hub.clone();
+        let (entered, waiting) = std::sync::mpsc::channel();
+        let task = rt.spawn(async move {
+            super::super::publish_to_hosts(1234, move || {
+                entered.send(()).unwrap();
+                publisher.all()
+            })
+            .await;
+        });
+        waiting.recv_timeout(REQUEST_TIMEOUT).unwrap();
+        let listed = conn.list(Duration::from_secs(2));
+        drop(slot);
+        rt.block_on(task).unwrap();
+        let _ = host.stop.send(true);
+        assert_eq!(listed, Ok(Vec::new()));
+    }
+
+    #[test]
+    fn takeover_list_runs_while_an_old_pipe_is_forgotten_on_one_worker() {
+        let host = start_host();
+        let old = start_host();
+        let rt = single_worker();
+        let conn = rt
+            .block_on(Conn::connect(
+                &host.pipe,
+                &host.token,
+                Arc::new(Recorder::default()),
+            ))
+            .unwrap();
+        let hub = Arc::new(super::super::HostHub::default());
+        let cleanup = hub.clone();
+        let previous = Arc::new(std::sync::OnceLock::new());
+        let lost = previous.clone();
+        let (entered, waiting) = std::sync::mpsc::channel();
+        let (finished, done) = std::sync::mpsc::channel();
+        let sink = Arc::new(Recorder {
+            on_lost: Some(Box::new(move || {
+                entered.send(()).unwrap();
+                cleanup.forget(lost.get().unwrap());
+                finished.send(()).unwrap();
+            })),
+            ..Recorder::default()
+        });
+        let closed = rt
+            .block_on(Conn::connect(&old.pipe, &old.token, sink))
+            .unwrap();
+        assert!(previous.set(closed.clone()).is_ok());
+        let slot = hub.client.lock().unwrap();
+        closed.close();
+        waiting.recv_timeout(REQUEST_TIMEOUT).unwrap();
+        let listed = conn.list(Duration::from_secs(2));
+        drop(slot);
+        done.recv_timeout(REQUEST_TIMEOUT).unwrap();
+        let _ = host.stop.send(true);
+        let _ = old.stop.send(true);
+        assert_eq!(listed, Ok(Vec::new()));
     }
 
     #[test]

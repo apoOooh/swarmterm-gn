@@ -1458,12 +1458,23 @@ pub fn preferred_mcp_port(app: &AppHandle) -> Option<u16> {
 
 /// Remember the bound MCP port and store it in the host (now and on every
 /// later connection).
-pub fn publish_mcp_port(app: &AppHandle, port: u16) {
-    let hub = app.state::<HostHub>();
-    *hub.mcp_port.lock().unwrap() = Some(port);
+pub async fn publish_mcp_port(app: &AppHandle, port: u16) {
+    *app.state::<HostHub>().mcp_port.lock().unwrap() = Some(port);
     #[cfg(windows)]
-    for c in hub.all() {
-        c.conn.set_app_state(serde_json::json!({ "mcpPort": port }));
+    {
+        let app = app.clone();
+        publish_to_hosts(port, move || app.state::<HostHub>().all()).await;
+    }
+}
+
+/// all() waits for the slot that takeover holds until its pipe tasks
+/// answer. Leave the runtime free to run them, even on one CPU.
+#[cfg(windows)]
+async fn publish_to_hosts(port: u16, clients: impl FnOnce() -> Vec<Client> + Send + 'static) {
+    if let Ok(connected) = tokio::task::spawn_blocking(clients).await {
+        for c in connected {
+            c.conn.set_app_state(serde_json::json!({ "mcpPort": port }));
+        }
     }
 }
 
