@@ -20,7 +20,10 @@ You need:
   switched on (Settings → Terminal, the default);
 - [Node 24 or later](https://nodejs.org), and `claude.exe` or `codex.exe` with
   a signed-in account. Launchers such as `claude.cmd` do not work;
-- a **local** Windows account. Accounts linked to a Microsoft account, and
+- a **local** Windows account that is itself an **administrator** of the PC.
+  Set-up and removal need administrator rights of this same account. A standard
+  account is not supported: entering another administrator's name and password
+  when Windows asks does not help, the step is then refused. Accounts linked to a Microsoft account, and
   domain and Entra accounts, are refused: Windows cannot start them this way,
   or nobody has tested what happens to their saved passwords.
 
@@ -42,8 +45,8 @@ works, also through Remote. If that pane began before sign-in, open a new one.
    ```
 
    One step needs administrator rights. Windows asks for them **on the screen
-   of the PC**, unless its account control is set not to ask. If a step fails,
-   everything is set back.
+   of the PC**, unless its account control is set not to ask. Confirm with your
+   own account, not another one. If a step fails, everything is set back.
 
    At the end the script checks everything where the worker will run later:
    the pairing, Node, the terminal host, that both CLIs start, their logins
@@ -197,7 +200,7 @@ The worker runs as you, without the administrator group, with six harmless
 privileges and medium integrity, like your desktop. Windows services, remote
 registry, scheduled tasks and the Windows folder refuse it.
 
-One limit remains if your account is an administrator. When a program connects to
+One limit remains, because your account is an administrator. When a program connects to
 the file sharing of its own PC, Windows answers with the full token it saved for
 the logon, and the only password-free logons Windows offers (network and batch)
 have a full token for an administrator. A program in the worker, such as an
@@ -206,19 +209,22 @@ desktop is held back only by the question that Windows asks, and not at all
 if it is set not to ask. Whoever is paired is therefore as trusted as an
 administrator of this PC.
 
-Swarmterm cannot close this path itself. You can:
+Swarmterm cannot close this path itself. You can **turn off file sharing**: set
+the Windows service "Server" (`LanmanServer`) to Disabled and restart. In our
+test this closed the path. Other devices can then no longer open folders or
+printers that this PC shares. The set-up does not change this service. It
+closes the one path we found and is no proof that there is no other.
 
-- **Turn off file sharing.** Set the Windows service "Server" (`LanmanServer`)
-  to Disabled and restart. In our test this closed the path. Other devices can
-  then no longer open folders or printers that this PC shares. The set-up does
-  not change this service. It closes the one path we found and is no proof that
-  there is no other.
-- **Use a standard Windows account** for your daily work. It has no administrator
-  token to answer with. We have not measured this case yet.
+A standard Windows account is not a way around this: the set-up does not
+support one, and we have not measured how the worker behaves there. Do not turn
+your account into a standard account while the feature is set up, because
+Disable would then be refused.
 
-Programs in the worker cannot use secrets that Windows protects with your
-password (user-scope DPAPI). Saving one there fails. With an earlier build it
-succeeded once, and the secret could not be read after sign-in.
+Programs in the worker must not rely on secrets that Windows protects with your
+password (user-scope DPAPI). In our tests with the current build, saving one
+before sign-in failed. With an earlier build it succeeded once, and the secret
+could not be read after sign-in. That your own secrets of this kind stay
+readable after sign-in is not yet confirmed for the current build.
 
 ## Turn off or roll back
 
@@ -226,7 +232,8 @@ succeeded once, and the secret could not be read after sign-in.
 pwsh -File scripts\remote-boot\RemoteBoot.ps1 -Mode Disable -ConfirmDisable
 ```
 
-This asks for administrator rights again. It removes the service and its
+This asks for administrator rights again, of the same account that set it up.
+It removes the service and its
 folder, the start of the app at sign-in, the set-up file, the copy of the
 pairing and the state files (not the empty `boot-*.lock` files). The pairing and your sessions stay. If Windows
 refuses the rights, nothing has changed.

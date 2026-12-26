@@ -570,8 +570,11 @@ a paired phone can control agent sessions on a PC at the sign-in screen, with
 the rights of the user who set it up. The controls:
 
 - Neither the installer nor the app installs the service. The user's own
-  set-up does, with one step that needs administrator rights. No password is
-  asked for or stored.
+  set-up does, with one step that needs administrator rights. Installing and
+  removing the service need an elevated process of the owner's own account
+  (same SID). Another administrator's credentials at the Windows prompt are
+  refused, so a standard account is not supported. Swarmterm asks for no
+  password and stores none.
 - `swarmterm-boot-service.exe` runs as LocalSystem from a folder in Program
   Files that only administrators can change, with seven privileges. It has
   no network, no pipe server and no script, and its only dependency is the
@@ -586,21 +589,23 @@ the rights of the user who set it up. The controls:
   **Residual risk, measured:** that is the token, not the logon session.
   A connection of a worker process to the file sharing of its own PC is answered
   with the full token of the session, so such a process, including an agent the
-  phone starts, can reach administrator rights when the owner is an
+  phone starts, can reach administrator rights, as the owner is an
   administrator. A separate session and other logon types (Windows refuses all
   but network and batch for S4U) do not avoid it. Direct calls (services, WMI,
-  tasks, remote registry, pipes, SSPI, linked token) were refused, so this is the
-  only open path among those tested. **Optional mitigation, measured:** with the
+  tasks, remote registry, pipes, SSPI, linked token) gave no administrator
+  rights. Most were refused, some connected: the local pipe and SSPI as the
+  plain user, pipes over network names without a usable impersonation. So the
+  share is the only path to administrator rights found among those tested. **Optional mitigation, measured:** with the
   Windows service `LanmanServer` (file sharing) disabled the path is closed. The
   set-up leaves that to the owner, because it ends all sharing from that PC. It
-  is not a proof of full isolation. A standard Windows account has no
-  administrator token to answer with, but this case is not measured yet. The
+  is not a proof of full isolation. A standard Windows account is no
+  mitigation: the set-up does not support it and it is not measured. The
   set-up script warns, and the paired phone is trusted like an administrator of
   that PC.
 - The logon is a network logon. In the tests it could not read or write the
   owner's saved passwords (Credential Manager), and they were intact after
-  sign-in. A batch logon lost them. With the final build the worker cannot seal
-  user-scope DPAPI secrets. An earlier build could once, and the owner could not
+  sign-in. A batch logon lost them. With the final build the worker was refused
+  in every captured attempt to seal a user-scope DPAPI secret. An earlier build could once, and the owner could not
   read that secret after sign-in, while an older secret of the owner stayed
   readable. Reading the owner's secrets after sign-in is not yet confirmed for
   the final build.
