@@ -108,7 +108,7 @@ $script:ExeName = 'swarmterm.exe'
 $script:RunnerName = 'swarmterm-task.exe'
 $script:Payload = @($script:ExeName, 'swarmterm-host.exe', $script:RunnerName)
 # Remote before sign-in: present only in the Standard edition from the first build that has it.
-$script:BootFiles = 'swarmterm-boot.mjs', 'swarmterm-boot-service.exe'
+$script:BootFiles = 'swarmterm-boot.mjs', 'swarmterm-boot-service.exe', 'boot-runtime\node.exe', 'boot-runtime\LICENSE.txt'
 $script:HelperFlags = @('--mcp-stdio', '--hook', '--statusline', '--codex-session-hook', '--dump-ui')
 $script:Steps = [System.Collections.Generic.List[string]]::new()
 $script:GatewayIps = @()
@@ -524,7 +524,11 @@ function Backup-State([string]$Dir) {
     if (-not (Test-Hashes $files $OldHashes)) { throw 'backup does not match rollback payload' }
     foreach ($n in $script:BootFiles) {
         $boot = Join-Path $InstallDir $n
-        if (Test-Path -LiteralPath $boot) { Copy-Item -LiteralPath $boot -Destination $files }
+        if (Test-Path -LiteralPath $boot) {
+            $copy = Join-Path $files $n
+            New-Item -ItemType Directory -Force -Path (Split-Path $copy) | Out-Null
+            Copy-Item -LiteralPath $boot -Destination $copy
+        }
     }
     $cred = Join-Path $DataDir 'remote-control.bin'
     Copy-Item -LiteralPath $cred -Destination (Join-Path $Dir 'remote-control.bin')
@@ -537,9 +541,10 @@ function Backup-State([string]$Dir) {
     & reg.exe export $ProductKey (Join-Path $Dir 'product-key.reg') /y | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'reg export product key failed' }
     $manifest = [ordered]@{}
-    foreach ($f in Get-ChildItem -LiteralPath $files -File) {
-        $manifest[$f.Name] = Get-Sha256 $f.FullName
-        if ($manifest[$f.Name] -ne (Get-Sha256 (Join-Path $InstallDir $f.Name))) { throw "backup copy differs: $($f.Name)" }
+    foreach ($f in Get-ChildItem -LiteralPath $files -File -Recurse) {
+        $relative = [IO.Path]::GetRelativePath($files, $f.FullName)
+        $manifest[$relative] = Get-Sha256 $f.FullName
+        if ($manifest[$relative] -ne (Get-Sha256 (Join-Path $InstallDir $relative))) { throw "backup copy differs: $relative" }
     }
     $manifest['remote-control.bin'] = Get-Sha256 (Join-Path $Dir 'remote-control.bin')
     if ($manifest['remote-control.bin'] -ne (Get-Sha256 $cred)) { throw 'credential backup differs' }
@@ -575,7 +580,8 @@ function Restore-State([string]$Dir) {
     }
     foreach ($name in $names) {
         $f = Get-Item -LiteralPath (Join-Path $files $name)
-        $dest = Join-Path $InstallDir $f.Name
+        $dest = Join-Path $InstallDir $name
+        New-Item -ItemType Directory -Force -Path (Split-Path $dest) | Out-Null
         $deadline = (Get-Date).AddSeconds(60)
         while ($true) {
             try { Copy-Item -LiteralPath $f.FullName -Destination $dest -Force -ErrorAction Stop; break }
@@ -586,7 +592,7 @@ function Restore-State([string]$Dir) {
                 Start-Sleep -Milliseconds 500
             }
         }
-        if ((Get-Sha256 $dest) -ne $manifest[$f.Name]) { throw "restore verify failed: $($f.Name)" }
+        if ((Get-Sha256 $dest) -ne $manifest[$name]) { throw "restore verify failed: $($f.Name)" }
     }
     for ($i = 0; $i -lt $Shortcuts.Count; $i++) {
         $b = Join-Path $Dir "shortcut-$i.lnk"

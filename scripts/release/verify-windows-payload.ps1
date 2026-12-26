@@ -44,7 +44,9 @@ try {
             if ($packed) { throw "$name must not be in this edition" }
             continue
         }
-        $built = if ($name -like '*.mjs') { $BootBundle } else { Join-Path $BinaryDir $name }
+        $built = if ($name -like '*.mjs') { $BootBundle }
+        elseif ($name.StartsWith('boot-runtime\')) { Join-Path (Split-Path $BootBundle) $name }
+        else { Join-Path $BinaryDir $name }
         if (-not $packed -or $packed -ne (Get-Sha256 $built)) { throw "$name in the installer does not match the build" }
         Write-Output "$packed  $name"
     }

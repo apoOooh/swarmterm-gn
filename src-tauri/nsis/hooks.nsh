@@ -11,6 +11,7 @@
 ; and the Windows service. Only the user's own set-up installs that service,
 ; from this file into Program Files.
 !define SWARMTERM_BOOT_SRC "${__FILEDIR__}\..\..\remote\boot\dist\swarmterm-boot.mjs"
+!define SWARMTERM_RUNTIME_SRC "${__FILEDIR__}\..\..\remote\boot\dist\boot-runtime"
 !define SWARMTERM_BOOT_ID "com.apooooh.swarmterm.gn"
 ; Others only for scripts/remote-boot/Test-Installer.ps1.
 !ifndef SWARMTERM_BOOT_DATA
@@ -129,6 +130,10 @@ FunctionEnd
     !endif
     File "${SWARMTERM_BOOT_SRC}"
     File "${SWARMTERM_SERVICE_SRC}"
+    SetOutPath "$INSTDIR\boot-runtime"
+    File "${SWARMTERM_RUNTIME_SRC}\node.exe"
+    File "${SWARMTERM_RUNTIME_SRC}\LICENSE.txt"
+    SetOutPath "$INSTDIR"
   !endif
   !insertmacro SWARMTERM_START_BOOT
 !macroend
@@ -137,6 +142,11 @@ FunctionEnd
   !insertmacro SWARMTERM_STOP_BOOT
   Delete "$INSTDIR\swarmterm-boot.mjs"
   Delete "$INSTDIR\swarmterm-boot-service.exe"
+  !if "${BUNDLEID}" == "${SWARMTERM_BOOT_ID}"
+    Delete "$INSTDIR\boot-runtime\node.exe"
+    Delete "$INSTDIR\boot-runtime\LICENSE.txt"
+    RMDir "$INSTDIR\boot-runtime"
+  !endif
   ; Hosts started from the app data copies keep running until their panes
   ; exit; only the shipped file goes with the app.
   Delete "$INSTDIR\swarmterm-task.exe"

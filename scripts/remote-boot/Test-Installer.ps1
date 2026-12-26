@@ -24,6 +24,10 @@ SilentUnInstall silent
 !define SWARMTERM_BOOT_POLLS 3
 !define SWARMTERM_BOOT_SC "$root\sc.exe"
 !include "$hooks"
+; Exercise the actual layout without unpacking a 90 MB runtime on every
+; service transition. Release verification compares the full binaries.
+!undef SWARMTERM_RUNTIME_SRC
+!define SWARMTERM_RUNTIME_SRC "$root\bin"
 !define BUNDLEID "$Id"
 !define MAINBINARYNAME "swarmterm"
 !define MAINBINARYSRCPATH "$root\bin\swarmterm.exe"
@@ -65,6 +69,8 @@ function Get-State { Get-Content "$root\state" -Raw }
 try {
     $null = New-Item -ItemType Directory "$root\bin", "$root\data"
     foreach ($name in 'host', 'task', 'boot-service') { Set-Content "$root\bin\swarmterm-$name.exe" 'fixture' }
+    Set-Content "$root\bin\node.exe" 'fixture'
+    Set-Content "$root\bin\LICENSE.txt" 'fixture notices'
     # Answers like sc.exe. The state file holds: absent, foreign, stopped, running, starting or stuck.
     Set-Content "$root\sc.cs" @'
 using System; using System.IO;
@@ -91,7 +97,7 @@ class Sc {
     $running = "$root\data\remote-boot.running"
     $hold = "$root\data\remote-boot.hold"
     $setup = New-Setup 'com.apooooh.swarmterm.gn' 'standard'
-    $files = 'swarmterm-boot.mjs', 'swarmterm-boot-service.exe', 'swarmterm-host.exe', 'swarmterm-task.exe'
+    $files = 'boot-runtime\node.exe', 'boot-runtime\LICENSE.txt', 'swarmterm-boot.mjs', 'swarmterm-boot-service.exe', 'swarmterm-host.exe', 'swarmterm-task.exe'
 
     # Not set up, with the leftover of a power loss: no waiting, nothing left behind, nothing started.
     Set-Content $running ''
@@ -149,10 +155,12 @@ class Sc {
     foreach ($name in $files) { Assert-Hook (!(Test-Path "$root\standard\$name")) }
     Assert-Hook ((Get-State) -eq 'stopped' -and !(Test-Path $running))
 
+    Assert-Hook (!(Test-Path "$root\standard\boot-runtime"))
     # Corp has no Remote, so neither the files nor the service.
     Set-Content $running ''
     Assert-Hook (!(Invoke-Setup (New-Setup 'com.apooooh.swarmterm.gn.corp' 'corp') 'running'))
     Assert-Hook ((Test-Path "$root\corp\swarmterm-host.exe") -and !(Test-Path "$root\corp\swarmterm-boot*") -and (Test-Path $running))
+    Assert-Hook (!(Test-Path "$root\corp\boot-runtime"))
     'PASS installer hooks'
 } finally {
     if ((Split-Path $root -Leaf) -match '^boot-nsis-[a-f0-9-]{36}$') { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }

@@ -569,8 +569,8 @@ or control operation is available through this dashboard.
 a paired phone can control agent sessions on a PC at the sign-in screen, with
 the rights of the user who set it up. The controls:
 
-- Neither the installer nor the app installs the service. The user's own
-  set-up does, with one step that needs administrator rights. Installing and
+- The installer bundles the service and a private Node.js runtime. Only
+  explicit setup in Settings or PowerShell registers the service. Installing and
   removing the service need an elevated process of the owner's own account
   (same SID). Another administrator's credentials at the Windows prompt are
   refused, so a standard account is not supported. Swarmterm asks for no

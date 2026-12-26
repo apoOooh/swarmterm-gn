@@ -8,8 +8,8 @@ connects Remote, reopens your saved Codex and Claude Code sessions and lets
 the phone start new ones. When someone signs in, the desktop app takes the
 running sessions over.
 
-Installing or starting Swarmterm sets nothing up. The feature is off until
-you run the set-up script. Read [what it cannot do](#what-no-software-can-solve)
+The Standard installer includes the service and its private Node.js runtime.
+The service stays off until you enable it in Settings. Read [what it cannot do](#what-no-software-can-solve)
 before you make it your only way in.
 
 ## Set up
@@ -18,7 +18,7 @@ You need:
 
 - the Standard edition with a paired phone, running, and the terminal host
   switched on (Settings → Terminal, the default);
-- [Node 24 or later](https://nodejs.org), and `claude.exe` or `codex.exe` with
+- `claude.exe` or `codex.exe` on your PATH with
   a signed-in account. Launchers such as `claude.cmd` do not work;
 - a **local** Windows account that is itself an **administrator** of the PC.
   Set-up and removal need administrator rights of this same account. A standard
@@ -26,6 +26,18 @@ You need:
   when Windows asks does not help, the step is then refused. Accounts linked to a Microsoft account, and
   domain and Entra accounts, are refused: Windows cannot start them this way,
   or nobody has tested what happens to their saved passwords.
+
+Open **Settings → Remote control** and choose **Enable before sign-in**.
+Only continue if you [trust the paired phone with administrator access](#rights-of-the-worker)
+to this PC, even while it is locked. Saved sessions can reopen in Bypass or YOLO mode.
+Confirm on the PC and approve the Windows administrator prompt. Use
+**Check readiness** before relying on remote access. If setup is incomplete,
+use **Repair before sign-in** or disable it and try again.
+
+## Advanced setup from PowerShell
+
+Settings needs no separate Node.js installation or repository. The script
+also prefers the bundled runtime. Use `-Node` to override it.
 
 Run the script from a copy of this repository, in PowerShell 7 or Windows
 PowerShell 5.1, as yourself and not as administrator. A pane in Swarmterm
@@ -239,6 +251,9 @@ could not be read after sign-in. That your own secrets of this kind stay
 readable after sign-in is not yet confirmed for the current build.
 
 ## Turn off or roll back
+
+Choose **Disable before sign-in** in **Settings → Remote control** and confirm.
+You can also use PowerShell.
 
 ```powershell
 pwsh -File scripts\remote-boot\RemoteBoot.ps1 -Mode Disable -ConfirmDisable

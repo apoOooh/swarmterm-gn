@@ -8,8 +8,8 @@
   phone reaches the PC while nobody is signed in, without a stored password. A
   Windows service starts a background worker with your limited rights. It
   reopens saved Codex and Claude Code sessions, and the phone can start new
-  ones. The desktop takes the running sessions over. Off until you run its
-  set-up script. See `docs/remote-before-login.md`, also for the limits.
+  ones. The desktop takes the running sessions over. Off by default. Enable it in
+  Settings → Remote control. The installer includes the worker runtime. See `docs/remote-before-login.md`, also for the limits.
 
 ## [1.35.28] - 2026-12-26
 

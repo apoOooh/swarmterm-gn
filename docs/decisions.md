@@ -3,6 +3,14 @@
 Decisions made by the maintainer that every contributor follows. Newest
 first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
+## 2026-12-26
+
+- **One installer, explicit opt-in** (user). Standard includes the Windows
+  service and its runtime. Installing Swarmterm leaves Remote before sign-in
+  off by default. A user can turn it on, check readiness and turn it off
+  under Settings → Remote control without a source checkout or separate
+  service download. An upgrade preserves the user's existing choice.
+
 ## 2026-12-25
 
 - **Remote before sign-in works without anyone at the PC** (user). Remote can

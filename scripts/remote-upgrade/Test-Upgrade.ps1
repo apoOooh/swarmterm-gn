@@ -128,7 +128,10 @@ function Stop-ByPath { Get-CimInstance Win32_Process | Where-Object { `$_.Execut
 function Install([string]`$v, [string]`$ver) {
   Copy-Item (Join-Path `$bin @{ old = '$oldApp'; new = '$newApp' }[`$v]) (Join-Path `$inst 'swarmterm.exe') -Force
   Copy-Item (Join-Path `$bin "`$v-host.exe") (Join-Path `$inst 'swarmterm-host.exe') -Force
-  if ('$Scenario' -like 'boot-*' -and `$v -eq 'new') { Set-Content (Join-Path `$inst 'swarmterm-boot.mjs') 'boot-new' }
+  if ('$Scenario' -like 'boot-*' -and `$v -eq 'new') { Set-Content (Join-Path `$inst 'swarmterm-boot.mjs') 'boot-new'
+    New-Item -ItemType Directory -Path (Join-Path `$inst 'boot-runtime') -Force | Out-Null
+    Set-Content (Join-Path `$inst 'boot-runtime/node.exe') 'node-new'
+  }
   if (`$v -eq 'new') { Copy-Item (Join-Path `$bin 'new-task.exe') (Join-Path `$inst 'swarmterm-task.exe') -Force }
   Set-Content (Join-Path `$inst 'uninstall.exe') "uninstaller-`$v"
   & reg.exe add `$key /v DisplayVersion /d `$ver /f | Out-Null
@@ -163,6 +166,8 @@ $workerFile = Join-Path $inst 'swarmterm-boot.mjs'
 $worker = $null
 if ($Scenario -in 'boot-service', 'boot-stuck', 'boot-old-app', 'boot-new-app') {
     Set-Content $workerFile 'boot-old'
+    New-Item -ItemType Directory -Path (Join-Path $inst 'boot-runtime') -Force | Out-Null
+    Set-Content (Join-Path $inst 'boot-runtime/node.exe') 'node-old'
     $worker = [pscustomobject]@{ Status = 'Running'; Log = [System.Collections.Generic.List[string]]::new(); File = $null }
     $worker.File = [IO.File]::Open((Join-Path $data 'remote-boot.running'), 'Create', 'Write', 'None')
     $worker | Add-Member ScriptMethod Refresh { }
@@ -345,14 +350,14 @@ $expect = @{
     'error-before-change'   = { $res.outcome -eq 'aborted-preflight' -and $isOld -and $mains -eq 1 -and $rollbacks -eq 0 }
     'error-after-change'    = { $res.outcome -eq 'rolled-back' -and $isOld -and $mains -eq 1 -and $rollbacks -eq 1 -and $steps -match 'unexpected error' }
     # Stopped for the new build, again for the way back, and running at the end.
-    'boot-service'          = { $res.outcome -eq 'rolled-back' -and $isOld -and $mains -eq 1 -and (Get-Content $workerFile) -eq 'boot-old' -and
+    'boot-service'          = { $res.outcome -eq 'rolled-back' -and $isOld -and $mains -eq 1 -and (Get-Content $workerFile) -eq 'boot-old' -and (Get-Content (Join-Path $inst 'boot-runtime/node.exe')) -eq 'node-old' -and
         ($worker.Log -join '|') -eq ((@('stop apps=0 held=True', 'start apps=1 held=False') * 2) -join '|') -and -not (Test-Path (Join-Path $data 'remote-boot.hold')) }
     # A service that does not let go of the files: nothing is copied, and the old app comes back.
     'boot-stuck'            = { $isOld -and $mains -eq 1 -and $worker.Status -eq 'Running' -and -not (Test-Path (Join-Path $data 'remote-boot.hold')) -and
         -not (Test-Path (Join-Path $root 'new-setup.count')) }
     'boot-old-app'          = { $res.outcome -eq 'aborted-preflight' -and $isOld -and $mains -eq 1 -and $logText -match 'cannot be the way back' -and -not $worker.Log.Count }
     'boot-new-app'          = { $res.outcome -eq 'rolled-back' -and $isOld -and $mains -eq 1 -and $steps -match 'does not know the service' -and $worker.Status -eq 'Running' }
-    'boot-added'            = { $res.outcome -eq 'rolled-back' -and $isOld -and -not (Test-Path $workerFile) -and $steps -notmatch 'of Remote before' }
+    'boot-added'            = { $res.outcome -eq 'rolled-back' -and $isOld -and -not (Test-Path $workerFile) -and -not (Test-Path (Join-Path $inst 'boot-runtime/node.exe')) -and $steps -notmatch 'of Remote before' }
     'cred-deleted'          = { $res.outcome -eq 'rolled-back' -and $isOld -and $credSame -and $mains -eq 1 }
     'panes-closed'          = { $res.outcome -eq 'rolled-back' -and $isOld -and $steps -match 'all panes closed' }
     'preflight-no-link'     = { $res.outcome -eq 'aborted-preflight' -and $isOld -and $mains -eq 1 -and -not (Test-Path (Join-Path $runDir 'backup-manifest.json')) }

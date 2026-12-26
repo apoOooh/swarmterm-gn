@@ -100,7 +100,15 @@ try {
     $plain = [IO.File]::ReadAllBytes($marked)
     Add-Content -LiteralPath $marked -Value 'swarmterm-remote-boot-contract:1;'
     Compress-Archive -LiteralPath $marked -DestinationPath $withWorker -Update
+    Assert-Rejected { & $verify -SetupPath $withWorker -ReleaseVersion '1.35.14' -BinaryDir $binaryDir -BootBundle $bundle } 'missing private runtime'
+    $runtime = New-Item -ItemType Directory -Path (Join-Path $root 'boot-runtime')
+    Set-Content (Join-Path $runtime 'node.exe') 'test runtime'
+    Set-Content (Join-Path $runtime 'LICENSE.txt') 'test notices'
+    Compress-Archive -LiteralPath $runtime.FullName -DestinationPath $withWorker -Update
     & $verify -SetupPath $withWorker -ReleaseVersion '1.35.14' -BinaryDir $binaryDir -BootBundle $bundle
+    Set-Content (Join-Path $runtime 'node.exe') 'different runtime'
+    Assert-Rejected { & $verify -SetupPath $withWorker -ReleaseVersion '1.35.14' -BinaryDir $binaryDir -BootBundle $bundle } 'changed private runtime'
+    Set-Content (Join-Path $runtime 'node.exe') 'test runtime'
     Assert-Rejected { & $verify -SetupPath $withWorker -ReleaseVersion '1.35.14' -BinaryDir $binaryDir } 'worker in Corp'
     Set-Content -LiteralPath $bundle -Value 'other build'
     Assert-Rejected { & $verify -SetupPath $withWorker -ReleaseVersion '1.35.14' -BinaryDir $binaryDir -BootBundle $bundle } 'worker of another build'
