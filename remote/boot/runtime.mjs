@@ -198,6 +198,8 @@ export function startWorker({ device, hostDir, mcp, panes, launches = [], home, 
   link = connect({ device, origin, execute: views.execute, watch: views.watch,
     onStatus: s => { linked = s; publish() },
     onRevoked: () => { if (!closed) { void close(); onStop('revoked') } } })
-  serving = loop()
+  // A null directory means the supervisor could not verify the binary.
+  // It will reload us with a checked directory once the installation recovers.
+  if (hostDir !== null) serving = loop()
   return { close }
 }

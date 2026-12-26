@@ -79,8 +79,9 @@ export function BootControls({ paired, blocked, status, busy, error, confirm, as
       )}
       {!blocked && !busy && status && (
         <p role="status">
-          {status.ready !== null && <strong>{status.ready ? 'Ready. ' : 'Not ready. '}</strong>}
+          {status.ready !== null && <strong>{status.ready ? 'Local checks passed. ' : 'Not ready. '}</strong>}
           {status.message}
+          {status.ready && ' This check does not verify phone delivery or provider authentication.'}
         </p>
       )}
       {error && <p role="alert" className="text-destructive">{error}</p>}

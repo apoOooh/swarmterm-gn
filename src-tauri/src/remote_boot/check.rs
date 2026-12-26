@@ -31,8 +31,9 @@ pub(crate) struct Report {
 struct Found {
     gateway: bool,
     host: bool,
-    /// Agents whose CLI printed a version in a real console.
-    clis: Vec<String>,
+    /// Indices in this check's launch list, so a working default profile
+    /// cannot vouch for a different profile's login.
+    clis: Vec<usize>,
 }
 
 pub(super) fn main(dir: &Path, roaming: &Path, bin: &Path, life: &Life) -> i32 {
@@ -93,13 +94,15 @@ fn examine(dir: &Path, roaming: &Path, bin: &Path, life: &Life, report: &mut Rep
             }
             Err(_) => problems.push("pairing".into()),
         }
-        let offers = launcher.offers(&setup.policy);
-        // An account nobody uses is no finding. Without any login the phone
-        // reaches sessions that cannot answer.
-        if !offers.is_empty() && offers.iter().all(|offer| offer["login"] == false) {
-            problems.push("login".into());
-        }
-        clis.extend(offers.into_iter().filter(|o| o["accountId"].is_null()));
+        // Try the profiles with local credentials first. Retain the
+        // defaults for diagnosing a working CLI with no login.
+        clis.extend(
+            launcher
+                .offers(&setup.policy)
+                .into_iter()
+                .filter(|o| o["login"] == true || o["accountId"].is_null()),
+        );
+        clis.sort_by_key(|cli| cli["login"] != true);
     });
     if clis.is_empty() {
         problems.push("no-cli".into());
@@ -116,21 +119,34 @@ fn examine(dir: &Path, roaming: &Path, bin: &Path, life: &Life, report: &mut Rep
             if !found.host {
                 problems.push("terminal-host".into());
             } else {
-                let mut works = 0;
-                for cli in &clis {
-                    let agent = cli["agentId"].as_str().unwrap_or_default();
-                    if found.clis.iter().any(|a| a == agent) {
-                        works += 1;
-                    } else {
-                        warnings.push(format!("cli:{agent}"));
-                    }
-                }
-                if works == 0 && !clis.is_empty() {
-                    problems.push("no-cli".into());
-                }
+                assess_clis(&clis, &found.clis, problems, warnings);
             }
         }
         Err(why) => problems.push(why.into()),
+    }
+}
+
+fn assess_clis(
+    clis: &[Value],
+    successful: &[usize],
+    problems: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+) {
+    if clis.is_empty() {
+        return;
+    }
+    let working: Vec<_> = successful.iter().filter_map(|&i| clis.get(i)).collect();
+    if working.is_empty() {
+        problems.push("no-cli".into());
+    } else if !working.iter().any(|cli| cli["login"] == true) {
+        problems.push("login".into());
+    }
+    for agent in ["claude-code", "codex"] {
+        if clis.iter().any(|cli| cli["agentId"] == agent)
+            && !working.iter().any(|cli| cli["agentId"] == agent)
+        {
+            warnings.push(format!("cli:{agent}"));
+        }
     }
 }
 
@@ -193,15 +209,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn readiness_needs_one_working_cli_with_its_own_login() {
+        let clis = [
+            json!({"agentId":"codex","accountId":"work","login":true}),
+            json!({"agentId":"codex","login":false}),
+            json!({"agentId":"claude-code","login":false}),
+        ];
+        let problems = |successful: &[usize]| {
+            let mut problems = Vec::new();
+            assess_clis(&clis, successful, &mut problems, &mut Vec::new());
+            problems
+        };
+        assert_eq!(problems(&[1]), ["login"]);
+        assert_eq!(problems(&[2]), ["login"]);
+        assert_eq!(problems(&[99]), ["no-cli"]);
+        assert!(problems(&[0]).is_empty());
+    }
+
+    #[test]
     fn the_answer_of_the_worker_is_read_among_its_signs_of_life() {
         let life = Life::default();
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(b"alive\n".to_vec()).unwrap();
-        tx.send(b"check {\"gateway\":true,\"clis\":[\"codex\"]}\n".to_vec())
+        tx.send(b"check {\"gateway\":true,\"clis\":[1]}\n".to_vec())
             .unwrap();
         let found = answer(&rx, &life).unwrap();
         assert!(found.gateway && !found.host);
-        assert_eq!(found.clis, ["codex"]);
+        assert_eq!(found.clis, [1]);
         drop(tx);
         assert!(answer(&rx, &life).is_none());
     }

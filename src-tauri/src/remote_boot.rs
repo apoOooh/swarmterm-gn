@@ -645,15 +645,14 @@ impl Launcher<'_> {
     /// Whether the folder holds a login. Without one the CLI still starts and
     /// asks for it, so this only decides which one is tried first.
     fn signed_in(&self, agent: &str, profile: Option<&str>) -> bool {
-        let (folder, file) = if agent == "codex" {
-            (".codex", "auth.json")
+        let folder = if agent == "codex" {
+            ".codex"
         } else {
-            (".claude", ".credentials.json")
+            ".claude"
         };
-        profile
-            .map_or_else(|| self.home.join(folder), PathBuf::from)
-            .join(file)
-            .is_file()
+        let dir = profile.map_or_else(|| self.home.join(folder), PathBuf::from);
+        crate::account_status::credential_status(agent, &dir).state
+            == crate::account_status::LoginState::Connected
     }
 
     /// Every new session the phone may start: each installed CLI with its
@@ -913,7 +912,7 @@ impl Setup {
                             Some("claude-code"),
                             !self.policy.disable_mcp,
                             self.policy.is_locked(policy::Lock::AccountPool),
-                            crate::hook::claude_version::version_of(binary),
+                            crate::hook::claude_version::version_of(binary, &self.environment),
                         )
                         .then(|| crate::claude_mod::install(&dir.join("claude-mod")).ok())
                         .flatten()
@@ -990,6 +989,21 @@ fn choose_host(
         _ => (own, wait),
     }
 }
+/// Missing or unreadable installation files must not prevent the phone
+/// from seeing the outage. Never hand the worker an unverified copy.
+fn prepare_host(dir: &Path, bin: &Path) -> (Option<launch::HostDir>, Option<&'static str>) {
+    const UNAVAILABLE: &str = "The terminal host could not be prepared";
+    let Ok(own) = launch::locate_boot(dir, env!("CARGO_PKG_VERSION"), &bin.join(launch::HOST_EXE))
+    else {
+        return (None, Some(UNAVAILABLE));
+    };
+    let (host, waiting) = choose_host(own, launch::running(dir, Path::new("")));
+    if launch::install(&host).is_err() {
+        return (None, Some(UNAVAILABLE));
+    }
+    (Some(host), waiting)
+}
+
 /// How often a worker without the saved sessions looks whether it may have
 /// them, in turns of the supervisor.
 const RECHECK_TICKS: u32 = 60;
@@ -1014,12 +1028,14 @@ fn run(dir: &Path, roaming: &Path, bin: &Path, life: &Life) -> Result<End, Strin
     };
     let node = setup.node().ok_or("Node.js not found")?;
     let mut copy = copy::read(dir)?;
-    let own = launch::locate_boot(dir, env!("CARGO_PKG_VERSION"), &bin.join(launch::HOST_EXE))?;
-    let hosts = || launch::running(dir, Path::new(""));
-    let (host, waiting) = choose_host(own.clone(), hosts());
+    let (host, waiting) = prepare_host(dir, bin);
     let (panes, offers, mut notes) = setup.launcher(dir, |launcher| {
         life.beat();
-        let offers = launcher.offers(&setup.policy);
+        let offers = if host.is_some() {
+            launcher.offers(&setup.policy)
+        } else {
+            Vec::new()
+        };
         let (panes, skips) = if waiting.is_some() {
             Default::default()
         } else {
@@ -1032,20 +1048,12 @@ fn run(dir: &Path, roaming: &Path, bin: &Path, life: &Life) -> Result<End, Strin
     notes.extend(waiting.map(str::to_owned));
     notes.extend(setup.notes.iter().map(|note| (*note).to_owned()));
     notes.retain(|note| !note.is_empty());
-    // Without its host the worker still connects and says so.
-    let mut installed = match launch::install(&host) {
-        Ok(()) => true,
-        Err(why) => {
-            notes.push(format!("The terminal host could not be prepared ({why})"));
-            false
-        }
-    };
     // A nonempty worker lease requires a fresh, successful drain. Publish
     // an invalid record first, while still holding the exclusive owner.
     fs::write(dir.join(DRAIN), []).map_err(|_| "Cannot reset handoff")?;
     let active = wait_lease(dir, ACTIVE, Duration::from_secs(1)).map_err(|_| "Worker busy")?;
     let (mut child, mut input, lines) = start_node(&setup.environment, &node, bin)?;
-    let payload = json!({"device":copy.device,"dataDir":dir,"hostDir":host.data_dir,
+    let payload = json!({"device":copy.device,"dataDir":dir,"hostDir":host.as_ref().map(|h| &h.data_dir),
         "version":env!("CARGO_PKG_VERSION"),"mcp":!setup.policy.disable_mcp,
         "note":notes.join(". "),"panes":panes,"launches":offers,"home":setup.home});
     if writeln!(input, "{payload}").is_err() {
@@ -1073,11 +1081,12 @@ fn run(dir: &Path, roaming: &Path, bin: &Path, life: &Life) -> Result<End, Strin
         }
         turns = turns.wrapping_add(1);
         let recheck = turns.is_multiple_of(RECHECK_TICKS);
-        if recheck && !installed {
-            installed = launch::install(&host).is_ok();
-        }
-        // The sessions it may not have run on in the host meanwhile.
-        let reload = recheck && waiting.is_some() && choose_host(own.clone(), hosts()).1.is_none();
+        // A restored binary can hash to a different directory. Ask the
+        // supervisor to reload the entire snapshot via the normal drain.
+        let reload = recheck && waiting.is_some() && {
+            let (next, wait) = prepare_host(dir, bin);
+            next.is_some() && (host.is_none() || wait.is_none())
+        };
         let intent = lease(dir, INTENT).map(|probe| probe.is_none());
         // Switched off, or the pairing was removed. Only a certain answer
         // may cut the connection.
@@ -1638,6 +1647,42 @@ mod tests {
     }
 
     #[test]
+    fn boot_host_missing_or_unreadable_does_not_prevent_link_startup() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let source = dir.join(launch::HOST_EXE);
+        let prepare = || prepare_host(dir, dir).0;
+        assert!(prepare().is_none());
+        fs::create_dir(&source).unwrap();
+        assert!(prepare().is_none());
+        fs::remove_dir(&source).unwrap();
+        fs::write(&source, "stand-in").unwrap();
+        assert_eq!(fs::read(prepare().unwrap().exe).unwrap(), b"stand-in");
+    }
+
+    #[test]
+    fn boot_login_requires_readable_credentials_in_the_launch_profile() {
+        let d = tempfile::tempdir().unwrap();
+        let profile = d.path().to_str();
+        let inherited = terminal_env::EnvPlan::default();
+        let launcher = launcher(d.path(), &[], &inherited, d.path());
+        let file = d.path().join(".credentials.json");
+        for raw in [
+            "",
+            "broken",
+            "{}",
+            r#"{"claudeAiOauth":{"accessToken":"fake","expiresAt":1}}"#,
+        ] {
+            fs::write(&file, raw).unwrap();
+            assert!(!launcher.signed_in("claude-code", profile));
+        }
+        fs::write(&file, r#"{"claudeAiOauth":{"refreshToken":"fixture"}}"#).unwrap();
+        assert!(launcher.signed_in("claude-code", profile));
+        assert!(!launcher.signed_in("claude-code", None));
+        assert!(!launcher.signed_in("codex", profile));
+    }
+
+    #[test]
     fn saved_sessions_wait_while_another_host_may_hold_them() {
         let d = tempfile::tempdir().unwrap();
         let hosts = d.path().join(launch::HOSTS_DIR);
@@ -1883,7 +1928,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let login = d.path().join("work");
         fs::create_dir(&login).unwrap();
-        fs::write(login.join("auth.json"), "{}").unwrap();
+        fs::write(login.join("auth.json"), r#"{"OPENAI_API_KEY":"fixture"}"#).unwrap();
         let profiles = [
             account("work", "codex", &login),
             account("home", "claude-code", d.path()),

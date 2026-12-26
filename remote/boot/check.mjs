@@ -12,7 +12,7 @@ const wait = (promise, ms) => {
     .finally(() => clearTimeout(timer))
 }
 
-/** `launches`: one per CLI, as the supervisor resolves it for a new session. */
+/** `launches`: profiles in priority order, as resolved for new sessions. */
 export async function check({ hostDir, home, launches }, { open = openHost, origin = production, limit = 30000 } = {}) {
   const gateway = fetch(origin + '/health', { signal: AbortSignal.timeout(15000), redirect: 'error' })
     .then(r => r.ok, () => false)
@@ -22,21 +22,31 @@ export async function check({ hostDir, home, launches }, { open = openHost, orig
   try {
     host = await open({ hostDir, mcp: false,
       onData: (id, _, bytes) => output.set(id, (output.get(id) ?? '') + bytes.toString('latin1')),
-      onExit: id => ended(id).resolve(),
+      onExit: (id, _, code) => ended(id).resolve(code),
       onDisconnect: () => { for (const id of exits.keys()) ended(id).reject(Error('Host lost')) } })
   } catch {
     return { gateway: await gateway, host: false, clis: [] }
   }
-  const runs = launches.map(async launch => {
-    const terminalId = randomUUID()
-    const { promise } = ended(terminalId)
-    promise.catch(() => {})
-    await host.ensure({ ...launch, terminalId, args: ['--version'], cwd: home, cols: 100, rows: 35 })
-    await wait(promise, limit)
-    if (!/\d+\.\d+\.\d+/.test(output.get(terminalId) ?? '')) throw Error('No version')
-    return launch.agentId
-  })
-  const clis = (await Promise.allSettled(runs)).filter(r => r.status === 'fulfilled').map(r => r.value)
+  // One console per agent at a time. Stop at the first successful
+  // profile for each agent and stay within the original time budget.
+  const deadline = performance.now() + limit
+  async function tryAgent(agent) {
+    for (const [index, launch] of launches.entries()) {
+      if (launch.agentId !== agent) continue
+      const left = deadline - performance.now()
+      if (left <= 0) break
+      const terminalId = randomUUID()
+      const { promise } = ended(terminalId)
+      promise.catch(() => {})
+      try {
+        const started = host.ensure({ ...launch, terminalId, args: ['--version'], cwd: home, cols: 100, rows: 35 })
+        const code = await wait(started.then(() => promise), left)
+        if (code === 0 && /\d+\.\d+\.\d+/.test(output.get(terminalId) ?? '')) return index
+      } catch { /* a different profile may still work */ }
+    }
+  }
+  const agents = new Set(launches.map(l => l.agentId))
+  const clis = (await Promise.all([...agents].map(tryAgent))).filter(Number.isInteger)
   await host.close()
   return { gateway: await gateway, host: true, clis }
 }

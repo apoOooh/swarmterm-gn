@@ -80,7 +80,7 @@ export function session(child, { onData, onExit, onDisconnect }) {
     }
     const m = JSON.parse(data.toString())
     if (m.v !== 1) fail()
-    if (m.event === 'exit') onExit(m.terminalId, m.spawnId)
+    if (m.event === 'exit') onExit(m.terminalId, m.spawnId, m.exitCode)
     if (m.event) return
     const p = pending.get(m.id)
     if (!p) fail()

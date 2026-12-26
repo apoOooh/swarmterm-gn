@@ -83,6 +83,14 @@ function run(t, options, { down = false, ...extra } = {}) {
   return { host, link, states, worker, start }
 }
 
+test('a missing host directory keeps the link up without launching any host', async t => {
+  const { host, link, states, worker } = run(t, { hostDir: null, panes: [], home })
+  await until(() => states.includes('terminal host unavailable'))
+  assert.equal(host.opens, 0)
+  assert.deepEqual([link.connects, link.closes], [1, 0])
+  assert.deepEqual(await worker.close(), [])
+})
+
 test('the link is up before the terminal host, stays up without it and needs one connection', async t => {
   const { host, link, states } = run(t, { panes, launches, home }, { down: true })
   await until(() => host.opens > 2)

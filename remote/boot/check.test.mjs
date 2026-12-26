@@ -17,7 +17,7 @@ const host = (say, seen = []) => async ({ onData, onExit, onDisconnect }) => ({
     const text = say(pane.agentId, onDisconnect)
     if (text === undefined) return
     onData(pane.terminalId, 's', Buffer.from(text))
-    onExit(pane.terminalId, 's')
+    onExit(pane.terminalId, 's', 0)
   },
   async close() { seen.closed = true },
 })
@@ -26,7 +26,7 @@ test('reports every CLI that printed its version, and starts nothing else', asyn
   const origin = await gateway(t, 200), seen = []
   const open = host(agent => agent === 'codex' ? 'codex-cli 1.2.3\r\n' : 'node not found', seen)
   assert.deepEqual(await check({ hostDir: 'x', home: 'h', launches }, { open, origin }),
-    { gateway: true, host: true, clis: ['codex'] })
+    { gateway: true, host: true, clis: [0] })
   assert(seen.closed)
   for (const pane of seen) assert.deepEqual([pane.args, pane.cwd], [['--version'], 'h'])
 })
@@ -39,4 +39,18 @@ test('a gateway, host or CLI that does not answer is a finding, never a hang', a
   assert.deepEqual(lost.clis, [])
   const none = await check({ launches }, { open: async () => { throw Error('no host') }, origin: 'http://127.0.0.1:1' })
   assert.deepEqual(none, { gateway: false, host: false, clis: [] })
+})
+
+test('readiness identifies the exact profile and excludes a version printed on failure', async t => {
+  const origin = await gateway(t, 200)
+  const launches = [{ agentId: 'codex', login: true, profile: 'work' }, { agentId: 'codex', login: false }]
+  const open = async ({ onData, onExit }) => ({
+    async ensure(pane) {
+      onData(pane.terminalId, 's', Buffer.from('codex-cli 1.2.3'))
+      onExit(pane.terminalId, 's', pane.profile === 'work' ? 1 : 0)
+    },
+    async close() {},
+  })
+  const result = await check({ launches }, { open, origin })
+  assert.deepEqual(result.clis, [1])
 })
