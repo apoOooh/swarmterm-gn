@@ -54,6 +54,9 @@ pub(crate) struct Discovery {
     unreachable: Mutex<Vec<(std::path::PathBuf, String, std::time::Instant)>>,
 }
 
+#[cfg(windows)]
+type WorkerListResult<T> = Result<T, (Option<std::path::PathBuf>, String)>;
+
 /// Closes the host in the given directory.
 #[cfg(windows)]
 type EndHost<'a> = &'a dyn Fn(&std::path::Path) -> Result<(), String>;
@@ -104,6 +107,32 @@ impl Discovery {
             self.forget(&dir);
         }
         Ok(())
+    }
+
+    /// The reader marks a connection dead and wakes list waiters before
+    /// lost() can acquire the client slot. We still hold that slot. Recover
+    /// that one connection here, once, before verifying any generations.
+    fn worker_list<T>(
+        &self,
+        list: impl Fn() -> WorkerListResult<T>,
+        reach: impl Fn(&std::path::Path) -> Result<(), String>,
+    ) -> Option<T> {
+        if !self.hidden_workers().is_empty() {
+            return None;
+        }
+        let (dir, error) = match list() {
+            Ok(panes) => return Some(panes),
+            Err(failure) => failure,
+        };
+        let dir = dir?;
+        if !matches!(error.as_str(), "host-lost" | "target-gone") {
+            return None;
+        }
+        if let Err(reason) = reach(&dir) {
+            self.record_discovery_failure(&dir, &reason);
+            return None;
+        }
+        list().ok()
     }
 
     /// The worker's panes that still run. A reported pane that is not listed
@@ -482,10 +511,19 @@ impl HostHub {
         }
         let _slot = self.client.lock().unwrap();
         self.note_unconnected_workers(app).ok()?;
-        let _ = self.discovery.settle(|dir| self.readopt(app, dir), None);
+        self.discovery
+            .settle(|dir| self.readopt(app, dir, false), None)
+            .ok()?;
+        // A disconnected pipe must never mask an already visible
+        // replacement generation by overwriting its detached list.
+        let before = self.detached.lock().unwrap().list_at_rest()?;
+        self.discovery.verified(true, before, expected)?;
         // Off the detached list does not mean ended: an attach may have
         // failed. Only the hosts know, so ask them as well.
-        let unseen = self.unseen_worker_panes(app).ok()?;
+        let unseen = self.discovery.worker_list(
+            || self.unseen_worker_panes(app),
+            |dir| self.readopt(app, dir, true),
+        )?;
         let mut panes = self.detached.lock().unwrap().list_at_rest()?;
         for (_, pane) in unseen {
             if !panes.iter().any(|p| p.terminal_id == pane.terminal_id) {
@@ -519,7 +557,7 @@ impl HostHub {
     fn unseen_worker_panes(
         &self,
         app: &AppHandle,
-    ) -> Result<Vec<(Client, detached::DetachedPane)>, String> {
+    ) -> WorkerListResult<Vec<(Client, detached::DetachedPane)>> {
         let workers = self.legacy.lock().unwrap().clone().into_iter();
         let mut out = Vec::new();
         // One that has ended runs nothing. Its connection may still be listed.
@@ -528,7 +566,10 @@ impl HostHub {
                 || launch::endpoint_may_be_live(&launch::HostDir::found(c.dir.clone()))
         };
         for client in workers.filter(|c| launch::is_boot_dir(&c.dir) && running(c)) {
-            let unseen = self.unseen_on(app, &client)?;
+            let unseen = self.unseen_on(app, &client).map_err(|error| {
+                let lost = (!client.conn.is_alive()).then(|| client.dir.clone());
+                (lost, error)
+            })?;
             out.extend(unseen.into_iter().map(|p| (client.clone(), p)));
         }
         Ok(out)
@@ -569,13 +610,13 @@ impl HostHub {
         let _slot = self.client.lock().unwrap();
         self.note_unconnected_workers(app)?;
         self.discovery.settle(
-            |dir| self.readopt(app, dir),
+            |dir| self.readopt(app, dir, false),
             Some(&|dir| {
                 eprintln!("[host] ending unreachable worker host {}", dir.display());
                 launch::end(&launch::HostDir::found(dir.to_owned()))
             }),
         )?;
-        for (client, pane) in self.unseen_worker_panes(app)? {
+        for (client, pane) in self.unseen_worker_panes(app).map_err(|(_, e)| e)? {
             eprintln!("[host] closing {}, which no window shows", pane.terminal_id);
             client.conn.kill(&pane.terminal_id);
             client.conn.flush(conn::REQUEST_TIMEOUT)?;
@@ -586,7 +627,12 @@ impl HostHub {
     /// Connect to a worker host again and take its panes as at boot. Called
     /// with the `client` slot held, like every other connect.
     #[cfg(windows)]
-    fn readopt(&self, app: &AppHandle, dir: &std::path::Path) -> Result<(), String> {
+    fn readopt(
+        &self,
+        app: &AppHandle,
+        dir: &std::path::Path,
+        require_reply: bool,
+    ) -> Result<(), String> {
         let host = launch::HostDir::found(dir.to_owned());
         // Out of the list first, so that losing it on purpose does not
         // start a cleanup that would close the panes.
@@ -597,7 +643,7 @@ impl HostHub {
             }
             c.dir != dir
         });
-        if !launch::endpoint_may_be_live(&host) {
+        if !require_reply && !launch::endpoint_may_be_live(&host) {
             self.detached.lock().unwrap().drop_host(dir);
             return Ok(());
         }
@@ -1507,6 +1553,74 @@ fn decode_same_len(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod older_hosts_tests {
     use super::older_hosts_note;
+
+    #[cfg(windows)]
+    #[test]
+    fn worker_list_recovers_once_only_from_a_lost_connection() {
+        use super::Discovery;
+        use std::cell::Cell;
+        let boot = std::path::PathBuf::from("host/1.0.0-abc-boot");
+        for (error, persistent, expected_calls) in [
+            ("host-lost", false, 2),
+            ("target-gone", false, 2),
+            ("host-lost", true, 2),
+            ("host-timeout", false, 1),
+            ("invalid reply", false, 1),
+        ] {
+            let discovery = Discovery::default();
+            let calls = Cell::new(0);
+            let reconnected = Cell::new(false);
+            let result = discovery.worker_list(
+                || {
+                    calls.set(calls.get() + 1);
+                    if !reconnected.get() || persistent {
+                        Err((Some(boot.clone()), error.to_string()))
+                    } else {
+                        Ok(3)
+                    }
+                },
+                |dir| {
+                    assert_eq!(dir, boot);
+                    assert!(!reconnected.replace(true));
+                    Ok(())
+                },
+            );
+            assert_eq!(calls.get(), expected_calls, "{error}");
+            assert_eq!(result, (expected_calls == 2 && !persistent).then_some(3));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn lost_worker_must_answer_and_still_match_the_reported_generation() {
+        use super::{detached::Detached, Discovery};
+        let boot = std::path::PathBuf::from("host/1.0.0-abc-boot");
+        let discovery = Discovery::default();
+        let live = || Err::<(), _>((None, "host-lost".to_string()));
+        assert!(discovery.worker_list(live, |_| unreachable!()).is_none());
+        let lost = || Err::<(), _>((Some(boot.clone()), "host-lost".to_string()));
+        assert!(discovery
+            .worker_list(lost, |_| Err("offline".into()))
+            .is_none());
+        assert_eq!(
+            discovery.hidden_workers().as_slice(),
+            std::slice::from_ref(&boot)
+        );
+        assert!(discovery.worker_list(|| Ok(()), |_| unreachable!()).is_none());
+
+        let mut panes = Detached::default();
+        panes.add(
+            &[serde_json::json!({"terminalId": "pane", "spawnId": "replacement",
+                "meta": {"bootIdentity": "worker"}})],
+            &boot,
+        );
+        discovery.forget(&boot);
+        let expected = [("pane".into(), "original".into())];
+        let listed = discovery
+            .worker_list(|| Ok(panes.list()), |_| unreachable!())
+            .unwrap();
+        assert!(discovery.verified(true, listed, &expected).is_none());
+    }
 
     #[cfg(windows)]
     #[test]
