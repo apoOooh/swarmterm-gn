@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.35.28] - 2026-12-26
+
+- Remote restores inline previews when returning to chat history, including after reloads and reconnects. Missing or changed images show an explanation.
+- Phone uploads now stay on the PC while the pane is open. Closing it starts a one-hour cleanup timer. Older temporary copies that have already expired cannot be recovered.
+- Pinch to zoom and pan in Draw, or use the zoom buttons and hand tool. Tap the percentage to fit the image.
+
 - Remote can draw on screenshots, draft attachments and gallery images by touch. Choose a pen, highlighter, arrow, line or shape, adjust color and width, undo or clear, and download a marked PNG or stage it in the current draft. Originals are preserved.
 
 ## [1.35.27] - 2026-12-25

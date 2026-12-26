@@ -1,6 +1,6 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowUpRight, Circle, Download, Highlighter, Minus, Pencil, Square, Trash2, Undo2, X } from 'lucide-react'
+import { ArrowUpRight, Circle, Download, Hand, Plus, Highlighter, Minus, Pencil, Square, Trash2, Undo2, X } from 'lucide-react'
 import { ANNOTATE_COLORS, addMark, addPoint, clearMarks, drawMark, emptyMarks, flattenSize,
   imagePerScreen, isFreehand, markedName, toImage, undoMark, type AnnotateTool, type Mark } from '../../src/lib/media-annotate'
 import { ATTACHMENT_BYTES } from '../../src/remote/protocol'
@@ -84,11 +84,43 @@ function Editor({ blob, name, original, trigger, done, close, attach }: Selectio
   const [stroke, preview] = useState<Mark>()
   const marked = history.marks.length > 0
 
+  const stage = useRef<HTMLDivElement>(null)
+  const pointers = useRef(new Map<number, { x: number; y: number }>())
+  const [pan, hand] = useState(false)
+  const [view, setView] = useState({ scale: 1, x: 0, y: 0 })
+  const liveView = useRef(view)
+  function transform(scale: number, x: number, y: number) {
+    const area = stage.current!, photo = image.current!
+    const bound = (n: number, max: number) => Math.sign(n) * Math.min(Math.abs(n), Math.max(0, max))
+    const next = {
+      scale,
+      x: bound(x, (photo.clientWidth * scale - area.clientWidth) / 2),
+      y: bound(y, (photo.clientHeight * scale - area.clientHeight) / 2),
+    }
+    liveView.current = next
+    setView(next)
+    if (scale === 1) hand(false)
+  }
+  function zoom(factor: number, fromX = 0, fromY = 0, toX = 0, toY = 0) {
+    const v = liveView.current
+    const scale = Math.max(1, Math.min(8, v.scale * factor))
+    transform(scale, toX + (v.x - fromX) * scale / v.scale, toY + (v.y - fromY) * scale / v.scale)
+  }
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(() => zoom(1))
+    observer.observe(stage.current!)
+    observer.observe(image.current!)
+    return () => observer.disconnect()
+  }, [])
+
   // Keep Chromium from treating a quick stroke as a fling and consuming
   // the next toolbar tap to stop it. Drawing itself uses pointer events.
   useLayoutEffect(() => {
-    const canvas = ink.current!
-    const prevent = (event: TouchEvent) => { if (event.cancelable) event.preventDefault() }
+    const canvas = stage.current!
+    const prevent = (event: TouchEvent) => {
+      if (event.target instanceof Element && event.target.closest('button')) return
+      if (event.cancelable) event.preventDefault()
+    }
     canvas.addEventListener('touchstart', prevent, { passive: false })
     return () => canvas.removeEventListener('touchstart', prevent)
   }, [])
@@ -103,7 +135,7 @@ function Editor({ blob, name, original, trigger, done, close, attach }: Selectio
     const canvas = ink.current!
     if (!natural.width) return
     function paint() {
-      const rect = image.current!.getBoundingClientRect()
+      const rect = { width: image.current!.clientWidth, height: image.current!.clientHeight }
       const ratio = Math.min(window.devicePixelRatio || 1, 3)
       const w = Math.round(rect.width * ratio), h = Math.round(rect.height * ratio)
       if (!w || !h) return
@@ -137,10 +169,19 @@ function Editor({ blob, name, original, trigger, done, close, attach }: Selectio
     }
   }, [natural])
 
-  function start(e: PointerEvent<HTMLCanvasElement>) {
-    if (busy || discard || !natural.width || drag.current || !e.isPrimary || e.button !== 0) return
+  function start(e: PointerEvent<HTMLDivElement>) {
+    if (busy || discard || !natural.width || e.button !== 0) return
+    const touches = pointers.current
     e.currentTarget.setPointerCapture(e.pointerId)
-    const box = e.currentTarget.getBoundingClientRect()
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    // Only commit a single-pointer stroke on lift. A second contact converts
+    // this entire gesture to navigation, including the last finger to lift.
+    if (touches.size > 1) {
+      if (drag.current) cancel(drag.current.id)
+      return
+    }
+    if (pan || e.target !== ink.current) return
+    const box = ink.current!.getBoundingClientRect()
     const p = toImage({ x: e.clientX, y: e.clientY }, box, natural)
     const mark = { tool, color, width: width * imagePerScreen(box, natural), fill, points: isFreehand(tool) ? [p] : [p, p] }
     drag.current = { id: e.pointerId, mark }
@@ -151,10 +192,34 @@ function Editor({ blob, name, original, trigger, done, close, attach }: Selectio
     drag.current = undefined
     preview(undefined)
   }
-  function move(e: PointerEvent<HTMLCanvasElement>) {
+  function release(id: number) {
+    pointers.current.delete(id)
+    cancel(id)
+  }
+  function move(e: PointerEvent<HTMLDivElement>) {
+    const touches = pointers.current
+    const prior = touches.get(e.pointerId)
+    if (!prior) return
+    const other = [...touches].find(([id]) => id !== e.pointerId)?.[1]
+    const nextPoint = { x: e.clientX, y: e.clientY }
+    touches.set(e.pointerId, nextPoint)
     const active = drag.current
-    if (!active || active.id !== e.pointerId) return
-    const box = e.currentTarget.getBoundingClientRect()
+    if (e.type === 'pointerup') touches.delete(e.pointerId)
+    if (other && touches.size === 2 && e.type === 'pointermove') {
+      const area = e.currentTarget.getBoundingClientRect()
+      const x = area.left + area.width / 2, y = area.top + area.height / 2
+      const old = Math.hypot(prior.x - other.x, prior.y - other.y)
+      const dist = Math.hypot(e.clientX - other.x, e.clientY - other.y)
+      if (old > 1 && dist > 1) zoom(dist / old,
+        (prior.x + other.x) / 2 - x, (prior.y + other.y) / 2 - y,
+        (e.clientX + other.x) / 2 - x, (e.clientY + other.y) / 2 - y)
+      return
+    }
+    if (!active || active.id !== e.pointerId) {
+      if (!other && e.type === 'pointermove' && pan) zoom(1, 0, 0, e.clientX - prior.x, e.clientY - prior.y)
+      return
+    }
+    const box = ink.current!.getBoundingClientRect()
     const p = toImage({ x: e.clientX, y: e.clientY }, box, natural)
     const { mark } = active
     const points = isFreehand(mark.tool) ? addPoint(mark.points, p, imagePerScreen(box, natural)) : [mark.points[0], p]
@@ -205,21 +270,29 @@ function Editor({ blob, name, original, trigger, done, close, attach }: Selectio
         {busy ? 'Saving…' : original ? 'Apply' : 'Attach'}
       </button>
     </header>
-    <div className="draw-stage">
+    <div className="draw-stage" ref={stage} onPointerDown={start} onPointerMove={move}
+      onPointerUp={move} onPointerCancel={e => release(e.pointerId)}
+      onLostPointerCapture={e => { if (e.target === e.currentTarget) release(e.pointerId) }}>
+      <div className="draw-plane" style={{ transform: 'translate(' + view.x + 'px, ' + view.y + 'px) scale(' + view.scale + ')' }}>
       <img ref={image} alt={name} draggable={false} src={src}
         onLoad={({ currentTarget: img }) => measure({ width: img.naturalWidth, height: img.naturalHeight })}
         onError={() => fail('Cannot open this image.')} />
-      <canvas ref={ink} aria-label="Draw on image" onPointerDown={start} onPointerMove={move}
-        onPointerUp={move} onPointerCancel={e => cancel(e.pointerId)} onLostPointerCapture={e => cancel(e.pointerId)}
-        onContextMenu={e => e.preventDefault()} />
+      <canvas ref={ink} aria-label="Draw on image" data-pan={pan} onContextMenu={e => e.preventDefault()} />
+      </div>
       {(error || !attach) && <p role="status">{error || 'Download available. Return to this chat to attach.'}</p>}
       {discard && <div className="draw-discard"><strong>Discard drawing?</strong>
         <button onClick={() => ask(false)}>Keep editing</button><button onClick={close}>Discard</button>
       </div>}
     </div>
     <fieldset disabled={disabled} aria-label="Drawing tools">
+      <div className="draw-zoom">
+        <button aria-label="Zoom out" disabled={view.scale <= 1} onClick={() => zoom(1 / 1.5)}><Minus /></button>
+        <button aria-label="Fit drawing" onClick={() => zoom(0)}>{Math.round(view.scale * 100)}%</button>
+        <button aria-label="Zoom in" disabled={view.scale >= 8} onClick={() => zoom(1.5)}><Plus /></button>
+        <button aria-label="Pan image" disabled={view.scale <= 1} aria-pressed={pan} onClick={() => hand(!pan)}><Hand /></button>
+      </div>
       <div>{tools.map(([key, title, Icon]) =>
-        <button key={key} aria-label={title} aria-pressed={tool === key} onClick={() => choose(key)}><Icon /></button>)}</div>
+        <button key={key} aria-label={title} aria-pressed={!pan && tool === key} onClick={() => { hand(false); choose(key) }}><Icon /></button>)}</div>
       <div>{ANNOTATE_COLORS.map((value, i) =>
         <button key={value} aria-label={names[i]} aria-pressed={color === value} onClick={() => select(value)}>
           <span style={{ backgroundColor: value }} /></button>)}</div>

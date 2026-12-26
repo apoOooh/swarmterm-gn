@@ -54,6 +54,10 @@
   user-select: none;
   -webkit-touch-callout: none;
 }
+.draw-plane { position: absolute; inset: 0; display: grid; place-items: center; }
+.draw-editor fieldset .draw-zoom { justify-content: center; gap: 8px; padding-block: 0; }
+.draw-zoom button:nth-child(2) { min-width: 68px; font-variant-numeric: tabular-nums; }
+.draw-editor .draw-stage canvas[data-pan=true] { cursor: grab; }
 .draw-stage img { position: absolute; max-width: 100%; max-height: 100%; pointer-events: none; }
 .draw-stage canvas { position: absolute; touch-action: none; cursor: crosshair; }
 .draw-stage p, .draw-discard {

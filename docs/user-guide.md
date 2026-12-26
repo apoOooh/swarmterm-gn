@@ -1234,10 +1234,15 @@ with or without message text. Files are unavailable for slash commands
 and while the pane needs input. Sending uploads copies, including
 any embedded metadata, and adds quoted temporary PC paths to the prompt.
 The agent may read these files or send their contents to its provider.
-The PC attempts cleanup after one hour or when Swarmterm exits. It keeps
-at most 32 files. When that is reached, a new file replaces the oldest one
-that is at least 15 minutes old. If all are newer, nothing is sent and the
-phone says so. Keep the originals on your phone.
+The PC keeps uploads while the pane is open. Closing the pane starts a
+one-hour countdown. The next cleanup removes its copies unless you reopened
+the same saved pane. If SwarmTerm is offline, cleanup resumes when it runs.
+Storage is limited to 2 GiB or 8,192 files. Keep the originals on your phone.
+
+Tap an inline image, then **Draw**. One finger draws. Two fingers zoom and
+pan without marking the image. Tap the percentage to fit the image, or use
+the hand tool to pan with one finger. **Apply** replaces a draft attachment
+and **Attach** adds a marked copy from history. Neither sends a message.
 
 The tab keeps unsent attachments with the draft. While disconnected,
 you can copy the draft text and tap **Save [filename]** for each file.

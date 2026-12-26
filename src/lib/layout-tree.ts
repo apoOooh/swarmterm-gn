@@ -17,6 +17,8 @@ export interface LeafNode {
   type: 'leaf'
   id: string
   terminalId: string
+  /** Stable attachment owner across saved workspace restoration and PTY replacement. */
+  uploadOwner?: string
   /** Plain-shell file runner; derived from a root-scoped explorer file. */
   startupCommand?: string
   /**

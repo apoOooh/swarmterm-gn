@@ -639,7 +639,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             client={ref.current!} workspace={w.id} pane={p} branch={branch}
             busy={busy || !!pressing} select={selectAgent} onTree={setAgentTree} />}
           {!branch && <MediaScope key={draftIdentity(target, p.generation)} client={ref.current!}
-            workspace={w.id} pane={p} seen={seen} restored={restored}>
+            workspace={w.id} pane={p} seen={seen} restored={restored} sections={history.sections}>
             {controls && <SessionSheet trigger={controls} close={() => showControls(undefined)}
               pane={p} workspace={w.name} busy={busy} commands={commands}
               saved={w.saved} readLive={readLive} setMode={mode => navigate(target, mode)}
