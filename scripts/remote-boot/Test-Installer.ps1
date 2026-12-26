@@ -23,6 +23,24 @@ SilentUnInstall silent
 !define SWARMTERM_BOOT_DATA "$root\data"
 !define SWARMTERM_BOOT_POLLS 3
 !define SWARMTERM_BOOT_SC "$root\sc.exe"
+!macro SWARMTERM_READ_RUN
+  StrCpy `$0 ""
+  `${If} `${FileExists} "$root\run"
+    StrCpy `$0 '`$\"`$INSTDIR\swarmterm.exe`$\"'
+  `${EndIf}
+!macroend
+!macro SWARMTERM_RESTORE_RUN
+  FileOpen `$0 "$root\run" w
+  FileClose `$0
+!macroend
+!macro SWARMTERM_QUERY_RUNNING
+  FileOpen `$0 "$root\state" r
+  FileRead `$0 `$1
+  FileClose `$0
+  `${If} `$1 == "running"
+    StrCpy `$SwarmtermBootWasRunning 1
+  `${EndIf}
+!macroend
 !include "$hooks"
 ; Exercise the actual layout without unpacking a 90 MB runtime on every
 ; service transition. Release verification compares the full binaries.
@@ -39,7 +57,23 @@ InstallDir "$root\$Name"
     Abort
   `${EndIf}
 !macroend
+Var PreviousInstallDir
+Var UninstallExitCode
+!ifmacrodef NSIS_HOOK_PREFINISHPAGE
+  !insertmacro NSIS_HOOK_PREFINISHPAGE
+!endif
 Section Install
+  StrCpy `$PreviousInstallDir `$INSTDIR
+  !ifdef MUI_CUSTOMFUNCTION_GUIINIT
+    Call `${MUI_CUSTOMFUNCTION_GUIINIT}
+  !endif
+  ; Default upgrade runs the previous uninstaller in a separate process.
+  `${If} `${FileExists} "$root\upgrade"
+    ExecWait '"`$INSTDIR\uninstall.exe" /S _?=`$INSTDIR' `$UninstallExitCode
+    `${If} `$UninstallExitCode != "0"
+      Abort
+    `${EndIf}
+  `${EndIf}
   SetOutPath `$INSTDIR
   !insertmacro NSIS_HOOK_PREINSTALL
   !insertmacro CANCEL
@@ -49,6 +83,10 @@ SectionEnd
 Section Uninstall
   !insertmacro NSIS_HOOK_PREUNINSTALL
   !insertmacro CANCEL
+  Delete "$root\run"
+  !ifmacrodef NSIS_HOOK_POSTUNINSTALL
+    !insertmacro NSIS_HOOK_POSTUNINSTALL
+  !endif
 SectionEnd
 "@
     & $MakeNsis /V2 /WX $script | Out-Host
@@ -150,7 +188,26 @@ class Sc {
     # `_?=` keeps the uninstaller in place, so its end can be awaited.
     $uninstall = "$root\standard\uninstall.exe"
     Assert-Hook ((Invoke-Setup $uninstall 'running' '/S', "_?=$root\standard" 2) -match ' start$')
+    foreach ($name in $files) { Assert-Hook (Test-Path "$root\standard\$name") }
     Remove-Item "$root\cancel"
+    # Tauri removes the Run entry on uninstall-first. Only the opted-in
+    # installation gets its entry back. The two processes share no variables.
+    Set-Content "$root\upgrade" ''
+    Set-Content "$root\data\remote-boot.json" '{}'
+    Set-Content "$root\run" ''
+    $null = Invoke-Setup $setup 'running'
+    Assert-Hook ((Get-State) -eq 'running' -and !(Test-Path $hold))
+    Assert-Hook (Test-Path "$root\run")
+    $null = Invoke-Setup $setup 'stopped'
+    Assert-Hook ((Get-State) -eq 'stopped' -and (Test-Path "$root\run"))
+    Remove-Item "$root\run"
+    $null = Invoke-Setup $setup 'stopped'
+    Assert-Hook (!(Test-Path "$root\run"))
+    Remove-Item "$root\data\remote-boot.json"
+    Set-Content "$root\run" ''
+    $null = Invoke-Setup $setup 'absent'
+    Assert-Hook (!(Test-Path "$root\run"))
+    Remove-Item "$root\upgrade"
     $null = Invoke-Setup $uninstall 'running' '/S', "_?=$root\standard"
     foreach ($name in $files) { Assert-Hook (!(Test-Path "$root\standard\$name")) }
     Assert-Hook ((Get-State) -eq 'stopped' -and !(Test-Path $running))

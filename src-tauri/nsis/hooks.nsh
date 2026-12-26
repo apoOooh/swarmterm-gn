@@ -27,14 +27,98 @@
 ; "1" while this installer has stopped the service and owes it a start.
 Var SwarmtermBootStopped
 
+; The fixture supplies file-backed stand-ins for the registry and SCM.
+!ifmacrondef SWARMTERM_READ_RUN
+  !macro SWARMTERM_READ_RUN
+    ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+  !macroend
+  !macro SWARMTERM_RESTORE_RUN
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}" '$\"$INSTDIR\${MAINBINARYNAME}.exe$\"'
+  !macroend
+  ; Query SERVICE_STATUS directly, independent of the language of sc.exe.
+  !macro SWARMTERM_QUERY_RUNNING
+    System::Call 'advapi32::OpenSCManagerW(p 0, p 0, i 1) p .r0'
+    ${If} $0 != 0
+      System::Call 'advapi32::OpenServiceW(p r0, w "SwarmtermGNBoot", i 4) p .r1'
+      ${If} $1 != 0
+        System::Alloc 28
+        Pop $2
+        System::Call 'advapi32::QueryServiceStatus(p r1, p r2) i .r3'
+        ${If} $3 != 0
+          System::Call '*$2(i, i .r3)'
+          ${If} $3 == 4 ; SERVICE_RUNNING
+          ${OrIf} $3 == 2 ; SERVICE_START_PENDING
+            StrCpy $SwarmtermBootWasRunning 1
+          ${EndIf}
+        ${EndIf}
+        System::Free $2
+        System::Call 'advapi32::CloseServiceHandle(p r1)'
+      ${EndIf}
+      System::Call 'advapi32::CloseServiceHandle(p r0)'
+    ${EndIf}
+  !macroend
+!endif
+
+; The graphical reinstall page can run the old uninstaller before PREINSTALL.
+; Capture this user's choices in the parent process, never in a persistent
+; marker that could enable a later fresh install. Tauri defines its page
+; variables after including this file, before expanding PREFINISHPAGE.
+!macro NSIS_HOOK_PREFINISHPAGE
+  !if "${BUNDLEID}" == "${SWARMTERM_BOOT_ID}"
+    Var SwarmtermBootWasRunning
+    Var SwarmtermBootRunDir
+    !define MUI_CUSTOMFUNCTION_GUIINIT SwarmtermRememberBoot
+    Function SwarmtermRememberBoot
+      ${If} $PreviousInstallDir != ""
+      ${AndIf} ${FileExists} "${SWARMTERM_BOOT_DATA}\remote-boot.json"
+        Push $0
+        Push $1
+        Push $2
+        Push $3
+        !insertmacro SWARMTERM_READ_RUN
+        ${If} $0 == '$\"$PreviousInstallDir\${MAINBINARYNAME}.exe$\"'
+          StrCpy $SwarmtermBootRunDir $PreviousInstallDir
+          !insertmacro SWARMTERM_QUERY_RUNNING
+        ${EndIf}
+        Pop $3
+        Pop $2
+        Pop $1
+        Pop $0
+        ClearErrors
+      ${EndIf}
+    FunctionEnd
+  !endif
+!macroend
+
+!macro SWARMTERM_RESUME_UPGRADE
+  ; Only undo an actual successful uninstall of the same installation.
+  ; A removed profile, a changed Run entry or an external upgrade's stopped
+  ; service must stay that way.
+  ${If} $UninstallExitCode == "0"
+  ${AndIf} $SwarmtermBootRunDir == $INSTDIR
+  ${AndIf} ${FileExists} "${SWARMTERM_BOOT_DATA}\remote-boot.json"
+    Push $0
+    !insertmacro SWARMTERM_READ_RUN
+    ${If} $0 == ""
+      !insertmacro SWARMTERM_RESTORE_RUN
+    ${EndIf}
+    Pop $0
+    ${If} $SwarmtermBootWasRunning == 1
+    ${AndIf} ${FileExists} "${SWARMTERM_BOOT_DATA}\remote-boot.hold"
+      StrCpy $SwarmtermBootStopped 1
+    ${EndIf}
+    ClearErrors
+  ${EndIf}
+!macroend
+
 ; The service runs the app's files in session 0, where the user sees no window
 ; to close. Stop it, so its sessions are handed over cleanly before files
 ; change. Its worker holds `remote-boot.running` open until it has ended.
 ; `remote-boot.hold` keeps a running app from starting the service again (the
 ; app ignores one older than 15 minutes, so a write renews it). Who starts the
 ; service afterwards is decided by what happened, never by the file: this
-; installer does if its own stop request was accepted, so the service was
-; running. An upgrade script has stopped it before and starts it itself, and a
+; installer does if it stopped the service or saw it running before the
+; old uninstaller stopped it. An upgrade script owns its own restart, and a
 ; hold left by an aborted run cannot keep the service stopped.
 !macro SWARMTERM_STOP_BOOT
   !if "${BUNDLEID}" == "${SWARMTERM_BOOT_ID}"
@@ -134,12 +218,18 @@ FunctionEnd
     File "${SWARMTERM_RUNTIME_SRC}\node.exe"
     File "${SWARMTERM_RUNTIME_SRC}\LICENSE.txt"
     SetOutPath "$INSTDIR"
+    !insertmacro SWARMTERM_RESUME_UPGRADE
   !endif
   !insertmacro SWARMTERM_START_BOOT
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
   !insertmacro SWARMTERM_STOP_BOOT
+!macroend
+
+; Tauri asks to close the app after PREUNINSTALL. Cancellation must
+; leave all installed files usable by the service we restart.
+!macro NSIS_HOOK_POSTUNINSTALL
   Delete "$INSTDIR\swarmterm-boot.mjs"
   Delete "$INSTDIR\swarmterm-boot-service.exe"
   !if "${BUNDLEID}" == "${SWARMTERM_BOOT_ID}"
@@ -151,4 +241,5 @@ FunctionEnd
   ; exit; only the shipped file goes with the app.
   Delete "$INSTDIR\swarmterm-task.exe"
   Delete "$INSTDIR\swarmterm-host.exe"
+  RMDir "$INSTDIR"
 !macroend
