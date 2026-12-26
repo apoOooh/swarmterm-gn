@@ -44,8 +44,11 @@ export async function runJobs(cwd, heavy, logs) {
     // command string and expand the quoted log path only inside cmd.
     const run = `(${commands.join(' && ')} && echo passed> "%SWARMTERM_CI_LOG%.done") > "%SWARMTERM_CI_LOG%" 2>&1`
     try {
+      // The scheduler integration tests compare inherited CPU topology
+      // across multiple processes. Keep their outer affinity fixed.
+      const affinity = name === 'rust' ? ['-NoRebalance'] : []
       await exec('pwsh', ['-NoProfile', '-File', heavy, '-Cwd', cwd, '-Kind', kind,
-        '-MaxRunMinutes', String(minutes), '-Run', run], {
+        ...affinity, '-MaxRunMinutes', String(minutes), '-Run', run], {
         cwd, windowsHide: true, env: { ...env, SWARMTERM_CI_LOG: log },
       })
     } catch (error) {

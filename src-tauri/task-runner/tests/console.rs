@@ -286,11 +286,22 @@ fn temporary_pool_read_denial_keeps_waiter_and_fifo_order() {
     });
     let mut second = Owner(run(dir, "echo second>>order").spawn().unwrap());
     until(|| status(dir).entries.len() == 2);
-    let denied = fs::OpenOptions::new()
-        .read(true)
-        .share_mode(0)
-        .open(dir.join("heavy-pool.json"))
-        .unwrap();
+    // A worker can be reading the ledger as we acquire the fixture lock.
+    // Retry only sharing violations before the denial interval begins.
+    let mut exclusive = None;
+    until(|| {
+        match fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(dir.join("heavy-pool.json"))
+        {
+            Ok(file) => exclusive = Some(file),
+            Err(error) if error.raw_os_error() == Some(32) => return false,
+            Err(error) => panic!("cannot acquire ledger: {error}"),
+        }
+        true
+    });
+    let denied = exclusive.unwrap();
     std::thread::sleep(Duration::from_millis(3500));
     assert!(second.0.try_wait().unwrap().is_none());
     drop(denied);
