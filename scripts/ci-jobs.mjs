@@ -118,5 +118,19 @@ export async function runJobs(cwd, heavy, logs) {
     'pwsh -NoProfile -File scripts/remote-boot/Test-RemoteBoot.ps1',
     'powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/remote-boot/Test-RemoteBoot.ps1',
   ])
-  await job('desktop', 'build', 90, ['npx tauri build --no-bundle -- --locked --no-default-features'])
+  // Inspect each actual archive before the other edition overwrites the
+  // shared release binaries. No installer is launched on the workstation.
+  const { version } = JSON.parse(await readFile(join(cwd, 'package.json'), 'utf8'))
+  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Invalid release version')
+  for (const corp of [true, false]) {
+    const product = corp ? 'Swarmterm GN Corp' : 'Swarmterm GN'
+    const config = corp ? ' --config src-tauri/tauri.corp.conf.json' : ''
+    const features = corp ? ' --features corp' : ''
+    const bundle = corp ? '' : ' -BootBundle remote/boot/dist/swarmterm-boot.mjs'
+    const setup = `src-tauri/target/release/bundle/nsis/${product}_${version}_x64-setup.exe`
+    await job(corp ? 'desktop-corp' : 'desktop', 'build', 90, [
+      `npx tauri build --bundles nsis${config} -- --locked --no-default-features${features}`,
+      `pwsh -NoProfile -File scripts/release/verify-windows-payload.ps1 -SetupPath "${setup}" -ReleaseVersion ${version}${bundle}`,
+    ])
+  }
 }
