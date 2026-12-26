@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- On wide screens, use the arrow on the chat divider to hide or restore the workspace sidebar without losing your search or message draft.
+- On wide screens, swipe left to hide or right to restore the workspace sidebar, or use the arrow on the chat divider to toggle it without losing your search or message draft.
 - Sending a Remote message clears the text and attachments from the editor immediately. Follow delivery in the chat bubble. Failed sends remain recoverable.
 
 ## [1.36.1] - 2026-12-26

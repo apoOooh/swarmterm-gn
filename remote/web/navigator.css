@@ -14,6 +14,7 @@
   min-width: 0;
 }
 .rail-slide > .workspace-rail { flex: 1; }
+.rail-slide .workspace-directory { touch-action: pan-y pinch-zoom; }
 .rail-slide[inert] { margin-left: calc(-1 * var(--rail-width)); }
 @media (prefers-reduced-motion: no-preference) {
   .rail-slide { transition: margin-left 200ms ease-out; }
@@ -25,6 +26,8 @@
   z-index: 2;
 }
 .rail-edge button {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
   position: absolute;
   top: -28px;
   left: 0;
@@ -37,6 +40,9 @@
   background: var(--raised);
   color: var(--accent);
 }
+/* A touch browser can keep :hover after the handle moves under a tap. */
+.rail-edge button:not(:active) { border-color: var(--edge); }
+.rail-edge button:active { background: var(--panel); }
 .rail-edge button:focus-visible { outline-offset: -3px; }
 .chat-panel {
   flex: 1;

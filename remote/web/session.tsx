@@ -21,7 +21,7 @@ import { RecoveredFile } from './file-picker'
 import { CreateDialog } from './create-dialog'
 import type { CreateIntent } from './create'
 import { Tasks } from './tasks'
-import { PaneDrawer } from './pane-drawer'
+import { PaneDrawer, swipe } from './pane-drawer'
 import { Directory, PaneState, paneStatusLabel, type DirectoryProps, useDirectoryView } from './directory'
 import { SessionHeader, SessionSheet, AgentButton } from './session-header'
 import { recentScope, useSessionConfirmation } from './session-confirmation'
@@ -463,9 +463,40 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     )}
   </>
   const showRail = desktop && inChat
+  const railHandle = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    const button = railHandle.current
+    if (!showRail || !button) return
+    // Chromium can suppress the click immediately after a swipe. Handle a
+    // single tap directly and cancel its compatibility click to avoid toggling twice.
+    let start: Touch | undefined
+    function begin(e: TouchEvent) {
+      start = e.touches.length === 1 ? e.touches[0] : undefined
+    }
+    function end(e: TouchEvent) {
+      const from = start
+      start = undefined
+      const to = e.changedTouches[0]
+      if (!from || !to || e.touches.length || !e.cancelable) return
+      e.preventDefault()
+      if (Math.hypot(to.clientX - from.clientX, to.clientY - from.clientY) < 12)
+        setRailHidden(hidden => !hidden)
+    }
+    button.addEventListener('touchstart', begin, { passive: true })
+    button.addEventListener('touchend', end, { passive: false })
+    return () => {
+      button.removeEventListener('touchstart', begin)
+      button.removeEventListener('touchend', end)
+    }
+  }, [showRail])
+  const connectionPanel = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (!showRail || !connectionPanel.current) return
+    return swipe(connectionPanel.current, () => setRailHidden(false), () => setRailHidden(true))
+  }, [showRail])
   const railLabel = railHidden ? 'Show workspace sidebar' : 'Hide workspace sidebar'
   return (
-    <section className={'remote-connection' + (showRail ? ' split-view' : '')}>
+    <section ref={connectionPanel} className={'remote-connection' + (showRail ? ' split-view' : '')}>
       <DrawingScope origin={inChat && !branch ? JSON.stringify([pc, target, p.generation]) : undefined}
         attach={inChat && !branch && allowsFiles(p) && !composer.sending && !draft.trimStart().startsWith('/')
           ? composer.attachMarked : undefined}>
@@ -485,7 +516,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       {showRail && <>
         <div className="rail-slide" id="workspace-sidebar" inert={railHidden}>{directory}</div>
         <div className="rail-edge">
-          <button type="button" aria-label={railLabel} title={railLabel} aria-expanded={!railHidden}
+          <button ref={railHandle} type="button" aria-label={railLabel} title={railLabel} aria-expanded={!railHidden}
             aria-controls="workspace-sidebar" onClick={() => setRailHidden(hidden => !hidden)}>
             {railHidden ? <ChevronRight size={19} /> : <ChevronLeft size={19} />}
           </button>
