@@ -290,7 +290,8 @@ pub struct ManagedTerminal {
     #[cfg(windows)]
     pub(crate) task: Option<crate::task_guidance::Pane>,
     pub spawn_id: String,
-    /// Shell process id; root of the tree `terminal_agent_alive` searches.
+    pub(crate) agent_root: crate::agent_process::AgentRoot,
+    /// PTY root process id reported at spawn or attach.
     pub pid: Option<u32>,
     pub agent_id: Option<String>,
     /// Configured spawn cwd; OSC 7 shell navigation must not change the explorer's root.
@@ -1362,6 +1363,7 @@ fn spawn_local(
     state.terminals.lock().unwrap().insert(
         id.clone(),
         ManagedTerminal {
+            agent_root: crate::agent_process::AgentRoot::Shell,
             spawn_id: spawn_id.clone(),
             #[cfg(windows)]
             task: plan.task,
@@ -1458,6 +1460,7 @@ fn spawn_hosted(
     client.sink.routes.lock().unwrap().add_pending(
         &id,
         crate::host_client::PendingTerminal {
+            agent_root: crate::agent_process::AgentRoot::Shell,
             agent_id: plan.agent_id,
             task: plan.task,
             token: plan.session_token,
@@ -1561,6 +1564,7 @@ fn attach_hosted(
     let meta = &pane.meta;
     let text = |k: &str| meta[k].as_str().map(str::to_string);
     let pending = crate::host_client::PendingTerminal {
+        agent_root: crate::agent_process::AgentRoot::attached(&pane, &client.dir),
         agent_id: text("agentId"),
         task: crate::task_guidance::restore(app, meta),
         token: text("sessionToken").unwrap_or_default(),
@@ -1644,6 +1648,7 @@ pub fn register_hosted(
     map.insert(
         id.to_string(),
         ManagedTerminal {
+            agent_root: pending.agent_root,
             spawn_id: spawn_id.to_string(),
             pid,
             agent_id: pending.agent_id,

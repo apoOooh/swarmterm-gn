@@ -1035,6 +1035,7 @@ fn adopt(app: &AppHandle, client: &Client) -> Result<(), String> {
 /// from `create` to the `spawned` event.
 #[cfg(windows)]
 pub struct PendingTerminal {
+    pub(crate) agent_root: crate::agent_process::AgentRoot,
     pub(crate) task: Option<crate::task_guidance::Pane>,
     pub(crate) token: String,
     pub agent_id: Option<String>,

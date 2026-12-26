@@ -719,7 +719,8 @@ pub fn child_priority_set(
 }
 
 /// Screen-independent proof that the pane's agent CLI is still running: a
-/// process matching its agent id lives below the pane's shell. Used by the
+/// process matching its agent id lives below the pane's shell or is the
+/// verified root of a direct launch before sign-in. Used by the
 /// handoff delivery right before paste and before Enter. Any doubt (unknown
 /// pane, no pid, snapshot failure, non-Windows) answers `false`.
 ///
@@ -728,22 +729,42 @@ pub fn child_priority_set(
 #[tauri::command]
 pub async fn terminal_agent_alive(app: AppHandle, id: String) -> bool {
     // Copy what we need and drop the lock before the (slower) OS snapshot.
-    let (pid, agent_id) = match app.state::<AppState>().terminals.lock().unwrap().get(&id) {
-        Some(t) => (t.pid, t.agent_id.clone()),
-        None => return false,
-    };
-    let Some(pid) = pid else { return false };
-    tauri::async_runtime::spawn_blocking(move || match crate::agent_process::snapshot() {
-        Some(procs) => crate::agent_process::agent_alive_in(
-            &procs,
+    let state = app.state::<AppState>();
+    let (pid, agent_id, spawn, direct) = {
+        let terminals = state.terminals.lock().unwrap();
+        let Some(t) = terminals.get(&id) else {
+            return false;
+        };
+        let Some(pid) = t.pid else { return false };
+        if !t.agent_root.matches(pid, &t.spawn_id, t.is_hosted()) {
+            return false;
+        }
+        (
             pid,
-            agent_id.as_deref(),
-            crate::agent_process::command_line,
-        ),
-        None => false,
-    })
-    .await
-    .unwrap_or(false)
+            t.agent_id.clone(),
+            t.spawn_id.clone(),
+            !matches!(t.agent_root, crate::agent_process::AgentRoot::Shell),
+        )
+    };
+    let alive =
+        tauri::async_runtime::spawn_blocking(move || match crate::agent_process::snapshot() {
+            Some(procs) => crate::agent_process::live_agent(
+                &procs,
+                pid,
+                agent_id.as_deref(),
+                direct,
+                crate::agent_process::command_line,
+            ),
+            None => false,
+        })
+        .await
+        .unwrap_or(false);
+    // A disconnect or same-id respawn during the snapshot invalidates it.
+    let terminals = state.terminals.lock().unwrap();
+    alive
+        && terminals.get(&id).is_some_and(|t| {
+            t.spawn_id == spawn && t.pid == Some(pid) && (!direct || t.is_hosted())
+        })
 }
 
 /// Renderer → Rust mirror of a pane's agent display state (`working` /
