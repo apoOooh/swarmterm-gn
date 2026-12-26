@@ -123,7 +123,8 @@ you open that workspace. A session you changed with `/clear` or
 |---|---|---|---|
 | `lease` | The background worker has not handed over yet | Try again, Close | Waits. The worker keeps running and the phone stays connected |
 | `worker` | The worker's state or report could not be read | Try again, Start anyway, Close | The app ends after about two minutes |
-| `host` | The terminal host could not be checked, or runs another generation of a session than the worker reported | as above | as above |
+| `host-generation` | The running session has been replaced. Check which sessions are still open before continuing. | as above | as above |
+| Other [`host-*` codes](../remote/boot/SUPERVISION.md#desktop-host-recovery-codes) | The desktop could not verify the terminal host or its sessions. The dialog identifies the failed step. | as above | as above |
 | `list`, `missing` | The app's list of running sessions could not be read, or lacks a session | as above | as above |
 | `storage` | The saved workspaces could not be read | as above | as above |
 | `generation` | A session was replaced or is listed twice | as above | as above |
@@ -132,7 +133,8 @@ you open that workspace. A session you changed with `/clear` or
 | `stalled` | Opening the sessions takes longer than expected | Start anyway, Close | The app ends after about two minutes |
 
 Note the code when you report a problem. It contains no names or paths. The app
-never tries again or starts anyway by itself.
+can reconnect once if the host disconnects while listing sessions. Once the
+dialog appears, only you can choose Try again or Start anyway.
 
 - **Try again** asks the worker and its terminal host again.
 - **Start anyway** opens the app without the match. Sessions that no saved
@@ -167,7 +169,8 @@ are attached when you open the workspace.
 |---|---|
 | Worker, supervisor or service crashed or hangs | Restarted within seconds, at most minutes. Sessions keep running and are attached again |
 | Gateway or network lost, also at the start | Keeps trying, every 15 seconds at most |
-| Terminal host failed | The connection stays, the phone shows the reason, the host is started again |
+| Terminal host exits | The worker starts a new host and restores sessions where possible |
+| Terminal host stops responding | The phone shows that the host is unavailable. The worker tries to reconnect and preserves running sessions. If the host stays frozen, the sessions remain unavailable. Check live output before resending a prompt. |
 | You signed out | Returns |
 | App crashed, or its window hangs for ten minutes | The app starts itself again once. Otherwise the worker returns with new sessions. Saved ones follow when the app's terminal host has ended, so no session runs twice |
 | Installer or [remote upgrade](remote-upgrade.md) ran | The service is stopped for that time and started again |
