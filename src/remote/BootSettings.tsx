@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { create } from 'zustand'
 import { Button } from '@/components/ui/button'
+import { usePolicyStore } from '@/store/policy-store'
 import { manageBoot, type BootAction, type BootStatus } from '@/tauri/remote-boot'
 
 type Confirmation = 'enable' | 'disable' | null
@@ -33,12 +34,13 @@ export const useBootSettings = create<Settings>((set, get) => ({
 
 export function BootSettings({ paired }: { paired: boolean }) {
   const settings = useBootSettings()
+  const blocked = usePolicyStore(s => s.policy.disableRemoteControl)
   const [confirm, ask] = useState<Confirmation>(null)
   useEffect(() => {
     ask(null)
     void settings.run('status')
-  }, [paired, settings.run])
-  return <BootControls {...settings} paired={paired} confirm={confirm} ask={ask} />
+  }, [paired, blocked, settings.run])
+  return <BootControls {...settings} paired={paired} blocked={blocked} confirm={confirm} ask={ask} />
 }
 
 const progress = {
@@ -46,13 +48,14 @@ const progress = {
   check: 'Checking readiness…', disable: 'Disabling before sign-in…',
 }
 
-export function BootControls({ paired, status, busy, error, confirm, ask, run }: Settings & {
+export function BootControls({ paired, blocked, status, busy, error, confirm, ask, run }: Settings & {
   paired: boolean
+  blocked: boolean
   confirm: Confirmation
   ask: (choice: Confirmation) => void
 }) {
   const present = status && (status.installed || status.enabled || status.running)
-  const canEnable = paired && status && !status.enabled
+  const canEnable = !blocked && paired && status && !status.enabled
   const choice = confirm === 'enable' ? canEnable && confirm : present && confirm
   const state = !status ? 'Status unavailable' : !present ? 'Off'
     : !status.enabled ? 'Setup incomplete' : status.running ? 'On · Running' : 'On · Stopped'
@@ -64,13 +67,17 @@ export function BootControls({ paired, status, busy, error, confirm, ask, run }:
           {busy ? progress[busy] : state}
         </span>
       </div>
-      <p className="text-muted-foreground">
-        Off by default. After a restart, a Windows service lets your paired phone control agents
-        before you sign in. {!paired && 'Pair a phone above to enable or repair this feature. '}
-        Sign in to each agent CLI first. Use a local Windows administrator account
-        and approve Windows prompts for setup, checks and removal with that same account.
-      </p>
-      {!busy && status && (
+      {blocked ? (
+        <p>Remote control is disabled by administrator policy.</p>
+      ) : (
+        <p className="text-muted-foreground">
+          Off by default. After a restart, a Windows service lets your paired phone control agents
+          before you sign in. {!paired && 'Pair a phone above to enable or repair this feature. '}
+          Sign in to each agent CLI first. Use a local Windows administrator account
+          and approve Windows prompts for setup and removal with that same account.
+        </p>
+      )}
+      {!blocked && !busy && status && (
         <p role="status">
           {status.ready !== null && <strong>{status.ready ? 'Ready. ' : 'Not ready. '}</strong>}
           {status.message}
@@ -97,7 +104,7 @@ export function BootControls({ paired, status, busy, error, confirm, ask, run }:
           {canEnable && (
             <Button onClick={() => ask('enable')}>{present ? 'Repair before sign-in' : 'Enable before sign-in'}</Button>
           )}
-          {status?.enabled && <Button variant="outline" onClick={() => void run('check')}>Check readiness</Button>}
+          {!blocked && status?.enabled && <Button variant="outline" onClick={() => void run('check')}>Check readiness</Button>}
           <Button variant="outline" onClick={() => void run('status')}>Refresh status</Button>
           {present && <Button variant="outline" onClick={() => ask('disable')}>Disable before sign-in</Button>}
         </div>

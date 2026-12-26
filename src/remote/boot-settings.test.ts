@@ -23,9 +23,9 @@ test('opening before-sign-in settings reads status only and serializes changes d
 })
 
 test('before-sign-in changes require confirmation and unpairing still allows partial cleanup', () => {
-  const view = (paired: boolean, status: BootStatus = off, confirm: 'enable' | 'disable' | null = null) =>
+  const view = (paired: boolean, status: BootStatus = off, confirm: 'enable' | 'disable' | null = null, blocked = false) =>
     renderToStaticMarkup(createElement(BootControls, {
-      paired, status, busy: null, error: '', confirm, ask: vi.fn(), run: vi.fn(),
+      paired, blocked, status, busy: null, error: '', confirm, ask: vi.fn(), run: vi.fn(),
     }))
   expect(view(true)).toContain('Enable before sign-in')
   expect(view(true)).not.toContain('Confirm enable')
@@ -44,4 +44,15 @@ test('before-sign-in changes require confirmation and unpairing still allows par
   expect(running).toContain('Not ready')
   expect(running).toContain('Disable before sign-in')
   expect(running).not.toContain('Enable before sign-in')
+  for (const status of [off, partial, { ...partial, enabled: true }]) {
+    const locked = view(true, status, null, true)
+    expect(locked).toContain('administrator policy')
+    expect(locked).toContain('Refresh status')
+    expect(locked).not.toMatch(/Enable before sign-in|Repair before sign-in|Check readiness/)
+    expect(view(true, status, 'enable', true)).not.toContain('Confirm enable')
+    if (status.installed) {
+      expect(locked).toContain('Disable before sign-in')
+      expect(view(false, status, 'disable', true)).toContain('Confirm disable')
+    }
+  }
 })
