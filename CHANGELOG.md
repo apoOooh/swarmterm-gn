@@ -2,9 +2,12 @@
 
 ## [Unreleased]
 
-## [1.36.0] - 2026-12-26
+## [1.36.1] - 2026-12-26
 
-[Changes since 1.35.28](https://github.com/apoOooh/swarmterm-gn/compare/v1.35.28...v1.36.0)
+[Changes since 1.35.28](https://github.com/apoOooh/swarmterm-gn/compare/v1.35.28...v1.36.1)
+
+1.36.1 includes the changes prepared for 1.36.0, which was never published.
+The Corp build excludes the embedded Windows service setup script.
 
 ### Added
 
