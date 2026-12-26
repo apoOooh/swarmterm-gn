@@ -676,6 +676,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
               {directoryProps.tasks?.available && <Tasks {...directoryProps.tasks} />}
             </SessionSheet>}
             <Chat
+              online={!pcQuiet}
               bookmark={bookmark}
               pane={p}
               saved={w.saved}
