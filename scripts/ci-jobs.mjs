@@ -97,16 +97,15 @@ export async function runJobs(cwd, heavy, logs) {
 
   env.SWARMTERM_CI_PORT = await browserPort()
   env.SWARMTERM_CI_TRACES = join(logs, 'test-results')
+  // Keep the browser out of the Rust compiler's peak memory window.
+  await job('e2e', 'test', 30, ['npm run test:e2e -- --workers=2 --output "%SWARMTERM_CI_TRACES%"'])
   // This Windows host builds both editions without the speech engine.
-  await parallel(
-    job('e2e', 'test', 30, ['npm run test:e2e -- --workers=2 --output "%SWARMTERM_CI_TRACES%"']),
-    job('rust', 'test', 90, [
-      'cd src-tauri',
-      'cargo clippy --locked --all-targets --no-default-features -- -D warnings',
-      'cargo clippy --locked --all-targets --no-default-features --features corp -- -D warnings',
-      'cargo test --locked --no-default-features --features corp --lib',
-      'cargo test --locked --no-default-features',
-    ]),
-  )
+  await job('rust', 'test', 90, [
+    'cd src-tauri',
+    'cargo clippy --locked --all-targets --no-default-features -- -D warnings',
+    'cargo clippy --locked --all-targets --no-default-features --features corp -- -D warnings',
+    'cargo test --locked --no-default-features --features corp --lib',
+    'cargo test --locked --no-default-features',
+  ])
   await job('desktop', 'build', 90, ['npx tauri build --no-bundle -- --locked --no-default-features'])
 }
