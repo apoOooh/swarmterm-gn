@@ -10,6 +10,9 @@ mod check;
 mod copy;
 mod desktop;
 mod life;
+// The embedded setup script contains the Standard service contract.
+// Exclude its bytes entirely from Corp, even when code is not optimized.
+#[cfg(not(feature = "corp"))]
 pub(crate) mod manage;
 
 pub(crate) use copy::{follow, pairing, save_if_allowed};

@@ -2517,8 +2517,8 @@ pub async fn remote_boot_manage(
     action: String,
 ) -> Result<serde_json::Value, String> {
     files_main_only(&webview)?;
-    #[cfg(windows)]
-    if !cfg!(feature = "corp") && webview.config().identifier == "com.apooooh.swarmterm.gn" {
+    #[cfg(all(windows, not(feature = "corp")))]
+    if webview.config().identifier == "com.apooooh.swarmterm.gn" {
         let permitted = webview
             .state::<AppState>()
             .admin_policy
