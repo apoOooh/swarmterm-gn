@@ -77,7 +77,12 @@
   .draw-stage { grid-column: 1; grid-row: 1 / 3; }
   .draw-editor header, .draw-editor fieldset { grid-column: 2; }
 }
-.media-tools:has(button:nth-child(3)) button { font-size: 14px; gap: 4px; }
-@media (max-width: 385px) {
+/* Share spare space after measuring each label so Draw leaves room for Actual size. */
+.media-tools:has(button:nth-child(3)) button {
+  flex: 1 1 max-content;
+  font-size: 14px;
+  gap: 4px;
+}
+@media (max-width: 460px) {
   .media-tools:has(button:nth-child(3)) button svg { display: none; }
 }

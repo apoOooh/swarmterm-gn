@@ -8,6 +8,7 @@
 
 This GitHub release includes all four builds listed below, from 1.35.25 through 1.35.28.
 
+- The image viewer keeps its navigation in place and fits the drawing and zoom controls on narrow phones with wider fonts.
 - The local Windows push checks run desktop browser tests before compiling Rust to reduce memory contention.
 - A three-dot bubble shows when an agent is working before its next reply appears. It respects reduced motion.
 - Return from Live output to Chat in new Codex and Claude Code panes before the first message, including after opening the CLI model picker.
