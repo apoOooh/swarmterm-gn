@@ -30,6 +30,7 @@ async function submit(page, field, text) {
   await field.fill(text)
   await send(page).tap()
   await empty(page)
+  await page.waitForFunction(() => !document.querySelector('.composer textarea').readOnly)
 }
 
 async function hold(f, question) {
@@ -193,7 +194,8 @@ export function registerInput(mobile) {
     const q = await requested.promise
     await change(f, { status: 'idle' })
     assert.equal(await queue(page).count(), 0)
-    assert.equal(await field.inputValue(), 'Delayed')
+    assert.equal(await field.inputValue(), '')
+    await page.locator('.thread .user').filter({ hasText: 'Delayed' }).getByLabel('Sending', { exact: true }).waitFor()
     f.respond = () => ({ note: 'Delivered to idle' })
     await f.push({ id: q.id, waitingForInput: true })
     await page.getByText('Delivered to idle').waitFor()

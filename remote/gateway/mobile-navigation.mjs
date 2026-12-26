@@ -9,8 +9,8 @@ const field = page => page.getByLabel('Message codex')
 const drawer = page => page.getByRole('dialog', { name: 'Switch panes' })
 const switcher = page => button(page, 'Switch panes')
 
-async function swipe(page, x, dx, dy) {
-  await page.locator('.thread').evaluate((node, { x, dx, dy }) => {
+async function swipe(page, x, dx, dy, selector = '.thread') {
+  await page.locator(selector).evaluate((node, { x, dx, dy }) => {
     const point = (clientX, clientY) => ({ clientX, clientY })
     const fire = (type, touches, changedTouches) => {
       const event = new Event(type, { bubbles: true })
@@ -23,6 +23,70 @@ async function swipe(page, x, dx, dy) {
 }
 
 export function registerNavigation(mobile) {
+  mobile('wide workspace sidebar slides away and back without losing drafts or filters', async ({ page }) => {
+    await page.setViewportSize({ width: 1080, height: 680 })
+    await overview(page).tap()
+    await answer(page).waitFor()
+    await field(page).fill('Keep this draft')
+    const search = page.getByPlaceholder('Search workspaces or panes')
+    await page.locator('.search-trigger').tap()
+    await search.fill('Remote')
+    const panel = page.locator('.chat-panel')
+    const before = await panel.boundingBox()
+    const hide = button(page, 'Hide workspace sidebar')
+    const show = button(page, 'Show workspace sidebar')
+    const border = await hide.evaluate(el => getComputedStyle(el).borderTopColor)
+    await hide.tap()
+    await page.waitForFunction(() => document.querySelector('.workspace-rail').getBoundingClientRect().right <= 1)
+    assert.ok((await panel.boundingBox()).width > before.width + 350)
+    assert.equal(await show.getAttribute('aria-expanded'), 'false')
+    await show.hover()
+    assert.equal(await show.evaluate(el => getComputedStyle(el).borderTopColor), border)
+    await show.press('Enter')
+    assert.ok(await hide.evaluate(el => el.matches(':focus-visible') && getComputedStyle(el).outlineStyle !== 'none'))
+    await page.waitForFunction(() => document.querySelector('.workspace-rail').getBoundingClientRect().left === 0)
+    assert.equal(await page.locator('.search-trigger').innerText(), 'Remote')
+    assert.equal(await field(page).inputValue(), 'Keep this draft')
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await swipe(page, 720, -80, 90)
+    await swipe(page, 720, -20, 2)
+    assert.ok(await hide.isVisible())
+    await swipe(page, 240, -100, 4, '.workspace-rail .workspace-directory')
+    await show.waitFor()
+    await swipe(page, 400, 100, 4)
+    await hide.waitFor()
+    await hide.tap()
+    await show.waitFor()
+    await page.setViewportSize({ width: 390, height: 680 })
+    await switcher(page).waitFor()
+    assert.equal(await show.count(), 0)
+    await page.setViewportSize({ width: 1080, height: 680 })
+    await show.tap()
+    await hide.waitFor()
+    if (page.context().browser().browserType().name() === 'chromium') {
+      const session = await page.context().newCDPSession(page)
+      const drag = async (x, dx) => {
+        for (const [type, delta] of [['touchStart', 0], ['touchMove', dx / 2], ['touchMove', dx], ['touchEnd', dx]]) {
+          await session.send('Input.dispatchTouchEvent', {
+            type, touchPoints: type === 'touchEnd' ? [] : [{ x: x + delta, y: 310 }],
+          })
+        }
+      }
+      await drag(720, -110)
+      await show.waitFor()
+      await drag(400, 110)
+      await session.detach()
+    } else {
+      await swipe(page, 720, -100, 4)
+      await show.waitFor()
+      await swipe(page, 400, 100, 5)
+    }
+    await hide.waitFor()
+    await hide.tap()
+    await show.waitFor()
+    assert.equal(await field(page).inputValue(), 'Keep this draft')
+  })
+
   mobile('empty media opens from the chat menu and returns to the draft', async f => {
     const { page } = f
     await overview(page).tap()

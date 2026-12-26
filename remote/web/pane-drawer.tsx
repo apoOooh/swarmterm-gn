@@ -7,7 +7,7 @@ import './pane-drawer.css'
 
 // Keep the outer edge free for system Back. Only a deliberate horizontal
 // gesture in the chat or on the handle opens the switcher.
-function swipe(panel: HTMLElement, open: () => void) {
+export function swipe(panel: HTMLElement, open: () => void, close?: () => void) {
   let start: { x: number; y: number } | undefined
   function begin(e: TouchEvent) {
     start = undefined
@@ -15,8 +15,8 @@ function swipe(panel: HTMLElement, open: () => void) {
     const { clientX: x, clientY: y } = e.touches[0]
     const left = x - panel.getBoundingClientRect().left
     if (!e.target.closest('.pane-handle')) {
-      const thread = e.target.closest('.thread')
-      if (left < 18 || !thread || e.target.closest('input,textarea,select,video,[contenteditable]')) return
+      const thread = e.target.closest(close ? '.thread, .workspace-rail .workspace-directory' : '.thread')
+      if (left < 18 || (close && x > window.innerWidth - 18) || !thread || e.target.closest('input,textarea,select,video,[contenteditable]')) return
       // Preserve horizontal scrolling in code, tables and media strips.
       for (let el: Element | null = e.target; el && el !== thread; el = el.parentElement) {
         if (el.scrollWidth > el.clientWidth && /auto|scroll/.test(getComputedStyle(el).overflowX)) return
@@ -31,7 +31,9 @@ function swipe(panel: HTMLElement, open: () => void) {
     if (!from || e.touches.length || e.changedTouches.length !== 1) return
     const dx = e.changedTouches[0].clientX - from.x
     const dy = Math.abs(e.changedTouches[0].clientY - from.y)
-    if (dx >= 48 && dx > 2 * dy && !window.getSelection()?.toString()) open()
+    if (Math.abs(dx) < 48 || Math.abs(dx) <= 2 * dy || window.getSelection()?.toString()) return
+    if (dx > 0) open()
+    else close?.()
   }
   panel.addEventListener('touchstart', begin, { passive: true })
   panel.addEventListener('touchend', end, { passive: true })

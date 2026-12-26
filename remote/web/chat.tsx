@@ -131,8 +131,8 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
   }, [expanded, picker.menu])
   const pending = useRef(sending)
   useLayoutEffect(() => {
-    // Only the matching send acknowledgement clears the draft. Deleting
-    // the last character by hand should leave room to continue writing.
+    // Collapse on submission and reopen a recovered draft only on failure.
+    if (sending && !pending.current) expand(false)
     if (pending.current && !sending) expand(!!draft)
     pending.current = sending
   }, [sending, draft])
@@ -234,7 +234,7 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
           autoCapitalize={slash ? 'none' : undefined}
           autoCorrect={slash ? 'off' : undefined}
           aria-describedby={slash && expanded ? 'command-help' : status === 'blocked' || !ready ? 'input-mode' : undefined}
-          placeholder={(working ? 'Steer ' : 'Message ') + agentName(agent)}
+          placeholder={sending ? 'Sending…' : (working ? 'Steer ' : 'Message ') + agentName(agent)}
         />
       </div>
       {expanded && slash && (
