@@ -2420,6 +2420,52 @@ pub async fn remote_file_search(
     .map_err(|e| e.to_string())?
 }
 
+fn attachment_dir(webview: &tauri::Webview) -> Result<std::path::PathBuf, String> {
+    webview
+        .path()
+        .app_local_data_dir()
+        .map(|dir| dir.join("swarmterm-phone-files"))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn remote_attachment_panes(
+    webview: tauri::Webview,
+    panes: Vec<String>,
+) -> Result<(), String> {
+    files_main_only(&webview)?;
+    let base = attachment_dir(&webview)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| "Clock unavailable")?
+            .as_secs();
+        crate::remote_files::collect(&base, panes.into_iter().collect(), now)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn remote_attachment_image(
+    webview: tauri::Webview,
+    state: State<'_, AppState>,
+    pane_id: String,
+    path: String,
+) -> Result<tauri::ipc::Response, String> {
+    files_main_only(&webview)?;
+    state
+        .admin_policy
+        .check(crate::policy::Lock::RemoteControl)?;
+    let base = attachment_dir(&webview)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::remote_files::image(&base, &pane_id, std::path::Path::new(&path))
+            .map(tauri::ipc::Response::new)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub async fn remote_attachment(
     webview: tauri::Webview,
@@ -2427,15 +2473,17 @@ pub async fn remote_attachment(
     terminal_id: String,
     spawn_id: String,
     expected_cwd: String,
+    pane_id: String,
     file: crate::remote_files::Attachment,
 ) -> Result<String, String> {
     files_main_only(&webview)?;
     // The renderer turns exactly this text into its own notice.
+    let base = attachment_dir(&webview)?;
     let moved = |_| "attachment-target".to_owned();
     let cwd = remote_project(&state, &terminal_id, &spawn_id).map_err(moved)?;
     tauri::async_runtime::spawn_blocking(move || {
         let project = checked_project(&cwd, &expected_cwd).map_err(moved)?;
-        crate::remote_files::save(&project, file)
+        crate::remote_files::save(&base, &project, pane_id, file)
     })
     .await
     .map_err(|e| e.to_string())?

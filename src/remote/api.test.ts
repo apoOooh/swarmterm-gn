@@ -3249,8 +3249,8 @@ test('phone files advertise only live agent panes', async () => {
   expect((await currentPane()).files).toBeUndefined()
 })
 
-const phone = vi.hoisted(() => ({ search: vi.fn(), save: vi.fn() }))
-vi.mock('@/tauri/remote-files', () => ({ searchProject: phone.search, saveAttachment: phone.save }))
+const phone = vi.hoisted(() => ({ search: vi.fn(), save: vi.fn(), image: vi.fn() }))
+vi.mock('@/tauri/remote-files', () => ({ searchProject: phone.search, saveAttachment: phone.save, readAttachmentImage: phone.image }))
 
 function uploadRequest() {
   return { ...request, op: 'attachment.upload' as const, text: undefined,
@@ -3281,7 +3281,7 @@ test('phone files consume a complete upload once and send an attachment alone wi
   expect(await execute({ ...q, offset: 65536, data: 'Yg==', handle }, () => true)).toEqual(response)
   phone.save.mockResolvedValueOnce('C:/private path/attachment.png')
   expect(await execute(send, () => true)).toEqual({ id: q.id, note: 'Sent to pane' })
-  expect(phone.save).toHaveBeenCalledWith(expect.anything(), { extension: 'png', chunks: [q.data, 'Yg=='] })
+  expect(phone.save).toHaveBeenCalledWith(expect.anything(), { extension: 'png', chunks: [q.data, 'Yg=='] }, q.paneId)
   expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~"C:/private path/attachment.png"\x1b[201~', '\r'])
   await expect(execute(send, () => true)).rejects.toThrow()
   expect(mock.write).toHaveBeenCalledTimes(2)
@@ -3347,7 +3347,7 @@ test('phone files bound staging and reject handles after a workspace directory c
 })
 
 test.each([
-  ['attachment-limit', '32 files'], ['attachment-target', 'pane changed'], ['C:/private path/x denied', 'could not store'],
+  ['attachment-limit', 'storage is full'], ['attachment-target', 'pane changed'], ['C:/private path/x denied', 'could not store'],
 ])('phone files explain why the PC refused a copy: %s', async (cause, text) => {
   const { handle } = await execute(uploadRequest(), connected)
   phone.save.mockRejectedValueOnce(cause)
@@ -4654,7 +4654,7 @@ test('media binds only exact registered assistant paths and refreshes after late
   expect(mock.read.mock.lastCall?.[3]).toBeUndefined()
   const id = (await currentPane()).media![0].id
   expect(result.page?.messages.map(m => m.media)).toEqual([
-    [{ start: 6, end: 6 + path.length, id }], [], undefined, [], [],
+    [{ start: 6, end: 6 + path.length, id, item: expect.objectContaining({ id, inline: true }) }], [], undefined, [], [],
   ])
 })
 
@@ -4679,7 +4679,7 @@ test('an earlier page binds an independently linked media file to a new session 
   expect(probe).toHaveBeenCalledExactlyOnceWith('secret', [shot.path, 'C:/private/frame.png (edited).png', 'C:/private/frame.png!other.mp4'])
   const id = (await currentPane()).media![0].id
   expect(id).not.toBe(previous)
-  expect(result.page?.messages[0].media).toEqual([{ start: 6, end: 6 + shot.path.length, id }])
+  expect(result.page?.messages[0].media).toEqual([{ start: 6, end: 6 + shot.path.length, id, item: expect.objectContaining({ id, inline: true }) }])
   const recent = Array.from({ length: 12 }, (_, i) => ({
     ...shot, shownAt: Date.now() + 100 + i, path: 'C:/private/new' + i + '.png',
   }))
@@ -4724,4 +4724,82 @@ test.each(['codex', 'claude-code'])('media checks older workspace links once per
   } finally {
     detect.mockRestore()
   }
+})
+
+test.each(['codex', 'claude-code'])('media recovers earlier phone images for %s across a transport retry', async agent => {
+  mock.agent = agent
+  const w = snapshot()
+  if (w.layout.type !== 'leaf') throw Error()
+  delete w.layout.accountId
+  w.layout.sessionId = 'original'
+  w.layout.uploadOwner = 'original-pane'
+  const path = 'C:/app/swarmterm-phone-files/swarmterm-phone-' + 'A'.repeat(24) + '/attachment.jpg'
+  const text = 'Test "' + path + '"'
+  const q = { ...request, generation: await generation(), op: 'thread.get' as const, before: older }
+  const load = async () => {
+    mock.read.mockResolvedValueOnce(['v', { ...page, messages: [{ role: 'user', text, key: 'old' }] }])
+    const result = await execute(q, connected)
+    const ref = result.page!.messages[0].media![0]
+    expect(text.slice(ref.start, ref.end)).toBe('"' + path + '"')
+    expect(ref.item).toMatchObject({ name: 'attachment.jpg', inline: true, small: true, id: ref.id })
+    return ref.id
+  }
+  const mediaId = await load()
+  const read = { id: 'preview', op: 'media.read' as const, workspaceId: w.id, paneId: w.layout.id,
+    generation: q.generation, mediaId, offset: 0 }
+  clearPeerCatalogs({ keepSavedChats: true })
+  phone.image.mockResolvedValueOnce(new Uint8Array([1, 2, 3]).buffer)
+  expect((await execute(read, connected)).chunk?.data).toBe('AQID')
+  expect(phone.image).toHaveBeenLastCalledWith('original-pane', path)
+  phone.image.mockRejectedValueOnce('attachment-missing')
+  await expect(execute(read, connected)).rejects.toThrow('expired or was removed')
+  clearPeerCatalogs()
+  await expect(execute(read, connected)).rejects.toThrow()
+  expect(await load()).not.toBe(mediaId)
+})
+
+test('media keeps earlier assistant links independent of the recent gallery window', async () => {
+  const w = snapshot()
+  if (w.layout.type !== 'leaf') throw Error()
+  delete w.layout.accountId
+  w.layout.sessionId = 'active'
+  w.cwd = 'C:/private'
+  const paths = Array.from({ length: 23 }, (_, n) => 'C:/private/shot' + n + '.png')
+  const hits = paths.map(path => ({ path, mtimeMs: 42, size: 196609 }))
+  vi.mocked(checkDetectedMedia).mockReset().mockResolvedValueOnce(hits.slice(0, 20)).mockResolvedValueOnce(hits.slice(20))
+  const text = paths.join('\n')
+  mock.read.mockResolvedValueOnce(['v', { ...page, messages: [{ role: 'assistant', text, key: 'old' }] }])
+  const q = { ...request, generation: await generation(), op: 'thread.get' as const, before: older }
+  const result = await execute(q, connected)
+  const refs = result.page!.messages[0].media!
+  expect(refs).toHaveLength(23)
+  expect(refs[22].item).toMatchObject({ inline: true, name: 'shot22.png' })
+  vi.mocked(readRemoteMediaChunk).mockResolvedValueOnce(firstChunk)
+  const response = await execute({ id: 'check', workspaceId: w.id, paneId: w.layout.id,
+    generation: q.generation, op: 'media.read', mediaId: refs[22].id, offset: 0 }, connected)
+  expect(response.chunk).toEqual(firstChunk)
+})
+
+test('media preserves an active gallery transfer when history pins its handle and rotates after reconnect', async () => {
+  historyProfile()
+  mock.session = 'active'
+  const q = await mediaRequest()
+  const read = vi.mocked(readRemoteMediaChunk)
+  read.mockResolvedValueOnce(firstChunk).mockResolvedValueOnce({ ...firstChunk, data: 'AA==' })
+  expect((await execute(q, connected)).chunk).toEqual(firstChunk)
+  const pin = async () => {
+    mock.read.mockResolvedValueOnce(['v', { ...page, messages: [{ role: 'assistant', text: shot.path, key: 'photo' }] }])
+    const result = await execute({ ...request, op: 'thread.get', generation: q.generation }, connected)
+    return result.page!.messages[0].media![0].id
+  }
+  expect(await pin()).toBe(q.mediaId)
+  const next = { ...q, offset: MEDIA_CHUNK_BYTES, version: firstChunk.version }
+  expect((await execute(next, connected)).chunk?.data).toBe('AA==')
+  clearPeerCatalogs({ keepSavedChats: true })
+  await expect(execute(next, connected)).rejects.toThrow()
+  const mediaId = await pin()
+  expect(mediaId).not.toBe(q.mediaId)
+  read.mockResolvedValueOnce({ ...firstChunk, version: shot.version + ':' + 'c'.repeat(64) })
+  await expect(execute({ ...q, mediaId }, connected)).rejects.toThrow()
+  expect(read).toHaveBeenLastCalledWith(shot.path, 0, firstChunk.version, undefined)
 })

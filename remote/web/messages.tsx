@@ -3,6 +3,7 @@ import type { Message } from '../../src/remote/protocol'
 import { sameMessage, type timeline } from './activity'
 import { SubagentEvent, ToolGroup, type ToggleTools } from './activity-rows'
 import { AgentIcon, agentName } from './agent'
+import { MediaPreview } from './media'
 import { Answer } from './answer'
 import './conversation.css'
 import { Outgoing, ReceiptMark, SentFiles, type Receipts } from './receipts'
@@ -81,6 +82,26 @@ export const Messages = memo(function Messages({ sections, agent, pending, earli
   return rows
 })
 
+function UserMessage({ m }: { m: Message }) {
+  // Paths are only display text. A PC-issued handle with exact offsets is
+  // required for a read. Legacy uploads have no retained copy.
+  const paths = /"[^"\r\n]*[\\/]swarmterm-phone-[\w-]+[\\/]attachment\.(?:png|jpe?g|webp)"/gi
+  const parts: ReactNode[] = []
+  let offset = 0
+  for (const match of m.text.matchAll(paths)) {
+    const end = match.index + match[0].length
+    const ref = m.media?.find(r => r.start === match.index && r.end === end && r.item?.inline && r.item.id === r.id)
+    parts.push(m.text.slice(offset, match.index))
+    parts.push(ref ? <MediaPreview key={match.index} id={ref.id} /> :
+      <details key={match.index} className="missing-upload">
+        <summary>Image unavailable. Older PC copies expired after an hour or on exit. Show path</summary>
+        <bdi>{match[0]}</bdi>
+      </details>)
+    offset = end
+  }
+  return <div>{parts}{m.text.slice(offset)}</div>
+}
+
 const Row = memo(function Row({ m, agent, acknowledged }: { m: Message; agent: string; acknowledged?: Receipts[number] }) {
   return (
     <div className={m.role} data-message={m.key}>
@@ -89,7 +110,7 @@ const Row = memo(function Row({ m, agent, acknowledged }: { m: Message; agent: s
         {acknowledged && <ReceiptMark status="In conversation" />}
       </small>
       {m.role === 'assistant' ? <Answer text={m.text} media={m.media} />
-        : acknowledged?.previews?.length ? <SentFiles row={acknowledged} /> : <div>{m.text}</div>}
+        : acknowledged?.previews?.length ? <SentFiles row={acknowledged} /> : <UserMessage m={m} />}
     </div>
   )
 }, (previous, next) => previous.acknowledged === next.acknowledged &&

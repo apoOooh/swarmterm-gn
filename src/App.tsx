@@ -1,3 +1,4 @@
+import { reconcileAttachments } from './tauri/remote-files'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
 import { Group, Panel, Separator } from 'react-resizable-panels'
 import {
@@ -870,6 +871,28 @@ export default function App(): ReactElement {
   }, [isFullscreen])
 
   const chromeOffset = systemChromeOffset(isMac, isFullscreen, systemChromeRevealed)
+
+  // The pane id survives PTY replacement. Include parked and background
+  // leaves and serialize snapshots so a late close cannot overtake a reopen.
+  useEffect(() => {
+    let pending = Promise.resolve()
+    let last: Set<string> | undefined
+    let disposed = false
+    function sync(force = false) {
+      const leaves = new Set(useAppStore.getState().workspaces.flatMap(w => collectLeaves(w.layout).map(l => l.uploadOwner ?? l.id)))
+      if (!force && last && sameIds(last, leaves)) return
+      last = leaves
+      pending = pending.then(async () => {
+        if (!disposed && leaves === last) await reconcileAttachments([...leaves])
+      }).catch(() => { /* Retry on the next sweep. */ })
+    }
+    const stop = useAppStore.subscribe((next, prev) => {
+      if (next.workspaces !== prev.workspaces) sync()
+    })
+    const timer = window.setInterval(() => sync(true), 30000)
+    sync()
+    return () => { disposed = true; stop(); clearInterval(timer) }
+  }, [])
 
   // Kill orphaned PTYs and close previews when terminals leave all layouts.
   useEffect(() => {

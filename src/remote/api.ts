@@ -80,7 +80,7 @@ export function clearPeerCatalogs({ keepSavedChats = false } = {}) {
   if (keepSavedChats) {
     for (const target of savedTargets.values()) target.generation = random()
   } else savedTargets.clear()
-  media.reset()
+  media.reset(keepSavedChats)
 }
 
 const app = useAppStore.getState
@@ -731,12 +731,12 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     }
     const result = await thread(agent, sid, leaf.accountId, guard)
     const owner = targets.get(tid)
-    if (result.page && owner && leaf.sessionId && supported(agent) && isRunning(leaf)) {
+    if (result.page && owner && sid && supported(agent) && isRunning(leaf)) {
       await media.detect(tid, w.cwd, leaf.name ?? agent, result.page.messages, owner,
         () => stillCurrent() && isRunning(leaf))
       guard()
     }
-    if (result.page) media.annotate(issued.generation, result.page.messages)
+    if (result.page) media.annotate(issued.generation, result.page.messages, tid, leaf.id, leaf.uploadOwner ?? leaf.id)
     return { ...(sid === leaf.resumeSessionId ? resumed(result) : result), generation }
   }
   if (op === 'pane.read' && q.manual === true) {
@@ -784,7 +784,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   if (finishing && q.anyway === undefined)
     return honest(q, tid, () => finishDraft(q, { tid, spawn, generation: issued.generation, guard }))
   const destination: Destination = {
-    tid, spawn, fileTarget, fileScope, current: guard,
+    tid, spawn, fileTarget, fileScope, uploadOwner: leaf.uploadOwner ?? leaf.id, current: guard,
     sawChat: () => q.action === undefined || !!targets.get(tid)?.chat?.includes(q.action),
     consumeAnswer: since => answered.set(tid, { since, questions: getRemoteQuestions(tid) }),
   }

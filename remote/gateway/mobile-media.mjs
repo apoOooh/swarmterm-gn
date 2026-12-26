@@ -30,6 +30,106 @@ async function failedTiles(f, dialog) {
 }
 
 export function registerMedia(mobile) {
+  mobile('history images survive reloading, paging and opening outside the recent gallery', async f => {
+    const { page } = f
+    const png = Buffer.from(await page.evaluate(() => document.createElement('canvas').toDataURL().split(',')[1]), 'base64')
+    const preview = await page.evaluate(() => document.createElement('canvas').toDataURL('image/webp').split(',')[1])
+    const path = '"C:\\Temp\\swarmterm-phone-abcdefghijklmnopqrstuvwx\\attachment.jpg"'
+    const text = 'From history ' + path
+    const item = { ...screen, id: 'outside', inline: true, small: true, bytes: png.length }
+    const media = [{ start: text.indexOf('"'), end: text.length, id: item.id, item }]
+    f.respond = q => {
+      if (q.op === 'thread.get') return { page: { found: true, messages: [
+        { role: 'user', text, key: 'old', media },
+        { role: 'assistant', text: 'C:/shot.png', key: 'linked',
+          media: [{ ...media[0], start: 0, end: 11 }] },
+      ] } }
+      assert.equal(q.mediaId, item.id)
+      assert.equal(q.generation, 'g1')
+      assert.equal(q.paneId, 'p')
+      if (q.op === 'media.thumb') return { thumb: { mime: 'image/webp', data: preview } }
+      return { chunk: chunk(png, q.offset) }
+    }
+    for (let visit = 0; visit < 2; visit++) {
+      if (visit) await page.reload()
+      await chat(f)
+      await page.getByText('All tests passed.').waitFor()
+      const earlier = button(page, 'Earlier messages')
+      if (await earlier.count()) await earlier.tap()
+      const row = page.locator('[data-message="old"]')
+      await row.scrollIntoViewIfNeeded()
+      await row.locator('img').evaluate(img => img.decode())
+      assert.ok(!(await row.textContent()).includes('swarmterm-phone'))
+      await page.locator('[data-message="linked"] img').evaluate(img => img.decode())
+      await row.locator('.media-link').tap()
+      const dialog = page.getByRole('dialog', { name: 'Session media' })
+      await dialog.locator('img').evaluate(img => img.decode())
+      await button(dialog, 'Actual size').tap()
+      await button(dialog, 'Fit image').tap()
+      await button(dialog, 'Draw').tap()
+      await button(page, 'Cancel drawing').tap()
+      await button(dialog, 'Close media').tap()
+      await dialog.waitFor({ state: 'detached' })
+    }
+    assert.equal(reads(f).length, 2)
+  })
+
+  mobile('history images keep their pane binding across switches and reconnects', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 1100, height: 740 })
+    const preview = await page.evaluate(() => document.createElement('canvas').toDataURL('image/webp').split(',')[1])
+    const text = '"C:/Temp/swarmterm-phone-abcdefghijklmnopqrstuvwx/attachment.png"'
+    const item = { ...screen, inline: true, small: true }
+    f.content = (_, data) => {
+      if (data.page) {
+        data.page.messages = [{ role: 'user', text, key: 'old', media: [{ start: 0, end: text.length, id: item.id, item }] }]
+        delete data.page.older
+      }
+      return data
+    }
+    f.respond = q => {
+      assert.equal(q.op, 'media.thumb')
+      assert.equal(q.paneId, 'p')
+      assert.equal(q.generation, 'g1')
+      return { thumb: { mime: 'image/webp', data: preview } }
+    }
+    const original = page.getByText('Remote access', { exact: true })
+    const thumbnail = page.locator('[data-message="old"] img')
+    await original.click()
+    await thumbnail.evaluate(img => img.decode())
+    await page.getByText('Other pane', { exact: true }).click()
+    await page.getByText('12 passed').waitFor()
+    assert.equal(await thumbnail.count(), 0)
+    await original.click()
+    await thumbnail.evaluate(img => img.decode())
+    f.disconnect()
+    await thumbnail.waitFor({ state: 'detached' })
+    await thumbnail.evaluate(img => img.decode())
+  })
+
+  mobile('history images explain removed attachments and older desktop paths', async f => {
+    const { page } = f
+    const text = '"C:/Temp/swarmterm-phone-abcdefghijklmnopqrstuvwx/attachment.png"'
+    const item = { ...screen, inline: true, small: true }
+    const missing = 'Attachment unavailable. The PC copy expired or was removed.'
+    f.content = (_, data) => {
+      data.page.messages = [
+        { role: 'user', text, key: 'old' },
+        { role: 'user', text, key: 'new', media: [{ start: 0, end: text.length, id: item.id, item }] },
+      ]
+      delete data.page.older
+      return data
+    }
+    f.respond = () => ({ error: missing })
+    await page.getByText('Remote access', { exact: true }).tap()
+    await page.getByText(/Older PC copies/).tap()
+    await page.getByText(text, { exact: true }).waitFor()
+    await page.getByText(missing, { exact: true }).waitFor()
+    await button(page, 'Retry preview of shot.png').tap()
+    await page.locator('.media-link').tap()
+    await page.getByRole('alert').filter({ hasText: missing }).waitFor()
+  })
+
   const editable = structuredClone(snapshot)
   editable.workspaces[0].panes[1].files = true
   mobile('drawing on gallery media keeps horizontal strokes inside the editor and attaches a copy', async f => {

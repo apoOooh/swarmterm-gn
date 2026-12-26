@@ -31,6 +31,7 @@ export interface SavedLeaf {
    * bearer: `SWARMTERM_SESSION` is a separate per-spawn secret that is
    * never saved.
    */
+  uploadOwner?: string
   terminalId?: string
 }
 /** Overrides for a saved pane that is reattached: the host, not the
@@ -65,11 +66,16 @@ export function toSaved(ws: Workspace, shell: ShellId, now: number, paneIds = fa
       ...(node.icon ? { icon: node.icon } : {}),
       ...(node.color ? { color: node.color } : {}),
       ...(node.headerTint && node.color ? { headerTint: true } : {}),
+      ...(validOwner(node.uploadOwner ?? node.id) ? { uploadOwner: node.uploadOwner ?? node.id } : {}),
       ...(paneIds && validTerminalId(node.terminalId) ? { terminalId: node.terminalId } : {}),
       ...(validSession(agentId, node.sessionId ?? node.resumeSessionId) ? { sessionId: validSession(agentId, node.sessionId ?? node.resumeSessionId) } : {})
     }
   }
   return { id: ws.savedId, name: ws.name, cwd: ws.cwd, layout: convert(ws.layout), worktreeMode: ws.worktreeMode, updatedAt: now, ...(ws.accountSelections ? { accountSelections: ws.accountSelections } : {}), ...(ws.normalBuildPriority ? { normalBuildPriority: true as const } : {}) }
+}
+
+function validOwner(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value)
 }
 
 function validTerminalId(id: unknown): id is string {
@@ -85,7 +91,7 @@ export function fromSaved(saved: SavedWorkspace, uid: () => string, reattach?: (
     const agentId = live?.agentId ? templateById(live.agentId).id : savedAgent
     // A session belongs to the agent it was recorded for.
     const sessionId = agentId === savedAgent ? validSession(agentId, node.sessionId) : undefined
-    return { type: 'leaf', id: uid(), terminalId: live?.terminalId ?? uid(), agentId, accountId: node.accountId, ...(node.poolId && agentId === savedAgent && agentId === 'claude-code' ? { poolId: node.poolId } : {}), shellId: node.shellId, cwd: live?.cwd || node.cwd, launchMode: agentId === savedAgent ? node.launchMode : undefined, worktreeBranch: node.worktreeBranch, ...(node.name ? { name: node.name } : {}), ...(node.icon ? { icon: node.icon } : {}), ...(node.color ? { color: node.color } : {}), ...(node.headerTint && node.color ? { headerTint: true } : {}), ...(sessionId ? { resumeSessionId: sessionId, sessionId } : {}) }
+    return { type: 'leaf', id: uid(), ...(validOwner(node.uploadOwner) ? { uploadOwner: node.uploadOwner } : {}), terminalId: live?.terminalId ?? uid(), agentId, accountId: node.accountId, ...(node.poolId && agentId === savedAgent && agentId === 'claude-code' ? { poolId: node.poolId } : {}), shellId: node.shellId, cwd: live?.cwd || node.cwd, launchMode: agentId === savedAgent ? node.launchMode : undefined, worktreeBranch: node.worktreeBranch, ...(node.name ? { name: node.name } : {}), ...(node.icon ? { icon: node.icon } : {}), ...(node.color ? { color: node.color } : {}), ...(node.headerTint && node.color ? { headerTint: true } : {}), ...(sessionId ? { resumeSessionId: sessionId, sessionId } : {}) }
   }
   const layout = convert(saved.layout)
   return { id: uid(), savedId: saved.id, name: saved.name, cwd: saved.cwd, layout, focusedLeafId: collectLeaves(layout)[0].id, broadcastActive: false, broadcastLeafIds: [], worktreeMode: saved.worktreeMode, ...(saved.accountSelections ? { accountSelections: saved.accountSelections } : {}), ...(saved.normalBuildPriority ? { normalBuildPriority: true } : {}) }
@@ -120,6 +126,7 @@ function parseNode(value: unknown, depth = 0): SavedNode | undefined {
       ...(typeof value.icon === 'string' && sanitizePaneIcon(value.icon) ? { icon: sanitizePaneIcon(value.icon) } : {}),
       ...(typeof value.color === 'string' && sanitizePaneColor(value.color) ? { color: sanitizePaneColor(value.color) } : {}),
       ...(value.headerTint === true && typeof value.color === 'string' && sanitizePaneColor(value.color) ? { headerTint: true } : {}),
+      ...(validOwner(value.uploadOwner) ? { uploadOwner: value.uploadOwner } : {}),
       ...(validTerminalId(value.terminalId) ? { terminalId: value.terminalId } : {}),
       ...(text(value.sessionId) && isValidSessionId(value.agentId, value.sessionId) ? { sessionId: value.sessionId } : {}) }
   }
