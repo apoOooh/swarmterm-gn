@@ -39,6 +39,42 @@ async function open(f) {
 }
 
 export function registerCli(mobile) {
+  for (const [agent, width] of [['codex', 1000], ['claude-code', 390]]) {
+    const fresh = options(agent)
+    pane(fresh).history = false
+    mobile('fresh model picker returns to Chat before transcript creation on ' + agent, async f => {
+      const { page } = f
+      await page.setViewportSize({ width, height: 760 })
+      f.respond = q => {
+        if (q.op === 'slash.send') {
+          pane(f).menu = { id: 'm', view: 'v' }
+          void f.push(f.snapshot)
+        }
+        return q.op === 'command.list' ? { catalog } : {}
+      }
+      await page.getByText('Remote access', { exact: true }).tap()
+      await button(page, 'Back to chat').tap()
+      const empty = page.getByText(/Chat history is not available yet/)
+      await empty.waitFor()
+      await button(page, 'More session actions').tap()
+      await page.locator('.model-button').tap()
+      await button(page, agent === 'codex' ? 'Choose model and effort in the CLI' : 'Open the CLI’s model menu').tap()
+      await button(page, 'Down').waitFor()
+      await page.getByText('12 passed').waitFor()
+      await button(page, 'Back to chat').waitFor()
+      delete pane(f).menu
+      await f.push(f.snapshot)
+      await button(page, 'More session actions').tap()
+      await button(page, 'Chat').tap()
+      await empty.waitFor()
+      assert.deepEqual(sent(f, 'slash.send').map(q => q.text), ['/model'])
+      assert.ok(!sent(f, 'watch').some(q => q.text === 'chat'))
+      pane(f).history = true
+      await f.push(f.snapshot)
+      await page.getByText('All tests passed.').waitFor()
+    }, fresh)
+  }
+
   mobile('Claude login code accepts phone paste and Android keyboard composition in the focused field', async f => {
     const { page } = f
     f.respond = () => ({ output: 'Paste code here if prompted', manualView: 'entry', codeEntry: true })
