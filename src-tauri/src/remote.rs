@@ -157,10 +157,15 @@ pub(crate) fn protect_for_this_pc(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(windows)]
+pub(crate) const MAX_SEALED: usize = 65536 + 4096;
+
+#[cfg(windows)]
 fn dpapi(mut bytes: Vec<u8>, seal: bool, scope: u32) -> Result<Vec<u8>, String> {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
-    if bytes.is_empty() || bytes.len() > 65536 {
+    // A sealed DPAPI blob includes provider metadata and padding.
+    let limit = if seal { 65536 } else { MAX_SEALED };
+    if bytes.is_empty() || bytes.len() > limit {
         return Err("Invalid remote credential size".into());
     }
     let input = CRYPT_INTEGER_BLOB {

@@ -53,10 +53,10 @@ pub(super) struct Copy {
     pub skipped: usize,
 }
 #[derive(Serialize)]
-struct Stored<'a> {
+struct Stored<'a, T> {
     v: u32,
     device: &'a Device,
-    panes: &'a [Saved],
+    panes: &'a [T],
     skipped: usize,
 }
 
@@ -113,17 +113,42 @@ fn create_private(path: &Path) -> io::Result<File> {
 
 /// In one step: after a power cut there is the old copy or the new one.
 fn write(dir: &Path, device: &Device, panes: &[Saved], skipped: usize) -> Result<(), String> {
-    let stored = Stored {
-        v: VERSION,
-        device,
-        panes,
-        skipped,
-    };
-    let data = serde_json::to_vec(&stored).map_err(|_| "Invalid saved panes")?;
+    // Keep the pairing and the current launch modes even when the new list
+    // overflows. Reserve room for the largest possible skipped count.
+    fn encode<T: Serialize>(device: &Device, rows: &[T], count: usize) -> Result<Vec<u8>, String> {
+        serde_json::to_vec(&Stored {
+            v: VERSION,
+            device,
+            panes: rows,
+            skipped: count,
+        })
+        .map_err(|_| "Invalid saved panes".into())
+    }
+    let mut data = encode(device, panes, skipped)?;
     if data.len() > LIMIT {
-        return Err("Snapshot too large".into());
+        let mut left =
+            LIMIT - encode(device, &panes[..0], skipped.saturating_add(panes.len()))?.len();
+        let mut kept = Vec::new();
+        for row in panes {
+            let cost = serde_json::to_vec(row)
+                .map_err(|_| "Invalid saved pane")?
+                .len()
+                + usize::from(!kept.is_empty());
+            if cost <= left {
+                kept.push(row);
+                left -= cost;
+            }
+        }
+        data = encode(
+            device,
+            &kept,
+            skipped.saturating_add(panes.len() - kept.len()),
+        )?;
     }
     let sealed = remote::protect_for_this_pc(data)?;
+    if sealed.len() > remote::MAX_SEALED {
+        return Err("Sealed snapshot too large".into());
+    }
     let tmp = dir.join("remote-boot.tmp");
     let _ = fs::remove_file(&tmp);
     create_private(&tmp)
@@ -161,7 +186,7 @@ fn kept(dir: &Path) -> (Vec<Saved>, usize) {
         return Default::default();
     };
     let (panes, invalid) = checked(copy.panes).unwrap_or_default();
-    (panes, copy.skipped + invalid)
+    (panes, copy.skipped.saturating_add(invalid))
 }
 
 /// The pairing for a desktop whose own file is lost or damaged. Removing a
@@ -240,7 +265,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_list_keeps_the_pairing_and_a_bad_one_changes_nothing() {
+    fn malformed_input_is_rejected_but_oversize_rows_never_leave_stale_modes() {
         let d = ready();
         let dir = d.path();
         save_if_allowed(dir, json!([pane()]), true).unwrap();
@@ -248,12 +273,43 @@ mod tests {
         assert!(save_if_allowed(dir, json!("text"), true).is_err());
         let mut long = pane();
         long["cwd"] = format!("C:\\{}", "x".repeat(LIMIT)).into();
-        assert!(save_if_allowed(dir, json!([long]), true).is_err());
         assert_eq!(fs::read(dir.join(FILE)).unwrap(), before);
+        save_if_allowed(dir, json!([long]), true).unwrap();
+        let copy = read(dir).unwrap();
+        assert_eq!(copy.panes, json!([]));
+        assert_eq!(copy.skipped, 1);
         save_if_allowed(dir, json!([]), true).unwrap();
         assert_eq!(read(dir).unwrap().panes, json!([]));
         assert!(save_if_allowed(dir, json!([]), false).is_err());
         assert!(!dir.join(FILE).exists());
+    }
+
+    #[test]
+    fn a_full_plaintext_snapshot_survives_sealing_and_reopening() {
+        let d = ready();
+        let dir = d.path();
+        let mut item = pane();
+        item["cwd"] = json!("C:\\");
+        let (mut panes, _) = checked(json!([item])).unwrap();
+        save_if_allowed(dir, json!([]), true).unwrap();
+        let device = read(dir).unwrap().device;
+        let size = serde_json::to_vec(&Stored {
+            v: VERSION,
+            device: &device,
+            panes: &panes,
+            skipped: 0,
+        })
+        .unwrap()
+        .len();
+        panes[0]
+            .cwd
+            .as_mut_os_string()
+            .push("x".repeat(LIMIT - size));
+        write(dir, &device, &panes, 0).unwrap();
+        let copy = read(dir).unwrap();
+        assert_eq!(copy.device, device);
+        assert_eq!(copy.panes.as_array().unwrap().len(), 1);
+        assert_eq!(copy.skipped, 0);
     }
 
     #[test]

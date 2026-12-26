@@ -22,9 +22,13 @@ test('a session keeps its launch mode, or gets the one the desktop would use', (
   const mode = (launchMode?: string) => bootPanes([{ ...ws, layout: { ...pane, launchMode } }])[0].launchMode
   const { defaultLaunchModes } = useAgentPrefStore.getState()
   try {
-    expect(['bypass', 'plan', undefined, '--yolo'].map(mode)).toEqual(['bypass', 'plan', 'default', 'default'])
+    expect(['bypass', 'plan', undefined, '--yolo'].map(mode)).toEqual(['bypass', 'plan', 'default', '--yolo'])
     useAgentPrefStore.setState({ defaultLaunchModes: { 'claude-code': 'acceptEdits' } })
     expect([mode('plan'), mode()]).toEqual(['plan', 'acceptEdits'])
+    useAgentPrefStore.setState({ defaultLaunchModes: { 'claude-code': 'bypass', codex: 'yolo' } })
+    expect([mode('removed'), mode('')]).toEqual(['removed', ''])
+    expect(bootPanes([{ ...ws, layout: { ...pane, agentId: 'codex', launchMode: 'removed' } }])[0].launchMode)
+      .toBe('removed')
   } finally { useAgentPrefStore.setState({ defaultLaunchModes }) }
 })
 

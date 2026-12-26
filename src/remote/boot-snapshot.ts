@@ -21,9 +21,11 @@ export function bootPanes(entries: SavedWorkspace[]) {
       if (n.type === 'split') return n.children.forEach(visit)
       if (!n.terminalId || !n.sessionId || w.worktreeMode || n.worktreeBranch ||
           !['codex', 'claude-code'].includes(n.agentId)) return
+      // Preserve stale explicit IDs so native validation can refuse them.
       rows.push({ workspaceId: w.id, workspaceName: label(w.name), name: label(n.name || n.agentId),
         terminalId: n.terminalId, cwd: n.cwd, agentId: n.agentId, accountId: n.accountId,
-        sessionId: n.sessionId, launchMode: resolveLaunchMode(n.agentId, n.launchMode, modes) })
+        sessionId: n.sessionId,
+        launchMode: n.launchMode ?? resolveLaunchMode(n.agentId, undefined, modes) })
     }
     visit(w.layout)
     return rows
