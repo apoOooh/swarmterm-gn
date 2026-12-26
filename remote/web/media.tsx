@@ -1,3 +1,4 @@
+import { DrawButton } from './annotate'
 import { FileScope } from './file-preview'
 import { trail, type Route } from './navigation'
 import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Touch } from 'react'
@@ -214,7 +215,7 @@ export function MediaScope({ client, workspace, pane, seen, children, restored }
           </div>
           {item && pane.generation ? (
             <Preview key={selected} client={client} workspace={workspace} paneId={pane.id}
-              generation={pane.generation} item={item} foreground={foreground} move={move} back={all}
+              done={close} generation={pane.generation} item={item} foreground={foreground} move={move} back={all}
               viewed={() => seen.mark(workspace, pane, item)} />
           ) : (
             <div className="media-list">
@@ -234,9 +235,10 @@ export function MediaScope({ client, workspace, pane, seen, children, restored }
   )
 }
 
-function Preview({ client, workspace, paneId, generation, item, viewed, back, move, foreground }: {
+function Preview({ client, workspace, paneId, generation, item, viewed, back, move, foreground, done }: {
   client: Client; workspace: string; paneId: string; generation: string
   foreground: boolean
+  done: () => void
   move: (step: number) => void
   item: MediaRef; viewed: () => void; back: () => void
 }) {
@@ -254,6 +256,7 @@ function Preview({ client, workspace, paneId, generation, item, viewed, back, mo
   const [attempt, retry] = useState(0)
   const [progress, update] = useState(0)
   const [url, display] = useState('')
+  const original = useRef<Blob>(undefined)
   const [failed, fail] = useState(false)
   // The parent keys this component by the complete media stamp and session.
   // Polling replaces inventory objects even when the file has not changed.
@@ -282,6 +285,7 @@ function Preview({ client, workspace, paneId, generation, item, viewed, back, mo
     void read
       .then((data) => {
         if (signal.aborted) return
+        original.current = data
         blob = URL.createObjectURL(data)
         display(blob)
       })
@@ -326,6 +330,7 @@ function Preview({ client, workspace, paneId, generation, item, viewed, back, mo
       )}
       <div className="media-tools">
         <button onClick={back}>{url || failed ? 'All media' : 'Cancel'}</button>
+        {url && !failed && item.kind === 'image' && original.current && <DrawButton blob={original.current} name={item.name} done={done} />}
         {url && !failed && item.kind === 'image' && (
           <button onClick={() => setActual(!actual)}>
             {actual ? <Minimize size={17} aria-hidden="true" /> : <ZoomIn size={17} aria-hidden="true" />}

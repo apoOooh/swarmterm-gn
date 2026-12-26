@@ -30,6 +30,45 @@ async function failedTiles(f, dialog) {
 }
 
 export function registerMedia(mobile) {
+  const editable = structuredClone(snapshot)
+  editable.workspaces[0].panes[1].files = true
+  mobile('drawing on gallery media keeps horizontal strokes inside the editor and attaches a copy', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 390, height: 780 })
+    const png = Buffer.from(await page.evaluate(() => {
+      const c = document.createElement('canvas')
+      c.width = 1248
+      c.height = 1972
+      c.getContext('2d').fillRect(0, 0, c.width, c.height)
+      return c.toDataURL().split(',')[1]
+    }), 'base64')
+    f.respond = q => ({ chunk: chunk(png, q.offset) })
+    f.content = (_, data) => {
+      if (data.page) data.page.messages[1].text = '![Result](/private/shot.png)'
+      return data
+    }
+    await chat(f)
+    await button(page, 'Result').tap()
+    await button(page, 'Draw').tap()
+    await page.waitForFunction(() => document.querySelector('.draw-stage canvas')?.style.width)
+    const editor = page.getByRole('dialog', { name: 'Annotate image' })
+    await button(editor, 'Arrow').tap()
+    const box = await editor.locator('canvas').boundingBox()
+    await page.mouse.move(box.x + 30, box.y + 100)
+    await page.mouse.down()
+    await page.mouse.move(box.x + 190, box.y + 100, { steps: 8 })
+    await page.mouse.up()
+    await button(editor, 'Cancel drawing').tap()
+    await button(editor, 'Keep editing').tap()
+    const download = page.waitForEvent('download')
+    await button(editor, 'Download marked copy').tap()
+    assert.equal((await download).suggestedFilename(), 'shot (marked).png')
+    await button(editor, 'Attach').tap()
+    await button(page, 'Preview shot (marked).png').waitFor()
+    assert.equal(f.requests.some(q => q.op === 'attachment.upload'), false)
+  }, { snapshot: editable })
+
+
   mobile('media previews only visible matched links, decodes chunks and preserves the draft', async (f) => {
     const { page } = f
     await page.setViewportSize({ width: 320, height: 800 })

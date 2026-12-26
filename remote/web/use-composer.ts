@@ -185,6 +185,19 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
         selection.current = origin ? { origin, selected } : undefined
       },
       files: active.files,
+      attachMarked(copy: File, original?: File): string | undefined {
+        if (!origin || !allowsFiles(currentPane()) || active.pending || (active.origin && active.origin !== origin))
+          return 'The draft changed. Download a copy or return to the original message.'
+        const files = [...(active.files ?? [])]
+        if (original) {
+          const index = files.indexOf(original)
+          if (index < 0) return 'The attachment changed. Open the image again.'
+          files[index] = copy
+        } else files.push(copy)
+        const problem = fileProblem(files)
+        if (problem) return problem
+        dispatch({ type: 'files', origin, files })
+      },
       setFiles(files: File[]) {
         if (origin && currentPane()) dispatch({ type: 'files', origin, files })
         else notify('The pane changed. Review attachments and try again.')
