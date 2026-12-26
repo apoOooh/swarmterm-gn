@@ -54,6 +54,7 @@ export function useHistory(request: (read: ThreadRead) => Promise<Response>) {
 }
 
 type Props = {
+  working?: boolean
   receipts?: Receipts
   agent: string
   history: ReturnType<typeof useHistory>
@@ -135,7 +136,7 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
   }
   getSnapshotBeforeUpdate(previous: Props) {
     const { sections, tools } = this.props.history
-    if (previous.receipts === this.props.receipts && previous.history.sections === sections && previous.history.tools.open === tools.open) return null
+    if (previous.working === this.props.working && previous.receipts === this.props.receipts && previous.history.sections === sections && previous.history.tools.open === tools.open) return null
     const el = this.scroll.current!
     const group = document.activeElement?.closest('.tool-entry[data-tool], details[data-message]')
     return {
@@ -175,7 +176,7 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
     // title is in view, otherwise treat it as live content and follow it.
     if (before !== open && [...open].some(([key, entry]) =>
       entry.content !== before.get(key)?.content && this.inView(key))) return this.settle()
-    if (before !== open || state.away !== this.state.away || previous.receipts !== this.props.receipts ||
+    if (previous.working !== this.props.working || before !== open || state.away !== this.state.away || previous.receipts !== this.props.receipts ||
       previous.history.sections !== this.props.history.sections || previous.children !== this.props.children) {
       this.follow()
       this.remember()
@@ -348,6 +349,11 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
                   earlier={this.earlier} toggle={this.toggleTools} receipts={this.props.receipts} />
               </ToolDetails.Provider>
             </>
+          )}
+          {this.props.working && !error && !this.props.history.stale && (
+            <span className="working-bubble" role="status" aria-label="Working" title="Working">
+              <i /><i /><i />
+            </span>
           )}
         </div>
         {(error || (delayed && first)) && (
