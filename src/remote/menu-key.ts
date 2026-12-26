@@ -6,18 +6,12 @@ import { openMenu, liveOutput } from './cli'
 import { hidden, sleep } from './clock'
 import { checkAlive, claim, requireDrawn, within, type PaneTarget } from './delivery'
 import { stopDelivery } from './delivery-error'
-import { validLoginCode, MAX_MENU_TEXT, MENU_KEYS, NAVIGATION, type CliMenu, type MenuKey, type Request, type Response } from './protocol'
-
-// The only place that turns a name from the phone into terminal input.
-const bytes: Record<MenuKey, string> = {
-  pageUp: '\x1b[5~', pageDown: '\x1b[6~',
-  up: '\x1b[A', down: '\x1b[B', right: '\x1b[C', left: '\x1b[D',
-  enter: '\r', escape: '\x1b', tab: '\t', space: ' ', backspace: '\x7f',
-}
+import { checkHeldKey, keyBytes } from './menu-rules'
+import { validLoginCode, MAX_MENU_TEXT, NAVIGATION, type CliMenu, type Request, type Response } from './protocol'
 
 function input({ key, text, menu }: Request) {
   if ((key === undefined) === (text === undefined)) stopDelivery('menu')
-  if (key !== undefined) return MENU_KEYS.includes(key) ? bytes[key] : stopDelivery('menu')
+  if (key !== undefined) return keyBytes(key)
   if (menu === 'manual') return validLoginCode(text) ? text : stopDelivery('menu')
   // One printable line. Nothing that a terminal could read as a control.
   if (typeof text !== 'string' || !text || text.length > MAX_MENU_TEXT ||
@@ -51,8 +45,9 @@ export function manualOutput(tid: string, generation: string) {
   return { ...live, manualView: entry.token, ...(screen.codeEntry ? { codeEntry: true as const } : {}) }
 }
 
-/** Dialogs and requests allow only selection movement and explicit confirmation.
- * Only a separate live manual preview can issue keys on unknown screens. */
+/** Presses one key. Screens that hold the pane follow `checkHeldKey`, the CLI's
+ * own menus the rules below. Only a separate live manual preview can issue keys
+ * on unknown screens. */
 export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }: PaneTarget): Promise<Response> {
   const data = input(q)
   const manual = q.menu === 'manual'
@@ -77,22 +72,7 @@ export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }
     }
     const menu = openMenu(tid, generation)
     if (!menu || !q.menu || q.menu !== menu.id) stopDelivery('menu')
-    if (q.key === 'pageUp' || q.key === 'pageDown') {
-      if (!menu.pages) stopDelivery('request')
-      if (q.view !== menu.view) stopDelivery('view')
-      return menu
-    }
-    if (menu.review) stopDelivery('request')
-    // No exact view for Esc: a screen that keeps changing must stay closable.
-    if (menu.held) {
-      if (q.key !== 'escape') {
-        if (menu.held === 'other' || !['up', 'down', 'enter'].includes(q.key ?? '')) stopDelivery('request')
-        if (q.view !== menu.view) stopDelivery('view')
-        if (q.key !== 'enter') return menu
-      }
-      if (q.confirmed !== true) stopDelivery('consent')
-      return menu
-    }
+    if (checkHeldKey(q, menu)) return menu
     // A choice needs the exact screen it was made on, and separate consent
     // where the menu decides about permissions.
     if (!moves && (q.view !== menu.view || (menu.confirm && q.confirmed !== true))) stopDelivery('view')

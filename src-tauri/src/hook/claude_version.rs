@@ -140,7 +140,7 @@ pub fn current() -> Verdict {
     if let Some(v) = cached(&now) {
         return v;
     }
-    let found = probe(Path::new(&binary));
+    let found = version_of(Path::new(&binary), &crate::terminal_env::child_policy());
     *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(match found {
         Some(version) => Cached::Known(now.clone(), version),
         None => Cached::Failed(now.clone(), Instant::now()),
@@ -188,11 +188,22 @@ fn current_for(v: &Verdict, now: Option<Option<Stamp>>) -> bool {
     v.settled && now.is_some_and(|now| now == v.stamp)
 }
 
-/// `claude --version`, bounded. `None` when it fails or does not answer.
-fn probe(binary: &Path) -> Option<(u32, u32, u32)> {
-    let mut command = crate::terminal_env::command(binary);
+/// The version of exactly this binary, for the pre-login worker, whose
+/// configured `claude.exe` need not be the one on PATH.
+pub(crate) fn version_of(
+    binary: &Path,
+    policy: &crate::terminal_env::EnvPolicy,
+) -> Option<(u32, u32, u32)> {
+    parse_version(&run_bounded(
+        version_command(binary, policy),
+        PROBE_TIMEOUT,
+    )?)
+}
+
+fn version_command(binary: &Path, policy: &crate::terminal_env::EnvPolicy) -> Command {
+    let mut command = crate::terminal_env::command_with(policy, binary);
     command.arg("--version");
-    parse_version(&run_bounded(command, PROBE_TIMEOUT)?)
+    command
 }
 
 /// Run `command` and collect its stdout, process exit AND output under ONE
@@ -271,6 +282,23 @@ mod tests {
     #[test]
     fn resuming_an_unknown_process_fails() {
         assert!(!crate::contained::resume(u32::MAX));
+    }
+
+    #[test]
+    fn boot_probe_uses_the_effective_strict_policy() {
+        use crate::terminal_env::{EnvPolicy, FilterMode};
+        let strict = EnvPolicy {
+            mode: FilterMode::Strict,
+            ..EnvPolicy::default()
+        };
+        let command = version_command(Path::new("fake-claude.exe"), &strict);
+        assert!(command
+            .get_envs()
+            .all(|(key, _)| strict.passes(&key.to_string_lossy())));
+        assert_eq!(
+            command.get_envs().count(),
+            strict.inherited().iter().count()
+        );
     }
 
     #[test]

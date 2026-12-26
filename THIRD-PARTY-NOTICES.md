@@ -3,7 +3,7 @@
 This file lists components whose code or data was copied or ported into this
 repository, and bundled assets with their own notices. The complete list of
 Rust and npm dependencies with their licences ships with every release as
-CycloneDX SBOMs (`sbom-rust.cdx.json`, `sbom-rust-host.cdx.json`, `sbom-npm.cdx.json`, covered by
+CycloneDX SBOMs (`sbom-rust*.cdx.json`, one per program, and `sbom-npm.cdx.json`, covered by
 `SHA256SUMS.txt`). CI enforces the dependency licence allow list in
 `src-tauri/deny.toml`.
 
@@ -77,3 +77,9 @@ filesystem backend and Swarmterm integration are new implementations.
 Unmodified Geist, IBM Plex Sans/Mono, Public Sans and JetBrains Mono font files
 were bundled from Astera. Their SIL Open Font License texts are in `third-party-licenses/fonts/`.
 Their original copyright and reserved-font-name notices are retained there.
+
+## Node.js
+
+The Standard Windows installer includes Node.js v24.20.0 for the optional
+Remote worker. Its [license and bundled component notices](third-party-licenses/Node.js-v24.20.0.txt)
+ship beside the runtime in `boot-runtime/LICENSE.txt`.

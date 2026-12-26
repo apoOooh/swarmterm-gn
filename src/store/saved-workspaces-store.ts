@@ -1,10 +1,13 @@
+import { TakeoverError } from '@/remote/boot-failure'
+import { flushBoot, syncBoot } from '@/remote/boot-snapshot'
 import { create } from 'zustand'
-import { autoOpenList, moveAutoOpen, pinIfNew, readPinNew, readSaved, setAutoOpen, storePinNew, storeSaved, upsertSaved, type SavedWorkspace } from '@/lib/saved-workspaces'
+import { autoOpenList, moveAutoOpen, pinIfNew, readPinNew, readSaved, setAutoOpen, storePinNew, storeSaved, upsertSaved, type SavedLeaf, type SavedWorkspace } from '@/lib/saved-workspaces'
 import { startSavedWorkspaceSync } from '@/lib/saved-workspace-sync'
-import { prepareSavedWorkspace, savedLeaves } from '@/lib/saved-workspace-restore'
+import { prepareSavedWorkspace, savedLeaves, type SavedWorkspaceInspection } from '@/lib/saved-workspace-restore'
 import { inspectSavedWorkspace } from '@/tauri/sessions'
 import { getDetachedPanes, getTerminalHostSettings, keepDetachedPanes, releaseDetachedPanes, type DetachedPane } from '@/tauri/terminal-host'
 import { reattachResolver, savedPaneIds } from '@/lib/host-reattach'
+import { adoptFreshPanes } from '@/lib/boot-adoption'
 import { collectLeaves } from '@/lib/layout-tree'
 import { useAppStore } from './app-store'
 import { useTerminalPrefStore } from './terminal-pref-store'
@@ -33,8 +36,90 @@ interface SavedState {
   dismissNotice: () => void
 }
 
+function exportBoot(entries: SavedWorkspace[]) {
+  syncBoot(entries, () => useSavedWorkspacesStore.setState({
+    notice: 'Remote startup could not be saved. Check pairing and pinned sessions before rebooting.',
+  }))
+}
+
+type RequiredPanes = Map<string, { workspaceId: string; sessionId?: string; pane: DetachedPane }>
+// Not the session id: /clear and /resume change it in a running pane, and the
+// host keeps the one the pane was started with. The pane itself is already
+// identified by its terminal id and natively verified generation.
+function sameOwner(pane: DetachedPane, saved: SavedLeaf) {
+  const meta = pane.meta
+  return pane.terminalId === saved.terminalId && pane.cwd === saved.cwd &&
+    meta?.agentId === saved.agentId && meta.accountId === (saved.accountId ?? null)
+}
+
+/** A pane that still runs needs no session file to be resumed from. After
+ * /clear there is none until the first message. */
+function keepRunningSessions(saved: SavedWorkspace, inspection: SavedWorkspaceInspection,
+  required: RequiredPanes): SavedWorkspaceInspection {
+  const leaves = savedLeaves(saved.layout)
+  return { ...inspection, panes: inspection.panes.map((pane, i) =>
+    required.has(leaves[i]?.terminalId ?? '') ? { ...pane, sessionAvailable: true } : pane) }
+}
+
+// Inspection can legitimately clear a missing account or session for a fresh
+// launch. Never attach a running CLI to that fallback workspace.
+export function verifyPreparedOwners(saved: SavedWorkspace, required: RequiredPanes) {
+  const owners = savedLeaves(saved.layout)
+  for (const [id, { workspaceId, sessionId, pane }] of required) {
+    const matches = owners.filter(p => p.terminalId === id)
+    if (workspaceId !== saved.id && !matches.length) continue
+    if (workspaceId !== saved.id || matches.length !== 1 || !sameOwner(pane, matches[0]) ||
+        matches[0].sessionId !== sessionId) {
+      throw new Error('The saved session no longer matches the original startup pane.')
+    }
+  }
+}
+
+// The host has confirmed these generations natively, but the renderer
+// still needs its own successful discovery before it can restore a pane.
+// Prime the ordinary cache once. Never downgrade an IPC failure to [] here.
+let handoff: { entries: SavedWorkspace[]; required: RequiredPanes } | undefined
+export async function prepareWorkspaceHandoff(expected: [string, string][]) {
+  const list = await getDetachedPanes().catch(() => { throw new TakeoverError('list') })
+  const running = list.filter(p => expected.some(([id, spawn]) => p.terminalId === id && p.spawnId === spawn))
+  let stored: SavedWorkspace[]
+  try { stored = readSaved(window.localStorage) } catch { throw new TakeoverError('storage') }
+  const entries = adoptFreshPanes(stored, running, Date.now())
+  const boot = autoOpenList(entries).flatMap(w => savedLeaves(w.layout).map(leaf => ({ workspaceId: w.id, leaf })))
+  const saved = savedPaneIds(entries)
+  const required: RequiredPanes = new Map()
+  for (const [id, spawn] of expected) {
+    // Taken over once, then its workspace no longer opens on start. It keeps
+    // running for that workspace like any other pane and blocks nothing.
+    if (!boot.some(p => p.leaf.terminalId === id) && saved.includes(id)) continue
+    const matches = list.filter(p => p.terminalId === id)
+    const pinned = boot.find(p => p.leaf.terminalId === id)
+    if (!matches.length) throw new TakeoverError('missing')
+    if (required.has(id) || matches.length !== 1 || matches[0].spawnId !== spawn) throw new TakeoverError('generation')
+    if (!pinned || saved.filter(key => key === id).length !== 1) throw new TakeoverError('workspace')
+    if (!sameOwner(matches[0], pinned.leaf)) throw new TakeoverError('owner')
+    required.set(id, { workspaceId: pinned.workspaceId, sessionId: pinned.leaf.sessionId, pane: matches[0] })
+  }
+  detached = Promise.resolve(list)
+  hostPaneIds = true
+  const transfer = handoff = { entries, required }
+  return {
+    /** The panes that have to be attached before the desktop is accepted. */
+    expected: expected.filter(([id]) => required.has(id)),
+    commit: () => {
+      if (handoff !== transfer) return
+      handoff = undefined
+      const saved = useSavedWorkspacesStore.getState()
+      if (saved.writable) persist(saved.entries)
+    },
+  }
+}
+
 function persist(entries: SavedWorkspace[]): void {
-  try { storeSaved(window.localStorage, entries); useSavedWorkspacesStore.setState({ error: null }) }
+  // A provisional restore may still fail. Even pagehide, shutdown and
+  // debounced writes must leave the last committed terminal IDs intact.
+  if (handoff) return
+  try { storeSaved(window.localStorage, entries); exportBoot(entries); useSavedWorkspacesStore.setState({ error: null }) }
   catch { useSavedWorkspacesStore.setState({ error: 'Saved workspaces could not be written. Check available storage.' }) }
 }
 // Panes that survived the last app instance in the terminal host (SWA-56),
@@ -69,8 +154,8 @@ export const useSavedWorkspacesStore = create<SavedState>((set, get) => ({
     try { storePinNew(window.localStorage, on) } catch { set({ notice: 'The startup default could not be saved and will reset on restart.' }) }
   },
   hydrate: () => {
-    try { const entries = readSaved(window.localStorage); entries.forEach(w => seenIds.add(w.id)); set({ entries, writable: true, error: null }) }
-    catch (e) { set({ writable: false, error: e instanceof Error ? e.message : 'Saved workspaces could not be read.' }) }
+    try { const entries = handoff?.entries ?? readSaved(window.localStorage); entries.forEach(w => seenIds.add(w.id)); set({ entries, writable: true, error: null }) }
+    catch (e) { set({ writable: false, autostarting: false, error: e instanceof Error ? e.message : 'Saved workspaces could not be read.' }) }
   },
   save: (entries) => {
     if (!get().writable) return
@@ -94,7 +179,9 @@ export const useSavedWorkspacesStore = create<SavedState>((set, get) => ({
       // A user can forget/rename a card while inspection is in flight.
       const latest = get().entries.find(w => w.id === id)
       if (!latest) return
-      const result = prepareSavedWorkspace(latest, inspection, useAgentAvailabilityStore.getState().availability, useShellAvailabilityStore.getState().availability)
+      const checked = handoff ? keepRunningSessions(latest, inspection, handoff.required) : inspection
+      const result = prepareSavedWorkspace(latest, checked, useAgentAvailabilityStore.getState().availability, useShellAvailabilityStore.getState().availability)
+      if (handoff) verifyPreparedOwners(result.saved, handoff.required)
       const taken = useAppStore.getState().workspaces.flatMap(w => collectLeaves(w.layout).map(l => l.terminalId))
       const reattach = reattachResolver(await detachedPanes(), taken)
       // Inspection can outlive a remote connection or race another session resume.
@@ -102,6 +189,9 @@ export const useSavedWorkspacesStore = create<SavedState>((set, get) => ({
       const claimed: string[] = []
       useAppStore.getState().restoreWorkspace(result.saved, leaf => {
         const live = reattach(leaf)
+        if (!live && leaf.terminalId && handoff?.required.has(leaf.terminalId)) {
+          throw new Error('The original startup pane is unavailable.')
+        }
         if (live) claimed.push(live.terminalId)
         return live
       })
@@ -165,10 +255,10 @@ let autostartDone = false
 let sync: ReturnType<typeof startSavedWorkspaceSync> | undefined
 // Snapshots keep pane ids (the reattach key) only while the terminal host is on.
 let hostPaneIds = false
-export function flushSavedWorkspaces(): void { sync?.flush() }
+export function flushSavedWorkspaces(): Promise<void> { sync?.flush(); return flushBoot() }
 /** Settings → Terminal switched the host: re-save with or without pane ids. */
 export function setSavedPaneIds(on: boolean): void {
-  if (hostPaneIds === on) return
+  if (handoff || hostPaneIds === on) return
   hostPaneIds = on
   sync?.refresh()
 }
@@ -180,7 +270,9 @@ export function setOpenWorkspaceAutoOpen(savedId: string, on: boolean): void {
 export function wireSavedWorkspaces(): () => void {
   sync?.dispose()
   useSavedWorkspacesStore.getState().hydrate()
-  if (!autostartDone) {
+  const { writable, entries } = useSavedWorkspacesStore.getState()
+  if (writable) exportBoot(entries)
+  if (writable && !autostartDone) {
     autostartDone = true
     // Tell the host which surviving panes can still be opened; it closes the
     // rest (or all of them after its deadline if this never arrives).

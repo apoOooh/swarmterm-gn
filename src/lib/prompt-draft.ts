@@ -53,6 +53,14 @@ export function draftRow(line: IBufferLine, cell: IBufferCell): DraftRow {
   return { text: text.trimEnd(), dim }
 }
 
+/** Columns a row uses, which is not its text length with wide characters. */
+export function rowWidth(line: IBufferLine, cell: IBufferCell): number {
+  for (let x = line.length - 1; x >= 0; x--) {
+    if (line.getCell(x, cell)?.getChars().trim()) return x + cell.getWidth()
+  }
+  return 0
+}
+
 /**
  * SWA-88: the exact text of the draft in Claude Code's box, or `undefined`
  * whenever it cannot be read back without guessing. Only the unambiguous

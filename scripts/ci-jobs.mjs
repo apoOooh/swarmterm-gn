@@ -107,5 +107,16 @@ export async function runJobs(cwd, heavy, logs) {
     'cargo test --locked --no-default-features --features corp --lib',
     'cargo test --locked --no-default-features',
   ])
+  // The host and the supervisor exercise real Windows pipes against test CLIs.
+  env.SW_BOOT_TEST_NODE = process.execPath
+  env.SW_TEST_HOST = join(cwd, 'src-tauri', 'target', 'debug', 'swarmterm-host.exe')
+  env.SW_TEST_RUNTIME = join(cwd, 'remote', 'boot', 'dist', 'runtime.mjs')
+  await job('boot', 'test', 30, [
+    'cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --lib -- --ignored --exact remote_boot::tests::isolated_supervisor_handshake_and_desktop_handoff',
+    'cargo build --locked --manifest-path src-tauri/Cargo.toml -p swarmterm-host --no-default-features',
+    'npm run remote:boot:test',
+    'pwsh -NoProfile -File scripts/remote-boot/Test-RemoteBoot.ps1',
+    'powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/remote-boot/Test-RemoteBoot.ps1',
+  ])
   await job('desktop', 'build', 90, ['npx tauri build --no-bundle -- --locked --no-default-features'])
 }

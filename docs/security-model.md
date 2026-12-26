@@ -563,6 +563,75 @@ labels. Paths, command text, process IDs, history and approvals are omitted.
 Terminal screens and transcripts can still expose them. No task approval
 or control operation is available through this dashboard.
 
+### Remote before sign-in
+
+[Optional and experimental](remote-before-login.md). It widens the exposure:
+a paired phone can control agent sessions on a PC at the sign-in screen, with
+the rights of the user who set it up. The controls:
+
+- The installer bundles the service and a private Node.js runtime. Only
+  explicit setup in Settings or PowerShell registers the service. Installing and
+  removing the service need an elevated process of the owner's own account
+  (same SID). Another administrator's credentials at the Windows prompt are
+  refused, so a standard account is not supported. Swarmterm asks for no
+  password and stores none.
+- `swarmterm-boot-service.exe` runs as LocalSystem from a folder in Program
+  Files that only administrators can change, with seven privileges. It has
+  no network, no pipe server and no script, and its only dependency is the
+  Windows bindings. Its settings (one account, one program path) can be
+  changed by administrators only. The owner may start and stop it and ask for
+  a check, nothing else.
+- Windows gives an administrator's password-free logon full rights. The
+  service removes the administrator group and all but six harmless
+  privileges, sets medium integrity and checks the result before it starts
+  anything. The supervisor refuses administrator rights as a second check. So
+  whoever can replace the per-user `swarmterm.exe` gains nothing beyond that user.
+  **Residual risk, measured:** that is the token, not the logon session.
+  A connection of a worker process to the file sharing of its own PC is answered
+  with the full token of the session, so such a process, including an agent the
+  phone starts, can reach administrator rights, as the owner is an
+  administrator. A separate session and other logon types (Windows refuses all
+  but network and batch for S4U) do not avoid it. Direct calls (services, WMI,
+  tasks, remote registry, pipes, SSPI, linked token) gave no administrator
+  rights. Most were refused, some connected: the local pipe and SSPI as the
+  plain user, pipes over network names without a usable impersonation. So the
+  share is the only path to administrator rights found among those tested. **Optional mitigation, measured:** with the
+  Windows service `LanmanServer` (file sharing) disabled the path is closed. The
+  set-up leaves that to the owner, because it ends all sharing from that PC. It
+  is not a proof of full isolation. A standard Windows account is no
+  mitigation: the set-up does not support it and it is not measured. The
+  set-up script warns, and the paired phone is trusted like an administrator of
+  that PC.
+- The logon is a network logon. In the tests it could not read or write the
+  owner's saved passwords (Credential Manager), and they were intact after
+  sign-in. A batch logon lost them. With the final build the worker was refused
+  in every captured attempt to seal a user-scope DPAPI secret. An earlier build could once, and the owner could not
+  read that secret after sign-in, while an older secret of the owner stayed
+  readable. Reading the owner's secrets after sign-in is not yet confirmed for
+  the final build.
+- For the time it is set up, `remote-boot.bin` holds a copy of the pairing
+  encrypted with machine-scope DPAPI, readable by the owner and SYSTEM only.
+  Someone with the disk of a PC without BitLocker can decrypt it. Removing the
+  pairing deletes the copy first.
+- The Corp edition, `DisableRemoteControl` and a switched-off terminal host
+  prevent the worker from running. The supervisor checks them at every start of a worker.
+- The worker reopens only sessions from the protected list. For a new session
+  the phone picks a CLI and an account from a list the supervisor has built,
+  and an existing workspace. It cannot send a program, an argument or a path.
+  New sessions never start in Bypass or YOLO, and at most 16 run. It cannot
+  pair another phone. Revoking the PC or the phone stops access.
+- A session comes back in the launch mode of its pane, also in Bypass or YOLO.
+  It then acts without asking while nobody is signed in. The list holds mode
+  ids, the supervisor alone knows the arguments. `DisableBypassModes` and
+  unknown ids keep the session from being reopened.
+- Menu keys follow the same rules and confirmations as in the app
+  (`src/remote/menu-rules.ts`). Prompts need a recognised empty message field.
+- The worker file in the install folder has the same protection as the
+  executables next to it: in the per-user Standard install, programs of that
+  user can change both.
+- No local or network listener serves requests. A loopback port is reserved
+  for the MCP address of the panes and answers 503 until the app takes over.
+
 A browser session on the gateway ends 60 minutes after its last use and at
 most 12 hours after sign-in. A live connection to a PC, registering and
 revoking count as use. A page that only polls the PC list does not.

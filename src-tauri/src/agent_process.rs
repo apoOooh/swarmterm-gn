@@ -6,6 +6,7 @@
 //! read "idle", so the brief's lines would run as commands. The only signal
 //! that does not depend on the screen is the process tree: the agent runs as a
 //! descendant of the pane's shell (it is started by a line typed into it).
+//! The before-sign-in worker launches a native CLI directly as the PTY root.
 
 /// One row of a process snapshot.
 #[derive(Debug, Clone)]
@@ -67,6 +68,80 @@ pub fn process_is_agent(exe: &str, cmdline: Option<&str>, agent_id: &str) -> boo
         return script_markers(agent_id).iter().any(|m| cmd.contains(m));
     }
     native_stem(agent_id).is_some_and(|n| stem(exe) == n)
+}
+
+/// A desktop shell starts the agent as a child. For a boot pane retain
+/// the host inventory facts separately from the later attach reply.
+pub(crate) enum AgentRoot {
+    Shell,
+    #[cfg(windows)]
+    Boot {
+        pid: u32,
+        spawn: String,
+    },
+    #[cfg(windows)]
+    Unverified,
+}
+
+impl AgentRoot {
+    #[cfg(windows)]
+    pub(crate) fn attached(
+        pane: &crate::host_client::detached::DetachedPane,
+        host: &std::path::Path,
+    ) -> Self {
+        if pane.host != host {
+            return Self::Unverified;
+        }
+        if !crate::host_client::launch::is_boot_dir(host) {
+            return Self::Shell;
+        }
+        let identity = pane.meta["bootIdentity"].as_str().unwrap_or_default();
+        let Some(pid) = pane.pid.filter(|&pid| pid != 0) else {
+            return Self::Unverified;
+        };
+        if identity.len() != 64
+            || !identity.bytes().all(|b| b.is_ascii_hexdigit())
+            || pane.spawn_id.is_empty()
+        {
+            return Self::Unverified;
+        }
+        Self::Boot {
+            pid,
+            spawn: pane.spawn_id.clone(),
+        }
+    }
+
+    pub(crate) fn matches(&self, actual_pid: u32, generation: &str, connected: bool) -> bool {
+        #[cfg(not(windows))]
+        let _ = (actual_pid, generation, connected);
+        match self {
+            Self::Shell => true,
+            #[cfg(windows)]
+            Self::Boot { pid, spawn } => connected && *pid == actual_pid && spawn == generation,
+            #[cfg(windows)]
+            Self::Unverified => false,
+        }
+    }
+}
+
+/// A verified boot launch has no fallback to a descendant. A leftover
+/// subprocess cannot stand in for the native agent the worker started.
+pub fn live_agent(
+    procs: &[ProcInfo],
+    root: u32,
+    agent_id: Option<&str>,
+    direct: bool,
+    cmdline: impl Fn(u32) -> Option<String>,
+) -> bool {
+    if !direct {
+        return agent_alive_in(procs, root, agent_id, cmdline);
+    }
+    let Some(agent @ ("claude-code" | "codex")) = agent_id else {
+        return false;
+    };
+    procs
+        .iter()
+        .any(|p| p.pid == root && process_is_agent(&p.exe, None, agent))
 }
 
 /// Whether a process matching `agent_id` lives anywhere below `root` (the
@@ -178,6 +253,66 @@ mod tests {
             parent,
             exe: exe.into(),
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn boot_agent_requires_matching_host_list_and_attach_facts() {
+        let host = std::path::Path::new("host/1.0.0-abc-boot");
+        let desktop = std::path::Path::new("host/1.0.0-abc");
+        let mut pane = crate::host_client::detached::DetachedPane {
+            terminal_id: "main".into(),
+            spawn_id: "first".into(),
+            pid: Some(3512),
+            cwd: String::new(),
+            host: host.into(),
+            meta: serde_json::json!({"bootIdentity": "a".repeat(64)}),
+        };
+        let root = AgentRoot::attached(&pane, host);
+        assert!(root.matches(3512, "first", true));
+        assert!(!root.matches(3512, "second", true));
+        assert!(!root.matches(123, "first", true));
+        assert!(!root.matches(3512, "first", false));
+        assert!(!AgentRoot::attached(&pane, desktop).matches(3512, "first", true));
+        pane.host = desktop.into();
+        assert!(matches!(
+            AgentRoot::attached(&pane, desktop),
+            AgentRoot::Shell
+        ));
+        pane.host = host.into();
+        pane.meta = serde_json::json!({});
+        assert!(!AgentRoot::attached(&pane, host).matches(3512, "first", true));
+    }
+
+    #[test]
+    fn boot_agent_is_the_root_even_with_an_unrelated_node_child() {
+        let procs = [p(3512, 3844, "claude.exe"), p(4684, 3512, "node.exe")];
+        let cli = Some("claude-code");
+        let stub = |_| Some("node C:/t/cli/stub.cjs claude".to_owned());
+        assert!(!live_agent(&procs, 3512, cli, false, stub));
+        assert!(live_agent(&procs, 3512, cli, true, stub));
+        assert!(live_agent(&procs[..1], 3512, cli, true, none));
+        assert!(live_agent(
+            &[p(4, 1, "CODEX.EXE")],
+            4,
+            Some("codex"),
+            true,
+            none
+        ));
+    }
+
+    #[test]
+    fn boot_agent_requires_the_expected_native_root() {
+        let cli = Some("claude-code");
+        let child = p(11, 10, "claude.exe");
+        for exe in ["pwsh.exe", "node.exe", "codex.exe"] {
+            let tree = [p(10, 1, exe), child.clone()];
+            assert!(!live_agent(&tree, 10, cli, true, |_| {
+                Some("node @anthropic-ai/claude-code/cli.js".into())
+            }));
+        }
+        assert!(!live_agent(&[child], 10, cli, true, none));
+        assert!(!live_agent(&[p(10, 1, "claude.exe")], 10, None, true, none));
     }
 
     #[test]

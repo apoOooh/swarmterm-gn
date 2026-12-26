@@ -55,6 +55,15 @@ impl DetachedPane {
 pub struct Detached {
     panes: HashMap<String, DetachedPane>,
     settled: bool,
+    /// Hosts whose list was taken. Of the others nobody knows what they run.
+    listed: HashSet<PathBuf>,
+    /// Generations to be closed. The host may be out of reach just then, and
+    /// must not bring them back with its next list.
+    closing: HashSet<(String, String)>,
+    /// Taken, and the host has not answered the attach yet. Such a pane is
+    /// in no other list, and a cleanup must not mistake it for an orphan.
+    /// Pane id to the host's data dir.
+    attaching: HashMap<String, PathBuf>,
 }
 
 impl Detached {
@@ -66,13 +75,17 @@ impl Detached {
         d
     }
 
-    /// Add one host's boot `list`. Returns the ids another host already
-    /// holds: ids are unique per app instance, so a second copy can only be
-    /// a leftover, and the caller closes it on `host`.
+    /// Take one host's boot `list`, in place of an earlier one. Returns what
+    /// the caller closes on `host`: panes given up before, and ids another
+    /// host already holds (they are unique per app instance, so a second copy
+    /// can only be a leftover).
     pub fn add(&mut self, list: &[Value], host: &Path) -> Vec<String> {
+        self.drop_host(host);
+        self.listed.insert(host.to_path_buf());
         let mut dupes = Vec::new();
         for p in list.iter().filter_map(|v| DetachedPane::from_info(v, host)) {
-            if self.panes.contains_key(&p.terminal_id) {
+            let given_up = (p.terminal_id.clone(), p.spawn_id.clone());
+            if self.panes.contains_key(&p.terminal_id) || self.closing.contains(&given_up) {
                 dupes.push(p.terminal_id);
             } else {
                 self.panes.insert(p.terminal_id.clone(), p);
@@ -81,9 +94,16 @@ impl Detached {
         dupes
     }
 
+    /// The connection to this host is gone and will list its panes again.
+    pub fn drop_host(&mut self, host: &Path) {
+        self.panes.retain(|_, p| p.host != host);
+    }
+
     /// Whether any detached pane runs on the host with this data dir.
     pub fn any_on(&self, host: &Path) -> bool {
-        self.panes.values().any(|p| p.host == host)
+        // A cut-off attach is tried again on the host's next connection.
+        let waiting = self.panes.values().map(|p| &p.host);
+        waiting.chain(self.attaching.values()).any(|h| h == host)
     }
 
     pub fn contains(&self, id: &str) -> bool {
@@ -100,6 +120,40 @@ impl Detached {
     /// create with the same id spawns a new generation.
     pub fn take(&mut self, id: &str) -> Option<DetachedPane> {
         self.panes.remove(id)
+    }
+
+    pub fn knows(&self, host: &Path) -> bool {
+        self.listed.contains(host)
+    }
+
+    pub fn begin_attach(&mut self, id: &str, host: &Path) {
+        self.attaching.insert(id.to_string(), host.to_owned());
+    }
+
+    /// Answered: shown by now, put back or gone.
+    pub fn end_attach(&mut self, id: &str) {
+        self.attaching.remove(id);
+    }
+
+    /// `list`, or nothing while a pane is being attached: it is in no list.
+    pub fn list_at_rest(&self) -> Option<Vec<DetachedPane>> {
+        self.attaching.is_empty().then(|| self.list())
+    }
+
+    /// Panes the app still wants: not opened yet or being attached.
+    pub fn wanted(&self) -> HashSet<String> {
+        let attaching = self.attaching.keys();
+        self.panes.keys().chain(attaching).cloned().collect()
+    }
+
+    /// The connection broke before the attach was answered.
+    pub fn put_back(&mut self, pane: DetachedPane) {
+        self.panes.entry(pane.terminal_id.clone()).or_insert(pane);
+    }
+
+    /// The host of this pane, if it is still detached.
+    pub fn host(&self, id: &str) -> Option<PathBuf> {
+        self.panes.get(id).map(|p| p.host.clone())
     }
 
     /// The host reported this generation removed or exited.
@@ -119,15 +173,17 @@ impl Detached {
             .filter(|id| !ids.contains(*id))
             .cloned()
             .collect();
-        close
-            .iter()
-            .filter_map(|id| self.panes.remove(id))
-            .collect()
+        self.release(&close)
     }
 
     /// A saved workspace was forgotten: its panes can never be opened.
     pub fn release(&mut self, ids: &[String]) -> Vec<DetachedPane> {
-        ids.iter().filter_map(|id| self.panes.remove(id)).collect()
+        let close: Vec<_> = ids.iter().filter_map(|id| self.panes.remove(id)).collect();
+        let keys = close
+            .iter()
+            .map(|p| (p.terminal_id.clone(), p.spawn_id.clone()));
+        self.closing.extend(keys);
+        close
     }
 
     /// No verdict in time: close everything still detached.
@@ -136,8 +192,29 @@ impl Detached {
             return Vec::new();
         }
         self.settled = true;
-        self.panes.drain().map(|(_, p)| p).collect()
+        let all: Vec<String> = self.panes.keys().cloned().collect();
+        self.release(&all)
     }
+}
+
+/// Panes a host still runs although this app neither waits to attach them
+/// nor shows them. `shown` maps the app's panes to their generation. An id
+/// shown with another generation was started again here, so the listed one
+/// is a second run of the same session even while it is detached.
+pub fn unseen(
+    listed: &[Value],
+    host: &Path,
+    detached: &HashSet<String>,
+    shown: &HashMap<String, String>,
+) -> Vec<DetachedPane> {
+    listed
+        .iter()
+        .filter_map(|v| DetachedPane::from_info(v, host))
+        .filter(|p| match shown.get(&p.terminal_id) {
+            Some(spawn) => *spawn != p.spawn_id,
+            None => !detached.contains(&p.terminal_id),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -178,6 +255,68 @@ mod tests {
         // the dying generation must not be offered again.
         assert!(d.take("a").is_none());
         assert!(!d.contains("a"));
+    }
+
+    #[test]
+    fn a_new_list_replaces_the_old_one_but_never_revives_what_was_given_up() {
+        let (host, other) = (Path::new("h"), Path::new("o"));
+        let list = [info("a", "g1"), info("b", "g1"), info("c", "g1")];
+        let mut d = Detached::default();
+        assert!(!d.knows(host));
+        assert!(d.add(&list, host).is_empty() && d.knows(host) && !d.knows(other));
+        d.release(&["a".to_string()]);
+        // Reconnected: still there, so it is closed now. The rest waits on.
+        assert_eq!(d.add(&list[..2], host), ["a"]);
+        assert_eq!(d.list().len(), 1);
+        assert!(d.contains("b"));
+        // Another generation of the id was not given up.
+        assert!(d.add(&[info("a", "g2")], host).is_empty());
+        assert!(d.contains("a") && !d.contains("b"));
+    }
+
+    #[test]
+    fn a_pane_whose_attach_was_cut_off_waits_again() {
+        let list = [info("a", "g1")];
+        let mut d = Detached::from_list(&list);
+        let pane = d.take("a").unwrap();
+        d.begin_attach("a", Path::new("h"));
+        // Another pane reconnects meanwhile and looks for orphans.
+        let orphans =
+            |d: &Detached| unseen(&list, Path::new("h"), &d.wanted(), &HashMap::new()).len();
+        assert!(d.list_at_rest().is_none() && orphans(&d) == 0);
+        assert!(d.any_on(Path::new("h")) && !d.any_on(Path::new("other")));
+        d.put_back(pane.clone());
+        d.end_attach("a");
+        assert_eq!(d.list_at_rest(), Some(vec![pane.clone()]));
+        assert_eq!(orphans(&d), 0);
+        assert_eq!(d.take("a"), Some(pane.clone()));
+        assert_eq!(orphans(&d), 1);
+        // A newer list may already hold it.
+        d.add(&[info("a", "g2")], Path::new("h"));
+        d.put_back(pane);
+        assert_eq!(d.take("a").unwrap().spawn_id, "g2");
+    }
+
+    #[test]
+    fn a_pane_off_the_list_that_its_host_still_runs_is_found() {
+        let listed = [
+            info("waiting", "g1"),
+            info("attached", "g1"),
+            info("lost", "g1"),
+            info("restarted", "g1"),
+            info("restarted-and-listed-again", "g1"),
+        ];
+        let shown = [
+            ("attached", "g1"),
+            ("restarted", "g2"),
+            ("restarted-and-listed-again", "g2"),
+        ];
+        let shown = shown.map(|(id, g)| (id.to_string(), g.to_string())).into();
+        let detached = set(&["waiting", "restarted-and-listed-again"]);
+        let found = unseen(&listed, Path::new("h"), &detached, &shown);
+        let ids: Vec<_> = found.iter().map(|p| p.terminal_id.as_str()).collect();
+        assert_eq!(ids, ["lost", "restarted", "restarted-and-listed-again"]);
+        assert!(found.iter().all(|p| p.spawn_id == "g1"));
     }
 
     #[test]

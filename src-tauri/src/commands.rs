@@ -719,7 +719,8 @@ pub fn child_priority_set(
 }
 
 /// Screen-independent proof that the pane's agent CLI is still running: a
-/// process matching its agent id lives below the pane's shell. Used by the
+/// process matching its agent id lives below the pane's shell or is the
+/// verified root of a direct launch before sign-in. Used by the
 /// handoff delivery right before paste and before Enter. Any doubt (unknown
 /// pane, no pid, snapshot failure, non-Windows) answers `false`.
 ///
@@ -728,22 +729,42 @@ pub fn child_priority_set(
 #[tauri::command]
 pub async fn terminal_agent_alive(app: AppHandle, id: String) -> bool {
     // Copy what we need and drop the lock before the (slower) OS snapshot.
-    let (pid, agent_id) = match app.state::<AppState>().terminals.lock().unwrap().get(&id) {
-        Some(t) => (t.pid, t.agent_id.clone()),
-        None => return false,
-    };
-    let Some(pid) = pid else { return false };
-    tauri::async_runtime::spawn_blocking(move || match crate::agent_process::snapshot() {
-        Some(procs) => crate::agent_process::agent_alive_in(
-            &procs,
+    let state = app.state::<AppState>();
+    let (pid, agent_id, spawn, direct) = {
+        let terminals = state.terminals.lock().unwrap();
+        let Some(t) = terminals.get(&id) else {
+            return false;
+        };
+        let Some(pid) = t.pid else { return false };
+        if !t.agent_root.matches(pid, &t.spawn_id, t.is_hosted()) {
+            return false;
+        }
+        (
             pid,
-            agent_id.as_deref(),
-            crate::agent_process::command_line,
-        ),
-        None => false,
-    })
-    .await
-    .unwrap_or(false)
+            t.agent_id.clone(),
+            t.spawn_id.clone(),
+            !matches!(t.agent_root, crate::agent_process::AgentRoot::Shell),
+        )
+    };
+    let alive =
+        tauri::async_runtime::spawn_blocking(move || match crate::agent_process::snapshot() {
+            Some(procs) => crate::agent_process::live_agent(
+                &procs,
+                pid,
+                agent_id.as_deref(),
+                direct,
+                crate::agent_process::command_line,
+            ),
+            None => false,
+        })
+        .await
+        .unwrap_or(false);
+    // A disconnect or same-id respawn during the snapshot invalidates it.
+    let terminals = state.terminals.lock().unwrap();
+    alive
+        && terminals.get(&id).is_some_and(|t| {
+            t.spawn_id == spawn && t.pid == Some(pid) && (!direct || t.is_hosted())
+        })
 }
 
 /// Renderer → Rust mirror of a pane's agent display state (`working` /
@@ -2487,4 +2508,108 @@ pub async fn remote_attachment(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// The signed-in owner can always inspect and remove a previous installation.
+#[tauri::command]
+pub async fn remote_boot_manage(
+    webview: tauri::Webview,
+    action: String,
+) -> Result<serde_json::Value, String> {
+    files_main_only(&webview)?;
+    #[cfg(windows)]
+    if !cfg!(feature = "corp") && webview.config().identifier == "com.apooooh.swarmterm.gn" {
+        let permitted = webview
+            .state::<AppState>()
+            .admin_policy
+            .check(crate::policy::Lock::RemoteControl)
+            .is_ok();
+        return crate::remote_boot::manage::manage(&action, permitted).await;
+    }
+    let _ = action;
+    Err("Remote before sign-in requires the standard Windows installation.".into())
+}
+
+/// The window runs. Without it for ten minutes the app gives the phone's
+/// connection back (`remote_boot/desktop.rs`). Answers whether Remote before
+/// sign-in is set up here.
+#[tauri::command]
+pub async fn remote_boot_pulse(webview: tauri::Webview) -> Result<bool, String> {
+    files_main_only(&webview)?;
+    #[cfg(windows)]
+    return Ok(crate::remote_boot::pulse(webview.app_handle()));
+    #[cfg(not(windows))]
+    Ok(false)
+}
+
+/// Codes of what would not work at the next restart, empty if all is well.
+#[tauri::command]
+pub async fn remote_boot_report(webview: tauri::Webview) -> Result<Vec<String>, String> {
+    files_main_only(&webview)?;
+    #[cfg(windows)]
+    {
+        let app = webview.app_handle().clone();
+        tauri::async_runtime::spawn_blocking(move || crate::remote_boot::report(&app))
+            .await
+            .map_err(|_| "Check unavailable".to_owned())
+    }
+    #[cfg(not(windows))]
+    Ok(Vec::new())
+}
+
+/// No launch strings, executable paths, or credentials from the WebView.
+#[tauri::command]
+pub async fn save_boot_panes(
+    webview: tauri::Webview,
+    panes: serde_json::Value,
+) -> Result<(), String> {
+    files_main_only(&webview)?;
+    #[cfg(windows)]
+    {
+        if cfg!(feature = "corp") || webview.config().identifier != "com.apooooh.swarmterm.gn" {
+            return Ok(());
+        }
+        let dir = webview
+            .path()
+            .app_local_data_dir()
+            .map_err(|e| e.to_string())?;
+        if dir
+            .join("remote-boot.json")
+            .try_exists()
+            .map_err(|_| "Cannot inspect boot configuration")?
+        {
+            let permitted = webview
+                .state::<AppState>()
+                .admin_policy
+                .check(crate::policy::Lock::RemoteControl)
+                .is_ok();
+            return tauri::async_runtime::spawn_blocking(move || {
+                crate::remote_boot::save_if_allowed(&dir, panes, permitted)
+            })
+            .await
+            .map_err(|_| "Boot snapshot failed".to_owned())?;
+        }
+    }
+    let _ = panes;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn remote_desktop_ready(
+    webview: tauri::Webview,
+    complete: bool,
+    force: Option<bool>,
+) -> Result<Option<Vec<(String, String)>>, String> {
+    files_main_only(&webview)?;
+    #[cfg(windows)]
+    if webview.config().identifier == "com.apooooh.swarmterm.gn" {
+        let handle = webview.app_handle().clone();
+        return tauri::async_runtime::spawn_blocking(move || {
+            crate::remote_boot::ready(&handle, complete, force.unwrap_or(false))
+        })
+        .await
+        .map_err(|_| "Boot handshake failed".to_owned())?;
+    }
+    let _ = (complete, force);
+    Ok(None)
 }

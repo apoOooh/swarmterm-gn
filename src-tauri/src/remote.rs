@@ -86,25 +86,52 @@ pub(crate) async fn secret(
         .map_err(|e| e.to_string())?
 }
 
-fn credential(dir: PathBuf, save: Option<String>) -> Result<String, String> {
+pub(crate) fn credential(dir: PathBuf, save: Option<String>) -> Result<String, String> {
+    if let Some(value) = save {
+        // The copy for the time before sign-in must never outlive a pairing.
+        #[cfg(windows)]
+        crate::remote_boot::follow(&dir, &value, || store(&dir, &value))?;
+        #[cfg(not(windows))]
+        store(&dir, &value)?;
+        return Ok(String::new());
+    }
+    let own = stored(&dir);
+    #[cfg(windows)]
+    if own.as_deref().is_ok_and(str::is_empty) || own.is_err() {
+        if let Some(pairing) = crate::remote_boot::pairing(&dir) {
+            return Ok(pairing);
+        }
+    }
+    own
+}
+
+fn store(dir: &Path, value: &str) -> Result<(), String> {
     let path = dir.join("remote-control.bin");
-    if save.as_deref() == Some("") {
+    if value.is_empty() {
         if path.try_exists().map_err(|e| e.to_string())? {
             std::fs::remove_file(path).map_err(|e| e.to_string())?;
         }
-        return Ok(String::new());
+        return Ok(());
     }
     if !cfg!(windows) {
         return Err("Remote control disabled by policy".into());
     }
-    if let Some(value) = save {
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let tmp = dir.join("remote-control.tmp");
-        std::fs::write(&tmp, protect(value.into_bytes(), true)?).map_err(|e| e.to_string())?;
-        std::fs::rename(tmp, path).map_err(|e| e.to_string())?;
-        return Ok(String::new());
-    }
-    match std::fs::read(path) {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let tmp = dir.join("remote-control.tmp");
+    let sealed = protect(value.as_bytes().to_vec(), true)?;
+    // On disk before the rename: a power cut must not leave an empty pairing.
+    std::fs::File::create(&tmp)
+        .and_then(|mut file| {
+            std::io::Write::write_all(&mut file, &sealed)?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(tmp, path))
+        .map_err(|e| e.to_string())
+}
+
+/// What `remote-control.bin` holds, empty without one.
+pub(crate) fn stored(dir: &Path) -> Result<String, String> {
+    match std::fs::read(dir.join("remote-control.bin")) {
         Ok(data) => String::from_utf8(protect(data, false)?).map_err(|e| e.to_string()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         Err(e) => Err(e.to_string()),
@@ -117,10 +144,28 @@ fn protect(_: Vec<u8>, _: bool) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(windows)]
-fn protect(mut bytes: Vec<u8>, seal: bool) -> Result<Vec<u8>, String> {
+pub(crate) fn protect(bytes: Vec<u8>, seal: bool) -> Result<Vec<u8>, String> {
+    dpapi(bytes, seal, 0)
+}
+
+/// Opens in every logon on this PC. The file's access list has to keep other
+/// users out.
+#[cfg(windows)]
+pub(crate) fn protect_for_this_pc(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    use windows_sys::Win32::Security::Cryptography::CRYPTPROTECT_LOCAL_MACHINE;
+    dpapi(bytes, true, CRYPTPROTECT_LOCAL_MACHINE)
+}
+
+#[cfg(windows)]
+pub(crate) const MAX_SEALED: usize = 65536 + 4096;
+
+#[cfg(windows)]
+fn dpapi(mut bytes: Vec<u8>, seal: bool, scope: u32) -> Result<Vec<u8>, String> {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
-    if bytes.is_empty() || bytes.len() > 65536 {
+    // A sealed DPAPI blob includes provider metadata and padding.
+    let limit = if seal { 65536 } else { MAX_SEALED };
+    if bytes.is_empty() || bytes.len() > limit {
         return Err("Invalid remote credential size".into());
     }
     let input = CRYPT_INTEGER_BLOB {
@@ -140,7 +185,7 @@ fn protect(mut bytes: Vec<u8>, seal: bool) -> Result<Vec<u8>, String> {
                 null(),
                 null(),
                 null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
+                CRYPTPROTECT_UI_FORBIDDEN | scope,
                 &mut out,
             )
         } else {

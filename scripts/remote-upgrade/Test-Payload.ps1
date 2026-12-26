@@ -83,6 +83,36 @@ try {
     $binaryDir = Join-Path $root '1.35.14'
     & $verify -SetupPath $first -ReleaseVersion '1.35.14' -BinaryDir $binaryDir
     Assert-Rejected { & $verify -SetupPath $legacy -ReleaseVersion '1.35.14' -BinaryDir $binaryDir } 'nested decoy'
+    # Remote before sign-in: exactly the built files and an app the service may start in Standard, nothing in Corp.
+    $bundle = Join-Path $root 'swarmterm-boot.mjs'
+    $service = Join-Path $root 'swarmterm-boot-service.exe'
+    Set-Content -LiteralPath $bundle -Value 'worker'
+    Set-Content -LiteralPath $service -Value 'service'
+    Copy-Item -LiteralPath $service -Destination $binaryDir
+    Assert-Rejected { & $verify -SetupPath $first -ReleaseVersion '1.35.14' -BinaryDir $binaryDir -BootBundle $bundle } 'missing worker'
+    $withWorker = Join-Path $root 'worker.zip'
+    Copy-Item -LiteralPath $first -Destination $withWorker
+    Compress-Archive -LiteralPath $bundle -DestinationPath $withWorker -Update
+    Assert-Rejected { & $verify -SetupPath $withWorker -ReleaseVersion '1.35.14' -BinaryDir $binaryDir -BootBundle $bundle } 'missing service'
+    Compress-Archive -LiteralPath $service -DestinationPath $withWorker -Update
+    Assert-Rejected { & $verify -SetupPath $withWorker -ReleaseVersion '1.35.14' -BinaryDir $binaryDir -BootBundle $bundle } 'app without the start contract'
+    $marked = Join-Path $binaryDir $script:ExeName
+    $plain = [IO.File]::ReadAllBytes($marked)
+    Add-Content -LiteralPath $marked -Value 'swarmterm-remote-boot-contract:1;'
+    Compress-Archive -LiteralPath $marked -DestinationPath $withWorker -Update
+    Assert-Rejected { & $verify -SetupPath $withWorker -ReleaseVersion '1.35.14' -BinaryDir $binaryDir -BootBundle $bundle } 'missing private runtime'
+    $runtime = New-Item -ItemType Directory -Path (Join-Path $root 'boot-runtime')
+    Set-Content (Join-Path $runtime 'node.exe') 'test runtime'
+    Set-Content (Join-Path $runtime 'LICENSE.txt') 'test notices'
+    Compress-Archive -LiteralPath $runtime.FullName -DestinationPath $withWorker -Update
+    & $verify -SetupPath $withWorker -ReleaseVersion '1.35.14' -BinaryDir $binaryDir -BootBundle $bundle
+    Set-Content (Join-Path $runtime 'node.exe') 'different runtime'
+    Assert-Rejected { & $verify -SetupPath $withWorker -ReleaseVersion '1.35.14' -BinaryDir $binaryDir -BootBundle $bundle } 'changed private runtime'
+    Set-Content (Join-Path $runtime 'node.exe') 'test runtime'
+    Assert-Rejected { & $verify -SetupPath $withWorker -ReleaseVersion '1.35.14' -BinaryDir $binaryDir } 'worker in Corp'
+    Set-Content -LiteralPath $bundle -Value 'other build'
+    Assert-Rejected { & $verify -SetupPath $withWorker -ReleaseVersion '1.35.14' -BinaryDir $binaryDir -BootBundle $bundle } 'worker of another build'
+    [IO.File]::WriteAllBytes($marked, $plain)
     Set-Content -LiteralPath (Join-Path $binaryDir $script:RunnerName) -Value 'changed'
     Assert-Rejected { & $verify -SetupPath $first -ReleaseVersion '1.35.14' -BinaryDir $binaryDir } 'package differs from release runner'
 

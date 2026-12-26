@@ -1,6 +1,9 @@
 import { Link2, Smartphone } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { Button } from '@/components/ui/button'
+import { isWindowsPlatform } from '@/lib/platform'
+import { useEdition } from '@/store/policy-store'
+import { BootSettings } from './BootSettings'
 import {
   useRemote, enable, login, copyLogin, pair, confirmPhone, revoke, disable, disconnect, resume, setupQr, pairQr,
 } from './desktop'
@@ -44,6 +47,7 @@ function ScanPhone({ code }: { code: string }) {
 }
 
 export function RemotePanel() {
+  const edition = useEdition()
   const {
     enabled, removalFailed, paused, paired, code, signInNotice, checkingRegistration, status,
     pairingMode, connected, pending, savingPair, verification,
@@ -113,6 +117,9 @@ export function RemotePanel() {
           </Button>
         )}
       </div>
+      {edition === 'standard' && isWindowsPlatform() && (
+        <BootSettings paired={enabled && paired && !savingPair} />
+      )}
     </section>
   )
 }

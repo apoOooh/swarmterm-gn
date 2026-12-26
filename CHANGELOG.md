@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [1.36.0] - 2026-12-26
+
+[Changes since 1.35.28](https://github.com/apoOooh/swarmterm-gn/compare/v1.35.28...v1.36.0)
+
+### Added
+
+- **Remote before sign-in** is an experimental option in the Standard Windows
+  edition. A paired phone can resume saved Claude Code and Codex conversations
+  and start new sessions after a restart. The desktop takes over at sign-in.
+- The installer includes the service and its private Node.js runtime.
+  The service is off by default. Enable, check or disable it in
+  **Settings → Remote control**. Existing pairings carry over.
+- Setup requires a local Windows administrator account. Only enable this
+  for a phone you trust with administrator access. Read the
+  [setup and recovery guide](docs/remote-before-login.md) before relying on it.
+
 ## [1.35.28] - 2026-12-26
 
 [Changes since 1.35.24](https://github.com/apoOooh/swarmterm-gn/compare/v1.35.24...v1.35.28)

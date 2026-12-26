@@ -13,7 +13,10 @@
 //!   client sends, so auth, `mcp_gate` ("connected") and every tool are
 //!   unchanged; the proxy adds no capability.
 //! * Anywhere else, or when the app is not reachable at `initialize`, it is a
-//!   valid MCP server with no tools: the CLI shows it connected and quiet.
+//!   valid MCP server with no tools: the CLI shows it connected and quiet. In
+//!   a pane it keeps asking for the app, which may start later (the pane was
+//!   opened before the Windows sign-in, or outlived the app). Once the app
+//!   answers, it relays and tells the client to read the tool list again.
 //!
 //! Only loopback `http://127.0.0.1:<port>/mcp` is accepted as upstream, so a
 //! bearer never leaves the machine. Nothing but protocol lines goes to
@@ -40,6 +43,20 @@ const HANDSHAKE: std::time::Duration = if cfg!(test) {
     std::time::Duration::from_millis(500)
 } else {
     std::time::Duration::from_secs(10)
+};
+
+/// First and longest wait between two attempts to reach an app that was not
+/// there at `initialize`.
+const RETRY: (std::time::Duration, std::time::Duration) = if cfg!(test) {
+    (
+        std::time::Duration::from_millis(20),
+        std::time::Duration::from_millis(100),
+    )
+} else {
+    (
+        std::time::Duration::from_secs(2),
+        std::time::Duration::from_secs(30),
+    )
 };
 
 /// Where to relay to. `None` = answer as the empty server.
@@ -196,6 +213,8 @@ struct Proxy {
     /// The client's own `initialize`, replayed when the session is gone.
     init: Mutex<Option<Value>>,
     offline: AtomicBool,
+    /// The client finished its handshake and may get notifications.
+    ready: AtomicBool,
 }
 
 impl Proxy {
@@ -224,6 +243,7 @@ impl Proxy {
             session: Mutex::new(None),
             protocol: Mutex::new(None),
             init: Mutex::new(None),
+            ready: AtomicBool::new(false),
         }
     }
 
@@ -309,8 +329,10 @@ impl Proxy {
         Posted::Done
     }
 
-    async fn initialize(&self, msg: Value, out: &Out) {
+    /// False: the empty server answered, but `reconnect` may find the app.
+    async fn initialize(&self, msg: Value, out: &Out) -> bool {
         *self.init.lock().await = Some(msg.clone());
+        self.ready.store(false, Ordering::Release);
         if !self.offline.load(Ordering::Acquire) {
             let version = msg
                 .pointer("/params/protocolVersion")
@@ -319,7 +341,7 @@ impl Proxy {
             match self.post_handshake(&msg, Some(out)).await {
                 Posted::Done => {
                     *self.protocol.lock().await = version;
-                    return;
+                    return true;
                 }
                 Posted::SessionGone(_) | Posted::Failed(_) => {
                     // The pane outlived its app, or the app is starting: a
@@ -329,9 +351,30 @@ impl Proxy {
                 }
             }
         }
-        if let Some(reply) = empty_reply(&msg) {
+        let later = self.upstream.is_some();
+        if let Some(mut reply) = empty_reply(&msg) {
+            if later {
+                reply["result"]["capabilities"]["tools"]["listChanged"] = json!(true);
+            }
             out.send(&reply);
         }
+        !later
+    }
+
+    /// Ask for the app until it answers, then switch from the empty server to
+    /// relaying. Ends with the client (`serve` aborts it).
+    async fn reconnect(self: Arc<Self>, out: Out) {
+        let mut wait = RETRY.0;
+        loop {
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(RETRY.1);
+            if self.ready.load(Ordering::Acquire) && self.open_session().await {
+                break;
+            }
+        }
+        eprintln!("swarmterm --mcp-stdio: Swarmterm answers now, serving its tools");
+        self.offline.store(false, Ordering::Release);
+        out.send(&json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }));
     }
 
     /// Replay the client's `initialize` for a fresh session, unless another
@@ -341,6 +384,11 @@ impl Proxy {
         if self.session.lock().await.as_deref() != Some(stale) {
             return true;
         }
+        self.open_session().await
+    }
+
+    /// The client's own handshake once more, without answers to the client.
+    async fn open_session(&self) -> bool {
         let Some(mut init) = self.init.lock().await.clone() else {
             return false;
         };
@@ -349,12 +397,19 @@ impl Proxy {
         if !matches!(self.post_handshake(&init, None).await, Posted::Done) {
             return false;
         }
+        *self.protocol.lock().await = init
+            .pointer("/params/protocolVersion")
+            .and_then(Value::as_str)
+            .map(str::to_string);
         let initialized = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
         matches!(self.post_handshake(&initialized, None).await, Posted::Done)
     }
 
     async fn handle(self: Arc<Self>, msg: Value, out: Out) {
         if self.offline.load(Ordering::Acquire) {
+            if method(&msg) == Some("notifications/initialized") {
+                self.ready.store(true, Ordering::Release);
+            }
             if let Some(reply) = empty_reply(&msg) {
                 out.send(&reply);
             }
@@ -405,6 +460,7 @@ pub async fn serve(
 ) {
     let proxy = Arc::new(Proxy::new(upstream));
     let mut tasks = tokio::task::JoinSet::new();
+    let mut reconnect: Option<tokio::task::JoinHandle<()>> = None;
     while let Some(line) = input.recv().await {
         if line.trim().is_empty() {
             continue;
@@ -417,11 +473,19 @@ pub async fn serve(
             }
         };
         if method(&msg) == Some("initialize") && is_request(&msg) {
-            proxy.initialize(msg, &out).await;
+            if let Some(earlier) = reconnect.take() {
+                earlier.abort();
+            }
+            if !proxy.initialize(msg, &out).await {
+                reconnect = Some(tokio::spawn(proxy.clone().reconnect(out.clone())));
+            }
         } else {
             tasks.spawn(proxy.clone().handle(msg, out.clone()));
         }
         while tasks.try_join_next().is_some() {}
+    }
+    if let Some(reconnect) = reconnect {
+        reconnect.abort();
     }
     // stdin closed. An MCP client shutting down this way no longer reads,
     // but a one-shot caller (`echo … | swarmterm --mcp-stdio`) still waits
@@ -554,9 +618,14 @@ mod tests {
         seen_auth: std::sync::Mutex<Vec<String>>,
         seen_headers: std::sync::Mutex<Vec<HeaderMap>>,
         inits: AtomicUsize,
+        /// Like the worker that holds the port before the Windows sign-in.
+        down: AtomicBool,
     }
 
     async fn fake_mcp(State(fake): State<Arc<Fake>>, headers: HeaderMap, body: String) -> Response {
+        if fake.down.load(Ordering::SeqCst) {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
         let auth = headers
             .get("authorization")
             .and_then(|v| v.to_str().ok())
@@ -770,6 +839,55 @@ mod tests {
         .await;
         assert!(got[0].get("result").is_some(), "{}", got[0]);
         assert_eq!(got[1]["result"]["tools"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_client_that_started_before_the_app_gets_its_tools_later() {
+        let (fake, url) = start_fake().await;
+        fake.down.store(true, Ordering::SeqCst);
+        let up = Upstream {
+            url,
+            bearer: "tok".into(),
+        };
+        let (in_tx, in_rx) = mpsc::unbounded_channel();
+        let (out_tx, out_rx) = std::sync::mpsc::channel::<String>();
+        let serving = tokio::spawn(serve(in_rx, Out(out_tx), Some(up)));
+        let out_rx = Arc::new(std::sync::Mutex::new(out_rx));
+        let next = || {
+            let rx = out_rx.clone();
+            async move {
+                let line = tokio::task::spawn_blocking(move || {
+                    let wait = std::time::Duration::from_secs(5);
+                    rx.lock().unwrap().recv_timeout(wait)
+                });
+                serde_json::from_str::<Value>(&line.await.unwrap().unwrap()).unwrap()
+            }
+        };
+        let list = |id: i64| json!({"jsonrpc":"2.0","id":id,"method":"tools/list"}).to_string();
+        in_tx.send(init(0).to_string()).unwrap();
+        let hello = next().await;
+        assert_eq!(
+            hello["result"]["capabilities"]["tools"]["listChanged"],
+            true
+        );
+        in_tx.send(list(1)).unwrap();
+        assert_eq!(next().await["result"]["tools"], json!([]));
+        // The app takes over, but this client may not be notified yet.
+        fake.down.store(false, Ordering::SeqCst);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(fake.inits.load(Ordering::SeqCst), 0);
+        in_tx
+            .send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}).to_string())
+            .unwrap();
+        assert_eq!(next().await["method"], "notifications/tools/list_changed");
+        in_tx.send(list(2)).unwrap();
+        assert_eq!(next().await["result"]["tools"][0]["name"], "war_room.send");
+        assert_eq!(fake.inits.load(Ordering::SeqCst), 1);
+        let headers = fake.seen_headers.lock().unwrap().last().unwrap().clone();
+        assert_eq!(headers[VERSION_HEADER], "2025-06-18");
+        // A closing client is not kept waiting by the search for the app.
+        drop(in_tx);
+        serving.await.unwrap();
     }
 
     #[tokio::test]

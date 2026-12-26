@@ -290,7 +290,8 @@ pub struct ManagedTerminal {
     #[cfg(windows)]
     pub(crate) task: Option<crate::task_guidance::Pane>,
     pub spawn_id: String,
-    /// Shell process id; root of the tree `terminal_agent_alive` searches.
+    pub(crate) agent_root: crate::agent_process::AgentRoot,
+    /// PTY root process id reported at spawn or attach.
     pub pid: Option<u32>,
     pub agent_id: Option<String>,
     /// Configured spawn cwd; OSC 7 shell navigation must not change the explorer's root.
@@ -858,12 +859,7 @@ fn spawn_terminal_inner(
             // A pane of that kind that survived the last app instance in the
             // terminal host must not keep running detached: end it.
             #[cfg(windows)]
-            if let Some((_, client, _ticket)) = app
-                .try_state::<crate::host_client::HostHub>()
-                .and_then(|hub| hub.take_detached(&id))
-            {
-                client.conn.kill(&id);
-            }
+            crate::host_client::terminal_host_release(app.clone(), vec![id.clone()]);
             return CreateTerminalResult::err(e);
         }
     }
@@ -871,18 +867,9 @@ fn spawn_terminal_inner(
     // (SWA-56): take it over instead of starting a new one. No template line,
     // no resume — the program is still running.
     #[cfg(windows)]
-    let on_data = match app
-        .try_state::<crate::host_client::HostHub>()
-        .and_then(|hub| hub.take_detached(&id))
-    {
-        // The ticket lives until the attach is answered (`retire_idle`).
-        Some((pane, client, _ticket)) => {
-            match attach_hosted(app, state, &id, pane, on_data, client) {
-                Ok(result) => return result,
-                Err(on_data) => on_data,
-            }
-        }
-        None => on_data,
+    let on_data = match attach_surviving(app, state, &id, on_data) {
+        Ok(result) => return result,
+        Err(on_data) => on_data,
     };
     // The renderer quotes a brief for the shell the pane asked for. If that
     // shell is unavailable, `plan_spawn` falls back to the default one, which
@@ -1020,6 +1007,54 @@ fn enroll_lock(account_id: &str) -> std::sync::Arc<std::sync::Mutex<()>> {
         .clone()
 }
 
+/// The default account keeps the policy-filtered profile pointers. A named
+/// account replaces its pointer and removes credential overrides in both
+/// desktop and pre-login panes.
+pub(crate) fn pane_environment(
+    mut inherited: crate::terminal_env::EnvPlan,
+    account: Option<&crate::accounts::AgentAccount>,
+) -> crate::terminal_env::EnvPlan {
+    if let Some(account) = account {
+        crate::accounts::apply_environment(&mut inherited, account);
+    }
+    inherited
+}
+
+/// The part of a pane's environment that does not depend on the running
+/// app, shared with panes the pre-login worker starts.
+///
+/// PATH is the registry's as of now (SWA-83 V3): a CLI or Git installed while
+/// Swarmterm runs is found in a new pane without an app restart. Only
+/// appended, so whatever order the app's own PATH has keeps winning.
+/// Dev builds also drop Cargo's build-script folders (SWA-108), or agent
+/// shims run by cmd.exe miss `node` behind a PATH over 8191 chars.
+///
+/// Claude Code runs hooks through Git Bash and finds it only via `git` on
+/// PATH or the standard folders; tell it where ours is when it would not
+/// (registry install root, SWA-83). A value the user set always wins.
+pub(crate) fn complete_environment(
+    env: &mut crate::terminal_env::EnvPlan,
+    agent_id: Option<&str>,
+    profile_dir: Option<&std::path::Path>,
+    home: &std::path::Path,
+) {
+    let path_now = crate::runtime_path::for_children(&crate::runtime_path::refreshed(
+        env.get("PATH").unwrap_or_default(),
+    ));
+    env.set("PATH", path_now);
+    if agent_id == Some("claude-code") {
+        let config = crate::voice::completion::reader::claude_config_dir(profile_dir, home);
+        let found = crate::git_bash::find(Some(&config));
+        if let Some(value) =
+            crate::git_bash::pane_value(found.as_ref(), env.get("CLAUDE_CODE_GIT_BASH_PATH"))
+        {
+            env.set("CLAUDE_CODE_GIT_BASH_PATH", value);
+        }
+    }
+    env.set("COLORTERM", "truecolor");
+    env.set("TERM", "xterm-256color");
+}
+
 fn plan_spawn(
     app: &AppHandle,
     state: &AppState,
@@ -1067,38 +1102,16 @@ fn plan_spawn(
     // filter runs before the app's own variables are set, so those always
     // reach the pane. The plan is complete on purpose: the host clears its
     // own environment and spawns exactly this (SWA-54 `CreateSpec.env`).
-    let mut env = state.env_policy_snapshot().inherited();
-    if let Some(account) = &account {
-        crate::accounts::apply_environment(&mut env, account);
-    }
+    let mut env = pane_environment(state.env_policy_snapshot().inherited(), account.as_ref());
     let profile_dir = account
         .as_ref()
         .map(|a| std::path::PathBuf::from(&a.config_dir));
-    // The registry PATH as of now (SWA-83 V3): a CLI or Git installed while
-    // Swarmterm runs is found in a new pane without an app restart. Only
-    // appended, so whatever order the app's own PATH has keeps winning.
-    // Dev builds also drop Cargo's build-script folders (SWA-108), or agent
-    // shims run by cmd.exe miss `node` behind a PATH over 8191 chars.
-    let path_now = crate::runtime_path::for_children(&crate::runtime_path::refreshed(
-        env.get("PATH").unwrap_or_default(),
-    ));
-    env.set("PATH", path_now);
-    // Claude Code runs hooks through Git Bash and finds it only via `git` on
-    // PATH or the standard folders; tell it where ours is when it would not
-    // (registry install root, SWA-83). A value the user set always wins.
-    if options.agent_id.as_deref() == Some("claude-code") {
-        let home = app.path().home_dir().unwrap_or_default();
-        let config =
-            crate::voice::completion::reader::claude_config_dir(profile_dir.as_deref(), &home);
-        let found = crate::git_bash::find(Some(&config));
-        if let Some(value) =
-            crate::git_bash::pane_value(found.as_ref(), env.get("CLAUDE_CODE_GIT_BASH_PATH"))
-        {
-            env.set("CLAUDE_CODE_GIT_BASH_PATH", value);
-        }
-    }
-    env.set("COLORTERM", "truecolor");
-    env.set("TERM", "xterm-256color");
+    complete_environment(
+        &mut env,
+        options.agent_id.as_deref(),
+        profile_dir.as_deref(),
+        &app.path().home_dir().unwrap_or_default(),
+    );
     for (name, value) in extra_env(options.agent_id.as_deref(), options.extra_env.as_ref()) {
         env.set(name, value);
     }
@@ -1350,6 +1363,7 @@ fn spawn_local(
     state.terminals.lock().unwrap().insert(
         id.clone(),
         ManagedTerminal {
+            agent_root: crate::agent_process::AgentRoot::Shell,
             spawn_id: spawn_id.clone(),
             #[cfg(windows)]
             task: plan.task,
@@ -1446,6 +1460,7 @@ fn spawn_hosted(
     client.sink.routes.lock().unwrap().add_pending(
         &id,
         crate::host_client::PendingTerminal {
+            agent_root: crate::agent_process::AgentRoot::Shell,
             agent_id: plan.agent_id,
             task: plan.task,
             token: plan.session_token,
@@ -1493,6 +1508,45 @@ fn spawn_hosted(
     }
 }
 
+/// How long a pane waits for the worker's host to answer again. Failing it
+/// would hold up the takeover, and starting it anew would run it twice.
+#[cfg(windows)]
+const HOST_RETURN: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Attach the pane if a host still runs it. `Err` hands the channel back:
+/// nothing to attach, so the caller spawns one.
+#[cfg(windows)]
+fn attach_surviving(
+    app: &AppHandle,
+    state: &AppState,
+    id: &str,
+    on_data: Channel<PtyOut>,
+) -> Result<CreateTerminalResult, Channel<PtyOut>> {
+    let Some(hub) = app.try_state::<crate::host_client::HostHub>() else {
+        return Err(on_data);
+    };
+    let deadline = std::time::Instant::now() + HOST_RETURN;
+    loop {
+        let failed = match hub.take_detached(app, id) {
+            // The ticket lives until the attach is answered (`retire_idle`).
+            Ok(Some((pane, client, _ticket))) => {
+                let channel = on_data.clone();
+                match attach_hosted(app, state, id, pane.clone(), channel, client.clone()) {
+                    Ok(result) if result.ok => return Ok(result),
+                    answer if !hub.put_back(&client, pane) => return answer,
+                    _ => "terminal host: the connection was lost".to_string(),
+                }
+            }
+            Ok(None) => return Err(on_data),
+            Err(e) => format!("terminal host: {e}"),
+        };
+        if std::time::Instant::now() >= deadline {
+            return Ok(CreateTerminalResult::err(failed));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
 /// Attach to a detached host pane. The mirror comes from the host's `meta`
 /// (it, not the possibly stale saved snapshot, knows the pane's agent and
 /// directory); `Conn::attach` returns only after the sink's `attached` has
@@ -1510,6 +1564,7 @@ fn attach_hosted(
     let meta = &pane.meta;
     let text = |k: &str| meta[k].as_str().map(str::to_string);
     let pending = crate::host_client::PendingTerminal {
+        agent_root: crate::agent_process::AgentRoot::attached(&pane, &client.dir),
         agent_id: text("agentId"),
         task: crate::task_guidance::restore(app, meta),
         token: text("sessionToken").unwrap_or_default(),
@@ -1593,6 +1648,7 @@ pub fn register_hosted(
     map.insert(
         id.to_string(),
         ManagedTerminal {
+            agent_root: pending.agent_root,
             spawn_id: spawn_id.to_string(),
             pid,
             agent_id: pending.agent_id,

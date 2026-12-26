@@ -26,11 +26,16 @@ unsafe impl Sync for CurrentUserOnly {}
 
 impl CurrentUserOnly {
     pub fn new() -> Result<Self, String> {
-        let sid = current_user_sid()?;
-        let sddl: Vec<u16> = format!("D:P(A;;GA;;;{sid})")
-            .encode_utf16()
-            .chain(Some(0))
-            .collect();
+        Self::from_sddl(&format!("D:P(A;;GA;;;{})", current_user_sid()?))
+    }
+
+    /// The same plus Windows itself (`SYSTEM`), for a file.
+    pub fn and_system() -> Result<Self, String> {
+        Self::from_sddl(&format!("D:P(A;;GA;;;{})(A;;GA;;;SY)", current_user_sid()?))
+    }
+
+    fn from_sddl(sddl: &str) -> Result<Self, String> {
+        let sddl: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
         let mut sd: *mut c_void = std::ptr::null_mut();
         // SAFETY: valid NUL-terminated SDDL; on success `sd` is LocalAlloc'd.
         let ok = unsafe {

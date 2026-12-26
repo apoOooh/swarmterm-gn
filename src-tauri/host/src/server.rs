@@ -121,6 +121,7 @@ pub async fn run(
         });
     }
 
+    let ledger = Arc::new(CreateLedger::default());
     let mut server = first;
     let mut backoff = BACKOFF_MIN;
     let result = loop {
@@ -134,7 +135,13 @@ pub async fn run(
             (Ok(()), Ok(next)) => {
                 backoff = BACKOFF_MIN;
                 let conn = std::mem::replace(&mut server, next);
-                tokio::spawn(serve(host.clone(), token.clone(), conn, stop.clone()));
+                tokio::spawn(serve(
+                    host.clone(),
+                    token.clone(),
+                    conn,
+                    stop.clone(),
+                    ledger.clone(),
+                ));
                 continue;
             }
             (Err(e), Ok(next)) => {
@@ -162,6 +169,7 @@ async fn serve(
     token: String,
     conn: NamedPipeServer,
     mut stop: watch::Receiver<bool>,
+    ledger: Arc<CreateLedger>,
 ) {
     let (mut rd, mut wr) = tokio::io::split(conn);
     let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
@@ -185,12 +193,6 @@ async fn serve(
     let hello_deadline = tokio::time::Instant::now() + HELLO_TIMEOUT;
     let mut chunk = vec![0u8; 64 * 1024];
     let mut client: Option<u64> = None;
-    // Creates of this connection still in flight (see `Op::Create`). Pruned
-    // on every dispatch; when the connection drops, this list just goes away
-    // with it: each create task holds only its own sender and finishes (and
-    // answers into a closed `tx`, which is ignored) on its own, so nothing
-    // leaks and the host's orphan rules handle the pane it spawned.
-    let mut creates: Vec<PendingCreate> = Vec::new();
     // Resolves when a newer client replaced this one (see `Client::_kick`).
     let mut kicked: Option<tokio::sync::oneshot::Receiver<()>> = None;
     'conn: loop {
@@ -222,7 +224,7 @@ async fn serve(
                 }
             };
             match client {
-                None => match hello(&host, &token, &tx, req) {
+                None => match ledger.authenticate(&host, &token, &tx, req) {
                     Some((id, kick)) => {
                         client = Some(id);
                         kicked = Some(kick);
@@ -230,7 +232,7 @@ async fn serve(
                     }
                     None => break 'conn,
                 },
-                Some(cid) => dispatch(&host, cid, &tx, &mut creates, req).await,
+                Some(cid) => dispatch(&host, cid, &tx, &ledger, req).await,
             }
         }
         let read = async {
@@ -323,6 +325,7 @@ fn create_permits() -> Arc<tokio::sync::Semaphore> {
 /// A create still running in its own task. `done` closes (its sender is
 /// dropped) when the task ends, however it ends; a receiver is cheap to clone,
 /// so a deferred `list` can wait on it without owning the task.
+#[derive(Clone)]
 struct PendingCreate {
     terminal_id: String,
     done: watch::Receiver<()>,
@@ -339,6 +342,57 @@ async fn wait_done(mut done: watch::Receiver<()>) {
     while done.changed().await.is_ok() {}
 }
 
+/// An authenticated takeover and admission of a create are ordered by the
+/// same host-wide lock. A buffered request from the old pipe either registered
+/// before takeover (and the new list waits for it) or cannot start at all.
+/// Never hold the lock over a spawn or an await.
+#[derive(Default)]
+struct CreateLedger {
+    state: std::sync::Mutex<(Option<u64>, Vec<PendingCreate>)>,
+    #[cfg(test)]
+    gate: Option<Arc<tokio::sync::Semaphore>>,
+}
+
+impl CreateLedger {
+    fn authenticate(
+        &self,
+        host: &Host,
+        token: &str,
+        tx: &mpsc::UnboundedSender<Vec<u8>>,
+        req: Request,
+    ) -> Option<(u64, tokio::sync::oneshot::Receiver<()>)> {
+        let mut state = self.state.lock().unwrap();
+        let result = hello(host, token, tx, req)?;
+        state.0 = Some(result.0);
+        Some(result)
+    }
+
+    fn admit(&self, client: u64, op: &Op) -> Result<Vec<PendingCreate>, &'static str> {
+        let mut state = self.state.lock().unwrap();
+        if state.0 != Some(client) {
+            return Err("replaced");
+        }
+        let creates = &mut state.1;
+        creates.retain(|c| !c.finished());
+        match op {
+            Op::Create(spec) if creates.iter().any(|c| c.terminal_id == spec.terminal_id) => {
+                Err("exists")
+            }
+            Op::List | Op::Kill { .. } | Op::Attach { .. } => Ok(creates.clone()),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    fn register(&self, client: u64, create: PendingCreate) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state.0 != Some(client) {
+            return false;
+        }
+        state.1.push(create);
+        true
+    }
+}
+
 /// Requests of one connection run strictly in order (the keystroke FIFO), so
 /// this is awaited by the reader. `create` (openpty + process spawn, tens of
 /// ms) runs in its own task on the blocking pool, so it never holds back the
@@ -347,7 +401,7 @@ async fn dispatch(
     host: &Arc<Host>,
     client: u64,
     tx: &mpsc::UnboundedSender<Vec<u8>>,
-    creates: &mut Vec<PendingCreate>,
+    ledger: &CreateLedger,
     req: Request,
 ) {
     // Ops that must observe a pending create wait only for what they need,
@@ -357,7 +411,13 @@ async fn dispatch(
     // wait for a create permit (the kill must find the pane it names), and `list` (feeds `reap_orphans`, which must see a
     // create whose answer timed out) answers from its own task once every
     // create pending now has finished.
-    creates.retain(|c| !c.finished());
+    let creates = match ledger.admit(client, &req.op) {
+        Ok(pending) => pending,
+        Err(reason) => {
+            let _ = tx.send(frame::encode_json(&protocol::err(Some(req.id), reason)));
+            return;
+        }
+    };
     match &req.op {
         Op::Kill { terminal_id } | Op::Attach { terminal_id } => {
             let same: Vec<_> = creates
@@ -417,10 +477,15 @@ async fn dispatch(
             let tx = tx.clone();
             let permits = create_permits();
             let (done_tx, done) = watch::channel(());
-            creates.push(PendingCreate {
+            let create = PendingCreate {
                 terminal_id: spec.terminal_id.clone(),
                 done,
-            });
+            };
+            if !ledger.register(client, create) {
+                return;
+            }
+            #[cfg(test)]
+            let permits = ledger.gate.clone().unwrap_or(permits);
             tokio::spawn(async move {
                 let _done = done_tx;
                 // Never closed, so this cannot fail. The app's create timeout
@@ -533,6 +598,89 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(1), wait_done(done))
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn lost_create_ack_cannot_hide_a_pane_from_the_next_client() {
+        let host = Host::new(4096);
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let ledger = CreateLedger {
+            gate: Some(gate.clone()),
+            ..Default::default()
+        };
+        let hello = || Request {
+            id: 1,
+            op: Op::Hello {
+                token: "fixture".into(),
+                proto: vec![1],
+                capabilities: vec![],
+            },
+        };
+        let create = || Request {
+            id: 2,
+            op: Op::Create(protocol::CreateSpec {
+                terminal_id: "delayed".into(),
+                shell: std::env::var("ComSpec").unwrap(),
+                args: vec!["/d".into(), "/q".into()],
+                cwd: std::env::current_dir().unwrap().display().to_string(),
+                env: std::env::vars().collect(),
+                cols: 80,
+                rows: 24,
+                initial_input: None,
+                meta: serde_json::Value::Null,
+            }),
+        };
+        let (old_tx, old_rx) = mpsc::unbounded_channel();
+        let (first, _kick) = ledger
+            .authenticate(&host, "fixture", &old_tx, hello())
+            .unwrap();
+        dispatch(&host, first, &old_tx, &ledger, create()).await;
+        drop(old_rx); // The worker died before it could receive the spawn.
+        host.disconnect_client(first);
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (second, _kick) = ledger.authenticate(&host, "fixture", &tx, hello()).unwrap();
+        rx.recv().await.unwrap(); // hello
+        let list = Request {
+            id: 3,
+            op: Op::List,
+        };
+        dispatch(&host, second, &tx, &ledger, list).await;
+        assert!(rx.try_recv().is_err());
+        assert_eq!(ledger.admit(first, &create().op).err(), Some("replaced"));
+        assert_eq!(ledger.admit(second, &create().op).err(), Some("exists"));
+        gate.add_permits(1);
+        let (generation, pid) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let frame = rx.recv().await.unwrap();
+                if frame[0] != frame::KIND_JSON {
+                    continue;
+                }
+                let reply: serde_json::Value = serde_json::from_slice(&frame[5..]).unwrap();
+                assert_ne!(
+                    reply["event"], "spawned",
+                    "the replacement desktop would kill an unsolicited spawn"
+                );
+                if reply["id"] == 3 {
+                    let rows = reply["terminals"].as_array().unwrap();
+                    assert_eq!(rows.len(), 1);
+                    break (
+                        rows[0]["spawnId"].as_str().unwrap().to_owned(),
+                        rows[0]["pid"].as_u64().unwrap(),
+                    );
+                }
+            }
+        })
+        .await
+        .unwrap();
+        host.attach(second, "delayed", |facts| {
+            assert_eq!(facts.spawn_id, generation);
+            assert_eq!(facts.pid, Some(pid as u32));
+            frame::encode_json(b"{}")
+        })
+        .unwrap();
+        assert_eq!(host.list().len(), 1);
+        host.shutdown_all();
     }
 
     #[test]
