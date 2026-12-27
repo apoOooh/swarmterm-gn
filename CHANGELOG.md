@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Pull an agent message left to quote it. Release after the snap or slide back to cancel. Right swipes still open the pane list.
+
 ## [1.36.7] - 2026-12-27
 
 - Tasker automatically captures commands and console output for CLI and MCP jobs. Remote task details show them on open. Capture also covers common whole-command log redirections and keeps the original log.

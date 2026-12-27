@@ -9,9 +9,9 @@ import './pane-drawer.css'
 // Keep the outer edge free for system Back. Only a deliberate horizontal
 // gesture in the chat or on the handle opens the switcher.
 export function swipe(panel: HTMLElement, open: () => void, close?: () => void) {
-  let start: { x: number; y: number; reply?: HTMLButtonElement | null } | undefined
+  let start: { x: number; y: number; reply?: HTMLButtonElement | null; row?: HTMLElement; pulling?: boolean; armed?: boolean; snapped?: boolean } | undefined
   function begin(e: TouchEvent) {
-    start = undefined
+    cancel()
     if (e.touches.length !== 1 || !(e.target instanceof Element) || document.querySelector('dialog[open]')) return
     const { clientX: x, clientY: y } = e.touches[0]
     const left = x - panel.getBoundingClientRect().left
@@ -23,9 +23,41 @@ export function swipe(panel: HTMLElement, open: () => void, close?: () => void) 
         if (el.scrollWidth > el.clientWidth && /auto|scroll/.test(getComputedStyle(el).overflowX)) return
       }
     }
-    start = { x, y, reply: e.target.closest('.assistant > small')?.querySelector<HTMLButtonElement>('.reply-to') }
+    const row = e.target.closest('button,a,[role=button],audio') ? undefined :
+      e.target.closest<HTMLElement>('.assistant[data-message]') ?? undefined
+    start = { x, y, row, reply: row?.querySelector<HTMLButtonElement>(':scope > small .reply-to') }
   }
-  function cancel() { start = undefined }
+  function cancel() {
+    if (start?.pulling && start.row) {
+      start.row.classList.remove('reply-pulling', 'reply-armed')
+      start.row.style.removeProperty('--pull')
+      start.row.style.removeProperty('--pull-y')
+    }
+    start = undefined
+  }
+  function move(e: TouchEvent) {
+    if (e.touches.length !== 1) return cancel()
+    if (!start?.reply || !start.row) return
+    const { row, x, y } = start
+    const distance = x - e.touches[0].clientX
+    const dy = Math.abs(y - e.touches[0].clientY)
+    if (dy > 10 && dy * 2 >= Math.abs(distance) || window.getSelection()?.toString()) return cancel()
+    if (!start.pulling) {
+      if (distance < -10) { start.reply = null; return }
+      if (distance < 8 || distance <= dy * 2) return
+      start.pulling = true
+      const rect = row.getBoundingClientRect()
+      row.style.setProperty('--pull-y', Math.max(20, Math.min(rect.height - 20, y - rect.top)) + 'px')
+      row.classList.add('reply-pulling')
+    }
+    start.armed = distance >= 68
+    row.style.setProperty('--pull', -Math.max(0, Math.min(distance, 68)) * .82 + 'px')
+    row.classList.toggle('reply-armed', start.armed)
+    if (start.armed && !start.snapped) {
+      start.snapped = true
+      navigator.vibrate?.(10)
+    }
+  }
   function end(e: TouchEvent) {
     const from = start
     cancel()
@@ -33,17 +65,20 @@ export function swipe(panel: HTMLElement, open: () => void, close?: () => void) 
     const dx = e.changedTouches[0].clientX - from.x
     const dy = Math.abs(e.changedTouches[0].clientY - from.y)
     if (Math.abs(dx) < 48 || Math.abs(dx) <= 2 * dy || window.getSelection()?.toString()) return
-    if (dx > 0 && from.reply) {
-      if (from.reply.isConnected) from.reply.click()
+    if (from.pulling || (dx < 0 && from.reply)) {
+      if (from.armed && dx <= -68 && from.reply && panel.contains(from.reply) && !document.querySelector('dialog[open]')) from.reply.click()
       return
     }
     if (dx > 0) open()
     else close?.()
   }
   panel.addEventListener('touchstart', begin, { passive: true })
+  panel.addEventListener('touchmove', move, { passive: true })
   panel.addEventListener('touchend', end, { passive: true })
   panel.addEventListener('touchcancel', cancel)
   return () => {
+    cancel()
+    panel.removeEventListener('touchmove', move)
     panel.removeEventListener('touchstart', begin)
     panel.removeEventListener('touchend', end)
     panel.removeEventListener('touchcancel', cancel)

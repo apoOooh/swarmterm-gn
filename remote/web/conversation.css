@@ -20,6 +20,32 @@ footer {
   padding: 14px clamp(14px, 3vw, 36px);
   line-height: 1.6;
 }
+.thread .assistant[data-message] { transition: translate 160ms ease-out; }
+.thread:has(.reply-pulling) { overflow-x: hidden; }
+.thread .assistant[data-message].reply-pulling {
+  position: relative;
+  translate: var(--pull) 0;
+  transition: none;
+}
+.thread .assistant[data-message].reply-armed {
+  translate: -76px 0;
+  transition: translate 100ms ease-out;
+}
+.reply-pulling::after {
+  content: '↩';
+  position: absolute;
+  pointer-events: none;
+  right: -66px;
+  top: var(--pull-y);
+  translate: 0 -50%;
+  width: 38px;
+  border-radius: 50%;
+  text-align: center;
+  font: 24px/38px sans-serif;
+  background: var(--panel);
+  color: var(--accent);
+}
+.reply-armed::after { background: var(--accent); color: var(--panel); }
 .thread > div {
   margin: 20px 0;
   white-space: pre-wrap;

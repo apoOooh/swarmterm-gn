@@ -55,7 +55,25 @@ export function registerNavigation(mobile) {
       await page.locator('.reply-preview').getByText('All tests passed.').waitFor()
       await button(page,'Cancel reply').tap()
       assert.equal(await editor.inputValue(),'Why?')
-      await swipe(page,100,95,2,'[data-message="3"] > small')
+      const row = page.locator('[data-message="3"]')
+      const touch = (type,x) => row.evaluate((node,[type,x])=>{
+        const pt={clientX:x,clientY:120}
+        node.dispatchEvent(Object.assign(new Event(type,{bubbles:true}),{
+          touches:type==='touchend'?[]:[pt],changedTouches:[pt]
+        }))
+      },[type,x])
+      for (const cancel of [true,false]) {
+        await touch('touchstart',240)
+        await touch('touchmove',205)
+        assert.ok(await row.evaluate(el=>parseFloat(getComputedStyle(el).translate)<0))
+        await touch('touchmove',150)
+        assert.ok(await row.evaluate(el=>el.classList.contains('reply-armed')))
+        assert.equal(await page.locator('.reply-preview').count(),0)
+        if(cancel) await touch('touchmove',230)
+        await touch('touchend',cancel?230:150)
+        assert.equal(await page.locator('.reply-pulling').count(),0)
+        if(cancel) assert.equal(await page.locator('.reply-preview').count(),0)
+      }
       await page.locator('.reply-preview').getByText('Second line /model').waitFor()
       assert.equal(await drawer(page).count(),0)
       await button(page,'Send').tap()
