@@ -739,10 +739,15 @@ mod tests {
         let command = format!("echo --token={}", "京都".repeat(3000));
         view.put(SIZE, &command);
         view.emit(false, "ok");
-        let detail = read(&id, true, true, None).unwrap();
+        // The live protocol requests the command and bounded tail separately.
+        let detail = read(&id, true, false, None).unwrap();
         assert_eq!(detail.command.as_deref(), Some(command.as_str()));
-        assert_eq!(detail.chunks[0].text, "ok");
-        assert!(read(&id, false, true, None).unwrap().command.is_none());
+        let tail = read(&id, false, true, None).unwrap();
+        assert!(tail.command.is_none());
+        assert_eq!(tail.chunks[0].text, "ok");
+        let archive = snapshot(&id).unwrap();
+        assert_eq!(archive.command, detail.command);
+        assert_eq!(archive.chunks[0].text, "ok");
     }
     #[test]
     fn capture_sanitizes_across_chunks() {
