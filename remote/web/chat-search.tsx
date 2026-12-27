@@ -164,7 +164,7 @@ export function ChatSearch({ history, thread, agent }: {
         onKeyDown={e=>{if(e.key==='Enter' && !e.nativeEvent.isComposing){e.preventDefault();move(e.shiftKey?1:-1);list(false)}}}/>
         {query && <button aria-label="Clear search" onClick={()=>{type('');choose(undefined);select('all');input.current?.focus()}}><X size={18}/></button>}
       </label>
-      <button data-search-back={!all?'':undefined} onClick={()=>history.search(false)}>Done</button>
+      <button className="find-cancel" data-search-back={!all?'':undefined} onClick={()=>history.search(false)}>Cancel</button>
     </div>
     <div className="find-line">
       <button data-search-back={all?'':undefined} onClick={()=>list(!all)}>{all?<><ArrowLeft size={18}/>Back to chat</>:<><List size={18}/>All results</>}</button>

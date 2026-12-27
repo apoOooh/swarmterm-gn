@@ -22,6 +22,17 @@
   gap:8px;
 }
 .find-line { flex:none; }
+.chat-search button.find-cancel {
+  flex:none;
+  min-height:44px;
+  padding-inline:12px;
+  border:1px solid #65b69b;
+  border-radius:12px;
+  background:#19332f;
+  color:#a0f3d4;
+  font-weight:600;
+}
+.chat-search button.find-cancel:active { background:#29584a; }
 .find-line label {
   padding-left:12px;
   min-height:44px;

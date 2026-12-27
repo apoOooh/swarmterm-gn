@@ -59,7 +59,12 @@ export function registerAgents(mobile) {
     await item(page,'Earlier child').waitFor()
     await page.goBack()
     await page.locator('.find-results').waitFor({state:'detached'})
-    await button(page,'Done').tap()
+    await page.setViewportSize({width:320,height:320})
+    await button(page,'All results').tap()
+    const cancel=button(page,'Cancel')
+    const bounds=await cancel.boundingBox()
+    assert.ok(bounds.x>=0 && bounds.x+bounds.width<=320 && bounds.y>=0 && bounds.y+bounds.height<=320)
+    await cancel.tap()
     await trail(page).waitFor()
   },paired())
   mobile('quoted reply from a read-only subagent returns to the main draft', async f => {
