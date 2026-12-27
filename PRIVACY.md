@@ -200,12 +200,12 @@ can appear on stderr and in the transcript. A missing match can leave
 an agent unidentified.
 
 Each new CLI and MCP task captures its command and recent console output automatically.
-The runner uses owner-only Windows session memory, up to 1 MiB per live task.
+The runner uses owner-only Windows session memory, 1 MiB per live task plus an extra 96 KiB and eight bytes for long commands.
 Paired phones can view these in Task details by default. You can restrict
 command and log access separately. The desktop can retain up to 32 selected
 buffers for about 15 minutes after the last retention request.
 See the [runner options](docs/task-runner.md#name-a-task-and-share-output).
-When a task ends, the runner saves its masked command, recent output, title,
+When a task ends, the runner saves its verbatim command, recent output, title,
 exit result, CPU time, peak job memory and timing in the local app data
 tasks/archive folder. Files use the Windows profile's permissions. History
 expires after seven days by default. A paired device with scheduling and
@@ -214,7 +214,7 @@ retention deletes expired entries. Cleanup runs hourly while the app runs,
 on completion and when listing history. A requested local log
 contains the original bytes and remains until you delete it.
 
-**Masking can miss secrets.** Shared output and commands can disclose paths,
+**Commands are stored and shown in full. Output masking can miss secrets.** Shared output and commands can disclose paths,
 personal data and credentials. Review the task and the paired device
 before allowing access. Scheduling permissions do not authorize an MCP request.
 

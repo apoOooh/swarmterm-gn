@@ -4,7 +4,12 @@
 
 ## [1.36.8] - 2026-12-27
 
-- Tasks → History keeps completed tasks across restarts. Inspect masked commands, captured output, queue and run times, process-tree CPU time and peak RAM. Retention defaults to seven days and can be changed in History.
+- Tap live or saved task output to expand it. Back returns to the same task with search and follow controls intact.
+- Tasks shows free space on the Windows system drive and local project drives, combining shared volumes.
+- Commands are saved and displayed verbatim, including secrets. Command and output access remain separately configurable. Output masking remains enabled.
+- Local CI labels queued checks and preserves bounded output with compatible runner versions.
+
+- Tasks → History keeps completed tasks across restarts. Inspect verbatim commands, captured output, queue and run times, process-tree CPU time and peak RAM. Retention defaults to seven days and can be changed in History.
 
 - Pull an agent message left to quote it. Release after the snap or slide back to cancel. Right swipes still open the pane list.
 

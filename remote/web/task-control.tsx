@@ -70,13 +70,19 @@ function Metrics({ list }: { list: TaskList }) {
   const used = total && free != null && free <= total ? total - free : undefined
   const cores = list.physicalAllocated ?? list.allocated
   const capacity = list.physicalAllocated == null ? list.capacity : list.physicalCapacity
-  return <article className="tc-metrics">
+  return <><article className="tc-metrics">
     <div>PC CPU<b>{list.cpuPercent == null ? '—' : Math.round(list.cpuPercent) + '%'}</b>
       {list.cpuPercent != null && <progress max={100} value={list.cpuPercent} />}</div>
     <div>PC RAM<b>{used == null ? '—' : bytes(used)}</b>{!!total && used != null && <progress max={total} value={used} />}</div>
     <div>{list.physicalAllocated == null ? 'Logical CPUs' : 'Runner cores'}<b>{cores} / {capacity || '—'}</b>
       {!!capacity && <progress max={capacity} value={cores} />}</div>
   </article>
+  {!!list.drives?.length && <div className="tc-drives">
+    {list.drives.map(d=><span key={d.drive}>
+      {d.system ? d.project ? 'System + project' : 'System' : 'Project'} {d.drive}
+      <b>{d.freeBytes == null ? 'Unavailable' : bytes(d.freeBytes)+' free'}</b>
+    </span>)}
+  </div>}</>
 }
 
 function Dashboard({ client, scope: initial, paused, trigger, close }: Entry & {

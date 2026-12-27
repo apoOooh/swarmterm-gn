@@ -5,12 +5,14 @@ import type {
   TaskControlRequest as Request,
   TaskControlResponse as Reply,
   TaskItem,
+  TaskList,
   TaskScope,
 } from './task-control-protocol'
 import { taskOwnerAt } from './task-binding'
 import { access } from './task-access'
 
 type Pane = TaskScope & {
+  projectDrive?: string
   terminal: string
   spawn?: string | null
   session?: string | null
@@ -32,6 +34,7 @@ type NativeRow = RemoteTaskRow & {
   reason?: string
 }
 type Snapshot = Omit<RemoteTasks, 'rows'> & {
+  drives?: TaskList['drives']
   rows: NativeRow[]
   physicalCapacity?: number
   shared: number
@@ -127,7 +130,8 @@ async function refresh(c: Peer, panes: () => Pane[]) {
   if (c.pending) return c.pending
   if (c.sample && c.until > now()) return
   const before = panes()
-  c.pending = native<Snapshot>({ op: 'list', titles: access.titles, origins: access.origins })
+  const projects = [...new Set(before.flatMap(p => p.projectDrive ? [p.projectDrive] : []))]
+  c.pending = native<Snapshot>({ op: 'list', projects, titles: access.titles, origins: access.origins })
     .then((s) => {
       if (c !== peer || c.access !== access) throw Error()
       const previous = new Map(c.live.map((j) => [j.key, j]))
@@ -306,6 +310,8 @@ async function list(
   return {
     list: {
       sampledAtMs,
+      drives: s.drives?.filter(d=>d.system || !scope || d.drive===pane?.projectDrive)
+        .map(d=>({...d,project:scope ? d.drive===pane?.projectDrive : d.project})),
       cpuPercent,
       physicalTotalBytes,
       physicalAvailableBytes,

@@ -26,7 +26,7 @@ function paired() {
     const rows = !scope ? jobs : scope.branch === nested ? jobs.slice(2,3) :
       scope.branch ? jobs.slice(1,scope.direct ? 2 : 3) : jobs.slice(0,scope.direct ? 1 : 3)
     const running = rows.filter(r => r.state === 'running').length
-    const list = { revision: 'r', sampledAtMs: Date.now(), cpuPercent: 78, allocated: 28,
+    const list = { drives:[{drive:'C:',system:true,freeBytes:1073741824},{drive:'G:',project:true,freeBytes:2147483648}], revision: 'r', sampledAtMs: Date.now(), cpuPercent: 78, allocated: 28,
       physicalCapacity: 20, physicalAllocated: 20, running, waiting: rows.length-running, rows,
       branches: [{ branch, label: 'Build', running: 1, waiting: 1 }, { branch: nested, label: 'Build › Verify', running: 0, waiting: 1 }] }
     const row = rows.find(r => r.id === id)
@@ -61,6 +61,8 @@ export function registerTaskControl(mobile) {
   mobile('task history shows saved logs, resource totals and retention', async f=>{
     const {page}=f
     await button(page,'Tasks').tap()
+    await page.getByText('1 GiB free',{exact:true}).waitFor()
+    await page.getByText('2 GiB free',{exact:true}).waitFor()
     await button(page,'History').tap()
     const keep=page.getByLabel('Keep history')
     await keep.waitFor()
@@ -73,6 +75,9 @@ export function registerTaskControl(mobile) {
     await page.getByText('echo history').waitFor()
     await page.getByText('<em>PASS</em>').waitFor()
     assert.equal(await button(page,'Task actions').count(),0)
+    await page.getByLabel('Task log').tap()
+    await button(page,'Back to task').tap()
+    await page.getByText('echo history').waitFor()
   },archive)
   const captured = paired()
   const capturedReply = captured.respond
@@ -87,6 +92,17 @@ export function registerTaskControl(mobile) {
     await page.locator('.tc-card').first().tap()
     await page.getByText('npm test -- automatic').waitFor()
     await page.getByText('<em>PASS</em>').waitFor()
+    const log=page.getByLabel('Task log')
+    const before=await log.boundingBox()
+    await log.tap()
+    await button(page,'Back to task').waitFor()
+    assert.ok((await log.boundingBox()).height>before.height)
+    await page.getByLabel('Find in output').fill('PASS')
+    await button(page,'Back to task').tap()
+    assert.equal(await page.getByLabel('Find in output').inputValue(),'PASS')
+    await button(page,'Expand output').tap()
+    await page.keyboard.press('Escape')
+    await button(page,'Back to task').waitFor({state:'detached'})
     await button(page,'Hide command').tap()
     await page.waitForTimeout(1200)
     assert.equal(await page.getByText('npm test -- automatic').count(),0)

@@ -50,7 +50,7 @@ To keep a local log and allow an authorized Remote viewer to follow it, choose a
 
 - All CLI and MCP tasks capture the submitted command and recent stdout and stderr in memory. Authorized phones see them when opening task details. The legacy `-ShareCommand` and `-CaptureOutput` switches are accepted for compatibility. `SWARMTERM_TASK_CAPTURE_OUTPUT=0` no longer disables capture.
 - `-LogFile` also sends both streams to a new local file. Local bytes are unmasked. A simple trailing redirect to a literal .log, .out or .txt file, including `> build.log 2>&1`, is mirrored during execution. For complex command chains use `-LogFile` and leave both streams connected. Remote never reads an arbitrary file by path.
-- Programs can buffer output, stay silent or write directly to files. The viewer receives completed lines including carriage-return progress. Long or binary lines can be omitted. A fast producer can cause gaps. The command display retains up to 8,192 UTF-8 bytes. Suspected secrets are masked. Avoid credentials in commands.
+- Programs can buffer output, stay silent or write directly to files. The viewer receives completed lines including carriage-return progress. Long or binary lines can be omitted. A fast producer can cause gaps. Commands are stored and shown verbatim. Suspected secrets in output are masked. Avoid credentials in commands.
 
 [Task privacy and retention](../PRIVACY.md#task-data-and-command-visibility) describes the separate desktop permissions and masking limits.
 
@@ -117,6 +117,11 @@ job memory. The live capture buffer is bounded to 1 MiB. Older lines can be
 trimmed. This archive starts with tasks run by the updated runner. Redirected
 log files remain separate. Keep history for 1, 3, 7 (default), 14, 30, 60 or
 90 days. Changing this requires both schedule and stop permissions.
+
+Tap the log to expand it. Back returns to the same task. Free space is
+reported for the Windows system drive and local drives containing the
+configured folders of running panes. A shell directory change or a separate
+job working directory can use another drive.
 
 On a paired phone, **Tasks** refreshes every second. CPU and RAM include the whole PC. Queue totals cover this user and edition. [Remote settings](user-guide.md#check-pc-usage-and-queued-tasks) control access to titles, session filters, shared commands, captured output, scheduling and stopping tasks. Old owners and legacy sharing can prevent scheduling.
 

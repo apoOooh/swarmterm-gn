@@ -490,6 +490,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     const result = await taskControl(q.taskControl, active, () => app().workspaces.flatMap(w =>
       collectLeaves(w.layout).filter(p => !retiring.has(p.terminalId) && isRunning(p) && p.accountId === getTerminalAccountId(p.terminalId)).map(p => ({
         workspaceId: w.id, paneId: p.id, generation: target(w,p).generation,
+        projectDrive: (p.cwd ?? w.cwd)?.match(/^[a-z]:/i)?.[0].toUpperCase(),
         terminal: p.terminalId, spawn: getTerminalSpawnId(p.terminalId), session: p.sessionId ?? p.resumeSessionId,
         agent: p.agentId, account: p.accountId,
       }))))

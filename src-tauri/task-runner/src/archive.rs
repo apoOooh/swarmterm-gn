@@ -1,4 +1,4 @@
-//! Completed jobs only. Store the same masked command and bounded transcript
+//! Completed jobs only. Store the same submitted command and bounded transcript
 //! as the live viewer. Read headers without loading every transcript.
 use crate::{
     capture::{self, Detail},
@@ -145,7 +145,10 @@ pub fn page(
     }
     let (header, mut file) = open(&d, key)?;
     let mut metadata = String::new();
-    file.by_ref().take(65536).read_line(&mut metadata).ok()?;
+    file.by_ref()
+        .take(640 * 1024)
+        .read_line(&mut metadata)
+        .ok()?;
     let mut detail: Detail = serde_json::from_str::<Option<Detail>>(&metadata)
         .ok()?
         .unwrap_or_else(|| Detail {

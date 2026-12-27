@@ -1,6 +1,8 @@
 import { SettingsButton } from './settings'
 import { useLayoutEffect, useRef, useState } from 'react'
-import { Cpu, Ellipsis, LockKeyhole, Pause, Play, Settings2, ShieldCheck } from 'lucide-react'
+import { createPortal } from 'react-dom'
+import { useDialog } from './dialog'
+import { Maximize2, ArrowLeft, Cpu, Ellipsis, LockKeyhole, Pause, Play, Settings2, ShieldCheck } from 'lucide-react'
 import type { Client } from './client'
 import type { TaskChange, TaskControlResponse, TaskItem, TaskScope } from '../../src/remote/task-control-protocol'
 import { control, bytes, duration, title, validTitle } from './task-data'
@@ -8,8 +10,37 @@ import { control, bytes, duration, title, validTitle } from './task-data'
 type Props = { client: Client; id: string; scope?: TaskScope }
 type Tail = NonNullable<TaskControlResponse['tail']>
 
+function ExpandedOutput({ trigger, content, close }: {
+  trigger: HTMLButtonElement; content: HTMLDivElement; close: () => void
+}) {
+  const ref = useDialog(trigger,'button')
+  const host = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const original = content.parentElement!
+    host.current!.append(content)
+    return () => { original.append(content) }
+  }, [content])
+  return <dialog ref={ref} className="remote-dialog tc td-full" aria-label="Task output"
+    onCancel={e=>{e.preventDefault();e.stopPropagation();close()}}>
+    <button className="td-return" onClick={close}><ArrowLeft size={20}/>Back to task</button>
+    <div ref={host} className="tc-detail" />
+  </dialog>
+}
+
 function Output({ client, id, scope }: Props) {
   const box = useRef<HTMLPreElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const inline = useRef<HTMLDivElement>(null)
+  const [full, expand] = useState(false)
+  const [content] = useState(() => document.createElement('div'))
+  useLayoutEffect(() => {
+    inline.current!.append(content)
+    return () => content.remove()
+  },[content])
+  useLayoutEffect(() => {
+    const node=box.current
+    if(node && following.current) node.scrollTop=node.scrollHeight
+  },[full])
   const following = useRef(true)
   const [paused, pause] = useState(false)
   const pausedRef = useRef(false)
@@ -82,11 +113,18 @@ function Output({ client, id, scope }: Props) {
   }, [data, wrap, query])
   const matches = data?.chunks.filter(c => c.text.toLowerCase().includes(query.toLowerCase()))
   return <>
-    <h3 className="td-line">Output <small className="td-state">{data?.ended ? 'Ended' : data ? 'Live' : message ? 'Unavailable' : 'Connecting…'}</small></h3>
+    <div ref={inline} />
+    {full && <ExpandedOutput content={content} trigger={trigger.current!} close={()=>expand(false)}/>}
+    {createPortal(<>
+    <h3 className="td-line">Output <small className="td-state">{data?.ended ? 'Ended' : data ? 'Live' : message ? 'Unavailable' : 'Connecting…'}</small>
+      <button ref={trigger} hidden={full} aria-label="Expand output" onClick={()=>expand(true)}><Maximize2 size={20}/></button>
+    </h3>
     {!data && message && <button onClick={() => { report(''); retry(n => n + 1) }}>Retry output</button>}
     {data?.gap && <p>Some output was trimmed or lost.</p>}
     {data?.older && <button onClick={() => { following.current = false; earlier.current = true }}>Earlier output</button>}
-    <pre ref={box} tabIndex={0} style={{ whiteSpace: wrap ? 'pre-wrap' : 'pre' }} onScroll={e => {
+    <pre ref={box} tabIndex={0} aria-label="Task log"
+      onClick={()=>{if(!full && !window.getSelection()?.toString()) expand(true)}}
+      onKeyDown={e=>{if(!full && e.key==='Enter'){e.preventDefault();expand(true)}}} style={{ whiteSpace: wrap ? 'pre-wrap' : 'pre' }} onScroll={e => {
       const node = e.currentTarget
       const end = node.scrollTop + node.clientHeight >= node.scrollHeight - 4
       setEnd(end)
@@ -113,6 +151,7 @@ function Output({ client, id, scope }: Props) {
     </div>
     {message && <small role="status">{message}</small>}
     <small>Observed stream order. Automatic masking may miss sensitive data.</small>
+    </>,content)}
   </>
 }
 
@@ -222,7 +261,7 @@ export function TaskDetail({ client, id, scope, manage, actions, alias, rename }
         </>}
       </div>
       {command && <code>{command}</code>}
-      <small className="td-hint"><ShieldCheck size={16}/>{detail.command || command ? 'Sensitive content may be redacted.' : outcome ? 'No retained command.' : detail.reveal
+      <small className="td-hint"><ShieldCheck size={16}/>{detail.command || command ? 'Commands are shown verbatim and may contain secrets.' : outcome ? 'No retained command.' : detail.reveal
         ? 'No recorded command yet. Older runners may require manual sharing.'
         : 'Command sharing is off for this phone.'}</small>
       <small role="status">{message}</small>

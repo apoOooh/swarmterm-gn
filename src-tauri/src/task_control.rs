@@ -53,6 +53,7 @@ fn run(webview: tauri::Webview, q: Value) -> Result<Value, String> {
             q["before"].as_u64()
         ))),
         Some("list") => {
+            let drives = crate::task_metrics::windows::drives(&q["projects"]);
             let mut data = crate::task_metrics::windows::read(1024, |e, row| {
                 row["queuedMs"] = json!(e.queued_ms);
                 row["cores"] = json!(e.physical_cores);
@@ -79,6 +80,7 @@ fn run(webview: tauri::Webview, q: Value) -> Result<Value, String> {
                         json!(capture::read(&e.id, false, false, None).and_then(|d| d.title));
                 }
             })?;
+            data["drives"] = drives;
             if let Ok(pool) = swarmterm_task::pool_report() {
                 data["physicalCapacity"] = json!(pool.total);
                 data["shared"] = json!(pool.max_share);

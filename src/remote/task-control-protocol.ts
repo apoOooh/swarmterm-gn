@@ -39,6 +39,7 @@ export type TaskItem = RemoteTaskRow & {
 }
 export type TaskList = Omit<RemoteTasks, 'rows'> & {
   rows: TaskItem[]
+  drives?: {drive:string; system:boolean; project:boolean; freeBytes?:number | null}[]
   retentionDays?: number
   canSetRetention?: boolean
   revision: string

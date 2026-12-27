@@ -84,7 +84,7 @@ function PoolForm({ config, busy, save }: {
         <label>Solo cap in cores<input className={field} name="lone" type="number" min="1" defaultValue={policy.loneShare ?? ''} placeholder={String(pool.loneShare)} /></label>
       </div>
       <label className="block"><input type="checkbox" name="preview" defaultChecked={policy.previewCommands} /> Store command previews in queue events. Arguments may expose secrets.</label>
-      <p>Task history separately saves masked commands and recent output on this PC for seven days by default. Change retention in remote Tasks → History.</p>
+      <p>Task history separately saves verbatim commands and recent output on this PC for seven days by default. Change retention in remote Tasks → History.</p>
       <button className={actionStyle}>Save settings</button>{' '}
       <button type="button" className={actionStyle} onClick={() => void save({ op: 'configure', policy: {
         version: 1, fingerprint: '', reservedCpus: null, maxShare: null, loneShare: null, previewCommands: false,

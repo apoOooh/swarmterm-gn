@@ -54,6 +54,9 @@
   padding: 12px;
   margin: 9px 0;
 }
+.tc-drives { display:flex; flex-wrap:wrap; gap:6px; max-height:84px; overflow:auto; flex:none; }
+.tc-drives span { flex:1 1 124px; color:#adbbce; font-size:12px; padding:6px 10px; background:#161b23; border-radius:10px; }
+.tc-drives b { display:block; font-size:14px; color:var(--text); font-variant-numeric:tabular-nums; }
 .tc article.tc-metrics { margin: 0; color: #afbbcc; font-size: 12px; align-items: stretch; }
 .tc-metrics div { min-width: 0; flex: 1; }
 .tc-metrics div + div { border-left: 1px solid var(--line); padding-left: 8px; }
@@ -193,5 +196,25 @@
 .td-access p { margin:4px 0 12px; }
 .tc .td-access .td-line { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:14px; padding:10px 0; border-bottom:1px solid var(--line); }
 .td-access .td-line b { text-align:right; }
+.tc .td-line button[hidden] { display:none; }
+.tc .tc-detail pre { cursor: zoom-in; }
 .tc .tc-detail pre { height:clamp(150px,calc(100dvh - 590px),460px); margin:10px 0 0; border-radius:12px 12px 0 0; border:1px solid var(--line); }
 .tc .td-follow { padding:0 10px; min-height:44px; background:#10151d; border:1px solid var(--line); border-top:0; border-radius:0 0 12px 12px; color:var(--mint); margin-bottom:9px; font-size:14px; }
+.remote-dialog.tc.td-full {
+  width: var(--view-width);
+  max-width: var(--view-width);
+  max-height: var(--view-height);
+  border: none;
+  border-radius: 0;
+  padding: var(--top) var(--right) var(--bottom) var(--left);
+  top: var(--view-top,0px);
+  left: var(--view-left,0px);
+  transform: none;
+  box-sizing: border-box;
+}
+.td-full .td-return { display: flex; align-items:center; gap:8px; align-self:flex-start; }
+.td-full .tc-detail, .td-full .tc-detail > div { min-height:0; flex:1; display:flex; flex-direction:column; }
+.td-full .tc-detail { overflow:auto; padding:0 6px; border:0; }
+.td-full .tc-detail h3 { margin:0; }
+.td-full .tc-detail pre { flex:1 0 120px; height:auto; cursor:text; }
+.td-full .tc-detail > div > :not(pre) { flex-shrink:0; }

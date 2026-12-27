@@ -47,7 +47,7 @@ fn isolated_capture() {
         std::thread::sleep(Duration::from_millis(20));
     };
     let live = capture::read(&id, true, false, None).unwrap();
-    assert_eq!(live.command.as_deref(), Some("[redacted]"));
+    assert_eq!(live.command.as_deref(), Some(command));
     assert!(live.chunks.is_empty());
     let out = child.wait_with_output().unwrap();
     let (observed, receipt) = capture::origin(&id).unwrap();
@@ -58,7 +58,7 @@ fn isolated_capture() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("token=private"));
     let d = capture::read(&id, true, true, None).unwrap();
     assert_eq!(d.title.as_deref(), Some("Run checks"));
-    assert_eq!(d.command.as_deref(), Some("[redacted]"));
+    assert_eq!(d.command.as_deref(), Some(command));
     assert_eq!(d.exit, Some(42));
     assert!(d
         .chunks

@@ -1,6 +1,6 @@
 //! Session-local, pagefile-backed capture. A fresh section per ticket, no
 //! files, remote paths or handles passed to the child. Readers never lock
-//! the writer. Retaining a read handle keeps only sanitized history alive.
+//! the writer. Retaining a read handle keeps the command and masked output alive.
 use crate::cli::Request;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -59,13 +59,10 @@ fn sensitive(s: &str) -> bool {
     });
     SECRET.is_match(s)
 }
-// Drive-qualified forward-slash paths can look like long base64 tokens.
-// Normalize separators only for classification, keeping the original command.
-fn sensitive_command(s: &str) -> bool {
-    static DRIVE_PATH: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r#"(?i)\b[a-z]:/[a-z0-9_./-]+"#).unwrap());
-    sensitive(&DRIVE_PATH.replace_all(s, |c: &regex::Captures<'_>| c[0].replace('/', "\\")))
-}
+// Preserve the original live ring layout for readers of earlier versions.
+// A Windows command line can contain up to 32767 UTF-16 code units.
+const MAX_COMMAND: usize = 3 * 32768;
+const EXTENDED: usize = SIZE + 8 + MAX_COMMAND;
 const SIZE: usize = 1024 * 1024;
 const SLOT: usize = 1024;
 const HEADER: usize = 16384;
@@ -141,7 +138,8 @@ impl Retention {
         }
     }
     fn map(&self, write: bool) -> Option<View> {
-        self.map_size(write, SIZE)
+        self.map_size(write, EXTENDED)
+            .or_else(|| self.map_size(write, SIZE))
             .or_else(|| self.map_size(write, HEADER))
     }
     fn map_size(&self, write: bool, size: usize) -> Option<View> {
@@ -239,14 +237,16 @@ fn read_page(
         .string(64, 320)
         .filter(|s| valid_title(s) && !sensitive(s));
     let command = if command {
-        v.string(512, 8192)
+        (v.1 == EXTENDED)
+            .then(|| v.string(SIZE, MAX_COMMAND))
+            .flatten()
+            .or_else(|| v.string(512, 8192))
             .or_else(|| {
                 // Compatibility with runners started before the upgrade.
                 retain(&format!("command-{id}"))
                     .and_then(|m| m.map_size(false, HEADER))
                     .and_then(|c| c.string(512, 6144))
             })
-            .filter(|s| !sensitive_command(s) && !s.chars().any(unsafe_char))
     } else {
         None
     };
@@ -254,7 +254,7 @@ fn read_page(
     let mut chunks = Vec::new();
     let mut gap = false;
     let mut more = false;
-    if output && v.1 == SIZE {
+    if output && v.1 >= SIZE {
         let last = v.get(8);
         let first = last.saturating_sub(COUNT - 1).max(1);
         gap = v.get(16) != 0 || after.unwrap_or(0) < first - 1;
@@ -467,25 +467,24 @@ fn suggested_title(run: &str) -> Option<&'static str> {
 }
 pub(crate) fn start(req: &Request, id: &str) -> Guard {
     let mut suffix = String::new();
-    if let Some(map) = Retention::create(id, SIZE) {
-        if let Some(v) = map.map(true) {
+    if req.run.len() > MAX_COMMAND {
+        return Guard(suffix);
+    }
+    let size = if req.run.len() > 8192 { EXTENDED } else { SIZE };
+    if let Some(map) = Retention::create(id, size) {
+        if let Some(v) = map.map_size(true, size) {
             v.set(0, 1);
             if let Some(t) = req.title.as_deref().or_else(|| suggested_title(&req.run)) {
                 if valid_title(t) && !sensitive(t) {
                     v.put(64, t)
                 }
             }
-            // Keep the sanitized command alongside the bounded output, including
-            // while a selected task is retained after completion.
-            let command = if sensitive_command(&req.run) || req.run.chars().any(unsafe_char) {
-                "[redacted]"
+            // Command access is permission-gated independently from masked output.
+            if v.1 == EXTENDED {
+                v.put(SIZE, &req.run);
             } else {
-                &req.run
-            };
-            v.put(
-                512,
-                &command[..command.floor_char_boundary(command.len().min(8192))],
-            );
+                v.put(512, &req.run);
+            }
             if let Ok(generation) = std::env::var("SWARMTERM_PTY_GENERATION") {
                 if uuid::Uuid::parse_str(&generation).is_ok() && generation.len() == 36 {
                     let receipt = uuid::Uuid::new_v4().simple().to_string();
@@ -731,15 +730,19 @@ mod tests {
         assert!(!valid_title(&"x".repeat(81)));
         assert!(!valid_title("a\u{202e}b"));
         assert!(!safe_title("token=abc"));
-        assert!(!sensitive_command(
-            "npm test > G:/workspace/worktrees/desktop-tests/logs/runner.log 2>&1"
-        ));
-        assert!(sensitive_command(
-            "npm test --token abc > G:/workspace/worktrees/desktop-tests/logs/runner.log 2>&1"
-        ));
-        assert!(sensitive_command(
-            "curl -H abcdefghijklmnopqrstuvwxyz0123456789"
-        ));
+    }
+    #[test]
+    fn extended_command_preserves_secrets_and_unicode_without_overwriting_output() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let hold = Retention::create(&id, EXTENDED).unwrap();
+        let view = hold.map_size(true, EXTENDED).unwrap();
+        let command = format!("echo --token={}", "京都".repeat(3000));
+        view.put(SIZE, &command);
+        view.emit(false, "ok");
+        let detail = read(&id, true, true, None).unwrap();
+        assert_eq!(detail.command.as_deref(), Some(command.as_str()));
+        assert_eq!(detail.chunks[0].text, "ok");
+        assert!(read(&id, false, true, None).unwrap().command.is_none());
     }
     #[test]
     fn capture_sanitizes_across_chunks() {
