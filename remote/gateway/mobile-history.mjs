@@ -254,9 +254,12 @@ export function registerHistory(mobile) {
     assert.ok(Math.abs(await position(page, 13) - y) < 2)
     await page.getByRole('button', { name: 'Send', exact: true }).tap()
     await page.waitForFunction(() => document.querySelector('textarea').value === '')
+    await f.untilRequest(requests => requests.some(q => q.op === 'prompt.send'))
     assert.equal(f.requests.find((q) => q.op === 'prompt.send').action, 'steer')
     // The user can keep reading while the request is in flight.
     await page.locator('.thread').evaluate((el) => { el.scrollTop = 90 })
+    // Let the browser dispatch the scroll event before delivering the older page.
+    await frames(page)
     const moved = await position(page, 13)
     assert.deepEqual(cursors(f), ['before-12'])
     await f.push({ id: read.id, page: range(4, 12) })

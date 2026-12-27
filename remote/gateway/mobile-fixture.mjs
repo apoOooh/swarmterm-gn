@@ -2,7 +2,7 @@
 // The synthetic secure origin enables Web Crypto. Only loopback traffic leaves Playwright.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import { WebSocket } from 'ws'
 import { gateway, random } from './relay.mjs'
@@ -80,6 +80,7 @@ function desktop(pc, secret, state, report) {
       return send({ id })
     }
     state.requests.push(q)
+    state.received?.emit('request')
     if (q.op === 'watch') {
       if (q.paneId) await state.beforeWatch?.(q)
       await send(state.snapshot)
@@ -150,6 +151,11 @@ async function closePhone(context) {
 export async function phone(t, browser, options = {}) {
   const state = {
     requests: [],
+    received: new EventEmitter(),
+    async untilRequest(predicate) {
+      const signal = AbortSignal.timeout(10000)
+      while (!predicate(state.requests)) await once(state.received, 'request', { signal })
+    },
     connections: 0,
     events: [],
     snapshot: inventory(),

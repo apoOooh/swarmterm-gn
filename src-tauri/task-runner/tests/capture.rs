@@ -1,4 +1,5 @@
 #![cfg(all(windows, debug_assertions))]
+mod support;
 use std::{
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -8,7 +9,11 @@ use swarmterm_task::{capture, snapshot};
 fn isolated_capture() {
     let root = tempfile::tempdir().unwrap();
     std::env::set_var("SWARMTERM_TASK_TEST_DIR", root.path());
-    let command="echo hello&& echo token=private 1>&2&& echo world 1>&2&& ping -n 3 127.0.0.1 >nul&& exit /b 42";
+    let command = format!(
+        "echo hello&& echo token=private 1>&2&& echo world 1>&2&& {} >nul&& exit /b 42",
+        support::ping(3)
+    );
+    let command = command.as_str();
     let generation = uuid::Uuid::new_v4().to_string();
     let spawn = |cmd: &str| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_swarmterm-task"));
@@ -94,7 +99,11 @@ fn isolated_capture() {
     archive::configure(3).unwrap();
     assert!(!old.exists());
     assert_eq!(archive::list(0).unwrap()["days"], 3);
-    let redirected = r#"(echo first&& echo second&& ping -n 3 127.0.0.1) > "build log.txt" 2>&1"#;
+    let redirected = format!(
+        r#"(echo first&& echo second&& {}) > "build log.txt" 2>&1"#,
+        support::ping(3)
+    );
+    let redirected = redirected.as_str();
     let child = spawn(redirected).spawn().unwrap();
     let start = Instant::now();
     let (id, _retain) = loop {

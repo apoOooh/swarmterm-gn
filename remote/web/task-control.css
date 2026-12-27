@@ -57,10 +57,10 @@
 .tc-drives { display:flex; flex-wrap:wrap; gap:6px; max-height:84px; overflow:auto; flex:none; }
 .tc-drives span { flex:1 1 124px; color:#adbbce; font-size:12px; padding:6px 10px; background:#161b23; border-radius:10px; }
 .tc-drives b { display:block; font-size:14px; color:var(--text); font-variant-numeric:tabular-nums; }
-.tc article.tc-metrics { margin: 0; color: #afbbcc; font-size: 12px; align-items: stretch; }
+.tc article.tc-metrics { container-type:inline-size; margin: 0; color: #afbbcc; font-size: 12px; align-items: stretch; }
 .tc-metrics div { min-width: 0; flex: 1; }
 .tc-metrics div + div { border-left: 1px solid var(--line); padding-left: 8px; }
-.tc-metrics b { display: block; font-size: clamp(14px,4vw,20px); color: #fff; }
+.tc-metrics b { display: block; font-size: clamp(13px,5cqi,18px); line-height:1.35; color: #fff; }
 .tc-metrics progress { width: 100%; height: 7px; accent-color: var(--mint); }
 .tc-metrics div:nth-child(2) progress { accent-color: #96baff; }
 .tc-metrics div:last-child progress { accent-color: #ffd08d; }

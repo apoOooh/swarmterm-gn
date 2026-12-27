@@ -1,6 +1,7 @@
 //! Real console supervisor and disposable queue. No installed queue access.
 //! Run under -NoRebalance so the test host retains the same topology as the owner.
 #![cfg(all(windows, debug_assertions))]
+mod support;
 use std::{
     process::Command,
     thread,
@@ -45,7 +46,7 @@ fn supervised_successor_and_stale_preview() {
             "-Title",
             "Scheduler verification",
             "-Run",
-            "echo run >> runs.txt & ping -n 40 127.0.0.1 > nul",
+            &format!("echo run >> runs.txt & {} > nul", support::ping(40)),
         ])
         .spawn()
         .unwrap();
