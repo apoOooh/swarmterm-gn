@@ -161,3 +161,28 @@ test('native admission between a cached list and a move requires a fresh positio
   expect(reply.preview?.blocked).toContain('Queue changed')
   expect(reply.preview?.previewId).toBeUndefined()
 })
+
+test('main chat aggregates direct and nested running and waiting tasks but never another session', async () => {
+  invoke.mockImplementation(async (_, { request: q }) => {
+    if (q.op === 'list') return {
+      ...sample(),
+      owners: {
+        'private-0': [pane.terminal, pane.spawn],
+        'private-1': [pane.terminal, pane.spawn],
+        'private-2': [pane.terminal, pane.spawn],
+        'private-3': ['other-terminal', 'other-spawn'],
+      },
+    }
+    if (q.op === 'branches') {
+      expect(q.tickets).toEqual(['private-0', 'private-1', 'private-2'])
+      return { 'private-0': [], 'private-1': ['A'], 'private-2': ['A', 'B'] }
+    }
+  })
+  for (const kind of ['summary', 'list'] as const) {
+    const { list } = await send({ kind, scope })
+    expect(list).toMatchObject({ running: 2, waiting: 1, agentCount: 2 })
+    expect(list?.rows.map(r => r.branch)).toEqual([undefined, 'A', 'B'])
+  }
+  expect((await send({ kind: 'list', scope: { ...scope, direct: true } })).list?.rows).toHaveLength(1)
+  expect((await send({ kind: 'list', scope: { ...scope, branch: 'A' } })).list?.rows).toHaveLength(2)
+})

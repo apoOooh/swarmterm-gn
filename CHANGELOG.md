@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Tasker recognizes Codex task launches returned through delayed or batched shell results. Verified main-chat tasks remain visible when the agent tree is incomplete.
+
 - Remote chat can quote an agent response with the reply arrow or a right swipe on its header. Queued replies keep the quote. Read-only subagent messages can be quoted in the main chat.
 
 ## [1.36.5] - 2026-12-27

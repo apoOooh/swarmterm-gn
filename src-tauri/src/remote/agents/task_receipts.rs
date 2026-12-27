@@ -5,6 +5,32 @@ use super::*;
 use std::collections::{HashMap, HashSet};
 type Branches = HashMap<String, Vec<String>>;
 
+// Codex can return the shell result as JSON in a text part, sometimes
+// inside a labelled tuple or a batch. Read only command result envelopes.
+fn shell_outputs(value: &Value, depth: usize, emit: &mut impl FnMut(&str)) {
+    if depth > 4 {
+        return;
+    }
+    if let Some(items) = value.as_array() {
+        for item in items {
+            shell_outputs(item, depth + 1, emit);
+        }
+    } else if value["chunk_id"].is_string() && value["wall_time_seconds"].is_number() {
+        if let Some(text) = value["output"].as_str() {
+            emit(text);
+        }
+    }
+}
+
+fn tool_text(text: &str, codex: bool, result: &mut impl FnMut(&str)) {
+    result(text);
+    if codex && text.contains("swarmterm-task: ticket ") {
+        if let Ok(value) = serde_json::from_str::<Value>(text) {
+            shell_outputs(&value, 0, result);
+        }
+    }
+}
+
 #[derive(Default)]
 struct Calls(HashSet<(bool, String)>);
 impl Calls {
@@ -22,12 +48,12 @@ impl Calls {
                 self.0.insert((custom, id.to_owned()));
             } else if self.0.remove(&(custom, id.to_owned())) {
                 if let Some(text) = output.as_str() {
-                    result(text)
+                    tool_text(text, codex, &mut result)
                 } else if let Some(parts) = output.as_array() {
                     for part in parts {
                         if matches!(part["type"].as_str(), Some("input_text" | "text")) {
                             if let Some(text) = part["text"].as_str() {
-                                result(text)
+                                tool_text(text, codex, &mut result)
                             }
                         }
                     }
@@ -41,7 +67,7 @@ impl Calls {
             let p = &row["payload"];
             match p["type"].as_str() {
                 Some("custom_tool_call")
-                    if matches!(p["name"].as_str(), Some("exec" | "exec_command")) =>
+                    if matches!(p["name"].as_str(), Some("exec" | "exec_command" | "wait")) =>
                 {
                     pair(&p["call_id"], true, &Value::Null)
                 }
@@ -49,7 +75,14 @@ impl Calls {
                 Some("function_call")
                     if matches!(
                         p["name"].as_str(),
-                        Some("exec_command" | "shell_command" | "shell" | "write_stdin")
+                        Some(
+                            "exec"
+                                | "exec_command"
+                                | "shell_command"
+                                | "shell"
+                                | "write_stdin"
+                                | "wait"
+                        )
                     ) =>
                 {
                     pair(&p["call_id"], true, &Value::Null)
@@ -221,6 +254,23 @@ pub(crate) fn task_branches(
     if scan.scan(&file, 0, None).is_none() {
         return out;
     }
+    // A verified root receipt with a matching Codex thread hint cannot
+    // belong to a descendant. An incomplete child tree must not hide it.
+    if scan.codex {
+        for (ticket, hint) in scan.expected.values() {
+            if hint.as_deref() == Some(session)
+                && matches!(scan.seen.get(ticket), Some(Some(id)) if id.is_empty())
+            {
+                out.insert(ticket.clone(), vec![]);
+            }
+        }
+        if out.len() == scan.expected.len() {
+            if let Ok(mut cache) = RECENT.lock() {
+                cache.retain(|c| c.key != key);
+            }
+            return out;
+        }
+    }
     let mut failed = false;
     let Some(tree) = build_verified(
         &path,
@@ -270,6 +320,31 @@ pub(crate) fn task_branches(
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn codex_wait_reads_only_paired_command_output_in_labelled_batches() {
+        let receipt = "swarmterm-task: ticket 12-34 abc";
+        let part = json!(["build",{"chunk_id":"f70f3d","wall_time_seconds":10.01,
+            "session_id":123,"output":format!("{receipt}\nworking")}])
+        .to_string();
+        let output = json!({"type":"response_item","payload":{"type":"function_call_output",
+            "call_id":"c","output":[{"type":"input_text","text":part}]}});
+        let mut calls = Calls::default();
+        let mut count = 0;
+        let mut emit = |s: &str| count += s.lines().filter(|line| *line == receipt).count();
+        for name in ["other", "wait", "exec"] {
+            calls.event(
+                &json!({"type":"response_item","payload":{"type":"function_call",
+                "name":name,"call_id":"c"}}),
+                true,
+                &mut emit,
+            );
+            calls.event(&output, true, &mut emit);
+            calls.event(&output, true, &mut emit);
+        }
+        tool_text(&json!({"output":receipt}).to_string(), true, &mut emit);
+        assert_eq!(count, 2);
+    }
+
     #[test]
     fn task_origin_accepts_only_paired_shell_results() {
         let mut calls = Calls::default();
