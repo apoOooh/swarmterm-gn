@@ -14,8 +14,8 @@ fn remote_control() {
     let root = tempfile::tempdir().unwrap();
     std::env::set_var("SWARMTERM_TASK_TEST_DIR", root.path());
     let command = concat!(
-        "echo live-marker && powershell -NoProfile -Command ",
-        "\"while (!(Test-Path done)) { Start-Sleep -Milliseconds 100 }\" && echo final-marker"
+        "(echo live-marker && powershell -NoProfile -Command ",
+        "\"while (!(Test-Path done)) { Start-Sleep -Milliseconds 100 }\" && echo final-marker) > build.log 2>&1"
     );
     let mut runner = Command::new(env!("CARGO_BIN_EXE_swarmterm-task"))
         .current_dir(root.path())
@@ -75,7 +75,7 @@ fn remote_control() {
                 }
                 json!(capture::page(
                     id,
-                    false,
+                    q["command"] == true,
                     q["output"] == true,
                     q["after"].as_u64(),
                     None

@@ -9,6 +9,8 @@ Keep short commands direct. MCP tasks.execute needs separate desktop approval ou
 Never nest queues, bypass approvals or retry by another route after refusal.";
 
 pub const DETAILS: &str = r#"
+Tasker captures commands and console output automatically. Keep credentials out of commands. For a separate local log, prefer -LogFile with a new filename and leave stdout and stderr connected. Avoid redirecting individual commands in a pipeline.
+
 For MCP execution, submit one tasks.execute request per command only when appropriate. Use a unique requestId. Await explicit desktop approval and poll tasks.status with the returned taskId. A pending request has not run. Approved tasks run as the desktop user outside the CLI sandbox with no interactive input or output. The working directory starts at this pane’s configured folder or a relative subfolder. Use tasks.list, tasks.history and tasks.resources for inspection. Use tasks.cancel before a start or tasks.abort to stop a running task you own. Never switch controls after a state conflict.
 
 PowerShell example

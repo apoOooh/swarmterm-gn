@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [1.36.7] - 2026-12-27
+
+- Tasker automatically captures commands and console output for CLI and MCP jobs. Remote task details show them on open. Capture also covers common whole-command log redirections and keeps the original log.
+- The previous capture opt-out no longer applies. Task viewing permissions and masking remain in effect.
+
 ## [1.36.6] - 2026-12-27
 
 - All six Tasker permissions default to on for paired devices without saved preferences. Previously saved choices are preserved.

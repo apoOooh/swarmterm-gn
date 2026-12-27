@@ -265,13 +265,13 @@ an uncertain send.
 ### Remote Tasks
 
 A desktop advertising `taskControlAvailable` accepts `tasks.control` over the
-paired channel. Without additional desktop grants, monitoring stays anonymous.
+paired channel. Paired devices default to all six grants. Turning them off restores anonymous monitoring.
 The visible dashboard polls once per second after responses and pauses when
 hidden. Session filters require a verified launch binding or a verified tool
 receipt. Jobs without sufficient evidence remain in All sessions. Opaque handles
 expire on disconnect. A preview binds the ordered queue and physical grants.
 The phone confirms once before a change and checks its status after submission.
-Captured output and explicitly revealed commands have separate permissions.
+Task details show captured commands and recent output automatically, subject to separate viewing permissions.
 
 Older desktops advertise only `tasksAvailable`. The phone uses `tasks.get` for
 anonymous monitoring. Without either capability it offers **Update PC for Tasks**.

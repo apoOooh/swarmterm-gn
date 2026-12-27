@@ -5,8 +5,6 @@ pub(crate) struct Request {
     pub title: Option<String>,
     pub min_cores: Option<usize>,
     pub restartable: bool,
-    pub share_command: bool,
-    pub capture_output: bool,
     pub log_file: Option<PathBuf>,
     pub kind: Kind,
     pub run: String,
@@ -243,9 +241,6 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<i32, String> {
                 title,
                 min_cores,
                 restartable: options.contains_key("-restartable"),
-                share_command: options.contains_key("-sharecommand"),
-                capture_output: options.contains_key("-captureoutput")
-                    || std::env::var("SWARMTERM_TASK_CAPTURE_OUTPUT").as_deref() != Ok("0"),
                 log_file,
                 kind,
                 max,

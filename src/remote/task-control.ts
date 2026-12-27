@@ -533,17 +533,17 @@ async function handle(c: Peer, q: Request, active: () => boolean, panes: () => P
   const d = await native<Detail | null>({
     op: 'detail',
     id: job.key,
-    command,
+    command: command || (q.kind === 'detail' && !!access.commands),
     output,
     after,
     before,
-    retain: !!access.logs && !job.ended && !output && !command,
+    retain: !!(access.logs || access.commands) && !job.ended && !output && !command,
   })
   if (q.scope && !matches(job, q.scope, current(q.scope, panes))) return denied
   if (command)
     return d?.command
       ? { command: d.command }
-      : { message: 'Exact command was not shared or is no longer available.' }
+      : { message: 'Command unavailable. Older tasks may have no recorded command.' }
   if (output) {
     if (!d) return { message: 'Output expired or unavailable.' }
     const chunks = d.chunks.map((t) => ({ text: t.text, stderr: t.stderr, sequence: t.seq }))
@@ -567,6 +567,7 @@ async function handle(c: Peer, q: Request, active: () => boolean, panes: () => P
       row: { ...job.row, actions: ended || q.scope ? [] : job.row.actions },
       outcome: ended ? (d?.state === 'finished' ? 'Finished' : 'No longer active') : undefined,
       exitCode: d?.exit ?? undefined,
+      command: access.commands ? d?.command : undefined,
       masked: 'Command hidden',
       reveal: !!access.commands && !ended,
       output: access.logs ? (d?.state ?? 'unavailable') : 'Not shared on this device',

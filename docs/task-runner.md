@@ -45,13 +45,12 @@ Use a short action and target with `-Title` or the optional MCP `title`. The lim
 To keep a local log and allow an authorized Remote viewer to follow it, choose a **new** file. A relative name uses the task working folder.
 
 ```powershell
-& $env:SWARMTERM_TASK_RUNNER -Kind test -Title "Test parser" -MaxRunMinutes 10 -CaptureOutput -LogFile parser-check.log -Run 'npm test'
+& $env:SWARMTERM_TASK_RUNNER -Kind test -Title "Test parser" -MaxRunMinutes 10 -LogFile parser-check.log -Run 'npm test'
 ```
 
-- `-LogFile` sends both streams to that file and refuses to replace an existing file. Local bytes are unmasked. Redirection inside `-Run` bypasses capture. Remote cannot open or follow a log by path.
-- `-CaptureOutput` enables a bounded copy for this invocation. Without a log, capture leaves interactive console streams alone. New noninteractive jobs capture locally by default. To opt out, set `SWARMTERM_TASK_CAPTURE_OUTPUT=0` in the runner's inherited environment. Approved MCP work uses the desktop environment and still returns no output to the agent.
-- The viewer receives completed lines, including carriage-return progress. Ordering across stdout and stderr is the order observed by the runner. Long or binary lines can be omitted. A fast producer can cause gaps. No output alone cannot establish completion.
-- `-ShareCommand` separately permits revealing the submitted shell string while the task is live. It excludes detected secrets, control characters and commands over 6,144 UTF-8 bytes. MCP commands are ineligible. Only enable this for commands you have checked yourself.
+- All CLI and MCP tasks capture the submitted command and recent stdout and stderr in memory. Authorized phones see them when opening task details. The legacy `-ShareCommand` and `-CaptureOutput` switches are accepted for compatibility. `SWARMTERM_TASK_CAPTURE_OUTPUT=0` no longer disables capture.
+- `-LogFile` also sends both streams to a new local file. Local bytes are unmasked. A simple trailing redirect to a literal .log, .out or .txt file, including `> build.log 2>&1`, is mirrored during execution. For complex command chains use `-LogFile` and leave both streams connected. Remote never reads an arbitrary file by path.
+- Programs can buffer output, stay silent or write directly to files. The viewer receives completed lines including carriage-return progress. Long or binary lines can be omitted. A fast producer can cause gaps. The command display retains up to 8,192 UTF-8 bytes. Suspected secrets are masked. Avoid credentials in commands.
 
 [Task privacy and retention](../PRIVACY.md#task-data-and-command-visibility) describes the separate desktop permissions and masking limits.
 

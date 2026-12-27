@@ -43,6 +43,26 @@ function paired() {
 }
 
 export function registerTaskControl(mobile) {
+  const captured = paired()
+  const capturedReply = captured.respond
+  captured.respond = q => {
+    const result = capturedReply(q)
+    if (result?.taskControl?.detail) result.taskControl.detail.command = 'npm test -- automatic'
+    return result
+  }
+  mobile('task control opens with captured command and output without a second request', async f => {
+    const {page} = f
+    await button(page,'Tasks').tap()
+    await page.locator('.tc-card').first().tap()
+    await page.getByText('npm test -- automatic').waitFor()
+    await page.getByText('<em>PASS</em>').waitFor()
+    await button(page,'Hide command').tap()
+    await page.waitForTimeout(1200)
+    assert.equal(await page.getByText('npm test -- automatic').count(),0)
+    await button(page,'Show command').tap()
+    await page.getByText('npm test -- automatic').waitFor()
+    assert.ok(!f.requests.some(q=>q.taskControl?.kind==='command'))
+  }, captured)
   const settings = paired()
   settings.snapshot.settingsAvailable=true
   const base=settings.respond

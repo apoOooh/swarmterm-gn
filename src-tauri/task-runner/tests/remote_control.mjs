@@ -23,7 +23,7 @@ const bundle = await build({
   }}]
 })
 const {taskControl,resetTaskAccess} = await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'))
-resetTaskAccess({titles:true,logs:true,schedule:true})
+resetTaskAccess({titles:true,logs:true,schedule:true,commands:true})
 const send = (kind,args={})=>taskControl({kind,...args},()=>true,()=>[])
 async function until(read, ok) {
   const end=Date.now()+15000
@@ -38,7 +38,9 @@ async function until(read, ok) {
 const {list}=await until(()=>send('list'),r=>r.list?.rows[0]?.state==='running' && r.list.rows[0].title && !r.list.rows[0].reason)
 const [{id,title,cores,minimum}]=list.rows
 assert.equal(title,'Remote checks')
-assert.equal((await send('detail',{id})).detail.row.title,title)
+const live = (await send('detail',{id})).detail
+assert.equal(live.row.title,title)
+assert.match(live.command,/echo live-marker.*build\.log 2>&1$/)
 const output=t=>t.chunks.map(c=>c.text).join('')
 const {tail}=await until(()=>send('tail',{id}),r=>r.tail && output(r.tail).includes('live-marker'))
 assert.equal(tail.ended,false)
@@ -54,4 +56,5 @@ assert.match(output(finished.tail),/final-marker/)
 const {detail}=await send('detail',{id})
 assert.equal(detail.outcome,'Finished')
 assert.equal(detail.exitCode,0)
+assert.equal(detail.command,live.command)
 process.exit(0)

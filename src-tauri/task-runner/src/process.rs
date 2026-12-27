@@ -493,14 +493,23 @@ impl Job {
     ) -> Result<OwnedHandle, String> {
         let cmd = system_cmd()?;
         let exe = wide(cmd.as_os_str());
-        let line = format!("\"{}\" /d /s /c \"{}\"", cmd.display(), request.run);
+        let redirect = crate::capture::log_redirect(request);
+        let run = match redirect {
+            Some((body, _, _)) if request.run.trim_end().ends_with("2>&1") => {
+                format!("{body} 2>&1")
+            }
+            Some((body, _, _)) => format!("{body} "),
+            None => request.run.clone(),
+        };
+        let line = format!("\"{}\" /d /s /c \"{}\"", cmd.display(), run);
         let mut line = wide(OsStr::new(&line));
         let cwd = wide(request.cwd.as_os_str());
         let env = environment(entry.threads, cache, isolated);
         let input = stream(STD_INPUT_HANDLE, isolated)?;
         let output = stream(STD_OUTPUT_HANDLE, isolated)?;
         let error_output = stream(STD_ERROR_HANDLE, isolated)?;
-        let (output, error_output) = crate::capture::streams(request, output, error_output)?;
+        let (output, error_output) =
+            crate::capture::streams(request, redirect, output, error_output)?;
         let handles = [
             input.as_raw_handle(),
             output.as_raw_handle(),
@@ -743,8 +752,6 @@ mod tests {
             title: None,
             min_cores: None,
             restartable: false,
-            share_command: false,
-            capture_output: false,
             log_file: None,
             kind: Kind::Test,
             run: format!(r#""{}" -n 31 127.0.0.1 >nul"#, ping.display()),
@@ -787,6 +794,7 @@ mod tests {
             requeue_pending: false,
             predecessor: None,
         };
+        let _capture = crate::capture::start(&request, &uuid::Uuid::new_v4().to_string());
         let task = Job::new(priority, two).unwrap();
         let child = task
             .spawn(&request, &entry, cwd.path(), false, |_| Ok(()))

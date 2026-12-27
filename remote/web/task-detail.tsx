@@ -122,7 +122,9 @@ export function TaskDetail({ client, id, scope, manage, actions, alias, rename }
 }) {
   const [draft, enter] = useState<string>()
   const [detail, show] = useState<TaskControlResponse['detail']>()
-  const [command, reveal] = useState<string>()
+  const [manual, reveal] = useState<string>()
+  const [hidden, hide] = useState(false)
+  const command = hidden ? undefined : detail?.command ?? manual
   const [message, report] = useState('')
   const permissions=useRef<HTMLDetailsElement>(null)
   function explain(){
@@ -166,7 +168,7 @@ export function TaskDetail({ client, id, scope, manage, actions, alias, rename }
     disabled:'Capture was disabled when this task started. Earlier output cannot be recovered.',
     interactive:'Output goes directly to an interactive terminal. Open Live output in its chat.',
     unavailable:'No output buffer is available for this task.',
-    waiting:row.state==='waiting' ? 'Output starts when the task runs.' : 'Waiting for first output.',
+    waiting:row.state==='waiting' ? 'Output starts when the task runs.' : 'No output received yet. The program may be silent, buffering, or writing to a separate file.',
   }
   return <>
     <div className="td-line">
@@ -200,12 +202,13 @@ export function TaskDetail({ client, id, scope, manage, actions, alias, rename }
         !!row.runLimitMinutes && row.runLimitMinutes+' min limit'].filter(Boolean).join(' · ')}</small>
       {!scope && !outcome && !canAdjust && <small>{note}</small>}
       <div className="td-line td-command"><strong>Command</strong>
-        {!outcome && detail.reveal && !command && <button onClick={async () => {
+        {detail.command && hidden && <button onClick={() => hide(false)}>Show command</button>}
+        {!detail.command && !outcome && detail.reveal && !command && <button onClick={async () => {
           const result = await control(client, { kind: 'command', id, scope })
           if (allowed.current) { reveal(result.command); report(result.command ? '' : result.message || 'Command unavailable') }
         }}>Show command</button>}
-        {command && detail.reveal && !outcome && <>
-        <button onClick={() => reveal(undefined)}>Hide command</button>
+        {command && <>
+        <button onClick={() => { hide(!!detail.command); reveal(undefined) }}>Hide command</button>
         <button onClick={async () => {
           try { await navigator.clipboard.writeText(command); report('Command copied') }
           catch { report('Clipboard unavailable') }
@@ -213,8 +216,8 @@ export function TaskDetail({ client, id, scope, manage, actions, alias, rename }
         </>}
       </div>
       {command && <code>{command}</code>}
-      <small className="td-hint"><ShieldCheck size={16}/>{outcome?'Command access ended with this task.':command ? 'Command shared with this phone.' : detail.reveal
-        ? 'Only commands explicitly shared at launch can be shown.'
+      <small className="td-hint"><ShieldCheck size={16}/>{detail.command || command ? 'Sensitive content may be redacted.' : outcome ? 'No retained command.' : detail.reveal
+        ? 'No recorded command yet. Older runners may require manual sharing.'
         : 'Command sharing is off for this phone.'}</small>
       <small role="status">{message}</small>
     </article>
@@ -229,7 +232,7 @@ export function TaskDetail({ client, id, scope, manage, actions, alias, rename }
       {access && Object.entries({titles:'Show task titles',origins:'Link tasks to chats and agents',logs:'Stream captured output',commands:'Reveal shared commands',schedule:'Reorder, start and resize tasks',stop:'Cancel, abort and restart eligible tasks'}).map(([key,label])=>
         <div className="td-line" key={key}>{label}<b>{access[key as keyof typeof access]?'On':'Off'}</b></div>)}
       <SettingsButton />
-      <p>Only the PC can grant access. Commands need -ShareCommand at launch. Older jobs may have no output buffer.</p>
+      <p>Only the PC can grant access. Tasks launched before the update may lack a command or output buffer.</p>
       {!outcome && <p>Stop and requeue requires an explicitly restartable task.</p>}
     </details>
   </>

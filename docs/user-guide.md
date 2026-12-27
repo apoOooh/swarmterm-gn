@@ -898,8 +898,7 @@ Older desktops may show only anonymous task numbers.
 All six task permissions start enabled for new pairings and existing pairings
 without saved choices. Saved restrictions remain in effect. On the PC, expand
 **Tasks on the paired device** in Remote settings. Choose
-which details the phone may read and which actions it may take. Output and
-exact commands also require the [launch options](task-runner.md).
+which details the phone may read and which actions it may take. New tasks automatically capture commands and output. See the [capture limits](task-runner.md).
 Review proposed changes before confirming. **Start now** can replace other
 grants. A manual grant stays in effect until changed or returned to Auto.
 Stopping and requeuing repeats work from the beginning and requires an

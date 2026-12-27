@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::{
     cell::RefCell,
     fs::File,
-    io::{IsTerminal, Read, Write},
+    io::{Read, Write},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     sync::{
         atomic::{AtomicU64, Ordering::SeqCst},
@@ -58,6 +58,13 @@ fn sensitive(s: &str) -> bool {
         regex::Regex::new(r"(?i)password|passwd|passphrase|secret|token|authorization|bearer|cookie|api[-_ ]?key|private[-_ ]?key|credential|://[^/\s]+@|gh[pousr]_|github_pat_|\bsk-|AKIA|eyJ[A-Za-z0-9_-]+\.|[a-z0-9_+/=-]{36}").unwrap()
     });
     SECRET.is_match(s)
+}
+// Drive-qualified forward-slash paths can look like long base64 tokens.
+// Normalize separators only for classification, keeping the original command.
+fn sensitive_command(s: &str) -> bool {
+    static DRIVE_PATH: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r#"(?i)\b[a-z]:/[a-z0-9_./-]+"#).unwrap());
+    sensitive(&DRIVE_PATH.replace_all(s, |c: &regex::Captures<'_>| c[0].replace('/', "\\")))
 }
 const SIZE: usize = 1024 * 1024;
 const SLOT: usize = 1024;
@@ -218,11 +225,15 @@ pub fn page(
     let title = v
         .string(64, 320)
         .filter(|s| valid_title(s) && !sensitive(s));
-    let command = if command && state != "finished" {
-        retain(&format!("command-{id}"))
-            .and_then(|m| m.map_size(false, HEADER))
-            .and_then(|c| c.string(512, 6144))
-            .filter(|s| !sensitive(s) && !s.chars().any(unsafe_char) && v.get(0) != 5)
+    let command = if command {
+        v.string(512, 8192)
+            .or_else(|| {
+                // Compatibility with runners started before the upgrade.
+                retain(&format!("command-{id}"))
+                    .and_then(|m| m.map_size(false, HEADER))
+                    .and_then(|c| c.string(512, 6144))
+            })
+            .filter(|s| !sensitive_command(s) && !s.chars().any(unsafe_char))
     } else {
         None
     };
@@ -404,8 +415,6 @@ impl Line {
 }
 struct Active {
     map: Arc<Retention>,
-    lease: Option<Retention>,
-    command: Option<Retention>,
     workers: Vec<thread::JoinHandle<()>>,
     failed: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -445,40 +454,25 @@ fn suggested_title(run: &str) -> Option<&'static str> {
 }
 pub(crate) fn start(req: &Request, id: &str) -> Guard {
     let mut suffix = String::new();
-    let lease = req
-        .capture_output
-        .then(|| (0..32).find_map(|i| Retention::create(&format!("slot-{i}"), 8)))
-        .flatten();
-
-    if let Some(map) = Retention::create(id, if lease.is_some() { SIZE } else { HEADER }) {
+    if let Some(map) = Retention::create(id, SIZE) {
         if let Some(v) = map.map(true) {
-            v.set(
-                0,
-                if lease.is_some() {
-                    1
-                } else if req.capture_output {
-                    4
-                } else {
-                    0
-                },
-            );
+            v.set(0, 1);
             if let Some(t) = req.title.as_deref().or_else(|| suggested_title(&req.run)) {
                 if valid_title(t) && !sensitive(t) {
                     v.put(64, t)
                 }
             }
-            let command = if req.share_command
-                && req.run.len() <= 6144
-                && !sensitive(&req.run)
-                && !req.run.chars().any(unsafe_char)
-            {
-                Retention::create(&format!("command-{id}"), HEADER).and_then(|c| {
-                    c.map_size(true, HEADER)?.put(512, &req.run);
-                    Some(c)
-                })
+            // Keep the sanitized command alongside the bounded output, including
+            // while a selected task is retained after completion.
+            let command = if sensitive_command(&req.run) || req.run.chars().any(unsafe_char) {
+                "[redacted]"
             } else {
-                None
+                &req.run
             };
+            v.put(
+                512,
+                &command[..command.floor_char_boundary(command.len().min(8192))],
+            );
             if let Ok(generation) = std::env::var("SWARMTERM_PTY_GENERATION") {
                 if uuid::Uuid::parse_str(&generation).is_ok() && generation.len() == 36 {
                     let receipt = uuid::Uuid::new_v4().simple().to_string();
@@ -493,8 +487,6 @@ pub(crate) fn start(req: &Request, id: &str) -> Guard {
             ACTIVE.with(|a| {
                 *a.borrow_mut() = Some(Active {
                     map: Arc::new(map),
-                    lease,
-                    command,
                     workers: vec![],
                     failed: Default::default(),
                 })
@@ -533,7 +525,6 @@ impl Guard {
         let Some(a) = ACTIVE.with(|a| a.take()) else {
             return Ok(());
         };
-        drop(a.command);
         // All relays share one drain budget. The caller may have stopped
         // consuming a pipe even if the child already exited successfully.
         let deadline = std::time::Instant::now()
@@ -582,43 +573,72 @@ impl Drop for Guard {
         let _ = self.close(None, false);
     }
 }
+// Move only an unambiguous whole-command log sink into the relay.
+// Never read a file named in shell text. Preserve cmd's 2>&1 ordering.
+pub(crate) fn log_redirect(req: &Request) -> Option<(&str, &str, bool)> {
+    if req.log_file.is_some() {
+        return None;
+    }
+    static LOG: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?i)\s+(>>?)\s*(?:"([^"%!^<>|\r\n]+)"|([^\s"%!^&<>|()]+))(?:\s+2>&1)?\s*$"#,
+        )
+        .unwrap()
+    });
+    let m = LOG.captures(&req.run)?;
+    let path = m.get(2).or_else(|| m.get(3))?.as_str();
+    if path.starts_with(['\\', '/'])
+        || path.contains(':') && path.as_bytes().get(1) != Some(&b':')
+        || ![".log", ".txt", ".out"]
+            .iter()
+            .any(|ext| path.to_ascii_lowercase().ends_with(ext))
+    {
+        return None;
+    }
+    let body = &req.run[..m.get(0)?.start()];
+    let mut quoted = false;
+    let mut depth = 0usize;
+    for ch in body.chars() {
+        match ch {
+            '^' | '\r' | '\n' => return None,
+            '"' => quoted = !quoted,
+            _ if quoted => (),
+            '(' => depth += 1,
+            ')' => depth = depth.checked_sub(1)?,
+            '&' | '|' if depth == 0 => return None,
+            '>' | '<' => return None,
+            _ => (),
+        }
+    }
+    if quoted || depth != 0 || body.trim().is_empty() {
+        return None;
+    }
+    Some((body, path, &m[1] == ">>"))
+}
 pub(crate) fn streams(
     req: &Request,
+    redirect: Option<(&str, &str, bool)>,
     out: OwnedHandle,
     err: OwnedHandle,
 ) -> Result<(OwnedHandle, OwnedHandle), String> {
     ACTIVE.with(|a| {
         let mut active = a.borrow_mut();
         let Some(a) = active.as_mut() else {
-            return if req.log_file.is_some() {
-                Err("cannot initialize task log".into())
-            } else {
-                Ok((out, err))
-            };
+            return Err("cannot initialize mandatory task capture".into());
         };
-        let mut log = None;
-        if let Some(path) = &req.log_file {
-            let file = File::create_new(path).map_err(|e| format!("create new task log: {e}"))?;
-            log = Some(file);
-        }
-        if a.lease.is_none() {
-            if let Some(log) = log {
-                let dup = || {
-                    crate::process::duplicate(unsafe { GetCurrentProcess() }, log.as_raw_handle())
-                };
-                return Ok((dup()?, dup()?));
-            }
-            return Ok((out, err));
-        }
         let mut dst = [File::from(out), File::from(err)];
-        if let Some(log) = log {
+        if let Some(path) = &req.log_file {
+            let log = File::create_new(path).map_err(|e| format!("create new task log: {e}"))?;
             dst = [log.try_clone().map_err(|e| e.to_string())?, log]
-        } else if dst.iter().any(IsTerminal::is_terminal) {
-            if let Some(v) = a.map.map(true) {
-                v.set(0, 3)
-            }
-            let [out, err] = dst;
-            return Ok((out.into(), err.into()));
+        } else if let Some((_, path, append)) = redirect {
+            let log = File::options()
+                .write(true)
+                .create(true)
+                .append(append)
+                .truncate(!append)
+                .open(req.cwd.join(path))
+                .map_err(|e| format!("open redirected task log: {e}"))?;
+            dst[0] = log;
         }
         let (tx, rx) = mpsc::sync_channel::<(bool, Vec<u8>, bool)>(32);
         let map = a.map.clone();
@@ -698,6 +718,15 @@ mod tests {
         assert!(!valid_title(&"x".repeat(81)));
         assert!(!valid_title("a\u{202e}b"));
         assert!(!safe_title("token=abc"));
+        assert!(!sensitive_command(
+            "npm test > G:/workspace/worktrees/desktop-tests/logs/runner.log 2>&1"
+        ));
+        assert!(sensitive_command(
+            "npm test --token abc > G:/workspace/worktrees/desktop-tests/logs/runner.log 2>&1"
+        ));
+        assert!(sensitive_command(
+            "curl -H abcdefghijklmnopqrstuvwxyz0123456789"
+        ));
     }
     #[test]
     fn capture_sanitizes_across_chunks() {

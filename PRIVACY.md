@@ -199,19 +199,18 @@ selected account's agent transcripts. A shell ticket and random receipt
 can appear on stderr and in the transcript. A missing match can leave
 an agent unidentified.
 
-New noninteractive tasks buffer recent output locally by default. Set `SWARMTERM_TASK_CAPTURE_OUTPUT=0` to opt out. Paired phones have all six Tasker permissions by default, including reading captured output and shared commands, scheduling and stopping tasks. Existing saved restrictions remain in effect. Exact commands still require the launch-time sharing option. See the
-[runner options](docs/task-runner.md#name-a-task-and-share-output).
-The runner uses Windows session memory with owner-only access. It limits
-capture to 32 live buffers per queue, up to 1 MiB each. The desktop can
-retain up to 32 selected buffers for about 15 minutes after the last
-retention request. The exact command has a separate live-only lifetime.
+Each new CLI and MCP task captures its command and recent console output automatically.
+The runner uses owner-only Windows session memory, up to 1 MiB per live task.
+Paired phones can view these in Task details by default. You can restrict
+command and log access separately. The desktop can retain up to 32 selected
+buffers for about 15 minutes after the last retention request.
+See the [runner options](docs/task-runner.md#name-a-task-and-share-output).
 The capture path does not spool output to disk. A requested local log
 contains the original bytes and remains until you delete it.
 
 **Masking can miss secrets.** Shared output and commands can disclose paths,
 personal data and credentials. Review the task and the paired device
-before allowing access. Only the shell caller can opt in to sharing an
-exact command. Scheduling permissions do not authorize an MCP request.
+before allowing access. Scheduling permissions do not authorize an MCP request.
 
 Keep secrets out of commands. Command lines and output can appear in Windows
 process information, terminal history, redirected files, agent transcripts

@@ -16,6 +16,7 @@ fn isolated_capture() {
             .env_remove("SWARMTERM_TASK_QUEUE_ID")
             .env_remove("SWARMTERM_TASK_ACTIVE")
             .env("SWARMTERM_TASK_TEST_SINGLE_CORE", "1")
+            .env("SWARMTERM_TASK_CAPTURE_OUTPUT", "0")
             .env("SWARMTERM_PTY_GENERATION", &generation)
             .args([
                 "-Kind",
@@ -24,8 +25,6 @@ fn isolated_capture() {
                 "1",
                 "-Title",
                 "Run checks",
-                "-CaptureOutput",
-                "-ShareCommand",
                 "-Run",
                 cmd,
             ])
@@ -48,7 +47,7 @@ fn isolated_capture() {
         std::thread::sleep(Duration::from_millis(20));
     };
     let live = capture::read(&id, true, false, None).unwrap();
-    assert!(live.command.is_none(), "sensitive command blocked");
+    assert_eq!(live.command.as_deref(), Some("[redacted]"));
     assert!(live.chunks.is_empty());
     let out = child.wait_with_output().unwrap();
     let (observed, receipt) = capture::origin(&id).unwrap();
@@ -59,7 +58,7 @@ fn isolated_capture() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("token=private"));
     let d = capture::read(&id, true, true, None).unwrap();
     assert_eq!(d.title.as_deref(), Some("Run checks"));
-    assert_eq!(d.command, None);
+    assert_eq!(d.command.as_deref(), Some("[redacted]"));
     assert_eq!(d.exit, Some(42));
     assert!(d
         .chunks
@@ -72,6 +71,36 @@ fn isolated_capture() {
     assert!(d.chunks.iter().all(|c| !c.text.contains("private")));
     drop(held);
     assert!(capture::read(&id, true, true, None).is_none());
+    let redirected = r#"(echo first&& echo second&& ping -n 3 127.0.0.1) > "build log.txt" 2>&1"#;
+    let child = spawn(redirected).spawn().unwrap();
+    let start = Instant::now();
+    let (id, _retain) = loop {
+        if let Some(id) = snapshot()
+            .ok()
+            .and_then(|s| s.entries.first().map(|e| e.id.clone()))
+        {
+            if let Some(h) = capture::retain(&id) {
+                if let Some(d) = capture::read(&id, true, true, None) {
+                    if d.chunks.iter().any(|c| c.text.contains("second")) {
+                        assert_eq!(d.command.as_deref(), Some(redirected));
+                        assert_eq!(d.state, "live");
+                        break (id, h);
+                    }
+                }
+            }
+        }
+        assert!(start.elapsed() < Duration::from_secs(8));
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stdout.is_empty());
+    assert!(std::fs::read_to_string(root.path().join("build log.txt"))
+        .unwrap()
+        .contains("first"));
+    let done = capture::read(&id, true, true, None).unwrap();
+    assert_eq!(done.command.as_deref(), Some(redirected));
+    assert_eq!(done.state, "finished");
     let out = spawn("echo data")
         .args(["-LogFile", "local.log"])
         .output()

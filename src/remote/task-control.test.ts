@@ -83,9 +83,9 @@ test('session scope includes verified descendants but direct-only and stale gene
     expect((await send({ kind: 'list', scope: { ...scope, ...extra } })).list?.rows).toEqual([])
   }
 })
-test('details separate output and explicit command, invalidated on revoke', async () => {
+test('details include authorized commands separately from output and invalidate on revoke', async () => {
   const id = (await send({ kind: 'list' })).list!.rows[0].id
-  expect(JSON.stringify(await send({ kind: 'detail', id }))).not.toContain('echo hello')
+  expect((await send({ kind: 'detail', id })).detail?.command).toBe('echo hello')
   expect(await send({ kind: 'command', id })).toEqual({ command: 'echo hello' })
   expect((await send({ kind: 'tail', id })).tail).toMatchObject({
     cursor: '2',
