@@ -9,7 +9,7 @@ import './pane-drawer.css'
 // Keep the outer edge free for system Back. Only a deliberate horizontal
 // gesture in the chat or on the handle opens the switcher.
 export function swipe(panel: HTMLElement, open: () => void, close?: () => void) {
-  let start: { x: number; y: number } | undefined
+  let start: { x: number; y: number; reply?: HTMLButtonElement | null } | undefined
   function begin(e: TouchEvent) {
     start = undefined
     if (e.touches.length !== 1 || !(e.target instanceof Element) || document.querySelector('dialog[open]')) return
@@ -23,7 +23,7 @@ export function swipe(panel: HTMLElement, open: () => void, close?: () => void) 
         if (el.scrollWidth > el.clientWidth && /auto|scroll/.test(getComputedStyle(el).overflowX)) return
       }
     }
-    start = { x, y }
+    start = { x, y, reply: e.target.closest('.assistant > small')?.querySelector<HTMLButtonElement>('.reply-to') }
   }
   function cancel() { start = undefined }
   function end(e: TouchEvent) {
@@ -33,6 +33,10 @@ export function swipe(panel: HTMLElement, open: () => void, close?: () => void) 
     const dx = e.changedTouches[0].clientX - from.x
     const dy = Math.abs(e.changedTouches[0].clientY - from.y)
     if (Math.abs(dx) < 48 || Math.abs(dx) <= 2 * dy || window.getSelection()?.toString()) return
+    if (dx > 0 && from.reply) {
+      if (from.reply.isConnected) from.reply.click()
+      return
+    }
     if (dx > 0) open()
     else close?.()
   }

@@ -49,6 +49,18 @@ async function visit(page, count, name) {
   await button(menu(page), name).tap()
 }
 export function registerAgents(mobile) {
+  mobile('quoted reply from a read-only subagent returns to the main draft', async f => {
+    const {page} = f
+    await enter(page)
+    const field = page.getByLabel('Message codex')
+    await field.fill('Keep this parent draft')
+    await visit(page, 2, 'Review permissions')
+    await button(page, 'Quote in main chat').tap()
+    await page.locator('.reply-preview').getByText('Parent agent reply').waitFor()
+    assert.match(await page.locator('.reply-preview').innerText(), /Review permissions/)
+    assert.equal(await field.inputValue(), 'Keep this parent draft')
+    assert.ok(!f.requests.some(q=>q.op==='prompt.send'))
+  }, paired())
   for (const agent of ['codex', 'claude-code']) mobile(agent + ' live header follows starts and completions without opening controls', async f => {
     const { page, snapshot } = f
     const pane = snapshot.workspaces[0].panes[1]

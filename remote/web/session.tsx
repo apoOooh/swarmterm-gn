@@ -1,3 +1,4 @@
+import { ReplyContext, ReplySource } from './reply'
 import { SettingsButton, SettingsPC } from './settings'
 import { DrawingScope } from './annotate'
 import { allowsFiles } from './composer-files'
@@ -681,9 +682,15 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           directory
         ) : (
           <AgentLinks.Provider value={{ tree: agentTree, branch, agent: p.agent, busy: busy || !!pressing, select: selectAgent }}>
+          <ReplySource.Provider value={branch && (agentTree?.nodes.find(a => a.id === branch)?.title || 'agent')}>
+          <ReplyContext.Provider value={branch && !busy && !pressing && !w.saved && supported(p.agent) &&
+            !p.menu && !p.question && p.input !== 'answer' && p.phase !== 'exited' && !draft.trimStart().startsWith('/')
+            ? prefix => { composer.reply(prefix); if (readLive) navigate(target, false); else selectAgent() } : undefined}>
           {(branch || !readLive && !w.saved) && <Agents key={JSON.stringify([target, p.generation, p.agentTree])}
             client={ref.current!} workspace={w.id} pane={p} branch={branch}
             busy={busy || !!pressing} select={selectAgent} onTree={setAgentTree} />}
+          </ReplyContext.Provider>
+          </ReplySource.Provider>
           {!branch && <MediaScope key={draftIdentity(target, p.generation)} client={ref.current!}
             workspace={w.id} pane={p} seen={seen} restored={restored} sections={history.sections}>
             {controls && <SessionSheet trigger={controls} close={() => showControls(undefined)}

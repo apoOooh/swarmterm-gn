@@ -1,3 +1,4 @@
+import { ReplyContext, ReplyPreview } from './reply'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowUp, ChevronDown, Eye, Slash, Square } from 'lucide-react'
 import { MAX_PROMPT_LENGTH, supported, type Pane, type PaneCommand, type Response } from '../../src/remote/protocol'
@@ -49,6 +50,8 @@ export function Chat({
         <LiveOutput bookmark={bookmark} setReading={setReading} boundary={boundary} output={output} menu={!!p.menu}
           read={earlierOutput} pages={p.menu?.pages} disabled={busy || pressing} press={press} />
       ) : (
+        <ReplyContext.Provider value={!saved && supported(p.agent) && !menu && !p.question && p.input !== 'answer' &&
+          p.phase !== 'exited' && !composer.sending && !composer.draft.trimStart().startsWith('/') ? composer.reply : undefined}>
         <Thread working={online && !saved && !readLive && !contentError && !p.menu && !p.anyway &&
           p.status === 'working' && p.phase !== 'exited'} agent={p.agent} history={history} receipts={composer.receipts}>
           {contentError && !history.stale ? (
@@ -59,6 +62,7 @@ export function Chat({
             <p>Chat history is not available yet. You can send a message here or check Live output.</p>
           ) : null}
         </Thread>
+        </ReplyContext.Provider>
       )}
       {saved && p.history && (
         <nav className="preview-controls" aria-label="Preview controls">
@@ -84,6 +88,7 @@ export function Chat({
           <InputContext pane={p} live={readLive} busy={busy || pressing || reviewing} act={act} waiting={composer.waiting} cancel={composer.cancel}
             sendAnyway={canSendAnyway ? composer.sendAnyway : undefined}
             press={press} openLive={() => setMode(true)} />
+          {composer.quote && <ReplyPreview prefix={composer.quote} cancel={() => composer.reply()} />}
           <Composer pane={p} composer={composer} busy={busy} act={act} commands={commands} />
         </>
       ))}
@@ -95,7 +100,7 @@ type ComposerProps = Pick<ChatProps, 'pane' | 'composer' | 'busy' | 'act' | 'com
 
 function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
   const { draft, sending, edit, send, files } = composer
-  const slash = draft.trimStart().startsWith('/')
+  const slash = !composer.quote && draft.trimStart().startsWith('/')
   const enabled = allowsFiles(pane) && !slash
   const footer = useRef<HTMLElement>(null)
   const pointerDown = useRef(false)
@@ -139,7 +144,7 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
   // Keep the same editor, selection and IME through every live input state.
   const { agent, status } = pane
   const last = composer.receipts.at(-1)
-  const retry = last?.status === 'Delivery unknown' && last.text === draft &&
+  const retry = last?.status === 'Delivery unknown' && last.text === (composer.quote ?? '') + draft &&
     last.files.length === (files?.length ?? 0) && last.files.every((name, i) => files?.[i].name === name)
   const working = status === 'working'
   const ready = acceptsMessages(pane)
@@ -197,7 +202,7 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
     >
       {picker.trigger}
       {picker.popup}
-      {supported(agent) && !draft && !files?.length && (
+      {supported(agent) && !composer.quote && !draft && !files?.length && (
         <button className="slash-trigger" aria-label="Slash commands" title="Slash commands"
           disabled={sending} onClick={() => insert('/')}><Slash size={16} aria-hidden="true" /></button>
       )}

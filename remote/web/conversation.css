@@ -472,3 +472,35 @@ button.receipt-help { background: transparent; padding: 2px 6px; min-height: 28p
   0%, 60%, 100% { opacity: .45; }
   30% { opacity: 1; transform: translateY(-3px); }
 }
+
+.thread small button.reply-to, .reply-preview button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 44px;
+  min-height: 44px;
+  margin: -7px 0;
+  padding: 0;
+  color: var(--muted);
+  background: transparent;
+  touch-action: pan-y pinch-zoom;
+}
+.thread small button.reply-to { margin-left: auto; }
+.thread small button.reply-to:active, .reply-preview button:active { color: var(--accent); }
+.reply-preview {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--panel);
+  border-left: 3px solid var(--accent);
+  padding: 7px 10px 7px 14px;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.reply-preview > div { min-width: 0; }
+.reply-preview b, .reply-preview span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.reply-preview b { color: var(--accent); }
+.reply-preview span { color: var(--muted); }
+.thread small button.reply-to:has(span) { width: auto; gap: 5px; font-size: 12px; color: var(--accent); }

@@ -23,6 +23,55 @@ async function swipe(page, x, dx, dy, selector = '.thread') {
 }
 
 export function registerNavigation(mobile) {
+  mobile('quoted reply labels long excerpts and keeps draft on failed delivery', async f => {
+    const {page}=f
+    await overview(page).tap()
+    await button(page,'Reply to this message').tap()
+    await page.locator('.reply-preview b').getByText(/excerpt/).waitFor()
+    await field(page).fill('Explain')
+    await button(page,'Send').tap()
+    await page.getByText('Delivery failed', {exact:false}).first().waitFor()
+    await page.waitForFunction(()=>document.querySelector('.composer textarea')?.value==='Explain')
+    assert.equal(await field(page).inputValue(),'Explain')
+    await page.locator('.reply-preview').waitFor()
+    const sent=f.requests.find(q=>q.op==='prompt.send')
+    assert.ok(sent.text.length < 3200)
+    assert.ok(sent.text.endsWith('My reply:\nExplain'))
+    assert.ok(!sent.text.includes('\ufffd'))
+  }, {content(q,data){
+    data.page.messages[1].text='a'+'🙂'.repeat(2500)
+    return data
+  },respond:q=>q.op==='prompt.send'?{error:'Delivery failed',delivery:'unsent'}:{}})
+  for (const agent of ['codex', 'claude-code']) {
+    const snapshot = inventory()
+    snapshot.workspaces[0].panes[1].agent = agent
+    mobile('quoted reply by tap and swipe on ' + agent, async f => {
+      const {page} = f
+      await overview(page).tap()
+      const editor = page.getByLabel('Message ' + agent, {exact:true})
+      await editor.fill('Why?')
+      await page.locator('[data-message="2"] .reply-to').tap()
+      assert.equal(await editor.evaluate(el=>document.activeElement===el),true)
+      await page.locator('.reply-preview').getByText('All tests passed.').waitFor()
+      await button(page,'Cancel reply').tap()
+      assert.equal(await editor.inputValue(),'Why?')
+      await swipe(page,100,95,2,'[data-message="3"] > small')
+      await page.locator('.reply-preview').getByText('Second line /model').waitFor()
+      assert.equal(await drawer(page).count(),0)
+      await button(page,'Send').tap()
+      await page.locator('.reply-preview').waitFor({state:'detached'})
+      await page.getByText('Why?', {exact:false}).first().waitFor()
+      await page.waitForTimeout(150)
+      const sent=f.requests.filter(q=>q.op==='prompt.send')
+      assert.equal(sent.length,1)
+      assert.match(sent[0].text,/^Replying to .*:\n> Second line\n> \/model\n\nMy reply:\nWhy\?$/)
+      assert.equal(sent[0].paneId,'p')
+      assert.equal(await editor.inputValue(),'')
+    }, {snapshot,content(q,data){
+      data.page.messages.push({role:'assistant',key:'3',text:'Second line\n/model'})
+      return data
+    }})
+  }
   mobile('wide workspace sidebar slides away and back without losing drafts or filters', async ({ page }) => {
     await page.setViewportSize({ width: 1080, height: 680 })
     await overview(page).tap()

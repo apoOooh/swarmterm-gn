@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Remote chat can quote an agent response with the reply arrow or a right swipe on its header. Queued replies keep the quote. Read-only subagent messages can be quoted in the main chat.
+
 ## [1.36.5] - 2026-12-27
 
 - Open Settings from the chat menu, workspace list, pane drawer or task permissions. Adjust chat text size, spacing, motion and live output wrapping per browser.
