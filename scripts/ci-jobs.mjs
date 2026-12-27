@@ -37,18 +37,22 @@ export async function runJobs(cwd, runner, logs) {
     delete env[key]
   }
 
+  // Older installed runners still need cmd redirection.
+  const { stdout: help } = await exec(runner, ['-Help'], { cwd })
+  const tee = help.includes('-LogFile') && help.includes('-Title')
   async function job(name, kind, minutes, commands) {
     const log = join(logs, name + '.log')
     console.log('[local CI]', name, 'started')
     // The task runner passes -Run to cmd.exe. Keep checkout paths out of the
     // command string and expand the quoted log path only inside cmd.
-    const run = `(${commands.join(' && ')} && echo passed> "%SW_CI_LOG%.done") > "%SW_CI_LOG%" 2>&1`
+    const run = `(${commands.join(' && ')} && echo passed> "%SW_CI_LOG%.done")` + (tee ? '' : ' > "%SW_CI_LOG%" 2>&1')
     try {
       // The scheduler integration tests compare inherited CPU topology
       // across multiple processes. Keep their outer affinity fixed.
       const affinity = name === 'rust' ? ['-NoRebalance'] : []
       await exec(runner, ['-Cwd', cwd, '-Kind', kind,
-        ...affinity, '-MaxRunMinutes', String(minutes), '-Run', run], {
+        ...affinity, ...(tee ? ['-Title', 'CI ' + name, '-LogFile', log] : []),
+        '-MaxRunMinutes', String(minutes), '-Run', run], {
         cwd, windowsHide: true, env: { ...env, SW_CI_LOG: log },
       })
     } catch (error) {
