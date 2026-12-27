@@ -25,7 +25,7 @@ async function parallel(...jobs) {
   if (failures.length) throw new Error(failures.map(result => result.reason.message).join('\n'))
 }
 
-export async function runJobs(cwd, heavy, logs) {
+export async function runJobs(cwd, runner, logs) {
   if (process.versions.node.split('.')[0] !== '24') throw new Error('Local CI requires Node 24')
   const { stdout } = await exec('git', ['rev-parse', '--is-shallow-repository'], { cwd })
   if (stdout.trim() !== 'false') throw new Error('Gitleaks requires the full commit history')
@@ -40,16 +40,16 @@ export async function runJobs(cwd, heavy, logs) {
   async function job(name, kind, minutes, commands) {
     const log = join(logs, name + '.log')
     console.log('[local CI]', name, 'started')
-    // heavy.ps1 passes -Run to cmd.exe. Keep checkout paths out of the
+    // The task runner passes -Run to cmd.exe. Keep checkout paths out of the
     // command string and expand the quoted log path only inside cmd.
-    const run = `(${commands.join(' && ')} && echo passed> "%SWARMTERM_CI_LOG%.done") > "%SWARMTERM_CI_LOG%" 2>&1`
+    const run = `(${commands.join(' && ')} && echo passed> "%SW_CI_LOG%.done") > "%SW_CI_LOG%" 2>&1`
     try {
       // The scheduler integration tests compare inherited CPU topology
       // across multiple processes. Keep their outer affinity fixed.
       const affinity = name === 'rust' ? ['-NoRebalance'] : []
-      await exec('pwsh', ['-NoProfile', '-File', heavy, '-Cwd', cwd, '-Kind', kind,
+      await exec(runner, ['-Cwd', cwd, '-Kind', kind,
         ...affinity, '-MaxRunMinutes', String(minutes), '-Run', run], {
-        cwd, windowsHide: true, env: { ...env, SWARMTERM_CI_LOG: log },
+        cwd, windowsHide: true, env: { ...env, SW_CI_LOG: log },
       })
     } catch (error) {
       throw new Error(`${name} failed (${error.code ?? error.signal}). See ${log}\n${error.stdout ?? ''}${error.stderr ?? ''}`)
@@ -98,10 +98,14 @@ export async function runJobs(cwd, heavy, logs) {
     ]),
   )
 
-  env.SWARMTERM_CI_PORT = await browserPort()
-  env.SWARMTERM_CI_TRACES = join(logs, 'test-results')
+  // The runner strips inherited SWARMTERM_* variables. Set Playwright's port inside the job.
+  const port = await browserPort()
+  env.SW_CI_TRACES = join(logs, 'test-results')
   // Keep the browser out of the Rust compiler's peak memory window.
-  await job('e2e', 'test', 30, ['npm run test:e2e -- --workers=2 --output "%SWARMTERM_CI_TRACES%"'])
+  await job('e2e', 'test', 30, [
+    `set "SWARMTERM_CI_PORT=${port}"`,
+    'npm run test:e2e -- --workers=2 --output "%SW_CI_TRACES%"',
+  ])
   // This Windows host builds both editions without the speech engine.
   await job('rust', 'test', 90, [
     'cd src-tauri',
@@ -133,6 +137,10 @@ export async function runJobs(cwd, heavy, logs) {
     const setup = `src-tauri/target/release/bundle/nsis/${product}_${version}_x64-setup.exe`
     await job(corp ? 'desktop-corp' : 'desktop', 'build', 90, [
       `npx tauri build --bundles nsis${config} -- --locked --no-default-features${features}`,
+      ...(corp ? [] : [
+        'pwsh -NoProfile -File scripts/remote-boot/Test-Installer.ps1',
+        'pwsh -NoProfile -File scripts/remote-upgrade/Test-Upgrade.ps1 -Scenario payload',
+      ]),
       `pwsh -NoProfile -File scripts/release/verify-windows-payload.ps1 -SetupPath "${setup}" -ReleaseVersion ${version}${bundle}`,
     ])
   }

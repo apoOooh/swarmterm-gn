@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
-import { delimiter, dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { runJobs } from './ci-jobs.mjs'
 import { checkRelease } from './release-check.mjs'
 
@@ -11,7 +11,7 @@ const state = join(common, 'swarm-ci')
 const files = ['local-ci.mjs', 'ci-jobs.mjs', 'release-check.mjs']
 const read = path => readFileSync(path, 'utf8').replaceAll('\r\n', '\n')
 const hook = '#!/bin/sh\n# Swarmterm local CI\nexec node "$(git rev-parse --git-common-dir)/swarm-ci/local-ci.mjs" hook "$@"\n'
-const workflow = 'e57d62704cd21d2857b47494eb2efc946a692bcc'
+const workflow = '28d023f9d57cc23209d93dc718ef94ab0d943a3a'
 const [mode, arg, url] = process.argv.slice(2)
 mkdirSync(state, { recursive: true })
 
@@ -36,8 +36,9 @@ async function verify(sha) {
       throw Error('Gate differs from outgoing commit. Review changes and run node scripts/local-ci.mjs install.')
     hash.update(source)
   }
-  const heavy = process.env.SWARM_HEAVY || resolve(common, '../../../scripts/heavy.ps1')
-  hash.update(read(heavy))
+  const runner = process.env.SWARMTERM_TASK_RUNNER
+  if (!runner || !isAbsolute(runner)) throw Error('Open a Swarmterm pane or set SWARMTERM_TASK_RUNNER to the absolute task runner path.')
+  hash.update(readFileSync(runner))
   process.env.PATH = join(state, 'bin') + delimiter + process.env.PATH
   if (process.platform === 'win32') {
     for (const command of ['rustc -Vv', 'cargo deny --version', 'gitleaks version', 'python -m reuse --version', 'npm --version']) {
@@ -54,7 +55,7 @@ async function verify(sha) {
   console.log('Checking', sha, 'Logs:', logs)
   git('worktree', 'add', '--detach', cwd, sha)
   try {
-    await runJobs(cwd, heavy, logs)
+    await runJobs(cwd, runner, logs)
   } finally {
     if (git('-C', cwd, 'rev-parse', '--show-toplevel') !== cwd.replaceAll('\\', '/'))
       throw Error('Unexpected checkout path. Inspect ' + cwd)

@@ -39,7 +39,7 @@ fn class(pid: u32) -> u32 {
 }
 
 /// The class an outer job forces on this test process and everything it
-/// starts, if any. The build queue (`heavy.ps1`) runs the whole command in a
+/// starts, if any. The build queue runs the whole command in a
 /// job with `JOB_OBJECT_LIMIT_PRIORITY_CLASS`; cargo nests the test binary in
 /// a job of its own, so `QueryInformationJobObject(NULL)` only sees cargo's
 /// job. Probed instead: a short `ping` asked to start at Normal reads the

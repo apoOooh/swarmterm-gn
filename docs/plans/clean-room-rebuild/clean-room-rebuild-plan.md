@@ -97,7 +97,7 @@ are rebound to the new architecture. Docs are mixed (user guide 27 % upstream li
   hook that denies any tool input naming them (Bash/PowerShell included) and logs attempts; WebFetch/WebSearch deny for
   `github.com/duongducnguyen/swarmterm*`, `github.com/apoOooh/swarmterm-gn*` and upstream's website; no `gh` token with
   access to those repos; no Swarmterm MCP server and no War Room with dirty agents; no access to the SWA board.
-- Allowed shared items: `G:\ai\claude\scripts\heavy.ps1` and its `locks\` (one build queue for the machine), public
+- Allowed shared items: the workspace build queue, public
   herdr/Astera/vendor repos, crates.io/npm.
 - One-way drop: `G:\ai\cleanroom-handoff\specs\<batch>\` (written by the dirty side, read-only for the clean side);
   `...\feedback\` the other way (questions, scan region ids; never GPL text).
@@ -134,7 +134,7 @@ clean-side code. Borderline files never migrate; their behaviour goes into a spe
   evidence log."
 - Clean developer: "You work only in `G:\ai\cleanroom\<name>\`. Inputs: specs batch <id>, the new repo, public vendor
   docs. Never open, search or fetch Swarmterm or Swarmterm GN code, sites or boards; if a spec is unclear, write a
-  question to `feedback\`. Builds/tests through heavy.ps1 (`-Kind`, `-MaxRunMinutes` required). No real AI providers in
+  question to `feedback\`. Builds/tests through the workspace queue (`-Kind`, `-MaxRunMinutes` required). No real AI providers in
   tests."
 
 ## 5. Feature inventory and milestones
@@ -174,7 +174,7 @@ features enter as new specs; spec freeze per milestone.
 - **CI** (GitHub Actions, Windows): typecheck, lint, vitest, cargo test, cargo deny, npm licence check, reuse lint,
   CycloneDX SBOM. The similarity scan runs on the dirty side (section 7), not in the clean CI.
 - **Release:** new code-signing certificate under the new name, new updater key, winget manifest, release process doc.
-- **Workspace rules** in the clean CLAUDE.md: repo + worktrees per feature, heavy.ps1 queue for every build/test with
+- **Workspace rules** in the clean CLAUDE.md: repo + worktrees per feature, workspace queue for every build/test with
   `-MaxRunMinutes`, no synthetic CPU load, no real AI providers in tests, semantic commits, no AI attribution, local
   commits and push only after approval, decisions in `docs/decisions.md`, own Kaneo project.
 

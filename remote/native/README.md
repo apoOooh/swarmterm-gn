@@ -13,7 +13,7 @@ the selected account, and a byte-identical transcript in its isolated profile.
 
 Use Node 24+, Rust MSVC, WebView2, the root and remote/gateway npm dependencies,
 and Playwright Chromium. Run from the repository root in an isolated worktree.
-Use the workspace heavy queue for builds and each run.
+Use the workspace task queue for builds and each run.
 
 ```powershell
 npm run remote:build
@@ -131,7 +131,7 @@ five-digit groups on the phone and PC before clicking **Approve matching code**.
 
 ## Tasks smoke test on Windows x64
 
-Use the same debug overlay, heavy queue and isolation rules as above. Run
+Use the same debug overlay, task queue and isolation rules as above. Run
 each command separately with `swarmterm-task.exe` beside `swarmterm.exe`.
 
 ```powershell
@@ -150,7 +150,7 @@ and an empty Tasks dialog.
 
 Use the same isolated debug overlay with a fresh `npm run remote:build` and
 the matching debug `swarmterm-task.exe` next to `swarmterm.exe`. Run through
-the workspace heavy queue, one at a time, with port 16429 free.
+the workspace task queue, one at a time, with port 16429 free.
 
 ```powershell
 node remote/native/run.mjs src-tauri/target/debug/swarmterm.exe --task-monitor
