@@ -14,6 +14,7 @@ function Output({ client, id, scope }: Props) {
   const [query, search] = useState('')
   const [data, update] = useState<Tail>()
   const [message, report] = useState('')
+  const [attempt, retry] = useState(0)
   const earlier = useRef(false)
   const prepend = useRef(0)
   useLayoutEffect(() => {
@@ -57,7 +58,7 @@ function Output({ client, id, scope }: Props) {
     }
     void read()
     return () => { stop = true; clearTimeout(timer) }
-  }, [client, id, scope])
+  }, [client, id, scope, attempt])
   useLayoutEffect(() => {
     const node = box.current!
     if (prepend.current) node.scrollTop += node.scrollHeight - prepend.current
@@ -66,16 +67,17 @@ function Output({ client, id, scope }: Props) {
   }, [data, wrap, query])
   const matches = data?.chunks.filter(c => c.text.toLowerCase().includes(query.toLowerCase()))
   return <>
-    <h3>Output <small>{data?.ended ? 'Ended' : data ? 'Live' : message || 'Connecting…'}</small></h3>
+    <h3>Output <small>{data?.ended ? 'Ended' : data ? 'Live' : message ? 'Unavailable' : 'Connecting…'}</small></h3>
+    {!data && message && <button onClick={() => { report(''); retry(n => n + 1) }}>Retry output</button>}
     <div className="tc-tools">
       <input type="search" aria-label="Find in output" placeholder="Find in output" value={query} onChange={e => search(e.target.value)} />
       <button aria-pressed={wrap} onClick={() => toggle(!wrap)}>Wrap</button>
       <button onClick={async () => {
         const selection = window.getSelection()
-        if (selection && box.current?.contains(selection.anchorNode) && box.current.contains(selection.focusNode)) {
+        if (selection && !selection.isCollapsed && box.current?.contains(selection.anchorNode) && box.current.contains(selection.focusNode)) {
           try { await navigator.clipboard.writeText(selection.toString()); report('Selection copied') }
           catch { report('Clipboard unavailable') }
-        }
+        } else report('Select some output first.')
       }}>Copy selection</button>
     </div>
     {message && <small role="status">{message}</small>}
@@ -102,6 +104,7 @@ export function TaskDetail({ client, id, scope, manage, actions, alias, rename }
   const [command, reveal] = useState<string>()
   const [message, report] = useState('')
   const allowed = useRef(false)
+  const [detailAttempt, retryDetail] = useState(0)
   useLayoutEffect(() => {
     let stop = false
     let timer: number
@@ -116,9 +119,10 @@ export function TaskDetail({ client, id, scope, manage, actions, alias, rename }
       else timer = window.setTimeout(read, 1000)
     }
     void read()
-    return () => { stop = true; clearTimeout(timer) }
-  }, [client, id, scope])
-  if (!detail) return <p role="status">{message || 'Reading task…'}</p>
+    return () => { stop = true; allowed.current = false; clearTimeout(timer) }
+  }, [client, id, scope, detailAttempt])
+  if (!detail) return <p role="status">{message || 'Reading task…'}
+    {message && <button onClick={() => { report(''); retryDetail(n => n + 1) }}>Retry details</button>}</p>
   const { row, outcome, exitCode, masked, output } = detail
   return <>
     <div role="status">{outcome ?? row.state}{exitCode != null && ' · Exit ' + exitCode} · {duration(row.elapsedMs)}</div>
@@ -132,10 +136,10 @@ export function TaskDetail({ client, id, scope, manage, actions, alias, rename }
         <button disabled={!!draft && !validTitle(draft.trim())} onClick={() => { rename(draft.trim()); enter(undefined) }}>Save name</button>
         <button onClick={() => enter(undefined)}>Cancel</button>
       </article>)}
-    <p>{row.origin} · {usage(row)}</p>
-    <p>{row.reason}</p>
+    <p>{[row.origin,usage(row)].filter(Boolean).join(' · ')}</p>
+    {row.reason && !outcome && <p>{row.reason}</p>}
     {!outcome && (scope ? <button onClick={manage}>Manage in All sessions</button> :
-      <button onClick={() => actions(row)}>Task actions</button>)}
+      !!row.actions?.length && <button onClick={() => actions(row)}>Task actions</button>)}
     <article>
       <h3>Command</h3>
       <code>{command ?? masked ?? 'Command sharing unavailable'}</code>

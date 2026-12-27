@@ -38,6 +38,6 @@ export function usage(row: TaskItem) {
   return [
     row.cores != null ? row.cores + ' cores' : row.cpus + ' logical CPUs',
     row.privateBytes != null && (row.privateAgeMs ?? Infinity) < 10000 && bytes(row.privateBytes),
-    row.mode, row.target != null && 'Target ' + row.target,
+    row.mode, row.target != null && row.target !== row.cores && 'Target ' + row.target,
   ].filter(Boolean).join(' · ')
 }

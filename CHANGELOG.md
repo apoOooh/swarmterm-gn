@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Remote Tasks explains missing chat links, keeps the resource summary compact, and lets you retry task details and output separately. Empty queues still accept eligible drag actions.
+
 ## [1.36.3] - 2026-12-27
 
 - Tasks refreshes every second. Open Tasks from a chat to see verified session and agent work, or switch to All sessions for the PC queue.

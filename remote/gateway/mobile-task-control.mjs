@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { history, inventory } from './mobile-fixture.mjs'
 
+const shot = async (page,name) => {
+  if (process.env.TASK_SHOTS) await page.screenshot({path:process.env.TASK_SHOTS+'/'+name+'.png'})
+}
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 const branch = 'a'.repeat(64)
 const nested = 'b'.repeat(64)
@@ -40,6 +43,81 @@ function paired() {
 }
 
 export function registerTaskControl(mobile) {
+  const unlinked = paired()
+  const respond = unlinked.respond
+  const reason = 'Enable chat linking on the PC to see session tasks.'
+  unlinked.respond = q => {
+    const reply = respond(q)
+    if (q.taskControl?.scope && reply.taskControl?.list) Object.assign(reply.taskControl.list,
+      { rows: [], running: 0, waiting: 0, branches: [], agentCount: 0, incomplete: reason })
+    return reply
+  }
+  mobile('task control explains missing session access and aligns the menu', async ({page}) => {
+    await page.setViewportSize({width: 390, height: 780})
+    await page.getByText('Remote access',{exact:true}).tap()
+    await button(page,'Show session controls').tap()
+    const entry = page.locator('.tc-entry')
+    await entry.getByText(reason).waitFor()
+    assert.doesNotMatch(await entry.innerText(), /Incomplete|More available|0 from agents/)
+    const label = await entry.locator('b').boundingBox()
+    const icon = await entry.locator('svg').boundingBox()
+    assert.ok(label.x - icon.x - icon.width < 16)
+    await shot(page,'menu')
+    await entry.tap()
+    await page.locator('.tc-info').waitFor()
+    await shot(page,'empty')
+    await button(page,'View all sessions').tap()
+    await page.locator('[data-row]').nth(3).waitFor()
+    assert.ok((await page.locator('.tc-metrics').boundingBox()).height < 130)
+    await shot(page,'list')
+    await page.locator('.tc-card').first().tap()
+    await page.locator('.tc-detail pre').waitFor()
+    await shot(page,'detail')
+    await page.setViewportSize({width:900,height:700})
+    assert.ok((await page.locator('.tc-metrics').boundingBox()).height < 130)
+    await shot(page,'tablet')
+    await button(page,'Task actions').tap()
+    await button(page,'Adjust cores').tap()
+    await page.getByText('12 + 8').waitFor()
+    await shot(page,'actions')
+  }, unlinked)
+  const interrupted = paired()
+  const healthy = interrupted.respond
+  let detailFailed = false
+  let tailFailed = false
+  interrupted.respond = q => {
+    if (q.taskControl?.kind === 'detail' && !detailFailed) {
+      detailFailed = true
+      return {error: 'Temporary interruption'}
+    }
+    if (q.taskControl?.kind === 'tail' && !tailFailed) {
+      tailFailed = true
+      return {error: 'Temporary interruption'}
+    }
+    return healthy(q)
+  }
+  mobile('task control recovers detail and output independently after interruptions', async ({page}) => {
+    await button(page,'Tasks').tap()
+    await page.locator('.tc-card').first().tap()
+    await button(page,'Retry details').tap()
+    await button(page,'Retry output').tap()
+    await page.getByText('<em>PASS</em>').waitFor()
+    await button(page,'Copy selection').tap()
+    await page.getByText('Select some output first.').waitFor()
+  },interrupted)
+  const waitingOnly = paired()
+  const original = waitingOnly.respond
+  waitingOnly.respond = q => {
+    const reply = original(q)
+    if (reply.taskControl?.list) Object.assign(reply.taskControl.list, {rows: jobs.slice(2), running: 0})
+    return reply
+  }
+  mobile('task control retains a drop target when no tasks are running', async ({page}) => {
+    await button(page,'Tasks').tap()
+    await button(page,'Move API tests').dragTo(page.locator('.tc-drop'))
+    await page.getByText('8 + 8 + 4').waitFor()
+    await button(page,'Cancel').tap()
+  }, waitingOnly)
   mobile('task control global preview, cancel, cross-session consent and lost receipt', async f => {
     const { page } = f
     await page.setViewportSize({ width: 320, height: 640 })

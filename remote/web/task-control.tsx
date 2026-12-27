@@ -40,16 +40,24 @@ export function ControlEntry({ client, scope, quiet }: Entry) {
   }, [quiet, client, hidden, trigger])
   useLayoutEffect(() => { open(undefined) }, [client])
   const preview = scope && !scope.branch
-  const counts = summary?.incomplete && !summary.rows.length ? 'Incomplete' : summary ? summary.running + ' running · ' + summary.waiting + ' queued' : error || quiet ? 'Unavailable' : 'Reading…'
-  const remaining = summary && Math.max(0, summary.running + summary.waiting - Math.min(3, summary.rows.length))
+  const reason = summary?.incomplete
+  const counts = !summary ? error || quiet ? 'Unavailable' : 'Reading…'
+    : !summary.rows.length ? reason ? '' : 'No active tasks'
+    : summary.running + ' running · ' + summary.waiting + ' queued'
+  const remaining = summary ? Math.max(0, summary.running + summary.waiting - Math.min(3, summary.rows.length)) : 0
+  const extra = [summary?.agentCount ? summary.agentCount + ' from agents' : '',
+    remaining ? '+' + remaining + ' more' : ''].filter(Boolean).join(' · ')
   return <>
     <button className={preview ? 'tasks-open tc-entry' : 'tasks-open'} disabled={quiet} aria-haspopup="dialog"
-      aria-label={preview ? 'Tasks · This session · ' + counts + (summary ? summary.incomplete ? ' · incomplete' : ' · updates every second' : '') : 'Tasks'}
+      aria-label={preview ? ['Tasks', 'This session', counts, extra, reason].filter(Boolean).join(' · ') : 'Tasks'}
       onClick={e => open(e.currentTarget)}>
-      <Activity size={18} /> Tasks {preview && <><span>{counts}</span>
-        {summary?.rows.slice(0,3).map(row => <span key={row.id}><bdi>{title(row)}</bdi><small>{row.origin}</small></span>)}
-        {summary && <span>{summary.agentCount != null && summary.agentCount + ' from agents'}
-          {summary.incomplete ? 'More available' : !!remaining && '+' + remaining + ' more'}</span>}</>}
+      <Activity size={18} />{preview ? <>
+        <b>Tasks</b><span className="tc-counts">{counts}</span>
+        {summary?.rows.slice(0,3).map(row => <span className="tc-preview" key={row.id}>
+          <bdi>{title(row)}</bdi><small>{row.origin}</small></span>)}
+        {extra && <span className="tc-note">{extra}</span>}
+        {reason && <span className="tc-note">{reason}</span>}
+      </> : ' Tasks'}
     </button>
     {trigger && createPortal(<Dashboard {...{ client, scope, quiet, trigger }} paused={quiet || hidden}
       close={() => open(undefined)} />, document.body)}
@@ -66,7 +74,7 @@ function Metrics({ list }: { list: TaskList }) {
     <div>PC CPU<b>{list.cpuPercent == null ? '—' : Math.round(list.cpuPercent) + '%'}</b>
       {list.cpuPercent != null && <progress max={100} value={list.cpuPercent} />}</div>
     <div>PC RAM<b>{used == null ? '—' : bytes(used)}</b>{!!total && used != null && <progress max={total} value={used} />}</div>
-    <div>{list.physicalAllocated == null ? 'Logical CPUs' : 'PC cores'}<b>{cores} / {capacity || '—'}</b>
+    <div>{list.physicalAllocated == null ? 'Logical CPUs' : 'Runner cores'}<b>{cores} / {capacity || '—'}</b>
       {!!capacity && <progress max={capacity} value={cores} />}</div>
   </article>
 }
@@ -213,7 +221,12 @@ function Dashboard({ client, scope: initial, paused, trigger, close }: Entry & {
   function group(state: TaskItem['state']) {
     if (!list) return
     const running = state === 'running'
-    if (list.incomplete && !list.rows.length) return
+    if (!list.rows.some(row => row.state === state)) {
+      if (scope || !list.rows.some(row => row.actions?.includes(running ? 'start' : 'requeue'))) return
+      return <section className="tc-drop" data-group={state}>
+        {running ? 'Drop here to review starting a task' : 'Drop here to review stopping and requeuing'}
+      </section>
+    }
     return <section data-group={state}>
       <h3>{running ? 'Running' : 'Queued'} <small>{running ? list.running : list.waiting}</small></h3>
       {list.rows.filter(row => row.state === state).map(row => {
@@ -230,7 +243,7 @@ function Dashboard({ client, scope: initial, paused, trigger, close }: Entry & {
             {!!row.hiddenBefore && <small>{row.hiddenBefore} hidden ahead</small>}
             {(!scope || !row.branch) && <small>{row.origin}</small>}
           </button>
-          {!scope && <button aria-label={'Actions for ' + name} disabled={!!issue} onClick={e => actions(row,e.currentTarget)}><Ellipsis /></button>}
+          {!scope && !!row.actions?.length && <button aria-label={'Actions for ' + name} disabled={!!issue} onClick={e => actions(row,e.currentTarget)}><Ellipsis /></button>}
           {scope && row.branch && <button className="tc-source" onClick={() => navigate({ scope: { ...scope, branch: row.branch, direct: false } })}>{row.origin}</button>}
         </article>
       })}
@@ -253,11 +266,11 @@ function Dashboard({ client, scope: initial, paused, trigger, close }: Entry & {
       }}>Undo</button>}</div>}
       <div className="tc-layout" data-detail={!!selected}>
         <div className="tc-list">
-          <div className="tc-tools">
+          <div className="tc-tools tc-tabs">
             {root && <button aria-pressed={!!scope} onClick={() => navigate({ scope: root })}>This session</button>}
             <button aria-pressed={!scope} onClick={() => navigate({})}>All sessions</button>
           </div>
-          {scope && <select aria-label="Agent tree" value={scope.branch ?? ''}
+          {scope && (!!scope.branch || !!list?.branches?.length) && <select aria-label="Agent tree" value={scope.branch ?? ''}
             onChange={e => navigate({ scope: { ...root!, branch: e.target.value || undefined } })}>
             <option value="">Main + all agents</option>
             {scope.branch && !list?.branches?.some(b => b.branch === scope.branch) && <option value={scope.branch}>Selected agent</option>}
@@ -265,16 +278,19 @@ function Dashboard({ client, scope: initial, paused, trigger, close }: Entry & {
           </select>}
           {list && <Metrics list={list} />}
           <div className="tc-scroll" ref={scroll}>
-            {scope && <button aria-pressed={!!scope.direct} onClick={() => navigate({ scope: { ...scope, direct: !scope.direct } })}>
+            {scope && (!!scope.branch || scope.direct || !!list?.branches?.length) && <button aria-pressed={!!scope.direct} onClick={() => navigate({ scope: { ...scope, direct: !scope.direct } })}>
               {scope.branch ? 'Direct only' : 'Main only'}</button>}
             {!list && !issue && <p role="status">Reading tasks…</p>}
             {list && <>
-              <small role="status">{list.notice} {list.incomplete}</small>
+              {list.incomplete && <div className="tc-info"><p>{list.incomplete}</p>
+                {scope && !list.rows.length && <button onClick={() => navigate({})}>View all sessions</button>}
+              </div>}
+              {list.notice && <small className="tc-notice">{list.notice}</small>}
               {!list.incomplete && !list.running && !list.waiting && <p>No running or queued tasks.</p>}
               {group('running')}{group('waiting')}
-              {list.truncated && <p>More available</p>}
+              {list.truncated && <p>Some tasks could not be listed.</p>}
               {list.cursor && <button onClick={() => navigate({ scope, cursor: list.cursor })}>Next page</button>}
-              {scope && <button onClick={() => navigate({})}>Open global Tasks</button>}
+
             </>}
           </div>
         </div>

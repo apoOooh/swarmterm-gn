@@ -119,7 +119,7 @@ export function Actions({ sheet, client, done, close }: {
           {(band[at + 1] || row.next) && <button disabled={locating} onClick={() => band[at + 1] ? choose(move(row, band[at + 1], true)) : findPosition(Number(row.rank) + 1)}>Move down</button>}
           <div className="tc-tools">
             <input type="number" aria-label="Global position" placeholder="Position" value={position} onChange={e => setPosition(e.target.value)} />
-            <button disabled={locating || Number(position) < 1} onClick={() => findPosition(Number(position))}>Move to position</button>
+            <button disabled={locating || !Number.isInteger(Number(position)) || Number(position) < 1 || Number(position) > list.waiting} onClick={() => findPosition(Number(position))}>Move to position</button>
           </div>
           <small>Choose a global position in the same priority group.</small>
         </article>}
