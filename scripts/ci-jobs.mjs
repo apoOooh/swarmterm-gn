@@ -141,6 +141,10 @@ export async function runJobs(cwd, runner, logs) {
     const setup = `src-tauri/target/release/bundle/nsis/${product}_${version}_x64-setup.exe`
     await job(corp ? 'desktop-corp' : 'desktop', 'build', 90, [
       `npx tauri build --bundles nsis${config} -- --locked --no-default-features${features}`,
+      ...(corp ? [] : [
+        'pwsh -NoProfile -File scripts/remote-boot/Test-Installer.ps1',
+        'pwsh -NoProfile -File scripts/remote-upgrade/Test-Upgrade.ps1 -Scenario payload',
+      ]),
       `pwsh -NoProfile -File scripts/release/verify-windows-payload.ps1 -SetupPath "${setup}" -ReleaseVersion ${version}${bundle}`,
     ])
   }

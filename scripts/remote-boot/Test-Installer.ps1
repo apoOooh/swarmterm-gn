@@ -2,7 +2,7 @@
 # Compiles the installer hooks into a tiny installer and runs it against a temporary folder and a stand-in for
 # sc.exe, so no service of this PC is touched.
 # Needs the NSIS that `tauri build` downloads, and `npm run remote:boot:build`.
-param([string]$MakeNsis = (Join-Path $env:LOCALAPPDATA 'tauri\NSIS\makensis.exe'))
+param([string]$MakeNsis = (Join-Path $env:LOCALAPPDATA 'tauri\NSIS-3.13\makensis.exe'))
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 function Assert-Hook($Test) { if (!$Test) { throw "Installer assertion failed at $($MyInvocation.ScriptLineNumber)" } }
