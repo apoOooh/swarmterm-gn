@@ -4,11 +4,13 @@ use crate::{hook::SessionMetadata, pty::AppState};
 pub const HINT: &str =
     "Swarmterm provides a local queue for builds, test suites, renders and benchmarks. \
 Follow project wrappers first. Otherwise use SWARMTERM_TASK_RUNNER in your normal shell with \
--Kind build or test, -MaxRunMinutes 1–120 and -Run. Use -Status for progress and -Help for syntax. \
+-Kind build or test, -MaxRunMinutes 1–120 and -Run. Use -Title (MCP title) for a short action and target without private details. Use -Status for progress and -Help for syntax. \
 Keep short commands direct. MCP tasks.execute needs separate desktop approval outside the CLI sandbox. \
 Never nest queues, bypass approvals or retry by another route after refusal.";
 
 pub const DETAILS: &str = r#"
+Tasker captures commands and console output automatically. Keep credentials out of commands. For a separate local log, prefer -LogFile with a new filename and leave stdout and stderr connected. Avoid redirecting individual commands in a pipeline.
+
 For MCP execution, submit one tasks.execute request per command only when appropriate. Use a unique requestId. Await explicit desktop approval and poll tasks.status with the returned taskId. A pending request has not run. Approved tasks run as the desktop user outside the CLI sandbox with no interactive input or output. The working directory starts at this pane’s configured folder or a relative subfolder. Use tasks.list, tasks.history and tasks.resources for inspection. Use tasks.cancel before a start or tasks.abort to stop a running task you own. Never switch controls after a state conflict.
 
 PowerShell example
@@ -112,4 +114,13 @@ pub(crate) fn valid_owner(app: &tauri::AppHandle, owner: &crate::task_api::Owner
             .filter(|(p, cwd)| *cwd == owner.cwd && p.matches(owner) && p.enabled(&state))
     };
     settled() && live().is_some_and(|(p, _)| p.verified(app)) && live().is_some() && settled()
+}
+
+#[cfg(windows)]
+pub(crate) fn owner_live(app: &tauri::AppHandle, owner: &crate::task_api::Owner) -> bool {
+    use tauri::Manager;
+    let state = app.state::<AppState>();
+    snapshot(&state, &owner.pane, &owner.generation, None)
+        .is_some_and(|(p, cwd)| cwd == owner.cwd && p.matches(owner))
+        && state.with_session_tokens(|t| t.settled(&owner.pane, &owner.generation))
 }

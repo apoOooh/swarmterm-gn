@@ -285,6 +285,8 @@ export function registerFiles(mobile) {
     f.respond = q => q.op === 'attachment.upload' ? { handle: q.name + '-id' } : {}
     await send.tap()
     await page.locator('.attachments').waitFor({ state: 'detached' })
+    // The draft clears before the first upload. Wait for the actual receipt.
+    await page.locator('.thread').getByLabel('Sent to pane', { exact: true }).waitFor()
     const requests = writes(f)
     assert.deepEqual(requests.map(q => q.op), ['attachment.upload', 'attachment.upload', 'prompt.send'])
     assert.equal(requests[0].data, notes.buffer.toString('base64'))
@@ -393,6 +395,9 @@ export function registerFiles(mobile) {
       }
       await button(page, 'Send').tap()
       await pending.promise
+      await page.locator('.thread').getByLabel(phase === 'attachment.upload' ? 'Uploading' : 'Sending', { exact: true }).waitFor()
+      assert.equal(await field.inputValue(), '')
+      assert.equal(await button(page, 'Remove screen.png').count(), 0)
       f.disconnect()
       await page.locator('.composer').waitFor({ state: 'detached' })
       await button(page, 'Remove screen.png').waitFor()

@@ -1,0 +1,133 @@
+[data-reading='Large'] .thread {
+  font-size: 18px;
+}
+[data-reading='Larger'] .thread {
+  font-size: 21px;
+}
+.compact-chat .thread > div {
+  margin-block: 8px;
+}
+.less-motion *,
+.less-motion *::before,
+.less-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+.nowrap-live pre.output {
+  white-space: pre;
+  overflow-x: auto;
+}
+.workspace-directory .workspace-heading button.rs-open,
+.drawer-heading button.rs-open,
+.computers button.rs-open {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  margin: 0;
+  color: var(--text);
+  background: transparent;
+}
+@container (max-width:459px) {
+  .workspace-directory
+    .workspace-heading:has(.rs-open):has(button[aria-label]:not(.rs-open)):has(.tasks-open, .tasks-upgrade) {
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
+    gap: 0;
+  }
+  .workspace-directory .workspace-heading:has(.rs-open) h1 {
+    font-size: 18px;
+  }
+}
+.rs-dialog.remote-dialog {
+  width: 490px;
+  overflow: hidden;
+}
+.rs-head,
+.rs-card label,
+.rs-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.rs-head {
+  padding: 10px 16px;
+  border-bottom: 1px solid #354050;
+}
+.rs-head h2,
+.rs-card h3,
+.rs-card h4 {
+  margin: 0;
+}
+.rs-content {
+  overflow: auto;
+  padding: 14px;
+  overscroll-behavior: contain;
+}
+.rs-card {
+  background: #0d131d;
+  border: 1px solid #303947;
+  border-radius: 16px;
+  padding: 16px;
+  line-height: 1.45;
+}
+.rs-card + .rs-card {
+  margin-top: 12px;
+}
+.rs-card h3 {
+  font-size: 17px;
+}
+.rs-card h4 {
+  margin-block: 14px 6px;
+}
+.rs-card p {
+  color: var(--muted);
+  font-size: 14px;
+  margin: 6px 0 10px;
+}
+.rs-card label {
+  min-height: 48px;
+  font-size: 15px;
+}
+.rs-card input[type='checkbox'] {
+  width: 21px;
+  height: 21px;
+  flex: none;
+  accent-color: var(--accent);
+  margin: 0;
+  padding: 0;
+}
+.rs-dialog button,
+.rs-card select {
+  border: 0;
+  border-radius: 10px;
+  background: var(--raised);
+  color: var(--accent);
+  min-height: 44px;
+  padding: 8px 12px;
+  font: inherit;
+  font-weight: 600;
+}
+.rs-card button {
+  margin-top: 8px;
+  font-size: 14px;
+}
+.rs-card [role='status']:empty {
+  display: none;
+}
+.rs-card [role='status'] {
+  padding: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 14px;
+}
+.rs-actions {
+  flex-wrap: wrap;
+}
+.rs-dialog button:disabled {
+  opacity: 0.55;
+}

@@ -40,6 +40,9 @@ pub struct Execute {
     /// One printable line for cmd.exe, at most 4096 UTF-8 bytes.
     #[schemars(length(min = 1, max = 4096))]
     command: String,
+    /// Short action and target, no secrets. Up to 80 graphemes and 320 UTF-8 bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
     #[schemars(range(min = 1, max = 120))]
     max_run_minutes: u16,
     #[serde(default = "wait_default")]
@@ -126,6 +129,16 @@ impl Input for Execute {
     fn valid(&self) -> bool {
         valid_key(&self.request_id)
             && printable(&self.command)
+            && self.title.as_deref().is_none_or(|s| {
+                #[cfg(windows)]
+                {
+                    swarmterm_task::capture::valid_title(s)
+                }
+                #[cfg(not(windows))]
+                {
+                    printable(s) && s.len() <= 320
+                }
+            })
             && (1..=120).contains(&self.max_run_minutes)
             && (1..=360).contains(&self.wait_minutes)
             && self.mem_gb.is_none_or(f64::is_finite)

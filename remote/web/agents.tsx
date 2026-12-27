@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ChevronRight, RefreshCw, Users, X } from 'lucide-react'
+import { ChevronRight, RefreshCw, Users, X, Search } from 'lucide-react'
 import type { AgentNode, Pane, Response } from '../../src/remote/protocol'
 import { noAnswer, type Client } from './client'
 import { useDialog } from './dialog'
@@ -115,7 +115,7 @@ function Reader({ client, workspace, pane, branch, busy, select, onTree, cache }
     op: 'agent.tree', workspaceId: workspace, paneId: pane.id, generation: pane.generation, branch, before,
   })
   const history = useHistory(read => read.op === 'thread.get' ? request(read.before) :
-    Promise.resolve({ id: '', error: 'Details unavailable.' }))
+    Promise.resolve({ id: '', error: 'Details unavailable.' }), true)
   const { dispatch } = history
   const snapshot = useRef(history.snapshot)
   const verified = useRef(false)
@@ -146,7 +146,7 @@ function Reader({ client, workspace, pane, branch, busy, select, onTree, cache }
       loading(false)
       // A transport timeout says nothing about authorization. Keep a verified
       // page visible only for this branch and generation. Drop it on refusal.
-      const missed = result.error === noAnswer
+      const missed = result.error === noAnswer || result.error === 'Please wait a moment before opening another agent.'
       timeout(missed)
       if (!missed) {
         update(result)
@@ -204,6 +204,7 @@ function Reader({ client, workspace, pane, branch, busy, select, onTree, cache }
           </span>)}
         </span>
       </nav>
+      {reply && !error && <button className="agent-pill" aria-label="Search in chat" onClick={()=>history.search(true)}><Search size={17}/></button>}
       {!!(nodes.length || trigger || reply?.partial) &&
         <button className="agent-pill" aria-haspopup="dialog" disabled={busy} onClick={e => show({ trigger: e.currentTarget })}>
           <Users size={16} aria-hidden="true" /> {pill}

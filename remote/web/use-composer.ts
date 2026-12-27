@@ -1,5 +1,5 @@
 import { useLayoutEffect, useReducer, useRef, type RefObject } from 'react'
-import { leftOnPc, notSent, paneRequest, type Pane, type Workspace, type Response } from '../../src/remote/protocol'
+import { MAX_PROMPT_LENGTH, leftOnPc, notSent, paneRequest, type Pane, type Workspace, type Response } from '../../src/remote/protocol'
 import { parseSlash } from '../../src/remote/slash'
 import { allowsFiles, fileProblem, uploadFiles } from './composer-files'
 import type { Client } from './client'
@@ -63,6 +63,16 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
     // Inventories are delivered before React updates the controls. A new title
     // or task is harmless: a message is for the conversation. A tap must never
     // transfer to a question, and a command only fits the same prompt and task interval.
+    const quote = item ? undefined : active.quote
+    const text = (quote ?? '') + draft.text
+    if (quote && (current.input === 'answer' || current.question || current.menu || draft.text.trimStart().startsWith('/'))) {
+      notify('Cancel the reply before answering a prompt or sending a slash command.')
+      return
+    }
+    if (text.length > MAX_PROMPT_LENGTH) {
+      notify('Shorten the message or remove the quote before sending.')
+      return
+    }
     const slash = draft.text.trimStart().startsWith('/')
     // The offer to send anyway is tied to its own screen instead.
     if (!anyway && (current.input !== pane.input || current.question !== pane.question || current.menu?.id !== pane.menu?.id ||
@@ -78,7 +88,7 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
         (pane.status !== 'idle' && pane.status !== 'working') || current.slash !== pane.slash)) return
     const command = paneRequest(workspace.id, current, slash
       ? { op: 'slash.send', text: draft.text, agent: pane.agent, slash: pane.slash!, confirmed: confirmed || undefined }
-      : { op: 'prompt.send', text: draft.text, ...(anyway ? { anyway, confirmed: true as const } : {}) })
+      : { op: 'prompt.send', text, ...(anyway ? { anyway, confirmed: true as const } : {}) })
     if (option && option.confirm && !confirmed) {
       if (trigger) confirm(command, trigger, () => void send(undefined, trigger, true))
       return
@@ -97,7 +107,7 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
     dispatch({ type: 'send', id, item })
     if (!slash) record({ type: 'start', item: {
       id, origin, key: ++sequence.current, status: attached ? 'Uploading' : 'Sending',
-      text: draft.text, previews: files, files: files?.map(f => f.name) ?? [],
+      text, previews: files, files: files?.map(f => f.name) ?? [],
     } })
     notify('')
     if (slash) expectMenu(true)
@@ -184,7 +194,9 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
       beginSelection() {
         selection.current = origin ? { origin, selected } : undefined
       },
-      files: active.files,
+      // Pending content belongs to the receipt. Keep the reducer copy for
+      // recovery until this exact upload or send is acknowledged.
+      files: active.pending ? undefined : active.files,
       attachMarked(copy: File, original?: File): string | undefined {
         if (!origin || !allowsFiles(currentPane()) || active.pending || (active.origin && active.origin !== origin))
           return 'The draft changed. Download a copy or return to the original message.'
@@ -207,7 +219,11 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
         if (!workspace || !pane || !allowsFiles(currentPane()) || !client.current) return { id: '', matches: [] }
         return client.current.request(paneRequest(workspace.id, pane, { op: 'file.search', text }))
       },
-      draft: active.text, sending: !!active.pending, waiting,
+      draft: active.pending ? '' : active.text, sending: !!active.pending, waiting,
+      quote: active.pending ? undefined : active.quote,
+      reply(quote?: string) {
+        if (origin && currentPane() && !active.pending) dispatch({ type: 'quote', origin, quote })
+      },
       edit(text: string) {
         if (origin && currentPane()) dispatch({ type: 'edit', origin, text })
       },

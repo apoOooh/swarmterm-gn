@@ -1,3 +1,5 @@
+import { ReplyContext, ReplySource } from './reply'
+import { SettingsButton, SettingsPC } from './settings'
 import { DrawingScope } from './annotate'
 import { allowsFiles } from './composer-files'
 import { AgentLinks, type AgentChoices } from './activity-rows'
@@ -6,7 +8,7 @@ import { mediaInventory } from './media-read'
 import type { Reading } from './live-output'
 import { pruneReadings, readingKey, trail, useTraversal, type Route } from './navigation'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Ellipsis, Keyboard, MessagesSquare } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Ellipsis, Keyboard, MessagesSquare, Search } from 'lucide-react'
 import { NAVIGATION, notSent, paneRequest, paneTarget, supported, type Pane, type RemotePool, type Request, type Response, type Workspace } from '../../src/remote/protocol'
 import { ManualAnswer } from './manual-answer'
 import type { ReadScreen } from './live-screen'
@@ -21,7 +23,7 @@ import { RecoveredFile } from './file-picker'
 import { CreateDialog } from './create-dialog'
 import type { CreateIntent } from './create'
 import { Tasks } from './tasks'
-import { PaneDrawer } from './pane-drawer'
+import { PaneDrawer, swipe } from './pane-drawer'
 import { Directory, PaneState, paneStatusLabel, type DirectoryProps, useDirectoryView } from './directory'
 import { SessionHeader, SessionSheet, AgentButton } from './session-header'
 import { recentScope, useSessionConfirmation } from './session-confirmation'
@@ -47,7 +49,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const refresh = useCallback(() => { void ref.current?.request({ op: 'account.refresh' }) }, [])
   const { ready, connectionError, problem, pcQuiet, takeOver, pairingCode, fallback, showFallback } =
     usePcConnection(pc, ref, { receive, disconnected, resetContent, notify: message => notify(message) })
-  const [inventory, setInventory] = useState<Pick<Response, 'workspaces' | 'launch' | 'note' | 'tasksAvailable'>>()
+  const [inventory, setInventory] = useState<Pick<Response, 'workspaces' | 'launch' | 'note' | 'tasksAvailable' | 'taskControlAvailable' | 'settingsAvailable'>>()
   const rows = inventory?.workspaces ?? []
   const received = useRef<Workspace[]>(undefined)
   const [recent, browse] = useState<(Workspace & { destination?: Pane }) | 'expired'>()
@@ -57,6 +59,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const [live, setLive] = useState<boolean>()
   const seen = useMediaSeen()
   const directoryView = useDirectoryView()
+  const [railHidden, setRailHidden] = useState(false)
   const desktop = useSyncExternalStore(onWidthChange, () => wide.matches)
   const [notice, notify] = useState('')
   const [acting, lock] = useState(false)
@@ -115,6 +118,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const [agentTree, setAgentTree] = useState<AgentChoices>()
   const [restored, restoreView] = useState<Route>()
   function resetContent(resume = false) {
+    history.search(false)
     confirmation.cancel()
     showControls(undefined)
     setAnswer(undefined)
@@ -167,7 +171,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
         }
       }
       identity.current = p?.generation
-      setInventory({ workspaces: rows, launch: r.launch, note: r.note, tasksAvailable: r.tasksAvailable })
+      setInventory({ workspaces: rows, launch: r.launch, note: r.note, tasksAvailable: r.tasksAvailable, taskControlAvailable: r.taskControlAvailable, settingsAvailable:r.settingsAvailable })
     }
     if (r.target && r.target === current.current && r.generation === identity.current && watching.current) {
       const chat = watching.current === 'chat'
@@ -270,6 +274,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     restoreRoute(route)
   })
   useTraversal(restoreRoute, route => {
+    const back = document.querySelector<HTMLButtonElement>('.chat-search [data-search-back]')
+    if(back){back.click();return true}
     if (busy || pressing || poolEdit || creating) return true
     if (route.pc !== pc && (draft || messages.active.files?.length || messages.previous.length || messages.waiting.length)) {
       notify('Keep this PC open or use Back to PCs to review unsent messages.')
@@ -357,27 +363,6 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     if (inventory.launch?.some(row => row.agent === 'codex' && row.usageAvailable)) refresh()
     choose({ ...intent, workspaceId: intent.workspaceId ?? (w?.saved ? undefined : w?.id) })
   }
-  if (recent && recent !== 'expired' && ready && ref.current) {
-    return (
-      <>
-        <RecentSessions
-          client={ref.current}
-          workspace={recent}
-          destination={recent.destination}
-          confirmResume={confirmation.resume}
-          restored={restored}
-          close={(resumed) => {
-            confirmation.cancel()
-            if (!resumed && trail.current.recent && trail.back()) return
-            trail.visit({ pc, target, generation: w?.saved ? w.generation : p?.generation, live, saved: directoryView.saved }, true)
-            browse(undefined)
-            notify('')
-          }}
-        />
-        {confirmation.dialog}
-      </>
-    )
-  }
   function leavePC(trigger: HTMLButtonElement) {
     if (!draft && !messages.active.files?.length && !messages.previous.length && !messages.waiting.length) {
       if (ready && trail.previous && !trail.previous.pc && trail.back()) return
@@ -408,7 +393,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       }
     } },
     tasks: ready && ref.current && inventory
-      ? { client: ref.current, available: inventory.tasksAvailable === true, quiet: pcQuiet } : undefined,
+      ? { client: ref.current, control: inventory.taskControlAvailable, available: inventory.tasksAvailable === true, quiet: pcQuiet } : undefined,
     unread: seen.unread, current: target, rows, note: inventory?.note,
     previous: messages.previous, expired: recent === 'expired', busy: busy || !inventory,
     navigate, create, act: confirmation.act,
@@ -426,6 +411,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const branch = restored?.target === target && restored?.generation === p?.generation ? restored?.branch : undefined
   function selectAgent(id?: string) {
     if (!target || busy || pressing || trail.current.target !== target) return
+    history.search(false)
     const route = { ...trail.current, generation: p?.generation, branch: id }
     trail.visit(route)
     restoreView(route)
@@ -461,9 +447,63 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       </div>
     )}
   </>
-  const showRail = desktop && inChat
+  const showRail = desktop && (!recent || recent === 'expired') && inChat
+  const railHandle = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    const button = railHandle.current
+    if (!showRail || !button) return
+    // Chromium can suppress the click immediately after a swipe. Handle a
+    // single tap directly and cancel its compatibility click to avoid toggling twice.
+    let start: Touch | undefined
+    function begin(e: TouchEvent) {
+      start = e.touches.length === 1 ? e.touches[0] : undefined
+    }
+    function end(e: TouchEvent) {
+      const from = start
+      start = undefined
+      const to = e.changedTouches[0]
+      if (!from || !to || e.touches.length || !e.cancelable) return
+      e.preventDefault()
+      if (Math.hypot(to.clientX - from.clientX, to.clientY - from.clientY) < 12)
+        setRailHidden(hidden => !hidden)
+    }
+    button.addEventListener('touchstart', begin, { passive: true })
+    button.addEventListener('touchend', end, { passive: false })
+    return () => {
+      button.removeEventListener('touchstart', begin)
+      button.removeEventListener('touchend', end)
+    }
+  }, [showRail])
+  const connectionPanel = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (!showRail || !connectionPanel.current) return
+    return swipe(connectionPanel.current, () => setRailHidden(false), () => setRailHidden(true))
+  }, [showRail])
+  if (recent && recent !== 'expired' && ready && ref.current) {
+    return (
+      <>
+        <RecentSessions
+          client={ref.current}
+          workspace={recent}
+          destination={recent.destination}
+          confirmResume={confirmation.resume}
+          restored={restored}
+          close={(resumed) => {
+            confirmation.cancel()
+            if (!resumed && trail.current.recent && trail.back()) return
+            trail.visit({ pc, target, generation: w?.saved ? w.generation : p?.generation, live, saved: directoryView.saved }, true)
+            browse(undefined)
+            notify('')
+          }}
+        />
+        {confirmation.dialog}
+      </>
+    )
+  }
+  const railLabel = railHidden ? 'Show workspace sidebar' : 'Hide workspace sidebar'
   return (
-    <section className={'remote-connection' + (showRail ? ' split-view' : '')}>
+    <section ref={connectionPanel} className={'remote-connection' + (showRail ? ' split-view' : '')}>
+      <SettingsPC.Provider value={ready && inventory?.settingsAvailable ? ref.current ?? undefined : undefined}>
       <DrawingScope origin={inChat && !branch ? JSON.stringify([pc, target, p.generation]) : undefined}
         attach={inChat && !branch && allowsFiles(p) && !composer.sending && !draft.trimStart().startsWith('/')
           ? composer.attachMarked : undefined}>
@@ -480,12 +520,21 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           }}
           close={() => editPool(open => open === poolEdit ? undefined : open)} />
       )}
-      {showRail && directory}
+      {showRail && <>
+        <div className="rail-slide" id="workspace-sidebar" inert={railHidden}>{directory}</div>
+        <div className="rail-edge">
+          <button ref={railHandle} type="button" aria-label={railLabel} title={railLabel} aria-expanded={!railHidden}
+            aria-controls="workspace-sidebar" onClick={() => setRailHidden(hidden => !hidden)}>
+            {railHidden ? <ChevronRight size={19} /> : <ChevronLeft size={19} />}
+          </button>
+        </div>
+      </>}
       <div className="chat-panel">
         {inChat && (
           <div className="session-bar">
             {!desktop && <PaneDrawer key={inChat} {...directoryProps} allWorkspaces={() => navigate()} />}
-            {branch ? <><span className="agent-readonly">Read only</span>{quota}</> : <>
+            {branch ? <><span className="agent-readonly">Read only</span>{quota}
+              {directoryProps.tasks?.available && <Tasks {...directoryProps.tasks} scope={{ workspaceId: w.id, paneId: p.id, generation: p.generation, branch }} />}</> : <>
               <button className="session-toggle" aria-label="Show session controls" aria-haspopup="dialog"
                 aria-description={p.name + ' · ' + paneStatusLabel(p)} aria-expanded={!!controls} onClick={e => showControls(e.currentTarget)}>
                 <span className="session-heading"><b title={p.name}>{p.name}</b>{quota}</span>
@@ -637,9 +686,15 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           directory
         ) : (
           <AgentLinks.Provider value={{ tree: agentTree, branch, agent: p.agent, busy: busy || !!pressing, select: selectAgent }}>
+          <ReplySource.Provider value={branch && (agentTree?.nodes.find(a => a.id === branch)?.title || 'agent')}>
+          <ReplyContext.Provider value={branch && !busy && !pressing && !w.saved && supported(p.agent) &&
+            !p.menu && !p.question && p.input !== 'answer' && p.phase !== 'exited' && !draft.trimStart().startsWith('/')
+            ? prefix => { composer.reply(prefix); if (readLive) navigate(target, false); else selectAgent() } : undefined}>
           {(branch || !readLive && !w.saved) && <Agents key={JSON.stringify([target, p.generation, p.agentTree])}
             client={ref.current!} workspace={w.id} pane={p} branch={branch}
             busy={busy || !!pressing} select={selectAgent} onTree={setAgentTree} />}
+          </ReplyContext.Provider>
+          </ReplySource.Provider>
           {!branch && <MediaScope key={draftIdentity(target, p.generation)} client={ref.current!}
             workspace={w.id} pane={p} seen={seen} restored={restored} sections={history.sections}>
             {controls && <SessionSheet trigger={controls} close={() => showControls(undefined)}
@@ -653,6 +708,9 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
               sendCommand={text => {
                 if (p.slash) void act(paneRequest(w.id, p, { op: 'slash.send', text, agent: p.agent, slash: p.slash }))
               }}>
+              {!readLive && p.history && <button onClick={()=>{showControls(undefined);history.search(true)}}>
+                <Search size={19} aria-hidden="true"/>Search in chat
+              </button>}
               {notices}
               {!w.saved && supported(p.agent) && p.phase !== 'exited' && (
                 <button aria-haspopup="dialog" disabled={busy || !!pressing}
@@ -673,7 +731,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                     ...change, agent: p.agent, accountRevision: p.account!.revision,
                   }), trigger, name)} />
               )}
-              {directoryProps.tasks?.available && <Tasks {...directoryProps.tasks} />}
+              {directoryProps.tasks?.available && <Tasks {...directoryProps.tasks} scope={{ workspaceId: w.id, paneId: p.id, generation: p.generation }} />}
+              <SettingsButton />
             </SessionSheet>}
             <Chat
               online={!pcQuiet}
@@ -703,7 +762,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           </AgentLinks.Provider>
         )}
       </div>
-      </DrawingScope>
+      </DrawingScope></SettingsPC.Provider>
     </section>
   )
 }

@@ -35,9 +35,15 @@ export type MediaRef = {
 export type MediaChunk = { mime: string; size: number; version: string; data: string }
 
 export type Request = {
+  change?: 'enable' | 'disable' | 'check' | 'tasks'
+  permissions?: import('./task-access').TaskAccess
+  revision?: string
+  taskControl?: import('./task-control-protocol').TaskControlRequest
   id: string
   op:
+    | 'settings.get' | 'settings.request' | 'settings.cancel'
     | 'tasks.get'
+    | 'tasks.control'
     | 'account.switch'
     | 'account.cancel'
     | 'account.force'
@@ -373,6 +379,17 @@ export type RemoteTasks = {
 }
 
 export type Response = {
+  settingsAvailable?: boolean
+  settings?: {
+    revision: string
+    permissions: import('./task-access').TaskAccess
+    boot?: Pick<import('../tauri/remote-boot').BootStatus, 'installed' | 'enabled' | 'running' | 'ready'>
+    busy: boolean
+    pending?: Request['change']
+    result?: string
+  }
+  taskControlAvailable?: boolean
+  taskControl?: import('./task-control-protocol').TaskControlResponse
   tasks?: RemoteTasks
   tasksAvailable?: boolean
   delivery?: Delivery

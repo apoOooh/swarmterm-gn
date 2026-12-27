@@ -20,7 +20,7 @@ describe('one-time desktop review', () => {
   it('invalidates an open decision if any approval field changes', () => {
     const [item] = reconcileRequests([], [job], 0)
     for (const change of [
-      { taskId: 'other' }, { pane: 'other' }, { agent: 'other' }, { cwd: 'C:\\work2' },
+      { title: 'Run tests' }, { taskId: 'other' }, { pane: 'other' }, { agent: 'other' }, { cwd: 'C:\\work2' },
       { kind: 'build' as const }, { priority: 'BelowNormal' as const }, { urgent: true },
       { noRebalance: true }, { command: job.command + ' ' }, { waitMinutes: 30 }, { maxRunMinutes: 30 }
     ]) {
@@ -32,7 +32,7 @@ describe('one-time desktop review', () => {
   it('filters expired, duplicate and malformed offers before displaying any command', () => {
     expect(reconcileRequests([], [job, job], 0)).toEqual([])
     for (const change of [
-      { expiresInSeconds: 0 }, { expiresInSeconds: NaN }, { taskId: '' },
+      { title: 'a\u202e' }, { title: 'x'.repeat(81) }, { expiresInSeconds: 0 }, { expiresInSeconds: NaN }, { taskId: '' },
       { command: 'echo\u202e' }, { command: 'echo\nsecond' },
       { command: 'x'.repeat(4097) }, { command: 'á'.repeat(2049) },
       { waitMinutes: 361 }, { maxRunMinutes: 121 }, { maxRunMinutes: 0 }

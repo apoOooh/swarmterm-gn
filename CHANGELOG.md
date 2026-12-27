@@ -2,6 +2,55 @@
 
 ## [Unreleased]
 
+## [1.36.8] - 2026-12-27
+
+- Search main and subagent chats, including earlier messages. Jump between highlighted matches or filter results by author. Cancel restores the draft and reading position.
+
+- Tap live or saved task output to expand it. Back returns to the same task with search and follow controls intact.
+- Tasks shows free space on the Windows system drive and local project drives, combining shared volumes.
+- Commands are saved and displayed verbatim, including secrets. Command and output access remain separately configurable. Output masking remains enabled.
+- Local CI labels queued checks and preserves bounded output with compatible runner versions.
+
+- Tasks → History keeps completed tasks across restarts. Inspect verbatim commands, captured output, queue and run times, process-tree CPU time and peak RAM. Retention defaults to seven days and can be changed in History.
+
+- Pull an agent message left to quote it. Release after the snap or slide back to cancel. Right swipes still open the pane list.
+
+## [1.36.7] - 2026-12-27
+
+- Tasker automatically captures commands and console output for CLI and MCP jobs. Remote task details show them on open. Capture also covers common whole-command log redirections and keeps the original log.
+- The previous capture opt-out no longer applies. Task viewing permissions and masking remain in effect.
+
+## [1.36.6] - 2026-12-27
+
+- All six Tasker permissions default to on for paired devices without saved preferences. Previously saved choices are preserved.
+
+- Tasker recognizes Codex task launches returned through delayed or batched shell results. Verified main-chat tasks remain visible when the agent tree is incomplete.
+
+- Remote chat can quote an agent response with the reply arrow or a right swipe on its header. Queued replies keep the quote. Read-only subagent messages can be quoted in the main chat.
+
+## [1.36.5] - 2026-12-27
+
+- Open Settings from the chat menu, workspace list, pane drawer or task permissions. Adjust chat text size, spacing, motion and live output wrapping per browser.
+- View Windows startup status and request setup, removal, readiness checks or task permission changes. The paired desktop must approve each request within two minutes.
+- Fixed a blank screen when opening Recent sessions from the workspace list.
+- Improved spacing and touch targets for task output and permission details.
+
+## [1.36.4] - 2026-12-27
+
+- Task details restores direct core controls, resource limits, command sharing status and a follow/pause control for output. Remote settings shows the permissions for the paired phone.
+- New noninteractive tasks buffer recent output locally by default. Set `SWARMTERM_TASK_CAPTURE_OUTPUT=0` to opt out. Remote reading and exact commands still require permission.
+
+- Remote Tasks explains missing chat links, keeps the resource summary compact, and lets you retry task details and output separately. Empty queues still accept eligible drag actions.
+
+## [1.36.3] - 2026-12-27
+
+- Tasks refreshes every second. Open Tasks from a chat to see verified session and agent work, or switch to All sessions for the PC queue.
+- Open a task to inspect its title, resource allocation, captured output and shared command. The PC controls access for the paired phone.
+- Preview queue changes, adjust core grants and confirm affected tasks. Only explicitly supervised, restartable tasks can be stopped and requeued.
+
+- On wide screens, swipe left to hide or right to restore the workspace sidebar, or use the arrow on the chat divider to toggle it without losing your search or message draft.
+- Sending a Remote message clears the text and attachments from the editor immediately. Follow delivery in the chat bubble. Failed sends remain recoverable.
+
 ## [1.36.2] - 2026-12-27
 
 [Changes since 1.35.28](https://github.com/apoOooh/swarmterm-gn/compare/v1.35.28...v1.36.2)

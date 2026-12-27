@@ -38,6 +38,22 @@ The shell waits while the task queues and runs. It receives the command's output
 
 Swarmterm sets `SWARMTERM_TASK_RUNNER` to a verified executable copy and `SWARMTERM_TASK_QUEUE_ID` to the expected queue identity. An external shell can invoke the installed `swarmterm-task.exe` by absolute path under the same Windows user. No PATH change is needed.
 
+## Name a task and share output
+
+Use a short action and target with `-Title` or the optional MCP `title`. The limit is 80 graphemes and 320 UTF-8 bytes. Control characters and bidirectional overrides are rejected. Keep titles free of private information. A title can appear in the local queue even with command previews disabled.
+
+To keep a local log and allow an authorized Remote viewer to follow it, choose a **new** file. A relative name uses the task working folder.
+
+```powershell
+& $env:SWARMTERM_TASK_RUNNER -Kind test -Title "Test parser" -MaxRunMinutes 10 -LogFile parser-check.log -Run 'npm test'
+```
+
+- All CLI and MCP tasks capture the submitted command and recent stdout and stderr in memory. Authorized phones see them when opening task details. The legacy `-ShareCommand` and `-CaptureOutput` switches are accepted for compatibility. `SWARMTERM_TASK_CAPTURE_OUTPUT=0` no longer disables capture.
+- `-LogFile` also sends both streams to a new local file. Local bytes are unmasked. A simple trailing redirect to a literal .log, .out or .txt file, including `> build.log 2>&1`, is mirrored during execution. For complex command chains use `-LogFile` and leave both streams connected. Remote never reads an arbitrary file by path.
+- Programs can buffer output, stay silent or write directly to files. The viewer receives completed lines including carriage-return progress. Long or binary lines can be omitted. A fast producer can cause gaps. Commands are stored and shown verbatim. Suspected secrets in output are masked. Avoid credentials in commands.
+
+[Task privacy and retention](../PRIVACY.md#task-data-and-command-visibility) describes the separate desktop permissions and masking limits.
+
 ## Choose limits
 
 | Option | Effect |
@@ -94,7 +110,22 @@ Child processes receive fixed thread hints through `CARGO_BUILD_JOBS`, `GOMAXPRO
 
 Current task memory is private memory sampled from job members. Peak is the Windows job peak. Estimates learn from completed runs by kind and working folder, including commands that exit nonzero. A first build estimates 1 GiB per thread up to 12 GiB. Tests start at 2 GiB. A later run uses 120% of the recorded peak, with a 0.5 GiB floor before applying a cap of total physical memory less 6 GiB when known. This is an estimate only. Treat missing values as unavailable.
 
-On a paired phone, **Tasks** shows PC-wide CPU and physical memory use separately from queue capacity and allocation. It lists up to 100 tasks with anonymous labels. The queue belongs to this user and edition. The PC totals include other activity. This dashboard is read-only. CPU may need a second sample after opening.
+**Tasks → History** shows completed jobs across all sessions, newest first.
+Open an entry for its command, recent output, exit code, queue delay, elapsed
+runtime, CPU time (user plus kernel across the Windows job) and peak committed
+job memory. The live capture buffer is bounded to 1 MiB. Older lines can be
+trimmed. This archive starts with tasks run by the updated runner. Redirected
+log files remain separate. Keep history for 1, 3, 7 (default), 14, 30, 60 or
+90 days. Changing this requires both schedule and stop permissions.
+
+Tap the log to expand it. Back returns to the same task. Free space is
+reported for the Windows system drive and local drives containing the
+configured folders of running panes. A shell directory change or a separate
+job working directory can use another drive.
+
+On a paired phone, **Tasks** refreshes every second. CPU and RAM include the whole PC. Queue totals cover this user and edition. [Remote settings](user-guide.md#check-pc-usage-and-queued-tasks) control access to titles, session filters, shared commands, captured output, scheduling and stopping tasks. Old owners and legacy sharing can prevent scheduling.
+
+Use `-Restartable` only for local, repeatable shell jobs. The supervisor permits one restart with the remaining time budget. Restarting loses progress and may repeat side effects. It is unavailable with `-LogFile`, MCP and SSH. Use the global queue to adjust core grants. These change process affinity, not thread counts already chosen by running tools.
 
 ## Sharing a legacy queue
 
@@ -120,7 +151,7 @@ The original wrapper can record complete commands even when Swarmterm previews a
 | Legacy directory is missing, replaced or inaccessible | Restore access to the original folder and volume at the original path. Swarmterm checks folder identity and ownership even to disconnect. Recreating an empty folder with the same name will not work. If the original is gone, leave writers stopped and ask the workspace administrator to reconcile outstanding work and the saved binding. There is no automatic fallback. |
 | Approval expired, execution state unknown or control unconfirmed | Check the desktop queue and history. A command may already be running. Do not retry automatically. |
 
-**Tasks → CPU pool → Store command previews locally** is off by default. It affects new shell jobs, leaves existing records in place and cannot remove commands recorded by other programs. Read [privacy and retention](../PRIVACY.md#task-data-and-command-visibility) before enabling them.
+**Tasks → CPU pool → Store command previews in queue events** is off by default. It affects new shell jobs, leaves existing records in place and cannot remove commands recorded by other programs. Read [privacy and retention](../PRIVACY.md#task-data-and-command-visibility) before enabling them.
 
 ## Remove retained task data
 
@@ -130,7 +161,7 @@ The original wrapper can record complete commands even when Swarmterm previews a
    through **Tasks → CPU pool** before removing local settings.
 2. Close all panes, including hosted panes, then quit Swarmterm from the tray.
    In the [local app data folder for your edition](editions.md#installers-and-identity),
-   open `tasks`. Remove `heavy-history.log`, `heavy-history.1.log`,
+   open `tasks`. Remove the `archive` folder to clear completed tasks and reset history retention. Remove `heavy-history.log`, `heavy-history.1.log`,
    `heavy-mem.json` and any `heavy-pool.invalid-*` copies to discard past
    events, estimates and damaged snapshots. Leave active state, locks and
    markers alone. This does not erase logs in a separate legacy directory.

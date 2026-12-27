@@ -53,10 +53,13 @@ pub mod statusline;
 pub mod hook;
 #[cfg(windows)]
 mod task_api;
+mod task_control;
 mod task_guidance;
 #[cfg(windows)]
 mod task_install;
 mod task_metrics;
+#[cfg(windows)]
+mod task_origins;
 mod team_package;
 mod terminal_env;
 mod tray;
@@ -120,6 +123,11 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init())
         .setup(move |app| {
+            #[cfg(windows)]
+            std::thread::spawn(|| loop {
+                let _ = swarmterm_task::archive::cleanup();
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+            });
             #[cfg(windows)]
             let defer_host = app.config().identifier == "com.apooooh.swarmterm.gn"
                 && remote_boot::configured(&app.path().app_local_data_dir()?)?;
@@ -284,6 +292,7 @@ pub fn run() {
             commands::tasks_snapshot,
             commands::tasks_manage,
             task_metrics::remote_task_sample,
+            task_control::remote_task_control,
             commands::files_open_context,
             commands::confirm_quit,
             commands::window_reveal,

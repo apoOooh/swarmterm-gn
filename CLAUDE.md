@@ -841,9 +841,11 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   desktop approvals for `tasks.execute` outside the CLI sandbox. Preserve
   the policy checks, filtered environment and distinction between shell
   permissions and desktop approval.
-- `src/remote/tasks.ts` projects only aggregate PC and queue data and
-  connection-specific labels for the [read-only phone view](remote/README.md#read-only-tasks-dashboard).
-  Keep command text, process identities, paths and decisions local.
+- Preserve anonymous `tasks.get` for older phones. Gate `tasks.control` by
+  the paired device permissions in `src/remote/task-access.ts`. Never expose
+  native identifiers or file access. Reveal enrolled commands and captured
+  output separately. Require a reviewed, current native revision for changes.
+  MCP execution approvals stay on the desktop. See [Remote Tasks](remote/README.md#remote-tasks).
 
 ## Dev workflow
 

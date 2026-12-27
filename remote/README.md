@@ -262,15 +262,23 @@ an uncertain send.
 | Pane-scoped `session.list`, `thread.get`, `pane.resume` | Select **Resume session** on an idle pane, search its recent conversations and preview one. Confirm **Resume here** to stop that pane's agent and restart it with the chosen transcript, keeping its account, folder and launch mode. |
 | Scoped `session.list`, `thread.get`, `session.resume` | Scan on request, preview or resume using `workspaceId` and the returned opaque `recentId`. A saved conversation uses its saved pane ID instead. Resume starts a background workspace. |
 
-### Read-only Tasks dashboard
+### Remote Tasks
 
-The desktop advertises `tasksAvailable: true` in the workspace inventory.
-Clients that see no flag show **Update PC for Tasks**. The paired browser
-requests `tasks.get` while the Tasks dialog is visible. It waits three
-seconds after each response and permits one outstanding read per connection.
-It pauses when hidden or when the PC is unresponsive. A delayed or failed
-update marks any retained sample as the last reading. The desktop can reuse
-a sample for two seconds within the same connection.
+A desktop advertising `taskControlAvailable` accepts `tasks.control` over the
+paired channel. Paired devices default to all six grants. Turning them off restores anonymous monitoring.
+The visible dashboard polls once per second after responses and pauses when
+hidden. Session filters require a verified launch binding or a verified tool
+receipt. Jobs without sufficient evidence remain in All sessions. Opaque handles
+expire on disconnect. A preview binds the ordered queue and physical grants.
+The phone confirms once before a change and checks its status after submission.
+Task details show captured commands and recent output automatically, subject to separate viewing permissions.
+
+In a conversation, use **⋯ → Search in chat**. A subagent has a search icon beside its breadcrumb. Search matches rendered user and agent text, including earlier pages. It skips tool output. Older messages load in batches of 24 reads. Use Continue search to go further, or refine a query with over 5,000 matches. Search terms stay in the browser.
+
+Completed tasks are available across sessions under **Tasks → History** for seven days by default. The PC stores the verbatim command, recent console output and resource totals.
+
+Older desktops advertise only `tasksAvailable`. The phone uses `tasks.get` for
+anonymous monitoring. Without either capability it offers **Update PC for Tasks**.
 
 The `tasks` response contains `sampledAtMs`, optional whole-PC `cpuPercent`,
 `physicalTotalBytes` and `physicalAvailableBytes`, then the queue's logical

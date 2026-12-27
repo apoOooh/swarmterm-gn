@@ -890,12 +890,19 @@ and physical memory use across Windows. The queue totals cover builds
 and tests for this Windows user across all Swarmterm workspaces. The
 number of allocated logical CPUs can differ from actual CPU use.
 
-The list shows up to 100 running and waiting tasks with temporary labels,
-elapsed time and private memory where available. Leave the view open for
-the next sample if CPU is unavailable. A warning identifies older readings
-when updates stop. **Update PC for Tasks** means the desktop needs an
-upgrade. This dashboard is read-only. Use the [desktop Tasks window](task-runner.md)
-to check paths and history, stop work or review an agent's request.
+Tasks refreshes every second while visible. A warning identifies older readings.
+Open a row to inspect the task. From chat, **This session** includes verified
+agent work. Choose **All sessions** to see unassigned tasks and manage the queue.
+Older desktops may show only anonymous task numbers.
+
+All six task permissions start enabled for new pairings and existing pairings
+without saved choices. Saved restrictions remain in effect. On the PC, expand
+**Tasks on the paired device** in Remote settings. Choose
+which details the phone may read and which actions it may take. New tasks automatically capture commands and output. See the [capture limits](task-runner.md).
+Review proposed changes before confirming. **Start now** can replace other
+grants. A manual grant stays in effect until changed or returned to Auto.
+Stopping and requeuing repeats work from the beginning and requires an
+explicitly restartable task. Agent execution requests still require PC approval.
 
 ### Find a conversation
 

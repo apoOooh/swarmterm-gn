@@ -6,6 +6,7 @@ export function draftIdentity(target: string, generation?: string) {
 }
 
 export type Draft = {
+  quote?: string
   files?: File[]
   origin?: string
   text: string
@@ -19,6 +20,7 @@ export type Waiting = Hold & { origin: string; text: string; pending?: symbol }
 type State = { active: Draft; previous: Draft[]; waiting: Waiting[] }
 type Action =
   | { type: 'files'; origin: string; files: File[] }
+  | { type: 'quote'; origin: string; quote?: string }
   | { type: 'edit'; origin: string; text: string }
   | { type: 'navigate'; destination?: string }
   | { type: 'inventory'; rows: Workspace[] }
@@ -63,13 +65,15 @@ function stop(state: State): State {
 export function drafts(state: State, action: Action): State {
   const { active, previous, waiting } = state
   switch (action.type) {
+    case 'quote':
     case 'edit':
     case 'files': {
       if (active.pending || (active.origin && action.origin !== active.origin)) return state
       const text = action.type === 'edit' ? action.text : active.text
+      const quote = action.type === 'quote' ? action.quote : active.quote
       const files = action.type === 'files' ? action.files : active.files
       return {
-        ...state, active: text || files?.length ? { text, files, origin: action.origin, status: 'draft' } : empty,
+        ...state, active: text || quote || files?.length ? { text, ...(quote && { quote }), files, origin: action.origin, status: 'draft' } : empty,
       }
     }
     case 'navigate': {
@@ -91,7 +95,7 @@ export function drafts(state: State, action: Action): State {
       }
       const current = retain(active)
       const saved = previous.map(retain)
-      const next = (current.text || current.files?.length) && !current.origin
+      const next = (current.quote || current.text || current.files?.length) && !current.origin
         ? { active: empty, previous: [current, ...saved], waiting }
         : { active: current, previous: saved, waiting }
       const item = waiting[0]
@@ -129,7 +133,7 @@ export function drafts(state: State, action: Action): State {
       const failedManual = !action.ok && active.pending === action.id && !(action.unsent && !action.left)
       const next = release || failedManual ? stop(state) : state
       if (action.ok && action.waiting && active.pending === action.id && active.origin) {
-        const item = { ...action.waiting, origin: active.origin, text: active.text }
+        const item = { ...action.waiting, origin: active.origin, text: (active.quote ?? '') + active.text }
         return { active: empty, previous, waiting: [...waiting, item] }
       }
       // Generation rotation may have moved this exact send into recovery.

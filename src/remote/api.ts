@@ -1,3 +1,4 @@
+import { clearControls, taskControl } from './task-control'
 import { clearTaskSample, readTasks } from './tasks'
 import { useAppStore, visibleLeaves } from '@/store/app-store'
 import { usePendingSwitchStore } from '@/store/pending-switch-store'
@@ -60,6 +61,7 @@ import { refuse } from './reason'
 /** Revoke every selection issued only to the departing controller. */
 export function clearPeerCatalogs({ keepSavedChats = false } = {}) {
   clearTaskSample()
+  clearControls()
   treeReads.length = 0
   clearUploads()
   clearRecent()
@@ -483,6 +485,18 @@ export type Cursor = { version?: string; media?: string }
 export async function execute(q: Request, active: () => boolean, cursor?: Cursor, watched?: Request): Promise<Response> {
   const { id, op, workspaceId, paneId, generation, text } = q
   if (!active() || typeof id !== 'string' || id.length > 80) fail()
+  if (op === 'tasks.control') {
+    if (!q.taskControl || Object.keys(q).some(k => !['id','op','taskControl'].includes(k))) fail()
+    const result = await taskControl(q.taskControl, active, () => app().workspaces.flatMap(w =>
+      collectLeaves(w.layout).filter(p => !retiring.has(p.terminalId) && isRunning(p) && p.accountId === getTerminalAccountId(p.terminalId)).map(p => ({
+        workspaceId: w.id, paneId: p.id, generation: target(w,p).generation,
+        projectDrive: (p.cwd ?? w.cwd)?.match(/^[a-z]:/i)?.[0].toUpperCase(),
+        terminal: p.terminalId, spawn: getTerminalSpawnId(p.terminalId), session: p.sessionId ?? p.resumeSessionId,
+        agent: p.agentId, account: p.accountId,
+      }))))
+    if (!active()) fail()
+    return { id, taskControl: result }
+  }
   if (op === 'tasks.get') {
     if (Object.keys(q).some(key => key !== 'id' && key !== 'op')) fail()
     const result = await readTasks()

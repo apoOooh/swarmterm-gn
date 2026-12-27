@@ -1,3 +1,4 @@
+import { ChatSearch } from './chat-search'
 import { Component, createRef, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import type { Response, ThreadRead } from '../../src/remote/protocol'
 import { history, initialHistory } from './history'
@@ -11,7 +12,8 @@ type RowLocation = { key: string; item: boolean }
 
 // Paging never takes the action lock: the user can still steer, interrupt
 // or leave a pane while an older read is crossing the network.
-export function useHistory(request: (read: ThreadRead) => Promise<Response>) {
+export function useHistory(request: (read: ThreadRead) => Promise<Response>, child = false) {
+  const [searching, search] = useState(false)
   const [state, dispatch] = useReducer(history, initialHistory)
   // Keep only a key and offset across an offline unmount. Holding a DOM
   // reference here would also retain the entire old rendered transcript.
@@ -28,6 +30,7 @@ export function useHistory(request: (read: ThreadRead) => Promise<Response>) {
     dispatch({ type: 'restore', previous: saved.previous })
   }
   function clear() {
+    search(false)
     closeTools()
     position.current = null
     setChoices(new Map())
@@ -50,7 +53,7 @@ export function useHistory(request: (read: ThreadRead) => Promise<Response>) {
     const timer = window.setTimeout(() => warn(true), 6500)
     return () => clearTimeout(timer)
   }, [stale])
-  return { ...state, dispatch, clear, snapshot, restore, position, rows, setChoices, tools, delayed: stale && delayed }
+  return { ...state, child, searching, search, dispatch, clear, snapshot, restore, position, rows, setChoices, tools, delayed: stale && delayed }
 }
 
 type Props = {
@@ -107,6 +110,7 @@ function locationOf(node: Element): RowLocation {
 // The parent remounts this view on pane, generation and mode changes.
 export class Thread extends Component<Props, { away: boolean }, Snapshot | null> {
   state = { away: !!this.props.history.position.current }
+  private origin?: { anchor: Anchor | null; away: boolean }
   private scroll = createRef<HTMLDivElement>()
   private lastTop = 0
   private width = 0
@@ -135,17 +139,29 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
     this.resize?.disconnect()
   }
   getSnapshotBeforeUpdate(previous: Props) {
+    if (!previous.history.searching && this.props.history.searching) {
+      this.origin = {anchor: anchor(this.scroll.current!), away:this.state.away}
+    }
     const { sections, tools } = this.props.history
     if (previous.working === this.props.working && previous.receipts === this.props.receipts && previous.history.sections === sections && previous.history.tools.open === tools.open) return null
     const el = this.scroll.current!
     const group = document.activeElement?.closest('.tool-entry[data-tool], details[data-message]')
     return {
-      visible: this.state.away ? anchor(el) : null,
+      visible: this.state.away || this.props.history.searching ? anchor(el) : null,
       focused: group && el.contains(group) ? group : null,
     }
   }
   componentDidUpdate(previous: Props, state: { away: boolean }, saved: Snapshot | null) {
     const el = this.scroll.current!
+    if (previous.history.searching && !this.props.history.searching && this.origin) {
+      const {anchor: prior,away}=this.origin
+      this.origin=undefined
+      if(away && prior) this.restore(prior)
+      else {el.scrollTop=el.scrollHeight;this.lastTop=el.scrollTop}
+      if (away!==this.state.away) this.setState({away})
+      else this.remember()
+      return
+    }
     // Both sides of a gap could be open. Only one summary survives the join,
     // and an open row moves into the surviving group.
     if (saved?.focused && !el.contains(saved.focused)) {
@@ -183,6 +199,7 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
     }
   }
   private remember() {
+    if(this.props.history.searching)return
     this.visible = this.state.away ? anchor(this.scroll.current!) : null
     this.props.history.position.current = this.visible ? {
       ...locationOf(this.visible.node), top: this.visible.top, width: this.width,
@@ -233,13 +250,13 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
   }
   private follow = () => {
     const el = this.scroll.current
-    if (this.state.away || !el) return
+    if (this.state.away || this.props.history.searching || !el) return
     el.scrollTop = el.scrollHeight
     this.lastTop = el.scrollTop
   }
   private earlier = (before = this.props.history.sections[0]?.older) => {
     const { pending, dispatch } = this.props.history
-    if (!before || pending) return
+    if (!before || pending || this.props.history.searching) return
     this.setState({ away: true })
     dispatch({ type: 'earlier', before })
   }
@@ -290,6 +307,7 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
     const el = this.scroll.current!
     // Layout can clamp scrollTop before ResizeObserver runs. Don't mistake
     // that for a gesture or overwrite the pre-rotation reading position.
+    if (this.props.history.searching) return
     if (el.clientWidth !== this.width) return this.resized()
     // WebKit can deliver a queued scroll after the viewport shrinks,
     // before ResizeObserver. A larger gap alone is not a scroll up.
@@ -312,6 +330,7 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
     const outgoing = this.props.receipts?.some(receipt => !receipt.matched)
     return (
       <>
+        {this.props.history.searching && <ChatSearch thread={this.scroll} history={this.props.history} agent={agent}/>}
         <div
           className="thread"
           aria-busy={!!pending}
@@ -363,7 +382,7 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
             </div>
           </div>
         )}
-        {this.state.away && (
+        {this.state.away && !this.props.history.searching && (
           <button className="latest" onClick={() => this.setState({ away: false })}>↓ Latest</button>
         )}
       </>

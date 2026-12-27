@@ -47,7 +47,7 @@ function TaskDialog({ close }: { close: () => void }): ReactElement {
         if (!disposed) setError(String(reason))
       } finally {
         pending = false
-        if (!disposed && !document.hidden) timer = setTimeout(refresh, 2000)
+        if (!disposed && !document.hidden) timer = setTimeout(refresh, 1000)
       }
     }
     const onVisibilityChange = (): void => {

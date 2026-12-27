@@ -30,6 +30,7 @@ async function submit(page, field, text) {
   await field.fill(text)
   await send(page).tap()
   await empty(page)
+  await page.waitForFunction(() => !document.querySelector('.composer textarea').readOnly)
 }
 
 async function hold(f, question) {
@@ -42,6 +43,21 @@ async function hold(f, question) {
 }
 
 export function registerInput(mobile) {
+  mobile('quoted reply retains the same text through queue and release', async f => {
+    const field = await open(f.page)
+    await f.page.getByRole('button',{name:'Reply to this message'}).tap()
+    await change(f, menu)
+    f.respond = () => ({ waitingForInput: true })
+    await submit(f.page, field, 'Which tests?')
+    await queue(f.page).waitFor()
+    f.respond = () => ({note:'Reply released'})
+    await change(f, {status:'idle'})
+    await f.page.getByText('Reply released').waitFor()
+    const prompts = writes(f).filter(q=>q.op==='prompt.send')
+    assert.equal(prompts.length,2)
+    assert.equal(prompts[0].text,prompts[1].text)
+    assert.match(prompts[1].text,/All tests passed.*Which tests\?/s)
+  })
   mobile('chat header stays compact when a question arrives during compact editing', async f => {
     const { page } = f
     await page.setViewportSize({ width: 320, height: 424 })
@@ -193,7 +209,8 @@ export function registerInput(mobile) {
     const q = await requested.promise
     await change(f, { status: 'idle' })
     assert.equal(await queue(page).count(), 0)
-    assert.equal(await field.inputValue(), 'Delayed')
+    assert.equal(await field.inputValue(), '')
+    await page.locator('.thread .user').filter({ hasText: 'Delayed' }).getByLabel('Sending', { exact: true }).waitFor()
     f.respond = () => ({ note: 'Delivered to idle' })
     await f.push({ id: q.id, waitingForInput: true })
     await page.getByText('Delivered to idle').waitFor()

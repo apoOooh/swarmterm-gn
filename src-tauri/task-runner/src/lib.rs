@@ -3,6 +3,10 @@
 use serde::{Deserialize, Serialize};
 
 #[cfg(windows)]
+pub mod archive;
+#[cfg(windows)]
+pub mod capture;
+#[cfg(windows)]
 mod cli;
 #[cfg(windows)]
 pub mod legacy;
@@ -34,8 +38,8 @@ pub fn run_cli() -> i32 {
 }
 #[cfg(windows)]
 pub use queue::{
-    configure, control, history, location, observe, policy, pool_report, queue_id, snapshot,
-    ControlError, ObservationError,
+    completion, configure, control, history, location, observe, policy, pool_report, queue_id,
+    schedule, snapshot, Completion, ControlError, GrantChange, ObservationError, SchedulePreview,
 };
 
 /// Logical processors available after whole-core filtering and reservations.
@@ -115,6 +119,18 @@ pub struct Entry {
     pub topology: String,
     #[serde(default)]
     pub label: String,
+    #[serde(default)]
+    pub manual_cores: Option<usize>,
+    #[serde(default)]
+    pub min_cores: usize,
+    #[serde(default)]
+    pub scheduler_version: u8,
+    #[serde(default)]
+    pub restartable: bool,
+    #[serde(default)]
+    pub requeue_pending: bool,
+    #[serde(default)]
+    pub predecessor: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

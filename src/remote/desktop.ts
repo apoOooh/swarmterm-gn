@@ -1,3 +1,4 @@
+import { settingsReply, cancelReview } from './settings-review'
 import { remoteSecret } from '@/tauri/remote'
 import { writeClipboard } from '@/tauri/clipboard'
 import { openUrl } from '@/tauri/opener'
@@ -15,8 +16,32 @@ import { reason } from './reason'
 import { type Request, type Response } from './protocol'
 import { setupNumber } from './setup'
 
+import { pairedTaskAccess, resetTaskAccess, validAccess, type TaskAccess } from './task-access'
+
 const origin = 'https://swarmterm.rudelbruder.de'
-type Device = { id: string; token: string; secret?: string }
+type Device = { id: string; token: string; secret?: string; tasks?: TaskAccess }
+export async function changeTaskAccess(tasks: TaskAccess) {
+  const d = device
+  if (!d?.secret || savingTasks || !validAccess(tasks)) return
+  savingTasks = true
+  patch({ savingTasks: true })
+  resetTaskAccess()
+  restartConnection('user')
+  try {
+    await save({ ...d, tasks })
+    if (device !== d) return
+    d.tasks = tasks
+    resetTaskAccess(tasks)
+    patch({ taskAccess: tasks })
+  } catch {
+    if (device === d) resetTaskAccess(d.tasks)
+    throw Error('Could not save task permissions.')
+  } finally {
+    savingTasks = false
+    patch({ savingTasks: false })
+  }
+}
+let savingTasks = false
 let device: Device | undefined
 let enrollment: string | undefined
 let setupSecret: string | undefined
@@ -62,6 +87,8 @@ let epoch = 0
 let peer = 0
 let approve: (() => void) | undefined
 const state = create(() => ({
+  taskAccess: undefined as TaskAccess | undefined,
+  savingTasks: false,
   status: 'Loading',
   enabled: false,
   removalFailed: false,
@@ -129,7 +156,10 @@ export async function startRemote() {
     const d = JSON.parse(raw)
     if (!valid(d.id) || !valid(d.token) || (d.secret !== undefined && !valid(d.secret))) throw Error()
     device = d
-    patch({ enabled: true, paired: !!d.secret })
+    const taskAccess = d.secret ? pairedTaskAccess(d.tasks) : undefined
+    if (taskAccess) d.tasks = taskAccess
+    resetTaskAccess(taskAccess)
+    patch({ enabled: true, paired: !!d.secret, taskAccess })
     connect()
   } catch {
     if (version === epoch) patch({ status: 'Unavailable or blocked by administrator' })
@@ -218,6 +248,7 @@ function clearPairing() {
 }
 
 function resetPeer(joining = false) {
+  cancelReview()
   clearPeerCatalogs({ keepSavedChats: !!device?.secret && !state.getState().paused })
   peer++
   approve = undefined
@@ -259,6 +290,8 @@ async function refused(version: number) {
 let removing: Promise<void> | undefined
 export function disable() {
   if (removing) return removing
+  resetTaskAccess()
+  patch({ taskAccess: undefined })
   device = undefined
   setupSecret = undefined
   endEnrollment()
@@ -288,6 +321,8 @@ export async function revoke() {
   if (!device) return
   if (enrollment || state.getState().checkingRegistration) return disable()
   const unpaired = { id: device.id, token: device.token }
+  resetTaskAccess()
+  patch({ taskAccess: undefined })
   device = unpaired
   patch({ paired: false, savingPair: false })
   restartConnection('user')
@@ -496,7 +531,7 @@ function connect() {
         const inventory = await execute({ id: 'inventory', op: 'workspace.list' }, watching, undefined, q)
         const serialized = JSON.stringify(inventory)
         if (serialized !== previous && watching()) {
-          await send(session, { ...inventory, tasksAvailable: true, event: 'workspace.changed' })
+          await send(session, { ...inventory, tasksAvailable: true, settingsAvailable: true, taskControlAvailable: true, event: 'workspace.changed' })
           previous = serialized
         }
         const w = inventory.workspaces?.find((x) => x.id === q.workspaceId)
@@ -551,7 +586,8 @@ function connect() {
           patch({ savingPair: true, pending: false, verification: '' })
           // The phone stores the replacement only after receiving "paired".
           // Keep the key private to this attempt until its reply is sent.
-          void save({ ...d, secret: replacement })
+          const tasks = pairedTaskAccess()
+          void save({ id: d.id, token: d.token, secret: replacement, tasks })
             .then(async () => {
               if (device !== d) return
               if (active(session)) await send(session, { id: 'paired' })
@@ -561,6 +597,9 @@ function connect() {
                 return
               }
               d.secret = replacement
+              d.tasks = tasks
+              resetTaskAccess(tasks)
+              patch({ taskAccess: tasks })
               authenticated = true
               patch({ paired: true, connected: true })
             })
@@ -592,7 +631,13 @@ function connect() {
       watch(session, q)
       return void reply(session, { id: q.id })
     }
-    lanes.run(q.op, permitted => execute(q, () => permitted() && active(session)),
+    if (q.op === 'settings.get' || q.op === 'settings.request' || q.op === 'settings.cancel') {
+      const owner = device
+      if (!owner?.secret || savingTasks) return void reply(session, { id:q.id, error:'Reconnect to the desktop.' })
+      return void reply(session, settingsReply(q, owner, () => active(session) && owner === device && !savingTasks, changeTaskAccess))
+    }
+    const lane = q.op === 'tasks.control' && ['list','summary','detail','command','tail','status','history'].includes(q.taskControl?.kind ?? '') ? 'tasks.get' : q.op
+    lanes.run(lane, permitted => execute(q, () => permitted() && active(session)),
       (outcome, timing) => void reply(session, answer(q, outcome, timing)))
   }
   function answer(q: Request, outcome: Outcome<Response>, { waited, ran }: Timing): Response {

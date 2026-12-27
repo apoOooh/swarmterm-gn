@@ -5,11 +5,14 @@ import type { RemoteTasks, Response } from '../../src/remote/protocol'
 import { noAnswer, type Client } from './client'
 import { useDialog } from './dialog'
 import './tasks.css'
+import { bytes, duration } from './task-data'
+import { ControlEntry } from './task-control'
+import type { TaskScope } from '../../src/remote/task-control-protocol'
 
-export type TaskAccess = { client: Client; available: boolean; quiet: boolean }
+export type TaskAccess = { client: Client; available: boolean; quiet: boolean; control?: boolean; scope?: TaskScope }
 type Reading = { tasks: RemoteTasks; received: number }
 
-const POLL_MS = 3000
+const POLL_MS = 1000
 const STALE_MS = 10000
 const unavailable = 'Unavailable'
 
@@ -73,23 +76,6 @@ function useTasks(client: Client, quiet: boolean) {
   }, [client, quiet, revision])
   const age = reading ? Math.max(0, now - reading.received) : 0
   return { tasks: reading?.tasks, error, loading, age, retry: () => retry(n => n + 1) }
-}
-
-function bytes(value: number) {
-  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
-  let unit = 0
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024
-    unit++
-  }
-  return value.toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' ' + units[unit]
-}
-
-function duration(ms: number) {
-  const seconds = Math.floor(ms / 1000)
-  const minutes = Math.floor(seconds / 60)
-  return minutes >= 60 ? Math.floor(minutes / 60) + 'h ' + minutes % 60 + 'm'
-    : minutes ? minutes + 'm ' + seconds % 60 + 's' : seconds + 's'
 }
 
 function Metric({ label, text, percent }: { label: string; text?: string; percent?: number }) {
@@ -160,7 +146,7 @@ function TaskDialog({ client, quiet, trigger, close }: Omit<TaskAccess, 'availab
         {!quiet && <button disabled={loading} onClick={retry}><RefreshCw size={16} aria-hidden="true" />Retry</button>}
       </div> : !tasks && <div role="status">Reading tasks…</div>}
       {tasks && <>
-        <Summary tasks={tasks} />
+        <Summary tasks={tasks} /><p>All sessions · Update PC for session filters and task controls.</p>
         {!!tasks.rows.length && <ul aria-label="Tasks across all panes">
           {tasks.rows.map(row => <TaskRow key={row.ticket} row={row} age={age} />)}
         </ul>}
@@ -170,15 +156,16 @@ function TaskDialog({ client, quiet, trigger, close }: Omit<TaskAccess, 'availab
       {tasks.truncated && <strong>Showing {tasks.rows.length} of {tasks.running + tasks.waiting} tasks.</strong>}
       {issue ? 'Last reading' : 'Updated'}{' '}
       <time dateTime={new Date(tasks.sampledAtMs).toISOString()}>{new Date(tasks.sampledAtMs).toLocaleTimeString()}</time>
-      {' · '}{issue ? 'Out of date' : 'Updates every 3 s'}
+      {' · '}{issue ? 'Out of date' : 'Updates every second'}
     </small>}
   </dialog>
 }
 
-export function Tasks({ client, available, quiet }: TaskAccess) {
+export function Tasks({ client, available, quiet, control, scope }: TaskAccess) {
   const [trigger, show] = useState<HTMLButtonElement>()
   useLayoutEffect(() => { show(undefined) }, [client, available])
   if (!available) return <TaskUpgrade />
+  if (control) return <ControlEntry key={JSON.stringify(scope)} client={client} quiet={quiet} scope={scope} />
   return <>
     <button className="tasks-open" aria-haspopup="dialog" disabled={quiet} onClick={event => show(event.currentTarget)}>
       <Activity aria-hidden="true" size={17} />Tasks

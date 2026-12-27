@@ -41,7 +41,61 @@ fn occupied(pool: &Pool, entries: &[&Entry]) -> Result<usize, String> {
     Ok(used)
 }
 fn target(entry: &Entry, share: usize) -> usize {
-    share.max(entry.threads.div_ceil(4))
+    entry
+        .manual_cores
+        .unwrap_or(share.max(entry.threads.div_ceil(4)).max(entry.min_cores))
+}
+
+// Hold space for pinned growth and the head's explicit minimum. Distribute
+// remaining capacity across automatic jobs without raising a small donor.
+fn allocation(pool: &Pool, entries: &[&Entry], row: &Entry) -> usize {
+    if let Some(n) = row.manual_cores {
+        return n;
+    }
+    let head = entries.iter().find(|e| e.state == State::Waiting);
+    let active = entries.iter().filter(|e| e.state == State::Running);
+    let mut desired = target(row, pool.share(entries.len()));
+    if head.is_none() {
+        desired = desired.max(row.demand)
+    }
+    if !entries
+        .iter()
+        .any(|e| e.manual_cores.is_some() || e.min_cores > 0)
+    {
+        return desired;
+    }
+    let mut left = pool
+        .units
+        .len()
+        .saturating_sub(head.map_or(0, |h| h.manual_cores.unwrap_or(h.min_cores)));
+    let mut auto = Vec::new();
+    for e in active {
+        if e.no_rebalance {
+            left = left.saturating_sub(e.physical_cores)
+        } else if let Some(n) = e.manual_cores {
+            left = left.saturating_sub(n)
+        } else {
+            let floor = e
+                .min_cores
+                .max(1)
+                .max(e.threads.div_ceil(4).min(e.physical_cores));
+            left = left.saturating_sub(floor);
+            auto.push((e.id.as_str(), floor));
+        }
+    }
+    let floor = auto
+        .iter()
+        .find(|(id, _)| *id == row.id)
+        .map_or(1, |(_, n)| *n);
+    desired.min(
+        floor
+            + left / auto.len().max(1)
+            + usize::from(
+                auto.iter()
+                    .take(left % auto.len().max(1))
+                    .any(|(id, _)| *id == row.id),
+            ),
+    )
 }
 
 pub(crate) fn admit(
@@ -61,20 +115,37 @@ pub(crate) fn admit(
     let used = occupied(pool, entries)? | excluded;
     let share = pool.share(entries.len());
     let eligible = pool.eligible(row.no_rebalance);
-    let demand = share.min(eligible.len());
+    let demand = target(row, share).min(eligible.len());
+    let reserved: usize = entries
+        .iter()
+        .filter(|e| e.state == State::Running)
+        .map(|e| {
+            e.manual_cores
+                .unwrap_or_default()
+                .saturating_sub(e.physical_cores)
+        })
+        .sum();
+    let free = pool
+        .units
+        .iter()
+        .filter(|u| u.mask & used == 0)
+        .count()
+        .saturating_sub(reserved);
     let bits = eligible
         .iter()
         .filter(|u| u.mask & used == 0)
-        .take(demand)
+        .take(demand.min(free))
         .fold(0, |m, u| m | u.mask);
     let count = pool.count(bits);
     if count == 0
+        || count < row.manual_cores.unwrap_or(row.min_cores)
         || (count < demand
             && (row.no_rebalance
                 || entries.iter().any(|e| {
                     e.state == State::Running
                         && !e.no_rebalance
-                        && pool.count(mask(&e.cpus).unwrap_or_default()) > target(e, share)
+                        && pool.count(mask(&e.cpus).unwrap_or_default())
+                            > allocation(pool, entries, e)
                 })))
     {
         return Ok(Admission::Wait(if row.no_rebalance {
@@ -106,15 +177,25 @@ pub(crate) fn resize(
     let used = occupied(pool, entries)? | excluded;
     let old = pool.owned(row)?;
     let count = pool.count(old);
-    let share = pool.share(entries.len());
+    let goal = allocation(pool, entries, row);
     let p = pool.eligible(true);
     let e = &pool.units[p.len()..];
-    if let Some(head) = entries.iter().find(|e| e.state == State::Waiting) {
-        let release = count.saturating_sub(target(row, share));
+    let head = entries.iter().find(|e| e.state == State::Waiting);
+    let controlled = entries
+        .iter()
+        .any(|e| e.manual_cores.is_some() || e.min_cores > 0);
+    if (count > goal && (controlled || head.is_some()))
+        || (head.is_some() && row.manual_cores.is_none())
+    {
+        let release = count.saturating_sub(goal);
         if release == 0 {
             return Ok(None);
         }
-        let (first, next) = if head.no_rebalance { (p, e) } else { (e, p) };
+        let (first, next) = if head.is_some_and(|h| h.no_rebalance) {
+            (p, e)
+        } else {
+            (e, p)
+        };
         let remove = first
             .iter()
             .rev()
@@ -127,7 +208,7 @@ pub(crate) fn resize(
     if recovering {
         return Ok(None);
     }
-    let wanted = share.max(row.demand).saturating_sub(count);
+    let wanted = goal.saturating_sub(count);
     let add = pool
         .units
         .iter()
@@ -136,6 +217,9 @@ pub(crate) fn resize(
         .fold(0, |m, u| m | u.mask);
     if add != 0 {
         return Ok(Some(Change::Grow(old | add)));
+    }
+    if head.is_some() {
+        return Ok(None);
     }
     let mut movers: Vec<_> = entries.iter().filter(|r| !r.no_rebalance).collect();
     movers.sort_by_key(|r| (r.started_ms, r.pid));

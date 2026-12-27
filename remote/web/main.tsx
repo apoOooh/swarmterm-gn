@@ -1,3 +1,4 @@
+import { SettingsButton } from './settings'
 import { trail, useTraversal } from './navigation'
 import './style.css'
 import { createRoot } from 'react-dom/client'
@@ -316,7 +317,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
         </button>
       </header>
       <article>
-        <h1>Your computers</h1>
+        <h1>Your computers</h1><SettingsButton icon />
         {posting === 'access' && <p role="status">Updating access…</p>}
         {!loaded && !error && <p>Checking connection…</p>}
         {error && <p role="alert">{error}</p>}

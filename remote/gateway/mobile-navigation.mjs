@@ -9,8 +9,8 @@ const field = page => page.getByLabel('Message codex')
 const drawer = page => page.getByRole('dialog', { name: 'Switch panes' })
 const switcher = page => button(page, 'Switch panes')
 
-async function swipe(page, x, dx, dy) {
-  await page.locator('.thread').evaluate((node, { x, dx, dy }) => {
+async function swipe(page, x, dx, dy, selector = '.thread') {
+  await page.locator(selector).evaluate((node, { x, dx, dy }) => {
     const point = (clientX, clientY) => ({ clientX, clientY })
     const fire = (type, touches, changedTouches) => {
       const event = new Event(type, { bubbles: true })
@@ -23,6 +23,137 @@ async function swipe(page, x, dx, dy) {
 }
 
 export function registerNavigation(mobile) {
+  mobile('quoted reply labels long excerpts and keeps draft on failed delivery', async f => {
+    const {page}=f
+    await overview(page).tap()
+    await button(page,'Reply to this message').tap()
+    await page.locator('.reply-preview b').getByText(/excerpt/).waitFor()
+    await field(page).fill('Explain')
+    await button(page,'Send').tap()
+    await page.getByText('Delivery failed', {exact:false}).first().waitFor()
+    await page.waitForFunction(()=>document.querySelector('.composer textarea')?.value==='Explain')
+    assert.equal(await field(page).inputValue(),'Explain')
+    await page.locator('.reply-preview').waitFor()
+    const sent=f.requests.find(q=>q.op==='prompt.send')
+    assert.ok(sent.text.length < 3200)
+    assert.ok(sent.text.endsWith('My reply:\nExplain'))
+    assert.ok(!sent.text.includes('\ufffd'))
+  }, {content(q,data){
+    data.page.messages[1].text='a'+'🙂'.repeat(2500)
+    return data
+  },respond:q=>q.op==='prompt.send'?{error:'Delivery failed',delivery:'unsent'}:{}})
+  for (const agent of ['codex', 'claude-code']) {
+    const snapshot = inventory()
+    snapshot.workspaces[0].panes[1].agent = agent
+    mobile('quoted reply by tap and swipe on ' + agent, async f => {
+      const {page} = f
+      await overview(page).tap()
+      const editor = page.getByLabel('Message ' + agent, {exact:true})
+      await editor.fill('Why?')
+      await page.locator('[data-message="2"] .reply-to').tap()
+      assert.equal(await editor.evaluate(el=>document.activeElement===el),true)
+      await page.locator('.reply-preview').getByText('All tests passed.').waitFor()
+      await button(page,'Cancel reply').tap()
+      assert.equal(await editor.inputValue(),'Why?')
+      const row = page.locator('[data-message="3"]')
+      const touch = (type,x) => row.evaluate((node,[type,x])=>{
+        const pt={clientX:x,clientY:120}
+        node.dispatchEvent(Object.assign(new Event(type,{bubbles:true}),{
+          touches:type==='touchend'?[]:[pt],changedTouches:[pt]
+        }))
+      },[type,x])
+      for (const cancel of [true,false]) {
+        await touch('touchstart',240)
+        await touch('touchmove',205)
+        assert.ok(await row.evaluate(el=>parseFloat(getComputedStyle(el).translate)<0))
+        await touch('touchmove',150)
+        assert.ok(await row.evaluate(el=>el.classList.contains('reply-armed')))
+        assert.equal(await page.locator('.reply-preview').count(),0)
+        if(cancel) await touch('touchmove',230)
+        await touch('touchend',cancel?230:150)
+        assert.equal(await page.locator('.reply-pulling').count(),0)
+        if(cancel) assert.equal(await page.locator('.reply-preview').count(),0)
+      }
+      await page.locator('.reply-preview').getByText('Second line /model').waitFor()
+      assert.equal(await drawer(page).count(),0)
+      await button(page,'Send').tap()
+      await page.locator('.reply-preview').waitFor({state:'detached'})
+      await page.getByText('Why?', {exact:false}).first().waitFor()
+      await page.waitForTimeout(150)
+      const sent=f.requests.filter(q=>q.op==='prompt.send')
+      assert.equal(sent.length,1)
+      assert.match(sent[0].text,/^Replying to .*:\n> Second line\n> \/model\n\nMy reply:\nWhy\?$/)
+      assert.equal(sent[0].paneId,'p')
+      assert.equal(await editor.inputValue(),'')
+    }, {snapshot,content(q,data){
+      data.page.messages.push({role:'assistant',key:'3',text:'Second line\n/model'})
+      return data
+    }})
+  }
+  mobile('wide workspace sidebar slides away and back without losing drafts or filters', async ({ page }) => {
+    await page.setViewportSize({ width: 1080, height: 680 })
+    await overview(page).tap()
+    await answer(page).waitFor()
+    await field(page).fill('Keep this draft')
+    const search = page.getByPlaceholder('Search workspaces or panes')
+    await page.locator('.search-trigger').tap()
+    await search.fill('Remote')
+    const panel = page.locator('.chat-panel')
+    const before = await panel.boundingBox()
+    const hide = button(page, 'Hide workspace sidebar')
+    const show = button(page, 'Show workspace sidebar')
+    const border = await hide.evaluate(el => getComputedStyle(el).borderTopColor)
+    await hide.tap()
+    await page.waitForFunction(() => document.querySelector('.workspace-rail').getBoundingClientRect().right <= 1)
+    assert.ok((await panel.boundingBox()).width > before.width + 350)
+    assert.equal(await show.getAttribute('aria-expanded'), 'false')
+    await show.hover()
+    assert.equal(await show.evaluate(el => getComputedStyle(el).borderTopColor), border)
+    await show.press('Enter')
+    assert.ok(await hide.evaluate(el => el.matches(':focus-visible') && getComputedStyle(el).outlineStyle !== 'none'))
+    await page.waitForFunction(() => document.querySelector('.workspace-rail').getBoundingClientRect().left === 0)
+    assert.equal(await page.locator('.search-trigger').innerText(), 'Remote')
+    assert.equal(await field(page).inputValue(), 'Keep this draft')
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await swipe(page, 720, -80, 90)
+    await swipe(page, 720, -20, 2)
+    assert.ok(await hide.isVisible())
+    await swipe(page, 240, -100, 4, '.workspace-rail .workspace-directory')
+    await show.waitFor()
+    await swipe(page, 400, 100, 4)
+    await hide.waitFor()
+    await hide.tap()
+    await show.waitFor()
+    await page.setViewportSize({ width: 390, height: 680 })
+    await switcher(page).waitFor()
+    assert.equal(await show.count(), 0)
+    await page.setViewportSize({ width: 1080, height: 680 })
+    await show.tap()
+    await hide.waitFor()
+    if (page.context().browser().browserType().name() === 'chromium') {
+      const session = await page.context().newCDPSession(page)
+      const drag = async (x, dx) => {
+        for (const [type, delta] of [['touchStart', 0], ['touchMove', dx / 2], ['touchMove', dx], ['touchEnd', dx]]) {
+          await session.send('Input.dispatchTouchEvent', {
+            type, touchPoints: type === 'touchEnd' ? [] : [{ x: x + delta, y: 310 }],
+          })
+        }
+      }
+      await drag(720, -110)
+      await show.waitFor()
+      await drag(400, 110)
+      await session.detach()
+    } else {
+      await swipe(page, 720, -100, 4)
+      await show.waitFor()
+      await swipe(page, 400, 100, 5)
+    }
+    await hide.waitFor()
+    await hide.tap()
+    await show.waitFor()
+    assert.equal(await field(page).inputValue(), 'Keep this draft')
+  })
+
   mobile('empty media opens from the chat menu and returns to the draft', async f => {
     const { page } = f
     await overview(page).tap()

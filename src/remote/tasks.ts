@@ -43,7 +43,7 @@ export function readTasks(): Promise<Result> {
       error === 'invalid' ? 'The task queue needs attention on the PC.' : unavailable.error,
   })).then(result => {
     owner.cached = result
-    owner.until = performance.now() + 2000
+    owner.until = performance.now() + 800
     return result
   }).finally(() => { pending = undefined })
   return pending

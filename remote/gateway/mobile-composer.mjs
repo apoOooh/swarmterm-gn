@@ -86,7 +86,7 @@ export function registerComposer(mobile) {
     assert.ok(f.requests.every(q => q.op === 'watch'))
   })
 
-  mobile('composer grows on focus and wrapping, scrolls and compacts after confirmation', async (f) => {
+  mobile('composer grows on focus and wrapping, scrolls and compacts on send', async (f) => {
     const { page } = f
     const field = await open(page)
     const compact = await height(field)
@@ -108,9 +108,10 @@ export function registerComposer(mobile) {
     await page.getByRole('button', { name: 'Send', exact: true }).evaluate((el) => el.click())
     const request = await pending.promise
     assert.equal(request.text, long.slice(0, 115) + 'EDIT' + long.slice(115))
-    assert.ok(await height(field) > focused)
+    assert.equal(await field.inputValue(), '')
+    assert.equal(await height(field), compact)
     await f.push({ id: request.id })
-    await page.waitForFunction(() => document.querySelector('.composer textarea').value === '')
+    await page.waitForFunction(() => !document.querySelector('.composer textarea').readOnly)
     assert.equal(await height(field), compact)
     assert.ok(await field.evaluate((el) => el === document.activeElement))
     await page.keyboard.type('Next')

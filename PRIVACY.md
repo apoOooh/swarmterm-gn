@@ -53,8 +53,11 @@ Remote control is optional and requires a Rudelbruder account.
   use, queue capacity, allocated logical CPUs and running and waiting counts.
   For up to 100 tasks it shows a label scoped to that connection, kind,
   urgency, state, elapsed time, logical CPU count, private memory and sample
-  age when available. This read-only view omits process IDs, paths, commands,
+  age when available. This default read-only view omits process IDs, paths, commands,
   history and approvals. Screens and chat history can still reveal them.
+  Separate desktop permissions can enable titles, chat links, captured
+  output, exact commands, scheduling and stopping tasks. See
+  [task data and command visibility](#task-data-and-command-visibility).
 - Typing a project reference sends the search term to the paired PC before
   you send the message. The phone receives matching relative paths. The
   search itself returns names and folder indicators. It reads local ignore
@@ -170,7 +173,7 @@ a network service. Programs you run can make their own connections.
 - `heavy-history.log` rotates at about 5 MiB and retains one previous file,
   `heavy-history.1.log`. `heavy-mem.json` saves peak measurements by job
   type and folder. `policy.json` holds local settings.
-- **Store command previews locally** is off by default. Turning it on can
+- **Store command previews in queue events** is off by default. Turning it on can
   save up to 80 characters from shell jobs in the queue and 100 in history.
   Turning it off leaves previous records in place. Swarmterm omits these
   previews for commands submitted through `tasks.execute`.
@@ -188,6 +191,32 @@ The command runs under your Windows account outside the agent's sandbox.
 The app keeps request fingerprints, request and task IDs, owner information
 including paths, status and available exit codes in memory for the app session.
 The task tool does not return the command's output.
+
+An explicit title may appear in the local queue even with previews off.
+With chat linking enabled, the desktop can check process ancestry, the
+terminal generation, MCP registration and matching tool results in the
+selected account's agent transcripts. A shell ticket and random receipt
+can appear on stderr and in the transcript. A missing match can leave
+an agent unidentified.
+
+Each new CLI and MCP task captures its command and recent console output automatically.
+The runner uses owner-only Windows session memory, 1 MiB per live task plus an extra 96 KiB and eight bytes for long commands.
+Paired phones can view these in Task details by default. You can restrict
+command and log access separately. The desktop can retain up to 32 selected
+buffers for about 15 minutes after the last retention request.
+See the [runner options](docs/task-runner.md#name-a-task-and-share-output).
+When a task ends, the runner saves its verbatim command, recent output, title,
+exit result, CPU time, peak job memory and timing in the local app data
+tasks/archive folder. Files use the Windows profile's permissions. History
+expires after seven days by default. A paired device with scheduling and
+stopping permissions can change retention in Tasks → History. Shortening
+retention deletes expired entries. Cleanup runs hourly while the app runs,
+on completion and when listing history. A requested local log
+contains the original bytes and remains until you delete it.
+
+**Commands are stored and shown in full. Output masking can miss secrets.** Shared output and commands can disclose paths,
+personal data and credentials. Review the task and the paired device
+before allowing access. Scheduling permissions do not authorize an MCP request.
 
 Keep secrets out of commands. Command lines and output can appear in Windows
 process information, terminal history, redirected files, agent transcripts

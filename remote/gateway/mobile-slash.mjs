@@ -3,7 +3,11 @@ import { inventory } from './mobile-fixture.mjs'
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 const writes = f => f.requests.filter(q => q.op !== 'watch' && q.op !== 'command.list')
-const empty = page => page.waitForFunction(() => document.querySelector('.composer textarea').value === '')
+async function submitted(f, expected = 1) {
+  // Drafts clear optimistically, before the encrypted request reaches the PC.
+  await f.page.waitForFunction(() => document.querySelector('.composer textarea').value === '')
+  await f.untilRequest(() => writes(f).length >= expected)
+}
 
 async function open(f) {
   await f.page.getByText('Remote access', { exact: true }).tap()
@@ -25,7 +29,7 @@ export function registerSlash(mobile) {
     await field.fill('/compact')
     await f.page.getByText('Codex will compact the conversation after this task finishes.').waitFor()
     await button(f.page, 'Queue').tap()
-    await empty(f.page)
+    await submitted(f)
     assert.equal(writes(f)[0].text, '/compact')
   }, snapshot('codex'))
 
@@ -37,7 +41,7 @@ export function registerSlash(mobile) {
       await button(f.page, 'Slash commands').tap()
       await field.fill('/model')
       await button(f.page, 'Send').tap()
-      await empty(f.page)
+      await submitted(f)
       assert.deepEqual(writes(f).map(q => [q.op, q.text, q.action, q.slash]),
         [['slash.send', '/model', 'current', 'ready']])
     }, setup)
@@ -67,7 +71,7 @@ export function registerSlash(mobile) {
     assert.equal(await field.inputValue(), '/persistent')
     await send.tap()
     await button(dialog, 'Change mode').tap()
-    await empty(page)
+    await submitted(f)
     assert.deepEqual(writes(f).map(({ op, text, agent, slash, confirmed, generation }) =>
       [op, text, agent, slash, confirmed, generation]), [['slash.send', '/persistent', 'codex', 'ready', true, 'g1']])
     await field.fill('/goal')
@@ -76,7 +80,7 @@ export function registerSlash(mobile) {
     assert.ok(await send.isDisabled())
     await page.keyboard.insertText('finish tests')
     await send.tap()
-    await empty(page)
+    await submitted(f, 2)
     assert.equal(writes(f)[1].text, '/goal finish tests')
     assert.equal(writes(f)[1].confirmed, undefined)
   }, snapshot('codex'))
@@ -112,7 +116,7 @@ export function registerSlash(mobile) {
     await field.fill('/brand-new --now')
     await page.getByText('Not in the list. It is sent to the CLI as typed.').waitFor()
     await send.tap()
-    await empty(page)
+    await submitted(f)
     assert.deepEqual([writes(f)[0].op, writes(f)[0].slash, writes(f)[0].text, writes(f)[0].confirmed],
       ['slash.send', 'changed', '/brand-new --now', undefined])
   }, snapshot('claude-code'))
@@ -158,7 +162,7 @@ export function registerSlash(mobile) {
     await confirm.waitFor()
     assert.equal(writes(f).length, 1)
     await confirm.tap()
-    await empty(page)
+    await submitted(f, 2)
     assert.deepEqual(writes(f).map(q => [q.op, q.text, q.confirmed, q.slash]), [
       ['slash.send', '/persistent', true, 'ready'], ['slash.send', '/persistent', true, 'fresh'],
     ])
@@ -178,7 +182,7 @@ export function registerSlash(mobile) {
     assert.equal(writes(f).length, 0)
     await field.fill('normal /draft')
     await button(page, 'Queue').tap()
-    await empty(page)
+    await submitted(f)
     assert.equal(writes(f)[0].op, 'prompt.send')
   })
 }

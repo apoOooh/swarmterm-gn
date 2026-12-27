@@ -31,6 +31,37 @@ pub(crate) mod windows {
         },
     };
 
+    pub(crate) fn drives(projects: &Value) -> Value {
+        use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW};
+        let system = std::env::var("SystemDrive")
+            .unwrap_or_else(|_| "C:".to_owned())
+            .to_ascii_uppercase();
+        let mut rows = vec![];
+        for letter in 'A'..='Z' {
+            let drive = format!("{letter}:");
+            let project = projects
+                .as_array()
+                .is_some_and(|p| p.iter().any(|v| v == &drive));
+            if !project && drive != system {
+                continue;
+            }
+            // Only local drive roots. Never probe arbitrary paths or network shares.
+            let root = [letter as u16, 58, 92, 0];
+            let mut free = 0u64;
+            let available = unsafe {
+                matches!(GetDriveTypeW(root.as_ptr()), 2 | 3 | 6)
+                    && GetDiskFreeSpaceExW(
+                        root.as_ptr(),
+                        &mut free,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                    ) != 0
+            };
+            rows.push(json!({"drive":drive,"system":drive==system,"project":project,"freeBytes":available.then_some(free)}));
+        }
+        Value::Array(rows)
+    }
+
     type Times = (u32, u64, u64, u64);
     static PREVIOUS: Mutex<Option<(Instant, Vec<Times>)>> = Mutex::new(None);
 
@@ -127,6 +158,12 @@ pub(crate) mod windows {
     }
 
     pub fn sample() -> Result<Value, String> {
+        read(100, |_, _| {})
+    }
+    pub fn read(
+        limit: usize,
+        mut extra: impl FnMut(&swarmterm_task::Entry, &mut Value),
+    ) -> Result<Value, String> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| "unavailable")?
@@ -146,7 +183,7 @@ pub(crate) mod windows {
             .sum();
         let rows: Vec<_> = entries
             .iter()
-            .take(100)
+            .take(limit)
             .map(|e| {
                 let mut row = json!({
                     "key": e.id, "kind": e.kind, "state": e.state, "urgent": e.urgent,
@@ -162,6 +199,7 @@ pub(crate) mod windows {
                         row["privateAgeMs"] = age.into();
                     }
                 }
+                extra(e, &mut row);
                 row
             })
             .collect();
@@ -195,6 +233,17 @@ pub(crate) mod windows {
     #[cfg(test)]
     mod tests {
         use super::*;
+        #[test]
+        fn system_drive_is_combined_with_the_same_project_drive() {
+            let system = std::env::var("SystemDrive")
+                .unwrap_or_else(|_| "C:".to_owned())
+                .to_ascii_uppercase();
+            let rows = drives(&json!([system, system, "invalid"]));
+            assert_eq!(rows.as_array().unwrap().len(), 1);
+            assert_eq!(rows[0]["project"], true);
+            assert_eq!(rows[0]["system"], true);
+            assert!(rows[0]["freeBytes"].is_u64());
+        }
         #[test]
         fn weights_all_groups_by_ticks_and_counts_idle_once() {
             let a = [(4, 10, 20, 5), (2, 0, 0, 0)];
