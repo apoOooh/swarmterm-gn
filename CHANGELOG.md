@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [1.36.5] - 2026-12-27
+
+- Open Settings from the chat menu, workspace list, pane drawer or task permissions. Adjust chat text size, spacing, motion and live output wrapping per browser.
+- View Windows startup status and request setup, removal, readiness checks or task permission changes. The paired desktop must approve each request within two minutes.
+- Fixed a blank screen when opening Recent sessions from the workspace list.
+- Improved spacing and touch targets for task output and permission details.
+
 ## [1.36.4] - 2026-12-27
 
 - Task details restores direct core controls, resource limits, command sharing status and a follow/pause control for output. Remote settings shows the permissions for the paired phone.

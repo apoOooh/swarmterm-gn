@@ -1,3 +1,4 @@
+import { settingsReply, cancelReview } from './settings-review'
 import { remoteSecret } from '@/tauri/remote'
 import { writeClipboard } from '@/tauri/clipboard'
 import { openUrl } from '@/tauri/opener'
@@ -246,6 +247,7 @@ function clearPairing() {
 }
 
 function resetPeer(joining = false) {
+  cancelReview()
   clearPeerCatalogs({ keepSavedChats: !!device?.secret && !state.getState().paused })
   peer++
   approve = undefined
@@ -528,7 +530,7 @@ function connect() {
         const inventory = await execute({ id: 'inventory', op: 'workspace.list' }, watching, undefined, q)
         const serialized = JSON.stringify(inventory)
         if (serialized !== previous && watching()) {
-          await send(session, { ...inventory, tasksAvailable: true, taskControlAvailable: true, event: 'workspace.changed' })
+          await send(session, { ...inventory, tasksAvailable: true, settingsAvailable: true, taskControlAvailable: true, event: 'workspace.changed' })
           previous = serialized
         }
         const w = inventory.workspaces?.find((x) => x.id === q.workspaceId)
@@ -626,6 +628,11 @@ function connect() {
         return void reply(session, { id: q.id, error: 'Invalid watch request.' })
       watch(session, q)
       return void reply(session, { id: q.id })
+    }
+    if (q.op === 'settings.get' || q.op === 'settings.request' || q.op === 'settings.cancel') {
+      const owner = device
+      if (!owner?.secret || savingTasks) return void reply(session, { id:q.id, error:'Reconnect to the desktop.' })
+      return void reply(session, settingsReply(q, owner, () => active(session) && owner === device && !savingTasks, changeTaskAccess))
     }
     const lane = q.op === 'tasks.control' && ['list','summary','detail','command','tail','status'].includes(q.taskControl?.kind ?? '') ? 'tasks.get' : q.op
     lanes.run(lane, permitted => execute(q, () => permitted() && active(session)),

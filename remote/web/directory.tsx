@@ -1,3 +1,4 @@
+import { SettingsButton } from './settings'
 import { useLayoutEffect, useRef, useState } from 'react'
 import {
   ArchiveRestore, ChevronDown, ChevronRight, Ellipsis, Folder, FolderPlus, FoldVertical,
@@ -247,6 +248,7 @@ export function WorkspaceList({
       <div className="workspace-heading">
         <h1>Workspaces</h1>
         <span>{count} {query ? (count === 1 ? 'match' : 'matches') : (count === 1 ? 'pane' : 'panes')}</span>
+        {!switchOnly && <SettingsButton icon />}
         {!switchOnly && tasks && <Tasks {...tasks} />}
         {visible.length > 1 && (
           <button title={foldLabel} aria-label={foldLabel} onClick={() => toggle(visible)}>

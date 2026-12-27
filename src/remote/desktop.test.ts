@@ -13,6 +13,7 @@ const native = vi.hoisted(() => ({
   prompt: vi.fn(),
   inputLog: vi.fn(),
   before: vi.fn<(_value?: string) => Promise<void>>(),
+  manage: vi.fn(),
   boot: vi.fn(async () => false),
   catalog: vi.fn(),
   update: vi.fn(),
@@ -22,6 +23,7 @@ const native = vi.hoisted(() => ({
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (_command: string, args?: { save: string }) => {
     if (_command === 'diagnostics_remote_input_log') return native.inputLog(args)
+    if (_command === 'remote_boot_manage') return native.manage(args)
     if (_command === 'remote_boot_pulse') return native.boot()
     if (_command === 'remote_catalog') return native.catalog(args)
     if (_command === 'remote_thread_update') return native.update(args)
@@ -900,4 +902,79 @@ test('retry credential removal after a disk error', async () => {
   await retry
   expect(native.save).toBe('')
   expect(useRemote.getState().status).toBe('Off')
+})
+
+test('encrypted settings requests require local review and expire with the peer', async () => {
+  const { useReview } = await import('./settings-review')
+  const { useBootSettings } = await import('./BootSettings')
+  const off = {installed:false, enabled:false, running:false, ready:null, message:'private data'}
+  native.manage.mockResolvedValue(off)
+  vi.stubGlobal('WebSocket', FakeSocket)
+  try {
+    const secret = random()
+    native.save = JSON.stringify({ id: random(), token: random(), secret })
+    await startRemote()
+    const ws=FakeSocket.latest
+    ws.message('online')
+    const link=await hello(ws,secret,secret)
+    await vi.waitFor(()=>expect(ws.frames.length).toBe(2))
+    await link.open(ws.frames[1])
+    async function request(op:string, extra={}) {
+      const index=ws.frames.length
+      ws.message('data',await link.seal({id:String(index),op,...extra}))
+      await vi.waitFor(()=>expect(ws.frames.length).toBe(index+1))
+      return await link.open(ws.frames[index]) as import('./protocol').Response
+    }
+    await request('settings.get')
+    const {settings}=await request('settings.get')
+    expect(settings?.boot?.enabled).toBe(false)
+    expect(JSON.stringify(settings)).not.toContain('private data')
+    const payload={change:'enable',revision:settings!.revision}
+    const pending=await request('settings.request',payload)
+    expect(pending.settings?.pending).toBe('enable')
+    expect(native.manage).toHaveBeenCalledTimes(1)
+    const old=useReview.getState().review!
+    await request('settings.cancel',{revision:pending.settings!.revision})
+    old.decide(true)
+    expect((await request('settings.request',payload)).error).toBeTruthy()
+    expect(native.manage).toHaveBeenCalledTimes(1)
+    native.manage.mockResolvedValue({...off,enabled:true})
+    await request('settings.request',{change:'enable',revision:(await request('settings.get')).settings!.revision})
+    useReview.getState().review!.decide(true)
+    await vi.waitFor(()=>expect(useBootSettings.getState().status?.enabled).toBe(true))
+    expect(native.manage).toHaveBeenLastCalledWith({action:'enable'})
+    const status=(await request('settings.get')).settings!
+    await request('settings.request',{change:'tasks',revision:status.revision,permissions:{...status.permissions,logs:true}})
+    const abandoned=useReview.getState().review!
+    ws.close()
+    abandoned.decide(true)
+    expect(JSON.parse(native.save).tasks).toBeUndefined()
+  } finally {
+    await disable()
+    vi.unstubAllGlobals()
+  }
+})
+
+test('permission review expires after two minutes without granting anything', async () => {
+  const { settingsReply, useReview } = await import('./settings-review')
+  const { useBootSettings } = await import('./BootSettings')
+  const owner = {}
+  const save = vi.fn()
+  vi.useFakeTimers()
+  try {
+    const read = () => settingsReply({ id: 'read', op: 'settings.get' }, owner, () => true, save).settings!
+    const { permissions, revision } = read()
+    await vi.waitFor(() => expect(useBootSettings.getState().busy).toBeNull())
+    const request = { id: 'ask', op: 'settings.request', change: 'tasks', revision } as const
+    expect(settingsReply({ ...request, permissions }, owner, () => true, save).error).toBeTruthy()
+    settingsReply({ ...request, permissions: { ...permissions, titles: true } }, owner, () => true, save)
+    const prompt = useReview.getState().review!
+    expect(prompt.description).toContain('Show task titles')
+    vi.advanceTimersByTime(120001)
+    expect(useReview.getState().review).toBeUndefined()
+    prompt.decide(true)
+    expect(save).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
 })

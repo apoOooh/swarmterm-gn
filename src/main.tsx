@@ -2,6 +2,7 @@
 // imported above it could throw before the listeners exist (see boot-guard.ts).
 import './boot-guard'
 import ReactDOM from "react-dom/client";
+import { SettingsReview } from './remote/settings-review'
 import { RemoteIndicator } from "./remote/Panel"
 import { startTaskBinding } from "./remote/task-binding"
 import { startRemote } from "./remote/desktop"
@@ -64,7 +65,7 @@ async function mountDesktop() {
   const onHydrated = '__SWARM_BOOT_HANDOFF__' in window
     ? await (await import('./remote/boot-takeover')).takeOver(root)
     : undefined
-  ReactDOM.createRoot(root).render(<><App onHydrated={onHydrated} /><RemoteIndicator /></>)
+  ReactDOM.createRoot(root).render(<><App onHydrated={onHydrated} /><RemoteIndicator /><SettingsReview /></>)
   startTaskBinding()
   void startRemote()
   watchBoot()

@@ -43,6 +43,47 @@ function paired() {
 }
 
 export function registerTaskControl(mobile) {
+  const settings = paired()
+  settings.snapshot.settingsAvailable=true
+  const base=settings.respond
+  const data={revision:'one',permissions:{titles:false,logs:false,origins:false,schedule:false,stop:false,commands:false},boot:{installed:false,enabled:false,running:false,ready:null}}
+  settings.respond=q=>{
+    if(q.op==='settings.get')return {settings:data}
+    if(q.op==='settings.request'){
+      assert.equal(q.revision,'one')
+      if(q.change==='tasks')assert.ok(q.permissions.logs)
+      data.pending=q.change
+      return {settings:data}
+    }
+    if(q.op==='settings.cancel'){
+      delete data.pending
+      return {settings:data}
+    }
+    return base(q)
+  }
+  mobile('remote settings from chat and workspace',async({page})=>{
+    await page.setViewportSize({width:360,height:740})
+    await button(page,'Settings').tap()
+    const sheet=page.locator('.rs-dialog')
+    await sheet.getByLabel('Chat text size').selectOption('Large')
+    await sheet.getByText('Compact chat spacing').tap()
+    await sheet.getByText('Request enable').tap()
+    await sheet.getByText(/Waiting for PC approval · enable/).waitFor()
+    await button(page,'Cancel request').tap()
+    await button(page,'Close settings').tap()
+    await page.getByText('Remote access',{exact:true}).tap()
+    await button(page,'Show session controls').tap()
+    await page.locator('.session-controls .rs-open').tap()
+    assert.equal(await sheet.locator('select').inputValue(),'Large')
+    await shot(page,'settings')
+    await sheet.getByText('Stream captured output').tap()
+    await button(page,'Request permission changes').tap()
+    await sheet.getByText(/Waiting for PC approval · Task permissions/).waitFor()
+    await page.setViewportSize({width:900,height:700})
+    await shot(page,'settings-wide')
+    await page.keyboard.press('Escape')
+    await sheet.waitFor({state:'detached'})
+  },settings)
   const unlinked = paired()
   const respond = unlinked.respond
   const reason = 'Enable chat linking on the PC to see session tasks.'
@@ -98,7 +139,18 @@ export function registerTaskControl(mobile) {
     await button(page,'Tasks').tap()
     await page.locator('.tc-card').first().tap()
     await page.getByText('Scheduling is off for this phone.').waitFor()
+    const permissions = button(page,'View task permissions')
+    const padding = await permissions.evaluate(el => {
+      const css = getComputedStyle(el)
+      return [css.paddingLeft,css.paddingRight,css.textAlign]
+    })
+    assert.deepEqual(padding,['14px','14px','center'])
     await shot(page,'restricted')
+    await permissions.tap()
+    await page.getByText('Task permissions · Read only').waitFor()
+    await page.getByText('Stream captured output').waitFor()
+    await shot(page,'permissions')
+    await page.locator('.td-access summary').tap()
     await button(page,'Task actions').tap()
     await page.getByText(/Abort · Enable stopping tasks/).waitFor()
     await button(page,'Cancel').tap()

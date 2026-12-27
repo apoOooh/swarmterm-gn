@@ -38,7 +38,8 @@
 }
 .tc :focus-visible { outline: 2px solid #9bbdfd; }
 .tc :is(select,input) { width: 100%; background: #1b2029; color: inherit; }
-.tc button:is(:hover,:active,[aria-pressed=true]) { background: #223f38; }
+.tc button:is(:active,[aria-pressed=true]) { background: #223f38; }
+@media (hover:hover) { .tc button:hover { background:#223f38; } }
 .tc button:disabled { opacity: .55; }
 .tc header button, .tc [data-row] > button:not(.tc-source,.tc-card) { color: #c4cfdf; display: grid; place-content: center; }
 .tc-layout { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; flex: 1; }
@@ -181,9 +182,14 @@
 .tc .td-command { border-top:1px solid var(--line); margin-top:12px; padding-top:5px; min-height:44px; }
 .tc .td-hint { display:flex; align-items:flex-start; gap:7px; margin-top:8px; }
 .tc .td-empty { color:#bac9dc; font-size:14px; }
-.tc .td-empty button { display:block; padding-left:0; }
+.tc .td-empty button { display:block; margin-top:10px; padding:10px 14px; width:100%; text-align:center; background:#223f38; }
 .tc .td-access { margin-top:14px; border-top:1px solid var(--line); font-size:14px; }
-.td-access summary { padding:14px 0; cursor:pointer; color:var(--mint); }
-.td-access .td-line { padding:9px 0; border-bottom:1px solid var(--line); }
+.td-access summary { display:flex; align-items:center; gap:10px; padding:14px 0; cursor:pointer; color:var(--mint); list-style:none; }
+.td-access summary::-webkit-details-marker { display:none; }
+.td-access summary::after { content:""; width:8px; height:8px; margin:0 6px 4px auto; border:solid currentColor; border-width:0 2px 2px 0; transform:rotate(45deg); }
+.td-access[open] summary::after { transform:rotate(225deg); margin-bottom:-4px; }
+.td-access p { margin:4px 0 12px; }
+.tc .td-access .td-line { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:14px; padding:10px 0; border-bottom:1px solid var(--line); }
+.td-access .td-line b { text-align:right; }
 .tc .tc-detail pre { height:clamp(150px,calc(100dvh - 590px),460px); margin:10px 0 0; border-radius:12px 12px 0 0; border:1px solid var(--line); }
 .tc .td-follow { padding:0 10px; min-height:44px; background:#10151d; border:1px solid var(--line); border-top:0; border-radius:0 0 12px 12px; color:var(--mint); margin-bottom:9px; font-size:14px; }

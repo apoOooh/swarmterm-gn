@@ -1,3 +1,4 @@
+import { SettingsButton, SettingsPC } from './settings'
 import { DrawingScope } from './annotate'
 import { allowsFiles } from './composer-files'
 import { AgentLinks, type AgentChoices } from './activity-rows'
@@ -47,7 +48,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const refresh = useCallback(() => { void ref.current?.request({ op: 'account.refresh' }) }, [])
   const { ready, connectionError, problem, pcQuiet, takeOver, pairingCode, fallback, showFallback } =
     usePcConnection(pc, ref, { receive, disconnected, resetContent, notify: message => notify(message) })
-  const [inventory, setInventory] = useState<Pick<Response, 'workspaces' | 'launch' | 'note' | 'tasksAvailable' | 'taskControlAvailable'>>()
+  const [inventory, setInventory] = useState<Pick<Response, 'workspaces' | 'launch' | 'note' | 'tasksAvailable' | 'taskControlAvailable' | 'settingsAvailable'>>()
   const rows = inventory?.workspaces ?? []
   const received = useRef<Workspace[]>(undefined)
   const [recent, browse] = useState<(Workspace & { destination?: Pane }) | 'expired'>()
@@ -168,7 +169,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
         }
       }
       identity.current = p?.generation
-      setInventory({ workspaces: rows, launch: r.launch, note: r.note, tasksAvailable: r.tasksAvailable, taskControlAvailable: r.taskControlAvailable })
+      setInventory({ workspaces: rows, launch: r.launch, note: r.note, tasksAvailable: r.tasksAvailable, taskControlAvailable: r.taskControlAvailable, settingsAvailable:r.settingsAvailable })
     }
     if (r.target && r.target === current.current && r.generation === identity.current && watching.current) {
       const chat = watching.current === 'chat'
@@ -358,27 +359,6 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     if (inventory.launch?.some(row => row.agent === 'codex' && row.usageAvailable)) refresh()
     choose({ ...intent, workspaceId: intent.workspaceId ?? (w?.saved ? undefined : w?.id) })
   }
-  if (recent && recent !== 'expired' && ready && ref.current) {
-    return (
-      <>
-        <RecentSessions
-          client={ref.current}
-          workspace={recent}
-          destination={recent.destination}
-          confirmResume={confirmation.resume}
-          restored={restored}
-          close={(resumed) => {
-            confirmation.cancel()
-            if (!resumed && trail.current.recent && trail.back()) return
-            trail.visit({ pc, target, generation: w?.saved ? w.generation : p?.generation, live, saved: directoryView.saved }, true)
-            browse(undefined)
-            notify('')
-          }}
-        />
-        {confirmation.dialog}
-      </>
-    )
-  }
   function leavePC(trigger: HTMLButtonElement) {
     if (!draft && !messages.active.files?.length && !messages.previous.length && !messages.waiting.length) {
       if (ready && trail.previous && !trail.previous.pc && trail.back()) return
@@ -462,7 +442,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       </div>
     )}
   </>
-  const showRail = desktop && inChat
+  const showRail = desktop && (!recent || recent === 'expired') && inChat
   const railHandle = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     const button = railHandle.current
@@ -494,9 +474,31 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     if (!showRail || !connectionPanel.current) return
     return swipe(connectionPanel.current, () => setRailHidden(false), () => setRailHidden(true))
   }, [showRail])
+  if (recent && recent !== 'expired' && ready && ref.current) {
+    return (
+      <>
+        <RecentSessions
+          client={ref.current}
+          workspace={recent}
+          destination={recent.destination}
+          confirmResume={confirmation.resume}
+          restored={restored}
+          close={(resumed) => {
+            confirmation.cancel()
+            if (!resumed && trail.current.recent && trail.back()) return
+            trail.visit({ pc, target, generation: w?.saved ? w.generation : p?.generation, live, saved: directoryView.saved }, true)
+            browse(undefined)
+            notify('')
+          }}
+        />
+        {confirmation.dialog}
+      </>
+    )
+  }
   const railLabel = railHidden ? 'Show workspace sidebar' : 'Hide workspace sidebar'
   return (
     <section ref={connectionPanel} className={'remote-connection' + (showRail ? ' split-view' : '')}>
+      <SettingsPC.Provider value={ready && inventory?.settingsAvailable ? ref.current ?? undefined : undefined}>
       <DrawingScope origin={inChat && !branch ? JSON.stringify([pc, target, p.generation]) : undefined}
         attach={inChat && !branch && allowsFiles(p) && !composer.sending && !draft.trimStart().startsWith('/')
           ? composer.attachMarked : undefined}>
@@ -716,6 +718,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                   }), trigger, name)} />
               )}
               {directoryProps.tasks?.available && <Tasks {...directoryProps.tasks} scope={{ workspaceId: w.id, paneId: p.id, generation: p.generation }} />}
+              <SettingsButton />
             </SessionSheet>}
             <Chat
               online={!pcQuiet}
@@ -745,7 +748,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           </AgentLinks.Provider>
         )}
       </div>
-      </DrawingScope>
+      </DrawingScope></SettingsPC.Provider>
     </section>
   )
 }

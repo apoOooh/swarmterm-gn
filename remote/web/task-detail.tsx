@@ -1,3 +1,4 @@
+import { SettingsButton } from './settings'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { Cpu, Ellipsis, LockKeyhole, Pause, Play, Settings2, ShieldCheck } from 'lucide-react'
 import type { Client } from './client'
@@ -220,13 +221,14 @@ export function TaskDetail({ client, id, scope, manage, actions, alias, rename }
     {(output==='live'||output==='finished') ? <Output {...{ client,id,scope }}/> :
       <><h3 className="td-line">Output <small>{output==='waiting'?'Waiting':outputHint[output]?'Unavailable':'Private'}</small></h3>
         <article className="td-empty">{outputHint[output] || 'Live output is not shared with this phone.'}
-          {!outputHint[output] && <button onClick={explain}>View sharing settings</button>}
+          {!outputHint[output] && <button onClick={explain}>View task permissions</button>}
         </article></>}
     <details ref={permissions} className="td-access">
-      <summary>Remote settings · Task access</summary>
-      <p>On the PC, open Settings → Remote control → Tasks on the paired device.</p>
+      <summary>Task permissions · Read only</summary>
+      <p>To change access, open SwarmTerm on the PC and go to Settings → Remote control → Tasks on the paired device.</p>
       {access && Object.entries({titles:'Show task titles',origins:'Link tasks to chats and agents',logs:'Stream captured output',commands:'Reveal shared commands',schedule:'Reorder, start and resize tasks',stop:'Cancel, abort and restart eligible tasks'}).map(([key,label])=>
         <div className="td-line" key={key}>{label}<b>{access[key as keyof typeof access]?'On':'Off'}</b></div>)}
+      <SettingsButton />
       <p>Only the PC can grant access. Commands need -ShareCommand at launch. Older jobs may have no output buffer.</p>
       {!outcome && <p>Stop and requeue requires an explicitly restartable task.</p>}
     </details>

@@ -1,3 +1,4 @@
+import { SettingsButton } from './settings'
 import { useEffect, useRef, useState } from 'react'
 import { MessageSquarePlus, PanelLeft, PanelsTopLeft, X } from 'lucide-react'
 import { useDialog } from './dialog'
@@ -76,7 +77,7 @@ function Switcher({ trigger, close, ...props }: DirectoryProps & { trigger: HTML
     <dialog ref={dialog} className="remote-dialog pane-drawer" aria-label="Switch panes" onCancel={close}
       onClick={e => { if (e.target === e.currentTarget && e.clientX >= e.currentTarget.getBoundingClientRect().right) close() }}>
       <div className="drawer-heading">
-        <strong>Switch panes</strong>
+        <strong>Switch panes</strong><SettingsButton icon />
         {props.tasks?.available && <Tasks {...props.tasks} />}
         <button aria-label="Close pane switcher" onClick={close}><X size={20} aria-hidden="true" /></button>
       </div>
