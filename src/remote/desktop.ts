@@ -16,7 +16,7 @@ import { reason } from './reason'
 import { type Request, type Response } from './protocol'
 import { setupNumber } from './setup'
 
-import { resetTaskAccess, validAccess, type TaskAccess } from './task-access'
+import { pairedTaskAccess, resetTaskAccess, validAccess, type TaskAccess } from './task-access'
 
 const origin = 'https://swarmterm.rudelbruder.de'
 type Device = { id: string; token: string; secret?: string; tasks?: TaskAccess }
@@ -156,7 +156,8 @@ export async function startRemote() {
     const d = JSON.parse(raw)
     if (!valid(d.id) || !valid(d.token) || (d.secret !== undefined && !valid(d.secret))) throw Error()
     device = d
-    const taskAccess = d.secret && validAccess(d.tasks) ? d.tasks : undefined
+    const taskAccess = d.secret ? pairedTaskAccess(d.tasks) : undefined
+    if (taskAccess) d.tasks = taskAccess
     resetTaskAccess(taskAccess)
     patch({ enabled: true, paired: !!d.secret, taskAccess })
     connect()
@@ -585,7 +586,8 @@ function connect() {
           patch({ savingPair: true, pending: false, verification: '' })
           // The phone stores the replacement only after receiving "paired".
           // Keep the key private to this attempt until its reply is sent.
-          void save({ id: d.id, token: d.token, secret: replacement })
+          const tasks = pairedTaskAccess()
+          void save({ id: d.id, token: d.token, secret: replacement, tasks })
             .then(async () => {
               if (device !== d) return
               if (active(session)) await send(session, { id: 'paired' })
@@ -595,9 +597,9 @@ function connect() {
                 return
               }
               d.secret = replacement
-              delete d.tasks
-              resetTaskAccess()
-              patch({ taskAccess: undefined })
+              d.tasks = tasks
+              resetTaskAccess(tasks)
+              patch({ taskAccess: tasks })
               authenticated = true
               patch({ paired: true, connected: true })
             })

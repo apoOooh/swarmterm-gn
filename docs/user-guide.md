@@ -895,7 +895,9 @@ Open a row to inspect the task. From chat, **This session** includes verified
 agent work. Choose **All sessions** to see unassigned tasks and manage the queue.
 Older desktops may show only anonymous task numbers.
 
-On the PC, expand **Tasks on the paired device** in Remote settings. Choose
+All six task permissions start enabled for new pairings and existing pairings
+without saved choices. Saved restrictions remain in effect. On the PC, expand
+**Tasks on the paired device** in Remote settings. Choose
 which details the phone may read and which actions it may take. Output and
 exact commands also require the [launch options](task-runner.md).
 Review proposed changes before confirming. **Start now** can replace other

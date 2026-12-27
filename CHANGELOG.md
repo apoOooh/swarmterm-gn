@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [1.36.6] - 2026-12-27
+
+- All six Tasker permissions default to on for paired devices without saved preferences. Previously saved choices are preserved.
+
 - Tasker recognizes Codex task launches returned through delayed or batched shell results. Verified main-chat tasks remain visible when the agent tree is incomplete.
 
 - Remote chat can quote an agent response with the reply arrow or a right swipe on its header. Queued replies keep the quote. Read-only subagent messages can be quoted in the main chat.

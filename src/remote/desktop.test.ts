@@ -118,6 +118,7 @@ test('desktop waits for confirmation, rotates the QR key and rejects duplicate c
     await vi.waitFor(() => expect(ws.frames.length).toBe(3))
     expect(await link.open(ws.frames[2])).toEqual({ id: 'paired' })
     expect(JSON.parse(native.save).secret).toBe(replacement)
+    expect(JSON.parse(native.save).tasks).toEqual({ titles:true, origins:true, logs:true, commands:true, schedule:true, stop:true })
     vi.mocked(clearPeerCatalogs).mockClear()
     ws.message('left')
     expect(clearPeerCatalogs).toHaveBeenCalledOnce()
@@ -927,6 +928,7 @@ test('encrypted settings requests require local review and expire with the peer'
     }
     await request('settings.get')
     const {settings}=await request('settings.get')
+    expect(settings?.permissions).toEqual({ titles:true, origins:true, logs:true, commands:true, schedule:true, stop:true })
     expect(settings?.boot?.enabled).toBe(false)
     expect(JSON.stringify(settings)).not.toContain('private data')
     const payload={change:'enable',revision:settings!.revision}
@@ -944,7 +946,7 @@ test('encrypted settings requests require local review and expire with the peer'
     await vi.waitFor(()=>expect(useBootSettings.getState().status?.enabled).toBe(true))
     expect(native.manage).toHaveBeenLastCalledWith({action:'enable'})
     const status=(await request('settings.get')).settings!
-    await request('settings.request',{change:'tasks',revision:status.revision,permissions:{...status.permissions,logs:true}})
+    await request('settings.request',{change:'tasks',revision:status.revision,permissions:{...status.permissions,logs:false}})
     const abandoned=useReview.getState().review!
     ws.close()
     abandoned.decide(true)
@@ -976,5 +978,20 @@ test('permission review expires after two minutes without granting anything', as
     expect(save).not.toHaveBeenCalled()
   } finally {
     vi.useRealTimers()
+  }
+})
+test('saved task restrictions survive reconnect and malformed permissions fail closed', async () => {
+  const { pairedTaskAccess } = await import('./task-access')
+  const restricted = { titles:true, origins:false, logs:false, commands:false, schedule:true, stop:false }
+  expect(pairedTaskAccess(null)).toBeUndefined()
+  expect(pairedTaskAccess({ logs:true })).toBeUndefined()
+  vi.stubGlobal('WebSocket', FakeSocket)
+  try {
+    native.save = JSON.stringify({ id: random(), token: random(), secret: random(), tasks: restricted })
+    await startRemote()
+    expect(useRemote.getState().taskAccess).toEqual(restricted)
+  } finally {
+    await disable()
+    vi.unstubAllGlobals()
   }
 })

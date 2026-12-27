@@ -7,6 +7,11 @@ export const grants = {
   stop: 'Cancel, abort and restart eligible tasks',
 }
 export type TaskAccess = Record<keyof typeof grants, boolean>
+// Only apply defaults to an approved pairing that has no saved choices.
+export function pairedTaskAccess(saved?: unknown): TaskAccess | undefined {
+  if (saved !== undefined) return validAccess(saved) ? saved : undefined
+  return { titles: true, origins: true, logs: true, commands: true, schedule: true, stop: true }
+}
 export function validAccess(v: unknown): v is TaskAccess {
   return (
     !!v &&

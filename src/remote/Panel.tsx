@@ -96,6 +96,8 @@ export function RemotePanel() {
             {verification}
           </p>
           <p className="text-sm text-muted-foreground">
+            Pairing enables task titles, chat links, captured logs, shared commands, scheduling and stopping tasks.
+            You can change these permissions under Tasks on the paired device.
             Reject the request if the codes differ or you did not scan a QR code.
           </p>
           <div className="flex flex-wrap gap-3">
