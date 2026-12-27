@@ -293,7 +293,7 @@ fn receive() -> Result<(Session, Request), String> {
             restartable: false,
             share_command: false,
             log_file: None,
-            capture_output: std::env::var("SWARMTERM_TASK_CAPTURE_OUTPUT").as_deref() == Ok("1"),
+            capture_output: std::env::var("SWARMTERM_TASK_CAPTURE_OUTPUT").as_deref() != Ok("0"),
             kind: task.kind,
             run: task.command,
             cwd: task.cwd,

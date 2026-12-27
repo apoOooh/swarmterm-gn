@@ -42,6 +42,8 @@ fn run(webview: tauri::Webview, q: Value) -> Result<Value, String> {
             let mut data = crate::task_metrics::windows::read(1024, |e, row| {
                 row["queuedMs"] = json!(e.queued_ms);
                 row["cores"] = json!(e.physical_cores);
+                row["threads"] = json!(e.threads);
+                row["runLimitMinutes"] = json!(e.max_run_minutes);
                 row["minimum"] = json!(1
                     .max(e.min_cores)
                     .max(e.threads.div_ceil(4).min(e.physical_cores)));

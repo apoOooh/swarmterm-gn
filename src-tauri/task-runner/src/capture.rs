@@ -425,6 +425,24 @@ pub fn origin(id: &str) -> Option<(String, String)> {
     uuid::Uuid::parse_str(&receipt).ok()?;
     Some((generation, receipt))
 }
+// Never derive a title from arbitrary arguments, paths or script names.
+fn suggested_title(run: &str) -> Option<&'static str> {
+    let words: Vec<_> = run.split_ascii_whitespace().take(3).collect();
+    match words.as_slice() {
+        ["cargo", "test", ..] => Some("Rust tests"),
+        ["cargo", "build", ..] => Some("Rust build"),
+        ["cargo", "clippy", ..] => Some("Rust lint checks"),
+        ["npm" | "yarn" | "pnpm", "test", ..] | ["npx", "vitest", ..] => Some("JavaScript tests"),
+        ["npm" | "pnpm", "run", "build"] => Some("Web build"),
+        ["npm", "run", "remote:build"] => Some("Remote web build"),
+        ["npm", "run", "remote:test"] => Some("Remote tests"),
+        ["npx", "playwright", "test"] => Some("Browser tests"),
+        ["pytest", ..] | ["python" | "python3", "-m", "pytest"] => Some("Python tests"),
+        ["dotnet", "test", ..] => Some(".NET tests"),
+        ["dotnet", "build", ..] => Some(".NET build"),
+        _ => None,
+    }
+}
 pub(crate) fn start(req: &Request, id: &str) -> Guard {
     let mut suffix = String::new();
     let lease = req
@@ -444,7 +462,7 @@ pub(crate) fn start(req: &Request, id: &str) -> Guard {
                     0
                 },
             );
-            if let Some(t) = &req.title {
+            if let Some(t) = req.title.as_deref().or_else(|| suggested_title(&req.run)) {
                 if valid_title(t) && !sensitive(t) {
                     v.put(64, t)
                 }
@@ -673,6 +691,9 @@ mod tests {
     use super::*;
     #[test]
     fn capture_titles() {
+        assert_eq!(suggested_title("cargo test --private"), Some("Rust tests"));
+        assert_eq!(suggested_title("npm run private-script"), None);
+        assert_eq!(suggested_title("echo private"), None);
         assert!(valid_title(&"a\u{301}".repeat(80)));
         assert!(!valid_title(&"x".repeat(81)));
         assert!(!valid_title("a\u{202e}b"));

@@ -19,6 +19,8 @@ export type TaskItem = RemoteTaskRow & {
   hiddenBefore?: number
   mode?: 'auto' | 'manual' | 'fixed' | 'legacy'
   cores?: number
+  threads?: number
+  runLimitMinutes?: number
   target?: number
   minimum?: number
   maximum?: number
@@ -41,7 +43,7 @@ export type TaskList = Omit<RemoteTasks, 'rows'> & {
 }
 export type TaskControlResponse = {
   list?: TaskList
-  detail?: { row: TaskItem; outcome?: string; exitCode?: number; masked?: string; reveal?: boolean; output: string }
+  detail?: { access?: Partial<Record<'titles'|'origins'|'commands'|'logs'|'schedule'|'stop',boolean>>; row: TaskItem; outcome?: string; exitCode?: number; masked?: string; reveal?: boolean; output: string }
   command?: string
   tail?: { cursor: string; older?: string; generation: string; gap?: boolean; chunks: { text: string; stderr?: boolean; sequence: number }[]; ended?: boolean }
   preview?: { previewId?: string; impact: string[]; blocked?: string; crossSession?: boolean }

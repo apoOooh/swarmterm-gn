@@ -49,7 +49,7 @@ To keep a local log and allow an authorized Remote viewer to follow it, choose a
 ```
 
 - `-LogFile` sends both streams to that file and refuses to replace an existing file. Local bytes are unmasked. Redirection inside `-Run` bypasses capture. Remote cannot open or follow a log by path.
-- `-CaptureOutput` enables a bounded copy for this invocation. Without a log, capture leaves interactive console streams alone. To opt in for a group of new tasks, set `SWARMTERM_TASK_CAPTURE_OUTPUT=1` in the runner's inherited environment. Approved MCP work uses the desktop environment and still returns no output to the agent.
+- `-CaptureOutput` enables a bounded copy for this invocation. Without a log, capture leaves interactive console streams alone. New noninteractive jobs capture locally by default. To opt out, set `SWARMTERM_TASK_CAPTURE_OUTPUT=0` in the runner's inherited environment. Approved MCP work uses the desktop environment and still returns no output to the agent.
 - The viewer receives completed lines, including carriage-return progress. Ordering across stdout and stderr is the order observed by the runner. Long or binary lines can be omitted. A fast producer can cause gaps. No output alone cannot establish completion.
 - `-ShareCommand` separately permits revealing the submitted shell string while the task is live. It excludes detected secrets, control characters and commands over 6,144 UTF-8 bytes. MCP commands are ineligible. Only enable this for commands you have checked yourself.
 

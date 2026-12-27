@@ -25,6 +25,8 @@ type NativeRow = RemoteTaskRow & {
   minimum: number
   target?: number
   cores: number
+  threads?: number
+  runLimitMinutes?: number
   restart: boolean
   pending: boolean
   reason?: string
@@ -162,6 +164,8 @@ async function refresh(c: Peer, panes: () => Pane[]) {
           privateBytes: r.privateBytes,
           mode: r.mode,
           cores: r.cores,
+          threads: r.threads,
+          runLimitMinutes: r.runLimitMinutes,
           target: r.target ?? undefined,
           minimum: r.minimum,
           maximum: Math.max(0, maximum),
@@ -558,6 +562,8 @@ async function handle(c: Peer, q: Request, active: () => boolean, panes: () => P
   const ended = !!job.ended || d?.state === 'finished'
   return {
     detail: {
+      access: { titles: !!access.titles, origins: !!access.origins, commands: !!access.commands,
+        logs: !!access.logs, schedule: !!access.schedule, stop: !!access.stop },
       row: { ...job.row, actions: ended || q.scope ? [] : job.row.actions },
       outcome: ended ? (d?.state === 'finished' ? 'Finished' : 'No longer active') : undefined,
       exitCode: d?.exit ?? undefined,

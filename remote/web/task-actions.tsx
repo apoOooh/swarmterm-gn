@@ -110,9 +110,10 @@ export function Actions({ sheet, client, done, close }: {
     onCancel={event => { event.preventDefault(); event.stopPropagation(); if (!operation) close() }}>
     <div className="tc-scroll">
       <h2 id="tc-action" tabIndex={-1}>{cross ? 'Confirm cross-session changes' : action ? labels[action] : 'Task actions'}</h2>
-      <p>{title(row)} #{row.ticket} · {row.origin} · {duration(row.elapsedMs)}</p>
+      <p>{title(row)} #{row.ticket}{row.origin && ' · '+row.origin} · {duration(row.elapsedMs)}</p>
       <small>{usage(row)}</small>
       {!action && <>
+        {!can('move') && row.restrictions?.move && <p>Move in queue · {row.restrictions.move}</p>}
         {can('move') && <article>
           {runNext}
           {(at > 0 || row.previous) && <button disabled={locating} onClick={() => at > 0 ? choose(move(row, band[at - 1], false)) : findPosition(Number(row.rank) - 1)}>Move up</button>}

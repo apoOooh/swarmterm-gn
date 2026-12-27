@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [1.36.4] - 2026-12-27
+
+- Task details restores direct core controls, resource limits, command sharing status and a follow/pause control for output. Remote settings shows the permissions for the paired phone.
+- New noninteractive tasks buffer recent output locally by default. Set `SWARMTERM_TASK_CAPTURE_OUTPUT=0` to opt out. Remote reading and exact commands still require permission.
+
 - Remote Tasks explains missing chat links, keeps the resource summary compact, and lets you retry task details and output separately. Empty queues still accept eligible drag actions.
 
 ## [1.36.3] - 2026-12-27

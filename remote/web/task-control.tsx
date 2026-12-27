@@ -297,7 +297,7 @@ function Dashboard({ client, scope: initial, paused, trigger, close }: Entry & {
         {selected && <div className="tc-scroll tc-detail" key={selected}>
           {list && !issue && <TaskDetail id={selected} alias={aliases.get(selected)}
             rename={name => rename(previous => new Map(previous).set(selected, name))} {...{ client, scope }} manage={() => navigate({ locate: selected })}
-            actions={row => actions(row, document.activeElement as HTMLButtonElement)} />}
+            actions={(row, trigger, change) => actions(row, trigger, change)} />}
         </div>}
       </div>
       {sheet && !issue && <Actions sheet={sheet} client={client} close={() => edit(undefined)}

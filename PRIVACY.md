@@ -199,7 +199,7 @@ selected account's agent transcripts. A shell ticket and random receipt
 can appear on stderr and in the transcript. A missing match can leave
 an agent unidentified.
 
-Output capture and exact command sharing are off by default. See the
+New noninteractive tasks buffer recent output locally by default. Set `SWARMTERM_TASK_CAPTURE_OUTPUT=0` to opt out. Remote output access and exact command sharing are off by default. See the
 [runner options](docs/task-runner.md#name-a-task-and-share-output).
 The runner uses Windows session memory with owner-only access. It limits
 capture to 32 live buffers per queue, up to 1 MiB each. The desktop can

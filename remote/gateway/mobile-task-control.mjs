@@ -71,16 +71,43 @@ export function registerTaskControl(mobile) {
     assert.ok((await page.locator('.tc-metrics').boundingBox()).height < 130)
     await shot(page,'list')
     await page.locator('.tc-card').first().tap()
-    await page.locator('.tc-detail pre').waitFor()
+    await page.getByText('<em>PASS</em>').waitFor()
+    await button(page,'Show command').tap()
+    await page.getByText('npm test -- example').waitFor()
     await shot(page,'detail')
     await page.setViewportSize({width:900,height:700})
     assert.ok((await page.locator('.tc-metrics').boundingBox()).height < 130)
     await shot(page,'tablet')
-    await button(page,'Task actions').tap()
+    await button(page,'Pause following').tap()
+    await button(page,'Resume following').tap()
     await button(page,'Adjust cores').tap()
     await page.getByText('12 + 8').waitFor()
     await shot(page,'actions')
   }, unlinked)
+  const restricted=paired()
+  const respondRestricted=restricted.respond
+  restricted.respond=q=>{
+    const reply=respondRestricted(q)
+    const detail=reply.taskControl?.detail
+    if(detail) Object.assign(detail,{row:{...detail.row,actions:[],title:undefined,origin:undefined,threads:8,runLimitMinutes:60},
+      access:{titles:false,origins:false,schedule:false,stop:false,logs:false,commands:false}, reveal:false, output:'Not shared on this device'})
+    return reply
+  }
+  mobile('task control restricted details explain permissions without reading private data', async ({page,requests})=>{
+    await page.setViewportSize({width:390,height:780})
+    await button(page,'Tasks').tap()
+    await page.locator('.tc-card').first().tap()
+    await page.getByText('Scheduling is off for this phone.').waitFor()
+    await shot(page,'restricted')
+    await button(page,'Task actions').tap()
+    await page.getByText(/Abort · Enable stopping tasks/).waitFor()
+    await button(page,'Cancel').tap()
+    await button(page,'Adjust cores').tap()
+    await page.getByText('Stream captured output').waitFor()
+    assert.equal(await button(page,'Show command').count(),0)
+    assert.ok(!requests.some(q=>['command','tail','preview','commit'].includes(q.taskControl?.kind)))
+    assert.equal(await page.locator('.tc-detail').evaluate(el=>el.scrollWidth>el.clientWidth),false)
+  },restricted)
   const interrupted = paired()
   const healthy = interrupted.respond
   let detailFailed = false

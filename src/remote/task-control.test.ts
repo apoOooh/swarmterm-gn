@@ -67,6 +67,13 @@ test('paired monitoring defaults to anonymous, opaque ids and no mutations', asy
   expect((await send({ kind: 'list', scope })).list?.rows).toEqual([])
   expect(invoke).toHaveBeenCalledTimes(1)
 })
+test('default details distinguish closed permissions from missing task data',async()=>{
+  resetTaskAccess()
+  const {list}=await send({kind:'list'})
+  const result=await send({kind:'detail',id:list!.rows[0].id})
+  expect(result.detail).toMatchObject({access:{titles:false,origins:false,schedule:false,stop:false,commands:false,logs:false},reveal:false,row:{actions:[]}})
+  expect(JSON.stringify(result)).not.toMatch(/private-|echo hello|Project checks/)
+})
 test('session scope includes verified descendants but direct-only and stale generation exclude them', async () => {
   const { list } = await send({ kind: 'summary', scope })
   expect(list?.agentCount).toBe(1)

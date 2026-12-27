@@ -245,7 +245,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<i32, String> {
                 restartable: options.contains_key("-restartable"),
                 share_command: options.contains_key("-sharecommand"),
                 capture_output: options.contains_key("-captureoutput")
-                    || std::env::var("SWARMTERM_TASK_CAPTURE_OUTPUT").as_deref() == Ok("1"),
+                    || std::env::var("SWARMTERM_TASK_CAPTURE_OUTPUT").as_deref() != Ok("0"),
                 log_file,
                 kind,
                 max,

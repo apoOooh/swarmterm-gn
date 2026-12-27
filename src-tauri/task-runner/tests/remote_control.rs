@@ -19,6 +19,7 @@ fn remote_control() {
     );
     let mut runner = Command::new(env!("CARGO_BIN_EXE_swarmterm-task"))
         .current_dir(root.path())
+        .env_remove("SWARMTERM_TASK_CAPTURE_OUTPUT")
         .env_remove("SWARMTERM_TASK_ACTIVE")
         .env_remove("SWARMTERM_TASK_QUEUE_ID")
         .env_remove("SSH_CONNECTION")
@@ -31,7 +32,6 @@ fn remote_control() {
             "1",
             "-Title",
             "Remote checks",
-            "-CaptureOutput",
             "-Run",
             command,
         ])
