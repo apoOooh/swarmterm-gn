@@ -140,6 +140,7 @@ function TaskReview({ reviewKey, done }: ReviewProps): ReactElement {
         </header>
         {job ? <>
           <div className="min-h-0 space-y-3 overflow-auto break-words p-4">
+            {job.title && <p className="break-all">Proposed title � <bdi>{job.title}</bdi></p>}
             <p className="break-all"><strong>{job.agent}</strong> · Pane {job.pane} · {job.kind}</p>
             <div>
               <p className="mb-1 text-xs text-muted-foreground">Command</p>

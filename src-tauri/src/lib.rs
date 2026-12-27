@@ -53,10 +53,13 @@ pub mod statusline;
 pub mod hook;
 #[cfg(windows)]
 mod task_api;
+mod task_control;
 mod task_guidance;
 #[cfg(windows)]
 mod task_install;
 mod task_metrics;
+#[cfg(windows)]
+mod task_origins;
 mod team_package;
 mod terminal_env;
 mod tray;
@@ -284,6 +287,7 @@ pub fn run() {
             commands::tasks_snapshot,
             commands::tasks_manage,
             task_metrics::remote_task_sample,
+            task_control::remote_task_control,
             commands::files_open_context,
             commands::confirm_quit,
             commands::window_reveal,

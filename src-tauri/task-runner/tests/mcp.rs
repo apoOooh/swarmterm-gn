@@ -15,6 +15,7 @@ fn invoke(data: &[u8]) -> Output {
         .arg("-McpJob")
         .env_remove("SWARMTERM_TASK_ACTIVE")
         .env_remove("SWARMTERM_TASK_QUEUE_ID")
+        .env("SWARMTERM_TASK_CAPTURE_OUTPUT", "1")
         .env("INHERITED_AGENT_TOKEN", "sensitive")
         .env("SCCACHE_DIR", "C:\\approved-cache")
         .env("SCCACHE_CACHE_SIZE", "24G")
@@ -57,6 +58,7 @@ fn rejects_stale_identity_and_isolates_command_protocol_and_secrets() {
     std::env::set_var("SWARMTERM_TASK_TEST_DIR", &queue);
     let cwd = dunce::canonicalize(&dir).unwrap();
     let mut job = McpJob {
+        title: None,
         version: 1,
         queue_id: queue_id().unwrap(),
         context_id: mcp_context(&cwd).unwrap(),
@@ -80,6 +82,9 @@ fn rejects_stale_identity_and_isolates_command_protocol_and_secrets() {
     rejected(&serde_json::to_vec(&invalid).unwrap());
     for bad in ["echo bad\nbad", "echo \u{202e}bad", "echo \u{200b}bad", " "] {
         let mut invalid = serde_json::to_value(&job).unwrap();
+        invalid["title"] = bad.into();
+        rejected(&serde_json::to_vec(&invalid).unwrap());
+        invalid = serde_json::to_value(&job).unwrap();
         invalid["command"] = bad.into();
         rejected(&serde_json::to_vec(&invalid).unwrap());
     }

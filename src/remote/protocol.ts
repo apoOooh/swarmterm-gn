@@ -35,9 +35,11 @@ export type MediaRef = {
 export type MediaChunk = { mime: string; size: number; version: string; data: string }
 
 export type Request = {
+  taskControl?: import('./task-control-protocol').TaskControlRequest
   id: string
   op:
     | 'tasks.get'
+    | 'tasks.control'
     | 'account.switch'
     | 'account.cancel'
     | 'account.force'
@@ -373,6 +375,8 @@ export type RemoteTasks = {
 }
 
 export type Response = {
+  taskControlAvailable?: boolean
+  taskControl?: import('./task-control-protocol').TaskControlResponse
   tasks?: RemoteTasks
   tasksAvailable?: boolean
   delivery?: Delivery

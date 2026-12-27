@@ -187,7 +187,7 @@ export function registerTasks(mobile) {
     await dialog.getByText('Build #2').waitFor()
     assert.equal(reads(f).length, 3)
     f.respond = () => empty()
-    await page.clock.fastForward(3100)
+    await page.clock.fastForward(1100)
     await dialog.getByText('No running or waiting tasks.').waitFor()
     assert.equal(reads(f).length, 4)
     await button(dialog, 'Close tasks').tap()

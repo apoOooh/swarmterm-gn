@@ -127,6 +127,12 @@ pub(crate) mod windows {
     }
 
     pub fn sample() -> Result<Value, String> {
+        read(100, |_, _| {})
+    }
+    pub fn read(
+        limit: usize,
+        mut extra: impl FnMut(&swarmterm_task::Entry, &mut Value),
+    ) -> Result<Value, String> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| "unavailable")?
@@ -146,7 +152,7 @@ pub(crate) mod windows {
             .sum();
         let rows: Vec<_> = entries
             .iter()
-            .take(100)
+            .take(limit)
             .map(|e| {
                 let mut row = json!({
                     "key": e.id, "kind": e.kind, "state": e.state, "urgent": e.urgent,
@@ -162,6 +168,7 @@ pub(crate) mod windows {
                         row["privateAgeMs"] = age.into();
                     }
                 }
+                extra(e, &mut row);
                 row
             })
             .collect();

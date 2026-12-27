@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.36.3] - 2026-12-27
+
+- Tasks refreshes every second. Open Tasks from a chat to see verified session and agent work, or switch to All sessions for the PC queue.
+- Open a task to inspect its title, resource allocation, captured output and shared command. The PC controls access for the paired phone.
+- Preview queue changes, adjust core grants and confirm affected tasks. Only explicitly supervised, restartable tasks can be stopped and requeued.
+
 - On wide screens, swipe left to hide or right to restore the workspace sidebar, or use the arrow on the chat divider to toggle it without losing your search or message draft.
 - Sending a Remote message clears the text and attachments from the editor immediately. Follow delivery in the chat bubble. Failed sends remain recoverable.
 

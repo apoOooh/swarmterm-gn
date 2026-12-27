@@ -602,8 +602,8 @@ impl Candidate {
         &mut self,
         codex_mode: bool,
         root: &ClaudeLineage,
-        request: Request<'_>,
-        selected: bool,
+        (request, selected): (Request<'_>, bool),
+        verified: &mut impl FnMut(&Candidate, &File, u64),
         bytes: &mut u64,
         owner: &Value,
     ) -> Option<Option<Page>> {
@@ -638,6 +638,7 @@ impl Candidate {
             floor,
             (!codex_mode).then_some((self.id.as_str(), root)),
         )?;
+        verified(self, &file, floor);
         if !selected {
             return Some(None);
         }
@@ -689,6 +690,26 @@ fn build(
     branch: Option<&str>,
     request: Request<'_>,
 ) -> Option<Tree> {
+    build_verified(
+        path,
+        session,
+        codex_mode,
+        branch,
+        request,
+        true,
+        |_, _, _| {},
+    )
+}
+
+fn build_verified(
+    path: &Path,
+    session: &str,
+    codex_mode: bool,
+    branch: Option<&str>,
+    request: Request<'_>,
+    watch_changes: bool,
+    mut verified: impl FnMut(&Candidate, &File, u64),
+) -> Option<Tree> {
     let mut tree = Tree::default();
     let owner = if codex_mode {
         header(&open_plain(path, false)?)?
@@ -728,6 +749,7 @@ fn build(
         let mut pending = Vec::new();
         for mut c in candidates {
             if linked.contains_key(&c.id) {
+                tree.partial = true;
                 continue;
             }
             let Some(parent) = linked.get(&c.parent) else {
@@ -753,8 +775,14 @@ fn build(
                 None
             };
             let sidecar = (!codex_mode).then(|| c.path.with_extension("meta.json"));
-            let Some(page) = c.verify(codex_mode, &roots, request, selected, &mut bytes, &owner)
-            else {
+            let Some(page) = c.verify(
+                codex_mode,
+                &roots,
+                (request, selected),
+                &mut verified,
+                &mut bytes,
+                &owner,
+            ) else {
                 tree.partial = true;
                 continue;
             };
@@ -778,7 +806,7 @@ fn build(
         return None;
     }
     tree.agents.sort_by_key(|n| (n.started_at, n.id.clone()));
-    if request.before.is_none() {
+    if watch_changes && request.before.is_none() {
         if let Ok(mut slot) = WATCH.lock() {
             *slot = Some((path.to_owned(), std::sync::Arc::new(Mutex::new(watch))));
         }
@@ -831,6 +859,11 @@ pub(crate) async fn load(
     .await
     .map_err(|_| ERROR.to_owned())?
 }
+#[cfg(windows)]
+mod task_receipts;
+#[cfg(windows)]
+pub(crate) use task_receipts::task_branches;
+
 #[cfg(test)]
 mod tests {
     use super::*;

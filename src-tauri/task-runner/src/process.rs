@@ -198,7 +198,7 @@ fn stream(id: u32, isolated: bool) -> Result<OwnedHandle, String> {
     }
 }
 
-fn duplicate(this: HANDLE, source: HANDLE) -> Result<OwnedHandle, String> {
+pub(crate) fn duplicate(this: HANDLE, source: HANDLE) -> Result<OwnedHandle, String> {
     let mut result = null_mut();
     if unsafe { DuplicateHandle(this, source, this, &mut result, 0, 1, DUPLICATE_SAME_ACCESS) } == 0
     {
@@ -489,7 +489,7 @@ impl Job {
         entry: &crate::Entry,
         cache: &Path,
         isolated: bool,
-        before_resume: impl FnOnce(u32),
+        before_resume: impl FnOnce(u32) -> Result<(), String>,
     ) -> Result<OwnedHandle, String> {
         let cmd = system_cmd()?;
         let exe = wide(cmd.as_os_str());
@@ -500,6 +500,7 @@ impl Job {
         let input = stream(STD_INPUT_HANDLE, isolated)?;
         let output = stream(STD_OUTPUT_HANDLE, isolated)?;
         let error_output = stream(STD_ERROR_HANDLE, isolated)?;
+        let (output, error_output) = crate::capture::streams(request, output, error_output)?;
         let handles = [
             input.as_raw_handle(),
             output.as_raw_handle(),
@@ -540,7 +541,7 @@ impl Job {
             }
             let process = own(pi.hProcess, "task process")?;
             let thread = own(pi.hThread, "task thread")?;
-            before_resume(pi.dwProcessId);
+
             let mut member = 0;
             let class = GetPriorityClass(pi.hProcess);
             if IsProcessInJob(pi.hProcess, self.handle.as_raw_handle(), &mut member) == 0
@@ -566,6 +567,7 @@ impl Job {
             // Release exactly our creation suspension. A scanner/debugger
             // can hold additional suspensions. Only DWORD(-1) signals
             // API failure, in which case GetLastError is meaningful.
+            before_resume(pi.dwProcessId)?;
             match ResumeThread(thread.as_raw_handle()) {
                 u32::MAX => return Err(error("resume task")),
                 0 => return Err("task was already resumed externally".into()),
@@ -586,7 +588,46 @@ impl Job {
         if !group_zero(root.as_raw_handle()) || affinity(root.as_raw_handle())? != mask {
             return Err("task affinity change could not be verified".into());
         }
-        Ok(())
+        self.verify_members(mask).map(|_| ())
+    }
+
+    // The job limit constrains future children. Check existing descendants
+    // through verified handles before publishing any released CPU.
+    fn verify_members(&self, mask: usize) -> Result<usize, String> {
+        let mut verified = 0;
+        for pid in self.members().ok_or("cannot enumerate job members")? {
+            let opened = unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                    0,
+                    pid,
+                )
+            };
+            let Ok(h) = own(opened, "open job member") else {
+                if self.members().is_some_and(|ids| !ids.contains(&pid)) {
+                    continue;
+                }
+                return Err("unavailable job member".into());
+            };
+            let handle = h.as_raw_handle();
+            let mut member = 0;
+            if unsafe { IsProcessInJob(handle, self.handle.as_raw_handle(), &mut member) } == 0 {
+                return Err(error("verify job membership"));
+            }
+            if member == 0 || wait(&h, Duration::ZERO)?.is_some() {
+                continue;
+            }
+            if !group_zero(handle)
+                || !affinity(handle).is_ok_and(|bits| bits != 0 && bits & !mask == 0)
+            {
+                if wait(&h, Duration::ZERO)?.is_some() {
+                    continue;
+                }
+                return Err("descendant affinity could not be verified".into());
+            }
+            verified += 1;
+        }
+        Ok(verified)
     }
     pub fn terminate(&self) {
         unsafe {
@@ -642,6 +683,41 @@ pub fn wait(child: &OwnedHandle, timeout: Duration) -> Result<Option<i32>, Strin
     }
 }
 
+/// Keep the original caller handle open across both launches. A recycled PID
+/// cannot restore a lost relationship.
+pub(crate) fn caller() -> Result<OwnedHandle, String> {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
+    unsafe {
+        let snap = own(
+            CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0),
+            "snapshot caller",
+        )?;
+        let mut entry: PROCESSENTRY32W = zeroed();
+        entry.dwSize = size_of_val(&entry) as u32;
+        let mut ok = Process32FirstW(snap.as_raw_handle(), &mut entry);
+        while ok != 0 {
+            if entry.th32ProcessID == std::process::id() {
+                let parent = own(
+                    OpenProcess(
+                        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                        0,
+                        entry.th32ParentProcessID,
+                    ),
+                    "open caller",
+                )?;
+                if born(parent.as_raw_handle())? <= birth()?
+                    && wait(&parent, Duration::ZERO)?.is_none()
+                {
+                    return Ok(parent);
+                }
+                break;
+            }
+            ok = Process32NextW(snap.as_raw_handle(), &mut entry);
+        }
+    }
+    Err("Original caller unavailable".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -664,6 +740,12 @@ mod tests {
         // than cmd.exe can search. Resolve the fixture beside system cmd.
         let ping = system_cmd().unwrap().with_file_name("PING.EXE");
         let request = Request {
+            title: None,
+            min_cores: None,
+            restartable: false,
+            share_command: false,
+            capture_output: false,
+            log_file: None,
             kind: Kind::Test,
             run: format!(r#""{}" -n 31 127.0.0.1 >nul"#, ping.display()),
             cwd: cwd.path().into(),
@@ -698,10 +780,16 @@ mod tests {
             pending: None,
             topology: String::new(),
             label: String::new(),
+            manual_cores: None,
+            min_cores: 0,
+            scheduler_version: 0,
+            restartable: false,
+            requeue_pending: false,
+            predecessor: None,
         };
         let task = Job::new(priority, two).unwrap();
         let child = task
-            .spawn(&request, &entry, cwd.path(), false, |_| {})
+            .spawn(&request, &entry, cwd.path(), false, |_| Ok(()))
             .unwrap();
         let handle = child.as_raw_handle();
         // Wait for cmd.exe's ping child, then verify the job includes
@@ -734,6 +822,7 @@ mod tests {
         assert_eq!(affinity(handle).unwrap(), two);
         for bits in [one, two] {
             task.resize(&child, bits).unwrap();
+            assert!(task.verify_members(bits).unwrap() >= 2);
             assert_eq!(affinity(handle).unwrap(), bits);
             assert_eq!(unsafe { GetPriorityClass(handle) }, class);
         }

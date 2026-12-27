@@ -53,8 +53,11 @@ Remote control is optional and requires a Rudelbruder account.
   use, queue capacity, allocated logical CPUs and running and waiting counts.
   For up to 100 tasks it shows a label scoped to that connection, kind,
   urgency, state, elapsed time, logical CPU count, private memory and sample
-  age when available. This read-only view omits process IDs, paths, commands,
+  age when available. This default read-only view omits process IDs, paths, commands,
   history and approvals. Screens and chat history can still reveal them.
+  Separate desktop permissions can enable titles, chat links, captured
+  output, exact commands, scheduling and stopping tasks. See
+  [task data and command visibility](#task-data-and-command-visibility).
 - Typing a project reference sends the search term to the paired PC before
   you send the message. The phone receives matching relative paths. The
   search itself returns names and folder indicators. It reads local ignore
@@ -188,6 +191,27 @@ The command runs under your Windows account outside the agent's sandbox.
 The app keeps request fingerprints, request and task IDs, owner information
 including paths, status and available exit codes in memory for the app session.
 The task tool does not return the command's output.
+
+An explicit title may appear in the local queue even with previews off.
+With chat linking enabled, the desktop can check process ancestry, the
+terminal generation, MCP registration and matching tool results in the
+selected account's agent transcripts. A shell ticket and random receipt
+can appear on stderr and in the transcript. A missing match can leave
+an agent unidentified.
+
+Output capture and exact command sharing are off by default. See the
+[runner options](docs/task-runner.md#name-a-task-and-share-output).
+The runner uses Windows session memory with owner-only access. It limits
+capture to 32 live buffers per queue, up to 1 MiB each. The desktop can
+retain up to 32 selected buffers for about 15 minutes after the last
+retention request. The exact command has a separate live-only lifetime.
+The capture path does not spool output to disk. A requested local log
+contains the original bytes and remains until you delete it.
+
+**Masking can miss secrets.** Shared output and commands can disclose paths,
+personal data and credentials. Review the task and the paired device
+before allowing access. Only the shell caller can opt in to sharing an
+exact command. Scheduling permissions do not authorize an MCP request.
 
 Keep secrets out of commands. Command lines and output can appear in Windows
 process information, terminal history, redirected files, agent transcripts

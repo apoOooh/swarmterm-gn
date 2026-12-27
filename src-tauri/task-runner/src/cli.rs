@@ -2,6 +2,12 @@ use crate::{Control, Kind, Priority};
 use std::path::PathBuf;
 
 pub(crate) struct Request {
+    pub title: Option<String>,
+    pub min_cores: Option<usize>,
+    pub restartable: bool,
+    pub share_command: bool,
+    pub capture_output: bool,
+    pub log_file: Option<PathBuf>,
     pub kind: Kind,
     pub run: String,
     pub cwd: PathBuf,
@@ -15,9 +21,11 @@ pub(crate) struct Request {
 const USAGE: &str = concat!(
     "swarmterm-task -Kind build|test -MaxRunMinutes 1..120 -Run \"cmd command\"\n",
     "  [-Cwd folder] [-WaitMinutes 1..360] [-Priority Idle|BelowNormal] [-Urgent] [-NoRebalance]\n",
+    "  [-Title text] [-MinCores n] [-Restartable] [-ShareCommand] [-CaptureOutput] [-LogFile new-path]\n",
     "  -Status [-Json] | -ShowConfig [-Json] | -History [-Lines 20] [-Json]\n",
     "  -Cancel pid[,pid...] for waiters, -Abort pid[,pid...] for running jobs\n",
     "  -MemGB is accepted for compatibility. Memory is measured only.\n",
+    "  -Restartable cannot be combined with -LogFile.\n",
     "  -Help | -Version. Run via the shell after its normal permission checks."
 );
 
@@ -28,9 +36,12 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<i32, String> {
         let key = flag.to_ascii_lowercase();
         let value = match key.as_str() {
             "-status" | "-history" | "-json" | "-help" | "--help" | "-version" | "--version"
-            | "-urgent" | "-norebalance" | "-showconfig" => String::new(),
+            | "-restartable" | "-captureoutput" | "-sharecommand" | "-urgent" | "-norebalance"
+            | "-showconfig" => String::new(),
             "-kind" | "-maxrunminutes" | "-waitminutes" | "-priority" | "-cwd" | "-run"
-            | "-lines" | "-memgb" => args.next().ok_or("missing value for task option")?,
+            | "-title" | "-mincores" | "-logfile" | "-lines" | "-memgb" => {
+                args.next().ok_or("missing value for task option")?
+            }
             "-cancel" | "-abort" => {
                 let mut ids = Vec::new();
                 while args.peek().is_some_and(|id| !id.starts_with('-')) {
@@ -83,6 +94,9 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<i32, String> {
         || (json && !matches!(mode.as_str(), "-status" | "-showconfig" | "-history"))
     {
         return Err("conflicting task options".into());
+    }
+    if options.contains_key("-restartable") && options.contains_key("-logfile") {
+        return Err("-Restartable cannot use a single-use -LogFile".into());
     }
     match mode.as_str() {
         "-help" | "--help" => println!("{USAGE}"),
@@ -208,7 +222,31 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<i32, String> {
             if !cwd.is_dir() || cwd.as_os_str().to_string_lossy().starts_with('\\') {
                 return Err("-Cwd must be a local directory".into());
             }
+            let title = options.remove("-title");
+            if title
+                .as_deref()
+                .is_some_and(|s| !crate::capture::valid_title(s))
+            {
+                return Err("invalid task title".into());
+            }
+            let min_cores = options
+                .remove("-mincores")
+                .map(|s| {
+                    s.parse::<usize>()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .ok_or("invalid -MinCores")
+                })
+                .transpose()?;
+            let log_file = options.remove("-logfile").map(|p| cwd.join(p));
             return crate::queue::run(Request {
+                title,
+                min_cores,
+                restartable: options.contains_key("-restartable"),
+                share_command: options.contains_key("-sharecommand"),
+                capture_output: options.contains_key("-captureoutput")
+                    || std::env::var("SWARMTERM_TASK_CAPTURE_OUTPUT").as_deref() == Ok("1"),
+                log_file,
                 kind,
                 max,
                 wait,
@@ -331,6 +369,22 @@ fn print_status(status: &crate::Snapshot) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rejects_restart_with_single_use_log() {
+        let args = [
+            "-Kind",
+            "test",
+            "-Restartable",
+            "-LogFile",
+            "result.log",
+            "-Run",
+            "echo test",
+        ];
+        assert_eq!(
+            parse(args.map(String::from)).unwrap_err(),
+            "-Restartable cannot use a single-use -LogFile"
+        );
+    }
     #[test]
     fn validates_all_ids_before_control_and_preserves_input_order() {
         assert_eq!(task_ids("432, 123 432").unwrap(), vec![432, 123]);

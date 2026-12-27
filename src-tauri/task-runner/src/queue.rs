@@ -21,6 +21,12 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+#[path = "completion.rs"]
+mod completion;
+pub use completion::{completion, Completion};
+#[path = "scheduler.rs"]
+mod scheduler;
+pub use scheduler::{schedule, GrantChange, SchedulePreview};
 const VERSION: u32 = 1;
 const TICK: Duration = Duration::from_secs(3);
 const BUSY: &str = "task queue busy";
@@ -30,6 +36,8 @@ const SAMPLE_MAX_AGE_MS: u64 = 10_000;
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Ticket {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scheduling: Option<scheduler::Intent>,
     row: Entry,
     birth: u64,
     seen_ms: u64,
@@ -203,6 +211,7 @@ impl Queue {
                 .map_err(|_| Unavailable)?
                 .into_iter()
                 .map(|r| Ticket {
+                    scheduling: None,
                     queued_ticks: r.queued_ticks(),
                     row: r.row,
                     birth: r.birth,
@@ -235,11 +244,12 @@ impl Queue {
         struct Version {
             version: u32,
         }
-        if serde_json::from_slice::<Version>(&data).is_ok_and(|v| v.version != VERSION) {
+        if serde_json::from_slice::<Version>(&data).is_ok_and(|v| !matches!(v.version, VERSION | 2))
+        {
             return Err(Unavailable);
         }
         let mut state: FileState = serde_json::from_slice(&data).map_err(|_| Invalid)?;
-        if state.version != VERSION {
+        if !matches!(state.version, VERSION | 2) {
             return Err(Unavailable);
         }
         if state.entries.len() > 1024 {
@@ -253,7 +263,10 @@ impl Queue {
             let bits = mask(&r.cpus).map_err(|_| Invalid)?;
             if r.pid == 0
                 || t.birth == 0
-                || r.id != format!("{}-{}", r.pid, t.birth)
+                || !(r.id == format!("{}-{}", r.pid, t.birth)
+                    || (state.version == 2
+                        && r.id == format!("{}-{}-2", r.pid, t.birth)
+                        && r.predecessor == Some(format!("{}-{}", r.pid, t.birth))))
                 || !ids.insert(r.pid)
                 || !(1..=120).contains(&r.max_run_minutes)
                 || used & bits != 0
@@ -268,10 +281,12 @@ impl Queue {
             used |= bits;
             r.cwd = crate::display(&r.cwd);
             r.label = crate::display(&r.label).chars().take(80).collect();
-            r.wait_reason = r
-                .wait_reason
-                .take()
-                .filter(|s| matches!(s.as_str(), "queue" | "pcores" | "cores" | "recovery"));
+            r.wait_reason = r.wait_reason.take().filter(|s| {
+                matches!(
+                    s.as_str(),
+                    "queue" | "pcores" | "cores" | "recovery" | "starting"
+                )
+            });
             r.pending = t.action;
             if r.state != State::Running
                 || !r
@@ -454,6 +469,17 @@ impl Queue {
                 .collect();
             return l.save(&rows).map_err(TransactionError::Publish);
         }
+        // Older runners reject an unsupported version before parsing or recovering it.
+        state.version = if state.entries.iter().any(|t| {
+            t.scheduling.is_some()
+                || t.row.predecessor.is_some()
+                || t.row.min_cores > 0
+                || t.row.restartable
+        }) {
+            2
+        } else {
+            VERSION
+        };
         let bytes = serde_json::to_vec(state).map_err(|e| e.to_string())?;
         if bytes.len() as u64 > MAX_BYTES {
             return Err(TransactionError::Other("task queue full".into()));
@@ -602,6 +628,10 @@ fn order(tickets: &mut [Ticket]) {
         (
             t.row.state != State::Running,
             !t.row.urgent,
+            t.scheduling
+                .as_ref()
+                .and_then(|i| i.rank)
+                .unwrap_or(u64::MAX),
             if t.queued_ticks > 0 {
                 t.queued_ticks
             } else {
@@ -632,7 +662,14 @@ pub fn snapshot() -> Result<Snapshot, String> {
         .into_iter()
         .map(|t| {
             let mut r = t.row;
-            if !preview {
+            let title = if queue.legacy.is_none() {
+                crate::capture::read(&r.id, false, false, None).and_then(|d| d.title)
+            } else {
+                None
+            };
+            if let Some(title) = title {
+                r.label = title;
+            } else if !preview {
                 r.label.clear();
             } else if let Some(labels) = &previews {
                 r.label = labels.get(&r.id).cloned().unwrap_or_default();
@@ -845,6 +882,9 @@ fn mark(
             Target::Pid(pid) => t.row.pid == pid,
         })
         .ok_or(ControlError::Unknown)?;
+    if t.row.requeue_pending {
+        return Err(ControlError::Unavailable("requeue already pending".into()));
+    }
     if !valid_control(t.row.state, action) {
         return Err(ControlError::WrongState(t.row.state));
     }
@@ -1003,6 +1043,7 @@ mod tests {
         }))
         .unwrap();
         let ticket = Ticket {
+            scheduling: None,
             row,
             birth,
             seen_ms: queued_ms,

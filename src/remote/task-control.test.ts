@@ -1,0 +1,156 @@
+import { beforeEach, expect, test, vi } from 'vitest'
+import { taskControl, clearControls } from './task-control'
+import { resetTaskAccess } from './task-access'
+import type { TaskControlRequest } from './task-control-protocol'
+vi.mock('./task-binding', () => ({ taskOwnerAt: () => undefined }))
+const invoke = vi.hoisted(() => vi.fn())
+vi.mock('@tauri-apps/api/core', () => ({ invoke }))
+const scope = { workspaceId: 'w', paneId: 'p', generation: 'gen' }
+const pane = { ...scope, spawn: 'private-spawn', session: 'private-session', terminal: 'private-terminal' }
+const all = { titles: true, origins: true, logs: true, commands: true, schedule: true, stop: true }
+const send = (q: TaskControlRequest) =>
+  taskControl(
+    q,
+    () => true,
+    () => [pane],
+  )
+const sample = () => ({
+  shared: 12,
+  solo: 18,
+  physicalCapacity: 20,
+  owners: { 'private-0': [pane.terminal, pane.spawn] },
+  rows: [0, 1, 2, 3].map((i) => ({
+    key: 'private-' + i,
+    kind: 'test',
+    title: 'Project checks',
+    mode: 'manual',
+    minimum: 8,
+    cores: i < 2 ? 10 : 0,
+    urgent: false,
+    cpus: 10,
+    state: i < 2 ? 'running' : 'waiting',
+    elapsedMs: 50,
+    cwd: 'private-dir',
+  })),
+})
+beforeEach(() => {
+  resetTaskAccess(all)
+  clearControls()
+  invoke.mockReset().mockImplementation(async (_, { request: q }) => {
+    if (q.op === 'list') return sample()
+    if (q.op === 'branches') return { 'private-0': ['A', 'B'] }
+    if (q.op === 'schedule')
+      return {
+        running: [
+          ['private-0', 10, null],
+          ['private-1', 10, null],
+        ],
+        waiting: [
+          ['private-2', false],
+          ['private-3', false],
+        ],
+        revision: 'private-revision',
+        changes: [{ id: 'private-1', cores: 8 }],
+        warnings: [],
+      }
+    return { command: 'echo hello', state: 'live', chunks: [{ seq: 2, text: 'hello', stderr: true }], gap: true }
+  })
+})
+test('paired monitoring defaults to anonymous, opaque ids and no mutations', async () => {
+  resetTaskAccess()
+  const { list } = await send({ kind: 'list' })
+  expect(list?.rows).toHaveLength(4)
+  expect(JSON.stringify(list)).not.toMatch(/private-|Project checks/)
+  expect(list?.rows[0].actions).toEqual([])
+  const id = list!.rows[0].id
+  for (const kind of ['tail', 'command'] as const) expect(await send({ kind, id })).toHaveProperty('message')
+  expect((await send({ kind: 'list', scope })).list?.rows).toEqual([])
+  expect(invoke).toHaveBeenCalledTimes(1)
+})
+test('session scope includes verified descendants but direct-only and stale generation exclude them', async () => {
+  const { list } = await send({ kind: 'summary', scope })
+  expect(list?.agentCount).toBe(1)
+  expect(list?.rows[0]).toMatchObject({ branch: 'B', actions: [] })
+  expect((await send({ kind: 'list', scope: { ...scope, branch: 'A' } })).list?.rows).toHaveLength(1)
+  for (const extra of [{ branch: 'A', direct: true }, { generation: 'old' }, { direct: true }]) {
+    expect((await send({ kind: 'list', scope: { ...scope, ...extra } })).list?.rows).toEqual([])
+  }
+})
+test('details separate output and explicit command, invalidated on revoke', async () => {
+  const id = (await send({ kind: 'list' })).list!.rows[0].id
+  expect(JSON.stringify(await send({ kind: 'detail', id }))).not.toContain('echo hello')
+  expect(await send({ kind: 'command', id })).toEqual({ command: 'echo hello' })
+  expect((await send({ kind: 'tail', id })).tail).toMatchObject({
+    cursor: '2',
+    gap: true,
+    chunks: [{ sequence: 2, text: 'hello' }],
+  })
+  invoke.mockImplementationOnce(async () => {
+    resetTaskAccess()
+    return { command: 'secret' }
+  })
+  expect(await send({ kind: 'command', id })).toHaveProperty('message')
+  expect(await send({ kind: 'detail', id })).toHaveProperty('message')
+})
+test('manual changes bind reviewed grants, consent, TTL, and a single submission', async () => {
+  const { list } = await send({ kind: 'list' })
+  const q = {
+    kind: 'preview',
+    revision: list!.revision,
+    id: list!.rows[0].id,
+    change: { action: 'cores', cores: 12 },
+  } as const
+  expect((await send({ ...q, revision: 'old' })).preview).toBeUndefined()
+  const first = (await send(q)).preview!
+  expect(first.crossSession).toBe(true)
+  expect(JSON.stringify(first)).not.toContain('private-')
+  const commit = {
+    kind: 'commit',
+    previewId: first.previewId!,
+    operationId: 'test-operation-1',
+    crossSession: false,
+  } as const
+  expect((await send(commit)).status).toBe('blocked')
+  const next = { ...commit, crossSession: true, previewId: (await send(q)).preview!.previewId! }
+  expect((await send(next)).status).toBe('accepted')
+  expect((await send(next)).status).toBe('accepted')
+  expect(invoke.mock.calls.filter(([, a]) => a.request.commit)).toHaveLength(1)
+  expect(invoke).toHaveBeenLastCalledWith('remote_task_control', {
+    request: expect.objectContaining({
+      action: 'manual',
+      id: 'private-0',
+      value: 12,
+      expected: 'private-revision',
+    }),
+  })
+  clearControls()
+  expect((await send(next)).status).toBe('blocked')
+})
+test('move requires both current neighbors and scoped read cannot fabricate a native id', async () => {
+  const { list } = await send({ kind: 'list' })
+  const q = {
+    kind: 'preview',
+    id: list!.rows[3].id,
+    revision: list!.revision,
+    change: { action: 'move', next: list!.rows[2].id },
+  } as const
+  expect((await send({ ...q, id: 'private-3' })).preview).toBeUndefined()
+  expect((await send({ ...q, change: { ...q.change, previous: 'fake' } })).preview).toBeUndefined()
+  expect((await send(q)).preview?.previewId).toBeTruthy()
+  expect(invoke).toHaveBeenLastCalledWith('remote_task_control', {
+    request: expect.objectContaining({ action: 'move', value: 1 }),
+  })
+})
+
+test('native admission between a cached list and a move requires a fresh position', async () => {
+  const { list } = await send({ kind: 'list' })
+  invoke.mockResolvedValueOnce({ waiting: [['private-3', false]], revision: 'new', changes: [], warnings: [] })
+  const reply = await send({
+    kind: 'preview',
+    id: list!.rows[3].id,
+    revision: list!.revision,
+    change: { action: 'move', next: list!.rows[2].id },
+  })
+  expect(reply.preview?.blocked).toContain('Queue changed')
+  expect(reply.preview?.previewId).toBeUndefined()
+})

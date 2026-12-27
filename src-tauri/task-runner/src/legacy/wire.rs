@@ -229,6 +229,13 @@ impl Wire {
             wait_reason: (!self.reason.is_empty()).then(|| self.reason.clone()),
             topology: String::new(),
             label: String::new(),
+            manual_cores: None,
+            min_cores: 0,
+            scheduler_version: 0,
+            restartable: false,
+            requeue_pending: false,
+            predecessor: None,
+
             pending: self.cancel,
             cpus: crate::topology::cpus(bits),
             threads: self.threads,

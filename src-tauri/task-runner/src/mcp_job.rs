@@ -31,6 +31,8 @@ pub struct McpJob {
     pub queue_id: String,
     pub context_id: String,
     pub kind: Kind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub command: String,
     pub cwd: PathBuf,
     pub max_run_minutes: u32,
@@ -262,6 +264,10 @@ fn receive() -> Result<(Session, Request), String> {
     }
     let task: McpJob = serde_json::from_slice(&data).map_err(|_| BAD)?;
     if task.version != 1
+        || task
+            .title
+            .as_deref()
+            .is_some_and(|s| !crate::capture::valid_title(s))
         || !valid_mcp_command(&task.command)
         || !(1..=120).contains(&task.max_run_minutes)
         || !(1..=360).contains(&task.wait_minutes)
@@ -282,6 +288,12 @@ fn receive() -> Result<(Session, Request), String> {
             registered: Cell::new(false),
         },
         Request {
+            title: task.title,
+            min_cores: None,
+            restartable: false,
+            share_command: false,
+            log_file: None,
+            capture_output: std::env::var("SWARMTERM_TASK_CAPTURE_OUTPUT").as_deref() == Ok("1"),
             kind: task.kind,
             run: task.command,
             cwd: task.cwd,

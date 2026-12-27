@@ -113,6 +113,7 @@ struct Owner<'a> {
     row: Entry,
     birth: u64,
     queued_ticks: u64,
+    start_revision: Option<u64>,
     guards: Guards,
     report: Reporter,
     learned: Option<f64>,
@@ -120,7 +121,8 @@ struct Owner<'a> {
 }
 
 fn replace(tickets: &mut Vec<Ticket>, row: &Entry, birth: u64, queued_ticks: u64) {
-    let current = Ticket {
+    let mut current = Ticket {
+        scheduling: None,
         row: row.clone(),
         birth,
         seen_ms: now(),
@@ -128,8 +130,10 @@ fn replace(tickets: &mut Vec<Ticket>, row: &Entry, birth: u64, queued_ticks: u64
         queued_ticks,
     };
     if let Some(t) = tickets.iter_mut().find(|t| t.row.id == row.id) {
+        current.scheduling = t.scheduling.take();
         *t = current;
     } else {
+        scheduler::append(tickets, &mut current);
         tickets.push(current);
     }
     order(tickets);
@@ -196,6 +200,7 @@ impl Owner<'_> {
                 Ok(Some(Control::Cancel)) => Some(Control::Cancel),
                 _ => None,
             };
+            scheduler::sync(tickets, row);
             compatible(tickets, row)?;
             replace(tickets, row, self.birth, self.queued_ticks);
             if request != Ok(None) {
@@ -204,7 +209,9 @@ impl Owner<'_> {
             // A shared old slot can cover multiple physical units. A new
             // owner may not assume another runner's guard on its behalf.
             let blocked = queue.blocked(&[])?;
-            let hold = queue.recovering()? || !queue.waiters_present(tickets)?;
+            let hold = queue.recovering()?
+                || !queue.waiters_present(tickets)?
+                || tickets.iter().any(|t| t.row.requeue_pending);
             let rows: Vec<_> = tickets.iter().map(|t| &t.row).collect();
             let choice = reducer::admit(&self.pool, &rows, row, blocked, hold)?;
             let mut result = None;
@@ -217,13 +224,17 @@ impl Owner<'_> {
                 } => {
                     let mut guards = Guards::default();
                     if guards.acquire(queue, bits)? {
+                        self.start_revision = scheduler::start_revision(tickets, &row.id);
                         let mut grant = row.clone();
                         grant.started_ms = Some(now());
                         grant.state = State::Running;
-                        grant.wait_reason = None;
+                        grant.wait_reason = queue.legacy.is_none().then(|| "starting".into());
                         grant.cpus = cpus(bits);
                         grant.physical_cores = self.pool.count(bits);
                         grant.demand = demand;
+                        if grant.no_rebalance {
+                            grant.manual_cores = None;
+                        }
                         grant.threads = threads;
                         grant.estimate_gb =
                             records::estimate(self.learned, threads, grant.kind, self.total);
@@ -253,7 +264,12 @@ impl Owner<'_> {
         let mut state = queue.recover()?;
         let row = &mut self.row;
         let tickets = &mut state.entries;
+        scheduler::sync(tickets, row);
+        if row.requeue_pending {
+            return Ok(Heartbeat::Stable);
+        }
         replace(tickets, row, self.birth, self.queued_ticks);
+        scheduler::reconcile(tickets);
         let recovery = queue.recovering()? || !queue.waiters_present(tickets)?;
         let blocked = if let Some(legacy) = &queue.legacy {
             legacy.blocked(self.guards.slots.covered())?
@@ -353,6 +369,8 @@ fn execute(
     owner: &mut Owner<'_>,
     request: &Request,
     session: Option<&Session>,
+    budget: Duration,
+    caller: Option<&OwnedHandle>,
 ) -> Result<Outcome, String> {
     let queue = owner.queue;
     let row = &owner.row;
@@ -360,6 +378,14 @@ fn execute(
     if let Some(session) = session {
         session.verify(&request.cwd)?;
     }
+    if row.predecessor.is_some()
+        && !caller.is_some_and(|c| matches!(process::wait(c, Duration::ZERO), Ok(None)))
+    {
+        return Err("Interrupted: original caller ended".into());
+    }
+    let successor = row.predecessor.is_some();
+    let caller_live =
+        || caller.is_some_and(|c| matches!(process::wait(c, Duration::ZERO), Ok(None)));
     let child = job.spawn(
         request,
         row,
@@ -378,9 +404,23 @@ fn execute(
                     thread::sleep(Duration::from_secs(10));
                 }
             }
+            if let Some(serial) = owner.start_revision {
+                let _guard = queue.lock(Instant::now() + Duration::from_secs(2))?;
+                let mut state = queue.live()?;
+                scheduler::reconcile(&mut state.entries);
+                if scheduler::start_revision(&state.entries, &row.id) != Some(serial) {
+                    return Err("Reviewed start expired or lost a donor".into());
+                }
+            }
+            if successor && !caller_live() {
+                return Err("Interrupted before resume".into());
+            }
+            Ok(())
         },
     )?;
-    let budget = Duration::from_secs(u64::from(row.max_run_minutes) * 60);
+    // Only a successful ResumeThread acknowledges launch.
+    owner.row.wait_reason = None;
+
     #[cfg(debug_assertions)]
     let budget = if std::env::var_os("SWARMTERM_TASK_TEST_DIR").is_some() {
         std::env::var("SWARMTERM_TASK_TEST_TIMEOUT_MS")
@@ -430,12 +470,31 @@ fn execute(
                     }
                     _ => {}
                 }
+                if active.row.requeue_pending {
+                    if caller.is_some_and(|c| matches!(process::wait(c, Duration::ZERO), Ok(None)))
+                    {
+                        let _ = abort.send(());
+                        return Ok(());
+                    }
+                    active.row.requeue_pending = false;
+                    active.row.restartable = false;
+                    let _ = queue.transaction(Duration::from_secs(1), |tickets| {
+                        if let Some(t) = tickets.iter_mut().find(|t| t.row.id == active.row.id) {
+                            t.row.requeue_pending = false;
+                            t.row.restartable = false;
+                        }
+                        Ok(())
+                    });
+                }
                 if rx.recv_timeout(TICK) != Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
                     return Ok(());
                 }
             }
         });
         let result = loop {
+            if successor && !caller_live() {
+                break Err("Interrupted: original caller ended".into());
+            }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 break Ok(Outcome::TimedOut);
@@ -498,180 +557,318 @@ fn submit(request: Request, session: Option<&Session>) -> Result<Outcome, String
     let queue = Queue::locate()?;
     let birth = process::birth()?;
     let pid = std::process::id();
-    let queued_ticks = ticks();
-    let id = if queue.legacy.is_some() {
-        format!("{pid}-{queued_ticks}")
-    } else {
-        format!("{pid}-{birth}")
-    };
-    let deadline = Instant::now() + Duration::from_secs(u64::from(request.wait) * 60);
-    let (pool, row, registration) = queue.transaction(Duration::from_secs(5), |entries| {
-        if let Some(session) = session {
-            session.verify(&request.cwd)?;
-        }
-        let policy = super::policy()?;
-        let pool = crate::topology::detect_with(&policy)?;
-        if pool.eligible(request.no_rebalance).is_empty() {
-            return Err("no eligible CPU for the requested task".into());
-        }
-        let row = Entry {
-            id: id.clone(),
-            pid,
-            kind: request.kind,
-            state: State::Waiting,
-            cwd: crate::display(&request.cwd.to_string_lossy()),
-            max_run_minutes: request.max,
-            queued_ms: (queued_ticks - 621355968000000000) / 10000,
-            started_ms: None,
-            private_bytes: None,
-            private_sampled_ms: None,
-            cpus: vec![],
-            threads: 0,
-            priority: request.priority,
-            urgent: request.urgent,
-            no_rebalance: request.no_rebalance,
-            demand: 0,
-            physical_cores: 0,
-            estimate_gb: 0.,
-            peak_bytes: None,
-            tuning_failures: 0,
-            wait_reason: Some("queue".into()),
-            pending: None,
-            topology: pool.identity(),
-            label: if policy.preview_commands && session.is_none() {
-                crate::display(&request.run).chars().take(80).collect()
-            } else {
-                String::new()
-            },
+    if request.restartable
+        && (session.is_some()
+            || queue.legacy.is_some()
+            || ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
+                .iter()
+                .any(|k| std::env::var_os(k).is_some()))
+    {
+        return Err("Restart requires a local native console supervisor".into());
+    }
+    let caller = request.restartable.then(process::caller).transpose()?;
+    let mut budget = Duration::from_secs(u64::from(request.max) * 60);
+    let mut wait = Duration::from_secs(u64::from(request.wait) * 60);
+    let mut predecessor: Option<String> = None;
+    let mut reserved_rank = None;
+    let mut successor_waiter = None;
+    let mut urgent = request.urgent;
+    loop {
+        let queued_ticks = ticks();
+        let id = if predecessor.is_some() {
+            format!("{pid}-{birth}-2")
+        } else if queue.legacy.is_some() {
+            format!("{pid}-{queued_ticks}")
+        } else {
+            format!("{pid}-{birth}")
         };
-        compatible(entries, &row)?;
-        replace(entries, &row, birth, queued_ticks);
-        Ok((pool, row, queue.register_waiter(pid, birth)?))
-    })?;
-    if let Some(session) = session {
-        if let Err(e) = session.register(&id) {
-            drop(registration);
-            let _ = queue.transaction(Duration::from_secs(1), |entries| {
-                entries.retain(|t| t.row.id != id);
-                Ok(())
-            });
-            return Err(e);
+        let deadline = Instant::now() + wait;
+        let (pool, row, registration) = queue.transaction(Duration::from_secs(5), |entries| {
+            if let Some(session) = session {
+                session.verify(&request.cwd)?;
+            }
+            let policy = super::policy()?;
+            let pool = crate::topology::detect_with(&policy)?;
+            if pool.eligible(request.no_rebalance).is_empty() {
+                return Err("no eligible CPU for the requested task".into());
+            }
+            let min_cores = request.min_cores.unwrap_or_default();
+            if min_cores > 0
+                && (request.no_rebalance
+                    || queue.legacy.is_some()
+                    || min_cores > pool.max.min(pool.lone))
+            {
+                return Err(
+                    "Minimum cores require a dynamic native task within shared and solo caps"
+                        .into(),
+                );
+            }
+            if (min_cores > 0 || caller.is_some())
+                && entries.iter().any(|t| t.row.scheduler_version != 1)
+            {
+                return Err("Drain older task owners first".into());
+            }
+            let row = Entry {
+                min_cores,
+                manual_cores: None,
+                scheduler_version: u8::from(queue.legacy.is_none()),
+                restartable: caller.is_some() && predecessor.is_none(),
+                requeue_pending: false,
+                predecessor: predecessor.clone(),
+                id: id.clone(),
+                pid,
+                kind: request.kind,
+                state: State::Waiting,
+                cwd: crate::display(&request.cwd.to_string_lossy()),
+                max_run_minutes: request.max,
+                queued_ms: (queued_ticks - 621355968000000000) / 10000,
+                started_ms: None,
+                private_bytes: None,
+                private_sampled_ms: None,
+                cpus: vec![],
+                threads: 0,
+                priority: request.priority,
+                urgent,
+                no_rebalance: request.no_rebalance,
+                demand: 0,
+                physical_cores: 0,
+                estimate_gb: 0.,
+                peak_bytes: None,
+                tuning_failures: 0,
+                wait_reason: Some("queue".into()),
+                pending: None,
+                topology: pool.identity(),
+                label: if let Some(title) = request
+                    .title
+                    .as_ref()
+                    .filter(|s| crate::capture::safe_title(s))
+                {
+                    crate::display(title).chars().take(80).collect()
+                } else if policy.preview_commands && session.is_none() {
+                    crate::display(&request.run).chars().take(80).collect()
+                } else {
+                    String::new()
+                },
+            };
+            compatible(entries, &row)?;
+            replace(entries, &row, birth, queued_ticks);
+            if let Some(rank) = reserved_rank {
+                scheduler::insert_successor(entries, &id, rank, urgent);
+            }
+            if row.restartable {
+                scheduler::record_wait(entries, &id, wait.as_secs());
+            }
+            let waiter = match successor_waiter.take() {
+                Some(marker) => marker,
+                None => queue.register_waiter(pid, birth)?,
+            };
+            Ok((pool, row, waiter))
+        })?;
+        if let Some(session) = session {
+            if let Err(e) = session.register(&id) {
+                drop(registration);
+                let _ = queue.transaction(Duration::from_secs(1), |entries| {
+                    entries.retain(|t| t.row.id != id);
+                    Ok(())
+                });
+                return Err(e);
+            }
         }
-    }
-    let learned = records::learned(queue.data(), &row);
-    let total = crate::topology::memory().map(|m| m.0);
-    let preview = if row.label.is_empty() {
-        String::new()
-    } else {
-        crate::display(&request.run).chars().take(100).collect()
-    };
-    let mut owner = Owner {
-        queue: &queue,
-        pool,
-        row,
-        birth,
-        queued_ticks,
-        guards: Guards::default(),
-        report: Reporter::new(preview, session.is_some()),
-        learned,
-        total,
-    };
-    owner.report.event(&queue, &owner.row, "queued", None, &[]);
-    if owner.pool.reserved.is_empty() {
+        if let Some(old) = predecessor.as_deref() {
+            let _guard = queue.lock(Instant::now() + Duration::from_secs(5))?;
+            if let Err(e) = completion::record(&queue, old, "requeued", 96, Some(id.clone())) {
+                drop(_guard);
+                let _ = queue.transaction(Duration::from_secs(1), |entries| {
+                    entries.retain(|t| t.row.id != id);
+                    Ok(())
+                });
+                return Err(e);
+            }
+        }
+        let _capture = crate::capture::start(&request, &row.id);
+        let learned = records::learned(queue.data(), &row);
+        let total = crate::topology::memory().map(|m| m.0);
+        let preview = if row.label.is_empty() || request.title.is_some() {
+            String::new()
+        } else {
+            crate::display(&request.run).chars().take(100).collect()
+        };
+        let mut owner = Owner {
+            queue: &queue,
+            pool,
+            row,
+            birth,
+            queued_ticks,
+            start_revision: None,
+            guards: Guards::default(),
+            report: Reporter::new(preview, session.is_some()),
+            learned,
+            total,
+        };
         owner
             .report
-            .say("No CPU reserved for desktop applications".into());
-    }
-    let mut next = Instant::now();
-    let mut registration = Some(registration);
-    let result = loop {
-        if Instant::now() >= deadline {
-            break Ok(Outcome::GaveUp);
+            .say(format!("ticket {id}{}", _capture.receipt()));
+        owner.report.event(&queue, &owner.row, "queued", None, &[]);
+        if owner.pool.reserved.is_empty() {
+            owner
+                .report
+                .say("No CPU reserved for desktop applications".into());
         }
-        if queue.action(&id) == Ok(Some(Control::Cancel)) {
-            break Ok(Outcome::Cancelled);
-        }
-        let decision = owner.wait_tick(deadline);
-        if Instant::now() >= deadline {
-            break Ok(Outcome::GaveUp);
-        }
-        match decision {
-            Ok(Some((row, guards))) => {
-                drop(registration.take());
-                owner.row = row;
-                owner.guards = guards;
-                break execute(&mut owner, &request, session);
+        let mut next = Instant::now();
+        let mut registration = Some(registration);
+        let result = loop {
+            if Instant::now() >= deadline {
+                break Ok(Outcome::GaveUp);
             }
-            Err(TransactionError::Other(e)) => {
-                if queue.action(&id) == Ok(Some(Control::Cancel)) {
-                    break Ok(Outcome::Cancelled);
-                }
-                break Err(e);
+            if queue.action(&id) == Ok(Some(Control::Cancel)) {
+                break Ok(Outcome::Cancelled);
             }
-            _ => {}
-        }
-        if Instant::now() >= next {
-            let mut reason = owner
-                .row
-                .wait_reason
-                .as_deref()
-                .unwrap_or("queue")
-                .to_owned();
-            if let Ok(status) = crate::snapshot() {
-                if let Some(position) = status.entries.iter().position(|e| e.id == id) {
-                    reason.push_str(&format!(
-                        ", position {} of {}",
-                        position + 1,
-                        status.entries.len()
-                    ));
-                }
-                if let Some(p) = status.pool {
-                    reason.push_str(&format!(
-                        ", {}/{} cores free, share {}",
-                        p.free, p.total, p.share
-                    ));
-                }
+            if predecessor.is_some()
+                && !caller
+                    .as_ref()
+                    .is_some_and(|c| matches!(process::wait(c, Duration::ZERO), Ok(None)))
+            {
+                break Err("Interrupted: original caller ended".into());
             }
-            owner.report.say(format!("pid {pid} waiting for {reason}"));
-            next = Instant::now() + Duration::from_secs(60);
-        }
-        thread::sleep(
-            Duration::from_secs(2).min(deadline.saturating_duration_since(Instant::now())),
-        );
-    };
-    drop(registration);
-    let (name, code) = result
-        .as_ref()
-        .map(Outcome::details)
-        .unwrap_or(("start-failed", 1));
-    owner
-        .report
-        .event(&queue, &owner.row, name, Some(code), &[]);
-    let cleanup = queue.transaction(Duration::from_secs(5), |tickets| {
-        if matches!(result, Ok(Outcome::Finished(_))) {
-            let _ = records::learn(queue.data(), &owner.row);
-        }
-        tickets.retain(|t| t.row.id != id);
-        Ok(())
-    });
-    drop(owner.guards);
-    let marker = queue.marker(&id);
-    if reject_link(&marker).is_ok() {
-        let _ = fs::remove_file(marker);
-    }
-    if matches!(&result, Ok(Outcome::Cancelled | Outcome::Aborted)) {
-        let ack = queue.ack(&id);
-        if let Ok(mut f) = fs::File::create_new(ack) {
-            let _ = write!(f, "{name}");
-        }
-    }
-    if cleanup.is_err() {
+            let decision = owner.wait_tick(deadline);
+            if Instant::now() >= deadline {
+                break Ok(Outcome::GaveUp);
+            }
+            match decision {
+                Ok(Some((row, guards))) => {
+                    drop(registration.take());
+                    owner.row = row;
+                    owner.guards = guards;
+                    wait = deadline.saturating_duration_since(Instant::now());
+                    let start = Instant::now();
+                    let result = execute(&mut owner, &request, session, budget, caller.as_ref());
+                    budget = budget.saturating_sub(start.elapsed());
+                    break result;
+                }
+                Err(TransactionError::Other(e)) => {
+                    if queue.action(&id) == Ok(Some(Control::Cancel)) {
+                        break Ok(Outcome::Cancelled);
+                    }
+                    break Err(e);
+                }
+                _ => {}
+            }
+            if Instant::now() >= next {
+                let mut reason = owner
+                    .row
+                    .wait_reason
+                    .as_deref()
+                    .unwrap_or("queue")
+                    .to_owned();
+                if let Ok(status) = crate::snapshot() {
+                    if let Some(position) = status.entries.iter().position(|e| e.id == id) {
+                        reason.push_str(&format!(
+                            ", position {} of {}",
+                            position + 1,
+                            status.entries.len()
+                        ));
+                    }
+                    if let Some(p) = status.pool {
+                        reason.push_str(&format!(
+                            ", {}/{} cores free, share {}",
+                            p.free, p.total, p.share
+                        ));
+                    }
+                }
+                owner.report.say(format!("pid {pid} waiting for {reason}"));
+                next = Instant::now() + Duration::from_secs(60);
+            }
+            thread::sleep(
+                Duration::from_secs(2).min(deadline.saturating_duration_since(Instant::now())),
+            );
+        };
+        drop(registration);
+        let status = result
+            .as_ref()
+            .map(Outcome::details)
+            .map_or(1, |(_, code)| code);
+        let result = match _capture.finish(status, matches!(&result, Ok(Outcome::Finished(_)))) {
+            Ok(()) => result,
+            Err(error) => {
+                owner.report.say(error.into());
+                Ok(Outcome::ExecutionFailed)
+            }
+        };
+        let (name, code) = result
+            .as_ref()
+            .map(Outcome::details)
+            .unwrap_or(("start-failed", 1));
         owner
             .report
-            .say("Task ended. Cleanup pending, check -Status before starting more work.".into());
+            .event(&queue, &owner.row, name, Some(code), &[]);
+
+        let cleanup = queue.transaction(Duration::from_secs(5), |tickets| {
+            let restarting = owner.row.requeue_pending && matches!(&result, Ok(Outcome::Aborted));
+            if restarting {
+                let t = tickets
+                    .iter()
+                    .find(|t| t.row.id == id)
+                    .ok_or("Restart reservation missing")?;
+                reserved_rank = Some(
+                    t.scheduling
+                        .as_ref()
+                        .and_then(|i| i.rank)
+                        .ok_or("Reserved position missing")?,
+                );
+                urgent = t.row.urgent;
+                // Keep the existing admission barrier closed until the new
+                // ticket has replaced the stopped owner and its claims.
+                successor_waiter = Some(queue.register_waiter(pid, birth)?);
+                completion::record(&queue, &id, "restart-interrupted", code, None)?;
+            } else if let Err(e) = completion::record(&queue, &id, name, code, None) {
+                owner.report.say(format!("Completion unavailable: {e}"));
+            }
+            if owner.row.wait_reason.is_none() {
+                if let Some(t) = tickets.iter_mut().find(|t| t.row.id == id) {
+                    t.row.wait_reason = None;
+                }
+                scheduler::reconcile(tickets);
+            }
+            if matches!(result, Ok(Outcome::Finished(_))) {
+                let _ = records::learn(queue.data(), &owner.row);
+            }
+            tickets.retain(|t| t.row.id != id);
+            scheduler::reconcile(tickets);
+            Ok(())
+        });
+        drop(owner.guards);
+        let marker = queue.marker(&id);
+        if reject_link(&marker).is_ok() {
+            let _ = fs::remove_file(marker);
+        }
+        if matches!(&result, Ok(Outcome::Cancelled | Outcome::Aborted)) {
+            let ack = queue.ack(&id);
+            if let Ok(mut f) = fs::File::create_new(ack) {
+                let _ = write!(f, "{name}");
+            }
+        }
+        if cleanup.is_err() {
+            owner.report.say(
+                "Task ended. Cleanup pending, check -Status before starting more work.".into(),
+            );
+        }
+        cleanup_files(&queue.dir);
+        if owner.row.requeue_pending && matches!(&result, Ok(Outcome::Aborted)) {
+            if cleanup.is_err()
+                || predecessor.is_some()
+                || budget.is_zero()
+                || wait.is_zero()
+                || !caller
+                    .as_ref()
+                    .is_some_and(|c| matches!(process::wait(c, Duration::ZERO), Ok(None)))
+            {
+                return Err("Original stopped, restart interrupted".into());
+            }
+            predecessor = Some(id);
+            continue;
+        }
+        return result;
     }
-    cleanup_files(&queue.dir);
-    result
 }
 
 #[cfg(test)]

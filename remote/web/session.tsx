@@ -47,7 +47,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const refresh = useCallback(() => { void ref.current?.request({ op: 'account.refresh' }) }, [])
   const { ready, connectionError, problem, pcQuiet, takeOver, pairingCode, fallback, showFallback } =
     usePcConnection(pc, ref, { receive, disconnected, resetContent, notify: message => notify(message) })
-  const [inventory, setInventory] = useState<Pick<Response, 'workspaces' | 'launch' | 'note' | 'tasksAvailable'>>()
+  const [inventory, setInventory] = useState<Pick<Response, 'workspaces' | 'launch' | 'note' | 'tasksAvailable' | 'taskControlAvailable'>>()
   const rows = inventory?.workspaces ?? []
   const received = useRef<Workspace[]>(undefined)
   const [recent, browse] = useState<(Workspace & { destination?: Pane }) | 'expired'>()
@@ -168,7 +168,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
         }
       }
       identity.current = p?.generation
-      setInventory({ workspaces: rows, launch: r.launch, note: r.note, tasksAvailable: r.tasksAvailable })
+      setInventory({ workspaces: rows, launch: r.launch, note: r.note, tasksAvailable: r.tasksAvailable, taskControlAvailable: r.taskControlAvailable })
     }
     if (r.target && r.target === current.current && r.generation === identity.current && watching.current) {
       const chat = watching.current === 'chat'
@@ -409,7 +409,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       }
     } },
     tasks: ready && ref.current && inventory
-      ? { client: ref.current, available: inventory.tasksAvailable === true, quiet: pcQuiet } : undefined,
+      ? { client: ref.current, control: inventory.taskControlAvailable, available: inventory.tasksAvailable === true, quiet: pcQuiet } : undefined,
     unread: seen.unread, current: target, rows, note: inventory?.note,
     previous: messages.previous, expired: recent === 'expired', busy: busy || !inventory,
     navigate, create, act: confirmation.act,
@@ -526,7 +526,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
         {inChat && (
           <div className="session-bar">
             {!desktop && <PaneDrawer key={inChat} {...directoryProps} allWorkspaces={() => navigate()} />}
-            {branch ? <><span className="agent-readonly">Read only</span>{quota}</> : <>
+            {branch ? <><span className="agent-readonly">Read only</span>{quota}
+              {directoryProps.tasks?.available && <Tasks {...directoryProps.tasks} scope={{ workspaceId: w.id, paneId: p.id, generation: p.generation, branch }} />}</> : <>
               <button className="session-toggle" aria-label="Show session controls" aria-haspopup="dialog"
                 aria-description={p.name + ' · ' + paneStatusLabel(p)} aria-expanded={!!controls} onClick={e => showControls(e.currentTarget)}>
                 <span className="session-heading"><b title={p.name}>{p.name}</b>{quota}</span>
@@ -714,7 +715,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                     ...change, agent: p.agent, accountRevision: p.account!.revision,
                   }), trigger, name)} />
               )}
-              {directoryProps.tasks?.available && <Tasks {...directoryProps.tasks} />}
+              {directoryProps.tasks?.available && <Tasks {...directoryProps.tasks} scope={{ workspaceId: w.id, paneId: p.id, generation: p.generation }} />}
             </SessionSheet>}
             <Chat
               online={!pcQuiet}

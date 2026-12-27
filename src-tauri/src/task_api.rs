@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::{
     path::{Component, Path, PathBuf},
     sync::{Mutex, MutexGuard},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use swarmterm_task::{self as runner, Control, McpFrame, McpJob, McpOutcome};
 use tauri::{AppHandle, Manager};
@@ -28,11 +28,13 @@ struct Record {
     request: String,
     hash: [u8; 32],
     created: Instant,
+    submitted_ms: u64,
     job: Option<McpJob>,
     ticket: Option<String>,
     status: &'static str,
     exit: Option<i32>,
     controlling: bool,
+    origin_valid: bool,
 }
 impl Record {
     fn done(&self) -> bool {
@@ -51,7 +53,7 @@ impl Record {
         let j = self.job.as_ref()?;
         Some(
             json!({"taskId":self.id,"pane":self.owner.pane,"agent":self.owner.agent,
-            "cwd":j.cwd,"command":j.command,"kind":j.kind,"maxRunMinutes":j.max_run_minutes,
+            "title":j.title,"cwd":j.cwd,"command":j.command,"kind":j.kind,"maxRunMinutes":j.max_run_minutes,
             "waitMinutes":j.wait_minutes,"priority":j.priority,"urgent":j.urgent,
             "noRebalance":j.no_rebalance,"expiresInSeconds":TTL.saturating_sub(self.created.elapsed()).as_secs_f64()}),
         )
@@ -127,6 +129,11 @@ fn check_limit(list: &[Record], owner: &Owner) -> Result<(), String> {
     Ok(())
 }
 fn submit(owner: Owner, body: Value) -> Result<String, String> {
+    // Capture the submitting session before validation and any approval delay.
+    let submitted_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| UNAVAILABLE)?
+        .as_millis() as u64;
     let request = body["requestId"].as_str().ok_or(INVALID)?.to_owned();
     let hash: [u8; 32] = Sha256::digest(body.to_string().as_bytes()).into();
     if let Some(result) = replay(ledger()?.as_slice(), &owner, &request, &hash) {
@@ -143,7 +150,12 @@ fn submit(owner: Owner, body: Value) -> Result<String, String> {
     fields.insert("version".into(), json!(1));
     fields.insert("cwd".into(), json!(path));
     let job: McpJob = serde_json::from_value(payload).map_err(|_| INVALID)?;
-    if !runner::valid_mcp_command(&job.command) {
+    if job
+        .title
+        .as_deref()
+        .is_some_and(|s| !runner::capture::valid_title(s))
+        || !runner::valid_mcp_command(&job.command)
+    {
         return Err(INVALID.into());
     }
     let mut list = ledger()?;
@@ -157,11 +169,13 @@ fn submit(owner: Owner, body: Value) -> Result<String, String> {
         hash,
         id: uuid::Uuid::new_v4().to_string(),
         created: Instant::now(),
+        submitted_ms,
         job: Some(job),
         ticket: None,
         status: PENDING,
         exit: None,
         controlling: false,
+        origin_valid: false,
     };
     let answer = row.view().to_string();
     list.push(row);
@@ -382,6 +396,7 @@ fn prepare(
         inherited.set("PATH", path);
     }
     for name in [
+        "SWARMTERM_TASK_CAPTURE_OUTPUT",
         "SystemRoot",
         "WINDIR",
         "SystemDrive",
@@ -421,6 +436,8 @@ async fn execute(
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let wire = serde_json::to_vec(&job).map_err(|_| ())?;
     let queue = job.queue_id.clone();
+    let app_check = app.clone();
+    let owner_check = owner.clone();
     let prepared = tauri::async_runtime::spawn_blocking(move || prepare(app, &owner, &job))
         .await
         .map_err(|_| ())?;
@@ -459,9 +476,13 @@ async fn execute(
                 && queue_id == queue
                 && ticket.starts_with(&format!("{pid}-")) =>
             {
+                // A stale registration still needs to drain the approved process,
+                // but cannot establish a conversation binding.
+                let current = crate::task_guidance::owner_live(&app_check, &owner_check);
                 let mut list = ledger().map_err(|_| ())?;
                 let row = list.iter_mut().find(|r| r.id == id).ok_or(())?;
                 row.status = "registered";
+                row.origin_valid = current;
                 row.ticket = Some(ticket);
             }
             McpFrame::Complete {
@@ -492,6 +513,27 @@ async fn execute(
     Err(())
 }
 
+pub(crate) fn registered_owners(
+    queue: &str,
+) -> std::collections::HashMap<String, (String, String, u64)> {
+    let Ok(rows) = ledger() else {
+        return Default::default();
+    };
+    rows.iter()
+        .filter(|r| r.origin_valid && r.owner.queue == queue && r.status == "registered")
+        .filter_map(|r| {
+            Some((
+                r.ticket.clone()?,
+                (
+                    r.owner.pane.clone(),
+                    r.owner.generation.clone(),
+                    r.submitted_ms,
+                ),
+            ))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -509,11 +551,14 @@ mod tests {
                 queue: "q".into(),
             },
             created: Instant::now(),
+            submitted_ms: 123,
             status: PENDING,
             exit: None,
             ticket: None,
             controlling: false,
+            origin_valid: false,
             job: Some(McpJob {
+                title: None,
                 version: 1,
                 queue_id: "q".into(),
                 context_id: "c".into(),

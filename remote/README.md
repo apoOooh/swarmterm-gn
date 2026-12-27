@@ -262,15 +262,19 @@ an uncertain send.
 | Pane-scoped `session.list`, `thread.get`, `pane.resume` | Select **Resume session** on an idle pane, search its recent conversations and preview one. Confirm **Resume here** to stop that pane's agent and restart it with the chosen transcript, keeping its account, folder and launch mode. |
 | Scoped `session.list`, `thread.get`, `session.resume` | Scan on request, preview or resume using `workspaceId` and the returned opaque `recentId`. A saved conversation uses its saved pane ID instead. Resume starts a background workspace. |
 
-### Read-only Tasks dashboard
+### Remote Tasks
 
-The desktop advertises `tasksAvailable: true` in the workspace inventory.
-Clients that see no flag show **Update PC for Tasks**. The paired browser
-requests `tasks.get` while the Tasks dialog is visible. It waits three
-seconds after each response and permits one outstanding read per connection.
-It pauses when hidden or when the PC is unresponsive. A delayed or failed
-update marks any retained sample as the last reading. The desktop can reuse
-a sample for two seconds within the same connection.
+A desktop advertising `taskControlAvailable` accepts `tasks.control` over the
+paired channel. Without additional desktop grants, monitoring stays anonymous.
+The visible dashboard polls once per second after responses and pauses when
+hidden. Session filters require a verified launch binding or a verified tool
+receipt. Jobs without sufficient evidence remain in All sessions. Opaque handles
+expire on disconnect. A preview binds the ordered queue and physical grants.
+The phone confirms once before a change and checks its status after submission.
+Captured output and explicitly revealed commands have separate permissions.
+
+Older desktops advertise only `tasksAvailable`. The phone uses `tasks.get` for
+anonymous monitoring. Without either capability it offers **Update PC for Tasks**.
 
 The `tasks` response contains `sampledAtMs`, optional whole-PC `cpuPercent`,
 `physicalTotalBytes` and `physicalAvailableBytes`, then the queue's logical

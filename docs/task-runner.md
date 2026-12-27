@@ -38,6 +38,23 @@ The shell waits while the task queues and runs. It receives the command's output
 
 Swarmterm sets `SWARMTERM_TASK_RUNNER` to a verified executable copy and `SWARMTERM_TASK_QUEUE_ID` to the expected queue identity. An external shell can invoke the installed `swarmterm-task.exe` by absolute path under the same Windows user. No PATH change is needed.
 
+## Name a task and share output
+
+Use a short action and target with `-Title` or the optional MCP `title`. The limit is 80 graphemes and 320 UTF-8 bytes. Control characters and bidirectional overrides are rejected. Keep titles free of private information. A title can appear in the local queue even with command previews disabled.
+
+To keep a local log and allow an authorized Remote viewer to follow it, choose a **new** file. A relative name uses the task working folder.
+
+```powershell
+& $env:SWARMTERM_TASK_RUNNER -Kind test -Title "Test parser" -MaxRunMinutes 10 -CaptureOutput -LogFile parser-check.log -Run 'npm test'
+```
+
+- `-LogFile` sends both streams to that file and refuses to replace an existing file. Local bytes are unmasked. Redirection inside `-Run` bypasses capture. Remote cannot open or follow a log by path.
+- `-CaptureOutput` enables a bounded copy for this invocation. Without a log, capture leaves interactive console streams alone. To opt in for a group of new tasks, set `SWARMTERM_TASK_CAPTURE_OUTPUT=1` in the runner's inherited environment. Approved MCP work uses the desktop environment and still returns no output to the agent.
+- The viewer receives completed lines, including carriage-return progress. Ordering across stdout and stderr is the order observed by the runner. Long or binary lines can be omitted. A fast producer can cause gaps. No output alone cannot establish completion.
+- `-ShareCommand` separately permits revealing the submitted shell string while the task is live. It excludes detected secrets, control characters and commands over 6,144 UTF-8 bytes. MCP commands are ineligible. Only enable this for commands you have checked yourself.
+
+[Task privacy and retention](../PRIVACY.md#task-data-and-command-visibility) describes the separate desktop permissions and masking limits.
+
 ## Choose limits
 
 | Option | Effect |
@@ -94,7 +111,9 @@ Child processes receive fixed thread hints through `CARGO_BUILD_JOBS`, `GOMAXPRO
 
 Current task memory is private memory sampled from job members. Peak is the Windows job peak. Estimates learn from completed runs by kind and working folder, including commands that exit nonzero. A first build estimates 1 GiB per thread up to 12 GiB. Tests start at 2 GiB. A later run uses 120% of the recorded peak, with a 0.5 GiB floor before applying a cap of total physical memory less 6 GiB when known. This is an estimate only. Treat missing values as unavailable.
 
-On a paired phone, **Tasks** shows PC-wide CPU and physical memory use separately from queue capacity and allocation. It lists up to 100 tasks with anonymous labels. The queue belongs to this user and edition. The PC totals include other activity. This dashboard is read-only. CPU may need a second sample after opening.
+On a paired phone, **Tasks** refreshes every second. CPU and RAM include the whole PC. Queue totals cover this user and edition. [Remote settings](user-guide.md#check-pc-usage-and-queued-tasks) control access to titles, session filters, shared commands, captured output, scheduling and stopping tasks. Old owners and legacy sharing can prevent scheduling.
+
+Use `-Restartable` only for local, repeatable shell jobs. The supervisor permits one restart with the remaining time budget. Restarting loses progress and may repeat side effects. It is unavailable with `-LogFile`, MCP and SSH. Use the global queue to adjust core grants. These change process affinity, not thread counts already chosen by running tools.
 
 ## Sharing a legacy queue
 
