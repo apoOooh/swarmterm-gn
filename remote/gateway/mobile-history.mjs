@@ -36,6 +36,51 @@ async function rows(page, first, last) {
 }
 
 export function registerHistory(mobile) {
+  for (const agent of ['codex','claude-code']) {
+    const snapshot=inventory()
+    snapshot.workspaces[0].panes[1].agent=agent
+    mobile('search in chat scans older pages, filters authors and restores '+agent,async f=>{
+      const {page}=f
+      const button=name=>page.getByRole('button',{name,exact:true})
+      const tail=range(22,40)
+      tail.messages[4].text='Task **history** is available'
+      tail.messages[10].text='Task history?'
+      tail.messages[10].role='user'
+      f.respond=q=>{
+        assert.equal(q.op,'thread.get')
+        return {page:q.before==='before-22'?range(10,21):{found:true,messages:[
+          {role:'assistant',key:'1',text:'Task history from last week.'}
+        ]}}
+      }
+      await open(f,tail)
+      await page.getByLabel('Message '+agent,{exact:true}).fill('Preserved draft')
+      await align(row(page,30))
+      await frames(page)
+      const before=await position(page,30)
+      await button('More session actions').tap()
+      await button('Search in chat').tap()
+      const input=page.getByLabel('Search messages')
+      await input.fill('Task history')
+      await page.getByText('1 of 3',{exact:true}).waitFor()
+      assert.deepEqual(cursors(f),['before-22','before-10'])
+      await button('Older match').tap()
+      await page.getByText('2 of 3',{exact:true}).waitFor()
+      await button('All results').tap()
+      await button('Agent 2').tap()
+      await page.locator('.find-hit').last().tap()
+      await frames(page)
+      const offset=await page.locator('[data-message="1"]').evaluate(node=>
+        node.getBoundingClientRect().top-node.closest('.thread').getBoundingClientRect().top)
+      assert.ok(offset>=0 && offset<300)
+      await input.fill('[missing]')
+      await page.getByText('No matches',{exact:true}).waitFor()
+      await button('Done').tap()
+      await frames(page)
+      assert.ok(Math.abs(await position(page,30)-before)<2)
+      assert.equal(await page.getByLabel('Message '+agent,{exact:true}).inputValue(),'Preserved draft')
+      assert.equal(await page.locator('.chat-search').count(),0)
+    },{snapshot})
+  }
   mobile('chat header toggle keeps the current row in view', async (f) => {
     const { page } = f
     await open(f, range(1, 25))

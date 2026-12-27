@@ -49,6 +49,19 @@ async function visit(page, count, name) {
   await button(menu(page), name).tap()
 }
 export function registerAgents(mobile) {
+  mobile('search in chat follows the active subagent only', async ({page})=>{
+    await enter(page)
+    await visit(page,2,'Review permissions')
+    await button(page,'Search in chat').tap()
+    await page.getByLabel('Search messages').fill('earlier child')
+    await page.getByText('1 of 1',{exact:true}).waitFor()
+    await button(page,'All results').tap()
+    await item(page,'Earlier child').waitFor()
+    await page.goBack()
+    await page.locator('.find-results').waitFor({state:'detached'})
+    await button(page,'Done').tap()
+    await trail(page).waitFor()
+  },paired())
   mobile('quoted reply from a read-only subagent returns to the main draft', async f => {
     const {page} = f
     await enter(page)

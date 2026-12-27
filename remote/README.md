@@ -273,6 +273,8 @@ expire on disconnect. A preview binds the ordered queue and physical grants.
 The phone confirms once before a change and checks its status after submission.
 Task details show captured commands and recent output automatically, subject to separate viewing permissions.
 
+In a conversation, use **⋯ → Search in chat**. A subagent has a search icon beside its breadcrumb. Search matches rendered user and agent text, including earlier pages. It skips tool output. Older messages load in batches of 24 reads. Use Continue search to go further, or refine a query with over 5,000 matches. Search terms stay in the browser.
+
 Completed tasks are available across sessions under **Tasks → History** for seven days by default. The PC stores the verbatim command, recent console output and resource totals.
 
 Older desktops advertise only `tasksAvailable`. The phone uses `tasks.get` for

@@ -8,7 +8,7 @@ import { mediaInventory } from './media-read'
 import type { Reading } from './live-output'
 import { pruneReadings, readingKey, trail, useTraversal, type Route } from './navigation'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { ChevronLeft, ChevronRight, Ellipsis, Keyboard, MessagesSquare } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Ellipsis, Keyboard, MessagesSquare, Search } from 'lucide-react'
 import { NAVIGATION, notSent, paneRequest, paneTarget, supported, type Pane, type RemotePool, type Request, type Response, type Workspace } from '../../src/remote/protocol'
 import { ManualAnswer } from './manual-answer'
 import type { ReadScreen } from './live-screen'
@@ -118,6 +118,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const [agentTree, setAgentTree] = useState<AgentChoices>()
   const [restored, restoreView] = useState<Route>()
   function resetContent(resume = false) {
+    history.search(false)
     confirmation.cancel()
     showControls(undefined)
     setAnswer(undefined)
@@ -273,6 +274,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     restoreRoute(route)
   })
   useTraversal(restoreRoute, route => {
+    const back = document.querySelector<HTMLButtonElement>('.chat-search [data-search-back]')
+    if(back){back.click();return true}
     if (busy || pressing || poolEdit || creating) return true
     if (route.pc !== pc && (draft || messages.active.files?.length || messages.previous.length || messages.waiting.length)) {
       notify('Keep this PC open or use Back to PCs to review unsent messages.')
@@ -408,6 +411,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const branch = restored?.target === target && restored?.generation === p?.generation ? restored?.branch : undefined
   function selectAgent(id?: string) {
     if (!target || busy || pressing || trail.current.target !== target) return
+    history.search(false)
     const route = { ...trail.current, generation: p?.generation, branch: id }
     trail.visit(route)
     restoreView(route)
@@ -704,6 +708,9 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
               sendCommand={text => {
                 if (p.slash) void act(paneRequest(w.id, p, { op: 'slash.send', text, agent: p.agent, slash: p.slash }))
               }}>
+              {!readLive && p.history && <button onClick={()=>{showControls(undefined);history.search(true)}}>
+                <Search size={19} aria-hidden="true"/>Search in chat
+              </button>}
               {notices}
               {!w.saved && supported(p.agent) && p.phase !== 'exited' && (
                 <button aria-haspopup="dialog" disabled={busy || !!pressing}

@@ -1,0 +1,73 @@
+.chat-panel:has(.chat-search) { position:relative; }
+.chat-panel:has(.chat-search) > :is(.session-bar,.agent-bar) { display:none; }
+.chat-search {
+  flex:none;
+  padding:10px 14px 0;
+  background:#10151d;
+  border-bottom:1px solid #303642;
+  color:#b9c5d5;
+  font-size:14px;
+}
+.chat-search:has(.find-results) {
+  display:flex;
+  flex-direction:column;
+  position:absolute;
+  inset:0;
+  z-index:12;
+  background:#0e1117;
+}
+.find-line, .find-line label, .chat-search button, .find-filters {
+  display:flex;
+  align-items:center;
+  gap:8px;
+}
+.find-line { flex:none; }
+.find-line label {
+  padding-left:12px;
+  min-height:44px;
+  border-radius:12px;
+  border:1px solid #485766;
+  background:#0b0f15;
+  color:var(--accent);
+  min-width:0;
+  flex:1;
+}
+.find-line label:focus-within { border-color:var(--accent); }
+.find-line input {
+  background:transparent;
+  font-size:16px;
+  color:var(--text);
+  padding:0;
+  border:none;
+  min-width:0;
+  flex:1;
+  outline:none;
+}
+.chat-search button {
+  min-height:44px;
+  min-width:44px;
+  font-size:inherit;
+  justify-content:center;
+  padding:0 4px;
+  color:var(--accent);
+  border:none;
+  background:transparent;
+}
+.find-line span { margin-left:auto; font-size:13px; }
+.find-status:not(:empty) { display:flex; align-items:center; justify-content:space-between; padding-bottom:6px; font-size:13px; }
+.find-results { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; padding:2px 2px 18px; }
+.find-filters { position:sticky; top:0; background:#0e1117; padding:8px 0 16px; }
+.find-filters button { padding:0 14px; border:1px solid #303642; border-radius:24px; color:#b1bbcb; }
+.find-filters button[aria-pressed=true] { color:#8ce7c5; background:#1a3b33; border-color:#285046; }
+.chat-search .find-hit { display:block; text-align:left; color:var(--text); background:#151b24; width:100%; padding:14px; margin-bottom:10px; border:1px solid #303642; border-radius:14px; font-size:15px; line-height:1.55; overflow-wrap:anywhere; }
+.find-hit[aria-current=true] { border-color:#559f88; background:#142823; }
+.find-hit strong { display:flex; justify-content:space-between; color:var(--accent); font-size:13px; margin-bottom:7px; }
+.find-hit time { color:#a7b3c5; font-weight:400; }
+.find-hit mark, ::highlight(chat-hits) { color:#ffe0a2; background-color:#564825; }
+.find-hit[aria-current=true] mark, ::highlight(chat-current) { color:#07281f; background-color:#89ebc8; }
+.thread .search-current { outline:2px solid var(--accent); }
+@media(max-width:360px) {
+  .find-line { gap:2px; }
+  .chat-search { padding-inline:8px; }
+  .find-filters button { padding-inline:9px; }
+}

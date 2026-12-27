@@ -4,6 +4,8 @@
 
 ## [1.36.8] - 2026-12-27
 
+- Search main and subagent chats, including earlier messages. Jump between highlighted matches or filter results by author. Done restores the draft and reading position.
+
 - Tap live or saved task output to expand it. Back returns to the same task with search and follow controls intact.
 - Tasks shows free space on the Windows system drive and local project drives, combining shared volumes.
 - Commands are saved and displayed verbatim, including secrets. Command and output access remain separately configurable. Output masking remains enabled.
