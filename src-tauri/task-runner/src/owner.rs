@@ -108,6 +108,7 @@ fn cleanup_files(dir: &Path) {
 }
 
 struct Owner<'a> {
+    cpu_ms: Option<u64>,
     queue: &'a Queue,
     pool: Pool,
     row: Entry,
@@ -516,6 +517,7 @@ fn execute(
         drained?;
         result
     });
+    owner.cpu_ms = job.cpu_ms();
     owner.row.peak_bytes = job.peak().or(owner.row.peak_bytes);
     owner.row.tuning_failures = job.tuning_failures();
     if owner.row.tuning_failures > 0 {
@@ -694,6 +696,7 @@ fn submit(request: Request, session: Option<&Session>) -> Result<Outcome, String
             crate::display(&request.run).chars().take(100).collect()
         };
         let mut owner = Owner {
+            cpu_ms: None,
             queue: &queue,
             pool,
             row,
@@ -787,6 +790,8 @@ fn submit(request: Request, session: Option<&Session>) -> Result<Outcome, String
             .as_ref()
             .map(Outcome::details)
             .map_or(1, |(_, code)| code);
+        let retained = crate::capture::retain(&id);
+        let ended = now();
         let result = match _capture.finish(status, matches!(&result, Ok(Outcome::Finished(_)))) {
             Ok(()) => result,
             Err(error) => {
@@ -852,6 +857,10 @@ fn submit(request: Request, session: Option<&Session>) -> Result<Outcome, String
                 "Task ended. Cleanup pending, check -Status before starting more work.".into(),
             );
         }
+        if crate::archive::save(&owner.row, ended, owner.cpu_ms, name, code).is_err() {
+            owner.report.say("Unable to save task history".into());
+        }
+        drop(retained);
         cleanup_files(&queue.dir);
         if owner.row.requeue_pending && matches!(&result, Ok(Outcome::Aborted)) {
             if cleanup.is_err()

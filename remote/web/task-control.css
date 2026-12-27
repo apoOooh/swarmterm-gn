@@ -120,6 +120,8 @@
 .tc .tc-info button { margin-top: 6px; background: #223f38; width: 100%; }
 .tc .tc-drop { margin: 12px 0; padding: 14px; border: 1px dashed #536679; border-radius: 12px; color: #b7c8db; font-size: 13px; text-align: center; }
 .tc .tc-notice { margin: 8px 0; }
+.tc .tc-retention { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-block:12px; }
+.tc .tc-retention select { width:auto; min-height:44px; }
 .tc .tc-tabs { background: #161b23; padding: 4px; }
 .tc .tc-tabs button:not([aria-pressed=true]) { color: #adbbce; }
 .tc .tc-tabs:has(> :only-child) { display:none; }

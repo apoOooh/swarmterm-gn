@@ -6,6 +6,8 @@ export type TaskChange = { action: TaskAction; cores?: number | null; previous?:
 export type TaskControlRequest =
   | { kind: 'list' | 'summary'; scope?: TaskScope; cursor?: string; locate?: string }
   | { kind: 'detail' | 'command' | 'tail'; scope?: TaskScope; id: string; cursor?: string }
+  | { kind: 'history'; offset: number }
+  | { kind: 'retention'; days: number }
   | { kind: 'preview'; id: string; revision: string; change: TaskChange }
   | { kind: 'commit'; previewId: string; operationId: string; crossSession: boolean }
   | { kind: 'status'; operationId: string }
@@ -15,6 +17,11 @@ export type TaskItem = RemoteTaskRow & {
   title?: string
   origin?: string
   branch?: string
+  endedAt?: number
+  cpuMs?: number
+  waitMs?: number
+  peakBytes?: number
+  outcome?: string
   rank?: number
   hiddenBefore?: number
   mode?: 'auto' | 'manual' | 'fixed' | 'legacy'
@@ -32,6 +39,8 @@ export type TaskItem = RemoteTaskRow & {
 }
 export type TaskList = Omit<RemoteTasks, 'rows'> & {
   rows: TaskItem[]
+  retentionDays?: number
+  canSetRetention?: boolean
   revision: string
   physicalCapacity?: number
   physicalAllocated?: number

@@ -636,7 +636,7 @@ function connect() {
       if (!owner?.secret || savingTasks) return void reply(session, { id:q.id, error:'Reconnect to the desktop.' })
       return void reply(session, settingsReply(q, owner, () => active(session) && owner === device && !savingTasks, changeTaskAccess))
     }
-    const lane = q.op === 'tasks.control' && ['list','summary','detail','command','tail','status'].includes(q.taskControl?.kind ?? '') ? 'tasks.get' : q.op
+    const lane = q.op === 'tasks.control' && ['list','summary','detail','command','tail','status','history'].includes(q.taskControl?.kind ?? '') ? 'tasks.get' : q.op
     lanes.run(lane, permitted => execute(q, () => permitted() && active(session)),
       (outcome, timing) => void reply(session, answer(q, outcome, timing)))
   }

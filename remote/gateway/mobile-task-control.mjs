@@ -43,6 +43,37 @@ function paired() {
 }
 
 export function registerTaskControl(mobile) {
+  const archive = paired()
+  const archiveRespond = archive.respond
+  let days = 7
+  const saved = {...jobs[0], endedAt:Date.now(), cpuMs:12500, peakBytes:1048576, outcome:'Completed', actions:[]}
+  archive.respond = q => {
+    const req=q.taskControl
+    if(req.kind==='retention') days=req.days
+    if(req.kind==='history'||req.kind==='retention') return {taskControl:{list:{
+      rows:[saved],sampledAtMs:Date.now(),retentionDays:days,canSetRetention:true
+    }}}
+    if(req.kind==='detail') return {taskControl:{detail:{
+      row:saved,command:'echo history',output:'finished',outcome:'Completed',exitCode:0
+    }}}
+    return archiveRespond(q)
+  }
+  mobile('task history shows saved logs, resource totals and retention', async f=>{
+    const {page}=f
+    await button(page,'Tasks').tap()
+    await button(page,'History').tap()
+    const keep=page.getByLabel('Keep history')
+    await keep.waitFor()
+    assert.equal(await keep.inputValue(),'7')
+    await keep.selectOption('14')
+    await page.waitForFunction(()=>document.querySelector('.tc-retention select')?.value==='14')
+    await page.locator('.tc-card').first().tap()
+    await page.getByText('Total CPU 12.500 s').waitFor()
+    await page.getByText('Peak RAM 1 MiB').waitFor()
+    await page.getByText('echo history').waitFor()
+    await page.getByText('<em>PASS</em>').waitFor()
+    assert.equal(await button(page,'Task actions').count(),0)
+  },archive)
   const captured = paired()
   const capturedReply = captured.respond
   captured.respond = q => {

@@ -62,7 +62,7 @@ export function settingsReply(
           .join('\n')
         if (!description) return reject
         description =
-          'For this pairing across all workspaces. Commands and logs may contain secrets.\n' + description
+          'For this pairing across all workspaces. Commands and logs may contain secrets. Scheduling and stopping together allow changing retention and deleting older task history.\n' + description
       } else {
         const s = before.boot
         if (!s) return reject

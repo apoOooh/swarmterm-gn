@@ -24,13 +24,13 @@ use windows_sys::Win32::{
     System::{Memory::*, Threading::GetCurrentProcess},
 };
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, serde::Deserialize)]
 pub struct Chunk {
     pub seq: u64,
     pub stderr: bool,
     pub text: String,
 }
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, serde::Deserialize)]
 pub struct Detail {
     #[serde(skip)]
     pub branch_hint: Option<String>,
@@ -220,6 +220,19 @@ pub fn page(
     after: Option<u64>,
     before: Option<u64>,
 ) -> Option<Detail> {
+    read_page(id, command, output, after, before, 11500)
+}
+pub(crate) fn snapshot(id: &str) -> Option<Detail> {
+    read_page(id, true, true, None, None, usize::MAX)
+}
+fn read_page(
+    id: &str,
+    command: bool,
+    output: bool,
+    after: Option<u64>,
+    before: Option<u64>,
+    budget: usize,
+) -> Option<Detail> {
     let v = retain(id)?.map(false)?;
     let state = *STATES.get(v.get(0) as usize)?;
     let title = v
@@ -245,7 +258,7 @@ pub fn page(
         let last = v.get(8);
         let first = last.saturating_sub(COUNT - 1).max(1);
         gap = v.get(16) != 0 || after.unwrap_or(0) < first - 1;
-        let mut budget = 11500usize.saturating_sub(command.as_deref().map_or(0, |s| s.len() * 2));
+        let mut budget = budget.saturating_sub(command.as_deref().map_or(0, |s| s.len() * 2));
         let mut seq = after.map_or(
             before.map_or(last, |b| b.saturating_sub(1).min(last)),
             |a| a.saturating_add(1).max(first),

@@ -10,7 +10,7 @@ import { Actions, move, type ActionSheet } from './task-actions'
 import './task-control.css'
 
 type Entry = { client: Client; scope?: TaskScope; quiet: boolean }
-type View = { scope?: TaskScope; cursor?: string; locate?: string; scroll?: number; selected?: string }
+type View = { archive?: boolean; scope?: TaskScope; cursor?: string; locate?: string; scroll?: number; selected?: string }
 
 export function ControlEntry({ client, scope, quiet }: Entry) {
   const [trigger, open] = useState<HTMLButtonElement>()
@@ -95,8 +95,9 @@ function Dashboard({ client, scope: initial, paused, trigger, close }: Entry & {
   const [issue, warn] = useState('')
   const [result, report] = useState('')
   const [undo, remember] = useState<{ id: string; change: TaskChange }>()
+  const [savingDays, saving] = useState(false)
   const [refresh, retry] = useState(0)
-  const { scope } = view
+  const { scope, archive } = view
   const stale = useRef(0)
   const drag = useRef<() => void>(() => {})
   const restore = useRef<HTMLButtonElement | null>(null)
@@ -149,6 +150,7 @@ function Dashboard({ client, scope: initial, paused, trigger, close }: Entry & {
     }, 1000)
     async function read() {
       const { list: next, message } = await control(client,
+        archive ? { kind:'history', offset:Number(view.cursor ?? 0) } :
         { kind: 'list', scope: view.scope, cursor: view.cursor, locate: view.locate })
       if (stop) return
       if (!next && (view.cursor || view.locate) && message?.startsWith('Queue changed')) {
@@ -268,7 +270,8 @@ function Dashboard({ client, scope: initial, paused, trigger, close }: Entry & {
         <div className="tc-list">
           <div className="tc-tools tc-tabs">
             {root && <button aria-pressed={!!scope} onClick={() => navigate({ scope: root })}>This session</button>}
-            <button aria-pressed={!scope} onClick={() => navigate({})}>All sessions</button>
+            <button aria-pressed={!scope && !archive} onClick={() => navigate({})}>All sessions</button>
+            <button aria-pressed={!!archive} onClick={() => navigate({archive:true})}>History</button>
           </div>
           {scope && (!!scope.branch || !!list?.branches?.length) && <select aria-label="Agent tree" value={scope.branch ?? ''}
             onChange={e => navigate({ scope: { ...root!, branch: e.target.value || undefined } })}>
@@ -276,12 +279,40 @@ function Dashboard({ client, scope: initial, paused, trigger, close }: Entry & {
             {scope.branch && !list?.branches?.some(b => b.branch === scope.branch) && <option value={scope.branch}>Selected agent</option>}
             {list?.branches?.map(b => <option key={b.branch} value={b.branch}>{b.label} · {b.running + b.waiting}</option>)}
           </select>}
-          {list && <Metrics list={list} />}
+          {list && !archive && <Metrics list={list} />}
           <div className="tc-scroll" ref={scroll}>
             {scope && (!!scope.branch || scope.direct || !!list?.branches?.length) && <button aria-pressed={!!scope.direct} onClick={() => navigate({ scope: { ...scope, direct: !scope.direct } })}>
               {scope.branch ? 'Direct only' : 'Main only'}</button>}
             {!list && !issue && <p role="status">Reading tasks…</p>}
-            {list && <>
+            {list && archive && <section>
+              <h3>All sessions <small>Newest first</small></h3>
+              <label className="tc-retention">Keep history
+                {list.canSetRetention ? <select aria-label="Keep history" disabled={savingDays} value={list.retentionDays}
+                  onChange={async e => {
+                    const days = Number(e.target.value)
+                    if (days < (list.retentionDays ?? 7) && !window.confirm('Delete completed tasks older than ' + days + ' days, including saved commands and output?')) return
+                    saving(true)
+                    try {
+                      const reply = await control(client,{kind:'retention',days})
+                      report(reply.list?.retentionDays===days ? 'History retention updated.' : reply.message || 'Could not change history retention.')
+                      retry(n=>n+1)
+                    } catch { report('Could not confirm retention. Check the current duration.') }
+                    finally { saving(false) }
+                  }}>
+                  {[...new Set([1,3,7,14,30,60,90,list.retentionDays ?? 7])].sort((a,b)=>a-b).map(n=><option key={n} value={n}>{n} {n===1?'day':'days'}</option>)}
+                </select> : <span>{list.retentionDays} days</span>}
+              </label>
+              {!list.rows.length && <p>No completed tasks in this period.</p>}
+              {list.rows.map(row=><article key={row.id} data-row={row.id} data-selected={selected===row.id}>
+                <button className="tc-card" onClick={e=>{restore.current=e.currentTarget;select(row.id)}}>
+                  <strong>{title(row)}</strong>
+                  <span>{row.outcome} · {duration(row.elapsedMs)}</span>
+                  <small>{row.endedAt && new Date(row.endedAt).toLocaleString()}</small>
+                </button>
+              </article>)}
+              {list.cursor && <button onClick={()=>navigate({archive:true,cursor:list.cursor})}>Older tasks</button>}
+            </section>}
+            {list && !archive && <>
               {list.incomplete && <div className="tc-info"><p>{list.incomplete}</p>
                 {scope && !list.rows.length && <button onClick={() => navigate({})}>View all sessions</button>}
               </div>}

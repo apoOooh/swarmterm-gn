@@ -69,6 +69,17 @@ fn remote_control() {
                     .collect();
                 json!({"rows":rows})
             }
+            "history" => {
+                drop(retained.take());
+                swarmterm_task::archive::list(0).unwrap()
+            }
+            "archive" => json!(swarmterm_task::archive::page(
+                id,
+                q["command"] == true,
+                q["output"] == true,
+                q["after"].as_u64(),
+                q["before"].as_u64()
+            )),
             "detail" => {
                 if q["retain"] == true && retained.is_none() {
                     retained = capture::retain(id);

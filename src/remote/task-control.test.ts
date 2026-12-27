@@ -37,6 +37,7 @@ beforeEach(() => {
   resetTaskAccess(all)
   clearControls()
   invoke.mockReset().mockImplementation(async (_, { request: q }) => {
+    if (q.op === 'history') return { rows:[{...sample().rows[0],endedAt:1234,cpuMs:800,outcome:'finished',exit:0}],days:7 }
     if (q.op === 'list') return sample()
     if (q.op === 'branches') return { 'private-0': ['A', 'B'] }
     if (q.op === 'schedule')
@@ -185,4 +186,18 @@ test('main chat aggregates direct and nested running and waiting tasks but never
   }
   expect((await send({ kind: 'list', scope: { ...scope, direct: true } })).list?.rows).toHaveLength(1)
   expect((await send({ kind: 'list', scope: { ...scope, branch: 'A' } })).list?.rows).toHaveLength(2)
+})
+test('history uses opaque read-only tickets, checks retention authority and respects revocation',async()=>{
+  const {list}=await send({kind:'history',offset:0})
+  expect(list?.retentionDays).toBe(7)
+  expect(JSON.stringify(list)).not.toContain('private-')
+  const id=list!.rows[0].id
+  expect((await send({kind:'detail',id})).detail?.command).toBe('echo hello')
+  expect((await send({kind:'tail',id})).tail?.chunks[0].text).toBe('hello')
+  expect((await send({kind:'detail',id,scope})).detail).toBeUndefined()
+  resetTaskAccess()
+  expect((await send({kind:'tail',id})).tail).toBeUndefined()
+  expect((await send({kind:'retention',days:1})).list).toBeUndefined()
+  expect((await send({kind:'history',offset:0})).list?.rows[0].title).toBeUndefined()
+  expect(invoke.mock.calls.some(([,arg])=>arg.request.op==='retention')).toBe(false)
 })

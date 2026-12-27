@@ -71,6 +71,29 @@ fn isolated_capture() {
     assert!(d.chunks.iter().all(|c| !c.text.contains("private")));
     drop(held);
     assert!(capture::read(&id, true, true, None).is_none());
+    use swarmterm_task::archive;
+    let history = archive::list(0).unwrap();
+    assert_eq!(history["days"], 7);
+    let row = &history["rows"][0];
+    assert_eq!(row["exit"], 42);
+    assert!(
+        row["cpuMs"].is_number() && row["peakBytes"].is_number(),
+        "{row}"
+    );
+    assert!(row["elapsedMs"].as_u64().unwrap() > 0);
+    let key = row["key"].as_str().unwrap();
+    let saved = archive::page(key, true, true, None, None).unwrap();
+    assert_eq!(saved.command, d.command);
+    assert_eq!(saved.chunks.len(), d.chunks.len());
+    assert!(saved.chunks.iter().all(|c| !c.text.contains("private")));
+    let restricted = archive::page(key, false, false, None, None).unwrap();
+    assert!(restricted.command.is_none() && restricted.chunks.is_empty());
+    assert!(archive::configure(0).is_err());
+    let old = root.path().join("archive/100-1-2.job");
+    std::fs::write(&old, "expired").unwrap();
+    archive::configure(3).unwrap();
+    assert!(!old.exists());
+    assert_eq!(archive::list(0).unwrap()["days"], 3);
     let redirected = r#"(echo first&& echo second&& ping -n 3 127.0.0.1) > "build log.txt" 2>&1"#;
     let child = spawn(redirected).spawn().unwrap();
     let start = Instant::now();

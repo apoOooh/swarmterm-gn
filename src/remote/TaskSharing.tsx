@@ -16,7 +16,7 @@ export function TaskSharing() {
       <summary>Tasks on the paired device</summary>
       <p>
         These permissions apply across all workspaces. Commands and output can contain secrets. Stopping work can
-        discard progress.
+        discard progress. Scheduling and stopping together let this device change history retention and delete older tasks.
       </p>
       <fieldset disabled={savingTasks}>
         {keys.map((k) => (

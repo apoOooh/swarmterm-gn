@@ -273,6 +273,8 @@ expire on disconnect. A preview binds the ordered queue and physical grants.
 The phone confirms once before a change and checks its status after submission.
 Task details show captured commands and recent output automatically, subject to separate viewing permissions.
 
+Completed tasks are available across sessions under **Tasks → History** for seven days by default. The PC stores the masked command, recent console output and resource totals.
+
 Older desktops advertise only `tasksAvailable`. The phone uses `tasks.get` for
 anonymous monitoring. Without either capability it offers **Update PC for Tasks**.
 

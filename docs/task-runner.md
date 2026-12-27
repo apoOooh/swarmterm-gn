@@ -110,6 +110,14 @@ Child processes receive fixed thread hints through `CARGO_BUILD_JOBS`, `GOMAXPRO
 
 Current task memory is private memory sampled from job members. Peak is the Windows job peak. Estimates learn from completed runs by kind and working folder, including commands that exit nonzero. A first build estimates 1 GiB per thread up to 12 GiB. Tests start at 2 GiB. A later run uses 120% of the recorded peak, with a 0.5 GiB floor before applying a cap of total physical memory less 6 GiB when known. This is an estimate only. Treat missing values as unavailable.
 
+**Tasks → History** shows completed jobs across all sessions, newest first.
+Open an entry for its command, recent output, exit code, queue delay, elapsed
+runtime, CPU time (user plus kernel across the Windows job) and peak committed
+job memory. The live capture buffer is bounded to 1 MiB. Older lines can be
+trimmed. This archive starts with tasks run by the updated runner. Redirected
+log files remain separate. Keep history for 1, 3, 7 (default), 14, 30, 60 or
+90 days. Changing this requires both schedule and stop permissions.
+
 On a paired phone, **Tasks** refreshes every second. CPU and RAM include the whole PC. Queue totals cover this user and edition. [Remote settings](user-guide.md#check-pc-usage-and-queued-tasks) control access to titles, session filters, shared commands, captured output, scheduling and stopping tasks. Old owners and legacy sharing can prevent scheduling.
 
 Use `-Restartable` only for local, repeatable shell jobs. The supervisor permits one restart with the remaining time budget. Restarting loses progress and may repeat side effects. It is unavailable with `-LogFile`, MCP and SSH. Use the global queue to adjust core grants. These change process affinity, not thread counts already chosen by running tools.
@@ -138,7 +146,7 @@ The original wrapper can record complete commands even when Swarmterm previews a
 | Legacy directory is missing, replaced or inaccessible | Restore access to the original folder and volume at the original path. Swarmterm checks folder identity and ownership even to disconnect. Recreating an empty folder with the same name will not work. If the original is gone, leave writers stopped and ask the workspace administrator to reconcile outstanding work and the saved binding. There is no automatic fallback. |
 | Approval expired, execution state unknown or control unconfirmed | Check the desktop queue and history. A command may already be running. Do not retry automatically. |
 
-**Tasks → CPU pool → Store command previews locally** is off by default. It affects new shell jobs, leaves existing records in place and cannot remove commands recorded by other programs. Read [privacy and retention](../PRIVACY.md#task-data-and-command-visibility) before enabling them.
+**Tasks → CPU pool → Store command previews in queue events** is off by default. It affects new shell jobs, leaves existing records in place and cannot remove commands recorded by other programs. Read [privacy and retention](../PRIVACY.md#task-data-and-command-visibility) before enabling them.
 
 ## Remove retained task data
 
@@ -148,7 +156,7 @@ The original wrapper can record complete commands even when Swarmterm previews a
    through **Tasks → CPU pool** before removing local settings.
 2. Close all panes, including hosted panes, then quit Swarmterm from the tray.
    In the [local app data folder for your edition](editions.md#installers-and-identity),
-   open `tasks`. Remove `heavy-history.log`, `heavy-history.1.log`,
+   open `tasks`. Remove the `archive` folder to clear completed tasks and reset history retention. Remove `heavy-history.log`, `heavy-history.1.log`,
    `heavy-mem.json` and any `heavy-pool.invalid-*` copies to discard past
    events, estimates and damaged snapshots. Leave active state, locks and
    markers alone. This does not erase logs in a separate legacy directory.

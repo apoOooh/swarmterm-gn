@@ -95,6 +95,7 @@ function context() {
   return {
     access,
     jobs: new Map<string, Job>(),
+    archived: new Map<string, Job>(),
     live: [] as Job[],
     serial: 0,
     revision: '',
@@ -511,7 +512,33 @@ async function commit(c: Peer, q: Extract<Request, { kind: 'commit' }>): Promise
 }
 async function handle(c: Peer, q: Request, active: () => boolean, panes: () => Pane[]): Promise<Reply> {
   if (q.kind === 'commit') return commit(c, q)
-  await refresh(c, panes)
+  if (q.kind === 'history' || q.kind === 'retention') {
+    const canSetRetention = !!access.schedule && !!access.stop
+    if (q.kind === 'retention' && !canSetRetention) return denied
+    const offset = q.kind === 'history' ? q.offset : 0
+    const data = await native<{days:number; more:boolean; rows: (TaskItem & {key:string; exit:number})[]}>(
+      q.kind === 'history' ? {op:'history',offset} : {op:'retention',days:q.days},
+    )
+    if (!active() || c !== peer || c.access !== access) return denied
+    const rows = data.rows.map(r => {
+      const old = [...c.archived.values()].find(j => j.key === r.key)
+      const id = old?.row.id ?? token()
+      const row: TaskItem = {
+        id, ticket: old?.row.ticket ?? ++c.serial, kind:r.kind, state:'running', urgent:false,
+        title: access.titles ? r.title ?? undefined : undefined, elapsedMs:r.elapsedMs,
+        endedAt:r.endedAt, cpuMs:r.cpuMs, peakBytes:r.peakBytes, waitMs:r.waitMs,
+        cpus:r.cpus, cores:r.cores, threads:r.threads, actions:[],
+        outcome: r.outcome === 'finished' ? (r.exit === 0 ? 'Completed' : 'Failed') : r.outcome,
+      }
+      c.archived.delete(id)
+      c.archived.set(id,{key:r.key,row,ended:now()})
+      return row
+    })
+    while(c.archived.size>100) c.archived.delete(c.archived.keys().next().value!)
+    return {list:{rows, retentionDays:data.days, canSetRetention, sampledAtMs:Date.now(), revision:'archive',
+      allocated:0,running:0,waiting:0,truncated:false,cursor:data.more?String(offset+20):undefined}}
+  }
+  if (!('id' in q && c.archived.has(q.id))) await refresh(c, panes)
   if (!active() || c !== peer || c.access !== access) return denied
   if (q.kind === 'status') {
     const op = c.operations.get(q.operationId)
@@ -520,7 +547,7 @@ async function handle(c: Peer, q: Request, active: () => boolean, panes: () => P
   if (q.kind === 'preview') return preview(c, q)
   if (q.kind === 'list' || q.kind === 'summary') return list(c, q, panes)
   if (!('id' in q) || !['detail', 'tail', 'command'].includes(q.kind)) return denied
-  const job = c.jobs.get(q.id)
+  const job = c.jobs.get(q.id) ?? c.archived.get(q.id)
   const pane = q.scope && current(q.scope, panes)
   if (!job || !matches(job, q.scope, pane) || (job.ended && now() - job.ended > 900000)) return denied
   const command = q.kind === 'command'
@@ -531,7 +558,7 @@ async function handle(c: Peer, q: Request, active: () => boolean, panes: () => P
   const after = q.cursor === undefined || before !== undefined ? undefined : Number(q.cursor)
   if (after !== undefined && (!Number.isSafeInteger(after) || after < 0)) return denied
   const d = await native<Detail | null>({
-    op: 'detail',
+    op: job.row.endedAt ? 'archive' : 'detail',
     id: job.key,
     command: command || (q.kind === 'detail' && !!access.commands),
     output,
@@ -539,6 +566,7 @@ async function handle(c: Peer, q: Request, active: () => boolean, panes: () => P
     before,
     retain: !!(access.logs || access.commands) && !job.ended && !output && !command,
   })
+  if (job.row.endedAt && !d) return {message:'Task history expired or unavailable.'}
   if (q.scope && !matches(job, q.scope, current(q.scope, panes))) return denied
   if (command)
     return d?.command
@@ -565,7 +593,7 @@ async function handle(c: Peer, q: Request, active: () => boolean, panes: () => P
       access: { titles: !!access.titles, origins: !!access.origins, commands: !!access.commands,
         logs: !!access.logs, schedule: !!access.schedule, stop: !!access.stop },
       row: { ...job.row, actions: ended || q.scope ? [] : job.row.actions },
-      outcome: ended ? (d?.state === 'finished' ? 'Finished' : 'No longer active') : undefined,
+      outcome: job.row.outcome ?? (ended ? (d?.state === 'finished' ? 'Finished' : 'No longer active') : undefined),
       exitCode: d?.exit ?? undefined,
       command: access.commands ? d?.command : undefined,
       masked: 'Command hidden',
@@ -592,6 +620,10 @@ function validRequest(q: Request) {
       return false
   }
   switch (q.kind) {
+    case 'history':
+      return keys(q,'kind','offset') && Number.isSafeInteger(q.offset) && q.offset >= 0
+    case 'retention':
+      return keys(q,'kind','days') && Number.isInteger(q.days) && q.days >= 1 && q.days <= 90
     case 'list':
     case 'summary':
       return keys(q, 'kind', 'scope', 'locate', 'cursor') && optional(q.locate) && optional(q.cursor)

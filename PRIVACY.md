@@ -173,7 +173,7 @@ a network service. Programs you run can make their own connections.
 - `heavy-history.log` rotates at about 5 MiB and retains one previous file,
   `heavy-history.1.log`. `heavy-mem.json` saves peak measurements by job
   type and folder. `policy.json` holds local settings.
-- **Store command previews locally** is off by default. Turning it on can
+- **Store command previews in queue events** is off by default. Turning it on can
   save up to 80 characters from shell jobs in the queue and 100 in history.
   Turning it off leaves previous records in place. Swarmterm omits these
   previews for commands submitted through `tasks.execute`.
@@ -205,7 +205,13 @@ Paired phones can view these in Task details by default. You can restrict
 command and log access separately. The desktop can retain up to 32 selected
 buffers for about 15 minutes after the last retention request.
 See the [runner options](docs/task-runner.md#name-a-task-and-share-output).
-The capture path does not spool output to disk. A requested local log
+When a task ends, the runner saves its masked command, recent output, title,
+exit result, CPU time, peak job memory and timing in the local app data
+tasks/archive folder. Files use the Windows profile's permissions. History
+expires after seven days by default. A paired device with scheduling and
+stopping permissions can change retention in Tasks → History. Shortening
+retention deletes expired entries. Cleanup runs hourly while the app runs,
+on completion and when listing history. A requested local log
 contains the original bytes and remains until you delete it.
 
 **Masking can miss secrets.** Shared output and commands can disclose paths,

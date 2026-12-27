@@ -313,6 +313,23 @@ impl Job {
         self.failures.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    pub fn cpu_ms(&self) -> Option<u64> {
+        let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { zeroed() };
+        if unsafe {
+            QueryInformationJobObject(
+                self.handle.as_raw_handle(),
+                JobObjectBasicAccountingInformation,
+                (&raw mut info).cast(),
+                size_of_val(&info) as u32,
+                null_mut(),
+            )
+        } == 0
+        {
+            return None;
+        }
+        Some((info.TotalUserTime as u64 + info.TotalKernelTime as u64) / 10000)
+    }
+
     pub fn peak(&self) -> Option<u64> {
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
         if unsafe {

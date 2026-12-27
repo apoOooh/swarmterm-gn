@@ -38,6 +38,20 @@ fn run(webview: tauri::Webview, q: Value) -> Result<Value, String> {
     let id = q["id"].as_str().unwrap_or_default();
     let flag = |name: &str| q[name].as_bool() == Some(true);
     match q["op"].as_str() {
+        Some("history") => {
+            swarmterm_task::archive::list(q["offset"].as_u64().unwrap_or_default() as usize)
+        }
+        Some("retention") => {
+            swarmterm_task::archive::configure(q["days"].as_u64().ok_or("invalid")?)?;
+            swarmterm_task::archive::list(0)
+        }
+        Some("archive") => Ok(json!(swarmterm_task::archive::page(
+            id,
+            flag("command"),
+            flag("output"),
+            q["after"].as_u64(),
+            q["before"].as_u64()
+        ))),
         Some("list") => {
             let mut data = crate::task_metrics::windows::read(1024, |e, row| {
                 row["queuedMs"] = json!(e.queued_ms);

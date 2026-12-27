@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [1.36.8] - 2026-12-27
+
+- Tasks → History keeps completed tasks across restarts. Inspect masked commands, captured output, queue and run times, process-tree CPU time and peak RAM. Retention defaults to seven days and can be changed in History.
+
 - Pull an agent message left to quote it. Release after the snap or slide back to cancel. Right swipes still open the pane list.
 
 ## [1.36.7] - 2026-12-27

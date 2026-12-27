@@ -58,7 +58,7 @@ function Output({ client, id, scope }: Props) {
       let gap = previous?.gap || tail.gap || (!!last && !previous)
       for (let i = chunks.length - 1; i >= 0; i--) {
         size += chunks[i].text.length
-        if (size > 512 * 1024 || chunks.length - i > 2048) {
+        if (size > 1024 * 1024 || chunks.length - i > 2048) {
           chunks.splice(0, i + 1)
           gap = true
           break
@@ -176,6 +176,12 @@ export function TaskDetail({ client, id, scope, manage, actions, alias, rename }
       {!outcome && <button aria-label="Task actions" onClick={e => scope ? manage() : actions({...row,restrictions},e.currentTarget)}>
         <Ellipsis size={22}/></button>}
     </div>
+    {row.endedAt && <article>
+      <strong>Finished {new Date(row.endedAt).toLocaleString()}</strong>
+      <div>Runtime {(row.elapsedMs/1000).toFixed(2)} s · Queued {((row.waitMs ?? 0)/1000).toFixed(2)} s</div>
+      <div>Total CPU {row.cpuMs == null ? 'unavailable' : (row.cpuMs/1000).toFixed(3)+' s'}</div>
+      <div>Peak RAM {row.peakBytes == null ? 'unavailable' : bytes(row.peakBytes)}</div>
+    </article>}
     <h3 className="td-title"><bdi>{alias || title(row)}</bdi> <small>#{row.ticket}</small></h3>
     <div className="td-line td-meta">
       <small>{[row.origin, alias||row.title ? (row.kind==='test'?'Test':'Build') : access?.titles===false ? 'Task titles are private' : 'No title supplied', row.privateBytes!=null && (row.privateAgeMs??Infinity)<10000 && bytes(row.privateBytes)+' private',row.urgent&&'Urgent'].filter(Boolean).join(' · ')}</small>
@@ -193,7 +199,7 @@ export function TaskDetail({ client, id, scope, manage, actions, alias, rename }
     {scope && !outcome && <button onClick={manage}>Manage in All sessions</button>}
     <article className="td-resources">
       <div className="td-line">
-        <strong><Cpu size={18}/>{row.state==='waiting'?'Queued':row.cores!=null?row.cores+' cores':row.cpus+' logical CPUs'} · {mode}</strong>
+        <strong><Cpu size={18}/>{row.state==='waiting'?'Queued':row.cores!=null?row.cores+' cores':row.cpus+' logical CPUs'}{row.mode && ' · '+mode}</strong>
         {!outcome && !scope && <button onClick={e => canAdjust ? actions(row,e.currentTarget,{action:'cores',cores:row.target??null}) : explain()}>
           {canAdjust ? <Settings2 size={16}/> : <LockKeyhole size={15}/>} Adjust cores</button>}
       </div>

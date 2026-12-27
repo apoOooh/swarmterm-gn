@@ -124,6 +124,11 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .setup(move |app| {
             #[cfg(windows)]
+            std::thread::spawn(|| loop {
+                let _ = swarmterm_task::archive::cleanup();
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+            });
+            #[cfg(windows)]
             let defer_host = app.config().identifier == "com.apooooh.swarmterm.gn"
                 && remote_boot::configured(&app.path().app_local_data_dir()?)?;
             #[cfg(not(windows))]
