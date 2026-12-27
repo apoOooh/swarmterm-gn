@@ -3,9 +3,9 @@
 use serde::{Deserialize, Serialize};
 
 #[cfg(windows)]
-pub mod capture;
-#[cfg(windows)]
 pub mod archive;
+#[cfg(windows)]
+pub mod capture;
 #[cfg(windows)]
 mod cli;
 #[cfg(windows)]
