@@ -112,8 +112,10 @@ async function serve(route, host, state) {
   // The page can close while a response is being read, especially when
   // listed() deliberately holds it past the close event. Keep reading the
   // response for assertions but never deliver it to an already closed page.
-  const page = route.request().frame().page()
-  const deliver = options => page.isClosed() ? route.fallback() : route.fulfill(options)
+  // A new sign-in tab can navigate before Playwright has a page for it.
+  const request = route.request()
+  const page = request.isNavigationRequest() || request.serviceWorker() ? null : request.frame().page()
+  const deliver = options => page?.isClosed() ? route.fallback() : route.fulfill(options)
   if (path === '/auth/login') {
     state.expired = false
     return route.fulfill({ contentType: 'text/html', body: '<script>location.replace("/")</script>' })
