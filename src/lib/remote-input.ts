@@ -85,7 +85,7 @@ const MODEL_PATH = /^gpt-[\w.-]+(?: \w+){0,2}(?: fast)?\s+·\s+(?:[a-z]:\\|~[\\/
 const RULE = /^─{3,}$/
 // Claude can print a label into the rule above its message field.
 const TOP_RULE = /^─{3,}(?:$|.*─$)/
-const CODEX_WARNING = /(?:^|\s+)⚠\s+\d+ warnings? · f2 to view$/i
+const CODEX_WARNING = /(?:^|\s+)⚠\s+\d+ warnings?\s+(?:·\s+)?f2 to view$/i
 const CODEX_MODEL = /^(gpt-[\w.-]+(?: (?:terra|sol|luna|astra|codex|mini|nano|pro))?)(?: (none|minimal|low|medium|high|xhigh|max|ultra|persistent|default))?(?: fast)?$/i
 const CODEX_STATUS = /^(?:gpt-[\w.-]+(?: \w+){0,2}(?: fast)?|context \d{1,3}% left|\d{1,3}% context left|(?:5h|weekly) \d{1,3}%(?: left)?|\d+(?:\.\d+)?[kmb]? (?:used|in|out|window))$/i
 // A status line names the model first or after a separator, followed by the
@@ -212,6 +212,9 @@ function safeCodexFooter(rows: string[]) {
 }
 
 function codexFooter(rows: string[], pasted?: string, framed = false, fullWidth = false) {
+  // Codex can put its wrapped status inside extra rules. Ignore only empty
+  // separators, so controls above or below the status still veto a message.
+  if (framed) rows = rows.filter(row => !RULE.test(row))
   // A warning can share the shortcut row or wrap onto its own row.
   const tail = rows.pop()?.replace(CODEX_WARNING, '').trimEnd()
   if (tail) rows.push(tail)
@@ -239,7 +242,7 @@ function codexFooter(rows: string[], pasted?: string, framed = false, fullWidth 
   if (framed && rows.length <= 6) {
     if (fullWidth && CODEX_MODEL.test(rows[0].split(/\s+·(?:\s+|$)/)[0])) return true
     // Cropped frames need positive evidence for every custom widget.
-    const [model, ...items] = rows.join(' ').replace(/\s+\[default\]$/, '').split(/\s+·\s+/)
+    const [model, ...items] = rows.join(' ').replace(/(?:\s+\[Main\])?\s+\[default\]$/, '').split(/\s+·\s+/)
     if (CODEX_MODEL.test(model) && items.every((part, i) => CODEX_STATUS.test(part) ||
       /^~?\$[\d,]+(?:\.\d+)?[kmb]?$/i.test(part) ||
       (i < 2 && /^[\p{L}\p{N}_.@/+-]+$/u.test(part)) ||
