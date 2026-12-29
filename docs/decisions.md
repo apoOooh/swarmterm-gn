@@ -5,6 +5,12 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
 ## 2026-12-29
 
+- **Restore the previous desktop session by default** (user). At startup,
+  open pinned workspaces in their configured order, then the other workspaces
+  left open in sidebar order. Restore pane layouts and focus. Closing an
+  unpinned workspace keeps it closed. Turning off session restore returns to
+  pins only. The optional pre-sign-in worker still uses pins only.
+
 - **Admin requests in Remote** (user). An agent can ask for a root session on a
   server the user has added, and the user answers with the sudo password on
   the phone or the PC ([plan](plans/remote-admin-and-push.md)). Details

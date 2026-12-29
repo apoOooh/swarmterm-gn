@@ -42,6 +42,50 @@ export type SavedNode = SavedLeaf | { type: 'split'; direction: 'horizontal' | '
 export interface SavedWorkspace { id: string; name: string; cwd: string; layout: SavedNode; worktreeMode: boolean; updatedAt: number; autoOpen?: number; accountSelections?: Record<string, AccountSelection>; normalBuildPriority?: true }
 export interface SavedStorage { getItem: (key: string) => string | null; setItem: (key: string, value: string) => void }
 
+// Keep frequent focus changes independent of the larger layout snapshots and
+// of the pinned sessions exported to the pre-sign-in worker. Null is opt-out.
+export const SESSION_KEY = 'swarmterm-workspace-session'
+export interface WorkspaceSession { open: { id: string; focus: number }[]; activeId?: string }
+
+// Runtime ids change on restore, but split traversal order is stable. Layouts
+// are immutable, so switching workspaces need not walk every tree again.
+const focusPositions = new WeakMap<LayoutNode, Map<string, number>>()
+function focusPosition(w: Workspace): number {
+  let positions = focusPositions.get(w.layout)
+  if (!positions) {
+    positions = new Map(collectLeaves(w.layout).map((pane, i) => [pane.id, i]))
+    focusPositions.set(w.layout, positions)
+  }
+  return positions.get(w.focusedLeafId) ?? 0
+}
+
+export function captureSession(workspaces: Workspace[], activeWorkspaceId: string): WorkspaceSession {
+  const activeId = workspaces.find(w => w.id === activeWorkspaceId)?.savedId
+  const open = workspaces.flatMap(w => w.savedId ? [{ id: w.savedId, focus: focusPosition(w) }] : [])
+  return { open, activeId }
+}
+
+export function readSession(storage: Pick<SavedStorage, 'getItem'>): WorkspaceSession | null {
+  const raw = storage.getItem(SESSION_KEY)
+  let value: unknown
+  try { value = raw && JSON.parse(raw) } catch { return { open: [] } }
+  if (!object(value) || value.version !== 1) return { open: [] }
+  if (value.disabled === true) return null
+  const open: WorkspaceSession['open'] = []
+  const seen = new Set<string>()
+  if (Array.isArray(value.open)) for (const w of value.open) {
+    if (!object(w) || !text(w.id) || seen.has(w.id)) continue
+    seen.add(w.id)
+    const focus = typeof w.focus === 'number' && Number.isSafeInteger(w.focus) && w.focus >= 0 ? w.focus : 0
+    open.push({ id: w.id, focus })
+  }
+  return { open, activeId: text(value.activeId) && seen.has(value.activeId) ? value.activeId : undefined }
+}
+
+export function storeSession(storage: Pick<SavedStorage, 'setItem'>, session: WorkspaceSession | null): void {
+  storage.setItem(SESSION_KEY, JSON.stringify({ version: 1, ...(session ?? { disabled: true }) }))
+}
+
 function validSession(agent: string, id: string | undefined): string | undefined {
   return id && isValidSessionId(agent, id) ? id : undefined
 }
@@ -135,7 +179,7 @@ function parseNode(value: unknown, depth = 0): SavedNode | undefined {
   return a && b ? { type: 'split', direction: value.direction as 'horizontal' | 'vertical', sizes: value.sizes as [number, number], children: [a, b] } : undefined
 }
 
-export function readSaved(storage: Pick<SavedStorage, 'getItem'>): SavedWorkspace[] {
+export function readSaved(storage: Pick<SavedStorage, 'getItem'>, session = readSession(storage), deploymentIds: string[] = []): SavedWorkspace[] {
   const raw = storage.getItem(SAVED_WORKSPACES_KEY)
   if (raw === null) return []
   let value: unknown
@@ -153,24 +197,27 @@ export function readSaved(storage: Pick<SavedStorage, 'getItem'>): SavedWorkspac
     const accountSelections = parseSelections(item.accountSelections)
     list.push({ id: item.id, name: item.name, cwd: item.cwd, worktreeMode: item.worktreeMode, updatedAt: item.updatedAt, layout, ...autoOpen, ...(accountSelections ? { accountSelections } : {}), ...(item.normalBuildPriority === true ? { normalBuildPriority: true as const } : {}) })
   }
-  return capSaved(list)
+  return capSaved(list, new Set([...deploymentIds, ...(session?.open.map(w => w.id) ?? [])]))
 }
-/** Newest first, at most MAX_SAVED_WORKSPACES; startup workspaces are never evicted by newer ones. */
-function capSaved(list: SavedWorkspace[]): SavedWorkspace[] {
+/** Keep every pinned and open workspace, then fill any remaining history slots. */
+function capSaved(list: SavedWorkspace[], open?: ReadonlySet<string>): SavedWorkspace[] {
   const sorted = [...list].sort((a, b) => b.updatedAt - a.updatedAt)
-  const pinned = sorted.filter(w => w.autoOpen !== undefined)
-  const room = Math.max(0, MAX_SAVED_WORKSPACES - pinned.length)
-  const keep = new Set([...pinned, ...sorted.filter(w => w.autoOpen === undefined).slice(0, room)])
+  const required = (w: SavedWorkspace) => w.autoOpen !== undefined || open?.has(w.id)
+  const keep = new Set(sorted.filter(required))
+  for (const w of sorted) {
+    if (keep.size >= MAX_SAVED_WORKSPACES) break
+    keep.add(w)
+  }
   return sorted.filter(w => keep.has(w))
 }
 export function storeSaved(storage: Pick<SavedStorage, 'setItem'>, list: SavedWorkspace[]): void {
   storage.setItem(SAVED_WORKSPACES_KEY, JSON.stringify({ version: 1, workspaces: list }))
 }
-export function upsertSaved(list: SavedWorkspace[], entry: SavedWorkspace): SavedWorkspace[] {
+export function upsertSaved(list: SavedWorkspace[], entry: SavedWorkspace, open?: ReadonlySet<string>): SavedWorkspace[] {
   // Live snapshots (`toSaved`) don't know the startup flag; it belongs to the stored entry.
   const previous = list.find(w => w.id === entry.id)
   if (!('autoOpen' in entry) && previous?.autoOpen !== undefined) entry = { ...entry, autoOpen: previous.autoOpen }
-  return capSaved([entry, ...list.filter(w => w.id !== entry.id)])
+  return capSaved([entry, ...list.filter(w => w.id !== entry.id)], open)
 }
 
 export const PIN_NEW_WORKSPACES_KEY = 'swarmterm-pin-new-workspaces'
@@ -190,9 +237,20 @@ export function pinIfNew(list: SavedWorkspace[], entry: SavedWorkspace, seen: Re
   return { ...entry, autoOpen: Math.max(-1, ...pinned.map(w => w.autoOpen!)) + 1 }
 }
 
-/** Workspaces opened on app start, in their startup order. */
+/** Explicit pins only. Also used for the pre-sign-in worker. */
 export function autoOpenList(list: SavedWorkspace[]): SavedWorkspace[] {
   return list.filter(w => w.autoOpen !== undefined).sort((a, b) => a.autoOpen! - b.autoOpen!)
+}
+
+export function desktopStartup(list: SavedWorkspace[], session: WorkspaceSession | null): SavedWorkspace[] {
+  const result = autoOpenList(list)
+  const others = new Map(list.filter(w => w.autoOpen === undefined).map(w => [w.id, w]))
+  for (const { id } of session?.open ?? []) {
+    const saved = others.get(id)
+    if (saved) result.push(saved)
+    others.delete(id)
+  }
+  return result
 }
 function renumber(list: SavedWorkspace[], order: string[]): SavedWorkspace[] {
   return list.map(w => {

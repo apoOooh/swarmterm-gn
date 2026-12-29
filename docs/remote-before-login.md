@@ -105,8 +105,10 @@ another phone need the desktop app. The phone may still show some of these
 buttons, the worker then refuses. A new login of a CLI also needs you at the
 PC.
 
-**Reopened sessions.** Codex and Claude Code sessions in saved workspaces that
-open on start and have a recorded session id are reopened, at most 64.
+**Reopened sessions.** The worker reopens up to 64 Codex and Claude Code
+sessions with recorded session IDs from workspaces pinned under **Open on
+startup**. **Restore previous session on startup** applies only to the
+desktop app after sign-in.
 Worktree panes and plain terminals are skipped. The conversation is resumed.
 Work that was only in memory does not survive a restart.
 

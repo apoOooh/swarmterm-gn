@@ -1,8 +1,12 @@
-import { deploymentPlan, deploymentRequest, rememberOpen, verifyDeployment } from '@/lib/deployment-workspaces'
+import { deploymentPlan, deploymentRequest, readDeploymentTabs, rememberOpen, verifyDeployment } from '@/lib/deployment-workspaces'
 import { TakeoverError } from '@/remote/boot-failure'
 import { flushBoot, syncBoot } from '@/remote/boot-snapshot'
 import { create } from 'zustand'
-import { autoOpenList, moveAutoOpen, pinIfNew, readPinNew, readSaved, setAutoOpen, storePinNew, storeSaved, upsertSaved, type SavedLeaf, type SavedWorkspace } from '@/lib/saved-workspaces'
+import {
+  captureSession, desktopStartup, moveAutoOpen, pinIfNew, readPinNew, readSaved, readSession,
+  setAutoOpen, storePinNew, storeSaved, storeSession, upsertSaved,
+  type SavedLeaf, type SavedWorkspace, type WorkspaceSession,
+} from '@/lib/saved-workspaces'
 import { startSavedWorkspaceSync } from '@/lib/saved-workspace-sync'
 import { prepareSavedWorkspace, savedLeaves, type SavedWorkspaceInspection } from '@/lib/saved-workspace-restore'
 import { inspectSavedWorkspace } from '@/tauri/sessions'
@@ -23,6 +27,9 @@ interface SavedState {
   writable: boolean
   /** True while the startup workspaces open — keeps Welcome from flashing. */
   autostarting: boolean
+  /** Last committed open workspaces, or null when previous-session restore is off. */
+  session: WorkspaceSession | null
+  setRestorePreviousSession: (on: boolean) => void
   /** Settings → Workspaces: every newly created workspace is pinned to open on startup. */
   pinNew: boolean
   setPinNew: (on: boolean) => void
@@ -76,17 +83,29 @@ export function verifyPreparedOwners(saved: SavedWorkspace, required: RequiredPa
   }
 }
 
+function readDesktop() {
+  const session = readSession(window.localStorage)
+  // Hydration precedes the upgrade request. Protect the deployment's layouts
+  // from eviction without selecting any of them for ordinary startup.
+  let deploymentIds: string[] | undefined
+  try { deploymentIds = readDeploymentTabs(window.localStorage)?.ids }
+  catch { /* Only a deployment must fail on an unreadable upgrade list. */ }
+  return { entries: readSaved(window.localStorage, session, deploymentIds), session }
+}
+
 // The host has confirmed these generations natively, but the renderer
 // still needs its own successful discovery before it can restore a pane.
 // Prime the ordinary cache once. Never downgrade an IPC failure to [] here.
-let handoff: { entries: SavedWorkspace[]; required: RequiredPanes } | undefined
+let handoff: ReturnType<typeof readDesktop> & { required: RequiredPanes } | undefined
 export async function prepareWorkspaceHandoff(expected: [string, string][]) {
   const list = await getDetachedPanes().catch(() => { throw new TakeoverError('list') })
   const running = list.filter(p => expected.some(([id, spawn]) => p.terminalId === id && p.spawnId === spawn))
-  let stored: SavedWorkspace[]
-  try { stored = readSaved(window.localStorage) } catch { throw new TakeoverError('storage') }
-  const entries = adoptFreshPanes(stored, running, Date.now())
-  const boot = autoOpenList(entries).flatMap(w => savedLeaves(w.layout).map(leaf => ({ workspaceId: w.id, leaf })))
+  let stored: ReturnType<typeof readDesktop>
+  try { stored = readDesktop() } catch { throw new TakeoverError('storage') }
+  const entries = adoptFreshPanes(stored.entries, running, Date.now())
+  // The worker still starts only pins. If a previously pinned pane is now
+  // reopening on the desktop, verify its generation before attaching it too.
+  const boot = desktopStartup(entries, stored.session).flatMap(w => savedLeaves(w.layout).map(leaf => ({ workspaceId: w.id, leaf })))
   const saved = savedPaneIds(entries)
   const required: RequiredPanes = new Map()
   for (const [id, spawn] of expected) {
@@ -94,16 +113,16 @@ export async function prepareWorkspaceHandoff(expected: [string, string][]) {
     // running for that workspace like any other pane and blocks nothing.
     if (!boot.some(p => p.leaf.terminalId === id) && saved.includes(id)) continue
     const matches = list.filter(p => p.terminalId === id)
-    const pinned = boot.find(p => p.leaf.terminalId === id)
+    const owner = boot.find(p => p.leaf.terminalId === id)
     if (!matches.length) throw new TakeoverError('missing')
     if (required.has(id) || matches.length !== 1 || matches[0].spawnId !== spawn) throw new TakeoverError('generation')
-    if (!pinned || saved.filter(key => key === id).length !== 1) throw new TakeoverError('workspace')
-    if (!sameOwner(matches[0], pinned.leaf)) throw new TakeoverError('owner')
-    required.set(id, { workspaceId: pinned.workspaceId, sessionId: pinned.leaf.sessionId, pane: matches[0] })
+    if (!owner || saved.filter(key => key === id).length !== 1) throw new TakeoverError('workspace')
+    if (!sameOwner(matches[0], owner.leaf)) throw new TakeoverError('owner')
+    required.set(id, { workspaceId: owner.workspaceId, sessionId: owner.leaf.sessionId, pane: matches[0] })
   }
   detached = Promise.resolve(list)
   hostPaneIds = true
-  const transfer = handoff = { entries, required }
+  const transfer = handoff = { entries, session: stored.session, required }
   return {
     /** The panes that have to be attached before the desktop is accepted. */
     expected: expected.filter(([id]) => required.has(id)),
@@ -112,6 +131,7 @@ export async function prepareWorkspaceHandoff(expected: [string, string][]) {
       handoff = undefined
       const saved = useSavedWorkspacesStore.getState()
       if (saved.writable) { persist(saved.entries); rememberTabs() }
+      if (sync) recordSession()
     },
   }
 }
@@ -122,6 +142,24 @@ function persist(entries: SavedWorkspace[]): void {
   if (handoff) return
   try { storeSaved(window.localStorage, entries); exportBoot(entries); useSavedWorkspacesStore.setState({ error: null }) }
   catch { useSavedWorkspacesStore.setState({ error: 'Saved workspaces could not be written. Check available storage.' }) }
+}
+
+// Keep the full previous set while startup inspections or a provisional
+// handoff are in flight, even if a quit or pagehide flushes the layouts.
+function recordSession(enabled?: boolean): void {
+  const saved = useSavedWorkspacesStore.getState()
+  if (!saved.writable || handoff || (enabled === undefined && (!tracking || saved.autostarting || !saved.session))) return
+  const { workspaces, activeWorkspaceId } = useAppStore.getState()
+  const session = enabled === false ? null : captureSession(workspaces, activeWorkspaceId)
+  const last = saved.session
+  if (last && session && last.activeId === session.activeId && last.open.length === session.open.length &&
+      last.open.every((w, i) => w.id === session.open[i].id && w.focus === session.open[i].focus)) return
+  try {
+    storeSession(window.localStorage, session)
+    useSavedWorkspacesStore.setState({ session })
+  } catch {
+    useSavedWorkspacesStore.setState({ notice: 'The startup session could not be saved. Check available storage.' })
+  }
 }
 // Panes that survived the last app instance in the terminal host (SWA-56),
 // asked once per process; every open takes from it. Fail-open: no host, no
@@ -138,7 +176,11 @@ function takeDetached(ids: string[]): void {
 }
 // Read synchronously so the very first frame already knows Welcome stays hidden.
 function startupPending(): boolean {
-  try { return typeof window !== 'undefined' && autoOpenList(readSaved(window.localStorage)).length > 0 } catch { return false }
+  try {
+    if (typeof window === 'undefined') return false
+    const { entries, session } = readDesktop()
+    return desktopStartup(entries, session).length > 0
+  } catch { return false }
 }
 function initialPinNew(): boolean {
   try { return typeof window !== 'undefined' && readPinNew(window.localStorage) } catch { return false }
@@ -149,22 +191,31 @@ const seenIds = new Set<string>()
 export function resetSeenWorkspaceIds(): void { seenIds.clear() }
 export const useSavedWorkspacesStore = create<SavedState>((set, get) => ({
   entries: [], opening: [], error: null, notice: null, writable: true, autostarting: startupPending(),
+  session: { open: [] },
+  setRestorePreviousSession: recordSession,
   pinNew: initialPinNew(),
   setPinNew: (on) => {
     set({ pinNew: on })
     try { storePinNew(window.localStorage, on) } catch { set({ notice: 'The startup default could not be saved and will reset on restart.' }) }
   },
   hydrate: () => {
-    try { const entries = handoff?.entries ?? readSaved(window.localStorage); entries.forEach(w => seenIds.add(w.id)); set({ entries, writable: true, error: null }) }
+    try {
+      const { entries, session } = handoff ?? readDesktop()
+      entries.forEach(w => seenIds.add(w.id))
+      set({ entries, session, writable: true, error: null })
+    }
     catch (e) { set({ writable: false, autostarting: false, error: e instanceof Error ? e.message : 'Saved workspaces could not be read.' }) }
   },
   save: (entries) => {
     if (!get().writable) return
     const pin = get().pinNew
+    const open = new Set(useAppStore.getState().workspaces.flatMap(w => w.savedId ? [w.savedId] : []))
+    // Saving an early workspace must not evict one still waiting its turn.
+    if (get().autostarting) for (const w of get().entries) open.add(w.id)
     const next = entries.reduce((list, entry) => {
       const pinned = pin ? pinIfNew(list, entry, seenIds) : entry
       seenIds.add(entry.id)
-      return upsertSaved(list, pinned)
+      return upsertSaved(list, pinned, open)
     }, get().entries)
     set({ entries: next }); persist(next)
   },
@@ -197,7 +248,9 @@ export const useSavedWorkspacesStore = create<SavedState>((set, get) => ({
         return live
       })
       takeDetached(claimed)
-      get().save([{ ...result.saved, updatedAt: Date.now() }])
+      // At startup the live sync batches these layouts, including their
+      // newly assigned terminal ids. Avoid exporting the whole list per pane.
+      if (!get().autostarting || !sync) get().save([{ ...result.saved, updatedAt: Date.now() }])
       if (result.warnings.length) set({ notice: result.warnings.join(' ') })
     } catch (e) { set({ notice: e instanceof Error ? e.message : 'Could not open this workspace. Please try again.' }) }
     finally { set({ opening: get().opening.filter(value => value !== id) }) }
@@ -228,7 +281,10 @@ export const useSavedWorkspacesStore = create<SavedState>((set, get) => ({
     const entries = moveAutoOpen(get().entries, id, delta)
     set({ entries }); persist(entries)
   },
-  openAutostart: async (list = autoOpenList(get().entries), active) => {
+  openAutostart: async (deployment, active) => {
+    const { entries, session } = get()
+    // A verified deployment has its own tab order, even when normal restore is off.
+    const list = deployment ?? desktopStartup(entries, session)
     if (!list.length) { set({ autostarting: false }); return }
     set({ autostarting: true })
     try {
@@ -237,16 +293,30 @@ export const useSavedWorkspacesStore = create<SavedState>((set, get) => ({
       // `open` resets the notice on entry, so collect each one or a later
       // success would hide why an earlier workspace did not open.
       const notices: string[] = []
+      const focus = new Map(session?.open.map(w => [w.id, w.focus]))
       for (const saved of list) {
         await get().open(saved.id)
+        const app = useAppStore.getState()
+        const ws = app.workspaces.find(w => w.savedId === saved.id && w.id === app.activeWorkspaceId)
+        const index = focus.get(saved.id)
+        if (ws && index) {
+          const pane = collectLeaves(ws.layout)[index]
+          if (pane) app.setFocusedLeaf(pane.id)
+        }
         const notice = get().notice
         if (notice) notices.push(`${saved.name}: ${notice}`)
       }
       if (notices.length) set({ notice: notices.join(' ') })
-      const first = useAppStore.getState().workspaces.find(ws => active && ws.savedId === active) ??
-        list.map(w => useAppStore.getState().workspaces.find(ws => ws.savedId === w.id)).find(Boolean)
-      if (first) useAppStore.getState().setActiveWorkspace(first.id)
-    } finally { set({ autostarting: false }) }
+      const app = useAppStore.getState()
+      const opened = new Map(app.workspaces.map(w => [w.savedId, w.id]))
+      const selected = active ?? session?.activeId
+      const activeId = (selected && opened.get(selected)) || list.map(w => opened.get(w.id)).find(Boolean)
+      if (activeId) app.setActiveWorkspace(activeId)
+    } finally {
+      set({ autostarting: false })
+      if (sync) sync.flush()
+      else recordSession()
+    }
   },
   dismissNotice: () => set({ notice: null })
 }))
@@ -295,6 +365,7 @@ async function restoreStartup(entries: SavedWorkspace[]) {
     }
     tracking = true
     rememberTabs()
+    recordSession()
   } catch (e) {
     useSavedWorkspacesStore.setState({ autostarting: false, error: e instanceof Error ? e.message : 'Workspace restore failed.' })
   }
@@ -313,7 +384,10 @@ export function wireSavedWorkspaces(): () => void {
     void detachedPanes().then(list => { if (list.length) return keepDetachedPanes(ids) }).catch(() => undefined)
     void restoreStartup(entries)
   }
-  const current = startSavedWorkspaceSync({ app: useAppStore, shell: () => useTerminalPrefStore.getState().shellId, paneIds: () => hostPaneIds, save: entries => useSavedWorkspacesStore.getState().save(entries) })
+  const current = startSavedWorkspaceSync({
+    app: useAppStore, shell: () => useTerminalPrefStore.getState().shellId, paneIds: () => hostPaneIds,
+    save: entries => useSavedWorkspacesStore.getState().save(entries), recordSession,
+  })
   sync = current
   void getTerminalHostSettings().then(s => setSavedPaneIds(s.enabled)).catch(() => undefined)
   const untabs = useAppStore.subscribe((next, prev) => {
