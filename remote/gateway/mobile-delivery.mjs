@@ -494,12 +494,42 @@ export function registerDelivery(mobile) {
     await button(page, 'Enter').tap()
     const dialog = page.getByRole('dialog', { name: 'Send Enter?' })
     await dialog.getByText('Trust this folder? Yes / > No').waitFor()
+    const redraw = Promise.withResolvers()
+    const refreshing = Promise.withResolvers()
+    const previous = f.respond
+    f.respond = q => {
+      if (q.op !== 'pane.read') return previous(q)
+      refreshing.resolve()
+      return redraw.promise
+    }
+    await change(f, { menu: { ...menu, view: 'v2' }, status: 'working', action: 'updated' })
+    await page.waitForTimeout(200)
+    assert.ok(await dialog.isVisible(), 'same choice survives a status update')
+    await refreshing.promise
+    assert.ok(await button(dialog, 'Send Enter').isEnabled(), 'ordinary refresh keeps Enter available')
+    redraw.resolve({ output: 'Trust this folder? Yes / > No' })
     assert.equal(actions(f).length, 1)
     await button(dialog, 'Send Enter').tap()
     await page.getByText('Answered', { exact: true }).waitFor()
     assert.deepEqual(actions(f).map(q => [q.key, q.view, q.confirmed]), [
       ['down', 'v1', undefined], ['enter', 'v2', true],
     ])
+  })
+
+  mobile('delivery cancels Enter when another choice replaces the highlighted answer', async f => {
+    const { page } = f
+    await open(f)
+    const menu = { id: 'm1', view: 'v1', confirm: true, held: 'request' }
+    await change(f, { status: 'blocked', action: 'ask', input: 'wait', menu })
+    await button(page, 'Show screen').tap()
+    await page.getByText('12 passed').waitFor()
+    f.respond = () => ({ output: 'Trust this folder? Yes / > No' })
+    await button(page, 'Enter').tap()
+    const dialog = page.getByRole('dialog', { name: 'Send Enter?' })
+    await dialog.getByText('Trust this folder? Yes / > No').waitFor()
+    await change(f, { menu: { ...menu, view: 'v2' } })
+    await dialog.waitFor({ state: 'detached' })
+    assert.deepEqual(actions(f), [])
   })
 
   mobile('delivery declines an approval request, after a confirmation, and still queues messages', async f => {

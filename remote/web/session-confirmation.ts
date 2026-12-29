@@ -40,7 +40,14 @@ function matches(workspace: Workspace, command?: Command) {
     if (leftover || (command?.op === 'menu.key' && command.key === 'escape' && p?.menu?.held))
       return !!pane && p?.agent === pane.agent && p.generation === pane.generation &&
         (leftover ? p.draft?.id === command.draft : p.menu?.id === command.menu)
-    if (command?.op === 'menu.key' && (p?.menu?.id !== command.menu || p?.menu?.view !== command.view)) return false
+    // Consent follows the exact menu and highlighted view. Background work
+    // can change the pane action, input state or history during the same prompt.
+    if (command?.op === 'menu.key')
+      return !!p && !!pane?.menu && !!p.menu && p.agent === pane.agent &&
+        p.generation === pane.generation && p.number === pane.number &&
+        p.menu.id === command.menu && p.menu.view === command.view &&
+        p.menu.held === pane.menu.held && p.menu.confirm === pane.menu.confirm &&
+        p.menu.review === pane.menu.review && p.question === pane.question
     return !!p && !!pane && p.agent === pane.agent && p.generation === pane.generation &&
       p.action === pane.action && p.number === pane.number &&
       p.status === pane.status && p.history === pane.history && p.question === pane.question && p.input === pane.input
@@ -122,7 +129,7 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
       case 'menu.key':
         if (!screen) return
         if (submit && pane.menu?.held && command.key === 'enter') confirmation.ask({
-          ...request, target, screen, title: 'Send Enter?', action: 'Send Enter', accept: submit,
+          ...request, target, screen, pinnedMenu: true, title: 'Send Enter?', action: 'Send Enter', accept: submit,
           detail: 'This selects the highlighted answer. It can trust a folder or grant permissions.',
         })
         else if (submit && pane.menu?.held === 'request') confirmation.ask({
@@ -134,7 +141,7 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
           detail: 'Esc closes a menu. It can also decline a request or interrupt the agent. Check Live output first.',
         })
         else if (submit) confirmation.ask({
-          ...request, target, screen, command: command.text, title: 'Confirm this choice?', action: 'Send to menu', accept: submit,
+          ...request, target, screen, pinnedMenu: true, command: command.text, title: 'Confirm this choice?', action: 'Send to menu', accept: submit,
           detail: 'The highlighted entry answers a yes or no question or concerns permissions. ' +
             'It can let the agent do more without asking you.',
         })

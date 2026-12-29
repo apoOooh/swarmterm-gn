@@ -16,6 +16,7 @@ type Details = {
   command?: string
   opensSession?: boolean
   screen?: ReadScreen
+  pinnedMenu?: boolean
 }
 
 type Confirmation<T> = Details & {
@@ -54,11 +55,11 @@ export function useConfirmation<T>() {
 }
 
 function ConfirmationDialog({ trigger, title, target, secondary, detail, action, dismiss, neutral,
-  opensSession, screen, question, command, finish }: Details & {
+  opensSession, screen, pinnedMenu, question, command, finish }: Details & {
   trigger: HTMLButtonElement
   finish: (approved: boolean) => void
 }) {
-  const preview = useLiveScreen(screen)
+  const preview = useLiveScreen(screen, { pinnedMenu })
   const dialog = useDialog(trigger, 'button')
   const Icon = opensSession ? Play : neutral ? CircleHelp : CircleAlert
   useLayoutEffect(() => {

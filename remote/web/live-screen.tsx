@@ -53,7 +53,8 @@ export function ChoiceBlock({ text, id, label, waiting }: {
   return <pre ref={box} id={id} tabIndex={0} aria-label={label} aria-busy={waiting}><ChoiceText text={text} /></pre>
 }
 
-export function useLiveScreen(read?: ReadScreen, { paused = false, maxReadMs = REFRESH_MS } = {}) {
+export function useLiveScreen(read?: ReadScreen, { paused = false, pinnedMenu = false, maxReadMs: limit = REFRESH_MS } = {}) {
+  const maxReadMs = pinnedMenu ? 5000 : limit
   const [text, show] = useState<string>()
   const [view, setView] = useState<string>()
   const [codeEntry, setCodeEntry] = useState(false)
@@ -81,7 +82,9 @@ export function useLiveScreen(read?: ReadScreen, { paused = false, maxReadMs = R
         ? reply.output?.trimEnd() : undefined
       clearTimeout(expiry)
       expiry = undefined
-      const keep = output && reply?.manualView
+      // Menu submissions are revalidated on the PC against the original
+      // view. Keep the last good preview through a short in-flight read.
+      const keep = output && (pinnedMenu || reply?.manualView)
       validUntil.current = output ? Date.now() + (keep ? maxReadMs : REFRESH_MS) : 0
       if (keep) expiry = window.setTimeout(() => {
         validUntil.current = 0
@@ -100,7 +103,7 @@ export function useLiveScreen(read?: ReadScreen, { paused = false, maxReadMs = R
       clearTimeout(timer)
       clearTimeout(expiry)
     }
-  }, [read, paused, maxReadMs])
+  }, [read, paused, maxReadMs, pinnedMenu])
   return {
     text, view, waiting, codeEntry,
     ready: !read || (!!text && !waiting),
