@@ -41,6 +41,9 @@ function reg.exe($Operation, $Key, $Path) {
     $script:LASTEXITCODE = 0
 }
 function Get-InstalledVersion { $script:Installed }
+# These generated legacy packages predate Remote before sign-in. Keep the
+# simulated machine independent of the workstation's installed service.
+function Get-BootService { $null }
 function Stop-App { }
 function Start-App { $true }
 function Get-MainProcesses { }
