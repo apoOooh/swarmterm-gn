@@ -111,6 +111,10 @@ same layout under that folder name.
 | Remote attachments (cleanup attempted after one hour or desktop exit) | `%TEMP%\swarmterm-phone-<random>\attachment.<extension>` | `src-tauri/src/remote_files.rs` |
 | Pasted clipboard images, annotated image copies, clipboard media | `%TEMP%\swarmterm-paste\`, `%TEMP%\swarmterm-marked\`, `%TEMP%\swarmterm-clipboard\` | `src-tauri/src/paste_image.rs`, `src-tauri/src/marked_media.rs`, `src-tauri/src/clipboard_media.rs` |
 
+For upgrades, Swarmterm keeps the IDs of open saved workspaces in sidebar
+order and the active workspace ID locally, even when automatic session
+restore is off. This lets the upgrade script verify that running panes reconnect.
+
 Saved workspaces store structure only (folders, pane layout, agent choice,
 session ids). The saved layouts exclude terminal output, prompts, startup
 commands and unsaved editor buffers. Apart from the logs above and the account pool log (`pool-rotation.log`, reason codes only), release builds write no log files of their own (a debug-only developer log
