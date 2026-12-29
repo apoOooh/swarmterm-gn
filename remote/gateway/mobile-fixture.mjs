@@ -151,10 +151,9 @@ async function closePhone(context) {
   try {
     // Keep the context's catch-all route in place while pages can still poll
     // or redirect. Closing the context first would dispose route.fetch bodies.
-    await Promise.all(context.pages().map(async (page) => {
-      await page.unrouteAll({ behavior: 'wait' })
-      await page.close()
-    }))
+    // Removing a page interceptor while the page is polling lets Playwright
+    // forward a request that its page handler is still answering.
+    await Promise.all(context.pages().map(page => page.close()))
     await context.unrouteAll({ behavior: 'wait' })
   } finally {
     await context.close()
@@ -325,7 +324,8 @@ async function scanSetup(page, state, host, handshake, report) {
     const data = url.pathname + url.search + JSON.stringify(request.headers())
     if (data.includes(secret) || data.includes(enroll) || request.postData()?.includes(secret)) next.exposed = true
   })
-  await page.route(origin + '/api/enroll', async (route) => {
+  // Keep the gateway fetch in the context so closePhone drains its response.
+  await page.context().route(origin + '/api/enroll', async (route) => {
     const request = route.request()
     next.posts++
     const headers = request.headers()

@@ -107,6 +107,19 @@ test('phone teardown lets a pending device list finish before disposing its resp
   t.after(() => assert.equal(count, 1))
 })
 
+mobile('phone teardown keeps page interceptors until pending polls stop', async ({ page }) => {
+  await page.route('**/api/devices', route => route.fulfill({ json: [] }))
+  // Finish the test with requests still arriving at the page interceptor.
+  // Unrouting a live page used to produce unhandled duplicate responses.
+  await page.evaluate(() => {
+    for (let i = 0; i < 12; i++) {
+      const request = new XMLHttpRequest()
+      request.open('GET', '/api/devices')
+      request.send()
+    }
+  })
+})
+
 mobile('phone pairs, reads chat, sends to the selected generation, reconnects and reads live output', async (f) => {
   const { page } = f
   await chat(page)
