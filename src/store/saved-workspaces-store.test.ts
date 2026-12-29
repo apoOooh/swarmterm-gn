@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { autoOpenList, type SavedWorkspace } from '@/lib/saved-workspaces'
+import { autoOpenList, SESSION_KEY, type SavedWorkspace } from '@/lib/saved-workspaces'
 import { prepareSavedWorkspace, savedLeaves } from '@/lib/saved-workspace-restore'
 import { collectLeaves } from '@/lib/layout-tree'
 import { useAppStore } from './app-store'
@@ -61,7 +61,7 @@ describe('transfer after successful native host discovery', () => {
       return result
     })
     const storage = {
-      getItem: vi.fn(() => JSON.stringify({ version: 1, workspaces })),
+      getItem: vi.fn((key: string) => key === SESSION_KEY ? null : JSON.stringify({ version: 1, workspaces })),
       setItem: vi.fn(),
     }
     vi.stubGlobal('window', { __TAURI_INTERNALS__: { invoke }, localStorage: storage })
@@ -215,6 +215,26 @@ describe('transfer after successful native host discovery', () => {
     try {
       const { expected } = await prepareWorkspaceHandoff([['original', 'generation'], ['second', 'other']])
       expect(expected).toEqual([['second', 'other']])
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('checks a former pin included in the desktop session before reattaching it', async () => {
+    const { autoOpen: _, ...unpinned } = startup
+    const { storage } = fixture([fact], [unpinned])
+    storage.getItem.mockImplementation(key => key === SESSION_KEY
+      ? JSON.stringify({ version: 1, open: [{ id: unpinned.id, focus: 0 }] })
+      : JSON.stringify({ version: 1, workspaces: [unpinned] }))
+    try {
+      await expect(prepareWorkspaceHandoff([['original', 'other']])).rejects.toThrow()
+      const { expected, commit } = await prepareWorkspaceHandoff([['original', 'generation']])
+      expect(expected).toEqual([['original', 'generation']])
+      storage.getItem.mockReturnValue(null)
+      const store = useSavedWorkspacesStore.getState()
+      store.hydrate()
+      expect(useSavedWorkspacesStore.getState().session?.open).toEqual([{ id: unpinned.id, focus: 0 }])
+      await flushSavedWorkspaces()
+      expect(storage.setItem).not.toHaveBeenCalled()
+      commit()
     } finally { vi.unstubAllGlobals() }
   })
 

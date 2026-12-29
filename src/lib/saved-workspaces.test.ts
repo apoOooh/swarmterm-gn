@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { collectLeaves, updateLeaf } from './layout-tree'
-import { autoOpenList, fromSaved, MAX_AUTO_PINNED, moveAutoOpen, pinIfNew, readSaved, setAutoOpen, toSaved, upsertSaved, SAVED_WORKSPACES_KEY, type SavedLeaf, type SavedNode, type SavedWorkspace } from './saved-workspaces'
+import {
+  autoOpenList, captureSession, desktopStartup, fromSaved, MAX_AUTO_PINNED, moveAutoOpen, pinIfNew,
+  readSaved, readSession, setAutoOpen, storeSession, toSaved, upsertSaved, SAVED_WORKSPACES_KEY,
+  SESSION_KEY, type SavedLeaf, type SavedNode, type SavedWorkspace,
+} from './saved-workspaces'
 import type { Workspace } from '@/store/app-store'
 
 const session = '018f3b2a-7c1d-4e0a-9b2f-1a2b3c4d5e6f'
@@ -18,6 +22,51 @@ function savedLeavesOf(w: SavedWorkspace): SavedLeaf[] {
   return walk(w.layout)
 }
 function storage(raw: string | null) { return { getItem: (key: string) => key === SAVED_WORKSPACES_KEY ? raw : null } }
+
+describe('previous desktop session', () => {
+  const entry = (id: string, updatedAt = 1): SavedWorkspace => ({ ...saved(), id, updatedAt })
+  it('records only the order, saved ids and focused positions of eligible workspaces', () => {
+    const snapshot = captureSession([
+      { ...workspace, id: 'forgotten', savedId: undefined }, { ...workspace, id: 'other', savedId: 'other-saved' },
+      { ...workspace, focusedLeafId: 'b' },
+    ], workspace.id)
+    expect(snapshot).toEqual({ open: [{ id: 'other-saved', focus: 0 }, { id: 'saved', focus: 1 }], activeId: 'saved' })
+    const values = new Map<string, string>()
+    const store = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => values.set(key, value) }
+    expect(readSession(store)).toEqual({ open: [] })
+    storeSession(store, snapshot)
+    expect(readSession(store)).toEqual(snapshot)
+    storeSession(store, null)
+    expect(readSession(store)).toBeNull()
+    expect(values.get(SESSION_KEY)).not.toContain('other-saved')
+  })
+
+  it('puts pins first, skips stale or duplicate ids, and leaves pre-sign-in eligibility alone', () => {
+    const entries = [entry('a'), { ...entry('b'), autoOpen: 1 }, entry('c'), { ...entry('d'), autoOpen: 0 }, entry('closed')]
+    const open = ['c', 'a', 'd', 'c', 'missing'].map(id => ({ id, focus: 1 }))
+    const snapshot = readSession({ getItem: () => JSON.stringify({ version: 1, open: [...open, null, { id: 'a', focus: -1 }] }) })
+    expect(desktopStartup(entries, snapshot).map(w => w.id)).toEqual(['d', 'b', 'c', 'a'])
+    expect(desktopStartup(entries, null)).toEqual(autoOpenList(entries))
+    expect(autoOpenList(entries).map(w => w.id)).toEqual(['d', 'b'])
+    expect(desktopStartup(entries, readSession({ getItem: () => '{oops' }))).toEqual(autoOpenList(entries))
+  })
+
+  it('preserves every open layout across both saves and hydration above the history cap', () => {
+    const open = Array.from({ length: 28 }, (_, i) => ({ id: String(i), focus: 0 }))
+    const ids = new Set(open.map(w => w.id))
+    let entries: SavedWorkspace[] = [{ ...entry('pinned'), autoOpen: 0 }]
+    for (const w of open) entries = upsertSaved(entries, entry(w.id, +w.id), ids)
+    entries = upsertSaved(entries, entry('closed', 99), ids)
+    const values = new Map<string, string>()
+    const store = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => values.set(key, value) }
+    storeSession(store, { open })
+    values.set(SAVED_WORKSPACES_KEY, JSON.stringify({ version: 1, workspaces: entries }))
+    expect(readSaved(store)).toHaveLength(29)
+    expect(desktopStartup(readSaved(store), readSession(store)).map(w => w.id)).toEqual(['pinned', ...ids])
+    storeSession(store, { open: [] })
+    expect(readSaved(store)).toHaveLength(24)
+  })
+})
 
 describe('saved workspace snapshots', () => {
   it('round-trips the exact split shape and resolved shell with fresh runtime ids', () => {
