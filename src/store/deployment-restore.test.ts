@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { deploymentPlan, rememberOpen, verifyDeployment } from '@/lib/deployment-workspaces'
 import { collectLeaves } from '@/lib/layout-tree'
-import { autoOpenList, SAVED_WORKSPACES_KEY, type SavedWorkspace } from '@/lib/saved-workspaces'
+import { autoOpenList, readSession, storeSaved, storeSession, SAVED_WORKSPACES_KEY, type SavedWorkspace } from '@/lib/saved-workspaces'
 import { useAppStore } from './app-store'
 import { useSavedWorkspacesStore, wireSavedWorkspaces } from './saved-workspaces-store'
 
@@ -35,7 +35,7 @@ afterEach(() => {
 })
 
 it('upgrades a legacy installation with a pinned and unpinned live workspace without opening unrelated history', async () => {
-  const { invoke } = fixture()
+  const { invoke, localStorage } = fixture()
   const dispose = wireSavedWorkspaces()
   try {
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('deployment_restored',
@@ -43,6 +43,7 @@ it('upgrades a legacy installation with a pinned and unpinned live workspace wit
     const tabs = useAppStore.getState().workspaces
     expect(tabs.map(w => w.savedId)).toEqual(['tab-1', 'tab-0'])
     expect(tabs.map(w => collectLeaves(w.layout)[0].terminalId)).toEqual([ids[1], ids[0]])
+    expect(readSession(localStorage)?.open.map(w => w.id)).toEqual(['tab-1', 'tab-0'])
     expect(autoOpenList(useSavedWorkspacesStore.getState().entries).map(w => w.id)).toEqual(['tab-0'])
     await useSavedWorkspacesStore.getState().openAutostart()
     expect(useAppStore.getState().workspaces).toHaveLength(2)
@@ -56,6 +57,18 @@ it('preserves order and selection by ID even without a surviving shell', () => {
   expect(plan.list.map(w => w.id)).toEqual(['tab-2', 'tab-0'])
   expect(plan.active).toBe('tab-0')
   expect(plan.expected).toEqual([])
+})
+
+it('keeps deployment tabs above the history cap even with ordinary restore off', () => {
+  const { localStorage } = fixture()
+  const tabs = Array.from({ length: 28 }, (_, i) => ({ ...entries[2], id: String(i) }))
+  storeSaved(localStorage, tabs)
+  storeSession(localStorage, null)
+  rememberOpen(localStorage, tabs.map(w => ({ id: w.id, savedId: w.id })), '1')
+  useSavedWorkspacesStore.getState().hydrate()
+  const saved = useSavedWorkspacesStore.getState()
+  expect(saved.session).toBeNull()
+  expect(deploymentPlan(localStorage, saved.entries, []).missing).toEqual([])
 })
 
 it('cannot acknowledge a hidden workspace, a missing snapshot or a replacement process', async () => {

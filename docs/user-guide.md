@@ -326,21 +326,29 @@ Picking a working folder also lists that folder's recent Claude Code, Codex, Ope
 ## Saved workspaces
 
 Workspaces save automatically as you change their layout, name, agents, shells,
-folders or launch modes. Welcome shows up to 24 **Saved workspaces** above Recent.
+folders or launch modes. Welcome usually shows up to 24 **Saved workspaces**
+above Recent. Pinned workspaces and those needed for session restore can
+take the list over that limit.
 Open a card to restore its split sizes and panes; opening an already running
 workspace brings it into focus. Rename changes its saved name. Forget removes
 the card and stops saving that open instance; its terminals keep running.
 
-**Open on startup:** pin a card (pin icon), choose **Open on startup** in an
-open workspace's **⋯** menu in the navbar, or tick it under **Settings →
-Workspaces → Open on startup** to open it automatically every time Swarmterm
-starts. Tick **Open new workspaces on startup by default** in the same place
-to pin every newly created workspace automatically (existing ones are not
-changed). They open in the navbar, in the order set there, with agents resuming their
-sessions. While at least one workspace opens on startup, Welcome is skipped;
-**New workspace** still brings it up. If none of them can be opened, Welcome
-appears with the reason. Startup workspaces are never pushed out of the
-saved list by newer ones.
+**Restore previous session on startup** is on by default under **Settings →
+Workspaces → Open on startup**. Pinned workspaces open first in the order
+you set there. Swarmterm then reopens the other workspaces you left open
+in sidebar order, restoring each workspace’s focused pane and returning to
+the last active workspace. Agents resume known conversations. If you close
+an unpinned workspace, it stays closed until you open it again.
+
+Turn off session restore to open only pinned workspaces. This is also what
+happens on the first launch after upgrading from a version that didn’t
+record which workspaces were open. When nothing opens, you’ll see Welcome.
+If a workspace can’t open, a notice explains why.
+
+To open a workspace every time, even if you closed it, pin its card, choose
+**Open on startup** in its **⋯** menu, or check it in Settings. **Open new
+workspaces on startup by default** automatically pins new workspaces until
+eight workspaces are pinned. You can still pin more by hand.
 
 Claude Code and Codex session hooks record each pane's exact conversation,
 including when several panes share a folder. For Codex, review and trust the
@@ -611,7 +619,15 @@ Programs installed while Swarmterm runs are found without a restart: new panes, 
 
 **Terminal host.** Settings → Terminal → **Run new panes in the terminal host** starts new panes in a separate background process, `swarmterm-host.exe`, instead of inside Swarmterm. It is on by default; turn it off to run new panes inside Swarmterm again. Panes that are already open keep running where they started, so you can switch at any time. If the host cannot be started, new panes open inside Swarmterm as before and the setting shows why. The installer ships `swarmterm-host.exe` next to the app, but Swarmterm never runs it from there: it first copies it to a folder for that build under `%LOCALAPPDATA%\<app id>\host\` and starts it from the copy, so an update can always replace the installed file. After an update, panes that still run on the old build's host stay there until they are closed (you can reopen them as usual), new panes go to the new build's host, and the setting says so. Once the old host has no panes left it ends after ten minutes, and its folder is removed the next time Swarmterm starts. Source builds use `swarmterm-host.exe` from the build folder after `cargo build -p swarmterm-host`.
 
-Hosted panes outlive Swarmterm itself: if the app crashes or is ended from Task Manager, the programs in them keep running. Open the saved workspace again (workspaces set to open on startup do so by themselves) and its panes are taken over where they are, instead of starting again: the output so far is shown again, a full-screen program such as Claude Code repaints, and an agent keeps its Swarmterm connection. A dim line *older output is not available* marks a pane whose history was longer than the host keeps (512 KiB per pane). Running panes that no saved workspace knows are closed shortly after startup; forgetting a saved workspace closes its running panes too. If you switch the host off before starting Swarmterm again, the panes it still runs are closed at startup. Pane ids are stored with saved workspaces only while the host is on. **Quit** in the tray still closes every pane; the idle host then exits on its own after ten minutes.
+Hosted panes keep running if Swarmterm crashes or is ended from Task Manager.
+When a workspace reopens, automatically or by hand, Swarmterm reconnects to
+its running panes. You see the previous output again, full-screen programs
+such as Claude Code repaint, and agents keep their Swarmterm connections.
+A dim line *older output is not available* marks history beyond the host’s
+limit of 512 KiB per pane. Running panes that no saved workspace knows are
+closed shortly after startup. Switching the host off before restarting
+Swarmterm also closes surviving panes at startup. Swarmterm stores pane IDs
+with saved workspaces only while the host is on.
 
 **Quit and keep terminals running.** When panes run in the terminal host, **Quit** (tray menu) asks *Keep terminals running?* **Close all** (the default, also on Enter in the dialog) closes every pane cleanly as before. **Keep running** quits Swarmterm but leaves the hosted panes running in the background; on the next start they are taken over like after a crash. Panes running inside Swarmterm close either way, and **Cancel** or Esc keeps Swarmterm open. Without hosted panes Quit does not ask.
 
@@ -773,7 +789,7 @@ On macOS the modifier is `⌘`, which deliberately leaves `Ctrl + B` to the term
 - **Shell integration is opt-in** — a hand-typed command in a plain Terminal pane is only noticed if that shell emits OSC 133 marks (§Shell integration). Nothing is injected, `cmd.exe` cannot do it, and an interrupted command that redraws the prompt without a `D` mark is simply forgotten.
 - **The explorer's root folder can't be renamed while its tree is open** — live refresh holds one handle on the root (and the repo's `.git` metadata), and Windows refuses to rename a folder with an open handle. Everything below the root renames and moves freely. Close the explorer for that root (or quit from the tray) to rename the root itself. During very heavy churn (a large `npm install`) the tree re-reads its open folders once things go quiet, because Windows may drop individual change events.
 - **Built-in speech recognition runs on the CPU only** — no GPU acceleration yet; larger models (Small, Large v3 Turbo) take several seconds per sentence. One dictation runs at a time, and a recording stops after two minutes.
-- **Hosted panes survive a crash, not a quit** — Quit still closes every pane, and if the host process itself ends, its panes end like an exited shell. Only panes of saved workspaces can be taken over; a running pane of a saved workspace that does not open on startup keeps running unseen until you open that workspace.
+- **Hosted panes** survive a crash or **Quit → Keep running**. If the host itself exits or you choose **Close all**, reopening a workspace starts fresh processes and resumes available agent sessions. A hosted pane whose workspace stays closed at startup keeps running unseen until you open that workspace.
 - **What a taken-over pane loses** — its War Room membership (drag it in again) and a dictation that was in progress. If another program took Swarmterm's previous connection port in the meantime, the agent in it shows `mcp offline` until it restarts — and keeps sending its pane token to that program, which could use it to act as that pane toward Swarmterm. Only a program running under your own account can do this.
 - **Panes opened in the first seconds after a restart may start without MCP** — on startup Swarmterm waits up to 10 s for its previous connection port to become free (so agents in taken-over panes reconnect). A pane created during that wait starts without `SWARMTERM_MCP_URL`, so its agent has no Swarmterm tools (War Room, preview); restart that pane once Swarmterm is up.
 - **Claude Code's cursor can lag after a resize** — Claude draws its own cursor block and only redraws it on the next keystroke, so right after dragging a window or pane edge the old block may stay visible. Output and prompt are correct; press any key to refresh.
@@ -1449,8 +1465,10 @@ Normally Remote works only while Swarmterm runs, so a restarted PC stays
 offline until someone signs in. Enable the experimental service in **Settings → Remote control**
 with **Enable before sign-in**. It is off by default. The phone
 reaches it at the sign-in screen, without a password: a Windows service starts
-a background worker that reopens saved Codex and Claude Code sessions, each in
-the launch mode of its pane, also in Bypass or YOLO. The phone can also start
+a background worker that reopens eligible Codex and Claude Code sessions
+from pinned workspaces only. Desktop session restore doesn’t add workspaces
+to this list. Each session starts in its pane’s launch mode, including
+Bypass or YOLO. The phone can also start
 new sessions there. The bell warns if a daily check finds that this would not
 work after a restart. At sign-in the app takes the sessions over. If that
 fails, a dialog offers **Try again**, **Start anyway** and **Close**. Choosing

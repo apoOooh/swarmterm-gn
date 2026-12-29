@@ -11,12 +11,17 @@ export function rememberOpen(storage: Storage, workspaces: Open[], activeId: str
   storage.setItem(key, JSON.stringify({ ids, active }))
 }
 
-export function deploymentPlan(storage: Storage, entries: SavedWorkspace[], detached: DetachedPane[]) {
+export function readDeploymentTabs(storage: Storage): { ids: string[]; active?: string } | undefined {
   const raw = storage.getItem(key)
   const previous = raw === null ? undefined : JSON.parse(raw)
   if (raw !== null && (!Array.isArray(previous?.ids) || !previous.ids.every((id: unknown) => typeof id === 'string'))) {
     throw new Error('Unreadable deployment workspace list.')
   }
+  return previous
+}
+
+export function deploymentPlan(storage: Storage, entries: SavedWorkspace[], detached: DetachedPane[]) {
+  const previous = readDeploymentTabs(storage)
   const live = new Map(detached.map(p => [p.terminalId, p.spawnId]))
   const byId = new Map(entries.map(w => [w.id, w]))
   // Migration from builds without an open-tab list. Only actual surviving
@@ -30,7 +35,7 @@ export function deploymentPlan(storage: Storage, entries: SavedWorkspace[], deta
     const spawn = p.terminalId && live.get(p.terminalId)
     return p.terminalId && spawn ? [{ workspace: w.id, terminal: p.terminalId, spawn }] : []
   }))
-  return { list, expected, missing, active: previous?.active as string | undefined }
+  return { list, expected, missing, active: previous?.active }
 }
 
 export const deploymentRequest = () => invoke<string | null>('deployment_request')

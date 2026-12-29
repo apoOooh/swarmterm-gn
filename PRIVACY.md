@@ -14,7 +14,7 @@ Remote control is optional and requires a Rudelbruder account.
   and phone secret with DPAPI in `remote-control.bin` under local application data.
 - If you set up [Remote before sign-in](docs/remote-before-login.md), a Windows
   service makes the same connection after every restart, before anyone signs in,
-  and reopens saved agent sessions. It is off until you run its set-up script.
+  and reopens eligible agent sessions from pinned workspaces. It is off until you run its set-up script.
 - The gateway associates the OIDC issuer and subject with a random device ID,
   a token hash and last disconnect time. The registration remains until you
   revoke the PC on the website. Turning off access locally removes the desktop
@@ -116,7 +116,10 @@ order and the active workspace ID locally, even when automatic session
 restore is off. This lets the upgrade script verify that running panes reconnect.
 
 Saved workspaces store structure only (folders, pane layout, agent choice,
-session ids). The saved layouts exclude terminal output, prompts, startup
+session ids). By default, Swarmterm also records the open workspace IDs in
+sidebar order, the active workspace and the focused pane position in each
+workspace in WebView2 local storage. Turning off **Restore previous session
+on startup** clears this list. The saved layouts exclude terminal output, prompts, startup
 commands and unsaved editor buffers. Apart from the logs above and the account pool log (`pool-rotation.log`, reason codes only), release builds write no log files of their own (a debug-only developer log
 exists behind the `SWARMTERM_DEV_LOG` variable, `src-tauri/src/devlog.rs`).
 

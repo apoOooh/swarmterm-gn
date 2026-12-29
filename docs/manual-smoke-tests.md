@@ -540,13 +540,23 @@ real terminal creation and restore. `python scripts/check-session-hooks.py
 src-tauri/target/release/swarmterm.exe` checks built hook CLIs with a loopback
 server. The full Quit/restart and conversation checks below require real CLIs.
 
+- [ ] Upgrade a profile with saved cards but no session record. Only existing
+      pins open. In Settings → Workspaces, **Restore previous session on
+      startup** is checked by default.
+- [ ] Leave two unpinned workspaces open, reorder them and focus a secondary
+      pane. Close a third unpinned workspace and one pinned workspace. Quit
+      from the tray and relaunch. Pins open once in the configured order,
+      then the two open workspaces in sidebar order. Check keyboard focus.
+- [ ] Disable session restore and restart. Only pins open. Unpin everything,
+      restart and check that Welcome appears. Re-enable restore, open one
+      workspace, close it and restart. Welcome still appears.
 - [ ] Create four panes (two Claude Code, two Codex) in the same working folder.
       Review/trust Swarmterm's Codex hooks through `/hooks`, send a distinct
       message in every pane, and verify the Saved card reports four sessions.
       Capture must leave every existing terminal running without a respawn.
 - [ ] Resize both split directions, rename the workspace, change a Codex launch
-      mode and use a worktree in one pane. Quit from the tray and restart.
-      Open the card: exact split sizes, agents, shells, folders, launch mode,
+      mode and use a worktree in one pane. Quit from the tray and restart
+      with session restore enabled. Verify that split sizes, agents, shells, folders, launch mode,
       worktree badge and each distinct conversation are restored.
 - [ ] Open the same card while its workspace is live: focus the existing one,
       with no duplicate workspace or terminal. Rename and cancel with Escape.
@@ -563,8 +573,9 @@ server. The full Quit/restart and conversation checks below require real CLIs.
 - [ ] Keep foreign Claude/Codex hooks (including inline TOML and comments).
       App restarts retain them, repair only Swarmterm's command after a move,
       perform no steady-state config writes, and never change hook trust.
-- [ ] Check saved storage: no terminal text, prompt, startup command, runtime
-      terminal id, file tab, unsaved buffer or broadcast group is persisted.
+- [ ] Check saved storage for terminal text, prompts, startup commands, file
+      tabs, unsaved buffers and broadcast groups. None should be present.
+      Only hosted layouts need terminal IDs for reattachment.
 - [ ] Codex turn edges (SWA-71, Codex 0.163+): after the update Codex asks
       to review Swarmterm's new Stop/Interrupt hooks in `/hooks`; trust them.
       With Speak announcements and Allow excerpts on, a Codex turn in a
@@ -877,8 +888,10 @@ Use Task Manager → Details → "Base priority" (or Process Explorer).
 - [ ] Terminal host on, `ping -t localhost` in a saved workspace, tray → **Quit** → *Keep terminals running?*;
       **Cancel** and Esc keep Swarmterm open, panes unchanged.
 - [ ] **Close all** → Swarmterm quits, Task Manager shows no `ping` left, `swarmterm-host.exe` exits.
-- [ ] **Keep running** → Swarmterm quits, `ping` keeps running under `swarmterm-host.exe`; start Swarmterm,
-      open the workspace → the pane is taken over and still counting. Wait two minutes: it stays open.
+- [ ] Choose **Keep running** with session restore enabled. Verify `ping` keeps
+      running under `swarmterm-host.exe`. Restart Swarmterm. The unpinned
+      workspace reopens automatically and the pane is still counting.
+      Wait two minutes and verify it stays open.
 - [ ] Keep running with an unsaved file open → the unsaved-changes prompt comes first.
 
 ## Diagnostics (SWA-85)
