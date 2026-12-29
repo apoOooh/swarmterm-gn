@@ -146,12 +146,13 @@ export function registerPush(mobile) {
     for (let i = 0; i < 50 && visible.length < 3; i++) await page.waitForTimeout(20)
     assert.deepEqual(visible, [true, false, true])
   })
-  mobile('an older gateway gets no visibility report', async ({ page, visible, connections }) => {
+  mobile('an older gateway gets no visibility report', async (f) => {
+    const { page, visible } = f
     await show(page, 'hidden')
     await show(page, 'visible')
     await page.waitForTimeout(200)
     assert.deepEqual(visible, [])
-    assert.equal(connections, 1)
+    assert.equal(f.connections, 1)
   }, { rewrite: (text) => text.replace(',"push":true', '') })
 
   for (const [name, standalone, text] of [
