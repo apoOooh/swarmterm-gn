@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [1.37.1] - 2026-12-29
+
+Changes since the last published release, 1.36.8, including the local 1.37.0 build.
+
+- Swarmterm now reopens the workspaces and panes you left open by default. Pins open first, followed by other workspaces in sidebar order. Swarmterm restores the active workspace and focused panes. Turn off **Settings → Workspaces → Restore previous session on startup** to open only pins.
+- Session restore keeps open layouts even beyond the usual 24 saved workspaces. Closing an unpinned workspace keeps it closed. Welcome waits for startup checks and explains when a workspace cannot reopen.
+- The remote Windows upgrade script now reopens unpinned workspaces and checks that surviving terminals actually reattached before accepting an upgrade.
+- Remote before sign-in checks the gateway’s desktop WebSocket connection without interrupting the active connection. Only pinned workspaces supply saved sessions for the pre-sign-in worker.
+- Remote Live output keeps confirmations stable through status changes and brief screen refreshes. Use **Answer with keyboard** when a CLI screen is unfamiliar. Remote also checks delivery before retrying an uncertain send.
+- On narrow phones, the agent bar shows a compact count and gives the current agent name more room.
 - Admin requests: an agent can ask for a root session on a Linux server you have added under **Settings → Remote control**. You answer with the sudo password on the paired phone or on the PC, and end the session from either. Off by default. Standard edition only.
 - Optional push notifications for SwarmTerm Remote. In the phone's Settings, choose to hear when an agent waits for an answer or asks for administrator access. Off until you turn it on in that browser. The text is fixed and names no project, pane or agent. iPhone needs the page on the Home Screen.
 
