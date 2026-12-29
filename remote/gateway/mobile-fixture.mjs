@@ -109,6 +109,11 @@ async function serve(route, host, state) {
   if (url.protocol === 'blob:' && url.origin === origin) return route.continue()
   if (url.origin !== origin) return route.abort()
   const path = url.pathname
+  // The page can close while a response is being read, especially when
+  // listed() deliberately holds it past the close event. Keep reading the
+  // response for assertions but never deliver it to an already closed page.
+  const page = route.request().frame().page()
+  const deliver = options => page.isClosed() ? route.fallback() : route.fulfill(options)
   if (path === '/auth/login') {
     state.expired = false
     return route.fulfill({ contentType: 'text/html', body: '<script>location.replace("/")</script>' })
@@ -120,16 +125,16 @@ async function serve(route, host, state) {
       state.hold = false
       await new Promise((resolve) => setTimeout(resolve, 4000))
     }
-    if (state.expired) return route.fulfill({ status: 401 })
+    if (state.expired) return deliver({ status: 401 })
     const response = await route.fetch({ url: 'http://' + host + path, maxRedirects: 0 })
     await state.listed?.(response)
-    return route.fulfill({ response })
+    return deliver({ response })
   }
   if (path === '/api/push' || path.startsWith('/api/push/')) {
     const response = await route.fetch({
       url: 'http://' + host + path, maxRedirects: 0, headers: { origin, 'content-type': 'application/json' },
     })
-    return route.fulfill({ response })
+    return deliver({ response })
   }
   const file = path === '/' ? '/index.html' : path
   if (!/^\/(index\.html|manifest\.webmanifest|icon\.svg|assets\/[\w.-]+\.(js|css))$/.test(file))
@@ -137,7 +142,7 @@ async function serve(route, host, state) {
   const body = await readFile(new URL('../web/dist' + file, import.meta.url))
   const types = { js: 'application/javascript', css: 'text/css', html: 'text/html',
     svg: 'image/svg+xml', webmanifest: 'application/manifest+json' }
-  return route.fulfill({ body, contentType: types[file.split('.').at(-1)] })
+  return deliver({ body, contentType: types[file.split('.').at(-1)] })
 }
 
 async function closePhone(context) {
