@@ -100,6 +100,7 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
   const problem = unavailable(op, workspaces, workspace) ??
     (launch && !agents.length ? 'No agents available. Check the agents on your PC.' : undefined)
   const badName = !session && !!name.trim() && !validWorkspaceName(name)
+  const picker = useRef<HTMLSelectElement>(null)
   const invalidName = useRef<HTMLElement>(null)
   useLayoutEffect(() => {
     if (badName) invalidName.current?.scrollIntoView({ block: 'nearest' })
@@ -113,6 +114,14 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
     setSource(workspace && sourceFor(next, workspace, current))
     setAccount(session ? selected?.accounts[0]?.id : undefined)
     setDelivery(undefined)
+  }
+  // The required picker can be scrolled out of view behind a long account list.
+  const missing = !workspace && !problem
+  function pickWorkspace() {
+    picker.current?.scrollIntoView({ block: 'nearest' })
+    picker.current?.focus({ preventScroll: true })
+    // Browsers without showPicker, or that refuse it, still show the focused field.
+    try { picker.current?.showPicker?.() } catch { /* The field is in view. */ }
   }
   function dismiss() {
     close(busy ? 'Request sent. ' + checkWorkspaces : undefined)
@@ -193,7 +202,7 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
               <Folder aria-hidden="true" size={18} />
               <span aria-hidden="true">{workspace ? labelFor(workspace, workspaces) : 'Choose a workspace'}</span>
               <ChevronDown aria-hidden="true" size={18} />
-              <select required aria-label={sourceLabel} value={workspace?.id ?? ''} disabled={busy || !workspaces.length}
+              <select ref={picker} required aria-label={sourceLabel} value={workspace?.id ?? ''} disabled={busy || !workspaces.length}
                 onChange={(e) => {
                   const row = workspaces.find((w) => w.id === e.target.value)
                   setSource(row && sourceFor(op, row, current))
@@ -241,8 +250,9 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
         {!busy && !!workspaces.length && (problem || response?.error) && <p role="alert">{problem ?? response?.error}</p>}
         {account === null && <small>Choose an account or pool to try again.</small>}
         <button onClick={dismiss}>{busy ? 'Close' : 'Cancel'}</button>
-        <button className="primary" aria-live="polite" disabled={disabled} onClick={() => void submit()}>
-          {created ? 'Opening session…' : busy ? 'Creating…' : session ? 'Start session' : 'Create workspace'}
+        <button className="primary" aria-live="polite" disabled={!missing && disabled}
+          onClick={() => missing ? pickWorkspace() : void submit()}>
+          {missing ? 'Choose a workspace' : created ? 'Opening session…' : busy ? 'Creating…' : session ? 'Start session' : 'Create workspace'}
         </button>
       </div>
     </dialog>

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Remote: when no workspace is selected, the New session and New workspace dialogs show **Choose a workspace** instead of a disabled button. Tap it to jump to the workspace list.
+
 ## [1.37.1] - 2026-12-30
 
 Changes since the last published release, 1.36.8, including the local 1.37.0 build.
