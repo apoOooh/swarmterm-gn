@@ -113,6 +113,7 @@ and [scoped coverage, browser and Windows checks](TESTING.md).
 | Native | `src/tauri/remote.ts` and `src/tauri/remote-titles.ts` wrap IPC. `src-tauri/src/remote.rs` handles credentials and transcript updates. `remote_catalog.rs` verifies inactive sessions. |
 | Phone | `remote/web/main.tsx` and `client.ts` handle sign-in, device selection, keys and transport. `use-pc-connection.ts` owns reconnects and pane subscriptions. `session.tsx` coordinates `directory.tsx`, `recent.tsx`, `chat.tsx` and the in-memory reducer in `drafts.ts`. |
 | Service | `remote/gateway/server.mjs` connects OIDC discovery to `auth.mjs` and the SQLite registry and WebSocket relay in `relay.mjs`. |
+| Notifications | `notifyPhone` in `src/remote/desktop.ts`, called by `waiting.ts`. `remote/gateway/push.mjs` stores subscriptions and sends. `remote/web/push.ts`, `notifications.tsx` and `public/sw.js` run in the browser. |
 
 ## Restricted rollout
 
@@ -156,6 +157,7 @@ state, nonce and ID token signature verification. Failures redirect to
 `/sign-in-failed.html`. The browser lists registrations at `/api/devices`.
 Same-origin JSON POSTs to `/api/enroll`, `/api/logout` and `/api/revoke` register
 a PC, end the current browser session and unregister a PC respectively.
+`GET /api/push` and POSTs to `/api/push/` handle [notifications](#notifications).
 `/ws/desktop` and `/ws/browser` carry the relay traffic. Keep `/health` on loopback.
 
 ### Connection lifecycle
@@ -168,6 +170,10 @@ earlier behavior, so gateway, phone page and desktop can be updated in any order
 | Phone hello `tab`, `take`, `beats` | A random per-tab ID that a duplicated tab replaces, an explicit takeover, and support for heartbeats and separate close codes. |
 | `online` and `joined` with `beats` | The gateway answers `{"kind":"ping"}` with `pong` and sends its own pings to the PC every five seconds. |
 | `pong` with `quiet` | Milliseconds since the PC's own code last answered. The phone warns above 20 seconds. |
+| `online` and `joined` with `push` | The gateway can send notifications. Only then the PC sends `notify` and the phone `visible`. |
+| PC `notify` with `type` | `admin` or `waiting`. Asks for a notification of that kind. |
+| PC hello `paired: false` | No phone is paired. The gateway deletes the PC's push subscriptions. |
+| Phone `visible` | Whether the page is in view. A phone that never says counts as in view. |
 | Phone `closed` | One report for the log: why the tab lost its last working connection and how many attempts it has made since. |
 
 The gateway drops a PC after 18 seconds without a sign of life and a phone after
@@ -201,14 +207,46 @@ act. An answered request keeps it while the same phone is connected, for work su
 as an account switch that waits for the agent. Only the latest waiting search runs.
 A subscription abandons a read after 30 seconds and tries again 30 seconds later.
 
+The gateway ignores control frames it does not know, from the PC and from phones
+with `beats`.
+
+### Notifications
+
+A browser registers `public/sw.js` once per kind, under `/notify/admin/` and
+`/notify/waiting/`, and gets one push subscription for each. The push has no body.
+The worker derives its fixed text from its scope.
+
+| Request | Meaning |
+| --- | --- |
+| `GET /api/push` | The VAPID public key as `key`. Older gateways answer 403. |
+| `POST /api/push/subscribe` | `id` (PC), `kind` and `endpoint`. The oldest of more than 20 per PC is removed. |
+| `POST /api/push/unsubscribe` | `endpoint` and `id`. Without `id` for every PC. Returns as `left` how many PCs still use the endpoint. |
+| `POST /api/push/status` | Same fields as subscribe. Returns `on`. Does not extend the session. |
+| `POST /api/push/test` | Same fields. Sends one push to this browser. 502 if the push service refused it, 429 above the limit. |
+
+Subscriptions are in the table `push` of `remote.sqlite`. The VAPID key is
+`vapid.pem` next to it, created at the first start with mode 0600. Losing it
+invalidates every subscription: users turn notifications off and on again. If the
+file is damaged, the gateway logs `push_disabled` and runs without notifications.
+Remove the file to have a new key made.
+
+**Deployment.** Deploy `gateway/` (with the new `push.mjs`) and `web/dist/`
+(with `sw.js`) together. Compose file, volume, vhost and Content Security Policy
+stay the same: the worker falls under `script-src 'self'`, and `no-store` keeps it
+current. The container needs outbound HTTPS to the push services listed in
+[PRIVACY.md](../PRIVACY.md#network-connections-made-by-the-application). Back up
+`vapid.pem` with the registry and keep the copy as protected as the registry. An
+older gateway leaves the table and file unused after a rollback.
+
 ### Connection log
 
 The gateway writes one JSON line per event to the container log: `start`, `stop`,
 `session_created`, `sign_in_failed`, `upgrade_rejected`, `desktop_online`,
-`phone_joined`, `join_refused`, `phone_closed` and `ws_close` with a `reason`. Read
+`phone_joined`, `join_refused`, `phone_closed` and `ws_close` with a `reason`,
+`push` with a kind and counts, `push_failed` and `push_disabled`. Read
 it with `docker compose logs gateway`. Events that need no sign-in or PC token are
 logged at most once a minute per kind, with the number left out as `skipped`.
-The desktop writes `online`, `joined`, `ready`, `left`, `closed`, `restart`,
+The desktop writes `online`, `joined`, `ready`, `left`, `closed`, `restart`, `notify`,
 `slow_request`, `reply_too_large`, `watch_failed`, `watch_stuck` and
 `credential_read_failed` to `diagnostics\remote-connection.log`, one old file kept.
 

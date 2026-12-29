@@ -6,6 +6,7 @@ import { SettingsReview } from './remote/settings-review'
 import { RemoteIndicator } from "./remote/Panel"
 import { startTaskBinding } from "./remote/task-binding"
 import { startRemote } from "./remote/desktop"
+import { watchWaiting } from "./remote/waiting"
 import { watchBoot } from "./remote/boot-health"
 import App from "./App";
 import './index.css'
@@ -68,6 +69,7 @@ async function mountDesktop() {
   ReactDOM.createRoot(root).render(<><App onHydrated={onHydrated} /><RemoteIndicator /><SettingsReview /></>)
   startTaskBinding()
   void startRemote()
+  watchWaiting()
   watchBoot()
 }
 void mountDesktop()

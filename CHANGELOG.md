@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Optional push notifications for SwarmTerm Remote. In the phone's Settings, choose to hear when an agent waits for an answer or asks for administrator access. Off until you turn it on in that browser. The text is fixed and names no project, pane or agent. iPhone needs the page on the Home Screen.
+
 ## [1.36.8] - 2026-12-27
 
 - Search main and subagent chats, including earlier messages. Jump between highlighted matches or filter results by author. Cancel restores the draft and reading position.

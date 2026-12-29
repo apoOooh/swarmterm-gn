@@ -5,6 +5,7 @@ import { grants, type TaskAccess } from '../../src/remote/task-access'
 import type { Request, Response } from '../../src/remote/protocol'
 import type { Client } from './client'
 import { useDialog } from './dialog'
+import { Notifications } from './notifications'
 import './settings.css'
 
 export const SettingsPC = createContext<Client | undefined>(undefined)
@@ -223,6 +224,7 @@ function Sheet({ trigger, close }: { trigger: HTMLButtonElement; close: () => vo
       </div>
       <div className="rs-content">
         <Display />
+        <Notifications />
         {client ? (
           <Desktop client={client} />
         ) : (

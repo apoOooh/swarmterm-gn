@@ -12,6 +12,7 @@ import {
 import { ResumeProvider } from './resume-status'
 import { Session } from './session'
 import { useConfirmation } from './confirmation'
+import { stopNotifications } from './push'
 import { valid } from '../../src/remote/channel'
 
 // Some mobile browsers resize only the visual viewport for the keyboard.
@@ -85,6 +86,8 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
     cancel('')
     lock('logout')
     try {
+      // The gateway only accepts this while the session is valid.
+      await stopNotifications()
       await post('logout')
       try {
         localStorage.setItem(logoutKey, String(Date.now()))
@@ -177,6 +180,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
         revision.current++
         auto.current = false
         lock('access')
+        await stopNotifications(id)
         try {
           if (revoke) await post('revoke', id)
         } catch {

@@ -24,6 +24,7 @@ import { registerConnection } from './mobile-connection.mjs'
 import { registerTools } from './mobile-tools.mjs'
 import { registerTaskControl } from './mobile-task-control.mjs'
 import { registerTasks } from './mobile-tasks.mjs'
+import { registerPush } from './mobile-push.mjs'
 
 const engine = process.env.REMOTE_BROWSER ?? 'chromium'
 const browserType = [chromium, firefox, webkit].find((type) => type.name() === engine)
@@ -58,6 +59,7 @@ registerConnection(mobile)
 registerTools(mobile)
 registerTasks(mobile)
 registerTaskControl(mobile)
+registerPush(mobile)
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 const back = async page => {

@@ -3,6 +3,23 @@
 Decisions made by the maintainer that every contributor follows. Newest
 first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
+## 2026-12-29
+
+- **Remote sends push notifications** (user: "Add push notifications and add
+  the feature"). The plan is [here](plans/remote-admin-and-push.md). Lead and
+  developer decisions:
+  - Two kinds, each with its own switch per browser and PC, off until the user
+    taps: an agent waits for an answer, and an agent asks for administrator access.
+  - A push has no content. Each kind has its own service worker scope and so
+    its own subscription, which tells the two apart. This needs neither payload
+    encryption nor a package. New kinds follow the same pattern and
+    never carry names or text.
+  - "Waiting" is sent once per question after ten seconds, also for the pane
+    focused on the PC, because its user may have left with the window open.
+  - A subscription outlives the sign-in, or it would end before it is needed.
+    Signing out ends it in that browser.
+  - `notifyPhone(kind)` in `src/remote/desktop.ts` is the only way to send one.
+
 ## 2026-12-26
 
 - **One installer, explicit opt-in** (user). Standard includes the Windows

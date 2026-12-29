@@ -883,6 +883,37 @@ If registration times out, enable remote control again. If the PC is already
 registered and the phone pairing expired, choose **Pair a phone** for a new
 code. You can also use this path after revoking an old phone.
 
+### Get notifications on the phone
+
+On the phone open **Settings → Notifications** and turn on what you want:
+
+- **An agent waits for an answer.** Sent once per question, about ten
+  seconds after it appears, unless it was answered by then.
+- **An agent asks for administrator access.** For requests an agent makes
+  for a server. Older desktops do not send any.
+
+The browser asks for permission when you turn on the first one. **Send test**
+sends a real notification. With several PCs, choose the PC first. Each
+browser has its own choice.
+
+A notification never says which project, pane or agent it is about. Tap it to
+open SwarmTerm Remote. You may have to sign in again. Nothing is sent while a
+phone is connected to the PC and shows the page, while the PC is offline, or
+before Windows sign-in.
+
+- **Blocked in this browser** means the browser refused permission. Allow
+  notifications for the site in the browser or phone settings.
+- **iPhone and iPad** need iOS 16.4 or later and a Home Screen page: in
+  Safari choose **Share → Add to Home Screen** and open SwarmTerm from there.
+  That page keeps its own sign-in and pairing, separate from Safari.
+  Notifications work after signing in there, without pairing.
+- Notifications continue after your sign-in ends, so that they still arrive
+  hours later. They stop when you turn them off, choose **Sign out** or
+  **Unpair browser** in that browser, choose **Revoke phone** on the PC (for
+  all its phones), revoke the PC, or block them in the browser.
+- If a switch is off again without your doing, the browser has replaced its
+  subscription. Turn it on again.
+
 ### Check PC usage and queued tasks
 
 On the phone, open **Tasks** from Workspaces, the chat **…** menu, or the top of the pane drawer. Swipe right in chat to open the drawer. **Whole PC** shows CPU
@@ -1334,7 +1365,8 @@ output before retrying. Delivery to a pane does not confirm agent completion.
 
 ### Pause, revoke or change phones
 
-- **Sign out** on the website ends access across tabs in the same browser.
+- **Sign out** on the website ends access across tabs in the same browser
+  and its notifications.
   Copy drafts first. See [Remote recovery](remote-recovery.md) for a full
   device list, sign-in issues or failed credential removal.
 - **Disconnect** on the PC pauses access until **Resume remote control** or

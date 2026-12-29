@@ -20,6 +20,13 @@ Remote control is optional and requires a Rudelbruder account.
   revoke the PC on the website. Turning off access locally removes the desktop
   credentials. The phone retains its non-exportable pairing key in IndexedDB
   until you forget the phone or clear site data. Pairing links contain a secret.
+- If you turn on notifications on the phone, the gateway stores the push address
+  your browser received from its vendor, with the PC's ID, your account, the kind
+  and the time. To notify you it sends a message without content to that address at
+  Google, Mozilla, Apple or Microsoft. They see the gateway's address, the
+  kind and the time. The PC tells the gateway only the kind. The gateway deletes the
+  address when you turn notifications off, sign out in that browser, revoke the phone
+  or PC, or the vendor reports it as gone.
 - The paired browser can receive workspace and pane names, conversation history,
   session titles derived from CLI metadata or prompts, tool activity,
   subagent names and live screen text, including sensitive agent output.
@@ -234,6 +241,7 @@ The table lists connections the application opens. See the remote control disclo
 | Connection | When | Default |
 |---|---|---|
 | Outbound WSS to swarmterm.rudelbruder.de and browser SSO through auth.rudelbruder.de | When remote control is enabled. With [Remote before sign-in](docs/remote-before-login.md) also after a restart, before sign-in | Off |
+| From the gateway, not from your PC: `fcm.googleapis.com`, `updates.push.services.mozilla.com`, `*.push.apple.com` or `*.notify.windows.com`, whichever your phone's browser uses. A push message without content (`remote/gateway/push.mjs`) | When an agent waits for an answer or asks for administrator access, or you tap Send test, and no phone shows the page | Off until you turn on notifications in that browser |
 | The installed `claude` or `codex` CLI, started without a prompt to list its commands, skills and models. The CLI may contact its own provider with the pane's account. The paired phone receives names and descriptions, no account data. | When you open the slash command list or the model picker on a paired phone | Off until remote control is enabled (`src-tauri/src/remote_commands.rs`) |
 | Local MCP server on `127.0.0.1` (random port). Panes and their agents connect to it with a per-pane token. It is not reachable from other computers. | While the app runs unless an administrator sets `DisableMcp` | On by default (`src-tauri/src/mcp/mod.rs`) |
 | Status line and hook commands call the same local server on `127.0.0.1`. The Claude hook sends lifecycle names and ids, a length + hash of each prompt and of the last reply, and, after a tool call, the agent's working folder plus the path of an image or video it read or wrote, and, when Claude opens a choice dialog, how many options each question has and whether it is multi-select (never file content, commands, prompt text or question and option texts). The app keeps the folder in memory only. | When an agent CLI runs them | On (`src-tauri/src/statusline/probe.rs`, `src-tauri/src/hook/post.rs`, `src-tauri/src/hook/mod.rs`) |

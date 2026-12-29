@@ -125,6 +125,12 @@ async function serve(route, host, state) {
     await state.listed?.(response)
     return route.fulfill({ response })
   }
+  if (path === '/api/push' || path.startsWith('/api/push/')) {
+    const response = await route.fetch({
+      url: 'http://' + host + path, maxRedirects: 0, headers: { origin, 'content-type': 'application/json' },
+    })
+    return route.fulfill({ response })
+  }
   const file = path === '/' ? '/index.html' : path
   if (!/^\/(index\.html|manifest\.webmanifest|icon\.svg|assets\/[\w.-]+\.(js|css))$/.test(file))
     return route.fulfill({ status: 404 })
@@ -165,6 +171,7 @@ export async function phone(t, browser, options = {}) {
   const user = { owner: 'test', expires: Number.MAX_SAFE_INTEGER }
   const api = gateway({
     origin, filename: ':memory:', authenticate: () => user, log: (event) => state.events.push(event),
+    pushRequest: options.pushRequest ?? (() => { throw Error('Unexpected push') }),
   })
   api.listen(0, '127.0.0.1')
   await once(api, 'listening')

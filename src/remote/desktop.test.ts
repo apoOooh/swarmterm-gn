@@ -58,7 +58,7 @@ vi.mock('./api', () => ({
 import { clearPeerCatalogs } from './api'
 import {
   startRemote, deferPhoneAccess, login, copyLogin, enable, disable, revoke, useRemote, pair, pairQr, setupQr,
-  confirmPhone, disconnect, resume,
+  confirmPhone, disconnect, notifyPhone, resume,
 } from './desktop'
 import * as setup from './setup'
 import { resyncBoot } from './boot-snapshot'
@@ -666,7 +666,7 @@ describe('desktop sign-in link', () => {
     vi.advanceTimersByTime(1000)
     const check = FakeSocket.latest
     check.onopen()
-    expect(check.frames[0] === JSON.stringify({ id, token })).toBe(true)
+    expect(check.frames[0] === JSON.stringify({ id, token, paired: false })).toBe(true)
     expect(useRemote.getState()).toMatchObject({ code: '', checkingRegistration: true })
     expect(!!setupQr()).toBe(false)
     pair()
@@ -992,6 +992,39 @@ test('saved task restrictions survive reconnect and malformed permissions fail c
     expect(useRemote.getState().taskAccess).toEqual(restricted)
   } finally {
     await disable()
+    vi.unstubAllGlobals()
+  }
+})
+
+test('notifyPhone sends only the kind, and only to a gateway that offers it for a paired phone', async () => {
+  vi.stubGlobal('WebSocket', FakeSocket)
+  try {
+    expect(notifyPhone('admin')).toBe(false)
+    const device = { id: random(), token: random() }
+    native.save = JSON.stringify({ ...device, secret: random() })
+    await startRemote()
+    let ws = FakeSocket.latest
+    ws.onopen()
+    expect(JSON.parse(ws.frames[0])).toEqual({ ...device, paired: true })
+    expect(notifyPhone('admin')).toBe(false)
+    ws.message('online')
+    expect(notifyPhone('admin')).toBe(false)
+    expect(ws.frames).toHaveLength(1)
+    ws.onmessage({ data: '{"kind":"online","beats":true,"push":true}' })
+    expect(notifyPhone('admin')).toBe(true)
+    expect(notifyPhone('waiting')).toBe(true)
+    expect(ws.frames.slice(1)).toEqual(['{"kind":"notify","type":"admin"}', '{"kind":"notify","type":"waiting"}'])
+    // The gateway drops the old phone's subscriptions on this flag.
+    await revoke()
+    ws = FakeSocket.latest
+    ws.onopen()
+    expect(JSON.parse(ws.frames[0])).toEqual({ ...device, paired: false })
+    ws.onmessage({ data: '{"kind":"online","beats":true,"push":true}' })
+    expect(notifyPhone('waiting')).toBe(false)
+    expect(ws.frames).toHaveLength(1)
+    await disable()
+    expect(notifyPhone('admin')).toBe(false)
+  } finally {
     vi.unstubAllGlobals()
   }
 })
