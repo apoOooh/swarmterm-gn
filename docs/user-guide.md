@@ -1203,6 +1203,9 @@ means the phone is holding a message until the CLI can accept it.
 While the agent works, send a follow-up to guide it. The CLI decides when
 to process it. Sending and steering take effect without a confirmation.
 The square stop icon (**Interrupt agent**) asks for confirmation first.
+If Codex has a pending side question but still shows its normal message
+field, you can send a follow-up with files or interrupt from Chat or Live
+output. The PC checks the field again before interrupting.
 A message belongs to the conversation: the agent may start or finish a task
 while you send it.
 
@@ -1261,8 +1264,8 @@ new history, input and confirmation checks.
 
 ### Reference a project file or attach a phone file
 
-Update the desktop and reload Remote on your phone. Open an **Idle** or
-**Working** Claude Code or Codex pane and use the message field. The
+Update the desktop and reload Remote on your phone. Open a Claude Code
+or Codex pane that accepts messages and use the message field. The
 paperclip (**Attachments and references**) opens the file menu.
 
 - **Reference project file** inserts `@`. You can also type `@` followed
@@ -1287,8 +1290,10 @@ again. **Delivery unknown** means the request may already have reached
 the PC. Check the conversation before you retry.
 
 Review the attachments and tap any you want to remove. **Send** works
-with or without message text. Files are unavailable for slash commands
-and while the pane needs input. Sending uploads copies, including
+with or without message text. While Remote waits for the message field to
+return, selected files stay on your phone. Tap **Send** when the field is
+ready. Files cannot be sent with slash commands or as answers to prompts.
+Sending uploads copies, including
 any embedded metadata, and adds quoted temporary PC paths to the prompt.
 The agent may read these files or send their contents to its provider.
 The PC keeps uploads while the pane is open. Closing the pane starts a

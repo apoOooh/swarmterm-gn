@@ -3,6 +3,12 @@
 Decisions made by the maintainer that every contributor follows. Newest
 first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
+## 2026-12-30
+
+- **Keep Remote controls accessible** (user). A pending Codex side question
+  must leave attachments, Send and Interrupt available when the regular
+  message field is ready. Preserve the draft during actual approval prompts.
+
 ## 2026-12-29
 
 - **Restore the previous desktop session by default** (user). At startup,
