@@ -333,6 +333,78 @@ export function registerFiles(mobile) {
     assert.deepEqual(writes(f), [])
   }, supported())
 
+  mobile('file composer keeps Codex interrupt, attachments and Send reachable in a narrow chat', async f => {
+    const { page } = f
+    const field = await open(f)
+    const pane = f.snapshot.workspaces[0].panes[1]
+    Object.assign(pane, { status: 'blocked', input: 'message', action: 'current' })
+    await f.push(f.snapshot)
+    await page.getByText('Send a message', { exact: true }).waitFor()
+    await field.tap()
+    // At 320 px all five controls must have separate touch targets, even
+    // before typing dismisses the shortcut to slash commands.
+    const controls = ['Attachments and references', 'Slash commands', 'Interrupt agent', 'Collapse editor', 'Send']
+    let right = 0
+    for (const name of controls) {
+      const box = await button(page, name).boundingBox()
+      assert.ok(box && box.width >= 44 && box.height >= 44 && box.x >= right && box.x + box.width <= 320, name)
+      right = box.x + box.width
+    }
+    await field.fill('Keep this draft')
+    await pasteImage(field)
+    f.respond = q => q.op === 'attachment.upload' ? { handle: 'image' } : { note: 'Action received' }
+    await button(page, 'Interrupt agent').tap()
+    const dialog = page.getByRole('dialog', { name: 'Interrupt agent?' })
+    await dialog.waitFor()
+    assert.deepEqual(writes(f), [])
+    await button(dialog, 'Interrupt').tap()
+    await page.getByText('Action received').waitFor()
+    assert.equal(await field.inputValue(), 'Keep this draft')
+    await button(page, 'Send').tap()
+    await page.locator('.thread').getByLabel('Sent to pane', { exact: true }).waitFor()
+    assert.deepEqual(writes(f).map(q => q.op), ['agent.interrupt', 'attachment.upload', 'prompt.send'])
+    assert.equal(writes(f)[0].action, 'current')
+    assert.equal(writes(f)[2].text, 'Keep this draft')
+    assert.deepEqual(writes(f)[2].attachments, ['image'])
+  }, supported())
+
+  mobile('file composer keeps a screenshot during a wait and sends in Live only with a message field', async f => {
+    const { page } = f
+    const field = await open(f)
+    const pane = f.snapshot.workspaces[0].panes[1]
+    await button(page, 'Show session controls').tap()
+    await button(page, 'Live output').tap()
+    await page.getByText('12 passed').waitFor()
+    await field.fill('See screenshot')
+    await pasteImage(field)
+    Object.assign(pane, { status: 'blocked', action: 'waiting', input: 'wait' })
+    await f.push(f.snapshot)
+    await page.getByText('Messages wait until this is answered').waitFor()
+    await button(page, 'Attachments and references').tap()
+    await button(page, 'Choose screenshot').waitFor()
+    await button(page, 'Attachments and references').tap()
+    const send = button(page, 'Send')
+    assert.ok(await send.isDisabled())
+    Object.assign(pane, { question: 'Approve changes?', action: 'approval' })
+    await f.push(f.snapshot)
+    await button(page, 'Confirm highlighted answer').waitFor()
+    assert.ok(await send.isDisabled())
+    assert.equal(await button(page, 'Interrupt agent').count(), 0)
+    await button(page, 'Remove screen.png').waitFor()
+    Object.assign(pane, { input: 'message', question: undefined, action: 'active' })
+    await f.push(f.snapshot)
+    await button(page, 'Interrupt agent').waitFor()
+    await page.locator('.attachments [role=status]').filter({ hasText: '1 file ready' }).waitFor()
+    assert.deepEqual(writes(f), [])
+    assert.equal(await field.inputValue(), 'See screenshot')
+    f.respond = q => q.op === 'attachment.upload' ? { handle: 'image' } : { note: 'Message delivered' }
+    await send.tap()
+    await page.getByText('Message delivered').waitFor()
+    assert.deepEqual(writes(f).map(q => q.op), ['attachment.upload', 'prompt.send'])
+    assert.equal(writes(f)[1].action, 'active')
+    assert.deepEqual(writes(f)[1].attachments, ['image'])
+  }, supported())
+
   mobile('file composer keeps the phone picker alive through status changes', async f => {
     const { page } = f
     await open(f)
@@ -344,11 +416,11 @@ export function registerFiles(mobile) {
     const pane = f.snapshot.workspaces[0].panes[1]
     Object.assign(pane, { status: 'blocked', input: 'wait', action: 'later' })
     await f.push(f.snapshot)
-    await button(page, 'Attachments and references').waitFor({ state: 'detached' })
+    await page.getByText('Messages wait until this is answered').waitFor()
     await chooser.setFiles({ name: 'capture.png', mimeType: 'image/png', buffer: notes.buffer })
     await button(page, 'Remove capture.png').waitFor()
     assert.deepEqual(writes(f), [])
-    Object.assign(pane, { status: 'idle', input: undefined, action: undefined })
+    Object.assign(pane, { status: 'unknown', input: 'message', action: undefined })
     await f.push(f.snapshot)
     await page.locator('.attachments [role=status]').filter({ hasText: '1 file ready' }).waitFor()
   }, supported())

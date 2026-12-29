@@ -6,7 +6,7 @@ import { argumentOptions, parseSlash, slashOptions } from '../../src/remote/slas
 import { agentName } from './agent'
 import { acceptsMessages } from './drafts'
 import type { useComposer } from './use-composer'
-import { allowsFiles } from './composer-files'
+import { allowsFiles, canStageFiles } from './composer-files'
 import { AttachedFiles, useFilePicker } from './file-picker'
 import { InputContext, WaitingList } from './input-context'
 import { MenuControls, type Commands, type MenuInput } from './cli'
@@ -105,7 +105,7 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
   const footer = useRef<HTMLElement>(null)
   const pointerDown = useRef(false)
   const [expanded, expand] = useState(false)
-  const picker = useFilePicker(composer, enabled, expanded)
+  const picker = useFilePicker(composer, canStageFiles(pane) && !slash, expanded)
   function collapse() {
     picker.dismiss()
     footer.current?.querySelector('textarea')?.blur()
@@ -147,6 +147,8 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
   const retry = last?.status === 'Delivery unknown' && last.text === (composer.quote ?? '') + draft &&
     last.files.length === (files?.length ?? 0) && last.files.every((name, i) => files?.[i].name === name)
   const working = status === 'working'
+  const interruptible = working || (agent === 'codex' && status === 'blocked' &&
+    pane.input === 'message' && !!pane.action && !pane.question && !pane.menu)
   const ready = acceptsMessages(pane)
   const available = !!pane.slash && !!pane.generation && (status === 'idle' || working)
   const command = slash && available && parseSlash(agent, draft)
@@ -200,24 +202,26 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
         if (e.target instanceof Element && e.target.closest('button')) e.preventDefault()
       }}
     >
-      {picker.trigger}
+      <div className="composer-tools">
+        {picker.trigger}
+        {supported(agent) && !composer.quote && !draft && !files?.length && (
+          <button className="slash-trigger" aria-label="Slash commands" title="Slash commands"
+            disabled={sending} onClick={() => insert('/')}><Slash size={16} aria-hidden="true" /></button>
+        )}
+        {interruptible && (
+          <button
+            className="interrupt"
+            disabled={busy || !pane.action}
+            aria-label="Interrupt agent"
+            title="Interrupt agent"
+            aria-haspopup="dialog"
+            onClick={(e) => act({ op: 'agent.interrupt' }, e.currentTarget)}
+          >
+            <Square size={17} fill="currentColor" aria-hidden="true" />
+          </button>
+        )}
+      </div>
       {picker.popup}
-      {supported(agent) && !composer.quote && !draft && !files?.length && (
-        <button className="slash-trigger" aria-label="Slash commands" title="Slash commands"
-          disabled={sending} onClick={() => insert('/')}><Slash size={16} aria-hidden="true" /></button>
-      )}
-      {working && (
-        <button
-          className="interrupt"
-          disabled={busy || !pane.action}
-          aria-label="Interrupt agent"
-          title="Interrupt agent"
-          aria-haspopup="dialog"
-          onClick={(e) => act({ op: 'agent.interrupt' }, e.currentTarget)}
-        >
-          <Square size={17} fill="currentColor" aria-hidden="true" />
-        </button>
-      )}
       <div className="message-field">
         {expanded && <div className="message-size" aria-hidden="true">{draft + ' '}</div>}
         <textarea

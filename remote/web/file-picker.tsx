@@ -28,7 +28,9 @@ export function AttachedFiles({ composer, enabled }: { composer: Composer; enabl
   return (
     <div className="attachments" role="group" aria-label="Attachments">
       {enabled && !sending && <small role="status" title="Ready to upload on Send">{files.length} {files.length === 1 ? 'file' : 'files'} ready<span> to upload on Send</span></small>}
-      {!enabled && <small>Remove files or return to a regular message.</small>}
+      {!enabled && <small>{composer.draft.trimStart().startsWith('/')
+        ? 'Remove files before sending a command.'
+        : 'Files stay here. Tap Send when chat is ready.'}</small>}
       {sending && <small role="status">Sending…</small>}
       {files.map((file, i) => (
         <span className="attachment-chip" key={i + file.name + file.lastModified}>
