@@ -4,11 +4,8 @@ import { collectLeaves } from '@/lib/layout-tree'
 import { adminAnswer, adminDeny, adminEnd, adminState, onAdminChanged, type AdminSnapshot } from '@/tauri/admin'
 import { random } from './channel'
 import { outcomeText, passwordProblem, problemText, type RemoteAdmin } from './admin-text'
+import { notifyPhone } from './desktop'
 import type { Request, Response } from './protocol'
-
-// PACKAGE A MERGE POINT (docs/plans/remote-admin-and-push.md): replace this
-// stub with the import of `notifyPhone` and delete it. One call site below.
-function notifyPhone(_kind: 'admin' | 'waiting') {}
 
 export const useAdmin = create<{ admin?: AdminSnapshot }>(() => ({}))
 const current = () => useAdmin.getState().admin
@@ -29,8 +26,8 @@ export function refreshAdmin(): Promise<void> {
       const admin = await adminState().catch(() => undefined)
       useAdmin.setState({ admin })
       if (admin?.request && admin.request.id !== notified) {
-        notified = admin.request.id
-        notifyPhone('admin')
+        // Not sent while the gateway is away. desktop.ts asks again once it is back.
+        if (notifyPhone('admin')) notified = admin.request.id
       }
     } while (again)
   })().finally(() => { reading = undefined })

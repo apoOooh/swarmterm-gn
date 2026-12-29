@@ -1,5 +1,5 @@
 import { settingsReply, cancelReview } from './settings-review'
-import { adminReply, adminView, clearAdmin } from './admin'
+import { adminReply, adminView, clearAdmin, refreshAdmin } from './admin'
 import { remoteSecret } from '@/tauri/remote'
 import { writeClipboard } from '@/tauri/clipboard'
 import { openUrl } from '@/tauri/opener'
@@ -84,6 +84,7 @@ let socket: WebSocket | undefined
 let retry = 1000
 let retryNow: (() => void) | undefined
 let probe: (() => void) | undefined
+let pushSocket: WebSocket | undefined
 let epoch = 0
 let peer = 0
 let approve: (() => void) | undefined
@@ -364,6 +365,19 @@ export function wakeRemote() {
 }
 if (typeof window !== 'undefined') window.addEventListener('online', wakeRemote)
 
+/**
+ * Ask the gateway to notify the owner's phones. Only the kind leaves the PC.
+ * Returns false, and does nothing, without a paired phone and a connected
+ * gateway that supports it. The gateway limits the rate and stays silent
+ * while a phone shows the page.
+ */
+export function notifyPhone(kind: 'admin' | 'waiting') {
+  if (!device?.secret || !socket || socket !== pushSocket || socket.readyState !== 1) return false
+  socket.send(JSON.stringify({ kind: 'notify', type: kind }))
+  remoteLog('notify', { type: kind })
+  return true
+}
+
 function connect() {
   if (!device || state.getState().paused) return
   const d = device
@@ -407,7 +421,7 @@ function connect() {
   ws.onopen = () => {
     if (version !== epoch) return
     if (enrollment && Date.now() >= enrollmentUntil) return expireEnrollment()
-    ws.send(JSON.stringify({ id: d.id, token: d.token, enroll: enrollment }))
+    ws.send(JSON.stringify({ id: d.id, token: d.token, enroll: enrollment, paired: !!d.secret }))
   }
   function lost(reason: string, code?: number) {
     stopWatchdog()
@@ -678,7 +692,11 @@ function connect() {
       if (msg.kind === 'online') {
         retry = 1000
         beats = msg.beats === true
+        // An older gateway would pass the frame on to the phone, which drops the connection.
+        pushSocket = msg.push === true ? ws : undefined
         remoteLog('online', { beats, connect_ms: Date.now() - started })
+        // A request may have come in while the gateway was away.
+        if (pushSocket) void refreshAdmin()
         if (enrollment || state.getState().checkingRegistration) {
           endEnrollment()
           if (setupSecret) armPairing(setupSecret, 'setup')

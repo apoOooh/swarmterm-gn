@@ -8,6 +8,7 @@ import { startAdmin } from './remote/admin'
 import { RemoteIndicator } from "./remote/Panel"
 import { startTaskBinding } from "./remote/task-binding"
 import { startRemote } from "./remote/desktop"
+import { watchWaiting } from "./remote/waiting"
 import { watchBoot } from "./remote/boot-health"
 import App from "./App";
 import './index.css'
@@ -71,6 +72,7 @@ async function mountDesktop() {
   startTaskBinding()
   void startRemote()
   void startAdmin().catch(() => undefined)
+  watchWaiting()
   watchBoot()
 }
 void mountDesktop()

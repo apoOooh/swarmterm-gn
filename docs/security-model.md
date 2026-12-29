@@ -697,6 +697,40 @@ operation names, durations, counts, a random connection ID and, on the
 gateway, the first eight characters of the PC's registration ID. Never
 addresses, tokens, titles, paths or content.
 
+### Remote notifications
+
+Optional and off until the user turns them on in a browser. The controls:
+
+- The PC sends the gateway one of two fixed words, `admin` or `waiting`. The
+  gateway sends the browser's push service a message without content. The fixed
+  text is part of the service worker, which picks it by its own scope. Server,
+  project, pane and agent names never leave the PC this way.
+- The gateway sends only to browsers that the PC's registered owner
+  subscribed for that PC, at most 20 subscriptions per PC, five messages at
+  once and then one a minute per kind. While a phone shows the page the PC's
+  requests are dropped. **Send test** reaches only the browser that asks for it.
+- Endpoints must be HTTPS on the default port of a fixed list of push services
+  (`remote/gateway/push.mjs`). Redirects are not followed and the
+  answer is not read. The gateway cannot be made to contact another host.
+- The subscribe, unsubscribe, status and test calls have the same session,
+  origin, JSON and ownership checks as registering and revoking a PC.
+- The VAPID key is created once in the gateway's data volume, readable by its
+  user only, and is never logged. With it and the stored endpoints someone
+  could send fake notifications, which can still only show the fixed texts. A damaged
+  key turns notifications off, not remote control.
+- The service worker has no fetch handler and no cache. Its scope contains no
+  page. Tapping a notification focuses the open page or opens the start page.
+
+A subscription deliberately outlives the browser session. It gives no access:
+opening the page needs a valid sign-in and the pairing key. It ends when the
+user turns it off, signs out or unpairs in that browser, revokes the phone on
+the PC (all browsers of that PC, at the latest when the PC next connects) or
+revokes the PC, and when the push service reports the endpoint as gone.
+Revoking the phone needs a desktop version with notifications. An older one
+does not tell the gateway, so revoke the PC there.
+Removing a user from the group does **not** end it, revoke the PC as well. A
+browser that is offline while its user signs out elsewhere keeps its own.
+
 The desktop adapter exposes a finite set of operations. It resolves paths and
 agent accounts locally. Remote input bypasses broadcast, checks the active
 agent process and generation, and uses separately checked writes for paste

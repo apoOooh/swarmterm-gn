@@ -44,5 +44,6 @@ without the user's OK.
 
 ## Order
 
-A and B in parallel worktrees, B builds against the `notifyPhone(kind)` interface. Review loops, merge into one branch, full suite, final
-independent security review, then the user decides about release and gateway deployment.
+A and B in parallel worktrees, merge, targeted tests, final independent review (Opus 5.6, xhigh; user), fixes until approved, then
+the full suite and the end-to-end test once. Then commit locally and deploy to the gateway and the user's PC, without a
+GitHub release, push or tag (user, 2026-12-29).

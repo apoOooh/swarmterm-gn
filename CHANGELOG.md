@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - Admin requests: an agent can ask for a root session on a Linux server you have added under **Settings → Remote control**. You answer with the sudo password on the paired phone or on the PC, and end the session from either. Off by default. Standard edition only.
+- Optional push notifications for SwarmTerm Remote. In the phone's Settings, choose to hear when an agent waits for an answer or asks for administrator access. Off until you turn it on in that browser. The text is fixed and names no project, pane or agent. iPhone needs the page on the Home Screen.
 
 ## [1.36.8] - 2026-12-27
 

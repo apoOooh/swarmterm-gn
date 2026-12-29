@@ -5,6 +5,8 @@ const native = vi.hoisted(() => ({
   answers: [] as { text: string; headers: unknown; body: Uint8Array }[],
   calls: [] as [string, unknown][],
   refuse: false,
+  online: true,
+  pushes: [] as string[],
 }))
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (command: string, args: unknown, options?: { headers: unknown }) => {
@@ -18,6 +20,10 @@ vi.mock('@tauri-apps/api/core', () => ({
     } else native.calls.push([command, args])
     if (native.refuse) throw 'no'
   },
+}))
+vi.mock('./desktop', async original => ({
+  ...await original<typeof import('./desktop')>(),
+  notifyPhone: (kind: string) => native.online && !!native.pushes.push(kind),
 }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }))
 import type { AdminSnapshot } from '@/tauri/admin'
@@ -54,6 +60,20 @@ test('passwords keep spaces and any letters but never line breaks or control cha
   for (const ok of ['x', password, 'a"\'\\$`!%', 'é'.repeat(MAX_PASSWORD_BYTES / 2)]) expect(passwordProblem(ok)).toBeUndefined()
   for (const bad of ['', 'a\nb', 'a\r', 'a\tb', '\0', '\x7f', '\x85', '\u2028', '\ud800', 'é'.repeat(126)])
     expect(passwordProblem(bad)).toBeTruthy()
+})
+
+test('a new request is pushed once, and later if the gateway was away', async () => {
+  native.state = snapshot({ request: { ...request, id: 'push-1' } })
+  native.online = false
+  await refreshAdmin()
+  expect(native.pushes).toEqual([])
+  native.online = true
+  await refreshAdmin()
+  await refreshAdmin()
+  expect(native.pushes).toEqual(['admin'])
+  native.state = snapshot({ request: { ...request, id: 'push-2' } })
+  await refreshAdmin()
+  expect(native.pushes).toEqual(['admin', 'admin'])
 })
 
 test('the phone sees no native IDs, and an answer uses its handle up', async () => {

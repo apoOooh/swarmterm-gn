@@ -92,7 +92,7 @@ async function fixture(t) {
   async function online({ id, token }) {
     const pc = await open('desktop')
     pc.send(JSON.stringify({ id, token }))
-    assert.deepEqual(await msg(pc), { kind: 'online', beats: true })
+    assert.deepEqual(await msg(pc), { kind: 'online', beats: true, push: true })
     return pc
   }
   // Like the real peers: the PC answers every join with one handshake value.
