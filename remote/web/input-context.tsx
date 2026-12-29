@@ -23,7 +23,7 @@ const modes = {
   wait: 'Messages wait until this is answered',
 }
 
-function mode({ agent, status, phase, input, question, menu, anyway }: Pane) {
+function mode({ agent, status, phase, input, question, menu, anyway, draft: paneDraft }: Pane) {
   if (anyway?.own) return 'Your message may be in the message field. The PC cannot read it.'
   if (menu?.held === 'request') return 'Review the request in Live output.'
   if (agent === 'claude-code' && menu?.held && !question && input !== 'answer')
@@ -31,7 +31,8 @@ function mode({ agent, status, phase, input, question, menu, anyway }: Pane) {
   if (menu?.held === 'other') return 'The PC cannot read the message field.'
   if (menu?.held && !question && input !== 'answer') return 'A menu or question is open in this pane.'
   if (status === 'blocked') return input ? modes[input] : 'Check input on the PC'
-  if (anyway?.refused) return 'Your last message was not sent.'
+  if (anyway?.refused && paneDraft) return 'Check the PC draft before sending again.'
+  if (anyway?.refused) return 'Check the conversation before retrying.'
   if (anyway) return 'The PC cannot read the message field.'
   if (phase === 'starting') return 'The agent is starting. You can write, but not send yet.'
   if (phase === 'exited') return 'The agent has exited. Start a new session to go on.'
@@ -115,7 +116,7 @@ export function InputContext({ pane, live, busy, act, press, sendAnyway, openLiv
               </button>
             )}
             {(held || anyway) && !live && <button onClick={openLive}>Show screen</button>}
-            {held && held !== 'other' && live && (
+            {held && live && (
               <>
                 <button disabled={busy} onClick={e => press({ key: 'up' }, e.currentTarget)}>Up</button>
                 <button disabled={busy} onClick={e => press({ key: 'down' }, e.currentTarget)}>Down</button>

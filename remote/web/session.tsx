@@ -91,7 +91,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     else if (menuUntil.current) menuUntil.current = Date.now() + 10000
   }
   const [pressing, setPressing] = useState(0)
-  const [answer, setAnswer] = useState<{ trigger: HTMLButtonElement; read: ReadScreen; agent: string }>()
+  const [answer, setAnswer] = useState<{ trigger: HTMLButtonElement; read: ReadScreen; agent: string; enterFrom?: string }>()
   const { messages, dispatch, sending, composer, finishSelection, update: updateDrafts, observe } = useComposer({
     client: ref, workspace: w, pane: p, notify, expectMenu,
     confirm: (command, trigger, send) => confirmation.act(command, trigger, undefined, send, screen(command)),
@@ -301,9 +301,41 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     menuUntil.current = 0
     navigate(target, true)
   }, [menuId])
+  // Unknown CLI screens use the manual channel. Never reinterpret an old
+  // menu token or send an arrow to a different prompt after a redraw.
+  const checkingKey = useRef(false)
+  async function manualArrow(key: 'up' | 'down', trigger: HTMLButtonElement) {
+    if (!p || !w || checkingKey.current || !output.output || !ref.current) return
+    const client = ref.current
+    checkingKey.current = true
+    setPressing(n => n + 1)
+    try {
+      const fresh: Response = await screen(endpoint, true)()
+      if (client !== ref.current || current.current !== target || identity.current !== p.generation ||
+          !trigger.isConnected || document.hidden || watching.current !== 'live') return
+      if (fresh.error || !fresh.manualView || fresh.output !== output.output || fresh.codeEntry) {
+        notify(fresh.error || 'Screen changed or unavailable. Review Live output or open the keyboard controls.')
+        return
+      }
+      await sendKey(paneRequest(w.id, p, {
+        op: 'menu.key', agent: p.agent, menu: 'manual', view: fresh.manualView, key,
+      }))
+    } finally {
+      checkingKey.current = false
+      setPressing(n => n - 1)
+    }
+  }
   function press(input: MenuInput, trigger: HTMLButtonElement, done?: () => void) {
     if (!w || !p?.menu) return
     const { id: menu, view, confirm, held } = p.menu
+    if (held === 'other' && 'key' in input) {
+      if (input.key === 'up' || input.key === 'down') return void manualArrow(input.key, trigger)
+      if (input.key === 'enter') {
+        menuUntil.current = 0
+        setAnswer({ trigger, agent: p.agent, read: screen(endpoint, true), enterFrom: output.output })
+        return
+      }
+    }
     const command = paneRequest(w.id, p, { op: 'menu.key', agent: p.agent, menu, view, ...input })
     const moves = 'key' in input && NAVIGATION.includes(input.key)
     if (confirm && (!moves || (held && 'key' in input && input.key === 'escape')))
@@ -551,6 +583,12 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
               </button>
               {readLive && canChat && <button aria-label="Back to chat" title="Back to chat"
                 disabled={busy || !!pressing} onClick={backToChat}><MessagesSquare size={18} /><span>Back to chat</span></button>}
+              {readLive && !w.saved && supported(p.agent) && p.phase !== 'exited' &&
+                <button aria-label="Answer with keyboard" title="Answer with keyboard" aria-haspopup="dialog"
+                  disabled={busy || !!pressing} onClick={e => {
+                    menuUntil.current = 0
+                    setAnswer({ trigger: e.currentTarget, read: screen(endpoint, true), agent: p.agent })
+                  }}><Keyboard size={19} aria-hidden="true" /></button>}
               <AgentButton tree={agentTree} busy={busy || !!pressing} />
               <button className="session-more" aria-label="More session actions" aria-haspopup="dialog"
                 onClick={e => showControls(e.currentTarget)}><Ellipsis size={20} aria-hidden="true" /></button>
@@ -558,7 +596,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           </div>
         )}
         {inChat && answer && !branch && (
-          <ManualAnswer trigger={answer.trigger} read={answer.read} pane={p} close={() => setAnswer(undefined)}
+          <ManualAnswer enterFrom={answer.enterFrom} trigger={answer.trigger} read={answer.read} pane={p} close={() => setAnswer(undefined)}
             press={(input, view, confirmed) => sendKey(paneRequest(w.id, p, {
               op: 'menu.key', agent: p.agent, menu: 'manual', view, ...input, confirmed,
             }))} />

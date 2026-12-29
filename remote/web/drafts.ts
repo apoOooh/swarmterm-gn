@@ -11,6 +11,7 @@ export type Draft = {
   origin?: string
   text: string
   status: 'draft' | 'pending' | 'unknown' | 'sent' | 'unsent'
+  uncertainId?: symbol
   pending?: symbol
   /** A copy of this text is still in the message field on the PC. */
   left?: true
@@ -31,6 +32,7 @@ type Action =
    * `kept`: it was removed, or was other text. `unknown`: maybe sent. */
   | { type: 'leftover'; origin: string; result: 'sent' | 'kept' | 'unknown' }
   | { type: 'cancel'; item: Waiting }
+  | { type: 'delivered'; id: symbol }
   | { type: 'stop'; unsent?: symbol }
   | { type: 'discard'; draft: Draft }
 
@@ -102,12 +104,17 @@ export function drafts(state: State, action: Action): State {
       const pane = item && valid.get(item.origin)
       return item && (!pane || pane.agent !== item.agent || !acceptsMessages(pane)) ? stop(next) : next
     }
+    case 'delivered': {
+      // Only clear the untouched recovery copy for this exact submission.
+      const keep = (d: Draft) => d.status !== 'unknown' || d.uncertainId !== action.id
+      return { ...state, active: keep(active) ? active : empty, previous: previous.filter(keep) }
+    }
     case 'stop': {
       // The next authenticated peer might reuse the very same inventory.
       // Invalidate outstanding IDs now, before accepting any more results.
       const disconnected = stop(state)
       const lost = (d: Draft): Draft => d.pending
-        ? { ...d, pending: undefined, status: d.pending === action.unsent ? 'unsent' : 'unknown' } : d
+        ? { ...d, pending: undefined, uncertainId: d.pending, status: d.pending === action.unsent ? 'unsent' : 'unknown' } : d
       return { ...disconnected, active: lost(active), previous: disconnected.previous.map(lost) }
     }
     case 'cancel': {
@@ -142,7 +149,7 @@ export function drafts(state: State, action: Action): State {
         if (action.ok && action.waiting) return { text: d.text, status: 'unsent' }
         if (action.ok && d.origin) return empty
         const status = action.ok ? 'sent' : !action.unsent ? 'unknown' : d.origin ? 'draft' : 'unsent'
-        return { ...d, pending: undefined, status, ...(action.left ? { left: true as const } : {}) }
+        return { ...d, pending: undefined, ...(status === 'unknown' && { uncertainId: action.id }), status, ...(action.left ? { left: true as const } : {}) }
       }
       return { ...next, active: resolve(active), previous: next.previous.map(resolve) }
     }

@@ -20,6 +20,7 @@ const warnings = {
 type Choice = { key: keyof typeof warnings; name: string; view: string }
 
 type Props = {
+  enterFrom?: string
   trigger: HTMLButtonElement
   read: ReadScreen
   pane: Pane
@@ -126,7 +127,7 @@ function LoginCode({ disabled, paste, editing }: {
 
 /** Separate from menu detection and from the chat composer. Read the actual
  * pane even if Live output is paused on scrollback or Chat shows a draft. */
-export function ManualAnswer({ trigger, read, pane, press, close }: Props) {
+export function ManualAnswer({ enterFrom, trigger, read, pane, press, close }: Props) {
   const dialog = useDialog(trigger, 'h2')
   const [choice, ask] = useState<Choice>()
   const [pending, setPending] = useState<'key' | 'code'>()
@@ -154,6 +155,16 @@ export function ManualAnswer({ trigger, read, pane, press, close }: Props) {
     document.addEventListener('visibilitychange', hide)
     return () => document.removeEventListener('visibilitychange', hide)
   }, [close])
+
+  // The Live output shortcut can open confirmation, never submit it.
+  const requested = useRef(enterFrom)
+  useLayoutEffect(() => {
+    if (requested.current === undefined || waiting) return
+    const expected = requested.current
+    requested.current = undefined
+    if (view && !login && text && text === expected.trimEnd()) ask({ key: 'enter', name: 'Enter', view })
+    else setChanged(true)
+  }, [waiting, text, view, login])
 
   // Never transfer consent to a new view, even if a later read restores it.
   useLayoutEffect(() => {

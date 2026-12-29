@@ -12,7 +12,7 @@ type Props = {
   pane?: Pane
   selected: () => boolean
   paused: boolean
-  notify: (message: string) => void
+  notify: (message: string | ((previous: string) => string)) => void
   /** Ask first. The dialog fits the command. */
   confirm: (command: ReturnType<typeof paneRequest>, trigger: HTMLButtonElement, send: () => void) => void
   /** A command is on its way (true) and arrived or failed. It can open a menu. */
@@ -33,7 +33,22 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
   const selection = useRef<{ origin: string; selected: () => boolean }>(undefined)
   const sequence = useRef(0)
   const origin = workspace && pane && draftIdentity(workspace.id + '/' + pane.id, pane.generation)
+  const uncertainNotice = useRef<{ id: symbol; message: string }>(undefined)
   const { receipts, record, observe } = useReceipts(origin)
+
+  useLayoutEffect(() => {
+    const notice = uncertainNotice.current
+    if (notice && receipts.some(r => r.id === notice.id && r.matched)) {
+      uncertainNotice.current = undefined
+      notify(previous => previous === notice.message ? '' : previous)
+    }
+    for (const draft of [active, ...previous]) {
+      if (draft.status === 'unknown' && draft.uncertainId &&
+          receipts.some(r => r.id === draft.uncertainId && r.matched)) {
+        dispatch({ type: 'delivered', id: draft.uncertainId })
+      }
+    }
+  }, [active, previous, receipts, notify])
 
   function update(rows?: Workspace[]) {
     // Disarm on every disconnect, even if React batches it with a reconnect.
@@ -109,6 +124,7 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
       id, origin, key: ++sequence.current, status: attached ? 'Uploading' : 'Sending',
       text, previews: files, files: files?.map(f => f.name) ?? [],
     } })
+    uncertainNotice.current = undefined
     notify('')
     if (slash) expectMenu(true)
     let response: Response
@@ -157,7 +173,10 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
     })
     if (!currentPane()) return
     if (slash) expectMenu(false, ok && !hold)
-    if (response.error) notify(response.error)
+    if (response.error) {
+      uncertainNotice.current = !slash && !refused && !notSent(response) ? { id, message: response.error } : undefined
+      notify(response.error)
+    }
     else if (slash && hold) notify('Command not sent. Review the pane before trying again.')
     else if (!hold && response.note && !response.queued) notify(response.note)
   }

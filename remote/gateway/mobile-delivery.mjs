@@ -477,6 +477,71 @@ export function registerDelivery(mobile) {
     }, dialogOpen(status))
   }
 
+  mobile('live fallback navigates Codex resume and confirms only the fresh manual view', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 340, height: 640 })
+    await open(f)
+    const menu = { id: 'm', view: 'opaque', held: 'other', confirm: true }
+    await change(f, { menu, input: 'wait', anyway: { id: 'a' } })
+    let index = 0
+    const render = () => ['Resume a previous session', 'Type to search',
+      index ? '  Work' : '› Work', index ? '› Review' : '  Review', 'enter resume   ctrl+a archive   esc exit'].join('\n')
+    f.content = (_, data) => ({ ...data, output: render() })
+    f.respond = q => {
+      if (q.op === 'menu.key' && q.key === 'down') index++
+      return { output: render(), manualView: 'fresh' + index }
+    }
+    await button(page, 'Show screen').tap()
+    await page.getByText('› Work').waitFor()
+    await fits(page)
+    await button(page, 'Down').tap()
+    await page.getByText('› Review').waitFor()
+    await button(page, 'Enter').tap()
+    const dialog = page.getByRole('dialog', { name: 'Answer prompt' })
+    await button(dialog, 'Send Enter').tap()
+    await button(dialog, 'Close answer controls').tap()
+    assert.deepEqual(actions(f).map(q => [q.menu, q.key, q.view, q.confirmed]), [
+      ['manual', 'down', 'fresh0', undefined], ['manual', 'enter', 'fresh1', true],
+    ])
+    await change(f, { menu: undefined, anyway: undefined, input: 'message' })
+    await button(page, 'Answer with keyboard').tap()
+    await button(dialog, 'Up').waitFor()
+  })
+
+  mobile('live fallback refuses a changed screen and never sends Enter without consent', async f => {
+    const { page } = f
+    await open(f)
+    await change(f, { menu: { id: 'm', view: 'v', held: 'other', confirm: true } })
+    await button(page, 'Show screen').tap()
+    await page.getByText('12 passed').waitFor()
+    f.respond = () => ({ output: 'A new prompt', manualView: 'new' })
+    await button(page, 'Up').tap()
+    await page.getByText(/Screen changed or unavailable/).waitFor()
+    await button(page, 'Enter').tap()
+    await button(page, 'Back to keys').waitFor()
+    assert.deepEqual(actions(f), [])
+  })
+
+  mobile('transcript resolves an uncertain send without erasing a later edit', async f => {
+    const { page } = f
+    const field = await open(f)
+    f.respond = () => ({ error: 'Delivery uncertain. Check the conversation.' })
+    const messages = [{ role: 'assistant', text: 'All tests passed.', key: '2' }]
+    for (const text of ['First attempt', 'Another attempt']) {
+      await field.fill(text)
+      await button(page, 'Send').tap()
+      await page.getByText(/Send unconfirmed/).waitFor()
+      if (messages.length > 1) await field.fill('New draft')
+      messages.push({ role: 'user', text, key: text })
+      await f.push({ id: 'content', target: 'w/p', generation: 'g1', page: { found: true, messages } })
+      await page.getByText(/Send unconfirmed/).waitFor({ state: 'detached' })
+      await page.getByText(/^Delivery uncertain/).waitFor({ state: 'detached' })
+      await page.waitForFunction(value => document.querySelector('.composer textarea').value === value,
+        messages.length === 2 ? '' : 'New draft')
+    }
+    assert.equal(actions(f).length, 2)
+  })
+
   mobile('delivery navigates a trust request and confirms the current answer', async f => {
     const { page } = f
     await page.setViewportSize({ width: 320, height: 640 })
@@ -652,7 +717,7 @@ export function registerDelivery(mobile) {
     await button(page.getByRole('dialog'), 'Send anyway').tap()
     await page.waitForFunction(() => document.querySelector('.composer textarea').value === '')
     await change(f, { status: 'idle', anyway: { id: 'a3', refused: true } })
-    await page.getByText('Your last message was not sent.').waitFor()
+    await page.getByText('Check the conversation before retrying.').waitFor()
     // A menu that Esc did not change gives the message field back.
     await change(f, { menu: { id: 'm1', view: 'v1' } })
     assert.ok(await field.isVisible())
