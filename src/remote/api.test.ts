@@ -16,6 +16,8 @@ import { useSubagentStore } from '@/store/subagent-store'
 import { SUBAGENT_STALE_MS } from '@/lib/subagent-count'
 import { paneLayoutFor, splitLeaf, type LeafNode } from '@/lib/layout-tree'
 import { BLOCKED_FIELD_MS } from '@/lib/agent-state/hook-signal'
+import { evaluateManifest } from '@/lib/agent-state/engine'
+import { codexManifest } from '@/lib/agent-state/manifests/codex'
 import { beforeDialog, heldScreen, isClaudeLoginCode, remoteInput, remoteMenu, type HeldScreen, type RemoteInput, type RemoteMenu, type RemoteScreen } from '@/lib/remote-input'
 import { MAX_PANES, MAX_PROMPT_LENGTH, MAX_WORKSPACE_NAME_LENGTH, MAX_WORKSPACES } from './protocol'
 
@@ -1830,6 +1832,91 @@ async function blockedRequest(text = 'my answer') {
   const { action, generation } = await currentPane()
   return { ...request, action, generation, text }
 }
+
+function showSideQuestion(draft = '') {
+  const rule = '─'.repeat(60)
+  const rows = ['1 question', 'shift+← to answer', '• Running tools', rule, '› ' + (draft || 'Ask Codex to do anything'), rule,
+    rule, 'GPT-6.3 Astra medium · weekly 75% left · 197K used · 23.9M', 'in · 55K out [Main] [default]',
+    rule, '────────────────────────────', '← for agents · ? for shortcuts', '⚠ 1 warning  f2 to view']
+  mock.state = evaluateManifest(codexManifest, {
+    screen: rows.join('\n'), oscTitle: '[ ! ] Action Required | Project', oscProgress: '',
+  }).state
+  mock.view = { rows, cursor: 4, cols: 60, plain: i => !draft && i === 4 ? '›' : rows[i] }
+}
+
+test('a Codex side question leaves chat and attachments available under an Action Required title', async () => {
+  showSideQuestion()
+  const { action, generation, input, status } = await currentPane()
+  expect({ status, input }).toEqual({ status: 'blocked', input: 'message' })
+  const { handle } = await execute({ ...uploadRequest(), generation }, connected)
+  const path = 'C:/scratch/picture.png'
+  phone.save.mockResolvedValueOnce(path)
+  const text = 'Check this'
+  mock.write.mockImplementationOnce(() => showSideQuestion(text + ' "' + path + '"'))
+  await execute({ ...request, generation, action, text, attachments: [handle!] }, connected)
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~Check this "' + path + '"\x1b[201~', '\r'])
+})
+
+test('a Codex side question permits interrupt at the verified empty chat box', async () => {
+  showSideQuestion()
+  const { action, generation } = await currentPane()
+  await execute({ ...request, op: 'agent.interrupt', generation, action, text: undefined }, connected)
+  expect(mock.write.mock.calls).toEqual([['secret', 'run1', '\x03']])
+})
+
+test('a Codex side question restores chat after a freeform answer without replaying it', async () => {
+  askCodex()
+  const answer = await blockedRequest()
+  mock.write.mockImplementationOnce(() => askCodex(answer.text))
+  await execute(answer, connected)
+  expect(mock.write).toHaveBeenCalledTimes(2)
+  // Stop simulating the Enter redraw and read the actual next screen.
+  mock.write.mockClear()
+  showSideQuestion()
+  const next = await currentPane()
+  expect(next.input).toBe('message')
+  expect(next.action).toBeTruthy()
+  expect(next.action).not.toBe(answer.action)
+  await expect(execute(answer, connected)).rejects.toThrow()
+  askCodex()
+  expect((await currentPane()).input).toBe('wait')
+  await expect(execute(answer, connected)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+  showSideQuestion()
+  const { action, generation } = await currentPane()
+  mock.write.mockImplementationOnce(() => showSideQuestion('Keep going'))
+  await execute({ ...request, text: 'Keep going', action, generation }, connected)
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~Keep going\x1b[201~', '\r'])
+})
+
+test('a blocked Codex message field supports interrupt without relying on side question text', async () => {
+  show(['› Explain this codebase', '? for shortcuts'])
+  const { action, generation } = await blockedRequest()
+  const q = { ...request, op: 'agent.interrupt' as const, generation, action, text: undefined }
+  mock.requested = true
+  mock.requestedAt = Date.now() - BLOCKED_FIELD_MS - 1
+  await expect(execute(q, connected)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+  mock.requested = false
+  await execute(q, connected)
+  expect(mock.write.mock.calls).toEqual([['secret', 'run1', '\x03']])
+})
+
+test.each(['approval', 'menu', 'question', 'hook', 'draft', 'next turn'])(
+  'a Codex side question interrupt stops at a new %s during redraw', async change => {
+    showSideQuestion()
+    const { action, generation } = await currentPane()
+    mock.drawn.mockImplementationOnce(async () => {
+      if (change === 'approval') show(['Allow command?', '› 1. Yes', '2. No'], 1)
+      if (change === 'menu') show(['Select a model', '› 1. GPT', 'enter select · esc back'], 1)
+      if (change === 'question') askCodex()
+      if (change === 'hook') mock.requestedAt = Date.now()
+      if (change === 'draft') showSideQuestion('local draft')
+      if (change === 'next turn') mock.since++
+    })
+    await expect(execute({ ...request, op: 'agent.interrupt', generation, action, text: undefined }, connected)).rejects.toThrow()
+    expect(mock.write).not.toHaveBeenCalled()
+  })
 
 test.each(['codex', 'claude-code'])('blocked %s sends at the real empty chat box and checks the paste', async agent => {
   mock.agent = agent

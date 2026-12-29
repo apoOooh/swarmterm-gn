@@ -1,7 +1,7 @@
 import { ReplyContext, ReplySource } from './reply'
 import { SettingsButton, SettingsPC } from './settings'
 import { DrawingScope } from './annotate'
-import { allowsFiles } from './composer-files'
+import { canStageFiles } from './composer-files'
 import { Admin } from './admin'
 import { AgentLinks, type AgentChoices } from './activity-rows'
 import { Agents } from './agents'
@@ -540,7 +540,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     <section ref={connectionPanel} className={'remote-connection' + (showRail ? ' split-view' : '')}>
       <SettingsPC.Provider value={ready && inventory?.settingsAvailable ? ref.current ?? undefined : undefined}>
       <DrawingScope origin={inChat && !branch ? JSON.stringify([pc, target, p.generation]) : undefined}
-        attach={inChat && !branch && allowsFiles(p) && !composer.sending && !draft.trimStart().startsWith('/')
+        attach={inChat && !branch && canStageFiles(p) && !composer.sending && !draft.trimStart().startsWith('/')
           ? composer.attachMarked : undefined}>
       <input ref={composer.fileInput} type="file" hidden multiple onChange={e => finishSelection(e.currentTarget)} />
       {confirmation.dialog}

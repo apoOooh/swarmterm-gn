@@ -1,5 +1,7 @@
 import {
   getRemoteInput,
+  getRemoteScreen,
+  getTerminalAgentId,
   getTerminalDraftInfo,
   getTerminalSpawnId,
   getTerminalStatus,
@@ -326,6 +328,14 @@ async function deliverStrict(q: Request, { tid, spawn, current, consumeAnswer }:
     const issued = checkTarget()
     if (action !== issued.action || (state !== 'idle' && !action)) stopDelivery('stale')
     if (op === 'agent.answer' && (!text || text !== issued.question)) stopDelivery('stale')
+    if (op === 'agent.interrupt' && state === 'blocked') {
+      // Codex can keep its Action Required title for an asynchronous question
+      // while tools run. Only interrupt through the observed empty chat field.
+      if (getTerminalAgentId(tid) !== 'codex' || issued.input !== 'message' || issued.question) stopDelivery('stale')
+      const screen = getRemoteScreen(tid)
+      if (!screen || screen.held || screen.menu || screen.requestedAt !== undefined ||
+          !getRemoteInput(tid)?.composer?.empty || typedJustNow(tid)) stopDelivery('held')
+    }
     return issued
   }
   const initial = checkAction()
@@ -360,8 +370,9 @@ async function deliverStrict(q: Request, { tid, spawn, current, consumeAnswer }:
 
   async function send(data?: string, pasted?: string) {
     await checkAlive(tid)
-    // An interrupt confirms nothing and must not wait.
-    if (op !== 'agent.interrupt') await requireDrawn(tid)
+    // The usual working interrupt needs no screen proof. With a pending
+    // question, check the latest redraw for an intervening dialog first.
+    if (op !== 'agent.interrupt' || state === 'blocked') await requireDrawn(tid)
     checkAction()
     if (!slash && step && !matches(step)) stopDelivery('stale')
     if (data === undefined) return // no key, reset, draft or consumption for a wait
@@ -387,7 +398,7 @@ async function deliverStrict(q: Request, { tid, spawn, current, consumeAnswer }:
   }
 
   try {
-    if (op === 'agent.interrupt' && state === 'working') {
+    if (op === 'agent.interrupt' && (state === 'working' || state === 'blocked')) {
       // Ctrl+C clears a draft first and would leave the agent running.
       const draft = getRemoteInput(tid)?.composer
       await send(draft && !draft.empty ? '\x1b' : '\x03')

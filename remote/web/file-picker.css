@@ -2,13 +2,6 @@
   width: 44px;
   padding: 0;
   color: var(--accent);
-  grid-area: stop;
-  justify-self: start;
-}
-@media (max-width: 640px) {
-  :root:not(.short-viewport) .expanded:has(.paperclip) :is(.interrupt, .slash-trigger) {
-    margin-left: 52px;
-  }
 }
 .composer .file-picker {
   height: auto;

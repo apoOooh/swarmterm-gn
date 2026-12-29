@@ -1,7 +1,7 @@
 import { useLayoutEffect, useReducer, useRef, type RefObject } from 'react'
 import { MAX_PROMPT_LENGTH, leftOnPc, notSent, paneRequest, type Pane, type Workspace, type Response } from '../../src/remote/protocol'
 import { parseSlash } from '../../src/remote/slash'
-import { allowsFiles, fileProblem, uploadFiles } from './composer-files'
+import { allowsFiles, canStageFiles, fileProblem, uploadFiles } from './composer-files'
 import type { Client } from './client'
 import { useReceipts } from './receipts'
 import { acceptsMessages, canRelease, draftIdentity, drafts, initialDrafts, type Waiting } from './drafts'
@@ -217,7 +217,7 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
       // recovery until this exact upload or send is acknowledged.
       files: active.pending ? undefined : active.files,
       attachMarked(copy: File, original?: File): string | undefined {
-        if (!origin || !allowsFiles(currentPane()) || active.pending || (active.origin && active.origin !== origin))
+        if (!origin || !canStageFiles(currentPane()) || active.pending || (active.origin && active.origin !== origin))
           return 'The draft changed. Download a copy or return to the original message.'
         const files = [...(active.files ?? [])]
         if (original) {
@@ -235,7 +235,7 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
       },
       notify,
       async search(text: string): Promise<Response> {
-        if (!workspace || !pane || !allowsFiles(currentPane()) || !client.current) return { id: '', matches: [] }
+        if (!workspace || !pane || !canStageFiles(currentPane()) || !client.current) return { id: '', matches: [] }
         return client.current.request(paneRequest(workspace.id, pane, { op: 'file.search', text }))
       },
       draft: active.pending ? '' : active.text, sending: !!active.pending, waiting,

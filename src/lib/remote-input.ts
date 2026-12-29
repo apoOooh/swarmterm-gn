@@ -85,7 +85,7 @@ const MODEL_PATH = /^gpt-[\w.-]+(?: \w+){0,2}(?: fast)?\s+·\s+(?:[a-z]:\\|~[\\/
 const RULE = /^─{3,}$/
 // Claude can print a label into the rule above its message field.
 const TOP_RULE = /^─{3,}(?:$|.*─$)/
-const CODEX_WARNING = /(?:^|\s+)⚠\s+\d+ warnings? · f2 to view$/i
+const CODEX_WARNING = /(?:^|\s+)⚠\s+\d+ warnings?\s+(?:·\s+)?f2 to view$/i
 const CODEX_MODEL = /^(gpt-[\w.-]+(?: (?:terra|sol|luna|astra|codex|mini|nano|pro))?)(?: (none|minimal|low|medium|high|xhigh|max|ultra|persistent|default))?(?: fast)?$/i
 const CODEX_STATUS = /^(?:gpt-[\w.-]+(?: \w+){0,2}(?: fast)?|context \d{1,3}% left|\d{1,3}% context left|(?:5h|weekly) \d{1,3}%(?: left)?|\d+(?:\.\d+)?[kmb]? (?:used|in|out|window))$/i
 // A status line names the model first or after a separator, followed by the
@@ -212,6 +212,9 @@ function safeCodexFooter(rows: string[]) {
 }
 
 function codexFooter(rows: string[], pasted?: string, framed = false, fullWidth = false) {
+  // Codex can put its wrapped status inside extra rules. Ignore only empty
+  // separators, so controls above or below the status still veto a message.
+  if (framed) rows = rows.filter(row => !RULE.test(row))
   // A warning can share the shortcut row or wrap onto its own row.
   const tail = rows.pop()?.replace(CODEX_WARNING, '').trimEnd()
   if (tail) rows.push(tail)
@@ -239,7 +242,7 @@ function codexFooter(rows: string[], pasted?: string, framed = false, fullWidth 
   if (framed && rows.length <= 6) {
     if (fullWidth && CODEX_MODEL.test(rows[0].split(/\s+·(?:\s+|$)/)[0])) return true
     // Cropped frames need positive evidence for every custom widget.
-    const [model, ...items] = rows.join(' ').replace(/\s+\[default\]$/, '').split(/\s+·\s+/)
+    const [model, ...items] = rows.join(' ').replace(/(?:\s+\[Main\])?\s+\[default\]$/, '').split(/\s+·\s+/)
     if (CODEX_MODEL.test(model) && items.every((part, i) => CODEX_STATUS.test(part) ||
       /^~?\$[\d,]+(?:\.\d+)?[kmb]?$/i.test(part) ||
       (i < 2 && /^[\p{L}\p{N}_.@/+-]+$/u.test(part)) ||
@@ -267,9 +270,10 @@ function conflictingCompletion(rows: string[], top: number, pasted: string) {
 }
 
 // An incomplete question can already show a dim placeholder with the same
-// marker and cursor as an empty message. Do not recover it as a chat draft.
-function codexAnswerPrompt(rows: readonly string[], plain?: RemoteScreen['plain']) {
-  for (let i = rows.length - 1; i >= 0; i--) {
+// marker and cursor as an empty message. Check the candidate row itself too:
+// the previous chat box's lower rule may still hide it from a bottom-up scan.
+function codexAnswerPrompt(rows: readonly string[], plain?: RemoteScreen['plain'], from = rows.length - 1) {
+  for (let i = from; i >= 0; i--) {
     const row = rows[i].trim()
     if (/^[›»]/.test(row)) {
       if (!/^[›»]\s+(?:Type your answer \(optional\)|Add notes|Select an option to add notes)$/i.test(row)) return false
@@ -316,7 +320,7 @@ function codexField(screen: RemoteScreen, pasted?: string) {
         APPROVAL.test(squash(question.join('')))) return
     return { input: 'answer' as const, context: JSON.stringify(question) }
   }
-  if (codexAnswerPrompt(rows, screen.plain)) return
+  if (codexAnswerPrompt(rows, screen.plain, start) || codexAnswerPrompt(rows, screen.plain)) return
   const after = tail.map(row => row.trim()).filter(Boolean)
   // A numbered list is ordinary text only after matching the complete
   // non-dim paste through the cursor and ruling out approval controls.
@@ -529,6 +533,7 @@ function findField(agent: string, screen: RemoteScreen, pasted?: string): Compos
   const found = agent === 'codex' ? codexFrame(screen) : openField(rows, /^\s{0,2}❯(?:[ \u00a0]|$)/)
   if (!found) return
   const { start, end, footer } = found
+  if (agent === 'codex' && codexAnswerPrompt(rows, screen.plain, start)) return
   const live = read(found)
   const ours = pasted !== undefined && holdsPaste(live, pasted)
   let typed = ours

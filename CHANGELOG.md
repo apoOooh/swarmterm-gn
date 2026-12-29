@@ -12,6 +12,7 @@ Changes since the last published release, 1.36.8, including the local 1.37.0 bui
 - Remote before sign-in checks the gateway’s desktop WebSocket connection without interrupting the active connection. Only pinned workspaces supply saved sessions for the pre-sign-in worker.
 - Remote Live output keeps confirmations stable through status changes and brief screen refreshes. Use **Answer with keyboard** when a CLI screen is unfamiliar. Remote clears an uncertain delivery warning when the message appears in chat.
 - On narrow phones, the agent bar shows a compact count and gives the current agent name more room.
+- Remote keeps attachments, Send and Interrupt available in Chat and Live output when Codex has a pending side question but its message field is ready. Fixed overlapping controls on narrow phones and recognition of wrapped Codex status lines and warnings.
 - Admin requests: an agent can ask for a root session on a Linux server you have added under **Settings → Remote control**. You answer with the sudo password on the paired phone or on the PC, and end the session from either. Off by default. Standard edition only.
 - Optional push notifications for SwarmTerm Remote. In the phone's Settings, choose to hear when an agent waits for an answer or asks for administrator access. Off until you turn it on in that browser. The text is fixed and names no project, pane or agent. iPhone needs the page on the Home Screen.
 

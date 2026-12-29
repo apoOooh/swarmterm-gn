@@ -287,6 +287,34 @@ describe('remote blocked input', () => {
   })
 })
 describe('remote framed prompts', () => {
+  it('rejects a partial Codex side question redraw inside the previous ruled chat footer', () => {
+    for (const placeholder of ['Type your answer (optional)', 'Add notes', 'Select an option to add notes']) {
+      const rows = [rule, '› ' + placeholder, rule, rule, 'GPT-6.3 Astra medium · weekly 75% left',
+        rule, '← for agents · ? for shortcuts', '⚠ 1 warning  f2 to view']
+      for (const cursor of [1, 2]) {
+        const view = { rows, cursor, cols: 80, plain: (i: number) => i === 1 ? '›' : rows[i] }
+        const field = readInput('codex', view)
+        expect(field.input).toBe('wait')
+        expect(field.composer).toBeUndefined()
+      }
+    }
+  })
+
+  it('recognises the ruled Codex status and warning beneath a chat with a pending side question', () => {
+    const conversation = ['1 question', 'shift+← to answer', '• Ran a command', rule, '› Ask Codex to do anything', rule]
+    const status = [rule, 'GPT-6.3 Astra medium · weekly 75% left · 197K used · 23.9M',
+      'in · 55K out [Main] [default]', rule, '────────────']
+    const shortcut = '← for agents · ? for shortcuts'
+    const warning = '⚠ 1 warning  f2 to view'
+    for (const tail of [[shortcut, warning], [shortcut + '    ' + warning]]) {
+      expect(codex([...conversation, ...status, ...tail]).input).toBe('message')
+      expect(codex([...conversation, ...status, 'Allow command?', ...tail]).input).toBe('wait')
+      expect(codex([...conversation, ...status, 'press enter to confirm', ...tail]).input).toBe('wait')
+      expect(codex([...conversation, ...status, '› 1. Yes', '2. No', ...tail]).input).toBe('wait')
+    }
+    expect(codex([rule, '› hello', rule, ...status, warning], 'hello').input).toBe('message')
+  })
+
   it('reads the Codex 0.179 working composer and model completion without consuming approvals', () => {
     const status = 'gpt-5 default · C:\\project ·'
     const empty = codex([rule, '› Ask Codex to do anything', rule, status + ' Examp…',
