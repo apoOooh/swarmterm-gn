@@ -1,11 +1,23 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
-import { check } from './check.mjs'
+import { WebSocketServer } from 'ws'
+import { check, probeGateway } from './check.mjs'
 
 const launches = [{ agentId: 'codex', args: ['-s', 'read-only'] }, { agentId: 'claude-code', args: [] }]
 async function gateway(t, status) {
-  const server = createServer((q, r) => { r.statusCode = q.url === '/health' ? status : 404; r.end('{}') })
+  const server = createServer((q, r) => { r.writeHead(404).end() })
+  const wss = new WebSocketServer({ noServer: true })
+  server.on('upgrade', (req, socket, head) => {
+    assert.equal(req.url, '/ws/desktop')
+    assert.equal(req.headers.origin, 'http://tauri.localhost')
+    if (!status) return t.after(() => socket.destroy())
+    if (status !== 200) return socket.end('HTTP/1.1 503 Unavailable\r\n\r\n')
+    wss.handleUpgrade(req, socket, head, ws => {
+      ws.on('message', () => assert.fail('Readiness must send no credentials'))
+    })
+  })
+  t.after(() => wss.close())
   await new Promise(done => server.listen(0, '127.0.0.1', done))
   t.after(() => server.close())
   return 'http://127.0.0.1:' + server.address().port
@@ -53,4 +65,10 @@ test('readiness identifies the exact profile and excludes a version printed on f
   })
   const result = await check({ launches }, { open, origin })
   assert.deepEqual(result.clis, [1])
+})
+
+test('readiness bounds a stalled upgrade and refuses unexpected destinations', async t => {
+  const origin = await gateway(t, 0)
+  assert.equal(await probeGateway(origin, 100), false)
+  assert.equal(await probeGateway('https://example.invalid'), false)
 })

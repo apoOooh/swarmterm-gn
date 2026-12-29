@@ -6,11 +6,23 @@ import { channel, importSecret, random, valid } from '../../src/remote/channel.t
 
 export const production = 'https://swarmterm.rudelbruder.de'
 
-export function startLink({ device, execute, watch, onStatus = () => {}, onRevoked = () => {}, origin = production }) {
+function validateOrigin(origin) {
   if (origin !== production && !/^http:\/\/127\.0\.0\.1:[0-9]{1,5}$/.test(origin)) throw Error('Invalid gateway')
+}
+
+export function desktopSocket(origin, handshakeTimeout = 15000) {
+  validateOrigin(origin)
+  const endpoint = new URL('/ws/desktop', origin.replace(/^http/, 'ws'))
+  return new WebSocket(endpoint, {
+    origin: 'http://tauri.localhost', handshakeTimeout, maxPayload: 1048576,
+    perMessageDeflate: false,
+  })
+}
+
+export function startLink({ device, execute, watch, onStatus = () => {}, onRevoked = () => {}, origin = production }) {
+  validateOrigin(origin)
   const { id, token, secret } = device
   if (![id, token, secret].every(valid)) throw Error('Remote requires a paired phone')
-  const endpoint = new URL('/ws/desktop', origin.replace(/^http/, 'ws'))
   let stopped = false, retry = 1000, reconnect, socket, executing = false
 
   function close() {
@@ -20,10 +32,7 @@ export function startLink({ device, execute, watch, onStatus = () => {}, onRevok
   }
   function connect() {
     if (stopped) return
-    const ws = socket = new WebSocket(endpoint, {
-      origin: 'http://tauri.localhost', handshakeTimeout: 15000, maxPayload: 1048576,
-      perMessageDeflate: false,
-    })
+    const ws = socket = desktopSocket(origin)
     let online = false, last = performance.now(), peer, pending = 0
     const active = () => !stopped && ws.readyState === WebSocket.OPEN && ws === socket
     const drop = () => ws.terminate()

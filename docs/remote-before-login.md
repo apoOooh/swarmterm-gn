@@ -61,7 +61,9 @@ works, also through Remote. If that pane began before sign-in, open a new one.
    own account, not another one. If a step fails, everything is set back.
 
    The background check verifies the pairing copy, Node, terminal host and
-   gateway health. At least one CLI must report its version and have readable
+   WebSocket upgrade on the desktop gateway route. It sends no device credentials
+   and leaves the active connection in place. The gateway keeps its HTTP health
+   endpoint private. At least one CLI must report its version and have readable
    login data in the same profile. A `Ready.` result cannot verify that the
    provider accepts that login or that your phone can send a prompt.
 
