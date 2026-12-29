@@ -287,6 +287,19 @@ describe('remote blocked input', () => {
   })
 })
 describe('remote framed prompts', () => {
+  it('rejects a partial Codex side question redraw inside the previous ruled chat footer', () => {
+    for (const placeholder of ['Type your answer (optional)', 'Add notes', 'Select an option to add notes']) {
+      const rows = [rule, '› ' + placeholder, rule, rule, 'GPT-6.3 Astra medium · weekly 75% left',
+        rule, '← for agents · ? for shortcuts', '⚠ 1 warning  f2 to view']
+      for (const cursor of [1, 2]) {
+        const view = { rows, cursor, cols: 80, plain: (i: number) => i === 1 ? '›' : rows[i] }
+        const field = readInput('codex', view)
+        expect(field.input).toBe('wait')
+        expect(field.composer).toBeUndefined()
+      }
+    }
+  })
+
   it('recognises the ruled Codex status and warning beneath a chat with a pending side question', () => {
     const conversation = ['1 question', 'shift+← to answer', '• Ran a command', rule, '› Ask Codex to do anything', rule]
     const status = [rule, 'GPT-6.3 Astra medium · weekly 75% left · 197K used · 23.9M',

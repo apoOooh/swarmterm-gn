@@ -233,7 +233,11 @@ function target(workspace: Project, pane: LeafNode) {
   const running = isRunning(pane)
   const live = blocked && running
   const unknown = running && (!state || state.state === 'unknown')
-  const field = (live && !answered.has(tid)) || unknown ? getRemoteInput(tid) : undefined
+  // A Codex side question can keep the title blocked even after submitting
+  // a form. Resume only verified empty chat, retaining the answer replay guard.
+  const observedField = live || unknown ? getRemoteInput(tid) : undefined
+  const chat = pane.agentId === 'codex' && observedField?.input === 'message' && observedField.composer?.empty
+  const field = !answered.has(tid) || chat ? observedField : undefined
   const input = live ? field?.input ?? 'wait' : unknown && field?.composer?.empty ? 'message' as const : undefined
   const question = live ? field?.question : undefined
   const observed = {

@@ -1864,6 +1864,31 @@ test('a Codex side question permits interrupt at the verified empty chat box', a
   expect(mock.write.mock.calls).toEqual([['secret', 'run1', '\x03']])
 })
 
+test('a Codex side question restores chat after a freeform answer without replaying it', async () => {
+  askCodex()
+  const answer = await blockedRequest()
+  mock.write.mockImplementationOnce(() => askCodex(answer.text))
+  await execute(answer, connected)
+  expect(mock.write).toHaveBeenCalledTimes(2)
+  // Stop simulating the Enter redraw and read the actual next screen.
+  mock.write.mockClear()
+  showSideQuestion()
+  const next = await currentPane()
+  expect(next.input).toBe('message')
+  expect(next.action).toBeTruthy()
+  expect(next.action).not.toBe(answer.action)
+  await expect(execute(answer, connected)).rejects.toThrow()
+  askCodex()
+  expect((await currentPane()).input).toBe('wait')
+  await expect(execute(answer, connected)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+  showSideQuestion()
+  const { action, generation } = await currentPane()
+  mock.write.mockImplementationOnce(() => showSideQuestion('Keep going'))
+  await execute({ ...request, text: 'Keep going', action, generation }, connected)
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[200~Keep going\x1b[201~', '\r'])
+})
+
 test('a blocked Codex message field supports interrupt without relying on side question text', async () => {
   show(['› Explain this codebase', '? for shortcuts'])
   const { action, generation } = await blockedRequest()
