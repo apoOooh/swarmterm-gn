@@ -83,16 +83,17 @@ export function AdminReview() {
 }
 
 /** In the title bar, which no preview webview can cover. */
-export function AdminSessionButton() {
+export function AdminSessionStatus() {
   const session = useAdmin(s => s.admin?.session)
   if (!session) return null
   return (
-    <button type="button" data-tauri-drag-region="false" disabled={session.ending}
-      className="mr-1 flex h-7 max-w-[30vw] items-center gap-2 rounded-md bg-red-800 px-2 text-xs text-white"
-      title={'Root session on ' + session.target + ' · ' + adminPane(session.pane) + (session.jobs ? ' · ' + session.jobs + ' commands' : '')}
-      onClick={() => void adminEnd(session.id).catch(() => undefined)}>
+    <div className="mr-1 flex h-7 max-w-[30vw] items-center gap-2 rounded-md bg-red-800 px-2 text-xs text-white"
+      title={'Root session on ' + session.target + ' · ' + adminPane(session.pane) +
+        (session.jobs ? ' · ' + session.jobs + (session.jobs === 1 ? ' command' : ' commands') : '')}>
       <span className="truncate">Root · {session.label}</span>
-      <span className="shrink-0 underline">{session.ending ? 'Ending…' : 'End now'}</span>
-    </button>
+      <button type="button" data-tauri-drag-region="false" disabled={session.ending} className="shrink-0 underline"
+        aria-label={'End root session on ' + session.label}
+        onClick={() => void adminEnd(session.id).catch(() => undefined)}>{session.ending ? 'Ending…' : 'End now'}</button>
+    </div>
   )
 }

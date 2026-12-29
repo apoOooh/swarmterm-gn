@@ -199,8 +199,16 @@ impl Hub {
         Ok(())
     }
 
-    /// Use up `ticket`. A second call with the same one is refused.
-    pub fn attempt(&mut self, id: &str, ticket: &str, now: Instant) -> Option<Attempt> {
+    /// Use up `ticket`. A second call with the same one is refused. `alive` as
+    /// in `sweep`, which may not have seen yet that the pane is gone.
+    pub fn attempt(
+        &mut self,
+        id: &str,
+        ticket: &str,
+        now: Instant,
+        alive: impl Fn(&str) -> Option<String>,
+    ) -> Option<Attempt> {
+        self.sweep(now, alive);
         if !self.config.enabled || self.session.is_some() {
             return None;
         }
@@ -219,7 +227,15 @@ impl Hub {
         })
     }
 
-    pub fn event(&mut self, id: &str, event: Event, now_ms: u64) {
+    pub fn event(
+        &mut self,
+        id: &str,
+        event: Event,
+        now: Instant,
+        now_ms: u64,
+        alive: impl Fn(&str) -> Option<String>,
+    ) {
+        self.sweep(now, alive);
         match event {
             Event::Open => {
                 let Some(request) = self.request.take_if(|r| r.id == id) else {

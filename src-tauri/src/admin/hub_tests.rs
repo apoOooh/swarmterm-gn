@@ -64,18 +64,20 @@ fn a_ticket_works_once_for_its_own_request() {
     let mut hub = hub();
     hub.ask(pane("a"), "one", "x", 30, now).unwrap();
     let (id, first) = ticket(&hub);
-    assert!(hub.attempt(&id, "other", now).is_none());
-    assert!(hub.attempt("other", &first, now).is_none());
-    assert!(hub.attempt(&id, &first, now + WAIT).is_none());
-    let attempt = hub.attempt(&id, &first, now).unwrap();
+    assert!(hub.attempt(&id, "other", now, ALIVE).is_none());
+    assert!(hub.attempt("other", &first, now, ALIVE).is_none());
+    let attempt = hub.attempt(&id, &first, now, ALIVE).unwrap();
     assert_eq!((attempt.idle, attempt.server.label.as_str()), (30, "one"));
-    assert!(hub.attempt(&id, &first, now).is_none());
+    assert!(hub.attempt(&id, &first, now, ALIVE).is_none());
     assert_eq!(hub.agent_view("a").state, "connecting");
     hub.finished(&id, End::Wrong, now);
     let view = hub.request_view().unwrap();
     assert_eq!((view.attempts, view.problem), (2, Some("wrong")));
     assert_ne!(view.ticket.as_deref(), Some(first.as_str()));
-    assert!(hub.attempt(&id, &first, now).is_none());
+    assert!(hub.attempt(&id, &first, now, ALIVE).is_none());
+    let (id, last) = ticket(&hub);
+    assert!(hub.attempt(&id, &last, now + WAIT, ALIVE).is_none());
+    assert_eq!(hub.agent_view("a").state, "expired");
 }
 
 #[test]
@@ -85,7 +87,7 @@ fn three_attempts_then_a_cool_down_for_every_pane() {
     hub.ask(pane("a"), "one", "x", 120, now).unwrap();
     for end in [End::Wrong, End::Failed(Problem::Network), End::Wrong] {
         let (id, ticket) = ticket(&hub);
-        hub.attempt(&id, &ticket, now).unwrap();
+        hub.attempt(&id, &ticket, now, ALIVE).unwrap();
         hub.finished(&id, end, now);
     }
     assert!(hub.request_view().is_none());
@@ -106,7 +108,7 @@ fn a_refusal_or_no_answer_starts_a_cool_down() {
     assert!(!hub.deny("other", now));
     let (id, old) = ticket(&hub);
     assert!(hub.deny(&id, now));
-    assert!(hub.attempt(&id, &old, now).is_none());
+    assert!(hub.attempt(&id, &old, now, ALIVE).is_none());
     assert_eq!(hub.agent_view("a").state, "denied");
     assert!(hub.ask(pane("b"), "two", "x", 120, now).is_err());
     let later = now + COOL_DOWN;
@@ -126,11 +128,11 @@ fn a_closed_or_restarted_pane_cancels_its_request_even_while_connecting() {
         let mut hub = hub();
         hub.ask(pane("a"), "one", "x", 120, now).unwrap();
         let (id, ticket) = ticket(&hub);
-        let attempt = hub.attempt(&id, &ticket, now).unwrap();
+        let attempt = hub.attempt(&id, &ticket, now, ALIVE).unwrap();
         assert!(hub.sweep(now, alive));
         assert!(attempt.stop.load(Ordering::SeqCst));
         // A session that opens a moment too late is not taken over.
-        hub.event(&id, Event::Open, 1);
+        hub.event(&id, Event::Open, now, 1, ALIVE);
         assert!(hub.session_view().is_none());
         hub.finished(&id, End::Cancelled, now);
         assert_eq!(hub.agent_view("a").state, "cancelled");
@@ -138,11 +140,29 @@ fn a_closed_or_restarted_pane_cancels_its_request_even_while_connecting() {
     }
 }
 
+#[test]
+fn a_pane_that_just_went_away_can_neither_be_answered_nor_opened() {
+    let now = Instant::now();
+    let restarted = |_: &str| Some("g2".to_string());
+    let mut early = hub();
+    early.ask(pane("a"), "one", "x", 120, now).unwrap();
+    let (id, first) = ticket(&early);
+    assert!(early.attempt(&id, &first, now, restarted).is_none());
+    assert_eq!(early.agent_view("a").state, "cancelled");
+    let mut late = hub();
+    late.ask(pane("a"), "one", "x", 120, now).unwrap();
+    let (id, first) = ticket(&late);
+    let attempt = late.attempt(&id, &first, now, ALIVE).unwrap();
+    late.event(&id, Event::Open, now, 1, restarted);
+    assert!(late.session_view().is_none());
+    assert!(attempt.stop.load(Ordering::SeqCst));
+}
+
 fn open(hub: &mut Hub, now: Instant) -> (String, Arc<AtomicBool>) {
     hub.ask(pane("a"), "one", "x", 120, now).unwrap();
     let (id, ticket) = ticket(hub);
-    let stop = hub.attempt(&id, &ticket, now).unwrap().stop;
-    hub.event(&id, Event::Open, 7);
+    let stop = hub.attempt(&id, &ticket, now, ALIVE).unwrap().stop;
+    hub.event(&id, Event::Open, now, 7, ALIVE);
     (id, stop)
 }
 
@@ -151,7 +171,7 @@ fn a_session_is_shown_and_ended_by_the_user_or_its_pane_only() {
     let now = Instant::now();
     let mut hub = hub();
     let (id, stop) = open(&mut hub, now);
-    hub.event(&id, Event::Jobs(3), 8);
+    hub.event(&id, Event::Jobs(3), now, 8, ALIVE);
     let view = hub.session_view().unwrap();
     assert_eq!(view.target, "someone@box.example:2222");
     assert_eq!((view.jobs, view.opened_ms, view.ending), (3, 7, false));

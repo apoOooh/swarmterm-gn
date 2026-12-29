@@ -12,7 +12,7 @@ import '@xterm/xterm/css/xterm.css'
 import { ackOutput, createTerminal, releaseOutput, killTerminal, resizeTerminal, writeTerminal } from '@/tauri/terminal'
 import { TerminalSession, type TerminalStatus } from '@/lib/terminal-session'
 import { createFrameTaskQueue, frameOrTimer } from '@/lib/frame-task-queue'
-import { describeFocusedElement, OVERLAY_SELECTOR, shouldReturnFocus } from '@/lib/terminal-focus'
+import { describeFocusedElement, keepsFocus, OVERLAY_SELECTOR, shouldReturnFocus } from '@/lib/terminal-focus'
 import { useTerminalTextStore } from '@/store/terminal-text-store'
 import { useTerminalTitleStore } from '@/store/terminal-title-store'
 import { resolveBroadcastTargets } from '@/lib/broadcast-input'
@@ -1538,7 +1538,7 @@ export function focusTerminal(id: string): void {
   const entry = entries.get(id)
   if (!entry) return
   // The rest of a password must never go into a terminal.
-  if (typeof document !== 'undefined' && document.activeElement?.closest?.('[data-keeps-focus] input')) return
+  if (typeof document !== 'undefined' && keepsFocus(document.activeElement)) return
   if (!entry.opened) entry.pendingFocus = true
   else {
     entry.term.focus()

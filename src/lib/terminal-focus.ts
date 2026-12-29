@@ -33,6 +33,12 @@ const EDITABLE_TAGS = ['INPUT', 'TEXTAREA', 'SELECT']
 export const OVERLAY_SELECTOR =
   '[role="menu"],[role="dialog"],[role="listbox"],[data-radix-popper-content-wrapper]'
 
+/** A field that not even a deliberate `focusTerminal` may interrupt, such as
+ * the admin password: the rest of it would be typed into the terminal. */
+export function keepsFocus(element: Pick<Element, 'closest'> | null): boolean {
+  return !!element?.closest('[data-keeps-focus] input')
+}
+
 /** True when keyboard focus should be handed back to the active terminal. */
 export function shouldReturnFocus(focused: FocusedElementInfo | null, modalOpen = false): boolean {
   if (modalOpen || focused?.modalOpen) return false

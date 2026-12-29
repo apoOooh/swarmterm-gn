@@ -50,7 +50,7 @@ const problems: Record<string, string> = {
   'host-key': 'The server showed a different host key than the one you confirmed. The password was not sent.',
   'ssh-key': 'The server did not accept an SSH key. Check that Pageant runs on the PC with your key.',
   prompt: 'The server asks for something other than a password. This is not supported.',
-  sudo: 'sudo could not be started on the server.',
+  sudo: 'sudo did not start the session on the server.',
   sudoer: 'This user may not use sudo on the server.',
   python: 'The server has no /usr/bin/python3.',
   busy: 'A sudo session is already open on this server.',

@@ -21,6 +21,10 @@ vi.mock('@tauri-apps/api/core', () => ({
 }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }))
 import type { AdminSnapshot } from '@/tauri/admin'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { keepsFocus } from '@/lib/terminal-focus'
+import { AdminReview } from './AdminReview'
 import { adminReply, adminView, clearAdmin, refreshAdmin, useAdmin } from './admin'
 import { MAX_PASSWORD_BYTES, outcomeText, passwordProblem, problemText } from './admin-text'
 
@@ -130,4 +134,17 @@ test('an edition without the feature is the same as switched off', async () => {
   native.state = snapshot({ outcome: { id: 'o', label: 'box', code: 'expired' } })
   await refreshAdmin()
   expect(adminView()!.outcome!.text).toBe(outcomeText('box', 'expired'))
+})
+
+test('the password field on the PC keeps the keyboard and is never covered', () => {
+  // The server render uses the initial state of a store.
+  Object.assign(useAdmin.getInitialState(), { admin: snapshot({ request }) })
+  const card = renderToStaticMarkup(createElement(AdminReview)).match(/<aside[^>]*>/)![0]
+  expect(card).toContain('data-keeps-focus')
+  expect(card).toContain('data-covers-webview')
+  const asked: string[] = []
+  expect(keepsFocus({ closest: (s: string) => (asked.push(s), {}) } as never)).toBe(true)
+  expect(asked).toEqual(['[data-keeps-focus] input'])
+  expect(keepsFocus({ closest: () => null })).toBe(false)
+  expect(keepsFocus(null)).toBe(false)
 })

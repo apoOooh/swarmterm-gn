@@ -280,9 +280,7 @@ pub async fn admin_answer(
     let attempt = {
         let now = Instant::now();
         let mut hub = admin.hub();
-        // The watcher may not have seen yet that the pane is gone.
-        hub.sweep(now, |id| open.get(id).cloned());
-        hub.attempt(&id, &ticket, now)
+        hub.attempt(&id, &ticket, now, |id| open.get(id).cloned())
     };
     changed(&app);
     let attempt = attempt.ok_or("This request is no longer current.")?;
@@ -302,8 +300,9 @@ pub async fn admin_answer(
                 let open = panes(&app);
                 let admin = app.state::<Admin>();
                 let mut hub = admin.hub();
-                hub.sweep(Instant::now(), |id| open.get(id).cloned());
-                hub.event(&attempt.id, event, now);
+                hub.event(&attempt.id, event, Instant::now(), now, |id| {
+                    open.get(id).cloned()
+                });
                 drop(hub);
                 changed(&app);
             },

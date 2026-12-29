@@ -466,7 +466,7 @@ pub fn run(
                 break match phase {
                     Phase::Connecting => End::Failed(problem(&err).unwrap_or(Problem::Sudo)),
                     Phase::Checking if refused(&err) => End::Wrong,
-                    Phase::Checking => End::Failed(problem(&err).unwrap_or(Problem::Lost)),
+                    Phase::Checking => End::Failed(problem(&err).unwrap_or(Problem::Sudo)),
                     Phase::Starting => End::Failed(problem(&err).unwrap_or(Problem::Lost)),
                     Phase::Open => End::Closed(farewell.unwrap_or("lost")),
                 }
