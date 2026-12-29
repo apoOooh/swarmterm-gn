@@ -53,10 +53,16 @@ export function registerHistory(mobile) {
         ]}}
       }
       await open(f,tail)
-      await page.getByLabel('Message '+agent,{exact:true}).fill('Preserved draft')
-      await align(row(page,30))
+      const composer=page.getByLabel('Message '+agent,{exact:true})
+      await composer.fill('Preserved draft')
+      // Let the composer finish resizing before setting the reading position.
+      // Following the tail during that resize can undo a programmatic scroll.
+      await composer.blur()
       await frames(page)
+      await align(row(page,30))
+      await page.locator('.latest').waitFor()
       const before=await position(page,30)
+      assert.ok(Math.abs(before+8)<2,'reading row did not align: '+before)
       await button('More session actions').tap()
       await button('Search in chat').tap()
       const input=page.getByLabel('Search messages')
@@ -83,7 +89,8 @@ export function registerHistory(mobile) {
       await button('Cancel').tap()
       await page.locator('.chat-search').waitFor({state:'detached'})
       await frames(page)
-      assert.ok(Math.abs(await position(page,30)-before)<2)
+      const after=await position(page,30)
+      assert.ok(Math.abs(after-before)<2,'reading row moved from '+before+' to '+after)
       assert.equal(await page.getByLabel('Message '+agent,{exact:true}).inputValue(),'Preserved draft')
       assert.equal(await page.locator('.chat-search').count(),0)
     },{snapshot})
