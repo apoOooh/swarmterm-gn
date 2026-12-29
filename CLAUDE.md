@@ -758,7 +758,7 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
 - **Admin requests (`src-tauri/src/admin/`, `docs/security-model.md`).** Rust
   decides, the renderer only shows `admin_state` and relays the password as a
   raw IPC body. Never hold the hub lock together with `terminals`: take
-  `panes()` first. Every new command starts with `main_only`, every function
+  `panes()` first. Every new command starts with `gate`, every function
   for a tool with `allowed` (a test parses `mod.rs`). `admin_corp.rs` is the
   Corp stub: a new command needs an entry there too. An input inside
   `data-keeps-focus` keeps the keyboard even against `focusTerminal`, and stays

@@ -32,7 +32,7 @@ fn only_the_main_window_and_only_without_the_policy() {
 /// handle, which a test cannot build. So check that the gate comes first.
 #[test]
 fn every_command_and_tool_starts_with_its_gate() {
-    fn gate(function: &syn::ItemFn) -> Option<String> {
+    fn first_guard(function: &syn::ItemFn) -> Option<String> {
         let syn::Stmt::Expr(syn::Expr::Try(first), _) = function.block.stmts.first()? else {
             return None;
         };
@@ -59,10 +59,10 @@ fn every_command_and_tool_starts_with_its_gate() {
         });
         if command && name != "admin_state" {
             // `admin_state` reports the lock, so it only checks the window.
-            assert_eq!(gate(function).as_deref(), Some("main_only"), "{name}");
+            assert_eq!(first_guard(function).as_deref(), Some("gate"), "{name}");
             commands.push(name);
         } else if matches!(function.vis, syn::Visibility::Restricted(_)) {
-            assert_eq!(gate(function).as_deref(), Some("allowed"), "{name}");
+            assert_eq!(first_guard(function).as_deref(), Some("allowed"), "{name}");
             tools.push(name);
         }
     }

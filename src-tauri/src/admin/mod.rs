@@ -138,7 +138,7 @@ fn permitted(window: &str, policy: &AdminPolicy) -> Result<(), String> {
     policy.check(Lock::RemoteControl)
 }
 
-fn main_only(webview: &tauri::Webview) -> Result<(), String> {
+fn gate(webview: &tauri::Webview) -> Result<(), String> {
     permitted(webview.label(), &webview.state::<AppState>().admin_policy)
 }
 
@@ -318,7 +318,7 @@ pub async fn admin_answer(
     admin: State<'_, Admin>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<(), String> {
-    main_only(&webview)?;
+    gate(&webview)?;
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err(REFUSED.into());
     };
@@ -378,7 +378,7 @@ pub async fn admin_deny(
     admin: State<'_, Admin>,
     request: String,
 ) -> Result<(), String> {
-    main_only(&webview)?;
+    gate(&webview)?;
     let known = admin.hub().deny(&request, Instant::now());
     changed(&app);
     known
@@ -393,7 +393,7 @@ pub async fn admin_end(
     admin: State<'_, Admin>,
     session: String,
 ) -> Result<(), String> {
-    main_only(&webview)?;
+    gate(&webview)?;
     let known = admin.hub().end(Some(&session), None);
     changed(&app);
     known
@@ -420,7 +420,7 @@ pub async fn admin_enable(
     app: AppHandle,
     enabled: bool,
 ) -> Result<(), String> {
-    main_only(&webview)?;
+    gate(&webview)?;
     configure(app, move |config| {
         config.enabled = enabled;
         Ok(())
@@ -437,7 +437,7 @@ pub async fn admin_probe(
     host: String,
     port: u16,
 ) -> Result<Probe, String> {
-    main_only(&webview)?;
+    gate(&webview)?;
     if !config::valid_address(&user, &host, port) {
         return Err("Check the user, host and port.".into());
     }
@@ -478,7 +478,7 @@ pub async fn admin_server_add(
     label: String,
     fingerprint: String,
 ) -> Result<(), String> {
-    main_only(&webview)?;
+    gate(&webview)?;
     let mut server = admin.probed(&fingerprint, Instant::now())?;
     server.label = label;
     configure(app, move |config| {
@@ -503,7 +503,7 @@ pub async fn admin_server_remove(
     app: AppHandle,
     label: String,
 ) -> Result<(), String> {
-    main_only(&webview)?;
+    gate(&webview)?;
     configure(app, move |config| {
         config.servers.retain(|s| s.label != label);
         Ok(())
