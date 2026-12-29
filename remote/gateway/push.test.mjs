@@ -266,17 +266,90 @@ pushTest('nothing is sent while a phone shows the page', async (f) => {
   const phone = await f.open('browser', { id, beats: true })
   assert.deepEqual(phone.frames, [{ kind: 'joined', beats: true, push: true }])
   assert.deepEqual(await f.notify(pc, 'waiting'), [])
+  pc.send('{"kind":"settled","type":"waiting"}')
+  await f.settle(pc)
   phone.send('{"kind":"visible","visible":false}')
   await f.settle(phone)
   assert.deepEqual(await f.notify(pc, 'waiting'), ['one'])
   phone.send('{"kind":"visible","visible":true}')
   await f.settle(phone)
   assert.deepEqual(await f.notify(pc, 'waiting'), [])
+  pc.send('{"kind":"settled","type":"waiting"}')
+  await f.settle(pc)
   const left = once(phone, 'close')
   phone.close()
   await left
   await f.settle(pc)
   assert.deepEqual(await f.notify(pc, 'waiting'), ['one'])
+})
+
+pushTest('a notification kept back is sent if the phone hides or leaves soon after', async (f, t) => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const { id, token } = await f.enroll()
+  await f.subscribe(id, 'waiting', 'waiting')
+  await f.subscribe(id, 'admin', 'admin')
+  const pc = await f.open('desktop', { id, token })
+  const tab = random()
+  const sent = () => f.sent.splice(0).map(({ url }) => url.split('/').at(-1)).sort()
+  let phone = await f.open('browser', { id, tab, beats: true })
+  const visible = async (value) => {
+    phone.send(JSON.stringify({ kind: 'visible', visible: value }))
+    await f.settle(phone)
+    return sent()
+  }
+  assert.deepEqual(await f.notify(pc, 'waiting'), [])
+  assert.deepEqual(await f.notify(pc, 'admin'), [])
+  // Only what still waits, and only once.
+  pc.send('{"kind":"settled","type":"waiting"}')
+  await f.settle(pc)
+  assert.deepEqual(await visible(false), ['admin'])
+  assert.deepEqual(await visible(true), [])
+  assert.deepEqual(await visible(false), [])
+  await visible(true)
+  // Long enough on screen to have been seen.
+  assert.deepEqual(await f.notify(pc, 'waiting'), [])
+  now += 41000
+  assert.deepEqual(await visible(false), [])
+  await visible(true)
+  // The same tab comes back on a new connection and shows the page again.
+  assert.deepEqual(await f.notify(pc, 'waiting'), [])
+  const replaced = once(phone, 'close')
+  phone = await f.open('browser', { id, tab, beats: true })
+  await replaced
+  await f.settle(pc)
+  assert.deepEqual(sent(), [])
+  // Its network is gone. The gateway notices after 30 seconds of silence.
+  now += 34000
+  const left = once(phone, 'close')
+  phone.terminate()
+  await left
+  // The first one was for the replaced connection.
+  while (pc.frames.filter((frame) => frame.kind === 'left').length < 2) await f.settle(pc)
+  assert.deepEqual(sent(), ['waiting'])
+})
+
+test('a database error while notifying does not disconnect the PC', { timeout: 10000 }, async (t) => {
+  const folder = mkdtempSync(path(tmpdir(), 'swarmterm-push-'))
+  const filename = path(folder, 'remote.sqlite')
+  t.after(() => rm(folder, { recursive: true, maxRetries: 10, retryDelay: 50 }))
+  await t.test('gateway', async (t) => {
+    const f = await fixture(t, { filename })
+    const { id, token } = await f.enroll()
+    const pc = await f.open('desktop', { id, token })
+    const db = new DatabaseSync(filename)
+    try {
+      db.exec('ALTER TABLE devices RENAME TO away')
+      assert.deepEqual(await f.notify(pc, 'admin'), [])
+      assert.equal(pc.readyState, 1)
+      assert.equal(f.events.filter((e) => e.event === 'push_failed').length, 1)
+      db.exec('ALTER TABLE away RENAME TO devices')
+    } finally {
+      db.close()
+    }
+    await f.subscribe(id, 'admin', 'one')
+    assert.deepEqual(await f.notify(pc, 'admin'), ['one'])
+  })
 })
 
 pushTest('unknown control frames reach nobody and close nothing', async (f) => {

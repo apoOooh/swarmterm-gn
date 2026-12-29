@@ -28,6 +28,7 @@ const tasks = {
   decisions: [] as Record<string, unknown>[],
   failDecision: false
 }
+const admin = { state: { locked: false, loaded: true, enabled: true, servers: [], request: null, session: null, outcome: null } as Record<string, unknown>, answers: [] as string[] }
 const swarmtermMcpOff = new Set<string>()
 let nativeFiles: string[] = []
 let textClipboard = ''
@@ -44,6 +45,8 @@ mockIPC(async (command, raw) => {
     tasks.requests = tasks.requests.filter(item => item.taskId !== args.taskId)
     return
   }
+  if (command === 'admin_state') return structuredClone(admin.state)
+  if (command === 'admin_answer') { admin.answers.push(new TextDecoder().decode(raw as Uint8Array)); return }
   if (command === 'plugin:path|resolve_directory') return '/project'
   if (command === 'create_terminal') { counters.created++; counters.spawns.push({ ...args.options, terminalId: args.id }); terminals.set(args.id, { cwd: args.options.cwd, channel: args.onData }); return { ok: true, pid: counters.created, shell: '/bin/bash' } }
   if (command === 'inspect_saved_workspace') return { rootAvailable: !!files[args.cwd]?.dir, panes: args.panes.map((p: any) => ({ directoryAvailable: !!files[p.cwd]?.dir, sessionAvailable: !missingSessions.has(p.sessionId), accountAvailable: !p.accountId || !unavailableAccountDirs.has(p.accountId) && accounts.some(account => account.id === p.accountId && account.agentId === p.agentId) })) }
@@ -137,8 +140,11 @@ function output(id: string, text: string, replay?: { cols: number; rows: number 
   const frame = new Uint8Array([...body, ...header, header.length & 255, header.length >> 8, replay ? 1 : 0])
   ;(terminals.get(id)!.channel as { onmessage: (raw: ArrayBuffer) => void }).onmessage(frame.buffer)
 }
-Object.assign(window, { fixture: { output, sizes, counters, tasks, accounts, mcpConfigurations, mcpWrites, files, missingSessions, unavailableAgents, unavailableAccountDirs, emit, useAppStore, useAgentAccountsStore, useDocumentStore, useExplorerStore, useAppearanceStore,
+Object.assign(window, { fixture: { output, sizes, counters, tasks, admin, accounts, mcpConfigurations, mcpWrites, files, missingSessions, unavailableAgents, unavailableAccountDirs, emit, useAppStore, useAgentAccountsStore, useDocumentStore, useExplorerStore, useAppearanceStore,
   change: async (path: string, content: string) => { const e = files[path]; e.content = content; e.version!++; await changes(path.startsWith('/worktree/') ? 'worktree' : 'project', [path]) },
   setNativeFiles: (paths: string[]) => { nativeFiles = paths }, textClipboard: () => textClipboard } })
 const { default: App } = await import('../../src/App')
-createRoot(document.getElementById('root')!).render(<App />)
+const adminReview = new URLSearchParams(location.search).has('admin')
+const { AdminReview } = await import('../../src/remote/AdminReview')
+createRoot(document.getElementById('root')!).render(<><App />{adminReview && <AdminReview />}</>)
+if (adminReview) await (await import('../../src/remote/admin')).startAdmin()

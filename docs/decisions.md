@@ -14,7 +14,11 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
     and a cached credential. Prompts for anything else are not supported.
   - Any answer that was started uses up one of three attempts, also when the
     connection failed. Cool-down: 15 minutes after three, 5 after a refusal or
-    no answer, 1 after a request was withdrawn. It applies to all panes.
+    no answer. After a request was withdrawn it is 1, then 5, then 15 minutes,
+    until a session is granted or an hour passes without a withdrawal. It
+    applies to all panes.
+  - Any program and the agent itself can make root permanent during a session,
+    and detached processes survive its end. Both are accepted and documented.
   - An open session survives a restart of its pane, but ends when the pane is
     gone for a minute.
   - The password field on the phone is a real password input. The login code

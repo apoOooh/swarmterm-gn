@@ -592,7 +592,16 @@ into Corp. `DisableRemoteControl` locks every command and tool.
   login user, keeps `~/.sudo-session/audit.log`, and ends with the connection,
   on End now, when idle and after 12 hours.
 - **Limits.** One request and one session per PC, five minutes, three
-  attempts, then a cool-down for all panes. A request ends with its pane.
+  attempts, then a cool-down for all panes. It grows from one to 15 minutes if
+  requests are taken back again and again. A request ends with its pane.
+- **The rest of a password stays out of terminals.** While the field on the PC
+  has the focus, no pane can take it. If the request ends meanwhile, the field
+  stays, inert, until the typing has stopped for two seconds.
+- **An unreadable server list is never replaced.** Only a missing file counts as
+  empty. Anything else keeps the feature off, refuses changes and is read again.
+- plink always gets `-load` with a session that does not exist, before the host.
+  This keeps the logging, proxy and forwarding options of the user's PuTTY
+  sessions and "Default Settings" out, also if a session is named like the host.
 - Remote before sign-in refuses these operations.
 
 Accepted residual risks:
@@ -607,6 +616,12 @@ Accepted residual risks:
   stay in the memory of the phone's browser or the WebView until it is reused,
   and in a memory dump of these processes, including the optional hang dumps.
 - The audit log belongs to the login user, who can change it.
+- End now and every other end stop the commands the broker started and their
+  process groups. What a finished command left in the background (`nohup`) and
+  what detached itself (`setsid`, a service, a cron job) survives as root.
+- Root can make itself permanent. During a session an agent, or any program of
+  the login user, can add a `sudoers` entry, a key or a setuid file and so keep
+  root after the end. Nothing here detects that.
 
 ### Remote before sign-in
 
@@ -707,8 +722,9 @@ Optional and off until the user turns them on in a browser. The controls:
   project, pane and agent names never leave the PC this way.
 - The gateway sends only to browsers that the PC's registered owner
   subscribed for that PC, at most 20 subscriptions per PC, five messages at
-  once and then one a minute per kind. While a phone shows the page the PC's
-  requests are dropped. **Send test** reaches only the browser that asks for it.
+  once and then one a minute per kind. While a phone shows the page
+  nothing is sent, unless that phone hides or leaves within 40 seconds and the
+  PC has not reported that the matter is settled. **Send test** reaches only the browser that asks for it.
 - Endpoints must be HTTPS on the default port of a fixed list of push services
   (`remote/gateway/push.mjs`). Redirects are not followed and the
   answer is not read. The gateway cannot be made to contact another host.

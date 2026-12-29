@@ -4,13 +4,14 @@ import { collectLeaves } from '@/lib/layout-tree'
 import { adminAnswer, adminDeny, adminEnd, adminState, onAdminChanged, type AdminSnapshot } from '@/tauri/admin'
 import { random } from './channel'
 import { outcomeText, passwordProblem, problemText, type RemoteAdmin } from './admin-text'
-import { notifyPhone } from './desktop'
+import { notifyPhone, settlePhone } from './desktop'
 import type { Request, Response } from './protocol'
 
 export const useAdmin = create<{ admin?: AdminSnapshot }>(() => ({}))
 const current = () => useAdmin.getState().admin
 
 let notified: string | undefined
+let asking = false
 let reading: Promise<void> | undefined
 let again = false
 /** Rust owns the state. Events only say that it changed. */
@@ -25,13 +26,27 @@ export function refreshAdmin(): Promise<void> {
       // The Corp edition refuses. That is the same as switched off.
       const admin = await adminState().catch(() => undefined)
       useAdmin.setState({ admin })
-      if (admin?.request && admin.request.id !== notified) {
-        // Not sent while the gateway is away. desktop.ts asks again once it is back.
-        if (notifyPhone('admin')) notified = admin.request.id
+      // Without a ticket someone is answering it right now.
+      const waiting = admin?.request?.ticket ? admin.request.id : undefined
+      if (waiting && waiting !== notified) {
+        // Not sent while the gateway is away. `remindPhone` runs once it is back.
+        if (notifyPhone('admin')) {
+          notified = waiting
+          asking = true
+        }
+      } else if (!waiting && asking) {
+        asking = false
+        settlePhone('admin')
       }
     } while (again)
   })().finally(() => { reading = undefined })
   return reading
+}
+/** After every reconnect: the last notification may have been lost with the old
+ * connection. A second one replaces the first on the phone. */
+export function remindPhone() {
+  notified = undefined
+  return refreshAdmin()
 }
 export async function startAdmin() {
   await onAdminChanged(() => void refreshAdmin())
@@ -53,9 +68,10 @@ export function adminPane(terminalId: string) {
 // answer uses a handle up, whatever becomes of it.
 type Issued = { handle: string; id: string; ticket: string }
 let answerable: Issued | undefined
+let deniable: Issued | undefined
 let endable: Issued | undefined
 export function clearAdmin() {
-  answerable = endable = undefined
+  answerable = deniable = endable = undefined
 }
 function issue(old: Issued | undefined, id: string, ticket = ''): Issued {
   return old?.id === id && old.ticket === ticket ? old : { handle: random(), id, ticket }
@@ -70,10 +86,12 @@ export function adminView(): RemoteAdmin | undefined {
   }
   const { request, session, outcome } = admin
   answerable = request?.ticket ? issue(answerable, request.id, request.ticket) : undefined
+  deniable = request ? issue(deniable, request.id) : undefined
   endable = session ? issue(endable, session.id) : undefined
   return {
     request: request ? {
       handle: used.has(answerable?.handle ?? '') ? undefined : answerable?.handle,
+      deny: deniable!.handle,
       label: request.label, target: request.target, fingerprint: request.fingerprint,
       reason: request.reason, pane: adminPane(request.pane), idleMinutes: request.idleMinutes,
       attempts: request.attempts, problem: request.problem ? problemText(request.problem) : undefined,
@@ -103,8 +121,15 @@ export async function adminReply(q: Request, active: () => boolean): Promise<Res
     if (password !== undefined || endable?.handle !== handle) return unsent('This session is already closed.')
     return adminEnd(endable.id).then(() => ({ id }), () => unsent('This session is already closed.'))
   }
+  if (q.op === 'admin.deny' && deniable?.handle === handle) {
+    if (password !== undefined) return unsent()
+    const { id: request } = deniable
+    deniable = undefined
+    return adminDeny(request).then(() => ({ id }), () => unsent())
+  }
   const target = answerable
   if (target?.handle !== handle || used.has(handle)) return unsent()
+  // Pages from before `deny` use the handle for an answer.
   if (q.op === 'admin.deny') {
     if (password !== undefined) return unsent()
     used.clear()

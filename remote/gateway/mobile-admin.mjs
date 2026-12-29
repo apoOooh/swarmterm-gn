@@ -35,8 +35,11 @@ export function registerAdmin(mobile) {
     assert.ok(!await page.evaluate(text => (document.documentElement.outerHTML + JSON.stringify([
       { ...localStorage }, { ...sessionStorage }, history.state, location.href,
     ])).includes(text), 'pässword'))
-    await f.push({ ...inventory(), event: 'workspace.changed', admin: { request: { ...request, handle: undefined } } })
+    await f.push({ ...inventory(), event: 'workspace.changed', admin: { request: { ...request, handle: undefined, deny: 'no' } } })
     await card.getByText('Opening the session…').waitFor()
+    await button(page, 'Deny').tap()
+    await f.untilRequest(rows => rows.some(q => q.op === 'admin.deny'))
+    assert.deepEqual(f.requests.at(-1).admin, { handle: 'no' })
     await f.push({ ...inventory(), event: 'workspace.changed',
       admin: { request: { ...request, handle: 'two', attempts: 2, problem: 'Wrong password.' } } })
     await card.getByText('Wrong password. 2 attempts left.').waitFor()
@@ -45,13 +48,26 @@ export function registerAdmin(mobile) {
     await f.push({ ...inventory(), event: 'workspace.changed', admin: { request: { ...request, handle: 'three', label: 'other-box' } } })
     await page.getByText('An agent asks for root on other-box').waitFor()
     assert.equal(await field.inputValue(), '')
+    // An older desktop names no handle for Deny alone.
     await button(page, 'Deny').tap()
-    await f.untilRequest(rows => rows.some(q => q.op === 'admin.deny'))
+    await f.untilRequest(rows => rows.filter(q => q.op === 'admin.deny').length === 2)
     assert.deepEqual(f.requests.at(-1).admin, { handle: 'three' })
     await f.push({ ...inventory(), event: 'workspace.changed', admin: { outcome: { id: 'o', text: 'other-box: Admin request denied.' } } })
     await page.getByText('other-box: Admin request denied.').waitFor()
     assert.equal(await card.count(), 0)
   }, paired({ request }))
+
+  mobile('deny works while the answer is still on its way', async f => {
+    const { page } = f
+    await page.getByLabel('sudo password').fill('typed')
+    await button(page, 'Open root session').tap()
+    await f.untilRequest(rows => rows.some(q => q.op === 'admin.answer'))
+    assert.ok(await button(page, 'Open root session').isDisabled())
+    await button(page, 'Deny').tap()
+    await f.untilRequest(rows => rows.some(q => q.op === 'admin.deny'))
+    assert.deepEqual(f.requests.at(-1).admin, { handle: 'no' })
+  }, { ...paired({ request: { ...request, deny: 'no' } }),
+    respond: q => q.op === 'admin.answer' ? undefined : {} })
 
   mobile('admin password is cleared when the page is hidden', async ({ page }) => {
     const field = page.getByLabel('sudo password')

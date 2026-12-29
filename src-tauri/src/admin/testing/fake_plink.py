@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 mode, folder, args = sys.argv[1], sys.argv[2], sys.argv[3:]
 PASSWORD = "p\u00e4ss w\u00f6rd \u2713".encode()
@@ -39,6 +40,8 @@ if mode == "key":
     tell("Looking up host\nHost key fingerprint is:\r\nssh-ed25519 255 SHA256:" + "k" * 43 + "\r\n")
     tell("FATAL ERROR: Host key did not appear in manually configured list\n")
     sys.exit(1)
+if mode == "stuck":
+    time.sleep(60)
 if mode == "hang":
     os.read(0, 1)
     sys.exit(0)
@@ -116,6 +119,12 @@ if mode == "leftover":
     boot = changed
 if mode == "damaged":
     boot = boot.replace("hexdigest()==\"", "hexdigest()==\"0")
+LIMITS = {
+    "idle": "IDLE = 120->IDLE = 0.001",
+    "silent": "SILENCE = 90->SILENCE = 1",
+    "max": "MAX_MINUTES = 720->MAX_MINUTES = 0.001",
+}
+special = {"SHIM_LIMITS": LIMITS.get(mode, ""), "SHIM_PEER": "4242" if mode == "stranger" else "1000"}
 shim = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "shim.py"), encoding="utf-8").read()
 sys.exit(subprocess.call([sys.executable, "-I", "-S", "-c", shim + "\n" + boot],
-                         env={**os.environ, "SHIM_HOME": folder, "SUDO_UID": "1000", "SUDO_GID": "1000"}))
+                         env={**os.environ, "SHIM_HOME": folder, "SUDO_UID": "1000", "SUDO_GID": "1000", **special}))

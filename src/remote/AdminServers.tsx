@@ -47,7 +47,7 @@ export function AdminServers() {
       <div className="flex flex-wrap items-center gap-3">
         <h3 className="font-semibold">Admin requests</h3>
         <span role="status" className="rounded-full bg-muted px-3 py-1 text-xs font-medium">
-          {!admin ? 'Status unavailable' : admin.enabled ? 'On' : 'Off'}
+          {!admin ? 'Status unavailable' : !admin.loaded ? 'Saved servers unavailable · retrying' : admin.enabled ? 'On' : 'Off'}
         </span>
       </div>
       {blocked ? <p>Remote control is disabled by administrator policy.</p> : <>

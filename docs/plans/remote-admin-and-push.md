@@ -13,8 +13,10 @@ without the user's OK.
   to the gateway. The PC sends only `{kind:"notify",type:"admin"|"waiting"}` as a gateway control frame.
 - The gateway sends only for the PC's registered owner, stores subscriptions per owner and PC, deletes them on revoke, unsubscribe,
   404/410, and caps their number. Endpoints: HTTPS and an allowlist of the known push services only (no SSRF), no redirects,
-  timeout. Rate limit per PC. No push while the phone is attached and visible.
-- The PC sends `waiting` once per blocked state, only after a short delay, never repeatedly.
+  timeout. Rate limit per PC. No push while the phone is attached and visible. If that phone hides or leaves within about
+  40 seconds, the push follows, unless the PC reported meanwhile that nothing waits any more (`{kind:"settled",type}`).
+- The PC sends `waiting` after a short delay. A new gateway connection repeats outstanding requests once because the
+  old connection may have lost them. Waiting notifications replace the same tag silently. Admin requests alert again.
 - Interface for package B: one function `notifyPhone(kind)` in `src/remote/`.
 - Tapping opens the companion; signing in again may be needed.
 
@@ -34,6 +36,7 @@ without the user's OK.
    It serves the socket protocol of the `sudo-session` skill, so the existing `sudo-run` client works unchanged.
    Must work with sudo and sudo-rs. The broker ends when stdin closes, on stop, after the idle limit and after 12 h at most.
 6. One request at a time per PC, five minutes, three attempts, then a cool-down. Repeated requests from agents are refused.
+   Taking requests back again and again costs 1, 5, then 15 minutes, until a session is granted or an hour passes without.
    Changing the pane or closing it cancels its request.
 7. While it is open, phone and desktop show it with **End now**. Closing the app ends it.
 
@@ -41,6 +44,8 @@ without the user's OK.
 
 - The gateway serves the phone page: whoever controls the VPS could change it and read a password.
 - Processes of the same Windows user or of the server's login user can tamper with that account. This is no worse than today's window.
+- **End now** stops the commands of the broker. Detached background processes (`nohup`, `setsid`) survive.
+- During a session an agent can give itself lasting root, for example with a sudoers entry.
 
 ## Order
 

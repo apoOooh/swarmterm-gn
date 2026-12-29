@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ShieldAlert } from 'lucide-react'
 import { duration, passwordNote, passwordProblem, type AdminRequest, type RemoteAdmin } from '../../src/remote/admin-text'
 import type { Request } from '../../src/remote/protocol'
@@ -9,6 +9,7 @@ import './admin.css'
 export function Admin({ client, admin, quiet }: { client: Client; admin?: RemoteAdmin; quiet: boolean }) {
   const [notice, notify] = useState('')
   const [busy, setBusy] = useState(false)
+  const [denying, setDenying] = useState(false)
   // Only report an end that this page saw begin.
   const active = useRef(false)
   const { request, session, outcome } = admin ?? {}
@@ -24,14 +25,17 @@ export function Admin({ client, admin, quiet }: { client: Client; admin?: Remote
   }, [open, outcome?.id])
 
   async function run(command: Omit<Request, 'id'>) {
-    if (busy) return
-    setBusy(true)
+    // Deny must not wait for an answer that is still on its way.
+    const deny = command.op === 'admin.deny'
+    if (deny ? denying : busy) return
+    const working = deny ? setDenying : setBusy
+    working(true)
     notify('')
     const wipe = () => { if (command.admin) delete command.admin.password }
     const reply = await client.request(command, wipe)
     // Also when it was never sent.
     wipe()
-    setBusy(false)
+    working(false)
     if (reply.error) notify(reply.delivery === 'unknown'
       ? 'Not confirmed by the PC. Wait for the state shown here before you answer again.' : reply.error)
   }
@@ -46,18 +50,23 @@ export function Admin({ client, admin, quiet }: { client: Client; admin?: Remote
           {session.ending ? 'Ending…' : 'End now'}</button>
       </div>
     )}
-    {request && <Card request={request} disabled={busy || quiet} run={run} />}
+    {request && <Card request={request} disabled={busy || denying || quiet} fixed={denying || quiet} run={run} />}
     {notice && <div className="admin-notice" role="alert"><span>{notice}</span>
       <button aria-label="Dismiss admin notice" onClick={() => notify('')}>×</button></div>}
   </>
 }
 
-function Card({ request, disabled, run }: {
+function Card({ request, disabled, fixed, run }: {
   request: AdminRequest
   disabled: boolean
+  /** Not even Deny is possible. */
+  fixed: boolean
   run: (command: Omit<Request, 'id'>) => Promise<void>
 }) {
   const { handle } = request
+  const refusal = request.deny ?? handle
+  const deny = refusal && <button disabled={fixed}
+    onClick={() => void run({ op: 'admin.deny', admin: { handle: refusal } })}>Deny</button>
   return (
     <section className="admin-card" aria-label="Admin request">
       <h2><ShieldAlert size={20} aria-hidden="true" />An agent asks for root on {request.label}</h2>
@@ -71,9 +80,8 @@ function Card({ request, disabled, run }: {
       {request.problem && <p role="alert">{request.problem} {request.attempts} {request.attempts === 1 ? 'attempt' : 'attempts'} left.</p>}
       {/* A typed password belongs to the request it was typed for. */}
       {handle ? <Password key={handle} disabled={disabled}
-        send={password => void run({ op: 'admin.answer', admin: { handle, password } })}
-        deny={() => void run({ op: 'admin.deny', admin: { handle } })} />
-        : <p role="status">Opening the session…</p>}
+        send={password => void run({ op: 'admin.answer', admin: { handle, password } })} deny={deny} />
+        : <><p role="status">Opening the session…</p><div className="admin-actions">{deny}</div></>}
       <small>{passwordNote}</small>
     </section>
   )
@@ -83,7 +91,7 @@ function Card({ request, disabled, run }: {
 function Password({ disabled, send, deny }: {
   disabled: boolean
   send: (password: string) => void
-  deny: () => void
+  deny: ReactNode
 }) {
   const field = useRef<HTMLInputElement>(null)
   const [hint, setHint] = useState('')
@@ -114,9 +122,11 @@ function Password({ disabled, send, deny }: {
     input.value = ''
     send(password)
   }
+  // Chrome ignores "off" for passwords and offers to save them. It leaves out
+  // a field for a one-time code when it decides about that (form_data_parser.cc).
   return <>
     <label>sudo password
-      <input ref={field} type="password" autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false}
+      <input ref={field} type="password" autoComplete="one-time-code" autoCorrect="off" autoCapitalize="none" spellCheck={false}
         enterKeyHint="go" data-bwignore="true" data-lpignore="true" data-1p-ignore="true" aria-describedby="admin-hint"
         onDrop={e => e.preventDefault()}
         onPaste={e => {
@@ -135,7 +145,7 @@ function Password({ disabled, send, deny }: {
     </label>
     <small id="admin-hint" role="alert">{hint}</small>
     <div className="admin-actions">
-      <button disabled={disabled} onClick={deny}>Deny</button>
+      {deny}
       <button className="primary" disabled={disabled} onClick={submit}>Open root session</button>
     </div>
   </>

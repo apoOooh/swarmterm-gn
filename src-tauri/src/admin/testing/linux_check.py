@@ -6,8 +6,8 @@
                                                 stdin, for sudo and sudo-rs)
 
 Builds the same command as admin/session.rs, answers the prompt only when it
-arrives, then checks ping, a root job, its exit code, a cancelled job, stop
-and the end of input. Refuses to run where a session is already open.
+arrives, then checks ping, a root job, its exit code and environment, a cancelled job,
+stop, the end of input and a signal. Refuses to run where a session is already open.
 """
 import hashlib
 import os
@@ -87,6 +87,8 @@ info = os.stat(path)
 assert info.st_uid == os.getuid() and info.st_mode & 0o777 == 0o600
 assert ask(b"P")[1] == 0
 assert ask(b"R", b"id -u; echo err >&2; exit 7") == (b"0\nerr\n", 7)
+# sudo's own LC_ALL=C must not reach a job.
+assert ask(b"R", b'echo "${LC_ALL-unset} $LANG"; python3 -c "print(chr(0x2713))"') == ("unset C.UTF-8\n\u2713\n".encode(), 0)
 mark = "/tmp/" + uuid.uuid4().hex
 ask(b"R", ("trap 'touch %s; exit' TERM; sleep 60 & wait" % mark).encode(), cancel=True)
 time.sleep(3)
@@ -97,6 +99,11 @@ p.wait(20)
 assert not os.path.exists(path)
 p = start()
 p.stdin.close()
+p.wait(20)
+assert not os.path.exists(path)
+p = start()
+# A job's parent is the broker. Its end may overtake the job's.
+assert ask(b"R", b"kill -TERM $PPID")[1] in (0, -15)
 p.wait(20)
 assert not os.path.exists(path)
 print("all checks passed")

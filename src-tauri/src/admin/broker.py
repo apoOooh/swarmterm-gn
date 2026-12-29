@@ -33,7 +33,7 @@ MAX_SCRIPT = 4 * 1024 * 1024
 PEERCRED = struct.Struct("3i")
 
 lock = threading.Lock()
-state = {"jobs": 0, "active": 0, "last": time.monotonic(), "heard": time.monotonic()}
+state = {"jobs": 0, "active": 0, "last": time.monotonic(), "heard": time.monotonic(), "signal": False}
 procs = set()
 stopping = threading.Event()
 reason = []
@@ -51,6 +51,19 @@ def say(word):
 def end(why):
     reason.append(why)
     stopping.set()
+
+
+def on_signal(*_):
+    # Runs between two instructions of the main thread, which may hold the
+    # lock inside `stopping`. So no end() here: the main loop looks at this.
+    state["signal"] = True
+
+
+def job_environment():
+    # sudo runs with LC_ALL=C so that its messages are known. Jobs get UTF-8.
+    env = {name: value for name, value in os.environ.items() if name != "LC_ALL"}
+    env["LANG"] = "C.UTF-8"
+    return env
 
 
 def recv_exact(conn, n):
@@ -110,6 +123,7 @@ def run_job(conn, script, home, log):
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 cwd=home,
+                env=job_environment(),
                 start_new_session=True,
             )
             procs.add(proc)
@@ -260,7 +274,7 @@ def main():
     gid = int(os.environ["SUDO_GID"])
     user = pwd.getpwuid(uid)
     for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
-        signal.signal(sig, lambda *_: end("closed"))
+        signal.signal(sig, on_signal)
 
     srv, path, log = open_as_user(user, uid, gid)
     if srv is None:
@@ -276,7 +290,9 @@ def main():
             now = time.monotonic()
             with lock:
                 idle = state["active"] == 0 and now - state["last"] > IDLE * 60
-            if now - started > MAX_MINUTES * 60:
+            if state["signal"]:
+                end("closed")
+            elif now - started > MAX_MINUTES * 60:
                 end("max")
             elif now - state["heard"] > SILENCE:
                 end("silent")

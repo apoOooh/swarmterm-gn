@@ -14,11 +14,15 @@ const PONG = '{"kind":"pong"}'
 export const PULSE_MS = 5000
 // A phone can have one large frame queued ahead of the ping on a slow link.
 const SILENT_MS = { desktop: 18000, browser: 30000 }
+// A phone that lost its network counts as showing the page until its silence is
+// noticed. A notification kept back for it is still sent if it goes within this time.
+const HELD_MS = SILENT_MS.browser + PULSE_MS * 2
 const FRAMES_PER_SECOND = { desktop: 120, browser: 35 }
 
 // Phones that do not know a code treat it as an ordinary disconnect.
 export const CLOSE = { peer: 4001, offline: 4004, inUse: 4005, replaced: 4006, expired: 4007, slow: 4008 }
 
+const REPLACED = ['same_tab', 'taken_over']
 const role = (ws) => (ws.desktop ? 'desktop' : 'browser')
 const short = (id) => id?.slice(0, 8)
 const number = (value) => (Number.isSafeInteger(value) && value >= 0 && value < 1e10 ? value : undefined)
@@ -85,8 +89,10 @@ export function gateway({
     const peer = ws.peer
     if (!peer) return
     ws.peer = peer.peer = null
-    if (peer.desktop) send(peer, { kind: 'left' })
-    else shut(peer, 'peer_left', code)
+    if (!peer.desktop) return shut(peer, 'peer_left', code)
+    send(peer, { kind: 'left' })
+    // Otherwise the next phone is about to show the page.
+    if (!REPLACED.includes(ws.reason)) release(peer)
   }
   function drop(ws, reason) {
     ws.reason ??= reason
@@ -250,6 +256,7 @@ export function gateway({
           if (ws.beats && text.startsWith('{')) {
             const { kind, visible } = JSON.parse(text)
             if (kind === 'visible') ws.away = visible === false
+            if (ws.away && ws.peer) release(ws.peer)
             return
           }
           if (!ws.peer) return
@@ -288,11 +295,27 @@ export function gateway({
     forward(peer, text)
   }
   function control(ws, { kind, type }) {
-    if (kind !== 'notify' || !KINDS.includes(type) || !push) return
+    if (!KINDS.includes(type) || !push) return
+    // Answered meanwhile, so leaving the page must not notify any more.
+    if (kind === 'settled') ws.held.delete(type)
+    if (kind !== 'notify') return
     // A phone that has not said otherwise is showing the page.
-    if (ws.peer && !ws.peer.away) return
-    const owner = lookup(ws.id)?.owner
-    if (owner) void push.notify(ws.id, owner, type).catch(() => log({ event: 'push_failed', device: short(ws.id) }))
+    if (ws.peer && !ws.peer.away) ws.held.set(type, Date.now())
+    else void notify(ws, type)
+  }
+  /** The phone went away right after a notification was kept back for it. */
+  function release(ws) {
+    for (const [type, at] of ws.held) if (Date.now() - at < HELD_MS) void notify(ws, type)
+    ws.held.clear()
+  }
+  /** Never throws: a locked or damaged database must not cost the PC its connection. */
+  async function notify(ws, type) {
+    try {
+      const owner = lookup(ws.id)?.owner
+      if (owner) await push.notify(ws.id, owner, type)
+    } catch {
+      log({ event: 'push_failed', device: short(ws.id) })
+    }
   }
   function hello(ws, bytes, timeout) {
     if (bytes.length > 1024) return drop(ws, 'bad_frame')
@@ -317,6 +340,8 @@ export function gateway({
       if (hash(token) !== record.token) return drop(ws, 'bad_token')
       if (devices.has(id)) drop(devices.get(id), 'replaced')
       ws.owed = 0
+      // Kinds not sent because a phone shows the page, with the time.
+      ws.held = new Map()
       devices.set(id, ws)
       // The phone was revoked on the PC, maybe while the PC was offline.
       if (paired === false) forgetPush(id)

@@ -4,6 +4,8 @@ import { listen } from '@tauri-apps/api/event'
 /** In lockstep with `Snapshot` in `src-tauri/src/admin/mod.rs`. */
 export type AdminSnapshot = {
   locked: boolean
+  /** The saved servers were read. Until then nothing can be changed. */
+  loaded: boolean
   enabled: boolean
   servers: { label: string; target: string; fingerprint: string; plink: string }[]
   request: {

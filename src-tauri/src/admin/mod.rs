@@ -12,7 +12,7 @@ mod hub;
 mod session;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -20,7 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::policy::Lock;
+use crate::policy::{AdminPolicy, Lock};
 use crate::pty::AppState;
 use config::{Config, Server};
 pub(crate) use hub::AgentView;
@@ -29,6 +29,9 @@ use session::{Limits, Script, Secret};
 
 const PROBE_LIMIT: Duration = Duration::from_secs(20);
 const PROBE_VALID: Duration = Duration::from_secs(10 * 60);
+/// As `startRemote` in src/remote/desktop.ts.
+const LOAD_RETRY: Duration = Duration::from_secs(5);
+const LOAD_RETRY_MAX: Duration = Duration::from_secs(300);
 pub(crate) const IDLE_DEFAULT: u32 = 120;
 pub(crate) const IDLE_RANGE: std::ops::RangeInclusive<u32> = 5..=240;
 
@@ -39,8 +42,10 @@ pub struct Admin {
     hub: Mutex<Hub>,
     /// The latest host key shown in Settings. Only this one can be pinned.
     probe: Mutex<Option<(Server, Instant)>>,
-    /// One writer at a time, so memory and file agree.
+    /// One reader or writer at a time, so memory and file agree.
     saving: Mutex<()>,
+    /// The file was read. Until then nothing is written and nobody can ask.
+    loaded: AtomicBool,
     sweeping: AtomicBool,
 }
 
@@ -49,12 +54,54 @@ impl Admin {
     fn hub(&self) -> MutexGuard<'_, Hub> {
         self.hub.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    fn load(&self, dir: &Path) -> Result<(), String> {
+        let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        self.load_once(dir)
+    }
+
+    /// With `saving` held.
+    fn load_once(&self, dir: &Path) -> Result<(), String> {
+        if !self.loaded.load(Ordering::SeqCst) {
+            let config = config::load(dir)?;
+            self.hub().configure(config, Instant::now());
+            self.loaded.store(true, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
+    /// Save first, then apply: what is on disk is never looser than memory.
+    fn change(
+        &self,
+        dir: &Path,
+        change: impl FnOnce(&mut Config) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        self.load_once(dir)?;
+        let mut next = self.hub().config.clone();
+        change(&mut next)?;
+        config::store(dir, &next)?;
+        self.hub().configure(next, Instant::now());
+        Ok(())
+    }
+
+    /// The server of the last probe, if `fingerprint` is the key it showed.
+    fn probed(&self, fingerprint: &str, now: Instant) -> Result<Server, String> {
+        self.probe
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .filter(|(s, at)| s.fingerprint == fingerprint && now.duration_since(*at) < PROBE_VALID)
+            .map(|(s, _)| s.clone())
+            .ok_or_else(|| "Read the host key again.".into())
+    }
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     locked: bool,
+    loaded: bool,
     enabled: bool,
     servers: Vec<ServerView>,
     request: Option<RequestView>,
@@ -84,11 +131,15 @@ fn allowed(app: &AppHandle) -> Result<(), String> {
         .check(Lock::RemoteControl)
 }
 
-fn main_only(webview: &tauri::Webview) -> Result<(), String> {
-    if webview.label() != "main" {
+fn permitted(window: &str, policy: &AdminPolicy) -> Result<(), String> {
+    if window != "main" {
         return Err(REFUSED.into());
     }
-    allowed(webview.app_handle())
+    policy.check(Lock::RemoteControl)
+}
+
+fn main_only(webview: &tauri::Webview) -> Result<(), String> {
+    permitted(webview.label(), &webview.state::<AppState>().admin_policy)
 }
 
 fn dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -100,7 +151,8 @@ fn changed(app: &AppHandle) {
     let _ = app.emit_to("main", "admin:changed", ());
 }
 
-/// Off the UI thread. Until it has read the file the feature is off.
+/// Off the UI thread. Until it has read the file the feature is off. A busy
+/// disk or profile at sign-in must not switch it off for the whole session.
 pub fn init(app: &AppHandle) {
     if allowed(app).is_err() {
         return;
@@ -109,9 +161,12 @@ pub fn init(app: &AppHandle) {
     std::thread::spawn(move || {
         let Ok(dir) = dir(&app) else { return };
         let admin = app.state::<Admin>();
-        let _one = admin.saving.lock().unwrap_or_else(|e| e.into_inner());
-        let config = config::load(&dir);
-        admin.hub().configure(config, Instant::now());
+        let mut pause = LOAD_RETRY;
+        while admin.load(&dir).is_err() {
+            changed(&app);
+            std::thread::sleep(pause);
+            pause = (pause * 2).min(LOAD_RETRY_MAX);
+        }
         changed(&app);
     });
 }
@@ -235,6 +290,7 @@ pub async fn admin_state(
     let hub = admin.hub();
     Ok(Snapshot {
         locked,
+        loaded: admin.loaded.load(Ordering::SeqCst),
         enabled: hub.config.enabled && !locked,
         servers: hub
             .config
@@ -345,18 +401,12 @@ pub async fn admin_end(
         .ok_or_else(|| "This session is already closed.".into())
 }
 
-/// Save first, then apply: what is on disk is never looser than memory.
 async fn configure(
     app: AppHandle,
     change: impl FnOnce(&mut Config) -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let admin = app.state::<Admin>();
-        let _one = admin.saving.lock().unwrap_or_else(|e| e.into_inner());
-        let mut next = admin.hub().config.clone();
-        change(&mut next)?;
-        config::store(&dir(&app)?, &next)?;
-        admin.hub().configure(next, Instant::now());
+        app.state::<Admin>().change(&dir(&app)?, change)?;
         changed(&app);
         Ok(())
     })
@@ -429,14 +479,7 @@ pub async fn admin_server_add(
     fingerprint: String,
 ) -> Result<(), String> {
     main_only(&webview)?;
-    let probed = admin
-        .probe
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    let (mut server, _) = probed
-        .filter(|(s, at)| s.fingerprint == fingerprint && at.elapsed() < PROBE_VALID)
-        .ok_or("Read the host key again.")?;
+    let mut server = admin.probed(&fingerprint, Instant::now())?;
     server.label = label;
     configure(app, move |config| {
         if !server.valid() {
@@ -467,3 +510,7 @@ pub async fn admin_server_remove(
     })
     .await
 }
+
+#[cfg(test)]
+#[path = "mod_tests.rs"]
+mod tests;

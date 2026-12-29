@@ -173,6 +173,7 @@ earlier behavior, so gateway, phone page and desktop can be updated in any order
 | `pong` with `quiet` | Milliseconds since the PC's own code last answered. The phone warns above 20 seconds. |
 | `online` and `joined` with `push` | The gateway can send notifications. Only then the PC sends `notify` and the phone `visible`. |
 | PC `notify` with `type` | `admin` or `waiting`. Asks for a notification of that kind. |
+| PC `settled` with `type` | Nothing of this kind waits any more. Drops a notification kept back for a phone in view. |
 | PC hello `paired: false` | No phone is paired. The gateway deletes the PC's push subscriptions. |
 | Phone `visible` | Whether the page is in view. A phone that never says counts as in view. |
 | Phone `closed` | One report for the log: why the tab lost its last working connection and how many attempts it has made since. |
@@ -210,6 +211,10 @@ A subscription abandons a read after 30 seconds and tries again 30 seconds later
 
 The gateway ignores control frames it does not know, from the PC and from phones
 with `beats`.
+
+A `notify` that arrives while a phone has the page in view is kept back. The
+gateway sends it if that phone hides or leaves within 40 seconds, because a phone
+that lost its network counts as in view for up to 35.
 
 ### Notifications
 

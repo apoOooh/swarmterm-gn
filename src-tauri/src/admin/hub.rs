@@ -19,6 +19,12 @@ const COOL_DOWN: Duration = Duration::from_secs(5 * 60);
 const LONG_COOL_DOWN: Duration = Duration::from_secs(15 * 60);
 /// After the pane went away, so a restarting pane cannot ask in a loop.
 const SHORT_COOL_DOWN: Duration = Duration::from_secs(60);
+/// After an agent took back its own request, by how often it did so before.
+/// Otherwise asking and withdrawing would notify the phone once a minute, forever.
+const WITHDRAWN: [Duration; 3] = [SHORT_COOL_DOWN, COOL_DOWN, LONG_COOL_DOWN];
+/// Forgets earlier withdrawals. Four times the longest pause, so a loop never
+/// gets here, while one more change of mind hours later is not punished.
+const WITHDRAWN_KEPT: Duration = Duration::from_secs(60 * 60);
 /// A pane that restarts is briefly gone. Its session survives that.
 const PANE_GONE: Duration = Duration::from_secs(60);
 const MAX_REASON: usize = 200;
@@ -121,6 +127,8 @@ pub struct Hub {
     request: Option<Request>,
     session: Option<Session>,
     quiet_until: Option<Instant>,
+    /// The latest withdrawal and how many came before it.
+    withdrawn: Option<(Instant, usize)>,
     outcome: Option<Outcome>,
     last: HashMap<String, (String, &'static str)>,
 }
@@ -241,6 +249,7 @@ impl Hub {
                 let Some(request) = self.request.take_if(|r| r.id == id) else {
                     return;
                 };
+                self.withdrawn = None;
                 self.session = Some(Session {
                     id: request.id,
                     server: request.server,
@@ -316,7 +325,13 @@ impl Hub {
     pub fn withdraw(&mut self, pane: &Pane, now: Instant) -> bool {
         let own = self.request.as_ref().is_some_and(|r| r.pane == *pane);
         if own {
-            self.close("cancelled", now, SHORT_COOL_DOWN);
+            let before = self
+                .withdrawn
+                .filter(|(at, _)| now.duration_since(*at) < WITHDRAWN_KEPT)
+                .map_or(0, |(_, before)| before + 1)
+                .min(WITHDRAWN.len() - 1);
+            self.withdrawn = Some((now, before));
+            self.close("cancelled", now, WITHDRAWN[before]);
         }
         own
     }

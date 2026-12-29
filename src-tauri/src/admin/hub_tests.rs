@@ -226,3 +226,70 @@ fn reasons_are_one_short_line_of_visible_text() {
     assert_eq!(long.chars().count(), 200);
     assert!(long.ends_with('…'));
 }
+
+#[test]
+fn withdrawing_again_and_again_waits_longer_each_time() {
+    let minutes = |n: u64| Duration::from_secs(n * 60);
+    let mut now = Instant::now();
+    let mut hub = hub();
+    let withdraw = |hub: &mut Hub, now: Instant| {
+        hub.ask(pane("a"), "one", "x", 120, now).unwrap();
+        assert!(!hub.withdraw(&pane("b"), now));
+        let restarted = Pane {
+            generation: "g2".into(),
+            ..pane("a")
+        };
+        assert!(!hub.withdraw(&restarted, now));
+        assert!(hub.withdraw(&pane("a"), now));
+        assert_eq!(hub.agent_view("a").state, "cancelled");
+        assert!(!hub.withdraw(&pane("a"), now));
+    };
+    for pause in [1, 5, 15, 15] {
+        withdraw(&mut hub, now);
+        let early = now + minutes(pause) - Duration::from_secs(1);
+        // For every pane, not only the one that did it.
+        assert!(hub.ask(pane("b"), "one", "x", 120, early).is_err());
+        now += minutes(pause);
+    }
+    // A refusal does not reset it, a granted session does.
+    hub.ask(pane("a"), "one", "x", 120, now).unwrap();
+    let (id, _) = ticket(&hub);
+    hub.deny(&id, now);
+    now += COOL_DOWN;
+    withdraw(&mut hub, now);
+    assert!(hub
+        .ask(pane("a"), "one", "x", 120, now + COOL_DOWN)
+        .is_err());
+    now += LONG_COOL_DOWN;
+    let (id, _) = open(&mut hub, now);
+    hub.finished(&id, End::Closed("stop"), now);
+    withdraw(&mut hub, now);
+    now += SHORT_COOL_DOWN;
+    withdraw(&mut hub, now);
+    // So does a long quiet time.
+    now += WITHDRAWN_KEPT;
+    withdraw(&mut hub, now);
+    hub.ask(pane("a"), "one", "x", 120, now + SHORT_COOL_DOWN)
+        .unwrap();
+}
+
+#[test]
+fn stopping_everything_ends_a_request_an_attempt_and_a_session() {
+    let now = Instant::now();
+    let mut idle = hub();
+    idle.stop_all(now);
+    assert!(idle.outcome().is_none());
+    let mut trying = hub();
+    trying.ask(pane("a"), "one", "x", 120, now).unwrap();
+    let (id, first) = ticket(&trying);
+    let attempt = trying.attempt(&id, &first, now, ALIVE).unwrap();
+    trying.stop_all(now);
+    assert!(attempt.stop.load(Ordering::SeqCst));
+    assert!(!trying.busy());
+    assert_eq!(trying.agent_view("a").state, "cancelled");
+    let mut opened = hub();
+    let (_, stop) = open(&mut opened, now);
+    opened.stop_all(now);
+    assert!(stop.load(Ordering::SeqCst));
+    assert!(opened.session_view().unwrap().ending);
+}

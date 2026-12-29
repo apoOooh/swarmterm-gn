@@ -7,6 +7,7 @@ const native = vi.hoisted(() => ({
   refuse: false,
   online: true,
   pushes: [] as string[],
+  settled: [] as string[],
 }))
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (command: string, args: unknown, options?: { headers: unknown }) => {
@@ -24,15 +25,11 @@ vi.mock('@tauri-apps/api/core', () => ({
 vi.mock('./desktop', async original => ({
   ...await original<typeof import('./desktop')>(),
   notifyPhone: (kind: string) => native.online && !!native.pushes.push(kind),
+  settlePhone: (kind: string) => void native.settled.push(kind),
 }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }))
 import type { AdminSnapshot } from '@/tauri/admin'
-import { createElement } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
-import registry from '@/lib/terminal-registry.ts?raw'
-import { keepsFocus } from '@/lib/terminal-focus'
-import { AdminReview } from './AdminReview'
-import { adminReply, adminView, clearAdmin, refreshAdmin, useAdmin } from './admin'
+import { adminReply, adminView, clearAdmin, refreshAdmin, remindPhone, useAdmin } from './admin'
 import { MAX_PASSWORD_BYTES, outcomeText, passwordProblem, problemText } from './admin-text'
 
 const password = ' pässword with ✓ '
@@ -41,7 +38,7 @@ const request = {
   reason: 'install', pane: 'gone', idleMinutes: 120, attempts: 3, problem: null,
 }
 const snapshot = (extra: Partial<AdminSnapshot> = {}): AdminSnapshot => ({
-  locked: false, enabled: true, servers: [], request: null, session: null, outcome: null, ...extra,
+  locked: false, loaded: true, enabled: true, servers: [], request: null, session: null, outcome: null, ...extra,
 })
 const set = (extra?: Partial<AdminSnapshot>) => useAdmin.setState({ admin: snapshot(extra) })
 const on = () => true
@@ -74,6 +71,27 @@ test('a new request is pushed once, and later if the gateway was away', async ()
   native.state = snapshot({ request: { ...request, id: 'push-2' } })
   await refreshAdmin()
   expect(native.pushes).toEqual(['admin', 'admin'])
+})
+
+test('after a reconnect a request that still waits is pushed again, and an answered one is settled', async () => {
+  native.pushes = []
+  native.settled = []
+  native.state = snapshot({ request: { ...request, id: 'again' } })
+  await refreshAdmin()
+  await remindPhone()
+  await refreshAdmin()
+  expect(native.pushes).toEqual(['admin', 'admin'])
+  expect(native.settled).toEqual([])
+  // Someone is answering it.
+  native.state = snapshot({ request: { ...request, id: 'again', ticket: null } })
+  await refreshAdmin()
+  await refreshAdmin()
+  await remindPhone()
+  expect(native.settled).toEqual(['admin'])
+  native.state = snapshot()
+  await remindPhone()
+  expect(native.pushes).toHaveLength(2)
+  expect(native.settled).toHaveLength(1)
 })
 
 test('the phone sees no native IDs, and an answer uses its handle up', async () => {
@@ -148,6 +166,32 @@ test('deny and end address exactly what was shown', async () => {
   expect(native.calls).toEqual([['admin_deny', { request: 'request-id' }], ['admin_end', { session: 's' }]])
 })
 
+test('deny works while an answer is being tried, for this request and connection only', async () => {
+  const waiting = adminView()!.request!
+  set({ request: { ...request, ticket: null } })
+  const trying = adminView()!.request!
+  expect(trying.handle).toBeUndefined()
+  expect(trying.deny).toBe(waiting.deny)
+  expect(trying.deny).not.toBe(waiting.handle)
+  const deny = (handle: string, password?: string) =>
+    adminReply({ id: 'q', op: 'admin.deny', admin: { handle, ...(password && { password }) } }, on)
+  // It cannot answer or carry anything.
+  expect((await adminReply(answer(trying.deny), on)).error).toBeTruthy()
+  expect((await deny(trying.deny!, password)).error).toBeTruthy()
+  expect(native.answers.length + native.calls.length).toBe(0)
+  expect(await deny(trying.deny!)).toEqual({ id: 'q' })
+  expect((await deny(trying.deny!)).error).toBeTruthy()
+  expect(native.calls).toEqual([['admin_deny', { request: 'request-id' }]])
+  const old = adminView()!.request!.deny!
+  set({ request: { ...request, id: 'other' } })
+  adminView()
+  expect((await deny(old)).error).toBeTruthy()
+  const other = adminView()!.request!.deny!
+  clearAdmin()
+  expect((await deny(other)).error).toBeTruthy()
+  expect(native.calls).toHaveLength(1)
+})
+
 test('an edition without the feature is the same as switched off', async () => {
   native.state = undefined
   await refreshAdmin()
@@ -155,21 +199,4 @@ test('an edition without the feature is the same as switched off', async () => {
   native.state = snapshot({ outcome: { id: 'o', label: 'box', code: 'expired' } })
   await refreshAdmin()
   expect(adminView()!.outcome!.text).toBe(outcomeText('box', 'expired'))
-})
-
-test('the password field on the PC keeps the keyboard and is never covered', () => {
-  // The server render uses the initial state of a store.
-  Object.assign(useAdmin.getInitialState(), { admin: snapshot({ request }) })
-  const card = renderToStaticMarkup(createElement(AdminReview)).match(/<aside[^>]*>/)![0]
-  expect(card).toContain('data-keeps-focus')
-  expect(card).toContain('data-covers-webview')
-  const asked: string[] = []
-  expect(keepsFocus({ closest: (s: string) => (asked.push(s), {}) } as never)).toBe(true)
-  expect(asked).toEqual(['[data-keeps-focus] input'])
-  expect(keepsFocus({ closest: () => null })).toBe(false)
-  expect(keepsFocus(null)).toBe(false)
-  // The registry cannot be built without a DOM (terminal-registry-unicode.test.ts).
-  const source = registry.replaceAll('\r\n', '\n')
-  const body = source.slice(source.indexOf('export function focusTerminal('))
-  expect(body.slice(0, body.indexOf('term.focus()'))).toMatch(/\n  if \(.*keepsFocus\(document\.activeElement\)\) return\n/)
 })

@@ -899,7 +899,8 @@ browser has its own choice.
 A notification never says which project, pane or agent it is about. Tap it to
 open SwarmTerm Remote. You may have to sign in again. Apart from
 **Send test**, nothing is sent while a phone is connected to the PC and shows the page, while the PC is offline, or
-before Windows sign-in.
+before Windows sign-in. If you leave the page right after something came up and
+have not answered it, the notification still follows.
 
 - **Blocked in this browser** means the browser refused permission. Allow
   notifications for the site in the browser or phone settings.
@@ -1411,20 +1412,35 @@ the session may last. The reason is the agent's own text and is not checked.
 Type the password and choose **Open root session**, or **Deny**.
 
 - A request waits five minutes and allows three attempts. After a refusal, no
-  answer or three failures, all agents have to wait before the next one.
+  answer or three failures, all agents have to wait before the next one. If
+  agents keep taking requests back, the wait grows from one to 15 minutes.
+- If a request ends while you type on the PC, for example because it was
+  answered on the phone, its card stays until you stop typing. Nothing you type
+  there is sent, and it does not end up in a terminal.
 - One request and one session at a time. Closing or restarting the pane
   cancels its request.
 - While the session is open, the phone and the title bar on the PC show it with **End now**. It
   also ends after the idle time (120 minutes unless the agent asked for 5 to
   240), after 12 hours, when the pane stays closed for a minute and when you
-  quit Swarmterm. Running root commands are stopped.
+  quit Swarmterm. Root commands that are still running are stopped. **Programs
+  that a command left in the background, for example with `nohup` or `setsid`,
+  keep running as root.**
 - **While it is open, every program that can sign in to the server as this
   user can run commands as root**, not only the agent that asked. End it when
   the work is done.
+- Root can also change the server for good. An agent could give itself lasting
+  root during a session, for example with an entry in `sudoers`, and ending the
+  session does not undo that. `~/.sudo-session/audit.log` on the server lists
+  the commands that were run. Only grant a session to an agent you would trust
+  with this.
 - Passwords can have up to 250 bytes and no line breaks or control characters.
   Servers that ask for a one-time code are not supported.
 - If the phone says that an answer is not confirmed, wait for the state it
   shows. Nothing is sent again by itself.
+- **Saved servers unavailable** means that Swarmterm cannot read its server
+  list and has left it alone. It tries again by itself. If this stays, quit
+  Swarmterm, move `admin-servers.bin` out of
+  `%LOCALAPPDATA%\com.apooooh.swarmterm.gn` and add the servers again.
 - Not available before Windows sign-in.
 
 ### Reach the PC after a restart, before sign-in

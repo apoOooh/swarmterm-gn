@@ -60,7 +60,7 @@ vi.mock('./api', () => ({
 import { clearPeerCatalogs } from './api'
 import {
   startRemote, deferPhoneAccess, login, copyLogin, enable, disable, revoke, useRemote, pair, pairQr, setupQr,
-  confirmPhone, disconnect, notifyPhone, resume,
+  confirmPhone, disconnect, notifyPhone, resume, settlePhone,
 } from './desktop'
 import * as setup from './setup'
 import { resyncBoot } from './boot-snapshot'
@@ -963,7 +963,7 @@ test('an admin answer runs once, outside the lanes, and leaves no trace in any l
   const { useAdmin } = await import('./admin')
   vi.stubGlobal('WebSocket', FakeSocket)
   try {
-    useAdmin.setState({ admin: { locked: false, enabled: true, servers: [], session: null, outcome: null, request: {
+    useAdmin.setState({ admin: { locked: false, loaded: true, enabled: true, servers: [], session: null, outcome: null, request: {
       id: 'r', ticket: 't', label: 'box', target: 'someone@box', fingerprint: 'SHA256:x', reason: 'why', pane: 'p',
       idleMinutes: 120, attempts: 3, problem: null } } })
     const secret = random()
@@ -1051,6 +1051,35 @@ test('saved task restrictions survive reconnect and malformed permissions fail c
   }
 })
 
+test('an outstanding wait is repeated once per new connection until settled', async () => {
+  vi.stubGlobal('WebSocket', FakeSocket)
+  try {
+    native.save = JSON.stringify({ id: random(), token: random(), secret: random() })
+    await startRemote()
+    const online = () => {
+      const ws = FakeSocket.latest
+      ws.onopen()
+      const data = '{"kind":"online","beats":true,"push":true}'
+      ws.onmessage({ data })
+      ws.onmessage({ data })
+      return ws.frames.filter(s => s === '{"kind":"notify","type":"waiting"}').length
+    }
+    expect(notifyPhone('waiting')).toBe(false)
+    expect(online()).toBe(1)
+    disconnect()
+    resume()
+    expect(online()).toBe(1)
+    disconnect()
+    settlePhone('waiting')
+    resume()
+    expect(online()).toBe(0)
+  } finally {
+    settlePhone('waiting')
+    await disable()
+    vi.unstubAllGlobals()
+  }
+})
+
 test('notifyPhone sends only the kind, and only to a gateway that offers it for a paired phone', async () => {
   vi.stubGlobal('WebSocket', FakeSocket)
   try {
@@ -1068,7 +1097,10 @@ test('notifyPhone sends only the kind, and only to a gateway that offers it for 
     ws.onmessage({ data: '{"kind":"online","beats":true,"push":true}' })
     expect(notifyPhone('admin')).toBe(true)
     expect(notifyPhone('waiting')).toBe(true)
-    expect(ws.frames.slice(1)).toEqual(['{"kind":"notify","type":"admin"}', '{"kind":"notify","type":"waiting"}'])
+    settlePhone('admin')
+    expect(ws.frames.slice(1)).toEqual([
+      '{"kind":"notify","type":"admin"}', '{"kind":"notify","type":"waiting"}', '{"kind":"settled","type":"admin"}',
+    ])
     // The gateway drops the old phone's subscriptions on this flag.
     await revoke()
     ws = FakeSocket.latest
@@ -1076,6 +1108,7 @@ test('notifyPhone sends only the kind, and only to a gateway that offers it for 
     expect(JSON.parse(ws.frames[0])).toEqual({ ...device, paired: false })
     ws.onmessage({ data: '{"kind":"online","beats":true,"push":true}' })
     expect(notifyPhone('waiting')).toBe(false)
+    settlePhone('waiting')
     expect(ws.frames).toHaveLength(1)
     await disable()
     expect(notifyPhone('admin')).toBe(false)

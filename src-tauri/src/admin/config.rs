@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 pub const FILE: &str = "admin-servers.bin";
 pub const MAX_SERVERS: usize = 16;
+pub const UNREADABLE: &str = "The saved servers cannot be read, so nothing was changed. Swarmterm keeps trying. If this stays, see Admin requests in the user guide.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -95,17 +96,20 @@ pub fn find_plink() -> Option<String> {
     found.into_os_string().into_string().ok()
 }
 
-/// Nothing readable means switched off, never a guess.
-pub fn load(dir: &Path) -> Config {
-    let read = || -> Option<Config> {
-        let sealed = std::fs::read(dir.join(FILE)).ok()?;
-        let open = crate::remote::protect(sealed, false).ok()?;
-        serde_json::from_slice(&open).ok()
+/// Only a missing file means that there are no servers. Anything else is an
+/// error: the next save would otherwise replace servers and pinned keys that
+/// a busy disk or profile merely hid for a moment.
+pub fn load(dir: &Path) -> Result<Config, &'static str> {
+    let sealed = match std::fs::read(dir.join(FILE)) {
+        Ok(sealed) => sealed,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Config::default()),
+        Err(_) => return Err(UNREADABLE),
     };
-    let mut config = read().unwrap_or_default();
-    config.servers.retain(Server::valid);
-    config.servers.truncate(MAX_SERVERS);
-    config
+    crate::remote::protect(sealed, false)
+        .ok()
+        .and_then(|open| serde_json::from_slice::<Config>(&open).ok())
+        .filter(|c| c.servers.len() <= MAX_SERVERS && c.servers.iter().all(Server::valid))
+        .ok_or(UNREADABLE)
 }
 
 pub fn store(dir: &Path, config: &Config) -> Result<(), String> {
@@ -127,7 +131,7 @@ pub fn store(dir: &Path, config: &Config) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    pub(crate) fn server() -> Server {
+    fn server() -> Server {
         Server {
             label: "test-box".into(),
             user: "someone".into(),
@@ -184,7 +188,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn the_file_is_sealed_and_a_plain_one_is_ignored() {
+    fn the_file_is_sealed_and_only_a_missing_one_is_empty() {
         let dir = tempfile::tempdir().unwrap();
         let config = Config {
             enabled: true,
@@ -193,9 +197,13 @@ mod tests {
         store(dir.path(), &config).unwrap();
         let raw = std::fs::read(dir.path().join(FILE)).unwrap();
         assert!(!raw.windows(8).any(|w| w == b"test-box"));
-        assert_eq!(load(dir.path()), config);
+        assert_eq!(load(dir.path()), Ok(config.clone()));
         std::fs::write(dir.path().join(FILE), serde_json::to_vec(&config).unwrap()).unwrap();
-        assert_eq!(load(dir.path()), Config::default());
-        assert_eq!(load(&dir.path().join("missing")), Config::default());
+        assert_eq!(load(dir.path()), Err(UNREADABLE));
+        let mut invalid = config;
+        invalid.servers[0].port = 0;
+        store(dir.path(), &invalid).unwrap();
+        assert_eq!(load(dir.path()), Err(UNREADABLE));
+        assert_eq!(load(&dir.path().join("missing")), Ok(Config::default()));
     }
 }

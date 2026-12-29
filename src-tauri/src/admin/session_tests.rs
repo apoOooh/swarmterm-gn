@@ -64,6 +64,17 @@ fn plink_gets_the_pinned_key_and_a_bare_environment() {
     for flag in ["-batch", "-noshare", "-T", "-x", "-a"] {
         assert!(args.contains(&flag));
     }
+    let probe = probe(&server);
+    let probe: Vec<_> = probe.get_args().map(|a| a.to_str().unwrap()).collect();
+    assert!(probe.contains(&"-noagent") && !probe.contains(&server.fingerprint.as_str()));
+    // A host before -load would be looked up as a saved PuTTY session.
+    let profile =
+        |args: &[&str]| args[args.iter().position(|a| *a == "-load").unwrap() + 1].to_owned();
+    assert_ne!(profile(&args), profile(&probe));
+    for args in [args, probe] {
+        let at = |text: &str| args.iter().position(|a| *a == text).unwrap();
+        assert!(at("-load") < at("box.example"));
+    }
     assert!(command
         .get_envs()
         .all(|(name, _)| ENVIRONMENT.iter().any(|e| name.eq_ignore_ascii_case(e))));
@@ -115,6 +126,8 @@ struct Ran {
     asked: Vec<u8>,
     /// Everything the bootstrap and the broker read.
     boot: Vec<u8>,
+    /// The last word of the broker.
+    word: String,
 }
 
 const LIMITS: Limits = Limits {
@@ -146,6 +159,13 @@ fn run_with(
         events,
         asked: std::fs::read(folder.path().join("asked")).unwrap_or_default(),
         boot: std::fs::read(folder.path().join("boot-input")).unwrap_or_default(),
+        word: std::fs::read_to_string(folder.path().join("words"))
+            .unwrap_or_default()
+            .lines()
+            .last()
+            .and_then(|line| line.splitn(3, '-').last())
+            .unwrap_or_default()
+            .into(),
     })
 }
 
@@ -238,10 +258,19 @@ fn failures_are_reduced_to_fixed_words() {
     assert_eq!(missing, End::Failed(Problem::Plink));
 }
 
-/// What `sudo-run --stop` and `--status` send, over the shim's loopback port.
-fn client(folder: &Path, kind: u8) -> Vec<u8> {
+/// A connection to the broker, over the shim's loopback port.
+fn dial(folder: &Path) -> std::net::TcpStream {
     let port = std::fs::read_to_string(folder.join(".sudo-session/sock")).unwrap();
-    let mut socket = std::net::TcpStream::connect(("127.0.0.1", port.parse().unwrap())).unwrap();
+    let socket = std::net::TcpStream::connect(("127.0.0.1", port.parse().unwrap())).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    socket
+}
+
+/// What `sudo-run --stop` and `--status` send.
+fn client(folder: &Path, kind: u8) -> Vec<u8> {
+    let mut socket = dial(folder);
     socket.write_all(&[kind, 0, 0, 0, 0]).unwrap();
     let mut answer = [0; 9];
     socket.read_exact(&mut answer).unwrap();
@@ -270,5 +299,67 @@ fn the_host_key_is_read_from_plinks_log() {
     assert_eq!(
         shown_key("Host key fingerprint is:\r\nssh-rsa 2048 aa:bb"),
         None
+    );
+}
+
+#[test]
+fn the_broker_refuses_other_users_of_the_server() {
+    let ran = run_with("stranger", PASSWORD, LIMITS, |event, folder, stop| {
+        if event != Event::Open {
+            return;
+        }
+        // Refused before it has sent anything.
+        let mut answer = Vec::new();
+        dial(folder).read_to_end(&mut answer).unwrap();
+        assert_eq!(answer, b"E\0\0\0\x0bnot allowed");
+        // And what it sends has no effect.
+        let mut socket = dial(folder);
+        let _ = socket.write_all(b"S\0\0\0\0");
+        let _ = socket.read(&mut [0; 16]);
+        std::thread::sleep(Duration::from_millis(1500));
+        dial(folder);
+        stop.store(true, Ordering::SeqCst);
+    });
+    if let Some(ran) = ran {
+        assert_eq!(ran.end, End::Closed("stop"));
+        // Its input closed. A stop over the socket would say "end stop".
+        assert_eq!(ran.word, "end closed");
+    }
+}
+
+#[test]
+fn the_broker_ends_by_itself_when_idle_silent_or_too_old() {
+    for (mode, end, word) in [
+        ("idle", "idle", "end idle"),
+        // Only the app can be silent, so this one never reaches it.
+        ("silent", "lost", "end silent"),
+        ("max", "max", "end max"),
+    ] {
+        let Some(ran) = run_with(mode, PASSWORD, LIMITS, |_, _, _| {}) else {
+            return;
+        };
+        assert_eq!(ran.events, [Event::Open], "{mode}");
+        assert_eq!(ran.end, End::Closed(end), "{mode}");
+        assert_eq!(ran.word, word, "{mode}");
+    }
+}
+
+#[test]
+fn a_host_key_is_read_without_signing_in() {
+    let read = |mode: &str, limit: u64| {
+        let folder = tempfile::tempdir().unwrap();
+        let command = fake(mode, folder.path())?;
+        Some(read_key(command, Duration::from_secs(limit)))
+    };
+    let Some(key) = read("key", 30) else { return };
+    assert_eq!(key, Ok(format!("SHA256:{}", "k".repeat(43))));
+    assert_eq!(read("network", 30), Some(Err(Problem::Network)));
+    // It ends without having shown a key.
+    assert_eq!(read("host-key", 30), Some(Err(Problem::HostKey)));
+    assert_eq!(read("stuck", 1), Some(Err(Problem::Timeout)));
+    let missing = Command::new("swarmterm-no-such-plink.exe");
+    assert_eq!(
+        read_key(missing, Duration::from_secs(1)),
+        Err(Problem::Plink)
     );
 }

@@ -6,6 +6,8 @@ export const MAX_PASSWORD_BYTES = 250
 export type AdminRequest = {
   /** Good for one answer on this connection. Absent while one is being tried. */
   handle?: string
+  /** For Deny, also while an answer is being tried. Older desktops omit it. */
+  deny?: string
   label: string
   target: string
   /** The pinned host key, as compared when the server was added. */

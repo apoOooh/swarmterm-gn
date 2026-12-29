@@ -168,10 +168,11 @@ pub fn plink(program: &str, server: &Server, host_key: &str) -> Command {
     }
     command
         .args(["-ssh", "-batch", "-noshare", "-T", "-x", "-a"])
-        // PuTTY's "Default Settings" could log the session, forward ports or
-        // name a proxy command. A session that does not exist has built-in
-        // defaults instead.
-        .args(["-no-antispoof", "-load", "Swarmterm admin (no session)"])
+        // A saved PuTTY session could log what is typed, forward ports or name
+        // a proxy command. Select a fresh, nonexistent profile before the host
+        // so neither a fixed profile name nor the host selects a saved session.
+        .args(["-no-antispoof", "-load"])
+        .arg(format!("swarmterm-admin-{}", uuid::Uuid::new_v4().simple()))
         .args(["-hostkey", host_key, "-P", &server.port.to_string()])
         .args(["-l", &server.user]);
     command
@@ -491,13 +492,25 @@ pub fn run(
     end
 }
 
-/// Ask a server for its host key without signing in. The pinned key is one
-/// that no server has, so plink stops right after it has printed the real one.
-pub fn fingerprint(server: &Server, limit: Duration) -> Result<String, Problem> {
-    let nobody = format!("SHA256:{}", "A".repeat(43));
-    let mut command = plink(&server.plink, server, &nobody);
+/// A key that no server has.
+fn nobody() -> String {
+    format!("SHA256:{}", "A".repeat(43))
+}
+
+fn probe(server: &Server) -> Command {
+    let mut command = plink(&server.plink, server, &nobody());
+    command.args(["-v", "-noagent", &server.host, "true"]);
     command
-        .args(["-v", "-noagent", &server.host, "true"])
+}
+
+/// Ask a server for its host key without signing in. The pinned key matches
+/// no server, so plink stops right after it has printed the real one.
+pub fn fingerprint(server: &Server, limit: Duration) -> Result<String, Problem> {
+    read_key(probe(server), limit)
+}
+
+fn read_key(mut command: Command, limit: Duration) -> Result<String, Problem> {
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
@@ -524,7 +537,7 @@ pub fn fingerprint(server: &Server, limit: Duration) -> Result<String, Problem> 
     };
     process.stop();
     let text = String::from_utf8_lossy(&text);
-    if let Some(key) = shown_key(&text).filter(|key| *key != nobody) {
+    if let Some(key) = shown_key(&text).filter(|key| *key != nobody()) {
         return Ok(key);
     }
     Err(match problem(text.as_bytes()) {

@@ -1099,6 +1099,12 @@ server. Repeat with classic sudo, with sudo-rs and with a `NOPASSWD` rule.
       the made-up password. It is nowhere.
 - [ ] Type a password on an Android and an iOS phone, also by pasting from a
       password manager. Switch apps: the field is empty on return.
+- [ ] Open a session from Chrome on Android and from Chrome on a computer. The
+      browser does not offer to save the password and lists nothing for the
+      site under its saved passwords.
+- [ ] While an answer is being tried, Deny on the phone ends it.
+- [ ] Type half a password on the PC and deny on the phone. Keep typing: nothing
+      appears in a terminal and the card goes away two seconds later.
 
 ### Remote before Windows sign-in
 

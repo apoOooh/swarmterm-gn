@@ -1,5 +1,5 @@
 import { settingsReply, cancelReview } from './settings-review'
-import { adminReply, adminView, clearAdmin, refreshAdmin } from './admin'
+import { adminReply, adminView, clearAdmin, remindPhone } from './admin'
 import { remoteSecret } from '@/tauri/remote'
 import { writeClipboard } from '@/tauri/clipboard'
 import { openUrl } from '@/tauri/opener'
@@ -85,6 +85,7 @@ let retry = 1000
 let retryNow: (() => void) | undefined
 let probe: (() => void) | undefined
 let pushSocket: WebSocket | undefined
+let waitingForAnswer = false
 let epoch = 0
 let peer = 0
 let approve: (() => void) | undefined
@@ -293,6 +294,7 @@ async function refused(version: number) {
 let removing: Promise<void> | undefined
 export function disable() {
   if (removing) return removing
+  waitingForAnswer = false
   resetTaskAccess()
   patch({ taskAccess: undefined })
   device = undefined
@@ -322,6 +324,7 @@ async function removeCredentials() {
 }
 export async function revoke() {
   if (!device) return
+  waitingForAnswer = false
   if (enrollment || state.getState().checkingRegistration) return disable()
   const unpaired = { id: device.id, token: device.token }
   resetTaskAccess()
@@ -371,10 +374,23 @@ if (typeof window !== 'undefined') window.addEventListener('online', wakeRemote)
  * gateway that supports it. The gateway limits the rate and stays silent
  * while a phone shows the page.
  */
-export function notifyPhone(kind: 'admin' | 'waiting') {
-  if (!device?.secret || !socket || socket !== pushSocket || socket.readyState !== 1) return false
-  socket.send(JSON.stringify({ kind: 'notify', type: kind }))
+export function notifyPhone(kind: PushKind) {
+  if (kind === 'waiting' && device?.secret) waitingForAnswer = true
+  if (!tellGateway('notify', kind)) return false
   remoteLog('notify', { type: kind })
+  return true
+}
+/** Nothing of this kind waits any more. The gateway then forgets a
+ * notification it kept back while the phone showed the page. Never sends one. */
+export function settlePhone(kind: PushKind) {
+  if (kind === 'waiting') waitingForAnswer = false
+  tellGateway('settled', kind)
+}
+
+type PushKind = 'admin' | 'waiting'
+function tellGateway(kind: 'notify' | 'settled', type: PushKind) {
+  if (!device?.secret || !socket || socket !== pushSocket || socket.readyState !== 1) return false
+  socket.send(JSON.stringify({ kind, type }))
   return true
 }
 
@@ -693,10 +709,15 @@ function connect() {
         retry = 1000
         beats = msg.beats === true
         // An older gateway would pass the frame on to the phone, which drops the connection.
+        const newConnection = pushSocket !== ws
         pushSocket = msg.push === true ? ws : undefined
         remoteLog('online', { beats, connect_ms: Date.now() - started })
-        // A request may have come in while the gateway was away.
-        if (pushSocket) void refreshAdmin()
+        // A request may have come in while the gateway was away, or its
+        // notification went into a socket that was already dead.
+        if (pushSocket && newConnection) {
+          void remindPhone()
+          if (waitingForAnswer) notifyPhone('waiting')
+        }
         if (enrollment || state.getState().checkingRegistration) {
           endEnrollment()
           if (setupSecret) armPairing(setupSecret, 'setup')

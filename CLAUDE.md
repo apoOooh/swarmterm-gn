@@ -755,6 +755,16 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   `hooks.nsh`, `Upgrade-Swarmterm.ps1` and `RemoteBoot.ps1`. The service is
   updated far less often than the app: its contract (marker text, two
   arguments, stdin pipe, exit codes 0/78/other, control 200) stays compatible.
+- **Admin requests (`src-tauri/src/admin/`, `docs/security-model.md`).** Rust
+  decides, the renderer only shows `admin_state` and relays the password as a
+  raw IPC body. Never hold the hub lock together with `terminals`: take
+  `panes()` first. Every new command starts with `main_only`, every function
+  for a tool with `allowed` (a test parses `mod.rs`). `admin_corp.rs` is the
+  Corp stub: a new command needs an entry there too. An input inside
+  `data-keeps-focus` keeps the keyboard even against `focusTerminal`, and stays
+  mounted until the typing stops, or a password ends up in a pane.
+  `notifyPhone` (`src/remote/desktop.ts`) is the only way to send a push, and it
+  carries nothing but the kind.
 - **Child process priority (`docs/adr/0005`).** Enforced by the pane's
   kill-on-close Job Object (`host/src/job.rs`, used by the host AND the
   in-process backend via `pty::job`): `JOB_OBJECT_LIMIT_PRIORITY_CLASS`
