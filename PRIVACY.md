@@ -26,7 +26,8 @@ Remote control is optional and requires a Rudelbruder account.
   Google, Mozilla, Apple or Microsoft. They see the gateway's address, the
   kind and the time. The PC tells the gateway only the kind. The gateway deletes the
   address when you turn notifications off, sign out in that browser, revoke the phone
-  or PC, or the vendor reports it as gone.
+  or PC, or the vendor reports it as gone. Revoking the phone in a desktop version
+  without notifications does not delete it, revoking the PC does.
 - The paired browser can receive workspace and pane names, conversation history,
   session titles derived from CLI metadata or prompts, tool activity,
   subagent names and live screen text, including sensitive agent output.

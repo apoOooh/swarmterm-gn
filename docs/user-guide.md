@@ -897,8 +897,8 @@ sends a real notification. With several PCs, choose the PC first. Each
 browser has its own choice.
 
 A notification never says which project, pane or agent it is about. Tap it to
-open SwarmTerm Remote. You may have to sign in again. Nothing is sent while a
-phone is connected to the PC and shows the page, while the PC is offline, or
+open SwarmTerm Remote. You may have to sign in again. Apart from
+**Send test**, nothing is sent while a phone is connected to the PC and shows the page, while the PC is offline, or
 before Windows sign-in.
 
 - **Blocked in this browser** means the browser refused permission. Allow
@@ -910,7 +910,9 @@ before Windows sign-in.
 - Notifications continue after your sign-in ends, so that they still arrive
   hours later. They stop when you turn them off, choose **Sign out** or
   **Unpair browser** in that browser, choose **Revoke phone** on the PC (for
-  all its phones), revoke the PC, or block them in the browser.
+  all its phones), revoke the PC, or block them in the browser. **Revoke phone**
+  in a desktop version without notifications does not stop them. Revoke the
+  PC then.
 - If a switch is off again without your doing, the browser has replaced its
   subscription. Turn it on again.
 
