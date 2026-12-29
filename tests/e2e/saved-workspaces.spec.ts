@@ -24,6 +24,83 @@ async function createFour(page: Page) {
 
 test.beforeEach(async ({ page }) => { await page.goto(fixtureUrl); await expect(page.getByRole('heading', { name: 'Compose' })).toBeVisible() })
 
+async function startupSettings(page: Page) {
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Settings', exact: true })
+  await dialog.getByRole('button', { name: 'Workspaces' }).click()
+  return dialog
+}
+
+test('startup restores open workspaces after pins, with pane sessions and focus', async ({ page }) => {
+  await createFour(page)
+  await page.evaluate(() => {
+    const store = (window as any).fixture.useAppStore
+    const app = store.getState()
+    for (const name of ['Pinned', 'Extra', 'Closed']) {
+      app.createWorkspace({ name, cwd: '/project', terminalCount: 1, agentIds: ['terminal'] })
+    }
+    const [swarm, , extra, closed] = store.getState().workspaces
+    app.closeWorkspace(closed.id)
+    app.moveWorkspace(extra.id, swarm.id)
+    app.setActiveWorkspace(swarm.id)
+    app.setFocusedLeaf(swarm.layout.children[1].children[1].id)
+  })
+  const settings = await startupSettings(page)
+  await settings.getByRole('checkbox', { name: 'Open Pinned on startup' }).check()
+  await page.reload()
+  await page.waitForFunction(() => !!(window as any).fixture)
+  await expect.poll(() => page.evaluate(() => {
+    const { counters, useAppStore } = (window as any).fixture
+    const { workspaces, activeWorkspaceId } = useAppStore.getState()
+    const active = workspaces.find((w: any) => w.id === activeWorkspaceId)
+    return {
+      names: workspaces.map((w: any) => w.name), active: active?.name,
+      focused: active?.focusedLeafId === active?.layout.children?.[1].children?.[1].id,
+      sizes: active?.layout.sizes, panes: counters.created,
+    }
+  })).toEqual({ names: ['Pinned', 'Extra', 'My swarm'], active: 'My swarm', focused: true, sizes: [33, 67], panes: 6 })
+  const commands = await page.evaluate(() => (window as any).fixture.counters.spawns.map((s: any) => s.initialCommand))
+  for (const id of sessionIds) expect(commands).toContainEqual(expect.stringContaining(id))
+})
+
+test('startup without pins respects closing a pane and then the last workspace', async ({ page }) => {
+  await page.evaluate(() => {
+    const app = (window as any).fixture.useAppStore.getState()
+    const { paneId } = app.createWorkspace({ name: 'Split', cwd: '/project', terminalCount: 2, agentIds: ['terminal', 'codex'] })
+    app.closePane(paneId)
+  })
+  await page.reload()
+  await expect.poll(() => page.evaluate(() => (window as any).fixture?.counters.created)).toBe(1)
+  const remaining = await page.evaluate(() => {
+    const app = (window as any).fixture.useAppStore.getState()
+    const ws = app.workspaces[0]
+    app.closeWorkspace(ws.id)
+    return [ws.name, ws.layout.type, ws.layout.agentId]
+  })
+  expect(remaining).toEqual(['Split', 'leaf', 'codex'])
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Compose' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Open saved workspace Split' })).toBeVisible()
+  expect(await page.evaluate(() => (window as any).fixture.counters.created)).toBe(0)
+})
+
+test('disabling session restore keeps startup pins across restarts', async ({ page }) => {
+  await page.evaluate(() => {
+    const app = (window as any).fixture.useAppStore.getState()
+    for (const name of ['Always', 'Once']) app.createWorkspace({ name, cwd: '/project', terminalCount: 1, agentIds: ['terminal'] })
+  })
+  const settings = await startupSettings(page)
+  const restore = settings.getByRole('checkbox', { name: 'Restore previous session on startup' })
+  await expect(restore).toBeChecked()
+  await settings.getByRole('checkbox', { name: 'Open Always on startup' }).check()
+  await restore.uncheck()
+  await page.reload()
+  await expect.poll(() => page.evaluate(() => (window as any).fixture?.counters.created)).toBe(1)
+  await startupSettings(page)
+  await expect(restore).not.toBeChecked()
+  expect(await page.evaluate(() => (window as any).fixture.useAppStore.getState().workspaces.map((w: any) => w.name))).toEqual(['Always'])
+})
+
 test('reload restores four exact conversations, layout and worktree without hook respawns', async ({ page }) => {
   await createFour(page)
   const original = await page.evaluate(() => (window as any).fixture.useAppStore.getState().workspaces[0])
