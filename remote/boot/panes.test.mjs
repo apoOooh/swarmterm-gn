@@ -43,6 +43,16 @@ for (const agent of ['codex', 'claude-code']) {
     assert.ok((await api.execute(request, active)).error)
   })
 }
+test('admin operations are refused before sign-in and nothing is typed', async t => {
+  const { api, request, writes } = await fixture(t, 'claude-code')
+  for (const op of ['admin.answer', 'admin.deny', 'admin.end']) {
+    const reply = await api.execute({ ...request, op, admin: { handle: 'h', password: 'made up' } }, active)
+    assert.ok(reply.error)
+    assert.ok(!JSON.stringify(reply).includes('made up'))
+  }
+  assert.equal(api.watch({}, active)[0].admin, undefined)
+  assert.deepEqual(writes, [])
+})
 test('boot panes distinguish Claude inverse cursor placeholder from typed text', async t => {
   const { feed, pane } = await fixture(t, 'claude-code')
   const suggestion = prefix => render('claude-code', prefix + '\x1b[7mT\x1b[0;2mry "fix lint errors"\x1b[0m')

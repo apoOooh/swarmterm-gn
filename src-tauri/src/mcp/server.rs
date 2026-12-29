@@ -78,14 +78,14 @@ impl SwarmtermMcpServer {
     fn new(app: AppHandle) -> Self {
         // Merge every tool group's router. `+` combines `ToolRouter`s so
         // `#[tool_handler]` sees the union of both groups' `#[tool]` methods.
-        Self {
-            app,
-            tool_router: Self::tool_router_browser()
-                + Self::tool_router_worktree()
-                + Self::tool_router_warroom()
-                + Self::tool_router_peers()
-                + Self::tool_router_tasks(),
-        }
+        let tool_router = Self::tool_router_browser()
+            + Self::tool_router_worktree()
+            + Self::tool_router_warroom()
+            + Self::tool_router_peers()
+            + Self::tool_router_tasks();
+        #[cfg(not(feature = "corp"))]
+        let tool_router = tool_router + Self::tool_router_admin();
+        Self { app, tool_router }
     }
 
     /// Resolve the caller's terminal from the bearer header. Returns an rmcp

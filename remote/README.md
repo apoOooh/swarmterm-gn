@@ -111,6 +111,7 @@ and [scoped coverage, browser and Windows checks](TESTING.md).
 | Desktop scheduling | `src/remote/lanes.ts` runs requests in separate lanes with time limits. `log.ts` writes the connection log. |
 | Desktop operations | `src/remote/protocol.ts` defines messages and limits. `api.ts` guards actions, `recent.ts` manages scoped handles and `detached.ts` checks terminal host conflicts. |
 | Native | `src/tauri/remote.ts` and `src/tauri/remote-titles.ts` wrap IPC. `src-tauri/src/remote.rs` handles credentials and transcript updates. `remote_catalog.rs` verifies inactive sessions. |
+| Admin requests | `src/remote/admin.ts` issues one-use handles and relays an answer. `src-tauri/src/admin/` holds the rules, the SSH session and the root broker. `remote/web/admin.tsx` is the phone's card. |
 | Phone | `remote/web/main.tsx` and `client.ts` handle sign-in, device selection, keys and transport. `use-pc-connection.ts` owns reconnects and pane subscriptions. `session.tsx` coordinates `directory.tsx`, `recent.tsx`, `chat.tsx` and the in-memory reducer in `drafts.ts`. |
 | Service | `remote/gateway/server.mjs` connects OIDC discovery to `auth.mjs` and the SQLite registry and WebSocket relay in `relay.mjs`. |
 

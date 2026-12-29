@@ -3,6 +3,25 @@
 Decisions made by the maintainer that every contributor follows. Newest
 first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
+## 2026-12-29
+
+- **Admin requests in Remote** (user). An agent can ask for a root session on a
+  server the user has added, and the user answers with the sudo password on
+  the phone or the PC ([plan](plans/remote-admin-and-push.md)). Details
+  settled during the work:
+  - The password is written only after sudo's own prompt with a random mark
+    has arrived, never in advance. This holds for sudo, sudo-rs, `NOPASSWD`
+    and a cached credential. Prompts for anything else are not supported.
+  - Any answer that was started uses up one of three attempts, also when the
+    connection failed. Cool-down: 15 minutes after three, 5 after a refusal or
+    no answer, 1 after a request was withdrawn. It applies to all panes.
+  - An open session survives a restart of its pane, but ends when the pane is
+    gone for a minute.
+  - The password field on the phone is a real password input. The login code
+    uses a masked text field, but keyboards may learn from that.
+  - The broker ends after 90 seconds without a sign of life from the PC, so a
+    dropped connection does not leave root open.
+
 ## 2026-12-26
 
 - **One installer, explicit opt-in** (user). Standard includes the Windows

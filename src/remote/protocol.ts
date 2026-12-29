@@ -39,11 +39,14 @@ export type Request = {
   permissions?: import('./task-access').TaskAccess
   revision?: string
   taskControl?: import('./task-control-protocol').TaskControlRequest
+  /** Holds a password. Never log, store or repeat it (`admin.ts`). */
+  admin?: import('./admin-text').AdminCommand
   id: string
   op:
     | 'settings.get' | 'settings.request' | 'settings.cancel'
     | 'tasks.get'
     | 'tasks.control'
+    | 'admin.answer' | 'admin.deny' | 'admin.end'
     | 'account.switch'
     | 'account.cancel'
     | 'account.force'
@@ -391,6 +394,8 @@ export type Response = {
   taskControlAvailable?: boolean
   taskControl?: import('./task-control-protocol').TaskControlResponse
   tasks?: RemoteTasks
+  /** Older desktops, and those with admin requests off, omit it. */
+  admin?: import('./admin-text').RemoteAdmin
   tasksAvailable?: boolean
   delivery?: Delivery
   agents?: AgentNode[]

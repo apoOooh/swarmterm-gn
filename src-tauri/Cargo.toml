@@ -82,6 +82,8 @@ dunce = "1"
 base64 = "0.22"
 ignore = "0.4"
 sha2 = "0.10"
+# Admin password (admin/session.rs): wiped after use. Already in the graph.
+zeroize = "1"
 # Voice companion (SWA-42): verify and version-compare companion downloads.
 minisign-verify = "0.2"
 semver = "1"

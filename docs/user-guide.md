@@ -1349,6 +1349,48 @@ output before retrying. Delivery to a pane does not confirm agent completion.
   Do this if credential removal fails or the PC is unavailable. Signing out
   alone leaves the pairing in place.
 
+### Admin requests
+
+An agent sometimes needs root on a Linux server whose sudo asks for a
+password. With admin requests it asks you, and you type the password on the
+paired phone or on the PC. The agent never sees it. Off by default, Standard
+edition only.
+
+Set it up once on the PC, in **Settings → Remote control → Admin requests**:
+
+1. Install PuTTY and load your SSH key in Pageant. The server needs sudo and
+   `/usr/bin/python3`.
+2. Choose **Turn on admin requests**.
+3. Enter a name for agents, the user, host and port, then **Read host key**.
+4. Compare the fingerprint with the one the server prints itself. Only then
+   choose **The keys match, add server**. Your password goes to whoever holds
+   that key. If it changes later, no password is sent: remove the server and
+   add it again.
+5. Put the `sudo-run` client in `~/.sudo-session/` on the server. The
+   `sudo-session` skill does this.
+
+An agent calls `admin.request` with the server's name and a reason. The phone
+and the PC show the server, its host key, the pane, the reason and how long
+the session may last. The reason is the agent's own text and is not checked.
+Type the password and choose **Open root session**, or **Deny**.
+
+- A request waits five minutes and allows three attempts. After a refusal, no
+  answer or three failures, all agents have to wait before the next one.
+- One request and one session at a time. Closing or restarting the pane
+  cancels its request.
+- While the session is open, the phone and the PC show it with **End now**. It
+  also ends after the idle time (120 minutes unless the agent asked for 5 to
+  240), after 12 hours, when the pane stays closed for a minute and when you
+  quit Swarmterm. Running root commands are stopped.
+- **While it is open, every program that can sign in to the server as this
+  user can run commands as root**, not only the agent that asked. End it when
+  the work is done.
+- Passwords can have up to 250 bytes and no line breaks or control characters.
+  Servers that ask for a one-time code are not supported.
+- If the phone says that an answer is not confirmed, wait for the state it
+  shows. Nothing is sent again by itself.
+- Not available before Windows sign-in.
+
 ### Reach the PC after a restart, before sign-in
 
 Normally Remote works only while Swarmterm runs, so a restarted PC stays

@@ -1075,6 +1075,31 @@ start it again after every change; remove the key at the end:
   Verify reauthentication and that no prompt is automatically sent twice.
   Test revocation from each side and confirm desktop sessions stay alive.
 
+### Admin requests
+
+Use a throw-away Linux machine with a made-up user and password, never a real
+server. Repeat with classic sudo, with sudo-rs and with a `NOPASSWD` rule.
+
+- [ ] On the machine itself run `src-tauri/src/admin/testing/linux_check.py`
+      (see its header). It must end with "all checks passed".
+- [ ] Add the machine in Settings → Remote control → Admin requests. The
+      fingerprint matches `ssh-keygen -lf` on the machine.
+- [ ] Have an agent call `admin.request`. Phone and PC show the same request.
+      A wrong password shows "2 attempts left". The right one opens the session
+      and `sudo-run id -u` prints 0. Phone and PC show the session.
+- [ ] Choose End now on the phone, then repeat with the PC, by closing the
+      pane and by quitting Swarmterm. The socket is gone each time and a
+      running root command has stopped.
+- [ ] Deny a request. The next `admin.request` is refused.
+- [ ] Pull the network cable while the session is open. The broker is gone
+      after about 90 seconds.
+- [ ] Replace the machine's host key. The request fails with the host key
+      message and no password reaches the machine.
+- [ ] Search the diagnostics folder, the app data and the server's journal for
+      the made-up password. It is nowhere.
+- [ ] Type a password on an Android and an iOS phone, also by pasting from a
+      password manager. Switch apps: the field is empty on return.
+
 ### Remote before Windows sign-in
 
 Use a test PC with its own pairing and console access. Follow the

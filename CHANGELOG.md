@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Admin requests: an agent can ask for a root session on a Linux server you have added under **Settings → Remote control**. You answer with the sudo password on the paired phone or on the PC, and end the session from either. Off by default. Standard edition only.
+
 ## [1.36.8] - 2026-12-27
 
 - Search main and subagent chats, including earlier messages. Jump between highlighted matches or filter results by author. Cancel restores the draft and reading position.

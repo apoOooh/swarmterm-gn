@@ -19,9 +19,11 @@ const native = vi.hoisted(() => ({
   update: vi.fn(),
   tool: vi.fn(),
   titles: vi.fn(),
+  admin: vi.fn(),
 }))
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (_command: string, args?: { save: string }) => {
+    if (_command === 'admin_answer') return native.admin(new TextDecoder().decode(args as unknown as Uint8Array))
     if (_command === 'diagnostics_remote_input_log') return native.inputLog(args)
     if (_command === 'remote_boot_manage') return native.manage(args)
     if (_command === 'remote_boot_pulse') return native.boot()
@@ -956,6 +958,55 @@ test('encrypted settings requests require local review and expire with the peer'
     vi.unstubAllGlobals()
   }
 })
+
+test('an admin answer runs once, outside the lanes, and leaves no trace in any log', async () => {
+  const { useAdmin } = await import('./admin')
+  vi.stubGlobal('WebSocket', FakeSocket)
+  try {
+    useAdmin.setState({ admin: { locked: false, enabled: true, servers: [], session: null, outcome: null, request: {
+      id: 'r', ticket: 't', label: 'box', target: 'someone@box', fingerprint: 'SHA256:x', reason: 'why', pane: 'p',
+      idleMinutes: 120, attempts: 3, problem: null } } })
+    const secret = random()
+    native.save = JSON.stringify({ id: random(), token: random(), secret })
+    await startRemote()
+    const ws = FakeSocket.latest
+    ws.message('online')
+    const link = await hello(ws, secret, secret)
+    await vi.waitFor(() => expect(ws.frames.length).toBe(2))
+    await link.open(ws.frames[1])
+    let next = 2
+    async function until(check: (r: import('./protocol').Response) => boolean) {
+      for (;;) {
+        await vi.waitFor(() => expect(ws.frames.length).toBeGreaterThan(next), 5000)
+        const r = await link.open(ws.frames[next++]) as import('./protocol').Response
+        if (check(r)) return r
+      }
+    }
+    ws.message('data', await link.seal({ id: 'w', op: 'watch' }))
+    const { admin } = await until(r => !!r.admin)
+    const { handle } = admin!.request!
+    const password = 'made up pässword'
+    const calls = native.calls.length
+    ws.message('data', await link.seal({ id: 'a', op: 'admin.answer', admin: { handle, password } }))
+    expect(await until(r => r.id === 'a')).toEqual({ id: 'a' })
+    ws.message('data', await link.seal({ id: 'b', op: 'admin.answer', admin: { handle, password } }))
+    expect((await until(r => r.id === 'b')).error).toBeTruthy()
+    expect(native.admin.mock.calls).toEqual([[password]])
+    expect(native.calls.slice(calls)).not.toContain('admin.answer')
+    const logs = JSON.stringify([native.log, native.inputLog.mock.calls])
+    expect(logs).not.toContain('pässword')
+    expect(logs).not.toContain(handle)
+    ws.close()
+    clearedAdmin(await import('./admin'), handle!)
+  } finally {
+    useAdmin.setState({ admin: undefined })
+    await disable()
+    vi.unstubAllGlobals()
+  }
+})
+function clearedAdmin({ adminView }: typeof import('./admin'), handle: string) {
+  expect(adminView()!.request!.handle).not.toBe(handle)
+}
 
 test('permission review expires after two minutes without granting anything', async () => {
   const { settingsReply, useReview } = await import('./settings-review')

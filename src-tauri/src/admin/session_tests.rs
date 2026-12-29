@@ -1,0 +1,264 @@
+use super::*;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+const PASSWORD: &str = "p\u{e4}ss w\u{f6}rd \u{2713}";
+
+#[test]
+fn a_secret_is_one_line_within_what_every_sudo_reads() {
+    for ok in [
+        "x",
+        " two  words ",
+        PASSWORD,
+        "a%b!\"'\\$",
+        &"x".repeat(250),
+    ] {
+        let secret = Secret::parse(ok.as_bytes()).unwrap();
+        assert_eq!(&secret.0[..], format!("{ok}\n").as_bytes());
+        // No spare growth means no unwiped copy.
+        assert_eq!(secret.0.capacity(), ok.len() + 1);
+    }
+    let long = "x".repeat(251);
+    for bad in [
+        "", "a\nb", "a\r", "a\tb", "a\0", "\u{7f}", "\u{85}", "\u{2028}", &long,
+    ] {
+        assert!(Secret::parse(bad.as_bytes()).is_none());
+    }
+    assert!(Secret::parse(b"\xff\xfe").is_none());
+}
+
+#[test]
+fn the_remote_command_is_fixed_and_quotes_nothing_from_outside() {
+    let (a, b) = (Script::new(5), Script::new(240));
+    assert_ne!(a.tag, b.tag);
+    let boot = a.command.split('\'').nth(1).unwrap();
+    assert_eq!(a.command.matches('\'').count(), 2);
+    assert!(!boot.contains(['\\', '!', '%', '\n', '@']));
+    assert!(a.command.len() < 2000);
+    let payload = String::from_utf8(a.payload.clone()).unwrap();
+    assert!(payload.starts_with(&format!("{}-go\nTAG = \"{}\"\nIDLE = 5\n", a.tag, a.tag)));
+}
+
+#[test]
+fn plink_gets_the_pinned_key_and_a_bare_environment() {
+    let server = Server {
+        label: "box".into(),
+        user: "someone".into(),
+        host: "box.example".into(),
+        port: 2222,
+        fingerprint: format!("SHA256:{}", "b".repeat(43)),
+        plink: "C:/x/plink.exe".into(),
+    };
+    let script = Script::new(120);
+    let command = connect(&server, &script);
+    let args: Vec<_> = command.get_args().map(|a| a.to_str().unwrap()).collect();
+    for pair in [
+        ["-hostkey", server.fingerprint.as_str()],
+        ["-P", "2222"],
+        ["-l", "someone"],
+        ["-agent", "box.example"],
+        ["box.example", script.command.as_str()],
+    ] {
+        assert!(args.windows(2).any(|w| w == pair), "{pair:?}");
+    }
+    for flag in ["-batch", "-noshare", "-T", "-x", "-a"] {
+        assert!(args.contains(&flag));
+    }
+    assert!(command
+        .get_envs()
+        .all(|(name, _)| ENVIRONMENT.iter().any(|e| name.eq_ignore_ascii_case(e))));
+}
+
+#[test]
+fn prompts_are_recognised_only_by_their_tag() {
+    let check = |text: &str| {
+        let mut bytes = text.as_bytes().to_vec();
+        let found = match prompt(&mut bytes, "tag") {
+            Prompt::None => "none",
+            Prompt::Password => "password",
+            Prompt::Other => "other",
+        };
+        (found, String::from_utf8(bytes).unwrap())
+    };
+    assert_eq!(check("Password: ").0, "none");
+    assert_eq!(check("banner tag:"), ("password", String::new()));
+    assert_eq!(check("[sudo: tag:] Pass").0, "none");
+    assert_eq!(check("[sudo: tag:] Password: x"), ("password", " x".into()));
+    assert_eq!(check("[sudo: tag:] One-time code: ").0, "other");
+}
+
+/// The real broker and bootstrap behind a fake plink and sudo. `None` without
+/// Python, which only these tests need.
+fn fake(mode: &str, folder: &Path) -> Option<Command> {
+    let python = ["python", "python3"].into_iter().find(|name| {
+        Command::new(name)
+            .args(["-c", "print(1)"])
+            .output()
+            .is_ok_and(|o| o.stdout.starts_with(b"1"))
+    });
+    let Some(python) = python else {
+        assert!(std::env::var_os("CI").is_none(), "Python is missing");
+        eprintln!("skipped: no Python");
+        return None;
+    };
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/admin/testing/fake_plink.py");
+    let mut command = Command::new(python);
+    command.arg("-I").arg(script).arg(mode).arg(folder);
+    Some(command)
+}
+
+struct Ran {
+    end: End,
+    events: Vec<Event>,
+    asked: Vec<u8>,
+}
+
+const LIMITS: Limits = Limits {
+    answer: Duration::from_secs(30),
+    goodbye: Duration::from_secs(10),
+};
+
+fn run_with(
+    mode: &str,
+    password: &str,
+    limits: Limits,
+    mut act: impl FnMut(Event, &Path, &AtomicBool),
+) -> Option<Ran> {
+    let folder = tempfile::tempdir().unwrap();
+    let mut command = fake(mode, folder.path())?;
+    let script = Script::new(120);
+    command.arg(&script.command);
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut events = Vec::new();
+    let secret = Secret::parse(password.as_bytes()).unwrap();
+    let end = run(command, script, secret, &stop, limits, |event| {
+        events.push(event);
+        act(event, folder.path(), &stop);
+    });
+    let args = std::fs::read(folder.path().join("args")).unwrap();
+    assert!(find(&args, password.as_bytes()).is_none());
+    Some(Ran {
+        end,
+        events,
+        asked: std::fs::read(folder.path().join("asked")).unwrap_or_default(),
+    })
+}
+
+fn end_now(_: Event, _: &Path, stop: &AtomicBool) {
+    stop.store(true, Ordering::SeqCst);
+}
+
+#[test]
+fn the_password_answers_one_prompt_and_the_broker_opens() {
+    for mode in ["classic", "rs", "leftover"] {
+        let Some(ran) = run_with(mode, PASSWORD, LIMITS, end_now) else {
+            return;
+        };
+        assert_eq!(ran.end, End::Closed("stop"), "{mode}");
+        assert_eq!(ran.events, [Event::Open], "{mode}");
+        assert_eq!(ran.asked, format!("{PASSWORD}\n").as_bytes(), "{mode}");
+    }
+}
+
+#[test]
+fn without_a_prompt_the_password_is_never_written() {
+    let Some(ran) = run_with("nopasswd", PASSWORD, LIMITS, end_now) else {
+        return;
+    };
+    assert_eq!(
+        (ran.end, ran.events),
+        (End::Closed("stop"), vec![Event::Open])
+    );
+    assert!(ran.asked.is_empty());
+    for mode in ["otp", "rs-otp"] {
+        let limits = Limits {
+            answer: Duration::from_secs(3),
+            ..LIMITS
+        };
+        let ran = run_with(mode, PASSWORD, limits, end_now).unwrap();
+        assert!(matches!(
+            ran.end,
+            End::Failed(Problem::Timeout | Problem::Prompt)
+        ));
+        assert!(!ran.asked.starts_with(b"p"), "{mode}");
+    }
+}
+
+#[test]
+fn a_wrong_password_is_sent_once_and_reported_as_wrong() {
+    for mode in ["classic", "rs", "one-try"] {
+        let Some(ran) = run_with(mode, "not it", LIMITS, end_now) else {
+            return;
+        };
+        assert_eq!(ran.end, End::Wrong, "{mode}");
+        assert!(ran.events.is_empty());
+        let answered = ran.asked.windows(6).filter(|w| w == b"not it").count();
+        assert_eq!(answered, 1, "{mode}");
+    }
+}
+
+#[test]
+fn failures_are_reduced_to_fixed_words() {
+    for (mode, problem) in [
+        ("network", Problem::Network),
+        ("host-key", Problem::HostKey),
+        ("ssh-key", Problem::SshKey),
+        ("sudoer", Problem::Sudoer),
+        ("damaged", Problem::Lost),
+    ] {
+        let Some(ran) = run_with(mode, PASSWORD, LIMITS, end_now) else {
+            return;
+        };
+        assert_eq!(ran.end, End::Failed(problem), "{mode}");
+    }
+    let limits = Limits {
+        answer: Duration::from_millis(500),
+        ..LIMITS
+    };
+    let ran = run_with("hang", PASSWORD, limits, end_now).unwrap();
+    assert_eq!(ran.end, End::Failed(Problem::Timeout));
+    let missing = run(
+        Command::new("swarmterm-no-such-plink.exe"),
+        Script::new(5),
+        Secret::parse(b"x").unwrap(),
+        &AtomicBool::new(false),
+        LIMITS,
+        |_| {},
+    );
+    assert_eq!(missing, End::Failed(Problem::Plink));
+}
+
+/// What `sudo-run --stop` and `--status` send, over the shim's loopback port.
+fn client(folder: &Path, kind: u8) -> Vec<u8> {
+    let port = std::fs::read_to_string(folder.join(".sudo-session/sock")).unwrap();
+    let mut socket = std::net::TcpStream::connect(("127.0.0.1", port.parse().unwrap())).unwrap();
+    socket.write_all(&[kind, 0, 0, 0, 0]).unwrap();
+    let mut answer = [0; 9];
+    socket.read_exact(&mut answer).unwrap();
+    answer.to_vec()
+}
+
+#[test]
+fn sudo_run_can_ping_and_stop_the_broker() {
+    let ran = run_with("classic", PASSWORD, LIMITS, |event, folder, _| {
+        if event == Event::Open {
+            assert_eq!(client(folder, b'P'), b"X\0\0\0\x04\0\0\0\0");
+            assert_eq!(client(folder, b'S'), b"X\0\0\0\x04\0\0\0\0");
+        }
+    });
+    if let Some(ran) = ran {
+        assert_eq!(ran.end, End::Closed("stop"));
+    }
+}
+
+#[test]
+fn the_host_key_is_read_from_plinks_log() {
+    let key = format!("SHA256:{}", "k".repeat(43));
+    let log = format!("x\r\nHost key fingerprint is:\r\nssh-ed25519 255 {key}\r\nFATAL ERROR");
+    assert_eq!(shown_key(&log), Some(key.clone()));
+    assert_eq!(shown_key(&format!("banner {key}")), None);
+    assert_eq!(
+        shown_key("Host key fingerprint is:\r\nssh-rsa 2048 aa:bb"),
+        None
+    );
+}

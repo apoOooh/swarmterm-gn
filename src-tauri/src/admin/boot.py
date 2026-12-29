@@ -1,0 +1,1 @@
+import sys,hashlib;f=sys.stdin.buffer;print("@TAG@-ready",flush=True);any(x.strip()==b"@TAG@-go" for x in iter(f.readline,b""));s=f.read(@LENGTH@);exec(compile(s,"broker","exec"),{"__name__":"__main__","INPUT":f}) if hashlib.sha256(s).hexdigest()=="@HASH@" else sys.exit("damaged")

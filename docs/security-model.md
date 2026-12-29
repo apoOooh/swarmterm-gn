@@ -563,6 +563,51 @@ labels. Paths, command text, process IDs, history and approvals are omitted.
 Terminal screens and transcripts can still expose them. No task approval
 or control operation is available through this dashboard.
 
+### Admin requests
+
+Opt-in root sessions on Linux servers of the user
+([plan](plans/remote-admin-and-push.md), `src-tauri/src/admin/`). Not compiled
+into Corp. `DisableRemoteControl` locks every command and tool.
+
+- **An agent names a label and gives a reason.** `admin.request`,
+  `admin.status` and `admin.end` have no field for a target, port, key or
+  command. Servers are added only in the desktop settings. The host key is
+  read without signing in, compared by the user and pinned. `plink.exe` is
+  stored as an absolute path, `%ProgramFiles%\PuTTY` first.
+- **Path of the password.** Input field on the phone, one `admin.answer`
+  message in the sealed channel, the desktop WebView, a raw IPC body, a wiped
+  buffer in Rust, stdin of plink. It is never put into React state, storage,
+  events, logs, a command line, the environment or an MCP reply. Errors are
+  fixed texts. Output of the server is reduced to a few codes and never shown.
+- **One answer for one request.** The phone gets a random handle that exists
+  for its connection and one attempt. The desktop and Rust each use it up
+  before they act. Nothing is queued or repeated.
+- **sudo gets the password only after it asked.** It runs with `-k` and a
+  random prompt. One line follows that prompt, then nothing until the
+  bootstrap reports that it runs. With `NOPASSWD` there is no prompt and the
+  password is dropped. The bootstrap skips everything before a random mark and
+  runs the broker only if length and SHA-256 match the command line.
+- **The broker is part of the app.** No file on the server that its user can
+  write decides what runs as root. It serves `sudo-run` on a socket of the
+  login user, keeps `~/.sudo-session/audit.log`, and ends with the connection,
+  on End now, when idle and after 12 hours.
+- **Limits.** One request and one session per PC, five minutes, three
+  attempts, then a cool-down for all panes. A request ends with its pane.
+- Remote before sign-in refuses these operations.
+
+Accepted residual risks:
+
+- The gateway serves the phone page. Whoever controls that server could
+  change the page and read a password as it is typed.
+- Programs of the same Windows user can tamper with Swarmterm, Pageant or the
+  DPAPI-protected server list, or read the WebView's memory. Programs of the
+  server's login user can tamper with that account and use the open socket.
+  Neither is worse than typing the password into a terminal window there.
+- JavaScript strings, browser and IPC buffers cannot be wiped. A copy can
+  stay in the memory of the phone's browser or the WebView until it is reused,
+  and in a memory dump of these processes, including the optional hang dumps.
+- The audit log belongs to the login user, who can change it.
+
 ### Remote before sign-in
 
 [Optional and experimental](remote-before-login.md). It widens the exposure:
