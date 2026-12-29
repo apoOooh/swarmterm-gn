@@ -1,0 +1,123 @@
+#!/usr/bin/python3
+"""Client for the sudo session broker (broker.py).
+
+  sudo-run < script.sh      run the script on stdin as root, stream its output,
+                            exit with its exit code
+  sudo-run -c 'command'     same for a one-liner
+  sudo-run --status         exit 0 if a session is open, 3 if not
+  sudo-run --wait SECONDS   block until a session is open (exit 3 on timeout)
+  sudo-run --stop           close the session
+
+Exit code 3 always means "no sudo session open".
+"""
+import argparse
+import os
+import select
+import socket
+import struct
+import sys
+import time
+
+NO_SESSION = 3
+
+
+def socket_path():
+    run = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    if os.path.isdir(run):
+        return os.path.join(run, "sudo-session.sock")
+    return os.path.expanduser("~/.sudo-session/sock")
+
+
+def connect():
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.connect(socket_path())
+    except OSError:
+        s.close()
+        return None
+    return s
+
+
+def recv_exact(s, n):
+    buf = b""
+    while len(buf) < n:
+        chunk = s.recv(n - len(buf))
+        if not chunk:
+            raise ConnectionError("sudo session closed before the job finished")
+        buf += chunk
+    return buf
+
+
+def request(s, kind, payload=b""):
+    """Send one request, stream output to stdout, return the exit code."""
+    s.sendall(kind + struct.pack(">I", len(payload)) + payload)
+    out = sys.stdout.buffer
+    poller = select.poll()
+    poller.register(s, select.POLLIN)
+    # Notice a vanished reader (cancelled plink) even while the job is silent.
+    poller.register(out.fileno(), select.POLLERR | select.POLLHUP)
+    while True:
+        for fd, event in poller.poll():
+            if fd != s.fileno():
+                if event & (select.POLLERR | select.POLLHUP):
+                    sys.exit(141)
+                continue
+            head = recv_exact(s, 5)
+            kind, length = head[:1], struct.unpack(">I", head[1:])[0]
+            data = recv_exact(s, length)
+            if kind == b"O":
+                out.write(data)
+                out.flush()
+            elif kind == b"X":
+                return struct.unpack(">i", data)[0]
+            elif kind == b"E":
+                sys.exit("sudo-run: " + data.decode("utf-8", "replace"))
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("-c", metavar="COMMAND")
+    g.add_argument("--status", action="store_true")
+    g.add_argument("--wait", type=int, metavar="SECONDS")
+    g.add_argument("--stop", action="store_true")
+    a = p.parse_args()
+
+    if a.wait is not None:
+        deadline = time.time() + a.wait
+        while True:
+            s = connect()
+            if s:
+                break
+            if time.time() > deadline:
+                print("sudo-run: no sudo session opened in time", file=sys.stderr)
+                sys.exit(NO_SESSION)
+            time.sleep(1)
+    else:
+        s = connect()
+        if not s:
+            print("sudo-run: no sudo session open on this host", file=sys.stderr)
+            sys.exit(NO_SESSION)
+
+    try:
+        with s:
+            if a.status or a.wait is not None:
+                request(s, b"P")
+                print("sudo session open")
+                rc = 0
+            elif a.stop:
+                request(s, b"S")
+                print("sudo session closing")
+                rc = 0
+            else:
+                script = a.c.encode() if a.c is not None else sys.stdin.buffer.read()
+                rc = request(s, b"R", script)
+    except (ConnectionError, BrokenPipeError) as e:
+        print(f"sudo-run: {e}", file=sys.stderr)
+        sys.exit(NO_SESSION)
+    # Signal deaths come back negative; report them the way a shell would.
+    sys.exit(128 - rc if rc < 0 else rc)
+
+
+if __name__ == "__main__":
+    main()

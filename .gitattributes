@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# Sent to Linux servers
+src-tauri/src/admin/*.py text eol=lf
+scripts/sudo-run text eol=lf

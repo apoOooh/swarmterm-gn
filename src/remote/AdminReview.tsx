@@ -50,18 +50,11 @@ export function AdminReview() {
       .catch(() => fail('This request has changed. Check it and try again.'))
   }
   return <>
-    {session && (
-      <div role="status" className="fixed bottom-10 right-3 z-[100] flex items-center gap-3 rounded bg-red-800 px-3 py-1 text-sm text-white">
-        Root session open · {session.label}{session.jobs ? ' · ' + session.jobs + ' running' : ''}
-        <button className="underline" disabled={session.ending} title={session.target + ' · ' + adminPane(session.pane)}
-          onClick={() => void adminEnd(session.id).catch(() => undefined)}>{session.ending ? 'Ending…' : 'End now'}</button>
-      </div>
-    )}
     {shown && !request && !session && (
-      <div role="status" className="fixed bottom-10 right-3 z-[100] rounded border border-border bg-card px-3 py-1 text-sm">{shown}</div>
+      <div role="status" data-covers-webview className="fixed bottom-10 right-3 z-[100] rounded border border-border bg-card px-3 py-1 text-sm">{shown}</div>
     )}
     {request && (
-      <aside role="alert" className="fixed bottom-6 left-6 z-[9999] max-w-sm space-y-3 rounded-xl border border-border bg-card p-5 text-sm shadow-xl">
+      <aside role="alert" data-covers-webview data-keeps-focus className="fixed bottom-6 left-6 z-[9999] max-w-sm space-y-3 rounded-xl border border-border bg-card p-5 text-sm shadow-xl">
         <strong>An agent asks for root on {request.label}</strong>
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 [overflow-wrap:anywhere]">
           <dt>Server</dt><dd><code>{request.target}</code></dd>
@@ -87,4 +80,19 @@ export function AdminReview() {
       </aside>
     )}
   </>
+}
+
+/** In the title bar, which no preview webview can cover. */
+export function AdminSessionButton() {
+  const session = useAdmin(s => s.admin?.session)
+  if (!session) return null
+  return (
+    <button type="button" data-tauri-drag-region="false" disabled={session.ending}
+      className="mr-1 flex h-7 max-w-[30vw] items-center gap-2 rounded-md bg-red-800 px-2 text-xs text-white"
+      title={'Root session on ' + session.target + ' · ' + adminPane(session.pane) + (session.jobs ? ' · ' + session.jobs + ' commands' : '')}
+      onClick={() => void adminEnd(session.id).catch(() => undefined)}>
+      <span className="truncate">Root · {session.label}</span>
+      <span className="shrink-0 underline">{session.ending ? 'Ending…' : 'End now'}</span>
+    </button>
+  )
 }

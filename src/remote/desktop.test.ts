@@ -996,17 +996,21 @@ test('an admin answer runs once, outside the lanes, and leaves no trace in any l
     const logs = JSON.stringify([native.log, native.inputLog.mock.calls])
     expect(logs).not.toContain('pässword')
     expect(logs).not.toContain(handle)
+    // A new attempt gets a new handle, which the lost connection takes along.
+    const { adminView, adminReply } = await import('./admin')
+    useAdmin.setState(s => ({ admin: { ...s.admin!, request: { ...s.admin!.request!, ticket: 't2' } } }))
+    const unused = adminView()!.request!.handle!
+    expect(unused).toBeTruthy()
     ws.close()
-    clearedAdmin(await import('./admin'), handle!)
+    const late = await adminReply({ id: 'c', op: 'admin.answer', admin: { handle: unused, password } }, () => true)
+    expect(late.error).toBeTruthy()
+    expect(native.admin).toHaveBeenCalledTimes(1)
   } finally {
     useAdmin.setState({ admin: undefined })
     await disable()
     vi.unstubAllGlobals()
   }
 })
-function clearedAdmin({ adminView }: typeof import('./admin'), handle: string) {
-  expect(adminView()!.request!.handle).not.toBe(handle)
-}
 
 test('permission review expires after two minutes without granting anything', async () => {
   const { settingsReply, useReview } = await import('./settings-review')

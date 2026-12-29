@@ -1537,6 +1537,8 @@ export function disposeOrphanTerminals(keep: Set<string>): void {
 export function focusTerminal(id: string): void {
   const entry = entries.get(id)
   if (!entry) return
+  // The rest of a password must never go into a terminal.
+  if (typeof document !== 'undefined' && document.activeElement?.closest?.('[data-keeps-focus] input')) return
   if (!entry.opened) entry.pendingFocus = true
   else {
     entry.term.focus()

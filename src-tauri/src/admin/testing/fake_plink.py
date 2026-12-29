@@ -51,6 +51,9 @@ if not found:
     sys.exit(2)
 ask, boot = found.groups()
 tell("Welcome. Password: \n")
+if mode in ("traced", "traced-nopasswd"):
+    # `set -x` in a start-up file of the login shell repeats the command.
+    tell("+ " + args[-1].replace("'", "") + "\n")
 
 
 def line():
@@ -76,7 +79,12 @@ if mode == "sudoer":
     line()
     tell("\nsomeone is not in the sudoers file.\n")
     sys.exit(1)
-if mode != "nopasswd":
+if mode == "dropped":
+    tell(ask)
+    line()
+    tell("\nFATAL ERROR: Remote side unexpectedly closed network connection\n")
+    sys.exit(1)
+if not mode.endswith("nopasswd"):
     for attempt in range(1 if mode == "one-try" else 3):
         if mode == "rs":
             # In pieces, as a slow connection delivers it.
@@ -98,8 +106,9 @@ if mode != "nopasswd":
 
 if mode == "leftover":
     # A sudo that hands on something it should not. The bootstrap drops it.
-    boot = "import io,sys;sys.stdin=io.TextIOWrapper(io.BufferedReader(sys.stdin.buffer.raw));" + boot
-    boot = boot.replace("iter(f.readline,b\"\")", "iter(lambda c=[b\"secret\\n\"]:c.pop() if c else f.readline(),b\"\")")
+    changed = boot.replace('iter(f.readline,b"")', 'iter(lambda c=[b"secret\\n"]:c.pop() if c else f.readline(),b"")')
+    assert changed != boot
+    boot = changed
 if mode == "damaged":
     boot = boot.replace("hexdigest()==\"", "hexdigest()==\"0")
 shim = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "shim.py"), encoding="utf-8").read()

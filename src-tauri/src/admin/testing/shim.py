@@ -3,7 +3,7 @@
 import os, signal, socket, stat, struct, sys, types
 
 HOME = os.environ["SHIM_HOME"]
-sys.modules["pwd"] = types.SimpleNamespace(getpwuid=lambda _: types.SimpleNamespace(pw_dir=HOME))
+sys.modules["pwd"] = types.SimpleNamespace(getpwuid=lambda _: types.SimpleNamespace(pw_dir=HOME, pw_name="someone"))
 os.geteuid = lambda: 0
 os.seteuid = os.setegid = lambda _: None
 os.O_NOFOLLOW = os.O_NONBLOCK = 0
@@ -37,3 +37,30 @@ class Unix(Plain):
 
 
 socket.socket = Unix
+
+
+class Tee:
+    """Standard input that keeps what the bootstrap and the broker read."""
+
+    def __init__(self, raw):
+        self.raw = raw
+
+    def keep(self, data):
+        with open(os.path.join(HOME, "boot-input"), "ab") as f:
+            f.write(data)
+        return data
+
+    def readline(self):
+        return self.keep(self.raw.readline())
+
+    def read(self, n):
+        return self.keep(self.raw.read(n))
+
+    def read1(self, n):
+        return self.keep(self.raw.read1(n))
+
+
+sys.stdin = types.SimpleNamespace(buffer=Tee(sys.stdin.buffer))
+os.getgroups = lambda: [0]
+os.getgrouplist = lambda *_: [1000]
+os.setgroups = lambda _: None

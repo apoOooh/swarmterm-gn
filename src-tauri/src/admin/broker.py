@@ -206,14 +206,20 @@ def answers(path):
         s.close()
 
 
+def as_user(user, uid, gid):
+    os.setgroups(os.getgrouplist(user.pw_name, gid))
+    os.setegid(gid)
+    os.seteuid(uid)
+
+
 def open_as_user(user, uid, gid):
     """Socket and audit log, created with the user's own rights.
 
     Both live in folders the user can change. Root must not follow what the
     user (or a program of the user) may have put there.
     """
-    os.setegid(gid)
-    os.seteuid(uid)
+    groups = os.getgroups()
+    as_user(user, uid, gid)
     try:
         own = os.path.join(user.pw_dir, ".sudo-session")
         try:
@@ -244,6 +250,7 @@ def open_as_user(user, uid, gid):
     finally:
         os.seteuid(0)
         os.setegid(0)
+        os.setgroups(groups)
 
 
 def main():
@@ -299,8 +306,7 @@ def main():
         # The socket is in a folder of the user, so with the user's rights.
         # Root is not needed again.
         try:
-            os.setegid(gid)
-            os.seteuid(uid)
+            as_user(user, uid, gid)
             os.unlink(path)
         except OSError:
             pass

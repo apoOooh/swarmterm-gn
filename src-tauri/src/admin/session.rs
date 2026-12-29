@@ -191,7 +191,12 @@ fn problem(stderr: &[u8]) -> Option<Problem> {
         Some(Problem::HostKey)
     } else if has(&["no supported authentication methods", "access denied"]) {
         Some(Problem::SshKey)
-    } else if has(&["network error", "host does not exist", "unable to open"]) {
+    } else if has(&[
+        "network error",
+        "network connection",
+        "host does not exist",
+        "unable to open",
+    ]) {
         Some(Problem::Network)
     } else if has(&[
         "not in the sudoers",
@@ -207,6 +212,18 @@ fn problem(stderr: &[u8]) -> Option<Problem> {
     }
 }
 
+/// sudo and sudo-rs after a wrong password, with `LC_ALL=C`.
+fn refused(stderr: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(stderr).to_lowercase();
+    [
+        "try again",
+        "incorrect password",
+        "incorrect authentication",
+    ]
+    .iter()
+    .any(|w| text.contains(w))
+}
+
 enum Prompt {
     None,
     Password,
@@ -220,8 +237,19 @@ enum Prompt {
 /// asks for something else. sudo-rs prints `[sudo: <tag>:] <PAM text>`.
 fn prompt(text: &mut Vec<u8>, tag: &str) -> Prompt {
     let mark = format!("{tag}:");
-    let Some(at) = find(text, mark.as_bytes()) else {
-        return Prompt::None;
+    // A login shell with `set -x` repeats the command, `-p <tag>:` included.
+    // sudo has not asked then.
+    let mut from = 0;
+    let at = loop {
+        let Some(found) = find(&text[from..], mark.as_bytes()) else {
+            return Prompt::None;
+        };
+        let at = from + found;
+        let before = String::from_utf8_lossy(&text[..at]);
+        if !before.trim_end_matches([' ', '\'', '"']).ends_with("-p") {
+            break at;
+        }
+        from = at + mark.len();
     };
     let wrapped = text[..at].ends_with(b"[sudo: ");
     let mut end = at + mark.len();
@@ -437,12 +465,8 @@ pub fn run(
             Err(RecvTimeoutError::Disconnected) => {
                 break match phase {
                     Phase::Connecting => End::Failed(problem(&err).unwrap_or(Problem::Sudo)),
-                    Phase::Checking => match problem(&err) {
-                        Some(p @ (Problem::Sudoer | Problem::Python | Problem::Network)) => {
-                            End::Failed(p)
-                        }
-                        _ => End::Wrong,
-                    },
+                    Phase::Checking if refused(&err) => End::Wrong,
+                    Phase::Checking => End::Failed(problem(&err).unwrap_or(Problem::Lost)),
                     Phase::Starting => End::Failed(problem(&err).unwrap_or(Problem::Lost)),
                     Phase::Open => End::Closed(farewell.unwrap_or("lost")),
                 }

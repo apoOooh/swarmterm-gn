@@ -31,7 +31,11 @@ export function AdminServers() {
       void refreshAdmin()
     }
   }
-  const read = () => run(async () => setProbe(await adminProbe(form.user, form.host, Number(form.port))))
+  const read = () => run(async () => {
+    const port = Number(form.port)
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw 'Check the user, host and port.'
+    setProbe(await adminProbe(form.user, form.host, port))
+  })
   const add = () => run(async () => {
     const { fingerprint } = probe!
     await adminServerAdd(form.label, fingerprint)

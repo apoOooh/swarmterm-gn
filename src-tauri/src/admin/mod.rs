@@ -11,6 +11,7 @@ mod config;
 mod hub;
 mod session;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -130,6 +131,17 @@ fn generation(app: &AppHandle, pane: &str) -> Option<String> {
         .map(|t| t.spawn_id.clone())
 }
 
+/// The generation of every open pane. Taken before the hub's lock.
+fn panes(app: &AppHandle) -> HashMap<String, String> {
+    app.state::<AppState>()
+        .terminals
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|(id, t)| (id.clone(), t.spawn_id.clone()))
+        .collect()
+}
+
 /// Expiry and closed panes, while there is anything to watch.
 fn watch(app: &AppHandle) {
     if app.state::<Admin>().sweeping.swap(true, Ordering::SeqCst) {
@@ -139,14 +151,7 @@ fn watch(app: &AppHandle) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(1));
         let admin = app.state::<Admin>();
-        let panes: std::collections::HashMap<String, String> = app
-            .state::<AppState>()
-            .terminals
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .map(|(id, t)| (id.clone(), t.spawn_id.clone()))
-            .collect();
+        let panes = panes(&app);
         let mut hub = admin.hub();
         let news = hub.sweep(Instant::now(), |id| panes.get(id).cloned());
         let done = !hub.busy();
@@ -270,15 +275,17 @@ pub async fn admin_answer(
             .unwrap_or_default()
             .to_owned()
     };
-    let attempt = admin
-        .hub()
-        .attempt(
-            &header("x-admin-request"),
-            &header("x-admin-ticket"),
-            Instant::now(),
-        )
-        .ok_or("This request is no longer current.")?;
+    let (id, ticket) = (header("x-admin-request"), header("x-admin-ticket"));
+    let open = panes(&app);
+    let attempt = {
+        let now = Instant::now();
+        let mut hub = admin.hub();
+        // The watcher may not have seen yet that the pane is gone.
+        hub.sweep(now, |id| open.get(id).cloned());
+        hub.attempt(&id, &ticket, now)
+    };
     changed(&app);
+    let attempt = attempt.ok_or("This request is no longer current.")?;
     std::thread::spawn(move || {
         let script = Script::new(attempt.idle);
         let command = session::connect(&attempt.server, &script);
@@ -292,7 +299,12 @@ pub async fn admin_answer(
                 let now = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |d| d.as_millis() as u64);
-                app.state::<Admin>().hub().event(&attempt.id, event, now);
+                let open = panes(&app);
+                let admin = app.state::<Admin>();
+                let mut hub = admin.hub();
+                hub.sweep(Instant::now(), |id| open.get(id).cloned());
+                hub.event(&attempt.id, event, now);
+                drop(hub);
                 changed(&app);
             },
         );

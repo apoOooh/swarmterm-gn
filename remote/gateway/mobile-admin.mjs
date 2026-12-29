@@ -66,7 +66,7 @@ export function registerAdmin(mobile) {
   mobile('open admin session stays visible and ends on request', async f => {
     const { page } = f
     await page.getByText('Root session open · test-box').waitFor()
-    await page.getByText('2 running').waitFor()
+    await page.getByText('2 commands').waitFor()
     await button(page, 'End now').tap()
     await f.untilRequest(rows => rows.some(q => q.op === 'admin.end'))
     assert.deepEqual(f.requests.at(-1).admin, { handle: 'session' })

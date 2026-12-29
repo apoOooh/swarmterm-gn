@@ -23,6 +23,7 @@ export type AdminSession = {
   target: string
   pane: string
   idleMinutes: number
+  /** Root commands started so far. */
   jobs: number
   ending?: true
 }
@@ -61,7 +62,7 @@ export const problemText = (code: string) => problems[code] ?? 'The session coul
 const outcomes: Record<string, string> = {
   denied: 'Admin request denied.',
   expired: 'Admin request expired.',
-  cancelled: 'Admin request cancelled. Its pane was closed or restarted, or the agent took it back.',
+  cancelled: 'Admin request cancelled.',
   wrong: 'Admin request closed after three failed attempts.',
   failed: 'Admin request closed. The session could not be opened.',
   stop: 'Admin session ended.',

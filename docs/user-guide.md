@@ -1366,8 +1366,10 @@ Set it up once on the PC, in **Settings → Remote control → Admin requests**:
    choose **The keys match, add server**. Your password goes to whoever holds
    that key. If it changes later, no password is sent: remove the server and
    add it again.
-5. Put the `sudo-run` client in `~/.sudo-session/` on the server. The
-   `sudo-session` skill does this.
+5. Copy the client [`scripts/sudo-run`](../scripts/sudo-run) to
+   `~/.sudo-session/sudo-run` on the server and make it executable
+   (`chmod 700`). Agents send root commands through it, for example
+   `~/.sudo-session/sudo-run -c 'systemctl restart nginx'`.
 
 An agent calls `admin.request` with the server's name and a reason. The phone
 and the PC show the server, its host key, the pane, the reason and how long
@@ -1378,7 +1380,7 @@ Type the password and choose **Open root session**, or **Deny**.
   answer or three failures, all agents have to wait before the next one.
 - One request and one session at a time. Closing or restarting the pane
   cancels its request.
-- While the session is open, the phone and the PC show it with **End now**. It
+- While the session is open, the phone and the title bar on the PC show it with **End now**. It
   also ends after the idle time (120 minutes unless the agent asked for 5 to
   240), after 12 hours, when the pane stays closed for a minute and when you
   quit Swarmterm. Running root commands are stopped.

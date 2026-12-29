@@ -40,7 +40,7 @@ export function Admin({ client, admin, quiet }: { client: Client; admin?: Remote
       <div className="admin-session" role="status">
         <ShieldAlert size={18} aria-hidden="true" />
         <span><b>Root session open · {session.label}</b>
-          <small><bdi>{session.target}</bdi> · <bdi>{session.pane}</bdi>{session.jobs ? ' · ' + session.jobs + ' running' : ''}</small></span>
+          <small><bdi>{session.target}</bdi> · <bdi>{session.pane}</bdi>{session.jobs ? ' · ' + session.jobs + (session.jobs === 1 ? ' command' : ' commands') : ''}</small></span>
         <button disabled={busy || quiet || session.ending}
           onClick={() => void run({ op: 'admin.end', admin: { handle: session.handle } })}>
           {session.ending ? 'Ending…' : 'End now'}</button>

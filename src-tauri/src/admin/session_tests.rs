@@ -82,6 +82,8 @@ fn prompts_are_recognised_only_by_their_tag() {
     };
     assert_eq!(check("Password: ").0, "none");
     assert_eq!(check("banner tag:"), ("password", String::new()));
+    assert_eq!(check("+ sudo -p tag: -- x").0, "none");
+    assert_eq!(check("+ sudo -p 'tag:' -- x\ntag:").0, "password");
     assert_eq!(check("[sudo: tag:] Pass").0, "none");
     assert_eq!(check("[sudo: tag:] Password: x"), ("password", " x".into()));
     assert_eq!(check("[sudo: tag:] One-time code: ").0, "other");
@@ -111,6 +113,8 @@ struct Ran {
     end: End,
     events: Vec<Event>,
     asked: Vec<u8>,
+    /// Everything the bootstrap and the broker read.
+    boot: Vec<u8>,
 }
 
 const LIMITS: Limits = Limits {
@@ -141,6 +145,7 @@ fn run_with(
         end,
         events,
         asked: std::fs::read(folder.path().join("asked")).unwrap_or_default(),
+        boot: std::fs::read(folder.path().join("boot-input")).unwrap_or_default(),
     })
 }
 
@@ -150,7 +155,7 @@ fn end_now(_: Event, _: &Path, stop: &AtomicBool) {
 
 #[test]
 fn the_password_answers_one_prompt_and_the_broker_opens() {
-    for mode in ["classic", "rs", "leftover"] {
+    for mode in ["classic", "rs", "leftover", "traced"] {
         let Some(ran) = run_with(mode, PASSWORD, LIMITS, end_now) else {
             return;
         };
@@ -162,14 +167,17 @@ fn the_password_answers_one_prompt_and_the_broker_opens() {
 
 #[test]
 fn without_a_prompt_the_password_is_never_written() {
-    let Some(ran) = run_with("nopasswd", PASSWORD, LIMITS, end_now) else {
-        return;
-    };
-    assert_eq!(
-        (ran.end, ran.events),
-        (End::Closed("stop"), vec![Event::Open])
-    );
-    assert!(ran.asked.is_empty());
+    for mode in ["nopasswd", "traced-nopasswd"] {
+        let Some(ran) = run_with(mode, PASSWORD, LIMITS, end_now) else {
+            return;
+        };
+        assert_eq!(ran.end, End::Closed("stop"), "{mode}");
+        assert!(ran.asked.is_empty());
+        // Everything that was written, from the first byte on.
+        let first = ran.boot.split(|b| *b == b'\n').next().unwrap();
+        assert!(first.starts_with(b"swarmterm-") && first.ends_with(b"-go"));
+        assert!(find(&ran.boot, PASSWORD.as_bytes()).is_none(), "{mode}");
+    }
     for mode in ["otp", "rs-otp"] {
         let limits = Limits {
             answer: Duration::from_secs(3),
@@ -204,6 +212,7 @@ fn failures_are_reduced_to_fixed_words() {
         ("host-key", Problem::HostKey),
         ("ssh-key", Problem::SshKey),
         ("sudoer", Problem::Sudoer),
+        ("dropped", Problem::Network),
         ("damaged", Problem::Lost),
     ] {
         let Some(ran) = run_with(mode, PASSWORD, LIMITS, end_now) else {
