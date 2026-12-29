@@ -143,7 +143,11 @@ const { useExplorerStore } = await import('../../src/store/explorer-store')
 const { useAppearanceStore } = await import('../../src/store/appearance-store')
 const { applyVisualStyle } = await import('../../src/lib/theme-adapter')
 applyVisualStyle(useAppearanceStore.getState().style)
-if (!new URLSearchParams(location.search).has('welcome')) useAppStore.getState().createWorkspace({ cwd: '/project', terminalCount: 2, agentIds: ['terminal', 'terminal'], paneWorktrees: [null, { path: '/worktree', branch: 'feature' }] })
+// On reload the desktop restores its own panes. Seed only an empty first visit.
+const { useSavedWorkspacesStore } = await import('../../src/store/saved-workspaces-store')
+if (!new URLSearchParams(location.search).has('welcome') && !useSavedWorkspacesStore.getState().autostarting) {
+  useAppStore.getState().createWorkspace({ cwd: '/project', terminalCount: 2, agentIds: ['terminal', 'terminal'], paneWorktrees: [null, { path: '/worktree', branch: 'feature' }] })
+}
 /** Output of a pane, or with `replay` the history of one that survived at that size (`decodePtyOut`). */
 function output(id: string, text: string, replay?: { cols: number; rows: number }): void {
   const body = new TextEncoder().encode(text)
