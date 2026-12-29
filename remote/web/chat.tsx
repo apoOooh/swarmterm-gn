@@ -4,7 +4,7 @@ import { ArrowUp, ChevronDown, Eye, Slash, Square } from 'lucide-react'
 import { MAX_PROMPT_LENGTH, supported, type Pane, type PaneCommand, type Response } from '../../src/remote/protocol'
 import { argumentOptions, parseSlash, slashOptions } from '../../src/remote/slash'
 import { agentName } from './agent'
-import { acceptsMessages } from './drafts'
+import { acceptsMessages, answering } from './drafts'
 import type { useComposer } from './use-composer'
 import { allowsFiles, canStageFiles } from './composer-files'
 import { AttachedFiles, useFilePicker } from './file-picker'
@@ -32,16 +32,17 @@ type ChatProps = {
   commands: Commands
   press: (input: MenuInput, trigger: HTMLButtonElement, done?: () => void) => void
   pressing: boolean
+  questionBusy: boolean
 }
 
 export function Chat({
   online, pane: p, saved, readLive, setMode, history, output, boundary, earlierOutput, newSession, contentError, composer, busy, act,
-  commands, press, pressing, bookmark,
+  commands, press, pressing, bookmark, questionBusy,
 }: ChatProps) {
   // Keys only fit a menu the CLI opened itself. InputContext covers the rest.
   const [reading, setReading] = useState(false)
   const reviewing = readLive && reading
-  const menu = p.menu?.held || p.anyway ? undefined : p.menu
+  const menu = p.menu?.held || p.anyway || (!readLive && p.questionForm) ? undefined : p.menu
   const canSendAnyway = composer.files?.length ? allowsFiles(p)
     : composer.draft.trim() ? !composer.draft.trimStart().startsWith('/') : composer.waiting.length > 0
   return (
@@ -86,6 +87,7 @@ export function Chat({
         <>
           <AttachedFiles composer={composer} enabled={allowsFiles(p) && !composer.draft.trimStart().startsWith('/')} />
           <InputContext pane={p} live={readLive} busy={busy || pressing || reviewing} act={act} waiting={composer.waiting} cancel={composer.cancel}
+            questionBusy={!online || questionBusy}
             sendAnyway={canSendAnyway ? composer.sendAnyway : undefined}
             press={press} openLive={() => setMode(true)} />
           {composer.quote && <ReplyPreview prefix={composer.quote} cancel={() => composer.reply()} />}
@@ -153,6 +155,7 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
   const available = !!pane.slash && !!pane.generation && (status === 'idle' || working)
   const command = slash && available && parseSlash(agent, draft)
   const deferCompact = working && agent === 'codex' && draft === '/compact' && !!command
+  const hold = answering(pane)
   const queue = !files?.length && !slash && status === 'blocked' && pane.input === 'wait'
   const listing = expanded && slash && supported(agent)
   const { catalog, loading, load } = commands
@@ -270,12 +273,13 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
       )}
       <button
         className="primary"
-        disabled={busy || !ready || picker.reading || (files?.length ? !enabled : !draft.trim() || (slash && !command))}
-        aria-label={deferCompact || queue || retry ? undefined : 'Send'}
+        disabled={busy || !ready || picker.reading || (hold && (!pane.action || slash || !!files?.length)) ||
+          (files?.length ? !enabled : !draft.trim() || (slash && !command))}
+        aria-label={hold ? 'Wait for chat' : deferCompact || queue || retry ? undefined : 'Send'}
         aria-haspopup={command && command.confirm ? 'dialog' : undefined}
         onClick={e => send(e.currentTarget)}
       >
-        {deferCompact || queue ? 'Queue' : retry ? 'Retry' : <ArrowUp size={21} aria-hidden="true" />}
+        {hold ? 'Wait for chat' : deferCompact || queue ? 'Queue' : retry ? 'Retry' : <ArrowUp size={21} aria-hidden="true" />}
       </button>
     </footer>
   )

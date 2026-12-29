@@ -283,6 +283,51 @@ fn check_working_effort(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdic
     render("Received /effort", "low", "");
 }
 
+fn claude_picker(bytes: &mut impl Iterator<Item = io::Result<u8>>) {
+    let rule = "\x1b[2J\x1b[H────────────────────────────────\r\n  Ask  ";
+    let footer = "\r\n\r\n  ↑/↓ to navigate · ←/→ to switch · ";
+    print!("{rule}\x1b[7mDestination\x1b[0m   Extras   Submit\r\n\r\n  Where should the report go?");
+    print!("\r\n  ❯ 1. Downloads\r\n    2. Desktop\r\n    3. Type something else");
+    print!("{footer}enter to select · esc to cancel");
+    io::stdout().flush().unwrap();
+    expect_enter(bytes);
+    for (i, key) in [" ", "\x1b[B", " ", "\x1b[C"].iter().enumerate() {
+        print!("{rule}Destination ✔   \x1b[7mExtras\x1b[0m   Submit\r\n\r\n  What should it include?");
+        print!("\r\n  {} 1. [{}] Summary", if i < 2 { "❯" } else { " " }, if i > 0 { "✔" } else { " " });
+        print!("\r\n  {} 2. [{}] Charts", if i >= 2 { "❯" } else { " " }, if i == 3 { "✔" } else { " " });
+        print!("\r\n    3. [ ] Type something else\r\n       Next{footer}space to toggle · esc to cancel");
+        io::stdout().flush().unwrap();
+        expect_literal(bytes, key);
+    }
+    print!("{rule}Destination ✔   Extras ✔   \x1b[7mSubmit\x1b[0m");
+    print!("\r\n\r\n  Destination:  Downloads\r\n  Extras:       Summary, Charts");
+    print!("\r\n\r\n  ❯ 1. Submit answers\r\n    2. Cancel{footer}enter to select · esc to cancel");
+    io::stdout().flush().unwrap();
+    expect_enter(bytes);
+}
+
+fn codex_picker(bytes: &mut impl Iterator<Item = io::Result<u8>>) {
+    // Require one consent per page. The second page has the same options
+    // and is drawn while the Action Required title stays up.
+    for page in 1..=2 {
+        let question = if page == 1 { "First route?" } else { "Second route?" };
+        let submit = if page == 1 { "answer" } else { "all" };
+        for down in [false, true] {
+            print!("\x1b]0;Action Required\x07\x1b[2J\x1b[H  Question {page}/2 ({} unanswered)", 3 - page);
+            print!("\r\n  {question}\r\n\r\n  {} 1. Fast  Direct.", if down { " " } else { "›" });
+            print!("\r\n  {} 2. Slow  Includes stops.", if down { "›" } else { " " });
+            print!("\r\n\r\n  tab to add notes | enter to submit {submit}");
+            print!("\r\n  ←/→ to navigate questions | esc to interrupt");
+            io::stdout().flush().unwrap();
+            if page == 2 || down {
+                expect_enter(bytes);
+                break;
+            }
+            expect_literal(bytes, "\x1b[B");
+        }
+    }
+}
+
 fn codex_question(bytes: &mut impl Iterator<Item = io::Result<u8>>, verdict: &str) {
     // Match Codex's single freeform question. Leave the cursor on the dim
     // placeholder and redraw only after receiving the entire fixed paste.
@@ -391,6 +436,27 @@ fn main() {
     };
     print!("\x1b]0;{title}\x07\x1b[?2004h");
     let mut bytes = io::stdin().lock().bytes();
+    if std::path::Path::new("picker.test").exists() {
+        command_screen(agent, "Native fixture ready", "");
+        let start = std::time::Instant::now();
+        while !std::path::Path::new("ask-question.test").exists() {
+            assert!(start.elapsed().as_secs() < 60);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        if agent == "claude" {
+            claude_picker(&mut bytes);
+            std::fs::write(&verdict, "answers received").unwrap();
+            command_screen(agent, "● Answered Claude's questions:\r\n  ⎿  · Where should the report go? → Downloads\r\n     · What should it include? → Summary, Charts", "");
+        } else {
+            codex_picker(&mut bytes);
+            std::fs::write(&verdict, "answers received").unwrap();
+            command_screen(agent, "• Questions 2/2 answered\r\n  • First route?\r\n    answer: Slow\r\n  • Second route?\r\n    answer: Fast", "");
+        }
+        if bytes.next().is_some() {
+            std::fs::write(verdict, "unexpected input").unwrap();
+        }
+        return;
+    }
     let retry = format!("retry-{id}.test");
     if agent == "claude" && std::path::Path::new(&retry).try_exists().unwrap() {
         std::fs::remove_file(retry).unwrap();

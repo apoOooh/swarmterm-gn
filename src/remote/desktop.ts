@@ -7,6 +7,7 @@ import { create } from 'zustand'
 import { bootPulse } from '@/tauri/remote-boot'
 import { resyncBoot } from './boot-snapshot'
 import { channel, importSecret, MessageTooLarge, random, valid, type Channel } from './channel'
+import { clearQuestionForms } from './questions'
 import { clearPeerCatalogs, execute, type Cursor } from './api'
 import { hidden, later, sleep } from './clock'
 import { deliveryError, deliveryOutcome } from './delivery-error'
@@ -515,6 +516,7 @@ function connect() {
   let requests = new Set<string>()
   let subscription = 0
   function watch(session: number, q: Request) {
+    clearQuestionForms()
     const revision = ++subscription
     const watching = () => active(session) && revision === subscription
     let cursor: Cursor = {}
@@ -546,7 +548,7 @@ function connect() {
       // An abandoned read can still return. Its result is out of date by then.
       const wanted = () => watching() && reading === mine
       try {
-        const data = await execute({ ...q, id: 'content', op: live ? 'pane.read' : 'thread.get' }, wanted, cursor)
+        const data = await execute({ workspaceId: q.workspaceId, paneId: q.paneId, generation: q.generation, id: 'content', op: live ? 'pane.read' : 'thread.get' }, wanted, cursor)
           .catch(() => undefined) // The target may have changed during the read. Keep inventory polling.
         if (data && (data.error || data.page || data.output !== undefined)) await publish(target, generation, data, wanted)
         failing.content = false
@@ -659,6 +661,8 @@ function connect() {
     if (requests.size >= requestHistory) requests.delete(requests.values().next().value!)
     requests.add(q.id)
     if (q.op === 'watch') {
+      if ((q.forms !== undefined && q.forms !== true) || q.formToken !== undefined || q.answer !== undefined)
+        return void reply(session, { id: q.id, error: 'Invalid watch request.' })
       if (q.account !== undefined || q.accountRevision !== undefined || q.branch !== undefined || q.before !== undefined || q.detail !== undefined || q.recentId !== undefined)
         return void reply(session, { id: q.id, error: 'Invalid watch request.' })
       watch(session, q)
@@ -672,7 +676,9 @@ function connect() {
     if (q.op === 'admin.answer' || q.op === 'admin.deny' || q.op === 'admin.end')
       return void adminReply(q, () => active(session)).then(answer => reply(session, answer))
     const lane = q.op === 'tasks.control' && ['list','summary','detail','command','tail','status','history'].includes(q.taskControl?.kind ?? '') ? 'tasks.get' : q.op
-    lanes.run(lane, permitted => execute(q, () => permitted() && active(session)),
+    const view = subscription
+    const question = q.op === 'question.open' || q.op === 'question.submit'
+    lanes.run(lane, permitted => execute(q, () => permitted() && active(session) && (!question || view === subscription)),
       (outcome, timing) => void reply(session, answer(q, outcome, timing)))
   }
   function answer(q: Request, outcome: Outcome<Response>, { waited, ran }: Timing): Response {

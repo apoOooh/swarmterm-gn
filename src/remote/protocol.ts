@@ -86,6 +86,7 @@ export type Request = {
     | 'queue.steer'
     | 'draft.send'
     | 'draft.clear'
+    | 'question.open' | 'question.submit'
     | 'agent.answer'
     | 'agent.interrupt'
     | 'workspace.get'
@@ -99,6 +100,9 @@ export type Request = {
   /** pane.close must agree with the workspace consequence shown on the phone. */
   lastPane?: boolean
   slash?: string
+  forms?: true
+  formToken?: string
+  answer?: QuestionAnswer
   confirmed?: boolean
   manual?: true
   /** The open menu and the exact screen a choice was made on. */
@@ -260,7 +264,22 @@ export type LaunchAgent = {
   /** Claude Code only. Older desktops omit it. */
   pools?: LaunchPools
 }
+/** Current, complete question in the watched pane. IDs are local to this view. */
+export type QuestionForm = {
+  token: string
+  mode: 'opener' | 'single' | 'multiple' | 'text' | 'review'
+  question: string
+  options: { id: string; label: string; description?: string; checked?: boolean }[]
+  page?: number
+  total?: number
+  all?: boolean
+  other?: boolean
+  notes?: boolean
+}
+export type QuestionAnswer = { ids: string[]; text?: string }
+
 export type Pane = {
+  questionForm?: QuestionForm
   agentTree?: true
   agentRevision?: number
   id: string
@@ -447,6 +466,8 @@ export type PaneCommand =
   | { op: 'pool.join'; agent: string; pool: string; poolRevision: string; accountRevision: string }
   | { op: 'pool.leave'; agent: string; accountRevision: string }
   | { op: 'pool.rotate'; agent: string; rotate: PoolRotate; account?: string; accountRevision: string }
+  | { op: 'question.open'; agent: string; formToken: string }
+  | { op: 'question.submit'; agent: string; formToken: string; confirmed: true; answer: QuestionAnswer }
   | { op: 'agent.answer'; text: string }
   | { op: 'prompt.send'; text: string; attachments?: string[]; anyway?: string; confirmed?: true }
   | { op: 'file.search'; text: string }
@@ -459,7 +480,7 @@ export type PaneCommand =
   | { op: 'draft.send'; anyway: string }
   | { op: 'agent.interrupt' | 'pane.close' | 'session.resume' }
   | ThreadRead
-  | { op: 'watch'; text: 'chat' | 'live' }
+  | { op: 'watch'; text: 'chat' | 'live'; forms?: true }
   | { op: 'session.create' | 'pane.create'; agent: string; account?: string }
 
 export function paneRequest(workspaceId: string, pane: Pane, command: PaneCommand) {

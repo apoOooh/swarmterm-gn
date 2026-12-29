@@ -5,6 +5,11 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
 ## 2026-12-30
 
+- **Answer CLI questions in Remote Chat** (user). Keep Live output and
+  keyboard controls alongside a form for the active Claude Code or Codex
+  question. Choose one answer or check several where supported. Send each
+  step explicitly and follow the CLI through any final review.
+
 - **Keep Remote controls accessible** (user). A pending Codex side question
   must leave attachments, Send and Interrupt available when the regular
   message field is ready. Preserve the draft during actual approval prompts.

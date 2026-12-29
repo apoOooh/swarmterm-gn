@@ -26,6 +26,7 @@ type Action =
   | { type: 'navigate'; destination?: string }
   | { type: 'inventory'; rows: Workspace[] }
   | { type: 'send'; id: symbol; item?: Waiting }
+  | { type: 'hold'; item: Waiting }
   /** `unsent`: the PC proved that the agent did not get the text. */
   | { type: 'result'; id: symbol; ok: boolean; waiting?: Hold; unsent?: boolean; left?: boolean }
   /** The text on the PC was dealt with. `sent`: it was this copy.
@@ -39,6 +40,10 @@ type Action =
 const empty: Draft = { text: '', status: 'draft' }
 export const initialDrafts: State = { active: empty, previous: [], waiting: [] }
 
+export function answering(p: Pane) {
+  return !!p.questionForm && p.questionForm.mode !== 'opener'
+}
+
 export function acceptsMessages(p: Pane) {
   return supported(p.agent) && (p.status === 'idle' || p.status === 'working' || p.status === 'blocked' ||
     // No status yet, but the PC sees the empty message field.
@@ -50,7 +55,7 @@ export function acceptsMessages(p: Pane) {
 export function canRelease(item: Waiting, w: Workspace, p: Pane) {
   if (item.pending || w.saved || !p.generation || p.agent !== item.agent || !acceptsMessages(p) ||
     item.origin !== draftIdentity(w.id + '/' + p.id, p.generation) ||
-    p.action === item.action || p.question || p.menu || p.draft) return false
+    p.action === item.action || p.question || p.menu || p.draft || answering(p)) return false
   return !p.input && (p.status === 'idle' || (p.status === 'working' && !!p.action))
 }
 
@@ -124,6 +129,10 @@ export function drafts(state: State, action: Action): State {
       if (active.origin) return { active, waiting: rest, previous: [recover(item), ...previous] }
       return { active: { text: item.text, origin: item.origin, status: 'draft' }, previous, waiting: rest }
     }
+    case 'hold':
+      if (active.pending || active.origin !== action.item.origin || active.files?.length || waiting[0]?.pending ||
+          action.item.text !== (active.quote ?? '') + active.text) return state
+      return { active: empty, previous, waiting: [...waiting, action.item] }
     case 'send': {
       const { item, id } = action
       if (active.pending || waiting[0]?.pending) return state

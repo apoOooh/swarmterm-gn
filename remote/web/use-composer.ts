@@ -4,7 +4,7 @@ import { parseSlash } from '../../src/remote/slash'
 import { allowsFiles, canStageFiles, fileProblem, uploadFiles } from './composer-files'
 import type { Client } from './client'
 import { useReceipts } from './receipts'
-import { acceptsMessages, canRelease, draftIdentity, drafts, initialDrafts, type Waiting } from './drafts'
+import { acceptsMessages, answering, canRelease, draftIdentity, drafts, initialDrafts, type Waiting } from './drafts'
 
 type Props = {
   client: RefObject<Client | null>
@@ -80,7 +80,7 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
     // transfer to a question, and a command only fits the same prompt and task interval.
     const quote = item ? undefined : active.quote
     const text = (quote ?? '') + draft.text
-    if (quote && (current.input === 'answer' || current.question || current.menu || draft.text.trimStart().startsWith('/'))) {
+    if (quote && !answering(current) && (current.input === 'answer' || current.question || current.menu || draft.text.trimStart().startsWith('/'))) {
       notify('Cancel the reply before answering a prompt or sending a slash command.')
       return
     }
@@ -89,6 +89,17 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
       return
     }
     const slash = draft.text.trimStart().startsWith('/')
+    // A verified Claude choice can still accept prompt.send as a text answer.
+    // A message held from the composer must never take that path.
+    if (answering(current) || answering(pane)) {
+      if (item || anyway || attached || slash) return
+      if (!current.action || !answering(current) || current.questionForm?.token !== pane.questionForm?.token) {
+        notify('The question changed. Review it before sending.')
+        return
+      }
+      dispatch({ type: 'hold', item: { origin, text, key: ++sequence.current, agent: current.agent, action: current.action } })
+      return
+    }
     // The offer to send anyway is tied to its own screen instead.
     if (!anyway && (current.input !== pane.input || current.question !== pane.question || current.menu?.id !== pane.menu?.id ||
       (pane.status === 'blocked' && current.action !== pane.action) || (slash && current.slash !== pane.slash))) {

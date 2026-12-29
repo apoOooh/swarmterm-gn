@@ -63,6 +63,7 @@ export const claudeCodeManifest: Manifest = {
       contains: ['esctocancel'],
       any: [
         { contains: ['entertoconfirm'] },
+        { contains: ['↑/↓tonavigate', 'spacetotoggle'] },
         { contains: ['entertoselect'], regex: [/(?:arrowkeys|arrows|↑\/?↓)tonavigate/i] }
       ]
     },

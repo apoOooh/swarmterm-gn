@@ -79,8 +79,9 @@ import {
 import { AgentStateDetector, type DetectorDeps } from '@/lib/agent-state/detector'
 import { draftRow, promptBoxDraftText, promptBoxHasDraft, rowWidth, type DraftRow } from '@/lib/prompt-draft'
 import { choiceFreeTextActive, choiceFreeTextFilled, type ChoiceQuestion } from '@/lib/choice-freetext'
-import { beforeDialog, heldScreen, isClaudeLoginCode, remoteInput, remoteMenu, screenModel, type RemoteInput, type RemoteScreen } from '@/lib/remote-input'
+import { beforeDialog, detectorMessageField, heldScreen, isClaudeLoginCode, remoteInput, remoteMenu, screenModel, type RemoteInput, type RemoteScreen } from '@/lib/remote-input'
 import { nextChoice, nextRequest } from '@/lib/choice-hook'
+import { questionResult, questionScreen, type QuestionScreen, type SubmittedQuestion } from '@/lib/question-screen'
 import { manifestForAgent } from '@/lib/agent-state/manifests'
 import { acceptsAgentHooks, BLOCKED_FIELD_MS } from '@/lib/agent-state/hook-signal'
 import { useAgentStateStore } from '@/store/agent-state-store'
@@ -528,7 +529,10 @@ function refreshDetector(id: string, entry: Entry): void {
     },
     isPaneWatched: () =>
       document.hasFocus() && selectFocusedTerminalId(useAppStore.getState()) === id,
-    messageFieldVisible: () => !!readRemoteInput(id)?.composer,
+    messageFieldVisible: () => {
+      const live = entries.get(id)
+      return !!live?.opened && !!live.config.agentId && detectorMessageField(live.config.agentId, remoteScreen(live))
+    },
     publish: (state, opts) => {
       // SWA-107: a dialog shape lives only as long as the pane stays blocked.
       // Esc (no Stop hook) or any other way out ends it, so a later dialog
@@ -2244,6 +2248,20 @@ function remoteScreen(entry: Entry): RemoteScreen {
   const buffer = entry.term.buffer.active
   return {
     rows: liveRows(entry), cols: entry.term.cols, cursor: buffer.cursorY, choice: entry.choice,
+    activeTab: i => {
+      const line = buffer.getLine(buffer.baseY + i)
+      if (!line) return
+      const cell = buffer.getNullCell()
+      let start = -1, end = -1
+      for (let x = 0; x < line.length; x++) {
+        line.getCell(x, cell)
+        if (!cell.isInverse()) continue
+        if (start === -1) start = x
+        else if (x !== end) return
+        end = x + 1
+      }
+      if (start >= 0) return line.translateToString(true, start, end)
+    },
     plain: i => {
       const line = buffer.getLine(buffer.baseY + i)
       return line ? draftRow(line, buffer.getNullCell()).text : ''
@@ -2291,6 +2309,18 @@ export function getRemoteInput(id: string, pasted?: string): RemoteInput | undef
 /** Grows with every question dialog the agent's hook reports. */
 export function getRemoteQuestions(id: string): number {
   return entries.get(id)?.questions ?? 0
+}
+
+export function getQuestionScreen(id: string, pasted?: string): QuestionScreen | undefined {
+  const entry = entries.get(id)
+  const agent = entry?.config.agentId
+  if (!entry?.opened || !agent || (entry.requested && !entry.choice?.length)) return
+  return questionScreen(agent, remoteScreen(entry), pasted)
+}
+
+export function getQuestionResult(id: string, screen: QuestionScreen, labels: string[], batch?: SubmittedQuestion[]): boolean {
+  const entry = entries.get(id)
+  return !!entry?.opened && questionResult(liveRows(entry), screen, labels, batch)
 }
 
 /** The live menu and status line for Remote. A pending permission hook always

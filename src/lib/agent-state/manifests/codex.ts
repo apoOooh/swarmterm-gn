@@ -73,6 +73,7 @@ export const codexManifest: Manifest = {
         { contains: ['pressentertoconfirmoresctocancel'] },
         { contains: ['entertosubmitanswer'] },
         { contains: ['entertosubmitall'] },
+        { regex: [/enter(?:submit|send|next)(?:⌃|ctrl\+)\]skip/i] },
         { contains: ['allowcommand?'] }
       ]
     },

@@ -31,6 +31,9 @@ Remote control is optional and requires a Rudelbruder account.
 - The paired browser can receive workspace and pane names, conversation history,
   session titles derived from CLI metadata or prompts, tool activity,
   subagent names and live screen text, including sensitive agent output.
+  For live questions the browser can show the current options and send your
+  selected answers back to the PC. These controls use the existing paired
+  connection. The CLI may record your answers in its conversation history.
   Tool activity includes a short command, file name or error per call.
   Opening an entry sends that call's recorded input and result.
   On request the PC also sends earlier lines retained in the terminal.

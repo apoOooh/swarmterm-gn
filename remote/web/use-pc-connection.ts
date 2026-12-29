@@ -182,7 +182,9 @@ export function usePaneWatch(
     const requestedView = revision.current
     watching.current = readLive ? 'live' : 'chat'
     const client = ref.current
-    const watch = { op: 'watch' as const, ...endpoint, text: watching.current }
+    // Chat initially uses a live subscription until its first history is available.
+    const watch = { op: 'watch' as const, ...endpoint, text: watching.current,
+      ...(readLive !== true && endpoint.paneId ? { forms: true as const } : {}) }
     async function subscribe() {
       const r = await client?.request(watch)
       if (cancelled || !r?.error || requestedView !== revision.current || client !== ref.current) return

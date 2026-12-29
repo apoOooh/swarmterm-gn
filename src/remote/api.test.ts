@@ -2,6 +2,7 @@ import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest'
 import { useMediaStore } from '@/store/media-store'
 import { checkDetectedMedia, readRemoteImage, readRemoteMediaChunk } from '@/tauri/files'
 import { MEDIA_CHUNK_BYTES, MEDIA_SMALL_CHUNK_BYTES } from './protocol'
+import { questionScreen, questionResult } from '@/lib/question-screen'
 import { workspaceGeneration } from './close'
 import { useAppStore, type Workspace } from '@/store/app-store'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
@@ -200,6 +201,9 @@ vi.mock('@/lib/terminal-registry', () => ({
   getTerminalAccountId: () => mock.bound,
   getRemoteInput: (_: string, pasted?: string) => beforeDialog(liveInput(pasted), mock.requestedAt, Date.now()),
   getRemoteQuestions: () => mock.questions,
+  getQuestionScreen: (_: string, pasted?: string) => mock.view && questionScreen(mock.agent, mock.view, pasted),
+  getQuestionResult: (_: string, initial: Parameters<typeof questionResult>[1], labels: string[], batch?: { question: string; labels: string[] }[]) =>
+    !!mock.view && questionResult(mock.view.rows, initial, labels, batch),
   manualSelection: () => mock.menu?.view,
   readScreenText: mock.screen,
   outputBoundary: () => 99,
@@ -242,6 +246,19 @@ async function currentPane() {
 async function generation() {
   return (await currentPane()).generation!
 }
+test('form commands reject foreign payloads, stale tokens and unnegotiated views', async () => {
+  const { generation, action } = await currentPane()
+  const command = {
+    ...request, text: undefined, op: 'question.submit' as const, generation, action, agent: mock.agent,
+    formToken: 'stale', confirmed: true, answer: { ids: ['1'] },
+  }
+  const { text: _text, ...valid } = command
+  for (const q of [valid, { ...valid, text: 'wrong' }, { ...valid, op: 'prompt.send' as const, text: 'wrong' },
+    { ...valid, op: 'question.open' as const }, { ...request, generation, forms: true as const }])
+    await expect(execute(q, () => true)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+})
+
 const stored = new Map<string, string>()
 beforeEach(async () => {
   stored.clear()
@@ -1832,6 +1849,60 @@ async function blockedRequest(text = 'my answer') {
   const { action, generation } = await currentPane()
   return { ...request, action, generation, text }
 }
+
+test('a legacy highlighted answer cannot reopen as a form after reconnect before redraw', async () => {
+  mock.agent = 'claude-code'
+  mock.state = 'blocked'
+  mock.questions = 20
+  askClaude(1)
+  const { generation, action, question } = await currentPane()
+  const watch = { id: 'w', op: 'watch' as const, workspaceId: 'one', paneId: 'pane', generation, forms: true as const }
+  const read = async () => (await execute({ id: 'i', op: 'workspace.list' }, connected, undefined, watch))
+    .workspaces![0].panes[0].questionForm
+  expect(await read()).toBeDefined()
+  await execute({ ...request, op: 'agent.answer', generation, action, text: question }, connected)
+  clearPeerCatalogs()
+  expect(await read()).toBeUndefined()
+  mock.questions++
+  expect(await read()).toBeDefined()
+})
+
+test('only the selected Chat watch gets a form and can advance two pages in one blocked interval', async () => {
+  mock.state = 'blocked'
+  const draw = (page: number, slow = false) => show([
+    '  Question ' + page + '/2 (' + (3 - page) + ' unanswered)', page === 1 ? 'First route?' : 'Second route?', '',
+    (slow ? '    ' : '  › ') + '1. Fast  Direct.', (slow ? '  › ' : '    ') + '2. Slow  Includes stops.', '',
+    '  tab to add notes | enter to submit ' + (page === 1 ? 'answer' : 'all'),
+    '  ←/→ to navigate questions | esc to interrupt',
+  ])
+  draw(1)
+  const { generation, questionForm } = await currentPane()
+  expect(questionForm).toBeUndefined()
+  const watch = { id: 'watch', op: 'watch' as const, workspaceId: 'one', paneId: 'pane', generation, forms: true as const }
+  const read = async (target = watch) => (await execute({ id: 'inv', op: 'workspace.list' }, connected, undefined, target))
+    .workspaces![0].panes[0]
+  expect((await read({ ...watch, generation: 'old' })).questionForm).toBeUndefined()
+  mock.state = 'idle'
+  expect((await read()).questionForm).toBeUndefined()
+  mock.state = 'blocked'
+  const send = async (id: string) => {
+    const { action, questionForm } = await read()
+    expect(questionForm?.mode).toBe('single')
+    const q = { ...watch, id: 'pick', op: 'question.submit' as const, action, agent: mock.agent,
+      confirmed: true, formToken: questionForm!.token, answer: { ids: [id] } }
+    const { forms: _forms, ...payload } = q
+    await expect(execute({ ...payload, action: undefined }, connected)).rejects.toMatchObject({ reason: 'view' })
+    const reply = await execute(payload, connected)
+    await expect(execute(payload, connected)).rejects.toThrow()
+    return reply.note
+  }
+  mock.write.mockImplementationOnce(() => draw(1, true)).mockImplementationOnce(() => draw(2))
+    .mockImplementationOnce(() => show(['• Questions 2/2 answered', '  • First route?', '    answer: Slow',
+      '  • Second route?', '    answer: Fast']))
+  expect(await send('2')).toBe('Next question')
+  expect(await send('1')).toBe('Submitted')
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[B', '\r', '\r'])
+})
 
 function showSideQuestion(draft = '') {
   const rule = '─'.repeat(60)

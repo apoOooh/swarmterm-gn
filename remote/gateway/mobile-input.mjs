@@ -43,6 +43,111 @@ async function hold(f, question) {
 }
 
 export function registerInput(mobile) {
+  mobile('question form negotiates pending chat and keeps optional notes with the chosen answer', async f => {
+    const { page } = f
+    await page.getByText('Other pane', { exact: true }).click()
+    await page.getByRole('button', { name: 'Back to chat' }).tap()
+    await f.untilRequest(rows => rows.some(q => q.op === 'watch' && q.paneId === 'other' && q.text === 'live' && q.forms))
+    Object.assign(f.snapshot.workspaces[0].panes[0], { ...menu, questionForm: {
+      token: 'ask', mode: 'single', question: 'Choose a route', notes: true, other: true,
+      options: [{ id: 'one', label: 'Express' }, { id: 'two', label: 'Scenic' }],
+    } })
+    await f.push(f.snapshot)
+    await page.getByRole('radio', { name: 'Express' }).check()
+    await page.getByLabel('Optional notes').fill('Arrive early')
+    await page.getByRole('radio', { name: 'Scenic' }).check()
+    assert.equal(await page.getByLabel('Optional notes').inputValue(), '')
+    await page.getByRole('radio', { name: 'Write another answer' }).check()
+    assert.equal(await page.getByLabel('Your answer').inputValue(), '')
+    await page.getByLabel('Your answer').fill('Walk')
+    await page.getByRole('radio', { name: 'Express' }).check()
+    assert.equal(await page.getByLabel('Optional notes').inputValue(), 'Arrive early')
+    await page.getByRole('button', { name: 'Send answer', exact: true }).tap()
+    await f.untilRequest(rows => rows.some(q => q.op === 'question.submit'))
+    assert.deepEqual(writes(f).map(q => q.answer), [{ ids: ['one'], text: 'Arrive early' }])
+  })
+
+  mobile('question form submits Claude tabs once and keeps draft and local queue separate', async f => {
+    const { page } = f
+    await changeInDirectory(f, 'claude-code')
+    await open(page)
+    await page.setViewportSize({ width: 340, height: 600 })
+    const field = page.getByLabel('Message claude-code')
+    await field.fill('Save for chat')
+    const button = name => page.getByRole('button', { name, exact: true })
+    const form = {
+      token: 'first', mode: 'single', page: 1, total: 2, question: 'Where to save?',
+      options: [{ id: 'a', label: 'Project' }, { id: 'b', label: 'Downloads', description: 'Keep a local copy' }],
+    }
+    await change(f, { ...menu, input: 'answer', question: 'legacy screen', questionForm: form })
+    await page.getByText('Where to save?').waitFor()
+    assert.ok(f.requests.some(q => q.op === 'watch' && q.text === 'chat' && q.forms === true))
+    assert.ok(await button('Confirm highlighted answer').isHidden())
+    assert.ok(await button('Send answer').isDisabled())
+    assert.ok(await field.evaluate(el => document.activeElement === el))
+    await button('Wait for chat').tap()
+    await queue(page).getByText('Save for chat').waitFor()
+    await field.fill('Untouched draft')
+    await page.getByText('Keep a local copy').tap()
+    assert.equal(writes(f).length, 0)
+    await button('Send answer').tap()
+    await f.untilRequest(rows => rows.some(q => q.op === 'question.submit'))
+    await page.waitForFunction(() => document.querySelector('.question-form button.primary')?.disabled)
+    await change(f, { ...menu, questionForm: { ...form, token: 'second', mode: 'multiple', page: 2,
+      question: 'What to include?', all: true, options: [
+        { id: 'x', label: 'Summary', checked: true }, { id: 'y', label: 'Charts' }, { id: 'z', label: 'Source' },
+      ] } })
+    await page.getByText('Question 2 of 2').waitFor()
+    assert.ok(await page.getByRole('checkbox', { name: 'Summary' }).isChecked())
+    await page.getByText('Summary', { exact: true }).tap()
+    await page.getByText('Charts', { exact: true }).tap()
+    await page.getByRole('checkbox', { name: 'Source' }).press('Space')
+    await button('Send all').tap()
+    await f.untilRequest(rows => rows.filter(q => q.op === 'question.submit').length === 2)
+    assert.deepEqual(writes(f).map(q => [q.op, q.formToken, q.answer, q.confirmed]), [
+      ['question.submit', 'first', { ids: ['b'] }, true],
+      ['question.submit', 'second', { ids: ['y', 'z'] }, true],
+    ])
+    await change(f, { status: 'idle', questionForm: undefined })
+    await f.untilRequest(rows => rows.some(q => q.op === 'prompt.send'))
+    assert.equal(writes(f)[2].text, 'Save for chat')
+    assert.equal(await field.inputValue(), 'Untouched draft')
+  })
+
+  mobile('question form opens Codex from ordinary chat and discards stale selections', async f => {
+    const { page } = f
+    const field = await open(page)
+    const button = name => page.getByRole('button', { name, exact: true })
+    await change(f, { ...menu, input: 'message', questionForm: {
+      mode: 'opener', token: 'open', question: 'Question available', options: [],
+    } })
+    await button('Open question').waitFor()
+    assert.ok(await button('Interrupt agent').isEnabled())
+    await submit(page, field, 'Ordinary message')
+    await button('Open question').tap()
+    await f.untilRequest(rows => rows.some(q => q.op === 'question.open'))
+    const form = { mode: 'single', token: 'one', question: 'Where?', options: [
+      { id: 'local', label: 'Local' }, { id: 'cloud', label: 'Cloud' },
+    ] }
+    await change(f, { ...menu, questionForm: form })
+    await page.getByRole('radio', { name: 'Local' }).check()
+    await change(f, { ...menu, questionForm: { ...form, token: 'two', question: 'Where next?' } })
+    await page.getByText('Where next?').waitFor()
+    assert.ok(await button('Send answer').isDisabled())
+    await page.getByRole('radio', { name: 'Cloud' }).check()
+    f.respond = () => ({ error: 'Check the current screen.', delivery: 'unknown' })
+    await button('Send answer').tap()
+    await page.getByText('Check the current screen.').waitFor()
+    assert.ok(await button('Send answer').isDisabled())
+    assert.deepEqual(writes(f).map(q => [q.op, q.formToken, q.answer]), [
+      ['prompt.send', undefined, undefined], ['question.open', 'open', undefined],
+      ['question.submit', 'two', { ids: ['cloud'] }],
+    ])
+    await button('Show screen').tap()
+    await page.getByText('12 passed').waitFor()
+    assert.equal(f.requests.filter(q => q.op === 'watch').at(-1).forms, undefined)
+  })
+
   mobile('quoted reply retains the same text through queue and release', async f => {
     const field = await open(f.page)
     await f.page.getByRole('button',{name:'Reply to this message'}).tap()

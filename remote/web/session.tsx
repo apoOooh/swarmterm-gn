@@ -64,6 +64,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const desktop = useSyncExternalStore(onWidthChange, () => wide.matches)
   const [notice, notify] = useState('')
   const [acting, lock] = useState(false)
+  const [submittedForm, markSubmitted] = useState<string>()
+  const questionSending = useRef(false)
   const [creating, choose] = useState<CreateIntent>()
   const [poolEdit, editPool] = useState<{ trigger: HTMLButtonElement; pool?: RemotePool }>()
   const [output, display] = useState<{ output?: string; olderOutput?: number }>({})
@@ -297,10 +299,46 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   }
   const menuId = p?.menu?.id
   useEffect(() => {
+    if (p?.questionForm) {
+      menuUntil.current = 0
+      return
+    }
     if (!menuId || Date.now() > menuUntil.current) return
     menuUntil.current = 0
     navigate(target, true)
-  }, [menuId])
+  }, [menuId, p?.questionForm?.token])
+
+  async function sendQuestion(request: Omit<Request, 'id'>) {
+    const client = ref.current
+    const token = request.formToken
+    if (!client || !ready || pcQuiet || busy || pressing || readLive || document.hidden ||
+        !token || questionSending.current || submittedForm === token || current.current !== target) return
+    // The watch can already have replaced this form before React updates the button.
+    const latest = findPane(received.current ?? [], target)
+    if (!latest.p || latest.w?.saved || latest.p.generation !== request.generation ||
+        latest.p.agent !== request.agent || latest.p.questionForm?.token !== token ||
+        latest.p.action !== request.action || latest.p.phase === 'exited') {
+      notify('Question changed. Check the current choices.')
+      return
+    }
+    const start = revision.current
+    questionSending.current = true
+    markSubmitted(token)
+    lock(true)
+    notify('')
+    try {
+      const result = await client.request(request)
+      if (client !== ref.current || current.current !== target || revision.current !== start ||
+          identity.current !== request.generation) return
+      const next = findPane(received.current ?? [], target).p?.questionForm
+      if (next && next.token !== token) return
+      if (result.delivery === 'unsent') markSubmitted(undefined)
+      notify(result.error || result.note || '')
+    } finally {
+      questionSending.current = false
+      lock(false)
+    }
+  }
   // Unknown CLI screens use the manual channel. Never reinterpret an old
   // menu token or send an arrow to a different prompt after a redraw.
   const checkingKey = useRef(false)
@@ -791,11 +829,13 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
               contentError={contentError}
               composer={composer}
               busy={busy}
+              questionBusy={!!submittedForm && submittedForm === p.questionForm?.token}
               commands={commands}
               press={press}
               pressing={pressing > 0}
               act={(command, trigger) => {
                 const request: Omit<Request, 'id'> = paneRequest(w.id, p, command)
+                if (command.op === 'question.open' || command.op === 'question.submit') return void sendQuestion(request)
                 if (request.anyway !== undefined) request.confirmed = true
                 confirmation.act(request, trigger, undefined, undefined, screen(request))
               }}
