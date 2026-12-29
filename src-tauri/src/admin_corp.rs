@@ -3,7 +3,7 @@
 //! There are no MCP tools, no broker and no server list in the binary.
 
 #[derive(Default)]
-pub struct Admin;
+pub struct Admin {}
 
 pub fn init(_app: &tauri::AppHandle) {}
 pub fn shutdown(_app: &tauri::AppHandle) {}
