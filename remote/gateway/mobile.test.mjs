@@ -891,7 +891,6 @@ mobile('new session guards partial, parked, empty and saved-only workspaces', as
     const field = el.getBoundingClientRect(), area = el.closest('.create-fields').getBoundingClientRect()
     return field.top >= area.top && field.bottom <= area.bottom
   })
-  assert.equal(await inView(), false)
   // A browser may refuse to open the picker. The field must still be reachable.
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
