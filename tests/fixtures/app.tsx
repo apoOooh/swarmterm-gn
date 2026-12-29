@@ -48,7 +48,13 @@ mockIPC(async (command, raw) => {
   if (command === 'admin_state') return structuredClone(admin.state)
   if (command === 'admin_answer') { admin.answers.push(new TextDecoder().decode(raw as Uint8Array)); return }
   if (command === 'plugin:path|resolve_directory') return '/project'
-  if (command === 'create_terminal') { counters.created++; counters.spawns.push({ ...args.options, terminalId: args.id }); terminals.set(args.id, { cwd: args.options.cwd, channel: args.onData }); return { ok: true, pid: counters.created, shell: '/bin/bash' } }
+  const upgrade = sessionStorage.getItem('fixture-deployment')
+  if (command === 'deployment_request') return upgrade ? 'test-request' : null
+  if (command === 'deployment_restored') {
+    sessionStorage.setItem('fixture-restored', JSON.stringify(args))
+    return
+  }
+  if (command === 'create_terminal') { counters.created++; counters.spawns.push({ ...args.options, terminalId: args.id }); terminals.set(args.id, { cwd: args.options.cwd, channel: args.onData }); return { ok: true, pid: counters.created, shell: '/bin/bash', ...(upgrade && { spawnId: 'live-' + args.id }) } }
   if (command === 'inspect_saved_workspace') return { rootAvailable: !!files[args.cwd]?.dir, panes: args.panes.map((p: any) => ({ directoryAvailable: !!files[p.cwd]?.dir, sessionAvailable: !missingSessions.has(p.sessionId), accountAvailable: !p.accountId || !unavailableAccountDirs.has(p.accountId) && accounts.some(account => account.id === p.accountId && account.agentId === p.agentId) })) }
   if (command === 'list_agent_accounts') { counters.accountReads++; return accounts.map(account => ({ ...account })) }
   if (command === 'save_agent_account') { const input = args.account; const account = { ...input, id: input.id ?? crypto.randomUUID(), configDir: input.configDir ?? '/accounts/' + input.name }; const index = accounts.findIndex(a => a.id === account.id); if (index < 0) accounts.push(account); else accounts[index] = account; return account }
@@ -70,8 +76,8 @@ mockIPC(async (command, raw) => {
   // Fixture sessions never have a transcript on disk: nothing to carry.
   if (command === 'transfer_agent_session') { counters.transfers.push(`${args.sessionId}:${args.fromAccountId ?? 'default'}->${args.toAccountId ?? 'default'}`); return false }
   // Terminal host off: nothing survived, so saved workspaces open fresh (SWA-56).
-  if (command === 'terminal_host_get_settings') return { enabled: false }
-  if (command === 'terminal_host_detached') return []
+  if (command === 'terminal_host_get_settings') return { enabled: !!upgrade }
+  if (command === 'terminal_host_detached') return upgrade ? JSON.parse(upgrade) : []
   if (command === 'terminal_host_keep' || command === 'terminal_host_release') return
   if (command === 'kill_terminal') { counters.killed++; terminals.delete(args.id); return }
   if (command === 'plugin:dialog|message') return

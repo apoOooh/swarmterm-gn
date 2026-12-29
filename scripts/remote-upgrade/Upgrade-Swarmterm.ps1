@@ -114,6 +114,7 @@ $script:Steps = [System.Collections.Generic.List[string]]::new()
 $script:GatewayIps = @()
 $script:LogFile = $null
 $script:LinkSince = [datetime]::MinValue   # only sockets created after this count
+$script:RestoreNonce = $null
 $script:PanePids = @()          # @{ Id; Created } of pane processes at preflight
 $script:Changed = $false        # set before the first change to the installation
 $script:RollbackStarted = $false
@@ -471,6 +472,34 @@ function Remove-AsideExes {
 }
 
 # Starts the app through Explorer so it runs with the shell's environment and outside this task.
+# Only installers with the restore handshake can produce a receipt.
+# Write after installation so a still-running old renderer cannot consume it.
+function Request-WorkspaceRestore {
+    if ([version]$NewVersion -le [version]'1.37.0') { return }
+    $script:RestoreNonce = [guid]::NewGuid().ToString('N')
+    $request = Join-Path $DataDir 'workspace-upgrade.request'
+    [IO.File]::WriteAllText($request, "$NewVersion $script:RestoreNonce", [Text.Encoding]::ASCII)
+}
+
+function Test-WorkspaceRestore([int]$Alive) {
+    if (-not $script:RestoreNonce) { return $true }
+    $receipt = Join-Path $DataDir "workspace-upgrade-$script:RestoreNonce.ready"
+    if (-not [IO.File]::Exists($receipt)) { return $false }
+    $text = [IO.File]::ReadAllText($receipt)
+    if ($text -notmatch '\A([0-9]{1,6}) ([0-9]{1,6})\z') { return $false }
+    $count = [int]$Matches[1]
+    $attached = [int]$Matches[2]
+    Add-Step "renderer restored $count workspaces and verified $attached original pane generations"
+    return ($Alive -eq 0 -or ($count -gt 0 -and $attached -ge $Alive))
+}
+
+function Clear-WorkspaceRestore {
+    if (-not $script:RestoreNonce) { return }
+    Remove-Item -LiteralPath (Join-Path $DataDir 'workspace-upgrade.request') -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $DataDir "workspace-upgrade-$script:RestoreNonce.ready") -Force -ErrorAction SilentlyContinue
+    $script:RestoreNonce = $null
+}
+
 function Start-App {
     # Rollback also makes a last-resort restart attempt from finally. Never
     # launch an unknown mixture of app, host and runner after a failed copy.
@@ -761,6 +790,7 @@ function Invoke-Upgrade {
     Backup-State $script:RunDir
     if (-not (Wait-Quiet)) { Write-Result 'aborted-not-quiet' 'no quiet moment without hook helpers; nothing changed'; return }
     if (-not (Install-New)) { return Invoke-Rollback "installer did not produce $NewVersion" }
+    Request-WorkspaceRestore
     if (-not (Start-App)) { return Invoke-Rollback 'new app did not start' }
     $appStart = Get-Date
     Add-Step 'new app started'
@@ -778,6 +808,10 @@ function Invoke-Upgrade {
     foreach ($m in @($script:PanePids | Where-Object { $aliveIds -notcontains $_.Id })) { Add-Step "WARNING: pane process $($m.Id) is gone" }
     if ($script:PanePids.Count -gt 0 -and $alive.Count -eq 0) { return Invoke-Rollback 'all panes closed: the new renderer did not report keep' }
     if (-not (Test-Path -LiteralPath (Join-Path $DataDir 'remote-control.bin'))) { return Invoke-Rollback 'credential deleted after connect' }
+    if (-not (Test-WorkspaceRestore $alive.Count)) {
+        return Invoke-Rollback 'desktop did not verify workspace restore and pane reattachment'
+    }
+    Clear-WorkspaceRestore
     Add-Step "waiting up to $ConfirmMinutes min for $(Join-Path $script:RunDir 'confirmed')"
     $script:AwaitingSince = Get-Date
     Write-Result 'awaiting-confirmation' "$NewVersion running, link up; waiting for the user"
@@ -842,6 +876,7 @@ function Invoke-Main {
         }
     } finally {
         if ($lock) {
+            Clear-WorkspaceRestore
             try { if ($Mode -eq 'Run' -and $script:Changed -and @(Get-MainProcesses).Count -eq 0) { Start-App | Out-Null } } catch { }
             # Also after an error between the two. The service itself checks what it starts.
             try { if ($Mode -eq 'Run' -and $script:Changed) { Start-BootService } } catch { }

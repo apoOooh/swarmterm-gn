@@ -25,6 +25,7 @@ mod json_style;
 mod links;
 mod marked_media;
 mod mcp;
+mod upgrade_restore;
 // Public so `main.rs` can reach `--mcp-stdio` without booting Tauri.
 mod first_run;
 pub mod mcp_stdio;
@@ -358,6 +359,8 @@ pub fn run() {
             host_client::terminal_host_set_settings,
             host_client::terminal_host_status,
             host_client::terminal_host_detached,
+            upgrade_restore::deployment_request,
+            upgrade_restore::deployment_restored,
             host_client::terminal_host_keep,
             host_client::terminal_host_release,
             voice::voice_focus_response,

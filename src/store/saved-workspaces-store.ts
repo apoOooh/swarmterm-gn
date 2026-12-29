@@ -1,3 +1,4 @@
+import { deploymentPlan, deploymentRequest, rememberOpen, verifyDeployment } from '@/lib/deployment-workspaces'
 import { TakeoverError } from '@/remote/boot-failure'
 import { flushBoot, syncBoot } from '@/remote/boot-snapshot'
 import { create } from 'zustand'
@@ -32,7 +33,7 @@ interface SavedState {
   forget: (id: string) => void
   setAutoOpen: (id: string, on: boolean) => void
   moveAutoOpen: (id: string, delta: -1 | 1) => void
-  openAutostart: () => Promise<void>
+  openAutostart: (list?: SavedWorkspace[], active?: string) => Promise<void>
   dismissNotice: () => void
 }
 
@@ -110,7 +111,7 @@ export async function prepareWorkspaceHandoff(expected: [string, string][]) {
       if (handoff !== transfer) return
       handoff = undefined
       const saved = useSavedWorkspacesStore.getState()
-      if (saved.writable) persist(saved.entries)
+      if (saved.writable) { persist(saved.entries); rememberTabs() }
     },
   }
 }
@@ -227,8 +228,7 @@ export const useSavedWorkspacesStore = create<SavedState>((set, get) => ({
     const entries = moveAutoOpen(get().entries, id, delta)
     set({ entries }); persist(entries)
   },
-  openAutostart: async () => {
-    const list = autoOpenList(get().entries)
+  openAutostart: async (list = autoOpenList(get().entries), active) => {
     if (!list.length) { set({ autostarting: false }); return }
     set({ autostarting: true })
     try {
@@ -243,7 +243,8 @@ export const useSavedWorkspacesStore = create<SavedState>((set, get) => ({
         if (notice) notices.push(`${saved.name}: ${notice}`)
       }
       if (notices.length) set({ notice: notices.join(' ') })
-      const first = list.map(w => useAppStore.getState().workspaces.find(ws => ws.savedId === w.id)).find(Boolean)
+      const first = useAppStore.getState().workspaces.find(ws => active && ws.savedId === active) ??
+        list.map(w => useAppStore.getState().workspaces.find(ws => ws.savedId === w.id)).find(Boolean)
       if (first) useAppStore.getState().setActiveWorkspace(first.id)
     } finally { set({ autostarting: false }) }
   },
@@ -267,6 +268,38 @@ export function setOpenWorkspaceAutoOpen(savedId: string, on: boolean): void {
   sync?.flush()
   useSavedWorkspacesStore.getState().setAutoOpen(savedId, on)
 }
+let tracking = false
+function rememberTabs() {
+  if (!tracking || handoff || !useSavedWorkspacesStore.getState().writable) return
+  const { workspaces, activeWorkspaceId } = useAppStore.getState()
+  try { rememberOpen(window.localStorage, workspaces, activeWorkspaceId) }
+  catch { useSavedWorkspacesStore.setState({ error: 'Could not save open tabs for deployment.' }) }
+}
+
+async function restoreStartup(entries: SavedWorkspace[]) {
+  const store = useSavedWorkspacesStore.getState()
+  useSavedWorkspacesStore.setState({ autostarting: true })
+  try {
+    const nonce = await deploymentRequest().catch(() => null)
+    if (!nonce) {
+      await store.openAutostart()
+    } else {
+      const detached = await detachedPanes()
+      if (detached.length) hostPaneIds = true
+      const plan = deploymentPlan(window.localStorage, entries, detached)
+      await store.openAutostart(plan.list, plan.active)
+      const { getTerminalSpawnId } = await import('@/lib/terminal-registry')
+      await verifyDeployment(nonce, plan, () => new Map(useAppStore.getState().workspaces.flatMap(w =>
+        w.savedId ? [[w.savedId, new Set(collectLeaves(w.layout).map(l => l.terminalId))] as const] : []
+      )), getTerminalSpawnId)
+    }
+    tracking = true
+    rememberTabs()
+  } catch (e) {
+    useSavedWorkspacesStore.setState({ autostarting: false, error: e instanceof Error ? e.message : 'Workspace restore failed.' })
+  }
+}
+
 export function wireSavedWorkspaces(): () => void {
   sync?.dispose()
   useSavedWorkspacesStore.getState().hydrate()
@@ -278,12 +311,16 @@ export function wireSavedWorkspaces(): () => void {
     // rest (or all of them after its deadline if this never arrives).
     const ids = savedPaneIds(useSavedWorkspacesStore.getState().entries)
     void detachedPanes().then(list => { if (list.length) return keepDetachedPanes(ids) }).catch(() => undefined)
-    void useSavedWorkspacesStore.getState().openAutostart()
+    void restoreStartup(entries)
   }
   const current = startSavedWorkspaceSync({ app: useAppStore, shell: () => useTerminalPrefStore.getState().shellId, paneIds: () => hostPaneIds, save: entries => useSavedWorkspacesStore.getState().save(entries) })
   sync = current
   void getTerminalHostSettings().then(s => setSavedPaneIds(s.enabled)).catch(() => undefined)
+  const untabs = useAppStore.subscribe((next, prev) => {
+    if (next.activeWorkspaceId !== prev.activeWorkspaceId || next.workspaces.length !== prev.workspaces.length ||
+        next.workspaces.some((w, i) => w.savedId !== prev.workspaces[i]?.savedId)) rememberTabs()
+  })
   const unpref = useTerminalPrefStore.subscribe((next, prev) => { if (next.shellId !== prev.shellId) current.refresh() })
   window.addEventListener('pagehide', current.flush)
-  return () => { unpref(); window.removeEventListener('pagehide', current.flush); current.dispose(); if (sync === current) sync = undefined }
+  return () => { untabs(); unpref(); window.removeEventListener('pagehide', current.flush); current.dispose(); if (sync === current) sync = undefined }
 }
