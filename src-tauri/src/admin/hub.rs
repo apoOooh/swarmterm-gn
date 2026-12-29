@@ -200,7 +200,7 @@ impl Hub {
     }
 
     /// Use up `ticket`. A second call with the same one is refused. `alive` as
-    /// in `sweep`, which may not have seen yet that the pane is gone.
+    /// in `sweep`, which may not have run since the pane went or the request expired.
     pub fn attempt(
         &mut self,
         id: &str,
@@ -213,7 +213,7 @@ impl Hub {
             return None;
         }
         let request = self.request.as_mut()?;
-        if request.id != id || request.ticket.as_deref() != Some(ticket) || now >= request.expires {
+        if request.id != id || request.ticket.as_deref() != Some(ticket) {
             return None;
         }
         request.ticket = None;

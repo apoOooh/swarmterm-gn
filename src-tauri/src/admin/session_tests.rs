@@ -213,6 +213,7 @@ fn failures_are_reduced_to_fixed_words() {
         ("ssh-key", Problem::SshKey),
         ("sudoer", Problem::Sudoer),
         ("dropped", Problem::Network),
+        ("unknown", Problem::Sudo),
         ("damaged", Problem::Lost),
     ] {
         let Some(ran) = run_with(mode, PASSWORD, LIMITS, end_now) else {

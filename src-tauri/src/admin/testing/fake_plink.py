@@ -79,6 +79,11 @@ if mode == "sudoer":
     line()
     tell("\nsomeone is not in the sudoers file.\n")
     sys.exit(1)
+if mode == "unknown":
+    tell(ask)
+    line()
+    tell("\nsudo: account validation failure\n")
+    sys.exit(1)
 if mode == "dropped":
     tell(ask)
     line()

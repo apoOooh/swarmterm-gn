@@ -23,6 +23,7 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }))
 import type { AdminSnapshot } from '@/tauri/admin'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import registry from '@/lib/terminal-registry.ts?raw'
 import { keepsFocus } from '@/lib/terminal-focus'
 import { AdminReview } from './AdminReview'
 import { adminReply, adminView, clearAdmin, refreshAdmin, useAdmin } from './admin'
@@ -147,4 +148,8 @@ test('the password field on the PC keeps the keyboard and is never covered', () 
   expect(asked).toEqual(['[data-keeps-focus] input'])
   expect(keepsFocus({ closest: () => null })).toBe(false)
   expect(keepsFocus(null)).toBe(false)
+  // The registry cannot be built without a DOM (terminal-registry-unicode.test.ts).
+  const source = registry.replaceAll('\r\n', '\n')
+  const body = source.slice(source.indexOf('export function focusTerminal('))
+  expect(body.slice(0, body.indexOf('term.focus()'))).toMatch(/\n  if \(.*keepsFocus\(document\.activeElement\)\) return\n/)
 })
