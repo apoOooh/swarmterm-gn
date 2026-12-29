@@ -887,8 +887,17 @@ mobile('new session guards partial, parked, empty and saved-only workspaces', as
     return field.top >= area.top && field.bottom <= area.bottom
   })
   assert.equal(await inView(), false)
+  // A browser may refuse to open the picker. The field must still be reachable.
+  const errors = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  await page.evaluate(() => {
+    window.pickerCalls = 0
+    HTMLSelectElement.prototype.showPicker = () => { window.pickerCalls++; throw new Error('refused') }
+  })
   await button(dialog, 'Choose a workspace').tap()
   assert.ok(await inView())
+  assert.equal(await page.evaluate(() => window.pickerCalls), 1)
+  assert.deepEqual(errors, [])
   assert.ok(await picker.evaluate((el) => el === document.activeElement))
   await picker.selectOption('w')
   assert.ok(await button(dialog, 'Start session').isEnabled())
