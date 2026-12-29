@@ -17,7 +17,7 @@ $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 $sandbox = Join-Path ([IO.Path]::GetTempPath()) 'swarmterm-upgrade-test'
 $regRoot = 'HKCU\Software\SwarmtermUpgradeTest'
-$scenarios = 'payload', 'happy', 'locked-exe', 'second-attempt', 'no-confirm', 'bad-install', 'installer-exit-code',
+$scenarios = 'payload', 'workspace-ok', 'workspace-hidden', 'workspace-stale', 'happy', 'locked-exe', 'second-attempt', 'no-confirm', 'bad-install', 'installer-exit-code',
 'installer-hang', 'new-link-down', 'all-links-down', 'gateway-down', 'cred-deleted', 'panes-closed',
 'preflight-no-link', 'preflight-two-sockets', 'not-quiet', 'aside-safe', 'link-swap', 'restore-fails-gw-down',
 'rollback-throws', 'rollback-reconnect', 'lock-held', 'cred-changed', 'early-confirm', 'error-before-change', 'error-after-change', 'task-run',
@@ -151,6 +151,7 @@ $newBody = switch ($Scenario) {
     'cred-changed' { "Stop-ByPath; Install new 1.35.14; Set-Content (Join-Path `$data 'remote-control.bin') 'changed-by-new'" }
     'installer-hang' { 'Stop-ByPath; Start-Sleep 60' }
     'installer-exit-code' { 'Stop-ByPath; Install new 1.35.14; exit 2' }
+    { $_ -like 'workspace-*' } { 'Stop-ByPath; Install new 1.37.1' }
     default { 'Stop-ByPath; Install new 1.35.14' }
 }
 $newInst = New-FakeInstaller 'new-setup' $newBody
@@ -243,10 +244,18 @@ $script:Calls = 0
 $script:GwCalls = 0
 function Resolve-GatewayIps { '127.0.0.1' }
 if ($worker) { function Get-BootService { $worker } }
+if ($Scenario -like 'workspace-*') { $NewVersion = '1.37.1' }
 function Get-LinkConnections {
     $script:Calls++
     if (@(Get-MainProcesses).Count -eq 0) { return @() }
     $isNew = Test-Hashes $InstallDir $NewHashes
+    if ($isNew -and $Scenario -like 'workspace-*') {
+        $request = [IO.File]::ReadAllText((Join-Path $data 'workspace-upgrade.request'))
+        if ($request -notmatch '^1\.37\.1 ([0-9a-f]{32})$') { throw 'missing deployment request' }
+        $token = if ($Scenario -eq 'workspace-stale') { '0' * 32 } else { $Matches[1] }
+        $report = if ($Scenario -eq 'workspace-hidden') { '1 0' } else { '2 1' }
+        [IO.File]::WriteAllText((Join-Path $data "workspace-upgrade-$token.ready"), $report)
+    }
     $up = switch ($Scenario) {
         'preflight-no-link' { $false }
         { $_ -in 'boot-service', 'boot-stuck', 'boot-added', 'new-link-down', 'cred-changed', 'rollback-reconnect' } { -not $isNew }
@@ -304,7 +313,7 @@ if ($Scenario -eq 'locked-exe') {
     }
 }
 $confirmJob = $null
-if ($Scenario -notin 'no-confirm', 'early-confirm') {
+if ($Scenario -notin 'no-confirm', 'early-confirm', 'workspace-hidden', 'workspace-stale') {
     $confirmJob = Start-Job { param($d) for ($i = 0; $i -lt 120; $i++) { if (Test-Path (Join-Path $d 'result.json')) { $r = Get-Content (Join-Path $d 'result.json') -Raw; if ($r -match 'awaiting-confirmation') { Set-Content (Join-Path $d 'confirmed') 'ok'; break } }; Start-Sleep -Milliseconds 300 } } -ArgumentList $runDir
 }
 
@@ -330,6 +339,9 @@ $rollbacks = ([regex]::Matches($steps, 'rollback: ')).Count
 $logText = Get-Content (Join-Path $runDir 'upgrade.log') -Raw
 $credAside = @(Get-ChildItem $data -Filter 'remote-control.bin.changed-*').Count
 $expect = @{
+    'workspace-ok' = { $res.outcome -eq 'upgraded' -and $steps -match 'renderer restored 2 workspaces' -and -not (Test-Path (Join-Path $data 'workspace-upgrade*')) }
+    'workspace-hidden' = { $res.outcome -eq 'rolled-back' -and $isOld -and $steps -match 'did not verify workspace' }
+    'workspace-stale' = { $res.outcome -eq 'rolled-back' -and $isOld -and $steps -match 'did not verify workspace' }
     'happy'                 = { $res.outcome -eq 'upgraded' -and $isNew -and $ver -eq '1.35.14' -and $mains -eq 1 -and $credSame -and $asideLeft -eq 0 }
     'locked-exe'            = { $res.outcome -eq 'upgraded' -and $isNew -and $mains -eq 1 }
     'second-attempt'        = { $res.outcome -eq 'upgraded' -and $isNew -and $steps -match 'install attempt 2' }

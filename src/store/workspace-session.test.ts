@@ -21,6 +21,7 @@ it('keeps the previous session intact through partial startup, then follows orde
   let resume!: () => void
   const wait = new Promise<void>(resolve => { resume = resolve })
   const invoke = vi.fn(async (command: string, args?: { cwd: string }) => {
+    if (command === 'deployment_request') return null
     if (command === 'terminal_host_detached') return [{ terminalId: 'b', cwd: '/live', meta: null }]
     if (command === 'terminal_host_get_settings') return { enabled: true }
     if (command === 'inspect_saved_workspace') {
@@ -53,6 +54,8 @@ it('keeps the previous session intact through partial startup, then follows orde
     invoke.mockClear()
     app().moveWorkspace(a.id, pin.id)
     app().setActiveWorkspace(a.id)
+    expect(storage.setItem.mock.calls.every(([key]) => key === SESSION_KEY || key === 'swarmterm-open-workspaces-v1')).toBe(true)
+    storage.setItem.mockClear()
     app().setFocusedLeaf(collectLeaves(a.layout)[0].id)
     await flushSavedWorkspaces()
     expect(readSession(storage)).toEqual({ open: [{ id: 'a', focus: 0 }, { id: 'pin', focus: 1 }, { id: 'b', focus: 1 }], activeId: 'a' })

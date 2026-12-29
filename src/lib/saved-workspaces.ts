@@ -179,7 +179,7 @@ function parseNode(value: unknown, depth = 0): SavedNode | undefined {
   return a && b ? { type: 'split', direction: value.direction as 'horizontal' | 'vertical', sizes: value.sizes as [number, number], children: [a, b] } : undefined
 }
 
-export function readSaved(storage: Pick<SavedStorage, 'getItem'>, session = readSession(storage)): SavedWorkspace[] {
+export function readSaved(storage: Pick<SavedStorage, 'getItem'>, session = readSession(storage), deploymentIds: string[] = []): SavedWorkspace[] {
   const raw = storage.getItem(SAVED_WORKSPACES_KEY)
   if (raw === null) return []
   let value: unknown
@@ -197,7 +197,7 @@ export function readSaved(storage: Pick<SavedStorage, 'getItem'>, session = read
     const accountSelections = parseSelections(item.accountSelections)
     list.push({ id: item.id, name: item.name, cwd: item.cwd, worktreeMode: item.worktreeMode, updatedAt: item.updatedAt, layout, ...autoOpen, ...(accountSelections ? { accountSelections } : {}), ...(item.normalBuildPriority === true ? { normalBuildPriority: true as const } : {}) })
   }
-  return capSaved(list, new Set(session?.open.map(w => w.id)))
+  return capSaved(list, new Set([...deploymentIds, ...(session?.open.map(w => w.id) ?? [])]))
 }
 /** Keep every pinned and open workspace, then fill any remaining history slots. */
 function capSaved(list: SavedWorkspace[], open?: ReadonlySet<string>): SavedWorkspace[] {

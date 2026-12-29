@@ -186,3 +186,32 @@ test('missing root aborts; missing worktree, session and CLI degrade with visibl
   expect(spawns.map((s: any) => s.cwd)).toEqual(Array(4).fill('/project'))
   expect(spawns.map((s: any) => s.initialCommand)).toEqual(['claude --permission-mode default', 'claude --permission-mode default', undefined, undefined])
 })
+
+test('deployment reattaches both same-name workspaces even with ordinary session restore off', async ({ page }) => {
+  await page.evaluate(k => {
+    const workspaces = ['pinned', 'active', 'closed'].map((id, i) => ({
+      id, name: 'claude', cwd: '/project', updatedAt: i, worktreeMode: false,
+      ...(i === 0 && { autoOpen: 0 }),
+      layout: { type: 'leaf', cwd: '/project', shellId: 'default', agentId: 'codex', terminalId: 'term-' + id },
+    }))
+    localStorage.setItem(k, JSON.stringify({ version: 1, workspaces }))
+    localStorage.setItem('swarmterm-open-workspaces-v1', JSON.stringify({ ids: ['pinned', 'active'], active: 'active' }))
+    localStorage.setItem('swarmterm-workspace-session', JSON.stringify({ version: 1, disabled: true }))
+    sessionStorage.setItem('fixture-deployment', JSON.stringify(workspaces.slice(0, 2).map(w => ({
+      terminalId: w.layout.terminalId, spawnId: 'live-' + w.layout.terminalId,
+      cwd: w.cwd, pid: 1, meta: { agentId: w.layout.agentId },
+    }))))
+  }, key)
+  await page.reload()
+  await expect.poll(() => page.evaluate(() => JSON.parse(sessionStorage.getItem('fixture-restored') ?? 'null')))
+    .toMatchObject({ nonce: 'test-request', workspaces: 2, panes: 2 })
+  const tabs = () => page.evaluate(() => {
+    const s = (window as any).fixture.useAppStore.getState()
+    return s.workspaces.map((w: any) => [w.savedId, w.id === s.activeWorkspaceId])
+  })
+  expect(await tabs()).toEqual([['pinned', false], ['active', true]])
+  await page.evaluate(() => sessionStorage.removeItem('fixture-deployment'))
+  await page.reload()
+  await page.waitForFunction(() => !!(window as any).fixture)
+  await expect.poll(tabs).toEqual([['pinned', true]])
+})
