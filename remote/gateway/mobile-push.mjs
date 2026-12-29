@@ -47,6 +47,14 @@ async function fakePush(page) {
   await page.reload()
 }
 
+// An offline PC keeps the page on the list of computers, where Settings works too.
+async function stayOnList(page) {
+  const id = await page.evaluate(() => localStorage.getItem('pc'))
+  const json = [{ id, online: false, seen: Date.now() }]
+  // A reload can cancel a poll that is still on its way.
+  await page.route('**/api/devices', (route) => route.fulfill({ json }).catch(() => {}))
+}
+
 export function registerPush(mobile) {
   const sent = []
   const pushRequest = async (url) => {
@@ -78,11 +86,7 @@ export function registerPush(mobile) {
   }, { pushRequest })
 
   mobile('signing out removes the subscription while the session is still valid', async ({ page }) => {
-    // An offline PC keeps the page on the list of computers, where Settings works too.
-    await page.route('**/api/devices', async (route) => {
-      const rows = [{ id: await page.evaluate(() => localStorage.getItem('pc')), online: false, seen: Date.now() }]
-      await route.fulfill({ json: rows })
-    })
+    await stayOnList(page)
     await page.route('**/signed-out.html', (route) => route.fulfill({ body: 'Signed out' }))
     const posts = []
     await page.route('**/api/logout', (route) => {
@@ -104,6 +108,64 @@ export function registerPush(mobile) {
     await page.getByText('Signed out').waitFor()
     assert.deepEqual(posts, [['unsubscribe', ['endpoint']], ['logout']])
   }, { pushRequest })
+
+  mobile('unpairing ends the subscription even if the gateway does not answer', async ({ page }) => {
+    await stayOnList(page)
+    await page.route('**/api/push/unsubscribe', (route) => route.abort())
+    await fakePush(page)
+    await button(page, 'Settings').tap()
+    const card = page.locator('.rs-push')
+    const waiting = card.getByLabel('An agent waits for an answer')
+    await waiting.tap()
+    await card.getByText('On', { exact: true }).waitFor()
+    // The switch must not claim to be off without the gateway's word.
+    await waiting.tap()
+    await card.getByText(/Could not change notifications/).waitFor()
+    assert.equal(await waiting.isChecked(), true)
+    await button(page, 'Close settings').tap()
+    // Unpairing reloads the page and the fake with it.
+    await page.evaluate(() => window.addEventListener('pagehide', () => {
+      sessionStorage.setItem('ended', JSON.stringify(window.fakePush.scopes()))
+    }))
+    await page.getByText('Manage access').tap()
+    await button(page, 'Unpair browser').tap()
+    const reloaded = page.waitForEvent('load')
+    await button(page.getByRole('dialog', { name: 'Unpair this browser?' }), 'Unpair browser').tap()
+    await reloaded
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('ended')), '[]')
+  }, { pushRequest })
+
+  const show = (page, value) => page.evaluate((value) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, value)
+  mobile('the phone reports whether the page is in view', async ({ page, visible }) => {
+    assert.deepEqual(visible, [true])
+    await show(page, 'hidden')
+    await show(page, 'visible')
+    for (let i = 0; i < 50 && visible.length < 3; i++) await page.waitForTimeout(20)
+    assert.deepEqual(visible, [true, false, true])
+  })
+  mobile('an older gateway gets no visibility report', async ({ page, visible, connections }) => {
+    await show(page, 'hidden')
+    await show(page, 'visible')
+    await page.waitForTimeout(200)
+    assert.deepEqual(visible, [])
+    assert.equal(connections, 1)
+  }, { rewrite: (text) => text.replace(',"push":true', '') })
+
+  for (const [name, standalone, text] of [
+    ['Safari on iPhone', false, /Add to Home Screen/], ['a browser without push', undefined, /does not support notifications\./],
+  ]) mobile('notifications explain what is missing in ' + name, async ({ page }) => {
+    await page.addInitScript((standalone) => {
+      delete window.PushManager
+      if (standalone !== undefined) Object.defineProperty(navigator, 'standalone', { value: standalone })
+    }, standalone)
+    await page.reload()
+    await button(page, 'Settings').tap()
+    await page.locator('.rs-push').getByText(text).waitFor()
+    assert.equal(await page.locator('.rs-push input').count(), 0)
+  })
 
   mobile('a refused permission and an old gateway are explained', async ({ page }) => {
     await fakePush(page)

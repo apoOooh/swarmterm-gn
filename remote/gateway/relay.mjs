@@ -2,7 +2,7 @@ import { createServer, STATUS_CODES } from 'node:http'
 import { createHash, randomBytes } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { WebSocketServer } from 'ws'
-import { createPush, KINDS } from './push.mjs'
+import { createPush, KINDS, pushTable } from './push.mjs'
 
 export const random = () => randomBytes(32).toString('hex')
 const hash = (value) => createHash('sha256').update(value).digest('hex')
@@ -63,6 +63,7 @@ export function gateway({
   db.exec(
     'CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, owner TEXT NOT NULL, token TEXT NOT NULL, seen INTEGER NOT NULL)',
   )
+  const forgetPush = pushTable(db)
   // Remote control matters more than notifications. Run without them if the key cannot be used.
   let push
   try {
@@ -168,7 +169,7 @@ export function gateway({
       }
       if (req.url === '/api/revoke' && lookup(id)?.owner === user.owner) {
         db.prepare('DELETE FROM devices WHERE id=?').run(id)
-        push?.forget(id)
+        forgetPush(id)
         if (devices.has(id)) drop(devices.get(id), 'revoked')
         return respond(200)
       }
@@ -318,7 +319,7 @@ export function gateway({
       ws.owed = 0
       devices.set(id, ws)
       // The phone was revoked on the PC, maybe while the PC was offline.
-      if (paired === false) push?.forget(id)
+      if (paired === false) forgetPush(id)
       send(ws, { kind: 'online', beats: true, ...(push && { push: true }) })
       log({ event: 'desktop_online', conn: ws.conn, device: short(id) })
     } else if (!join(ws, id, record, { tab, take, beats })) return

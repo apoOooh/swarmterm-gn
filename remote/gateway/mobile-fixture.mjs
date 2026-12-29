@@ -163,6 +163,7 @@ export async function phone(t, browser, options = {}) {
       while (!predicate(state.requests)) await once(state.received, 'request', { signal })
     },
     connections: 0,
+    visible: [],
     events: [],
     snapshot: inventory(),
     respond: () => ({}),
@@ -243,6 +244,7 @@ export async function phone(t, browser, options = {}) {
     state.cut = () => { dead = true }
     front.onMessage((data) => {
       if (dead) return
+      if (data.startsWith('{"kind":"visible"')) state.visible.push(JSON.parse(data).visible)
       if (back.readyState === WebSocket.OPEN) back.send(data)
       else pending.push(data)
     })

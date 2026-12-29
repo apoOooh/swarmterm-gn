@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import { createPublicKey, verify } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { DatabaseSync } from 'node:sqlite'
 import { join as path } from 'node:path'
 import vm from 'node:vm'
 import { WebSocket } from 'ws'
@@ -314,6 +316,27 @@ pushTest('without a usable key remote control works and push is not offered', as
   await f.settle(pc)
   assert.equal(pc.readyState, 1)
 }, { pushKey: tmpdir() })
+
+test('a phone revoked while the key is unusable stays unsubscribed', { timeout: 10000 }, async (t) => {
+  const folder = mkdtempSync(path(tmpdir(), 'swarmterm-push-'))
+  const filename = path(folder, 'remote.sqlite')
+  // The gateway closes the file shortly after its server.
+  t.after(() => rm(folder, { recursive: true, maxRetries: 10, retryDelay: 50 }))
+  await t.test('gateway', async (t) => {
+    const f = await fixture(t, { filename, pushKey: folder })
+    const unpaired = await f.enroll(), revoked = await f.enroll(), kept = await f.enroll()
+    const db = new DatabaseSync(filename)
+    try {
+      for (const { id } of [unpaired, revoked, kept])
+        db.prepare('INSERT INTO push VALUES(?,?,?,?,?)').run(endpoint('one'), id, 'first', 'admin', 1)
+      await f.open('desktop', { ...unpaired, paired: false })
+      assert.equal((await f.http('revoke', { id: revoked.id })).status, 200)
+      assert.deepEqual(db.prepare('SELECT device FROM push').all().map((row) => row.device), [kept.id])
+    } finally {
+      db.close()
+    }
+  })
+})
 
 test('the service worker shows a fixed text and opens only its own page', async () => {
   const source = readFileSync(new URL('../web/public/sw.js', import.meta.url), 'utf8')

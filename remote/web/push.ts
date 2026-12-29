@@ -79,16 +79,18 @@ export async function turnOn(kind: Kind, pc: string, gatewayKey: string) {
   return true
 }
 
-/** Without `pc` for every PC. */
-export async function turnOff(kind: Kind, pc?: string) {
+/**
+ * Without `pc` for every PC. With `force` it ends even if the gateway did not
+ * confirm. Other PCs then lose this browser too and show their switch as off.
+ */
+export async function turnOff(kind: Kind, pc?: string, force = !pc) {
   const { registration, current } = await subscription(kind)
   if (!current) return
   const response = await send('push/unsubscribe', { id: pc, endpoint: current.endpoint }, 6000).catch(() => undefined)
-  if (pc) {
-    if (!response?.ok) throw Error()
+  if (response?.ok) {
     // Another PC may still use it.
-    if ((await response.json()).left) return
-  }
+    if ((await response.json().catch(() => ({}))).left) return
+  } else if (!force) throw Error()
   // The push service refuses the endpoint from now on, even if the gateway did not hear of it.
   await current.unsubscribe()
   await registration?.unregister()
@@ -98,7 +100,7 @@ export async function turnOff(kind: Kind, pc?: string) {
 export async function stopNotifications(pc?: string) {
   if (!('serviceWorker' in navigator)) return
   await Promise.race([
-    Promise.allSettled(all.map(kind => turnOff(kind, pc))),
+    Promise.allSettled(all.map(kind => turnOff(kind, pc, true))),
     new Promise(resolve => window.setTimeout(resolve, 8000)),
   ])
 }

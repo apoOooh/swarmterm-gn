@@ -662,7 +662,8 @@ Optional and off until the user turns them on in a browser. The controls:
   project, pane and agent names never leave the PC this way.
 - The gateway sends only to browsers that the PC's registered owner
   subscribed for that PC, at most 20 subscriptions per PC, five messages at
-  once and then one a minute per kind. While a phone shows the page it sends none.
+  once and then one a minute per kind. While a phone shows the page the PC's
+  requests are dropped. **Send test** reaches only the browser that asks for it.
 - Endpoints must be HTTPS on the default port of a fixed list of push services
   (`remote/gateway/push.mjs`). Redirects are not followed and the
   answer is not read. The gateway cannot be made to contact another host.
@@ -680,6 +681,8 @@ opening the page needs a valid sign-in and the pairing key. It ends when the
 user turns it off, signs out or unpairs in that browser, revokes the phone on
 the PC (all browsers of that PC, at the latest when the PC next connects) or
 revokes the PC, and when the push service reports the endpoint as gone.
+Revoking the phone needs a desktop version with notifications. An older one
+does not tell the gateway, so revoke the PC there.
 Removing a user from the group does **not** end it, revoke the PC as well. A
 browser that is offline while its user signs out elsewhere keeps its own.
 

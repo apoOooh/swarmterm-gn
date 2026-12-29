@@ -69,15 +69,21 @@ export function limiter(burst = BURST, refill = REFILL_MS) {
 
 const encode = (value) => Buffer.from(value).toString('base64url')
 
-/**
- * `log` never receives an endpoint. Whoever knows one can address the browser,
- * though only the VAPID key can send to it.
- */
-export function createPush({ db, origin, keyFile, log, request = fetch }) {
+/** Returns how to remove a PC's subscriptions. Works without a usable key, so
+ * that a revoked phone stays revoked once the key is restored. */
+export function pushTable(db) {
   db.exec(
     'CREATE TABLE IF NOT EXISTS push(endpoint TEXT NOT NULL, device TEXT NOT NULL, owner TEXT NOT NULL, ' +
       'kind TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(endpoint, device))',
   )
+  return (device) => void db.prepare('DELETE FROM push WHERE device=?').run(device)
+}
+
+/**
+ * Needs `pushTable` first. `log` never receives an endpoint. Whoever knows one can address the browser,
+ * though only the VAPID key can send to it.
+ */
+export function createPush({ db, origin, keyFile, log, request = fetch }) {
   const key = vapidKey(keyFile)
   const { x, y } = createPublicKey(key).export({ format: 'jwk' })
   const publicKey = Buffer.concat([Buffer.of(4), Buffer.from(x, 'base64url'), Buffer.from(y, 'base64url')]).toString('base64url')
@@ -127,7 +133,6 @@ export function createPush({ db, origin, keyFile, log, request = fetch }) {
       if (!rows.length || !allowed(device + kind)) return
       await deliverAll(rows, device)
     },
-    forget: (device) => void db.prepare('DELETE FROM push WHERE device=?').run(device),
     /** Answers `/api/push/<action>`. The caller has checked the session and
      * that `device`, if any, belongs to its owner. */
     async act(action, { owner }, device, { endpoint, kind }) {

@@ -88,7 +88,9 @@ export function Notifications() {
     const status = await sendTest(on![0], pc!)
     if (status === 200) return 'Test sent. It looks the same as a real notification.'
     if (status === 429) return 'Wait a minute before the next test.'
-    return 'The push service did not accept the test. Turn notifications off and on again.'
+    if (status === 401) return problems['signed-out']
+    if (status === 502) return 'The push service did not accept the test. Turn notifications off and on again.'
+    throw Error()
   }, 'Could not send the test. Try again.')
 
   return (
