@@ -49,7 +49,12 @@ mockIPC(async (command, raw) => {
   if (command === 'admin_answer') { admin.answers.push(new TextDecoder().decode(raw as Uint8Array)); return }
   if (command === 'plugin:path|resolve_directory') return '/project'
   if (command === 'create_terminal') { counters.created++; counters.spawns.push({ ...args.options, terminalId: args.id }); terminals.set(args.id, { cwd: args.options.cwd, channel: args.onData }); return { ok: true, pid: counters.created, shell: '/bin/bash' } }
-  if (command === 'inspect_saved_workspace') return { rootAvailable: !!files[args.cwd]?.dir, panes: args.panes.map((p: any) => ({ directoryAvailable: !!files[p.cwd]?.dir, sessionAvailable: !missingSessions.has(p.sessionId), accountAvailable: !p.accountId || !unavailableAccountDirs.has(p.accountId) && accounts.some(account => account.id === p.accountId && account.agentId === p.agentId) })) }
+  if (command === 'inspect_saved_workspace') {
+    if (new URLSearchParams(location.search).has('pauseInspection')) {
+      await new Promise<void>(resolve => { (window as any).fixture.finishInspection = resolve })
+    }
+    return { rootAvailable: !!files[args.cwd]?.dir, panes: args.panes.map((p: any) => ({ directoryAvailable: !!files[p.cwd]?.dir, sessionAvailable: !missingSessions.has(p.sessionId), accountAvailable: !p.accountId || !unavailableAccountDirs.has(p.accountId) && accounts.some(account => account.id === p.accountId && account.agentId === p.agentId) })) }
+  }
   if (command === 'list_agent_accounts') { counters.accountReads++; return accounts.map(account => ({ ...account })) }
   if (command === 'save_agent_account') { const input = args.account; const account = { ...input, id: input.id ?? crypto.randomUUID(), configDir: input.configDir ?? '/accounts/' + input.name }; const index = accounts.findIndex(a => a.id === account.id); if (index < 0) accounts.push(account); else accounts[index] = account; return account }
   if (command === 'get_default_account_names') return { ...defaultNames }

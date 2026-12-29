@@ -84,6 +84,25 @@ test('startup without pins respects closing a pane and then the last workspace',
   expect(await page.evaluate(() => (window as any).fixture.counters.created)).toBe(0)
 })
 
+test('startup hides Compose until the only workspace fails inspection', async ({ page }) => {
+  await page.evaluate(() => {
+    const app = (window as any).fixture.useAppStore.getState()
+    app.createWorkspace({ name: 'Unavailable', cwd: '/project', terminalCount: 1, agentIds: ['terminal'] })
+  })
+  await page.goto(fixtureUrl + '&pauseInspection')
+  await page.waitForFunction(() => !!(window as any).fixture?.finishInspection)
+  const compose = page.getByRole('heading', { name: 'Compose' })
+  await expect(compose).toHaveCount(0)
+  await page.evaluate(() => {
+    const fixture = (window as any).fixture
+    delete fixture.files['/project']
+    fixture.finishInspection()
+  })
+  await expect(compose).toBeVisible()
+  await expect(page.getByRole('alert')).toContainText('Unavailable: Working folder is unavailable')
+  expect(await page.evaluate(() => (window as any).fixture.counters.created)).toBe(0)
+})
+
 test('disabling session restore keeps startup pins across restarts', async ({ page }) => {
   await page.evaluate(() => {
     const app = (window as any).fixture.useAppStore.getState()
