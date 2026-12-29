@@ -67,7 +67,11 @@ export function registerHistory(mobile) {
       await page.getByText('2 of 3',{exact:true}).waitFor()
       await button('All results').tap()
       await button('Agent 2').tap()
+      await page.getByText('2 matches',{exact:true}).waitFor()
       await page.locator('.find-hit').last().tap()
+      // Touch activation can arrive after the next few animation frames.
+      // Wait for selection and the return to chat before measuring the row.
+      await page.getByText('2 of 2',{exact:true}).waitFor()
       await frames(page)
       const offset=await page.locator('[data-message="1"]').evaluate(node=>
         node.getBoundingClientRect().top-node.closest('.thread').getBoundingClientRect().top)
@@ -77,6 +81,7 @@ export function registerHistory(mobile) {
       await button('Clear search').tap()
       assert.equal(await input.inputValue(),'')
       await button('Cancel').tap()
+      await page.locator('.chat-search').waitFor({state:'detached'})
       await frames(page)
       assert.ok(Math.abs(await position(page,30)-before)<2)
       assert.equal(await page.getByLabel('Message '+agent,{exact:true}).inputValue(),'Preserved draft')
