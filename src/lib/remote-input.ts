@@ -18,6 +18,8 @@ export interface RemoteScreen {
   /** Column of the only inverse cell in the row: a cursor the CLI drew itself. */
   drawnCursor?: (row: number) => number | undefined
   choice?: readonly ChoiceQuestion[]
+  /** Exactly one run of inverse cells on Claude's tab bar. */
+  activeTab?: (row: number) => string | undefined
 }
 
 export interface RemoteInput {
@@ -85,7 +87,7 @@ const MODEL_PATH = /^gpt-[\w.-]+(?: \w+){0,2}(?: fast)?\s+·\s+(?:[a-z]:\\|~[\\/
 const RULE = /^─{3,}$/
 // Claude can print a label into the rule above its message field.
 const TOP_RULE = /^─{3,}(?:$|.*─$)/
-const CODEX_WARNING = /(?:^|\s+)⚠\s+\d+ warnings? · f2 to view$/i
+const CODEX_WARNING = /(?:^|\s+)⚠\s+\d+ warnings?\s+(?:·\s+)?f2 to view$/i
 const CODEX_MODEL = /^(gpt-[\w.-]+(?: (?:terra|sol|luna|astra|codex|mini|nano|pro))?)(?: (none|minimal|low|medium|high|xhigh|max|ultra|persistent|default))?(?: fast)?$/i
 const CODEX_STATUS = /^(?:gpt-[\w.-]+(?: \w+){0,2}(?: fast)?|context \d{1,3}% left|\d{1,3}% context left|(?:5h|weekly) \d{1,3}%(?: left)?|\d+(?:\.\d+)?[kmb]? (?:used|in|out|window))$/i
 // A status line names the model first or after a separator, followed by the
@@ -212,6 +214,9 @@ function safeCodexFooter(rows: string[]) {
 }
 
 function codexFooter(rows: string[], pasted?: string, framed = false, fullWidth = false) {
+  // Codex can put its wrapped status inside extra rules. Ignore only empty
+  // separators, so controls above or below the status still veto a message.
+  if (framed) rows = rows.filter(row => !RULE.test(row))
   // A warning can share the shortcut row or wrap onto its own row.
   const tail = rows.pop()?.replace(CODEX_WARNING, '').trimEnd()
   if (tail) rows.push(tail)
@@ -239,7 +244,7 @@ function codexFooter(rows: string[], pasted?: string, framed = false, fullWidth 
   if (framed && rows.length <= 6) {
     if (fullWidth && CODEX_MODEL.test(rows[0].split(/\s+·(?:\s+|$)/)[0])) return true
     // Cropped frames need positive evidence for every custom widget.
-    const [model, ...items] = rows.join(' ').replace(/\s+\[default\]$/, '').split(/\s+·\s+/)
+    const [model, ...items] = rows.join(' ').replace(/(?:\s+\[Main\])?\s+\[default\]$/, '').split(/\s+·\s+/)
     if (CODEX_MODEL.test(model) && items.every((part, i) => CODEX_STATUS.test(part) ||
       /^~?\$[\d,]+(?:\.\d+)?[kmb]?$/i.test(part) ||
       (i < 2 && /^[\p{L}\p{N}_.@/+-]+$/u.test(part)) ||
@@ -267,9 +272,10 @@ function conflictingCompletion(rows: string[], top: number, pasted: string) {
 }
 
 // An incomplete question can already show a dim placeholder with the same
-// marker and cursor as an empty message. Do not recover it as a chat draft.
-function codexAnswerPrompt(rows: readonly string[], plain?: RemoteScreen['plain']) {
-  for (let i = rows.length - 1; i >= 0; i--) {
+// marker and cursor as an empty message. Check the candidate row itself too:
+// the previous chat box's lower rule may still hide it from a bottom-up scan.
+function codexAnswerPrompt(rows: readonly string[], plain?: RemoteScreen['plain'], from = rows.length - 1) {
+  for (let i = from; i >= 0; i--) {
     const row = rows[i].trim()
     if (/^[›»]/.test(row)) {
       if (!/^[›»]\s+(?:Type your answer \(optional\)|Add notes|Select an option to add notes)$/i.test(row)) return false
@@ -316,7 +322,7 @@ function codexField(screen: RemoteScreen, pasted?: string) {
         APPROVAL.test(squash(question.join('')))) return
     return { input: 'answer' as const, context: JSON.stringify(question) }
   }
-  if (codexAnswerPrompt(rows, screen.plain)) return
+  if (codexAnswerPrompt(rows, screen.plain, start) || codexAnswerPrompt(rows, screen.plain)) return
   const after = tail.map(row => row.trim()).filter(Boolean)
   // A numbered list is ordinary text only after matching the complete
   // non-dim paste through the cursor and ruling out approval controls.
@@ -529,6 +535,7 @@ function findField(agent: string, screen: RemoteScreen, pasted?: string): Compos
   const found = agent === 'codex' ? codexFrame(screen) : openField(rows, /^\s{0,2}❯(?:[ \u00a0]|$)/)
   if (!found) return
   const { start, end, footer } = found
+  if (agent === 'codex' && codexAnswerPrompt(rows, screen.plain, start)) return
   const live = read(found)
   const ours = pasted !== undefined && holdsPaste(live, pasted)
   let typed = ours
@@ -620,6 +627,14 @@ function cliQueue(agent: string, screen: RemoteScreen): RemoteInput['queue'] {
     ...(steer ? { shortcut: 'codex' as const } : {}) }
 }
 
+/** Esc closes a Claude dialog without ending its hook. Only the detector
+ * may look past that shape to retire it after sustained composer evidence.
+ * The ordinary Remote paths still require the live hook to clear. */
+export function detectorMessageField(agent: string, screen: RemoteScreen): boolean {
+  const view = agent === 'claude-code' && screen.choice ? { ...screen, choice: undefined } : screen
+  return !!remoteInput(agent, view).composer
+}
+
 /** The same positive screen proof is needed twice, first empty and then
  * with exactly our paste. A detector's blocked flag alone proves neither. */
 export function remoteInput(agent: string, screen: RemoteScreen, pasted?: string): RemoteInput {
@@ -627,16 +642,19 @@ export function remoteInput(agent: string, screen: RemoteScreen, pasted?: string
   if (reviewing(agent, rows)) return { input: 'wait', steps: 0, cols, context: '' }
   if (agent === 'claude-code' && claudeInlineDialog(rows))
     return { input: 'wait', steps: 0, cols, context: '', menu: true }
-  const own = composer(agent, screen, pasted)
+  const takingInput = questionTakesInput(agent, screen)
+  const own = takingInput ? undefined : composer(agent, screen, pasted)
   const queue = own?.empty && !choice?.length ? cliQueue(agent, screen) : undefined
   if (agent === 'claude-code' && choice) {
     const dialog = remoteChoice(rows, choice, pasted)
     if (dialog) return { input: 'answer', cols, ...dialog }
-  } else {
+  } else if (!takingInput || agent === 'codex') {
     const field = agent === 'codex' ? codexField(screen, pasted)
       : agent === 'claude-code' ? claudeField(screen, pasted) : undefined
-    if (field) return { ...field, cols, steps: 0, ...(field.input === 'message' ? { composer: own, queue } : {}) }
+    if (field && (!takingInput || field.input === 'answer'))
+      return { ...field, cols, steps: 0, ...(field.input === 'message' ? { composer: own, queue } : {}) }
   }
+  if (takingInput) return { input: 'wait', steps: 0, cols, context: JSON.stringify(rows), menu: true }
   // Even an unrecognised menu can change selection without a key from
   // this renderer. Retain marker positions only, never the draft.
   const markers = rows.map((row, i) => /^\s*[›»❯>]/.test(row) ? i : -1).filter(i => i >= 0)
@@ -646,6 +664,24 @@ export function remoteInput(agent: string, screen: RemoteScreen, pasted?: string
     ...(found ? { list: { empty: found.empty, text: found.text } } : {}),
     menu: !own && (!!choice?.length || liveMenu(rows, markers.at(-1)) || (agent === 'codex' && codexAnswerPrompt(rows, screen.plain))),
   }
+}
+
+// This veto is deliberately broader than form recognition. A partially painted
+// question still owns input even when we cannot safely offer answer controls.
+function questionTakesInput(agent: string, { rows, choice }: Pick<RemoteScreen, 'rows' | 'choice'>) {
+  if (agent === 'claude-code') return !!choice?.length || rows.some(r => /^\s*Ask(?: · |  .+   Submit\s*$)/.test(r)) &&
+    /(?:spacetotoggle|entertoselect)·esctocancel$/.test(squash(rows.slice(-5).join('')))
+  if (agent !== 'codex') return false
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const r = rows[i].trim()
+    if (/^enter (?:submit|send|next)\s+(?:⌃|ctrl\+)\] skip/i.test(r) ||
+        CODEX_PROGRESS.test(r) || /^(?:Questions · )?\d+ of \d+$/.test(r)) return true
+    // A newer regular composer ends evidence from a previous question.
+    if (/^[›»]/.test(r) && !/^[›»]\s+(?:\d+\.|Add notes|Type your answer|Select an option to add notes)/.test(r)) break
+    if (RULE.test(r)) break
+    if (/^› \d+\. /.test(r) && rows.slice(i + 1).some(row => /^ +\d+\. Other(?: \(write an answer\))?\s*$/.test(row))) return true
+  }
+  return false
 }
 
 // Claude's Page Up replaces the entire dialog with scrollback. Any input
@@ -675,6 +711,7 @@ export function heldScreen(agent: string, screen: RemoteScreen, requested = fals
     kind: requested || REQUEST.test(squash(inline.join(''))) ? 'request' : 'dialog',
     view: JSON.stringify(inline),
   }
+  if (questionTakesInput(agent, screen)) return { kind: 'dialog', view: JSON.stringify(rows) }
   if (composer(agent, screen)) return
   // Its old messages can look like a list or an approval.
   if (isViewer(agent, rows)) return { kind: 'other', view: JSON.stringify(rows.map(row => row.trimEnd())), quit: true }
@@ -699,7 +736,7 @@ export function remoteMenu(agent: string, screen: Pick<RemoteScreen, 'rows' | 'c
   const { choice } = screen
   const all = screen.rows
   if ((agent !== 'claude-code' && agent !== 'codex') || choice?.length || reviewing(agent, all) || isViewer(agent, all)) return
-  if (agent === 'codex' && codexAnswerPrompt(all)) return
+  if (questionTakesInput(agent, screen) || (agent === 'codex' && codexAnswerPrompt(all))) return
   if (agent === 'claude-code') {
     // Login has its own masked, one-use input. Never offer the plain menu
     // editor there, even after an idle prompt or once the code is echoed.

@@ -3,19 +3,23 @@ import { ArrowDown, ArrowUp } from 'lucide-react'
 import { autoOpenList } from '@/lib/saved-workspaces'
 import { useSavedWorkspacesStore } from '@/store/saved-workspaces-store'
 
-/** Saved workspaces that open on app start; while any is set, Welcome is skipped. */
 export function StartupWorkspaces(): ReactElement {
   const entries = useSavedWorkspacesStore((s) => s.entries)
+  const restorePreviousSession = useSavedWorkspacesStore((s) => s.session !== null)
   const pinNew = useSavedWorkspacesStore((s) => s.pinNew)
-  const { setAutoOpen, moveAutoOpen, setPinNew } = useSavedWorkspacesStore.getState()
+  const { setAutoOpen, moveAutoOpen, setPinNew, setRestorePreviousSession } = useSavedWorkspacesStore.getState()
   const startup = autoOpenList(entries)
   const others = entries.filter((w) => w.autoOpen === undefined)
   return (
     <section>
       <h2 className="mb-1 text-sm font-semibold text-foreground">Open on startup</h2>
-      <p className="mb-3 max-w-prose text-xs text-muted-foreground">
-        These saved workspaces open in the navbar when Swarmterm starts, agents resume their sessions.
-        Welcome is skipped while at least one is selected.
+      <label className="mt-3 flex items-center gap-2 text-sm">
+        <input type="checkbox" checked={restorePreviousSession} onChange={(e) => setRestorePreviousSession(e.target.checked)} aria-describedby="restore-session-help" />
+        Restore previous session on startup
+      </label>
+      <p id="restore-session-help" className="mb-3 mt-1 max-w-prose pl-5 text-xs text-muted-foreground">
+        Pinned workspaces always open first, in the order shown below. This setting also restores your other
+        open workspaces and panes in sidebar order and returns you to your last active pane.
       </p>
       <label className="mb-3 flex items-center gap-2 text-sm">
         <input type="checkbox" checked={pinNew} onChange={(e) => setPinNew(e.target.checked)} />

@@ -58,7 +58,9 @@ export function LiveOutput({ bookmark, setReading, output, menu, boundary, read,
   useLayoutEffect(() => {
     const el = box.current!
     const follow = () => {
-      if (reading) return
+      // Focusing Earlier can resize the short transcript before the scroll
+      // event pauses it. Do not pull that focused button back off screen.
+      if (reading || el.querySelector('.earlier:focus')) return
       followScreen(el)
       // Following the selected row must not enter scrollback and lock keys.
       followed.current = el.scrollTop

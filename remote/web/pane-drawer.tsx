@@ -104,7 +104,7 @@ export function PaneDrawer(props: DirectoryProps) {
 }
 
 function Switcher({ trigger, close, ...props }: DirectoryProps & { trigger: HTMLButtonElement; close: () => void }) {
-  const dialog = useDialog(trigger, 'button')
+  const dialog = useDialog(trigger, 'h2')
   const view = useDirectoryView(props.rows.some(w =>
     w.saved && w.panes.some(p => w.id + '/' + p.id === props.current)))
   // The drawer unmounts before creation. Restore focus to its persistent trigger.
@@ -113,10 +113,12 @@ function Switcher({ trigger, close, ...props }: DirectoryProps & { trigger: HTML
     props.create({ ...intent, trigger, fromChat: true })
   }
   return (
-    <dialog ref={dialog} className="remote-dialog pane-drawer" aria-label="Switch panes" onCancel={close}
+    <dialog ref={dialog} className="remote-dialog pane-drawer" aria-label="Switch panes"
+      onCancel={e => { if (e.target === e.currentTarget) close() }}
       onClick={e => { if (e.target === e.currentTarget && e.clientX >= e.currentTarget.getBoundingClientRect().right) close() }}>
       <div className="drawer-heading">
-        <strong>Switch panes</strong><SettingsButton icon />
+        <h2 tabIndex={-1}>Switch panes</h2>
+        <SettingsButton icon />
         {props.tasks?.available && <Tasks {...props.tasks} />}
         <button aria-label="Close pane switcher" onClick={close}><X size={20} aria-hidden="true" /></button>
       </div>

@@ -206,8 +206,10 @@ function Reader({ client, workspace, pane, branch, busy, select, onTree, cache }
       </nav>
       {reply && !error && <button className="agent-pill" aria-label="Search in chat" onClick={()=>history.search(true)}><Search size={17}/></button>}
       {!!(nodes.length || trigger || reply?.partial) &&
-        <button className="agent-pill" aria-haspopup="dialog" disabled={busy} onClick={e => show({ trigger: e.currentTarget })}>
-          <Users size={16} aria-hidden="true" /> {pill}
+        <button className="agent-pill" aria-label={pill} aria-haspopup="dialog" disabled={busy} onClick={e => show({ trigger: e.currentTarget })}>
+          <Users size={16} aria-hidden="true" />
+          <span className="agent-label">{pill}</span>
+          <span className="agent-count">{count}</span>
         </button>}
     </div>}
     {branch && timedOut && !error && <div className="session-notices">

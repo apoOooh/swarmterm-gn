@@ -4,7 +4,7 @@
 // a throwaway terminal host.
 import { randomUUID } from 'node:crypto'
 import { openHost } from './host.mjs'
-import { production } from './link.mjs'
+import { desktopSocket, production } from './link.mjs'
 
 const wait = (promise, ms) => {
   let timer
@@ -12,10 +12,31 @@ const wait = (promise, ms) => {
     .finally(() => clearTimeout(timer))
 }
 
+// /health is loopback-only. Verify the same upgrade as the worker, without
+// sending a device token or taking over the signed-in desktop connection.
+export async function probeGateway(origin, timeout = 15000) {
+  try {
+    const socket = desktopSocket(origin, timeout)
+    return await new Promise(resolve => {
+      const finish = ok => {
+        clearTimeout(timer)
+        resolve(ok)
+        if (socket.readyState < socket.CLOSING) socket.terminate()
+      }
+      // Absolute deadline even when the proxy trickles response headers.
+      const timer = setTimeout(() => finish(false), timeout)
+      socket.once('open', () => finish(true))
+      socket.on('error', () => finish(false))
+      socket.once('close', () => finish(false))
+    })
+  } catch {
+    return false
+  }
+}
+
 /** `launches`: profiles in priority order, as resolved for new sessions. */
 export async function check({ hostDir, home, launches }, { open = openHost, origin = production, limit = 30000 } = {}) {
-  const gateway = fetch(origin + '/health', { signal: AbortSignal.timeout(15000), redirect: 'error' })
-    .then(r => r.ok, () => false)
+  const gateway = probeGateway(origin)
   const output = new Map(), exits = new Map()
   const ended = id => exits.get(id) ?? exits.set(id, Promise.withResolvers()).get(id)
   let host

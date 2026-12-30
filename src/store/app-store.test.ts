@@ -389,6 +389,19 @@ describe('splitPane', () => {
     expect(created?.agentId).toBeUndefined()
   })
 
+  it.each(['codex', 'claude-code'])('resumes %s history in the new pane without replacing or focusing the source', agent => {
+    const store = storeWithWorkspace()
+    const { id, focusedLeafId: original, layout } = activeWorkspace(store)
+    const source = collectLeaves(layout).find(p => p.id === original)
+    const created = store.getState().splitPane(original, 'horizontal', agent, id, { accountId: 'original-profile' }, original, 'prior')
+    const after = activeWorkspace(store)
+    expect(after.focusedLeafId).toBe(original)
+    expect(collectLeaves(after.layout).find(p => p.id === original)).toEqual(source)
+    expect(collectLeaves(after.layout).find(p => p.id === created?.paneId)).toMatchObject({
+      agentId: agent, accountId: 'original-profile', sessionId: 'prior', resumeSessionId: 'prior',
+    })
+  })
+
   it('starts the split pane with the given agent', () => {
     const store = storeWithWorkspace()
     const original = activeWorkspace(store).focusedLeafId

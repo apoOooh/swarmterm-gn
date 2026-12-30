@@ -21,7 +21,8 @@
 }
 .rail-edge {
   position: relative;
-  flex: 0 0 0;
+  /* Reserve the full touch target outside the scrolling transcript. */
+  flex: 0 0 44px;
   align-self: center;
   z-index: 2;
 }
@@ -31,7 +32,7 @@
   position: absolute;
   top: -28px;
   left: 0;
-  width: 26px;
+  width: 44px;
   height: 56px;
   padding: 0;
   border: 1px solid var(--edge);
@@ -43,7 +44,6 @@
 /* A touch browser can keep :hover after the handle moves under a tap. */
 .rail-edge button:not(:active) { border-color: var(--edge); }
 .rail-edge button:active { background: var(--panel); }
-.rail-edge button:focus-visible { outline-offset: -3px; }
 .chat-panel {
   flex: 1;
   min-width: 0;
@@ -123,7 +123,7 @@
   overscroll-behavior: contain;
 }
 .workspace-rail .workspace-directory {
-  padding-top: max(16px, env(safe-area-inset-top));
+  padding-top: max(16px, var(--inset-top));
 }
 /* Reserve space outside the scroller so the last row is always reachable. */
 .create-bar {
@@ -267,8 +267,8 @@
   color: var(--muted);
   border-radius: 11px;
 }
-.workspace-search:focus-within {
-  border-color: var(--accent);
+.workspace-search:has(input:focus) {
+  border-color: var(--field-focus);
 }
 .workspace-search > svg {
   flex: none;
@@ -280,8 +280,19 @@
   padding: 0;
 }
 .workspace-search input {
+  padding-inline-end: 8px;
   color: var(--text);
+}
+.workspace-search input:placeholder-shown {
+  text-overflow: ellipsis;
+}
+.workspace-search input:focus,
+.workspace-search .search-trigger:focus-visible {
   outline: 0;
+}
+.workspace-search:has(.search-trigger:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .workspace-search input::-webkit-search-cancel-button {
   display: none;
@@ -538,7 +549,7 @@
 @media (max-width: 380px) {
   .connection-device {
     gap: 4px;
-    padding: 0;
+    padding-inline: 6px;
   }
   .connection-device .device-icon {
     display: none;

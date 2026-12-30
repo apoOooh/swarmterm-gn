@@ -39,9 +39,45 @@
 .drawer-heading {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 6px;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   padding: 6px 12px 6px 16px;
   border-bottom: 1px solid var(--edge);
+}
+.drawer-heading h2 {
+  margin-inline-end: auto;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.drawer-heading > button:not(.tasks-open) {
+  flex: 0 0 44px;
+  height: 44px;
+  padding: 0;
+}
+.pane-drawer .drawer-heading button.rs-open {
+  background: var(--raised);
+}
+.pane-drawer {
+  container-type: inline-size;
+}
+@container (max-width: 325px) {
+  .drawer-heading {
+    gap: 4px;
+    padding-inline: 8px;
+  }
+  .drawer-heading button.tasks-open {
+    width: 44px;
+    padding-inline: 0;
+    gap: 0;
+  }
+  .drawer-heading .tasks-label {
+    display: none;
+  }
+  .drawer-heading h2 {
+    flex: 1 1 min-content;
+  }
 }
 @media (prefers-reduced-motion: no-preference) {
   .pane-drawer[open] { animation: reveal-panes 160ms ease-out; }

@@ -7,6 +7,7 @@ import {
 } from '../../src/remote/protocol'
 import type { Client } from './client'
 import { useDialog } from './dialog'
+import { useUnsaved } from './unsaved'
 import './cli.css'
 
 export type Commands = {
@@ -154,6 +155,7 @@ const keys: [key: MenuKey, name: string, icon?: typeof ArrowUp][] = [
 export function MenuControls({ menu, pending, busy, live, draft, open, press }: MenuProps) {
   const [typing, type] = useState(false)
   const [text, edit] = useState('')
+  useUnsaved(!!text)
   const field = useRef<HTMLInputElement>(null)
   useEffect(() => {
     if (typing) field.current?.focus()

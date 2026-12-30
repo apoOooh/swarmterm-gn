@@ -1,6 +1,6 @@
 [package]
 name = "swarmterm"
-version = "1.36.8"
+version = "1.37.4"
 description = "One window for a whole swarm of AI coding agents — split terminals, per-agent git worktrees, live web previews, and a War Room where agents collaborate"
 authors = ["Swarmterm GN maintainers"]
 license = "GPL-3.0-only"
@@ -82,6 +82,8 @@ dunce = "1"
 base64 = "0.22"
 ignore = "0.4"
 sha2 = "0.10"
+# Admin password (admin/session.rs): wiped after use. Already in the graph.
+zeroize = "1"
 # Voice companion (SWA-42): verify and version-compare companion downloads.
 minisign-verify = "0.2"
 semver = "1"

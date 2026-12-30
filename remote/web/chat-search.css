@@ -1,5 +1,8 @@
 .chat-panel:has(.chat-search) { position:relative; }
 .chat-panel:has(.chat-search) > :is(.session-bar,.agent-bar) { display:none; }
+/* All results covers the transcript and composer. Keep their geometry
+   for restoring the reading position, but never tab behind the overlay. */
+.chat-panel:has(.find-results) > :not(.chat-search, dialog) { visibility:hidden; }
 .chat-search {
   flex:none;
   padding:10px 14px 0;
@@ -43,7 +46,7 @@
   min-width:0;
   flex:1;
 }
-.find-line label:focus-within { border-color:var(--accent); }
+.find-line label:has(input:focus) { border-color:var(--field-focus); }
 .find-line input {
   background:transparent;
   font-size:16px;
@@ -52,8 +55,8 @@
   border:none;
   min-width:0;
   flex:1;
-  outline:none;
 }
+.find-line input:focus { outline:none; }
 .chat-search button {
   min-height:44px;
   min-width:44px;
@@ -64,10 +67,14 @@
   border:none;
   background:transparent;
 }
-.find-line span { margin-left:auto; font-size:13px; }
+.find-line > button:first-child { padding-inline:8px; }
+.find-line [role=status] { margin-left:auto; font-size:13px; padding:0; background:transparent; color:inherit; }
 .find-status:not(:empty) { display:flex; align-items:center; justify-content:space-between; padding-bottom:6px; font-size:13px; }
-.find-results { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; padding:2px 2px 18px; }
-.find-filters { position:sticky; top:0; background:#0e1117; padding:8px 0 16px; }
+.find-results { display:flex; flex-direction:column; flex:1; min-height:0; padding:2px 2px 0; }
+.find-filters { flex:none; padding:8px 0 16px; }
+/* Keep the author filters outside the scrollport so Shift+Tab cannot put
+   a focused result underneath them, even with a tall system font. */
+.find-matches { overflow:auto; overscroll-behavior:contain; padding-bottom:18px; }
 .find-filters button { padding:0 14px; border:1px solid #303642; border-radius:24px; color:#b1bbcb; }
 .find-filters button[aria-pressed=true] { color:#8ce7c5; background:#1a3b33; border-color:#285046; }
 .chat-search .find-hit { display:block; text-align:left; color:var(--text); background:#151b24; width:100%; padding:14px; margin-bottom:10px; border:1px solid #303642; border-radius:14px; font-size:15px; line-height:1.55; overflow-wrap:anywhere; }

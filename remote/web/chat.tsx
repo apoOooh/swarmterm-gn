@@ -4,9 +4,9 @@ import { ArrowUp, ChevronDown, Eye, Slash, Square } from 'lucide-react'
 import { MAX_PROMPT_LENGTH, supported, type Pane, type PaneCommand, type Response } from '../../src/remote/protocol'
 import { argumentOptions, parseSlash, slashOptions } from '../../src/remote/slash'
 import { agentName } from './agent'
-import { acceptsMessages } from './drafts'
+import { acceptsMessages, answering } from './drafts'
 import type { useComposer } from './use-composer'
-import { allowsFiles } from './composer-files'
+import { allowsFiles, canStageFiles } from './composer-files'
 import { AttachedFiles, useFilePicker } from './file-picker'
 import { InputContext, WaitingList } from './input-context'
 import { MenuControls, type Commands, type MenuInput } from './cli'
@@ -32,16 +32,17 @@ type ChatProps = {
   commands: Commands
   press: (input: MenuInput, trigger: HTMLButtonElement, done?: () => void) => void
   pressing: boolean
+  questionBusy: boolean
 }
 
 export function Chat({
   online, pane: p, saved, readLive, setMode, history, output, boundary, earlierOutput, newSession, contentError, composer, busy, act,
-  commands, press, pressing, bookmark,
+  commands, press, pressing, bookmark, questionBusy,
 }: ChatProps) {
   // Keys only fit a menu the CLI opened itself. InputContext covers the rest.
   const [reading, setReading] = useState(false)
   const reviewing = readLive && reading
-  const menu = p.menu?.held || p.anyway ? undefined : p.menu
+  const menu = p.menu?.held || p.anyway || (!readLive && p.questionForm) ? undefined : p.menu
   const canSendAnyway = composer.files?.length ? allowsFiles(p)
     : composer.draft.trim() ? !composer.draft.trimStart().startsWith('/') : composer.waiting.length > 0
   return (
@@ -86,6 +87,7 @@ export function Chat({
         <>
           <AttachedFiles composer={composer} enabled={allowsFiles(p) && !composer.draft.trimStart().startsWith('/')} />
           <InputContext pane={p} live={readLive} busy={busy || pressing || reviewing} act={act} waiting={composer.waiting} cancel={composer.cancel}
+            questionBusy={!online || questionBusy}
             sendAnyway={canSendAnyway ? composer.sendAnyway : undefined}
             press={press} openLive={() => setMode(true)} />
           {composer.quote && <ReplyPreview prefix={composer.quote} cancel={() => composer.reply()} />}
@@ -105,10 +107,15 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
   const footer = useRef<HTMLElement>(null)
   const pointerDown = useRef(false)
   const [expanded, expand] = useState(false)
-  const picker = useFilePicker(composer, enabled, expanded)
-  function collapse() {
+  const picker = useFilePicker(composer, canStageFiles(pane) && !slash, expanded)
+  function collapse(keyboard: boolean) {
+    // Touch explicitly dismisses the software keyboard. A keyboard user
+    // needs a stable target when a command or Collapse itself disappears.
+    if (keyboard) {
+      if (picker.menu) footer.current?.querySelector<HTMLButtonElement>('.paperclip')?.focus()
+      else if (!document.activeElement?.closest('.composer-tools')) picker.editor.current?.focus({ preventScroll: true })
+    } else picker.editor.current?.blur()
     picker.dismiss()
-    footer.current?.querySelector('textarea')?.blur()
     expand(false)
   }
   useEffect(() => {
@@ -147,10 +154,14 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
   const retry = last?.status === 'Delivery unknown' && last.text === (composer.quote ?? '') + draft &&
     last.files.length === (files?.length ?? 0) && last.files.every((name, i) => files?.[i].name === name)
   const working = status === 'working'
+  const interruptible = working || (agent === 'codex' && status === 'blocked' &&
+    pane.input === 'message' && !!pane.action && !pane.question && !pane.menu)
   const ready = acceptsMessages(pane)
   const available = !!pane.slash && !!pane.generation && (status === 'idle' || working)
   const command = slash && available && parseSlash(agent, draft)
   const deferCompact = working && agent === 'codex' && draft === '/compact' && !!command
+  const hold = answering(pane)
+  const placeholder = (working ? 'Steer' : 'Message') + (expanded ? ' ' + agentName(agent) : '')
   const queue = !files?.length && !slash && status === 'blocked' && pane.input === 'wait'
   const listing = expanded && slash && supported(agent)
   const { catalog, loading, load } = commands
@@ -193,31 +204,33 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
         }
       }}
       onKeyDown={(e) => {
-        if (!e.nativeEvent.isComposing && e.key === 'Escape') collapse()
+        if (!e.nativeEvent.isComposing && e.key === 'Escape') collapse(true)
       }}
       onMouseDown={(e) => {
         // Keep the keyboard and control positions stable through a tap.
         if (e.target instanceof Element && e.target.closest('button')) e.preventDefault()
       }}
     >
-      {picker.trigger}
+      <div className="composer-tools">
+        {picker.trigger}
+        {supported(agent) && !composer.quote && !draft && !files?.length && (
+          <button className="slash-trigger" aria-label="Slash commands" title="Slash commands"
+            disabled={sending} onClick={() => insert('/')}><Slash size={16} aria-hidden="true" /></button>
+        )}
+        {interruptible && (
+          <button
+            className="interrupt"
+            disabled={busy || !pane.action}
+            aria-label="Interrupt agent"
+            title="Interrupt agent"
+            aria-haspopup="dialog"
+            onClick={(e) => act({ op: 'agent.interrupt' }, e.currentTarget)}
+          >
+            <Square size={17} fill="currentColor" aria-hidden="true" />
+          </button>
+        )}
+      </div>
       {picker.popup}
-      {supported(agent) && !composer.quote && !draft && !files?.length && (
-        <button className="slash-trigger" aria-label="Slash commands" title="Slash commands"
-          disabled={sending} onClick={() => insert('/')}><Slash size={16} aria-hidden="true" /></button>
-      )}
-      {working && (
-        <button
-          className="interrupt"
-          disabled={busy || !pane.action}
-          aria-label="Interrupt agent"
-          title="Interrupt agent"
-          aria-haspopup="dialog"
-          onClick={(e) => act({ op: 'agent.interrupt' }, e.currentTarget)}
-        >
-          <Square size={17} fill="currentColor" aria-hidden="true" />
-        </button>
-      )}
       <div className="message-field">
         {expanded && <div className="message-size" aria-hidden="true">{draft + ' '}</div>}
         <textarea
@@ -239,7 +252,7 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
           autoCapitalize={slash ? 'none' : undefined}
           autoCorrect={slash ? 'off' : undefined}
           aria-describedby={slash && expanded ? 'command-help' : status === 'blocked' || !ready ? 'input-mode' : undefined}
-          placeholder={sending ? 'Sending…' : (working ? 'Steer ' : 'Message ') + agentName(agent)}
+          placeholder={sending ? 'Sending…' : hold ? 'Draft' : placeholder}
         />
       </div>
       {expanded && slash && (
@@ -259,19 +272,20 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
           className="collapse-editor"
           aria-label="Collapse editor"
           title="Collapse editor"
-          onClick={collapse}
+          onClick={e => collapse(e.detail === 0)}
         >
           <ChevronDown size={20} aria-hidden="true" />
         </button>
       )}
       <button
         className="primary"
-        disabled={busy || !ready || picker.reading || (files?.length ? !enabled : !draft.trim() || (slash && !command))}
-        aria-label={deferCompact || queue || retry ? undefined : 'Send'}
+        disabled={busy || !ready || picker.reading || (hold && (!pane.action || slash || !!files?.length)) ||
+          (files?.length ? !enabled : !draft.trim() || (slash && !command))}
+        aria-label={hold ? 'Wait for chat' : deferCompact || queue || retry ? undefined : 'Send'}
         aria-haspopup={command && command.confirm ? 'dialog' : undefined}
         onClick={e => send(e.currentTarget)}
       >
-        {deferCompact || queue ? 'Queue' : retry ? 'Retry' : <ArrowUp size={21} aria-hidden="true" />}
+        {hold ? 'Wait for chat' : deferCompact || queue ? 'Queue' : retry ? 'Retry' : <ArrowUp size={21} aria-hidden="true" />}
       </button>
     </footer>
   )

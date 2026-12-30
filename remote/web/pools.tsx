@@ -97,79 +97,89 @@ export function PoolDialog({ trigger, pool, options, manage, close }: Props) {
         <button aria-label="Close pool" onClick={close}><X size={20} /></button>
       </div>
       <form className="pool-editor" onChange={() => fail('')} onSubmit={e => { e.preventDefault(); save() }}>
-        {notice && <p role="status">{notice}</p>}
-        {pool?.partial && <p>The phone cannot show every account of this pool. Edit it on the PC.</p>}
-        <label>Name
-          <input value={name} maxLength={MAX_ALIAS_LENGTH} autoComplete="off" disabled={busy}
-            onChange={e => rename(e.target.value)} />
-        </label>
-        <div role="group" aria-label="Accounts in rotation order">
-          <span>Accounts, in rotation order</span>
-          <ol>
-            {members.map((member, i) => {
-              const label = nameOf(member)
-              const account = accountOf(member)?.id
-              const now = latest?.members.find(m => m.account === account)
-              return (
-                <li key={member}>
-                  <span><bdi>{label}</bdi>
-                    {!account && <small>No longer available</small>}
-                    {now?.state === 'unavailable' && <small>Used up{now.until
-                      ? ' until ' + until.format(now.until) : ' or signed out'}</small>}
-                  </span>
-                  {now?.blocked && target && account && (
-                    <button type="button" disabled={locked} aria-label={'Clear limit of ' + label}
-                      onClick={() => void run({ op: 'pool.unblock', ...target, account }, () => {})}>Clear limit</button>
-                  )}
-                  <button type="button" disabled={busy || !i} aria-label={'Move ' + label + ' up'}
-                    onClick={() => order(moveMember(members, i, -1))}><ArrowUp size={17} /></button>
-                  <button type="button" disabled={busy || i === members.length - 1} aria-label={'Move ' + label + ' down'}
-                    onClick={() => order(moveMember(members, i, 1))}><ArrowDown size={17} /></button>
-                  <button type="button" disabled={busy} aria-label={'Remove ' + label}
-                    onClick={() => order(removeMember(members, i))}><X size={17} /></button>
-                </li>
-              )
-            })}
-          </ol>
-          {free.length > 0 && (
-            <select aria-label="Add account" value="" disabled={busy} onChange={e => order(addMember(members, e.target.value))}>
-              <option value="" disabled>Add account…</option>
-              {free.map(a => <option key={a.id} value={keyOf(a.id)}>{a.name}</option>)}
+        <div className="pool-fields" onFocus={event => {
+          // WebKit can leave the focused field partly outside this short
+          // scrollport after a keyboard resize or a validation error.
+          event.target.scrollIntoView({ block: 'nearest' })
+        }}>
+          {notice && <p role="status">{notice}</p>}
+          {pool?.partial && <p>The phone cannot show every account of this pool. Edit it on the PC.</p>}
+          <label>Name
+            <input value={name} maxLength={MAX_ALIAS_LENGTH} autoComplete="off" disabled={busy}
+              onChange={e => rename(e.target.value)} />
+          </label>
+          <div role="group" aria-label="Accounts in rotation order">
+            <span>Accounts, in rotation order</span>
+            <ol>
+              {members.map((member, i) => {
+                const label = nameOf(member)
+                const account = accountOf(member)?.id
+                const now = latest?.members.find(m => m.account === account)
+                return (
+                  <li key={member}>
+                    <span><bdi>{label}</bdi>
+                      {!account && <small>No longer available</small>}
+                      {now?.state === 'unavailable' && <small>Used up{now.until
+                        ? ' until ' + until.format(now.until) : ' or signed out'}</small>}
+                    </span>
+                    {now?.blocked && target && account && (
+                      <button type="button" disabled={locked} aria-label={'Clear limit of ' + label}
+                        onClick={() => void run({ op: 'pool.unblock', ...target, account }, () => {})}>Clear limit</button>
+                    )}
+                    <button type="button" disabled={busy || !i} aria-label={'Move ' + label + ' up'}
+                      onClick={() => order(moveMember(members, i, -1))}><ArrowUp size={17} /></button>
+                    <button type="button" disabled={busy || i === members.length - 1} aria-label={'Move ' + label + ' down'}
+                      onClick={() => order(moveMember(members, i, 1))}><ArrowDown size={17} /></button>
+                    <button type="button" disabled={busy} aria-label={'Remove ' + label}
+                      onClick={() => order(removeMember(members, i))}><X size={17} /></button>
+                  </li>
+                )
+              })}
+            </ol>
+            {free.length > 0 && (
+              <select aria-label="Add account" value="" disabled={busy} onChange={e => order(addMember(members, e.target.value))}>
+                <option value="" disabled>Add account…</option>
+                {free.map(a => <option key={a.id} value={keyOf(a.id)}>{a.name}</option>)}
+              </select>
+            )}
+          </div>
+          <label>Move on at percent used ({POOL_THRESHOLD_MIN}–{POOL_THRESHOLD_MAX}%)
+            <input inputMode="numeric" value={threshold} disabled={busy} maxLength={2}
+              onChange={e => limit(e.target.value)} />
+          </label>
+          <label>When every account is used up
+            <select value={whenExhausted} disabled={busy}
+              onChange={e => exhausted(e.target.value === 'notify' ? 'notify' : 'resume')}>
+              <option value="resume">Wait for the reset and continue</option>
+              <option value="notify">Notify me only</option>
             </select>
+          </label>
+          {risk && (
+            <label className="pool-risk">
+              <input type="checkbox" checked={accepted} disabled={busy} onChange={e => accept(e.target.checked)} />
+              <span><strong>I understand.</strong> {POOL_RISK_TEXT}</span>
+            </label>
           )}
         </div>
-        <label>Move on at percent used ({POOL_THRESHOLD_MIN}–{POOL_THRESHOLD_MAX}%)
-          <input inputMode="numeric" value={threshold} disabled={busy} maxLength={2}
-            onChange={e => limit(e.target.value)} />
-        </label>
-        <label>When every account is used up
-          <select value={whenExhausted} disabled={busy}
-            onChange={e => exhausted(e.target.value === 'notify' ? 'notify' : 'resume')}>
-            <option value="resume">Wait for the reset and continue</option>
-            <option value="notify">Notify me only</option>
-          </select>
-        </label>
-        {risk && (
-          <label className="pool-risk">
-            <input type="checkbox" checked={accepted} disabled={busy} onChange={e => accept(e.target.checked)} />
-            <span><strong>I understand.</strong> {POOL_RISK_TEXT}</span>
-          </label>
-        )}
-        {deleting && target ? (
-          <div className="pool-actions">
-            {error && <p role="alert">{error}</p>}
-            <p>Delete “{pool?.name}”? Its panes stay on their current account.</p>
-            <button type="button" disabled={busy} onClick={() => { fail(''); askDelete(false) }}>Keep</button>
-            <button type="button" className="danger" disabled={locked}
+        <div className="pool-actions">
+          {error && <p role="alert">{error}</p>}
+          {deleting && target && <p>Delete “{pool?.name}”? Its panes stay on their current account.</p>}
+          {/* Keep this button and its focus through both steps. If React
+              reuses Keep as Save, its click can submit the form. */}
+          {target && <button type="button" disabled={busy} onClick={event => {
+            event.preventDefault()
+            fail('')
+            askDelete(!deleting)
+          }}>
+            {deleting ? 'Keep' : 'Delete'}
+          </button>}
+          {deleting && target ? (
+            <button key="delete" type="button" className="danger" disabled={locked}
               onClick={() => void run({ op: 'pool.delete', ...target })}>Delete pool</button>
-          </div>
-        ) : (
-          <div className="pool-actions">
-            {error && <p role="alert">{error}</p>}
-            {target && <button type="button" disabled={busy} onClick={() => { fail(''); askDelete(true) }}>Delete</button>}
-            <button type="submit" className="primary" disabled={locked || pool?.partial}>{busy ? 'Saving…' : 'Save pool'}</button>
-          </div>
-        )}
+          ) : (
+            <button key="save" type="submit" className="primary" disabled={locked || pool?.partial}>{busy ? 'Saving…' : 'Save pool'}</button>
+          )}
+        </div>
       </form>
     </dialog>
   )

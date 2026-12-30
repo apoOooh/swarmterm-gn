@@ -1,6 +1,6 @@
 # Privacy policy
 
-Swarmterm GN, version 1.26.0 and later. Last updated 2026-12-24.
+Swarmterm GN, version 1.26.0 and later. Last updated 2026-12-30.
 
 Swarmterm GN is a desktop application you install and run on your own
 Windows computer. You can use the desktop locally without signing in to Rudelbruder.
@@ -14,15 +14,34 @@ Remote control is optional and requires a Rudelbruder account.
   and phone secret with DPAPI in `remote-control.bin` under local application data.
 - If you set up [Remote before sign-in](docs/remote-before-login.md), a Windows
   service makes the same connection after every restart, before anyone signs in,
-  and reopens saved agent sessions. It is off until you run its set-up script.
+  and reopens eligible agent sessions from pinned workspaces. It is off until you run its set-up script.
 - The gateway associates the OIDC issuer and subject with a random device ID,
   a token hash and last disconnect time. The registration remains until you
   revoke the PC on the website. Turning off access locally removes the desktop
   credentials. The phone retains its non-exportable pairing key in IndexedDB
   until you forget the phone or clear site data. Pairing links contain a secret.
+- If you turn on notifications on the phone, the gateway stores the push address
+  and subscription encryption information, PC ID, account, kind and time.
+  The gateway sees a random reference for a waiting chat and encrypts the
+  destination for the browser. Google, Mozilla, Apple or Microsoft see delivery
+  timing, the gateway address and a topic that can link alerts for one chat.
+  Names and question text are excluded. If you opt in, your phone stores
+  workspace and chat names locally for notifications, including on the lock
+  screen. Turn off that option to remove the saved names. The gateway deletes the
+  address when you turn notifications off, sign out in that browser, revoke the phone
+  or PC, or the vendor reports it as gone. Revoking the phone in a desktop version
+  without notifications does not delete it, revoking the PC does.
+- If you install SwarmTerm Remote on the phone, your browser may have its vendor
+  build the app. Google or Samsung can then learn that this site was installed.
+  The app stores nothing beyond what the page stores in a browser. On Android removing it can
+  leave the pairing key and the sign-in in the browser. Choose **Unpair browser** and
+  **Sign out** first.
 - The paired browser can receive workspace and pane names, conversation history,
   session titles derived from CLI metadata or prompts, tool activity,
   subagent names and live screen text, including sensitive agent output.
+  For live questions the browser can show the current options and send your
+  selected answers back to the PC. These controls use the existing paired
+  connection. The CLI may record your answers in its conversation history.
   Tool activity includes a short command, file name or error per call.
   Opening an entry sends that call's recorded input and result.
   On request the PC also sends earlier lines retained in the terminal.
@@ -99,11 +118,19 @@ same layout under that folder name.
 | Refused phone input (`remote-input.log`, rotated to `remote-input.old.log` above 256 KB): one line per message, file or key from Remote that the PC did not send, with time, reason code, agent, first 8 characters of the random pane ID, pane state, column count, window visibility, other flags and the length of the text, never the text. Only with Remote in use | `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\diagnostics\` | `src/remote/input-log.ts`, `src-tauri/src/diagnostics.rs` |
 | Voice endpoint description (pipe name, per-launch token, process id) | `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\` | `src-tauri/src/voice/pipe.rs` |
 | Remote before sign-in, only after you run its set-up script: a copy of the pairing and the sessions to reopen (`remote-boot.bin`: device token and phone secrets, session ids, folders, agent and account folder, encrypted for this PC and readable by you and Windows only), the program paths (`remote-boot.json`), the last state and check (`remote-boot.status`, `remote-boot.check`) and lock and marker files (`remote-boot.*`, `boot-*`). The service keeps your account's SID, the path of the app and a log of its starts. No output, prompts or passwords. The set-up script's Disable mode deletes them (not the empty `boot-*.lock` files) | `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\`, `%ProgramFiles%\Swarmterm GN Boot\` | `src-tauri/src/remote_boot.rs`, `scripts/remote-boot/RemoteBoot.ps1` |
+| Admin requests, only after you add a server or turn them on: name, user, host, port, host key fingerprint and the path of `plink.exe` (`admin-servers.bin`, encrypted with DPAPI). Never a password. On the server, the broker appends the time and text of each root command to `~/.sudo-session/audit.log` of the login user | `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\` | `src-tauri/src/admin/config.rs`, `src-tauri/src/admin/broker.py` |
 | Remote attachments (cleanup attempted after one hour or desktop exit) | `%TEMP%\swarmterm-phone-<random>\attachment.<extension>` | `src-tauri/src/remote_files.rs` |
 | Pasted clipboard images, annotated image copies, clipboard media | `%TEMP%\swarmterm-paste\`, `%TEMP%\swarmterm-marked\`, `%TEMP%\swarmterm-clipboard\` | `src-tauri/src/paste_image.rs`, `src-tauri/src/marked_media.rs`, `src-tauri/src/clipboard_media.rs` |
 
+For upgrades, Swarmterm keeps the IDs of open saved workspaces in sidebar
+order and the active workspace ID locally, even when automatic session
+restore is off. This lets the upgrade script verify that running panes reconnect.
+
 Saved workspaces store structure only (folders, pane layout, agent choice,
-session ids). The saved layouts exclude terminal output, prompts, startup
+session ids). By default, Swarmterm also records the open workspace IDs in
+sidebar order, the active workspace and the focused pane position in each
+workspace in WebView2 local storage. Turning off **Restore previous session
+on startup** clears this list. The saved layouts exclude terminal output, prompts, startup
 commands and unsaved editor buffers. Apart from the logs above and the account pool log (`pool-rotation.log`, reason codes only), release builds write no log files of their own (a debug-only developer log
 exists behind the `SWARMTERM_DEV_LOG` variable, `src-tauri/src/devlog.rs`).
 
@@ -234,6 +261,8 @@ The table lists connections the application opens. See the remote control disclo
 | Connection | When | Default |
 |---|---|---|
 | Outbound WSS to swarmterm.rudelbruder.de and browser SSO through auth.rudelbruder.de | When remote control is enabled. With [Remote before sign-in](docs/remote-before-login.md) also after a restart, before sign-in | Off |
+| SSH through your installed `plink.exe` to a server you added. The sudo password you type on the phone passes the gateway only inside the end-to-end encrypted channel. It is not stored on the phone, the gateway or the PC. | When you read a host key in Settings, and when you answer an agent's admin request | Off (`src-tauri/src/admin/`) |
+| From the gateway, not from your PC: `fcm.googleapis.com`, `updates.push.services.mozilla.com`, `*.push.apple.com` or `*.notify.windows.com`, whichever your phone's browser uses. A push message with an optional encrypted destination (`remote/gateway/push.mjs`) | When an agent waits for an answer or asks for administrator access and no phone shows the page, or when you tap Send test | Off until you turn on notifications in that browser |
 | The installed `claude` or `codex` CLI, started without a prompt to list its commands, skills and models. The CLI may contact its own provider with the pane's account. The paired phone receives names and descriptions, no account data. | When you open the slash command list or the model picker on a paired phone | Off until remote control is enabled (`src-tauri/src/remote_commands.rs`) |
 | Local MCP server on `127.0.0.1` (random port). Panes and their agents connect to it with a per-pane token. It is not reachable from other computers. | While the app runs unless an administrator sets `DisableMcp` | On by default (`src-tauri/src/mcp/mod.rs`) |
 | Status line and hook commands call the same local server on `127.0.0.1`. The Claude hook sends lifecycle names and ids, a length + hash of each prompt and of the last reply, and, after a tool call, the agent's working folder plus the path of an image or video it read or wrote, and, when Claude opens a choice dialog, how many options each question has and whether it is multi-select (never file content, commands, prompt text or question and option texts). The app keeps the folder in memory only. | When an agent CLI runs them | On (`src-tauri/src/statusline/probe.rs`, `src-tauri/src/hook/post.rs`, `src-tauri/src/hook/mod.rs`) |

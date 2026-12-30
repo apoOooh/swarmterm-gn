@@ -9,8 +9,11 @@ export type Draft = {
   quote?: string
   files?: File[]
   origin?: string
+  /** The former `origin` of a recovered copy. Only a label, never a place to send to. */
+  from?: string
   text: string
   status: 'draft' | 'pending' | 'unknown' | 'sent' | 'unsent'
+  uncertainId?: symbol
   pending?: symbol
   /** A copy of this text is still in the message field on the PC. */
   left?: true
@@ -25,17 +28,23 @@ type Action =
   | { type: 'navigate'; destination?: string }
   | { type: 'inventory'; rows: Workspace[] }
   | { type: 'send'; id: symbol; item?: Waiting }
+  | { type: 'hold'; item: Waiting }
   /** `unsent`: the PC proved that the agent did not get the text. */
   | { type: 'result'; id: symbol; ok: boolean; waiting?: Hold; unsent?: boolean; left?: boolean }
   /** The text on the PC was dealt with. `sent`: it was this copy.
    * `kept`: it was removed, or was other text. `unknown`: maybe sent. */
   | { type: 'leftover'; origin: string; result: 'sent' | 'kept' | 'unknown' }
   | { type: 'cancel'; item: Waiting }
+  | { type: 'delivered'; id: symbol }
   | { type: 'stop'; unsent?: symbol }
   | { type: 'discard'; draft: Draft }
 
 const empty: Draft = { text: '', status: 'draft' }
 export const initialDrafts: State = { active: empty, previous: [], waiting: [] }
+
+export function answering(p: Pane) {
+  return !!p.questionForm && p.questionForm.mode !== 'opener'
+}
 
 export function acceptsMessages(p: Pane) {
   return supported(p.agent) && (p.status === 'idle' || p.status === 'working' || p.status === 'blocked' ||
@@ -43,17 +52,25 @@ export function acceptsMessages(p: Pane) {
     (p.status === 'unknown' && p.input === 'message'))
 }
 
+// A held, unrecognised screen may have a fallback. Never transfer that
+// offer to a recognised prompt, request or CLI queue, even between updates.
+export function sendOffer(p?: Pane) {
+  if (!p?.anyway?.id || !p.generation || p.phase === 'exited' || p.question || p.input === 'answer' ||
+      p.cliQueue || answering(p) || (p.menu && (p.menu.held !== 'other' || p.menu.review))) return
+  return p.anyway
+}
+
 // Held text is a message for this conversation, never the answer to another
 // question. Only a manual Send may use a blocked pane's text field.
 export function canRelease(item: Waiting, w: Workspace, p: Pane) {
   if (item.pending || w.saved || !p.generation || p.agent !== item.agent || !acceptsMessages(p) ||
     item.origin !== draftIdentity(w.id + '/' + p.id, p.generation) ||
-    p.action === item.action || p.question || p.menu || p.draft) return false
+    p.action === item.action || p.question || p.menu || p.draft || p.anyway || answering(p)) return false
   return !p.input && (p.status === 'idle' || (p.status === 'working' && !!p.action))
 }
 
-function recover({ text, pending }: Waiting): Draft {
-  return pending ? { text, pending, status: 'pending' } : { text, status: 'unsent' }
+function recover({ text, pending, origin: from }: Waiting): Draft {
+  return pending ? { text, from, pending, status: 'pending' } : { text, from, status: 'unsent' }
 }
 
 // Removing permission to auto-send never removes the copy in this tab.
@@ -91,7 +108,7 @@ export function drafts(state: State, action: Action): State {
         if (!d.origin) return d
         const pane = valid.get(d.origin)
         // Even a transient loss during a send must disarm a late hold acknowledgement.
-        return pane && (!d.pending || acceptsMessages(pane)) ? d : { ...d, origin: undefined }
+        return pane && (!d.pending || acceptsMessages(pane)) ? d : { ...d, origin: undefined, from: d.origin }
       }
       const current = retain(active)
       const saved = previous.map(retain)
@@ -102,12 +119,17 @@ export function drafts(state: State, action: Action): State {
       const pane = item && valid.get(item.origin)
       return item && (!pane || pane.agent !== item.agent || !acceptsMessages(pane)) ? stop(next) : next
     }
+    case 'delivered': {
+      // Only clear the untouched recovery copy for this exact submission.
+      const keep = (d: Draft) => d.status !== 'unknown' || d.uncertainId !== action.id
+      return { ...state, active: keep(active) ? active : empty, previous: previous.filter(keep) }
+    }
     case 'stop': {
       // The next authenticated peer might reuse the very same inventory.
       // Invalidate outstanding IDs now, before accepting any more results.
       const disconnected = stop(state)
       const lost = (d: Draft): Draft => d.pending
-        ? { ...d, pending: undefined, status: d.pending === action.unsent ? 'unsent' : 'unknown' } : d
+        ? { ...d, pending: undefined, uncertainId: d.pending, status: d.pending === action.unsent ? 'unsent' : 'unknown' } : d
       return { ...disconnected, active: lost(active), previous: disconnected.previous.map(lost) }
     }
     case 'cancel': {
@@ -117,6 +139,10 @@ export function drafts(state: State, action: Action): State {
       if (active.origin) return { active, waiting: rest, previous: [recover(item), ...previous] }
       return { active: { text: item.text, origin: item.origin, status: 'draft' }, previous, waiting: rest }
     }
+    case 'hold':
+      if (active.pending || active.origin !== action.item.origin || active.files?.length || waiting[0]?.pending ||
+          action.item.text !== (active.quote ?? '') + active.text) return state
+      return { active: empty, previous, waiting: [...waiting, action.item] }
     case 'send': {
       const { item, id } = action
       if (active.pending || waiting[0]?.pending) return state
@@ -139,10 +165,10 @@ export function drafts(state: State, action: Action): State {
       // Generation rotation may have moved this exact send into recovery.
       const resolve = (d: Draft): Draft => {
         if (d.pending !== action.id) return d
-        if (action.ok && action.waiting) return { text: d.text, status: 'unsent' }
+        if (action.ok && action.waiting) return { text: (d.quote ?? '') + d.text, from: d.origin ?? d.from, status: 'unsent' }
         if (action.ok && d.origin) return empty
         const status = action.ok ? 'sent' : !action.unsent ? 'unknown' : d.origin ? 'draft' : 'unsent'
-        return { ...d, pending: undefined, status, ...(action.left ? { left: true as const } : {}) }
+        return { ...d, pending: undefined, ...(status === 'unknown' && { uncertainId: action.id }), status, ...(action.left ? { left: true as const } : {}) }
       }
       return { ...next, active: resolve(active), previous: next.previous.map(resolve) }
     }

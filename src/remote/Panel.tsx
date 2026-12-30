@@ -5,6 +5,7 @@ import { isWindowsPlatform } from '@/lib/platform'
 import { useEdition } from '@/store/policy-store'
 import { TaskSharing } from './TaskSharing'
 import { BootSettings } from './BootSettings'
+import { AdminServers } from './AdminServers'
 import {
   useRemote, enable, login, copyLogin, pair, confirmPhone, revoke, disable, disconnect, resume, setupQr, pairQr,
 } from './desktop'
@@ -124,6 +125,7 @@ export function RemotePanel() {
       {edition === 'standard' && isWindowsPlatform() && (
         <BootSettings paired={enabled && paired && !savingPair} />
       )}
+      {edition === 'standard' && isWindowsPlatform() && <AdminServers />}
     </section>
   )
 }

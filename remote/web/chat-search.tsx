@@ -52,6 +52,7 @@ export function ChatSearch({ history, thread, agent }: {
   const [budget, extend] = useState(24)
   const visited = useRef(new Set<string>())
   const input = useRef<HTMLInputElement>(null)
+  const listButton = useRef<HTMLButtonElement>(null)
   const needle = query.trim()
   const { sections, dispatch, pending, error, stale } = history
   const older = sections.find(s=>s.older)?.older
@@ -63,10 +64,21 @@ export function ChatSearch({ history, thread, agent }: {
     if (matches.length) choose(matches[(index+delta+matches.length)%matches.length].id)
   }
   function back() {
-    if (all) list(false)
-    else history.search(false)
+    if (!all) return history.search(false)
+    if (document.activeElement?.closest('.find-results')) listButton.current?.focus({ preventScroll: true })
+    list(false)
   }
-  useLayoutEffect(()=>{input.current?.focus({preventScroll:true})},[])
+  useLayoutEffect(() => {
+    const panel = input.current?.closest('.chat-panel')
+    input.current?.focus({ preventScroll: true })
+    // The header becomes visible only after the search bar unmounts.
+    return () => queueMicrotask(() => {
+      if (panel?.isConnected && document.activeElement === document.body) {
+        panel.querySelector<HTMLElement>('.agent-bar [aria-label="Search in chat"], .session-more')
+          ?.focus({ preventScroll: true })
+      }
+    })
+  }, [])
   useEffect(()=>{
     if (!needle || !older || blocked || pending || error || stale || limited) return
     const delay = window.setTimeout(()=>{
@@ -167,7 +179,7 @@ export function ChatSearch({ history, thread, agent }: {
       <button className="find-cancel" data-search-back={!all?'':undefined} onClick={()=>history.search(false)}>Cancel</button>
     </div>
     <div className="find-line">
-      <button data-search-back={all?'':undefined} onClick={()=>list(!all)}>{all?<><ArrowLeft size={18}/>Back to chat</>:<><List size={18}/>All results</>}</button>
+      <button ref={listButton} data-search-back={all?'':undefined} onClick={()=>list(!all)}>{all?<><ArrowLeft size={18}/>Back to chat</>:<><List size={18}/>All results</>}</button>
       <span role="status">{!needle?'':matches.length ? (all ? matches.length+(matches.length===1?' match':' matches') : (index+1)+' of '+matches.length) : scanning?'Searching…':'No matches'}</span>
       {!all && <><button disabled={!active} aria-label="Older match" onClick={()=>move(1)}><ChevronUp/></button>
       <button disabled={!active} aria-label="Newer match" onClick={()=>move(-1)}><ChevronDown/></button></>}
@@ -186,12 +198,17 @@ export function ChatSearch({ history, thread, agent }: {
         <button key={author} aria-pressed={filter===author} onClick={()=>{select(author);choose(undefined);show(60)}}>
           {author==='all'?'All':author==='user'?'You':'Agent'} {author==='all'?counts.user+counts.assistant:counts[author]}
         </button>)}</div>
-      {matches.slice(0,limit).map(hit=><button key={hit.id} className="find-hit" aria-current={hit.id===active?.id}
-        onClick={()=>{choose(hit.id);list(false);input.current?.blur()}}>
-        <strong>{hit.role==='user'?'You':agentName(agent)} <time>{hit.at}</time></strong>
-        {excerpt(hit)}
-      </button>)}
-      {matches.length>limit && <button onClick={()=>show(n=>n+60)}>Show more results</button>}
+      <div className="find-matches" onFocus={e=>{
+        // Firefox leaves a partially visible match clipped when tabbing back.
+        if(e.target.matches(':focus-visible')) e.target.scrollIntoView({block:'nearest'})
+      }}>
+        {matches.slice(0,limit).map(hit=><button key={hit.id} className="find-hit" aria-current={hit.id===active?.id}
+          onClick={()=>{choose(hit.id);back();input.current?.blur()}}>
+          <strong>{hit.role==='user'?'You':agentName(agent)} <time>{hit.at}</time></strong>
+          {excerpt(hit)}
+        </button>)}
+        {matches.length>limit && <button onClick={()=>show(n=>n+60)}>Show more results</button>}
+      </div>
     </div>}
   </section>
 }

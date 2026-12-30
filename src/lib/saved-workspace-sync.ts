@@ -8,18 +8,23 @@ interface SyncDependencies {
   app: StoreApi<AppStore>; shell: () => ShellId; save: (entries: SavedWorkspace[]) => void
   /** Whether snapshots keep pane ids (`toSaved`); a change needs `refresh`. */
   paneIds?: () => boolean
+  /** Small desktop-only record, independent of debounced layout snapshots. */
+  recordSession?: () => void
 }
 
 /** Keep snapshots pending by saved id, so closing one workspace cannot drop another's save. */
-export function startSavedWorkspaceSync({ app, shell, save, paneIds = () => false }: SyncDependencies) {
+export function startSavedWorkspaceSync({ app, shell, save, paneIds = () => false, recordSession }: SyncDependencies) {
   const pending = new Map<string, SavedWorkspace>()
   let timer: ReturnType<typeof setTimeout> | undefined
   const flush = () => {
     clearTimeout(timer); timer = undefined
-    if (!pending.size) return
-    const entries = [...pending.values()]
-    pending.clear()
-    save(entries)
+    if (pending.size) {
+      const entries = [...pending.values()]
+      pending.clear()
+      save(entries)
+    }
+    // Write new ids and focus positions only after their layouts are available.
+    recordSession?.()
   }
   // Workspaces are immutable store objects: an unchanged object with the same
   // shell yields the same snapshot, so its toSaved + JSON are reused instead of
@@ -73,9 +78,11 @@ export function startSavedWorkspaceSync({ app, shell, save, paneIds = () => fals
   let lastShell = shell()
   const unsubscribe = app.subscribe((state, prev) => {
     const sh = shell()
-    if (state.workspaces === prev.workspaces && sh === lastShell) return
-    lastShell = sh
-    update()
+    if (state.workspaces !== prev.workspaces || sh !== lastShell) {
+      lastShell = sh
+      update()
+    }
+    if (!pending.size && (state.workspaces !== prev.workspaces || state.activeWorkspaceId !== prev.activeWorkspaceId)) recordSession?.()
   })
   return { flush, refresh: update, dispose: () => { unsubscribe(); flush() } }
 }

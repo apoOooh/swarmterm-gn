@@ -477,6 +477,71 @@ export function registerDelivery(mobile) {
     }, dialogOpen(status))
   }
 
+  mobile('live fallback navigates Codex resume and confirms only the fresh manual view', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 340, height: 640 })
+    await open(f)
+    const menu = { id: 'm', view: 'opaque', held: 'other', confirm: true }
+    await change(f, { menu, input: 'wait', anyway: { id: 'a' } })
+    let index = 0
+    const render = () => ['Resume a previous session', 'Type to search',
+      index ? '  Work' : '› Work', index ? '› Review' : '  Review', 'enter resume   ctrl+a archive   esc exit'].join('\n')
+    f.content = (_, data) => ({ ...data, output: render() })
+    f.respond = q => {
+      if (q.op === 'menu.key' && q.key === 'down') index++
+      return { output: render(), manualView: 'fresh' + index }
+    }
+    await button(page, 'Show screen').tap()
+    await page.getByText('› Work').waitFor()
+    await fits(page)
+    await button(page, 'Down').tap()
+    await page.getByText('› Review').waitFor()
+    await button(page, 'Enter').tap()
+    const dialog = page.getByRole('dialog', { name: 'Answer prompt' })
+    await button(dialog, 'Send Enter').tap()
+    await button(dialog, 'Close answer controls').tap()
+    assert.deepEqual(actions(f).map(q => [q.menu, q.key, q.view, q.confirmed]), [
+      ['manual', 'down', 'fresh0', undefined], ['manual', 'enter', 'fresh1', true],
+    ])
+    await change(f, { menu: undefined, anyway: undefined, input: 'message' })
+    await button(page, 'Answer with keyboard').tap()
+    await button(dialog, 'Up').waitFor()
+  })
+
+  mobile('live fallback refuses a changed screen and never sends Enter without consent', async f => {
+    const { page } = f
+    await open(f)
+    await change(f, { menu: { id: 'm', view: 'v', held: 'other', confirm: true } })
+    await button(page, 'Show screen').tap()
+    await page.getByText('12 passed').waitFor()
+    f.respond = () => ({ output: 'A new prompt', manualView: 'new' })
+    await button(page, 'Up').tap()
+    await page.getByText(/Screen changed or unavailable/).waitFor()
+    await button(page, 'Enter').tap()
+    await button(page, 'Back to keys').waitFor()
+    assert.deepEqual(actions(f), [])
+  })
+
+  mobile('transcript resolves an uncertain send without erasing a later edit', async f => {
+    const { page } = f
+    const field = await open(f)
+    f.respond = () => ({ error: 'Delivery uncertain. Check the conversation.' })
+    const messages = [{ role: 'assistant', text: 'All tests passed.', key: '2' }]
+    for (const text of ['First attempt', 'Another attempt']) {
+      await field.fill(text)
+      await button(page, 'Send').tap()
+      await page.getByText(/Send unconfirmed/).waitFor()
+      if (messages.length > 1) await field.fill('New draft')
+      messages.push({ role: 'user', text, key: text })
+      await f.push({ id: 'content', target: 'w/p', generation: 'g1', page: { found: true, messages } })
+      await page.getByText(/Send unconfirmed/).waitFor({ state: 'detached' })
+      await page.getByText(/^Delivery uncertain/).waitFor({ state: 'detached' })
+      await page.waitForFunction(value => document.querySelector('.composer textarea').value === value,
+        messages.length === 2 ? '' : 'New draft')
+    }
+    assert.equal(actions(f).length, 2)
+  })
+
   mobile('delivery navigates a trust request and confirms the current answer', async f => {
     const { page } = f
     await page.setViewportSize({ width: 320, height: 640 })
@@ -494,12 +559,42 @@ export function registerDelivery(mobile) {
     await button(page, 'Enter').tap()
     const dialog = page.getByRole('dialog', { name: 'Send Enter?' })
     await dialog.getByText('Trust this folder? Yes / > No').waitFor()
+    const redraw = Promise.withResolvers()
+    const refreshing = Promise.withResolvers()
+    const previous = f.respond
+    f.respond = q => {
+      if (q.op !== 'pane.read') return previous(q)
+      refreshing.resolve()
+      return redraw.promise
+    }
+    await change(f, { menu: { ...menu, view: 'v2' }, status: 'working', action: 'updated' })
+    await page.waitForTimeout(200)
+    assert.ok(await dialog.isVisible(), 'same choice survives a status update')
+    await refreshing.promise
+    assert.ok(await button(dialog, 'Send Enter').isEnabled(), 'ordinary refresh keeps Enter available')
+    redraw.resolve({ output: 'Trust this folder? Yes / > No' })
     assert.equal(actions(f).length, 1)
     await button(dialog, 'Send Enter').tap()
     await page.getByText('Answered', { exact: true }).waitFor()
     assert.deepEqual(actions(f).map(q => [q.key, q.view, q.confirmed]), [
       ['down', 'v1', undefined], ['enter', 'v2', true],
     ])
+  })
+
+  mobile('delivery cancels Enter when another choice replaces the highlighted answer', async f => {
+    const { page } = f
+    await open(f)
+    const menu = { id: 'm1', view: 'v1', confirm: true, held: 'request' }
+    await change(f, { status: 'blocked', action: 'ask', input: 'wait', menu })
+    await button(page, 'Show screen').tap()
+    await page.getByText('12 passed').waitFor()
+    f.respond = () => ({ output: 'Trust this folder? Yes / > No' })
+    await button(page, 'Enter').tap()
+    const dialog = page.getByRole('dialog', { name: 'Send Enter?' })
+    await dialog.getByText('Trust this folder? Yes / > No').waitFor()
+    await change(f, { menu: { ...menu, view: 'v2' } })
+    await dialog.waitFor({ state: 'detached' })
+    assert.deepEqual(actions(f), [])
   })
 
   mobile('delivery declines an approval request, after a confirmation, and still queues messages', async f => {
@@ -542,6 +637,8 @@ export function registerDelivery(mobile) {
     const dialog = page.getByRole('dialog', { name: 'Send anyway?' })
     const approve = button(dialog, 'Send anyway')
     await dialog.getByText('Reading the screen…').waitFor()
+    const position = await approve.boundingBox()
+    const original = await approve.elementHandle()
     assert.ok(await approve.isDisabled())
     first.resolve({ error: 'Offline' })
     await dialog.getByRole('status').waitFor()
@@ -553,22 +650,28 @@ export function registerDelivery(mobile) {
     await preview.evaluate(el => { el.scrollTop = 0 })
     const refresh = Promise.withResolvers()
     reply = refresh.promise
-    await dialog.getByText('Refreshing the screen…').waitFor()
+    await f.untilRequest(rows => rows.filter(q => q.op === 'pane.read').length >= 3)
     assert.equal(await preview.evaluate(el => el.scrollTop), 0)
     assert.ok(await dialog.getByText('first look').isVisible())
-    assert.ok(await approve.isDisabled())
+    assert.ok(await approve.isEnabled())
+    assert.equal(await dialog.getByText('Refreshing the screen…').count(), 0)
+    assert.deepEqual(await approve.boundingBox(), position)
     refresh.resolve({ error: 'Offline' })
     await dialog.getByRole('status').waitFor()
     assert.ok(await approve.isDisabled())
+    assert.deepEqual(await approve.boundingBox(), position)
     assert.equal(await dialog.getByText('first look').count(), 0)
     reply = { output: 'second look' }
     await dialog.getByText('second look').waitFor()
+    assert.ok(await original.evaluate(button => button.isConnected && button.closest('dialog').open))
+    assert.deepEqual(await approve.boundingBox(), position)
     await fits(page)
     // A ticking screen keeps the consent, another offer ends it.
     await change(f, { status: 'working', action: 'later', menu: { ...pane(f).menu, view: 'v2' } })
     assert.ok(await dialog.isVisible())
     await change(f, { anyway: { id: 'a2' } })
     await dialog.waitFor({ state: 'detached' })
+    await page.getByText('The pane changed. Review the screen before trying again.').waitFor()
     const replacement = Promise.withResolvers()
     reply = replacement.promise
     await send.tap()
@@ -576,18 +679,129 @@ export function registerDelivery(mobile) {
     assert.ok(await approve.isDisabled())
     replacement.resolve({ output: 'replacement' })
     await approve.tap()
-    await page.waitForFunction(() => document.querySelector('.composer textarea').value === '')
+    await page.locator('.thread').getByLabel('Sent to pane', { exact: true }).waitFor()
+    assert.equal(await field.inputValue(), '')
+    assert.ok(writes(f).filter(q => q.op === 'pane.read').every(q => !q.manual && !q.anyway), 'legacy reads')
     assert.deepEqual(writes(f).filter(q => q.op !== 'pane.read').map(q => [q.op, q.text, q.anyway, q.confirmed]), [
       ['prompt.send', 'Go on', 'a2', true],
     ])
+  })
+
+  mobile('delivery keeps Send anyway under a tap across pinned reads and status updates, submitting once', async f => {
+    const { page } = f
+    const field = await open(f)
+    await field.fill('Carry on')
+    await change(f, { anyway: { id: 'a1', pinned: true } })
+    let read = { generation: 'g1', output: 'First preview' }
+    f.respond = q => q.op === 'pane.read' ? read : {}
+    await button(page, 'Send anyway').tap()
+    const dialog = page.getByRole('dialog', { name: 'Send anyway?' })
+    const approve = button(dialog, 'Send anyway')
+    await dialog.getByText('First preview').waitFor()
+    const original = await approve.elementHandle()
+    const position = await approve.boundingBox()
+    read = undefined // An ordinary poll is still in flight when the user confirms.
+    await page.mouse.move(position.x + position.width / 2, position.y + position.height / 2)
+    await page.mouse.down()
+    await change(f, { status: 'working', action: 'later', name: 'Updated title' })
+    await page.getByText('Updated title', { exact: true }).waitFor()
+    await f.untilRequest(rows => rows.filter(q => q.op === 'pane.read').length >= 2)
+    const reads = writes(f).filter(q => q.op === 'pane.read')
+    assert.ok(reads.every(q => q.anyway === 'a1' && q.manual === true && q.generation === 'g1' && !q.confirmed))
+    assert.ok(await original.evaluate(button => button.isConnected && !button.disabled))
+    assert.deepEqual(await approve.boundingBox(), position)
+    await page.mouse.up()
+    await dialog.waitFor({ state: 'detached' })
+    await f.push({ id: reads.at(-1).id, generation: 'g1', output: 'Late response' })
+    // The editor clears optimistically. The preceding read can still have
+    // the actual send waiting for the client's next outbound frame.
+    await page.locator('.thread').getByLabel('Sent to pane', { exact: true }).waitFor()
+    assert.equal(await field.inputValue(), '')
+    assert.deepEqual(actions(f).map(q => [q.op, q.text, q.anyway, q.confirmed]), [
+      ['prompt.send', 'Carry on', 'a1', true],
+    ])
+    assert.equal(await dialog.count(), 0)
+  })
+
+  mobile('delivery expires an unanswered preview and refuses late, wrong-generation and withdrawn offers', async f => {
+    const { page } = f
+    const field = await open(f)
+    await page.clock.install()
+    await field.fill('Keep this')
+    const offer = { id: 'a1', pinned: true }
+    await change(f, { anyway: offer })
+    let read = { generation: 'g1', output: 'Ready to check' }
+    f.respond = q => q.op === 'pane.read' ? read : {}
+    await button(page, 'Send anyway').tap()
+    const dialog = page.getByRole('dialog', { name: 'Send anyway?' })
+    const approve = button(dialog, 'Send anyway')
+    await dialog.getByText('Ready to check').waitFor()
+    const position = await approve.boundingBox()
+    await page.mouse.move(position.x + position.width / 2, position.y + position.height / 2)
+    await page.mouse.down()
+    read = undefined
+    await page.clock.fastForward(1600)
+    await f.untilRequest(rows => rows.filter(q => q.op === 'pane.read').length >= 2)
+    assert.ok(await approve.isEnabled())
+    await page.clock.fastForward(5100)
+    await dialog.getByRole('status').waitFor()
+    assert.ok(await approve.isDisabled())
+    await f.push({ id: writes(f).at(-1).id, generation: 'g1', output: 'Too late' })
+    read = { generation: 'g2', output: 'Other session' }
+    await f.untilRequest(rows => rows.filter(q => q.op === 'pane.read').length >= 3)
+    assert.ok(await approve.isDisabled())
+    assert.equal(await dialog.getByText(/Too late|Other session/).count(), 0)
+    read = { generation: 'g1', output: 'Fresh preview' }
+    await dialog.getByText('Fresh preview').waitFor()
+    assert.ok(await approve.isEnabled())
+    await page.mouse.up()
+    assert.ok(await dialog.isVisible(), 'a press across a failed read cannot authorise the recovered preview')
+    // The same ID returning immediately must not revive the first request.
+    await change(f, { anyway: undefined })
+    await change(f, { anyway: offer })
+    await dialog.waitFor({ state: 'detached' })
+    await button(page, 'Send anyway').tap()
+    await dialog.getByText('Fresh preview').waitFor()
+    await change(f, { menu: { id: 'm', view: 'v', held: 'request', confirm: true } })
+    await dialog.waitFor({ state: 'detached' })
+    await page.waitForFunction(() => document.activeElement === document.querySelector('.session-toggle'))
+    assert.equal(await button(page, 'Send anyway').count(), 0)
+    assert.deepEqual(actions(f), [])
+    assert.equal(await field.inputValue(), 'Keep this')
+  })
+
+  mobile('delivery stops a Send anyway upload when the offer changes and comes back', async f => {
+    const { page } = f
+    const field = await open(f)
+    const offer = { id: 'a1', pinned: true }
+    await change(f, { files: true, anyway: offer })
+    await field.fill('Keep the file')
+    await button(page, 'Attachments and references').tap()
+    const choosing = page.waitForEvent('filechooser')
+    await button(page, 'Choose files').tap()
+    await (await choosing).setFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('local') })
+    await button(page, 'Remove notes.txt').waitFor()
+    f.respond = q => q.op === 'pane.read' ? { generation: 'g1', output: 'Checked screen' } : undefined
+    await button(page, 'Send anyway').tap()
+    const dialog = page.getByRole('dialog', { name: 'Send anyway?' })
+    await dialog.getByText('Checked screen').waitFor()
+    await button(dialog, 'Send anyway').tap()
+    await f.untilRequest(rows => rows.some(q => q.op === 'attachment.upload'))
+    await change(f, { anyway: { id: 'a2', pinned: true } })
+    await change(f, { anyway: offer })
+    await f.push({ id: actions(f)[0].id, handle: 'file' })
+    await page.getByText('Not sent. The input changed. Review the attachments and send again.').waitFor()
+    assert.deepEqual(actions(f).map(q => q.op), ['attachment.upload'])
+    assert.equal(await field.inputValue(), 'Keep the file')
+    await button(page, 'Remove notes.txt').waitFor()
   })
 
   mobile('delivery only presses Enter for its own text and then drops the copy', async f => {
     const { page } = f
     const field = await open(f)
     f.respond = q => {
-      if (q.op === 'pane.read') return { output: 'Mine' }
-      pane(f).anyway = q.op === 'prompt.send' ? { id: 'a1', own: true } : undefined
+      if (q.op === 'pane.read') return { generation: 'g1', output: 'Mine' }
+      pane(f).anyway = q.op === 'prompt.send' ? { id: 'a1', own: true, pinned: true } : undefined
       void f.push(f.snapshot)
       return q.op === 'prompt.send' ? { error: 'Enter was not sent. The PC cannot read the message field.' } : { note: 'Sent to pane' }
     }
@@ -596,7 +810,9 @@ export function registerDelivery(mobile) {
     await button(page, 'Press Enter anyway').tap()
     const dialog = page.getByRole('dialog', { name: 'Press Enter anyway?' })
     await dialog.getByText(/already pasted, so this only presses Enter/).waitFor()
-    await button(dialog, 'Press Enter').tap()
+    await dialog.getByText('Mine', { exact: true }).waitFor()
+    await button(dialog, 'Press Enter').evaluate(el => { el.click(); el.click() })
+    assert.ok(writes(f).some(q => q.op === 'pane.read' && q.anyway === 'a1' && q.manual))
     await page.waitForFunction(() => document.querySelector('.composer textarea').value === '')
     assert.deepEqual(writes(f).filter(q => q.op !== 'pane.read').map(q => [q.op, q.text, q.anyway, q.confirmed]), [
       ['prompt.send', 'Mine', undefined, undefined], ['draft.send', undefined, 'a1', true],
@@ -622,7 +838,7 @@ export function registerDelivery(mobile) {
     await button(page.getByRole('dialog'), 'Send anyway').tap()
     await page.waitForFunction(() => document.querySelector('.composer textarea').value === '')
     await change(f, { status: 'idle', anyway: { id: 'a3', refused: true } })
-    await page.getByText('Your last message was not sent.').waitFor()
+    await page.getByText('Check the conversation before retrying.').waitFor()
     // A menu that Esc did not change gives the message field back.
     await change(f, { menu: { id: 'm1', view: 'v1' } })
     assert.ok(await field.isVisible())

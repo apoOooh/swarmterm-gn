@@ -3,9 +3,12 @@
 import './boot-guard'
 import ReactDOM from "react-dom/client";
 import { SettingsReview } from './remote/settings-review'
+import { AdminReview } from './remote/AdminReview'
+import { startAdmin } from './remote/admin'
 import { RemoteIndicator } from "./remote/Panel"
 import { startTaskBinding } from "./remote/task-binding"
 import { startRemote } from "./remote/desktop"
+import { watchWaiting } from "./remote/waiting"
 import { watchBoot } from "./remote/boot-health"
 import App from "./App";
 import './index.css'
@@ -65,9 +68,11 @@ async function mountDesktop() {
   const onHydrated = '__SWARM_BOOT_HANDOFF__' in window
     ? await (await import('./remote/boot-takeover')).takeOver(root)
     : undefined
-  ReactDOM.createRoot(root).render(<><App onHydrated={onHydrated} /><RemoteIndicator /><SettingsReview /></>)
+  ReactDOM.createRoot(root).render(<><App onHydrated={onHydrated} /><RemoteIndicator /><SettingsReview /><AdminReview /></>)
   startTaskBinding()
   void startRemote()
+  void startAdmin().catch(() => undefined)
+  watchWaiting()
   watchBoot()
 }
 void mountDesktop()

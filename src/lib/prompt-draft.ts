@@ -40,10 +40,10 @@ export interface DraftRow {
   dim: boolean
 }
 
-export function draftRow(line: IBufferLine, cell: IBufferCell): DraftRow {
+export function draftRow(line: IBufferLine, cell: IBufferCell, cols: number): DraftRow {
   let text = ''
   let dim = false
-  for (let x = 0; x < line.length; x++) {
+  for (let x = 0; x < Math.min(line.length, cols); x++) {
     line.getCell(x, cell)
     const ch = cell.getChars()
     if (cell.getWidth() === 0) continue
@@ -54,9 +54,9 @@ export function draftRow(line: IBufferLine, cell: IBufferCell): DraftRow {
 }
 
 /** Columns a row uses, which is not its text length with wide characters. */
-export function rowWidth(line: IBufferLine, cell: IBufferCell): number {
-  for (let x = line.length - 1; x >= 0; x--) {
-    if (line.getCell(x, cell)?.getChars().trim()) return x + cell.getWidth()
+export function rowWidth(line: IBufferLine, cell: IBufferCell, cols: number): number {
+  for (let x = Math.min(line.length, cols) - 1; x >= 0; x--) {
+    if (line.getCell(x, cell)?.getChars().trim()) return Math.min(cols, x + cell.getWidth())
   }
   return 0
 }

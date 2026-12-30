@@ -24,6 +24,9 @@ import { registerConnection } from './mobile-connection.mjs'
 import { registerTools } from './mobile-tools.mjs'
 import { registerTaskControl } from './mobile-task-control.mjs'
 import { registerTasks } from './mobile-tasks.mjs'
+import { registerAdmin } from './mobile-admin.mjs'
+import { registerPush } from './mobile-push.mjs'
+import { registerPwa } from './mobile-pwa.mjs'
 
 const engine = process.env.REMOTE_BROWSER ?? 'chromium'
 const browserType = [chromium, firefox, webkit].find((type) => type.name() === engine)
@@ -57,7 +60,10 @@ registerActivity(mobile)
 registerConnection(mobile)
 registerTools(mobile)
 registerTasks(mobile)
+registerAdmin(mobile)
 registerTaskControl(mobile)
+registerPush(mobile)
+registerPwa(mobile)
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 const back = async page => {
@@ -101,6 +107,19 @@ test('phone teardown lets a pending device list finish before disposing its resp
   await started.promise
   // phone() registered the teardown hook first.
   t.after(() => assert.equal(count, 1))
+})
+
+mobile('phone teardown keeps page interceptors until pending polls stop', async ({ page }) => {
+  await page.route('**/api/devices', route => route.fulfill({ json: [] }))
+  // Finish the test with requests still arriving at the page interceptor.
+  // Unrouting a live page used to produce unhandled duplicate responses.
+  await page.evaluate(() => {
+    for (let i = 0; i < 12; i++) {
+      const request = new XMLHttpRequest()
+      request.open('GET', '/api/devices')
+      request.send()
+    }
+  })
 })
 
 mobile('phone pairs, reads chat, sends to the selected generation, reconnects and reads live output', async (f) => {
@@ -586,6 +605,7 @@ mobile('new session on an older PC pins the selected generation and closes stale
 
 function launchInventory() {
   const snapshot = multiWorkspace()
+  snapshot.splitResumeAvailable = true
   snapshot.launch = [
     { agent: 'codex', accounts: [{ id: 'c0', name: 'Default' }, { id: 'c1', name: 'Personal' }] },
     { agent: 'claude-code', accounts: [{ id: 'a0', name: 'Default' }, { id: 'a1', name: 'Team' }] },
@@ -673,6 +693,68 @@ mobile('new session and workspace stay reachable on narrow phones, with the keyb
   assert.ok(f.requests.every((q) => q.op === 'watch'))
 }, { snapshot: launchInventory() })
 
+mobile('New session stays fresh on PCs without split resume support', async f => {
+  await button(f.page, 'New session in Server').tap()
+  await button(f.page, 'Start session').waitFor()
+  assert.equal(await button(f.page, 'Resume existing').count(), 0)
+  assert.equal(requests(f, 'session.list').length, 0)
+}, { snapshot: { ...launchInventory(), splitResumeAvailable: undefined } })
+
+mobile('resume in new pane restores keyboard focus after a refused split', async f => {
+  const { page } = f
+  f.respond = q => q.op === 'session.list'
+    ? { recent: [{ ...recentItem('chosen'), account: 'c0' }] } : { error: 'Session unavailable' }
+  await button(page, 'New session in Server').tap()
+  const dialog = page.getByRole('dialog', { name: 'New session' })
+  await button(dialog, 'Resume existing').press('Enter')
+  await dialog.getByRole('button', { name: /Earlier project/ }).press('Enter')
+  await button(dialog, 'Resume in new pane').press('Enter')
+  await dialog.getByText('Session unavailable').waitFor()
+  const focus = await button(dialog, 'Refresh').evaluate(el => el === document.activeElement ? 'Refresh'
+    : document.activeElement?.outerHTML.slice(0, 140))
+  assert.equal(focus, 'Refresh')
+  assert.ok(await button(dialog, 'Resume in new pane').isDisabled())
+}, { snapshot: launchInventory() })
+
+for (const [agent, account, label] of [['codex', 'c1', 'Personal'], ['claude-code', 'a1', 'Team']]) {
+  mobile('resume in new pane preserves the ' + agent + ' account and opens only the new chat', async f => {
+    const { page, snapshot } = f
+    f.respond = q => q.op === 'session.list' ? { recent: [
+      { ...recentItem('chosen'), agent, account },
+      { ...recentItem('other'), name: 'Another conversation', account: 'c0' },
+    ] } : history('Resumed chat', 'preview')
+    await button(page, 'New session in Server').tap()
+    const dialog = page.getByRole('dialog', { name: 'New session' })
+    await button(dialog, 'Resume existing').tap()
+    assert.equal(await dialog.locator('.workspace-picker').evaluate(el => getComputedStyle(el).opacity), '1')
+    assert.ok(await dialog.evaluate(el => {
+      const mode = el.querySelector('.create-agents').getBoundingClientRect()
+      const refresh = el.querySelector('.create-accounts .create-label button').getBoundingClientRect()
+      return refresh.top >= mode.bottom + 4
+    }))
+    await dialog.getByLabel('Search recent sessions').fill('earlier')
+    assert.equal(await dialog.getByText('Another conversation').count(), 0)
+    const resume = button(dialog, 'Resume in new pane')
+    assert.ok(await resume.isDisabled())
+    await dialog.getByText(label, { exact: false }).tap()
+    const pending = delay(f, 'session.split')
+    await resume.tap()
+    const q = await pending()
+    assert.deepEqual(q, { id: q.id, op: 'session.split', workspaceId: 'server', paneId: 'api',
+      generation: 'api1', account, agent, recentId: 'chosen' })
+    assert.equal(requests(f, 'session.create').length, 0)
+    f.content = (watch, data) => {
+      assert.equal(watch.workspaceId + '/' + watch.paneId, 'server/new')
+      return { ...data, ...history('Resumed chat', 'preview') }
+    }
+    await f.push({ id: q.id, created: { workspaceId: 'server', paneId: 'new' } })
+    snapshot.workspaces[1].panes.push({ ...freshPane('new', agent), history: true })
+    await f.push(snapshot)
+    await dialog.waitFor({ state: 'hidden' })
+    await page.getByText('Resumed chat').waitFor()
+  }, { snapshot: launchInventory() })
+}
+
 mobile('new session uses the full workspace, skips parked panes and opens exactly the acknowledged pane', async (f) => {
   const { page, snapshot } = f
   const server = snapshot.workspaces[1]
@@ -727,7 +809,8 @@ mobile('new workspace requires an open source and accepts inventory before the r
   const source = dialog.getByLabel('Source workspace')
   assert.equal(await source.inputValue(), '')
   assert.equal(await source.locator('option[value="archive"]').count(), 0)
-  await disabled(dialog, 'Create workspace')
+  assert.ok(await button(dialog, 'Choose a workspace').isEnabled())
+  assert.equal(await button(dialog, 'Create workspace').count(), 0)
   await source.selectOption({ label: 'Server' })
   const name = dialog.getByLabel('Workspace name')
   await name.fill('C:\\private')
@@ -857,8 +940,37 @@ mobile('new session guards partial, parked, empty and saved-only workspaces', as
   await page.getByText(snapshot.note).waitFor()
   const dialog = page.getByRole('dialog')
   await button(page, 'New session').tap()
-  assert.equal(await dialog.getByLabel('Workspace', { exact: true }).inputValue(), '')
-  await disabled(dialog, 'Start session')
+  const picker = dialog.getByLabel('Workspace', { exact: true })
+  assert.equal(await picker.inputValue(), '')
+  // The footer leads back to the required field after scrolling to the accounts.
+  assert.equal(await button(dialog, 'Start session').count(), 0)
+  const size = page.viewportSize()
+  await page.setViewportSize({ width: 390, height: 420 })
+  // The dialog follows the visual viewport a moment after the resize.
+  await page.waitForFunction(() => {
+    const area = document.querySelector('.create-fields')
+    area.scrollTop = area.scrollHeight
+    return area.querySelector('select').getBoundingClientRect().bottom < area.getBoundingClientRect().top
+  })
+  const inView = () => picker.evaluate((el) => {
+    const field = el.getBoundingClientRect(), area = el.closest('.create-fields').getBoundingClientRect()
+    return field.top >= area.top && field.bottom <= area.bottom
+  })
+  // A browser may refuse to open the picker. The field must still be reachable.
+  const errors = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  await page.evaluate(() => {
+    window.pickerCalls = 0
+    HTMLSelectElement.prototype.showPicker = () => { window.pickerCalls++; throw new Error('refused') }
+  })
+  await button(dialog, 'Choose a workspace').tap()
+  assert.ok(await inView())
+  assert.equal(await page.evaluate(() => window.pickerCalls), 1)
+  assert.deepEqual(errors, [])
+  assert.ok(await picker.evaluate((el) => el === document.activeElement))
+  await picker.selectOption('w')
+  assert.ok(await button(dialog, 'Start session').isEnabled())
+  await page.setViewportSize(size)
   await button(dialog, 'Cancel').tap()
   delete snapshot.note
   client.panes.forEach((p) => { p.number = null })
@@ -993,7 +1105,7 @@ async function requestApproval(f) {
   const setup = await setupPage(f)
   await button(page, 'Register this PC').tap()
   await page.getByRole('heading', { name: 'Waiting for your PC' }).waitFor()
-  await page.getByText(/cancel and scan a new QR code/).waitFor()
+  await page.getByText(/cancel and get a new QR code/).waitFor()
   assert.ok(await setup.offline, 'The remembered PC should still be online')
   assert.equal(f.connections, 1)
   assert.equal(setup.posts, 1)
@@ -1507,7 +1619,7 @@ mobile('first approval consumes the temporary QR even if saving the phone key fa
   await page.clock.fastForward(6000)
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
   await page.reload()
-  await page.getByText(/scan its QR code/).waitFor()
+  await page.getByText(/Setup interrupted.*use its QR code/).waitFor()
   assert.equal(f.connections, 1)
   assert.equal(f.requests.length, 0)
 }, {

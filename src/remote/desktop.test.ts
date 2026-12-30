@@ -1,3 +1,4 @@
+import { version as desktopVersion } from '../../package.json'
 import {
   remoteRecentSessions, remoteRecentThread, remoteRecentToolDetail, remoteThreadUpdate, remoteToolDetail,
 } from '@/tauri/remote'
@@ -19,9 +20,11 @@ const native = vi.hoisted(() => ({
   update: vi.fn(),
   tool: vi.fn(),
   titles: vi.fn(),
+  admin: vi.fn(),
 }))
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (_command: string, args?: { save: string }) => {
+    if (_command === 'admin_answer') return native.admin(new TextDecoder().decode(args as unknown as Uint8Array))
     if (_command === 'diagnostics_remote_input_log') return native.inputLog(args)
     if (_command === 'remote_boot_manage') return native.manage(args)
     if (_command === 'remote_boot_pulse') return native.boot()
@@ -45,6 +48,7 @@ import { openUrl } from '@/tauri/opener'
 vi.mock('@/tauri/clipboard', () => ({ writeClipboard: vi.fn() }))
 vi.mock('@/tauri/opener', () => ({ openUrl: vi.fn() }))
 vi.mock('./api', () => ({
+  noticeFor: vi.fn(),
   clearPeerCatalogs: vi.fn(),
   execute: async (q: Request) => {
     native.calls.push(q.op)
@@ -55,10 +59,10 @@ vi.mock('./api', () => ({
     return { id: q.id }
   },
 }))
-import { clearPeerCatalogs } from './api'
+import { clearPeerCatalogs, noticeFor } from './api'
 import {
   startRemote, deferPhoneAccess, login, copyLogin, enable, disable, revoke, useRemote, pair, pairQr, setupQr,
-  confirmPhone, disconnect, resume,
+  confirmPhone, disconnect, notifyPhone, resume, settlePhone,
 } from './desktop'
 import * as setup from './setup'
 import { resyncBoot } from './boot-snapshot'
@@ -300,6 +304,7 @@ test('stale watch receives inventory only, fresh live output carries its generat
     for (const frame of ws.frames.slice(1)) events.push(await link.open(frame))
     for (const id of ['invalid', 'older', 'recent'])
       expect(events).toContainEqual({ id, error: expect.any(String) })
+    expect(events).toContainEqual(expect.objectContaining({ event: 'workspace.changed', desktopVersion, splitResumeAvailable: true }))
     expect(native.calls.filter((op) => op === 'pane.read')).toHaveLength(1)
     expect(events).toContainEqual(expect.objectContaining({ target: 'w/p', generation: 'new', output: 'live' }))
   } finally {
@@ -666,7 +671,7 @@ describe('desktop sign-in link', () => {
     vi.advanceTimersByTime(1000)
     const check = FakeSocket.latest
     check.onopen()
-    expect(check.frames[0] === JSON.stringify({ id, token })).toBe(true)
+    expect(check.frames[0] === JSON.stringify({ id, token, paired: false })).toBe(true)
     expect(useRemote.getState()).toMatchObject({ code: '', checkingRegistration: true })
     expect(!!setupQr()).toBe(false)
     pair()
@@ -957,6 +962,59 @@ test('encrypted settings requests require local review and expire with the peer'
   }
 })
 
+test('an admin answer runs once, outside the lanes, and leaves no trace in any log', async () => {
+  const { useAdmin } = await import('./admin')
+  vi.stubGlobal('WebSocket', FakeSocket)
+  try {
+    useAdmin.setState({ admin: { locked: false, loaded: true, enabled: true, servers: [], session: null, outcome: null, request: {
+      id: 'r', ticket: 't', label: 'box', target: 'someone@box', fingerprint: 'SHA256:x', reason: 'why', pane: 'p',
+      idleMinutes: 120, attempts: 3, problem: null } } })
+    const secret = random()
+    native.save = JSON.stringify({ id: random(), token: random(), secret })
+    await startRemote()
+    const ws = FakeSocket.latest
+    ws.message('online')
+    const link = await hello(ws, secret, secret)
+    await vi.waitFor(() => expect(ws.frames.length).toBe(2))
+    await link.open(ws.frames[1])
+    let next = 2
+    async function until(check: (r: import('./protocol').Response) => boolean) {
+      for (;;) {
+        await vi.waitFor(() => expect(ws.frames.length).toBeGreaterThan(next), 5000)
+        const r = await link.open(ws.frames[next++]) as import('./protocol').Response
+        if (check(r)) return r
+      }
+    }
+    ws.message('data', await link.seal({ id: 'w', op: 'watch' }))
+    const { admin } = await until(r => !!r.admin)
+    const { handle } = admin!.request!
+    const password = 'made up pässword'
+    const calls = native.calls.length
+    ws.message('data', await link.seal({ id: 'a', op: 'admin.answer', admin: { handle, password } }))
+    expect(await until(r => r.id === 'a')).toEqual({ id: 'a' })
+    ws.message('data', await link.seal({ id: 'b', op: 'admin.answer', admin: { handle, password } }))
+    expect((await until(r => r.id === 'b')).error).toBeTruthy()
+    expect(native.admin.mock.calls).toEqual([[password]])
+    expect(native.calls.slice(calls)).not.toContain('admin.answer')
+    const logs = JSON.stringify([native.log, native.inputLog.mock.calls])
+    expect(logs).not.toContain('pässword')
+    expect(logs).not.toContain(handle)
+    // A new attempt gets a new handle, which the lost connection takes along.
+    const { adminView, adminReply } = await import('./admin')
+    useAdmin.setState(s => ({ admin: { ...s.admin!, request: { ...s.admin!.request!, ticket: 't2' } } }))
+    const unused = adminView()!.request!.handle!
+    expect(unused).toBeTruthy()
+    ws.close()
+    const late = await adminReply({ id: 'c', op: 'admin.answer', admin: { handle: unused, password } }, () => true)
+    expect(late.error).toBeTruthy()
+    expect(native.admin).toHaveBeenCalledTimes(1)
+  } finally {
+    useAdmin.setState({ admin: undefined })
+    await disable()
+    vi.unstubAllGlobals()
+  }
+})
+
 test('permission review expires after two minutes without granting anything', async () => {
   const { settingsReply, useReview } = await import('./settings-review')
   const { useBootSettings } = await import('./BootSettings')
@@ -992,6 +1050,79 @@ test('saved task restrictions survive reconnect and malformed permissions fail c
     expect(useRemote.getState().taskAccess).toEqual(restricted)
   } finally {
     await disable()
+    vi.unstubAllGlobals()
+  }
+})
+
+test('an outstanding wait is repeated once per new connection until settled', async () => {
+  vi.stubGlobal('WebSocket', FakeSocket)
+  try {
+    native.save = JSON.stringify({ id: random(), token: random(), secret: random() })
+    await startRemote()
+    const online = () => {
+      const ws = FakeSocket.latest
+      ws.onopen()
+      const data = '{"kind":"online","beats":true,"push":true}'
+      ws.onmessage({ data })
+      ws.onmessage({ data })
+      return ws.frames.filter(s => s === '{"kind":"notify","type":"waiting"}').length
+    }
+    expect(notifyPhone('waiting')).toBe(false)
+    expect(online()).toBe(1)
+    disconnect()
+    resume()
+    expect(online()).toBe(1)
+    disconnect()
+    settlePhone('waiting')
+    resume()
+    expect(online()).toBe(0)
+  } finally {
+    settlePhone('waiting')
+    await disable()
+    vi.unstubAllGlobals()
+  }
+})
+
+test('notifyPhone sends only the kind, and only to a gateway that offers it for a paired phone', async () => {
+  vi.stubGlobal('WebSocket', FakeSocket)
+  try {
+    expect(notifyPhone('admin')).toBe(false)
+    const device = { id: random(), token: random() }
+    native.save = JSON.stringify({ ...device, secret: random() })
+    await startRemote()
+    let ws = FakeSocket.latest
+    ws.onopen()
+    expect(JSON.parse(ws.frames[0])).toEqual({ ...device, paired: true })
+    expect(notifyPhone('admin')).toBe(false)
+    ws.message('online')
+    expect(notifyPhone('admin')).toBe(false)
+    expect(ws.frames).toHaveLength(1)
+    ws.onmessage({ data: '{"kind":"online","beats":true,"push":true}' })
+    expect(notifyPhone('admin')).toBe(true)
+    expect(notifyPhone('waiting')).toBe(true)
+    settlePhone('admin')
+    expect(ws.frames.slice(1)).toEqual([
+      '{"kind":"notify","type":"admin"}', '{"kind":"notify","type":"waiting"}', '{"kind":"settled","type":"admin"}',
+    ])
+    const notice = random()
+    vi.mocked(noticeFor).mockReturnValueOnce(notice)
+    notifyPhone('waiting', 'private-terminal-id')
+    settlePhone('waiting', 'private-terminal-id')
+    expect(ws.frames.slice(-2).map(s => JSON.parse(s))).toEqual([
+      { kind: 'notify', type: 'waiting', notice }, { kind: 'settled', type: 'waiting', notice },
+    ])
+    // The gateway drops the old phone's subscriptions on this flag.
+    await revoke()
+    ws = FakeSocket.latest
+    ws.onopen()
+    expect(JSON.parse(ws.frames[0])).toEqual({ ...device, paired: false })
+    ws.onmessage({ data: '{"kind":"online","beats":true,"push":true}' })
+    expect(notifyPhone('waiting')).toBe(false)
+    settlePhone('waiting')
+    expect(ws.frames).toHaveLength(1)
+    await disable()
+    expect(notifyPhone('admin')).toBe(false)
+  } finally {
     vi.unstubAllGlobals()
   }
 })

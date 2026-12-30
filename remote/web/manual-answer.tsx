@@ -20,6 +20,7 @@ const warnings = {
 type Choice = { key: keyof typeof warnings; name: string; view: string }
 
 type Props = {
+  enterFrom?: string
   trigger: HTMLButtonElement
   read: ReadScreen
   pane: Pane
@@ -126,9 +127,10 @@ function LoginCode({ disabled, paste, editing }: {
 
 /** Separate from menu detection and from the chat composer. Read the actual
  * pane even if Live output is paused on scrollback or Chat shows a draft. */
-export function ManualAnswer({ trigger, read, pane, press, close }: Props) {
+export function ManualAnswer({ enterFrom, trigger, read, pane, press, close }: Props) {
   const dialog = useDialog(trigger, 'h2')
   const [choice, ask] = useState<Choice>()
+  const returnKey = useRef<Key>(undefined)
   const [pending, setPending] = useState<'key' | 'code'>()
   const [error, fail] = useState('')
   const [changed, setChanged] = useState(false)
@@ -139,6 +141,12 @@ export function ManualAnswer({ trigger, read, pane, press, close }: Props) {
   const { text, view, waiting } = preview
   const disabled = !!pending || !preview.ready || !view
   const login = pane.agent === 'claude-code' && preview.codeEntry && !!view
+  useLayoutEffect(() => {
+    // Cancel swaps the confirmation row back to fresh key buttons.
+    const key = returnKey.current
+    returnKey.current = undefined
+    if (key) dialog.current?.querySelector<HTMLButtonElement>(`[data-key="${key}"]`)?.focus()
+  }, [choice, changed, dialog])
   useLayoutEffect(() => {
     // A changed view unmounts the field and invalidates clipboard reads.
     // Explain the reset without holding on to any part of the code.
@@ -154,6 +162,16 @@ export function ManualAnswer({ trigger, read, pane, press, close }: Props) {
     document.addEventListener('visibilitychange', hide)
     return () => document.removeEventListener('visibilitychange', hide)
   }, [close])
+
+  // The Live output shortcut can open confirmation, never submit it.
+  const requested = useRef(enterFrom)
+  useLayoutEffect(() => {
+    if (requested.current === undefined || waiting) return
+    const expected = requested.current
+    requested.current = undefined
+    if (view && !login && text && text === expected.trimEnd()) ask({ key: 'enter', name: 'Enter', view })
+    else setChanged(true)
+  }, [waiting, text, view, login])
 
   // Never transfer consent to a new view, even if a later read restores it.
   useLayoutEffect(() => {
@@ -207,18 +225,18 @@ export function ManualAnswer({ trigger, read, pane, press, close }: Props) {
           : 'Keys go directly to the live pane. Check the prompt before answering.'}
       </small>
       {changed ? (
-        <button onClick={() => setChanged(false)}>Back to keys</button>
+        <button autoFocus onClick={() => { returnKey.current = 'enter'; setChanged(false) }}>Back to keys</button>
       ) : choice ? (
         <div className="answer-confirm">
           {/* Keep confirmation away from the original key, especially Enter. */}
           <button className="confirm-danger" disabled={disabled || choice.view !== view}
             onClick={() => send({ key: choice.key })}>Send {choice.name}</button>
-          <button onClick={() => ask(undefined)}>Cancel</button>
+          <button autoFocus onClick={() => { returnKey.current = choice.key; ask(undefined) }}>Cancel</button>
         </div>
       ) : (
         <div className="answer-keys">
           {keys.map(([key, name, Icon]) => (
-            <button key={key} aria-label={name} disabled={disabled} className={key === 'enter' ? 'primary' : undefined}
+            <button key={key} data-key={key} aria-label={name} disabled={disabled} className={key === 'enter' ? 'primary' : undefined}
               onClick={() => {
                 if (!view || !preview.current()) return
                 if (key === 'escape' || key === 'tab' || key === 'space' || key === 'enter') {

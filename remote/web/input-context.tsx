@@ -1,6 +1,7 @@
 import type { Pane, PaneCommand } from '../../src/remote/protocol'
-import { acceptsMessages, type Waiting } from './drafts'
+import { acceptsMessages, sendOffer, type Waiting } from './drafts'
 import { ChoiceBlock } from './live-screen'
+import { QuestionCard } from './question-card'
 
 type WaitingProps = {
   waiting: Waiting[]
@@ -10,6 +11,7 @@ type Props = WaitingProps & {
   pane: Pane
   live: boolean
   busy: boolean
+  questionBusy: boolean
   act: (command: PaneCommand, trigger: HTMLButtonElement) => void
   press: (input: { key: 'up' | 'down' | 'enter' | 'escape' }, trigger: HTMLButtonElement) => void
   /** Send without proof of the message field. Undefined with nothing to send. */
@@ -23,7 +25,7 @@ const modes = {
   wait: 'Messages wait until this is answered',
 }
 
-function mode({ agent, status, phase, input, question, menu, anyway }: Pane) {
+function mode({ agent, status, phase, input, question, menu, anyway, draft: paneDraft }: Pane) {
   if (anyway?.own) return 'Your message may be in the message field. The PC cannot read it.'
   if (menu?.held === 'request') return 'Review the request in Live output.'
   if (agent === 'claude-code' && menu?.held && !question && input !== 'answer')
@@ -31,7 +33,8 @@ function mode({ agent, status, phase, input, question, menu, anyway }: Pane) {
   if (menu?.held === 'other') return 'The PC cannot read the message field.'
   if (menu?.held && !question && input !== 'answer') return 'A menu or question is open in this pane.'
   if (status === 'blocked') return input ? modes[input] : 'Check input on the PC'
-  if (anyway?.refused) return 'Your last message was not sent.'
+  if (anyway?.refused && paneDraft) return 'Check the PC draft before sending again.'
+  if (anyway?.refused) return 'Check the conversation before retrying.'
   if (anyway) return 'The PC cannot read the message field.'
   if (phase === 'starting') return 'The agent is starting. You can write, but not send yet.'
   if (phase === 'exited') return 'The agent has exited. Start a new session to go on.'
@@ -76,8 +79,9 @@ function Leftover({ pane, busy, act }: Pick<Props, 'pane' | 'busy' | 'act'>) {
   )
 }
 
-export function InputContext({ pane, live, busy, act, press, sendAnyway, openLive, waiting, cancel }: Props) {
-  const { question, menu, status, anyway, cliQueue } = pane
+export function InputContext({ pane, live, busy, questionBusy, act, press, sendAnyway, openLive, waiting, cancel }: Props) {
+  const { question, menu, status, cliQueue } = pane
+  const anyway = sendOffer(pane)
   const held = menu?.held
   if (menu?.review) return (
     <div className="input-context">
@@ -87,7 +91,8 @@ export function InputContext({ pane, live, busy, act, press, sendAnyway, openLiv
       </div>
     </div>
   )
-  const asks = status === 'blocked' || held || anyway || !acceptsMessages(pane)
+  const form = !live && pane.phase !== 'exited' && pane.questionForm
+  const asks = form || status === 'blocked' || held || anyway || !acceptsMessages(pane)
   if (!cliQueue && !asks && !waiting.length && !pane.draft) return null
   return (
     <div className="input-context">
@@ -103,7 +108,10 @@ export function InputContext({ pane, live, busy, act, press, sendAnyway, openLiv
         </div>
       )}
       <Leftover pane={pane} busy={busy} act={act} />
-      {asks && (
+      {form ? (
+        <QuestionCard key={form.token} form={form} agent={pane.agent} disabled={busy || questionBusy}
+          act={act} openLive={openLive} />
+      ) : asks && (
         <div className="question">
           {question && <ChoiceBlock label="Current question" text={question} />}
           <div className="question-actions">
@@ -115,7 +123,7 @@ export function InputContext({ pane, live, busy, act, press, sendAnyway, openLiv
               </button>
             )}
             {(held || anyway) && !live && <button onClick={openLive}>Show screen</button>}
-            {held && held !== 'other' && live && (
+            {held && live && (
               <>
                 <button disabled={busy} onClick={e => press({ key: 'up' }, e.currentTarget)}>Up</button>
                 <button disabled={busy} onClick={e => press({ key: 'down' }, e.currentTarget)}>Down</button>

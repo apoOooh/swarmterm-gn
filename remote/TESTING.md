@@ -21,7 +21,7 @@ smoke runs and the isolated Windows app and terminal host checks below are local
 | --- | --- |
 | `npm run remote:test` | Vitest tests under `src/remote`, without instrumentation. |
 | `npm run remote:coverage` | Same tests with V8 coverage of non-test `.ts` files in `src/remote`, the desktop IPC wrappers `src/tauri/remote.ts` and `src/tauri/remote-titles.ts`, and the pure mobile draft reducer `remote/web/drafts.ts`. |
-| `npm run remote:coverage:gateway` | Node's test runner with coverage of `auth.mjs` and `relay.mjs` from the gateway auth and relay tests. |
+| `npm run remote:coverage:gateway` | Node's test runner with coverage of `auth.mjs`, `relay.mjs` and `push.mjs` from the gateway auth, relay and push tests. |
 
 The TypeScript command prints a table and writes HTML and a JSON summary to
 `test-results/remote-coverage/`. The gateway command prints its own report.
@@ -68,10 +68,29 @@ Firefox lacks Playwright's `isMobile` emulation. These desktop browser runs
 cannot verify on-screen keyboard behavior on hardware, device-specific gestures
 or iOS Safari.
 
+For layout changes, inspect each affected view with touch and keyboard input.
+Check the compact and expanded composer, long filenames with one to four photos,
+the session sheet, nested dialogs and the short landscape layout. Tab through
+controls, including confirmation buttons, with the on-screen keyboard open and
+closed. Check that the entire focused control stays visible and that Escape
+returns to a usable control. Verify that tapping Send leaves the compact field
+ready for more input without a second outline inside the composer.
+
 `mobile-connection.mjs` cuts the network without a close, takes the PC over
 from a second tab, expires the session and leaves a request unanswered. Real
 sleep, network switches and the browser's behavior in the background still
 need a phone.
+
+`push.test.mjs` and `mobile-push.mjs` replace the push service and the browser's
+push manager. No test contacts a push service. Real delivery, the permission
+prompt, a closed browser and a Home Screen page on iPhone need a phone.
+
+`pwa.test.mjs` serves the build with the headers of the vhost and asks Chromium
+whether the page can be installed. `mobile-pwa.mjs` covers the install card, reload
+and update, and pasted pairing links. The install prompt, the app window and
+iPhone's `navigator.standalone` are simulated. A real installation, Samsung
+Internet, copying a link with the iPhone camera, the separate storage on iPhone and
+the name shown on a notification need a phone.
 
 Browser tests cover the collapsed chat header, reference insertion,
 permission denial, file staging and interrupted uploads. `mobile-data.mjs`

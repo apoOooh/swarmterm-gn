@@ -30,14 +30,18 @@ export function followScreen(box: HTMLElement) {
 // Follow a single highlighted choice through a resize (including showModal).
 // Without a choice, ordinary questions start at the top and live screens
 // follow the terminal prompt at the bottom.
-export function ChoiceBlock({ text, id, label, waiting }: {
+export function ChoiceBlock({ text, id, label, waiting, preserveScroll }: {
   text: string
   id?: string
   label?: string
   waiting?: boolean
+  preserveScroll?: boolean
 }) {
   const box = useRef<HTMLPreElement>(null)
   const live = waiting !== undefined
+  // Once a pinned screen is visible a status-line tick must not yank a
+  // user reading the top of the preview back down to the prompt.
+  const followText = preserveScroll ? undefined : text
   useLayoutEffect(() => {
     const el = box.current!
     if (!live && !el.querySelector('.question-selected')) {
@@ -49,11 +53,12 @@ export function ChoiceBlock({ text, id, label, waiting }: {
     const observer = new ResizeObserver(follow)
     observer.observe(el)
     return () => observer.disconnect()
-  }, [text, live])
+  }, [followText, live])
   return <pre ref={box} id={id} tabIndex={0} aria-label={label} aria-busy={waiting}><ChoiceText text={text} /></pre>
 }
 
-export function useLiveScreen(read?: ReadScreen, { paused = false, maxReadMs = REFRESH_MS } = {}) {
+export function useLiveScreen(read?: ReadScreen, { paused = false, pinnedView = false, maxReadMs: limit = REFRESH_MS } = {}) {
+  const maxReadMs = pinnedView ? 5000 : limit
   const [text, show] = useState<string>()
   const [view, setView] = useState<string>()
   const [codeEntry, setCodeEntry] = useState(false)
@@ -65,9 +70,8 @@ export function useLiveScreen(read?: ReadScreen, { paused = false, maxReadMs = R
     let expiry: number | undefined
     let closed = false
     const refresh = async () => {
-      // Manual reads carry a single-use token that the desktop rechecks on
-      // every write. Keep that view interactive during an ordinary poll.
-      // Other confirmations, initial reads and post-write refreshes wait.
+      // The desktop rechecks the exact offer, menu or manual view on every
+      // write. Keep a fresh preview interactive throughout an ordinary poll.
       if (expiry === undefined || Date.now() >= validUntil.current) {
         validUntil.current = 0
         wait(true)
@@ -77,16 +81,21 @@ export function useLiveScreen(read?: ReadScreen, { paused = false, maxReadMs = R
       if (closed) return
       // pane.read already limits the live viewport. A tall menu may have
       // its selected row near the top, far above the final 60 rows.
-      const output = reply && !reply.error && Date.now() - started < maxReadMs
+      const now = Date.now()
+      const output = reply && !reply.error && now - started < maxReadMs
         ? reply.output?.trimEnd() : undefined
       clearTimeout(expiry)
       expiry = undefined
-      const keep = output && reply?.manualView
-      validUntil.current = output ? Date.now() + (keep ? maxReadMs : REFRESH_MS) : 0
+      // Bound the age from the start of a pinned read. A slow response
+      // cannot give an old screen another full window to authorise input.
+      const keep = output && (pinnedView || reply?.manualView)
+      const until = pinnedView ? started + maxReadMs : now + (keep ? maxReadMs : REFRESH_MS)
+      validUntil.current = output ? until : 0
       if (keep) expiry = window.setTimeout(() => {
         validUntil.current = 0
+        if (pinnedView) show('')
         wait(true)
-      }, maxReadMs)
+      }, until - now)
       setView(output ? reply?.manualView : undefined)
       setCodeEntry(!!output && reply?.codeEntry === true)
       show(output || '')
@@ -100,16 +109,17 @@ export function useLiveScreen(read?: ReadScreen, { paused = false, maxReadMs = R
       clearTimeout(timer)
       clearTimeout(expiry)
     }
-  }, [read, paused, maxReadMs])
+  }, [read, paused, maxReadMs, pinnedView])
   return {
     text, view, waiting, codeEntry,
     ready: !read || (!!text && !waiting),
-    current: () => !read || Date.now() < validUntil.current,
+    current: () => !read || (!!text && !waiting && Date.now() < validUntil.current),
     content: read && (text === ''
       ? <p role="status">No current screen available. Retrying…</p>
       : <>
           {waiting && text && <small>Refreshing the screen…</small>}
-          <ChoiceBlock label="Screen of this pane" waiting={waiting} text={text || 'Reading the screen…'} />
+          <ChoiceBlock label="Screen of this pane" waiting={waiting} preserveScroll={pinnedView && !!text}
+            text={text || 'Reading the screen…'} />
         </>),
   }
 }

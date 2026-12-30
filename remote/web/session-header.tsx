@@ -56,7 +56,8 @@ export function SessionSheet({
     setMode(live)
   }
   return <dialog ref={ref} className="remote-dialog session-sheet" aria-label="Session actions"
-    onCancel={close} onClick={e => { if (e.target === e.currentTarget) close() }}>
+    onCancel={e => { if (e.target === e.currentTarget) close() }}
+    onClick={e => { if (e.target === e.currentTarget) close() }}>
     <div className="session-controls">
       <header className="connection-header">
         <div className="title">

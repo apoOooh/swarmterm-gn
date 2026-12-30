@@ -28,13 +28,19 @@ export function AttachedFiles({ composer, enabled }: { composer: Composer; enabl
   return (
     <div className="attachments" role="group" aria-label="Attachments">
       {enabled && !sending && <small role="status" title="Ready to upload on Send">{files.length} {files.length === 1 ? 'file' : 'files'} ready<span> to upload on Send</span></small>}
-      {!enabled && <small>Remove files or return to a regular message.</small>}
+      {!enabled && !sending && <small>{composer.draft.trimStart().startsWith('/')
+        ? 'Remove files before sending a command.'
+        : 'Files stay here. Tap Send when chat is ready.'}</small>}
       {sending && <small role="status">Sending…</small>}
       {files.map((file, i) => (
         <span className="attachment-chip" key={i + file.name + file.lastModified}>
           {imageFile(file) && <FileTile file={file} compact />}
           <button aria-label={'Remove ' + file.name} disabled={sending}
-            onClick={() => setFiles(files.filter((_, n) => n !== i))}>
+            onClick={e => {
+              if (!e.detail) e.currentTarget.closest('.chat-panel')
+                ?.querySelector<HTMLElement>('.composer .paperclip:enabled, .composer textarea')?.focus()
+              setFiles(files.filter((_, n) => n !== i))
+            }}>
             {!imageFile(file) && <><FileText size={18} /><bdi>{file.name}</bdi></>}<X size={16} />
           </button>
         </span>
@@ -194,7 +200,12 @@ export function useFilePicker(composer: Composer, enabled: boolean, expanded: bo
           }}><X size={19} /></button>
         ) : (
           <button className="paperclip" disabled={!canAdd} aria-label="Attachments and references"
-            aria-expanded={menu} onClick={() => open(!menu)}><Paperclip size={19} /></button>
+            aria-expanded={menu} onClick={e => {
+              // Touch can leave focus on the document. Escape and Tab must
+              // still dismiss the menu, without stealing the editor's caret.
+              if (!menu && document.activeElement !== editor.current) e.currentTarget.focus({ preventScroll: true })
+              open(!menu)
+            }}><Paperclip size={19} /></button>
         ))}
       </>
     ),

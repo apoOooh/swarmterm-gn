@@ -1,21 +1,26 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Settings, X } from 'lucide-react'
+import { version } from '../../package.json'
 import { grants, type TaskAccess } from '../../src/remote/task-access'
 import type { Request, Response } from '../../src/remote/protocol'
 import type { Client } from './client'
 import { useDialog } from './dialog'
+import { InstallCard } from './install-card'
+import { Notifications } from './notifications'
+import { useUnsaved } from './unsaved'
 import './settings.css'
 
-export const SettingsPC = createContext<Client | undefined>(undefined)
+export const SettingsPC = createContext<{ client?: Client; version?: string } | undefined>(undefined)
 const key = 'swarmterm.display.v1'
-const defaults = { size: 'Default', compact: false, motion: false, nowrap: false }
+const defaults = { size: 'Default', compact: false, timestamps: false, motion: false, nowrap: false }
 let prefs = { ...defaults }
 try {
   const v = JSON.parse(localStorage.getItem(key) || '{}')
   prefs = {
     size: ['Default', 'Large', 'Larger'].includes(v.size) ? v.size : 'Default',
     compact: v.compact === true,
+    timestamps: v.timestamps === true,
     motion: v.motion === true,
     nowrap: v.nowrap === true,
   }
@@ -26,6 +31,7 @@ function apply() {
   const root = document.documentElement
   root.dataset.reading = prefs.size
   root.classList.toggle('compact-chat', prefs.compact)
+  root.classList.toggle('chat-timestamps', prefs.timestamps)
   root.classList.toggle('less-motion', prefs.motion)
   root.classList.toggle('nowrap-live', prefs.nowrap)
 }
@@ -59,6 +65,7 @@ function Display() {
       {(
         [
           ['compact', 'Compact chat spacing'],
+          ['timestamps', 'Show message timestamps'],
           ['motion', 'Reduce motion'],
           ['nowrap', 'Scroll long live lines horizontally'],
         ] as const
@@ -78,6 +85,7 @@ type Data = NonNullable<Response['settings']>
 function Desktop({ client }: { client: Client }) {
   const [data, set] = useState<Data>()
   const [draft, edit] = useState<TaskAccess>()
+  useUnsaved(!!draft)
   const [error, fail] = useState('')
   const [sending, send] = useState(false)
   const lock = useRef<'read'|'write'|undefined>(undefined)
@@ -211,18 +219,32 @@ function Desktop({ client }: { client: Client }) {
   )
 }
 function Sheet({ trigger, close }: { trigger: HTMLButtonElement; close: () => void }) {
-  const client = useContext(SettingsPC)
+  const pc = useContext(SettingsPC)
+  const client = pc?.client
+  const desktop = !pc ? 'offline' : typeof pc.version === 'string' && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(pc.version)
+    ? 'v' + pc.version : 'unknown'
   const ref = useDialog(trigger, 'h2')
   return (
-    <dialog ref={ref} className="remote-dialog rs-dialog" aria-label="Settings" onCancel={close}>
+    <dialog ref={ref} className="remote-dialog rs-dialog" aria-label="Settings"
+      onCancel={event => {
+        // A portal still bubbles through the underlying drawer or sheet.
+        event.stopPropagation()
+        close()
+      }}>
       <div className="rs-head">
         <h2 tabIndex={-1}>Settings</h2>
+        <div className="rs-version" aria-label="Swarmterm versions">
+          <span>Web v{version}</span>
+          <span>Desktop {desktop}</span>
+        </div>
         <button aria-label="Close settings" onClick={close}>
           <X size={20} />
         </button>
       </div>
       <div className="rs-content">
         <Display />
+        <InstallCard />
+        <Notifications />
         {client ? (
           <Desktop client={client} />
         ) : (

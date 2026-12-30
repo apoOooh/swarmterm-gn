@@ -3,7 +3,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: max(6px, env(safe-area-inset-top)) 8px 6px;
+  padding: max(6px, var(--inset-top)) 8px 6px;
   border-bottom: 1px solid var(--edge);
   background: var(--panel);
 }
@@ -58,7 +58,7 @@
 }
 .session-meta > .pane-state { flex: none; }
 .session-meta > :nth-child(n+3)::before { content: '· '; }
-.session-meta > .session-workspace { flex-shrink: 3; }
+.session-meta > .session-workspace { flex-shrink: 3; max-width: 46%; }
 .session-toggle .pane-activity {
   align-items: center;
   display: inline-flex;
@@ -120,12 +120,14 @@
   color: var(--accent);
 }
 .session-controls > button:not(.primary), .session-controls .sheet-media button {
-  width: 100%;
+  /* Keep the icons aligned with the title and leave room for the ring. */
+  width: calc(100% + 12px);
+  margin-inline: -6px;
   justify-content: flex-start;
   background: transparent;
   min-height: 46px;
   gap: 10px;
-  padding: 0;
+  padding: 0 6px;
   font-size: 14px;
 }
 .session-controls > button > svg {
@@ -147,8 +149,13 @@
 .session-controls > .pane-account .pane-account-status {
   color: var(--warn);
 }
-.session-controls > button:not(.primary):hover {
+.session-controls > button:not(.primary, :disabled, [aria-disabled=true]):active {
   background: var(--raised);
+}
+@media (hover: hover) {
+  .session-controls > button:not(.primary, :disabled, [aria-disabled=true]):hover {
+    background: var(--raised);
+  }
 }
 .session-controls > .session-notices {
   position: sticky;
@@ -197,10 +204,10 @@
   overflow-wrap: anywhere;
 }
 .short-viewport .session-bar {
-  padding-block: env(safe-area-inset-top) 0;
+  padding-block: var(--inset-top) 0;
 }
 .composer:not(.expanded) {
-  gap: 0;
+  gap: 4px;
   padding-inline: 15px;
   isolation: isolate;
 }
@@ -219,7 +226,21 @@
 .composer:not(.expanded) textarea {
   background: transparent;
   border: none;
-  padding: 11px 6px;
+  padding: 0 6px;
+  /* The collapsed editor is a single-line preview of the same draft.
+     Keep a second wrapped line out of its bottom padding. */
+  line-height: 44px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+/* After Send the editor keeps the caret for the next message. Its
+   visible boundary in compact mode is the entire composer pill. */
+.composer:not(.expanded) textarea:focus {
+  outline: none;
+}
+.composer:not(.expanded):has(textarea:focus)::before {
+  border-color: var(--field-focus);
 }
 .composer .primary[aria-label=Send] {
   width: 44px;
@@ -231,8 +252,12 @@
   color: #a2b9ba;
   opacity: 1;
 }
-.short-viewport .composer:not(.expanded)::before, .compact-viewport .composer:not(.expanded)::before {
-  inset-block: 0;
+.compact-viewport .composer:not(.expanded) {
+  padding-block: 7px max(7px, env(safe-area-inset-bottom));
+  min-height: calc(44px + 7px + max(7px, env(safe-area-inset-bottom)) + 1px);
+}
+.compact-viewport .composer:not(.expanded)::before {
+  inset-block: 3px max(3px, calc(env(safe-area-inset-bottom) - 4px));
 }
 
 @media (max-width: 540px) {

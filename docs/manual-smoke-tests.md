@@ -13,6 +13,20 @@ GN's automated browser tests are headless and mock native IPC. The following
 platform checks require an intentional desktop launch and disposable test files.
 Do not mark them passed from the in-memory fixture alone.
 
+## Remote Chat questions
+
+- [ ] In a paired Claude Code pane, keep a message draft and have the CLI
+      ask a single-choice question followed by a checkbox question. Choose
+      a non-default option, then two checkboxes. Verify no terminal activity
+      until Send, check the review and send all. Compare the received values
+      with the selections. The draft must remain unchanged.
+- [ ] In Codex, open a pending side question from Chat. Check that normal
+      chat works before opening it. Answer a multi-page picker and check
+      that only the final step submits all answers.
+- [ ] Change the selection on the PC and disconnect during delivery. No old
+      choice should be delivered to a new question. Verify Live output,
+      manual Answer, and the separate approval controls still work.
+
 ## Drag to split and snap layouts
 
 - [ ] Two panes on top, one full-width below; drag a top pane's header onto the
@@ -540,13 +554,23 @@ real terminal creation and restore. `python scripts/check-session-hooks.py
 src-tauri/target/release/swarmterm.exe` checks built hook CLIs with a loopback
 server. The full Quit/restart and conversation checks below require real CLIs.
 
+- [ ] Upgrade a profile with saved cards but no session record. Only existing
+      pins open. In Settings → Workspaces, **Restore previous session on
+      startup** is checked by default.
+- [ ] Leave two unpinned workspaces open, reorder them and focus a secondary
+      pane. Close a third unpinned workspace and one pinned workspace. Quit
+      from the tray and relaunch. Pins open once in the configured order,
+      then the two open workspaces in sidebar order. Check keyboard focus.
+- [ ] Disable session restore and restart. Only pins open. Unpin everything,
+      restart and check that Welcome appears. Re-enable restore, open one
+      workspace, close it and restart. Welcome still appears.
 - [ ] Create four panes (two Claude Code, two Codex) in the same working folder.
       Review/trust Swarmterm's Codex hooks through `/hooks`, send a distinct
       message in every pane, and verify the Saved card reports four sessions.
       Capture must leave every existing terminal running without a respawn.
 - [ ] Resize both split directions, rename the workspace, change a Codex launch
-      mode and use a worktree in one pane. Quit from the tray and restart.
-      Open the card: exact split sizes, agents, shells, folders, launch mode,
+      mode and use a worktree in one pane. Quit from the tray and restart
+      with session restore enabled. Verify that split sizes, agents, shells, folders, launch mode,
       worktree badge and each distinct conversation are restored.
 - [ ] Open the same card while its workspace is live: focus the existing one,
       with no duplicate workspace or terminal. Rename and cancel with Escape.
@@ -563,8 +587,9 @@ server. The full Quit/restart and conversation checks below require real CLIs.
 - [ ] Keep foreign Claude/Codex hooks (including inline TOML and comments).
       App restarts retain them, repair only Swarmterm's command after a move,
       perform no steady-state config writes, and never change hook trust.
-- [ ] Check saved storage: no terminal text, prompt, startup command, runtime
-      terminal id, file tab, unsaved buffer or broadcast group is persisted.
+- [ ] Check saved storage for terminal text, prompts, startup commands, file
+      tabs, unsaved buffers and broadcast groups. None should be present.
+      Only hosted layouts need terminal IDs for reattachment.
 - [ ] Codex turn edges (SWA-71, Codex 0.163+): after the update Codex asks
       to review Swarmterm's new Stop/Interrupt hooks in `/hooks`; trust them.
       With Speak announcements and Allow excerpts on, a Codex turn in a
@@ -877,8 +902,10 @@ Use Task Manager → Details → "Base priority" (or Process Explorer).
 - [ ] Terminal host on, `ping -t localhost` in a saved workspace, tray → **Quit** → *Keep terminals running?*;
       **Cancel** and Esc keep Swarmterm open, panes unchanged.
 - [ ] **Close all** → Swarmterm quits, Task Manager shows no `ping` left, `swarmterm-host.exe` exits.
-- [ ] **Keep running** → Swarmterm quits, `ping` keeps running under `swarmterm-host.exe`; start Swarmterm,
-      open the workspace → the pane is taken over and still counting. Wait two minutes: it stays open.
+- [ ] Choose **Keep running** with session restore enabled. Verify `ping` keeps
+      running under `swarmterm-host.exe`. Restart Swarmterm. The unpinned
+      workspace reopens automatically and the pane is still counting.
+      Wait two minutes and verify it stays open.
 - [ ] Keep running with an unsaved file open → the unsaved-changes prompt comes first.
 
 ## Diagnostics (SWA-85)
@@ -1074,6 +1101,37 @@ start it again after every change; remove the key at the end:
 - Change networks, restart the gateway, hide to tray, lock and wake the PC.
   Verify reauthentication and that no prompt is automatically sent twice.
   Test revocation from each side and confirm desktop sessions stay alive.
+
+### Admin requests
+
+Use a throw-away Linux machine with a made-up user and password, never a real
+server. Repeat with classic sudo, with sudo-rs and with a `NOPASSWD` rule.
+
+- [ ] On the machine itself run `src-tauri/src/admin/testing/linux_check.py`
+      (see its header). It must end with "all checks passed".
+- [ ] Add the machine in Settings → Remote control → Admin requests. The
+      fingerprint matches `ssh-keygen -lf` on the machine.
+- [ ] Have an agent call `admin.request`. Phone and PC show the same request.
+      A wrong password shows "2 attempts left". The right one opens the session
+      and `sudo-run id -u` prints 0. Phone and PC show the session.
+- [ ] Choose End now on the phone, then repeat with the PC, by closing the
+      pane and by quitting Swarmterm. The socket is gone each time and a
+      running root command has stopped.
+- [ ] Deny a request. The next `admin.request` is refused.
+- [ ] Pull the network cable while the session is open. The broker is gone
+      after about 90 seconds.
+- [ ] Replace the machine's host key. The request fails with the host key
+      message and no password reaches the machine.
+- [ ] Search the diagnostics folder, the app data and the server's journal for
+      the made-up password. It is nowhere.
+- [ ] Type a password on an Android and an iOS phone, also by pasting from a
+      password manager. Switch apps: the field is empty on return.
+- [ ] Open a session from Chrome on Android and from Chrome on a computer. The
+      browser does not offer to save the password and lists nothing for the
+      site under its saved passwords.
+- [ ] While an answer is being tried, Deny on the phone ends it.
+- [ ] Type half a password on the PC and deny on the phone. Keep typing: nothing
+      appears in a terminal and the card goes away two seconds later.
 
 ### Remote before Windows sign-in
 

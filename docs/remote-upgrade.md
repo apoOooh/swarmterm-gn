@@ -25,8 +25,8 @@ the Corp edition, which has remote disabled and is installed per machine.
 | Schedule | One-time Task Scheduler task for the current user (Interactive, Limited, 3 h limit) that runs the script with `-Mode Run`. The run must not be a child of the app, because the install kills the app. |
 | Quiet moment | Waits until no transient `swarmterm.exe` helpers (Claude/Codex hooks, status line) have run for 10 s. |
 | Install (≤ 2 attempts) | Stops every `swarmterm.exe` from the install folder and waits for the app's WebView2 processes. Renames the installed app and any task runner aside, so a hook started in between cannot lock the target. Runs the installer `/S` (without `/R`). Success requires exit 0, the exact new payload hashes and the new `DisplayVersion`. |
-| Verify | Starts the app through `explorer.exe`. The first link must appear within 75 s; otherwise the app is killed before the host's 120 s keep deadline, and the script rolls back. The same socket must then stay up for 60 s. At 180 s the recorded pane processes (pid plus start time) must not all be gone. The credential must still be present. |
-| Confirm | Result `awaiting-confirmation`. The user reloads the phone tab and sends any message. Whoever receives it (the agent session the user talks to, or the user in any pane) creates `<run dir>\confirmed`. Only a file written after this point counts. Without one within 30 min the script rolls back. This is the end-to-end proof (phone → gateway → PC). |
+| Verify | Starts the app through `explorer.exe`. The first link must appear within 75 s; otherwise the app is killed before the host's 120 s keep deadline, and the script rolls back. The same socket must then stay up for 60 s. At 180 s the recorded pane processes (pid plus start time) must not all be gone. The credential must still be present. For targets newer than 1.37.0 the renderer must also verify the open workspaces and original pane generations before confirmation. |
+| Confirm | Result `awaiting-confirmation`. The user reloads the phone tab (in the installed app: **Settings → App → Reload app**) and sends any message. Whoever receives it (the agent session the user talks to, or the user in any pane) creates `<run dir>\confirmed`. Only a file written after this point counts. Without one within 30 min the script rolls back. This is the end-to-end proof (phone → gateway → PC). |
 | Rollback | Stops the app and restores files, shortcuts, registry and then the credential (restored when missing or different; a changed file is kept aside as `remote-control.bin.changed-*`). Starts the app; the link must come back within 10 min and one socket must stay up 20 s, with up to 2 app reconnects allowed. Otherwise it runs the old installer `/S` and checks the link again. If the gateway is down while the old build runs, it keeps that build and reports an outage. |
 
 Each run writes `upgrade.log` and `result.json` (written atomically) into
@@ -84,15 +84,21 @@ kept alive by the terminal host retains its original environment. Open a new pan
 after upgrading to use the new [task runner](task-runner.md).
 
 
-1. Every live pane must be in a saved workspace. On start the app keeps only panes that saved
-   workspaces reference and closes the rest. The workspace holding the agent session that will
-   receive the confirmation must be set to open on start (`autoOpen`); otherwise that pane
-   stays detached and the user cannot reach it.
+1. Keep each live pane in a saved workspace. Deploy with the upgrade script from the target build.
+   For targets newer than 1.37.0 the script asks the desktop to restore the previous tabs
+   by saved ID, including unpinned workspaces. Startup pins remain unchanged. An older
+   source build has no tab list, so the first upgrade matches surviving terminal IDs to
+   saved layouts. It cannot infer the former selection or recover unsaved layouts.
+   On subsequent deployments the desktop also restores the recorded tab order and selection.
+   The renderer checks each surviving pane against the terminal host's original spawn ID.
+   A missing or stale receipt or fewer verified panes than surviving shells causes rollback.
+   For older targets, pin the workspace receiving confirmation before deploying.
 2. Brief the user, and wait for an explicit go:
    - check a second way in (RustDesk or similar), but note that it may run through the same server;
-   - copy any unsent text in the phone tab;
+   - copy any unsent text in the phone tab or app;
    - the PC is offline for about 1–3 minutes (longer if a rollback runs);
-   - after about 3 minutes, reload the remote page and send any message within 30 minutes, or
+   - after about 3 minutes, reload the remote page (in the installed app: **Settings → App →
+     Reload app**) and send any message within 30 minutes, or
      the upgrade rolls back.
 3. The agent that schedules the task stays idle until the result is `awaiting-confirmation`.
 

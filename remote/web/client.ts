@@ -5,13 +5,16 @@ import {
   clearInvitation, consumeInvitation, discardCredentials, invalidLink, isInvalid, pendingCredentials, setupStopped,
 } from './invitation'
 
-export async function post(url: string, id = '') {
-  const r = await fetch('/api/' + url, {
+export const send = (url: string, body: object, ms = 15000) =>
+  fetch('/api/' + url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id }),
-    signal: AbortSignal.timeout(15000),
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(ms),
   })
+
+export async function post(url: string, id = '') {
+  const r = await send(url, { id })
   if (url === 'enroll' && r.status === 409) throw Error('PC limit reached', { cause: 409 })
   if (!r.ok) throw Error('Request expired or unavailable')
   return r
@@ -178,6 +181,7 @@ export class Client {
   private readyAt = 0
   private quiet = false
   private closed = false
+  private showing?: () => void
   private disconnected: (trigger: Trigger, code?: number) => void
   constructor(
     id: string,
@@ -213,6 +217,14 @@ export class Client {
             ws.send(local)
             if (this.beats && lastClose) ws.send(JSON.stringify({ kind: 'closed', ...lastClose, attempts }))
             lastClose = undefined
+            if (msg.push === true) {
+              // The gateway sends no notification while the page is in view.
+              this.showing = () => {
+                if (ws.readyState === 1) ws.send(JSON.stringify({ kind: 'visible', visible: document.visibilityState === 'visible' }))
+              }
+              document.addEventListener('visibilitychange', this.showing)
+              this.showing()
+            }
             this.alive()
             return
           }
@@ -287,7 +299,7 @@ export class Client {
           failed(storageAdvice, 'stop')
         }
       } else if (!ready && invite && code !== 4005) {
-        failed('Pairing interrupted. Scan a fresh QR code on the PC to start again.', 'retry')
+        failed('Pairing interrupted. Get a fresh QR code on the PC to start again.', 'retry')
       } else if (trigger === 'frame') {
         // Never carry a view across a channel that failed verification.
         failed('Could not verify the connection to the PC. Reconnecting…', 'retry')
@@ -350,6 +362,7 @@ export class Client {
     clearTimeout(this.timeout)
     clearTimeout(this.beat)
     this.closed = true
+    if (this.showing) document.removeEventListener('visibilitychange', this.showing)
     this.socket.close()
     // An empty reply ID tells interrupted tool reads to retry after reconnect.
     for (const { settle, sent } of this.requests.values()) {

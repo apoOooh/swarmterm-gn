@@ -563,6 +563,74 @@ labels. Paths, command text, process IDs, history and approvals are omitted.
 Terminal screens and transcripts can still expose them. No task approval
 or control operation is available through this dashboard.
 
+The page can be installed as an app. This adds no endpoint, cookie or permission,
+and no service worker that could keep page code. The only new stored value is a mark
+that the install hint was shown. An iPhone app cannot
+receive a scanned link, so the PC list accepts a pasted one. Only this origin's start
+page counts, and the pasted link passes the same checks, expiry and approval on the
+PC as a scanned one. The secret is then on the phone's clipboard until something
+replaces it. It can be used once and expires after two or three minutes.
+
+### Admin requests
+
+Opt-in root sessions on Linux servers of the user
+([plan](plans/remote-admin-and-push.md), `src-tauri/src/admin/`). Not compiled
+into Corp. `DisableRemoteControl` locks every command and tool.
+
+- **An agent names a label and gives a reason.** `admin.request`,
+  `admin.status` and `admin.end` have no field for a target, port, key or
+  command. Servers are added only in the desktop settings. The host key is
+  read without signing in, compared by the user and pinned. `plink.exe` is
+  stored as an absolute path, `%ProgramFiles%\PuTTY` first.
+- **Path of the password.** Input field on the phone, one `admin.answer`
+  message in the sealed channel, the desktop WebView, a raw IPC body, a wiped
+  buffer in Rust, stdin of plink. It is never put into React state, storage,
+  events, logs, a command line, the environment or an MCP reply. Errors are
+  fixed texts. Output of the server is reduced to a few codes and never shown.
+- **One answer for one request.** The phone gets a random handle that exists
+  for its connection and one attempt. The desktop and Rust each use it up
+  before they act. Nothing is queued or repeated.
+- **sudo gets the password only after it asked.** It runs with `-k` and a
+  random prompt. One line follows that prompt, then nothing until the
+  bootstrap reports that it runs. With `NOPASSWD` there is no prompt and the
+  password is dropped. The bootstrap skips everything before a random mark and
+  runs the broker only if length and SHA-256 match the command line.
+- **The broker is part of the app.** No file on the server that its user can
+  write decides what runs as root. It serves `sudo-run` on a socket of the
+  login user, keeps `~/.sudo-session/audit.log`, and ends with the connection,
+  on End now, when idle and after 12 hours.
+- **Limits.** One request and one session per PC, five minutes, three
+  attempts, then a cool-down for all panes. It grows from one to 15 minutes if
+  requests are taken back again and again. A request ends with its pane.
+- **The rest of a password stays out of terminals.** While the field on the PC
+  has the focus, no pane can take it. If the request ends meanwhile, the field
+  stays, inert, until the typing has stopped for two seconds.
+- **An unreadable server list is never replaced.** Only a missing file counts as
+  empty. Anything else keeps the feature off, refuses changes and is read again.
+- plink always gets `-load` with a session that does not exist, before the host.
+  This keeps the logging, proxy and forwarding options of the user's PuTTY
+  sessions and "Default Settings" out, also if a session is named like the host.
+- Remote before sign-in refuses these operations.
+
+Accepted residual risks:
+
+- The gateway serves the phone page. Whoever controls that server could
+  change the page and read a password as it is typed.
+- Programs of the same Windows user can tamper with Swarmterm, Pageant or the
+  DPAPI-protected server list, or read the WebView's memory. Programs of the
+  server's login user can tamper with that account and use the open socket.
+  Neither is worse than typing the password into a terminal window there.
+- JavaScript strings, browser and IPC buffers cannot be wiped. A copy can
+  stay in the memory of the phone's browser or the WebView until it is reused,
+  and in a memory dump of these processes, including the optional hang dumps.
+- The audit log belongs to the login user, who can change it.
+- End now and every other end stop the commands the broker started and their
+  process groups. What a finished command left in the background (`nohup`) and
+  what detached itself (`setsid`, a service, a cron job) survives as root.
+- Root can make itself permanent. During a session an agent, or any program of
+  the login user, can add a `sudoers` entry, a key or a setuid file and so keep
+  root after the end. Nothing here detects that.
+
 ### Remote before sign-in
 
 [Optional and experimental](remote-before-login.md). It widens the exposure:
@@ -652,6 +720,48 @@ operation names, durations, counts, a random connection ID and, on the
 gateway, the first eight characters of the PC's registration ID. Never
 addresses, tokens, titles, paths or content.
 
+### Remote notifications
+
+Optional and off until the user turns them on in a browser. The controls:
+
+- The PC sends the gateway `admin` or `waiting`. Waiting can carry a random
+  conversation reference that grants no command or read access. The gateway
+  can correlate waits for the same conversation. It encrypts the PC ID and
+  reference for the subscription using Web Push. The service sees a topic
+  derived from that reference. Names, commands and questions are excluded.
+  Only explicit opt-in permits a local IndexedDB lookup of previously seen
+  workspace and chat names for display on the lock screen.
+- The gateway sends only to browsers that the PC's registered owner
+  subscribed for that PC, at most 20 subscriptions per PC, five messages at
+  once and then one a minute per kind. While a phone shows the page
+  nothing is sent, unless that phone hides or leaves within 40 seconds and the
+  PC has not reported that the matter is settled. **Send test** reaches only the browser that asks for it.
+- Endpoints must be HTTPS on the default port of a fixed list of push services
+  (`remote/gateway/push.mjs`). Redirects are not followed and the
+  answer is not read. The gateway cannot be made to contact another host.
+- The subscribe, unsubscribe, status and test calls have the same session,
+  origin, JSON and ownership checks as registering and revoking a PC.
+- The VAPID key is created once in the gateway's data volume, readable by its
+  user only, and is never logged. With it and the stored endpoints someone
+  could send fake notifications. The worker accepts only fixed-format identifiers. A damaged
+  key turns notifications off, not remote control.
+- The service worker has no fetch handler and no cache. Its scope contains no
+  page. A tap can route to a chat through a window message or a fragment
+  removed at startup. The paired connection must identify the target in its
+  inventory. No link can answer or approve a prompt. Explicit reload uses
+  a single-use tab storage entry for up to five minutes, excluding text and
+  action tokens.
+
+A subscription deliberately outlives the browser session. It gives no access:
+opening the page needs a valid sign-in and the pairing key. It ends when the
+user turns it off, signs out or unpairs in that browser, revokes the phone on
+the PC (all browsers of that PC, at the latest when the PC next connects) or
+revokes the PC, and when the push service reports the endpoint as gone.
+Revoking the phone needs a desktop version with notifications. An older one
+does not tell the gateway, so revoke the PC there.
+Removing a user from the group does **not** end it, revoke the PC as well. A
+browser that is offline while its user signs out elsewhere keeps its own.
+
 The desktop adapter exposes a finite set of operations. It resolves paths and
 agent accounts locally. Remote input bypasses broadcast, checks the active
 agent process and generation, and uses separately checked writes for paste
@@ -667,6 +777,18 @@ cannot send into the chat.
 Free-text answers stay bound to the exact question. Only a separate
 confirmed action submits a highlighted choice. A waiting reply authorizes
 no keys.
+
+The paired Chat client can request structured questions for the watched
+pane. The desktop reads labels and options from the current terminal.
+Claude's hook still reports only the shape. A form token binds one action
+to that view and controller. The desktop computes the navigation keys,
+checks each redraw and compares the selected values before committing.
+The supported Codex side prompt has a separate open action. Selecting
+options in the browser sends no input until explicit submission.
+An unexpected redraw or uncertain write stops delivery without automatic
+replay. A local key or CLI transition can race a checked write. Review
+Live output if the result cannot be confirmed. Question forms do not
+handle approval or login prompts.
 
 Unsent text in the message field can be sent or cleared from the phone
 (`src/remote/leftover.ts`). The phone names the exact text by an opaque
@@ -768,6 +890,11 @@ Failure reasons sent to the phone are fixed texts without paths or causes.
 A recent preview can continue only with its last issued older cursor.
 Every continuation rechecks the transcript and scope. Reading further
 does not extend resume authority.
+For **Resume in new pane**, the phone selects a workspace scan handle and
+an existing launch account handle. The desktop rechecks the transcript,
+active and detached sessions, original agent and profile, workspace and
+anchor generation before creating the split. The phone cannot supply a
+CLI session ID or launch command.
 The first QR can register a PC and request pairing. Protect it like a private
 link. Registration alone grants no pane access. A local user must approve
 the matching number before the PC releases inventory or accepts commands.

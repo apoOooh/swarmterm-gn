@@ -203,6 +203,13 @@ export function registerComposer(mobile) {
     await page.getByText('Action unavailable. Check your PC.').waitFor()
     await page.getByText(/Send unconfirmed/).waitFor()
     assert.ok(await latest.isVisible())
+    assert.ok(await latest.evaluate(button => {
+      const box = button.getBoundingClientRect()
+      return [...document.querySelectorAll('.session-notices')].every(notice => {
+        const area = notice.getBoundingClientRect()
+        return area.bottom <= box.top || area.top >= box.bottom
+      })
+    }))
     assert.equal(await field.inputValue(), draft)
     await page.getByRole('button', { name: 'Retry', exact: true }).waitFor()
     await fits(304)

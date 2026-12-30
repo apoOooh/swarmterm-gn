@@ -2,10 +2,10 @@
 // private enrollment links, QR values or verification codes.
 import { checkAgents } from './agents.mjs'
 import assert from 'node:assert/strict'
-import { copyFile, readFile } from 'node:fs/promises'
+import { copyFile, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { run, until } from './environment.mjs'
-import { activeTitle, button, checkCatalog, checkHistory } from './catalog.mjs'
+import { activeTitle, button, card, checkCatalog, checkHistory } from './catalog.mjs'
 import { checkControls, checkSteering, seedProfile } from './controls.mjs'
 import { checkInlineImage, checkMedia, seedMedia } from './media.mjs'
 import { checkFiles, seedFiles } from './files.mjs'
@@ -197,6 +197,55 @@ async function exercise({ page, mobile, cwd, id, bin, catalog, claude, queueId }
     await verifySavedPair(page, mobile, relay)
     step('save an empty Codex profile in isolated app data')
     const profile = await seedProfile(page)
+    if (process.argv.includes('--questions')) {
+      await writeFile(join(cwd, 'picker.test'), '', { flag: 'wx' })
+      await openFixture(page, bin, { cwd, id, agentId: 'codex', name: 'Offline native' })
+      await button(mobile, 'Open').click()
+      await mobile.locator('button.row').getByText(activeTitle, { exact: true }).click()
+      step('answer consecutive Codex questions from Chat without touching the message draft')
+      const input = mobile.getByLabel('Message codex', { exact: true })
+      await input.fill('draft while answering')
+      await writeFile(join(cwd, 'ask-question.test'), '', { flag: 'wx' })
+      await mobile.getByRole('radio', { name: /Slow/ }).check()
+      await button(mobile, 'Send answer').click()
+      step('verify the second question arrived')
+      await text(mobile, 'Second route?').waitFor()
+      await mobile.getByRole('radio', { name: /Fast/ }).check()
+      await button(mobile, 'Send all').click()
+      step('verify the ordered receipt, exact keys and preserved draft')
+      await text(mobile, 'Submitted').waitFor()
+      assert.equal(await input.inputValue(), 'draft while answering')
+      assert.equal(await readFile(join(cwd, 'prompt-verdict-' + id + '.txt'), 'utf8'), 'answers received')
+      step('open the Claude question fixture and leave an unsent draft')
+      await writeFile(join(claude.cwd, 'picker.test'), '', { flag: 'wx' })
+      const terminal = await openFixture(page, bin, claude)
+      await button(mobile, 'Show session controls').click()
+      await button(mobile, 'Back to workspaces').click()
+      await card(mobile, claude.name).locator('button.row:has([data-state="idle"])').getByText('Check translations').click()
+      const draft = mobile.locator('.composer textarea')
+      await draft.fill('Claude draft')
+      await writeFile(join(claude.cwd, 'ask-question.test'), '', { flag: 'wx' })
+      await until(() => page.evaluate(async tid =>
+        (await import('/src/lib/terminal-registry.ts')).readScreenText(tid, true).includes('Downloads'), terminal))
+      await page.evaluate(async tid => {
+        const { noteAgentHook } = await import('/src/lib/terminal-registry.ts')
+        noteAgentHook(tid, 'blocked', [{ options: 2, multiSelect: false }, { options: 2, multiSelect: true }])
+      }, terminal)
+      step('choose a Claude radio option')
+      await mobile.getByRole('radio', { name: /Downloads/ }).check()
+      await button(mobile, 'Send answer').click()
+      step('choose two Claude checkboxes')
+      await mobile.getByRole('checkbox', { name: /Summary/ }).check()
+      await mobile.getByRole('checkbox', { name: /Charts/ }).check()
+      await button(mobile, 'Send answer').click()
+      step('review and submit the Claude batch')
+      await mobile.locator('.question-form legend').filter({ hasText: 'Summary, Charts' }).waitFor()
+      await button(mobile, 'Send all').click()
+      await text(mobile, 'Submitted').waitFor()
+      assert.equal(await draft.inputValue(), 'Claude draft')
+      assert.equal(await readFile(join(claude.cwd, 'prompt-verdict-' + claude.id + '.txt'), 'utf8'), 'answers received')
+      return
+    }
     await seedFiles(cwd, id)
     const tid = await openFixture(page, bin, { cwd, id, agentId: 'codex', name: 'Offline native' })
     await button(mobile, 'Open').click()

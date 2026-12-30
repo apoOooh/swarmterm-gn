@@ -139,7 +139,7 @@ pub(crate) fn stored(dir: &Path) -> Result<String, String> {
 }
 
 #[cfg(not(windows))]
-fn protect(_: Vec<u8>, _: bool) -> Result<Vec<u8>, String> {
+pub(crate) fn protect(_: Vec<u8>, _: bool) -> Result<Vec<u8>, String> {
     Err("Windows required".into())
 }
 

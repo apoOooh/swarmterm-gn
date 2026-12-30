@@ -2,6 +2,7 @@ import { SettingsButton } from './settings'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useDialog } from './dialog'
+import { useUnsaved } from './unsaved'
 import { Maximize2, ArrowLeft, Cpu, Ellipsis, LockKeyhole, Pause, Play, Settings2, ShieldCheck } from 'lucide-react'
 import type { Client } from './client'
 import type { TaskChange, TaskControlResponse, TaskItem, TaskScope } from '../../src/remote/task-control-protocol'
@@ -160,6 +161,7 @@ export function TaskDetail({ client, id, scope, manage, actions, alias, rename }
   manage: () => void; actions: (row: TaskItem, trigger: HTMLButtonElement, change?: TaskChange) => void
 }) {
   const [draft, enter] = useState<string>()
+  useUnsaved(!!draft)
   const [detail, show] = useState<TaskControlResponse['detail']>()
   const [manual, reveal] = useState<string>()
   const [hidden, hide] = useState(false)

@@ -1,11 +1,15 @@
 import { ReplyContext, ReplySource } from './reply'
 import { SettingsButton, SettingsPC } from './settings'
 import { DrawingScope } from './annotate'
-import { allowsFiles } from './composer-files'
+import { canStageFiles } from './composer-files'
+import { Admin } from './admin'
 import { AgentLinks, type AgentChoices } from './activity-rows'
 import { Agents } from './agents'
 import { mediaInventory } from './media-read'
 import type { Reading } from './live-output'
+import { remember } from './return'
+import { showsNames, updateNames } from './notification-labels'
+import { enabledKinds, pushSupport } from './push'
 import { pruneReadings, readingKey, trail, useTraversal, type Route } from './navigation'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronLeft, ChevronRight, Ellipsis, Keyboard, MessagesSquare, Search } from 'lucide-react'
@@ -28,7 +32,11 @@ import { Directory, PaneState, paneStatusLabel, type DirectoryProps, useDirector
 import { SessionHeader, SessionSheet, AgentButton } from './session-header'
 import { recentScope, useSessionConfirmation } from './session-confirmation'
 import { PairingApproval } from './pairing-approval'
-import { draftIdentity } from './drafts'
+import { draftIdentity, type Draft } from './drafts'
+import { homeScreenApp } from './display'
+import { InstallFirst } from './install-card'
+import { useUnsaved } from './unsaved'
+import { unreachable, useReachable } from './update'
 import { useComposer } from './use-composer'
 import { RecentSessions } from './recent'
 import { useHistory } from './thread'
@@ -39,19 +47,45 @@ function onWidthChange(update: () => void) {
   return () => wide.removeEventListener('change', update)
 }
 
+/** With the quote of a reply, as it would be sent. */
+const fullText = (d: Draft) => (d.quote ?? '') + d.text
+
+const previousLabel = ({ status }: Draft) => status === 'draft' ? 'Previous draft'
+  : status === 'unsent' ? 'Not sent · Previous message'
+  : status === 'sent' ? 'Sent to previous session' : 'Delivery unconfirmed'
+
 function findPane(rows: Workspace[], target?: string) {
   const w = rows.find((x) => x.panes.some((p) => x.id + '/' + p.id === target))
   return { w, p: w?.panes.find((x) => w.id + '/' + x.id === target) }
 }
 
-export function Session({ pc, leave }: { pc: string; leave: (message: string) => void }) {
+export function Session({ pc, leave, incoming }: { incoming?: { notice: string }; pc: string; leave: (message: string) => void }) {
   const ref = useRef<Client | null>(null)
   const refresh = useCallback(() => { void ref.current?.request({ op: 'account.refresh' }) }, [])
   const { ready, connectionError, problem, pcQuiet, takeOver, pairingCode, fallback, showFallback } =
     usePcConnection(pc, ref, { receive, disconnected, resetContent, notify: message => notify(message) })
-  const [inventory, setInventory] = useState<Pick<Response, 'workspaces' | 'launch' | 'note' | 'tasksAvailable' | 'taskControlAvailable' | 'settingsAvailable'>>()
+  const [inventory, setInventory] = useState<Pick<Response,
+    'workspaces' | 'launch' | 'note' | 'tasksAvailable' | 'taskControlAvailable' |
+    'settingsAvailable' | 'desktopVersion' | 'splitResumeAvailable' | 'admin'>>()
   const rows = inventory?.workspaces ?? []
+  useEffect(() => {
+    if (pushSupport() === 'ready' && Notification.permission === 'granted')
+      void enabledKinds(pc).catch(() => {})
+  }, [pc])
+  const [labels, setLabels] = useState(false)
+  useEffect(() => {
+    if (pushSupport() !== 'ready') return
+    const refresh = () => void showsNames(pc).then(setLabels).catch(() => setLabels(false))
+    if (Notification.permission === 'granted') refresh()
+    window.addEventListener('notification-labels', refresh)
+    return () => window.removeEventListener('notification-labels', refresh)
+  }, [pc])
+  useEffect(() => {
+    if (labels && inventory?.workspaces && Notification.permission === 'granted') updateNames(pc, inventory.workspaces)
+  }, [pc, labels, inventory?.workspaces])
   const received = useRef<Workspace[]>(undefined)
+  // Outlives the inventory, to say which pane a draft belongs to while signed out.
+  const paneNames = useRef(new Map<string, string>())
   const [recent, browse] = useState<(Workspace & { destination?: Pane }) | 'expired'>()
   const [target, pick] = useState<string>()
   const [controls, showControls] = useState<HTMLButtonElement>()
@@ -63,6 +97,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const desktop = useSyncExternalStore(onWidthChange, () => wide.matches)
   const [notice, notify] = useState('')
   const [acting, lock] = useState(false)
+  const [submittedForm, markSubmitted] = useState<string>()
+  const questionSending = useRef(false)
   const [creating, choose] = useState<CreateIntent>()
   const [poolEdit, editPool] = useState<{ trigger: HTMLButtonElement; pool?: RemotePool }>()
   const [output, display] = useState<{ output?: string; olderOutput?: number }>({})
@@ -72,13 +108,20 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const endpoint = paneTarget(w?.id, p)
   // Async callbacks need the latest selection even before React re-renders.
   const current = useRef(target)
-  const confirmation = useSessionConfirmation(rows, act)
+  const confirmation = useSessionConfirmation(rows, act, notify)
   const commands = useCommands(ref, w, p)
   // Read the original pane even when its live output is hidden in Chat.
-  function screen({ workspaceId, paneId, generation }: Pick<Request, 'workspaceId' | 'paneId' | 'generation'>, manual?: true) {
+  function screen({ workspaceId, paneId, generation, anyway }: Pick<Request, 'workspaceId' | 'paneId' | 'generation' | 'anyway'>, manual?: true) {
+    // Older peers reject unknown combinations of fields. Only ask for a
+    // read bound to the exact offer when this desktop advertises it.
+    const pinned = anyway !== undefined && p?.anyway?.pinned
     return async () => {
       if (!ref.current || identity.current !== generation) return { id: '' }
-      return ref.current.request({ op: 'pane.read', workspaceId, paneId, generation, manual })
+      const reply = await ref.current.request({
+        op: 'pane.read', workspaceId, paneId, generation, manual: pinned || manual, anyway: pinned ? anyway : undefined,
+      })
+      if (pinned && reply.generation !== generation) return { id: '' }
+      return reply
     }
   }
   // A sent command can open a menu shortly after. Bring the user there once.
@@ -90,7 +133,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     else if (menuUntil.current) menuUntil.current = Date.now() + 10000
   }
   const [pressing, setPressing] = useState(0)
-  const [answer, setAnswer] = useState<{ trigger: HTMLButtonElement; read: ReadScreen; agent: string }>()
+  const [answer, setAnswer] = useState<{ trigger: HTMLButtonElement; read: ReadScreen; agent: string; enterFrom?: string }>()
   const { messages, dispatch, sending, composer, finishSelection, update: updateDrafts, observe } = useComposer({
     client: ref, workspace: w, pane: p, notify, expectMenu,
     confirm: (command, trigger, send) => confirmation.act(command, trigger, undefined, send, screen(command)),
@@ -99,6 +142,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   })
   const busy = acting || sending
   const draft = messages.active.text
+  const unsent = !!(draft || messages.active.quote || messages.active.files?.length || messages.previous.length || messages.waiting.length)
+  useUnsaved(unsent || busy || !!pressing || !!pairingCode)
   const canChat = !!p && (p.history || (!w?.saved && supported(p.agent)))
   const readLive = !canChat || (live ?? !p?.history)
   const revision = useRef(0)
@@ -114,7 +159,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const lastReading = useRef<{ key: string; bookmark: { current?: Reading } }>(undefined)
   const [bookmark, setBookmark] = useState<{ current?: Reading }>({})
   const chats = useRef(new Map<string, ReturnType<typeof history.snapshot>>())
-  const pendingRoute = useRef(trail.current.target || trail.current.recent || trail.current.saved ? trail.current : undefined)
+  const pendingRoute = useRef(trail.current.notice || trail.current.recentId || trail.current.target || trail.current.recent || trail.current.saved ? trail.current : undefined)
   const [agentTree, setAgentTree] = useState<AgentChoices>()
   const [restored, restoreView] = useState<Route>()
   function resetContent(resume = false) {
@@ -136,6 +181,9 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     if (r.id === 'ready') confirmation.update()
     if (r.workspaces) {
       const rows = received.current = r.workspaces
+      // Panes that are gone keep their name for the drafts recovered from them.
+      for (const w of rows) for (const p of w.panes)
+        paneNames.current.set(draftIdentity(w.id + '/' + p.id, p.generation), w.name + ' · ' + p.name)
       if (ref.current) mediaInventory(ref.current, rows)
       confirmation.update(rows)
       if ((chats.current.size || lastReading.current) &&
@@ -171,7 +219,12 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
         }
       }
       identity.current = p?.generation
-      setInventory({ workspaces: rows, launch: r.launch, note: r.note, tasksAvailable: r.tasksAvailable, taskControlAvailable: r.taskControlAvailable, settingsAvailable:r.settingsAvailable })
+      setInventory({
+        workspaces: rows, launch: r.launch, note: r.note, admin: r.admin,
+        tasksAvailable: r.tasksAvailable, taskControlAvailable: r.taskControlAvailable,
+        settingsAvailable: r.settingsAvailable, desktopVersion: r.desktopVersion,
+        splitResumeAvailable: r.splitResumeAvailable,
+      })
     }
     if (r.target && r.target === current.current && r.generation === identity.current && watching.current) {
       const chat = watching.current === 'chat'
@@ -202,7 +255,13 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
 
   function navigate(value?: string, output?: boolean, source?: 'history' | 'create') {
     const restoring = source === 'history'
-    if (value === target && (live === output || !canChat || (!restoring && output === readLive))) return
+    if (value === target && (live === output || !canChat)) return
+    // An automatic Chat view and an explicit Chat tap share a subscription.
+    // Clearing its content would leave no changed dependency to restart it.
+    if (value === target && (output ?? !p?.history) === readLive) {
+      if (restoring) setLive(output)
+      return
+    }
     const destination = findPane(rows, value)
     const generation = destination.p?.generation
     const key = readingKey(w, p)
@@ -248,8 +307,34 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       pendingRoute.current = route
       return
     }
+    if (route.notice) {
+      const workspace = rows.find(row => !row.saved && row.panes.some(pane => pane.notice === route.notice))
+      const pane = workspace?.panes.find(pane => pane.notice === route.notice)
+      if (!pane?.generation || !workspace) {
+        trail.visit({ pc }, true)
+        restoreView(undefined)
+        browse(undefined)
+        navigate(undefined, false, 'history')
+        notify('This chat is no longer available on the PC.')
+        return
+      }
+      route = { pc, target: workspace.id + '/' + pane.id, generation: pane.generation, live: !pane.history }
+      trail.visit(route, true)
+    }
+    if (route.recentId) {
+      const row = rows.find(w => w.id === route.recentId)
+      route = { ...route, recentId: undefined, recent: row && { id: row.id, scope: recentScope(row) } }
+      trail.visit(route, true)
+    }
     const { p: next, w: nextWorkspace } = findPane(rows, route.target)
     const nextGeneration = nextWorkspace?.saved ? nextWorkspace.generation : next?.generation
+    if (route.reloading) {
+      // The desktop rotates saved-workspace permissions at disconnect.
+      // Its pane ID contains a separate, stable snapshot identity.
+      route = { ...route, reloading: undefined,
+        generation: nextWorkspace?.saved && next ? nextGeneration : route.generation }
+      trail.visit(route, true)
+    }
     const scope = route.recent
     const workspace = scope && rows.find(row => row.id === scope.id)
     if ((route.target && (!next || nextGeneration !== route.generation)) ||
@@ -267,7 +352,22 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     browse(workspace && (scope?.resume ? { ...workspace, destination: next } : workspace))
     restoreView({ ...route })
   }
+  const handled = useRef<typeof incoming>(undefined)
+  const [surface, resetSurface] = useState(0)
   useLayoutEffect(() => {
+    if (incoming && incoming !== handled.current && !busy && !pressing) {
+      handled.current = incoming
+      // Reset the components that own dialogs, even when re-opening
+      // this same pane. Composer drafts and transport live above this key.
+      resetSurface(value => value + 1)
+      history.search(false)
+      showControls(undefined)
+      setAnswer(undefined)
+      setAgentTree(undefined)
+      menuUntil.current = 0
+      pendingRoute.current = { pc, notice: incoming.notice }
+      trail.visit(pendingRoute.current)
+    }
     if (!inventory || !ready || !pendingRoute.current) return
     const route = pendingRoute.current
     pendingRoute.current = undefined
@@ -277,7 +377,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     const back = document.querySelector<HTMLButtonElement>('.chat-search [data-search-back]')
     if(back){back.click();return true}
     if (busy || pressing || poolEdit || creating) return true
-    if (route.pc !== pc && (draft || messages.active.files?.length || messages.previous.length || messages.waiting.length)) {
+    if (route.pc !== pc && unsent) {
       notify('Keep this PC open or use Back to PCs to review unsent messages.')
       return true
     }
@@ -296,13 +396,81 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   }
   const menuId = p?.menu?.id
   useEffect(() => {
+    if (p?.questionForm) {
+      menuUntil.current = 0
+      return
+    }
     if (!menuId || Date.now() > menuUntil.current) return
     menuUntil.current = 0
     navigate(target, true)
-  }, [menuId])
+  }, [menuId, p?.questionForm?.token])
+
+  async function sendQuestion(request: Omit<Request, 'id'>) {
+    const client = ref.current
+    const token = request.formToken
+    if (!client || !ready || pcQuiet || busy || pressing || readLive || document.hidden ||
+        !token || questionSending.current || submittedForm === token || current.current !== target) return
+    // The watch can already have replaced this form before React updates the button.
+    const latest = findPane(received.current ?? [], target)
+    if (!latest.p || latest.w?.saved || latest.p.generation !== request.generation ||
+        latest.p.agent !== request.agent || latest.p.questionForm?.token !== token ||
+        latest.p.action !== request.action || latest.p.phase === 'exited') {
+      notify('Question changed. Check the current choices.')
+      return
+    }
+    const start = revision.current
+    questionSending.current = true
+    markSubmitted(token)
+    lock(true)
+    notify('')
+    try {
+      const result = await client.request(request)
+      if (client !== ref.current || current.current !== target || revision.current !== start ||
+          identity.current !== request.generation) return
+      const next = findPane(received.current ?? [], target).p?.questionForm
+      if (next && next.token !== token) return
+      if (result.delivery === 'unsent') markSubmitted(undefined)
+      notify(result.error || result.note || '')
+    } finally {
+      questionSending.current = false
+      lock(false)
+    }
+  }
+  // Unknown CLI screens use the manual channel. Never reinterpret an old
+  // menu token or send an arrow to a different prompt after a redraw.
+  const checkingKey = useRef(false)
+  async function manualArrow(key: 'up' | 'down', trigger: HTMLButtonElement) {
+    if (!p || !w || checkingKey.current || !output.output || !ref.current) return
+    const client = ref.current
+    checkingKey.current = true
+    setPressing(n => n + 1)
+    try {
+      const fresh: Response = await screen(endpoint, true)()
+      if (client !== ref.current || current.current !== target || identity.current !== p.generation ||
+          !trigger.isConnected || document.hidden || watching.current !== 'live') return
+      if (fresh.error || !fresh.manualView || fresh.output !== output.output || fresh.codeEntry) {
+        notify(fresh.error || 'Screen changed or unavailable. Review Live output or open the keyboard controls.')
+        return
+      }
+      await sendKey(paneRequest(w.id, p, {
+        op: 'menu.key', agent: p.agent, menu: 'manual', view: fresh.manualView, key,
+      }))
+    } finally {
+      checkingKey.current = false
+      setPressing(n => n - 1)
+    }
+  }
   function press(input: MenuInput, trigger: HTMLButtonElement, done?: () => void) {
     if (!w || !p?.menu) return
     const { id: menu, view, confirm, held } = p.menu
+    if (held === 'other' && 'key' in input) {
+      if (input.key === 'up' || input.key === 'down') return void manualArrow(input.key, trigger)
+      if (input.key === 'enter') {
+        menuUntil.current = 0
+        setAnswer({ trigger, agent: p.agent, read: screen(endpoint, true), enterFrom: output.output })
+        return
+      }
+    }
     const command = paneRequest(w.id, p, { op: 'menu.key', agent: p.agent, menu, view, ...input })
     const moves = 'key' in input && NAVIGATION.includes(input.key)
     if (confirm && (!moves || (held && 'key' in input && input.key === 'escape')))
@@ -364,7 +532,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     choose({ ...intent, workspaceId: intent.workspaceId ?? (w?.saved ? undefined : w?.id) })
   }
   function leavePC(trigger: HTMLButtonElement) {
-    if (!draft && !messages.active.files?.length && !messages.previous.length && !messages.waiting.length) {
+    if (!unsent) {
       if (ready && trail.previous && !trail.previous.pc && trail.back()) return
       return leave('')
     }
@@ -379,11 +547,41 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       action: 'Discard and leave', accept: () => leave(''),
     })
   }
+  // An iPhone app cannot open a second window for this, and going to the
+  // sign-in page unloads this one.
+  const { checking, reachable } = useReachable()
+  async function signInHere(trigger: HTMLButtonElement) {
+    const go = () => {
+      if (pendingRoute.current) remember(pendingRoute.current)
+      location.assign('/auth/login')
+    }
+    if (checking) return
+    if (!await reachable()) return notify(unreachable)
+    if (!unsent) return go()
+    confirmation.ask({
+      trigger, title: 'Discard local drafts and sign in?', target: 'PC · ' + pc.slice(0, 8),
+      detail: 'Copy unsent text first. Signing in here discards drafts, selected files and recovered text. ' +
+        'The PC keeps your conversation history.',
+      action: 'Discard and sign in', accept: go,
+    })
+  }
+  async function copy(text: string, name: string) {
+    try {
+      await navigator.clipboard.writeText(text)
+      notify(name + ' copied.')
+    } catch {
+      notify('Select the read-only text and copy it manually.')
+    }
+  }
   function cancelPairing() {
     // Home clears this tab's invitation and disables automatic reconnect.
-    leave('Pairing cancelled. Connect with a saved key or scan a new code.')
+    leave('Pairing cancelled. Connect with a saved key or a new code.')
   }
-  const recovered = messages.previous.filter((d) => !d.origin)
+  // Signing in unloads an iPhone app, so everything that is lost must be in view.
+  // The disconnect has already moved held messages to `previous`.
+  const lastChance = problem === 'expired' && homeScreenApp()
+  const kept = lastChance ? [messages.active, ...messages.previous].filter(d => d.text || d.quote || d.files?.length) : []
+  const recovered = lastChance ? [] : messages.previous.filter((d) => !d.origin)
   const directoryProps: DirectoryProps = {
     view: { ...directoryView, select: update => {
       const saved = typeof update === 'function' ? update(directoryView.saved) : update
@@ -479,9 +677,11 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     if (!showRail || !connectionPanel.current) return
     return swipe(connectionPanel.current, () => setRailHidden(false), () => setRailHidden(true))
   }, [showRail])
+  const adminPanel = ready && ref.current && <Admin client={ref.current} admin={inventory?.admin} quiet={pcQuiet} />
   if (recent && recent !== 'expired' && ready && ref.current) {
     return (
       <>
+        {adminPanel}
         <RecentSessions
           client={ref.current}
           workspace={recent}
@@ -503,9 +703,12 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const railLabel = railHidden ? 'Show workspace sidebar' : 'Hide workspace sidebar'
   return (
     <section ref={connectionPanel} className={'remote-connection' + (showRail ? ' split-view' : '')}>
-      <SettingsPC.Provider value={ready && inventory?.settingsAvailable ? ref.current ?? undefined : undefined}>
-      <DrawingScope origin={inChat && !branch ? JSON.stringify([pc, target, p.generation]) : undefined}
-        attach={inChat && !branch && allowsFiles(p) && !composer.sending && !draft.trimStart().startsWith('/')
+      <SettingsPC.Provider value={ready && inventory ? {
+        client: inventory.settingsAvailable ? ref.current ?? undefined : undefined,
+        version: inventory.desktopVersion,
+      } : undefined}>
+      <DrawingScope key={surface} origin={inChat && !branch ? JSON.stringify([pc, target, p.generation]) : undefined}
+        attach={inChat && !branch && canStageFiles(p) && !composer.sending && !draft.trimStart().startsWith('/')
           ? composer.attachMarked : undefined}>
       <input ref={composer.fileInput} type="file" hidden multiple onChange={e => finishSelection(e.currentTarget)} />
       {confirmation.dialog}
@@ -548,6 +751,12 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
               </button>
               {readLive && canChat && <button aria-label="Back to chat" title="Back to chat"
                 disabled={busy || !!pressing} onClick={backToChat}><MessagesSquare size={18} /><span>Back to chat</span></button>}
+              {readLive && !w.saved && supported(p.agent) && p.phase !== 'exited' &&
+                <button aria-label="Answer with keyboard" title="Answer with keyboard" aria-haspopup="dialog"
+                  disabled={busy || !!pressing} onClick={e => {
+                    menuUntil.current = 0
+                    setAnswer({ trigger: e.currentTarget, read: screen(endpoint, true), agent: p.agent })
+                  }}><Keyboard size={19} aria-hidden="true" /></button>}
               <AgentButton tree={agentTree} busy={busy || !!pressing} />
               <button className="session-more" aria-label="More session actions" aria-haspopup="dialog"
                 onClick={e => showControls(e.currentTarget)}><Ellipsis size={20} aria-hidden="true" /></button>
@@ -555,7 +764,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
           </div>
         )}
         {inChat && answer && !branch && (
-          <ManualAnswer trigger={answer.trigger} read={answer.read} pane={p} close={() => setAnswer(undefined)}
+          <ManualAnswer enterFrom={answer.enterFrom} trigger={answer.trigger} read={answer.read} pane={p} close={() => setAnswer(undefined)}
             press={(input, view, confirmed) => sendKey(paneRequest(w.id, p, {
               op: 'menu.key', agent: p.agent, menu: 'manual', view, ...input, confirmed,
             }))} />
@@ -566,6 +775,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
         {creating && ready && ref.current && (
           <CreateDialog
             intent={creating}
+            canResume={inventory?.splitResumeAvailable === true}
             client={ref.current}
             rows={rows}
             launch={inventory?.launch}
@@ -587,23 +797,19 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             }}
           />
         )}
+        {adminPanel}
         {!controls && notices}
         {!branch && recovered.length > 0 && (
           <div className="previous">
             {recovered.map((m, i) => (
               <details key={recovered.length - i}>
                 <summary>
-                  {m.status === 'draft' ? 'Previous draft' :
-                    m.status === 'unsent' ? 'Not sent · Previous message' :
-                    m.status === 'sent' ? 'Sent to previous session' : 'Delivery unconfirmed'}
+                  {previousLabel(m)}
                 </summary>
                 {m.files?.map((file, i) => <RecoveredFile key={i} file={file} />)}
-                {m.text && <button onClick={async () => {
-                  try { await navigator.clipboard.writeText(m.text); notify('Previous text copied.') }
-                  catch { notify('Select the read-only text below and copy it manually.') }
-                }}>Copy text</button>}
+                {fullText(m) && <button onClick={() => void copy(fullText(m), 'Previous text')}>Copy text</button>}
                 <small>Read only</small>
-                <textarea aria-label="Previous message" readOnly value={m.text} onFocus={(e) => e.target.select()} />
+                <textarea aria-label="Previous message" readOnly value={fullText(m)} onFocus={(e) => e.target.select()} />
                 <button
                   disabled={busy}
                   aria-haspopup="dialog"
@@ -631,11 +837,29 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             )}
             {!connectionError && pendingPair(pc) && (
               <>
-                <p>If the code does not appear, cancel and scan a fresh QR code.</p>
+                <p>If the code does not appear, cancel and get a fresh QR code.</p>
+                <InstallFirst />
                 <button onClick={cancelPairing}>Cancel pairing</button>
               </>
             )}
-            {(draft || messages.active.files?.length) ? (
+            {lastChance ? kept.length > 0 && (
+              <>
+                <p>Copy your unsent text before you sign in. Signing in here discards it, and selected files too.</p>
+                {kept.map((d, i) => {
+                  const pane = paneNames.current.get(d.origin ?? d.from ?? '') ?? 'Unknown pane'
+                  return (
+                    <div key={i} className="unsent-draft" role="group" aria-label={pane}>
+                      <small>{d.origin && d.status === 'draft' ? 'Unsent draft' : previousLabel(d)} · {pane} · Read only</small>
+                      {d.files?.map((file, i) => <RecoveredFile key={i} file={file} />)}
+                      {fullText(d) && <>
+                        <textarea aria-label="Unsent draft" readOnly value={fullText(d)} onFocus={(e) => e.target.select()} />
+                        <button onClick={() => void copy(fullText(d), 'Draft')}>Copy draft</button>
+                      </>}
+                    </div>
+                  )
+                })}
+              </>
+            ) : (draft || messages.active.files?.length) ? (
               <>
                 <p>{connectionError
                   ? 'Copy your draft before pairing again.'
@@ -646,6 +870,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                   <small>Unsent draft · Read only</small>
                   <textarea aria-label="Unsent draft" readOnly value={draft} onFocus={(e) => e.target.select()} />
                 </label>}
+                {draft && <button onClick={() => void copy(draft, 'Draft')}>Copy draft</button>}
               </>
             ) : null}
             {connectionError ? (
@@ -655,6 +880,10 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                 <p>Using this PC here will disconnect the other tab or phone.</p>
                 <button className="primary" onClick={() => takeOver.current()}>Use here</button>
               </>
+            ) : lastChance ? (
+              <button className="primary" onClick={e => void signInHere(e.currentTarget)}>
+                {checking ? 'Checking…' : 'Sign in here'}
+              </button>
             ) : problem === 'expired' && (
               <button className="primary"
                 onClick={() => {
@@ -749,11 +978,13 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
               contentError={contentError}
               composer={composer}
               busy={busy}
+              questionBusy={!!submittedForm && submittedForm === p.questionForm?.token}
               commands={commands}
               press={press}
               pressing={pressing > 0}
               act={(command, trigger) => {
                 const request: Omit<Request, 'id'> = paneRequest(w.id, p, command)
+                if (command.op === 'question.open' || command.op === 'question.submit') return void sendQuestion(request)
                 if (request.anyway !== undefined) request.confirmed = true
                 confirmation.act(request, trigger, undefined, undefined, screen(request))
               }}

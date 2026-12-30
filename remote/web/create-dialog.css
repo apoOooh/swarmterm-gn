@@ -65,7 +65,7 @@
 }
 .create-label button {
   gap: 5px;
-  margin-block: -10px;
+  margin-block: 0;
   padding-inline: 5px;
   background: transparent;
   color: #c8d2ff;
@@ -107,7 +107,7 @@
   opacity: 0;
   cursor: pointer;
 }
-.workspace-picker:has(:disabled) {
+.workspace-picker:has(> select:disabled) {
   opacity: .6;
 }
 .create-name [role='alert'] {
@@ -118,9 +118,9 @@
 .create-name input {
   scroll-margin-bottom: 44px;
 }
-.workspace-picker:focus-within {
+.workspace-picker:has(:focus-visible) {
   outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline-offset: -3px;
 }
 .create-agents,
 .create-accounts {
@@ -155,6 +155,15 @@
   text-align: left;
   gap: 10px;
   padding-inline: 13px;
+}
+.create-accounts button span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.create-accounts .agent-icon {
+  flex: none;
+  width: 26px;
+  height: 26px;
 }
 .create-accounts svg {
   flex: none;

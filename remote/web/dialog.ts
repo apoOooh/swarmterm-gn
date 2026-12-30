@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from 'react'
 import './dialog.css'
 
-export function useDialog(trigger: HTMLButtonElement, initialFocus: 'h2' | 'button', fallback?: string) {
+export function useDialog(trigger: HTMLButtonElement | undefined, initialFocus: 'h2' | 'button', fallback?: string) {
   const ref = useRef<HTMLDialogElement>(null)
   useLayoutEffect(() => {
     const dialog = ref.current!
@@ -26,8 +26,15 @@ export function useDialog(trigger: HTMLButtonElement, initialFocus: 'h2' | 'butt
       viewport?.removeEventListener('scroll', fit)
       dialog.close()
       // Touch activation doesn't always put focus on the invoking button.
-      const target = trigger.isConnected || !fallback ? trigger : document.querySelector<HTMLElement>(fallback)
+      const target = trigger?.isConnected || !fallback ? trigger : document.querySelector<HTMLElement>(fallback)
       target?.focus({ preventScroll: true })
+      // The same commit can withdraw the invoking button after this
+      // cleanup. Defer the fallback until its replacement has mounted.
+      if (fallback) queueMicrotask(() => {
+        if (document.activeElement === document.body && (!trigger?.isConnected || trigger.disabled)) {
+          document.querySelector<HTMLElement>(fallback)?.focus({ preventScroll: true })
+        }
+      })
     }
   }, [trigger, initialFocus, fallback])
   return ref

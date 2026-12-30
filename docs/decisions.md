@@ -3,6 +3,64 @@
 Decisions made by the maintainer that every contributor follows. Newest
 first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
+## 2026-12-30
+
+- **Review focus and spacing throughout Remote** (user). Check screenshots
+  of each phone view and exercise its focusable controls. Verify padding,
+  touch targets and keyboard focus when opening and closing menus, resizing
+  the screen and returning to the conversation after an action.
+- **Answer CLI questions in Remote Chat** (user). Keep Live output and
+  keyboard controls alongside a form for the active Claude Code or Codex
+  question. Choose one answer or check several where supported. Send each
+  step explicitly and follow the CLI through any final review.
+
+- **Keep Remote controls accessible** (user). A pending Codex side question
+  must leave attachments, Send and Interrupt available when the regular
+  message field is ready. Preserve the draft during actual approval prompts.
+
+## 2026-12-29
+
+- **Restore the previous desktop session by default** (user). At startup,
+  open pinned workspaces in their configured order, then the other workspaces
+  left open in sidebar order. Restore pane layouts and focus. Closing an
+  unpinned workspace keeps it closed. Turning off session restore returns to
+  pins only. The optional pre-sign-in worker still uses pins only.
+
+- **Admin requests in Remote** (user). An agent can ask for a root session on a
+  server the user has added, and the user answers with the sudo password on
+  the phone or the PC ([plan](plans/remote-admin-and-push.md)). Details
+  settled during the work:
+  - The password is written only after sudo's own prompt with a random mark
+    has arrived, never in advance. This holds for sudo, sudo-rs, `NOPASSWD`
+    and a cached credential. Prompts for anything else are not supported.
+  - Any answer that was started uses up one of three attempts, also when the
+    connection failed. Cool-down: 15 minutes after three, 5 after a refusal or
+    no answer. After a request was withdrawn it is 1, then 5, then 15 minutes,
+    until a session is granted or an hour passes without a withdrawal. It
+    applies to all panes.
+  - Any program and the agent itself can make root permanent during a session,
+    and detached processes survive its end. Both are accepted and documented.
+  - An open session survives a restart of its pane, but ends when the pane is
+    gone for a minute.
+  - The password field on the phone is a real password input. The login code
+    uses a masked text field, but keyboards may learn from that.
+  - The broker ends after 90 seconds without a sign of life from the PC, so a
+    dropped connection does not leave root open.
+- **Remote sends push notifications** (user: "Add push notifications and add
+  the feature"). The plan is [here](plans/remote-admin-and-push.md). Lead and
+  developer decisions:
+  - Two kinds, each with its own switch per browser and PC, off until the user
+    taps: an agent waits for an answer, and an agent asks for administrator access.
+  - Each kind has its own service worker scope and subscription. As of
+    2026-12-30 waiting notifications can carry encrypted routing identifiers
+    using web-push. Names and text stay out of the push payload. Browser-local
+    lock-screen labels require opt-in.
+  - "Waiting" is sent once per question after ten seconds, also for the pane
+    focused on the PC, because its user may have left with the window open.
+  - A subscription outlives the sign-in, or it would end before it is needed.
+    Signing out ends it in that browser.
+  - `notifyPhone(kind)` in `src/remote/desktop.ts` is the only way to send one.
+
 ## 2026-12-26
 
 - **One installer, explicit opt-in** (user). Standard includes the Windows
@@ -681,3 +739,10 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   crash, a sign-out, an install or an upgrade the worker returns. After Quit
   it stays off until the next restart. The installer ships the worker file in
   the Standard edition only (`docs/remote-before-login.md`).
+- **SwarmTerm Remote as an installed app** (user, 2026-12-30). iPhone and Android
+  are both required. The icon stays the current `>_` sign, not the desktop logo.
+  One paired phone at a time is fine for now. Notifications should show the app's
+  name and icon, not the browser and the address, which only a phone can prove.
+  Defaults of the plan (lead): the name is "SwarmTerm". The install card is in Settings,
+  plus one dismissible hint after the first pairing. The page never opens an install
+  prompt by itself, has no service worker of its own and caches no part of the app.

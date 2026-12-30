@@ -1,6 +1,8 @@
 mod account_pools;
 mod account_status;
 mod accounts;
+#[cfg_attr(feature = "corp", path = "admin_corp.rs")]
+mod admin;
 mod agent_policy;
 mod agent_process;
 mod agents;
@@ -23,6 +25,7 @@ mod json_style;
 mod links;
 mod marked_media;
 mod mcp;
+mod upgrade_restore;
 // Public so `main.rs` can reach `--mcp-stdio` without booting Tauri.
 mod first_run;
 pub mod mcp_stdio;
@@ -88,6 +91,7 @@ pub fn run() {
             ..AppState::default()
         })
         .manage(host_client::HostHub::default())
+        .manage(admin::Admin::default())
         .manage(voice::VoiceHub::default())
         .manage(clipboard_media_state())
         .manage(marked_media::MarkedMedia::default())
@@ -166,6 +170,8 @@ pub fn run() {
             // New install or not (SWA-83): decided from the app data dir
             // before anything below writes a marker file into it.
             crate::first_run::init(app.handle());
+            // The servers an agent may ask root for; off until read.
+            crate::admin::init(app.handle());
             // SWA-88: prompt fingerprints expire on a timer, not only when
             // the next request happens to sweep them.
             crate::resubmit::spawn_expiry(app.handle().clone());
@@ -314,6 +320,14 @@ pub fn run() {
             commands::war_room_pane_labels_set,
             commands::remote_session_titles,
             commands::remote_secret,
+            admin::admin_state,
+            admin::admin_answer,
+            admin::admin_deny,
+            admin::admin_end,
+            admin::admin_enable,
+            admin::admin_probe,
+            admin::admin_server_add,
+            admin::admin_server_remove,
             commands::remote_desktop_ready,
             commands::save_boot_panes,
             commands::remote_boot_manage,
@@ -345,6 +359,8 @@ pub fn run() {
             host_client::terminal_host_set_settings,
             host_client::terminal_host_status,
             host_client::terminal_host_detached,
+            upgrade_restore::deployment_request,
+            upgrade_restore::deployment_restored,
             host_client::terminal_host_keep,
             host_client::terminal_host_release,
             voice::voice_focus_response,
@@ -449,6 +465,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 crate::prof::dump("exit");
                 crate::mcp::shutdown();
+                crate::admin::shutdown(_app);
                 // Clipboard images are private: delete our PNGs on every exit.
                 #[cfg(windows)]
                 _app.state::<clipboard_media::ClipboardMedia>().shutdown();

@@ -28,6 +28,7 @@ const tasks = {
   decisions: [] as Record<string, unknown>[],
   failDecision: false
 }
+const admin = { state: { locked: false, loaded: true, enabled: true, servers: [], request: null, session: null, outcome: null } as Record<string, unknown>, answers: [] as string[] }
 const swarmtermMcpOff = new Set<string>()
 let nativeFiles: string[] = []
 let textClipboard = ''
@@ -44,9 +45,22 @@ mockIPC(async (command, raw) => {
     tasks.requests = tasks.requests.filter(item => item.taskId !== args.taskId)
     return
   }
+  if (command === 'admin_state') return structuredClone(admin.state)
+  if (command === 'admin_answer') { admin.answers.push(new TextDecoder().decode(raw as Uint8Array)); return }
   if (command === 'plugin:path|resolve_directory') return '/project'
-  if (command === 'create_terminal') { counters.created++; counters.spawns.push({ ...args.options, terminalId: args.id }); terminals.set(args.id, { cwd: args.options.cwd, channel: args.onData }); return { ok: true, pid: counters.created, shell: '/bin/bash' } }
-  if (command === 'inspect_saved_workspace') return { rootAvailable: !!files[args.cwd]?.dir, panes: args.panes.map((p: any) => ({ directoryAvailable: !!files[p.cwd]?.dir, sessionAvailable: !missingSessions.has(p.sessionId), accountAvailable: !p.accountId || !unavailableAccountDirs.has(p.accountId) && accounts.some(account => account.id === p.accountId && account.agentId === p.agentId) })) }
+  const upgrade = sessionStorage.getItem('fixture-deployment')
+  if (command === 'deployment_request') return upgrade ? 'test-request' : null
+  if (command === 'deployment_restored') {
+    sessionStorage.setItem('fixture-restored', JSON.stringify(args))
+    return
+  }
+  if (command === 'create_terminal') { counters.created++; counters.spawns.push({ ...args.options, terminalId: args.id }); terminals.set(args.id, { cwd: args.options.cwd, channel: args.onData }); return { ok: true, pid: counters.created, shell: '/bin/bash', ...(upgrade && { spawnId: 'live-' + args.id }) } }
+  if (command === 'inspect_saved_workspace') {
+    if (new URLSearchParams(location.search).has('pauseInspection')) {
+      await new Promise<void>(resolve => { (window as any).fixture.finishInspection = resolve })
+    }
+    return { rootAvailable: !!files[args.cwd]?.dir, panes: args.panes.map((p: any) => ({ directoryAvailable: !!files[p.cwd]?.dir, sessionAvailable: !missingSessions.has(p.sessionId), accountAvailable: !p.accountId || !unavailableAccountDirs.has(p.accountId) && accounts.some(account => account.id === p.accountId && account.agentId === p.agentId) })) }
+  }
   if (command === 'list_agent_accounts') { counters.accountReads++; return accounts.map(account => ({ ...account })) }
   if (command === 'save_agent_account') { const input = args.account; const account = { ...input, id: input.id ?? crypto.randomUUID(), configDir: input.configDir ?? '/accounts/' + input.name }; const index = accounts.findIndex(a => a.id === account.id); if (index < 0) accounts.push(account); else accounts[index] = account; return account }
   if (command === 'get_default_account_names') return { ...defaultNames }
@@ -67,8 +81,8 @@ mockIPC(async (command, raw) => {
   // Fixture sessions never have a transcript on disk: nothing to carry.
   if (command === 'transfer_agent_session') { counters.transfers.push(`${args.sessionId}:${args.fromAccountId ?? 'default'}->${args.toAccountId ?? 'default'}`); return false }
   // Terminal host off: nothing survived, so saved workspaces open fresh (SWA-56).
-  if (command === 'terminal_host_get_settings') return { enabled: false }
-  if (command === 'terminal_host_detached') return []
+  if (command === 'terminal_host_get_settings') return { enabled: !!upgrade }
+  if (command === 'terminal_host_detached') return upgrade ? JSON.parse(upgrade) : []
   if (command === 'terminal_host_keep' || command === 'terminal_host_release') return
   if (command === 'kill_terminal') { counters.killed++; terminals.delete(args.id); return }
   if (command === 'plugin:dialog|message') return
@@ -129,7 +143,11 @@ const { useExplorerStore } = await import('../../src/store/explorer-store')
 const { useAppearanceStore } = await import('../../src/store/appearance-store')
 const { applyVisualStyle } = await import('../../src/lib/theme-adapter')
 applyVisualStyle(useAppearanceStore.getState().style)
-if (!new URLSearchParams(location.search).has('welcome')) useAppStore.getState().createWorkspace({ cwd: '/project', terminalCount: 2, agentIds: ['terminal', 'terminal'], paneWorktrees: [null, { path: '/worktree', branch: 'feature' }] })
+// On reload the desktop restores its own panes. Seed only an empty first visit.
+const { useSavedWorkspacesStore } = await import('../../src/store/saved-workspaces-store')
+if (!new URLSearchParams(location.search).has('welcome') && !useSavedWorkspacesStore.getState().autostarting) {
+  useAppStore.getState().createWorkspace({ cwd: '/project', terminalCount: 2, agentIds: ['terminal', 'terminal'], paneWorktrees: [null, { path: '/worktree', branch: 'feature' }] })
+}
 /** Output of a pane, or with `replay` the history of one that survived at that size (`decodePtyOut`). */
 function output(id: string, text: string, replay?: { cols: number; rows: number }): void {
   const body = new TextEncoder().encode(text)
@@ -137,8 +155,11 @@ function output(id: string, text: string, replay?: { cols: number; rows: number 
   const frame = new Uint8Array([...body, ...header, header.length & 255, header.length >> 8, replay ? 1 : 0])
   ;(terminals.get(id)!.channel as { onmessage: (raw: ArrayBuffer) => void }).onmessage(frame.buffer)
 }
-Object.assign(window, { fixture: { output, sizes, counters, tasks, accounts, mcpConfigurations, mcpWrites, files, missingSessions, unavailableAgents, unavailableAccountDirs, emit, useAppStore, useAgentAccountsStore, useDocumentStore, useExplorerStore, useAppearanceStore,
+Object.assign(window, { fixture: { output, sizes, counters, tasks, admin, accounts, mcpConfigurations, mcpWrites, files, missingSessions, unavailableAgents, unavailableAccountDirs, emit, useAppStore, useAgentAccountsStore, useDocumentStore, useExplorerStore, useAppearanceStore,
   change: async (path: string, content: string) => { const e = files[path]; e.content = content; e.version!++; await changes(path.startsWith('/worktree/') ? 'worktree' : 'project', [path]) },
   setNativeFiles: (paths: string[]) => { nativeFiles = paths }, textClipboard: () => textClipboard } })
 const { default: App } = await import('../../src/App')
-createRoot(document.getElementById('root')!).render(<App />)
+const adminReview = new URLSearchParams(location.search).has('admin')
+const { AdminReview } = await import('../../src/remote/AdminReview')
+createRoot(document.getElementById('root')!).render(<><App />{adminReview && <AdminReview />}</>)
+if (adminReview) await (await import('../../src/remote/admin')).startAdmin()

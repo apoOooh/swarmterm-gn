@@ -109,6 +109,13 @@ async function serve(route, host, state) {
   if (url.protocol === 'blob:' && url.origin === origin) return route.continue()
   if (url.origin !== origin) return route.abort()
   const path = url.pathname
+  // The page can close while a response is being read, especially when
+  // listed() deliberately holds it past the close event. Keep reading the
+  // response for assertions but never deliver it to an already closed page.
+  // A new sign-in tab can navigate before Playwright has a page for it.
+  const request = route.request()
+  const page = request.isNavigationRequest() || request.serviceWorker() ? null : request.frame().page()
+  const deliver = options => page?.isClosed() ? route.fallback() : route.fulfill(options)
   if (path === '/auth/login') {
     state.expired = false
     return route.fulfill({ contentType: 'text/html', body: '<script>location.replace("/")</script>' })
@@ -120,28 +127,33 @@ async function serve(route, host, state) {
       state.hold = false
       await new Promise((resolve) => setTimeout(resolve, 4000))
     }
-    if (state.expired) return route.fulfill({ status: 401 })
+    if (state.expired) return deliver({ status: 401 })
     const response = await route.fetch({ url: 'http://' + host + path, maxRedirects: 0 })
     await state.listed?.(response)
-    return route.fulfill({ response })
+    return deliver({ response })
+  }
+  if (path === '/api/push' || path.startsWith('/api/push/')) {
+    const response = await route.fetch({
+      url: 'http://' + host + path, maxRedirects: 0, headers: { origin, 'content-type': 'application/json' },
+    })
+    return deliver({ response })
   }
   const file = path === '/' ? '/index.html' : path
-  if (!/^\/(index\.html|manifest\.webmanifest|icon\.svg|assets\/[\w.-]+\.(js|css))$/.test(file))
+  if (!/^\/(index\.html|manifest\.webmanifest|icon\.svg|[\w-]+\.png|assets\/[\w.-]+\.(js|css))$/.test(file))
     return route.fulfill({ status: 404 })
   const body = await readFile(new URL('../web/dist' + file, import.meta.url))
   const types = { js: 'application/javascript', css: 'text/css', html: 'text/html',
-    svg: 'image/svg+xml', webmanifest: 'application/manifest+json' }
-  return route.fulfill({ body, contentType: types[file.split('.').at(-1)] })
+    svg: 'image/svg+xml', png: 'image/png', webmanifest: 'application/manifest+json' }
+  return deliver({ body, contentType: types[file.split('.').at(-1)] })
 }
 
 async function closePhone(context) {
   try {
     // Keep the context's catch-all route in place while pages can still poll
     // or redirect. Closing the context first would dispose route.fetch bodies.
-    await Promise.all(context.pages().map(async (page) => {
-      await page.unrouteAll({ behavior: 'wait' })
-      await page.close()
-    }))
+    // Removing a page interceptor while the page is polling lets Playwright
+    // forward a request that its page handler is still answering.
+    await Promise.all(context.pages().map(page => page.close()))
     await context.unrouteAll({ behavior: 'wait' })
   } finally {
     await context.close()
@@ -157,6 +169,7 @@ export async function phone(t, browser, options = {}) {
       while (!predicate(state.requests)) await once(state.received, 'request', { signal })
     },
     connections: 0,
+    visible: [],
     events: [],
     snapshot: inventory(),
     respond: () => ({}),
@@ -165,6 +178,7 @@ export async function phone(t, browser, options = {}) {
   const user = { owner: 'test', expires: Number.MAX_SAFE_INTEGER }
   const api = gateway({
     origin, filename: ':memory:', authenticate: () => user, log: (event) => state.events.push(event),
+    pushRequest: options.pushRequest ?? (() => { throw Error('Unexpected push') }),
   })
   api.listen(0, '127.0.0.1')
   await once(api, 'listening')
@@ -236,6 +250,7 @@ export async function phone(t, browser, options = {}) {
     state.cut = () => { dead = true }
     front.onMessage((data) => {
       if (dead) return
+      if (data.startsWith('{"kind":"visible"')) state.visible.push(JSON.parse(data).visible)
       if (back.readyState === WebSocket.OPEN) back.send(data)
       else pending.push(data)
     })
@@ -251,6 +266,10 @@ export async function phone(t, browser, options = {}) {
   })
   const page = await context.newPage()
   const pair = (key) => page.goto(origin + '/#pair=' + id + '.' + key)
+  // The hint after a first pairing would cover part of every other test's page.
+  if (!options.installHint) await page.addInitScript(() => {
+    try { localStorage.setItem('swarmterm.install-hint.v1', '1') } catch { /* No storage */ }
+  })
   await options.beforePair?.(page)
   if (pairedWorker) {
     // Bootstrap a previously paired key on this isolated origin. The boot
@@ -274,17 +293,20 @@ export async function phone(t, browser, options = {}) {
       localStorage.setItem('pc', id)
     }, { id, secret })
     await page.goto(origin)
-  } else await pair(secret)
-  if (!options.beforePair) await page.getByText('Remote access', { exact: true }).waitFor()
+  } else if (options.unpaired) await page.goto(origin)
+  else await pair(secret)
+  if (!options.beforePair && !options.unpaired) await page.getByText('Remote access', { exact: true }).waitFor()
   return Object.assign(state, {
     page, retryPair: () => pair(random()),
-    scanSetup: () => scanSetup(page, state, host, handshake, report),
+    pairingLink: origin + '/#pair=' + id + '.' + secret,
+    scanSetup: (scan) => scanSetup(page, state, host, handshake, report, scan),
   })
 }
 
 // Keep the remembered PC online and register a different, initially offline
 // PC through the real gateway. The test controls when the new PC comes online.
-async function scanSetup(page, state, host, handshake, report) {
+// Without `scan` the page only opens, and the test brings in the link itself.
+async function scanSetup(page, state, host, handshake, report, scan = true) {
   await page.goto('about:blank')
   const pc = { id: random(), token: random() }
   const enroll = random(), secret = random()
@@ -309,7 +331,8 @@ async function scanSetup(page, state, host, handshake, report) {
     const data = url.pathname + url.search + JSON.stringify(request.headers())
     if (data.includes(secret) || data.includes(enroll) || request.postData()?.includes(secret)) next.exposed = true
   })
-  await page.route(origin + '/api/enroll', async (route) => {
+  // Keep the gateway fetch in the context so closePhone drains its response.
+  await page.context().route(origin + '/api/enroll', async (route) => {
     const request = route.request()
     next.posts++
     const headers = request.headers()
@@ -322,7 +345,8 @@ async function scanSetup(page, state, host, handshake, report) {
     await route.fulfill({ response })
   })
   // Never include a private fragment in Playwright error output.
-  await page.goto(origin + '/#setup=' + enroll + '.' + secret, { waitUntil: 'domcontentloaded' }).catch(() => {
+  next.link = origin + '/#setup=' + enroll + '.' + secret
+  await page.goto(scan ? next.link : origin, { waitUntil: 'domcontentloaded' }).catch(() => {
     throw Error('Could not open the setup page')
   })
   return next

@@ -1,4 +1,6 @@
+import { version as desktopVersion } from '../../package.json'
 import { settingsReply, cancelReview } from './settings-review'
+import { adminReply, adminView, clearAdmin, remindPhone } from './admin'
 import { remoteSecret } from '@/tauri/remote'
 import { writeClipboard } from '@/tauri/clipboard'
 import { openUrl } from '@/tauri/opener'
@@ -6,7 +8,8 @@ import { create } from 'zustand'
 import { bootPulse } from '@/tauri/remote-boot'
 import { resyncBoot } from './boot-snapshot'
 import { channel, importSecret, MessageTooLarge, random, valid, type Channel } from './channel'
-import { clearPeerCatalogs, execute, type Cursor } from './api'
+import { clearQuestionForms } from './questions'
+import { clearPeerCatalogs, noticeFor, execute, type Cursor } from './api'
 import { hidden, later, sleep } from './clock'
 import { deliveryError, deliveryOutcome } from './delivery-error'
 import { isInput, logRefusal } from './input-log'
@@ -83,6 +86,8 @@ let socket: WebSocket | undefined
 let retry = 1000
 let retryNow: (() => void) | undefined
 let probe: (() => void) | undefined
+let pushSocket: WebSocket | undefined
+const waits = new Map<string, string | undefined>()
 let epoch = 0
 let peer = 0
 let approve: (() => void) | undefined
@@ -249,6 +254,7 @@ function clearPairing() {
 
 function resetPeer(joining = false) {
   cancelReview()
+  clearAdmin()
   clearPeerCatalogs({ keepSavedChats: !!device?.secret && !state.getState().paused })
   peer++
   approve = undefined
@@ -290,6 +296,7 @@ async function refused(version: number) {
 let removing: Promise<void> | undefined
 export function disable() {
   if (removing) return removing
+  waits.clear()
   resetTaskAccess()
   patch({ taskAccess: undefined })
   device = undefined
@@ -319,6 +326,7 @@ async function removeCredentials() {
 }
 export async function revoke() {
   if (!device) return
+  waits.clear()
   if (enrollment || state.getState().checkingRegistration) return disable()
   const unpaired = { id: device.id, token: device.token }
   resetTaskAccess()
@@ -361,6 +369,39 @@ export function wakeRemote() {
   else probe?.()
 }
 if (typeof window !== 'undefined') window.addEventListener('online', wakeRemote)
+
+/**
+ * Ask the gateway to notify the owner's phones. Only the kind and a random conversation reference leave the PC.
+ * Returns false when it cannot send. Paired PCs replay pending waits
+ * on reconnect. The gateway limits the rate and stays silent
+ * while a phone shows the page.
+ */
+export function notifyPhone(kind: PushKind, tid = '') {
+  let notice
+  if (kind === 'waiting' && device?.secret) {
+    try { notice = tid ? noticeFor(tid) : undefined } catch { /* Pane is retiring. */ }
+    waits.set(tid, notice)
+  }
+  if (!tellGateway('notify', kind, notice)) return false
+  remoteLog('notify', { type: kind })
+  return true
+}
+/** Cancel a deferred alert for this conversation or an outstanding admin request. */
+export function settlePhone(kind: PushKind, tid = '') {
+  const notice = waits.get(tid)
+  if (kind === 'waiting') {
+    waits.delete(tid)
+    if (!notice && [...waits.values()].includes(undefined)) return
+  }
+  tellGateway('settled', kind, notice)
+}
+
+type PushKind = 'admin' | 'waiting'
+function tellGateway(kind: 'notify' | 'settled', type: PushKind, notice?: string) {
+  if (!device?.secret || !socket || socket !== pushSocket || socket.readyState !== 1) return false
+  socket.send(JSON.stringify({ kind, type, notice }))
+  return true
+}
 
 function connect() {
   if (!device || state.getState().paused) return
@@ -405,7 +446,7 @@ function connect() {
   ws.onopen = () => {
     if (version !== epoch) return
     if (enrollment && Date.now() >= enrollmentUntil) return expireEnrollment()
-    ws.send(JSON.stringify({ id: d.id, token: d.token, enroll: enrollment }))
+    ws.send(JSON.stringify({ id: d.id, token: d.token, enroll: enrollment, paired: !!d.secret }))
   }
   function lost(reason: string, code?: number) {
     stopWatchdog()
@@ -483,6 +524,7 @@ function connect() {
   let requests = new Set<string>()
   let subscription = 0
   function watch(session: number, q: Request) {
+    clearQuestionForms()
     const revision = ++subscription
     const watching = () => active(session) && revision === subscription
     let cursor: Cursor = {}
@@ -514,7 +556,7 @@ function connect() {
       // An abandoned read can still return. Its result is out of date by then.
       const wanted = () => watching() && reading === mine
       try {
-        const data = await execute({ ...q, id: 'content', op: live ? 'pane.read' : 'thread.get' }, wanted, cursor)
+        const data = await execute({ workspaceId: q.workspaceId, paneId: q.paneId, generation: q.generation, id: 'content', op: live ? 'pane.read' : 'thread.get' }, wanted, cursor)
           .catch(() => undefined) // The target may have changed during the read. Keep inventory polling.
         if (data && (data.error || data.page || data.output !== undefined)) await publish(target, generation, data, wanted)
         failing.content = false
@@ -529,9 +571,10 @@ function connect() {
       if (!watching()) return
       try {
         const inventory = await execute({ id: 'inventory', op: 'workspace.list' }, watching, undefined, q)
-        const serialized = JSON.stringify(inventory)
+        const admin = adminView()
+        const serialized = JSON.stringify([inventory, admin])
         if (serialized !== previous && watching()) {
-          await send(session, { ...inventory, tasksAvailable: true, settingsAvailable: true, taskControlAvailable: true, event: 'workspace.changed' })
+          await send(session, { ...inventory, desktopVersion, splitResumeAvailable: true, admin, tasksAvailable: true, settingsAvailable: true, taskControlAvailable: true, event: 'workspace.changed' })
           previous = serialized
         }
         const w = inventory.workspaces?.find((x) => x.id === q.workspaceId)
@@ -626,6 +669,8 @@ function connect() {
     if (requests.size >= requestHistory) requests.delete(requests.values().next().value!)
     requests.add(q.id)
     if (q.op === 'watch') {
+      if ((q.forms !== undefined && q.forms !== true) || q.formToken !== undefined || q.answer !== undefined)
+        return void reply(session, { id: q.id, error: 'Invalid watch request.' })
       if (q.account !== undefined || q.accountRevision !== undefined || q.branch !== undefined || q.before !== undefined || q.detail !== undefined || q.recentId !== undefined)
         return void reply(session, { id: q.id, error: 'Invalid watch request.' })
       watch(session, q)
@@ -636,8 +681,12 @@ function connect() {
       if (!owner?.secret || savingTasks) return void reply(session, { id:q.id, error:'Reconnect to the desktop.' })
       return void reply(session, settingsReply(q, owner, () => active(session) && owner === device && !savingTasks, changeTaskAccess))
     }
+    if (q.op === 'admin.answer' || q.op === 'admin.deny' || q.op === 'admin.end')
+      return void adminReply(q, () => active(session)).then(answer => reply(session, answer))
     const lane = q.op === 'tasks.control' && ['list','summary','detail','command','tail','status','history'].includes(q.taskControl?.kind ?? '') ? 'tasks.get' : q.op
-    lanes.run(lane, permitted => execute(q, () => permitted() && active(session)),
+    const view = subscription
+    const question = q.op === 'question.open' || q.op === 'question.submit'
+    lanes.run(lane, permitted => execute(q, () => permitted() && active(session) && (!question || view === subscription)),
       (outcome, timing) => void reply(session, answer(q, outcome, timing)))
   }
   function answer(q: Request, outcome: Outcome<Response>, { waited, ran }: Timing): Response {
@@ -673,7 +722,16 @@ function connect() {
       if (msg.kind === 'online') {
         retry = 1000
         beats = msg.beats === true
+        // An older gateway would pass the frame on to the phone, which drops the connection.
+        const newConnection = pushSocket !== ws
+        pushSocket = msg.push === true ? ws : undefined
         remoteLog('online', { beats, connect_ms: Date.now() - started })
+        // A request may have come in while the gateway was away, or its
+        // notification went into a socket that was already dead.
+        if (pushSocket && newConnection) {
+          void remindPhone()
+          for (const notice of waits.values()) tellGateway('notify', 'waiting', notice)
+        }
         if (enrollment || state.getState().checkingRegistration) {
           endEnrollment()
           if (setupSecret) armPairing(setupSecret, 'setup')

@@ -3,40 +3,20 @@
 // dialog or approval takes the same few confirmed keys as in the desktop app.
 // A new session is one of the supervisor's launches in the folder of a
 // workspace the phone already sees (fresh.mjs).
+/* global BOOT_VERSION */
 import { Terminal } from '@xterm/headless'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { random } from '../../src/remote/channel.ts'
-import { draftRow, rowWidth } from '../../src/lib/prompt-draft.ts'
+import { readRemoteScreen } from '../../src/lib/terminal-screen.ts'
 import { deliveryError, deliveryOutcome, stopDelivery } from '../../src/remote/delivery-error.ts'
 import { checkHeldKey, keyBytes } from '../../src/remote/menu-rules.ts'
 import { heldScreen, remoteInput, canReadBack } from '../../src/lib/remote-input.ts'
 import { RECOVERY, RECOVERY_NAME } from './fresh.mjs'
 import { liveBoundary, readBufferHistory } from '../../src/lib/terminal-scrollback.ts'
 
-function screen(term) {
-  const b = term.buffer.active
-  const line = i => b.getLine(b.baseY + i)
-  return {
-    cols: term.cols, cursor: b.cursorY,
-    rows: Array.from({ length: term.rows }, (_, i) => line(i)?.translateToString(true) ?? ''),
-    plain: i => line(i) ? draftRow(line(i), b.getNullCell()).text : '',
-    rowWidth: i => line(i) ? rowWidth(line(i), b.getNullCell()) : 0,
-    drawnCursor: i => {
-      const row = line(i), cell = b.getNullCell()
-      let found
-      for (let x = 0; row && x < row.length; x++) {
-        if (!row.getCell(x, cell)?.isInverse()) continue
-        if (found !== undefined) return undefined
-        found = x
-      }
-      return found
-    },
-  }
-}
-
 function inspect(p, body) {
   if (!p.ready || p.pending || p.ended || !p.term.modes.bracketedPasteMode) return
-  const view = screen(p.term)
+  const view = readRemoteScreen(p.term)
   const field = remoteInput(p.spec.agentId, view, body)
   if (field.input !== 'message' || !field.composer || field.menu || field.queue) return
   if (body === undefined ? !field.composer.empty : field.composer.empty) return
@@ -52,7 +32,7 @@ const UNKNOWN_MS = 1500
 function openMenu(p) {
   if (!p.ready || p.ended) p.menu = undefined
   else if (!p.pending) {
-    const held = heldScreen(p.spec.agentId, screen(p.term))
+    const held = heldScreen(p.spec.agentId, readRemoteScreen(p.term))
     if (held?.kind !== 'other') p.unknown = undefined
     else p.unknown ??= performance.now()
     const settled = held && (held.kind !== 'other' ||
@@ -174,13 +154,14 @@ export function createPanes(panes, write, fresh, connected = () => true) {
     if (p && p.spec.workspaceId === q.workspaceId && q.generation === p.generation) return p
   }
   function live(p) {
-    const text = screen(p.term).rows.join('\n')
+    const text = readRemoteScreen(p.term).rows.join('\n')
     return { generation: p.generation, output: text.slice(-60000),
       olderOutput: text.length <= 60000 ? liveBoundary(p.term) : undefined }
   }
   function watch(q, active) {
     if (closed || !active()) return []
-    const frames = [{ id: 'inventory', event: 'workspace.changed', ...inventory() }]
+    const frames = [{ id: 'inventory', event: 'workspace.changed',
+      ...(typeof BOOT_VERSION === 'string' && { desktopVersion: BOOT_VERSION }), ...inventory() }]
     const p = target(q)
     if (p && q.text === 'live') frames.push({
       id: 'content', target: q.workspaceId + '/' + q.paneId, ...live(p),

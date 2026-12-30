@@ -4492,7 +4492,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "swarmterm"
-version = "1.36.8"
+version = "1.37.4"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -4533,6 +4533,7 @@ dependencies = [
  "whisper-rs",
  "windows 0.62.2",
  "windows-sys 0.59.0",
+ "zeroize",
 ]
 
 [[package]]

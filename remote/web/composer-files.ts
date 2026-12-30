@@ -2,9 +2,20 @@ import {
   ATTACHMENT_BYTES, ATTACHMENT_CHUNK_BYTES, ATTACHMENT_COUNT, ATTACHMENT_EXTENSIONS,
   notSent, type Pane, type PaneCommand, type Response,
 } from '../../src/remote/protocol'
+import { answering } from './drafts'
 
 export function allowsFiles(p?: Pane) {
-  return !!p?.files && !!p.generation && (p.status === 'idle' || p.status === 'working') && !p.input && !p.question
+  if (!p?.files || !p.generation || p.question || answering(p) || p.phase === 'exited') return false
+  // The PC can see a regular composer even while the status reports a
+  // background question or the agent has yet to report a status.
+  if (p.input === 'message') return !p.menu
+  return (p.status === 'idle' || p.status === 'working') && !p.input
+}
+
+/** Choosing files for a draft is local. Upload and Send still require allowsFiles. */
+export function canStageFiles(p?: Pane) {
+  return allowsFiles(p) || (!!p?.files && !!p.generation && p.status === 'blocked' &&
+    p.input === 'wait' && !p.question && !p.menu)
 }
 
 export function fileProblem(files: File[]) {

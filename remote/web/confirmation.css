@@ -54,6 +54,27 @@
   background: #090d13;
   font: 13px/1.4 ui-monospace, Consolas, monospace;
 }
+/* Keep the action row under the user's finger as the viewport text
+   wraps, arrives for the first time, or is replaced by a retry notice. */
+.confirm-screen {
+  height: min(300px, var(--height, 100dvh) * 0.42);
+  margin-top: 12px;
+  overflow: auto;
+}
+.confirm-screen > pre {
+  margin-top: 0;
+  height: 100%;
+}
+.compact-viewport .confirm-screen {
+  height: clamp(74px, var(--height, 100dvh) * .25, 120px);
+}
+.compact-viewport .confirm-content > pre {
+  max-height: clamp(74px, var(--height, 100dvh) * .25, 120px);
+}
+.compact-viewport .confirm-content :is(bdi, p) {
+  font-size: 13px;
+  line-height: 1.35;
+}
 .confirm-actions {
   display: grid;
   flex: none;

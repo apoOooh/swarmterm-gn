@@ -1,7 +1,7 @@
 {
   "name": "swarmterm-gn",
   "private": true,
-  "version": "1.36.8",
+  "version": "1.37.4",
   "description": "One window for a whole swarm of AI coding agents — split terminals, per-agent git worktrees, live web previews, and a War Room where agents collaborate",
   "license": "GPL-3.0-only",
   "homepage": "https://github.com/apoOooh/swarmterm-gn",
@@ -32,7 +32,7 @@
     "test:e2e": "playwright test",
     "remote:test": "vitest run --config vitest.remote.config.ts",
     "remote:coverage": "npm run remote:test -- --coverage",
-    "remote:coverage:gateway": "node --test --experimental-test-coverage --test-coverage-include=**/gateway/auth.mjs --test-coverage-include=**/gateway/relay.mjs remote/gateway/auth.test.mjs remote/gateway/relay.test.mjs",
+    "remote:coverage:gateway": "node --test --experimental-test-coverage --test-coverage-include=**/gateway/auth.mjs --test-coverage-include=**/gateway/relay.mjs --test-coverage-include=**/gateway/push.mjs remote/gateway/auth.test.mjs remote/gateway/relay.test.mjs remote/gateway/push.test.mjs",
     "remote:boot:build": "node remote/boot/build.mjs",
     "remote:boot:test": "node remote/boot/build.mjs --test-runtime && node --test --test-concurrency=1 remote/boot/*.test.mjs",
     "remote:build": "tsc -p remote/web && vite build remote/web"

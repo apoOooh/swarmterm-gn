@@ -111,8 +111,11 @@ and [scoped coverage, browser and Windows checks](TESTING.md).
 | Desktop scheduling | `src/remote/lanes.ts` runs requests in separate lanes with time limits. `log.ts` writes the connection log. |
 | Desktop operations | `src/remote/protocol.ts` defines messages and limits. `api.ts` guards actions, `recent.ts` manages scoped handles and `detached.ts` checks terminal host conflicts. |
 | Native | `src/tauri/remote.ts` and `src/tauri/remote-titles.ts` wrap IPC. `src-tauri/src/remote.rs` handles credentials and transcript updates. `remote_catalog.rs` verifies inactive sessions. |
+| Admin requests | `src/remote/admin.ts` issues one-use handles and relays an answer. `src-tauri/src/admin/` holds the rules, the SSH session and the root broker. `remote/web/admin.tsx` is the phone's card. |
 | Phone | `remote/web/main.tsx` and `client.ts` handle sign-in, device selection, keys and transport. `use-pc-connection.ts` owns reconnects and pane subscriptions. `session.tsx` coordinates `directory.tsx`, `recent.tsx`, `chat.tsx` and the in-memory reducer in `drafts.ts`. |
 | Service | `remote/gateway/server.mjs` connects OIDC discovery to `auth.mjs` and the SQLite registry and WebSocket relay in `relay.mjs`. |
+| Notifications | `notifyPhone` in `src/remote/desktop.ts`, called by `waiting.ts`. `remote/gateway/push.mjs` stores subscriptions and sends. `remote/web/push.ts`, `notifications.tsx` and `public/sw.js` run in the browser. |
+| Installed app | `public/manifest.webmanifest` and the PNG icons (`npm run logo -- --remote`). `display.ts` tells windows and iPhone apart, `install.ts` and `install-card.tsx` offer the installation, `update.ts` and `reload.tsx` find and load a new version, `unsaved.ts` tracks work a reload would lose. `invitation.ts` checks scanned and pasted links, `paste-link.tsx` is the field. |
 
 ## Restricted rollout
 
@@ -156,6 +159,7 @@ state, nonce and ID token signature verification. Failures redirect to
 `/sign-in-failed.html`. The browser lists registrations at `/api/devices`.
 Same-origin JSON POSTs to `/api/enroll`, `/api/logout` and `/api/revoke` register
 a PC, end the current browser session and unregister a PC respectively.
+`GET /api/push` and POSTs to `/api/push/` handle [notifications](#notifications).
 `/ws/desktop` and `/ws/browser` carry the relay traffic. Keep `/health` on loopback.
 
 ### Connection lifecycle
@@ -168,6 +172,11 @@ earlier behavior, so gateway, phone page and desktop can be updated in any order
 | Phone hello `tab`, `take`, `beats` | A random per-tab ID that a duplicated tab replaces, an explicit takeover, and support for heartbeats and separate close codes. |
 | `online` and `joined` with `beats` | The gateway answers `{"kind":"ping"}` with `pong` and sends its own pings to the PC every five seconds. |
 | `pong` with `quiet` | Milliseconds since the PC's own code last answered. The phone warns above 20 seconds. |
+| `online` and `joined` with `push` | The gateway can send notifications. Only then the PC sends `notify` and the phone `visible`. |
+| PC `notify` with `type` | `admin` or `waiting`. Asks for a notification of that kind. |
+| PC `settled` with `type` | Drops the deferred notification for this kind and optional conversation reference. |
+| PC hello `paired: false` | No phone is paired. The gateway deletes the PC's push subscriptions. |
+| Phone `visible` | Whether the page is in view. A phone that never says counts as in view. |
 | Phone `closed` | One report for the log: why the tab lost its last working connection and how many attempts it has made since. |
 
 The gateway drops a PC after 18 seconds without a sign of life and a phone after
@@ -201,14 +210,78 @@ act. An answered request keeps it while the same phone is connected, for work su
 as an account switch that waits for the agent. Only the latest waiting search runs.
 A subscription abandons a read after 30 seconds and tries again 30 seconds later.
 
+The gateway ignores control frames it does not know, from the PC and from phones
+with `beats`.
+
+A `notify` that arrives while a phone has the page in view is kept back. The
+gateway sends it if that phone hides or leaves within 40 seconds, because a phone
+that lost its network counts as in view for up to 35.
+
+### Notifications
+
+A browser registers `public/sw.js` once per kind, under `/notify/admin/` and
+`/notify/waiting/`, and gets one push subscription for each. Admin, test and legacy pushes are empty.
+For waiting chats, `notify` and `settled` may include a random `notice`.
+The gateway uses subscription keys (`p256dh`, `auth`) from subscribe or
+authenticated status to encrypt `{pc,notice}` for Web Push. Only a matching
+pane in fresh paired inventory can open. The browser can optionally retain
+workspace and chat labels in the local `remote-labels` database. Old clients
+remain compatible. Deploy the gateway with its lockfile dependencies, the
+web bundle including sw.js and the desktop. Open the updated app on each PC
+connection to refresh existing subscriptions.
+
+| Request | Meaning |
+| --- | --- |
+| `GET /api/push` | The VAPID public key as `key`. Older gateways answer 403. |
+| `POST /api/push/subscribe` | `id` (PC), `kind` and `endpoint`. The oldest of more than 20 per PC is removed. |
+| `POST /api/push/unsubscribe` | `endpoint` and `id`. Without `id` for every PC. Returns as `left` how many PCs still use the endpoint. |
+| `POST /api/push/status` | Same fields as subscribe. Returns `on`. Does not extend the session. |
+| `POST /api/push/test` | Same fields. Sends one push to this browser. 502 if the push service refused it, 429 above the limit. |
+
+Subscriptions are in the table `push` of `remote.sqlite`. The VAPID key is
+`vapid.pem` next to it, created at the first start with mode 0600. Losing it
+invalidates every subscription: users turn notifications off and on again. If the
+file is damaged, the gateway logs `push_disabled` and runs without notifications.
+Remove the file to have a new key made.
+
+**Deployment.** Deploy `gateway/` (with the new `push.mjs`) and `web/dist/`
+(with `sw.js`) together. Compose file, volume, vhost and Content Security Policy
+stay the same: the worker falls under `script-src 'self'`, and `no-store` keeps it
+current. The container needs outbound HTTPS to the push services listed in
+[PRIVACY.md](../PRIVACY.md#network-connections-made-by-the-application). Back up
+`vapid.pem` with the registry and keep the copy as protected as the registry. An
+older gateway leaves the table and file unused after a rollback.
+
+### Installed app
+
+The page can be installed from the browser. That needs only files in `web/dist/`:
+no gateway, vhost or Content Security Policy change, no new endpoint.
+
+- **Never change `id`, `scope` or `start_url`** in the manifest. Another `id` makes a
+  second app. `/auth/callback` and `/signed-out.html` must stay in the scope.
+- **No service worker for the page and no cache.** `sw.js` handles push only. Keep its
+  registrations under `/notify/`, without a `fetch` handler. A page worker would see
+  the URL fragment, which can hold a pairing secret, and could keep old code alive.
+- **An app window can stay open for days.** It compares the names of its script and
+  stylesheet with the deployed page when the user returns, and never reloads by
+  itself. New fields must stay optional in both directions for every release.
+- **iPhone keeps the app's storage apart from Safari.** A scanned link opens in Safari, so
+  the app takes a pasted one. It must come from the same origin and then passes the same
+  checks, time limits and approval on the PC as a scan. The field is emptied before the
+  text is looked at. Do not log the text or put it in an error.
+- **Deployment.** Replace `web/dist/` as a whole. Then check the content type of the
+  manifest and of every PNG, not only the status: unknown paths answer with the content
+  of `index.html`. Installed Android apps pick up a new name or icon late.
+
 ### Connection log
 
 The gateway writes one JSON line per event to the container log: `start`, `stop`,
 `session_created`, `sign_in_failed`, `upgrade_rejected`, `desktop_online`,
-`phone_joined`, `join_refused`, `phone_closed` and `ws_close` with a `reason`. Read
+`phone_joined`, `join_refused`, `phone_closed` and `ws_close` with a `reason`,
+`push` with a kind and counts, `push_failed` and `push_disabled`. Read
 it with `docker compose logs gateway`. Events that need no sign-in or PC token are
 logged at most once a minute per kind, with the number left out as `skipped`.
-The desktop writes `online`, `joined`, `ready`, `left`, `closed`, `restart`,
+The desktop writes `online`, `joined`, `ready`, `left`, `closed`, `restart`, `notify`,
 `slow_request`, `reply_too_large`, `watch_failed`, `watch_stuck` and
 `credential_read_failed` to `diagnostics\remote-connection.log`, one old file kept.
 
@@ -257,8 +330,10 @@ an uncertain send.
 | `slash.send` | Send any valid single-line CLI command with the live pane target, agent and advertised `slash` value. Include `confirmed` for sensitive commands. |
 | `command.list` | Ask what the installed CLI reports for this pane's folder and account. Returns `loading` at once while the CLI is being asked, then `catalog` with `commands` and `models`, or `null` if it cannot answer. |
 | `menu.key` | Press a named `key` or type `text` in the pane's advertised `menu`. Echo its `id` as `menu` and its `view`. Include `confirmed` where the menu asks for it. Returns the redrawn `output` and `menu`. |
+| `question.open`, `question.submit` | A Chat watch with `forms: true` can receive a `questionForm` for its selected live pane. Echo the pane target, agent and one-use `formToken`. Open activates the advertised Codex picker. Submit requires `confirmed: true` and an `answer` containing option `ids` and optional field text. Each page requires fresh consent. See [Answer a question in Chat](../docs/user-guide.md#answer-a-question-in-chat). |
 | `prompt.send`, `agent.answer`, `agent.interrupt` | Send up to 16,000 characters, confirm a highlighted answer or interrupt work. Echo the last seen `action`. A message accepts the action of any recent chat interval, answers and interrupts only the current one. |
 | `draft.send`, `draft.clear` | Submit or remove the unsent text that the pane advertises as `draft`. Echo its `id` as `draft`. Include `confirmed` unless it is `own`. |
+| Workspace `session.list` with `forSplit`, then `session.split` | **New session → Resume existing** lists inactive chats with opaque launch account handles. The PC validates the original account, transcript, destination generation and pane limit before opening a background split. |
 | Pane-scoped `session.list`, `thread.get`, `pane.resume` | Select **Resume session** on an idle pane, search its recent conversations and preview one. Confirm **Resume here** to stop that pane's agent and restart it with the chosen transcript, keeping its account, folder and launch mode. |
 | Scoped `session.list`, `thread.get`, `session.resume` | Scan on request, preview or resume using `workspaceId` and the returned opaque `recentId`. A saved conversation uses its saved pane ID instead. Resume starts a background workspace. |
 

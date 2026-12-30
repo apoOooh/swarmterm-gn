@@ -1,5 +1,7 @@
 import {
   getRemoteInput,
+  getRemoteScreen,
+  getTerminalAgentId,
   getTerminalDraftInfo,
   getTerminalSpawnId,
   getTerminalStatus,
@@ -69,15 +71,32 @@ export function claim(tid: string) {
 export const unconfirmed = new Map<string, {
   spawn: string
   body: string
+  revision: number | undefined
+  stamp: number | undefined
   /** Enter was pressed without proof that the CLI took it. */
   entered?: true
 }>()
 
+export function rememberPaste(tid: string, spawn: string, body: string, entered?: true) {
+  const { inputRev, lastKeyAt } = typing()
+  unconfirmed.set(tid, { spawn, body, entered, revision: inputRev[tid], stamp: lastKeyAt[tid] })
+}
+
+// Readback accepts a visible suffix when the start has scrolled away.
+// That evidence is valid only until the first local edit or dictation.
+export function pendingPaste(tid: string) {
+  const paste = unconfirmed.get(tid)
+  const { inputRev, lastKeyAt } = typing()
+  return paste && paste.spawn === getTerminalSpawnId(tid) &&
+    paste.revision === inputRev[tid] && paste.stamp === lastKeyAt[tid] ? paste : undefined
+}
+
 /** The message field while it shows the text we left there. */
 export function ownField(tid: string) {
-  const paste = unconfirmed.get(tid)
-  const field = paste?.spawn === getTerminalSpawnId(tid) ? getRemoteInput(tid, paste?.body)?.composer : undefined
-  return field && !field.empty ? field : undefined
+  const paste = pendingPaste(tid)
+  if (!paste) return
+  const field = getRemoteInput(tid, paste.body)?.composer
+  return field && holdsPaste(field, paste.body) ? field : undefined
 }
 
 /** The message field. Our own text is looked for first: a list of the CLI
@@ -237,7 +256,7 @@ async function deliverMessage(q: Request, d: Destination): Promise<Response> {
   if (!canType()) stopDelivery('late')
   try {
     stamp = markPaste(tid)
-    unconfirmed.set(tid, { spawn, body })
+    rememberPaste(tid, spawn, body)
     attempted = 'pasted'
     await writeTerminalChecked(tid, spawn, '\x1b[200~' + body + suffix + '\x1b[201~')
     await sleep(SUBMIT_DELAY_MS)
@@ -326,6 +345,14 @@ async function deliverStrict(q: Request, { tid, spawn, current, consumeAnswer }:
     const issued = checkTarget()
     if (action !== issued.action || (state !== 'idle' && !action)) stopDelivery('stale')
     if (op === 'agent.answer' && (!text || text !== issued.question)) stopDelivery('stale')
+    if (op === 'agent.interrupt' && state === 'blocked') {
+      // Codex can keep its Action Required title for an asynchronous question
+      // while tools run. Only interrupt through the observed empty chat field.
+      if (getTerminalAgentId(tid) !== 'codex' || issued.input !== 'message' || issued.question) stopDelivery('stale')
+      const screen = getRemoteScreen(tid)
+      if (!screen || screen.held || screen.menu || screen.requestedAt !== undefined ||
+          !getRemoteInput(tid)?.composer?.empty || typedJustNow(tid)) stopDelivery('held')
+    }
     return issued
   }
   const initial = checkAction()
@@ -358,10 +385,11 @@ async function deliverStrict(q: Request, { tid, spawn, current, consumeAnswer }:
     stopDelivery('stale')
   }
 
-  async function send(data?: string, pasted?: string) {
+  async function send(data?: string, pasted?: string, command?: string) {
     await checkAlive(tid)
-    // An interrupt confirms nothing and must not wait.
-    if (op !== 'agent.interrupt') await requireDrawn(tid)
+    // The usual working interrupt needs no screen proof. With a pending
+    // question, check the latest redraw for an intervening dialog first.
+    if (op !== 'agent.interrupt' || state === 'blocked') await requireDrawn(tid)
     checkAction()
     if (!slash && step && !matches(step)) stopDelivery('stale')
     if (data === undefined) return // no key, reset, draft or consumption for a wait
@@ -378,6 +406,7 @@ async function deliverStrict(q: Request, { tid, spawn, current, consumeAnswer }:
       }
       if (data.startsWith('\x1b[200~')) {
         draftStamp = markPaste(tid)
+        if (command) rememberPaste(tid, spawn, command)
       }
     }
     attempted = data.startsWith('\x1b[200~') ? 'pasted' : paste && data !== '\r' && data !== '\t' ? 'moved' : 'submitted'
@@ -387,7 +416,7 @@ async function deliverStrict(q: Request, { tid, spawn, current, consumeAnswer }:
   }
 
   try {
-    if (op === 'agent.interrupt' && state === 'working') {
+    if (op === 'agent.interrupt' && (state === 'working' || state === 'blocked')) {
       // Ctrl+C clears a draft first and would leave the agent running.
       const draft = getRemoteInput(tid)?.composer
       await send(draft && !draft.empty ? '\x1b' : '\x03')
@@ -409,8 +438,7 @@ async function deliverStrict(q: Request, { tid, spawn, current, consumeAnswer }:
       // Screen rows trim trailing spaces, so read back the canonical command.
       const bareGoal = q.agent === 'codex' && body === '/goal'
       const suffix = slash && !bareGoal && !deferCompact && !body.includes(' ') ? ' ' : ''
-      if (slash) unconfirmed.set(tid, { spawn, body })
-      await send('\x1b[200~' + body + suffix + '\x1b[201~')
+      await send('\x1b[200~' + body + suffix + '\x1b[201~', undefined, slash ? body : undefined)
       await redraw({ steps: 0, pasted: body })
       await send(deferCompact ? '\t' : '\r', body)
       const own = typing().inputRev[tid] === rev

@@ -326,21 +326,29 @@ Picking a working folder also lists that folder's recent Claude Code, Codex, Ope
 ## Saved workspaces
 
 Workspaces save automatically as you change their layout, name, agents, shells,
-folders or launch modes. Welcome shows up to 24 **Saved workspaces** above Recent.
+folders or launch modes. Welcome usually shows up to 24 **Saved workspaces**
+above Recent. Pinned workspaces and those needed for session restore can
+take the list over that limit.
 Open a card to restore its split sizes and panes; opening an already running
 workspace brings it into focus. Rename changes its saved name. Forget removes
 the card and stops saving that open instance; its terminals keep running.
 
-**Open on startup:** pin a card (pin icon), choose **Open on startup** in an
-open workspace's **⋯** menu in the navbar, or tick it under **Settings →
-Workspaces → Open on startup** to open it automatically every time Swarmterm
-starts. Tick **Open new workspaces on startup by default** in the same place
-to pin every newly created workspace automatically (existing ones are not
-changed). They open in the navbar, in the order set there, with agents resuming their
-sessions. While at least one workspace opens on startup, Welcome is skipped;
-**New workspace** still brings it up. If none of them can be opened, Welcome
-appears with the reason. Startup workspaces are never pushed out of the
-saved list by newer ones.
+**Restore previous session on startup** is on by default under **Settings →
+Workspaces → Open on startup**. Pinned workspaces open first in the order
+you set there. Swarmterm then reopens the other workspaces you left open
+in sidebar order, restoring each workspace’s focused pane and returning to
+the last active workspace. Agents resume known conversations. If you close
+an unpinned workspace, it stays closed until you open it again.
+
+Turn off session restore to open only pinned workspaces. This is also what
+happens on the first launch after upgrading from a version that didn’t
+record which workspaces were open. When nothing opens, you’ll see Welcome.
+If a workspace can’t open, a notice explains why.
+
+To open a workspace every time, even if you closed it, pin its card, choose
+**Open on startup** in its **⋯** menu, or check it in Settings. **Open new
+workspaces on startup by default** automatically pins new workspaces until
+eight workspaces are pinned. You can still pin more by hand.
 
 Claude Code and Codex session hooks record each pane's exact conversation,
 including when several panes share a folder. For Codex, review and trust the
@@ -611,7 +619,15 @@ Programs installed while Swarmterm runs are found without a restart: new panes, 
 
 **Terminal host.** Settings → Terminal → **Run new panes in the terminal host** starts new panes in a separate background process, `swarmterm-host.exe`, instead of inside Swarmterm. It is on by default; turn it off to run new panes inside Swarmterm again. Panes that are already open keep running where they started, so you can switch at any time. If the host cannot be started, new panes open inside Swarmterm as before and the setting shows why. The installer ships `swarmterm-host.exe` next to the app, but Swarmterm never runs it from there: it first copies it to a folder for that build under `%LOCALAPPDATA%\<app id>\host\` and starts it from the copy, so an update can always replace the installed file. After an update, panes that still run on the old build's host stay there until they are closed (you can reopen them as usual), new panes go to the new build's host, and the setting says so. Once the old host has no panes left it ends after ten minutes, and its folder is removed the next time Swarmterm starts. Source builds use `swarmterm-host.exe` from the build folder after `cargo build -p swarmterm-host`.
 
-Hosted panes outlive Swarmterm itself: if the app crashes or is ended from Task Manager, the programs in them keep running. Open the saved workspace again (workspaces set to open on startup do so by themselves) and its panes are taken over where they are, instead of starting again: the output so far is shown again, a full-screen program such as Claude Code repaints, and an agent keeps its Swarmterm connection. A dim line *older output is not available* marks a pane whose history was longer than the host keeps (512 KiB per pane). Running panes that no saved workspace knows are closed shortly after startup; forgetting a saved workspace closes its running panes too. If you switch the host off before starting Swarmterm again, the panes it still runs are closed at startup. Pane ids are stored with saved workspaces only while the host is on. **Quit** in the tray still closes every pane; the idle host then exits on its own after ten minutes.
+Hosted panes keep running if Swarmterm crashes or is ended from Task Manager.
+When a workspace reopens, automatically or by hand, Swarmterm reconnects to
+its running panes. You see the previous output again, full-screen programs
+such as Claude Code repaint, and agents keep their Swarmterm connections.
+A dim line *older output is not available* marks history beyond the host’s
+limit of 512 KiB per pane. Running panes that no saved workspace knows are
+closed shortly after startup. Switching the host off before restarting
+Swarmterm also closes surviving panes at startup. Swarmterm stores pane IDs
+with saved workspaces only while the host is on.
 
 **Quit and keep terminals running.** When panes run in the terminal host, **Quit** (tray menu) asks *Keep terminals running?* **Close all** (the default, also on Enter in the dialog) closes every pane cleanly as before. **Keep running** quits Swarmterm but leaves the hosted panes running in the background; on the next start they are taken over like after a crash. Panes running inside Swarmterm close either way, and **Cancel** or Esc keeps Swarmterm open. Without hosted panes Quit does not ask.
 
@@ -773,7 +789,7 @@ On macOS the modifier is `⌘`, which deliberately leaves `Ctrl + B` to the term
 - **Shell integration is opt-in** — a hand-typed command in a plain Terminal pane is only noticed if that shell emits OSC 133 marks (§Shell integration). Nothing is injected, `cmd.exe` cannot do it, and an interrupted command that redraws the prompt without a `D` mark is simply forgotten.
 - **The explorer's root folder can't be renamed while its tree is open** — live refresh holds one handle on the root (and the repo's `.git` metadata), and Windows refuses to rename a folder with an open handle. Everything below the root renames and moves freely. Close the explorer for that root (or quit from the tray) to rename the root itself. During very heavy churn (a large `npm install`) the tree re-reads its open folders once things go quiet, because Windows may drop individual change events.
 - **Built-in speech recognition runs on the CPU only** — no GPU acceleration yet; larger models (Small, Large v3 Turbo) take several seconds per sentence. One dictation runs at a time, and a recording stops after two minutes.
-- **Hosted panes survive a crash, not a quit** — Quit still closes every pane, and if the host process itself ends, its panes end like an exited shell. Only panes of saved workspaces can be taken over; a running pane of a saved workspace that does not open on startup keeps running unseen until you open that workspace.
+- **Hosted panes** survive a crash or **Quit → Keep running**. If the host itself exits or you choose **Close all**, reopening a workspace starts fresh processes and resumes available agent sessions. A hosted pane whose workspace stays closed at startup keeps running unseen until you open that workspace.
 - **What a taken-over pane loses** — its War Room membership (drag it in again) and a dictation that was in progress. If another program took Swarmterm's previous connection port in the meantime, the agent in it shows `mcp offline` until it restarts — and keeps sending its pane token to that program, which could use it to act as that pane toward Swarmterm. Only a program running under your own account can do this.
 - **Panes opened in the first seconds after a restart may start without MCP** — on startup Swarmterm waits up to 10 s for its previous connection port to become free (so agents in taken-over panes reconnect). A pane created during that wait starts without `SWARMTERM_MCP_URL`, so its agent has no Swarmterm tools (War Room, preview); restart that pane once Swarmterm is up.
 - **Claude Code's cursor can lag after a resize** — Claude draws its own cursor block and only redraws it on the next keystroke, so right after dragging a window or pane edge the old block may stay visible. Output and prompt are correct; press any key to refresh.
@@ -882,6 +898,98 @@ phone with the same account. Compare the pairing code and approve on the PC.
 If registration times out, enable remote control again. If the PC is already
 registered and the phone pairing expired, choose **Pair a phone** for a new
 code. You can also use this path after revoking an old phone.
+
+### Install SwarmTerm on the phone
+
+SwarmTerm Remote can sit on the Home Screen and open in a window of its own.
+**Settings → App** on the phone shows the steps for the browser you use. After
+the first pairing a note points there once.
+
+**Android.** The app is expected to share sign-in and pairing with the browser you
+install it from, so pair first or later.
+
+1. Open SwarmTerm Remote and go to **Settings → App**.
+2. Choose **Install app**. If the button is missing, use the browser's menu. In
+   Chrome choose **Install and create shortcut → Install**, or **Add to Home screen**. In
+   Samsung Internet look for **Add to Home screen**. The wording depends on the version.
+3. Open SwarmTerm from the Home Screen and close the browser tab. If the app says
+   that the PC is in use, choose **Use here**.
+
+**iPhone and iPad.** The app has storage of its own, so install it first and pair
+inside it.
+
+1. Open [SwarmTerm Remote](https://swarmterm.rudelbruder.de) in Safari. Tap
+   **Share → Add to Home Screen**. In some layouts **Share** is in the page menu.
+   Keep **Open as Web App** on and tap **Add**.
+2. Open SwarmTerm from the Home Screen and sign in there.
+3. On the PC show the QR code. For a PC that is not registered choose **Enable remote
+   control**, otherwise **Pair a phone**. If that button is missing, a phone is still
+   paired, perhaps Safari on this iPhone. Choose **Revoke phone** first.
+4. Copy the link of the QR code with the iPhone camera instead of opening it. Put it
+   into **Paste pairing link** in the app. The code expires after two or three
+   minutes. The link holds a secret: do not send it to anyone.
+5. Compare the codes and approve on the PC as described above.
+
+- The Settings header shows **Web** for the version running on your phone
+  and **Desktop** for the connected PC. They update separately. **Desktop
+  unknown** means the PC did not report a valid version. **Desktop offline**
+  means Remote has no current desktop connection.
+- **Update ready** appears when a new version has been deployed. An installed window
+  has **Settings → App → Reload app** instead of the browser's reload button. Both
+  ask first if a draft or a selected file would be lost. The in-app reload returns
+  to the chat, Live output or directory underneath Settings after reconnecting.
+  If that conversation has changed, choose it again. Dialogs and unfinished
+  actions do not reopen.
+- Only one phone can be paired with a PC at a time, whether iPhone or Android.
+- Before you remove the app, choose **Manage access → Unpair browser** in the list of
+  PCs for each PC, then **Sign out**. On Android the key and the sign-in are
+  otherwise expected to stay in the browser.
+
+None of this has been tried on a phone yet, neither with Chrome and Samsung Internet
+nor on an iPhone. Automated tests only ask Chromium whether the page can be installed
+and simulate the prompt and the app window. In particular it is open whether the
+iPhone camera offers to copy the link, and whether notifications show the name and
+icon of SwarmTerm instead of the browser and the address.
+
+### Get notifications on the phone
+
+On the phone open **Settings → Notifications** and turn on what you want:
+
+- **An agent waits for an answer.** Sent once per question, about ten
+  seconds after it appears, unless it was answered by then.
+- **An agent asks for administrator access.** For requests an agent makes
+  for a server. Older desktops do not send any.
+
+The browser asks for permission when you turn on the first one. **Send test**
+sends a real notification. With several PCs, choose the PC first. Each
+browser has its own choice.
+
+Tap **Agent needs input** to open the chat that raised the question. You may
+have to sign in again. A closed or replaced chat cannot be reopened this way.
+Updated PCs and phones show a short PC identifier by default. To see the last
+known workspace and chat names, enable **Save workspace and chat names** in
+Notifications. This saves names on the phone and can reveal them on the lock
+screen. A chat the phone has never seen shows only the PC identifier.
+Administrator requests, tests and older notifications open Remote without
+selecting a chat. Apart from
+**Send test**, nothing is sent while a phone is connected to the PC and shows the page, while the PC is offline, or
+before Windows sign-in. If you leave the page right after something came up and
+have not answered it, the notification still follows.
+
+- **Blocked in this browser** means the browser refused permission. Allow
+  notifications for the site in the browser or phone settings.
+- **iPhone and iPad** need iOS 16.4 or later and
+  [the installed app](#install-swarmterm-on-the-phone). It keeps its own sign-in
+  and pairing, separate from Safari. Notifications work after signing in there,
+  without pairing.
+- Notifications continue after your sign-in ends, so that they still arrive
+  hours later. They stop when you turn them off, choose **Sign out** or
+  **Unpair browser** in that browser, choose **Revoke phone** on the PC (for
+  all its phones), revoke the PC, or block them in the browser. **Revoke phone**
+  in a desktop version without notifications does not stop them. Revoke the
+  PC then.
+- If a switch is off again without your doing, the browser has replaced its
+  subscription. Turn it on again.
 
 ### Check PC usage and queued tasks
 
@@ -1019,12 +1127,20 @@ selected. In chat you can switch between both actions in the dialog.
    For **New workspace**, choose the open workspace whose folder to reuse
    and optionally give the new workspace a name. Use the PC to open your
    first workspace or choose a different folder.
-2. Choose an available agent (Claude Code or Codex), then **Default** or
+2. In **New session**, leave **Start fresh** selected for a blank chat.
+   To continue a conversation, choose **Resume existing**. Search by title,
+   check the CLI, account and time, select a row and tap **Resume in new pane**.
+   This opens the conversation with its original account in the chosen workspace
+   and leaves the other panes running. The same folder, profile, scan and
+   expiry limits as **Recent sessions** apply. This choice requires an updated
+   desktop and a signed-in Windows session. Use **Refresh** if the list expires.
+3. For a fresh chat, choose an available agent (Claude Code or Codex), then **Default** or
    another eligible account. For a session, **Workspace setting** inherits
    the workspace's account or pool for that agent. If neither is configured,
    the session can inherit the source pane's account when both panes use
    the same agent.
-3. Tap **Start session** or **Create workspace**. The PC starts it in the
+4. Tap **Start session** or **Create workspace**. If the button says
+   **Choose a workspace**, tap it to select one first. The PC starts it in the
    background without taking focus. Keep the dialog open until the PC
    confirms creation and the new pane appears. The phone opens that pane.
    A new session takes half of the pane with the most space on the PC.
@@ -1081,6 +1197,13 @@ A new session or workspace can start in a pool too. Pick **Pool:** and its name
 under **Account**. Adding or signing in to an account needs the PC.
 
 ### Read replies and preview media
+
+Turn on **Settings → This browser → Show message timestamps** to see a
+local time beside **You** and the agent's name. It starts off. Remote
+uses the time recorded by the CLI when available. A newly submitted phone
+message can show its local send time until the conversation updates.
+Messages without a usable time show only the sender. Resetting display
+preferences hides the times again.
 
 In **Chat**, scroll wide tables sideways and tap **Copy code** on a code
 block to copy it to your phone's clipboard. Code can include syntax colours.
@@ -1153,6 +1276,9 @@ means the phone is holding a message until the CLI can accept it.
 While the agent works, send a follow-up to guide it. The CLI decides when
 to process it. Sending and steering take effect without a confirmation.
 The square stop icon (**Interrupt agent**) asks for confirmation first.
+If Codex has a pending side question but still shows its normal message
+field, you can send a follow-up with files or interrupt from Chat or Live
+output. The PC checks the field again before interrupting.
 A message belongs to the conversation: the agent may start or finish a task
 while you send it.
 
@@ -1179,9 +1305,34 @@ is in the way, the message stays in your field and the phone says why:
   pastes your message and presses Enter without checking the field. Text that
   is already there is sent with it. If your own text may be there already, the
   button is **Press Enter anyway** and nothing is pasted again.
+  The preview stays in place during routine refreshes. If the screen changes
+  and the confirmation closes, review the new screen before trying again.
+  After someone edits the text on the PC, check **Send PC draft** before
+  submitting. Avoid repeatedly tapping Send while a draft is visible.
 
 **Send anyway** does not appear while a menu, question or approval is open.
 Use **Close with Esc** or **Decline** first. A decision must close before a message can be sent.
+
+### Answer a question in Chat
+
+On a paired phone, open the live Claude Code or Codex conversation. When
+Codex shows a pending question alongside normal chat, tap **Open question**.
+You can keep chatting until you open it.
+
+1. Choose a radio button or check one or more options. Changing your
+   selection leaves the terminal alone. Where available, you can also
+   choose **Write another answer**, add notes or type an answer.
+2. Tap **Send answer**. Wait for the next question. The message editor
+   keeps its draft. Use **Wait for chat** to hold a separate message.
+3. When **Send all** appears, review your choices before tapping it.
+   This submits the whole set to the CLI.
+
+If the question changes on the PC, choose again. If delivery is uncertain,
+check **Live output** before taking another action. Remote never
+automatically resends an answer. Permissions and sign-in retain their
+existing controls. Use the keyboard controls if the question is clipped,
+your CLI uses a different layout, or the desktop has not been updated.
+Forms require the signed-in desktop and an updated Remote web app.
 
 When a pane **Needs input**, check the hint beside the message field.
 
@@ -1211,8 +1362,8 @@ new history, input and confirmation checks.
 
 ### Reference a project file or attach a phone file
 
-Update the desktop and reload Remote on your phone. Open an **Idle** or
-**Working** Claude Code or Codex pane and use the message field. The
+Update the desktop and reload Remote on your phone. Open a Claude Code
+or Codex pane that accepts messages and use the message field. The
 paperclip (**Attachments and references**) opens the file menu.
 
 - **Reference project file** inserts `@`. You can also type `@` followed
@@ -1237,8 +1388,10 @@ again. **Delivery unknown** means the request may already have reached
 the PC. Check the conversation before you retry.
 
 Review the attachments and tap any you want to remove. **Send** works
-with or without message text. Files are unavailable for slash commands
-and while the pane needs input. Sending uploads copies, including
+with or without message text. While Remote waits for the message field to
+return, selected files stay on your phone. Tap **Send** when the field is
+ready. Files cannot be sent with slash commands or as answers to prompts.
+Sending uploads copies, including
 any embedded metadata, and adds quoted temporary PC paths to the prompt.
 The agent may read these files or send their contents to its provider.
 The PC keeps uploads while the pane is open. Closing the pane starts a
@@ -1334,7 +1487,8 @@ output before retrying. Delivery to a pane does not confirm agent completion.
 
 ### Pause, revoke or change phones
 
-- **Sign out** on the website ends access across tabs in the same browser.
+- **Sign out** on the website ends access across tabs in the same browser
+  and its notifications.
   Copy drafts first. See [Remote recovery](remote-recovery.md) for a full
   device list, sign-in issues or failed credential removal.
 - **Disconnect** on the PC pauses access until **Resume remote control** or
@@ -1349,14 +1503,75 @@ output before retrying. Delivery to a pane does not confirm agent completion.
   Do this if credential removal fails or the PC is unavailable. Signing out
   alone leaves the pairing in place.
 
+### Admin requests
+
+An agent sometimes needs root on a Linux server whose sudo asks for a
+password. With admin requests it asks you, and you type the password on the
+paired phone or on the PC. The agent never sees it. Off by default, Standard
+edition only.
+
+Set it up once on the PC, in **Settings → Remote control → Admin requests**:
+
+1. Install PuTTY and load your SSH key in Pageant. The server needs sudo and
+   `/usr/bin/python3`.
+2. Choose **Turn on admin requests**.
+3. Enter a name for agents, the user, host and port, then **Read host key**.
+4. Compare the fingerprint with the one the server prints itself. Only then
+   choose **The keys match, add server**. Your password goes to whoever holds
+   that key. If it changes later, no password is sent: remove the server and
+   add it again.
+5. Copy the client [`scripts/sudo-run`](../scripts/sudo-run) to
+   `~/.sudo-session/sudo-run` on the server and make it executable
+   (`chmod 700`). Agents send root commands through it, for example
+   `~/.sudo-session/sudo-run -c 'systemctl restart nginx'`.
+
+An agent calls `admin.request` with the server's name and a reason. The phone
+and the PC show the server, its host key, the pane, the reason and how long
+the session may last. The reason is the agent's own text and is not checked.
+Type the password and choose **Open root session**, or **Deny**.
+
+- A request waits five minutes and allows three attempts. After a refusal, no
+  answer or three failures, all agents have to wait before the next one. If
+  agents keep taking requests back, the wait grows from one to 15 minutes.
+- If a request ends while you type on the PC, for example because it was
+  answered on the phone, its card stays until you stop typing. Nothing you type
+  there is sent, and it does not end up in a terminal.
+- One request and one session at a time. Closing or restarting the pane
+  cancels its request.
+- While the session is open, the phone and the title bar on the PC show it with **End now**. It
+  also ends after the idle time (120 minutes unless the agent asked for 5 to
+  240), after 12 hours, when the pane stays closed for a minute and when you
+  quit Swarmterm. Root commands that are still running are stopped. **Programs
+  that a command left in the background, for example with `nohup` or `setsid`,
+  keep running as root.**
+- **While it is open, every program that can sign in to the server as this
+  user can run commands as root**, not only the agent that asked. End it when
+  the work is done.
+- Root can also change the server for good. An agent could give itself lasting
+  root during a session, for example with an entry in `sudoers`, and ending the
+  session does not undo that. `~/.sudo-session/audit.log` on the server lists
+  the commands that were run. Only grant a session to an agent you would trust
+  with this.
+- Passwords can have up to 250 bytes and no line breaks or control characters.
+  Servers that ask for a one-time code are not supported.
+- If the phone says that an answer is not confirmed, wait for the state it
+  shows. Nothing is sent again by itself.
+- **Saved servers unavailable** means that Swarmterm cannot read its server
+  list and has left it alone. It tries again by itself. If this stays, quit
+  Swarmterm, move `admin-servers.bin` out of
+  `%LOCALAPPDATA%\com.apooooh.swarmterm.gn` and add the servers again.
+- Not available before Windows sign-in.
+
 ### Reach the PC after a restart, before sign-in
 
 Normally Remote works only while Swarmterm runs, so a restarted PC stays
 offline until someone signs in. Enable the experimental service in **Settings → Remote control**
 with **Enable before sign-in**. It is off by default. The phone
 reaches it at the sign-in screen, without a password: a Windows service starts
-a background worker that reopens saved Codex and Claude Code sessions, each in
-the launch mode of its pane, also in Bypass or YOLO. The phone can also start
+a background worker that reopens eligible Codex and Claude Code sessions
+from pinned workspaces only. Desktop session restore doesn’t add workspaces
+to this list. Each session starts in its pane’s launch mode, including
+Bypass or YOLO. The phone can also start
 new sessions there. The bell warns if a daily check finds that this would not
 work after a restart. At sign-in the app takes the sessions over. If that
 fails, a dialog offers **Try again**, **Start anyway** and **Close**. Choosing

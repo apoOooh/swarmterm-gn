@@ -4,7 +4,9 @@
 }
 .agent-bar {
   flex: none;
-  padding-inline: 8px;
+  padding: 6px 8px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--edge);
   justify-content: center;
   gap: 5px;
 }
@@ -30,6 +32,12 @@
   max-width: 100%;
   min-width: 0;
   min-height: 44px;
+}
+.agent-step > svg {
+  flex: none;
+}
+.agent-bar .agent-count {
+  display: none;
 }
 .agent-step > span, .agent-step button {
   min-width: 0;
@@ -58,13 +66,14 @@
   margin-top: 4px;
 }
 .agent-bar .agent-pill {
+  min-width: 44px;
   border-radius: 24px;
   color: var(--accent);
   font-size: 13px;
   gap: 6px;
   background: #19363a;
   border: 1px solid #326065;
-  padding: 6px 12px;
+  padding: 6px 10px;
 }
 .remote-dialog.agent-list {
   padding: 10px 14px 14px;
@@ -119,12 +128,23 @@
   text-align: center;
 }
 
-@media (max-width: 480px) {
-  .agent-bar nav + .agent-pill {
+@media (max-width: 600px) {
+  .agent-bar .agent-pill {
     padding-inline: 8px;
   }
-  .agent-bar nav + .agent-pill svg {
+  .agent-bar .agent-label {
     display: none;
+  }
+  .agent-bar .agent-count {
+    display: inline;
+  }
+  .agent-step > [aria-current] {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.25;
   }
   .agent-bar nav button, .agent-step > span {
     padding-inline: 4px;

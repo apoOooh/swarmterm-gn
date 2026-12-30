@@ -7,11 +7,12 @@
  * the geometry below, so a weight or depth tweak is one number here rather than
  * five hand-edits drifting out of sync.
  *
- * Run with `npm run logo`.
+ * Run with `npm run logo`. SwarmTerm Remote keeps a sign of its own,
+ * `remote/web/public/icon.svg`: `npm run logo -- --remote` renders only that.
  */
 import { Resvg } from '@resvg/resvg-js'
 import { execSync } from 'node:child_process'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -400,6 +401,30 @@ export function build({ icons = true } = {}) {
   )
 }
 
+/** The phone page's PNGs. iOS and Android cut maskable and Apple icons to shape themselves. */
+export function buildRemote() {
+  const dir = 'remote/web/public/'
+  const icon = readFileSync(resolve(root, dir + 'icon.svg'), 'utf8')
+  const change = (svg, from, to) => {
+    if (!svg.includes(from)) throw new Error(`icon.svg no longer contains ${from}`)
+    return svg.replace(from, to)
+  }
+  const square = change(icon, ' rx="14"', '')
+  // Android draws only the alpha channel in the status bar, so no tile, and less margin.
+  const badge = change(
+    change(icon, '<rect width="64" height="64" rx="14" fill="#11181e"/>', ''),
+    '#92e5bb',
+    '#fff',
+  ).replace('viewBox="0 0 64 64"', 'viewBox="8 8 48 48"')
+  for (const size of [192, 512]) {
+    write(`${dir}icon-${size}.png`, png(icon, size))
+    write(`${dir}icon-maskable-${size}.png`, png(square, size))
+  }
+  write(dir + 'apple-touch-icon.png', png(square, 180))
+  write(dir + 'badge-96.png', png(badge, 96))
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  build({ icons: !process.argv.includes('--no-icons') })
+  if (process.argv.includes('--remote')) buildRemote()
+  else build({ icons: !process.argv.includes('--no-icons') })
 }

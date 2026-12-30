@@ -35,6 +35,9 @@ export function ReplyPreview({ prefix, cancel }: { prefix: string; cancel: () =>
   const [title, ...lines] = prefix.split('\n').slice(0, -3)
   return <div className="reply-preview">
     <div><b>{title}</b><span>{lines.map(line => line.slice(2)).join(' ')}</span></div>
-    <button aria-label="Cancel reply" onClick={cancel}><X size={18} aria-hidden="true" /></button>
+    <button aria-label="Cancel reply" onClick={e => {
+      if (!e.detail) e.currentTarget.closest('.chat-panel')?.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus()
+      cancel()
+    }}><X size={18} aria-hidden="true" /></button>
   </div>
 }

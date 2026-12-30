@@ -13,6 +13,7 @@
 }
 .pool-row > button:last-child:not(.account-row) {
   flex: none;
+  min-width: 44px;
 }
 .account-row .pool-members {
   color: var(--muted);
@@ -40,11 +41,12 @@
   grid-column: 1 / -1;
 }
 .pool-actions {
-  position: sticky;
-  bottom: 0;
+  flex: none;
+  max-height: calc(var(--view-height) * .5);
+  overflow: auto;
   background: var(--panel);
   border-top: 1px solid var(--edge);
-  padding-block: 10px;
+  padding: 10px var(--gutter);
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
@@ -63,12 +65,17 @@
   flex: 1;
 }
 .pool-editor {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.pool-fields {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 14px;
-  padding: var(--gutter) var(--gutter) 0;
+  padding: var(--gutter);
   overflow: auto;
-  scroll-padding-bottom: 72px;
+  scroll-padding: 6px;
   overscroll-behavior: contain;
 }
 .pool-editor label,

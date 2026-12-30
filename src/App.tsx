@@ -410,9 +410,9 @@ export default function App({ onHydrated }: { onHydrated?: () => void | (() => v
 
   const noWorkspaces = workspaces.length === 0
   const autostarting = useSavedWorkspacesStore((s) => s.autostarting)
-  // Welcome shows when explicitly focused, or forced (uncloseable) when none exist —
-  // but not while the startup workspaces are still opening.
-  const showWelcome = welcomeFocused || (noWorkspaces && !autostarting)
+  // Welcome starts focused. Wait for startup inspection before showing it
+  // in an empty window, including when every workspace failed to open.
+  const showWelcome = noWorkspaces ? !autostarting : welcomeFocused
   const welcomeClosable = !noWorkspaces
 
   useEffect(() => {

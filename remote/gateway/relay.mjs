@@ -2,6 +2,7 @@ import { createServer, STATUS_CODES } from 'node:http'
 import { createHash, randomBytes } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { WebSocketServer } from 'ws'
+import { createPush, KINDS, pushTable } from './push.mjs'
 
 export const random = () => randomBytes(32).toString('hex')
 const hash = (value) => createHash('sha256').update(value).digest('hex')
@@ -13,11 +14,15 @@ const PONG = '{"kind":"pong"}'
 export const PULSE_MS = 5000
 // A phone can have one large frame queued ahead of the ping on a slow link.
 const SILENT_MS = { desktop: 18000, browser: 30000 }
+// A phone that lost its network counts as showing the page until its silence is
+// noticed. A notification kept back for it is still sent if it goes within this time.
+const HELD_MS = SILENT_MS.browser + PULSE_MS * 2
 const FRAMES_PER_SECOND = { desktop: 120, browser: 35 }
 
 // Phones that do not know a code treat it as an ordinary disconnect.
 export const CLOSE = { peer: 4001, offline: 4004, inUse: 4005, replaced: 4006, expired: 4007, slow: 4008 }
 
+const REPLACED = ['same_tab', 'taken_over']
 const role = (ws) => (ws.desktop ? 'desktop' : 'browser')
 const short = (id) => id?.slice(0, 8)
 const number = (value) => (Number.isSafeInteger(value) && value >= 0 && value < 1e10 ? value : undefined)
@@ -53,12 +58,23 @@ export function sparse(log) {
 /**
  * `renew` extends a session on use: a live phone connection or an action.
  * `log` receives one flat object per event: never content, tokens or addresses.
+ * `pushKey` is the file of the VAPID key and `pushRequest` replaces `fetch` in tests.
  */
-export function gateway({ origin, filename, authenticate, oidc, logout, onSuperseded, renew = () => {}, log = () => {} }) {
+export function gateway({
+  origin, filename, authenticate, oidc, logout, onSuperseded, renew = () => {}, log = () => {}, pushKey, pushRequest,
+}) {
   const db = new DatabaseSync(filename)
   db.exec(
     'CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, owner TEXT NOT NULL, token TEXT NOT NULL, seen INTEGER NOT NULL)',
   )
+  const forgetPush = pushTable(db)
+  // Remote control matters more than notifications. Run without them if the key cannot be used.
+  let push
+  try {
+    push = createPush({ db, origin, keyFile: pushKey, log, request: pushRequest })
+  } catch (error) {
+    log({ event: 'push_disabled', code: error.code })
+  }
   const devices = new Map(),
     pending = new Map(),
     browsers = new Set()
@@ -73,8 +89,10 @@ export function gateway({ origin, filename, authenticate, oidc, logout, onSupers
     const peer = ws.peer
     if (!peer) return
     ws.peer = peer.peer = null
-    if (peer.desktop) send(peer, { kind: 'left' })
-    else shut(peer, 'peer_left', code)
+    if (!peer.desktop) return shut(peer, 'peer_left', code)
+    send(peer, { kind: 'left' })
+    // Otherwise the next phone is about to show the page.
+    if (!REPLACED.includes(ws.reason)) release(peer)
   }
   function drop(ws, reason) {
     ws.reason ??= reason
@@ -112,6 +130,7 @@ export function gateway({ origin, filename, authenticate, oidc, logout, onSupers
             .map((d) => ({ ...d, online: devices.has(d.id) })),
         )
       }
+      if (req.method === 'GET' && req.url === '/api/push' && push) return respond(200, { key: push.publicKey })
       if (
         req.method !== 'POST' ||
         req.headers.origin !== origin ||
@@ -125,14 +144,24 @@ export function gateway({ origin, filename, authenticate, oidc, logout, onSupers
         res.setHeader('Set-Cookie', '__Host-remote=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0')
         return respond(200)
       }
+      const pushAction = push && req.url.match(/^\/api\/push\/(subscribe|unsubscribe|status|test)$/)?.[1]
       let body = ''
       for await (const chunk of req) {
         body += chunk
-        if (body.length > 1024) return respond(413)
+        // A push endpoint alone may be 1,024 characters long.
+        if (body.length > (pushAction ? 2048 : 1024)) return respond(413)
       }
-      const { id } = JSON.parse(body)
-      if (!valid(id)) return respond(400)
+      const fields = JSON.parse(body)
+      const { id } = fields
+      // Signing out removes a browser's subscription for every PC at once.
+      const everyPc = pushAction === 'unsubscribe' && id === undefined
+      if (!valid(id) && !everyPc) return respond(400)
       if (user.expires <= Date.now()) return respond(401)
+      if (pushAction) {
+        if (!everyPc && lookup(id)?.owner !== user.owner) return respond(404)
+        if (pushAction !== 'status') renew(user)
+        return respond(...(await push.act(pushAction, user, id, fields)))
+      }
       // An open page asks for the PC list by itself. Only an action is a use.
       renew(user)
       if (req.url === '/api/enroll') {
@@ -146,6 +175,7 @@ export function gateway({ origin, filename, authenticate, oidc, logout, onSupers
       }
       if (req.url === '/api/revoke' && lookup(id)?.owner === user.owner) {
         db.prepare('DELETE FROM devices WHERE id=?').run(id)
+        forgetPush(id)
         if (devices.has(id)) drop(devices.get(id), 'revoked')
         return respond(200)
       }
@@ -222,6 +252,13 @@ export function gateway({ origin, filename, authenticate, oidc, logout, onSupers
             ws.reported = true
             return log({ event: 'phone_closed', conn: ws.conn, device: short(ws.id), ...closedReport(text) })
           }
+          // Other control frames are for a newer gateway. The PC would drop the phone over one.
+          if (ws.beats && text.startsWith('{')) {
+            const { kind, visible } = JSON.parse(text)
+            if (kind === 'visible') ws.away = visible === false
+            if (ws.away && ws.peer) release(ws.peer)
+            return
+          }
           if (!ws.peer) return
           if (ws.peer.bufferedAmount > 2097152) return shut(ws, 'pc_buffer', CLOSE.slow)
           forward(ws.peer, text)
@@ -244,6 +281,8 @@ export function gateway({ origin, filename, authenticate, oidc, logout, onSupers
   }
   function fromDesktop(ws, text) {
     if (text === PONG) return void (ws.answered = Date.now())
+    // Sealed frames are base64. Ignore control frames of a newer PC.
+    if (text.startsWith('{')) return control(ws, JSON.parse(text))
     // The PC sends one handshake value per join, in order. Anything it sent
     // before the latest one belongs to an earlier phone.
     if (valid(text) && ws.owed) ws.owed--
@@ -255,9 +294,36 @@ export function gateway({ origin, filename, authenticate, oidc, logout, onSupers
     if (peer.bufferedAmount > 2097152) return shut(peer, 'phone_buffer', CLOSE.slow)
     forward(peer, text)
   }
+  function control(ws, { kind, type, notice }) {
+    if (type !== 'waiting' || !valid(notice)) notice = undefined
+    const key = notice ?? type
+    if (!KINDS.includes(type) || !push) return
+    // Answered meanwhile, so leaving the page must not notify any more.
+    if (kind === 'settled') ws.held.delete(key)
+    if (kind !== 'notify') return
+    // A phone that has not said otherwise is showing the page.
+    if (ws.peer && !ws.peer.away) {
+      if (ws.held.size >= 128 && !ws.held.has(key)) ws.held.delete(ws.held.keys().next().value)
+      ws.held.set(key, { type, notice, at: Date.now() })
+    } else void notify(ws, type, notice)
+  }
+  /** The phone went away right after a notification was kept back for it. */
+  function release(ws) {
+    for (const { type, at, notice } of ws.held.values()) if (Date.now() - at < HELD_MS) void notify(ws, type, notice)
+    ws.held.clear()
+  }
+  /** Never throws: a locked or damaged database must not cost the PC its connection. */
+  async function notify(ws, type, notice) {
+    try {
+      const owner = lookup(ws.id)?.owner
+      if (owner) await push.notify(ws.id, owner, type, notice)
+    } catch {
+      log({ event: 'push_failed', device: short(ws.id) })
+    }
+  }
   function hello(ws, bytes, timeout) {
     if (bytes.length > 1024) return drop(ws, 'bad_frame')
-    const { id, token, enroll, tab, take, beats } = JSON.parse(bytes.toString())
+    const { id, token, enroll, tab, take, beats, paired } = JSON.parse(bytes.toString())
     if (!valid(id)) return drop(ws, 'bad_frame')
     const record = lookup(id)
     if (ws.desktop) {
@@ -278,8 +344,12 @@ export function gateway({ origin, filename, authenticate, oidc, logout, onSupers
       if (hash(token) !== record.token) return drop(ws, 'bad_token')
       if (devices.has(id)) drop(devices.get(id), 'replaced')
       ws.owed = 0
+      // Kinds not sent because a phone shows the page, with the time.
+      ws.held = new Map()
       devices.set(id, ws)
-      send(ws, { kind: 'online', beats: true })
+      // The phone was revoked on the PC, maybe while the PC was offline.
+      if (paired === false) forgetPush(id)
+      send(ws, { kind: 'online', beats: true, ...(push && { push: true }) })
       log({ event: 'desktop_online', conn: ws.conn, device: short(id) })
     } else if (!join(ws, id, record, { tab, take, beats })) return
     ws.id = id
@@ -310,7 +380,7 @@ export function gateway({ origin, filename, authenticate, oidc, logout, onSupers
     pc.owed++
     renew(ws.user)
     send(pc, { kind: 'joined' })
-    send(ws, ws.beats ? { kind: 'joined', beats: true } : { kind: 'joined' })
+    send(ws, ws.beats ? { kind: 'joined', beats: true, ...(push && { push: true }) } : { kind: 'joined' })
     log({
       event: 'phone_joined', conn: ws.conn, device: short(id), pc_conn: pc.conn,
       replaced: holder ? (same ? 'same_tab' : 'taken_over') : undefined,

@@ -1,0 +1,84 @@
+.admin-card {
+  flex: none;
+  max-height: 75%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 8px var(--gutter);
+  padding: 14px;
+  border: 1px solid var(--warn);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.admin-card h2 {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 0 0 10px;
+  font-size: 17px;
+  overflow-wrap: anywhere;
+}
+.admin-card svg,
+.admin-session svg {
+  flex: none;
+  color: var(--warn);
+}
+.admin-card dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0 0 10px;
+  font-size: 14px;
+}
+.admin-card dt {
+  color: var(--muted);
+}
+.admin-card dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.admin-card small {
+  display: block;
+  color: var(--muted);
+  line-height: 1.35;
+}
+.admin-card p[role='alert'],
+.admin-card #admin-hint {
+  color: var(--danger);
+}
+.admin-card label {
+  display: block;
+}
+.admin-card input {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 4px;
+  font-size: 16px;
+}
+.admin-actions {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 10px 0;
+}
+.admin-session,
+.admin-notice {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px var(--gutter);
+  border-bottom: 1px solid var(--edge);
+  background: var(--raised);
+  font-size: 14px;
+}
+.admin-session span,
+.admin-notice span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.admin-session small {
+  display: block;
+  color: var(--muted);
+}
