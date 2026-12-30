@@ -54,6 +54,17 @@
   background: #090d13;
   font: 13px/1.4 ui-monospace, Consolas, monospace;
 }
+/* Keep the action row under the user's finger as the viewport text
+   wraps, arrives for the first time, or is replaced by a retry notice. */
+.confirm-screen {
+  height: min(300px, var(--height, 100dvh) * 0.42);
+  margin-top: 12px;
+  overflow: auto;
+}
+.confirm-screen > pre {
+  margin-top: 0;
+  height: 100%;
+}
 .confirm-actions {
   display: grid;
   flex: none;

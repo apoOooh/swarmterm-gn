@@ -168,7 +168,8 @@ export type PaneDraft = { id: string; own?: true; list?: true }
 /** A confirmed send can go to this pane without proof of its message field,
  * because the PC cannot read it or (`refused`) refused the last message.
  * `own`: the phone's text may be there already and only needs an Enter. */
-export type PaneAnyway = { id: string; own?: true; refused?: true }
+/** pinned lets the phone request a preview bound to this exact offer. */
+export type PaneAnyway = { id: string; pinned?: true; own?: true; refused?: true }
 export type Delivery = 'unsent' | 'left' | 'unknown' | 'sent'
 type DeliveryReply = Pick<Response, 'delivery' | 'error'> | string | undefined
 

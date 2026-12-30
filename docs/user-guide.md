@@ -1278,6 +1278,10 @@ is in the way, the message stays in your field and the phone says why:
   pastes your message and presses Enter without checking the field. Text that
   is already there is sent with it. If your own text may be there already, the
   button is **Press Enter anyway** and nothing is pasted again.
+  The preview stays in place during routine refreshes. If the screen changes
+  and the confirmation closes, review the new screen before trying again.
+  After someone edits the text on the PC, check **Send PC draft** before
+  submitting. Avoid repeatedly tapping Send while a draft is visible.
 
 **Send anyway** does not appear while a menu, question or approval is open.
 Use **Close with Esc** or **Decline** first. A decision must close before a message can be sent.

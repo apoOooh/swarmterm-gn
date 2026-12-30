@@ -86,13 +86,20 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const endpoint = paneTarget(w?.id, p)
   // Async callbacks need the latest selection even before React re-renders.
   const current = useRef(target)
-  const confirmation = useSessionConfirmation(rows, act)
+  const confirmation = useSessionConfirmation(rows, act, notify)
   const commands = useCommands(ref, w, p)
   // Read the original pane even when its live output is hidden in Chat.
-  function screen({ workspaceId, paneId, generation }: Pick<Request, 'workspaceId' | 'paneId' | 'generation'>, manual?: true) {
+  function screen({ workspaceId, paneId, generation, anyway }: Pick<Request, 'workspaceId' | 'paneId' | 'generation' | 'anyway'>, manual?: true) {
+    // Older peers reject unknown combinations of fields. Only ask for a
+    // read bound to the exact offer when this desktop advertises it.
+    const pinned = anyway !== undefined && p?.anyway?.pinned
     return async () => {
       if (!ref.current || identity.current !== generation) return { id: '' }
-      return ref.current.request({ op: 'pane.read', workspaceId, paneId, generation, manual })
+      const reply = await ref.current.request({
+        op: 'pane.read', workspaceId, paneId, generation, manual: pinned || manual, anyway: pinned ? anyway : undefined,
+      })
+      if (pinned && reply.generation !== generation) return { id: '' }
+      return reply
     }
   }
   // A sent command can open a menu shortly after. Bring the user there once.

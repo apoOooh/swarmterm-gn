@@ -1,5 +1,5 @@
 import type { Pane, PaneCommand } from '../../src/remote/protocol'
-import { acceptsMessages, type Waiting } from './drafts'
+import { acceptsMessages, sendOffer, type Waiting } from './drafts'
 import { ChoiceBlock } from './live-screen'
 
 type WaitingProps = {
@@ -78,7 +78,8 @@ function Leftover({ pane, busy, act }: Pick<Props, 'pane' | 'busy' | 'act'>) {
 }
 
 export function InputContext({ pane, live, busy, act, press, sendAnyway, openLive, waiting, cancel }: Props) {
-  const { question, menu, status, anyway, cliQueue } = pane
+  const { question, menu, status, cliQueue } = pane
+  const anyway = sendOffer(pane)
   const held = menu?.held
   if (menu?.review) return (
     <div className="input-context">

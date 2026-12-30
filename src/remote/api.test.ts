@@ -1,4 +1,6 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest'
+import { Terminal } from '@xterm/headless'
+import { readRemoteScreen } from '@/lib/terminal-screen'
 import { useMediaStore } from '@/store/media-store'
 import { checkDetectedMedia, readRemoteImage, readRemoteMediaChunk } from '@/tauri/files'
 import { MEDIA_CHUNK_BYTES, MEDIA_SMALL_CHUNK_BYTES } from './protocol'
@@ -1564,6 +1566,44 @@ test.each([
   await expect(execute(q, connected)).rejects.toThrow(reason)
   expect(mock.write).not.toHaveBeenCalled()
   expect(mock.reset).not.toHaveBeenCalled()
+})
+
+test.each([false, true])('Codex checks only the visible 44 columns after a shrink, visible change = %s', async changed => {
+  const term = new Terminal({ allowProposedApi: true, cols: 80, rows: 24,
+    windowsPty: { backend: 'conpty', buildNumber: 26300 } })
+  const paint = (data: string) => new Promise<void>(resolve => term.write(data, resolve))
+  try {
+    // xterm keeps the old right edge of alternate-buffer rows. A multiline
+    // paste moves the prompt up to a row that used to contain output.
+    await paint('\x1b[?1049h\x1b[2;45Hold output\x1b[4;45Hold file name')
+    term.resize(44, 24)
+    const rule = '─'.repeat(44)
+    const footer = '\r\n' + rule + '\r\n  ? for shortcuts'
+    await paint('\x1b[4;1H' + rule + '\r\n› ' + footer + '\x1b[5;3H')
+    mock.view = readRemoteScreen(term)
+    const lines = ['Please check the proposed changes,', 'review the notes from the last run,',
+      'write a short summary of the changes,', 'then tell me which tests passed.']
+    const text = lines.join(' ')
+    mock.write.mockImplementationOnce(async () => {
+      await paint('\x1b[H' + rule + '\r\n› ' + lines.map(s => s.padEnd(42)).join('\r\n  ') + footer + '\x1b[5;35H')
+      if (changed) await paint('\x1b[2;44HX\x1b[5;35H')
+      mock.view = readRemoteScreen(term)
+    })
+    vi.useFakeTimers({ toFake: ['Date', 'performance'] })
+    vi.mocked(sleep).mockImplementation(async ms => { vi.advanceTimersByTime(ms) })
+    const send = execute({ ...request, text }, connected)
+    if (changed) await expect(send).rejects.toMatchObject({ reason: 'pasted', check: 'draft' })
+    else await send
+    const paste = '\x1b[200~' + text + '\x1b[201~'
+    expect(mock.write.mock.calls.map(call => call[2])).toEqual(changed ? [paste] : [paste, '\r'])
+    expect(mock.view.rows.join('\n')).not.toContain('old output')
+    expect(mock.view.plain(3)).not.toContain('old file name')
+  } finally {
+    vi.useRealTimers()
+    const { sleep: real } = await vi.importActual<typeof import('./clock')>('./clock')
+    vi.mocked(sleep).mockImplementation(real)
+    term.dispose()
+  }
 })
 
 test('working Codex ignores output and navigation before Send without relaxing guards across writes', async () => {
@@ -4333,7 +4373,7 @@ describe('a message is never blocked for good', () => {
   test('sends into a screen it cannot read after a confirmation, and names no menu', async () => {
     await expect(anyway()).rejects.toThrow('stale target')
     expect(await offered(700)).toBeUndefined()
-    expect(await offered()).toEqual({ id: expect.any(String) })
+    expect(await offered()).toEqual({ pinned: true, id: expect.any(String) })
     await expect(anyway({ anyway: undefined, confirmed: undefined })).rejects.toThrow('Not sent. The PC cannot read the message field')
     await expect(anyway({ confirmed: undefined })).rejects.toThrow('selection changed')
     await expect(anyway({ anyway: 'other' })).rejects.toThrow('selection changed')
@@ -4350,11 +4390,11 @@ describe('a message is never blocked for good', () => {
     mock.write.mockImplementationOnce(() => screen(text))
     await expect(execute({ ...request, generation: await generation(), text }, connected))
       .rejects.toThrow('Enter was not sent. The PC cannot read the message field')
-    expect(await offered()).toEqual({ id: expect.any(String), own: true })
+    expect(await offered()).toEqual({ pinned: true, id: expect.any(String), own: true })
     await expect(anyway({ op: 'prompt.send', text })).rejects.toThrow('selection changed')
     await expect(anyway()).rejects.toThrow('Delivery uncertain. The PC cannot read')
     // Still unreadable. The same text only gets another Enter.
-    expect(await offered()).toEqual({ id: expect.any(String) })
+    expect(await offered()).toEqual({ pinned: true, id: expect.any(String) })
     await expect(anyway()).rejects.toThrow('Delivery uncertain')
     expect(written()).toEqual([pasted, '\r', '\r'])
     await offered()
@@ -4407,6 +4447,78 @@ describe('a message is never blocked for good', () => {
     }
   })
 
+  test('a confirmation preview is read-only and bound to the exact offer and generation', async () => {
+    const offer = (await offered())!
+    const preview = { ...request, op: 'pane.read' as const, generation: await generation(),
+      text: undefined, manual: true as const, anyway: offer.id }
+    const result = await execute(preview, connected)
+    expect(result.output).toBe(mock.screen())
+    expect(result.manualView).toBeUndefined()
+    await expect(execute({ ...preview, manual: undefined }, connected)).rejects.toThrow()
+    await expect(execute({ ...preview, generation: 'previous' }, connected)).rejects.toThrow()
+    mock.screen.mockReturnValue('different')
+    await expect(execute(preview, connected)).rejects.toThrow()
+    expect(written()).toEqual([])
+  })
+
+  test('a working timer above a known empty composer can tick without moving the confirmation', async () => {
+    mock.agent = 'codex'
+    const draw = (seconds: number) => {
+      const rows = [(seconds % 2 ? '⠋' : '⠙') + ' Working (' + seconds + 's · esc to interrupt)', '› Explain this codebase', '', '? for shortcuts']
+      show(rows, 1)
+      mock.screen.mockReturnValue(rows.join('\n'))
+    }
+    draw(21)
+    mock.bracketed = false
+    await expect(execute({ ...request, generation: await generation(), text }, connected)).rejects.toThrow('safe paste')
+    const before = (await currentPane()).anyway
+    expect(before).toBeDefined()
+    draw(22)
+    expect((await currentPane()).anyway?.id).toBe(before?.id)
+    mock.screen.mockReturnValue('different')
+    expect((await currentPane()).anyway?.id).not.toBe(before?.id)
+  })
+
+  test('a new local input revision with identical screen text revokes confirmation', async () => {
+    const offer = (await offered())!
+    typing.getState().noteInput('secret', 'x')
+    await expect(anyway({ anyway: offer.id })).rejects.toThrow('selection changed')
+    expect(written()).toEqual([])
+  })
+
+  test.each(['keyboard', 'dictation'])('an edited suffix cannot inherit phone ownership after %s', async source => {
+    mock.stuck = true
+    field()
+    mock.write.mockImplementationOnce(() => screen(text))
+    await expect(execute({ ...request, generation: await generation(), text }, connected)).rejects.toThrow()
+    expect((await offered())?.own).toBe(true)
+    if (source === 'keyboard') typing.getState().noteInput('secret', '\x7f')
+    else typing.getState().markDraft('secret', Date.now())
+    field('please')
+    expect((await currentPane()).draft).toBeUndefined()
+    vi.advanceTimersByTime(4000)
+    const pane = await currentPane()
+    expect(pane.draft).toBeDefined()
+    expect(pane.draft?.own).toBeUndefined()
+    expect(pane.anyway).toBeUndefined()
+    expect(written()).toEqual([pasted])
+  })
+
+  test('a changed readable PC draft is never offered as a retry of the previous paste', async () => {
+    mock.stuck = true
+    field()
+    mock.write.mockImplementationOnce(() => screen(text))
+    await expect(execute({ ...request, generation: await generation(), text }, connected)).rejects.toThrow()
+    const old = (await offered())!
+    field('Different PC text')
+    const pane = await currentPane()
+    expect(pane.draft).toBeDefined()
+    expect(pane.draft?.own).toBeUndefined()
+    expect(pane.anyway).toBeUndefined()
+    await expect(anyway({ op: 'draft.send', anyway: old.id })).rejects.toThrow()
+    expect(written()).toEqual([pasted])
+  })
+
   test('refuses a changed view or a failed redraw before writing', async () => {
     await offered()
     mock.drawn.mockImplementationOnce(async () => { mock.screen.mockReturnValue('different') })
@@ -4428,7 +4540,7 @@ describe('a message is never blocked for good', () => {
     const send = { ...request, generation: await generation(), text: 'One\ntwo' }
     expect((await currentPane()).anyway).toBeUndefined()
     await expect(execute(send, connected)).rejects.toThrow(error)
-    expect((await currentPane()).anyway).toEqual({ id: expect.any(String), refused: true })
+    expect((await currentPane()).anyway).toEqual({ pinned: true, id: expect.any(String), refused: true })
     mock.write.mockImplementationOnce(() => {}).mockImplementationOnce(() => field())
     await anyway({ text: send.text })
     expect(written()).toEqual([mock.bracketed ? '\x1b[200~One\rtwo\x1b[201~' : 'One two', '\r'])

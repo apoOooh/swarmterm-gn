@@ -47,12 +47,20 @@ export function acceptsMessages(p: Pane) {
     (p.status === 'unknown' && p.input === 'message'))
 }
 
+// A held, unrecognised screen may have a fallback. Never transfer that
+// offer to a recognised prompt, request or CLI queue, even between updates.
+export function sendOffer(p?: Pane) {
+  if (!p?.anyway?.id || !p.generation || p.phase === 'exited' || p.question || p.input === 'answer' ||
+      p.cliQueue || (p.menu && (p.menu.held !== 'other' || p.menu.review))) return
+  return p.anyway
+}
+
 // Held text is a message for this conversation, never the answer to another
 // question. Only a manual Send may use a blocked pane's text field.
 export function canRelease(item: Waiting, w: Workspace, p: Pane) {
   if (item.pending || w.saved || !p.generation || p.agent !== item.agent || !acceptsMessages(p) ||
     item.origin !== draftIdentity(w.id + '/' + p.id, p.generation) ||
-    p.action === item.action || p.question || p.menu || p.draft) return false
+    p.action === item.action || p.question || p.menu || p.draft || p.anyway) return false
   return !p.input && (p.status === 'idle' || (p.status === 'working' && !!p.action))
 }
 

@@ -448,7 +448,7 @@ describe('Claude 2.1.353 input', () => {
       await new Promise<void>(resolve => term.write([rule, row, rule, auto].join('\r\n'), resolve))
       const buffer = term.buffer.active
       const rows = Array.from({ length: 4 }, (_, i) => buffer.getLine(i)!.translateToString(true))
-      const plain = (i: number) => draftRow(buffer.getLine(i)!, buffer.getNullCell()).text
+      const plain = (i: number) => draftRow(buffer.getLine(i)!, buffer.getNullCell(), term.cols).text
       expect(plain(1)).toBe('❯\u00a0/goal  [<condition> | clear]')
       expect(remoteInput('claude-code', { rows, plain, cursor: 3, cols: 100 }, '/goal').input).toBe('message')
     } finally {
@@ -494,7 +494,7 @@ describe('ConPTY padding', () => {
         await new Promise<void>(resolve => term.write('\x1b[H' + [rule, row, rule, footer].join('\r\n'), resolve))
         const buffer = term.buffer.active
         const rows = Array.from({ length: 4 }, (_, i) => buffer.getLine(i)!.translateToString(true))
-        const plain = (i: number) => draftRow(buffer.getLine(i)!, buffer.getNullCell()).text
+        const plain = (i: number) => draftRow(buffer.getLine(i)!, buffer.getNullCell(), term.cols).text
         expect(rows[1]).toBe(row)
         expect(plain(1)).toBe(prefix + body)
         const screen = { rows, plain, cursor: 1, cols: 100 }
@@ -642,7 +642,7 @@ describe('CLI status', () => {
           [rule, '❯\u00a0' + row, rule, '⏵⏵ auto mode on (shift+tab to cycle) · ← 5 agents'].join('\r\n'), resolve))
         const buffer = term.buffer.active
         const rows = Array.from({ length: 5 }, (_, i) => buffer.getLine(i)!.translateToString(true))
-        const plain = (i: number) => draftRow(buffer.getLine(i)!, buffer.getNullCell()).text
+        const plain = (i: number) => draftRow(buffer.getLine(i)!, buffer.getNullCell(), term.cols).text
         const typed = (i: number) => Array.from(plain(i), (ch, x) =>
           buffer.getLine(i)!.getCell(x)!.isFgDefault() ? ch : ' ').join('')
         return remoteInput('claude-code', { rows, plain, typed, cursor: 1, cols: 80 }, pasted).input

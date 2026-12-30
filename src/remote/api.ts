@@ -522,7 +522,8 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   if (op !== 'slash.send' && (q.slash !== undefined || (q.confirmed !== undefined && op !== 'pane.resume' && op !== 'account.force' && op !== 'menu.key' && op !== 'queue.steer' && !finishing && q.anyway === undefined))) fail()
   if (op !== 'queue.steer' && q.queue !== undefined) fail()
   if (!finishing && q.draft !== undefined) fail()
-  if (q.anyway !== undefined && op !== 'prompt.send' && op !== 'draft.send') fail()
+  if (q.anyway !== undefined && op !== 'prompt.send' && op !== 'draft.send' &&
+      !(op === 'pane.read' && q.manual === true && !q.confirmed && typeof q.anyway === 'string' && q.anyway)) fail()
   if (q.manual !== undefined && (op !== 'pane.read' || cursor || q.manual !== true || q.offset !== undefined)) fail()
   if (op !== 'menu.key' && [q.menu, q.view, q.key].some(v => v !== undefined)) fail()
   if (q.lastPane !== undefined && op !== 'pane.close') fail()
@@ -759,6 +760,12 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   }
   if (op === 'pane.read' && q.manual === true) {
     if (!spawn || !supported(agent) || getTerminalAgentId(tid) !== agent || q.offset !== undefined) fail()
+    if (q.anyway !== undefined) {
+      // Inventory was rebuilt synchronously above. Never substitute a newer
+      // view for the offer being reviewed or issue a manual key capability.
+      if (item.panes[index]?.anyway?.id !== q.anyway) fail()
+      return { id, generation, ...liveOutput(tid) }
+    }
     return { id, generation, ...manualOutput(tid, issued.generation) }
   }
   if (op === 'pane.read' && q.offset !== undefined) {
