@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Remote keeps your selection in a Codex side question while the agent’s timer or output updates. Live output also keeps the Enter confirmation valid for the same choice. Changing the question, options or highlighted answer still requires a fresh review.
+
 ## [1.37.4] - 2026-12-30
 
 Changes since the last published release, 1.36.8, including local builds 1.37.0 through 1.37.3.

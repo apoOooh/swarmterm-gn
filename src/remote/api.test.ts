@@ -1956,6 +1956,55 @@ test('only the selected Chat watch gets a form and can advance two pages in one 
   expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[B', '\r', '\r'])
 })
 
+// A running Codex turn repaints the transcript and elapsed time above a
+// wrapped side question on every watch tick, including between Down and Enter.
+function sidePicker(seconds: number, second = false, label = 'Finish') {
+  show(['• Working (' + seconds + 's · esc to interrupt)', '', '• Queued follow-up inputs', '',
+    '  Hold the public installers or finish', '  this release?', '',
+    (second ? '    ' : '  › ') + '1. Hold public installers until the', '       split',
+    (second ? '  › ' : '    ') + '2. ' + label + ' as the last combined', '       release',
+    '    3. Other', '', '  enter submit   ctrl+] skip', '  shift+→ main prompt'])
+}
+
+test('Codex side picker keeps the selected answer through background redraws and sends once', async () => {
+  mock.state = 'blocked'
+  sidePicker(1)
+  const { generation } = await currentPane()
+  const target = { workspaceId: 'one', paneId: 'pane', generation }
+  const read = async () => (await execute({ id: 'list', op: 'workspace.list' }, connected, undefined,
+    { ...target, id: 'watch', op: 'watch', forms: true })).workspaces![0].panes[0]
+  const { questionForm, action } = await read()
+  expect(questionForm?.options[1].label).toBe('Finish as the last combined release')
+  sidePicker(2)
+  expect((await read()).questionForm?.token).toBe(questionForm!.token)
+  sidePicker(3)
+  mock.write.mockImplementationOnce(() => sidePicker(4, true)).mockImplementationOnce(() =>
+    show(['? Hold the public installers or finish this release?', '  • Finish as the last combined release']))
+  const payload = { ...target, id: 'pick', op: 'question.submit' as const, action, agent: mock.agent,
+    confirmed: true, formToken: questionForm!.token, answer: { ids: ['2'] } }
+  expect((await execute(payload, connected)).note).toBe('Submitted')
+  await expect(execute(payload, connected)).rejects.toThrow()
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[B', '\r'])
+})
+
+test('Live output Enter survives Codex timer updates but never a changed option or cursor', async () => {
+  mock.state = 'blocked'
+  sidePicker(1, true)
+  const key = await menuRequest({ key: 'enter', confirmed: true })
+  expect(key.view).toBeTruthy()
+  sidePicker(2, false)
+  await expect(execute(key, connected)).rejects.toMatchObject({ reason: 'view' })
+  const next = await menuRequest({ key: 'enter', confirmed: true })
+  sidePicker(3, false, 'Replace')
+  await expect(execute(next, connected)).rejects.toMatchObject({ reason: 'view' })
+  expect(mock.write).not.toHaveBeenCalled()
+  const last = await menuRequest({ key: 'enter', confirmed: true })
+  sidePicker(4, false, 'Replace')
+  mock.write.mockImplementationOnce(() => show(['• Working']))
+  await execute(last, connected)
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\r'])
+})
+
 function showSideQuestion(draft = '') {
   const rule = '─'.repeat(60)
   const rows = ['1 question', 'shift+← to answer', '• Running tools', rule, '› ' + (draft || 'Ask Codex to do anything'), rule,
