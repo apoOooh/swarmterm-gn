@@ -73,6 +73,17 @@ function store(kind: typeof fields[number], value: string) {
 /** Looks like a link from the PC. `openInvitation` decides whether it is a good one. */
 export const isPairingLink = (hash: string) => fields.some(field => hash.startsWith('#' + field + '='))
 
+/** The part after `#` of a pasted link from this site. Like a scan, it still has to pass `openInvitation`. */
+export function pastedLink(text: string) {
+  try {
+    const { origin, pathname, search, username, password, hash } = new URL(text.trim())
+    if (origin !== location.origin || pathname !== '/' || search || username || password || !isPairingLink(hash)) return
+    return hash
+  } catch {
+    // Never pass the text on, not even in an error.
+  }
+}
+
 type Entry = { invitation?: Invitation; problem?: string; auth?: 'start' | 'return' }
 
 export function openInvitation(hash: string): Entry {

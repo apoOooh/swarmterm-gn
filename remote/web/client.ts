@@ -2,6 +2,7 @@ import { random, channel, importSecret, valid, type Channel } from '../../src/re
 import type { Request, Response } from '../../src/remote/protocol'
 import { setupNumber } from '../../src/remote/setup'
 import { keepStorage } from './display'
+import { offerInstall } from './install'
 import {
   clearInvitation, consumeInvitation, discardCredentials, invalidLink, isInvalid, pendingCredentials, setupStopped,
 } from './invitation'
@@ -275,6 +276,7 @@ export class Client {
               }
               return
             }
+            if (invite) offerInstall()
             update({ id: 'ready' })
             return
           }

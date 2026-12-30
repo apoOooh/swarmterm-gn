@@ -1,10 +1,14 @@
 import * as fc from 'fast-check'
 import { afterAll, beforeAll, describe, expect, vi } from 'vitest'
 import { fuzz, hostileText, memoryStorage } from '../../tests/fuzz'
-import { beginPairing, invalidLink, openInvitation, pendingCredentials } from '../../remote/web/invitation'
+import { beginPairing, invalidLink, openInvitation, pastedLink, pendingCredentials } from '../../remote/web/invitation'
 
 const storage = memoryStorage()
-beforeAll(() => { vi.stubGlobal('sessionStorage', storage) })
+const origin = 'https://remote.invalid'
+beforeAll(() => {
+  vi.stubGlobal('sessionStorage', storage)
+  vi.stubGlobal('location', { origin })
+})
 afterAll(() => { vi.unstubAllGlobals() })
 
 const CREDENTIALS = ['enroll', 'setup', 'pair', 'invitationExpires', 'reauth']
@@ -44,6 +48,15 @@ describe('invitation links (fuzz)', () => {
       if (earlier && !hash.includes(earlier.secret)) expect(JSON.stringify([...storage.items])).not.toContain(earlier.secret)
     },
   ))
+
+  fuzz('a pasted link counts only from the start page of this site', fc.property(link, hostileText, ({ hash }, text) => {
+    expect(pastedLink(` ${origin}/${hash}\n`)).toBe(hash)
+    const found = pastedLink(text + hash)
+    if (found !== undefined) expect(new URL((text + hash).trim()).origin).toBe(origin)
+    for (const other of ['http://remote.invalid/', 'https://remote.invalid.example/', 'https://remote.invalid:8443/',
+      'https://a@remote.invalid/', `${origin}/x`, `${origin}/?x`, ''])
+      expect(pastedLink(other + hash)).toBeUndefined()
+  }))
 
   fuzz('the interface never receives a secret', fc.property(link, ({ name, id, secret, hash }) => {
     storage.items.clear()

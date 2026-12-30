@@ -321,6 +321,18 @@ pre {
 .registration-actions button {
   padding-inline: 8px;
 }
+.paste-link {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+}
+.paste-link label {
+  font-weight: 600;
+}
+.paste-link p {
+  margin: 0;
+  font-size: 14px;
+}
 .device details button:first-of-type {
   margin-right: 6px;
 }

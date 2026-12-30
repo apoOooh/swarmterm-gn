@@ -5,8 +5,8 @@ import { grants, type TaskAccess } from '../../src/remote/task-access'
 import type { Request, Response } from '../../src/remote/protocol'
 import type { Client } from './client'
 import { useDialog } from './dialog'
+import { InstallCard } from './install-card'
 import { Notifications } from './notifications'
-import { ReloadCard } from './reload'
 import { useUnsaved } from './unsaved'
 import './settings.css'
 
@@ -227,7 +227,7 @@ function Sheet({ trigger, close }: { trigger: HTMLButtonElement; close: () => vo
       </div>
       <div className="rs-content">
         <Display />
-        <ReloadCard />
+        <InstallCard />
         <Notifications />
         {client ? (
           <Desktop client={client} />

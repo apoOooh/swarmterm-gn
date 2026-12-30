@@ -58,6 +58,55 @@ export const standalone = (page, ios) => page.addInitScript((ios) => {
     ? Object.assign(new EventTarget(), { matches: true, media: query }) : real(query)
 }, ios)
 
+const appCard = page => page.locator('.rs-card').filter({ has: page.getByRole('heading', { name: 'App', exact: true }) })
+const hint = page => page.getByText('SwarmTerm can be an app on this phone.')
+
+/** Safari or another browser on iPhone, not the Home Screen app. */
+const iphone = page => page.addInitScript(() => Object.defineProperty(navigator, 'standalone', { value: false }))
+
+/** The browser is ready to install. Counts in the page how often the prompt opens. */
+const offer = (page, outcome) => page.evaluate((outcome) => {
+  window.prompts ??= 0
+  const event = new Event('beforeinstallprompt', { cancelable: true })
+  event.prompt = async () => { window.prompts++; if (outcome === 'failed') throw Error('Refused') }
+  event.userChoice = Promise.resolve({ outcome })
+  dispatchEvent(event)
+  return event.defaultPrevented
+}, outcome)
+
+/** No sideways scrolling and no cut text, also at 320 px and twice the text size. */
+async function fits(page, area) {
+  await page.setViewportSize({ width: 320, height: 640 })
+  for (const size of ['', '28px']) {
+    await area.evaluate((el, size) => el.querySelectorAll('*').forEach(e => { e.style.fontSize = size }), size)
+    assert.deepEqual(await area.evaluate((el) => [el, ...el.querySelectorAll('*')]
+      .filter(e => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline').map(e => e.tagName)), [])
+  }
+  await area.evaluate((el) => el.querySelectorAll('*').forEach(e => { e.style.fontSize = '' }))
+}
+
+const field = page => page.getByLabel('Paste pairing link')
+const paste = (page, text) => field(page).evaluate((el, text) => {
+  const clipboardData = new DataTransfer()
+  clipboardData.setData('text/plain', text)
+  el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
+}, text)
+
+/** Collects every place where a secret turns up that is not the tab's own storage. */
+function watchLeaks(page, secret) {
+  const found = []
+  page.on('request', (r) => {
+    if ((r.url() + JSON.stringify(r.headers()) + (r.postData() ?? '')).includes(secret)) found.push('request')
+  })
+  page.on('console', (m) => { if (m.text().includes(secret)) found.push('console') })
+  return async () => [...found, ...await page.evaluate((secret) => [
+    ['page', document.documentElement.outerHTML], ['address', location.href],
+    ['history', JSON.stringify(history.state) ?? ''],
+    ['field', [...document.querySelectorAll('input, textarea')].map(e => e.value).join()],
+    ['local storage', JSON.stringify({ ...localStorage })],
+  ].filter(([, text]) => text.includes(secret)).map(([name]) => name), secret)]
+}
+
 export function registerPwa(mobile) {
   mobile('a new version is offered on return and a draft survives until confirmed', async ({ page }) => {
     await draft(page, 'Keep this')
@@ -195,10 +244,10 @@ export function registerPwa(mobile) {
   })
 
   mobile('an installed window reloads from Settings, but not without a connection', async ({ page }) => {
-    const card = page.locator('.rs-card').filter({ has: page.getByRole('heading', { name: 'App', exact: true }) })
+    const card = appCard(page)
     await button(page, 'Settings').tap()
-    await page.getByRole('heading', { name: 'This browser' }).waitFor()
-    assert.equal(await card.count(), 0, 'A browser tab has a reload control of its own')
+    await card.waitFor()
+    assert.equal(await button(card, 'Reload app').count(), 0, 'A browser tab has a reload control of its own')
     await standalone(page)
     await page.reload()
     await mark(page)
@@ -310,4 +359,155 @@ export function registerPwa(mobile) {
       })
     },
   })
+
+  mobile('the install button opens the browser prompt once and then says what to do', async ({ page }) => {
+    const card = appCard(page)
+    await button(page, 'Settings').tap()
+    await card.getByText('Install and create shortcut').waitFor()
+    await fits(page, card)
+    assert.equal(await button(card, 'Install app').count(), 0)
+
+    assert.equal(await offer(page, 'dismissed'), true, 'The browser must not ask by itself')
+    await button(card, 'Install app').waitFor()
+    await fits(page, card)
+    assert.equal(await page.evaluate(() => window.prompts), 0)
+    await button(card, 'Install app').tap()
+    await card.getByText('Install and create shortcut').waitFor()
+    assert.equal(await button(card, 'Install app').count(), 0)
+    assert.equal(await page.evaluate(() => window.prompts), 1)
+
+    await offer(page, 'failed')
+    await button(card, 'Install app').tap()
+    await card.getByText('Install and create shortcut').waitFor()
+
+    await offer(page, 'accepted')
+    await button(card, 'Install app').tap()
+    await card.getByText('Your phone is adding SwarmTerm.').waitFor()
+    await fits(page, card)
+    await page.evaluate(() => dispatchEvent(new Event('appinstalled')))
+    await card.getByText('Installed. Open SwarmTerm from the Home Screen and close this tab.').waitFor()
+    await fits(page, card)
+    assert.equal(await page.evaluate(() => window.prompts), 3)
+    assert.equal(await button(card, 'Install app').count(), 0)
+  })
+
+  mobile('the card in the installed window and on iPhone fits a small screen', async ({ page }) => {
+    const card = appCard(page)
+    await iphone(page)
+    await page.reload()
+    await button(page, 'Settings').tap()
+    await card.getByText('Add to Home Screen').waitFor()
+    await card.getByText('sign in and pair there').waitFor()
+    assert.equal(await card.getByRole('button').count(), 0)
+    await fits(page, card)
+    await standalone(page)
+    await page.reload()
+    await button(page, 'Settings').tap()
+    await card.getByText('Installed. Reload to get the latest version.').waitFor()
+    await fits(page, card)
+  })
+
+  mobile('the first pairing mentions the app once', async (f) => {
+    const { page } = f
+    await hint(page).waitFor()
+    await button(page, 'Dismiss install hint').tap()
+    await hint(page).waitFor({ state: 'detached' })
+    const setup = await f.scanSetup()
+    await button(page, 'Register this PC').tap()
+    await page.getByRole('heading', { name: 'Waiting for your PC' }).waitFor()
+    await setup.online()
+    const { approve } = await setup.approval.promise
+    await approve()
+    await page.getByText('Scanned PC workspace').first().waitFor()
+    assert.equal(await hint(page).count(), 0)
+  }, { installHint: true })
+
+  mobile('pairing in an installed window needs no hint', async ({ page }) => {
+    await page.getByText('Remote access', { exact: true }).waitFor()
+    assert.equal(await hint(page).count(), 0)
+  }, { installHint: true, beforePair: (page) => standalone(page) })
+
+  mobile('a fresh iPhone app signs in, registers and pairs from a pasted link', async (f) => {
+    const { page } = f
+    const setup = await f.scanSetup(false)
+    await page.getByText('This app is not paired with the PC.').waitFor()
+    assert.equal(setup.logins, 1)
+    const leaks = watchLeaks(page, setup.link.split('.').at(-1))
+    await fits(page, page.locator('.paste-link'))
+    await paste(page, setup.link)
+    await button(page, 'Register this PC').waitFor()
+    assert.equal(setup.posts, 0, 'Registration still needs a tap')
+    assert.deepEqual(await leaks(), [])
+    await button(page, 'Register this PC').tap()
+    await page.getByRole('heading', { name: 'Waiting for your PC' }).waitFor()
+    await setup.online()
+    const { number, approve } = await setup.approval.promise
+    await page.getByRole('status').filter({ hasText: number }).waitFor()
+    assert.equal(setup.requests.length, 0, 'Nothing is shown before approval on the PC')
+    await approve()
+    await page.getByText('Scanned PC workspace').first().waitFor()
+    assert.deepEqual([setup.exposed, await leaks()], [false, []])
+  }, { unpaired: true, beforePair: (page) => standalone(page, true) })
+
+  mobile('a pasted link must come from this site and be complete', async (f) => {
+    const { page } = f
+    await field(page).waitFor()
+    const [id, secret] = f.pairingLink.split('=')[1].split('.')
+    const leaks = watchLeaks(page, secret)
+    const refused = page.getByRole('alert').filter({ hasText: 'That is not a pairing link from this site.' })
+    const pair = '#pair=' + id + '.' + secret
+    for (const text of [
+      'https://remote.invalid.example/' + pair, 'http://remote.invalid/' + pair, 'https://user@remote.invalid/' + pair,
+      origin + '/other' + pair, origin + '/?next=1' + pair, origin + '/#reauth', origin + '/#other=' + secret,
+      'javascript:' + secret, secret, pair, '',
+    ]) {
+      await paste(page, text)
+      await refused.waitFor()
+      assert.equal(await field(page).inputValue(), '')
+      // A link that is accepted for its site takes the message away again.
+      await paste(page, origin + '/#pair=' + id)
+      await page.getByText('Link expired or invalid.').waitFor()
+      await refused.waitFor({ state: 'detached' })
+    }
+    for (const hash of ['pair=' + id, 'pair=' + id + '.' + id, 'pair=' + id + '.' + secret + '.setup',
+      'enroll=' + id + '.' + secret, 'setup=' + secret, 'pair=' + id + '.' + secret.slice(1)]) {
+      await paste(page, secret)
+      await refused.waitFor()
+      await paste(page, origin + '/#' + hash)
+      await refused.waitFor({ state: 'detached' })
+      await page.getByText('Link expired or invalid.').waitFor()
+      assert.ok(await page.evaluate(() => ['setup', 'enroll', 'pair'].every(kind => sessionStorage.getItem(kind) === null)))
+    }
+    // Typed text waits for the button. Text that a keyboard inserts at once does not.
+    await field(page).pressSequentially('abc')
+    assert.equal(await field(page).inputValue(), 'abc')
+    await button(page, 'Use link').tap()
+    await refused.waitFor()
+    assert.equal(await field(page).inputValue(), '')
+    assert.deepEqual(await leaks(), [])
+    assert.equal(f.connections, 0)
+    await field(page).fill('  ' + f.pairingLink + '\n')
+    await page.getByText('Remote access', { exact: true }).waitFor()
+    assert.deepEqual(await leaks(), [])
+  }, { unpaired: true })
+
+  mobile('an expired pasted link says how to get a fresh one', async (f) => {
+    const { page } = f
+    await field(page).waitFor()
+    const leaks = watchLeaks(page, 'e'.repeat(64))
+    // The gateway does not know this registration any more.
+    await paste(page, origin + '/#setup=' + random() + '.' + 'e'.repeat(64))
+    await button(page, 'Register this PC').tap()
+    await page.getByText('Enrollment expired.').waitFor()
+    await field(page).waitFor()
+    // A pairing link for a PC that never comes online ends after two minutes.
+    await page.clock.install()
+    await paste(page, origin + '/#pair=' + random() + '.' + 'e'.repeat(64))
+    await page.getByRole('heading', { name: 'Waiting for your PC' }).waitFor()
+    await page.clock.fastForward(121000)
+    await page.getByText('Pairing stopped.').waitFor()
+    await field(page).waitFor()
+    assert.deepEqual(await leaks(), [])
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('pair')), null)
+  }, { unpaired: true })
 }

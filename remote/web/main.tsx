@@ -12,6 +12,9 @@ import {
 import { ResumeProvider } from './resume-status'
 import { Session } from './session'
 import { useConfirmation } from './confirmation'
+import { homeScreenApp } from './display'
+import { InstallFirst, InstallHint } from './install-card'
+import { PasteLink } from './paste-link'
 import { stopNotifications } from './push'
 import { UpdateNotice } from './reload'
 import { useUnsaved } from './unsaved'
@@ -40,6 +43,8 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
   const [pc, select] = useState('')
   const [invite, setInvite] = useState(invitation)
   const [loaded, show] = useState(false)
+  // The last step ended without a usable key, so the next one is a new link.
+  const [unpaired, needLink] = useState(!!problem)
   const [posting, lock] = useState<'register' | 'logout' | 'access'>()
   const confirmation = useConfirmation<Device[]>()
   const scanned = useConfirmation<never>()
@@ -66,6 +71,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
     select('')
     setInvite(undefined)
     lock(undefined)
+    needLink(!!message)
     try {
       cleanup()
       warn(message)
@@ -158,11 +164,15 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
       if (attempt !== revision.current) return
       if (key && !(restoring && key.invite)) {
         warn('')
+        needLink(false)
         if (!restoring) trail.visit({ pc: id })
         select(id)
       } else {
         if (restoring) trail.visit({}, true)
-        warn('Open Settings → Remote control on the PC and scan its QR code.')
+        needLink(true)
+        warn(homeScreenApp()
+          ? 'This app is not paired with the PC. Open Settings → Remote control on the PC and paste its pairing link below.'
+          : 'Open Settings → Remote control on the PC and scan its QR code.')
       }
     } catch (error) {
       if (attempt !== revision.current) return
@@ -212,6 +222,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
       if (next.auth === 'start') return signIn()
       auto.current = !next.problem
       warn(next.problem ?? '')
+      needLink(!!next.problem)
       setInvite(next.invitation)
     } catch {
       warn(storageAdvice)
@@ -361,6 +372,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
             <MonitorSmartphone size={30} aria-hidden="true" />
             <h2>Check the code on your PC</h2>
             <p>Only register your own PC. This code must match the one in Remote control settings.</p>
+            <InstallFirst />
             <b>{invite.code}</b>
             <div className="registration-actions">
               <button onClick={() => cancel('')}>Cancel</button>
@@ -374,7 +386,8 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
           <div className="empty-devices">
             <MonitorSmartphone size={30} aria-hidden="true" />
             <h2>Connect your first PC</h2>
-            <p>On your PC, open SwarmTerm → Settings → Remote control. Enable remote control and scan the QR code with this phone.</p>
+            <p>On your PC, open SwarmTerm → Settings → Remote control. Enable remote control{homeScreenApp() ? ' to see the QR code.' : ' and scan the QR code with this phone.'}</p>
+            <InstallFirst />
           </div>
         )}
         {!invite && !posting && devices.map((d) => (
@@ -409,6 +422,8 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
             </details>
           </div>
         ))}
+        {/* A scanned link never opens in the Home Screen app, so there it is always at hand. */}
+        {loaded && !invite && !posting && (!devices.length || unpaired || homeScreenApp()) && <PasteLink open={follow} />}
       </article>
     </section>
   )
@@ -437,7 +452,7 @@ function start() {
       return
     }
     trail.visit({})
-    createRoot(root).render(<ResumeProvider><UpdateNotice /><Home invitation={invitation} problem={problem} /></ResumeProvider>)
+    createRoot(root).render(<ResumeProvider><UpdateNotice /><InstallHint /><Home invitation={invitation} problem={problem} /></ResumeProvider>)
   } catch {
     notice(storageAdvice)
   }

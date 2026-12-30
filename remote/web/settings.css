@@ -89,6 +89,18 @@
   font-size: 14px;
   margin: 6px 0 10px;
 }
+.rs-install :is(ul, ol) {
+  margin: 6px 0 10px;
+  padding-left: 20px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.rs-install li + li {
+  margin-top: 6px;
+}
+.rs-install b {
+  color: var(--text);
+}
 .rs-card label {
   min-height: 48px;
   font-size: 15px;

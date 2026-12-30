@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useConfirmation } from './confirmation'
-import { installed } from './display'
 import { unsaved } from './unsaved'
 import { dismissUpdate, unreachable, useReachable, useUpdate } from './update'
 
@@ -39,19 +38,6 @@ export function UpdateNotice() {
         <ReloadButton label="Reload" />
         <button aria-label="Dismiss update notice" onClick={dismissUpdate}>×</button>
       </div>}
-    </div>
-  )
-}
-
-/** Settings. The only reload control of a window without browser controls. */
-export function ReloadCard() {
-  const update = useUpdate() !== 'none'
-  if (!update && !installed()) return null
-  return (
-    <div className="rs-card">
-      <h3>App</h3>
-      <p>{update ? 'An update is ready.' : 'Reload to get the latest version.'}</p>
-      <ReloadButton label="Reload app" />
     </div>
   )
 }
