@@ -1,3 +1,4 @@
+import { MessageTime } from './message-time'
 import { ReplyButton } from './reply'
 import { memo, type ReactNode } from 'react'
 import type { Message } from '../../src/remote/protocol'
@@ -107,7 +108,9 @@ const Row = memo(function Row({ m, agent, acknowledged }: { m: Message; agent: s
   return (
     <div className={m.role} data-message={m.key}>
       <small>
-        {m.role === 'user' ? 'You' : <><AgentIcon agent={agent} />{agentName(agent)}<ReplyButton m={m} agent={agent} /></>}
+        {m.role === 'user' ? 'You' : <><AgentIcon agent={agent} />{agentName(agent)}</>}
+        <MessageTime at={m.at ?? acknowledged?.started} />
+        {m.role === 'assistant' && <ReplyButton m={m} agent={agent} />}
         {acknowledged && <ReceiptMark status="In conversation" />}
       </small>
       {m.role === 'assistant' ? <Answer text={m.text} media={m.media} />

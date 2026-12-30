@@ -31,6 +31,61 @@ async function selectedVisible(page, selector, text) {
 // Measurements use real nested controls, including the scrollable phone panel.
 // An element fitting the document can still extend beyond its own scrollport.
 export function registerLayout(mobile) {
+  mobile('chat timestamps default off, follow local time, survive reload and reset', async ({ page }) => {
+    await open(page)
+    const stamps = page.locator('.thread .message-time:visible')
+    assert.equal(await stamps.count(), 0)
+    const settings = async () => {
+      await button(page, 'Switch panes').tap()
+      await button(page.locator('.drawer-heading'), 'Settings').tap()
+      return page.getByLabel('Show message timestamps')
+    }
+    const back = async () => {
+      await button(page, 'Close settings').tap()
+      await button(page, 'Close pane switcher').tap()
+    }
+    const option = await settings()
+    assert.equal(await option.isChecked(), false)
+    await option.check()
+    await back()
+    const expected = await page.evaluate(() => new Intl.DateTimeFormat(undefined, {
+      hour: '2-digit', minute: '2-digit',
+    }).format(new Date('2026-12-30T09:08:00Z')))
+    for (const width of [555, 320, 280]) {
+      await resize(page, width, 700)
+      assert.deepEqual(await stamps.allTextContents(), [expected, expected])
+      assert.ok(await stamps.evaluateAll(els => els.every(el => {
+        const label = el.parentElement
+        const rect = el.getBoundingClientRect()
+        const text = label.closest('.user') ? 'You' : 'Claude Code'
+        return label.textContent.startsWith(text) && rect.left > label.getBoundingClientRect().left &&
+          rect.right <= label.getBoundingClientRect().right + 1 && el.dateTime === '2026-12-30T09:08:00.000Z' &&
+          label.scrollWidth <= label.clientWidth + 1
+      })))
+      if (process.env.REMOTE_TIME_SHOTS) await page.screenshot({path: process.env.REMOTE_TIME_SHOTS + '/' + width + '.png'})
+    }
+    await page.reload()
+    await open(page)
+    await stamps.first().waitFor()
+    assert.ok(await (await settings()).isChecked())
+    await button(page, 'Reset display preferences').tap()
+    await back()
+    assert.equal(await stamps.count(), 0)
+  }, {
+    snapshot: (() => {
+      const snapshot = inventory()
+      snapshot.workspaces[0].panes[1].agent = 'claude-code'
+      return snapshot
+    })(),
+    content(q, data) {
+      data.page.messages[0].at = '2026-12-30T09:08:00Z'
+      data.page.messages[1].at = '2026-12-30T11:08:00+02:00'
+      data.page.messages.push({ role: 'assistant', key: '3', text: 'No timestamp' },
+        { role: 'user', key: '4', text: 'Invalid timestamp', at: 'invalid' })
+      return data
+    },
+  })
+
   mobile('layout keeps Settings version centered and title free of a focus ring', async ({ page }) => {
     const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
     await button(page, 'Settings').tap()

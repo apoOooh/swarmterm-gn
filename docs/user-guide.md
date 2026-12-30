@@ -1198,6 +1198,13 @@ under **Account**. Adding or signing in to an account needs the PC.
 
 ### Read replies and preview media
 
+Turn on **Settings → This browser → Show message timestamps** to see a
+local time beside **You** and the agent's name. It starts off. Remote
+uses the time recorded by the CLI when available. A newly submitted phone
+message can show its local send time until the conversation updates.
+Messages without a usable time show only the sender. Resetting display
+preferences hides the times again.
+
 In **Chat**, scroll wide tables sideways and tap **Copy code** on a code
 block to copy it to your phone's clipboard. Code can include syntax colours.
 Large or complex replies can appear as plain text. Markdown images show a
