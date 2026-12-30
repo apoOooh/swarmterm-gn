@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { showNames, showsNames } from './notification-labels'
 import { listDevices, type Device } from './client'
 import { enabledKinds, kinds, pushKey, pushSupport, sendTest, turnOff, turnOn, type Kind } from './push'
 
@@ -31,6 +32,16 @@ export function Notifications() {
   const [notice, setNotice] = useState('')
   const turn = useRef(0)
   const pc = chosen || (devices.find(d => d.id === lastPc()) ?? devices[0])?.id
+
+  const [details, setDetails] = useState(false)
+  useEffect(() => {
+    let active = true
+    setDetails(false)
+    if (pc && on?.includes('waiting')) void showsNames(pc).then(value => {
+      if (active) setDetails(value)
+    }).catch(() => {})
+    return () => { active = false }
+  }, [pc, on])
 
   async function load() {
     const current = pushSupport()
@@ -98,8 +109,8 @@ export function Notifications() {
       <h3>Notifications</h3>
       {support !== 'ready' ? <p role="status">{advice[support]}</p> : <>
         <p>
-          For this browser, also while the page is closed. They say only that an agent waits, never which one or why.
-          The PC needs a current SwarmTerm version.
+          Tap “Agent needs input” to open the chat for a question or other request, even when the app is closed.
+          Requires an updated PC.
         </p>
         {devices.length > 1 && (
           <label>
@@ -115,6 +126,13 @@ export function Notifications() {
             <input type="checkbox" checked={on.includes(kind)} disabled={busy} onChange={() => toggle(kind)} />
           </label>
         ))}
+        {pc && on?.includes('waiting') && <label>
+          Save workspace and chat names on this device and show them on the lock screen when available
+          <input type="checkbox" checked={details} disabled={busy} onChange={() => void act(async () => {
+            await showNames(pc, !details)
+            return ''
+          }, 'Could not change notification details.')} />
+        </label>}
         <div role="status">{notice || (!on ? 'Checking…' : busy ? 'Updating…' : on.length ? 'On' : 'Off')}</div>
         {!!on?.length && <button disabled={busy} onClick={test}>Send test</button>}
       </>}

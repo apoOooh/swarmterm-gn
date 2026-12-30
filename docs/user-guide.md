@@ -932,7 +932,10 @@ inside it.
 
 - **Update ready** appears when a new version has been deployed. An installed window
   has **Settings → App → Reload app** instead of the browser's reload button. Both
-  ask first if a draft or a selected file would be lost.
+  ask first if a draft or a selected file would be lost. The in-app reload returns
+  to the chat, Live output or directory underneath Settings after reconnecting.
+  If that conversation has changed, choose it again. Dialogs and unfinished
+  actions do not reopen.
 - Only one phone can be paired with a PC at a time, whether iPhone or Android.
 - Before you remove the app, choose **Manage access → Unpair browser** in the list of
   PCs for each PC, then **Sign out**. On Android the key and the sign-in are
@@ -957,8 +960,14 @@ The browser asks for permission when you turn on the first one. **Send test**
 sends a real notification. With several PCs, choose the PC first. Each
 browser has its own choice.
 
-A notification never says which project, pane or agent it is about. Tap it to
-open SwarmTerm Remote. You may have to sign in again. Apart from
+Tap **Agent needs input** to open the chat that raised the question. You may
+have to sign in again. A closed or replaced chat cannot be reopened this way.
+Updated PCs and phones show a short PC identifier by default. To see the last
+known workspace and chat names, enable **Save workspace and chat names** in
+Notifications. This saves names on the phone and can reveal them on the lock
+screen. A chat the phone has never seen shows only the PC identifier.
+Administrator requests, tests and older notifications open Remote without
+selecting a chat. Apart from
 **Send test**, nothing is sent while a phone is connected to the PC and shows the page, while the PC is offline, or
 before Windows sign-in. If you leave the page right after something came up and
 have not answered it, the notification still follows.

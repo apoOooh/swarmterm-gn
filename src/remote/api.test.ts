@@ -227,7 +227,7 @@ vi.mock('@/components/TerminalPane/account-switch-runtime', () => ({
 }))
 import { usePendingSwitchStore } from '@/store/pending-switch-store'
 import { useAccountUsageStore } from '@/store/account-usage-store'
-import { clearPeerCatalogs, execute } from './api'
+import { clearPeerCatalogs, execute, noticeFor } from './api'
 import { reason } from './reason'
 const request = {
   id: 'a',
@@ -241,6 +241,18 @@ async function currentPane() {
   const data = await execute({ id: 'list', op: 'workspace.list' }, () => true)
   return data.workspaces![0].panes[0]
 }
+test('notification references survive reconnect but never a replacement process', async () => {
+  const pane = await currentPane()
+  const notice = noticeFor('secret')
+  expect(notice).toMatch(/^[a-f0-9]{64}$/)
+  expect(notice).toBe(pane.notice)
+  expect(notice).not.toBe(pane.generation)
+  clearPeerCatalogs({ keepSavedChats: true })
+  expect((await currentPane()).notice).toBe(notice)
+  mock.generation = 'run2'
+  expect((await currentPane()).notice).not.toBe(notice)
+})
+
 async function generation() {
   return (await currentPane()).generation!
 }

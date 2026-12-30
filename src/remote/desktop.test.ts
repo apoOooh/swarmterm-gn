@@ -47,6 +47,7 @@ import { openUrl } from '@/tauri/opener'
 vi.mock('@/tauri/clipboard', () => ({ writeClipboard: vi.fn() }))
 vi.mock('@/tauri/opener', () => ({ openUrl: vi.fn() }))
 vi.mock('./api', () => ({
+  noticeFor: vi.fn(),
   clearPeerCatalogs: vi.fn(),
   execute: async (q: Request) => {
     native.calls.push(q.op)
@@ -57,7 +58,7 @@ vi.mock('./api', () => ({
     return { id: q.id }
   },
 }))
-import { clearPeerCatalogs } from './api'
+import { clearPeerCatalogs, noticeFor } from './api'
 import {
   startRemote, deferPhoneAccess, login, copyLogin, enable, disable, revoke, useRemote, pair, pairQr, setupQr,
   confirmPhone, disconnect, notifyPhone, resume, settlePhone,
@@ -1100,6 +1101,13 @@ test('notifyPhone sends only the kind, and only to a gateway that offers it for 
     settlePhone('admin')
     expect(ws.frames.slice(1)).toEqual([
       '{"kind":"notify","type":"admin"}', '{"kind":"notify","type":"waiting"}', '{"kind":"settled","type":"admin"}',
+    ])
+    const notice = random()
+    vi.mocked(noticeFor).mockReturnValueOnce(notice)
+    notifyPhone('waiting', 'private-terminal-id')
+    settlePhone('waiting', 'private-terminal-id')
+    expect(ws.frames.slice(-2).map(s => JSON.parse(s))).toEqual([
+      { kind: 'notify', type: 'waiting', notice }, { kind: 'settled', type: 'waiting', notice },
     ])
     // The gateway drops the old phone's subscriptions on this flag.
     await revoke()

@@ -262,6 +262,8 @@ export type LaunchAgent = {
   pools?: LaunchPools
 }
 export type Pane = {
+  /** Navigation only. Never accepted as a command handle. */
+  notice?: string
   agentTree?: true
   agentRevision?: number
   id: string

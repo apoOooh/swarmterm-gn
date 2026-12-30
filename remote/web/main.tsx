@@ -17,7 +17,8 @@ import { InstallFirst, InstallHint } from './install-card'
 import { PasteLink } from './paste-link'
 import { stopNotifications } from './push'
 import { UpdateNotice } from './reload'
-import { useUnsaved } from './unsaved'
+import { fromNotification, remember, takeReturn } from './return'
+import { unsaved, useUnsaved } from './unsaved'
 import { valid } from '../../src/remote/channel'
 
 // Some mobile browsers resize only the visual viewport for the keyboard.
@@ -37,7 +38,7 @@ const logoutKey = 'remote.logout'
 const signIn = () => location.assign('/auth/login')
 const reload = () => location.reload()
 
-function Home({ invitation, problem }: { invitation?: Invitation; problem?: string }) {
+function Home({ invitation, problem, stayHome }: { stayHome?: boolean; invitation?: Invitation; problem?: string }) {
   const [devices, set] = useState<Device[]>([])
   const [error, warn] = useState(problem ?? '')
   const [pc, select] = useState('')
@@ -50,18 +51,23 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
   const scanned = useConfirmation<never>()
   const checked = useRef(false)
   const [expired, setExpired] = useState(false)
-  const auto = useRef(!problem)
+  const auto = useRef(!problem && !stayHome)
   const revision = useRef(0)
+  const destination = useRef(trail.current.pc ? trail.current : undefined)
+  const [incoming, receive] = useState<{ notice: string }>()
 
   useUnsaved(!pc && !!(invite || posting))
 
   useTraversal(pc ? undefined : route => {
     auto.current = false
+    destination.current = undefined
     revision.current++
     if (route.pc) void connect(route.pc, true)
   }, () => !!posting || !!invite)
 
   function cancel(message: string, cleanup = clearInvitation) {
+    destination.current = undefined
+    receive(undefined)
     // Invalidate in-flight registration, key lookups and polls before removing the credentials.
     confirmation.cancel()
     scanned.cancel()
@@ -232,11 +238,44 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
 
   useEffect(() => {
     // A scanner can reuse an existing tab or app window, where hash navigation does not reload the app.
+    function openChat(route: ReturnType<typeof fromNotification>) {
+      if (!route?.pc || !route.notice) return
+      if (posting || (invite && (!pc || pendingPair(pc)))) return warn('Finish the current step before opening a chat.')
+      if (expired && !pc) {
+        remember(route)
+        return signIn()
+      }
+      const { pc: id, notice } = route
+      const open = () => {
+        if (id === pc) return receive({ notice })
+        cancel('')
+        trail.visit({ pc: id })
+        trail.visit(route)
+        void connect(id, true)
+      }
+      if (!unsaved() && !document.querySelector('dialog[open]')) return open()
+      scanned.cancel()
+      scanned.ask({
+        title: 'Open the chat that needs input?', target: 'PC · ' + id.slice(0, 8),
+        detail: id === pc ? 'This closes open panels. Unfinished steps may be lost.' :
+          'Switching PCs discards unsent drafts, files and unfinished steps.',
+        action: 'Open chat', dismiss: 'Stay here', accept: open,
+      })
+    }
+    function message(event: MessageEvent) {
+      if (event.origin !== location.origin) return
+      if (event.data?.checkInput) {
+        event.ports[0]?.postMessage(pc === event.data.checkInput ? 'matching' : 'ready')
+        return
+      }
+      openChat(fromNotification(event.data?.input))
+    }
     function scan() {
       const hash = location.hash
       if (!hash) return
       history.replaceState(history.state, '', '/')
       trail.visit(trail.current, true)
+      if (fromNotification(hash)) return openChat(fromNotification(hash))
       if (posting) return warn('SwarmTerm was busy with another step. Scan the code again.')
       if (!pc) return follow(hash)
       // Nothing else is worth a session. `#reauth` belongs in a new window,
@@ -254,8 +293,12 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
       })
     }
     window.addEventListener('hashchange', scan)
-    return () => window.removeEventListener('hashchange', scan)
-  }, [pc, posting])
+    navigator.serviceWorker?.addEventListener?.('message', message)
+    return () => {
+      window.removeEventListener('hashchange', scan)
+      navigator.serviceWorker?.removeEventListener?.('message', message)
+    }
+  }, [pc, posting, invite, expired])
 
   useEffect(() => {
     if (!invite || pc || posting) return
@@ -282,7 +325,10 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
           confirmation.update()
           // Only a new visit may initiate SSO automatically. A background
           // poll must never undo a sign-out, even without storage events.
-          if (!checked.current && auto.current) return signIn()
+          if (!checked.current && auto.current) {
+            if (destination.current) remember(destination.current)
+            return signIn()
+          }
           setExpired(true)
           return
         }
@@ -304,6 +350,11 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
             select(invite.target)
           }
           return
+        }
+        if (destination.current?.pc) {
+          const route = destination.current
+          destination.current = undefined
+          return void connect(route.pc!, true)
         }
         let target
         try {
@@ -338,10 +389,11 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
       <button className="primary" onClick={signIn}>Sign in</button>
     </div>
   )
-  if (pc) return <>{scanned.dialog}<Session key={pc} pc={pc} leave={cancel} /></>
+  if (pc) return <>{scanned.dialog}<Session key={pc} pc={pc} incoming={incoming} leave={cancel} /></>
   return (
     <section className="computers">
       {confirmation.dialog}
+      {scanned.dialog}
       <header>
         <span className="brand"><SquareTerminal aria-hidden="true" size={22} />SwarmTerm</span>
         <button disabled={posting === 'logout' || posting === 'access'} onClick={e => confirmation.ask({
@@ -446,7 +498,9 @@ function start() {
   const hash = location.hash
   history.replaceState(null, '', '/')
   try {
-    const { invitation, problem, auth } = openInvitation(hash)
+    const pending = takeReturn()
+    const alert = fromNotification(hash)
+    const { invitation, problem, auth } = openInvitation(alert ? '' : hash)
     if (auth === 'start') {
       signIn()
       return
@@ -455,8 +509,13 @@ function start() {
       notice('Return to your original tab to reconnect. You can close this tab.')
       return
     }
+    const route = !problem && !invitation && (alert ?? (!hash && pending))
     trail.visit({})
-    createRoot(root).render(<ResumeProvider><UpdateNotice /><InstallHint /><Home invitation={invitation} problem={problem} /></ResumeProvider>)
+    if (route && route.pc) {
+      if (route.target || route.notice || route.recentId) trail.visit({ pc: route.pc, saved: route.saved })
+      trail.visit(route)
+    }
+    createRoot(root).render(<ResumeProvider><UpdateNotice /><InstallHint /><Home stayHome={!!route && !route.pc} invitation={invitation} problem={problem} /></ResumeProvider>)
   } catch {
     notice(storageAdvice)
   }

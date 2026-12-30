@@ -23,9 +23,12 @@ export function pruneReadings<T>(rows: Workspace[], chats: Map<string, T>, live?
 }
 
 // Only opaque keys go in browser state. Routes, device IDs and selection
-// handles live in this document and expire on reload. No commands are stored.
+// handles live here except for the one-time explicit reload handoff. No commands are stored.
 export type Route = {
   pc?: string
+  notice?: string
+  recentId?: string
+  reloading?: boolean
   saved?: boolean
   target?: string
   generation?: string

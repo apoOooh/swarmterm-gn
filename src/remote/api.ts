@@ -117,6 +117,7 @@ function savedInventory(entries: SavedWorkspace[]) {
 // A PTY can switch conversations without respawning. Keep the identity tuple
 // local and issue a new opaque handle whenever the observed target changes.
 type Target = {
+  notice: string
   usageCursor?: UsageCursor
   lastMediaProbe?: { paths: string; at: number }
   accountStamp?: AccountStamp
@@ -246,7 +247,7 @@ function target(workspace: Project, pane: LeafNode) {
   }
   let entry = targets.get(tid)
   if (!entry || !sameTarget(entry, observed)) {
-    entry = { ...observed, generation: random() }
+    entry = { ...observed, generation: random(), notice: random() }
     targets.set(tid, entry)
   }
   entry.unknownSince = !state || state.state === 'unknown' ? entry.unknownSince ?? Date.now() : undefined
@@ -267,7 +268,7 @@ function target(workspace: Project, pane: LeafNode) {
     if (entry.slash?.state !== state.state || entry.slash.since !== state.sinceMs || entry.slash.revision !== revision)
       entry.slash = { state: state.state, since: state.sinceMs, revision, token: random() }
   } else delete entry.slash
-  return { generation: entry.generation, input, question, action: entry.action?.token, account, slash: entry.slash?.token }
+  return { notice: entry.notice, generation: entry.generation, input, question, action: entry.action?.token, account, slash: entry.slash?.token }
 }
 
 // Capture the generation when a path enters the strip, even if opening it
@@ -326,6 +327,13 @@ function resumeHere(p: LeafNode, idle?: string) {
   if (!field?.composer?.empty || field.queue) return
   const screen = getRemoteScreen(tid)
   if (screen && !screen.menu && !screen.held && screen.requestedAt === undefined) return idle
+}
+
+export function noticeFor(tid: string) {
+  for (const w of app().workspaces) {
+    const pane = collectLeaves(w.layout).find(p => p.terminalId === tid)
+    if (pane) return target(w, pane).notice
+  }
 }
 
 function inventory(watching?: () => boolean, watched?: Request): Workspace[] {

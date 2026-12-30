@@ -174,7 +174,7 @@ earlier behavior, so gateway, phone page and desktop can be updated in any order
 | `pong` with `quiet` | Milliseconds since the PC's own code last answered. The phone warns above 20 seconds. |
 | `online` and `joined` with `push` | The gateway can send notifications. Only then the PC sends `notify` and the phone `visible`. |
 | PC `notify` with `type` | `admin` or `waiting`. Asks for a notification of that kind. |
-| PC `settled` with `type` | Nothing of this kind waits any more. Drops a notification kept back for a phone in view. |
+| PC `settled` with `type` | Drops the deferred notification for this kind and optional conversation reference. |
 | PC hello `paired: false` | No phone is paired. The gateway deletes the PC's push subscriptions. |
 | Phone `visible` | Whether the page is in view. A phone that never says counts as in view. |
 | Phone `closed` | One report for the log: why the tab lost its last working connection and how many attempts it has made since. |
@@ -220,8 +220,15 @@ that lost its network counts as in view for up to 35.
 ### Notifications
 
 A browser registers `public/sw.js` once per kind, under `/notify/admin/` and
-`/notify/waiting/`, and gets one push subscription for each. The push has no body.
-The worker derives its fixed text from its scope.
+`/notify/waiting/`, and gets one push subscription for each. Admin, test and legacy pushes are empty.
+For waiting chats, `notify` and `settled` may include a random `notice`.
+The gateway uses subscription keys (`p256dh`, `auth`) from subscribe or
+authenticated status to encrypt `{pc,notice}` for Web Push. Only a matching
+pane in fresh paired inventory can open. The browser can optionally retain
+workspace and chat labels in the local `remote-labels` database. Old clients
+remain compatible. Deploy the gateway with its lockfile dependencies, the
+web bundle including sw.js and the desktop. Open the updated app on each PC
+connection to refresh existing subscriptions.
 
 | Request | Meaning |
 | --- | --- |

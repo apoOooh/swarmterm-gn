@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useConfirmation } from './confirmation'
+import { reloadView } from './return'
 import { unsaved } from './unsaved'
 import { dismissUpdate, unreachable, useReachable, useUpdate } from './update'
 
@@ -17,12 +18,12 @@ export function ReloadButton({ label }: { label: string }) {
     const before = openDialogs()
     if (!await reachable()) return warn(unreachable)
     // Not every dialog marks its work as unsaved. One opened during the check may hold some.
-    if (!unsaved() && openDialogs().every(dialog => before.includes(dialog))) return location.reload()
+    if (!unsaved() && openDialogs().every(dialog => before.includes(dialog))) return reloadView()
     confirmation.ask({
       trigger, title: 'Discard and reload?', target: 'SwarmTerm Remote',
       detail: 'Reloading discards unsent drafts, selected files and unfinished steps in this window. ' +
         'The PC keeps your conversation history.',
-      action: 'Discard and reload', accept: () => location.reload(),
+      action: 'Discard and reload', accept: () => reloadView(),
     })
   }
   return <>

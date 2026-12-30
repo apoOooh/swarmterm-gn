@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createPublicKey, verify } from 'node:crypto'
+import { createECDH, randomBytes, createPublicKey, verify } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
@@ -307,6 +307,13 @@ pushTest('a notification kept back is sent if the phone hides or leaves soon aft
   assert.deepEqual(await visible(true), [])
   assert.deepEqual(await visible(false), [])
   await visible(true)
+  // Answering one chat cannot cancel another chat's deferred alert.
+  const first = random(), second = random()
+  for (const notice of [first, second]) pc.send(JSON.stringify({ kind: 'notify', type: 'waiting', notice }))
+  pc.send(JSON.stringify({ kind: 'settled', type: 'waiting', notice: first }))
+  await f.settle(pc)
+  assert.deepEqual(await visible(false), ['waiting'])
+  await visible(true)
   // Long enough on screen to have been seen.
   assert.deepEqual(await f.notify(pc, 'waiting'), [])
   now += 41000
@@ -411,9 +418,26 @@ test('a phone revoked while the key is unusable stays unsubscribed', { timeout: 
   })
 })
 
+pushTest('existing waiting subscriptions upgrade to encrypted per-chat notifications', async f => {
+  const { id, token } = await f.enroll()
+  await f.subscribe(id, 'waiting', 'one')
+  const pc = await f.open('desktop', { id, token, paired: true })
+  const keys = { p256dh: createECDH('prime256v1').generateKeys().toString('base64url'), auth: randomBytes(16).toString('base64url') }
+  await f.http('push/status', { id, kind: 'waiting', endpoint: endpoint('one'), keys })
+  const notices = [random(), random()]
+  for (const notice of notices) pc.send(JSON.stringify({ kind: 'notify', type: 'waiting', notice }))
+  await f.settle(pc)
+  assert.deepEqual(f.sent.map(req => req.headers.Topic), notices.map(n => n.slice(0, 32)))
+  for (const req of f.sent) {
+    assert.equal(req.headers['Content-Encoding'], 'aes128gcm')
+    assert.ok(req.body.length > 100)
+    assert.ok(!req.body.includes(id))
+  }
+})
+
 test('the service worker shows a fixed text and opens only its own page', async () => {
   const source = readFileSync(new URL('../web/public/sw.js', import.meta.url), 'utf8')
-  assert.doesNotMatch(source, /caches|importScripts|event\.data|'fetch'/)
+  assert.doesNotMatch(source, /caches|importScripts|'fetch'/)
   function worker(kind, pages = []) {
     const handlers = {}, shown = [], opened = []
     const self = {
@@ -424,7 +448,7 @@ test('the service worker shows a fixed text and opens only its own page', async 
       clients: { matchAll: async () => pages, openWindow: async (url) => void opened.push(url) },
       addEventListener: (name, run) => { handlers[name] = run },
     }
-    vm.runInNewContext(source, { self, URL })
+    vm.runInNewContext(source, { self, URL, MessageChannel, setTimeout, clearTimeout })
     const fire = async (name, event = {}) => {
       let done
       handlers[name]({ ...event, waitUntil: (promise) => { done = promise } })
@@ -436,7 +460,7 @@ test('the service worker shows a fixed text and opens only its own page', async 
   await admin.fire('push', { data: { text: () => 'ignored' } })
   await waiting.fire('push')
   assert.deepEqual([admin, waiting].map(({ shown }) => [shown.length, shown[0].title, shown[0].tag]),
-    [[1, 'Admin request', 'admin'], [1, 'Agent waiting', 'waiting']])
+    [[1, 'Admin request', 'admin'], [1, 'Agent needs input', 'waiting']])
   assert.deepEqual([admin.shown[0].icon, admin.shown[0].badge], ['/icon-192.png', '/badge-96.png'])
   assert.deepEqual(Object.keys(admin.handlers), ['install', 'push', 'notificationclick'])
   let closed = 0, focused = 0
@@ -447,4 +471,19 @@ test('the service worker shows a fixed text and opens only its own page', async 
   const open = worker('admin', [page('/signed-out.html'), page('/')])
   await open.fire('notificationclick', click)
   assert.deepEqual([closed, focused, open.opened], [2, 1, []])
+  const data = { pc: random(), notice: random(), url: 'https://other.invalid' }
+  const input = '#input=' + data.pc + '.' + data.notice
+  await waiting.fire('push', { data: { json: () => data } })
+  assert.equal(waiting.shown[1].tag, data.notice)
+  const tap = { notification: { close() {}, data: waiting.shown[1].data } }
+  await waiting.fire('notificationclick', tap)
+  assert.deepEqual(waiting.opened, ['/' + input])
+  const messages = []
+  const warm = worker('waiting', [
+    { ...page('/'), postMessage: (m, ports) => m.checkInput ? ports[0].postMessage('ready') : messages.push('wrong tab') },
+    { ...page('/'), postMessage: (m, ports) => m.checkInput === data.pc ? ports[0].postMessage('matching') : messages.push(m.input) },
+  ])
+  await warm.fire('notificationclick', tap)
+  assert.deepEqual(messages, [input])
+  assert.deepEqual(warm.opened, [])
 })

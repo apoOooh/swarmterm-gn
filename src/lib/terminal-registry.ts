@@ -84,7 +84,7 @@ import { beforeDialog, heldScreen, isClaudeLoginCode, remoteInput, remoteMenu, s
 import { nextChoice, nextRequest } from '@/lib/choice-hook'
 import { manifestForAgent } from '@/lib/agent-state/manifests'
 import { acceptsAgentHooks, BLOCKED_FIELD_MS } from '@/lib/agent-state/hook-signal'
-import { useAgentStateStore } from '@/store/agent-state-store'
+import { agentQuestion, useAgentStateStore } from '@/store/agent-state-store'
 import type { BufferView } from '@/lib/agent-state/snapshot'
 import type { AgentHookSignal } from '@/tauri/agent-state'
 import { createFrameBatch } from '@/lib/frame-batch'
@@ -2027,7 +2027,10 @@ export function noteAgentHook(id: string, signal: AgentHookSignal, choice?: Choi
   const e = entries.get(id)
   if (!e || !acceptsAgentHooks(e.detectorManifestId)) return
   e.choice = nextChoice(e.choice, signal, choice)
-  if (choice?.length) e.questions = (e.questions ?? 0) + 1
+  if (choice?.length) {
+    e.questions = (e.questions ?? 0) + 1
+    agentQuestion(id)
+  }
   e.requestedAt = nextRequest(e.requestedAt, signal, Date.now())
   if (signal === 'blocked') e.requested = true
   else if (signal === 'forget') e.requested = false

@@ -7,7 +7,7 @@ import { create } from 'zustand'
 import { bootPulse } from '@/tauri/remote-boot'
 import { resyncBoot } from './boot-snapshot'
 import { channel, importSecret, MessageTooLarge, random, valid, type Channel } from './channel'
-import { clearPeerCatalogs, execute, type Cursor } from './api'
+import { clearPeerCatalogs, noticeFor, execute, type Cursor } from './api'
 import { hidden, later, sleep } from './clock'
 import { deliveryError, deliveryOutcome } from './delivery-error'
 import { isInput, logRefusal } from './input-log'
@@ -85,7 +85,7 @@ let retry = 1000
 let retryNow: (() => void) | undefined
 let probe: (() => void) | undefined
 let pushSocket: WebSocket | undefined
-let waitingForAnswer = false
+const waits = new Map<string, string | undefined>()
 let epoch = 0
 let peer = 0
 let approve: (() => void) | undefined
@@ -294,7 +294,7 @@ async function refused(version: number) {
 let removing: Promise<void> | undefined
 export function disable() {
   if (removing) return removing
-  waitingForAnswer = false
+  waits.clear()
   resetTaskAccess()
   patch({ taskAccess: undefined })
   device = undefined
@@ -324,7 +324,7 @@ async function removeCredentials() {
 }
 export async function revoke() {
   if (!device) return
-  waitingForAnswer = false
+  waits.clear()
   if (enrollment || state.getState().checkingRegistration) return disable()
   const unpaired = { id: device.id, token: device.token }
   resetTaskAccess()
@@ -369,28 +369,35 @@ export function wakeRemote() {
 if (typeof window !== 'undefined') window.addEventListener('online', wakeRemote)
 
 /**
- * Ask the gateway to notify the owner's phones. Only the kind leaves the PC.
- * Returns false, and does nothing, without a paired phone and a connected
- * gateway that supports it. The gateway limits the rate and stays silent
+ * Ask the gateway to notify the owner's phones. Only the kind and a random conversation reference leave the PC.
+ * Returns false when it cannot send. Paired PCs replay pending waits
+ * on reconnect. The gateway limits the rate and stays silent
  * while a phone shows the page.
  */
-export function notifyPhone(kind: PushKind) {
-  if (kind === 'waiting' && device?.secret) waitingForAnswer = true
-  if (!tellGateway('notify', kind)) return false
+export function notifyPhone(kind: PushKind, tid = '') {
+  let notice
+  if (kind === 'waiting' && device?.secret) {
+    try { notice = tid ? noticeFor(tid) : undefined } catch { /* Pane is retiring. */ }
+    waits.set(tid, notice)
+  }
+  if (!tellGateway('notify', kind, notice)) return false
   remoteLog('notify', { type: kind })
   return true
 }
-/** Nothing of this kind waits any more. The gateway then forgets a
- * notification it kept back while the phone showed the page. Never sends one. */
-export function settlePhone(kind: PushKind) {
-  if (kind === 'waiting') waitingForAnswer = false
-  tellGateway('settled', kind)
+/** Cancel a deferred alert for this conversation or an outstanding admin request. */
+export function settlePhone(kind: PushKind, tid = '') {
+  const notice = waits.get(tid)
+  if (kind === 'waiting') {
+    waits.delete(tid)
+    if (!notice && [...waits.values()].includes(undefined)) return
+  }
+  tellGateway('settled', kind, notice)
 }
 
 type PushKind = 'admin' | 'waiting'
-function tellGateway(kind: 'notify' | 'settled', type: PushKind) {
+function tellGateway(kind: 'notify' | 'settled', type: PushKind, notice?: string) {
   if (!device?.secret || !socket || socket !== pushSocket || socket.readyState !== 1) return false
-  socket.send(JSON.stringify({ kind, type }))
+  socket.send(JSON.stringify({ kind, type, notice }))
   return true
 }
 
@@ -716,7 +723,7 @@ function connect() {
         // notification went into a socket that was already dead.
         if (pushSocket && newConnection) {
           void remindPhone()
-          if (waitingForAnswer) notifyPhone('waiting')
+          for (const notice of waits.values()) tellGateway('notify', 'waiting', notice)
         }
         if (enrollment || state.getState().checkingRegistration) {
           endEnrollment()

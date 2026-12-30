@@ -294,25 +294,29 @@ export function gateway({
     if (peer.bufferedAmount > 2097152) return shut(peer, 'phone_buffer', CLOSE.slow)
     forward(peer, text)
   }
-  function control(ws, { kind, type }) {
+  function control(ws, { kind, type, notice }) {
+    if (type !== 'waiting' || !valid(notice)) notice = undefined
+    const key = notice ?? type
     if (!KINDS.includes(type) || !push) return
     // Answered meanwhile, so leaving the page must not notify any more.
-    if (kind === 'settled') ws.held.delete(type)
+    if (kind === 'settled') ws.held.delete(key)
     if (kind !== 'notify') return
     // A phone that has not said otherwise is showing the page.
-    if (ws.peer && !ws.peer.away) ws.held.set(type, Date.now())
-    else void notify(ws, type)
+    if (ws.peer && !ws.peer.away) {
+      if (ws.held.size >= 128 && !ws.held.has(key)) ws.held.delete(ws.held.keys().next().value)
+      ws.held.set(key, { type, notice, at: Date.now() })
+    } else void notify(ws, type, notice)
   }
   /** The phone went away right after a notification was kept back for it. */
   function release(ws) {
-    for (const [type, at] of ws.held) if (Date.now() - at < HELD_MS) void notify(ws, type)
+    for (const { type, at, notice } of ws.held.values()) if (Date.now() - at < HELD_MS) void notify(ws, type, notice)
     ws.held.clear()
   }
   /** Never throws: a locked or damaged database must not cost the PC its connection. */
-  async function notify(ws, type) {
+  async function notify(ws, type, notice) {
     try {
       const owner = lookup(ws.id)?.owner
-      if (owner) await push.notify(ws.id, owner, type)
+      if (owner) await push.notify(ws.id, owner, type, notice)
     } catch {
       log({ event: 'push_failed', device: short(ws.id) })
     }

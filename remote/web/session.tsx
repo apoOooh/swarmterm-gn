@@ -7,6 +7,9 @@ import { AgentLinks, type AgentChoices } from './activity-rows'
 import { Agents } from './agents'
 import { mediaInventory } from './media-read'
 import type { Reading } from './live-output'
+import { remember } from './return'
+import { showsNames, updateNames } from './notification-labels'
+import { enabledKinds, pushSupport } from './push'
 import { pruneReadings, readingKey, trail, useTraversal, type Route } from './navigation'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronLeft, ChevronRight, Ellipsis, Keyboard, MessagesSquare, Search } from 'lucide-react'
@@ -56,13 +59,28 @@ function findPane(rows: Workspace[], target?: string) {
   return { w, p: w?.panes.find((x) => w.id + '/' + x.id === target) }
 }
 
-export function Session({ pc, leave }: { pc: string; leave: (message: string) => void }) {
+export function Session({ pc, leave, incoming }: { incoming?: { notice: string }; pc: string; leave: (message: string) => void }) {
   const ref = useRef<Client | null>(null)
   const refresh = useCallback(() => { void ref.current?.request({ op: 'account.refresh' }) }, [])
   const { ready, connectionError, problem, pcQuiet, takeOver, pairingCode, fallback, showFallback } =
     usePcConnection(pc, ref, { receive, disconnected, resetContent, notify: message => notify(message) })
   const [inventory, setInventory] = useState<Pick<Response, 'workspaces' | 'launch' | 'note' | 'tasksAvailable' | 'taskControlAvailable' | 'settingsAvailable' | 'admin'>>()
   const rows = inventory?.workspaces ?? []
+  useEffect(() => {
+    if (pushSupport() === 'ready' && Notification.permission === 'granted')
+      void enabledKinds(pc).catch(() => {})
+  }, [pc])
+  const [labels, setLabels] = useState(false)
+  useEffect(() => {
+    if (pushSupport() !== 'ready') return
+    const refresh = () => void showsNames(pc).then(setLabels).catch(() => setLabels(false))
+    if (Notification.permission === 'granted') refresh()
+    window.addEventListener('notification-labels', refresh)
+    return () => window.removeEventListener('notification-labels', refresh)
+  }, [pc])
+  useEffect(() => {
+    if (labels && inventory?.workspaces && Notification.permission === 'granted') updateNames(pc, inventory.workspaces)
+  }, [pc, labels, inventory?.workspaces])
   const received = useRef<Workspace[]>(undefined)
   // Outlives the inventory, to say which pane a draft belongs to while signed out.
   const paneNames = useRef(new Map<string, string>())
@@ -137,7 +155,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const lastReading = useRef<{ key: string; bookmark: { current?: Reading } }>(undefined)
   const [bookmark, setBookmark] = useState<{ current?: Reading }>({})
   const chats = useRef(new Map<string, ReturnType<typeof history.snapshot>>())
-  const pendingRoute = useRef(trail.current.target || trail.current.recent || trail.current.saved ? trail.current : undefined)
+  const pendingRoute = useRef(trail.current.notice || trail.current.recentId || trail.current.target || trail.current.recent || trail.current.saved ? trail.current : undefined)
   const [agentTree, setAgentTree] = useState<AgentChoices>()
   const [restored, restoreView] = useState<Route>()
   function resetContent(resume = false) {
@@ -228,7 +246,13 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
 
   function navigate(value?: string, output?: boolean, source?: 'history' | 'create') {
     const restoring = source === 'history'
-    if (value === target && (live === output || !canChat || (!restoring && output === readLive))) return
+    if (value === target && (live === output || !canChat)) return
+    // An automatic Chat view and an explicit Chat tap share a subscription.
+    // Clearing its content would leave no changed dependency to restart it.
+    if (value === target && (output ?? !p?.history) === readLive) {
+      if (restoring) setLive(output)
+      return
+    }
     const destination = findPane(rows, value)
     const generation = destination.p?.generation
     const key = readingKey(w, p)
@@ -274,8 +298,34 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       pendingRoute.current = route
       return
     }
+    if (route.notice) {
+      const workspace = rows.find(row => !row.saved && row.panes.some(pane => pane.notice === route.notice))
+      const pane = workspace?.panes.find(pane => pane.notice === route.notice)
+      if (!pane?.generation || !workspace) {
+        trail.visit({ pc }, true)
+        restoreView(undefined)
+        browse(undefined)
+        navigate(undefined, false, 'history')
+        notify('This chat is no longer available on the PC.')
+        return
+      }
+      route = { pc, target: workspace.id + '/' + pane.id, generation: pane.generation, live: !pane.history }
+      trail.visit(route, true)
+    }
+    if (route.recentId) {
+      const row = rows.find(w => w.id === route.recentId)
+      route = { ...route, recentId: undefined, recent: row && { id: row.id, scope: recentScope(row) } }
+      trail.visit(route, true)
+    }
     const { p: next, w: nextWorkspace } = findPane(rows, route.target)
     const nextGeneration = nextWorkspace?.saved ? nextWorkspace.generation : next?.generation
+    if (route.reloading) {
+      // The desktop rotates saved-workspace permissions at disconnect.
+      // Its pane ID contains a separate, stable snapshot identity.
+      route = { ...route, reloading: undefined,
+        generation: nextWorkspace?.saved && next ? nextGeneration : route.generation }
+      trail.visit(route, true)
+    }
     const scope = route.recent
     const workspace = scope && rows.find(row => row.id === scope.id)
     if ((route.target && (!next || nextGeneration !== route.generation)) ||
@@ -293,7 +343,22 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     browse(workspace && (scope?.resume ? { ...workspace, destination: next } : workspace))
     restoreView({ ...route })
   }
+  const handled = useRef<typeof incoming>(undefined)
+  const [surface, resetSurface] = useState(0)
   useLayoutEffect(() => {
+    if (incoming && incoming !== handled.current && !busy && !pressing) {
+      handled.current = incoming
+      // Reset the components that own dialogs, even when re-opening
+      // this same pane. Composer drafts and transport live above this key.
+      resetSurface(value => value + 1)
+      history.search(false)
+      showControls(undefined)
+      setAnswer(undefined)
+      setAgentTree(undefined)
+      menuUntil.current = 0
+      pendingRoute.current = { pc, notice: incoming.notice }
+      trail.visit(pendingRoute.current)
+    }
     if (!inventory || !ready || !pendingRoute.current) return
     const route = pendingRoute.current
     pendingRoute.current = undefined
@@ -441,7 +506,10 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   // sign-in page unloads this one.
   const { checking, reachable } = useReachable()
   async function signInHere(trigger: HTMLButtonElement) {
-    const go = () => location.assign('/auth/login')
+    const go = () => {
+      if (pendingRoute.current) remember(pendingRoute.current)
+      location.assign('/auth/login')
+    }
     if (checking) return
     if (!await reachable()) return notify(unreachable)
     if (!unsent) return go()
@@ -591,7 +659,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   return (
     <section ref={connectionPanel} className={'remote-connection' + (showRail ? ' split-view' : '')}>
       <SettingsPC.Provider value={ready && inventory?.settingsAvailable ? ref.current ?? undefined : undefined}>
-      <DrawingScope origin={inChat && !branch ? JSON.stringify([pc, target, p.generation]) : undefined}
+      <DrawingScope key={surface} origin={inChat && !branch ? JSON.stringify([pc, target, p.generation]) : undefined}
         attach={inChat && !branch && canStageFiles(p) && !composer.sending && !draft.trimStart().startsWith('/')
           ? composer.attachMarked : undefined}>
       <input ref={composer.fileInput} type="file" hidden multiple onChange={e => finishSelection(e.currentTarget)} />

@@ -42,10 +42,10 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   developer decisions:
   - Two kinds, each with its own switch per browser and PC, off until the user
     taps: an agent waits for an answer, and an agent asks for administrator access.
-  - A push has no content. Each kind has its own service worker scope and so
-    its own subscription, which tells the two apart. This needs neither payload
-    encryption nor a package. New kinds follow the same pattern and
-    never carry names or text.
+  - Each kind has its own service worker scope and subscription. As of
+    2026-12-30 waiting notifications can carry encrypted routing identifiers
+    using web-push. Names and text stay out of the push payload. Browser-local
+    lock-screen labels require opt-in.
   - "Waiting" is sent once per question after ten seconds, also for the pane
     focused on the PC, because its user may have left with the window open.
   - A subscription outlives the sign-in, or it would end before it is needed.

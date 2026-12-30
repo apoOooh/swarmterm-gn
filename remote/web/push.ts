@@ -1,7 +1,8 @@
+import { showNames } from './notification-labels'
 import { send } from './client'
 
 // One service worker registration per kind, each with a push subscription of
-// its own. That lets a push stay empty: the scope says which text to show.
+// its own. The scope also works for older PCs that send empty notifications.
 export const kinds = {
   waiting: 'An agent waits for an answer',
   admin: 'An agent asks for administrator access',
@@ -42,7 +43,7 @@ export async function enabledKinds(pc: string) {
     // The browser itself may look for a new worker only once it shows a notification.
     void registration?.update().catch(() => {})
     if (!current) return false
-    const response = await send('push/status', { id: pc, kind, endpoint: current.endpoint }, 6000)
+    const response = await send('push/status', { id: pc, kind, endpoint: current.endpoint, keys: current.toJSON?.().keys }, 6000)
     if (!response.ok) throw Error()
     return (await response.json()).on === true
   }))
@@ -81,7 +82,7 @@ export async function turnOn(kind: Kind, pc: string, gatewayKey: string) {
     current = null
   }
   current ??= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })
-  const response = await send('push/subscribe', { id: pc, kind, endpoint: current.endpoint })
+  const response = await send('push/subscribe', { id: pc, kind, endpoint: current.endpoint, keys: current.toJSON?.().keys })
   if (!response.ok) throw Error()
   return true
 }
@@ -91,6 +92,7 @@ export async function turnOn(kind: Kind, pc: string, gatewayKey: string) {
  * confirm. Other PCs then lose this browser too and show their switch as off.
  */
 export async function turnOff(kind: Kind, pc?: string, force = !pc) {
+  if (kind === 'waiting') await showNames(pc, false).catch(() => {})
   const { registration, current } = await subscription(kind)
   if (!current) return
   const response = await send('push/unsubscribe', { id: pc, endpoint: current.endpoint }, 6000).catch(() => undefined)
