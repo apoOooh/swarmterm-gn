@@ -225,13 +225,25 @@ test('delayed session and usage events cannot attach to a new spawn or another p
     const codex = leaves().find((l: any) => l.agentId === 'codex')
     const old = { terminalId: claude.terminalId, identity: 'a'.repeat(64), spawnId: 'old', atMs: Date.now() - 10 }
     await f.emit('agent:session', { ...old, agentId: 'claude-code', sessionId: '99999999-2222-4333-8444-555555555555' })
+    // The CLI has logged in again on the same spawn. The fixture's native
+    // credentials now report A, while the renderer still remembers C.
+    const previous = 'c'.repeat(64)
+    f.useAgentAccountsStore.setState({ statuses: { 'claude-code:': { state: 'connected', identity: previous } } })
     await f.emit('agent:usage', { ...old, spawnId: 'live-' + claude.terminalId, fiveHour: { pct: 89.5 } })
     await f.emit('agent:usage', { ...old, atMs: Date.now(), fiveHour: { pct: 98 } })
     await f.emit('agent:usage', { terminalId: codex.terminalId, spawnId: 'live-' + codex.terminalId, atMs: Date.now(), fiveHour: { pct: 99 } })
-    return {
-      usage: JSON.parse(localStorage.getItem('swarmterm.accountUsage') ?? '{}')['claude-code:']?.fiveHour?.pct,
-      unchanged: leaves().find((l: any) => l.terminalId === claude.terminalId).sessionId === claude.sessionId
-    }
+    return { previous, terminalId: claude.terminalId,
+      unchanged: leaves().find((l: any) => l.terminalId === claude.terminalId).sessionId === claude.sessionId }
   })
-  expect(result).toEqual({ usage: 89.5, unchanged: true })
+  expect(result.unchanged).toBe(true)
+  const usage = () => page.evaluate(() =>
+    JSON.parse(localStorage.getItem('swarmterm.accountUsage') ?? '{}')['claude-code:']?.fiveHour?.pct)
+  await expect.poll(usage).toBe(89.5)
+  await page.evaluate(async ({ previous, terminalId }) => {
+    await (window as any).fixture.emit('agent:usage', { terminalId, spawnId: 'live-' + terminalId,
+      identity: previous, atMs: Date.now(), fiveHour: { pct: 100 } })
+  }, result)
+  await expect.poll(() => page.evaluate(() =>
+    (window as any).fixture.useAgentAccountsStore.getState().checkingStatus('claude-code:'))).toBe(false)
+  expect(await usage()).toBe(89.5)
 })

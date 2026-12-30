@@ -99,7 +99,12 @@ export function startPoolWaitRuntime(): () => void {
   const save = (terminalId: string, entry: PoolWaitEntry): void => {
     if (!ls) return
     const key = poolWaitKey(entry)
-    if (savePoolWait(ls, entry, Date.now(), persistedAs.get(terminalId))) persistedAs.set(terminalId, key)
+    const previous = persistedAs.get(terminalId)
+    // A remount may find an in-memory wait whose saved copy predates
+    // this runtime. Even if reading or rewriting storage fails, remember
+    // which key must be removed before the first write.
+    if (previous === undefined) persistedAs.set(terminalId, key)
+    if (savePoolWait(ls, entry, Date.now(), previous)) persistedAs.set(terminalId, key)
   }
 
   const persist = (terminalId: string, r: PoolRotation): void => {
@@ -119,6 +124,7 @@ export function startPoolWaitRuntime(): () => void {
       resumeAt: r.resumeAt,
       waitingSince: r.waitingSince ?? now,
       hardLimit: r.trigger === 'hard-limit',
+      continuedAt: r.continued ? r.continuedAt ?? r.waitingSince ?? r.phaseAt : undefined,
       mode: r.waitMode ?? 'resume',
       paused: r.paused,
       cycleKey: r.cycleKey,
@@ -230,6 +236,7 @@ export function startPoolWaitRuntime(): () => void {
         finishResume(terminalId, { kind: 'resume-failed', error: 'the login changed' })
         return
       }
+      const notifyOnly = r.waitMode === 'notify' || pool.whenExhausted === 'notify'
       const decision = decideOnDue({
         pool,
         current: accountOf(leaf, r),
@@ -238,7 +245,8 @@ export function startPoolWaitRuntime(): () => void {
         rotation: r,
         // A self-started turn consumes only a continue prompt. Notify-only
         // still needs its availability alert and suppression for this cycle.
-        workingSince: r.waitMode === 'notify' || pool.whenExhausted === 'notify' ? undefined : lastWorkAt.get(terminalId),
+        workingSince: notifyOnly ? undefined : lastWorkAt.get(terminalId),
+        continued: !notifyOnly && r.continued,
         waitingSince: r.waitingSince ?? r.phaseAt
       })
       if (decision.kind === 'reschedule') {
@@ -251,7 +259,7 @@ export function startPoolWaitRuntime(): () => void {
         finishResume(terminalId, { kind: 'resumed' }, false)
         return
       }
-      if (r.waitMode === 'notify' || pool.whenExhausted === 'notify') {
+      if (notifyOnly) {
         finishResume(terminalId, { kind: 'available' })
         return
       }
@@ -322,7 +330,13 @@ export function startPoolWaitRuntime(): () => void {
       pending.delete(key)
       const s = store.getState()
       const r = s.ensure(terminalId, entry.poolId, entry.fromAccount, now)
-      if (r.phase === 'waiting-reset') continue
+      if (r.phase === 'waiting-reset') {
+        if (r.sessionId === entry.sessionId && r.fromAccount === entry.fromAccount) {
+          persistedAs.set(terminalId, key)
+          persist(terminalId, r)
+        }
+        continue
+      }
       if (r.phase !== 'idle') {
         // The pane is already in another cycle: the stored wait is stale.
         if (ls) deletePoolWait(ls, key, now)
@@ -351,6 +365,8 @@ export function startPoolWaitRuntime(): () => void {
         trigger: entry.hardLimit ? ('hard-limit' as const) : ('blocked' as const),
         resumeAt: entry.resumeAt,
         waitingSince: entry.waitingSince,
+        continued: entry.continuedAt !== undefined,
+        continuedAt: entry.continuedAt,
         noticeAt: entry.noticeAt,
         waitMode: entry.mode,
         ...(entry.handoffDir !== undefined ? { handoffDir: entry.handoffDir } : {}),
@@ -433,7 +449,17 @@ export function startPoolWaitRuntime(): () => void {
       const was = prev.byId[id]?.state
       if (was === a.state) continue
       // Blocked counts too: a permission prompt means the agent took up work.
-      if ((a.state === 'working' || a.state === 'blocked') && was !== 'working' && was !== 'blocked') lastWorkAt.set(id, a.sinceMs)
+      if ((a.state === 'working' || a.state === 'blocked') && was !== 'working' && was !== 'blocked') {
+        lastWorkAt.set(id, a.sinceMs)
+        const r = store.getState().get(id)
+        // A notify-only wait has no continuation to consume. Keep its
+        // pending availability check alive through an intervening turn.
+        if (r?.phase === 'waiting-reset' && r.waitMode !== 'notify' && a.sinceMs >= (r.waitingSince ?? r.phaseAt)) {
+          // Persist immediately. Restarting before the due tick must not
+          // turn completed work into a second automatic prompt.
+          store.getState().patch(id, { continued: true, continuedAt: Math.max(r.continuedAt ?? 0, a.sinceMs) })
+        }
+      }
       if (a.state === 'idle' && adoptedAt.has(id)) adoptedSettled = true
     }
     // A missed reset waits for the adopted pane to settle idle; check at once.

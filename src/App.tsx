@@ -38,7 +38,7 @@ import { ACTION_EVENT } from '@/lib/app-actions'
 import { runWorkspaceMacro } from '@/lib/run-workspace-macro'
 import { allocateAccounts } from '@/lib/agent-accounts'
 import { startPoolUsagePoll, useAccountPoolStore } from '@/store/account-pool-store'
-import { useAgentAccountsStore } from '@/store/agent-accounts-store'
+import { refreshClaudeEventLogin, useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { inspectSavedWorkspace } from '@/tauri/sessions'
 import { jumpToAttention } from '@/lib/attention-jump'
 import { collectLeaves, findLeaf } from '@/lib/layout-tree'
@@ -1183,16 +1183,28 @@ export default function App({ onHydrated }: { onHydrated?: () => void | (() => v
   // belong to the pane's account profile, so the pane is resolved to its
   // accountId once, here. Only Claude Code reports them.
   useEffect(() => {
-    const unlisten = onAgentUsage((e) => {
+    let mounted = true
+    const unlisten = onAgentUsage(async (e) => {
       const leaf = eventLeaf(e.terminalId, 'claude-code', e.spawnId)
-      if (!leaf) return
-      const status = useAgentAccountsStore.getState().statuses[accountUsageKey('claude-code', leaf.accountId)]
-      if (!e.identity || (status && (status.state !== 'connected' || status.identity !== e.identity))) return
+      if (!mounted || !leaf || !e.identity) return
+      const key = accountUsageKey('claude-code', leaf.accountId)
+      const matches = () => {
+        const status = useAgentAccountsStore.getState().statuses[key]
+        return status?.state === 'connected' && status.identity === e.identity
+      }
+      if (!matches()) {
+        await refreshClaudeEventLogin(leaf.accountId)
+        const live = eventLeaf(e.terminalId, 'claude-code', e.spawnId)
+        if (!mounted || !live || live.accountId !== leaf.accountId || live.sessionId !== leaf.sessionId || !matches()) return
+      }
       useAccountUsageStore.getState().apply('claude-code', leaf.accountId, {
         fiveHour: e.fiveHour, sevenDay: e.sevenDay, at: e.atMs, source: 'pane', identity: e.identity
       })
     })
-    return () => void unlisten.then((fn) => fn())
+    return () => {
+      mounted = false
+      void unlisten.then((fn) => fn())
+    }
   }, [])
 
   // Codex writes `rate_limits` into its session log after each turn, so a

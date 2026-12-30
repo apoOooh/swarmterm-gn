@@ -65,6 +65,8 @@ export interface DueInput {
   rotation?: Pick<PoolRotation, 'skipped' | 'leftAccounts'>
   /** Last time the pane's agent started working (epoch ms). */
   workingSince?: number
+  /** A prior phase or a previous app run already observed a replacement turn. */
+  continued?: boolean
   waitingSince: number
 }
 
@@ -78,7 +80,7 @@ export interface DueInput {
  */
 export function decideOnDue(input: DueInput): DueDecision {
   const { pool, current, lookup, now, rotation } = input
-  if (input.workingSince !== undefined && input.workingSince > input.waitingSince) return { kind: 'skip-working' }
+  if (input.continued || (input.workingSince !== undefined && input.workingSince > input.waitingSince)) return { kind: 'skip-working' }
   const visible: MemberLookup = (m) => (m !== current && rotation?.skipped.includes(m) ? undefined : lookup(m))
   const next = nextPoolAccount(pool, current, visible, now)
   const own = lookup(current)

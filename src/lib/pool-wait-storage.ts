@@ -25,6 +25,8 @@ export interface PoolWaitEntry {
   resumeAt: number
   waitingSince: number
   hardLimit: boolean
+  /** Work that consumed this continuation, even before a fresh wait timer. */
+  continuedAt?: number
   handoffDir?: string
   noticeAt?: number
   /** The rotation's handoffs mark: `not-needed` = the pane had no open work,
@@ -125,6 +127,10 @@ function validEntry(v: unknown): PoolWaitEntry | undefined {
     entry[key] = value
   }
   if (num(o.noticeAt) && o.noticeAt > 0 && o.noticeAt <= o.waitingSince) entry.noticeAt = o.noticeAt
+  if (o.continuedAt !== undefined) {
+    if (!num(o.continuedAt) || o.continuedAt < 0) return undefined
+    entry.continuedAt = o.continuedAt
+  }
   if (typeof o.handoffs === 'string' && HANDOFFS.has(o.handoffs)) entry.handoffs = o.handoffs as PoolWaitEntry['handoffs']
   if (o.paused === true) entry.paused = true
   if (o.suppressed === true) entry.suppressed = true

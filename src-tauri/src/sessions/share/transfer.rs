@@ -9,6 +9,8 @@ use std::io::{self, BufRead, BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
+mod rollback;
+
 const UNSAFE: &str = "The session store cannot be safely read";
 const CONFLICT: &str =
     "The destination already contains a different conversation or companion file";
@@ -277,17 +279,14 @@ impl Staged {
         Ok(())
     }
 
-    fn publish(mut self, codex: bool) -> Result<(), String> {
-        if self.prior == Some(self.bytes) {
-            return Ok(());
-        }
+    fn prepare(&mut self) -> Result<(NamedTempFile, Vec<File>), String> {
         let parent = self.dst.parent().ok_or(UNSAFE)?;
         let mut dirs = guard_existing(parent).ok_or(UNSAFE)?;
         if dirs.is_none() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             dirs = guard(parent);
         }
-        let _dirs = dirs.ok_or(UNSAFE)?;
+        let dirs = dirs.ok_or(UNSAFE)?;
         // A fresh file on the destination volume preserves atomic rename
         // even on profiles stored on another drive.
         let mut out = NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
@@ -297,6 +296,14 @@ impl Staged {
         {
             return Err(CONFLICT.into());
         }
+        Ok((out, dirs))
+    }
+
+    fn publish_transcript(mut self, codex: bool) -> Result<(), String> {
+        if self.prior == Some(self.bytes) {
+            return Ok(());
+        }
+        let (out, _dirs) = self.prepare()?;
         let publish = || {
             if self.prior.is_none() {
                 out.persist_noclobber(&self.dst)
@@ -417,9 +424,8 @@ pub(super) fn transfer_at<G>(
         let _dir = guard(parent).ok_or(UNSAFE)?;
         fs::copy(&dst, &backup).map_err(|e| e.to_string())?;
     }
-    for file in companions.into_iter().flat_map(|tree| tree.files) {
-        file.publish(false)?;
-    }
-    transcript.publish(codex)?;
+    rollback::publish(companions.into_iter().flat_map(|tree| tree.files), || {
+        transcript.publish_transcript(codex)
+    })?;
     Ok(true)
 }

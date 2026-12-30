@@ -1,7 +1,7 @@
 import { useAccountUsageStore } from './account-usage-store'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { deleteAgentAccount, getAccountStatus, getDefaultAccountNames, listAgentAccounts, saveAgentAccount, setDefaultAccountName, type AgentAccount } from '@/tauri/accounts'
-import { useAgentAccountsStore } from './agent-accounts-store'
+import { refreshClaudeEventLogin, useAgentAccountsStore } from './agent-accounts-store'
 
 vi.mock('@/tauri/accounts', () => ({
   listAgentAccounts: vi.fn(), saveAgentAccount: vi.fn(), deleteAgentAccount: vi.fn(), getAccountStatus: vi.fn(),
@@ -19,6 +19,14 @@ beforeEach(() => {
   vi.resetAllMocks()
   vi.mocked(getDefaultAccountNames).mockResolvedValue({})
   useAgentAccountsStore.setState({ accounts: [], error: null, defaultNames: {} })
+})
+
+it('shares a local login reread between usage and limit events, then checks again on later changes', async () => {
+  vi.mocked(getAccountStatus).mockResolvedValue({ state: 'connected', identity: 'c'.repeat(64) })
+  await Promise.all([refreshClaudeEventLogin('work'), refreshClaudeEventLogin('work')])
+  expect(getAccountStatus).toHaveBeenCalledExactlyOnceWith('claude-code', 'work', false)
+  await refreshClaudeEventLogin('work')
+  expect(getAccountStatus).toHaveBeenCalledTimes(2)
 })
 
 it('distinguishes an unresolved first read from an empty inventory', async () => {

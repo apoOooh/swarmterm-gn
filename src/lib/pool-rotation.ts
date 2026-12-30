@@ -85,8 +85,11 @@ export interface PoolRotation {
   lastSwitchedAt?: number
   /** SWA-114: the resumed session reported in (phase `switching`). */
   resumedAt?: number
-  /** The resumed agent started another turn before we sent a continuation. */
+  /** The source or resumed agent already took up work. This survives a
+   *  queued move falling back to a reset wait with a new start time. */
   continued?: boolean
+  /** Newest observed work, so a delayed older limit cannot rearm it. */
+  continuedAt?: number
   /** SWA-114: the target was re-picked once after `target-unavailable`. */
   repicked?: boolean
   /** SWA-119: phase `idle`, the threshold is crossed but no other member is

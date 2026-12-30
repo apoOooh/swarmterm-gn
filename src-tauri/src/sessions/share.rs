@@ -894,6 +894,35 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn failed_claude_replacement_rolls_back_only_new_companions() {
+        let root = tempfile::tempdir().unwrap();
+        let (a, b) = (root.path().join("a"), root.path().join("b"));
+        let rel = format!("projects/C--x/{ID}.jsonl");
+        let tool = format!("projects/C--x/{ID}/tool-results/1.txt");
+        let history = format!("file-history/{ID}/file@v2");
+        let kept = format!("file-history/{ID}/file@v1");
+        write(&a.join(&rel), &claude().repeat(2));
+        write(&b.join(&rel), &claude());
+        write(&a.join(&tool), "tool output");
+        write(&a.join(&history), "new");
+        write(&a.join(&kept), "existing");
+        write(&b.join(&kept), "existing");
+        let held = crate::remote_catalog::open_plain(&b.join(&rel), false).unwrap();
+        assert!(transfer("claude-code", ID, &a, &b).is_err());
+        assert_eq!(fs::read_to_string(b.join(&rel)).unwrap(), claude());
+        assert_eq!(fs::read_to_string(b.join(&kept)).unwrap(), "existing");
+        for path in [&tool, &history] {
+            assert!(!b.join(path).exists(), "left a new companion behind");
+            assert!(a.join(path).is_file());
+        }
+        drop(held);
+        assert_eq!(transfer("claude-code", ID, &a, &b), Ok(true));
+        assert_eq!(fs::read_to_string(b.join(&tool)).unwrap(), "tool output");
+        assert_eq!(fs::read_to_string(b.join(&history)).unwrap(), "new");
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn failed_codex_replacement_restores_the_original_usage_boundary() {
         for previous in [None, Some("7")] {
             let root = tempfile::tempdir().unwrap();

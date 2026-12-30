@@ -7,6 +7,19 @@ import { useAccountUsageStore } from '@/store/account-usage-store'
 const LOGIN_POLL_MS = 3000
 const LOGIN_WATCH_MS = 5 * 60_000
 
+// A CLI /login can precede the next status poll. Usage and hard-limit
+// events arriving together share one local credential read, never a usage poll.
+const eventReads = new Map<string, Promise<void>>()
+export function refreshClaudeEventLogin(accountId?: string): Promise<void> {
+  const key = accountUsageKey('claude-code', accountId)
+  const pending = eventReads.get(key)
+  if (pending) return pending
+  const read = useAgentAccountsStore.getState().refreshStatus('claude-code', accountId, false)
+    .then(() => { eventReads.delete(key) })
+  eventReads.set(key, read)
+  return read
+}
+
 interface AccountsState {
   accounts: AgentAccount[]
   error: string | null

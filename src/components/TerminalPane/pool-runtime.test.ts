@@ -317,6 +317,28 @@ describe('pool switch runtime', () => {
     expect(io.setBlock).toHaveBeenCalledOnce()
   })
 
+  it.each(['current', 'stale', 'respawn', 'new-session'])('rechecks a mismatched limit after login refresh (%s)', async scenario => {
+    start()
+    const next = 'c'.repeat(64)
+    const refresh = vi.spyOn(useAgentAccountsStore.getState(), 'refreshStatus').mockImplementation(async () => {
+      await Promise.resolve()
+      const status = { state: 'connected' as const, identity: scenario === 'stale' ? loginA : next }
+      useAgentAccountsStore.setState({ statuses: { 'claude-code:a': status } })
+      return status
+    })
+    try {
+      io.limit.forEach(cb => cb({ terminalId: id(), spawnId: io.spawn, sessionId: 's',
+        atMs: NOW, identity: next, window: 'five-hour' }))
+      expect(io.setBlock).not.toHaveBeenCalled()
+      if (scenario === 'respawn') io.spawn = 'new'
+      if (scenario === 'new-session') update({ sessionId: 'other' })
+      await flush()
+      expect(refresh).toHaveBeenCalledWith('claude-code', 'a', false)
+      if (scenario === 'current') expect(io.setBlock).toHaveBeenCalledWith('a', NOW + 5 * 3_600_000, next)
+      else expect(io.setBlock).not.toHaveBeenCalled()
+    } finally { refresh.mockRestore() }
+  })
+
   it('drops a deferred limit after a same-spawn login change', async () => {
     start()
     useAccountPoolStore.setState({ loaded: false })
@@ -373,6 +395,90 @@ describe('pool switch runtime', () => {
 })
 
 describe('pool wait runtime', () => {
+  it('does not rearm consumed work when a queued hard-limit move falls back to a later reset wait', async () => {
+    useAccountPoolStore.setState({ blocks: { a: NOW + 60_000 } })
+    start()
+    io.draft = true
+    limit()
+    await flush()
+    expect(current()).toMatchObject({ phase: 'waiting-idle', target: 'b' })
+    agent('working', NOW + 100)
+    agent('idle', NOW + 200)
+    vi.setSystemTime(NOW + 1000)
+    rotations().skipTarget(id(), 'b')
+    tickPoolRotations()
+    await flush()
+    expect(current()?.phase).toBe('waiting-reset')
+    expect(savedWait()).toMatchObject({ hardLimit: true, continuedAt: NOW + 100, waitingSince: NOW + 1000 })
+    io.draft = false
+    vi.setSystemTime(NOW + 60_000 + RESET_GRACE_MS)
+    await wake()
+    expect(current()?.phase).toBe('idle')
+    expect(io.deliver).not.toHaveBeenCalled()
+    expect(io.transfer).not.toHaveBeenCalled()
+  })
+
+  it.each(['resume', 'notify'] as const)('remembers a replacement turn before restart in %s mode', async mode => {
+    useAccountPoolStore.setState({ pools: [{ ...pool, whenExhausted: mode }], blocks: { a: NOW + 60_000, b: NOW + 300_000 } })
+    start()
+    limit()
+    expect(current()?.phase).toBe('waiting-reset')
+    agent('working', NOW + 100)
+    agent('idle', NOW + 200)
+    if (mode === 'resume') expect(savedWait()?.continuedAt).toBe(NOW + 100)
+    stop()
+    rotations().drop(id())
+    vi.setSystemTime(NOW + 60_000 + RESET_GRACE_MS)
+    start()
+    session()
+    await wake()
+    expect(current()?.phase).toBe('idle')
+    expect(io.deliver).not.toHaveBeenCalled()
+    expect(io.transfer).not.toHaveBeenCalled()
+    if (mode === 'notify') expect(io.notify).toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringContaining('free again') }))
+  })
+
+  it('rearms only a hard limit newer than the replacement turn, including after restore', async () => {
+    useAccountPoolStore.setState({ blocks: { a: NOW + 60_000, b: NOW + 300_000 } })
+    start()
+    limit()
+    agent('working', NOW + 100)
+    agent('idle', NOW + 200)
+    stop()
+    rotations().drop(id())
+    start()
+    session()
+    limit() // replay of the original event, still stamped NOW
+    expect(savedWait().continuedAt).toBe(NOW + 100)
+    vi.setSystemTime(NOW + 500)
+    limit()
+    expect(savedWait().continuedAt).toBeUndefined()
+    vi.setSystemTime(NOW + 60_000 + RESET_GRACE_MS)
+    await wake()
+    expect(io.deliver).toHaveBeenCalledOnce()
+    expect(io.deliver.mock.calls[0][2]).toContain('cut off')
+  })
+
+  it.each(['getItem', 'setItem'] as const)('consumes an existing saved key when %s failed during remount', async method => {
+    restoreWait()
+    await flush()
+    expect(savedWait()?.hardLimit).toBe(true)
+    stop()
+    const broken = vi.spyOn(window.localStorage, method).mockImplementation(() => { throw Error('unavailable') })
+    try { start() } finally { broken.mockRestore() }
+    session()
+    await wake()
+    expect(savedWait()?.hardLimit).toBe(true)
+    expect(delivery(1).options.beforeWrite?.()).toBe(true)
+    expect(saved()).toEqual({})
+    stop()
+    rotations().drop(id())
+    start()
+    session()
+    await wake()
+    expect(io.deliver).toHaveBeenCalledTimes(2)
+  })
+
   it('keeps an unstarted prompt across pause and restart and consumes it only on first paste', async () => {
     restoreWait()
     await flush()

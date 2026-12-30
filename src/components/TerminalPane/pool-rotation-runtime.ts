@@ -35,7 +35,7 @@ import { onAgentSession } from '@/tauri/sessions'
 import type { AccountPool } from '@/tauri/accounts'
 import { currentMemberLookup, useAccountPoolStore } from '@/store/account-pool-store'
 import { useAccountUsageStore } from '@/store/account-usage-store'
-import { useAgentAccountsStore } from '@/store/agent-accounts-store'
+import { refreshClaudeEventLogin, useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import { useAppStore } from '@/store/app-store'
 import { useNotificationCenterStore } from '@/store/notification-center-store'
@@ -355,7 +355,7 @@ function onSwitchOutcome(p: PendingSwitch, outcome: SwitchOutcome): void {
 
 /** A hard limit: block the account for every pane and pool, then move this
  *  pane. Blocks are only written for pool members (the file is the pools'). */
-function onLimit(e: AgentLimitEvent): 'pending' | void {
+function onLimit(e: AgentLimitEvent, active?: () => boolean): 'pending' | void {
   if (!poolInventoryReady()) return 'pending'
   const leaf = findLeaf(e.terminalId)
   if (!leaf || !livePoolProcess(leaf, e.spawnId) || !e.sessionId ||
@@ -365,7 +365,16 @@ function onLimit(e: AgentLimitEvent): 'pending' | void {
   const account: MemberId = leaf.accountId ?? null
   const key = accountUsageKey('claude-code', leaf.accountId)
   const status = useAgentAccountsStore.getState().statuses[key]
-  if (!e.identity || (status && (status.state !== 'connected' || status.identity !== e.identity))) return
+  if (!e.identity) return
+  if (status && (status.state !== 'connected' || status.identity !== e.identity)) {
+    if (active) void refreshClaudeEventLogin(leaf.accountId).then(() => {
+      const live = findLeaf(e.terminalId)
+      const refreshed = useAgentAccountsStore.getState().statuses[key]
+      if (active() && live && live.accountId === leaf.accountId &&
+          refreshed?.state === 'connected' && refreshed.identity === e.identity) onLimit(e)
+    })
+    return
+  }
   const pools = useAccountPoolStore.getState()
   const pooled = pools.pools.some((p) => p.provider === 'claude-code' && p.members.includes(account))
   if (pooled && !status) return 'pending'
@@ -397,9 +406,12 @@ function onLimit(e: AgentLimitEvent): 'pending' | void {
   // cut off too, so the continue prompt must say so (it is built at delivery).
   if ((r.phase === 'waiting-idle' || r.phase === 'waiting-reset') && r.fromAccount === account &&
       r.sessionId === e.sessionId) {
+    // A replay of the failed turn may arrive after work resumed. Only a
+    // later cut-off can give the same wait another continuation to send.
+    if (r.continued && e.atMs <= (r.continuedAt ?? r.waitingSince ?? r.phaseAt)) return
     const key = limitCycleKey(account, blockedUntil)
     usePoolRotationStore.getState().patch(e.terminalId, { trigger: 'hard-limit', cycleKey: key, lastRotationCycle: key,
-      waitingSince: e.atMs, continued: false, handoffs: r.handoffs === 'written' ? 'written' : 'none' })
+      waitingSince: e.atMs, continued: false, continuedAt: undefined, handoffs: r.handoffs === 'written' ? 'written' : 'none' })
     return
   }
   const s = snapshotFor(e.terminalId, r, now)
@@ -461,10 +473,13 @@ export function startPoolRotationRuntime(): () => void {
   usePoolRotationStore.getState().setHandlers({ switchNow })
   // Keep at most one event per active pane and window during startup.
   // Revalidate the live binding after the inventory arrives.
+  let disposed = false
+  const active = () => !disposed
   const deferred = new Map<string, { event: AgentLimitEvent, expires: number }>()
   const unlistenLimit = onAgentLimit((e) => {
     const key = `${e.terminalId}|${e.window}`
-    if (onLimit(e) === 'pending') deferred.set(key, { event: e, expires: Date.now() + 30_000 })
+    if (disposed) return
+    if (onLimit(e, active) === 'pending') deferred.set(key, { event: e, expires: Date.now() + 30_000 })
     else deferred.delete(key)
   })
   const unlistenSession = onAgentSession((e) => {
@@ -477,7 +492,7 @@ export function startPoolRotationRuntime(): () => void {
   })
   const timer = window.setInterval(() => {
     for (const [key, { event, expires }] of deferred) {
-      if (Date.now() >= expires || onLimit(event) !== 'pending') deferred.delete(key)
+      if (Date.now() >= expires || onLimit(event, active) !== 'pending') deferred.delete(key)
     }
     tickPoolRotations()
   }, HOLD_RECHECK_MS)
@@ -489,12 +504,15 @@ export function startPoolRotationRuntime(): () => void {
       if ((r?.phase === 'switching' && (state === 'working' || state === 'blocked')) ||
           (r?.phase === 'waiting-idle' && r.trigger === 'hard-limit' && state === 'working' &&
             prev.byId[id]?.state !== 'working' && cur.byId[id].sinceMs >= (r.waitingSince ?? r.phaseAt))) {
-        usePoolRotationStore.getState().patch(id, { continued: true })
+        usePoolRotationStore.getState().patch(id, {
+          continued: true, continuedAt: Math.max(r.continuedAt ?? 0, cur.byId[id].sinceMs)
+        })
       }
       tickPane(id)
     }
   })
   return () => {
+    disposed = true
     window.clearInterval(timer)
     unsubscribe()
     setPoolSwitchObserver(undefined)
