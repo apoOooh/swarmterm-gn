@@ -235,7 +235,7 @@ export default function App({ onHydrated }: { onHydrated?: () => void | (() => v
   useEffect(() => {
     const listener = onAgentSession(e => {
       if (!eventLeaf(e.terminalId, e.agentId, e.spawnId)) return
-      useAppStore.getState().recordPaneSession(e.terminalId, e.agentId, e.sessionId)
+      useAppStore.getState().recordPaneSession(e.terminalId, e.agentId, e.sessionId, e.spawnId)
       // The handoff's readiness proof: the target CLI itself reported in for
       // this pane (Rust matched spawn + agent); tagged with the live generation.
       useHandoffStore.getState().dispatch({ type: 'session', terminalId: e.terminalId, agentId: e.agentId, generation: getTerminalGeneration(e.terminalId) })

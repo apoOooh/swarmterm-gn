@@ -313,6 +313,7 @@ export type Pane = {
   account?: PaneAccountState
   files?: true
   history: boolean
+  historyPreview?: boolean
   /** While blocked, Send can use the chat, answer a text field or wait for one.
    * With an unknown status, message means the empty field is on screen. */
   input?: 'message' | 'answer' | 'wait'

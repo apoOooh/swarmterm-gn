@@ -184,7 +184,7 @@ export interface AppActions {
   /** `reattach` names saved panes still running in the terminal host (SWA-56). */
   restoreWorkspace: (saved: SavedWorkspace, reattach?: (leaf: SavedLeaf) => ReattachLeaf | undefined) => void
   forgetWorkspace: (savedId: string) => void
-  recordPaneSession: (terminalId: string, agentId: string, sessionId: string) => void
+  recordPaneSession: (terminalId: string, agentId: string, sessionId: string, spawn?: string) => void
   setWelcomeFolder: (path: string) => void
   openWelcome: () => void
   focusWelcome: () => void
@@ -443,12 +443,12 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
 
   forgetWorkspace: (savedId) => set((s) => ({ workspaces: s.workspaces.map(w => w.savedId === savedId ? { ...w, savedId: undefined } : w) })),
 
-  recordPaneSession: (terminalId, agentId, sessionId) => set((s) => {
+  recordPaneSession: (terminalId, agentId, sessionId, spawn) => set((s) => {
     if (!isValidSessionId(agentId, sessionId)) return s
     const ws = selectWorkspaceByTerminalId(s, terminalId)
     const leaf = ws && collectLeaves(ws.layout).find(l => l.terminalId === terminalId)
-    if (!ws || !leaf || leaf.agentId !== agentId || (!leaf.unverifiedSession && leaf.sessionId === sessionId)) return s
-    return { workspaces: s.workspaces.map(w => w.id === ws.id ? { ...w, layout: updateLeaf(w.layout, leaf.id, { sessionId, unverifiedSession: undefined }) } : w) }
+    if (!ws || !leaf || leaf.agentId !== agentId || (!leaf.unverifiedSession && leaf.sessionId === sessionId && leaf.reportedThread?.spawn === spawn)) return s
+    return { workspaces: s.workspaces.map(w => w.id === ws.id ? { ...w, layout: updateLeaf(w.layout, leaf.id, { sessionId, reportedThread: spawn ? { spawn, id: sessionId } : undefined, unverifiedSession: undefined }) } : w) }
   }),
 
   setWelcomeFolder: (path) => set({ welcomeFolder: path }),
@@ -797,7 +797,7 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
       const leaf = findLeaf(w.layout, leafId)
       if (!leaf || leaf.unverifiedSession || leaf.accountId === accountId) return w
       const resumeSessionId = keepSession ? leaf.sessionId ?? leaf.resumeSessionId : undefined
-      return { ...w, layout: updateLeaf(w.layout, leafId, { accountId, resumeSessionId, sessionId: undefined, continueSession: undefined, initialPrompt: undefined, startupCommand: undefined }) }
+      return { ...w, layout: updateLeaf(w.layout, leafId, { accountId, resumeSessionId, sessionId: undefined, reportedThread: undefined, continueSession: undefined, initialPrompt: undefined, startupCommand: undefined }) }
     })
   })),
 
@@ -849,7 +849,7 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
           startupCommand: undefined,
           initialPrompt: undefined,
           resumeSessionId: undefined,
-          sessionId: undefined,
+          sessionId: undefined, reportedThread: undefined,
           unverifiedSession: undefined,
           launchMode: undefined,
           continueSession: undefined
@@ -897,7 +897,7 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
       const leaf = findLeaf(w.layout, leafId)
       if (!leaf?.agentId || !isValidSessionId(leaf.agentId, sessionId)) return w
       return { ...w, layout: updateLeaf(w.layout, leafId, {
-        sessionId, resumeSessionId: sessionId, continueSession: undefined,
+        sessionId, reportedThread: undefined, resumeSessionId: sessionId, continueSession: undefined,
         initialPrompt: undefined, startupCommand: undefined,
       }) }
     }),
@@ -912,7 +912,7 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
         layout: updateLeaf(w.layout, leafId, {
           continueSession: 'pick',
           resumeSessionId: undefined,
-          sessionId: undefined,
+          sessionId: undefined, reportedThread: undefined,
           initialPrompt: undefined
         })
       }))
@@ -932,7 +932,7 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
           worktreeBranch: undefined,
           initialPrompt: undefined,
           resumeSessionId: undefined,
-          sessionId: undefined,
+          sessionId: undefined, reportedThread: undefined,
           continueSession: undefined
         })
       }))
@@ -1020,7 +1020,7 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
             cwd: undefined,
             initialPrompt: undefined,
             resumeSessionId: undefined,
-            sessionId: undefined,
+            sessionId: undefined, reportedThread: undefined,
             continueSession: undefined
           })
         }

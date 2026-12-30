@@ -55,6 +55,7 @@ const mock = vi.hoisted(() => ({
   reset: vi.fn(),
   open: vi.fn(),
   session: '',
+  preview: undefined as { spawn: string; id: string } | undefined,
   agent: 'codex',
   account: 'private',
   question: '',
@@ -141,6 +142,8 @@ vi.mock('@/store/app-store', async (importOriginal) => ({
             terminalId: 'secret',
             accountId: mock.account,
             resumeSessionId: mock.session,
+            reportedThread: mock.preview,
+            unverifiedSession: !!mock.preview,
             continueSession: mock.continues,
             agentId: mock.agent,
           },
@@ -1321,6 +1324,31 @@ test('watch read failure returns a safe pane error and resets the cursor for rec
   expect(response.error).not.toContain('private')
   expect(cursor.version).toBeUndefined()
   expect((await execute({ id: 'a', op: 'workspace.list' }, () => true)).workspaces).toHaveLength(2)
+})
+
+test('an idle survivor exposes only the last reported transcript for this process and owner', async () => {
+  historyProfile()
+  try {
+    mock.preview = { spawn: mock.generation, id: 'previous' }
+    const pane = await currentPane()
+    expect(pane).toMatchObject({ history: true, historyPreview: true })
+    expect(pane.agentTree).toBeUndefined()
+    const q = { ...request, op: 'thread.get' as const, generation: pane.generation }
+    mock.read.mockResolvedValueOnce(['version', page])
+    expect((await execute(q, connected)).page).toEqual(page)
+    expect(mock.read.mock.calls[0][1]).toBe('previous')
+    await expect(execute({ ...q, op: 'agent.tree' }, connected)).rejects.toThrow()
+    mock.bound = 'other'
+    expect((await currentPane()).history).toBe(false)
+    mock.bound = mock.account
+    mock.read.mockImplementationOnce(async () => {
+      mock.preview = undefined
+      mock.session = 'current'
+      return ['old', page]
+    })
+    await expect(execute({ ...q, generation: await generation() }, connected)).rejects.toThrow()
+    expect((await currentPane()).historyPreview).toBeUndefined()
+  } finally { mock.preview = undefined }
 })
 
 test('a live watch uses the desktop cursor and omits unchanged history', async () => {

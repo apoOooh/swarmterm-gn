@@ -169,7 +169,7 @@ const retiring = new Map<string, string>()
 const answered = new Map<string, { since: number; questions: number }>()
 type Project = { id: string; cwd: string }
 function layoutIdentity(workspace: Project, pane: LeafNode) {
-  return JSON.stringify([workspace.id, pane.id, pane.cwd ?? workspace.cwd, pane.agentId, pane.accountId])
+  return JSON.stringify([workspace.id, pane.id, pane.cwd ?? workspace.cwd, pane.agentId, pane.accountId, pane.unverifiedSession ? pane.reportedThread?.id : undefined])
 }
 const sessionOf = (pane: LeafNode) => ({
   session: pane.sessionId ?? pane.resumeSessionId, continues: pane.continueSession !== undefined,
@@ -218,6 +218,13 @@ useAppStore.subscribe((next, prev) => {
 function isRunning({ terminalId: tid, agentId }: LeafNode) {
   return supported(agentId) && getTerminalAgentId(tid) === agentId &&
     !!getTerminalSpawnId(tid) && getTerminalStatus(tid).kind === 'running'
+}
+
+function previewThread(pane: LeafNode) {
+  const report = pane.reportedThread
+  if (pane.unverifiedSession && !pane.sessionId && !pane.resumeSessionId && report &&
+    isRunning(pane) && getTerminalSpawnId(pane.terminalId) === report.spawn &&
+    pane.accountId === getTerminalAccountId(pane.terminalId)) return report.id
 }
 
 function target(workspace: Project, pane: LeafNode) {
@@ -371,6 +378,7 @@ function inventory(watching?: () => boolean, watched?: Request): Workspace[] {
               owner.spawn === getTerminalSpawnId(tid) && isRunning(p) && p.accountId === getTerminalAccountId(tid))
           }
           const why = phase(p.terminalId)
+          const preview = previewThread(p)
           const draft = running ? paneDraft(p.terminalId, current.generation) : undefined
           const cliQueue = running ? paneQueue(p.terminalId, current.generation) : undefined
           return {
@@ -383,7 +391,8 @@ function inventory(watching?: () => boolean, watched?: Request): Workspace[] {
             subagents: liveSubagents(p),
             files: running ? true as const : undefined,
             agentTree: (p.sessionId || p.resumeSessionId) && supported(p.agentId) ? true as const : undefined,
-            history: !!(p.sessionId || p.resumeSessionId) && supported(p.agentId),
+            history: !!(p.sessionId || p.resumeSessionId || preview) && supported(p.agentId),
+            historyPreview: preview ? true : undefined,
             ...current,
             ...(running && selected && watched?.forms && watched.generation === current.generation
               ? { questionForm: questionForm(tid, current.generation, current.action) } : {}),
@@ -790,7 +799,20 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     return readToolDetail(q, { agentId: agent, sessionId: sid, accountId: leaf.accountId }, guard)
   }
   if (op === 'thread.get') {
-    if (!sid || !supported(agent)) fail()
+    if (!sid) {
+      const preview = previewThread(leaf)
+      if (!preview || !supported(agent)) fail()
+      const checkPreview = () => {
+        guard()
+        const current = app().workspaces.find(row => row.id === w.id)
+        const pane = current && findLeaf(current.layout, leaf.id)
+        if (!pane || previewThread(pane) !== preview) fail()
+      }
+      const result = await thread(agent, preview, leaf.accountId, checkPreview)
+      checkPreview()
+      return { ...resumed(result), generation }
+    }
+    if (!supported(agent)) fail()
     // A detection can finish after the transcript was last written.
     const handles = item.panes[index].media?.map(m => m.id).join(',')
     if (cursor && cursor.media !== handles) {

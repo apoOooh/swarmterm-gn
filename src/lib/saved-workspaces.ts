@@ -20,6 +20,7 @@ export interface SavedLeaf {
   launchMode?: string
   worktreeBranch?: string
   sessionId?: string
+  reportedThread?: { spawn: string; id: string }
   name?: string
   /** Pane identity icon + color (lib/pane-identity); re-sanitised on load. */
   icon?: string
@@ -37,6 +38,7 @@ export interface SavedLeaf {
 /** Overrides for a saved pane that is reattached: the host, not the
  *  (possibly stale) snapshot, knows its current agent and folder. */
 export interface ReattachLeaf {
+  spawn?: string
   terminalId: string
   agentId?: string
   cwd?: string
@@ -121,6 +123,9 @@ export function toSaved(ws: Workspace, shell: ShellId, now: number, paneIds = fa
       ...(node.headerTint && node.color ? { headerTint: true } : {}),
       ...(validOwner(node.uploadOwner ?? node.id) ? { uploadOwner: node.uploadOwner ?? node.id } : {}),
       ...(paneIds && validTerminalId(node.terminalId) ? { terminalId: node.terminalId } : {}),
+      ...(paneIds && node.reportedThread && validOwner(node.reportedThread.spawn) &&
+        validSession(agentId, node.reportedThread.id) && (node.unverifiedSession || node.sessionId === node.reportedThread.id)
+        ? { reportedThread: node.reportedThread } : {}),
       ...(validSession(agentId, node.sessionId ?? node.resumeSessionId) ? { sessionId: validSession(agentId, node.sessionId ?? node.resumeSessionId) } : {})
     }
   }
@@ -155,6 +160,12 @@ export function fromSaved(saved: SavedWorkspace, uid: () => string, reattach?: (
     const unverified = live && (agentId === 'claude-code' || agentId === 'codex') &&
       (!live.verifiedSession || !savedSession || live.sessionId !== savedSession)
     const sessionId = unverified ? undefined : savedSession
+    // A prior CLI report can supply a labeled transcript, never a live binding.
+    const report = node.reportedThread
+    const preview = unverified && report && live.terminalId === node.terminalId &&
+      live.spawn === report.spawn && validOwner(report.spawn) && live.accountId !== undefined &&
+      accountId === node.accountId && agentId === savedAgent && live.cwd === node.cwd &&
+      (!node.sessionId || node.sessionId === report.id) && validSession(agentId, report.id)
     return {
       type: 'leaf', id: uid(), ...(validOwner(node.uploadOwner) ? { uploadOwner: node.uploadOwner } : {}),
       terminalId: live?.terminalId ?? uid(), agentId, accountId,
@@ -163,6 +174,7 @@ export function fromSaved(saved: SavedWorkspace, uid: () => string, reattach?: (
       worktreeBranch: same ? node.worktreeBranch : undefined, ...(node.name ? { name: node.name } : {}),
       ...(node.icon ? { icon: node.icon } : {}), ...(node.color ? { color: node.color } : {}),
       ...(node.headerTint && node.color ? { headerTint: true } : {}),
+      ...(preview ? { reportedThread: report } : {}),
       ...(unverified ? { unverifiedSession: true as const } : {}),
       ...(sessionId ? { resumeSessionId: sessionId, sessionId } : {})
     }
@@ -202,6 +214,9 @@ function parseNode(value: unknown, depth = 0): SavedNode | undefined {
       ...(value.headerTint === true && typeof value.color === 'string' && sanitizePaneColor(value.color) ? { headerTint: true } : {}),
       ...(validOwner(value.uploadOwner) ? { uploadOwner: value.uploadOwner } : {}),
       ...(validTerminalId(value.terminalId) ? { terminalId: value.terminalId } : {}),
+      ...(object(value.reportedThread) && validOwner(value.reportedThread.spawn) && text(value.reportedThread.id) &&
+        isValidSessionId(value.agentId, value.reportedThread.id)
+        ? { reportedThread: { spawn: value.reportedThread.spawn, id: value.reportedThread.id } } : {}),
       ...(text(value.sessionId) && isValidSessionId(value.agentId, value.sessionId) ? { sessionId: value.sessionId } : {}) }
   }
   if (value.type !== 'split' || !['horizontal', 'vertical'].includes(String(value.direction)) || !Array.isArray(value.sizes) || value.sizes.length !== 2 || !value.sizes.every(n => typeof n === 'number' && Number.isFinite(n) && n > 0) || !Array.isArray(value.children) || value.children.length !== 2) return undefined

@@ -55,6 +55,7 @@ export function Chat({
           p.phase !== 'exited' && !composer.sending && !composer.draft.trimStart().startsWith('/') ? composer.reply : undefined}>
         <Thread working={online && !saved && !readLive && !contentError && !p.menu && !p.anyway &&
           p.status === 'working' && p.phase !== 'exited'} agent={p.agent} history={history} receipts={composer.receipts}>
+          {p.historyPreview && <p role="status">Last saved conversation. Waiting for the CLI to confirm the current session.</p>}
           {contentError && !history.stale ? (
             <p role="alert">{contentError}</p>
           ) : saved && !p.history ? (

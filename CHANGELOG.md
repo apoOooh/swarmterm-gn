@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Remote can show the last reported conversation after a desktop restart while an idle Codex or Claude pane reconnects. A label distinguishes saved history until the CLI confirms the active session. The preview requires the same process, account and folder and cannot authorize account switching.
+
 - Local release checks retry a disconnected Rust compiler cache once after three seconds. A second disconnect bypasses the cache for that command only.
 
 - Remote aligns sent and saved checkmarks with the right edge of the message text while keeping the full tap target for delivery details.
