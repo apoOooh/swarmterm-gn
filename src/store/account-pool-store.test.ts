@@ -40,6 +40,27 @@ it('mirrors the Rust file and rereads after every write', async () => {
   expect(listAccountPools).toHaveBeenCalledTimes(4)
 })
 
+it('discards an old login’s pending maximum and list read before a shorter new limit', async () => {
+  const login = (identity: string) => useAgentAccountsStore.setState(s => ({
+    statuses: { ...s.statuses, 'claude-code:a': { state: 'connected', identity } }
+  }))
+  const store = useAccountPoolStore.getState()
+  login('A')
+  let resolve!: (file: { pools: AccountPool[], blocks: Record<string, number> }) => void
+  const old = new Promise<{ pools: AccountPool[], blocks: Record<string, number> }>(done => { resolve = done })
+  vi.mocked(listAccountPools).mockReturnValueOnce(old).mockResolvedValue({ pools: [pool], blocks: { a: NOW + 50 } })
+  const read = store.refresh()
+  const first = store.setBlock('a', NOW + 100, 'A')
+  login('C')
+  expect(useAccountPoolStore.getState().blocks.a).toBeUndefined()
+  const second = store.setBlock('a', NOW + 50, 'C')
+  expect(useAccountPoolStore.getState().blocks.a).toBe(NOW + 50)
+  resolve({ pools: [pool], blocks: { a: NOW + 100 } })
+  await Promise.all([read, first, second])
+  expect(setAccountBlock).toHaveBeenLastCalledWith('a', NOW + 50, 'C')
+  expect(useAccountPoolStore.getState().blocks.a).toBe(NOW + 50)
+})
+
 it('revokes an optimistic reservation after a native login mismatch', async () => {
   vi.mocked(listAccountPools).mockResolvedValue({ pools: [pool], blocks: {} })
   vi.mocked(setAccountBlock).mockRejectedValue(new Error('Account login changed'))

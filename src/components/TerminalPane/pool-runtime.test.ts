@@ -320,6 +320,9 @@ describe('pool switch runtime', () => {
   it.each(['current', 'stale', 'respawn', 'new-session'])('rechecks a mismatched limit after login refresh (%s)', async scenario => {
     start()
     const next = 'c'.repeat(64)
+    // A's old seven-day block must not suppress C's shorter five-hour write
+    // while the authoritative list is still outstanding.
+    useAccountPoolStore.setState({ blocks: { a: NOW + 7 * 86_400_000 } })
     const refresh = vi.spyOn(useAgentAccountsStore.getState(), 'refreshStatus').mockImplementation(async () => {
       await Promise.resolve()
       const status = { state: 'connected' as const, identity: scenario === 'stale' ? loginA : next }

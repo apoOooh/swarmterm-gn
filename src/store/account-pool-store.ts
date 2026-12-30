@@ -41,6 +41,27 @@ export const useAccountPoolStore = create<AccountPoolState>((set, get) => {
   const reservations = new Map<string, number>()
   const writes = new Map<string, Promise<void>>()
   const loginChecks = new Map<string, Promise<void>>()
+  // Block keys name folders. A login change invalidates both the old
+  // optimistic maximum and any list read that could put it back. Clear
+  // synchronously before a new login's first hard limit compares resets.
+  useAgentAccountsStore.subscribe((state, prev) => {
+    const changed = Object.entries(state.statuses).filter(([key, status]) =>
+      key.startsWith('claude-code:') && status.identity && prev.statuses[key]?.identity &&
+      status.identity !== prev.statuses[key]?.identity)
+    if (changed.length) {
+      revision++
+      inFlight = null
+      const blocks = { ...get().blocks }
+      for (const [key] of changed) {
+        const id = key.slice('claude-code:'.length)
+        reservations.delete(id)
+        delete blocks[id]
+      }
+      set({ blocks })
+    }
+    // A deleted profile also leaves every pool in Rust.
+    if (changed.length || prev.accounts.some(a => !state.accounts.some(b => b.id === a.id))) void get().refresh()
+  })
   return {
     pools: [], blocks: {}, error: null, loaded: false,
     refresh: () => {
@@ -145,15 +166,6 @@ export function pickPoolStart(poolId: string, nowMs = Date.now()): { accountId?:
   const start = poolStartAccount(pool, currentMemberLookup(pool), nowMs)
   return start && { accountId: start.account ?? undefined }
 }
-
-// A deleted profile also leaves every pool in Rust; reread so the mirror
-// does not keep showing it.
-useAgentAccountsStore.subscribe((state, prev) => {
-  const changed = Object.entries(state.statuses).some(([key, status]) =>
-    key.startsWith('claude-code:') && status.identity && prev.statuses[key]?.identity &&
-    status.identity !== prev.statuses[key]?.identity)
-  if (changed || prev.accounts.some(a => !state.accounts.some(b => b.id === a.id))) void useAccountPoolStore.getState().refresh()
-})
 
 const POLL_TICK_MS = 30_000
 
