@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, LogOut, Monitor, MonitorSmartphone, SquareTerminal } from 'lucide-react'
 import { keyProblem, listDevices, post, pairing, forget, pendingPair, storageAdvice, type Device } from './client'
 import {
-  beginPairing, clearInvitation, discardCredentials, invalidLink, isPairingLink, openInvitation,
+  beginPairing, clearInvitation, discardCredentials, invalidLink, isInvalid, isPairingLink, openInvitation,
   setupStopped, takeRegistration, type Invitation,
 } from './invitation'
 import { ResumeProvider } from './resume-status'
@@ -177,6 +177,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
     } catch (error) {
       if (attempt !== revision.current) return
       if (restoring) trail.visit({}, true)
+      needLink(isInvalid(error))
       warn(keyProblem(error))
     }
   }
@@ -361,8 +362,8 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
             <MonitorSmartphone size={30} aria-hidden="true" />
             <h2>Waiting for your PC</h2>
             <p>Keep SwarmTerm running. When the pairing code appears, compare it and approve it on your PC.</p>
-            <p>If no code appears, check the PC’s connection or cancel and scan a new QR code.</p>
-            <button onClick={() => cancel('Pairing cancelled. Connect with a saved key or scan a new code.')}>
+            <p>If no code appears, check the PC’s connection or cancel and get a new QR code.</p>
+            <button onClick={() => cancel('Pairing cancelled. Connect with a saved key or a new code.')}>
               Cancel pairing
             </button>
           </div>
@@ -387,7 +388,6 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
             <MonitorSmartphone size={30} aria-hidden="true" />
             <h2>Connect your first PC</h2>
             <p>On your PC, open SwarmTerm → Settings → Remote control. Enable remote control{homeScreenApp() ? ' to see the QR code.' : ' and scan the QR code with this phone.'}</p>
-            <InstallFirst />
           </div>
         )}
         {!invite && !posting && devices.map((d) => (
@@ -423,7 +423,10 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
           </div>
         ))}
         {/* A scanned link never opens in the Home Screen app, so there it is always at hand. */}
-        {loaded && !invite && !posting && (!devices.length || unpaired || homeScreenApp()) && <PasteLink open={follow} />}
+        {loaded && !invite && !posting && (!devices.length || unpaired || homeScreenApp()) && <>
+          <InstallFirst />
+          <PasteLink open={follow} />
+        </>}
       </article>
     </section>
   )

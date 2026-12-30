@@ -7,9 +7,9 @@ const invalid = new Error('Invalid invitation')
 export const isInvalid = (error: unknown) => error === invalid
 
 export const invalidLink = 'Link expired or invalid. On your PC, open Settings → Remote control for a fresh link or QR code.'
-export const setupStopped = 'Pairing stopped. Choose Pair a phone in Remote control settings and scan the new code.'
+export const setupStopped = 'Pairing stopped. Choose Pair a phone in Remote control settings and use the new code.'
 const interruptedSetup =
-  'Setup interrupted. Check Remote control on the PC and scan its QR code, or connect to a saved PC.'
+  'Setup interrupted. Check Remote control on the PC and use its QR code, or connect to a saved PC.'
 
 // Only a comparison prefix or target PC ID reaches the UI. The tab holds the
 // two credentials across the SSO redirect, never localStorage or a query string.

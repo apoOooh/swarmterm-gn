@@ -303,7 +303,7 @@ export class Client {
           failed(storageAdvice, 'stop')
         }
       } else if (!ready && invite && code !== 4005) {
-        failed('Pairing interrupted. Scan a fresh QR code on the PC to start again.', 'retry')
+        failed('Pairing interrupted. Get a fresh QR code on the PC to start again.', 'retry')
       } else if (trigger === 'frame') {
         // Never carry a view across a channel that failed verification.
         failed('Could not verify the connection to the PC. Reconnecting…', 'retry')

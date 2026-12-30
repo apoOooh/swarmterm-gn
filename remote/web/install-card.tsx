@@ -1,3 +1,4 @@
+import { useRef } from 'react'
 import { appleBrowser } from './display'
 import { dismissHint, install, useHint, useInstall } from './install'
 import { ReloadButton } from './reload'
@@ -7,17 +8,23 @@ import { useUpdate } from './update'
 export function InstallCard() {
   const state = useInstall()
   const update = useUpdate() !== 'none'
+  const progress = useRef<HTMLDivElement>(null)
   return (
     <div className="rs-card rs-install">
       <h3>App</h3>
       {state === 'app' && <p>Installed.{!update && ' Reload to get the latest version.'}</p>}
-      {state === 'added' && <p role="status">Installed. Open SwarmTerm from the Home Screen and close this tab.</p>}
-      {state === 'adding' && <p role="status">
-        Your phone is adding SwarmTerm. Open it from the Home Screen when its icon appears, and close this tab.
-      </p>}
+      {/* Always there, so screen readers announce what appears in it. */}
+      <div role="status" ref={progress} tabIndex={-1}>
+        {state === 'added' ? 'Installed. Open SwarmTerm from the Home Screen and close this tab.'
+          : state === 'adding' && 'Your device is adding SwarmTerm. Open it from the Home Screen when its icon appears, and close this tab.'}
+      </div>
       {state === 'prompt' && <>
         <p>Open SwarmTerm from the Home Screen, in a window of its own.</p>
-        <button onClick={() => void install()}>Install app</button>
+        <button onClick={() => {
+          void install()
+          // The button is gone after one use.
+          progress.current?.focus()
+        }}>Install app</button>
       </>}
       {state === 'apple' && <>
         <ol>
@@ -31,7 +38,7 @@ export function InstallCard() {
         </p>
       </>}
       {state === 'menu' && <>
-        <p>To install SwarmTerm, open the browser’s menu on your phone:</p>
+        <p>To install SwarmTerm on Android, open the browser’s menu:</p>
         <ul>
           <li>Chrome: <b>Install and create shortcut</b>, then <b>Install</b>.</li>
           <li>Samsung Internet: <b>Add to Home screen</b>. The wording depends on the version.</li>
@@ -50,7 +57,7 @@ export function InstallHint() {
   return (
     <div role="status" className="update-status">
       {shown && <div className="update-notice">
-        <span>SwarmTerm can be an app on this phone. See Settings → App.</span>
+        <span>SwarmTerm can be an app on this device. See Settings → App.</span>
         <button aria-label="Dismiss install hint" onClick={dismissHint}>×</button>
       </div>}
     </div>

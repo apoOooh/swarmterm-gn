@@ -95,6 +95,9 @@
   color: var(--muted);
   font-size: 14px;
 }
+.rs-card.rs-install [role='status'] {
+  display: block;
+}
 .rs-install li + li {
   margin-top: 6px;
 }

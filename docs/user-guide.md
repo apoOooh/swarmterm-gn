@@ -935,11 +935,14 @@ inside it.
   ask first if a draft or a selected file would be lost.
 - Only one phone can be paired with a PC at a time, whether iPhone or Android.
 - Before you remove the app, choose **Manage access → Unpair browser** in the list of
-  PCs. On Android the key and the sign-in otherwise stay in the browser.
+  PCs for each PC, then **Sign out**. On Android the key and the sign-in are
+  otherwise expected to stay in the browser.
 
-Installation has been tested in desktop browsers only. Still unverified on phones:
-Samsung Internet, copying the link with the iPhone camera, and whether notifications
-show the name and icon of SwarmTerm instead of the browser and the address.
+None of this has been tried on a phone yet, neither with Chrome and Samsung Internet
+nor on an iPhone. Automated tests only ask Chromium whether the page can be installed
+and simulate the prompt and the app window. In particular it is open whether the
+iPhone camera offers to copy the link, and whether notifications show the name and
+icon of SwarmTerm instead of the browser and the address.
 
 ### Get notifications on the phone
 

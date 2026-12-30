@@ -31,7 +31,8 @@ Remote control is optional and requires a Rudelbruder account.
 - If you install SwarmTerm Remote on the phone, your browser may have its vendor
   build the app. Google or Samsung can then learn that this site was installed.
   The app stores nothing beyond what the page stores in a browser. On Android removing it can
-  leave the pairing key and the sign-in in the browser. Choose **Unpair browser** first.
+  leave the pairing key and the sign-in in the browser. Choose **Unpair browser** and
+  **Sign out** first.
 - The paired browser can receive workspace and pane names, conversation history,
   session titles derived from CLI metadata or prompts, tool activity,
   subagent names and live screen text, including sensitive agent output.

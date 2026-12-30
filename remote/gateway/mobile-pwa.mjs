@@ -52,24 +52,29 @@ const same = page => page.evaluate(() => window.sameDocument === true)
 
 /** The browser reports a window without controls. `ios` is a Home Screen app on iPhone. */
 export const standalone = (page, ios) => page.addInitScript((ios) => {
-  if (ios) return Object.defineProperty(navigator, 'standalone', { value: true })
+  if (ios) return Object.defineProperty(navigator, 'standalone', { value: true, configurable: true })
   const real = window.matchMedia.bind(window)
   window.matchMedia = (query) => query === '(display-mode: standalone)'
     ? Object.assign(new EventTarget(), { matches: true, media: query }) : real(query)
 }, ios)
 
 const appCard = page => page.locator('.rs-card').filter({ has: page.getByRole('heading', { name: 'App', exact: true }) })
-const hint = page => page.getByText('SwarmTerm can be an app on this phone.')
+const hint = page => page.getByText('SwarmTerm can be an app on this device.')
 
 /** Safari or another browser on iPhone, not the Home Screen app. */
-const iphone = page => page.addInitScript(() => Object.defineProperty(navigator, 'standalone', { value: false }))
+const iphone = page => page.addInitScript(() => Object.defineProperty(navigator, 'standalone', { value: false, configurable: true }))
 
 /** The browser is ready to install. Counts in the page how often the prompt opens. */
 const offer = (page, outcome) => page.evaluate((outcome) => {
   window.prompts ??= 0
   const event = new Event('beforeinstallprompt', { cancelable: true })
-  event.prompt = async () => { window.prompts++; if (outcome === 'failed') throw Error('Refused') }
-  event.userChoice = Promise.resolve({ outcome })
+  event.prompt = async () => {
+    window.prompts++
+    // The browser can finish before it reports the answer.
+    if (outcome === 'at once') dispatchEvent(new Event('appinstalled'))
+    if (outcome === 'failed') throw Error('Refused')
+  }
+  event.userChoice = Promise.resolve({ outcome: outcome === 'at once' ? 'accepted' : outcome })
   dispatchEvent(event)
   return event.defaultPrevented
 }, outcome)
@@ -382,13 +387,64 @@ export function registerPwa(mobile) {
 
     await offer(page, 'accepted')
     await button(card, 'Install app').tap()
-    await card.getByText('Your phone is adding SwarmTerm.').waitFor()
+    await card.getByText('Your device is adding SwarmTerm.').waitFor()
     await fits(page, card)
     await page.evaluate(() => dispatchEvent(new Event('appinstalled')))
     await card.getByText('Installed. Open SwarmTerm from the Home Screen and close this tab.').waitFor()
     await fits(page, card)
     assert.equal(await page.evaluate(() => window.prompts), 3)
     assert.equal(await button(card, 'Install app').count(), 0)
+
+    await offer(page, 'at once')
+    await button(card, 'Install app').tap()
+    await card.getByText('Installed. Open SwarmTerm').waitFor()
+    await page.waitForTimeout(100)
+    assert.equal(await card.getByText('is adding SwarmTerm').count(), 0)
+  })
+
+  mobile('a tab that becomes the app window says so', async ({ page }) => {
+    await page.addInitScript(() => {
+      const real = window.matchMedia.bind(window)
+      const mode = window.displayMode = Object.assign(new EventTarget(), { matches: false })
+      window.matchMedia = query => query === '(display-mode: standalone)' ? mode : real(query)
+    })
+    await page.reload()
+    await button(page, 'Settings').tap()
+    const reload = button(appCard(page), 'Reload app')
+    await appCard(page).waitFor()
+    assert.equal(await reload.count(), 0)
+    await page.evaluate(() => { window.displayMode.matches = true; window.displayMode.dispatchEvent(new Event('change')) })
+    await reload.waitFor()
+  })
+
+  mobile('only a browser on iPhone advises to install before pairing', async (f) => {
+    const { page } = f
+    const advice = page.getByText('Install it before you pair.')
+    await field(page).waitFor()
+    await page.getByText(/scan its QR code/).waitFor()
+    assert.equal(await advice.count(), 0)
+    await iphone(page)
+    await page.reload()
+    await page.getByText(/scan its QR code/).waitFor()
+    await advice.waitFor()
+    await paste(page, origin + '/#setup=' + random() + '.' + random())
+    await button(page, 'Register this PC').waitFor()
+    await advice.waitFor()
+    await button(page, 'Cancel').tap()
+    await standalone(page, true)
+    await page.reload()
+    await page.getByText('This app is not paired with the PC.').waitFor()
+    assert.equal(await advice.count(), 0)
+  }, { unpaired: true })
+
+  mobile('a paired browser shows no field for links, the iPhone app does', async ({ page }) => {
+    await page.getByTitle('Back to PCs').tap()
+    await button(page, 'Connect').waitFor()
+    assert.equal(await field(page).count(), 0)
+    await standalone(page, true)
+    await page.reload()
+    await page.getByTitle('Back to PCs').tap()
+    await field(page).waitFor()
   })
 
   mobile('the card in the installed window and on iPhone fits a small screen', async ({ page }) => {
@@ -410,6 +466,7 @@ export function registerPwa(mobile) {
   mobile('the first pairing mentions the app once', async (f) => {
     const { page } = f
     await hint(page).waitFor()
+    await fits(page, page.locator('.update-notice'))
     await button(page, 'Dismiss install hint').tap()
     await hint(page).waitFor({ state: 'detached' })
     const setup = await f.scanSetup()
@@ -486,6 +543,17 @@ export function registerPwa(mobile) {
     assert.equal(await field(page).inputValue(), '')
     assert.deepEqual(await leaks(), [])
     assert.equal(f.connections, 0)
+    // The new text can replace text of the same length.
+    await field(page).evaluate((el) => {
+      for (let i = 0; i < 150; i++) {
+        el.value += 'a'
+        el.dispatchEvent(new InputEvent('input', { bubbles: true, data: 'a' }))
+      }
+      el.value = 'b'.repeat(150)
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: el.value }))
+    })
+    await refused.waitFor()
+    assert.equal(await field(page).inputValue(), '')
     await field(page).fill('  ' + f.pairingLink + '\n')
     await page.getByText('Remote access', { exact: true }).waitFor()
     assert.deepEqual(await leaks(), [])

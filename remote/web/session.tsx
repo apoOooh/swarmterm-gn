@@ -442,7 +442,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   }
   function cancelPairing() {
     // Home clears this tab's invitation and disables automatic reconnect.
-    leave('Pairing cancelled. Connect with a saved key or scan a new code.')
+    leave('Pairing cancelled. Connect with a saved key or a new code.')
   }
   const recovered = messages.previous.filter((d) => !d.origin)
   const directoryProps: DirectoryProps = {
@@ -698,7 +698,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             )}
             {!connectionError && pendingPair(pc) && (
               <>
-                <p>If the code does not appear, cancel and scan a fresh QR code.</p>
+                <p>If the code does not appear, cancel and get a fresh QR code.</p>
                 <button onClick={cancelPairing}>Cancel pairing</button>
               </>
             )}

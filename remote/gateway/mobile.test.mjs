@@ -1042,7 +1042,7 @@ async function requestApproval(f) {
   const setup = await setupPage(f)
   await button(page, 'Register this PC').tap()
   await page.getByRole('heading', { name: 'Waiting for your PC' }).waitFor()
-  await page.getByText(/cancel and scan a new QR code/).waitFor()
+  await page.getByText(/cancel and get a new QR code/).waitFor()
   assert.ok(await setup.offline, 'The remembered PC should still be online')
   assert.equal(f.connections, 1)
   assert.equal(setup.posts, 1)

@@ -2,7 +2,7 @@ import { useId, useRef, useState } from 'react'
 import { homeScreenApp } from './display'
 import { pastedLink } from './invitation'
 
-// Nobody types this much between two input events.
+// Nobody types this many characters at once.
 const PASTED = 20
 
 /**
@@ -14,12 +14,13 @@ export function PasteLink({ open }: { open: (hash: string) => void }) {
   const id = useId()
   const field = useRef<HTMLInputElement>(null)
   const length = useRef(0)
-  const [refused, refuse] = useState(false)
+  // Counts, so that a second refusal is announced again.
+  const [refused, refuse] = useState(0)
   function take(text: string) {
     field.current!.value = ''
     length.current = 0
     const hash = pastedLink(text)
-    refuse(!hash)
+    refuse(count => hash ? 0 : count + 1)
     if (hash) open(hash)
   }
   return (
@@ -43,11 +44,12 @@ export function PasteLink({ open }: { open: (hash: string) => void }) {
         // A keyboard's own clipboard types the text instead of pasting it.
         onInput={event => {
           const { value } = event.currentTarget
-          if (value.length - length.current > PASTED) take(value)
+          const inserted = (event.nativeEvent as InputEvent).data?.length ?? 0
+          if (Math.max(inserted, value.length - length.current) > PASTED) take(value)
           else length.current = value.length
         }} />
       <button>Use link</button>
-      {refused && <p role="alert">That is not a pairing link from this site. Copy a fresh one from the QR code on your PC.</p>}
+      {!!refused && <p key={refused} role="alert">That is not a pairing link from this site. Copy a fresh one from the QR code on your PC.</p>}
     </form>
   )
 }
