@@ -1289,7 +1289,10 @@ the pane. Two checks mean the message appeared in the conversation. Neither
 check means the agent finished the work. If delivery is unknown, check the
 pane before sending again. Reloading clears the temporary indicators.
 
-**Queued in CLI** means the CLI reported a queue. When it offers an immediate
+**Queued in CLI** means the CLI reported a queue. Once Remote can no longer
+confirm that queue, the message shows a single check until it matches saved
+history. An image-only message can stay at one check if the CLI stores it
+without its original attachment path. When the CLI offers an immediate
 shortcut, tap **Send queued** and confirm. This can interrupt work and submit
 all queued messages, including ones entered on the PC. **Waiting for chat**
 means the phone is holding a message until the CLI can accept it.

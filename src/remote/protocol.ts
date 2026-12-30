@@ -442,6 +442,7 @@ export type Response = {
   /** The PC accepted no input. Only this explicit response allows the phone to hold the text. */
   waitingForInput?: boolean
   queued?: true
+  queuedId?: string
   workspaces?: Workspace[]
   launch?: LaunchAgent[]
   created?: { workspaceId: string; paneId: string }

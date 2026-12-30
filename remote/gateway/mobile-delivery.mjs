@@ -157,6 +157,17 @@ export function registerDelivery(mobile) {
     assert.equal(await thread.locator('.user').count(), 1)
   }, { content: (_, data) => ({ ...data, page: { found: false, absent: true, messages: [] } }) })
 
+  mobile('a queue that clears between snapshots cannot leave a permanent queued receipt', async f => {
+    const field = await open(f)
+    f.respond = () => ({ queued: true })
+    await field.fill('Transient queue')
+    await button(f.page, 'Send').tap()
+    const bubble = f.page.locator('.thread .user').filter({ hasText: 'Transient queue' })
+    await bubble.getByLabel('Queued in CLI').waitFor()
+    await bubble.getByLabel('Sent to pane').waitFor({ timeout: 8000 })
+    assert.deepEqual(actions(f).map(q => q.op), ['prompt.send'])
+  })
+
   mobile('receipt binds queued text to the original generation through Send queued and a delayed history page', async f => {
     const { page } = f
     await page.setViewportSize({ width: 360, height: 666 })

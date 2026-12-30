@@ -24,8 +24,13 @@ export const Messages = memo(function Messages({ sections, agent, pending, earli
   // Unconfirmed sends belong where they were composed. Keeping them at
   // the bottom can bury an answer above its own prompt during a live watch.
   const positions = new Map<string, number>()
+  const dated: { at: number; before: number }[] = []
   let count = 0
   for (const section of sections) for (const row of section.rows) {
+    if (row.kind === 'message' && row.message.at) {
+      const at = Date.parse(row.message.at)
+      if (Number.isFinite(at)) dated.push({ at, before: count })
+    }
     count++
     if (row.kind === 'tools') for (const item of row.items) positions.set(item.key, count)
     else positions.set(row.kind === 'message' ? row.message.key : row.key, count)
@@ -43,7 +48,11 @@ export const Messages = memo(function Messages({ sections, agent, pending, earli
       if (row !== undefined) ceiling = row - 1
     } else {
       const anchor = receipt.after === '' ? 0 : positions.get(receipt.after ?? '')
-      ceiling = Math.min(ceiling, anchor ?? ceiling)
+      // Image-only sends from Live output may have neither an anchor nor
+      // matching transcript text. Don't pin them below all later replies.
+      const byTime = anchor === undefined && receipt.started !== undefined
+        ? dated.find(row => row.at > receipt.started!)?.before : undefined
+      ceiling = Math.min(ceiling, anchor ?? byTime ?? ceiling)
       placement.set(receipt.key, ceiling)
     }
   }

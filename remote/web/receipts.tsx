@@ -14,6 +14,7 @@ type Receipt = {
   files: string[]
   previews?: File[]
   status: Status
+  queuedId?: string
   matched?: string
   started?: number
   after?: string
@@ -21,7 +22,8 @@ type Receipt = {
 type Action =
   | { type: 'start'; item: Receipt }
   | { type: 'submitted'; id: symbol; origin: string; started: number; after?: string }
-  | { type: 'reply'; id: symbol; status?: Status }
+  | { type: 'reply'; id: symbol; status?: Status; queuedId?: string }
+  | { type: 'queues'; live: Map<string, string>; only?: symbol }
   | { type: 'stop'; unsent?: symbol }
   | { type: 'page'; origin: string; messages: Message[] }
 
@@ -56,9 +58,23 @@ export function reduceReceipts(rows: Receipt[], action: Action): Receipt[] {
       : { ...r, status: 'Sending', started: action.started, after: action.after })
     case 'stop': return rows.filter(r => r.id !== action.unsent && r.status !== 'Uploading')
       .map(r => r.status === 'Sending' ? { ...r, status: 'Delivery unknown' } : r)
+    case 'queues': {
+      let next = rows
+      for (const [i, row] of rows.entries()) {
+        if (row.status !== 'Queued in CLI' || (action.only && action.only !== row.id)) continue
+        const current = action.live.get(row.origin)
+        if (current && row.queuedId === current) continue
+        if (next === rows) next = rows.slice()
+        // The CLI acknowledged receipt, but only a transcript match proves saving.
+        // Older desktops omit the queue ID. Bind once, never to a replacement.
+        next[i] = current && !row.queuedId ? { ...row, queuedId: current }
+          : { ...row, status: 'Sent to pane', queuedId: undefined }
+      }
+      return next
+    }
     case 'reply': return rows.flatMap(r => {
       if (r.id !== action.id || (r.matched && action.status)) return [r]
-      return action.status ? [{ ...r, status: action.status }] : []
+      return action.status ? [{ ...r, status: action.status, queuedId: action.queuedId }] : []
     })
     case 'page': {
       if (!rows.some(r => r.origin === action.origin && !r.matched)) return rows
@@ -72,15 +88,24 @@ export function reduceReceipts(rows: Receipt[], action: Action): Receipt[] {
         const text = normalize(message.text)
         let hit: Receipt | undefined
         let closest = -2
+        let ambiguous = false
         for (const r of next) {
           if (r.origin !== action.origin || r.matched || r.started === undefined) continue
           const anchor = r.after === '' ? -1 : positions.get(r.after ?? '')
           if (anchor === undefined ? !Number.isFinite(at) || at < r.started - 2000 : index <= anchor) continue
-          if ((anchor ?? -1) <= closest || !matches(r, text)) continue
-          closest = anchor ?? -1
+          const boundary = anchor ?? -1
+          if (boundary < closest || !matches(r, text)) continue
+          if (boundary === closest) {
+            // Different uploads can have the same text and extensions.
+            // FIFO would display the wrong photo if only the second was saved.
+            if (r.files.length || hit?.files.length) ambiguous = true
+            continue
+          }
+          ambiguous = false
+          closest = boundary
           hit = r
         }
-        if (hit) next = next.map(r => r === hit ? { ...r, matched: message.key, status: 'In conversation' } : r)
+        if (hit && !ambiguous) next = next.map(r => r === hit ? { ...r, matched: message.key, status: 'In conversation' } : r)
       }
       return next
     }
