@@ -140,6 +140,8 @@ export function registerInput(mobile) {
       mode: 'opener', token: 'open', question: 'Question available', options: [],
     } })
     await button('Open question').waitFor()
+    await page.setViewportSize({ width: 320, height: 640 })
+    assert.equal(await field.getAttribute('placeholder'), 'Message')
     assert.ok(await button('Interrupt agent').isEnabled())
     await submit(page, field, 'Ordinary message')
     await button('Open question').tap()

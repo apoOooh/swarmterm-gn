@@ -161,6 +161,8 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
   const command = slash && available && parseSlash(agent, draft)
   const deferCompact = working && agent === 'codex' && draft === '/compact' && !!command
   const hold = answering(pane)
+  const placeholder = working ? 'Steer ' + agentName(agent)
+    : interruptible && !expanded ? 'Message' : 'Message ' + agentName(agent)
   const queue = !files?.length && !slash && status === 'blocked' && pane.input === 'wait'
   const listing = expanded && slash && supported(agent)
   const { catalog, loading, load } = commands
@@ -251,7 +253,7 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
           autoCapitalize={slash ? 'none' : undefined}
           autoCorrect={slash ? 'off' : undefined}
           aria-describedby={slash && expanded ? 'command-help' : status === 'blocked' || !ready ? 'input-mode' : undefined}
-          placeholder={sending ? 'Sending…' : hold ? 'Draft' : (working ? 'Steer ' : 'Message ') + agentName(agent)}
+          placeholder={sending ? 'Sending…' : hold ? 'Draft' : placeholder}
         />
       </div>
       {expanded && slash && (
