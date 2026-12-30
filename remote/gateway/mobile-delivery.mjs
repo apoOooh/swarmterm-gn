@@ -28,6 +28,18 @@ function dialogOpen(status) {
 }
 
 export function registerDelivery(mobile) {
+  mobile('a reattached chat shows messages alongside the saved conversation label', async f => {
+    await change(f, { historyPreview: true })
+    await open(f)
+    const notice = f.page.getByText(/Last saved conversation/)
+    await notice.waitFor()
+    await f.page.locator('.thread').getByText('All tests passed.').waitFor()
+    await fits(f.page)
+    await change(f, { historyPreview: undefined })
+    await notice.waitFor({ state: 'hidden' })
+    await f.page.locator('.thread').getByText('All tests passed.').waitFor()
+  })
+
   mobile('receipt uses the closest boundary when a repeated send reaches history first', async f => {
     const field = await open(f)
     const thread = f.page.locator('.thread')

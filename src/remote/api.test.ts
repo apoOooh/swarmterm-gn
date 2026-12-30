@@ -1327,6 +1327,7 @@ test('watch read failure returns a safe pane error and resets the cursor for rec
 })
 
 test('an idle survivor exposes only the last reported transcript for this process and owner', async () => {
+  mock.account = mock.bound
   historyProfile()
   try {
     mock.preview = { spawn: mock.generation, id: 'previous' }
@@ -1348,7 +1349,7 @@ test('an idle survivor exposes only the last reported transcript for this proces
     })
     await expect(execute({ ...q, generation: await generation() }, connected)).rejects.toThrow()
     expect((await currentPane()).historyPreview).toBeUndefined()
-  } finally { mock.preview = undefined }
+  } finally { mock.preview = undefined; mock.bound = 'private-id' }
 })
 
 test('a live watch uses the desktop cursor and omits unchanged history', async () => {
