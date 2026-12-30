@@ -5,6 +5,7 @@ import { useAppStore, type Workspace } from '@/store/app-store'
 import { remoteRecentSessions, remoteRecentThread, remoteRecentToolDetail, type RecentSession } from '@/tauri/remote'
 import { random, valid as validCursor } from './channel'
 import { detachedConflicts, type DetachedConflict } from './detached'
+import { recentAccount } from './launch'
 import { profileDirectory } from './profile'
 import { inferredTitle } from './titles'
 import { DETAIL_UNAVAILABLE } from './tool-detail'
@@ -107,7 +108,7 @@ function checkRecent(scope: RecentScope, active: () => boolean) {
   if (catalog !== scope) fail()
 }
 
-export async function listRecent(id: string, workspaceId: string, active: () => boolean, destination?: ResumeDestination): Promise<Response> {
+export async function listRecent(id: string, workspaceId: string, active: () => boolean, destination?: ResumeDestination, forSplit = false): Promise<Response> {
   const source = recentSource(app().workspaces, workspaceId, destination) ?? fail()
   const now = Date.now()
   if (now < nextScan) fail()
@@ -142,7 +143,7 @@ export async function listRecent(id: string, workspaceId: string, active: () => 
   }
   const conflicts = await detachedConflicts()
   checkRecent(scope, active)
-  const { recent, more } = registerRows(scope, rows, conflicts)
+  const { recent, more } = registerRows(scope, rows, conflicts, forSplit)
   // The phone can reach an open session through its pane.
   const omitted = unverified.filter(({ sessionId, profile }) =>
     !scope.scanning?.has(sessionId) && !conflicts(sessionId, profile.agentId, scope.cwd)).length
@@ -160,6 +161,7 @@ function registerRows(
   scope: RecentScope,
   rows: ProfileSession[],
   conflicts: DetachedConflict,
+  forSplit: boolean,
 ): { recent: Recent[]; more: boolean } {
   const recent: Recent[] = []
   const seen = new Set<string>()
@@ -172,7 +174,8 @@ function registerRows(
     const handle = random()
     scope.handles.set(handle, { ...profile, sessionId })
     const name = inferredTitle(title, { ...profile, sessionId, cwd: scope.cwd }) ?? profile.agentId
-    recent.push({ id: handle, name, agent: profile.agentId, updatedAtMs })
+    const account = forSplit && recentAccount(profile.agentId, profile.accountId)
+    recent.push({ id: handle, name, agent: profile.agentId, updatedAtMs, ...(account && { account }) })
   }
   return { recent, more: false }
 }
@@ -202,16 +205,17 @@ async function recentTool(q: Request, active: () => boolean): Promise<Response> 
 
 export async function executeRecent(
   q: Request, active: () => boolean, checkPane?: () => void,
+  split?: (target: RecentTarget) => Response,
 ): Promise<Response> {
   const { id, recentId, workspaceId, op, before } = q
   if (op === 'tool.get') return recentTool(q, active)
   const scope = catalog ?? fail()
-  if (!recentId || scope.workspaceId !== workspaceId || (op !== 'thread.get' && op !== 'session.resume' && op !== 'pane.resume')) fail()
+  if (!recentId || scope.workspaceId !== workspaceId || (op !== 'thread.get' && op !== 'session.resume' && op !== 'pane.resume' && op !== 'session.split')) fail()
   if (op === 'pane.resume') {
     const dest = scope.destination
     if (!dest || !checkPane || !q.confirmed || scope.preview?.recentId !== recentId ||
         q.paneId !== dest.paneId || q.generation !== dest.generation || q.action !== dest.action) fail()
-  } else if (op === 'session.resume' && scope.destination) fail()
+  } else if ((op === 'session.resume' || op === 'session.split') && scope.destination) fail()
   checkRecent(scope, active)
   let target: RecentTarget
   if (before !== undefined) {
@@ -252,6 +256,12 @@ export async function executeRecent(
       clearRecent()
       app().resumePaneSession(scope.workspaceId, scope.destination!.paneId, sessionId)
       return { id }
+    }
+    if (op === 'session.split') {
+      if (!split || !isValidSessionId(agentId, sessionId) || conflicts(sessionId, agentId, scope.cwd)) fail()
+      delete scope.preview
+      scope.handles.delete(recentId)
+      return split(target)
     }
     if (app().workspaces.length >= MAX_WORKSPACES) fail()
     if (conflicts(sessionId, agentId, scope.cwd)) fail()

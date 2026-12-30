@@ -2306,6 +2306,43 @@ afterEach(() => {
   clearPeerCatalogs()
   vi.restoreAllMocks()
 })
+test.each(['success', 'wrong account', 'changed pane', 'disconnected', 'expired', 'already open'])(
+  'resume in a new pane verifies the original profile and destination: %s', async reason => {
+    clock += 300000
+    vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    const sessionId = '01a50c20-b435-7012-a900-1a944890c006'
+    mock.account = mock.bound = 'private-id'
+    mock.listRecent.mockResolvedValue([{ ...recent, sessionId }])
+    mock.readRecent.mockResolvedValue(thread)
+    const [other, named] = await codexChoices()
+    const p = await currentPane()
+    const data = await execute({ ...list, forSplit: true }, connected)
+    const item = data.recent![0]
+    expect(item.account).toBe(named)
+    expect(JSON.stringify(data)).not.toContain(sessionId)
+    const q = { ...list, op: 'session.split' as const, agent: item.agent, recentId: item.id,
+      account: reason === 'wrong account' ? other : named, paneId: p.id, generation: p.generation }
+    let live = true
+    mock.detached.mockImplementationOnce(async () => {
+      if (reason === 'changed pane') mock.generation = 'run2'
+      if (reason === 'disconnected') live = false
+      if (reason === 'expired') clock += 300000
+      return reason === 'already open' ? [{ terminalId: 'other' }] : []
+    })
+    const created = { workspaceId: 'one', paneId: 'new' }
+    mock.split.mockReturnValue(created)
+    if (reason === 'success') {
+      expect(await execute(q, () => live)).toEqual({ id: q.id, created })
+      expect(mock.split).toHaveBeenCalledWith('pane', 'horizontal', 'codex', 'one', { accountId: 'private-id' }, 'pane', sessionId)
+      await expect(execute(q, connected)).rejects.toThrow()
+      expect(mock.split).toHaveBeenCalledOnce()
+    } else {
+      await expect(execute(q, () => live)).rejects.toThrow()
+      expect(mock.split).not.toHaveBeenCalled()
+    }
+    expect(mock.create).not.toHaveBeenCalled()
+  })
+
 async function listOne() {
   clock += 300000
   vi.spyOn(Date, 'now').mockImplementation(() => clock)

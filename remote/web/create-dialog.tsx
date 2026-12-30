@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Check, ChevronDown, Folder, FolderPlus, MessageSquarePlus, Repeat, UserRound, X } from 'lucide-react'
 import {
   MAX_WORKSPACE_NAME_LENGTH, WORKSPACE_ACCOUNT, validWorkspaceName,
-  type LaunchAgent, type RemotePool, type Response, type Workspace,
+  RECENT_TTL_MS, type Recent, type LaunchAgent, type RemotePool, type Response, type Workspace,
 } from '../../src/remote/protocol'
 import { Usage } from './accounts'
 import { poolSummary } from './pools'
@@ -10,6 +10,7 @@ import { AgentIcon, agentName } from './agent'
 import type { Client } from './client'
 import { useDialog } from './dialog'
 import { newDestination, sourceChanged, sourceFor, unavailable, type CreateIntent } from './create'
+import { deferScan, scanDelay } from './recent-scan'
 import './create-dialog.css'
 
 type Props = {
@@ -82,6 +83,37 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
     return initial && sourceFor(op, initial, current)
   })
   const workspace = workspaces.find((w) => w.id === source?.workspaceId)
+  const [resume, setResume] = useState(false)
+  const [scan, setScan] = useState<Response>()
+  const [revision, refresh] = useState(0)
+  const [query, search] = useState('')
+  const [picked, pick] = useState<Recent>()
+  const [expired, expire] = useState(false)
+  const folder = resume && session && workspace?.id
+  useEffect(() => {
+    if (!folder) return
+    let cancelled = false
+    let expiry: number | undefined
+    const timer = window.setTimeout(async () => {
+      deferScan()
+      expiry = window.setTimeout(() => expire(true), RECENT_TTL_MS)
+      const result = await client.request({ op: 'session.list', workspaceId: folder, forSplit: true })
+      deferScan()
+      if (!cancelled) setScan(result)
+    }, scanDelay())
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+      clearTimeout(expiry)
+    }
+  }, [client, folder, revision])
+  function resetList() {
+    setScan(undefined)
+    pick(undefined)
+    expire(false)
+    search('')
+    setDelivery(undefined)
+  }
   const [name, setName] = useState('')
   const agents = launch ?? legacy
   const [agent, setAgent] = useState(agents[0]?.agent)
@@ -96,7 +128,9 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
   const created = response?.error ? undefined : response?.created
   const busy = delivery === 'sending' || !!created
   const staleSource = !!source && sourceChanged(source, workspace)
-  const staleAccount = (!!agent && !selected) || (!!account && !pool && !selected?.accounts.some((a) => a.id === account))
+  const matches = scan?.recent?.filter(row => row.name.toLowerCase().includes(query.trim().toLowerCase()))
+  const original = (row: Recent) => agents.find(a => a.agent === row.agent)?.accounts.find(a => a.id === row.account)
+  const staleAccount = resume ? !!picked && !original(picked) : (!!agent && !selected) || (!!account && !pool && !selected?.accounts.some((a) => a.id === account))
   const problem = unavailable(op, workspaces, workspace) ??
     (launch && !agents.length ? 'No agents available. Check the agents on your PC.' : undefined)
   const badName = !session && !!name.trim() && !validWorkspaceName(name)
@@ -105,11 +139,14 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
   useLayoutEffect(() => {
     if (badName) invalidName.current?.scrollIntoView({ block: 'nearest' })
   }, [badName])
-  const disabled = account === null || busy || !workspace || !selected || staleSource || staleAccount || !!problem || badName ||
+  const disabled = (resume ? !picked || expired : account === null || !selected) ||
+    busy || !workspace || staleSource || staleAccount || !!problem || badName ||
     (session && !source?.generation) || (!session && !!launch && !account)
 
   function switchMode() {
     const next = session ? 'workspace.create' : 'session.create'
+    resetList()
+    setResume(false)
     setOp(next)
     setSource(workspace && sourceFor(next, workspace, current))
     setAccount(session ? selected?.accounts[0]?.id : undefined)
@@ -127,19 +164,23 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
     close(busy ? 'Request sent. ' + checkWorkspaces : undefined)
   }
   async function submit() {
-    if (disabled || account === null || !source || !selected) return
+    if (disabled || !source || !selected || (!resume && account === null)) return
     setDelivery('sending')
-    const result = await client.request({
+    const result = await client.request(resume && picked ? {
+      op: 'session.split', workspaceId: source.workspaceId, paneId: source.paneId, generation: source.generation,
+      recentId: picked.id, agent: picked.agent, account: picked.account,
+    } : {
       op, workspaceId: source.workspaceId, agent: selected.agent,
       ...(session && { paneId: source.paneId, generation: source.generation }),
       // Only launch-aware PCs can precheck the inherited account or pool.
       ...(pool ? { pool: pool.id, poolRevision: pool.revision }
-        : launch && { account: session ? account ?? WORKSPACE_ACCOUNT : account }),
+        : launch && { account: session ? account ?? WORKSPACE_ACCOUNT : account ?? undefined }),
       ...(!session && launch && name.trim() && { text: name.trim() }),
     })
     // Only legacy success can omit the destination and return to Workspaces.
     const confirmed = result.created ? newDestination(source, rows, result.created) : !launch
-    if (pool && result.error) setAccount(null)
+    if (result.error && resume) expire(true)
+    else if (pool && result.error) setAccount(null)
     setDelivery(result.error || confirmed ? result : 'unconfirmed')
   }
 
@@ -160,9 +201,9 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
       }
       const target = rows.find((w) => !w.saved && w.id === created.workspaceId)
       const pane = target?.panes.find((p) => p.id === created.paneId)
-      if (pane?.generation && pane.agent === agent) open(created)
+      if (pane?.generation && pane.agent === (picked?.agent ?? agent)) open(created)
     }
-  }, [rows, agent, source, busy, delivery, response, created, staleSource, staleAccount, open, close])
+  }, [rows, agent, picked, source, busy, delivery, response, created, staleSource, staleAccount, open, close])
   useEffect(() => {
     if (!created) return
     const timeout = window.setTimeout(() => setDelivery('timeout'), 10000)
@@ -205,6 +246,7 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
               <select ref={picker} required aria-label={sourceLabel} value={workspace?.id ?? ''} disabled={busy || !workspaces.length}
                 onChange={(e) => {
                   const row = workspaces.find((w) => w.id === e.target.value)
+                  resetList()
                   setSource(row && sourceFor(op, row, current))
                   setDelivery(undefined)
                 }}>
@@ -222,7 +264,45 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
               {badName && <small id="name-error" ref={invalidName} role="alert">Use a display name without paths or special characters.</small>}
             </label>
           )}
-          {agents.length > 0 && (
+          {session && launch && (
+            <div className="create-agents" role="group" aria-label="Conversation">
+              <button disabled={busy} aria-pressed={!resume} onClick={() => { resetList(); setResume(false) }}>Start fresh</button>
+              <button disabled={busy} aria-pressed={resume} onClick={() => {
+                if (!resume) { resetList(); setResume(true) }
+              }}>Resume existing</button>
+            </div>
+          )}
+          {resume && workspace && (
+            <div className="create-accounts" role="group" aria-label="Recent sessions">
+              <div className="create-label">Recent sessions
+                <button disabled={busy || !scan} onClick={() => { resetList(); refresh(n => n + 1) }}>Refresh</button>
+              </div>
+              {!scan ? <small role="status">Looking for sessions…</small>
+                : scan.error || !matches ? <small role="alert">Could not load sessions. Refresh to try again.</small>
+                : <>
+                  {!!scan.recent?.length && !scan.recent.some(original) &&
+                    <small role="alert">No matching accounts available. Check the desktop version and profiles on your PC.</small>}
+                  {scan.note && <small>{scan.note}</small>}
+                  {expired && !busy && <small role="alert">Refresh the list before resuming.</small>}
+                  {!scan.recent?.length ? <small>No inactive sessions found for this folder and its open profiles.</small>
+                    : <label className="create-name">
+                      <input type="search" aria-label="Search recent sessions" placeholder="Search recent sessions"
+                        value={query} disabled={busy} onChange={event => { search(event.target.value); pick(undefined) }} />
+                    </label>}
+                  {!!scan.recent?.length && !matches.length && <small>No matching sessions.</small>}
+                  {matches.map(row => {
+                    const profile = original(row)
+                    return <button key={row.id} disabled={busy || expired || !profile} aria-pressed={picked?.id === row.id}
+                      onClick={() => pick(row)}>
+                      <AgentIcon agent={row.agent} />
+                      <span>{row.name}<small className="pool-summary">{agentName(row.agent)} · {profile?.name ?? 'Account unavailable'} · {new Date(row.updatedAtMs).toLocaleString()}</small></span>
+                      {picked?.id === row.id && <Check size={17} aria-hidden="true" />}
+                    </button>
+                  })}
+                </>}
+            </div>
+          )}
+          {!resume && agents.length > 0 && (
             <div className="create-agents" role="group" aria-label="Agent">
               <span className="create-label">Agent</span>
               {agents.map((a) => (
@@ -239,7 +319,7 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
               ))}
             </div>
           )}
-          {launch && selected && (
+          {!resume && launch && selected && (
             <Accounts usageAvailable={selected.usageAvailable} accounts={selected.accounts} pools={pools} session={session} value={account} busy={busy}
               select={(id) => { setAccount(id); setDelivery(undefined) }} />
           )}
@@ -248,11 +328,11 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
       </div>
       <div className="create-actions">
         {!busy && !!workspaces.length && (problem || response?.error) && <p role="alert">{problem ?? response?.error}</p>}
-        {account === null && <small>Choose an account or pool to try again.</small>}
+        {!resume && account === null && <small>Choose an account or pool to try again.</small>}
         <button onClick={dismiss}>{busy ? 'Close' : 'Cancel'}</button>
         <button className="primary" aria-live="polite" disabled={!missing && disabled}
           onClick={() => missing ? pickWorkspace() : void submit()}>
-          {missing ? 'Choose a workspace' : created ? 'Opening session…' : busy ? 'Creating…' : session ? 'Start session' : 'Create workspace'}
+          {missing ? 'Choose a workspace' : created ? 'Opening session…' : busy ? 'Creating…' : resume ? 'Resume in new pane' : session ? 'Start session' : 'Create workspace'}
         </button>
       </div>
     </dialog>

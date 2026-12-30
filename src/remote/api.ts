@@ -37,6 +37,7 @@ import {
   fail,
   MAX_PANES,
   MAX_WORKSPACES,
+  WORKSPACE_ACCOUNT,
   supported,
   validWorkspaceName,
   type LaunchAgent,
@@ -458,7 +459,11 @@ const CREATE_FIELDS = new Set(['id', 'op', 'workspaceId', 'paneId', 'generation'
 async function createSession(q: Request, active: () => boolean): Promise<Response> {
   const { id, workspaceId, paneId, generation, text } = q
   const newWorkspace = q.op === 'workspace.create'
-  if (Object.keys(q).some(key => !CREATE_FIELDS.has(key))) fail()
+  const resume = q.op === 'session.split'
+  if (resume) {
+    if (!q.recentId || !q.account || q.account === WORKSPACE_ACCOUNT ||
+        Object.keys(q).some(k => !['id', 'op', 'workspaceId', 'paneId', 'generation', 'agent', 'account', 'recentId'].includes(k))) fail()
+  } else if (Object.keys(q).some(key => !CREATE_FIELDS.has(key))) fail()
   if (typeof workspaceId !== 'string' || !workspaceId) fail()
   if (q.action !== undefined && (!paneId || typeof q.action !== 'string')) fail()
   if (text !== undefined && (!newWorkspace || !validWorkspaceName(text))) fail()
@@ -487,6 +492,14 @@ async function createSession(q: Request, active: () => boolean): Promise<Respons
     if (!sameLaunch(choice, guard())) fail()
   }
   const { agentId, profile } = choice
+  if (resume) {
+    return executeRecent(q, active, undefined, target => {
+      if (!sameLaunch(choice, guard()) || target.agentId !== agentId || target.accountId !== profile?.accountId) fail()
+      const place = placeSession(workspaceId, paneId!)
+      const created = app().splitPane(paneId!, place.direction, agentId, workspaceId, profile, place.leafId, target.sessionId) ?? fail()
+      return { id, created: { workspaceId: created.workspaceId, paneId: created.paneId } }
+    })
+  }
   const place = newWorkspace ? undefined : placeSession(workspaceId, paneId!)
   const created = !place
     ? app().createWorkspace({
@@ -508,6 +521,11 @@ export type Cursor = { version?: string; media?: string }
 export async function execute(q: Request, active: () => boolean, cursor?: Cursor, watched?: Request): Promise<Response> {
   const { id, op, workspaceId, paneId, generation, text } = q
   if (!active() || typeof id !== 'string' || id.length > 80) fail()
+  if (q.forSplit !== undefined) {
+    if (op !== 'session.list' || !workspaceId || q.forSplit !== true || cursor ||
+        Object.keys(q).some(k => !['id', 'op', 'workspaceId', 'forSplit'].includes(k))) fail()
+    return listRecent(id, workspaceId, active, undefined, true)
+  }
   const formAction = op === 'question.open' || op === 'question.submit'
   if (q.forms !== undefined) fail()
   if (formAction) {
@@ -542,7 +560,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   } else if (q.branch !== undefined) fail()
   if (op === 'pool.save' || op === 'pool.delete' || op === 'pool.unblock') return withLaunch(await managePools(q, active))
   const poolChange = op === 'pool.join' || op === 'pool.leave' || op === 'pool.rotate'
-  const creates = op === 'workspace.create' || op === 'pane.create' || op === 'session.create'
+  const creates = op === 'workspace.create' || op === 'pane.create' || op === 'session.create' || op === 'session.split'
   if (!poolChange && !creates && (q.pool !== undefined || q.poolRevision !== undefined)) fail()
   if ([q.members, q.threshold, q.whenExhausted].some(v => v !== undefined) || (!poolChange && q.rotate !== undefined)) fail()
   const finishing = op === 'draft.send' || op === 'draft.clear'

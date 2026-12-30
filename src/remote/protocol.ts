@@ -75,6 +75,7 @@ export type Request = {
     | 'session.list'
     | 'session.resume'
     | 'session.create'
+    | 'session.split'
     | 'thread.get'
     | 'tool.get'
     | 'agent.status'
@@ -93,6 +94,7 @@ export type Request = {
     | 'pane.get'
     | 'session.get'
   workspaceId?: string
+  forSplit?: boolean
   recentId?: string
   paneId?: string
   generation?: string
@@ -363,7 +365,7 @@ export type Message = {
   activity?: Activity
 }
 export type Page = { messages: Message[]; older?: string; truncated: boolean; found: boolean; /** Not written yet, rather than unavailable. */ absent?: boolean }
-export type Recent = { id: string; name: string; agent: string; updatedAtMs: number }
+export type Recent = { account?: string; id: string; name: string; agent: string; updatedAtMs: number }
 export type AgentNode = {
   id: string
   parent?: string

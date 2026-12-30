@@ -1123,12 +1123,18 @@ selected. In chat you can switch between both actions in the dialog.
    For **New workspace**, choose the open workspace whose folder to reuse
    and optionally give the new workspace a name. Use the PC to open your
    first workspace or choose a different folder.
-2. Choose an available agent (Claude Code or Codex), then **Default** or
+2. In **New session**, leave **Start fresh** selected for a blank chat.
+   To continue a conversation, choose **Resume existing**. Search by title,
+   check the CLI, account and time, select a row and tap **Resume in new pane**.
+   This opens the conversation with its original account in the chosen workspace
+   and leaves the other panes running. The same folder, profile, scan and
+   expiry limits as **Recent sessions** apply. Use **Refresh** if the list expires.
+3. For a fresh chat, choose an available agent (Claude Code or Codex), then **Default** or
    another eligible account. For a session, **Workspace setting** inherits
    the workspace's account or pool for that agent. If neither is configured,
    the session can inherit the source pane's account when both panes use
    the same agent.
-3. Tap **Start session** or **Create workspace**. If the button says
+4. Tap **Start session** or **Create workspace**. If the button says
    **Choose a workspace**, tap it to select one first. The PC starts it in the
    background without taking focus. Keep the dialog open until the PC
    confirms creation and the new pane appears. The phone opens that pane.

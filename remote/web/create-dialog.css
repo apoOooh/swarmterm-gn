@@ -156,6 +156,15 @@
   gap: 10px;
   padding-inline: 13px;
 }
+.create-accounts button span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.create-accounts .agent-icon {
+  flex: none;
+  width: 26px;
+  height: 26px;
+}
 .create-accounts svg {
   flex: none;
   color: var(--muted);

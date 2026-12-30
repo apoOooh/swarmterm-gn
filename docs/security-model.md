@@ -890,6 +890,11 @@ Failure reasons sent to the phone are fixed texts without paths or causes.
 A recent preview can continue only with its last issued older cursor.
 Every continuation rechecks the transcript and scope. Reading further
 does not extend resume authority.
+For **Resume in new pane**, the phone selects a workspace scan handle and
+an existing launch account handle. The desktop rechecks the transcript,
+active and detached sessions, original agent and profile, workspace and
+anchor generation before creating the split. The phone cannot supply a
+CLI session ID or launch command.
 The first QR can register a PC and request pairing. Protect it like a private
 link. Registration alone grants no pane access. A local user must approve
 the matching number before the PC releases inventory or accepts commands.
