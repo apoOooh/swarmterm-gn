@@ -49,6 +49,24 @@ export function registerDelivery(mobile) {
     assert.equal(await repeats.count(), 2)
     assert.equal(await repeats.first().getByLabel('Sent to pane').count(), 1)
     assert.equal(await repeats.last().getByLabel('In conversation').count(), 1)
+    for (const width of [320, 412, 1060]) {
+      await f.page.setViewportSize({ width, height: 720 })
+      for (const enabled of [false, true]) {
+        await f.page.evaluate(on => document.body.classList.toggle('chat-timestamps', on), enabled)
+        const marks = await repeats.locator('button.receipt-help').evaluateAll(nodes => nodes.map(node => {
+          const box = node.getBoundingClientRect()
+          const icon = node.querySelector('svg').getBoundingClientRect()
+          const header = node.closest('small').getBoundingClientRect()
+          return box.width >= 44 && box.height >= 44 && Math.abs(header.right - icon.right) < 1 &&
+            Math.abs(header.top + header.height / 2 - icon.top - icon.height / 2) < 1
+        }))
+        assert.deepEqual(marks, [true, true], 'Receipt alignment at ' + width + ' with timestamps ' + enabled)
+      }
+    }
+    const help = repeats.last().getByLabel('In conversation')
+    await help.tap()
+    await help.getByText('The message appears in the saved conversation.').waitFor()
+    await fits(f.page)
   })
 
   mobile('receipt leaves a long Claude answer visible before a second send', async f => {

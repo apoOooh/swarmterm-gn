@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Remote aligns sent and saved checkmarks with the right edge of the message text while keeping the full tap target for delivery details.
+
 ## [1.37.5] - 2026-12-30
 
 ### Accounts and session transfers
