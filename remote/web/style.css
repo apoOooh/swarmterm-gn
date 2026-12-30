@@ -19,6 +19,13 @@
 body {
   margin: 0;
 }
+/* Pulling down in an app window can reload the page and discard drafts. */
+@media (display-mode: standalone) {
+  html,
+  body {
+    overscroll-behavior-y: contain;
+  }
+}
 #root {
   display: flex;
   flex-direction: column;

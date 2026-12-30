@@ -26,6 +26,7 @@ import { registerTaskControl } from './mobile-task-control.mjs'
 import { registerTasks } from './mobile-tasks.mjs'
 import { registerAdmin } from './mobile-admin.mjs'
 import { registerPush } from './mobile-push.mjs'
+import { registerPwa } from './mobile-pwa.mjs'
 
 const engine = process.env.REMOTE_BROWSER ?? 'chromium'
 const browserType = [chromium, firefox, webkit].find((type) => type.name() === engine)
@@ -62,6 +63,7 @@ registerTasks(mobile)
 registerAdmin(mobile)
 registerTaskControl(mobile)
 registerPush(mobile)
+registerPwa(mobile)
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 const back = async page => {

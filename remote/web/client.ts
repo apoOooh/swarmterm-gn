@@ -1,6 +1,7 @@
 import { random, channel, importSecret, valid, type Channel } from '../../src/remote/channel'
 import type { Request, Response } from '../../src/remote/protocol'
 import { setupNumber } from '../../src/remote/setup'
+import { keepStorage } from './display'
 import {
   clearInvitation, consumeInvitation, discardCredentials, invalidLink, isInvalid, pendingCredentials, setupStopped,
 } from './invitation'
@@ -252,6 +253,7 @@ export class Client {
                 key = await importSecret(replacement)
                 if (this.closed) return
                 await keyStore(id, key)
+                void keepStorage()
                 if (this.closed) return
               }
               try {

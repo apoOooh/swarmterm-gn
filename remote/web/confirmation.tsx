@@ -20,7 +20,8 @@ type Details = {
 }
 
 type Confirmation<T> = Details & {
-  trigger: HTMLButtonElement
+  /** Without one, the request did not come from a button in the page. */
+  trigger?: HTMLButtonElement
   stillValid?: (snapshot: T) => boolean
   accept: () => void
 }
@@ -41,7 +42,7 @@ export function useConfirmation<T>() {
     if (value === undefined || pending.current?.stillValid?.(value) === false) cancel()
   }
   function ask(request: Confirmation<T>) {
-    if (pending.current || request.trigger.disabled) return
+    if (pending.current || request.trigger?.disabled) return
     if (request.stillValid && (snapshot.current === undefined || !request.stillValid(snapshot.current))) return
     pending.current = request
     show(request)
@@ -49,14 +50,15 @@ export function useConfirmation<T>() {
   function finish(approved: boolean) {
     if (!shown || shown !== pending.current) return
     cancel()
-    if (approved && shown.trigger.isConnected && !shown.trigger.disabled) shown.accept()
+    const { trigger } = shown
+    if (approved && (!trigger || (trigger.isConnected && !trigger.disabled))) shown.accept()
   }
   return { ask, update, cancel, dialog: shown && <ConfirmationDialog {...shown} finish={finish} /> }
 }
 
 function ConfirmationDialog({ trigger, title, target, secondary, detail, action, dismiss, neutral,
   opensSession, screen, pinnedMenu, question, command, finish }: Details & {
-  trigger: HTMLButtonElement
+  trigger?: HTMLButtonElement
   finish: (approved: boolean) => void
 }) {
   const preview = useLiveScreen(screen, { pinnedMenu })

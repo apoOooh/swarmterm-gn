@@ -32,6 +32,9 @@ export async function pushKey(): Promise<string | 'signed-out' | 'old-gateway'> 
 }
 
 export async function enabledKinds(pc: string) {
+  // An installed app can need a permission of its own. Without it nothing is
+  // shown, even if a subscription is left over from the browser.
+  if (Notification.permission !== 'granted') return []
   const on = await Promise.all(all.map(async kind => {
     const { current } = await subscription(kind)
     if (!current) return false

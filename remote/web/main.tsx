@@ -13,6 +13,8 @@ import { ResumeProvider } from './resume-status'
 import { Session } from './session'
 import { useConfirmation } from './confirmation'
 import { stopNotifications } from './push'
+import { UpdateNotice } from './reload'
+import { unsaved, useUnsaved } from './unsaved'
 import { valid } from '../../src/remote/channel'
 
 // Some mobile browsers resize only the visual viewport for the keyboard.
@@ -40,10 +42,13 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
   const [loaded, show] = useState(false)
   const [posting, lock] = useState<'register' | 'logout' | 'access'>()
   const confirmation = useConfirmation<Device[]>()
+  const scanned = useConfirmation<never>()
   const checked = useRef(false)
   const [expired, setExpired] = useState(false)
   const auto = useRef(!problem)
   const revision = useRef(0)
+
+  useUnsaved(!pc && !!(invite || posting))
 
   useTraversal(pc ? undefined : route => {
     auto.current = false
@@ -54,6 +59,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
   function cancel(message: string, cleanup = clearInvitation) {
     // Invalidate in-flight registration, key lookups and polls before removing the credentials.
     confirmation.cancel()
+    scanned.cancel()
     revision.current++
     auto.current = false
     if (trail.current.pc) trail.visit({})
@@ -199,27 +205,40 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
     })
   }
 
+  function follow(hash: string) {
+    cancel('')
+    try {
+      const next = openInvitation(hash)
+      if (next.auth === 'start') return signIn()
+      auto.current = !next.problem
+      warn(next.problem ?? '')
+      setInvite(next.invitation)
+    } catch {
+      warn(storageAdvice)
+    }
+  }
+
   useEffect(() => {
-    // A scanner can reuse an existing tab, where hash navigation does not reload the app.
+    // A scanner can reuse an existing tab or app window, where hash navigation does not reload the app.
     function scan() {
       const hash = location.hash
       if (!hash) return
       history.replaceState(history.state, '', '/')
       trail.visit(trail.current, true)
-      if (pc || posting) {
-        alert('Open the link in a new tab to keep your current session.')
-        return
-      }
-      cancel('')
-      try {
-        const next = openInvitation(hash)
-        if (next.auth === 'start') return signIn()
-        auto.current = !next.problem
-        warn(next.problem ?? '')
-        setInvite(next.invitation)
-      } catch {
-        warn(storageAdvice)
-      }
+      if (posting) return warn('SwarmTerm was busy with another step. Scan the code again.')
+      if (!pc) return follow(hash)
+      // Only a new window signs in again for the session that is open here.
+      if (hash === '#reauth') return
+      // The link stays in this closure. Opening it now would replace the
+      // credentials of a pairing that the user may want to keep.
+      const loses = unsaved()
+      scanned.cancel()
+      scanned.ask({
+        title: 'Leave this session and use the scanned link?', target: 'PC · ' + pc.slice(0, 8), neutral: !loses,
+        detail: 'This disconnects the phone from the current PC.' +
+          (loses ? ' Unsent drafts, selected files and unfinished steps in this window are discarded.' : ''),
+        action: 'Use scanned link', dismiss: 'Stay here', accept: () => follow(hash),
+      })
     }
     window.addEventListener('hashchange', scan)
     return () => window.removeEventListener('hashchange', scan)
@@ -306,7 +325,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
       <button className="primary" onClick={signIn}>Sign in</button>
     </div>
   )
-  if (pc) return <Session key={pc} pc={pc} leave={cancel} />
+  if (pc) return <>{scanned.dialog}<Session key={pc} pc={pc} leave={cancel} /></>
   return (
     <section className="computers">
       {confirmation.dialog}
@@ -417,7 +436,7 @@ function start() {
       return
     }
     trail.visit({})
-    createRoot(root).render(<ResumeProvider><Home invitation={invitation} problem={problem} /></ResumeProvider>)
+    createRoot(root).render(<ResumeProvider><UpdateNotice /><Home invitation={invitation} problem={problem} /></ResumeProvider>)
   } catch {
     notice(storageAdvice)
   }

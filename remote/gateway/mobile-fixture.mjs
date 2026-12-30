@@ -139,11 +139,11 @@ async function serve(route, host, state) {
     return deliver({ response })
   }
   const file = path === '/' ? '/index.html' : path
-  if (!/^\/(index\.html|manifest\.webmanifest|icon\.svg|assets\/[\w.-]+\.(js|css))$/.test(file))
+  if (!/^\/(index\.html|manifest\.webmanifest|icon\.svg|[\w-]+\.png|assets\/[\w.-]+\.(js|css))$/.test(file))
     return route.fulfill({ status: 404 })
   const body = await readFile(new URL('../web/dist' + file, import.meta.url))
   const types = { js: 'application/javascript', css: 'text/css', html: 'text/html',
-    svg: 'image/svg+xml', webmanifest: 'application/manifest+json' }
+    svg: 'image/svg+xml', png: 'image/png', webmanifest: 'application/manifest+json' }
   return deliver({ body, contentType: types[file.split('.').at(-1)] })
 }
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 
 // A push manager that never talks to a push service.
-async function fakePush(page) {
+export async function fakePush(page) {
   await page.addInitScript(() => {
     const registrations = new Map()
     const state = window.fakePush = {
@@ -83,6 +83,25 @@ export function registerPush(mobile) {
     await admin.tap()
     await page.waitForFunction(() => window.fakePush.scopes().join() === '/notify/waiting/')
     await button(page, 'Close settings').tap()
+  }, { pushRequest })
+
+  mobile('a permission lost after installation shows the switch as off', async ({ page }) => {
+    await fakePush(page)
+    await button(page, 'Settings').tap()
+    const card = page.locator('.rs-push')
+    const waiting = card.getByLabel('An agent waits for an answer')
+    await waiting.tap()
+    await card.getByText('On', { exact: true }).waitFor()
+    await button(page, 'Close settings').tap()
+    await page.evaluate(() => { window.fakePush.permission = 'default' })
+    await button(page, 'Settings').tap()
+    await card.getByText('Off', { exact: true }).waitFor()
+    assert.equal(await waiting.isChecked(), false)
+    // Turning it on asks again and uses the subscription that is still there.
+    await waiting.tap()
+    await card.getByText('On', { exact: true }).waitFor()
+    assert.equal(await page.evaluate(() => window.fakePush.asked), 2)
+    assert.deepEqual(await page.evaluate(() => window.fakePush.scopes()), ['/notify/waiting/'])
   }, { pushRequest })
 
   mobile('signing out removes the subscription while the session is still valid', async ({ page }) => {

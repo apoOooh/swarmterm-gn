@@ -30,6 +30,8 @@ import { SessionHeader, SessionSheet, AgentButton } from './session-header'
 import { recentScope, useSessionConfirmation } from './session-confirmation'
 import { PairingApproval } from './pairing-approval'
 import { draftIdentity } from './drafts'
+import { homeScreenApp } from './display'
+import { useUnsaved } from './unsaved'
 import { useComposer } from './use-composer'
 import { RecentSessions } from './recent'
 import { useHistory } from './thread'
@@ -100,6 +102,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   })
   const busy = acting || sending
   const draft = messages.active.text
+  const unsent = !!(draft || messages.active.files?.length || messages.previous.length || messages.waiting.length)
+  useUnsaved(unsent || busy || !!pressing || !!pairingCode)
   const canChat = !!p && (p.history || (!w?.saved && supported(p.agent)))
   const readLive = !canChat || (live ?? !p?.history)
   const revision = useRef(0)
@@ -278,7 +282,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     const back = document.querySelector<HTMLButtonElement>('.chat-search [data-search-back]')
     if(back){back.click();return true}
     if (busy || pressing || poolEdit || creating) return true
-    if (route.pc !== pc && (draft || messages.active.files?.length || messages.previous.length || messages.waiting.length)) {
+    if (route.pc !== pc && unsent) {
       notify('Keep this PC open or use Back to PCs to review unsent messages.')
       return true
     }
@@ -397,7 +401,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     choose({ ...intent, workspaceId: intent.workspaceId ?? (w?.saved ? undefined : w?.id) })
   }
   function leavePC(trigger: HTMLButtonElement) {
-    if (!draft && !messages.active.files?.length && !messages.previous.length && !messages.waiting.length) {
+    if (!unsent) {
       if (ready && trail.previous && !trail.previous.pc && trail.back()) return
       return leave('')
     }
@@ -411,6 +415,26 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       detail: 'Leaving discards unsent drafts and recovered text from this tab. The PC keeps your conversation history.',
       action: 'Discard and leave', accept: () => leave(''),
     })
+  }
+  // An iPhone app cannot open a second window for this, and going to the
+  // sign-in page unloads this one.
+  function signInHere(trigger: HTMLButtonElement) {
+    const go = () => location.assign('/auth/login')
+    if (!unsent) return go()
+    confirmation.ask({
+      trigger, title: 'Discard local drafts and sign in?', target: 'PC · ' + pc.slice(0, 8),
+      detail: 'Copy unsent text first. Signing in here discards drafts, selected files and recovered text. ' +
+        'The PC keeps your conversation history.',
+      action: 'Discard and sign in', accept: go,
+    })
+  }
+  async function copy(text: string, name: string) {
+    try {
+      await navigator.clipboard.writeText(text)
+      notify(name + ' copied.')
+    } catch {
+      notify('Select the read-only text below and copy it manually.')
+    }
   }
   function cancelPairing() {
     // Home clears this tab's invitation and disables automatic reconnect.
@@ -640,10 +664,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                     m.status === 'sent' ? 'Sent to previous session' : 'Delivery unconfirmed'}
                 </summary>
                 {m.files?.map((file, i) => <RecoveredFile key={i} file={file} />)}
-                {m.text && <button onClick={async () => {
-                  try { await navigator.clipboard.writeText(m.text); notify('Previous text copied.') }
-                  catch { notify('Select the read-only text below and copy it manually.') }
-                }}>Copy text</button>}
+                {m.text && <button onClick={() => void copy(m.text, 'Previous text')}>Copy text</button>}
                 <small>Read only</small>
                 <textarea aria-label="Previous message" readOnly value={m.text} onFocus={(e) => e.target.select()} />
                 <button
@@ -681,6 +702,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
               <>
                 <p>{connectionError
                   ? 'Copy your draft before pairing again.'
+                  : problem === 'expired' && homeScreenApp() ? 'Copy your draft before you sign in. Signing in here discards it.'
                   : problem === 'expired' ? 'Keep this tab open to retain your draft. Return here after signing in.'
                     : 'Your draft is kept in this tab.'}</p>
                 {messages.active.files?.map((file, i) => <RecoveredFile key={i} file={file} />)}
@@ -688,6 +710,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                   <small>Unsent draft · Read only</small>
                   <textarea aria-label="Unsent draft" readOnly value={draft} onFocus={(e) => e.target.select()} />
                 </label>}
+                {draft && <button onClick={() => void copy(draft, 'Draft')}>Copy draft</button>}
               </>
             ) : null}
             {connectionError ? (
@@ -697,6 +720,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                 <p>Using this PC here will disconnect the other tab or phone.</p>
                 <button className="primary" onClick={() => takeOver.current()}>Use here</button>
               </>
+            ) : problem === 'expired' && homeScreenApp() ? (
+              <button className="primary" onClick={e => signInHere(e.currentTarget)}>Sign in here</button>
             ) : problem === 'expired' && (
               <button className="primary"
                 onClick={() => {
