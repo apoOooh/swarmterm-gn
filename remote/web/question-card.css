@@ -1,3 +1,8 @@
+/* Reserve room for a focused transcript action when Latest and the answer
+   form share the viewport. The form body can scroll independently. */
+.chat-panel .thread:has(~ .input-context .question-form) {
+  min-height: min(64px, 18%);
+}
 .input-context:has(.question-form) {
   max-height: min(34rem, calc(var(--height, 100dvh) * 0.57));
   padding-inline: 0;
@@ -15,6 +20,7 @@
 .question-scroll {
   overflow: auto;
   overscroll-behavior: contain;
+  scroll-padding-block: 14px;
   padding: 10px 12px 4px;
   outline-offset: -2px;
 }
@@ -51,6 +57,7 @@
   margin-block: 3px;
 }
 .question-option {
+  -webkit-tap-highlight-color: transparent;
   display: flex;
   align-items: center;
   gap: 10px;

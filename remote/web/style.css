@@ -170,14 +170,19 @@ button:disabled, button[aria-disabled=true] {
   outline: 2px solid var(--accent);
   outline-offset: -3px;
 }
-a:focus-visible {
+a:focus-visible,
+.answer .media-reference:focus-visible {
   outline-offset: 1px;
 }
-input[type=checkbox]:focus-visible {
+input:is([type=checkbox], [type=radio]):focus-visible {
   outline-offset: 3px;
 }
-button.primary:focus-visible {
+button.primary:focus-visible,
+button.draw-apply:focus-visible {
   outline-color: #0a2b20;
+}
+button:is(.tc-primary, .tc-danger):focus-visible {
+  outline-color: currentColor;
 }
 /* Text editors match :focus-visible even on touch. Trace their existing
    border without drawing a second box around the text. */
@@ -281,7 +286,7 @@ pre {
   .connection-header .connection-device {
     display: grid;
     grid-template-columns: auto auto auto;
-    padding-block: 2px;
+    padding: 5px 8px;
     gap: 0 6px;
   }
   .connection-header .connection-device .device-icon {

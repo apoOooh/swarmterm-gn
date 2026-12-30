@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
 import type { PaneCommand, QuestionForm } from '../../src/remote/protocol'
 import { agentName } from './agent'
 import './question-card.css'
@@ -19,6 +19,18 @@ export function QuestionCard({ form, agent, disabled, act, openLive }: Props) {
   const review = mode === 'review'
   const opener = mode === 'opener'
   const group = useId()
+  const scroll = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const panel = scroll.current
+    if (!panel) return
+    // A keyboard or orientation change can move the footer over a field
+    // after the browser has already scrolled it into view for Tab.
+    const observer = new ResizeObserver(() => {
+      panel.querySelector<HTMLElement>('input:focus-visible')?.scrollIntoView({ block: 'nearest' })
+    })
+    observer.observe(panel)
+    return () => observer.disconnect()
+  }, [])
   const [picked, setPicked] = useState(() => multiple ? options.filter(o => o.checked).map(o => o.id) : [])
   const [edited, setEdited] = useState(false)
   const [other, setOther] = useState(false)
@@ -47,7 +59,10 @@ export function QuestionCard({ form, agent, disabled, act, openLive }: Props) {
 
   return (
     <div className="question-form">
-      <div className="question-scroll" tabIndex={0} role="region" aria-label="Current question">
+      <div ref={scroll} className="question-scroll" tabIndex={0} role="region" aria-label="Current question"
+        onFocus={event => {
+          if (event.target.matches('input:focus-visible')) event.target.scrollIntoView({ block: 'nearest' })
+        }}>
         <div className="question-progress" aria-live="polite" aria-atomic="true">
           <strong>{agentName(agent)}</strong>
           <span>{review ? 'Review answers' : page && total ? 'Question ' + page + ' of ' + total : 'Question'}</span>

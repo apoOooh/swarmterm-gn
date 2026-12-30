@@ -1,3 +1,4 @@
+import { version as desktopVersion } from '../../package.json'
 import { settingsReply, cancelReview } from './settings-review'
 import { adminReply, adminView, clearAdmin, remindPhone } from './admin'
 import { remoteSecret } from '@/tauri/remote'
@@ -573,7 +574,7 @@ function connect() {
         const admin = adminView()
         const serialized = JSON.stringify([inventory, admin])
         if (serialized !== previous && watching()) {
-          await send(session, { ...inventory, admin, tasksAvailable: true, settingsAvailable: true, taskControlAvailable: true, event: 'workspace.changed' })
+          await send(session, { ...inventory, desktopVersion, splitResumeAvailable: true, admin, tasksAvailable: true, settingsAvailable: true, taskControlAvailable: true, event: 'workspace.changed' })
           previous = serialized
         }
         const w = inventory.workspaces?.find((x) => x.id === q.workspaceId)

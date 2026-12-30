@@ -64,7 +64,9 @@ export function Session({ pc, leave, incoming }: { incoming?: { notice: string }
   const refresh = useCallback(() => { void ref.current?.request({ op: 'account.refresh' }) }, [])
   const { ready, connectionError, problem, pcQuiet, takeOver, pairingCode, fallback, showFallback } =
     usePcConnection(pc, ref, { receive, disconnected, resetContent, notify: message => notify(message) })
-  const [inventory, setInventory] = useState<Pick<Response, 'workspaces' | 'launch' | 'note' | 'tasksAvailable' | 'taskControlAvailable' | 'settingsAvailable' | 'admin'>>()
+  const [inventory, setInventory] = useState<Pick<Response,
+    'workspaces' | 'launch' | 'note' | 'tasksAvailable' | 'taskControlAvailable' |
+    'settingsAvailable' | 'desktopVersion' | 'splitResumeAvailable' | 'admin'>>()
   const rows = inventory?.workspaces ?? []
   useEffect(() => {
     if (pushSupport() === 'ready' && Notification.permission === 'granted')
@@ -217,7 +219,12 @@ export function Session({ pc, leave, incoming }: { incoming?: { notice: string }
         }
       }
       identity.current = p?.generation
-      setInventory({ workspaces: rows, launch: r.launch, note: r.note, tasksAvailable: r.tasksAvailable, taskControlAvailable: r.taskControlAvailable, settingsAvailable:r.settingsAvailable, admin: r.admin })
+      setInventory({
+        workspaces: rows, launch: r.launch, note: r.note, admin: r.admin,
+        tasksAvailable: r.tasksAvailable, taskControlAvailable: r.taskControlAvailable,
+        settingsAvailable: r.settingsAvailable, desktopVersion: r.desktopVersion,
+        splitResumeAvailable: r.splitResumeAvailable,
+      })
     }
     if (r.target && r.target === current.current && r.generation === identity.current && watching.current) {
       const chat = watching.current === 'chat'
@@ -696,7 +703,10 @@ export function Session({ pc, leave, incoming }: { incoming?: { notice: string }
   const railLabel = railHidden ? 'Show workspace sidebar' : 'Hide workspace sidebar'
   return (
     <section ref={connectionPanel} className={'remote-connection' + (showRail ? ' split-view' : '')}>
-      <SettingsPC.Provider value={ready && inventory?.settingsAvailable ? ref.current ?? undefined : undefined}>
+      <SettingsPC.Provider value={ready && inventory ? {
+        client: inventory.settingsAvailable ? ref.current ?? undefined : undefined,
+        version: inventory.desktopVersion,
+      } : undefined}>
       <DrawingScope key={surface} origin={inChat && !branch ? JSON.stringify([pc, target, p.generation]) : undefined}
         attach={inChat && !branch && canStageFiles(p) && !composer.sending && !draft.trimStart().startsWith('/')
           ? composer.attachMarked : undefined}>
@@ -765,6 +775,7 @@ export function Session({ pc, leave, incoming }: { incoming?: { notice: string }
         {creating && ready && ref.current && (
           <CreateDialog
             intent={creating}
+            canResume={inventory?.splitResumeAvailable === true}
             client={ref.current}
             rows={rows}
             launch={inventory?.launch}

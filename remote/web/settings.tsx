@@ -11,7 +11,7 @@ import { Notifications } from './notifications'
 import { useUnsaved } from './unsaved'
 import './settings.css'
 
-export const SettingsPC = createContext<Client | undefined>(undefined)
+export const SettingsPC = createContext<{ client?: Client; version?: string } | undefined>(undefined)
 const key = 'swarmterm.display.v1'
 const defaults = { size: 'Default', compact: false, motion: false, nowrap: false }
 let prefs = { ...defaults }
@@ -216,7 +216,10 @@ function Desktop({ client }: { client: Client }) {
   )
 }
 function Sheet({ trigger, close }: { trigger: HTMLButtonElement; close: () => void }) {
-  const client = useContext(SettingsPC)
+  const pc = useContext(SettingsPC)
+  const client = pc?.client
+  const desktop = !pc ? 'offline' : typeof pc.version === 'string' && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(pc.version)
+    ? 'v' + pc.version : 'unknown'
   const ref = useDialog(trigger, 'h2')
   return (
     <dialog ref={ref} className="remote-dialog rs-dialog" aria-label="Settings"
@@ -227,7 +230,10 @@ function Sheet({ trigger, close }: { trigger: HTMLButtonElement; close: () => vo
       }}>
       <div className="rs-head">
         <h2 tabIndex={-1}>Settings</h2>
-        <span className="rs-version">Swarmterm v{version}</span>
+        <div className="rs-version" aria-label="Swarmterm versions">
+          <span>Web v{version}</span>
+          <span>Desktop {desktop}</span>
+        </div>
         <button aria-label="Close settings" onClick={close}>
           <X size={20} />
         </button>

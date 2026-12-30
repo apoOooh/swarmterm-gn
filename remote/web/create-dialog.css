@@ -65,7 +65,7 @@
 }
 .create-label button {
   gap: 5px;
-  margin-block: -10px;
+  margin-block: 0;
   padding-inline: 5px;
   background: transparent;
   color: #c8d2ff;
@@ -107,7 +107,7 @@
   opacity: 0;
   cursor: pointer;
 }
-.workspace-picker:has(:disabled) {
+.workspace-picker:has(> select:disabled) {
   opacity: .6;
 }
 .create-name [role='alert'] {

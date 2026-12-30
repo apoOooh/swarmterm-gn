@@ -167,8 +167,8 @@ export function Tasks({ client, available, quiet, control, scope }: TaskAccess) 
   if (!available) return <TaskUpgrade />
   if (control) return <ControlEntry key={JSON.stringify(scope)} client={client} quiet={quiet} scope={scope} />
   return <>
-    <button className="tasks-open" aria-haspopup="dialog" disabled={quiet} onClick={event => show(event.currentTarget)}>
-      <Activity aria-hidden="true" size={17} />Tasks
+    <button className="tasks-open" aria-label="Tasks" aria-haspopup="dialog" disabled={quiet} onClick={event => show(event.currentTarget)}>
+      <Activity aria-hidden="true" size={17} /><span className="tasks-label">Tasks</span>
     </button>
     {trigger && createPortal(<TaskDialog client={client} quiet={quiet} trigger={trigger}
       close={() => show(undefined)} />, document.body)}

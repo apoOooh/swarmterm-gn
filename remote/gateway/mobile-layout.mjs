@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { history } from './mobile-fixture.mjs'
+import { history, inventory } from './mobile-fixture.mjs'
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 async function open(page) {
@@ -36,7 +36,7 @@ export function registerLayout(mobile) {
     await button(page, 'Settings').tap()
     const heading = page.locator('.rs-head h2')
     const label = page.locator('.rs-version')
-    assert.equal(await label.textContent(), 'Swarmterm v' + version)
+    assert.deepEqual(await label.locator('span').allTextContents(), ['Web v' + version, 'Desktop unknown'])
     for (const [width, height] of [[555, 814], [320, 640], [280, 540], [844, 390]]) {
       await resize(page, width, height)
       await page.locator('.rs-content').evaluate(el => { el.scrollTop = el.scrollHeight })
@@ -56,6 +56,65 @@ export function registerLayout(mobile) {
     assert.ok(await button(page, 'Close settings').evaluate(el =>
       document.activeElement === el && getComputedStyle(el).outlineStyle !== 'none'))
   })
+  mobile('Settings shows the connected desktop build independently of the web build', async f => {
+    const { page } = f
+    await button(page, 'Settings').tap()
+    const label = page.locator('.rs-version span').last()
+    await label.getByText('Desktop v1.23.45').waitFor()
+    for (const desktopVersion of [undefined, 'invalid', '2.0.0']) {
+      await f.push({ ...f.snapshot, desktopVersion })
+      await label.getByText(desktopVersion === '2.0.0' ? 'Desktop v2.0.0' : 'Desktop unknown').waitFor()
+    }
+    await button(page, 'Close settings').tap()
+    await page.getByTitle('Back to PCs').tap()
+    await button(page, 'Settings').tap()
+    await label.getByText('Desktop offline').waitFor()
+  }, { snapshot: { ...inventory(), desktopVersion: '1.23.45' } })
+
+  for (const tasksAvailable of [false, true]) {
+    mobile('drawer header groups controls without auto-focusing Settings, tasks ' + tasksAvailable, async ({ page }) => {
+      await open(page)
+      await button(page, 'Switch panes').tap()
+      const header = page.locator('.drawer-heading')
+      const settings = button(header, 'Settings')
+      await header.waitFor()
+      await page.evaluate(() => Promise.all(document.getAnimations().filter(a => a.animationName === 'reveal-panes').map(a => a.finished)))
+      const capture = async key => {
+        if (process.env.REMOTE_DRAWER_SHOTS) await header.screenshot({
+          path: process.env.REMOTE_DRAWER_SHOTS + '/' + tasksAvailable + '-' + key + '.png',
+        })
+      }
+      assert.ok(await header.locator('h2').evaluate(el =>
+        document.activeElement === el && getComputedStyle(el).outlineStyle === 'none'))
+      for (const width of [555, 390, 360, 320, 280]) {
+        await resize(page, width, 700)
+        const buttons = header.getByRole('button')
+        assert.equal(await buttons.count(), tasksAvailable ? 3 : 2)
+        assert.ok(await header.evaluate(el => {
+          const bounds = el.getBoundingClientRect()
+          const title = el.querySelector('h2').getBoundingClientRect()
+          const boxes = Array.from(el.querySelectorAll('button'), b => b.getBoundingClientRect())
+          return el.scrollWidth <= el.clientWidth && boxes.every((r, i) =>
+            r.width >= 44 && r.height >= 44 && r.right <= bounds.right &&
+            (i ? r.left - boxes[i - 1].right >= 4 && r.left - boxes[i - 1].right <= 7
+              : r.left >= title.right + 4 || r.top >= title.bottom))
+        }))
+        await capture(width + '-initial')
+        for (let i = 0; i < await buttons.count(); i++) {
+          await page.keyboard.press('Tab')
+          assert.ok(await buttons.nth(i).evaluate(el =>
+            document.activeElement === el && getComputedStyle(el).outlineStyle !== 'none'))
+          await capture(width + '-' + i)
+        }
+        await header.locator('h2').focus()
+      }
+      await settings.tap()
+      await button(page, 'Close settings').tap()
+      assert.ok(await settings.evaluate(el => !el.matches(':focus-visible')))
+      await capture('return')
+    }, { snapshot: { ...inventory(), tasksAvailable } })
+  }
+
   mobile('layout restores keyboard focus after nested settings, search and manual key review', async f => {
     const { page } = f
     await open(page)

@@ -108,9 +108,14 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
   const pointerDown = useRef(false)
   const [expanded, expand] = useState(false)
   const picker = useFilePicker(composer, canStageFiles(pane) && !slash, expanded)
-  function collapse() {
+  function collapse(keyboard: boolean) {
+    // Touch explicitly dismisses the software keyboard. A keyboard user
+    // needs a stable target when a command or Collapse itself disappears.
+    if (keyboard) {
+      if (picker.menu) footer.current?.querySelector<HTMLButtonElement>('.paperclip')?.focus()
+      else if (!document.activeElement?.closest('.composer-tools')) picker.editor.current?.focus({ preventScroll: true })
+    } else picker.editor.current?.blur()
     picker.dismiss()
-    footer.current?.querySelector('textarea')?.blur()
     expand(false)
   }
   useEffect(() => {
@@ -156,6 +161,8 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
   const command = slash && available && parseSlash(agent, draft)
   const deferCompact = working && agent === 'codex' && draft === '/compact' && !!command
   const hold = answering(pane)
+  const placeholder = working ? 'Steer ' + agentName(agent)
+    : interruptible && !expanded ? 'Message' : 'Message ' + agentName(agent)
   const queue = !files?.length && !slash && status === 'blocked' && pane.input === 'wait'
   const listing = expanded && slash && supported(agent)
   const { catalog, loading, load } = commands
@@ -198,7 +205,7 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
         }
       }}
       onKeyDown={(e) => {
-        if (!e.nativeEvent.isComposing && e.key === 'Escape') collapse()
+        if (!e.nativeEvent.isComposing && e.key === 'Escape') collapse(true)
       }}
       onMouseDown={(e) => {
         // Keep the keyboard and control positions stable through a tap.
@@ -246,7 +253,7 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
           autoCapitalize={slash ? 'none' : undefined}
           autoCorrect={slash ? 'off' : undefined}
           aria-describedby={slash && expanded ? 'command-help' : status === 'blocked' || !ready ? 'input-mode' : undefined}
-          placeholder={sending ? 'Sending…' : (working ? 'Steer ' : 'Message ') + agentName(agent)}
+          placeholder={sending ? 'Sending…' : hold ? 'Draft' : placeholder}
         />
       </div>
       {expanded && slash && (
@@ -266,7 +273,7 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
           className="collapse-editor"
           aria-label="Collapse editor"
           title="Collapse editor"
-          onClick={collapse}
+          onClick={e => collapse(e.detail === 0)}
         >
           <ChevronDown size={20} aria-hidden="true" />
         </button>

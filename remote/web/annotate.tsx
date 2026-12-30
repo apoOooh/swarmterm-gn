@@ -77,6 +77,12 @@ function Editor({ blob, name, original, trigger, done, close, attach }: Selectio
   const [busy, lock] = useState(false)
   const [error, fail] = useState('')
   const [discard, ask] = useState(false)
+  // Escape can disable the focused drawing tool. Keep the safe choice
+  // focused during confirmation and return to Cancel when it closes.
+  useLayoutEffect(() => {
+    dialog.current?.querySelector<HTMLButtonElement>(discard ? '.draw-discard button' : 'header button')
+      ?.focus({ preventScroll: true })
+  }, [dialog, discard])
   const [natural, measure] = useState({ width: 0, height: 0 })
   const image = useRef<HTMLImageElement>(null)
   const ink = useRef<HTMLCanvasElement>(null)
@@ -260,7 +266,15 @@ function Editor({ blob, name, original, trigger, done, close, attach }: Selectio
   const disabled = busy || !!stroke || discard
   return <dialog className="draw-editor" ref={dialog} aria-label="Annotate image"
     onCancel={e => { e.preventDefault(); e.stopPropagation(); exit() }}
-    onKeyDown={e => e.stopPropagation()} onTouchStart={e => e.stopPropagation()} onTouchEnd={e => e.stopPropagation()}>
+    onKeyDown={e => {
+      e.stopPropagation()
+      // Repeated native dialog cancellation in WebKit can close the editor
+      // despite a pending discard review. Handle keyboard Escape directly.
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        if (!e.repeat) exit()
+      }
+    }} onTouchStart={e => e.stopPropagation()} onTouchEnd={e => e.stopPropagation()}>
     <header>
       <button aria-label="Cancel drawing" disabled={busy} onClick={exit}><X /></button>
       <button aria-label="Undo" disabled={disabled || !history.past.length} onClick={() => change(undoMark)}><Undo2 /></button>

@@ -250,7 +250,9 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
   }
   private follow = () => {
     const el = this.scroll.current
-    if (this.state.away || this.props.history.searching || !el) return
+    // The editor can collapse and resize the transcript in the same frame
+    // as Tab focuses Earlier. Its scroll event has not set away yet.
+    if (this.state.away || this.props.history.searching || !el || el.querySelector('.earlier:focus')) return
     el.scrollTop = el.scrollHeight
     this.lastTop = el.scrollTop
   }
@@ -318,8 +320,13 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
     const gap = el.scrollHeight - el.clientHeight - el.scrollTop
     if (movement < 0 && gap > 1) {
       if (gap >= 48 && !this.state.away) this.setState({ away: true })
-      if (el.scrollTop <= 120) this.earlier()
+      // Focusing Earlier scrolls it into view. Loading immediately would
+      // disable or remove the button before the user can activate it.
+      if (el.scrollTop <= 120 && !el.querySelector('.earlier:focus')) this.earlier()
     } else if (movement > 0 && gap < 48 && this.state.away) {
+      // On a short screen Tab can scroll the last Reply into view less
+      // than a button from the end. Snapping to the tail then hides it.
+      if (gap > 1 && document.activeElement !== el && el.contains(document.activeElement)) return this.remember()
       this.setState({ away: false })
     }
     if (this.state.away && movement) this.remember()
@@ -355,7 +362,7 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
           {children ?? (
             <>
               {first?.older && (
-                <button className="earlier" disabled={!!pending} onClick={() => this.earlier()}>
+                <button className="earlier" disabled={!!pending || this.props.history.searching} onClick={() => this.earlier()}>
                   Earlier messages
                 </button>
               )}
@@ -375,15 +382,15 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
             </span>
           )}
         </div>
+        {this.state.away && !this.props.history.searching && (
+          <button className="latest" onClick={() => this.setState({ away: false })}>↓ Latest</button>
+        )}
         {(error || (delayed && first)) && (
           <div className="session-notices">
             <div className={error ? "notice-text" : "notice-text stale-history"} role={error ? 'alert' : 'status'}>
               {error || 'Showing the last conversation received. Waiting for the PC…'}
             </div>
           </div>
-        )}
-        {this.state.away && !this.props.history.searching && (
-          <button className="latest" onClick={() => this.setState({ away: false })}>↓ Latest</button>
         )}
       </>
     )

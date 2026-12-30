@@ -1,3 +1,4 @@
+import { version as desktopVersion } from '../../package.json'
 import {
   remoteRecentSessions, remoteRecentThread, remoteRecentToolDetail, remoteThreadUpdate, remoteToolDetail,
 } from '@/tauri/remote'
@@ -303,6 +304,7 @@ test('stale watch receives inventory only, fresh live output carries its generat
     for (const frame of ws.frames.slice(1)) events.push(await link.open(frame))
     for (const id of ['invalid', 'older', 'recent'])
       expect(events).toContainEqual({ id, error: expect.any(String) })
+    expect(events).toContainEqual(expect.objectContaining({ event: 'workspace.changed', desktopVersion, splitResumeAvailable: true }))
     expect(native.calls.filter((op) => op === 'pane.read')).toHaveLength(1)
     expect(events).toContainEqual(expect.objectContaining({ target: 'w/p', generation: 'new', output: 'live' }))
   } finally {

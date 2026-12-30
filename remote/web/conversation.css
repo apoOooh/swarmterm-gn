@@ -146,9 +146,14 @@ footer p {
 }
 .waiting-message pre {
   padding: 3px 4px;
-  max-height: 3em;
+  max-height: calc(2lh + 6px);
   font: inherit;
   font-size: 14px;
+}
+.waiting-message pre:focus-visible,
+.question pre:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
 }
 .waiting-message small {
   display: block;
@@ -229,6 +234,14 @@ footer p {
 }
 .chat-panel:has(.composer.expanded) .thread {
   min-height: 48px;
+}
+/* Pausing live output inserts a separate row for Latest. Keep the
+   focused history button and its padding visible above it. */
+.chat-panel .thread:has(> .earlier:focus) {
+  min-height: 58px;
+}
+.chat-panel .thread:has(> .earlier:focus) ~ .input-context {
+  flex-shrink: 1;
 }
 .compact-viewport .chat-panel:has(.input-context + .composer.expanded) .thread {
   padding-block: 4px;
@@ -411,7 +424,7 @@ footer p {
   }
 }
 /* Float Latest over the bottom of the transcript while writing. */
-.latest:has(~ .composer.expanded) {
+.thread + .latest:has(~ .composer.expanded) {
   position: relative;
   margin-block: -46px 2px;
   height: 44px;
@@ -557,4 +570,4 @@ button.receipt-help {
 .reply-preview b, .reply-preview span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .reply-preview b { color: var(--accent); }
 .reply-preview span { color: var(--muted); }
-.thread small button.reply-to:has(span) { width: auto; gap: 5px; font-size: 12px; color: var(--accent); }
+.thread small button.reply-to:has(span) { width: auto; padding-inline: 8px; gap: 5px; font-size: 12px; color: var(--accent); }

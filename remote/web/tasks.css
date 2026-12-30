@@ -8,10 +8,6 @@
   background: transparent;
   white-space: nowrap;
 }
-.drawer-heading .tasks-open {
-  margin-left: auto;
-  margin-right: 4px;
-}
 :is(.workspace-heading, .drawer-heading) .tasks-open:active {
   background: var(--raised);
 }
@@ -27,7 +23,7 @@
   line-height: 1.25;
   text-align: right;
   white-space: normal;
-  padding: 2px;
+  padding: 5px 6px;
   font-size: 13px;
   color: var(--accent);
   background: transparent;

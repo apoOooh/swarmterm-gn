@@ -280,10 +280,19 @@
   padding: 0;
 }
 .workspace-search input {
+  padding-inline-end: 8px;
   color: var(--text);
 }
-.workspace-search input:focus {
+.workspace-search input:placeholder-shown {
+  text-overflow: ellipsis;
+}
+.workspace-search input:focus,
+.workspace-search .search-trigger:focus-visible {
   outline: 0;
+}
+.workspace-search:has(.search-trigger:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .workspace-search input::-webkit-search-cancel-button {
   display: none;
@@ -540,7 +549,7 @@
 @media (max-width: 380px) {
   .connection-device {
     gap: 4px;
-    padding: 0;
+    padding-inline: 6px;
   }
   .connection-device .device-icon {
     display: none;

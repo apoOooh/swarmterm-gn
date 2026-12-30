@@ -930,6 +930,10 @@ inside it.
    minutes. The link holds a secret: do not send it to anyone.
 5. Compare the codes and approve on the PC as described above.
 
+- The Settings header shows **Web** for the version running on your phone
+  and **Desktop** for the connected PC. They update separately. **Desktop
+  unknown** means the PC did not report a valid version. **Desktop offline**
+  means Remote has no current desktop connection.
 - **Update ready** appears when a new version has been deployed. An installed window
   has **Settings → App → Reload app** instead of the browser's reload button. Both
   ask first if a draft or a selected file would be lost. The in-app reload returns
@@ -1128,7 +1132,8 @@ selected. In chat you can switch between both actions in the dialog.
    check the CLI, account and time, select a row and tap **Resume in new pane**.
    This opens the conversation with its original account in the chosen workspace
    and leaves the other panes running. The same folder, profile, scan and
-   expiry limits as **Recent sessions** apply. Use **Refresh** if the list expires.
+   expiry limits as **Recent sessions** apply. This choice requires an updated
+   desktop and a signed-in Windows session. Use **Refresh** if the list expires.
 3. For a fresh chat, choose an available agent (Claude Code or Codex), then **Default** or
    another eligible account. For a session, **Workspace setting** inherits
    the workspace's account or pool for that agent. If neither is configured,
