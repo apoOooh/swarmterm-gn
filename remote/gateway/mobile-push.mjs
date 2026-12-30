@@ -7,7 +7,7 @@ export async function fakePush(page) {
   await page.addInitScript(() => {
     const registrations = new Map()
     const state = window.fakePush = {
-      asked: 0, answer: 'granted', permission: 'default',
+      asked: 0, updates: [], answer: 'granted', permission: 'default',
       scopes: () => [...registrations.keys()],
     }
     class FakeNotification {
@@ -20,11 +20,13 @@ export async function fakePush(page) {
     window.Notification = FakeNotification
     window.PushManager = class {}
     Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: {
-      getRegistration: async (scope) => registrations.get(scope),
+      getRegistration: async (scope) => registrations.get(scope) ?? state.wider,
       async register(script, { scope }) {
         if (script !== '/sw.js') throw Error('Unexpected script')
         let current = null
         const registration = registrations.get(scope) ?? {
+          scope: new URL(scope, location.href).href,
+          update: async () => { state.updates.push(scope); throw Error('Offline') },
           active: Object.assign(new EventTarget(), { state: 'activated' }),
           unregister: async () => registrations.delete(scope),
           pushManager: {
@@ -56,6 +58,27 @@ async function stayOnList(page) {
 }
 
 export function registerPush(mobile) {
+  mobile('Settings looks for a new worker in our own registrations only', async ({ page }) => {
+    await fakePush(page)
+    await page.evaluate(() => {
+      const refuse = () => { window.fakePush.touched = true; throw Error('Not ours') }
+      window.fakePush.wider = {
+        scope: location.origin + '/', update: refuse, unregister: refuse, pushManager: { getSubscription: refuse },
+      }
+    })
+    const card = page.locator('.rs-push')
+    await button(page, 'Settings').tap()
+    await card.getByLabel('An agent waits for an answer').tap()
+    await card.getByText('On', { exact: true }).waitFor()
+    await button(page, 'Close settings').tap()
+    await page.evaluate(() => { window.fakePush.updates = [] })
+    await button(page, 'Settings').tap()
+    // A failed look changes nothing.
+    await card.getByText('On', { exact: true }).waitFor()
+    assert.deepEqual(await page.evaluate(() => [window.fakePush.updates, window.fakePush.scopes(), window.fakePush.touched]),
+      [['/notify/waiting/'], ['/notify/waiting/'], undefined])
+  }, { pushRequest: async () => new Response(null, { status: 201 }) })
+
   const sent = []
   const pushRequest = async (url) => {
     sent.push(new URL(url).pathname.split('/')[4])
