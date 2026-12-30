@@ -36,6 +36,73 @@ function pasteImage(field, text) {
 }
 
 export function registerFiles(mobile) {
+  mobile('live output keeps Earlier output visible when pausing above attached files and PC drafts', async f => {
+    const { page } = f
+    f.content = (_, data) => data.output ? { ...data, olderOutput: 123, output: 'Loading…\n'.repeat(70) } : data
+    const field = await open(f)
+    await page.setViewportSize({ width: 320, height: 360 })
+    await pasteImage(field)
+    await pasteImage(field)
+    Object.assign(f.snapshot.workspaces[0].panes[1], {
+      draft: { id: 'existing' }, anyway: { id: 'pending', own: true, pinned: true },
+    })
+    await f.push(f.snapshot)
+    await button(page, 'Send PC draft').waitFor()
+    await button(page, 'Show session controls').tap()
+    await button(page, 'Live output').tap()
+    const earlier = button(page, 'Earlier output')
+    await earlier.press('Shift')
+    await page.locator('.dialog-pages .latest').waitFor()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    assert.ok(await earlier.evaluate(el => {
+      const box = el.getBoundingClientRect()
+      const area = el.closest('.thread').getBoundingClientRect()
+      return document.activeElement === el && box.top >= area.top - 1 && box.bottom <= area.bottom + 1 &&
+        document.querySelector('.composer').getBoundingClientRect().bottom <= innerHeight + 1
+    }))
+  }, supported())
+  mobile('file composer returns keyboard focus when draft controls disappear', async f => {
+    const { page } = f
+    const field = await open(f)
+    const focused = async item => assert.ok(await item.evaluate(el => el === document.activeElement))
+    const files = button(page, 'Attachments and references')
+    await files.tap()
+    await button(page, 'Choose files').waitFor()
+    await page.keyboard.press('Escape')
+    assert.equal(await page.locator('.file-picker').count(), 0)
+    await focused(files)
+    await button(page, 'Slash commands').press('Enter')
+    await page.keyboard.press('Escape')
+    await focused(field)
+    assert.equal(await field.inputValue(), '/')
+    assert.equal(await page.locator('.slash-options').count(), 0)
+    await field.fill('')
+    await button(page, 'Collapse editor').press('Enter')
+    await focused(field)
+    await button(page, 'Reply to this message').press('Enter')
+    await button(page, 'Cancel reply').press('Enter')
+    await focused(field)
+    await pasteImage(field)
+    await button(page, 'Preview screen.png').press('Enter')
+    await button(page, 'Draw').press('Enter')
+    await page.waitForFunction(() => document.querySelector('.draw-stage canvas')?.style.width)
+    await page.locator('.draw-stage canvas').click()
+    await page.locator('.draw-apply:enabled').waitFor()
+    const apply = button(page, 'Apply')
+    await apply.focus()
+    await page.keyboard.press('Escape')
+    await focused(button(page, 'Keep editing'))
+    await page.keyboard.press('Enter')
+    await focused(button(page, 'Cancel drawing'))
+    await page.keyboard.press('Escape')
+    await button(page, 'Discard').press('Enter')
+    await focused(button(page, 'Draw'))
+    await page.keyboard.press('Escape')
+    await focused(button(page, 'Preview screen.png'))
+    await button(page, 'Remove screen.png').press('Enter')
+    await focused(button(page, 'Attachments and references'))
+    assert.deepEqual(writes(f), [])
+  }, supported())
   mobile('drawing pinch zooms without ink and keeps marks aligned when panned and reset', async f => {
     const { page } = f
     await pasteImage(await open(f))

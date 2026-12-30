@@ -36,6 +36,69 @@ async function rows(page, first, last) {
 }
 
 export function registerHistory(mobile) {
+  mobile('chat keeps Earlier messages enabled until keyboard activation', async f => {
+    const { page } = f
+    f.respond = () => ({ page: range(1, 19) })
+    await open(f, range(20, 40))
+    await page.getByLabel('Message codex').fill('Keep this draft')
+    await frames(page)
+    await earlier(page).focus()
+    await frames(page)
+    assert.deepEqual(cursors(f), [])
+    assert.ok(await earlier(page).evaluate(el => document.activeElement === el && !el.disabled &&
+      el.getBoundingClientRect().top >= el.closest('.thread').getBoundingClientRect().top - 1))
+    await page.keyboard.press('Enter')
+    await row(page, 1).waitFor()
+    assert.deepEqual(cursors(f), ['before-20'])
+  })
+  mobile('chat keeps the last keyboard-focused reply visible above a question', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 320, height: 360 })
+    await open(f, range(1, 8))
+    Object.assign(f.snapshot.workspaces[0].panes[1], {
+      status: 'blocked', action: 'pick', input: 'wait',
+      questionForm: { token: 'route', mode: 'single', question: 'Choose a route',
+        options: [{ id: 'one', label: 'Express' }, { id: 'two', label: 'Scenic' }] },
+    })
+    await f.push(f.snapshot)
+    await page.getByText('Choose a route').waitFor()
+    const replies = page.getByRole('button', { name: 'Reply to this message' })
+    await replies.nth(6).focus()
+    await page.locator('.latest').waitFor()
+    if (page.context().browser().browserType().name() === 'webkit') await replies.last().focus()
+    else await page.keyboard.press('Tab')
+    await frames(page)
+    const position = await replies.last().evaluate(el => {
+      const box = el.getBoundingClientRect()
+      const area = el.closest('.thread').getBoundingClientRect()
+      return { focused: document.activeElement === el, above: box.top - area.top, below: area.bottom - box.bottom }
+    })
+    assert.ok(position.focused && position.above >= -1 && position.below >= -1, JSON.stringify(position))
+  })
+  mobile('search in chat keeps keyboard focus below the author filters', async f => {
+    const { page } = f
+    await page.setViewportSize({ width: 320, height: 360 })
+    await open(f, range(1, 12))
+    await page.getByRole('button', { name: 'More session actions' }).press('Enter')
+    await page.getByRole('button', { name: 'Search in chat' }).press('Enter')
+    await page.getByLabel('Search messages').fill('Row')
+    await page.getByRole('button', { name: 'All results' }).press('Enter')
+    const hits = page.locator('.find-hit')
+    await hits.last().focus()
+    // WebKit can skip buttons in the system tab order. Check the same
+    // scrolling path with explicit focus when full keyboard access is off.
+    for (let i = 10; i >= 0; i--) {
+      if (page.context().browser().browserType().name() === 'webkit') await hits.nth(i).focus()
+      else await page.keyboard.press('Shift+Tab')
+      await frames(page)
+      assert.ok(await hits.nth(i).evaluate(el => {
+        const box = el.getBoundingClientRect()
+        return document.activeElement === el &&
+          box.top >= document.querySelector('.find-filters').getBoundingClientRect().bottom - 1 &&
+          box.bottom <= innerHeight + 1
+      }), 'focused search result ' + i)
+    }
+  })
   for (const agent of ['codex','claude-code']) {
     const snapshot=inventory()
     snapshot.workspaces[0].panes[1].agent=agent

@@ -99,6 +99,24 @@ export function registerInput(mobile) {
       ] } })
     await page.getByText('Question 2 of 2').waitFor()
     assert.ok(await page.getByRole('checkbox', { name: 'Summary' }).isChecked())
+    const size = page.viewportSize()
+    await page.setViewportSize({ width: 340, height: 496 })
+    await page.waitForFunction(() => document.documentElement.style.getPropertyValue('--height') === '496px')
+    await page.getByRole('checkbox', { name: 'Summary' }).focus()
+    await page.keyboard.press('Tab')
+    const focusFits = () => page.waitForFunction(() => {
+      const field = document.activeElement
+      const panel = field.closest('.question-scroll')
+      if (!panel || !field.matches('input:focus-visible')) return false
+      const box = field.getBoundingClientRect()
+      const bounds = panel.getBoundingClientRect()
+      return box.bottom + 5 <= bounds.bottom && box.top - 5 >= bounds.top
+    })
+    await focusFits()
+    await page.setViewportSize({ width: 340, height: 440 })
+    await page.waitForFunction(() => document.documentElement.style.getPropertyValue('--height') === '440px')
+    await focusFits()
+    await page.setViewportSize(size)
     await page.getByText('Summary', { exact: true }).tap()
     await page.getByText('Charts', { exact: true }).tap()
     await page.getByRole('checkbox', { name: 'Source' }).press('Space')

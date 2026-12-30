@@ -198,12 +198,17 @@ export function ChatSearch({ history, thread, agent }: {
         <button key={author} aria-pressed={filter===author} onClick={()=>{select(author);choose(undefined);show(60)}}>
           {author==='all'?'All':author==='user'?'You':'Agent'} {author==='all'?counts.user+counts.assistant:counts[author]}
         </button>)}</div>
-      {matches.slice(0,limit).map(hit=><button key={hit.id} className="find-hit" aria-current={hit.id===active?.id}
-        onClick={()=>{choose(hit.id);back();input.current?.blur()}}>
-        <strong>{hit.role==='user'?'You':agentName(agent)} <time>{hit.at}</time></strong>
-        {excerpt(hit)}
-      </button>)}
-      {matches.length>limit && <button onClick={()=>show(n=>n+60)}>Show more results</button>}
+      <div className="find-matches" onFocus={e=>{
+        // Firefox leaves a partially visible match clipped when tabbing back.
+        if(e.target.matches(':focus-visible')) e.target.scrollIntoView({block:'nearest'})
+      }}>
+        {matches.slice(0,limit).map(hit=><button key={hit.id} className="find-hit" aria-current={hit.id===active?.id}
+          onClick={()=>{choose(hit.id);back();input.current?.blur()}}>
+          <strong>{hit.role==='user'?'You':agentName(agent)} <time>{hit.at}</time></strong>
+          {excerpt(hit)}
+        </button>)}
+        {matches.length>limit && <button onClick={()=>show(n=>n+60)}>Show more results</button>}
+      </div>
     </div>}
   </section>
 }

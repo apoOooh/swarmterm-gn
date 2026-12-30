@@ -57,7 +57,7 @@ export function ControlEntry({ client, scope, quiet }: Entry) {
           <bdi>{title(row)}</bdi><small>{row.origin}</small></span>)}
         {extra && <span className="tc-note">{extra}</span>}
         {reason && <span className="tc-note">{reason}</span>}
-      </> : ' Tasks'}
+      </> : <span className="tasks-label">Tasks</span>}
     </button>
     {trigger && createPortal(<Dashboard {...{ client, scope, quiet, trigger }} paused={quiet || hidden}
       close={() => open(undefined)} />, document.body)}

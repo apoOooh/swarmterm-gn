@@ -20,13 +20,14 @@ Changes since the last published release, 1.36.8, including local builds 1.37.0 
 - Answer supported Claude Code and Codex questions directly in Chat. Choose one or several options, enter text where supported, and work through follow-up questions and review screens. A normal chat draft stays separate. Live output and keyboard controls remain available for other prompts.
 - Resizing a terminal could leave hidden characters beyond the visible columns. Remote now reads the visible grid at any width, preventing false PC draft warnings and repeated refusals to send. **Send anyway** keeps the reviewed confirmation steady during polling and rechecks the target before delivery.
 - Touch and keyboard focus, spacing and scrolling are fixed across dialogs, menus, attachments, account pools and compact controls. Short screens keep fields and actions reachable. Choosing **Keep** after a pool deletion prompt no longer saves edits. Pending actions guard against duplicate taps.
+- The pane switcher opens on its title and groups Settings, Tasks and Close together. Keyboard focus stays visible in chat search, question forms, drawing tools and task controls. If a conversation cannot resume, keyboard focus returns to Refresh.
 - Remote Live output keeps confirmations stable through status changes and brief screen refreshes. Use **Answer with keyboard** when a CLI screen is unfamiliar. Remote clears an uncertain delivery warning when the message appears in chat.
 - On narrow phones, the agent bar shows a compact count and gives the current agent name more room.
 - Remote keeps attachments, Send and Interrupt available in Chat and Live output when Codex has a pending side question but its message field is ready. Fixed overlapping controls on narrow phones and recognition of wrapped Codex status lines and warnings.
 
 ### Phone app and notifications
 
-- **Reload app** and **Update ready** return to the underlying view, including the current chat or Live output. Remote checks the connection and warns about unsaved work. Settings shows the running Remote version at the top.
+- **Reload app** and **Update ready** return to the underlying view, including the current chat or Live output. Remote checks the connection and warns about unsaved work. Settings shows the web and connected desktop versions separately, so you can check which side has updated.
 - Sign-in recovery identifies every draft by pane and keeps quoted text with held messages.
 - Optional browser notifications alert you when an agent still needs input after about ten seconds or requests administrator access. Follow-up questions and separate conversations are tracked independently. Reconnecting can recover pending alerts. On iPhone, install Remote on the Home Screen first.
 - Tap **Agent needs input** to open the originating chat, including after sign-in. A closed or replaced chat cannot be selected by a matching name. Alerts show a short PC identifier by default. **Save workspace and chat names** stores the last known names on your phone and may show them on the lock screen.

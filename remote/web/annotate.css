@@ -71,6 +71,7 @@
 .draw-stage p { bottom: 0; pointer-events: none; box-shadow: none; }
 .draw-discard { display: grid; grid-template-columns: auto auto; text-align: center; gap: 8px; }
 .draw-discard strong { grid-column: 1 / -1; }
+.draw-discard button { padding-block: 5px; }
 .draw-discard button:last-child { color: #ff9595; }
 @media (orientation: landscape) and (max-height: 520px) {
   .draw-editor[open] { grid-template-columns: minmax(0, 1fr) 302px; grid-template-rows: auto 1fr; }

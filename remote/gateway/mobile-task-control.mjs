@@ -286,7 +286,15 @@ export function registerTaskControl(mobile) {
     await button(page,'Actions for API tests').tap()
     await button(page,'Start now').tap()
     await page.getByText('8 + 8 + 4').waitFor()
-    await button(page,'Review impact').tap()
+    const review = button(page,'Review impact')
+    await page.keyboard.press('Tab')
+    await review.focus()
+    assert.ok(await review.evaluate(el => {
+      const css = getComputedStyle(el)
+      return css.outlineStyle !== 'none' && css.outlineColor !== css.backgroundColor &&
+        css.outlineColor === css.color
+    }))
+    await review.tap()
     const commits = () => f.requests.filter(q => q.taskControl?.kind === 'commit')
     assert.equal(commits().length,0)
     await button(page,'Confirm across sessions').tap()
@@ -336,6 +344,7 @@ export function registerTaskControl(mobile) {
     await button(page,'Agents (1)').tap()
     await button(page,'Build').tap()
     await page.getByText('Agent response').waitFor()
+    assert.ok(await page.locator('.reply-to:has(span)').first().evaluate(el => parseFloat(getComputedStyle(el).paddingLeft) >= 6))
     await button(page.locator('.session-bar'),'Tasks').tap()
     await page.locator('[data-row]').nth(1).waitFor()
     assert.equal(requests.find(q => q.taskControl?.kind === 'list').taskControl.scope.branch, branch)
