@@ -73,7 +73,11 @@ export function registerHistory(mobile) {
       await page.getByText('2 of 3',{exact:true}).waitFor()
       await button('All results').tap()
       await button('Agent 2').tap()
+      assert.equal(await composer.isVisible(), false, 'controls behind search must leave the tab order')
       await page.getByText('2 matches',{exact:true}).waitFor()
+      await button('Agent 2').press('Escape')
+      assert.ok(await button('All results').evaluate(el => el === document.activeElement))
+      await button('All results').tap()
       await page.locator('.find-hit').last().tap()
       // Touch activation can arrive after the next few animation frames.
       // Wait for selection and the return to chat before measuring the row.

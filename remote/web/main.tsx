@@ -405,7 +405,10 @@ function Home({ invitation, problem, stayHome }: { stayHome?: boolean; invitatio
         </button>
       </header>
       <article>
-        <h1>Your computers</h1><SettingsButton icon />
+        <div className="computer-heading">
+          <h1>Your computers</h1>
+          <SettingsButton icon />
+        </div>
         {posting === 'access' && <p role="status">Updating access…</p>}
         {!loaded && !error && <p>Checking connection…</p>}
         {error && <p role="alert">{error}</p>}

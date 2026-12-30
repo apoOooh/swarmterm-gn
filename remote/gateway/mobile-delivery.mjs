@@ -764,6 +764,7 @@ export function registerDelivery(mobile) {
     await dialog.getByText('Fresh preview').waitFor()
     await change(f, { menu: { id: 'm', view: 'v', held: 'request', confirm: true } })
     await dialog.waitFor({ state: 'detached' })
+    await page.waitForFunction(() => document.activeElement === document.querySelector('.session-toggle'))
     assert.equal(await button(page, 'Send anyway').count(), 0)
     assert.deepEqual(actions(f), [])
     assert.equal(await field.inputValue(), 'Keep this')

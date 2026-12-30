@@ -65,6 +65,16 @@
   margin-top: 0;
   height: 100%;
 }
+.compact-viewport .confirm-screen {
+  height: clamp(74px, var(--height, 100dvh) * .25, 120px);
+}
+.compact-viewport .confirm-content > pre {
+  max-height: clamp(74px, var(--height, 100dvh) * .25, 120px);
+}
+.compact-viewport .confirm-content :is(bdi, p) {
+  font-size: 13px;
+  line-height: 1.35;
+}
 .confirm-actions {
   display: grid;
   flex: none;

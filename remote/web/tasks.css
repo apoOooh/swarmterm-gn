@@ -12,9 +12,13 @@
   margin-left: auto;
   margin-right: 4px;
 }
-.workspace-heading .tasks-open:is(:hover, :active),
-.drawer-heading .tasks-open:is(:hover, :active) {
+:is(.workspace-heading, .drawer-heading) .tasks-open:active {
   background: var(--raised);
+}
+@media (hover: hover) {
+  :is(.workspace-heading, .drawer-heading) .tasks-open:hover {
+    background: var(--raised);
+  }
 }
 .workspace-heading:has(.tasks-open) {
   margin-bottom: 10px;

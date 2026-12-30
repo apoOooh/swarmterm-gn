@@ -68,6 +68,14 @@ Firefox lacks Playwright's `isMobile` emulation. These desktop browser runs
 cannot verify on-screen keyboard behavior on hardware, device-specific gestures
 or iOS Safari.
 
+For layout changes, inspect each affected view with touch and keyboard input.
+Check the compact and expanded composer, long filenames with one to four photos,
+the session sheet, nested dialogs and the short landscape layout. Tab through
+controls, including confirmation buttons, with the on-screen keyboard open and
+closed. Check that the entire focused control stays visible and that Escape
+returns to a usable control. Verify that tapping Send leaves the compact field
+ready for more input without a second outline inside the composer.
+
 `mobile-connection.mjs` cuts the network without a close, takes the PC over
 from a second tab, expires the session and leaves a request unanswered. Real
 sleep, network switches and the browser's behavior in the background still

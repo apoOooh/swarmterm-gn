@@ -33,7 +33,7 @@
 }
 
 /* Scroll shadows fade out as the corresponding edge comes into view. */
-.remote-dialog :is(.create-fields, .account-list, .model-choices, .agent-rows, .tasks-body) {
+.remote-dialog :is(.create-fields, .account-list, .model-choices, .agent-rows, .tasks-body, .confirm-content, .pool-fields) {
   background:
     linear-gradient(var(--panel), transparent) top / 100% 28px local,
     linear-gradient(transparent, var(--panel)) bottom / 100% 28px local,
@@ -41,9 +41,6 @@
     linear-gradient(transparent, #0005) bottom / 100% 10px scroll;
   background-repeat: no-repeat;
   overscroll-behavior: contain;
-}
-.remote-dialog :is(input, select, button):focus-visible {
-  outline-offset: -2px;
 }
 
 /* Keep pickers against the same edge as the session sheet on phones.

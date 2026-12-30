@@ -113,7 +113,8 @@ function Switcher({ trigger, close, ...props }: DirectoryProps & { trigger: HTML
     props.create({ ...intent, trigger, fromChat: true })
   }
   return (
-    <dialog ref={dialog} className="remote-dialog pane-drawer" aria-label="Switch panes" onCancel={close}
+    <dialog ref={dialog} className="remote-dialog pane-drawer" aria-label="Switch panes"
+      onCancel={e => { if (e.target === e.currentTarget) close() }}
       onClick={e => { if (e.target === e.currentTarget && e.clientX >= e.currentTarget.getBoundingClientRect().right) close() }}>
       <div className="drawer-heading">
         <strong>Switch panes</strong><SettingsButton icon />

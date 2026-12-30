@@ -130,6 +130,7 @@ function LoginCode({ disabled, paste, editing }: {
 export function ManualAnswer({ enterFrom, trigger, read, pane, press, close }: Props) {
   const dialog = useDialog(trigger, 'h2')
   const [choice, ask] = useState<Choice>()
+  const returnKey = useRef<Key>(undefined)
   const [pending, setPending] = useState<'key' | 'code'>()
   const [error, fail] = useState('')
   const [changed, setChanged] = useState(false)
@@ -140,6 +141,12 @@ export function ManualAnswer({ enterFrom, trigger, read, pane, press, close }: P
   const { text, view, waiting } = preview
   const disabled = !!pending || !preview.ready || !view
   const login = pane.agent === 'claude-code' && preview.codeEntry && !!view
+  useLayoutEffect(() => {
+    // Cancel swaps the confirmation row back to fresh key buttons.
+    const key = returnKey.current
+    returnKey.current = undefined
+    if (key) dialog.current?.querySelector<HTMLButtonElement>(`[data-key="${key}"]`)?.focus()
+  }, [choice, changed, dialog])
   useLayoutEffect(() => {
     // A changed view unmounts the field and invalidates clipboard reads.
     // Explain the reset without holding on to any part of the code.
@@ -218,18 +225,18 @@ export function ManualAnswer({ enterFrom, trigger, read, pane, press, close }: P
           : 'Keys go directly to the live pane. Check the prompt before answering.'}
       </small>
       {changed ? (
-        <button onClick={() => setChanged(false)}>Back to keys</button>
+        <button autoFocus onClick={() => { returnKey.current = 'enter'; setChanged(false) }}>Back to keys</button>
       ) : choice ? (
         <div className="answer-confirm">
           {/* Keep confirmation away from the original key, especially Enter. */}
           <button className="confirm-danger" disabled={disabled || choice.view !== view}
             onClick={() => send({ key: choice.key })}>Send {choice.name}</button>
-          <button onClick={() => ask(undefined)}>Cancel</button>
+          <button autoFocus onClick={() => { returnKey.current = choice.key; ask(undefined) }}>Cancel</button>
         </div>
       ) : (
         <div className="answer-keys">
           {keys.map(([key, name, Icon]) => (
-            <button key={key} aria-label={name} disabled={disabled} className={key === 'enter' ? 'primary' : undefined}
+            <button key={key} data-key={key} aria-label={name} disabled={disabled} className={key === 'enter' ? 'primary' : undefined}
               onClick={() => {
                 if (!view || !preview.current()) return
                 if (key === 'escape' || key === 'tab' || key === 'space' || key === 'enter') {

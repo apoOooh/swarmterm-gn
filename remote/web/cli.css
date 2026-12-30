@@ -68,8 +68,8 @@
 }
 .model-choices [aria-pressed='true'] {
   color: var(--accent);
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
+  border-color: var(--field-focus);
+  background: #19332f;
 }
 .effort-row {
   display: flex;

@@ -66,6 +66,7 @@
 .rs-content {
   overflow: auto;
   padding: 14px;
+  scroll-padding-block: 6px;
   overscroll-behavior: contain;
 }
 .rs-card {
@@ -107,6 +108,7 @@
 }
 .rs-card input[type='checkbox'] {
   width: 21px;
+  min-height: 21px;
   height: 21px;
   flex: none;
   accent-color: var(--accent);

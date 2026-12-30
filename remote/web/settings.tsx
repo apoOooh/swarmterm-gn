@@ -218,7 +218,12 @@ function Sheet({ trigger, close }: { trigger: HTMLButtonElement; close: () => vo
   const client = useContext(SettingsPC)
   const ref = useDialog(trigger, 'h2')
   return (
-    <dialog ref={ref} className="remote-dialog rs-dialog" aria-label="Settings" onCancel={close}>
+    <dialog ref={ref} className="remote-dialog rs-dialog" aria-label="Settings"
+      onCancel={event => {
+        // A portal still bubbles through the underlying drawer or sheet.
+        event.stopPropagation()
+        close()
+      }}>
       <div className="rs-head">
         <h2 tabIndex={-1}>Settings</h2>
         <button aria-label="Close settings" onClick={close}>

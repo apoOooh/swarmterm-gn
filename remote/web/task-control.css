@@ -36,7 +36,6 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.tc :focus-visible { outline: 2px solid #9bbdfd; }
 .tc :is(select,input) { width: 100%; background: #1b2029; color: inherit; }
 .tc button:is(:active,[aria-pressed=true]) { background: #223f38; }
 @media (hover:hover) { .tc button:hover { background:#223f38; } }
@@ -133,7 +132,6 @@
 .tc .tc-detail h3 { flex-wrap: wrap; }
 .tc .tc-detail code { overflow-wrap: anywhere; }
 .tc .tc-metrics { flex: none; overflow: visible; }
-.tc h2[tabindex="-1"]:focus { outline: none; }
 .tc [role=status]:empty { display: none; }
 .tc .tc-detail > [role=status] { padding: 0; background: transparent; }
 .tc .tc-detail article > h3 { margin-top: 0; }

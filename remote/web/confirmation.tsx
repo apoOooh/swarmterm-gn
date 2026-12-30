@@ -72,7 +72,7 @@ function ConfirmationDialog({ trigger, title, target, secondary, detail, action,
   finish: (approved: boolean) => void
 }) {
   const preview = useLiveScreen(screen, { pinnedView })
-  const dialog = useDialog(trigger, 'button')
+  const dialog = useDialog(trigger, 'button', trigger?.closest('.chat-panel') ? '.session-toggle' : undefined)
   const Icon = opensSession ? Play : neutral ? CircleHelp : CircleAlert
   // A press can straddle a failed read and its recovery. The button may
   // be enabled again at pointerup, but that press has lost its preview.

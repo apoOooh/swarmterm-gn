@@ -21,7 +21,8 @@
 }
 .rail-edge {
   position: relative;
-  flex: 0 0 0;
+  /* Reserve the full touch target outside the scrolling transcript. */
+  flex: 0 0 44px;
   align-self: center;
   z-index: 2;
 }
@@ -31,7 +32,7 @@
   position: absolute;
   top: -28px;
   left: 0;
-  width: 26px;
+  width: 44px;
   height: 56px;
   padding: 0;
   border: 1px solid var(--edge);
@@ -43,7 +44,6 @@
 /* A touch browser can keep :hover after the handle moves under a tap. */
 .rail-edge button:not(:active) { border-color: var(--edge); }
 .rail-edge button:active { background: var(--panel); }
-.rail-edge button:focus-visible { outline-offset: -3px; }
 .chat-panel {
   flex: 1;
   min-width: 0;
@@ -267,8 +267,8 @@
   color: var(--muted);
   border-radius: 11px;
 }
-.workspace-search:focus-within {
-  border-color: var(--accent);
+.workspace-search:has(input:focus) {
+  border-color: var(--field-focus);
 }
 .workspace-search > svg {
   flex: none;
@@ -281,6 +281,8 @@
 }
 .workspace-search input {
   color: var(--text);
+}
+.workspace-search input:focus {
   outline: 0;
 }
 .workspace-search input::-webkit-search-cancel-button {

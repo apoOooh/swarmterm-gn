@@ -5,6 +5,11 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
 ## 2026-12-30
 
+- **Review focus and spacing throughout Remote** (user). Check screenshots
+  of each phone view and exercise its focusable controls. Verify padding,
+  touch targets and keyboard focus when opening and closing menus, resizing
+  the screen and returning to the conversation after an action.
+
 - **Keep Remote controls accessible** (user). A pending Codex side question
   must leave attachments, Send and Interrupt available when the regular
   message field is ready. Preserve the draft during actual approval prompts.
