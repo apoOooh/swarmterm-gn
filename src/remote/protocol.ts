@@ -34,7 +34,11 @@ export type MediaRef = {
 }
 export type MediaChunk = { mime: string; size: number; version: string; data: string }
 
+export type NoticeCheck = { pc: string; kind: 'waiting' | 'admin'; waits: string[] }
+export const MAX_NOTICE_CHECK = 64
+
 export type Request = {
+  checks?: NoticeCheck
   change?: 'enable' | 'disable' | 'check' | 'tasks'
   permissions?: import('./task-access').TaskAccess
   revision?: string
@@ -43,6 +47,7 @@ export type Request = {
   admin?: import('./admin-text').AdminCommand
   id: string
   op:
+    | 'notices.check'
     | 'settings.get' | 'settings.request' | 'settings.cancel'
     | 'tasks.get'
     | 'tasks.control'
@@ -232,6 +237,8 @@ export type LaunchPools = {
   pools: RemotePool[]
   /** By account handle. Follows an account through renames and reconnects. */
   keys?: Record<string, string>
+  /** Named profiles sharing the default folder are fixed-account only. */
+  aliases?: string[]
   /** An administrator turned pools off. */
   locked?: true
   /** The first pool needs a confirmation of the terms risk. */
@@ -311,6 +318,7 @@ export type Pane = {
   account?: PaneAccountState
   files?: true
   history: boolean
+  historyPreview?: boolean
   /** While blocked, Send can use the chat, answer a text field or wait for one.
    * With an unknown status, message means the empty field is on screen. */
   input?: 'message' | 'answer' | 'wait'
@@ -406,6 +414,9 @@ export type RemoteTasks = {
 }
 
 export type Response = {
+  /** Presence advertises authenticated checks for displayed notifications. */
+  noticesRevision?: number
+  settled?: NoticeCheck
   desktopVersion?: string
   splitResumeAvailable?: boolean
   settingsAvailable?: boolean
@@ -431,6 +442,7 @@ export type Response = {
   /** The PC accepted no input. Only this explicit response allows the phone to hold the text. */
   waitingForInput?: boolean
   queued?: true
+  queuedId?: string
   workspaces?: Workspace[]
   launch?: LaunchAgent[]
   created?: { workspaceId: string; paneId: string }

@@ -805,6 +805,10 @@ is skipped until its window resets, so with two accounts wait for that reset
 - With every account at its limit (or: threshold only above the current account → Preparing → **Skip** the only target): the header shows "Resumes HH:MM"; **Cancel wait** ends it. With "Wait for the reset and continue", sleep the PC past that time: the pane continues without asking.
 - Settings > Notifications > Account pool: switching a switch off silences chime and system notification for that event; the notification center still lists it.
 - The **Subscription usage** header item shows `5h … · 7d …` for Claude Code and Codex panes with a sample; it can be hidden in the header layout.
+- With disposable profiles, queue B while working. Remove B, pause or leave the pool before idle. Verify no switch to C. Repeat during staging and verify the destination has no new published conversation.
+- Change the target login, active session or selection during the Claude ownership prompt. Check that the remaining confirmation is manual. Never approve a real organization share for this test.
+- On a paired phone, choose a pool containing a profile past row 32. Check the same profile on both devices. Edit the pool on the PC while the phone editor is open and verify the stale save is rejected. Reverse the device order.
+- Resume a copied Codex rollout. Only new main-quota events should appear on the destination. Check both window ages after a partial update.
 - Set `HKCU\Software\Policies\SwarmtermGN\DisableAccountPool` = 1 and restart: no pools are listed, Create/Edit/Delete and the pool menu items are greyed out, `account-pools.json` is unchanged; removing the value brings the pools back. Corp build: same without any registry value.
 
 ## Account and agent handoff (SWA-22)
@@ -964,6 +968,13 @@ start it again after every change; remove the key at the end:
 - [ ] Same value under HKLM = 0 and HKCU = 1 (elevated): HKLM wins, the policy is off.
 
 ## Remote control pilot
+
+- [ ] Enable both phone notifications on two paired PCs. With Remote in
+  the background, let two questions arrive in the same chat and answer
+  only the first at the PC. Open Remote on that PC and verify only the
+  first alert closes. Repeat for an admin request and a delayed push.
+  Keep an alert from the other PC and a test alert visible. Disconnect
+  during a check and confirm that a late reply closes nothing.
 
 - [ ] In paired Claude Code and Codex chats, compare account labels,
   5h and 7d usage, reset times and sample ages with the PC. Check a

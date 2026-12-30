@@ -55,6 +55,10 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
     2026-12-30 waiting notifications can carry encrypted routing identifiers
     using web-push. Names and text stay out of the push payload. Browser-local
     lock-screen labels require opt-in.
+  - Every answerable admin request or question gets a unique random wait
+    token. A paired page removes an alert only after its PC confirms that
+    exact wait has ended. The PC keeps a bounded settlement record in memory.
+    No extra push or background access to the pairing key is needed.
   - "Waiting" is sent once per question after ten seconds, also for the pane
     focused on the PC, because its user may have left with the window open.
   - A subscription outlives the sign-in, or it would end before it is needed.

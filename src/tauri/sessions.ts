@@ -1,5 +1,5 @@
-import { invoke } from '@tauri-apps/api/core'
-import type { TransferProfiles } from '@/lib/account-switch'
+import { Channel, invoke } from '@tauri-apps/api/core'
+import type { TransferGuard, TransferProfiles } from '@/lib/account-switch'
 import type { AgentSessionEntry } from '@/lib/agent-sessions'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type { SavedLeaf } from '@/lib/saved-workspaces'
@@ -10,7 +10,7 @@ import type { SavedWorkspaceInspection } from '@/lib/saved-workspace-restore'
 export const listAgentSessions = (folder: string, accountId?: string): Promise<AgentSessionEntry[]> =>
   invoke('list_agent_sessions', { folder, accountId })
 
-export interface AgentSessionEvent { terminalId: string; agentId: string; sessionId: string; atMs: number }
+export interface AgentSessionEvent { terminalId: string; spawnId: string; agentId: string; sessionId: string; atMs: number }
 export const onAgentSession = (handler: (e: AgentSessionEvent) => void): Promise<UnlistenFn> =>
   listen<AgentSessionEvent>('agent:session', event => handler(event.payload))
 export const inspectSavedWorkspace = (cwd: string, panes: Pick<SavedLeaf, 'cwd' | 'agentId' | 'sessionId' | 'accountId'>[]): Promise<SavedWorkspaceInspection> =>
@@ -28,9 +28,23 @@ export const readAgentThread = (agentId: string, sessionId: string, accountId?: 
 /** Resolves false when the session has no transcript yet (nothing to copy). */
 export const transferAgentSession = (
   agentId: string, sessionId: string, fromAccountId: string | undefined,
-  toAccountId: string | undefined, approved?: TransferProfiles
-): Promise<boolean> =>
-  invoke('transfer_agent_session', { agentId, sessionId, fromAccountId: fromAccountId ?? null, toAccountId: toAccountId ?? null, approved })
+  toAccountId: string | undefined, approved?: TransferProfiles, cwd?: string, guard?: TransferGuard
+): Promise<boolean> => {
+  // Rust asks once after staging. A torn-down renderer, failed check or
+  // missed reply must leave the destination unpublished.
+  const ready = new Channel<string>()
+  ready.onmessage = ticket => {
+    let allowed = false
+    try { allowed = guard ? guard.canCommit() : true } catch { /* withdraw approval */ }
+    void invoke('confirm_session_transfer', { ticket, allowed }).catch(() => { /* native timeout */ })
+  }
+  return invoke('transfer_agent_session', { ready, request: { agentId, sessionId, fromAccountId: fromAccountId ?? null,
+    toAccountId: toAccountId ?? null, approved, cwd, poolId: guard?.poolId, joining: guard?.joining ?? false,
+    expectedPool: guard?.binding?.expectedPool, fromIdentity: guard?.binding?.fromIdentity, toIdentity: guard?.binding?.toIdentity } })
+}
+
+export const matchesClaudeRecipient = (accountId: string | undefined, target: string, expected: string): Promise<boolean> =>
+  invoke('matches_claude_recipient', { accountId: accountId ?? null, target, expected })
 
 /** Lockstep with `src-tauri/src/sessions/share.rs::ShareSettings`. */
 export interface SessionShareSettings { claude: boolean; includeDefault: boolean }

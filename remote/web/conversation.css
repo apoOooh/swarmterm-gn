@@ -46,7 +46,11 @@ footer {
   color: var(--accent);
 }
 .reply-armed::after { background: var(--accent); color: var(--panel); }
-.thread > div {
+.thread-content {
+  /* Include first and last row margins in the observed height. */
+  display: flow-root;
+}
+.thread-content > div {
   margin: 20px 0;
   white-space: pre-wrap;
 }
@@ -252,10 +256,10 @@ footer p {
 }
 /* Pausing live output inserts a separate row for Latest. Keep the
    focused history button and its padding visible above it. */
-.chat-panel .thread:has(> .earlier:focus) {
+.chat-panel .thread:has(.earlier:focus) {
   min-height: 58px;
 }
-.chat-panel .thread:has(> .earlier:focus) ~ .input-context {
+.chat-panel .thread:has(.earlier:focus) ~ .input-context {
   flex-shrink: 1;
 }
 .compact-viewport .chat-panel:has(.input-context + .composer.expanded) .thread {
@@ -521,13 +525,20 @@ footer p {
 
 button.receipt-help {
   min-width: 44px;
-  margin-block: -6px 0;
+  margin-block: -3px;
   padding: 2px 6px;
   background: transparent;
   border: 0;
   white-space: normal;
   overflow-wrap: anywhere;
   text-align: left;
+}
+
+/* Keep the 44px touch target inside the bubble. Align the glyph to
+   the text inset rather than centering it in the spare hit area. */
+button.receipt-help[aria-expanded='false'] {
+  justify-content: flex-end;
+  padding-inline-end: 0;
 }
 
 .working-bubble {

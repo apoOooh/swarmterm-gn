@@ -52,9 +52,24 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
     }
   }, [active, previous, receipts, notify])
 
+  // A queue can drain between polls, leaving no inventory change to deliver.
+  // Recheck the latest snapshot once after the acknowledgement in that case.
+  const followUps = useRef(new Set<number>())
+  useLayoutEffect(() => {
+    const timers = followUps.current
+    return () => { for (const timer of timers) window.clearTimeout(timer); timers.clear() }
+  }, [])
+  function reconcileQueues(rows?: Workspace[], only?: symbol) {
+    const live = new Map<string, string>()
+    for (const w of rows ?? []) for (const p of w.panes) {
+      if (!w.saved && p.cliQueue) live.set(draftIdentity(w.id + '/' + p.id, p.generation), p.cliQueue.id)
+    }
+    record({ type: 'queues', live, only })
+  }
   function update(rows?: Workspace[]) {
     // Disarm on every disconnect, even if React batches it with a reconnect.
     latest.current = rows
+    reconcileQueues(rows)
     if (!uploading.current?.()) uploading.current = undefined
     if (rows) return dispatch({ type: 'inventory', rows })
     const unsent = submitted.current === inFlight.current ? undefined : inFlight.current
@@ -185,11 +200,18 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
         ? { key: ++sequence.current, agent: pane.agent, action: pane.action } : undefined
     const ok = !response.error && (!hold || !!waitingForInput)
     if (!slash) record({
-      type: 'reply', id,
+      type: 'reply', id, queuedId: response.queuedId,
       status: hold || refused || notSent(response) ? undefined
         : !ok ? 'Delivery unknown'
         : response.queued ? 'Queued in CLI' : 'Sent to pane',
     })
+    if (ok && !slash && response.queued) {
+      const timer = window.setTimeout(() => {
+        followUps.current.delete(timer)
+        reconcileQueues(latest.current, id)
+      }, 3000)
+      followUps.current.add(timer)
+    }
     dispatch({
       type: 'result', id, ok, waiting: waitingForInput,
       unsent: !ok && (refused || hold || notSent(response)), left: leftOnPc(response),

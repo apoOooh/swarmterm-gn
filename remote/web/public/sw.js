@@ -7,8 +7,8 @@ const texts = {
 const [title, body] = texts[kind] ?? ['SwarmTerm Remote', 'Open SwarmTerm Remote.']
 
 self.addEventListener('install', () => self.skipWaiting())
+const valid = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
 function destination(data) {
-  const valid = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
   if (kind === 'waiting' && valid(data?.pc) && valid(data?.notice)) return { pc: data.pc, notice: data.notice }
 }
 
@@ -30,14 +30,26 @@ function label({ pc, notice }) {
 
 self.addEventListener('push', (event) => {
   event.waitUntil((async () => {
-    let data
-    try { data = destination(event.data?.json()) } catch { /* Legacy push. */ }
-    const source = data && await label(data).catch(() => undefined)
+    let payload
+    try { payload = event.data?.json() } catch { /* Legacy push. */ }
+    const chat = destination(payload)
+    const wait = valid(payload?.pc) && valid(payload.wait) && (kind === 'waiting' || kind === 'admin')
+    const data = wait ? { ...chat, pc: payload.pc, wait: payload.wait } : chat
+    const source = chat && await label(chat).catch(() => undefined)
     await self.registration.showNotification(title, {
-      body: source || (data ? 'PC · ' + data.pc.slice(0, 8) + ' · Tap to open chat' : body),
-      tag: data?.notice ?? kind, data, renotify: kind === 'admin' || !!data,
+      body: source || (chat ? 'PC · ' + chat.pc.slice(0, 8) + ' · Tap to open chat' : body),
+      tag: wait ? kind + ':' + data.pc + ':' + data.wait : chat?.notice ?? kind,
+      data, renotify: kind === 'admin' || !!data,
       icon: '/icon-192.png', badge: '/badge-96.png',
     })
+    // Every push is visible. An open page can check this PC after display,
+    // even if the answer arrived before the notification did.
+    if (wait) {
+      const pages = await self.clients.matchAll({ type: 'window', includeUncontrolled: true }).catch(() => [])
+      for (const page of pages) if (new URL(page.url).pathname === '/') {
+        try { page.postMessage({ checkWaits: data.pc }) } catch { /* Closed tab. */ }
+      }
+    }
   })())
 })
 // A client can exist before its app has mounted, or still run a version

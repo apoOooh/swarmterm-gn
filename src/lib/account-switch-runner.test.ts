@@ -26,7 +26,8 @@ const idle: SwitchSnapshot = {
   dirty: false,
   draft: false,
   subagents: 0,
-  mounted: true
+  mounted: true,
+  liveComposer: true
 }
 
 function deps(over: Partial<SwitchDeps> = {}): SwitchDeps {
@@ -42,10 +43,27 @@ function deps(over: Partial<SwitchDeps> = {}): SwitchDeps {
 }
 
 describe('runSwitch', () => {
+  it.each(['cancel', 'edit', 'removed'] as const)('revokes publication after staging on %s', async why => {
+    let staged = false
+    const d = deps({
+      current: () => !staged || why !== 'cancel',
+      targetOk: () => !staged || why !== 'removed',
+      revision: () => staged && why === 'edit' ? 2 : 1,
+      transfer: async (_agent, _session, _from, _to, _profiles, _cwd, guard) => {
+        staged = true
+        expect(guard?.canCommit()).toBe(false)
+        throw new Error('transfer revoked')
+      }
+    })
+    const result = await runSwitch({ ...pending, source: 'pool', poolId: 'p' }, d)
+    expect(result.kind).toBe(why === 'cancel' ? 'stale' : why === 'edit' ? 'held' : 'dropped')
+    expect(d.apply).not.toHaveBeenCalled()
+  })
+
   it('copies the session, then rebinds the pane once it is truly done', async () => {
     const d = deps()
     expect(await runSwitch(pending, d)).toEqual({ kind: 'switched' })
-    expect(d.transfer).toHaveBeenCalledWith('claude-code', 's1', 'work', 'private')
+    expect(d.transfer).toHaveBeenCalledWith('claude-code', 's1', 'work', 'private', undefined, undefined, expect.objectContaining({ canCommit: expect.any(Function), joining: false }))
     expect(d.apply).toHaveBeenCalledWith(pending, true)
   })
 
@@ -82,10 +100,42 @@ describe('runSwitch', () => {
     expect(d.apply).not.toHaveBeenCalled()
   })
 
-  it('restarts fresh on the new account when there is no transcript to carry', async () => {
+  it('refuses to start fresh if the promised transcript was not copied', async () => {
     const d = deps({ transfer: vi.fn(async () => false) })
-    expect(await runSwitch(pending, d)).toEqual({ kind: 'switched' })
-    expect(d.apply).toHaveBeenCalledWith(pending, false)
+    for (const source of ['user', 'pool'] as const) {
+      expect(await runSwitch({ ...pending, source }, d)).toMatchObject({ kind: 'failed' })
+    }
+    expect(d.apply).not.toHaveBeenCalled()
+  })
+
+  it('re-copies if a complete turn started and finished while transferring', async () => {
+    let revision = 1
+    const d = deps({ revision: () => revision, transfer: vi.fn(async () => { ++revision; return true }) })
+    expect(await runSwitch(pending, d)).toEqual({ kind: 'held', hold: 'settling' })
+    expect(d.apply).not.toHaveBeenCalled()
+  })
+
+  it('checks a provisional join again after copying, even when requested by a user', async () => {
+    let valid = true
+    const d = deps({ targetOk: () => valid, transfer: async () => { valid = false; return true } })
+    expect(await runSwitch({ ...pending, joinPoolId: 'p' }, d)).toEqual({ kind: 'dropped', reason: 'target-unavailable' })
+    expect(d.apply).not.toHaveBeenCalled()
+  })
+
+  it('an explicit subagent override does not discard a new draft', async () => {
+    let draft = false
+    const d = deps({ snapshot: () => ({ ...idle, subagents: 2, draft }), transfer: async () => { draft = true; return true } })
+    const force = { hold: 'subagents' as const, valid: () => true }
+    expect(await runSwitch({ ...pending, force }, d)).toEqual({ kind: 'held', hold: 'draft' })
+    expect(d.apply).not.toHaveBeenCalled()
+  })
+
+  it('a stale draft override cannot authorize a newer draft', async () => {
+    let valid = true
+    const d = deps({ snapshot: () => ({ ...idle, draft: true }), transfer: async () => { valid = false; return true } })
+    const force = { hold: 'draft' as const, valid: () => valid }
+    expect(await runSwitch({ ...pending, force }, d)).toEqual({ kind: 'held', hold: 'draft' })
+    expect(d.apply).not.toHaveBeenCalled()
   })
 
   it('does not apply a switch that was cancelled or replaced during the copy', async () => {
@@ -98,13 +148,14 @@ describe('runSwitch', () => {
   it('runs over subagents and a draft only when the user said "switch now"', async () => {
     const drafted = deps({ snapshot: () => ({ ...idle, draft: true }) })
     expect(await runSwitch(pending, drafted)).toEqual({ kind: 'held', hold: 'draft' })
-    expect(await runSwitch({ ...pending, force: true }, deps({ snapshot: () => ({ ...idle, draft: true }) }))).toEqual({ kind: 'switched' })
+    expect(await runSwitch({ ...pending, force: { hold: 'draft', valid: () => true } }, deps({ snapshot: () => ({ ...idle, draft: true }) }))).toEqual({ kind: 'switched' })
     const busy = deps({ snapshot: () => ({ ...idle, subagents: 1 }) })
     expect(await runSwitch(pending, busy)).toEqual({ kind: 'held', hold: 'subagents' })
     const forced = deps({ snapshot: () => ({ ...idle, subagents: 1 }) })
-    expect(await runSwitch({ ...pending, force: true }, forced)).toEqual({ kind: 'switched' })
+    const force = { hold: 'subagents' as const, valid: () => true }
+    expect(await runSwitch({ ...pending, force }, forced)).toEqual({ kind: 'switched' })
     const working = deps({ snapshot: () => ({ ...idle, subagents: 1, agentState: 'working' }) })
-    expect(await runSwitch({ ...pending, force: true }, working)).toEqual({ kind: 'held', hold: 'agent-working' })
+    expect(await runSwitch({ ...pending, force }, working)).toEqual({ kind: 'held', hold: 'agent-working' })
   })
 
   it('SWA-114: drops a pool switch whose target turned unavailable, before or after the copy', async () => {
@@ -190,7 +241,7 @@ it('pane accounts preserve the conversation when a remote transfer finds no tran
   const d = deps({ transfer: vi.fn(async () => false) })
   const remote = { authorized: () => true, profiles: { from: 'a', to: 'b' } }
   expect(await runSwitch({ ...pending, remote }, d)).toMatchObject({ kind: 'failed' })
-  expect(d.transfer).toHaveBeenCalledWith('claude-code', 's1', 'work', 'private', remote.profiles)
+  expect(d.transfer).toHaveBeenCalledWith('claude-code', 's1', 'work', 'private', remote.profiles, undefined, expect.objectContaining({ canCommit: expect.any(Function), joining: false }))
   expect(d.apply).not.toHaveBeenCalled()
 })
 

@@ -3,13 +3,15 @@ import type { PendingSwitch } from '@/lib/account-switch'
 import type { SwitchOutcome } from '@/lib/account-switch-runner'
 import { accountLabel, defaultAccountLabel } from '@/lib/agent-accounts'
 import { blockKey, memberAvailability, nextPoolAccount, type MemberLookup } from '@/lib/account-pool'
-import { accountUsageKey } from '@/lib/account-usage'
+import { accountUsageKey, usageWindow } from '@/lib/account-usage'
 import { deliverHandoffBrief } from '@/lib/handoff-delivery'
 import { collectLeaves } from '@/lib/layout-tree'
 import { playChime } from '@/lib/notification-sound'
-import { continuePromptFor } from '@/lib/pool-continue'
+import { continuePromptFor, verifiedContinuePrompt } from '@/lib/pool-continue'
 import { rotationAlerts, rotationEntry, rotationTitle, type RotationEvent } from '@/lib/pool-notify'
 import { isSkipped, type MemberId, type PoolRotation } from '@/lib/pool-rotation'
+import { crossedWindow, usageCycleKey } from '@/lib/pool-wrapup'
+import { canContinue, livePoolProcess, memberIdentity, nativeRetry, poolById, poolInventoryReady, suppressionEnd } from './pool-runtime-binding'
 import {
   afterSkippedTarget,
   afterTargetUnavailable,
@@ -17,6 +19,7 @@ import {
   decideRotation,
   decideSwitchNow,
   isLimitedSwitch,
+  limitCycleKey,
   pruneLeftAccounts,
   resolveLimitReset,
   sessionResumed,
@@ -24,7 +27,7 @@ import {
   type RotationAction,
   type RotationSnapshot
 } from '@/lib/pool-switch'
-import { getTerminalGeneration } from '@/lib/terminal-registry'
+import { getTerminalGeneration, getTerminalSpawnId } from '@/lib/terminal-registry'
 import { HOLD_RECHECK_MS } from '@/lib/war-room-delivery'
 import { onAgentLimit, type AgentLimitEvent } from '@/tauri/agent-state'
 import { sendSystemNotification } from '@/tauri/notification'
@@ -32,7 +35,7 @@ import { onAgentSession } from '@/tauri/sessions'
 import type { AccountPool } from '@/tauri/accounts'
 import { currentMemberLookup, useAccountPoolStore } from '@/store/account-pool-store'
 import { useAccountUsageStore } from '@/store/account-usage-store'
-import { useAgentAccountsStore } from '@/store/agent-accounts-store'
+import { refreshClaudeEventLogin, useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import { useAppStore } from '@/store/app-store'
 import { useNotificationCenterStore } from '@/store/notification-center-store'
@@ -59,7 +62,50 @@ function findLeaf(terminalId: string) {
   return undefined
 }
 
-const poolById = (poolId: string): AccountPool | undefined => useAccountPoolStore.getState().pools.find((p) => p.id === poolId)
+function liveThreshold(r: PoolRotation, pool: AccountPool, now: number): boolean {
+  if (r.trigger !== 'threshold') return true
+  const usage = currentMemberLookup(pool)(r.fromAccount)?.usage
+  const hit = crossedWindow(usage, pool.threshold, now)
+  return !!hit && usageCycleKey(r.fromAccount, hit, usage) === r.cycleKey
+}
+
+/** Recheck before each deferred write. A pane id can survive both a
+ *  conversation change and a second process replacement. */
+function stillResumed(id: string, r: PoolRotation): boolean {
+  const leaf = findLeaf(id)
+  return !!leaf && leaf.agentId === 'claude-code' && leaf.poolId === r.poolId && r.target !== undefined &&
+    (leaf.accountId ?? null) === r.target && poolById(r.poolId)?.members.includes(r.target) === true &&
+    r.sessionId !== undefined && (leaf.sessionId ?? leaf.resumeSessionId) === r.sessionId &&
+    r.fromGeneration !== undefined && getTerminalGeneration(id) === r.fromGeneration + 1 &&
+    livePoolProcess(leaf, r.spawnId)
+}
+
+async function continueMoved(id: string, r: PoolRotation): Promise<void> {
+  if (r.target === undefined || continuePromptFor(r) === undefined) return
+  const target = r.target
+  const identity = r.targetIdentity ?? memberIdentity(target)
+  const agent = useAgentStateStore.getState().byId[id]
+  const valid = (): boolean => {
+    const current = usePoolRotationStore.getState().get(id)
+    const live = useAgentStateStore.getState().byId[id]
+    return current?.phase === 'idle' && current.lastSwitchedAt === r.lastSwitchedAt &&
+      live?.state === 'idle' && live.sinceMs === agent?.sinceMs && stillResumed(id, r) &&
+      canContinue(r.poolId, target, identity) && !nativeRetry(id)
+  }
+  if (!valid()) return
+  try {
+    const prompt = await verifiedContinuePrompt(r, 'moved')
+    if (prompt === undefined || !valid()) return
+    deliverHandoffBrief(id, getTerminalGeneration(id), prompt, {
+      held: () => undefined,
+      delivered: () => undefined,
+      pasted: (reason) => notifyPool(id, { kind: 'continue-not-sent', error: `pasted, not submitted: ${reason}` }),
+      failed: (error) => notifyPool(id, { kind: 'continue-not-sent', error })
+    }, undefined, { pool: true, valid })
+  } catch {
+    if (valid()) notifyPool(id, { kind: 'continue-not-sent', error: 'could not verify the handoff' })
+  }
+}
 
 /** The pool lookup with this cycle's skipped and left members hidden, so
  *  `nextPoolAccount` passes them by (`isSkipped`). */
@@ -71,7 +117,8 @@ function hidingLookup(pool: AccountPool, r: PoolRotation, also?: MemberId): Memb
 function snapshotFor(terminalId: string, r: PoolRotation, now: number, also?: MemberId): RotationSnapshot | undefined {
   const pool = poolById(r.poolId)
   const leaf = findLeaf(terminalId)
-  if (pool === undefined || leaf === undefined) return undefined
+  if (!pool || !leaf || leaf.poolId !== r.poolId || leaf.agentId !== pool.provider ||
+      !pool.members.includes(leaf.accountId ?? null)) return undefined
   const current: MemberId = leaf.accountId ?? null
   const pending = usePendingSwitchStore.getState().byId[terminalId]
   const agent = useAgentStateStore.getState().byId[terminalId]
@@ -120,7 +167,7 @@ function queue(terminalId: string, target: MemberId): void {
     return
   }
   store.reset(terminalId)
-  store.patch(terminalId, { suppressedFor: r.fromAccount, suppressedUntil: undefined, lastError: 'not-queued' })
+  store.patch(terminalId, { suppressedFor: r.fromAccount, suppressedUntil: suppressionEnd(r, r.fromAccount, Date.now()), lastError: 'not-queued' })
   notifyPool(terminalId, { kind: 'failed', error: 'the pane cannot be moved (no resumable Claude Code session)' })
 }
 
@@ -143,7 +190,11 @@ function apply(terminalId: string, action: RotationAction, current: MemberId): v
       if (action.dropPending) dropPoolPending(terminalId)
       // The cycle's own account is where the pane stands NOW (a block or
       // hard limit may start a cycle SWA-113 never armed).
-      const patch = { ...action.patch, fromAccount: current }
+      const leaf = findLeaf(terminalId)
+      const patch = { ...action.patch, fromAccount: current,
+        fromIdentity: r.fromIdentity ?? memberIdentity(current),
+        ...(action.patch.trigger === 'manual' ? { confirmedTarget: action.target } : {}),
+        sessionId: leaf?.sessionId ?? leaf?.resumeSessionId, spawnId: getTerminalSpawnId(terminalId) }
       if (r.phase === 'waiting-idle') store.patch(terminalId, patch)
       else if (!store.setPhase(terminalId, 'waiting-idle', patch)) return
       queue(terminalId, action.target)
@@ -152,28 +203,26 @@ function apply(terminalId: string, action: RotationAction, current: MemberId): v
     case 'requeue':
       queue(terminalId, action.target)
       return
-    case 'wait-reset':
+    case 'wait-reset': {
       if (action.dropPending) dropPoolPending(terminalId)
-      store.setPhase(terminalId, 'waiting-reset', { ...action.patch, fromAccount: current })
+      const leaf = findLeaf(terminalId)
+      store.setPhase(terminalId, 'waiting-reset', { ...action.patch, fromAccount: current,
+        sessionId: leaf?.sessionId ?? leaf?.resumeSessionId, spawnId: getTerminalSpawnId(terminalId) })
+      return
+    }
+    case 'notice-timeout':
+      store.reset(terminalId)
+      notifyPool(terminalId, { kind: 'failed', error: 'the wrap-up did not start a turn' })
       return
     case 'deliver': {
-      const prompt = continuePromptFor(r)
       store.reset(terminalId, current)
-      if (prompt === undefined) return
-      // The same one-shot path as a saved prompt: holds on typing and turns,
-      // checks generation and the agent process, never retried.
-      deliverHandoffBrief(terminalId, getTerminalGeneration(terminalId), prompt, {
-        held: () => undefined,
-        delivered: () => undefined,
-        pasted: (reason) => notifyPool(terminalId, { kind: 'continue-not-sent', error: `pasted, not submitted: ${reason}` }),
-        failed: (error) => notifyPool(terminalId, { kind: 'continue-not-sent', error })
-      })
+      if (!r.continued) void continueMoved(terminalId, r)
       return
     }
     case 'timeout':
-      if (continuePromptFor(r) !== undefined) {
+      if (!action.resumed || continuePromptFor(r) !== undefined) {
         notifyPool(terminalId, {
-          kind: 'continue-not-sent',
+          kind: action.resumed ? 'continue-not-sent' : 'unverified',
           error: action.resumed ? 'the agent did not become ready' : 'the resumed session did not report in'
         })
       }
@@ -219,7 +268,18 @@ function tickPane(terminalId: string, now = Date.now()): void {
   const r = usePoolRotationStore.getState().get(terminalId)
   if (r === undefined) return
   const s = snapshotFor(terminalId, r, now)
-  if (s !== undefined) apply(terminalId, decideRotation(s), s.current)
+  if (!s) return
+  const leaf = findLeaf(terminalId)!
+  if (r.phase === 'idle' && (!(leaf.sessionId ?? leaf.resumeSessionId) || !livePoolProcess(leaf, getTerminalSpawnId(terminalId)))) return
+  if ((r.phase === 'preparing' || r.phase === 'waiting-idle') &&
+      (r.sessionId !== (leaf.sessionId ?? leaf.resumeSessionId) || r.spawnId !== getTerminalSpawnId(terminalId) ||
+       (r.fromIdentity && r.fromIdentity !== memberIdentity(s.current)) ||
+       r.fromAccount !== s.current || (!s.currentBlockedUntil && !liveThreshold(r, poolById(r.poolId)!, now)))) {
+    dropPoolPending(terminalId)
+    usePoolRotationStore.getState().reset(terminalId, s.current)
+    return
+  }
+  apply(terminalId, decideRotation(s), s.current)
 }
 
 export function tickPoolRotations(): void {
@@ -241,9 +301,11 @@ function onSwitchOutcome(p: PendingSwitch, outcome: SwitchOutcome): void {
         switchedAt: now,
         lastSwitchedAt: now,
         fromGeneration: p.generation,
+        targetIdentity: p.binding?.toIdentity,
+        sessionId: p.sessionId,
+        spawnId: undefined,
         leftAccounts: [...r.leftAccounts.filter((m) => m !== from), from]
       })
-      notifyPool(p.terminalId, { kind: 'switched', from: nameOf(from), to: nameOf(p.to) })
       return
     case 'dropped':
       if (outcome.reason === 'closed') return
@@ -268,6 +330,12 @@ function onSwitchOutcome(p: PendingSwitch, outcome: SwitchOutcome): void {
         return
       }
       if (outcome.reason === 'target-unavailable') {
+        if (r.confirmedTarget !== undefined) break
+        const pool = poolById(r.poolId)
+        if (!pool || !liveThreshold(r, pool, now)) {
+          store.reset(p.terminalId)
+          return
+        }
         const s = snapshotFor(p.terminalId, r, now, p.to ?? null)
         if (s !== undefined) {
           apply(p.terminalId, afterTargetUnavailable(s, p.to ?? null), s.current)
@@ -281,15 +349,43 @@ function onSwitchOutcome(p: PendingSwitch, outcome: SwitchOutcome): void {
   // Failure keeps the old account; no automatic retry for it this window.
   const error = outcome.kind === 'failed' ? outcome.error : outcome.kind === 'dropped' ? outcome.reason : 'unknown'
   store.reset(p.terminalId)
-  store.patch(p.terminalId, { suppressedFor: from, suppressedUntil: undefined, lastError: error })
+  store.patch(p.terminalId, { suppressedFor: from, suppressedUntil: suppressionEnd(r, from, now), lastError: error })
   notifyPool(p.terminalId, { kind: 'failed', error })
 }
 
 /** A hard limit: block the account for every pane and pool, then move this
  *  pane. Blocks are only written for pool members (the file is the pools'). */
-function onLimit(e: AgentLimitEvent): void {
+function onLimit(e: AgentLimitEvent, active?: () => boolean): 'pending' | void {
+  if (!poolInventoryReady()) return 'pending'
   const leaf = findLeaf(e.terminalId)
-  if (leaf === undefined) return
+  if (!leaf || !livePoolProcess(leaf, e.spawnId) || !e.sessionId ||
+      e.sessionId !== (leaf.sessionId ?? leaf.resumeSessionId)) return
+  const now = Date.now()
+  if (!Number.isFinite(e.atMs) || e.atMs <= 0 || e.atMs > now + 60_000) return
+  const account: MemberId = leaf.accountId ?? null
+  const key = accountUsageKey('claude-code', leaf.accountId)
+  const status = useAgentAccountsStore.getState().statuses[key]
+  if (!e.identity) return
+  if (status && (status.state !== 'connected' || status.identity !== e.identity)) {
+    if (active) void refreshClaudeEventLogin(leaf.accountId).then(() => {
+      const live = findLeaf(e.terminalId)
+      const refreshed = useAgentAccountsStore.getState().statuses[key]
+      if (active() && live && live.accountId === leaf.accountId &&
+          refreshed?.state === 'connected' && refreshed.identity === e.identity) onLimit(e)
+    })
+    return
+  }
+  const pools = useAccountPoolStore.getState()
+  const pooled = pools.pools.some((p) => p.provider === 'claude-code' && p.members.includes(account))
+  if (pooled && !status) return 'pending'
+  const cached = useAccountUsageStore.getState().byAccount[key]
+  const usage = cached?.identity === e.identity ? cached : undefined
+  const window = usageWindow(usage, e.window === 'five-hour' ? 'fiveHour' : 'sevenDay', now)
+  // A queued IPC event can arrive long after the failed turn. Its clock
+  // belongs to that turn, never to the renderer's wake-up time.
+  const sampledAt = window?.sampledAt ?? usage?.at
+  const until = resolveLimitReset(e.reset, e.window, sampledAt !== undefined && sampledAt <= e.atMs ? window?.resetsAt : undefined, e.atMs)
+  if (until <= now) return
   // Rust matched a Claude subscription StopFailure to this pane's own
   // active process. It can strand SubagentStart counts without matching
   // stops, including on manual switches and accounts outside any pool.
@@ -297,37 +393,40 @@ function onLimit(e: AgentLimitEvent): void {
   if (leaf.agentId === 'claude-code' && generation !== undefined) {
     useSubagentStore.getState().noteLimit(e.terminalId, generation, e.atMs)
   }
-  const now = Date.now()
-  const account: MemberId = leaf.accountId ?? null
-  const usage = useAccountUsageStore.getState().byAccount[accountUsageKey('claude-code', leaf.accountId)]
-  const window = e.window === 'five-hour' ? usage?.fiveHour : usage?.sevenDay
-  const until = resolveLimitReset(e.reset, e.window, window?.resetsAt, now)
-  const pools = useAccountPoolStore.getState()
-  const pooled = pools.pools.some((p) => p.provider === 'claude-code' && p.members.includes(account))
   const existing = pools.blocks[blockKey(account)]
   if (pooled && (existing === undefined || existing < until)) {
-    void pools.setBlock(account, until).catch((err) => console.warn('account pool block failed', err))
+    void pools.setBlock(account, until, e.identity).catch((err) => console.warn('account pool block failed', err))
   }
   // The block that stays is the later one; this pane's cycle must carry the
   // same reset as the "blocked" cycle other ticks derive from it (one key).
   const blockedUntil = pooled && existing !== undefined && existing > until ? existing : until
-  const r = usePoolRotationStore.getState().get(e.terminalId)
-  if (r === undefined) return
+  if (!pooled || !leaf.poolId || !poolById(leaf.poolId)?.members.includes(account)) return
+  const r = usePoolRotationStore.getState().ensure(e.terminalId, leaf.poolId, account, now)
   // Queued off a block while this pane still worked: its turn has now been
   // cut off too, so the continue prompt must say so (it is built at delivery).
-  if (r.phase === 'waiting-idle' && r.trigger === 'blocked') {
-    usePoolRotationStore.getState().patch(e.terminalId, { trigger: 'hard-limit', handoffs: r.handoffs === 'written' ? 'written' : 'none' })
+  if ((r.phase === 'waiting-idle' || r.phase === 'waiting-reset') && r.fromAccount === account &&
+      r.sessionId === e.sessionId) {
+    // A replay of the failed turn may arrive after work resumed. Only a
+    // later cut-off can give the same wait another continuation to send.
+    if (r.continued && e.atMs <= (r.continuedAt ?? r.waitingSince ?? r.phaseAt)) return
+    const key = limitCycleKey(account, blockedUntil)
+    usePoolRotationStore.getState().patch(e.terminalId, { trigger: 'hard-limit', cycleKey: key, lastRotationCycle: key,
+      waitingSince: e.atMs, continued: false, continuedAt: undefined, handoffs: r.handoffs === 'written' ? 'written' : 'none' })
     return
   }
   const s = snapshotFor(e.terminalId, r, now)
   if (s !== undefined) apply(e.terminalId, decideHardLimit({ ...s, currentBlockedUntil: blockedUntil }, blockedUntil), s.current)
 }
 
-function switchNow(terminalId: string): void {
+function switchNow(terminalId: string, expected?: MemberId): void {
   const r = usePoolRotationStore.getState().get(terminalId)
   if (r === undefined) return
   const s = snapshotFor(terminalId, r, Date.now())
   if (s === undefined) return
+  if (expected !== undefined && s.next.account !== expected) {
+    notifyPool(terminalId, { kind: 'failed', error: 'the selected destination changed, choose again' })
+    return
+  }
   const action = decideSwitchNow(s)
   if (action.kind === 'none' && s.next.account === undefined) notifyPool(terminalId, { kind: 'exhausted' })
   apply(terminalId, action, s.current)
@@ -341,11 +440,15 @@ function switchNow(terminalId: string): void {
  *  "Leave pool" until the next wrap-up tick drops it. */
 function targetOk(p: PendingSwitch): boolean {
   const r = usePoolRotationStore.getState().get(p.terminalId)
-  const pool = r && poolById(r.poolId)
-  if (r === undefined || pool === undefined) return false
-  if (findLeaf(p.terminalId)?.poolId !== r.poolId) return false
+  const id = p.joinPoolId ?? p.poolId
+  const pool = id && poolById(id)
+  const leaf = findLeaf(p.terminalId)
+  if (!pool || !leaf || leaf.poolId !== pool.id || !livePoolProcess(leaf, p.spawnId)) return false
   const to: MemberId = p.to ?? null
-  if (r.skipped.includes(to)) return false
+  if (!pool.members.includes(to) || leaf.agentId !== pool.provider || leaf.accountId !== p.from) return false
+  if (!p.joinPoolId && (!r || r.poolId !== id || r.phase !== 'waiting-idle' || r.paused || r.target !== to ||
+      (r.fromIdentity && r.fromIdentity !== memberIdentity(p.from ?? null)) ||
+      r.skipped.includes(to) || !pool.members.includes(p.from ?? null) || !liveThreshold(r, pool, Date.now()))) return false
   const input = currentMemberLookup(pool)(to)
   return input !== undefined && memberAvailability(input, pool.threshold, Date.now()).state !== 'unavailable'
 }
@@ -360,33 +463,63 @@ function limitedSwitch(p: PendingSwitch): boolean {
 
 /** Mount once in App, beside `useAccountSwitchScheduler`. */
 export function usePoolRotationRuntime(): void {
-  useEffect(() => {
-    setPoolSwitchObserver(onSwitchOutcome)
-    setPoolTargetCheck(targetOk)
-    setPoolLimitedCheck(limitedSwitch)
-    usePoolRotationStore.getState().setHandlers({ switchNow })
-    const unlistenLimit = onAgentLimit(onLimit)
-    const unlistenSession = onAgentSession((e) => {
-      const r = usePoolRotationStore.getState().get(e.terminalId)
-      if (!sessionResumed(r, getTerminalGeneration(e.terminalId))) return
-      usePoolRotationStore.getState().patch(e.terminalId, { resumedAt: Date.now() })
-      tickPane(e.terminalId)
-    })
-    const timer = window.setInterval(tickPoolRotations, HOLD_RECHECK_MS)
-    const unsubscribe = useAgentStateStore.subscribe((cur, prev) => {
-      for (const id of Object.keys(usePoolRotationStore.getState().byId)) {
-        if (cur.byId[id] !== prev.byId[id]) tickPane(id)
-      }
-    })
-    return () => {
-      window.clearInterval(timer)
-      unsubscribe()
-      setPoolSwitchObserver(undefined)
-      setPoolTargetCheck(undefined)
-      setPoolLimitedCheck(undefined)
-      usePoolRotationStore.getState().setHandlers({ switchNow: undefined })
-      void unlistenLimit.then((fn) => fn())
-      void unlistenSession.then((fn) => fn())
+  useEffect(startPoolRotationRuntime, [])
+}
+
+export function startPoolRotationRuntime(): () => void {
+  setPoolSwitchObserver(onSwitchOutcome)
+  setPoolTargetCheck(targetOk)
+  setPoolLimitedCheck(limitedSwitch)
+  usePoolRotationStore.getState().setHandlers({ switchNow })
+  // Keep at most one event per active pane and window during startup.
+  // Revalidate the live binding after the inventory arrives.
+  let disposed = false
+  const active = () => !disposed
+  const deferred = new Map<string, { event: AgentLimitEvent, expires: number }>()
+  const unlistenLimit = onAgentLimit((e) => {
+    const key = `${e.terminalId}|${e.window}`
+    if (disposed) return
+    if (onLimit(e, active) === 'pending') deferred.set(key, { event: e, expires: Date.now() + 30_000 })
+    else deferred.delete(key)
+  })
+  const unlistenSession = onAgentSession((e) => {
+    const r = usePoolRotationStore.getState().get(e.terminalId)
+    if (!r || !sessionResumed(r, getTerminalGeneration(e.terminalId)) || e.agentId !== 'claude-code' ||
+        e.sessionId !== r.sessionId || !stillResumed(e.terminalId, { ...r, spawnId: e.spawnId })) return
+    usePoolRotationStore.getState().patch(e.terminalId, { resumedAt: Date.now(), spawnId: e.spawnId })
+    notifyPool(e.terminalId, { kind: 'switched', from: nameOf(r.fromAccount), to: nameOf(r.target) })
+    tickPane(e.terminalId)
+  })
+  const timer = window.setInterval(() => {
+    for (const [key, { event, expires }] of deferred) {
+      if (Date.now() >= expires || onLimit(event, active) !== 'pending') deferred.delete(key)
     }
-  }, [])
+    tickPoolRotations()
+  }, HOLD_RECHECK_MS)
+  const unsubscribe = useAgentStateStore.subscribe((cur, prev) => {
+    for (const id of Object.keys(usePoolRotationStore.getState().byId)) {
+      if (cur.byId[id] === prev.byId[id]) continue
+      const r = usePoolRotationStore.getState().get(id)
+      const state = cur.byId[id]?.state
+      if ((r?.phase === 'switching' && (state === 'working' || state === 'blocked')) ||
+          (r?.phase === 'waiting-idle' && r.trigger === 'hard-limit' && state === 'working' &&
+            prev.byId[id]?.state !== 'working' && cur.byId[id].sinceMs >= (r.waitingSince ?? r.phaseAt))) {
+        usePoolRotationStore.getState().patch(id, {
+          continued: true, continuedAt: Math.max(r.continuedAt ?? 0, cur.byId[id].sinceMs)
+        })
+      }
+      tickPane(id)
+    }
+  })
+  return () => {
+    disposed = true
+    window.clearInterval(timer)
+    unsubscribe()
+    setPoolSwitchObserver(undefined)
+    setPoolTargetCheck(undefined)
+    setPoolLimitedCheck(undefined)
+    usePoolRotationStore.getState().setHandlers({ switchNow: undefined })
+    void unlistenLimit.then((fn) => fn())
+    void unlistenSession.then((fn) => fn())
+  }
 }

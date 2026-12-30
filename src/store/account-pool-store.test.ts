@@ -15,7 +15,7 @@ const sample = (pct: number) => ({ fiveHour: { pct, resetsAt: NOW / 1000 + 3600 
 
 beforeEach(() => {
   vi.resetAllMocks()
-  useAccountPoolStore.setState({ pools: [], blocks: {}, error: null })
+  useAccountPoolStore.setState({ pools: [], blocks: {}, error: null, loaded: true })
   useAgentAccountsStore.setState({
     accounts: [
       { id: 'a', agentId: 'claude-code', name: 'A', configDir: 'C:/a' },
@@ -35,9 +35,47 @@ it('mirrors the Rust file and rereads after every write', async () => {
   await store.save({ name: 'Work', provider: 'claude-code', members: ['a'] })
   await store.remove('p')
   await store.setBlock(null, NOW + 5)
-  expect(deleteAccountPool).toHaveBeenCalledWith('p')
-  expect(setAccountBlock).toHaveBeenCalledWith(undefined, NOW + 5)
+  expect(deleteAccountPool).toHaveBeenCalledWith('p', pool)
+  expect(setAccountBlock).toHaveBeenCalledWith(undefined, NOW + 5, undefined)
   expect(listAccountPools).toHaveBeenCalledTimes(4)
+})
+
+it('discards an old login’s pending maximum and list read before a shorter new limit', async () => {
+  const login = (identity: string) => useAgentAccountsStore.setState(s => ({
+    statuses: { ...s.statuses, 'claude-code:a': { state: 'connected', identity } }
+  }))
+  const store = useAccountPoolStore.getState()
+  login('A')
+  let resolve!: (file: { pools: AccountPool[], blocks: Record<string, number> }) => void
+  const old = new Promise<{ pools: AccountPool[], blocks: Record<string, number> }>(done => { resolve = done })
+  vi.mocked(listAccountPools).mockReturnValueOnce(old).mockResolvedValue({ pools: [pool], blocks: { a: NOW + 50 } })
+  const read = store.refresh()
+  const first = store.setBlock('a', NOW + 100, 'A')
+  login('C')
+  expect(useAccountPoolStore.getState().blocks.a).toBeUndefined()
+  const second = store.setBlock('a', NOW + 50, 'C')
+  expect(useAccountPoolStore.getState().blocks.a).toBe(NOW + 50)
+  resolve({ pools: [pool], blocks: { a: NOW + 100 } })
+  await Promise.all([read, first, second])
+  expect(setAccountBlock).toHaveBeenLastCalledWith('a', NOW + 50, 'C')
+  expect(useAccountPoolStore.getState().blocks.a).toBe(NOW + 50)
+})
+
+it('revokes an optimistic reservation after a native login mismatch', async () => {
+  vi.mocked(listAccountPools).mockResolvedValue({ pools: [pool], blocks: {} })
+  vi.mocked(setAccountBlock).mockRejectedValue(new Error('Account login changed'))
+  const task = useAccountPoolStore.getState().setBlock('a', NOW + 100, 'original')
+  expect(useAccountPoolStore.getState().blocks.a).toBe(NOW + 100)
+  await expect(task).rejects.toThrow('login changed')
+  expect(setAccountBlock).toHaveBeenCalledWith('a', NOW + 100, 'original')
+  expect(useAccountPoolStore.getState().blocks.a).toBeUndefined()
+})
+
+it('rejects a stale hard limit before touching the replacement login', async () => {
+  useAgentAccountsStore.setState({ statuses: { 'claude-code:a': { state: 'connected', identity: 'new' } } })
+  await expect(useAccountPoolStore.getState().setBlock('a', NOW + 100, 'old')).rejects.toThrow('login changed')
+  expect(setAccountBlock).not.toHaveBeenCalled()
+  expect(useAccountPoolStore.getState().blocks.a).toBeUndefined()
 })
 
 it('keeps the last state and reports a read error', async () => {
@@ -139,4 +177,78 @@ it('polls a member whose running pane does not report (stale sample)', async () 
   } finally {
     vi.useRealTimers()
   }
+})
+
+it('suspends picks and polling on a failed post-delete read until recovery', async () => {
+  useAccountPoolStore.setState({ pools: [pool] })
+  vi.mocked(listAccountPools).mockRejectedValueOnce('broken')
+  await expect(useAccountPoolStore.getState().remove('p')).rejects.toThrow('broken')
+  expect(useAccountPoolStore.getState().loaded).toBe(false)
+  expect(pickPoolStart('p', NOW)).toBeUndefined()
+  const stop = startPoolUsagePoll(() => new Set())
+  try { expect(getAccountStatus).not.toHaveBeenCalled() } finally { stop() }
+})
+
+it('reserves the maximum block immediately and honours an explicit clear', async () => {
+  const store = useAccountPoolStore.getState()
+  vi.mocked(listAccountPools).mockResolvedValue({ pools: [pool], blocks: { a: NOW + 100 } })
+  const a = store.setBlock('a', NOW + 100)
+  const b = store.setBlock('a', NOW + 10)
+  expect(useAccountPoolStore.getState().blocks.a).toBe(NOW + 100)
+  await Promise.all([a, b])
+  vi.mocked(listAccountPools).mockResolvedValue({ pools: [pool], blocks: {} })
+  await store.setBlock('a')
+  expect(useAccountPoolStore.getState().blocks.a).toBeUndefined()
+})
+
+it('rereads populated local login states on demand', async () => {
+  useAccountPoolStore.setState({ pools: [pool] })
+  vi.mocked(getAccountStatus).mockResolvedValue({ state: 'loggedOut' })
+  await useAccountPoolStore.getState().refreshPoolStatuses('p', true)
+  expect(getAccountStatus).toHaveBeenCalledTimes(3)
+  expect(vi.mocked(getAccountStatus).mock.calls.every(c => !c[2])).toBe(true)
+  expect(useAccountUsageStore.getState().byAccount).toEqual({})
+})
+
+it('keeps polling every five minutes during a relay outage after successful responses', async () => {
+  vi.useFakeTimers({ now: NOW })
+  useAccountPoolStore.setState({ pools: [{ ...pool, members: ['a'] }] })
+  useAccountUsageStore.setState({ byAccount: {} })
+  vi.mocked(getAccountStatus).mockImplementation(async () => ({ state: 'connected', usage: { ...sample(25), at: Date.now() } }))
+  const stop = startPoolUsagePoll(() => new Set(['a']))
+  try {
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(getAccountStatus).toHaveBeenCalledTimes(3)
+  } finally { stop(); vi.useRealTimers() }
+})
+
+it('does not continue on a rejected forced credential check', async () => {
+  useAccountPoolStore.setState({ pools: [pool] })
+  vi.mocked(getAccountStatus).mockRejectedValue(new Error('unreadable'))
+  await expect(useAccountPoolStore.getState().refreshPoolStatuses('p', true)).rejects.toThrow('verify')
+})
+
+it('does not revive a deleted pool from an older pending list read', async () => {
+  let complete!: (file: { pools: AccountPool[]; blocks: {} }) => void
+  const prior = new Promise<{ pools: AccountPool[]; blocks: {} }>(resolve => { complete = resolve })
+  vi.mocked(listAccountPools).mockReturnValueOnce(prior).mockRejectedValueOnce('broken')
+  useAccountPoolStore.setState({ pools: [pool] })
+  const store = useAccountPoolStore.getState()
+  const read = store.refresh()
+  const removal = store.remove('p')
+  await Promise.resolve()
+  complete({ pools: [pool], blocks: {} })
+  await read
+  await expect(removal).rejects.toThrow('broken')
+  expect(useAccountPoolStore.getState().pools).toEqual([])
+})
+
+it('accepts a shorter new block after an explicit clear queued between writes', async () => {
+  useAccountPoolStore.setState({ pools: [pool], blocks: { a: NOW + 100 } })
+  let until: number | undefined
+  vi.mocked(setAccountBlock).mockImplementation(async (_, time) => { until = time })
+  vi.mocked(listAccountPools).mockImplementation(async () => ({ pools: [pool], blocks: until ? { a: until } : {} as Record<string, number> }))
+  const store = useAccountPoolStore.getState()
+  await Promise.all([store.setBlock('a'), store.setBlock('a', NOW + 50)])
+  expect(useAccountPoolStore.getState().blocks.a).toBe(NOW + 50)
 })

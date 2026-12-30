@@ -58,6 +58,9 @@ export class TerminalSession {
   private pendingRespawn: CreateTerminalOptions | null = null
   /** Live generation's id, for `releaseOutput` on dispose. */
   private spawnId: string | null = null
+  /** Immutable for this PTY. A remount may supply different options to
+   * start(), which is deliberately a no-op while the PTY is alive. */
+  private owner?: Readonly<Pick<CreateTerminalOptions, 'agentId' | 'accountId'>>
 
   constructor(
     readonly id: string,
@@ -72,6 +75,10 @@ export class TerminalSession {
   /** Spawn id of the running pty (null until it answered, and after exit). */
   getSpawnId(): string | null {
     return this.spawnId
+  }
+
+  getSpawnOwner(): typeof this.owner {
+    return this.owner
   }
 
   /** Current pty generation; changes on every retry/respawn/dispose. */
@@ -141,6 +148,7 @@ export class TerminalSession {
   }
 
   private spawn(options: CreateTerminalOptions): void {
+    this.owner = { agentId: options.agentId, accountId: options.accountId }
     const generation = this.generation
     const fresh = (): boolean => generation === this.generation && !this.disposed
     let exited = false

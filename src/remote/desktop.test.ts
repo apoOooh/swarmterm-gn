@@ -304,7 +304,7 @@ test('stale watch receives inventory only, fresh live output carries its generat
     for (const frame of ws.frames.slice(1)) events.push(await link.open(frame))
     for (const id of ['invalid', 'older', 'recent'])
       expect(events).toContainEqual({ id, error: expect.any(String) })
-    expect(events).toContainEqual(expect.objectContaining({ event: 'workspace.changed', desktopVersion, splitResumeAvailable: true }))
+    expect(events).toContainEqual(expect.objectContaining({ event: 'workspace.changed', desktopVersion, splitResumeAvailable: true, noticesRevision: expect.any(Number) }))
     expect(native.calls.filter((op) => op === 'pane.read')).toHaveLength(1)
     expect(events).toContainEqual(expect.objectContaining({ target: 'w/p', generation: 'new', output: 'live' }))
   } finally {
@@ -1065,17 +1065,18 @@ test('an outstanding wait is repeated once per new connection until settled', as
       const data = '{"kind":"online","beats":true,"push":true}'
       ws.onmessage({ data })
       ws.onmessage({ data })
-      return ws.frames.filter(s => s === '{"kind":"notify","type":"waiting"}').length
+      return ws.frames.map(s => JSON.parse(s)).filter(m => m.kind === 'notify' && m.type === 'waiting')
     }
     expect(notifyPhone('waiting')).toBe(false)
-    expect(online()).toBe(1)
+    const sent = online()
+    expect(sent).toEqual([{ kind: 'notify', type: 'waiting', wait: expect.stringMatching(/^[a-f0-9]{64}$/) }])
     disconnect()
     resume()
-    expect(online()).toBe(1)
+    expect(online()).toEqual(sent)
     disconnect()
     settlePhone('waiting')
     resume()
-    expect(online()).toBe(0)
+    expect(online()).toEqual([])
   } finally {
     settlePhone('waiting')
     await disable()
@@ -1083,7 +1084,7 @@ test('an outstanding wait is repeated once per new connection until settled', as
   }
 })
 
-test('notifyPhone sends only the kind, and only to a gateway that offers it for a paired phone', async () => {
+test('notifyPhone sends opaque references only to a gateway that offers push for a paired phone', async () => {
   vi.stubGlobal('WebSocket', FakeSocket)
   try {
     expect(notifyPhone('admin')).toBe(false)
@@ -1101,15 +1102,22 @@ test('notifyPhone sends only the kind, and only to a gateway that offers it for 
     expect(notifyPhone('admin')).toBe(true)
     expect(notifyPhone('waiting')).toBe(true)
     settlePhone('admin')
-    expect(ws.frames.slice(1)).toEqual([
-      '{"kind":"notify","type":"admin"}', '{"kind":"notify","type":"waiting"}', '{"kind":"settled","type":"admin"}',
+    const adminWait = JSON.parse(ws.frames[1]).wait
+    expect(adminWait).toMatch(/^[a-f0-9]{64}$/)
+    expect(ws.frames.slice(1).map(s => JSON.parse(s))).toEqual([
+      { kind: 'notify', type: 'admin', wait: adminWait },
+      { kind: 'notify', type: 'waiting', wait: expect.stringMatching(/^[a-f0-9]{64}$/) },
+      { kind: 'settled', type: 'admin', wait: adminWait },
     ])
     const notice = random()
     vi.mocked(noticeFor).mockReturnValueOnce(notice)
     notifyPhone('waiting', 'private-terminal-id')
     settlePhone('waiting', 'private-terminal-id')
+    const wait = JSON.parse(ws.frames.at(-1)!).wait
+    expect(wait).toMatch(/^[a-f0-9]{64}$/)
+    expect(wait).not.toBe(notice)
     expect(ws.frames.slice(-2).map(s => JSON.parse(s))).toEqual([
-      { kind: 'notify', type: 'waiting', notice }, { kind: 'settled', type: 'waiting', notice },
+      { kind: 'notify', type: 'waiting', notice, wait }, { kind: 'settled', type: 'waiting', notice, wait },
     ])
     // The gateway drops the old phone's subscriptions on this flag.
     await revoke()
@@ -1123,6 +1131,56 @@ test('notifyPhone sends only the kind, and only to a gateway that offers it for 
     await disable()
     expect(notifyPhone('admin')).toBe(false)
   } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+test('an authenticated check confirms only known finished waits for this PC and kind', async () => {
+  vi.stubGlobal('WebSocket', FakeSocket)
+  try {
+    const pc = random(), secret = random()
+    native.save = JSON.stringify({ id: pc, token: random(), secret })
+    await startRemote()
+    const ws = FakeSocket.latest
+    ws.onopen()
+    ws.onmessage({ data: '{"kind":"online","beats":true,"push":true}' })
+    const notice = random()
+    function ask() {
+      vi.mocked(noticeFor).mockReturnValueOnce(notice)
+      notifyPhone('waiting', 'same terminal')
+      return JSON.parse(ws.frames.at(-1)!).wait as string
+    }
+    const first = ask()
+    settlePhone('waiting', 'same terminal')
+    const next = ask()
+    expect(next).not.toEqual(first)
+    notifyPhone('admin')
+    const admin = JSON.parse(ws.frames.at(-1)!).wait
+    notifyPhone('admin')
+    expect(JSON.parse(ws.frames.at(-1)!).wait).toBe(admin)
+    settlePhone('admin')
+    const before = ws.frames.length
+    const phone = await hello(ws, secret, secret)
+    await vi.waitFor(() => expect(useRemote.getState().connected).toBe(true))
+    await vi.waitFor(() => expect(ws.frames).toHaveLength(before + 2))
+    expect(await phone.open(ws.frames.at(-1)!)).toEqual({ id: 'ready' })
+    async function check(fields: object) {
+      const id = random(), count = ws.frames.length
+      ws.message('data', await phone.seal({ id, op: 'notices.check', ...fields }))
+      await vi.waitFor(() => expect(ws.frames.length).toBe(count + 1))
+      return phone.open(ws.frames[count])
+    }
+    const checks = { pc, kind: 'waiting', waits: [first, next, random(), admin] }
+    expect(await check({ checks })).toMatchObject({ settled: { pc, kind: 'waiting', waits: [first] } })
+    expect(await check({ checks: { ...checks, kind: 'admin' } })).toMatchObject({ settled: { pc, kind: 'admin', waits: [admin] } })
+    for (const fields of [
+      { checks: { ...checks, pc: random() } }, { checks: { ...checks, kind: 'other' } },
+      { checks: { ...checks, waits: [first, 'bad'] } }, { checks: { ...checks, waits: Array.from({ length: 65 }, random) } },
+      { checks, paneId: 'private' }, { checks: { ...checks, extra: true } }, { op: 'prompt.send', checks },
+    ]) expect(await check(fields)).toEqual({ id: expect.any(String), error: expect.any(String) })
+    expect(JSON.stringify(native.log)).not.toContain(first)
+  } finally {
+    await disable()
     vi.unstubAllGlobals()
   }
 })

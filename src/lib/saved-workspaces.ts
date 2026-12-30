@@ -20,6 +20,7 @@ export interface SavedLeaf {
   launchMode?: string
   worktreeBranch?: string
   sessionId?: string
+  reportedThread?: { spawn: string; id: string }
   name?: string
   /** Pane identity icon + color (lib/pane-identity); re-sanitised on load. */
   icon?: string
@@ -36,7 +37,17 @@ export interface SavedLeaf {
 }
 /** Overrides for a saved pane that is reattached: the host, not the
  *  (possibly stale) snapshot, knows its current agent and folder. */
-export interface ReattachLeaf { terminalId: string; agentId?: string; cwd?: string }
+export interface ReattachLeaf {
+  spawn?: string
+  terminalId: string
+  agentId?: string
+  cwd?: string
+  /** null identifies Default. Older hosts may not have recorded the owner. */
+  accountId?: string | null
+  sessionId?: string
+  /** Native takeover pinned this generation and the saved session. */
+  verifiedSession?: boolean
+}
 export type SavedNode = SavedLeaf | { type: 'split'; direction: 'horizontal' | 'vertical'; sizes: [number, number]; children: [SavedNode, SavedNode] }
 /** `accountSelections`: the workspace's account choice for split panes. */
 export interface SavedWorkspace { id: string; name: string; cwd: string; layout: SavedNode; worktreeMode: boolean; updatedAt: number; autoOpen?: number; accountSelections?: Record<string, AccountSelection>; normalBuildPriority?: true }
@@ -112,6 +123,9 @@ export function toSaved(ws: Workspace, shell: ShellId, now: number, paneIds = fa
       ...(node.headerTint && node.color ? { headerTint: true } : {}),
       ...(validOwner(node.uploadOwner ?? node.id) ? { uploadOwner: node.uploadOwner ?? node.id } : {}),
       ...(paneIds && validTerminalId(node.terminalId) ? { terminalId: node.terminalId } : {}),
+      ...(paneIds && node.reportedThread && validOwner(node.reportedThread.spawn) &&
+        validSession(agentId, node.reportedThread.id) && (node.unverifiedSession || node.sessionId === node.reportedThread.id)
+        ? { reportedThread: node.reportedThread } : {}),
       ...(validSession(agentId, node.sessionId ?? node.resumeSessionId) ? { sessionId: validSession(agentId, node.sessionId ?? node.resumeSessionId) } : {})
     }
   }
@@ -133,9 +147,37 @@ export function fromSaved(saved: SavedWorkspace, uid: () => string, reattach?: (
     const live = reattach?.(node)
     const savedAgent = templateById(node.agentId).id
     const agentId = live?.agentId ? templateById(live.agentId).id : savedAgent
-    // A session belongs to the agent it was recorded for.
-    const sessionId = agentId === savedAgent ? validSession(agentId, node.sessionId) : undefined
-    return { type: 'leaf', id: uid(), ...(validOwner(node.uploadOwner) ? { uploadOwner: node.uploadOwner } : {}), terminalId: live?.terminalId ?? uid(), agentId, accountId: node.accountId, ...(node.poolId && agentId === savedAgent && agentId === 'claude-code' ? { poolId: node.poolId } : {}), shellId: node.shellId, cwd: live?.cwd || node.cwd, launchMode: agentId === savedAgent ? node.launchMode : undefined, worktreeBranch: node.worktreeBranch, ...(node.name ? { name: node.name } : {}), ...(node.icon ? { icon: node.icon } : {}), ...(node.color ? { color: node.color } : {}), ...(node.headerTint && node.color ? { headerTint: true } : {}), ...(sessionId ? { resumeSessionId: sessionId, sessionId } : {}) }
+    // A crash can land between a switch and the next saved snapshot. The
+    // surviving process owns the pane. Never attach old pool/session state
+    // to another owner, another folder, or an unverified legacy host.
+    const accountId = live ? live.accountId ?? undefined : node.accountId
+    const same = agentId === savedAgent && (!live || (live.accountId !== undefined &&
+      accountId === node.accountId && live.cwd === node.cwd &&
+      (!live.sessionId || live.sessionId === node.sessionId)))
+    const savedSession = same ? validSession(agentId, node.sessionId) : undefined
+    // An ordinary detached host knows the requested startup session at
+    // most. Even an identical id cannot prove what a later /resume opened.
+    const unverified = live && (agentId === 'claude-code' || agentId === 'codex') &&
+      (!live.verifiedSession || !savedSession || live.sessionId !== savedSession)
+    const sessionId = unverified ? undefined : savedSession
+    // A prior CLI report can supply a labeled transcript, never a live binding.
+    const report = node.reportedThread
+    const preview = unverified && report && live.terminalId === node.terminalId &&
+      live.spawn === report.spawn && validOwner(report.spawn) && live.accountId !== undefined &&
+      accountId === node.accountId && agentId === savedAgent && live.cwd === node.cwd &&
+      (!node.sessionId || node.sessionId === report.id) && validSession(agentId, report.id)
+    return {
+      type: 'leaf', id: uid(), ...(validOwner(node.uploadOwner) ? { uploadOwner: node.uploadOwner } : {}),
+      terminalId: live?.terminalId ?? uid(), agentId, accountId,
+      ...(node.poolId && same && !unverified && agentId === 'claude-code' ? { poolId: node.poolId } : {}),
+      shellId: node.shellId, cwd: live?.cwd || node.cwd, launchMode: same ? node.launchMode : undefined,
+      worktreeBranch: same ? node.worktreeBranch : undefined, ...(node.name ? { name: node.name } : {}),
+      ...(node.icon ? { icon: node.icon } : {}), ...(node.color ? { color: node.color } : {}),
+      ...(node.headerTint && node.color ? { headerTint: true } : {}),
+      ...(preview ? { reportedThread: report } : {}),
+      ...(unverified ? { unverifiedSession: true as const } : {}),
+      ...(sessionId ? { resumeSessionId: sessionId, sessionId } : {})
+    }
   }
   const layout = convert(saved.layout)
   return { id: uid(), savedId: saved.id, name: saved.name, cwd: saved.cwd, layout, focusedLeafId: collectLeaves(layout)[0].id, broadcastActive: false, broadcastLeafIds: [], worktreeMode: saved.worktreeMode, ...(saved.accountSelections ? { accountSelections: saved.accountSelections } : {}), ...(saved.normalBuildPriority ? { normalBuildPriority: true } : {}) }
@@ -172,6 +214,9 @@ function parseNode(value: unknown, depth = 0): SavedNode | undefined {
       ...(value.headerTint === true && typeof value.color === 'string' && sanitizePaneColor(value.color) ? { headerTint: true } : {}),
       ...(validOwner(value.uploadOwner) ? { uploadOwner: value.uploadOwner } : {}),
       ...(validTerminalId(value.terminalId) ? { terminalId: value.terminalId } : {}),
+      ...(object(value.reportedThread) && validOwner(value.reportedThread.spawn) && text(value.reportedThread.id) &&
+        isValidSessionId(value.agentId, value.reportedThread.id)
+        ? { reportedThread: { spawn: value.reportedThread.spawn, id: value.reportedThread.id } } : {}),
       ...(text(value.sessionId) && isValidSessionId(value.agentId, value.sessionId) ? { sessionId: value.sessionId } : {}) }
   }
   if (value.type !== 'split' || !['horizontal', 'vertical'].includes(String(value.direction)) || !Array.isArray(value.sizes) || value.sizes.length !== 2 || !value.sizes.every(n => typeof n === 'number' && Number.isFinite(n) && n > 0) || !Array.isArray(value.children) || value.children.length !== 2) return undefined

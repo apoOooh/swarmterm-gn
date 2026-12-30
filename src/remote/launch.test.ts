@@ -80,7 +80,8 @@ test('long, ambiguous or sensitive labels get safe distinct names in a bounded l
     })),
   })
   const rows = launchOptions()[0].accounts
-  expect(rows).toHaveLength(33)
+  expect(rows).toHaveLength(129)
+  expect(resolveLaunch('codex', rows[128].id).profile?.accountId).toBe('account-127')
   expect(rows[0].name).toBe('Default')
   expect(new Set(rows.map(a => a.name)).size).toBe(rows.length)
   expect(rows.every(a => a.name.length <= 64)).toBe(true)

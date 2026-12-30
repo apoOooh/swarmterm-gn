@@ -1,27 +1,23 @@
 //! Per-pane subscription usage (Claude Code `rate_limits`), fed by the status
 //! line's `/status` probe — same transport as `context_usage`.
 //!
-//! WHY this source and no other: Claude Code hands the status line a
-//! structured `rate_limits` object (5-hour and 7-day windows, each with
-//! `used_percentage` and `resets_at` in epoch seconds). That is the only
-//! account-usage number any supported CLI exposes as data; anything read off
-//! the terminal would be scraped text, which the handoff must never present as
-//! usage. Codex has no structured equivalent, so its usage stays "unknown".
-//!
+//! Claude Code supplies numeric window usage via the status line and mod.
+//! Pool fallback polls can also update the same account.
+
 //! Encoding and parsing of the query live together in this file so the probe
 //! (sender) and the `/status` handler (receiver) cannot drift apart. The
 //! parameters ride the same request as `ctx=`: `rl5`/`rl7` are percentages,
 //! `rl5r`/`rl7r` reset times. A window without a valid percentage is simply
 //! absent — never 0 %.
 //!
-//! Dedupe works like `ContextUsage`: only a change of the ROUNDED percentages
-//! (or of a reset time) becomes an `agent:usage` event, because Claude re-runs
-//! the status line many times per second while streaming. Unlike context, a
-//! missing sample does NOT clear the last value: rate limits belong to the
-//! account, not to the conversation, so a pane that has not called the API
-//! yet says nothing new about the account.
+//! Coalesce repeated status renders briefly. Another pane or a live poll
+//! can correct the same account in between two identical readings.
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -39,16 +35,16 @@ pub struct RawRateLimits {
     pub seven_day: Option<RawWindow>,
 }
 
-/// A validated window: whole percent plus optional reset (epoch seconds).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+/// A validated window: percent plus optional reset (epoch seconds).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Window {
-    pub pct: u8,
+    pub pct: f64,
     pub resets_at: Option<u64>,
 }
 
 /// Both windows, each absent when Claude Code did not report it.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RateLimits {
     pub five_hour: Option<Window>,
@@ -61,12 +57,13 @@ impl RateLimits {
     }
 }
 
-fn pct_of(v: f64) -> Option<u8> {
-    (v.is_finite() && (0.0..=100.0).contains(&v)).then_some(v.round() as u8)
+fn pct_of(v: f64) -> Option<f64> {
+    (v.is_finite() && (0.0..=100.0).contains(&v)).then_some(v)
 }
 
 fn reset_of(v: f64) -> Option<u64> {
-    (v.is_finite() && v > 0.0).then_some(v as u64)
+    (v.is_finite() && v.fract() == 0.0 && (1.0..=253_402_300_799.0).contains(&v))
+        .then_some(v as u64)
 }
 
 fn window_of(raw: Option<RawWindow>) -> Option<Window> {
@@ -129,34 +126,66 @@ pub fn parse_query(query: Option<&str>) -> RateLimits {
     }
 }
 
-/// Last broadcast limits per terminal id. Entries die with the PTY (`forget`).
+#[derive(Debug)]
+struct Reading {
+    id: String,
+    spawn: String,
+    limits: RateLimits,
+    sent: Instant,
+}
+
 #[derive(Debug, Default)]
 pub struct RateLimitUsage {
-    by_id: HashMap<String, RateLimits>,
+    by_profile: HashMap<Option<PathBuf>, Reading>,
 }
 
 impl RateLimitUsage {
-    /// `Some(limits)` when the sample differs from what was last broadcast for
-    /// this pane; `None` for an empty sample or no change.
-    pub fn record(&mut self, id: &str, limits: RateLimits) -> Option<RateLimits> {
-        if limits.is_empty() || self.by_id.get(id) == Some(&limits) {
+    pub fn record(
+        &mut self,
+        id: &str,
+        spawn_id: &str,
+        profile: Option<PathBuf>,
+        limits: RateLimits,
+    ) -> Option<RateLimits> {
+        if limits.is_empty()
+            || self.by_profile.get(&profile).is_some_and(|last| {
+                last.id == id
+                    && last.spawn == spawn_id
+                    && last.limits == limits
+                    && last.sent.elapsed() < Duration::from_secs(10)
+            })
+        {
             return None;
         }
-        self.by_id.insert(id.to_owned(), limits);
+        self.by_profile.insert(
+            profile,
+            Reading {
+                id: id.to_owned(),
+                spawn: spawn_id.to_owned(),
+                limits,
+                sent: Instant::now(),
+            },
+        );
         Some(limits)
     }
 
+    pub fn polled(&mut self, profile: &Option<PathBuf>) {
+        self.by_profile.remove(profile);
+    }
+
     pub fn forget(&mut self, id: &str) {
-        self.by_id.remove(id);
+        self.by_profile.retain(|_, reading| reading.id != id);
     }
 }
 
 /// Payload of the `agent:usage` event (camelCase, lockstep with
 /// `src/tauri/agent-state.ts::AgentUsageEvent`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentUsageEvent {
+    pub identity: String,
     pub terminal_id: String,
+    pub spawn_id: String,
     #[serde(flatten)]
     pub limits: RateLimits,
     pub at_ms: u64,
@@ -180,11 +209,11 @@ mod tests {
             from_raw(Some(&r)),
             RateLimits {
                 five_hour: Some(Window {
-                    pct: 42,
+                    pct: 42.4,
                     resets_at: Some(1_760_000_000)
                 }),
                 seven_day: Some(Window {
-                    pct: 7,
+                    pct: 7.0,
                     resets_at: None
                 }),
             }
@@ -202,11 +231,11 @@ mod tests {
     fn query_round_trips() {
         let l = RateLimits {
             five_hour: Some(Window {
-                pct: 42,
+                pct: 42.0,
                 resets_at: Some(1_760_000_000),
             }),
             seven_day: Some(Window {
-                pct: 0,
+                pct: 0.0,
                 resets_at: None,
             }),
         };
@@ -219,6 +248,13 @@ mod tests {
     #[test]
     fn parse_query_is_lenient() {
         assert!(parse_query(None).is_empty());
+        assert_eq!(
+            parse_query(Some("rl5=89.5&rl5r=1800000000000")).five_hour,
+            Some(Window {
+                pct: 89.5,
+                resets_at: None
+            })
+        );
         assert!(parse_query(Some("ctx=3")).is_empty());
         assert!(parse_query(Some("rl5=abc&rl7=NaN")).is_empty());
         assert!(parse_query(Some("rl5=-1&rl7=200")).is_empty());
@@ -228,10 +264,25 @@ mod tests {
         assert_eq!(
             only_reset_garbage.five_hour,
             Some(Window {
-                pct: 10,
+                pct: 10.0,
                 resets_at: None
             })
         );
+    }
+
+    #[test]
+    fn profile_corrections_allow_the_same_pane_to_publish_again() {
+        let mut u = RateLimitUsage::default();
+        let a = parse_query(Some("rl5=95"));
+        let b = parse_query(Some("rl5=10"));
+        assert_eq!(u.record("a", "s", None, a), Some(a));
+        assert_eq!(u.record("b", "s", None, b), Some(b));
+        assert_eq!(u.record("a", "s", None, a), Some(a));
+        u.polled(&None);
+        assert_eq!(u.record("a", "s", None, a), Some(a));
+        assert_eq!(u.record("a", "s", None, a), None);
+        u.by_profile.get_mut(&None).unwrap().sent -= Duration::from_secs(11);
+        assert_eq!(u.record("a", "s", None, a), Some(a));
     }
 
     #[test]
@@ -239,34 +290,37 @@ mod tests {
         let mut u = RateLimitUsage::default();
         let a = RateLimits {
             five_hour: Some(Window {
-                pct: 10,
+                pct: 10.0,
                 resets_at: None,
             }),
             seven_day: None,
         };
-        assert_eq!(u.record("t", a), Some(a));
-        assert_eq!(u.record("t", a), None);
+        assert_eq!(u.record("t", "s", None, a), Some(a));
+        assert_eq!(u.record("t", "s", None, a), None);
+        assert_eq!(u.record("t", "new", None, a), Some(a));
         // An empty sample keeps the last value (account data, not session data).
-        assert_eq!(u.record("t", RateLimits::default()), None);
+        assert_eq!(u.record("t", "s", None, RateLimits::default()), None);
         let b = RateLimits {
             five_hour: Some(Window {
-                pct: 11,
+                pct: 11.0,
                 resets_at: None,
             }),
             seven_day: None,
         };
-        assert_eq!(u.record("t", b), Some(b));
+        assert_eq!(u.record("t", "s", None, b), Some(b));
         u.forget("t");
-        assert_eq!(u.record("t", b), Some(b));
+        assert_eq!(u.record("t", "s", None, b), Some(b));
     }
 
     #[test]
     fn event_serialises_camel_case_flat() {
         let e = AgentUsageEvent {
+            identity: "login".into(),
+            spawn_id: "s".into(),
             terminal_id: "t".into(),
             limits: RateLimits {
                 five_hour: Some(Window {
-                    pct: 42,
+                    pct: 42.0,
                     resets_at: Some(9),
                 }),
                 seven_day: None,
@@ -275,7 +329,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&e).unwrap(),
-            r#"{"terminalId":"t","fiveHour":{"pct":42,"resetsAt":9},"sevenDay":null,"atMs":1}"#
+            r#"{"identity":"login","terminalId":"t","spawnId":"s","fiveHour":{"pct":42.0,"resetsAt":9},"sevenDay":null,"atMs":1}"#
         );
     }
 }

@@ -21,5 +21,5 @@ export async function remoteModel(agentId: string, sessionId: string, accountId:
 }
 
 export function remoteCodexUsage(sessionId: string, accountId?: string, previous?: string) {
-  return invoke<[string, AccountUsage | null] | null>('remote_codex_usage', { sessionId, accountId, previous })
+  return invoke<[string, AccountUsage | null, string] | null>('remote_codex_usage', { sessionId, accountId, previous })
 }

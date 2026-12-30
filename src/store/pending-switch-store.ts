@@ -22,6 +22,7 @@ export interface PendingSwitchStore {
   setHold: (terminalId: string, hold: SwitchHold | null) => void
   drop: (terminalId: string) => void
   fail: (terminalId: string, error: string) => void
+  showError: (terminalId: string, error: string) => void
   dismissError: (terminalId: string) => void
   setRespawnEnv: (terminalId: string, env: Record<string, string> | undefined) => void
   takeRespawnEnv: (terminalId: string) => Record<string, string> | undefined
@@ -63,6 +64,7 @@ export const usePendingSwitchStore = create<PendingSwitchStore>((set, get) => ({
       respawnEnv: without(s.respawnEnv, terminalId)
     })),
 
+  showError: (terminalId, error) => set((s) => ({ error: { ...s.error, [terminalId]: error } })),
   dismissError: (terminalId) => set((s) => ({ error: without(s.error, terminalId) })),
 
   setRespawnEnv: (terminalId, env) =>

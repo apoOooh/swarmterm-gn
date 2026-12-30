@@ -61,7 +61,7 @@ export function sparse(log) {
  * `pushKey` is the file of the VAPID key and `pushRequest` replaces `fetch` in tests.
  */
 export function gateway({
-  origin, filename, authenticate, oidc, logout, onSuperseded, renew = () => {}, log = () => {}, pushKey, pushRequest,
+  origin, filename, authenticate, idleExpired, oidc, logout, onSuperseded, renew = () => {}, log = () => {}, pushKey, pushRequest,
 }) {
   const db = new DatabaseSync(filename)
   db.exec(
@@ -120,7 +120,11 @@ export function gateway({
       if (req.url === '/health') return respond(200)
       if (req.url.startsWith('/auth/')) return await oidc(req, res)
       const user = authenticate(req)
-      if (!user) return respond(401)
+      if (!user) {
+        if (req.method === 'GET' && req.url === '/api/devices' && idleExpired?.(req))
+          res.setHeader('X-Swarmterm-Session', 'idle')
+        return respond(401)
+      }
       if (req.method === 'GET' && req.url === '/api/devices') {
         return respond(
           200,
@@ -294,9 +298,10 @@ export function gateway({
     if (peer.bufferedAmount > 2097152) return shut(peer, 'phone_buffer', CLOSE.slow)
     forward(peer, text)
   }
-  function control(ws, { kind, type, notice }) {
+  function control(ws, { kind, type, notice, wait }) {
+    if (wait !== undefined && !valid(wait)) return
     if (type !== 'waiting' || !valid(notice)) notice = undefined
-    const key = notice ?? type
+    const key = wait ? type + ':' + wait : notice ?? type
     if (!KINDS.includes(type) || !push) return
     // Answered meanwhile, so leaving the page must not notify any more.
     if (kind === 'settled') ws.held.delete(key)
@@ -304,19 +309,19 @@ export function gateway({
     // A phone that has not said otherwise is showing the page.
     if (ws.peer && !ws.peer.away) {
       if (ws.held.size >= 128 && !ws.held.has(key)) ws.held.delete(ws.held.keys().next().value)
-      ws.held.set(key, { type, notice, at: Date.now() })
-    } else void notify(ws, type, notice)
+      ws.held.set(key, { type, notice, wait, at: Date.now() })
+    } else void notify(ws, type, notice, wait)
   }
   /** The phone went away right after a notification was kept back for it. */
   function release(ws) {
-    for (const { type, at, notice } of ws.held.values()) if (Date.now() - at < HELD_MS) void notify(ws, type, notice)
+    for (const { type, at, notice, wait } of ws.held.values()) if (Date.now() - at < HELD_MS) void notify(ws, type, notice, wait)
     ws.held.clear()
   }
   /** Never throws: a locked or damaged database must not cost the PC its connection. */
-  async function notify(ws, type, notice) {
+  async function notify(ws, type, notice, wait) {
     try {
       const owner = lookup(ws.id)?.owner
-      if (owner) await push.notify(ws.id, owner, type, notice)
+      if (owner) await push.notify(ws.id, owner, type, notice, wait)
     } catch {
       log({ event: 'push_failed', device: short(ws.id) })
     }

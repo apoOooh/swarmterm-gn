@@ -50,7 +50,7 @@ export function AccountCard({ agentName, name, status, usage, configDir, onLogin
     </div>
     {plan && <span className="rounded border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground">{plan}</span>}
     {connected
-      ? <><Budget label="5h" window={live?.fiveHour} checkedAt={live?.at} /><Budget label="7d" window={live?.sevenDay} checkedAt={live?.at} /></>
+      ? <><Budget label="5h" window={live?.fiveHour} checkedAt={live?.fiveHour?.sampledAt ?? live?.at} /><Budget label="7d" window={live?.sevenDay} checkedAt={live?.sevenDay?.sampledAt ?? live?.at} /></>
       : status && <Button size="sm" variant="outline" onClick={onLogin}>Log in</Button>}
     <DropdownMenu>
       <DropdownMenuTrigger asChild><Button size="icon-sm" variant="ghost" aria-label={`${name} actions`}><MoreHorizontal className="h-4 w-4" /></Button></DropdownMenuTrigger>

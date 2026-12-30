@@ -23,9 +23,9 @@ describe('memberAvailability', () => {
   })
 
   it('both windows full: unavailable until the later reset', () => {
-    const r = memberAvailability({ status: 'connected', usage: sample(99, 99, NOW + 5 * H, NOW + 3 * H) }, 90, NOW)
+    const r = memberAvailability({ status: 'connected', usage: sample(99, 99, NOW + 4 * H, NOW + 3 * H) }, 90, NOW)
     expect(r.state).toBe('unavailable')
-    expect(r.until).toBe(sec(NOW + 5 * H) * 1000)
+    expect(r.until).toBe(sec(NOW + 4 * H) * 1000)
     expect(r.reasons).toEqual(['five-hour', 'seven-day'])
   })
 
@@ -35,7 +35,7 @@ describe('memberAvailability', () => {
   })
 
   it('an old sample stays valid until its reset', () => {
-    const usage = { ...sample(50, 50), at: NOW - 40 * H }
+    const usage = { ...sample(50, 50, NOW + H), at: NOW - 4 * H }
     expect(memberAvailability({ status: 'connected', usage }, 90, NOW).state).toBe('available')
   })
 
@@ -146,6 +146,15 @@ describe('poolMemberLookup', () => {
   const accounts = [{ id: 'a', agentId: 'claude-code' }, { id: 'x', agentId: 'codex' }]
   const usage = { 'claude-code:a': sample(10, 10), 'claude-code:': sample(20, 20) }
   const lookup = poolMemberLookup('claude-code', accounts, { 'claude-code:a': { state: 'connected' } }, usage, { '': NOW + H })
+
+  it('checks a persisted usage binding against the current login before acting', () => {
+    const bound = { 'claude-code:a': { ...sample(99, 99), identity: 'first' } }
+    const get = (identity?: string) => poolMemberLookup('claude-code', accounts,
+      { 'claude-code:a': { state: 'connected', identity } }, bound, {})('a')?.usage
+    expect(get()).toBeUndefined()
+    expect(get('new')).toBeUndefined()
+    expect(get('first')).toBe(bound['claude-code:a'])
+  })
 
   it('reads status, usage and block per account key, the default included', () => {
     expect(lookup('a')).toEqual({ status: 'connected', usage: usage['claude-code:a'], blockedUntil: undefined })

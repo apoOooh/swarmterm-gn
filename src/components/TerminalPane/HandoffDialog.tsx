@@ -30,7 +30,8 @@ export function HandoffDialog(): React.ReactElement | null {
   const { source, target, state, minimized, setTarget, dispatch, close, minimize, restore } = useHandoffStore()
   const accounts = useAgentAccountsStore((s) => s.accounts)
   const usageByAccount = useAccountUsageStore((s) => s.byAccount)
-  const [openedAt, setOpenedAt] = useState(0)
+  const statuses = useAgentAccountsStore(s => s.statuses)
+  const [, setUsageTime] = useState(0)
   const [hint, setHint] = useState<string | undefined>()
   const started = useRef(false)
   // When the new pane was started, and a clock for the "not ready" hint.
@@ -45,7 +46,7 @@ export function HandoffDialog(): React.ReactElement | null {
     if (!source) return
     started.current = false
     void useAgentAccountsStore.getState().refresh()
-    setOpenedAt(Date.now())
+    const timer = setInterval(() => setUsageTime(Date.now()), 30_000)
     setHint(limitHint(readTerminalText(source.terminalId, 40)))
     setAvailable(undefined)
     setStartedAt(undefined)
@@ -58,6 +59,7 @@ export function HandoffDialog(): React.ReactElement | null {
       })
       .catch(() => alive && setAvailable(new Set()))
     return () => {
+      clearInterval(timer)
       alive = false
     }
   }, [source])
@@ -125,10 +127,10 @@ export function HandoffDialog(): React.ReactElement | null {
   if (!source) return null
   const targets = available ? handoffTargets(accounts, available, hookless) : []
   const selected = target && targets.some((t) => t.agentId === target.agentId && t.accountId === target.accountId) ? target : targets[0]
-  // The selected TARGET's usage is what the switch decision needs. Only
-  // Claude Code reports structured rate limits; everything else stays
-  // "unknown" with the time it was checked — never a number scraped from text.
-  const usage = describeUsage(selected ? usageByAccount[accountUsageKey(selected.agentId, selected.accountId)] : undefined, openedAt)
+  // Show the target's latest unexpired observations, including any
+  // retained partial windows and their original observation time.
+  const usageKey = selected && accountUsageKey(selected.agentId, selected.accountId)
+  const usage = describeUsage(usageKey && (!statuses[usageKey] || statuses[usageKey].state === 'connected') ? usageByAccount[usageKey] : undefined, Date.now())
 
   const startPane = (): void => {
     if (!selected) return
@@ -259,7 +261,7 @@ export function HandoffDialog(): React.ReactElement | null {
           <div className="text-xs text-[#E5C07B]">No supported agent CLI (Claude Code, Codex) was found on this machine.</div>
         )}
         <div className="text-xs text-muted-foreground">
-          {usage.text} (checked {new Date(usage.checkedAt).toLocaleTimeString()})
+          {usage.text}{usage.known && ` (checked ${new Date(usage.checkedAt).toLocaleTimeString()})`}
           {hint && <div className="mt-1 text-[#E5C07B]">{hint}</div>}
         </div>
         <div className="break-all text-xs text-muted-foreground">Folder: {source.cwd}</div>

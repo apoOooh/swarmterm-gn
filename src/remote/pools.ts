@@ -44,8 +44,8 @@ export function poolHas(id: string, member: PoolMember) {
 }
 
 function current(): AccountPool[] {
-  const { pools, error } = useAccountPoolStore.getState()
-  return error === null && !usePolicyStore.getState().policy.disableAccountPool ? pools : []
+  const { pools, error, loaded } = useAccountPoolStore.getState()
+  return loaded && error === null && !usePolicyStore.getState().policy.disableAccountPool ? pools : []
 }
 
 // The handle names a pool for as long as it exists. The revision changes with
@@ -78,7 +78,7 @@ function shownName(pool: AccountPool, index: number) {
 }
 
 export function poolCatalog(): LaunchPools | undefined {
-  if (useAccountPoolStore.getState().error !== null) return
+  if (!useAccountPoolStore.getState().loaded || useAccountPoolStore.getState().error !== null) return
   if (usePolicyStore.getState().policy.disableAccountPool) return { locked: true, pools: [] }
   const handles = accountHandles()
   if (!handles.size) return
@@ -102,7 +102,11 @@ export function poolCatalog(): LaunchPools | undefined {
     }
   })
   const keys = Object.fromEntries([...handles].map(([member, { id }]) => [id, memberKey(member)]))
-  return { pools, keys, risk: (!pools.length && !poolRiskAcknowledged(localStorage)) || undefined }
+  const aliases = useAgentAccountsStore.getState().accounts.flatMap(a => {
+    const row = a.aliasesDefault && handles.get(a.id)
+    return row ? [row.id] : []
+  })
+  return { pools, keys, aliases: aliases.length ? aliases : undefined, risk: (!pools.length && !poolRiskAcknowledged(localStorage)) || undefined }
 }
 
 /** Same rules as the desktop's pane menu, with handles for the phone. */
@@ -136,8 +140,8 @@ export function panePool(leaf: LeafNode): { pool?: string; rotation?: PaneRotati
       status: chip?.label, detail: chip?.title,
       next: next === undefined ? undefined : handles.get(next)?.id,
       noNext: reason && noTargetText(reason, m => handles.get(m)?.name ?? 'An account', now),
-      canSwitch: (model.switchNow.visible && model.switchNow.enabled) || undefined,
-      canSkip: (model.skip.visible && model.skip.enabled) || undefined,
+      canSwitch: (next !== undefined && handles.has(next) && model.switchNow.visible && model.switchNow.enabled) || undefined,
+      canSkip: (next !== undefined && handles.has(next) && model.skip.visible && model.skip.enabled) || undefined,
       paused: rotation.paused || undefined,
       waiting: model.cancelWait.visible || undefined,
     },
@@ -159,7 +163,7 @@ export function rotatePane(q: Request, leaf: LeafNode) {
     case 'switch':
       named()
       if (!model.switchNow.visible || !model.switchNow.enabled) fail()
-      return store.switchNow(tid)
+      return store.switchNow(tid, next)
     case 'skip':
       named()
       if (!model.skip.visible || !model.skip.enabled) fail()
@@ -179,7 +183,10 @@ export function rotatePane(q: Request, leaf: LeafNode) {
 /** The pool a phone picked for a pane or a new session. */
 export function pickedPool(q: Request) {
   if (!valid(q.poolRevision)) fail()
-  return find(q.pool, q.poolRevision).id
+  const pool = find(q.pool, q.poolRevision)
+  const handles = accountHandles()
+  if (pool.members.some(member => !handles.has(member) || !currentMemberLookup(pool)(member))) fail()
+  return pool.id
 }
 
 const FIELDS: Partial<Record<Request['op'], string[]>> = {
@@ -199,7 +206,7 @@ export async function managePools(q: Request, active: () => boolean): Promise<Re
   const names = q.pool !== undefined || q.poolRevision !== undefined
   if (names ? !valid(q.pool) || !valid(q.poolRevision) : op !== 'pool.save') fail()
   await Promise.all([useAccountPoolStore.getState().refresh(), useAgentAccountsStore.getState().refresh()])
-  if (!active()) fail()
+  if (!active() || !useAccountPoolStore.getState().loaded || useAgentAccountsStore.getState().error !== null) fail()
   // Look again: the PC may have changed the pool meanwhile.
   const pool = names ? current().find(p => {
     const { handle, revision } = entryFor(p)
@@ -239,6 +246,6 @@ export async function managePools(q: Request, active: () => boolean): Promise<Re
     if (q.confirmed !== true) fail()
     acknowledgePoolRisk(localStorage)
   }
-  await store.save({ ...draft, provider: AGENT })
+  await store.save({ ...draft, expected: pool, provider: AGENT })
   return { id }
 }

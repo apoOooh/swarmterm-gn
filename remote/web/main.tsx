@@ -12,7 +12,7 @@ import {
 import { ResumeProvider } from './resume-status'
 import { Session } from './session'
 import { useConfirmation } from './confirmation'
-import { homeScreenApp } from './display'
+import { homeScreenApp, installed } from './display'
 import { InstallFirst, InstallHint } from './install-card'
 import { PasteLink } from './paste-link'
 import { stopNotifications } from './push'
@@ -99,6 +99,46 @@ function Home({ invitation, problem, stayHome }: { stayHome?: boolean; invitatio
     window.addEventListener('storage', signedOut)
     return () => window.removeEventListener('storage', signedOut)
   }, [])
+
+  // A cold launch already goes through SSO. After suspension only a fresh
+  // gateway-confirmed idle expiry may do the same, once per foregrounding.
+  // Never navigate over work, even if a disconnect has since closed its UI.
+  useEffect(() => {
+    if ((!pc && invite) || posting || !installed()) return
+    let armed = false
+    let probe: AbortController | undefined
+    const safe = () => checked.current && (!pc || !pendingPair(pc)) && !unsaved() && !document.querySelector('dialog[open]')
+    function suspend() {
+      probe?.abort()
+      armed = safe()
+    }
+    async function wake() {
+      if (!armed || document.visibilityState !== 'visible') return
+      armed = false
+      if (!safe()) return
+      const before = revision.current
+      const mine = probe = new AbortController()
+      const { idleExpired, status } = await listDevices(mine.signal)
+      if (mine.signal.aborted || before !== revision.current || !safe() || document.visibilityState !== 'visible') return
+      if (!status) armed = true // Android may restore networking after the window.
+      if (!idleExpired) return
+      remember(trail.current)
+      signIn()
+    }
+    const visibility = () => document.visibilityState === 'hidden' ? suspend() : void wake()
+    const restored = (event: PageTransitionEvent) => { if (event.persisted) void wake() }
+    document.addEventListener('visibilitychange', visibility)
+    window.addEventListener('pagehide', suspend)
+    window.addEventListener('pageshow', restored)
+    window.addEventListener('online', wake)
+    return () => {
+      probe?.abort()
+      document.removeEventListener('visibilitychange', visibility)
+      window.removeEventListener('pagehide', suspend)
+      window.removeEventListener('pageshow', restored)
+      window.removeEventListener('online', wake)
+    }
+  }, [pc, invite, posting])
 
   async function signOut() {
     cancel('')
@@ -293,10 +333,12 @@ function Home({ invitation, problem, stayHome }: { stayHome?: boolean; invitatio
       })
     }
     window.addEventListener('hashchange', scan)
-    navigator.serviceWorker?.addEventListener?.('message', message)
+    let worker: ServiceWorkerContainer | undefined
+    try { worker = navigator.serviceWorker } catch { /* Site data blocked. */ }
+    worker?.addEventListener?.('message', message)
     return () => {
       window.removeEventListener('hashchange', scan)
-      navigator.serviceWorker?.removeEventListener?.('message', message)
+      worker?.removeEventListener?.('message', message)
     }
   }, [pc, posting, invite, expired])
 

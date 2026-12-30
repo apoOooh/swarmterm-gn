@@ -10,6 +10,7 @@ import type { AccountPool } from '@/tauri/accounts'
 export type PoolMember = string | null
 
 export interface PoolDraft {
+  expected?: AccountPool
   /** Absent = a new pool. */
   id?: string
   name: string
@@ -30,7 +31,7 @@ export function newPoolDraft(): PoolDraft {
 }
 
 export function draftFromPool(pool: AccountPool): PoolDraft {
-  return { id: pool.id, name: pool.name, members: [...pool.members], threshold: pool.threshold, whenExhausted: pool.whenExhausted }
+  return { expected: pool, id: pool.id, name: pool.name, members: [...pool.members], threshold: pool.threshold, whenExhausted: pool.whenExhausted }
 }
 
 /**
@@ -38,8 +39,8 @@ export function draftFromPool(pool: AccountPool): PoolDraft {
  * Code profile, in that order, minus those already in the pool. Codex
  * profiles never qualify — a pane cannot resume a Claude session there.
  */
-export function eligibleMembers(members: readonly PoolMember[], accounts: readonly { id: string; agentId: string }[]): PoolMember[] {
-  const all: PoolMember[] = [null, ...accounts.filter(a => a.agentId === 'claude-code').map(a => a.id)]
+export function eligibleMembers(members: readonly PoolMember[], accounts: readonly { id: string; agentId: string; aliasesDefault?: boolean }[]): PoolMember[] {
+  const all: PoolMember[] = [null, ...accounts.filter(a => a.agentId === 'claude-code' && !a.aliasesDefault).map(a => a.id)]
   return all.filter(m => !members.includes(m))
 }
 
@@ -63,7 +64,7 @@ export function removeMember(members: readonly PoolMember[], index: number): Poo
 const CONTROL = /\p{Cc}/u
 
 /** `null` when the draft would save; otherwise the first problem, for the user. */
-export function validateDraft(draft: PoolDraft, accounts: readonly { id: string; agentId: string }[]): string | null {
+export function validateDraft(draft: PoolDraft, accounts: readonly { id: string; agentId: string; aliasesDefault?: boolean }[]): string | null {
   const name = draft.name.trim()
   if (name.length === 0) return 'Give the pool a name.'
   if ([...name].length > POOL_NAME_MAX) return `The name can have at most ${POOL_NAME_MAX} characters.`
@@ -72,6 +73,7 @@ export function validateDraft(draft: PoolDraft, accounts: readonly { id: string;
   if (draft.members.length > POOL_MEMBERS_MAX) return `A pool holds at most ${POOL_MEMBERS_MAX} accounts.`
   if (new Set(draft.members).size !== draft.members.length) return 'An account is in the pool twice.'
   for (const m of draft.members) {
+    if (accounts.some(a => a.id === m && a.aliasesDefault)) return 'This profile uses the default account folder. Choose Default.'
     if (m !== null && !accounts.some(a => a.id === m && a.agentId === 'claude-code')) {
       return 'A pool member is not a Claude Code account.'
     }
@@ -85,7 +87,7 @@ export function validateDraft(draft: PoolDraft, accounts: readonly { id: string;
 
 /** Shown before the first pool on the PC and the phone. Keep in step with the
  *  user guide's "Account pools" terms paragraph. */
-export const POOL_RISK_TEXT = "Anthropic's usage policy may treat using several accounts to get around usage limits as a violation and suspend the accounts involved. Swarmterm only switches between accounts you added yourself; the risk is yours. Usage outside Swarmterm (claude.ai, other machines) is not seen."
+export const POOL_RISK_TEXT = "Anthropic's usage policy may treat using several accounts to get around usage limits as a violation and suspend the accounts involved. Swarmterm only switches between accounts you added yourself; the risk is yours. Swarmterm checks usage for pooled profiles with Anthropic using each profile's access token, even without an open pane. Totals can include activity elsewhere and may be delayed."
 
 /** localStorage key of the one-time terms-risk confirmation (first pool). */
 export const POOL_RISK_ACK_KEY = 'swarmterm.accountPoolRiskAck'

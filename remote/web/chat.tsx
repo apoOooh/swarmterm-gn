@@ -63,6 +63,7 @@ export function Chat({
             <p>Chat history is not available yet. You can send a message here or check Live output.</p>
           ) : null}
         </Thread>
+        {p.historyPreview && <div className="notice-text" role="status">Last saved conversation. Waiting for the CLI to confirm the current session.</div>}
         </ReplyContext.Provider>
       )}
       {saved && p.history && (

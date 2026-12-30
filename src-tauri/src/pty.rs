@@ -984,6 +984,8 @@ struct SpawnPlan {
     rows: u16,
     initial_line: Option<String>,
     agent_id: Option<String>,
+    #[cfg(windows)]
+    account_id: Option<String>,
     worktree_mode: bool,
     repo_root: Option<String>,
     profile_dir: Option<std::path::PathBuf>,
@@ -1268,6 +1270,8 @@ fn plan_spawn(
         rows: options.rows,
         initial_line,
         agent_id: options.agent_id,
+        #[cfg(windows)]
+        account_id: options.account_id,
         worktree_mode: options.worktree_mode.unwrap_or(false),
         repo_root: options.repo_root,
         profile_dir,
@@ -1438,6 +1442,7 @@ fn spawn_hosted(
     // mirror after an app restart without asking anyone.
     let meta = serde_json::json!({
         "agentId": plan.agent_id,
+        "accountId": plan.account_id,
         "worktreeMode": plan.worktree_mode,
         "repoRoot": plan.repo_root,
         // Key kept from SWA-58 so a host started by an older build still

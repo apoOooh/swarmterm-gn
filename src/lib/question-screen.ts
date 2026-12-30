@@ -1,3 +1,4 @@
+import { codexSidePanel, optionRow, sideFooter } from './codex-side-question'
 import type { QuestionForm } from '@/remote/protocol'
 import { remoteInput, type RemoteScreen } from './remote-input'
 import { matchesPastedRows } from './prompt-draft'
@@ -24,7 +25,7 @@ export interface QuestionScreen {
   previousResults?: string[]
 }
 
-type Step = Omit<QuestionScreen, 'view' | 'context' | 'cols'> & { anchor: string }
+export type QuestionStep = Omit<QuestionScreen, 'view' | 'context' | 'cols'> & { anchor: string }
 const rule = /^─{3,}$/
 const unsafe = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]|…|\.{3}$|(?:allowcommand\?|trustthecontents|doyouwanttoproceed|waitingforpermission|allowthisconnection|ctrl\+etoexplain|tabtoamend|runadynamicworkflow\?|submitwithunansweredquestions\?)/iu
 const plain = (s: string) => s.trim()
@@ -50,15 +51,13 @@ export function questionScreen(agent: string, screen: RemoteScreen, pasted?: str
   const view = JSON.stringify([context, state])
   // Keep the earlier receipt lines local to the operation. A repeated header
   // alone (especially Claude's generic heading) does not identify a receipt.
-  return { ...state, cols, context, view, previousResults: lines.map(plain).filter(Boolean) }
+  return { ...state, cols, context, view, previousResults: lines }
 }
 
 const header = /^Question (\d+)\/(\d+) \((\d+) unanswered\)$/
-const asyncProgress = /^(?:Questions · )?(\d+) of (\d+)$/
 const shortcut = /^(?:⇧|shift\+)← to answer$/i
-const optionRow = /^\s*(›?)\s*(\d+)\.\s+(.+)$/
 
-function codex(rows: string[], screen: RemoteScreen, pasted?: string): Step | undefined {
+function codex(rows: string[], screen: RemoteScreen, pasted?: string): QuestionStep | undefined {
   const opener = lastIndex(rows, shortcut)
   if (opener > 0 && remoteInput('codex', screen).composer?.empty) {
     const count = rows[opener - 1].trim().match(/^(?:\? )?([1-9]\d?) questions?$/)
@@ -68,8 +67,8 @@ function codex(rows: string[], screen: RemoteScreen, pasted?: string): Step | un
     return { selected: -1, anchor: rows.slice(opener - 1, opener + 1).join(' '),
       form: { mode: 'opener', question: count[1] === '1' ? '1 question' : count[1] + ' questions', options: [] } }
   }
-  const action = lastIndex(rows, /^enter (?:send|submit|next)\s+(?:⌃|ctrl\+)\] skip/i)
-  if (action > 0) return asynchronous(rows, action, screen, pasted)
+  const action = lastIndex(rows, sideFooter)
+  if (action > 0) return codexSidePanel(rows, action, screen, pasted)?.step
   const start = lastIndex(rows, header)
   if (start < 0) return
   const [, p, n, left] = rows[start].trim().match(header)!
@@ -126,60 +125,9 @@ function verifiedField(lines: string[], start: number, screen: RemoteScreen, pla
     matchesPastedRows(lines.map((r,i) => i ? r.trimStart() : r.trimStart().slice(2)), pasted)
 }
 
-// The side picker is a queue. Sending removes one item, so its total can shrink.
-function asynchronous(rows: string[], action: number, screen: RemoteScreen, pasted?: string): Step | undefined {
-  const footer = compact(rows.slice(action).join('')).replaceAll('shift+', '⇧').replaceAll('ctrl+', '⌃')
-  const progress = lastIndex(rows, asyncProgress)
-  const match = rows[progress]?.trim().match(asyncProgress)
-  const page = match ? Number(match[1]) : 1, total = match ? Number(match[2]) : 1
-  if (page < 1 || page > total || total > 99) return
-  const next = page < total
-  const tips = '⌃]skip⇧→' + (page > 1 ? 'prevquestion' : 'mainprompt') + (next ? '⇧←nextquestion' : '')
-  if (![tips, ...(!next ? [tips + '⇧←queuedmessages'] : [])].some(t =>
-    footer === 'entersubmit' + t || footer === 'enter' + (next ? 'next' : 'send') + t)) return
-  let end = action
-  while (end && !rows[end-1]) end--
-  let first = end
-  while (first && rows[first-1]) first--
-  if (!first || first === end) return
-  let last = first
-  while (last && !rows[last-1]) last--
-  let start = last
-  while (start && rows[start-1] && start > progress + 1) start--
-  if (start >= last || (progress >= 0 && rows.slice(progress + 1, start).some(Boolean))) return
-  const question = rows.slice(start,last).map(plain).join(' ')
-  const anchor = footer
-  const body = rows.slice(first,end)
-  const options: Option[] = []
-  if (!optionRow.test(body[0])) {
-    if (pasted === undefined ? body.length !== 1 || body[0].trim() !== 'Type your answer' :
-      !matchesPastedRows(body.map(plain), pasted)) return
-    if (screen.cursor < first || screen.cursor >= end) return
-    return { async: true, selected: -1, anchor, text: pasted, form: { mode: 'text', question, page, total, options } }
-  }
-  let selected = -1
-  for (const r of body) {
-    const row = optionRow.exec(r)
-    if (row) {
-      if (row[2] !== String(options.length + 1)) return
-      if (row[1]) {
-        if (selected !== -1) return
-        selected = options.length
-      }
-      options.push({ id: row[2], label: row[3] })
-    } else if (/^ {7,}\S/.test(r) && options.length)
-      options[options.length-1].label += ' ' + r.trim()
-    else return
-  }
-  const other = options.pop()
-  if (!other || !options.length || selected < 0 || (pasted !== undefined ?
-    selected !== options.length || other.label !== pasted : !/^Other(?: \(write an answer\))?$/.test(other.label))) return
-  return { async: true, selected, anchor, text: pasted, form: { mode: 'single', question, page, total, options, other: true } }
-}
-
 // Claude Code 2.1.358. The active tab is the inverse run, not the
 // number of checked headers (the user can move between answered tabs).
-function claude(rows: string[], screen: RemoteScreen, pasted?: string): Step | undefined {
+function claude(rows: string[], screen: RemoteScreen, pasted?: string): QuestionStep | undefined {
   const shape = screen.choice
   if (!shape?.length || shape.length > 8) return
   const total = shape.length
@@ -265,7 +213,6 @@ export function questionResult(
   rows: string[], screen: QuestionScreen, labels: string[], batch?: SubmittedQuestion[],
 ): boolean {
   const { form, previousResults = [] } = screen
-  const lines = rows.map(plain).filter(Boolean)
   const answers = form.all ? batch : [{ question: form.question, labels }]
   if (!answers?.length || (form.all && answers.length !== form.total)) return false
   let receipt: string[]
@@ -280,12 +227,30 @@ export function questionResult(
     receipt = ["● Answered Claude's questions:"]
     for (const answer of answers) receipt.push('· ' + answer.question + ' → ' + answer.labels.join(', '))
   }
-  const occurrences = (source: string[]) => source.reduce((n, row, start) => {
-    if (row.replace('Claude’s', "Claude's") !== receipt[0]) return n
-    for (let i=1; i<receipt.length; i++) {
-      if (source[start+i]?.replace(/^⎿\s*/, '') !== receipt[i]) return n
-    }
-    return n + 1
-  }, 0)
-  return occurrences(lines) > occurrences(previousResults)
+  // Codex wraps both parts of a side-question receipt. Compare the same
+  // logical lines before and after Enter so reflow alone is never a receipt.
+  const occurrences = (raw: string[]) => {
+    if (screen.async) return raw.reduce((count, row, start) => {
+      if (!row.trimStart().startsWith('? ')) return count
+      let index = start
+      for (const expected of receipt) {
+        let line = raw[index++]?.trim()
+        if (!line) return count
+        while (line !== expected && expected.startsWith(line + ' ') && /^\s{2,}\S/.test(raw[index] ?? '')) {
+          line += ' ' + raw[index++].trim()
+        }
+        if (line !== expected) return count
+      }
+      return count + 1
+    }, 0)
+    const source = raw.map(plain).filter(Boolean)
+    return source.reduce((n, row, start) => {
+      if (row.replace('Claude’s', "Claude's") !== receipt[0]) return n
+      for (let i=1; i<receipt.length; i++) {
+        if (source[start+i]?.replace(/^⎿\s*/, '') !== receipt[i]) return n
+      }
+      return n + 1
+    }, 0)
+  }
+  return occurrences(rows) > occurrences(previousResults)
 }

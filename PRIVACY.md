@@ -22,9 +22,13 @@ Remote control is optional and requires a Rudelbruder account.
   until you forget the phone or clear site data. Pairing links contain a secret.
 - If you turn on notifications on the phone, the gateway stores the push address
   and subscription encryption information, PC ID, account, kind and time.
-  The gateway sees a random reference for a waiting chat and encrypts the
-  destination for the browser. Google, Mozilla, Apple or Microsoft see delivery
-  timing, the gateway address and a topic that can link alerts for one chat.
+  The gateway sees a random token for each question or admin request and
+  an optional random chat reference. It encrypts them and the PC ID for the
+  browser. Google, Mozilla, Apple or Microsoft see delivery timing, the gateway
+  address and a topic linking repeat deliveries of one request. Older versions
+  can use a topic shared across a chat. To dismiss answered alerts, the paired
+  browser checks tokens with the PC over its encrypted connection. The PC
+  remembers up to 1,024 finished requests by token and kind in memory.
   Names and question text are excluded. If you opt in, your phone stores
   workspace and chat names locally for notifications, including on the lock
   screen. Turn off that option to remove the saved names. The gateway deletes the
@@ -104,8 +108,11 @@ same layout under that folder name.
 | Verified copies of the task runner for existing and new panes | `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\task-binaries\<digest>\swarmterm-task.exe` | `src-tauri/src/task_install.rs` |
 | Account profiles (name, agent, config folder path; no credentials) | `%APPDATA%\com.apooooh.swarmterm.gn\agent-accounts.json` | `src-tauri/src/accounts.rs` |
 | Names you give each agent's Default account (names only) | `%APPDATA%\com.apooooh.swarmterm.gn\default-account-names.json` | `src-tauri/src/accounts.rs` |
+| Account usage windows, sample times and sources, local profile and login fingerprints when available | WebView2 local storage | `src/lib/account-usage.ts` |
+| Account block expiry and local fingerprints of the profile folder and login when available | `%APPDATA%\com.apooooh.swarmterm.gn\account-pools.bindings.json` | `src-tauri/src/account_pools.rs` |
+| Imported byte count for a copied Codex session, so only later events affect usage | Beside the destination rollout in a `.swarmterm-import` file | `src-tauri/src/account_status.rs` |
 | Account pools (SWA-112): pool name, ordered profile ids, threshold, and per-account "blocked until" times; no credentials or usage content | `%APPDATA%\com.apooooh.swarmterm.gn\account-pools.json` | `src-tauri/src/account_pools.rs` |
-| Account pool reset waits (SWA-115, `swarmterm.poolWaits`): per waiting pane the agent session id, pool and profile ids, the time the wait started and ends, and the handoff folder path if one was written; removed when the wait ends, dropped after 8 days; no prompts or output | WebView2 local storage under `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\` | `src/lib/pool-wait-storage.ts` |
+| Account pool reset waits (SWA-115, `swarmterm.poolWaits`): per waiting pane the saved workspace, stable pane owner, agent session id, pool and profile ids, previous process identifier, local profile and login fingerprints when available, the start and end times of the wait, when work resumed independently, and the handoff folder path if one was written; removed before an automatic paste attempt, with suppression records retained to prevent repeated notifications, dropped after 8 days; no prompts or output | WebView2 local storage under `%LOCALAPPDATA%\com.apooooh.swarmterm.gn\` | `src/lib/pool-wait-storage.ts` |
 | Terminal host and voice settings, Swarmterm MCP opt-outs | `%APPDATA%\com.apooooh.swarmterm.gn\terminal-host.json`, `voice-settings.json`, `swarmterm-mcp-disabled.json` | `src-tauri/src/host_client/mod.rs`, `src-tauri/src/voice/mod.rs`, `src-tauri/src/lib.rs` |
 | Setup assistant state (`setup-state.json`: whether the assistant is pending, done or skipped — no other content) | `%APPDATA%\com.apooooh.swarmterm.gn\setup-state.json` | `src-tauri/src/first_run.rs` |
 | Local deletion history (copies of files you delete in the file explorer) | `%APPDATA%\com.apooooh.swarmterm.gn\local-history\` | `src-tauri/src/lib.rs`, `src-tauri/src/files/history.rs` |
@@ -262,7 +269,7 @@ The table lists connections the application opens. See the remote control disclo
 |---|---|---|
 | Outbound WSS to swarmterm.rudelbruder.de and browser SSO through auth.rudelbruder.de | When remote control is enabled. With [Remote before sign-in](docs/remote-before-login.md) also after a restart, before sign-in | Off |
 | SSH through your installed `plink.exe` to a server you added. The sudo password you type on the phone passes the gateway only inside the end-to-end encrypted channel. It is not stored on the phone, the gateway or the PC. | When you read a host key in Settings, and when you answer an agent's admin request | Off (`src-tauri/src/admin/`) |
-| From the gateway, not from your PC: `fcm.googleapis.com`, `updates.push.services.mozilla.com`, `*.push.apple.com` or `*.notify.windows.com`, whichever your phone's browser uses. A push message with an optional encrypted destination (`remote/gateway/push.mjs`) | When an agent waits for an answer or asks for administrator access and no phone shows the page, or when you tap Send test | Off until you turn on notifications in that browser |
+| From the gateway to `fcm.googleapis.com`, `updates.push.services.mozilla.com`, `*.push.apple.com` or `*.notify.windows.com`, whichever your phone's browser uses. A push message can carry an encrypted PC ID, random wait token and chat reference (`remote/gateway/push.mjs`) | When an agent waits for an answer or asks for administrator access and no phone shows the page, or when you tap Send test | Off until you turn on notifications in that browser |
 | The installed `claude` or `codex` CLI, started without a prompt to list its commands, skills and models. The CLI may contact its own provider with the pane's account. The paired phone receives names and descriptions, no account data. | When you open the slash command list or the model picker on a paired phone | Off until remote control is enabled (`src-tauri/src/remote_commands.rs`) |
 | Local MCP server on `127.0.0.1` (random port). Panes and their agents connect to it with a per-pane token. It is not reachable from other computers. | While the app runs unless an administrator sets `DisableMcp` | On by default (`src-tauri/src/mcp/mod.rs`) |
 | Status line and hook commands call the same local server on `127.0.0.1`. The Claude hook sends lifecycle names and ids, a length + hash of each prompt and of the last reply, and, after a tool call, the agent's working folder plus the path of an image or video it read or wrote, and, when Claude opens a choice dialog, how many options each question has and whether it is multi-select (never file content, commands, prompt text or question and option texts). The app keeps the folder in memory only. | When an agent CLI runs them | On (`src-tauri/src/statusline/probe.rs`, `src-tauri/src/hook/post.rs`, `src-tauri/src/hook/mod.rs`) |

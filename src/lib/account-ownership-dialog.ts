@@ -27,15 +27,20 @@ export interface OwnershipDialog {
   selected: number
 }
 
-export function readOwnershipDialog(screen: string): OwnershipDialog | null {
+export interface TransferDialog extends OwnershipDialog {
+  /** Compared in memory only. Never log the account or organization. */
+  target: string
+}
+
+export function readOwnershipDialog(screen: string): TransferDialog | null {
   const rows = screen.split('\n').map((r) => r.trim())
   const title = rows.lastIndexOf(OWNERSHIP_TITLE)
   if (title === -1) return null
-  const footer = rows.findIndex((r, i) => i > title && r.startsWith('enter to confirm'))
-  if (footer === -1) return null
+  const footer = rows.findIndex((r, i) => i > title && r === 'enter to confirm · esc to exit')
+  if (footer === -1 || rows.slice(footer + 1).some(Boolean)) return null
   // Options start after the "Logged in as" row; a long "Copy to" label wraps
   // onto the next row, so join every row that does not start a new option.
-  const logged = rows.findIndex((r, i) => i > title && i < footer && r.startsWith('Logged in as'))
+  const logged = rows.findIndex((r, i) => i > title && i < footer && r.startsWith('Logged in as '))
   if (logged === -1) return null
   const options: { text: string; selected: boolean }[] = []
   for (const raw of rows.slice(logged + 1, footer)) {
@@ -44,13 +49,16 @@ export function readOwnershipDialog(screen: string): OwnershipDialog | null {
     const text = raw.replace(SELECTED, '')
     const starts = OPTIONS.some((re, n) => (n === TARGET ? text.startsWith('Copy to ') : re.test(text)))
     if (starts || options.length === 0) options.push({ text, selected })
+    else if (selected) return null
     else options[options.length - 1].text += ` ${text}`
   }
   if (options.length !== OPTIONS.length) return null
   if (!options.every((o, n) => OPTIONS[n].test(o.text))) return null
   const selected = options.findIndex((o) => o.selected)
   if (selected === -1 || options.filter((o) => o.selected).length !== 1) return null
-  return { selected }
+  const target = rows[logged].slice('Logged in as '.length).trim()
+  if (!target || options[TARGET].text !== `Copy to ${target} and continue`) return null
+  return { selected, target }
 }
 
 export const KEY_DOWN = '\x1b[B'
@@ -79,22 +87,23 @@ export function ownershipKey(d: OwnershipDialog): string | null {
  */
 const CONSENT_OPTIONS = [/^Continue$/, /^Go Back$/] as const
 
-export function readShareConsent(screen: string): OwnershipDialog | null {
+const SHARE_WARNING = "Continuing this conversation in a new account shares its history, including the files that Claude read, with that account. Its organization's admins may be able to read it."
+
+export function readShareConsent(screen: string): TransferDialog | null {
   const rows = screen.split('\n').map((r) => r.trim())
   let title = -1
   for (let i = rows.length - 1; i >= 0 && title === -1; i--) if (rows[i].startsWith('Copy this session to ')) title = i
   if (title === -1) return null
-  const footer = rows.findIndex((r, i) => i > title && r.startsWith('enter to confirm'))
-  if (footer === -1) return null
-  const body = rows.slice(title, footer).join(' ')
-  if (!body.includes('Continuing this conversation in a new account shares its')) return null
-  const options = rows
-    .slice(title + 1, footer)
-    .map((r) => ({ selected: SELECTED.test(r), text: r.replace(SELECTED, '') }))
-    .filter((o) => CONSENT_OPTIONS.some((re) => re.test(o.text)))
-  if (options.length !== 2 || !options.every((o, n) => CONSENT_OPTIONS[n].test(o.text))) return null
+  const frame = rows.slice(title).filter(Boolean)
+  if (frame.pop() !== 'enter to confirm · esc to cancel' || frame.length < 4) return null
+  const options = frame.splice(-2).map((r) => ({ selected: SELECTED.test(r), text: r.replace(SELECTED, '') }))
+  if (!options.every((o, n) => CONSENT_OPTIONS[n].test(o.text))) return null
   if (options.filter((o) => o.selected).length !== 1) return null
-  return { selected: options.findIndex((o) => o.selected) }
+  const heading = frame.join(' ')
+  const suffix = `? ${SHARE_WARNING}`
+  if (!heading.endsWith(suffix)) return null
+  const target = heading.slice('Copy this session to '.length, -suffix.length)
+  return target ? { selected: options.findIndex((o) => o.selected), target } : null
 }
 
 export const KEY_UP = '\x1b[A'

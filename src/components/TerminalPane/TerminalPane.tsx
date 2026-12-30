@@ -467,11 +467,12 @@ export function TerminalPane({
         poolId={leaf.poolId}
         onPoolChange={poolId => {
           const joined = useAppStore.getState().setPanePool(leafId, poolId)
-          if (joined.joined && joined.switchTo) requestAccountSwitch(terminalId, joined.switchTo.accountId)
+          if (joined.joined && joined.switchTo) requestAccountSwitch(terminalId, joined.switchTo.accountId, undefined, poolId)
+          if (!joined.joined) usePendingSwitchStore.getState().showError(terminalId, 'Cannot join this pool. Check availability and any queued account switch.')
         }}
         pendingSwitch={pendingSwitchView}
         onCancelSwitch={() => cancelAccountSwitch(terminalId)}
-        onSwitchNow={switchHoldNow === 'subagents' || switchHoldNow === 'draft' || switchHoldNow === 'typing' ? () => switchNowForced(terminalId) : undefined}
+        onSwitchNow={switchHoldNow === 'subagents' || switchHoldNow === 'draft' || switchHoldNow === 'typing' ? () => switchNowForced(terminalId, switchHoldNow, pendingSwitch) : undefined}
         switchNowLabel={switchHoldNow === 'subagents' ? 'Switch now (ends running subagents)' : 'Switch now (discards unsent text)'}
         switchError={switchError}
         onDismissSwitchError={() => usePendingSwitchStore.getState().dismissError(terminalId)}

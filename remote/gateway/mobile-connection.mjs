@@ -1,6 +1,7 @@
 // The phone finds a dead connection, recovers by itself and never presents
 // an old view as live.
 import assert from 'node:assert/strict'
+import { standalone } from './mobile-pwa.mjs'
 import { inventory } from './mobile-fixture.mjs'
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
@@ -214,6 +215,47 @@ export function registerConnection(mobile) {
     fast: true, beforePair: (page) => page.clock.install(),
     rewrite: (text) => text.startsWith('{"kind":"joined"') ? '{"kind":"joined"}' : text,
   })
+
+  for (const ios of [false, true]) {
+    mobile('installed app recovers idle SSO on wake and returns to chat (' + (ios ? 'iPhone' : 'Android') + ')', async f => {
+      const { page } = f
+      await chat(page)
+      let logins = 0
+      page.on('request', r => { if (new URL(r.url()).pathname === '/auth/login') logins++ })
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      f.expired = f.idleExpired = true
+      f.disconnect(4007)
+      await page.getByText(/Session expired/).waitFor()
+      assert.equal(logins, 0)
+      await page.evaluate(() => { delete document.visibilityState })
+      const login = page.waitForRequest('**/auth/login', { timeout: 5000 })
+      await Promise.all([login, foreground(page)])
+      await page.getByText('All tests passed.').waitFor({ timeout: 8000 })
+      assert.equal(logins, 1)
+    }, { fast: true, beforePair: page => standalone(page, ios) })
+  }
+
+  for (const draft of [true, false]) {
+    mobile('installed app stays put on wake with ' + (draft ? 'an unsent draft' : 'a plain 401'), async f => {
+      const { page } = f
+      await chat(page)
+      if (draft) await page.getByLabel('Message codex').fill('Still here')
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })))
+      f.expired = true
+      f.idleExpired = draft
+      f.disconnect(4007)
+      await page.getByText(/Session expired/).waitFor()
+      const poll = page.waitForResponse('**/api/devices')
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })))
+      await poll
+      await page.waitForResponse('**/api/devices')
+      if (draft) assert.equal(await page.getByLabel('Unsent draft').inputValue(), 'Still here')
+      assert.equal(f.expired, true)
+    }, { fast: true, beforePair: page => standalone(page) })
+  }
 
   mobile('connection says when the session expired and restores the chat after sign-in', async (f) => {
     const { page } = f

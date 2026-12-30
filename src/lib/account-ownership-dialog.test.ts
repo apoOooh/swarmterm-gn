@@ -20,10 +20,9 @@ const screen = (cursor: number, copy = ['Copy to work@example.test (Example Org)
 
 describe('readOwnershipDialog', () => {
   it('finds the cursor on each option, with a wrapped "Copy to" label', () => {
-    expect(readOwnershipDialog(screen(0))).toEqual({ selected: 0 })
-    expect(readOwnershipDialog(screen(1))).toEqual({ selected: 1 })
-    expect(readOwnershipDialog(screen(2))).toEqual({ selected: 2 })
-    expect(readOwnershipDialog(screen(2, ['Copy to me (Org) and continue']))).toEqual({ selected: 2 })
+    for (const selected of [0, 1, 2]) {
+      expect(readOwnershipDialog(screen(selected))).toEqual({ selected, target: 'work@example.test (Example Org)' })
+    }
   })
 
   it('answers null for anything else', () => {
@@ -32,6 +31,9 @@ describe('readOwnershipDialog', () => {
     expect(readOwnershipDialog(screen(0).replace('Exit Claude Code', '1. Exit Claude Code'))).toBeNull()
     expect(readOwnershipDialog(screen(0).replace('enter to confirm · esc to exit', ''))).toBeNull()
     expect(readOwnershipDialog(screen(0).replace('❯ Exit', '  Exit'))).toBeNull()
+    expect(readOwnershipDialog(screen(2, ['Copy to me (Org) and continue']))).toBeNull()
+    expect(readOwnershipDialog(screen(2) + '\n❯ draft')).toBeNull()
+    expect(readOwnershipDialog(screen(2).replace('esc to exit', 'esc to cancel'))).toBeNull()
   })
 })
 
@@ -59,9 +61,9 @@ const consent = (cursor: number) =>
 
 describe('readShareConsent', () => {
   it('finds the cursor and moves up to Continue', () => {
-    expect(readShareConsent(consent(1))).toEqual({ selected: 1 })
+    expect(readShareConsent(consent(1))).toEqual({ selected: 1, target: 'work@example.test (Example Org)' })
     expect(shareConsentKey({ selected: 1 })).toBe(KEY_UP)
-    expect(readShareConsent(consent(0))).toEqual({ selected: 0 })
+    expect(readShareConsent(consent(0))).toEqual({ selected: 0, target: 'work@example.test (Example Org)' })
     expect(shareConsentKey({ selected: 0 })).toBe(KEY_ENTER)
   })
 
@@ -69,5 +71,8 @@ describe('readShareConsent', () => {
     expect(readShareConsent(consent(1).replace('Go Back', 'Cancel'))).toBeNull()
     expect(readShareConsent(consent(1).replace('shares its', 'moves its'))).toBeNull()
     expect(readShareConsent(consent(1).replace('enter to confirm · esc to cancel', ''))).toBeNull()
+    expect(readShareConsent(consent(1).replace('Go Back', 'Go Back\nOther option'))).toBeNull()
+    expect(readShareConsent(consent(0).replace('Continue\n', 'Continue\nOther option\n'))).toBeNull()
+    expect(readShareConsent(consent(0) + '\n❯ draft')).toBeNull()
   })
 })

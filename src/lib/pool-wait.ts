@@ -10,7 +10,8 @@
  */
 import type { AccountPool } from '@/tauri/accounts'
 import { memberAvailability, nextPoolAccount, type MemberLookup } from './account-pool'
-import { isSkipped, type MemberId, type PoolRotation } from './pool-rotation'
+import type { MemberId, PoolRotation } from './pool-rotation'
+import { poolWaitKey } from './pool-wait-storage'
 
 /** After the reported reset, before the first attempt. */
 export const RESET_GRACE_MS = 60_000
@@ -60,10 +61,12 @@ export interface DueInput {
   current: MemberId
   lookup: MemberLookup
   now: number
-  /** Skipped / left members are hidden from the pick (never `current`). */
+  /** Explicit skips stay hidden. A previously left account may have reset. */
   rotation?: Pick<PoolRotation, 'skipped' | 'leftAccounts'>
   /** Last time the pane's agent started working (epoch ms). */
   workingSince?: number
+  /** A prior phase or a previous app run already observed a replacement turn. */
+  continued?: boolean
   waitingSince: number
 }
 
@@ -77,8 +80,8 @@ export interface DueInput {
  */
 export function decideOnDue(input: DueInput): DueDecision {
   const { pool, current, lookup, now, rotation } = input
-  if (input.workingSince !== undefined && input.workingSince > input.waitingSince) return { kind: 'skip-working' }
-  const visible: MemberLookup = (m) => (m !== current && isSkipped(rotation, m) ? undefined : lookup(m))
+  if (input.continued || (input.workingSince !== undefined && input.workingSince > input.waitingSince)) return { kind: 'skip-working' }
+  const visible: MemberLookup = (m) => (m !== current && rotation?.skipped.includes(m) ? undefined : lookup(m))
   const next = nextPoolAccount(pool, current, visible, now)
   const own = lookup(current)
   const ownState = own && pool.members.includes(current) ? memberAvailability(own, pool.threshold, now).state : 'unavailable'
@@ -86,7 +89,7 @@ export function decideOnDue(input: DueInput): DueDecision {
   if (next.account !== undefined && next.state === 'available') return { kind: 'switch', target: next.account }
   if (ownState === 'unknown') return { kind: 'continue-same' }
   if (next.account !== undefined) return { kind: 'switch', target: next.account }
-  const at = resumeAtFor(next.earliestFree, now, poolUsageResets(pool, lookup, now))
+  const at = resumeAtFor(next.earliestFree, now, poolUsageResets(pool, visible, now))
   // A reset time already behind us means the samples are stale, not that
   // the account is free: wait the plain interval rather than spin.
   return at !== null && at > now ? { kind: 'reschedule', resumeAt: at, known: true } : { kind: 'reschedule', resumeAt: now + UNKNOWN_RECHECK_MS, known: false }
@@ -104,13 +107,18 @@ export function waitEnd(
   now: number,
   rotation?: Pick<PoolRotation, 'skipped' | 'leftAccounts'>
 ): { resumeAt: number; known: boolean } {
-  const visible: MemberLookup = (m) => (m !== current && isSkipped(rotation, m) ? undefined : lookup(m))
-  const at = resumeAtFor(nextPoolAccount(pool, current, visible, now).earliestFree, now, poolUsageResets(pool, lookup, now))
+  // A member we just left is hidden until its reset. Its reset is precisely
+  // what can end this wait, so only an explicit user Skip hides its time.
+  const visible: MemberLookup = (m) => (m !== current && rotation?.skipped.includes(m) ? undefined : lookup(m))
+  const at = resumeAtFor(nextPoolAccount(pool, current, visible, now).earliestFree, now, poolUsageResets(pool, visible, now))
   return at !== null ? { resumeAt: at, known: true } : { resumeAt: now + UNKNOWN_RECHECK_MS, known: false }
 }
 
 export interface WaitLeaf {
   terminalId: string
+  paneOwner?: string
+  workspaceId?: string
+  accountId?: string
   agentId?: string
   poolId?: string
   sessionId?: string
@@ -119,7 +127,7 @@ export interface WaitLeaf {
 
 export interface AdoptPlan<E> {
   adopt: { terminalId: string; entry: E }[]
-  /** Session ids whose entries are dropped. */
+  /** Storage keys whose entries are dropped, scoped to a single pane. */
   drop: string[]
 }
 
@@ -133,7 +141,7 @@ export const ADOPT_WINDOW_MS = 2 * 60_000
  * workspace that was not restored (or closed) and is dropped; a pane now in
  * another pool keeps nothing.
  */
-export function adoptWaits<E extends { sessionId: string; poolId: string }>(
+export function adoptWaits<E extends { sessionId: string; poolId: string; fromAccount?: MemberId; workspaceId?: string; paneOwner?: string }>(
   entries: readonly E[],
   leaves: readonly WaitLeaf[],
   now: number,
@@ -142,13 +150,23 @@ export function adoptWaits<E extends { sessionId: string; poolId: string }>(
 ): AdoptPlan<E> {
   const plan: AdoptPlan<E> = { adopt: [], drop: [] }
   for (const entry of entries) {
-    if (done.has(entry.sessionId)) continue
-    const leaf = leaves.find((l) => l.sessionId === entry.sessionId || l.resumeSessionId === entry.sessionId)
-    if (leaf === undefined) {
-      if (now - startedAt >= ADOPT_WINDOW_MS) plan.drop.push(entry.sessionId)
+    const key = poolWaitKey(entry)
+    if (done.has(key)) continue
+    // A scoped record and an unbound legacy record for the same session
+    // cannot safely be assigned to one pane in either arrival order.
+    if (key === entry.sessionId && entries.some(e => e.sessionId === entry.sessionId && poolWaitKey(e) !== key)) {
+      plan.drop.push(key)
       continue
     }
-    if (leaf.agentId !== 'claude-code' || leaf.poolId !== entry.poolId) plan.drop.push(entry.sessionId)
+    const matching = leaves.filter((l) => (l.sessionId ?? l.resumeSessionId) === entry.sessionId &&
+      (!entry.workspaceId || entry.workspaceId === l.workspaceId) && (!entry.paneOwner || entry.paneOwner === l.paneOwner))
+    const leaf = matching[0]
+    if (leaf === undefined) {
+      if (now - startedAt >= ADOPT_WINDOW_MS) plan.drop.push(key)
+      continue
+    }
+    if (matching.length !== 1 || leaf.agentId !== 'claude-code' || leaf.poolId !== entry.poolId ||
+      (entry.fromAccount !== undefined && (leaf.accountId ?? null) !== entry.fromAccount)) plan.drop.push(key)
     else plan.adopt.push({ terminalId: leaf.terminalId, entry })
   }
   return plan
@@ -163,8 +181,8 @@ export const ADOPT_SETTLE_MS = 2 * 60_000
  * for its resumed session to report in and settle idle, so a missed reset
  * is checked against the live pane, not a half-started one.
  */
-export function dueGate(g: { adopted: boolean; sessionSeen: boolean; agentState?: string; adoptedForMs?: number }): boolean {
+export function dueGate(g: { adopted: boolean; sessionSeen: boolean; sameProcess?: boolean; agentState?: string; adoptedForMs?: number }): boolean {
   if (!g.adopted) return true
-  const settled = g.sessionSeen || (g.adoptedForMs ?? 0) >= ADOPT_SETTLE_MS
+  const settled = g.sessionSeen || (g.sameProcess === true && (g.adoptedForMs ?? 0) >= ADOPT_SETTLE_MS)
   return settled && g.agentState === 'idle'
 }

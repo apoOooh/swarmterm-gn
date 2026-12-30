@@ -47,7 +47,7 @@ function Accounts({ usageAvailable, accounts, pools, session, value, select, bus
     <div role="group" aria-label="Account" className="create-accounts">
       <span className="create-label">{pools.length ? 'Account or pool' : 'Account'}</span>
       {pools.map(pool => (
-        <button key={pool.id} aria-pressed={value === pool.id} disabled={busy} onClick={() => select(pool.id)}>
+        <button key={pool.id} aria-pressed={value === pool.id} disabled={busy || pool.partial} onClick={() => select(pool.id)}>
           <Repeat size={16} aria-hidden="true" />
           <span>Pool: {pool.name}<small className="pool-summary">{poolSummary(pool, accounts)}</small></span>
           {value === pool.id && <Check size={17} aria-hidden="true" />}
@@ -131,7 +131,7 @@ export function CreateDialog({ intent, canResume, client, rows, launch, partial,
   const staleSource = !!source && sourceChanged(source, workspace)
   const matches = scan?.recent?.filter(row => row.name.toLowerCase().includes(query.trim().toLowerCase()))
   const original = (row: Recent) => agents.find(a => a.agent === row.agent)?.accounts.find(a => a.id === row.account)
-  const staleAccount = resume ? !!picked && !original(picked) : (!!agent && !selected) || (!!account && !pool && !selected?.accounts.some((a) => a.id === account))
+  const staleAccount = !!pool?.partial || (resume ? !!picked && !original(picked) : (!!agent && !selected) || (!!account && !pool && !selected?.accounts.some((a) => a.id === account)))
   const problem = unavailable(op, workspaces, workspace) ??
     (launch && !agents.length ? 'No agents available. Check the agents on your PC.' : undefined)
   const badName = !session && !!name.trim() && !validWorkspaceName(name)

@@ -39,6 +39,55 @@ pub struct DetachedPane {
 }
 
 impl DetachedPane {
+    /// Only the renderer copy goes through this projection. The original
+    /// host metadata (including the session bearer) stays available to Rust
+    /// when it attaches the surviving PTY.
+    pub fn for_renderer(&mut self, profiles: &[crate::accounts::AgentAccount]) {
+        let Some(meta) = self.meta.as_object_mut() else {
+            return;
+        };
+        let agent = meta.get("agentId").and_then(Value::as_str);
+        if matches!(agent, Some("claude-code" | "codex")) {
+            // Older desktop hosts only carried the exact profile path.
+            // An absent or ambiguous owner must remain unknown, never Default.
+            let owner = match meta.get("claudeConfigDir") {
+                Some(Value::String(dir)) => {
+                    let mut matching = profiles
+                        .iter()
+                        .filter(|p| Some(p.agent_id.as_str()) == agent && p.config_dir == *dir);
+                    matching
+                        .next()
+                        .filter(|_| matching.next().is_none())
+                        .map(|p| Value::String(p.id.clone()))
+                }
+                Some(Value::Null) => Some(Value::Null),
+                None => meta
+                    .get("accountId")
+                    .filter(|v| v.is_null() || v.is_string())
+                    .cloned(),
+                _ => None,
+            };
+            let stated = meta.remove("accountId");
+            if let Some(owner) = owner.filter(|v| stated.as_ref().is_none_or(|s| s == v)) {
+                meta.insert("accountId".into(), owner);
+            }
+        }
+        meta.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "agentId" | "accountId" | "sessionId" | "fresh"
+            )
+        });
+        if let Some(fresh) = meta.get_mut("fresh").and_then(Value::as_object_mut) {
+            fresh.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "workspaceId" | "workspaceName" | "name" | "sessionId"
+                )
+            });
+        }
+    }
+
     fn from_info(v: &Value, host: &Path) -> Option<Self> {
         Some(DetachedPane {
             terminal_id: v["terminalId"].as_str()?.to_string(),
@@ -235,6 +284,40 @@ mod tests {
         let mut v: Vec<String> = panes.into_iter().map(|p| p.terminal_id).collect();
         v.sort();
         v
+    }
+
+    #[test]
+    fn renderer_resolves_legacy_owner_and_only_gets_restore_metadata() {
+        let mut row = info("a", "g");
+        row["meta"] = json!({
+            "agentId": "claude-code", "claudeConfigDir": "C:/profile",
+            "sessionToken": "synthetic", "task": {"id": 1}, "fresh": {"name": "pane", "extra": true}
+        });
+        let mut store = Detached::from_list(&[row]);
+        let mut pane = store.list().pop().unwrap();
+        let a = crate::accounts::AgentAccount {
+            id: "p".into(),
+            agent_id: "claude-code".into(),
+            config_dir: "C:/profile".into(),
+            name: "test".into(),
+        };
+        pane.for_renderer(std::slice::from_ref(&a));
+        assert_eq!(
+            pane.meta,
+            json!({"agentId": "claude-code", "accountId": "p", "fresh": {"name": "pane"}})
+        );
+        let mut unknown = store.list().pop().unwrap();
+        unknown.for_renderer(&[]);
+        assert!(unknown.meta.get("accountId").is_none());
+        let mut conflict = store.list().pop().unwrap();
+        conflict.meta["accountId"] = json!("other");
+        conflict.for_renderer(&[a]);
+        assert!(conflict.meta.get("accountId").is_none());
+        let mut original = store.take("a").unwrap();
+        assert_eq!(original.meta["sessionToken"], "synthetic");
+        original.meta["claudeConfigDir"] = Value::Null;
+        original.for_renderer(&[]);
+        assert_eq!(original.meta.get("accountId"), Some(&Value::Null));
     }
 
     #[test]

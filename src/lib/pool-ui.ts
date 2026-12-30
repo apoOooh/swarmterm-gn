@@ -48,11 +48,11 @@ export interface WaitHold { hold: SwitchHold | null; subagents: number; forcedAt
  *  In `waiting-idle` the chip names the current hold (`wait`). */
 export function phaseChip(rotation: PoolRotation | undefined, now: number, wait?: WaitHold): PhaseChip | undefined {
   if (rotation === undefined) return undefined
-  const label = phaseLabel(rotation.phase, rotation.resumeAt, now)
-  // A cycle already under way keeps showing its phase; pause only stops the
-  // next one from starting.
+  if (rotation.paused && rotation.phase !== 'switching') return { label: 'Paused', tone: 'muted', title: 'Pool rotation paused for this pane' }
+  const label = rotation.phase === 'waiting-reset' && rotation.waitMode === 'notify' && rotation.resumeAt !== undefined
+    ? `Notify ${resumeTime(rotation.resumeAt, now)}`
+    : phaseLabel(rotation.phase, rotation.resumeAt, now)
   if (label === undefined) {
-    if (rotation.paused) return { label: 'Paused', tone: 'muted', title: 'Pool rotation paused for this pane' }
     // SWA-119: a full pool must not look like a pool that does nothing.
     if (rotation.phase === 'idle' && rotation.stuck !== undefined) {
       const free = rotation.stuck.earliestFree
@@ -81,9 +81,9 @@ export function phaseChip(rotation: PoolRotation | undefined, now: number, wait?
     if (wait.forcedAt !== undefined && boundReleases(wait.hold)) {
       const min = Math.max(0, Math.ceil((wait.forcedAt - now) / 60_000))
       return {
-        label: `${waitLabel} · forced ${min === 0 ? 'now' : `in ${min} min`}`,
+        label: `${waitLabel} · recheck ${min === 0 ? 'now' : `in ${min} min`}`,
         tone,
-        title: `${copy} This account hit its limit and cannot run another turn, so after ${Math.round(LIMITED_HOLD_MAX_MS / 60_000)} minutes of waiting this state counts as stale and the switch runs; an unsent draft, typing or a hidden pane still hold it.`
+        title: `${copy} After ${Math.round(LIMITED_HOLD_MAX_MS / 60_000)} minutes the switch requires an empty message field to override a stale status. A dialog, draft, typing or a hidden pane still holds it.`
       }
     }
     return { label: waitLabel, tone, title: copy }

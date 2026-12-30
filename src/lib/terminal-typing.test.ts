@@ -1,10 +1,22 @@
 import { describe, expect, it } from 'vitest'
-import { classifyInput, createSubmitIntent, isBracketedPaste } from './terminal-typing'
+import { classifyInput, createSubmitIntent, isBracketedPaste, isTerminalQueryReply } from './terminal-typing'
 
 const PASTE_START = '\x1b[200~'
 const PASTE_END = '\x1b[201~'
 /** The exact frame xterm's `paste()` emits when the app enabled bracketed paste. */
 const paste = (inner: string) => `${PASTE_START}${inner}${PASTE_END}`
+
+describe('isTerminalQueryReply', () => {
+  it('only filters complete terminal replies, including a cursor report or mode query', () => {
+    for (const data of [
+      '\x1b[?1;2c', '\x1b[>0;276;0c', '\x1b[?24;1R', '\x1b[3;4R', '\x1b[0n', '\x1b[?2004;1$y',
+      '\x1b[8;24;80t', '\x1b]11;rgb:ffff/0000/aaaa\x1b\\', '\x1b]4;1;rgb:ffff/0000/aaaa\x1b\\'
+    ]) expect(isTerminalQueryReply(data)).toBe(true)
+    for (const data of ['\x1b', '\x1b[A', '\x1b[B', '\x1b[?24;1R\r', paste('\x1b[?1;2c'), '日本語', '\r']) {
+      expect(isTerminalQueryReply(data)).toBe(false)
+    }
+  })
+})
 
 describe('classifyInput', () => {
   it('treats printable characters and backspace as editing', () => {

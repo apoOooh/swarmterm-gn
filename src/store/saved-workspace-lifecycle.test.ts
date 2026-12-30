@@ -6,6 +6,24 @@ import { toSaved } from '@/lib/saved-workspaces'
 
 const id = '11111111-2222-4333-8444-555555555555'
 describe('saved workspace runtime lifecycle', () => {
+  it('guards a reattachment until its own agent reports a valid session', () => {
+    const store = createStore<AppStore>()(appStoreCreator)
+    store.getState().restoreWorkspace({
+      id: 'ws', name: 'work', cwd: '/project', updatedAt: 0, worktreeMode: false,
+      layout: { type: 'leaf', cwd: '/project', agentId: 'claude-code', shellId: 'default', accountId: 'a', sessionId: id }
+    }, () => ({ terminalId: 'live', cwd: '/project', agentId: 'claude-code', accountId: 'a' }))
+    const leaf = () => collectLeaves(store.getState().workspaces[0].layout)[0]
+    store.getState().recordPaneSession('live', 'codex', id)
+    store.getState().recordPaneSession('live', 'claude-code', 'invalid')
+    store.getState().recordPaneSession('other', 'claude-code', id)
+    store.getState().setPaneAccount(leaf().id, 'b')
+    expect(leaf()).toMatchObject({ accountId: 'a', unverifiedSession: true })
+    const current = id.replace('11111111', '22222222')
+    store.getState().recordPaneSession('live', 'claude-code', current)
+    expect(leaf().unverifiedSession).toBeUndefined()
+    store.getState().setPaneAccount(leaf().id, 'b', true)
+    expect(leaf()).toMatchObject({ accountId: 'b', resumeSessionId: current })
+  })
   it('records exact per-pane identities in inactive workspaces without changing spawn commands', () => {
     const store = createStore<AppStore>()(appStoreCreator)
     store.getState().createWorkspace({ cwd: '/project', terminalCount: 2, agentIds: ['claude-code', 'codex'] })

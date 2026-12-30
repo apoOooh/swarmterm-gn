@@ -13,7 +13,7 @@ const settle = (page) => page.evaluate(() => new Promise((resolve) =>
   requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))))
 const top = (locator) => locator.evaluate((el) =>
   el.getBoundingClientRect().top - el.closest('.thread').getBoundingClientRect().top)
-const groups = (page) => page.locator('.thread > details[data-message]')
+const groups = (page) => page.locator('.thread-content > details[data-message]')
 const following = { role: 'assistant', key: 'after', text: 'Further context. '.repeat(180) }
 
 async function pin(page, locator, below = false) {
@@ -28,7 +28,7 @@ async function pin(page, locator, below = false) {
 async function open(f, messages, older) {
   f.content = (_, data) => ({ ...data, page: content(messages, older) })
   await f.page.getByText('Remote access', { exact: true }).click()
-  await f.page.locator('.thread > [data-message]').first().waitFor()
+  await f.page.locator('.thread-content > [data-message]').first().waitFor()
 }
 
 export function registerActivity(mobile) {
@@ -70,7 +70,7 @@ export function registerActivity(mobile) {
     assert.ok((await summary.boundingBox()).height >= 44)
     await summary.focus()
     await page.keyboard.press('Enter')
-    await page.locator('.thread > details[open] ol').waitFor()
+    await page.locator('.thread-content > details[open] ol').waitFor()
     assert.deepEqual(await group.locator('[data-action="call"]').allTextContents(), names)
     assert.equal(await group.locator('[data-action="error"]').count(), 1)
     assert.match(await group.innerText(), /9 results returned/)
@@ -98,7 +98,7 @@ export function registerActivity(mobile) {
       call('three', 'Edit'), { ...requested, key: 'u', role: 'user', text: 'Keep going' },
       call('four', 'Shell'), { key: 'm', role: 'assistant', text: '**Ready**' }, call('five', 'Test'),
     ])
-    const events = page.locator('.thread > .subagent-event[data-message]')
+    const events = page.locator('.thread-content > .subagent-event[data-message]')
     assert.equal(await events.count(), 8)
     assert.deepEqual(await events.locator('bdi').allTextContents(),
       ['map_reader', 'map_reader', 'Inspect keyboard behavior', long, 'Code review', 'map_reader', 'map_reader'])
@@ -251,13 +251,13 @@ export function registerActivity(mobile) {
     const request = Promise.withResolvers()
     f.respond = (q) => { request.resolve(q) }
     await open(f, [agent('second', 'Review', 'failed'), following], 'older')
-    const second = page.locator('.thread > [data-message="second"]')
+    const second = page.locator('.thread-content > [data-message="second"]')
     await pin(page, second)
     const read = await request.promise
     const y = await top(second)
     assert.ok(Math.abs(y + 8) < 2)
     await f.push({ id: read.id, page: content([...tools(1, 5), agent('first', 'Review', 'failed')]) })
-    await page.locator('.thread > [data-message="first"]').waitFor()
+    await page.locator('.thread-content > [data-message="first"]').waitFor()
     assert.equal(await page.locator('.subagent-event[data-state="failed"]').count(), 2)
     assert.ok(Math.abs(await top(second) - y) < 2)
   })
@@ -277,7 +277,7 @@ export function registerActivity(mobile) {
       const tail = groups(page).last()
       await tail.locator('summary').tap()
       await pin(page, tail.locator('[data-tool="right"]'), below)
-      const after = page.locator('.thread > [data-message="after"]')
+      const after = page.locator('.thread-content > [data-message="after"]')
       const y = await top(after)
       const bottom = await tail.evaluate((el) =>
         el.getBoundingClientRect().bottom - el.closest('.thread').getBoundingClientRect().top)

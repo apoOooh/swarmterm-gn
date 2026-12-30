@@ -55,6 +55,7 @@ const mock = vi.hoisted(() => ({
   reset: vi.fn(),
   open: vi.fn(),
   session: '',
+  preview: undefined as { spawn: string; id: string } | undefined,
   agent: 'codex',
   account: 'private',
   question: '',
@@ -141,6 +142,8 @@ vi.mock('@/store/app-store', async (importOriginal) => ({
             terminalId: 'secret',
             accountId: mock.account,
             resumeSessionId: mock.session,
+            reportedThread: mock.preview,
+            unverifiedSession: !!mock.preview,
             continueSession: mock.continues,
             agentId: mock.agent,
           },
@@ -280,7 +283,7 @@ beforeEach(async () => {
   vi.stubGlobal('localStorage', {
     getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => stored.set(key, value),
   })
-  useAccountPoolStore.setState({ pools: [], blocks: {}, error: null, refresh: vi.fn(async () => {}) })
+  useAccountPoolStore.setState({ loaded: true, pools: [], blocks: {}, error: null, refresh: vi.fn(async () => {}), refreshPoolStatuses: vi.fn(async () => {}) })
   useAgentAccountsStore.setState({
     accounts: [{ id: 'private-id', name: 'Work', agentId: 'codex', configDir: 'private-dir' }],
     refresh: vi.fn(async () => {}),
@@ -642,7 +645,7 @@ test('a named workspace uses the chosen profile and the desktop folder, and retu
   ])
   expect(mock.create).toHaveBeenCalledWith({
     cwd: 'private path', background: true, terminalCount: 1, agentIds: ['codex'], name: 'Design',
-    accountIds: ['private-id'],
+    accountIds: ['private-id'], accountSelections: { codex: { mode: 'fixed', accountId: 'private-id' } },
   })
 })
 
@@ -1323,6 +1326,34 @@ test('watch read failure returns a safe pane error and resets the cursor for rec
   expect((await execute({ id: 'a', op: 'workspace.list' }, () => true)).workspaces).toHaveLength(2)
 })
 
+test('an idle survivor exposes only the last reported transcript for this process and owner', async () => {
+  mock.account = mock.bound
+  historyProfile()
+  try {
+    mock.preview = { spawn: mock.generation, id: 'previous' }
+    const pane = await currentPane()
+    expect(pane).toMatchObject({ history: true, historyPreview: true })
+    expect(pane.agentTree).toBeUndefined()
+    const q = { ...request, op: 'thread.get' as const, generation: pane.generation }
+    mock.read.mockResolvedValueOnce(['version', { ...page,
+      messages: [{ ...page.messages[0], activity: { kind: 'tool', action: 'call', detail: older } }] }])
+    const result = await execute(q, connected)
+    expect(result.page?.messages[0].activity).toEqual({ kind: 'tool', action: 'call' })
+    expect(mock.read.mock.calls[0][1]).toBe('previous')
+    await expect(execute({ ...q, op: 'agent.tree' }, connected)).rejects.toThrow()
+    mock.bound = 'other'
+    expect((await currentPane()).history).toBe(false)
+    mock.bound = mock.account
+    mock.read.mockImplementationOnce(async () => {
+      mock.preview = undefined
+      mock.session = 'current'
+      return ['old', page]
+    })
+    await expect(execute({ ...q, generation: await generation() }, connected)).rejects.toThrow()
+    expect((await currentPane()).historyPreview).toBeUndefined()
+  } finally { mock.preview = undefined; mock.bound = 'private-id' }
+})
+
 test('a live watch uses the desktop cursor and omits unchanged history', async () => {
   historyProfile()
   const cursor: { version?: string } = {}
@@ -1954,6 +1985,55 @@ test('only the selected Chat watch gets a form and can advance two pages in one 
   expect(await send('2')).toBe('Next question')
   expect(await send('1')).toBe('Submitted')
   expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[B', '\r', '\r'])
+})
+
+// A running Codex turn repaints the transcript and elapsed time above a
+// wrapped side question on every watch tick, including between Down and Enter.
+function sidePicker(seconds: number, second = false, label = 'Finish') {
+  show(['• Working (' + seconds + 's · esc to interrupt)', '', '• Queued follow-up inputs', '',
+    '  Hold the public installers or finish', '  this release?', '',
+    (second ? '    ' : '  › ') + '1. Hold public installers until the', '       split',
+    (second ? '  › ' : '    ') + '2. ' + label + ' as the last combined', '       release',
+    '    3. Other', '', '  enter submit   ctrl+] skip', '  shift+→ main prompt'])
+}
+
+test('Codex side picker keeps the selected answer through background redraws and sends once', async () => {
+  mock.state = 'blocked'
+  sidePicker(1)
+  const { generation } = await currentPane()
+  const target = { workspaceId: 'one', paneId: 'pane', generation }
+  const read = async () => (await execute({ id: 'list', op: 'workspace.list' }, connected, undefined,
+    { ...target, id: 'watch', op: 'watch', forms: true })).workspaces![0].panes[0]
+  const { questionForm, action } = await read()
+  expect(questionForm?.options[1].label).toBe('Finish as the last combined release')
+  sidePicker(2)
+  expect((await read()).questionForm?.token).toBe(questionForm!.token)
+  sidePicker(3)
+  mock.write.mockImplementationOnce(() => sidePicker(4, true)).mockImplementationOnce(() =>
+    show(['? Hold the public installers or finish this release?', '  • Finish as the last combined release']))
+  const payload = { ...target, id: 'pick', op: 'question.submit' as const, action, agent: mock.agent,
+    confirmed: true, formToken: questionForm!.token, answer: { ids: ['2'] } }
+  expect((await execute(payload, connected)).note).toBe('Submitted')
+  await expect(execute(payload, connected)).rejects.toThrow()
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[B', '\r'])
+})
+
+test('Live output Enter survives Codex timer updates but never a changed option or cursor', async () => {
+  mock.state = 'blocked'
+  sidePicker(1, true)
+  const key = await menuRequest({ key: 'enter', confirmed: true })
+  expect(key.view).toBeTruthy()
+  sidePicker(2, false)
+  await expect(execute(key, connected)).rejects.toMatchObject({ reason: 'view' })
+  const next = await menuRequest({ key: 'enter', confirmed: true })
+  sidePicker(3, false, 'Replace')
+  await expect(execute(next, connected)).rejects.toMatchObject({ reason: 'view' })
+  expect(mock.write).not.toHaveBeenCalled()
+  const last = await menuRequest({ key: 'enter', confirmed: true })
+  sidePicker(4, false, 'Replace')
+  mock.write.mockImplementationOnce(() => show(['• Working']))
+  await execute(last, connected)
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\r'])
 })
 
 function showSideQuestion(draft = '') {
@@ -3093,7 +3173,7 @@ test('a working Codex pane publishes usage without the picker and rejects a late
   if (layout.type !== 'leaf') throw Error()
   layout.sessionId = 'private-session'
   const sample = { at: Date.now() - 1000, sevenDay: { pct: 78 } }
-  mock.usage.mockResolvedValueOnce(['version', sample])
+  mock.usage.mockResolvedValueOnce(['version', sample, 'fixture-login'])
   const q = { id: 'list', op: 'workspace.list' as const }
   const clock = vi.spyOn(performance, 'now').mockReturnValue(10000)
   try {
@@ -3101,28 +3181,35 @@ test('a working Codex pane publishes usage without the picker and rejects a late
     expect(mock.usage).toHaveBeenCalledWith('private-session', 'private-id', undefined)
     const data = await execute(q, connected)
     expect(data.launch![0].accounts[1].usage).toEqual(sample)
-    expect(JSON.stringify(data)).not.toMatch(/version|private-session/)
+    expect(JSON.stringify(data)).not.toMatch(/version|private-session|fixture-login/)
     expect(mock.usage).toHaveBeenCalledTimes(1)
     mock.state = 'idle'
     const watched = { ...q, workspaceId: id, paneId: layout.id }
     clock.mockReturnValue(11000)
-    mock.usage.mockResolvedValueOnce(['copy', { ...sample, at: Date.now() - 120000 }])
+    mock.usage.mockResolvedValueOnce(['copy', { ...sample, at: Date.now() - 120000 }, 'fixture-login'])
     useAccountUsageStore.setState({ byAccount: {} })
     await execute(q, connected, undefined, watched)
     expect(useAccountUsageStore.getState().byAccount['codex:private-id']).toBeUndefined()
     clock.mockReturnValue(12000)
-    mock.usage.mockResolvedValueOnce(['version', sample])
+    mock.usage.mockResolvedValueOnce(['version', sample, 'fixture-login'])
     await execute(q, connected, undefined, watched)
     clock.mockReturnValue(13000)
+    mock.usage.mockResolvedValueOnce(['changed', { ...sample, at: Date.now() - 10 }, 'other-login'])
+    const statuses = useAgentAccountsStore.getState().statuses
+    useAgentAccountsStore.setState({ statuses: { 'codex:private-id': { state: 'connected', identity: 'fixture-login' } } })
+    await execute(q, connected, undefined, watched)
+    useAgentAccountsStore.setState({ statuses })
+    expect(useAccountUsageStore.getState().byAccount['codex:private-id']?.at).toBe(sample.at)
+    clock.mockReturnValue(14000)
     let resolve!: (value: unknown) => void
     const pending = new Promise<unknown>(done => { resolve = done })
     mock.usage.mockReturnValueOnce(pending)
     await execute(q, connected, undefined, watched)
     expect(mock.usage).toHaveBeenLastCalledWith('private-session', 'private-id', 'version')
     mock.bound = 'other'
-    resolve(['later', { at: Date.now(), sevenDay: { pct: 99 } }])
+    resolve(['later', { at: Date.now(), sevenDay: { pct: 99 } }, 'fixture-login'])
     await pending
-    expect(useAccountUsageStore.getState().byAccount['codex:private-id']).toEqual(sample)
+    expect(useAccountUsageStore.getState().byAccount['codex:private-id']).toEqual({ ...sample, source: 'codex', identity: 'fixture-login' })
   } finally {
     clock.mockRestore()
     mock.bound = 'private-id'
@@ -3411,6 +3498,7 @@ test.each(['claude-code', 'codex'])('CLI queue %s acknowledges the cleared field
   const reply = await execute({ ...request, text: 'First request', action, generation }, connected)
   expect(reply).toMatchObject({ queued: true })
   const pane = await currentPane()
+  expect(reply.queuedId).toBe(pane.cliQueue?.id)
   expect(pane.cliQueue?.steer).toBe(true)
   expect(pane.anyway).toBeUndefined()
   expect(JSON.stringify(pane)).not.toContain('First request')
@@ -4771,7 +4859,7 @@ test('joining a pool of other accounts switches through the guarded scheduler', 
   expect(mock.inspect).toHaveBeenCalledTimes(2)
   expect(mock.switch).toHaveBeenCalledWith('secret', 'second-id', {
     authorized: expect.any(Function), profiles: { from: 'private-dir', to: 'second-dir' },
-  })
+  }, 'private-pool')
   const { authorized } = mock.switch.mock.calls[0][2]
   const [w] = mock.workspaces!
   if (w.layout.type === 'leaf') w.layout.poolId = 'private-pool'
@@ -4855,7 +4943,7 @@ test('the phone steers a rotation only as the PC would offer it', async () => {
     { rotate: 'resume' as const }, { rotate: 'cancel-wait' as const }, { rotate: 'pause' as const, account: second }])
     await expect(execute({ ...rotate, ...extra }, connected)).rejects.toThrow()
   await execute({ ...rotate, rotate: 'switch', account: second }, connected)
-  expect(switchNow).toHaveBeenCalledWith('secret')
+  expect(switchNow).toHaveBeenCalledWith('secret', 'second-id')
   await execute({ ...rotate, rotate: 'pause' }, connected)
   expect((await view()).pane.account?.rotation).toMatchObject({ paused: true, status: 'Paused' })
   await execute({ ...rotate, rotate: 'resume' }, connected)
@@ -4897,7 +4985,7 @@ test('pools are saved, unblocked and deleted only from the version the phone sho
   expect(saved.revision).not.toBe(pool.revision)
   useAccountPoolStore.setState({ pools: [poolOf(['private-id'])] })
   Object.assign(target, { poolRevision: (await view()).catalog.pools[0].revision })
-  expect(save).toHaveBeenCalledWith({ id: 'private-pool', name: 'Rotation', provider: 'claude-code',
+  expect(save).toHaveBeenCalledWith({ expected: poolOf(['private-id']), id: 'private-pool', name: 'Rotation', provider: 'claude-code',
     members: ['second-id', null], threshold: 75, whenExhausted: 'notify' })
   await expect(execute({ ...target, op: 'pool.unblock', account: accounts[2].id }, connected)).rejects.toThrow()
   await execute({ ...target, op: 'pool.unblock', account: accounts[1].id }, connected)
@@ -4929,6 +5017,44 @@ test('the first pool needs the terms confirmation, and a policy lock hides and r
   expect(mock.pool).toHaveBeenLastCalledWith('pane', undefined)
 })
 
+test('the phone shows the older retained window age and hides logged-out usage', async () => {
+  const { view } = await pooled([poolOf(['private-id'])])
+  const at = Date.now() - 100
+  const key = 'claude-code:private-id'
+  const original = useAgentAccountsStore.getState().statuses
+  try {
+    useAgentAccountsStore.setState({ statuses: { [key]: { state: 'connected' } } })
+    useAccountUsageStore.setState({ byAccount: { [key]: {
+      at, fiveHour: { pct: 32.5 }, sevenDay: { pct: 95, sampledAt: at - 600000 },
+    } } })
+    expect((await view()).accounts[1].usage).toEqual({ at: at - 600000, fiveHour: { pct: 32.5 }, sevenDay: { pct: 95 } })
+    useAgentAccountsStore.setState({ statuses: { [key]: { state: 'loggedOut' } } })
+    expect((await view()).accounts[1].usage).toBeUndefined()
+  } finally {
+    useAgentAccountsStore.setState({ statuses: original })
+  }
+})
+
+test('a failed login recheck prevents Remote from opening the pooled workspace', async () => {
+  const { view } = await pooled([poolOf(['second-id'])])
+  const { catalog: { pools: [pool] }, base } = await view()
+  const check = vi.mocked(useAccountPoolStore.getState().refreshPoolStatuses)
+  check.mockRejectedValueOnce(new Error('unreadable'))
+  await expect(execute({ id: 'new', op: 'workspace.create', agent: 'claude-code',
+    workspaceId: base.workspaceId, pool: pool.id, poolRevision: pool.revision }, connected)).rejects.toThrow()
+  expect(check).toHaveBeenCalledWith('private-pool', true)
+  expect(mock.create).not.toHaveBeenCalled()
+})
+
+test('an incomplete pool cannot silently launch with a different account', async () => {
+  const { view } = await pooled([poolOf(['missing-id', 'second-id'])])
+  const { catalog: { pools: [pool] }, base } = await view()
+  expect(pool.partial).toBe(true)
+  await expect(execute({ id: 'new', op: 'workspace.create', agent: 'claude-code',
+    workspaceId: base.workspaceId, pool: pool.id, poolRevision: pool.revision }, connected)).rejects.toThrow()
+  expect(mock.create).not.toHaveBeenCalled()
+})
+
 test('a new session or workspace starts in the chosen pool', async () => {
   const { view } = await pooled([poolOf(['second-id', null])])
   const { catalog: { pools: [pool] }, base, accounts } = await view()
@@ -4942,7 +5068,10 @@ test('a new session or workspace starts in the chosen pool', async () => {
   expect(mock.split.mock.calls[0][4]).toEqual({ accountId: 'second-id', poolId: 'private-pool' })
   mock.create.mockReturnValue(created)
   await execute({ ...q, op: 'workspace.create' }, connected)
-  expect(mock.create).toHaveBeenCalledWith(expect.objectContaining({ accountIds: ['second-id'], poolIds: ['private-pool'] }))
+  expect(mock.create).toHaveBeenCalledWith(expect.objectContaining({
+    accountIds: ['second-id'], poolIds: ['private-pool'],
+    accountSelections: { 'claude-code': { mode: 'pool', poolId: 'private-pool' } },
+  }))
 })
 
 test('Tasks only accepts an authenticated PC-wide read without additional fields', async () => {

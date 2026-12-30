@@ -11,7 +11,7 @@
  */
 import type { AccountPool } from '@/tauri/accounts'
 import { nextPoolAccount, type MemberLookup } from './account-pool'
-import type { AccountUsage, UsageWindow } from './account-usage'
+import { usageWindow, type AccountUsage, type UsageWindow } from './account-usage'
 import { cycleKeyFor, isSkipped, type MemberId, type PoolRotation } from './pool-rotation'
 
 export type UsageWindowName = 'five-hour' | 'seven-day'
@@ -28,9 +28,15 @@ function crossed(w: UsageWindow | null | undefined, threshold: number, nowMs: nu
 
 /** The first window (five-hour before weekly) at or above `threshold`. */
 export function crossedWindow(usage: AccountUsage | undefined, threshold: number, nowMs: number): { window: UsageWindowName; resetsAt?: number } | undefined {
-  if (crossed(usage?.fiveHour, threshold, nowMs)) return { window: 'five-hour', resetsAt: usage?.fiveHour?.resetsAt ?? undefined }
-  if (crossed(usage?.sevenDay, threshold, nowMs)) return { window: 'seven-day', resetsAt: usage?.sevenDay?.resetsAt ?? undefined }
+  if (crossed(usageWindow(usage, 'fiveHour', nowMs), threshold, nowMs)) return { window: 'five-hour', resetsAt: usage?.fiveHour?.resetsAt ?? undefined }
+  if (crossed(usageWindow(usage, 'sevenDay', nowMs), threshold, nowMs)) return { window: 'seven-day', resetsAt: usage?.sevenDay?.resetsAt ?? undefined }
   return undefined
+}
+
+export function usageCycleKey(account: MemberId, hit: NonNullable<ReturnType<typeof crossedWindow>>, usage?: AccountUsage): string {
+  const key = cycleKeyFor(account, hit.window, hit.resetsAt)
+  const w = hit.window === 'five-hour' ? usage?.fiveHour : usage?.sevenDay
+  return hit.resetsAt || !w ? key : `${key}:${w.cycleAt ?? w.sampledAt ?? usage?.at}`
 }
 
 /** A member lookup that hides the members this cycle passes by ("Skip"
@@ -75,7 +81,7 @@ export function armVerdict(c: ArmCheck): ArmVerdict | null {
   if (c.agentId !== 'claude-code') return null
   const hit = crossedWindow(c.usage, c.pool.threshold, c.nowMs)
   if (hit === undefined) return null
-  const cycleKey = cycleKeyFor(c.account, hit.window, hit.resetsAt)
+  const cycleKey = usageCycleKey(c.account, hit, c.usage)
   if (cycleKey === r.lastNoticeCycle) return null
   // SWA-114 fields, read through a narrow optional view so this card does
   // not own them: a failed switch suppresses this account, a cycle that
@@ -85,7 +91,8 @@ export function armVerdict(c: ArmCheck): ArmVerdict | null {
   const r114 = r as PoolRotation & { lastRotationCycle?: string; lastSwitchedAt?: number }
   if (r.suppressedFor !== undefined && r.suppressedFor === c.account) return null
   if (cycleKey === r114.lastRotationCycle) return null
-  if (r114.lastSwitchedAt !== undefined && !(c.usage !== undefined && c.usage.at > r114.lastSwitchedAt)) return null
+  const observedAt = c.usage?.[hit.window === 'five-hour' ? 'fiveHour' : 'sevenDay']?.sampledAt ?? c.usage?.at
+  if (r114.lastSwitchedAt !== undefined && !(observedAt !== undefined && observedAt > r114.lastSwitchedAt)) return null
   const next = nextPoolAccount(c.pool, c.account, lookupWithout(c.lookup, r), c.nowMs)
   if (next.account === undefined) return next.earliestFree === undefined ? { kind: 'stuck', cycleKey } : { kind: 'stuck', cycleKey, earliestFree: next.earliestFree }
   if (c.spawnId === undefined || c.sessionId === undefined || !UUID.test(c.sessionId)) return null

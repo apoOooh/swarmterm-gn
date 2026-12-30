@@ -70,6 +70,29 @@ describe('Codex question screen', () => {
       expect(remoteMenu('codex',current)).toBeUndefined()
     }
   })
+  it('pins the entire active side panel and falls back on partial or requested screens', () => {
+    const make = (tick: string, rows = side, cols = 100) => screen([tick, '', ...rows], { cols })
+    const key = (view: RemoteScreen) => remoteInput('codex', view).context
+    const a = make('Working'), b = make('More output')
+    expect(key(a)).toBe(key(b))
+    expect(heldScreen('codex', a)?.view).toBe(key(a))
+    expect(heldScreen('codex', a, true)?.view).not.toBe(heldScreen('codex', b, true)?.view)
+    expect(key(a)).not.toBe(key(make('Working', side, 96)))
+    expect(key(a)).not.toBe(key(make('Working', side.map(s => s.replace('route', 'file')))))
+    expect(key(a)).not.toBe(key(make('Working', side.map(s => s.replace('1 of 2', '1 of 3')))))
+    const partial = side.slice(0, -1)
+    expect(key(make('Working', partial))).not.toBe(key(make('More output', partial)))
+  })
+  it('requires new matching Codex side receipts even when question and answer wrap', () => {
+    const result = ['? Pick a', '  route.', '  • Slow via', '    the coast']
+    const check = (rows: string[], old: string[] = []) =>
+      questionResult(rows, codex([...old, '', ...side])!, ['Slow via the coast'])
+    expect(check(result)).toBe(true)
+    expect(check(result.slice(0,-1))).toBe(false)
+    expect(check([...result.slice(0,-1), '    the city'])).toBe(false)
+    expect(check(result, ['? Pick a route.', '  • Slow via the coast'])).toBe(false)
+    expect(check(result, result)).toBe(false)
+  })
   it('requires fresh matching answer evidence', () => {
     const one = ['Question 1/1 (1 unanswered)', ...sync.slice(1,6), 'tab to add notes | enter to submit answer | esc to interrupt']
     const result = ['• Questions 1/1 answered','  • Pick a route.', '    answer: Fast']

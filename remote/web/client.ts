@@ -151,6 +151,7 @@ const SILENCE_MS = 20000
 export const noAnswer = 'The PC did not answer. Try again.'
 const REQUEST_MS = 45000
 const reads: Record<string, number> = {
+  'notices.check': 10000,
   'tasks.get': 10000,
   'file.search': 10000, 'session.list': 75000, 'agent.tree': REQUEST_MS, 'thread.get': REQUEST_MS, 'tool.get': REQUEST_MS,
   'media.read': 60000, 'media.thumb': 60000, 'command.list': REQUEST_MS, 'account.refresh': REQUEST_MS, watch: REQUEST_MS,
@@ -440,7 +441,7 @@ const closures: Record<number, [string, Recovery]> = {
 export type Device = { id: string; online: boolean; seen: number }
 
 /** The request can hang after a network switch, so it always has a deadline. */
-export async function listDevices(signal?: AbortSignal): Promise<{ status?: number; devices?: Device[] }> {
+export async function listDevices(signal?: AbortSignal): Promise<{ status?: number; devices?: Device[]; idleExpired?: boolean }> {
   const stop = new AbortController()
   const abort = () => stop.abort()
   signal?.addEventListener('abort', abort, { once: true })
@@ -448,7 +449,8 @@ export async function listDevices(signal?: AbortSignal): Promise<{ status?: numb
   try {
     const response = await fetch('/api/devices', { cache: 'no-store', signal: stop.signal })
     const rows = response.ok ? await response.json() : undefined
-    return { status: response.status, devices: Array.isArray(rows) ? rows : undefined }
+    return { status: response.status, devices: Array.isArray(rows) ? rows : undefined,
+      idleExpired: response.status === 401 && response.headers.get('X-Swarmterm-Session') === 'idle' }
   } catch {
     return {}
   } finally {

@@ -34,6 +34,13 @@ export function reattachResolver(
     const pane = leaf.terminalId ? open.get(leaf.terminalId) : undefined
     if (!pane) return undefined
     open.delete(pane.terminalId)
-    return { terminalId: pane.terminalId, agentId: pane.meta?.agentId ?? 'terminal', cwd: pane.cwd }
+    const agent = pane.meta?.agentId ?? 'terminal'
+    // Legacy hosts can lack any verifiable account. Keep their live PTY,
+    // but do not attribute its usage, limits or switches to Default.
+    const unknownOwner = (agent === 'claude-code' || agent === 'codex') && pane.meta?.accountId === undefined
+    return {
+      terminalId: pane.terminalId, spawn: pane.spawnId, agentId: unknownOwner ? 'terminal' : agent, cwd: pane.cwd,
+      accountId: pane.meta?.accountId, sessionId: pane.meta?.sessionId
+    }
   }
 }

@@ -100,7 +100,7 @@ describe('shouldArm', () => {
     // A sample from before the last switch is the old account's: no arm.
     const switched = { ...base, lastSwitchedAt: NOW } as PoolRotation
     expect(shouldArm(check({ rotation: switched }))).toBeNull()
-    expect(shouldArm(check({ rotation: switched, usage: { fiveHour: { pct: 85, resetsAt: RESET }, at: NOW + 1 } }))).not.toBeNull()
+    expect(shouldArm(check({ rotation: switched, nowMs: NOW + 1, usage: { fiveHour: { pct: 85, resetsAt: RESET }, at: NOW + 1 } }))).not.toBeNull()
     expect(shouldArm(check({ rotation: switched, usage: undefined }))).toBeNull()
   })
   it('uses the account in the cycle key', () => {
@@ -123,7 +123,7 @@ describe('armVerdict (SWA-119)', () => {
   it('reports stuck for a one-member pool, without a known reset', () => {
     const solo: AccountPool = { ...pool, members: [null] }
     const noReset: MemberInput = { status: 'connected', usage: { fiveHour: { pct: 95, resetsAt: null }, at: NOW } }
-    expect(armVerdict(check({ pool: solo, lookup: lookupOf({ '': noReset }), usage: { fiveHour: { pct: 95, resetsAt: null }, at: NOW } }))).toEqual({ kind: 'stuck', cycleKey: '|five-hour|none' })
+    expect(armVerdict(check({ pool: solo, lookup: lookupOf({ '': noReset }), usage: { fiveHour: { pct: 95, resetsAt: null }, at: NOW } }))).toEqual({ kind: 'stuck', cycleKey: `|five-hour|none:${NOW}` })
   })
   it('shows stuck without a session, but never arms without one', () => {
     expect(armVerdict(check({ sessionId: undefined, lookup: lookupOf({ '': full, b: full, c: full }) }))?.kind).toBe('stuck')
@@ -138,4 +138,12 @@ describe('armVerdict (SWA-119)', () => {
     expect(armVerdict(check({ lookup: allFull, agentId: 'codex' }))).toBeNull()
     expect(armVerdict(check({ lookup: allFull, rotation: { ...initialRotation('p', null, NOW), lastRotationCycle: KEY } }))).toBeNull()
   })
+})
+
+it('bounds uncertain readings and allows a later unknown-reset cycle', () => {
+  const usage = { fiveHour: { pct: 95 }, at: NOW }
+  const first = shouldArm(check({ usage }))!
+  const later = NOW + 10 * 86400_000
+  expect(shouldArm(check({ usage, nowMs: later }))).toBeNull()
+  expect(shouldArm(check({ usage: { ...usage, at: later }, nowMs: later }))?.cycleKey).not.toBe(first.cycleKey)
 })

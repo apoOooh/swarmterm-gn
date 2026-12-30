@@ -831,27 +831,147 @@ pub async fn list_agent_sessions(
     .await
 }
 
-/// Copy one session into another subscription's store so it can be resumed
-/// there (a fork; the source stays). `None` is the default profile.
-/// `false` when the session has no transcript yet, so nothing was copied.
 #[tauri::command]
-pub async fn transfer_agent_session(
-    app: AppHandle,
+pub async fn confirm_session_transfer(
+    webview: tauri::Webview,
+    ticket: String,
+    allowed: bool,
+) -> Result<(), String> {
+    files_main_only(&webview)?;
+    crate::transfer_approval::confirm(&ticket, allowed)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TransferRequest {
+    joining: bool,
+    expected_pool: Option<crate::account_pools::AccountPool>,
+    from_identity: Option<String>,
+    to_identity: Option<String>,
     agent_id: String,
     session_id: String,
     from_account_id: Option<String>,
     to_account_id: Option<String>,
     approved: Option<crate::sessions::share::TransferProfiles>,
+    cwd: String,
+    pool_id: Option<String>,
+}
+
+/// Copy one session into another subscription's store so it can be resumed
+/// there (a fork; the source stays). `None` is the default profile.
+/// `false` when the session has no transcript yet, so nothing was copied.
+#[tauri::command]
+pub async fn transfer_agent_session(
+    ready: Channel<String>,
+    webview: tauri::Webview,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: TransferRequest,
 ) -> Result<bool, String> {
+    let TransferRequest {
+        joining,
+        expected_pool,
+        from_identity,
+        to_identity,
+        agent_id,
+        session_id,
+        from_account_id,
+        to_account_id,
+        approved,
+        cwd,
+        pool_id,
+    } = request;
+    files_main_only(&webview)?;
+    if pool_id.is_some() {
+        crate::pool_wrapup::pool_allowed(&state.admin_policy)?;
+    }
     tauri::async_runtime::spawn_blocking(move || {
-        let (from, to) = crate::sessions::share::transfer_bases(
-            &crate::accounts::list(&app)?,
-            &agent_id,
-            from_account_id.as_deref(),
-            to_account_id.as_deref(),
-            approved.as_ref(),
-        )?;
-        crate::sessions::share::transfer(&agent_id, &session_id, &from, &to)
+        // Validate before reading the session and again before publication.
+        // Keep the store lock through publication only, never while staging.
+        let resolve = || -> Result<_, String> {
+            let profiles = crate::accounts::read_unlocked(&app)?;
+            if let Some(id) = &pool_id {
+                let pools = crate::account_pools::list_unlocked(&app, &profiles)?;
+                if !pools.pools.iter().any(|p| {
+                    Some(p) == expected_pool.as_ref()
+                        && p.id == *id
+                        && p.provider == agent_id
+                        && !pools
+                            .blocks
+                            .contains_key(to_account_id.as_deref().unwrap_or(""))
+                        && p.members.contains(&to_account_id)
+                        && (joining || p.members.contains(&from_account_id))
+                }) {
+                    return Err("The destination is no longer a member of this pool".into());
+                }
+            }
+            let paths = crate::sessions::share::transfer_bases(
+                &profiles,
+                &agent_id,
+                from_account_id.as_deref(),
+                to_account_id.as_deref(),
+                approved.as_ref(),
+            )?;
+            let source = crate::account_status::profile_identity(&agent_id, &paths.0);
+            let target = crate::account_status::profile_identity(&agent_id, &paths.1);
+            if from_identity.as_ref().is_some_and(|id| id != &source)
+                || to_identity.as_ref().is_some_and(|id| id != &target)
+            {
+                return Err("The login changed. Review the selected accounts.".into());
+            }
+            if pool_id.is_some()
+                && crate::account_status::credential_status(&agent_id, &paths.1).state
+                    != crate::account_status::LoginState::Connected
+            {
+                return Err("The destination login is no longer available.".into());
+            }
+            Ok((paths.0, paths.1, source, target))
+        };
+        let bases = {
+            let _lock = crate::accounts::STORE_LOCK
+                .lock()
+                .map_err(|e| e.to_string())?;
+            resolve()?
+        };
+        crate::sessions::share::transfer(&agent_id, &session_id, &bases.0, &bases.1, &cwd, || {
+            // Do not hold the account store lock while waiting for the UI.
+            crate::transfer_approval::request(|ticket| ready.send(ticket).is_ok())?;
+            let lock = crate::accounts::STORE_LOCK
+                .lock()
+                .map_err(|e| e.to_string())?;
+            if resolve()? != bases {
+                return Err("Account profile changed".into());
+            }
+            Ok(lock)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn matches_claude_recipient(
+    webview: tauri::Webview,
+    app: AppHandle,
+    account_id: Option<String>,
+    expected: String,
+    target: String,
+) -> Result<bool, String> {
+    files_main_only(&webview)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = account_config_dir(&app, "claude-code", account_id.as_deref())?;
+        let path = if account_id.is_some() {
+            dir.join(".claude.json")
+        } else {
+            let cfg = std::env::var("CLAUDE_CONFIG_DIR").ok();
+            let Some(home) = crate::sessions::home_dir() else {
+                return Ok(false);
+            };
+            crate::mcp::config::resolve_global_config_path(&home, cfg.as_deref())
+        };
+        Ok(crate::sessions::share::matches_recipient(
+            &path, &dir, &expected, &target,
+        ))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -956,7 +1076,7 @@ pub async fn remote_codex_usage(
     session_id: String,
     account_id: Option<String>,
     previous: Option<String>,
-) -> Result<Option<(String, Option<crate::account_status::Usage>)>, String> {
+) -> Result<Option<crate::remote::model::BoundSample>, String> {
     files_main_only(&webview)?;
     crate::remote::model::usage(webview, session_id, account_id, previous).await
 }
@@ -1720,9 +1840,9 @@ pub async fn save_clipboard_image() -> Result<Option<String>, String> {
 pub async fn list_agent_accounts(
     webview: tauri::Webview,
     app: AppHandle,
-) -> Result<Vec<crate::accounts::AgentAccount>, String> {
+) -> Result<Vec<crate::accounts::ListedAccount>, String> {
     files_main_only(&webview)?;
-    tauri::async_runtime::spawn_blocking(move || crate::accounts::list(&app))
+    tauri::async_runtime::spawn_blocking(move || crate::accounts::listed(&app))
         .await
         .map_err(|_| "Account profile listing interrupted")?
 }
@@ -1763,12 +1883,16 @@ pub async fn set_default_account_name(
 }
 #[tauri::command]
 pub async fn delete_agent_account(
+    state: State<'_, AppState>,
     webview: tauri::Webview,
     app: AppHandle,
     id: String,
 ) -> Result<(), String> {
     files_main_only(&webview)?;
-    tauri::async_runtime::spawn_blocking(move || crate::accounts::delete(&app, &id))
+    let locked = state
+        .admin_policy
+        .is_locked(crate::policy::Lock::AccountPool);
+    tauri::async_runtime::spawn_blocking(move || crate::accounts::delete(&app, &id, locked))
         .await
         .map_err(|_| "Account profile deletion interrupted")?
 }
@@ -1787,6 +1911,9 @@ pub async fn list_account_pools(
     let locked = state
         .admin_policy
         .is_locked(crate::policy::Lock::AccountPool);
+    if locked {
+        return Ok(Default::default());
+    }
     let store = tauri::async_runtime::spawn_blocking(move || crate::account_pools::list(&app))
         .await
         .map_err(|_| "Account pool listing interrupted")??;
@@ -1794,6 +1921,7 @@ pub async fn list_account_pools(
 }
 #[tauri::command]
 pub async fn save_account_pool(
+    expected: Option<crate::account_pools::AccountPool>,
     webview: tauri::Webview,
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1801,12 +1929,13 @@ pub async fn save_account_pool(
 ) -> Result<crate::account_pools::AccountPool, String> {
     files_main_only(&webview)?;
     state.admin_policy.check(crate::policy::Lock::AccountPool)?;
-    tauri::async_runtime::spawn_blocking(move || crate::account_pools::save(&app, pool))
+    tauri::async_runtime::spawn_blocking(move || crate::account_pools::save(&app, pool, expected))
         .await
         .map_err(|_| "Account pool save interrupted")?
 }
 #[tauri::command]
 pub async fn delete_account_pool(
+    expected: crate::account_pools::AccountPool,
     webview: tauri::Webview,
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1814,7 +1943,7 @@ pub async fn delete_account_pool(
 ) -> Result<(), String> {
     files_main_only(&webview)?;
     state.admin_policy.check(crate::policy::Lock::AccountPool)?;
-    tauri::async_runtime::spawn_blocking(move || crate::account_pools::delete(&app, &id))
+    tauri::async_runtime::spawn_blocking(move || crate::account_pools::delete(&app, &id, expected))
         .await
         .map_err(|_| "Account pool deletion interrupted")?
 }
@@ -1826,11 +1955,17 @@ pub async fn set_account_block(
     state: State<'_, AppState>,
     account_id: Option<String>,
     until: Option<u64>,
+    expected_identity: Option<String>,
 ) -> Result<(), String> {
     files_main_only(&webview)?;
     state.admin_policy.check(crate::policy::Lock::AccountPool)?;
     tauri::async_runtime::spawn_blocking(move || {
-        crate::account_pools::set_block(&app, account_id.as_deref(), until)
+        crate::account_pools::set_block(
+            &app,
+            account_id.as_deref(),
+            until,
+            expected_identity.as_deref(),
+        )
     })
     .await
     .map_err(|_| "Account block update interrupted")?
@@ -1848,6 +1983,17 @@ fn live_claude_generation(state: &AppState, terminal_id: &str, spawn_id: &str) -
         .is_some_and(|t| t.spawn_id == spawn_id && t.agent_id.as_deref() == Some("claude-code"))
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArmRequest {
+    terminal_id: String,
+    spawn_id: String,
+    session_id: String,
+    cycle_key: String,
+    pool: crate::account_pools::AccountPool,
+    source: Option<String>,
+}
+
 /// SWA-113: arms the pane's wrap-up notice. Rust builds the handoff folder
 /// (`<local data>/handoffs/<session>`) itself — the renderer never sends a
 /// path — and runs the 14-day cleanup first (armed sessions are kept).
@@ -1855,11 +2001,16 @@ fn live_claude_generation(state: &AppState, terminal_id: &str, spawn_id: &str) -
 pub async fn pool_wrapup_arm(
     webview: tauri::Webview,
     app: AppHandle,
-    terminal_id: String,
-    spawn_id: String,
-    session_id: String,
-    cycle_key: String,
+    request: ArmRequest,
 ) -> Result<crate::pool_wrapup::ArmResult, String> {
+    let ArmRequest {
+        terminal_id,
+        spawn_id,
+        session_id,
+        cycle_key,
+        pool,
+        source,
+    } = request;
     files_main_only(&webview)?;
     let state = app.state::<AppState>();
     crate::pool_wrapup::pool_allowed(&state.admin_policy)?;
@@ -1876,6 +2027,11 @@ pub async fn pool_wrapup_arm(
     // SWA-119: registered until the slot is armed (or the call fails), so a
     // concurrent arm's cleanup keeps this session's folder.
     let _preparing = crate::pool_wrapup::PrepareGuard::new(&session_id);
+    let token = state
+        .wrap_up
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .begin_arm(&terminal_id);
     let session = session_id.clone();
     let worker_app = app.clone();
     let dir = tauri::async_runtime::spawn_blocking(move || {
@@ -1909,15 +2065,18 @@ pub async fn pool_wrapup_arm(
         .wrap_up
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .arm(
+        .finish_arm(
             &terminal_id,
+            token,
             crate::pool_wrapup::Slot {
+                pool,
+                source,
                 spawn_id,
                 session_id,
                 cycle_key,
                 dir: dir.clone(),
             },
-        );
+        )?;
     Ok(crate::pool_wrapup::ArmResult { handoff_dir: dir })
 }
 
@@ -1927,18 +2086,45 @@ pub async fn pool_wrapup_arm(
 #[tauri::command]
 pub async fn pool_wrapup_claim(
     webview: tauri::Webview,
+    app: AppHandle,
     state: State<'_, AppState>,
     terminal_id: String,
     spawn_id: String,
+    session_id: String,
     cycle_key: String,
 ) -> Result<Option<String>, String> {
     files_main_only(&webview)?;
     crate::pool_wrapup::pool_allowed(&state.admin_policy)?;
-    Ok(state
+    if !live_claude_generation(&state, &terminal_id, &spawn_id) {
+        return Ok(None);
+    }
+    let slot = state
         .wrap_up
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .claim(&terminal_id, &spawn_id, &cycle_key))
+        .claim(&terminal_id, &spawn_id, &session_id, &cycle_key);
+    Ok(slot
+        .filter(|s| s.current(&app))
+        .map(|s| crate::pool_wrapup::instruction(&s.dir)))
+}
+
+#[tauri::command]
+pub async fn pool_handoffs_current(
+    webview: tauri::Webview,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+    notice_ms: u64,
+) -> Result<Option<String>, String> {
+    files_main_only(&webview)?;
+    crate::pool_wrapup::pool_allowed(&state.admin_policy)?;
+    let root = crate::pool_wrapup::handoffs_root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _fs = crate::pool_wrapup::folder_lock();
+        crate::pool_wrapup::current_handoffs(&root, &session_id, notice_ms)
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// SWA-113: the renderer gave the notice up (pane left the pool, cycle over).
@@ -1979,14 +2165,47 @@ pub async fn get_account_status(
             .admin_policy
             .is_locked(crate::policy::Lock::AccountPool),
     );
-    let (mut status, dir) = tauri::async_runtime::spawn_blocking(move || {
-        let dir = account_config_dir(&app, &agent_id, account_id.as_deref())?;
-        Ok::<_, String>((crate::account_status::read_status(&agent_id, &dir), dir))
-    })
-    .await
-    .map_err(|_| "Account status check interrupted")??;
-    if live && status.state == crate::account_status::LoginState::Connected {
-        status.usage = crate::account_status::fetch_claude_usage(dir).await;
+    let (mut status, dir, live, app, account_id) =
+        tauri::async_runtime::spawn_blocking(move || {
+            let dir = account_config_dir(&app, &agent_id, account_id.as_deref())?;
+            let status = crate::account_status::read_status(&agent_id, &dir);
+            let live = live
+                && status.state == crate::account_status::LoginState::Connected
+                && crate::account_pools::polling_allowed(&app, account_id.as_deref(), &dir)?;
+            Ok::<_, String>((status, dir, live, app, account_id))
+        })
+        .await
+        .map_err(|_| "Account status check interrupted")??;
+    if live {
+        let result =
+            crate::account_status::fetch_claude_usage(dir.clone(), &mut status.metadata).await;
+        // A login, removal, or pool edit can complete during the network call.
+        let profile = account_id.as_ref().map(|_| dir.clone());
+        let (current, allowed) = tauri::async_runtime::spawn_blocking(move || {
+            let current = crate::account_status::read_status("claude-code", &dir);
+            let allowed = crate::account_pools::polling_allowed(&app, account_id.as_deref(), &dir)?;
+            Ok::<_, String>((current, allowed))
+        })
+        .await
+        .map_err(|_| "Account status check interrupted")??;
+        if !allowed
+            || current.state != status.state
+            || current.metadata.identity != status.metadata.identity
+            || current.metadata.revision != status.metadata.revision
+        {
+            return Ok(current);
+        }
+        match result {
+            Ok(usage) => {
+                state
+                    .rate_limit_usage
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .polled(&profile);
+                status.usage = Some(usage);
+            }
+            Err(kind) => status.metadata.usage_error = Some(kind),
+        }
     }
     Ok(status)
 }

@@ -174,7 +174,9 @@ async fn with_transcript<T: Send + 'static>(
     agent_id: String,
     session_id: String,
     account_id: Option<String>,
-    read: impl FnOnce(&File, &str, bool, &std::path::Path) -> Option<T> + Send + 'static,
+    read: impl FnOnce(&File, &str, bool, &std::path::Path, &std::path::Path) -> Option<T>
+        + Send
+        + 'static,
 ) -> Result<Option<T>, String> {
     webview
         .state::<crate::pty::AppState>()
@@ -200,7 +202,7 @@ async fn with_transcript<T: Send + 'static>(
                 }
             }
             let slot = slots.entry(session_id.clone()).or_default();
-            locate(slot, root, &agent_id, &session_id, Instant::now())
+            locate(slot, root.clone(), &agent_id, &session_id, Instant::now())
         };
         let Ok(Some(path)) = path else {
             return Ok(None);
@@ -211,7 +213,7 @@ async fn with_transcript<T: Send + 'static>(
         let Ok(Some(file)) = try_open_plain(&path, false) else {
             return Ok(None);
         };
-        Ok(read(&file, &session_id, agent_id == "codex", &path))
+        Ok(read(&file, &session_id, agent_id == "codex", &path, &root))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -242,7 +244,7 @@ pub(crate) async fn query(
         agent_id,
         session_id,
         account_id,
-        move |file, session, is_codex, path| {
+        move |file, session, is_codex, path, _| {
             let version = version(file)?;
             let model = if previous.as_ref() == Some(&version) {
                 None
@@ -272,16 +274,43 @@ type Sample = (String, Option<crate::account_status::Usage>);
 // The existing Remote watch detects appends by length even while Windows
 // defers the rollout's modification time until the CLI closes its handle.
 // Never read the JSONL or the large session header again on an unchanged tick.
-fn changed_usage(file: &File, session: &str, previous: Option<&str>) -> Option<Sample> {
+fn changed_usage(
+    file: &File,
+    path: &std::path::Path,
+    session: &str,
+    previous: Option<&str>,
+) -> Option<Sample> {
     let version = version(file)?;
     let mut start = file;
     start.rewind().ok()?;
     if previous == Some(version.as_str()) || !sessions::codex::rollout_matches(file, session) {
         return None;
     }
-    let text = tail(file)?;
-    let sample = crate::account_status::parse_codex_rollout_tail(&text).map(|(usage, _)| usage);
+    let sample = crate::account_status::local_tail(file, path)
+        .and_then(|text| crate::account_status::parse_codex_rollout_tail(&text))
+        .map(|(usage, _)| usage);
     Some((version, sample))
+}
+
+pub(crate) type BoundSample = (String, Option<crate::account_status::Usage>, String);
+
+fn bound_usage(home: &std::path::Path, (version, sample): Sample) -> Option<BoundSample> {
+    use crate::account_status::{credential_status, profile_identity, LoginState};
+    let auth = home.join("auth.json");
+    let changed = std::fs::metadata(&auth).ok()?.modified().ok()?;
+    let status = credential_status("codex", home);
+    if status.state != LoginState::Connected || status.plan.as_deref() == Some("API key") {
+        return None;
+    }
+    let identity = profile_identity("codex", home);
+    if std::fs::metadata(auth).ok()?.modified().ok()? != changed {
+        return None;
+    }
+    let since = changed
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_millis() as u64;
+    Some((version, sample.filter(|s| s.at >= since), identity))
 }
 
 pub(crate) async fn usage(
@@ -289,13 +318,16 @@ pub(crate) async fn usage(
     session_id: String,
     account_id: Option<String>,
     previous: Option<String>,
-) -> Result<Option<Sample>, String> {
+) -> Result<Option<BoundSample>, String> {
     with_transcript(
         webview,
         "codex".into(),
         session_id,
         account_id,
-        move |file, session, _, _| changed_usage(file, session, previous.as_deref()),
+        move |file, session, _, path, root| {
+            let update = changed_usage(file, path, session, previous.as_deref())?;
+            bound_usage(root.parent()?, update)
+        },
     )
     .await
 }
@@ -389,26 +421,37 @@ mod tests {
     }
 
     #[test]
+    fn remote_model_usage_refuses_api_keys_and_signed_out_profiles() {
+        let home = tempfile::tempdir().unwrap();
+        for auth in ["{}", r#"{"OPENAI_API_KEY":"fixture"}"#] {
+            std::fs::write(home.path().join("auth.json"), auth).unwrap();
+            assert!(bound_usage(home.path(), ("v".into(), None)).is_none());
+        }
+    }
+
+    #[test]
     fn remote_model_usage_follows_appends_on_the_same_session() {
         use std::io::Write;
-        let mut file = tempfile::tempfile().unwrap();
+        let temp = tempfile::NamedTempFile::new().unwrap();
+        let path = temp.path();
+        let mut file = temp.reopen().unwrap();
         let header = json!({"type":"session_meta","payload":{"id":"session"}});
         let event = |pct: u8| {
             json!({"timestamp":"2026-12-25T09:10:11Z","type":"event_msg",
             "payload":{"type":"token_count","rate_limits":{"secondary":{"window_minutes":10080,"used_percent":pct}}}})
         };
         writeln!(file, "{header}\n{}", event(72)).unwrap();
-        assert!(changed_usage(&file, "other", None).is_none());
-        let (version, first) = changed_usage(&file, "session", None).unwrap();
-        assert_eq!(first.unwrap().seven_day.unwrap().pct, 72);
-        assert!(changed_usage(&file, "session", Some(&version)).is_none());
+        assert!(changed_usage(&file, path, "other", None).is_none());
+        let (version, first) = changed_usage(&file, path, "session", None).unwrap();
+        assert_eq!(first.unwrap().seven_day.unwrap().pct, 72.0);
+        assert!(changed_usage(&file, path, "session", Some(&version)).is_none());
         file.seek(SeekFrom::End(0)).unwrap();
         let mut ignored = event(99);
         ignored["payload"]["type"] = json!("other");
         writeln!(file, "{}\n{ignored}\n{{", event(78)).unwrap();
-        let (next, sample) = changed_usage(&file, "session", Some(&version)).unwrap();
+        let (next, sample) = changed_usage(&file, path, "session", Some(&version)).unwrap();
         assert_ne!(next, version);
-        assert_eq!(sample.unwrap().seven_day.unwrap().pct, 78);
+        assert_eq!(sample.unwrap().seven_day.unwrap().pct, 78.0);
     }
 
     #[test]

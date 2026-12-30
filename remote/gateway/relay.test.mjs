@@ -35,6 +35,7 @@ async function fixture(t) {
       const user = users[req.headers.cookie]
       if (user?.expires > Date.now()) return user
     },
+    idleExpired: req => req.headers.cookie === 'idle',
     renew: (user) => renewed.push(user),
     log: (event) => events.push(event),
   })
@@ -140,6 +141,16 @@ relayTest('at capacity new upgrades fail without evicting current clients', asyn
   }
   phone.send('still attached')
   assert.deepEqual(await msg(pc), { kind: 'data', value: 'still attached' })
+})
+
+relayTest('only idle device checks carry a wake hint and still require authentication', async ({ http }) => {
+  const hint = 'X-Swarmterm-Session'
+  const response = await http('devices', 'idle')
+  assert.equal(response.status, 401)
+  assert.equal(response.headers.get(hint), 'idle')
+  assert.equal((await http('devices', 'unknown')).headers.get(hint), null)
+  assert.equal((await http('devices', 'a')).headers.get(hint), null)
+  assert.equal((await http('logout', 'idle', {})).headers.get(hint), null)
 })
 
 relayTest('malformed or cross-origin mutations cannot revoke a device or echo input', async ({ http, enroll }) => {
