@@ -39,7 +39,7 @@ export function reattachResolver(
     // but do not attribute its usage, limits or switches to Default.
     const unknownOwner = (agent === 'claude-code' || agent === 'codex') && pane.meta?.accountId === undefined
     return {
-      terminalId: pane.terminalId, agentId: unknownOwner ? 'terminal' : agent, cwd: pane.cwd,
+      terminalId: pane.terminalId, spawn: pane.spawnId, agentId: unknownOwner ? 'terminal' : agent, cwd: pane.cwd,
       accountId: pane.meta?.accountId, sessionId: pane.meta?.sessionId
     }
   }

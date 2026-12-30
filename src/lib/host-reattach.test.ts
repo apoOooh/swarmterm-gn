@@ -33,7 +33,7 @@ describe('reattachResolver', () => {
   it('reattaches a detached pane with the host-known agent and folder', () => {
     const resolve = reattachResolver([pane('t1')], [])
     expect(resolve({ type: 'leaf', agentId: 'terminal', shellId: 'default', cwd: 'C:/p', terminalId: 't1' }))
-      .toEqual({ terminalId: 't1', agentId: 'codex', accountId: null, cwd: 'C:/live' })
+      .toEqual({ terminalId: 't1', spawn: 'g', agentId: 'codex', accountId: null, cwd: 'C:/live' })
   })
 
   it('treats a pane without an agent as a plain terminal', () => {

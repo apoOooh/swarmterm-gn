@@ -113,18 +113,18 @@ export async function runJobs(cwd, runner, logs) {
   // This Windows host builds both editions without the speech engine.
   await job('rust', 'test', 90, [
     'cd src-tauri',
-    'cargo clippy --locked --all-targets --no-default-features -- -D warnings',
-    'cargo clippy --locked --all-targets --no-default-features --features corp -- -D warnings',
-    'cargo test --locked --no-default-features --features corp --lib',
-    'cargo test --locked --no-default-features',
+    'node ../scripts/ci-cache.mjs cargo clippy --locked --all-targets --no-default-features -- -D warnings',
+    'node ../scripts/ci-cache.mjs cargo clippy --locked --all-targets --no-default-features --features corp -- -D warnings',
+    'node ../scripts/ci-cache.mjs cargo test --locked --no-default-features --features corp --lib',
+    'node ../scripts/ci-cache.mjs cargo test --locked --no-default-features',
   ])
   // The host and the supervisor exercise real Windows pipes against test CLIs.
   env.SW_BOOT_TEST_NODE = process.execPath
   env.SW_TEST_HOST = join(cwd, 'src-tauri', 'target', 'debug', 'swarmterm-host.exe')
   env.SW_TEST_RUNTIME = join(cwd, 'remote', 'boot', 'dist', 'runtime.mjs')
   await job('boot', 'test', 30, [
-    'cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --lib -- --ignored --exact remote_boot::tests::isolated_supervisor_handshake_and_desktop_handoff',
-    'cargo build --locked --manifest-path src-tauri/Cargo.toml -p swarmterm-host --no-default-features',
+    'node scripts/ci-cache.mjs cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --lib -- --ignored --exact remote_boot::tests::isolated_supervisor_handshake_and_desktop_handoff',
+    'node scripts/ci-cache.mjs cargo build --locked --manifest-path src-tauri/Cargo.toml -p swarmterm-host --no-default-features',
     'npm run remote:boot:test',
     'pwsh -NoProfile -File scripts/remote-boot/Test-RemoteBoot.ps1',
     'powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/remote-boot/Test-RemoteBoot.ps1',
@@ -140,7 +140,7 @@ export async function runJobs(cwd, runner, logs) {
     const bundle = corp ? '' : ' -BootBundle remote/boot/dist/swarmterm-boot.mjs'
     const setup = `src-tauri/target/release/bundle/nsis/${product}_${version}_x64-setup.exe`
     await job(corp ? 'desktop-corp' : 'desktop', 'build', 90, [
-      `npx tauri build --bundles nsis${config} -- --locked --no-default-features${features}`,
+      `node scripts/ci-cache.mjs tauri build --bundles nsis${config} -- --locked --no-default-features${features}`,
       ...(corp ? [] : [
         'pwsh -NoProfile -File scripts/remote-boot/Test-Installer.ps1',
         'pwsh -NoProfile -File scripts/remote-upgrade/Test-Upgrade.ps1 -Scenario payload',
