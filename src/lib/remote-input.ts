@@ -1,3 +1,4 @@
+import { questionView } from './codex-side-question'
 import { remoteChoice, type ChoiceQuestion } from '@/lib/choice-freetext'
 import { matchesPastedRows } from '@/lib/prompt-draft'
 import { BLOCKED_FIELD_MS } from '@/lib/agent-state/hook-signal'
@@ -654,7 +655,7 @@ export function remoteInput(agent: string, screen: RemoteScreen, pasted?: string
     if (field && (!takingInput || field.input === 'answer'))
       return { ...field, cols, steps: 0, ...(field.input === 'message' ? { composer: own, queue } : {}) }
   }
-  if (takingInput) return { input: 'wait', steps: 0, cols, context: JSON.stringify(rows), menu: true }
+  if (takingInput) return { input: 'wait', steps: 0, cols, context: questionView(agent, screen), menu: true }
   // Even an unrecognised menu can change selection without a key from
   // this renderer. Retain marker positions only, never the draft.
   const markers = rows.map((row, i) => /^\s*[›»❯>]/.test(row) ? i : -1).filter(i => i >= 0)
@@ -711,7 +712,7 @@ export function heldScreen(agent: string, screen: RemoteScreen, requested = fals
     kind: requested || REQUEST.test(squash(inline.join(''))) ? 'request' : 'dialog',
     view: JSON.stringify(inline),
   }
-  if (questionTakesInput(agent, screen)) return { kind: 'dialog', view: JSON.stringify(rows) }
+  if (questionTakesInput(agent, screen)) return { kind: 'dialog', view: requested ? JSON.stringify(rows) : questionView(agent, screen) }
   if (composer(agent, screen)) return
   // Its old messages can look like a list or an approval.
   if (isViewer(agent, rows)) return { kind: 'other', view: JSON.stringify(rows.map(row => row.trimEnd())), quit: true }
