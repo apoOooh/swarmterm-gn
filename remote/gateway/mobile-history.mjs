@@ -36,6 +36,39 @@ async function rows(page, first, last) {
 }
 
 export function registerHistory(mobile) {
+  const split = inventory()
+  Object.assign(split.workspaces[0].panes[0], { history: true, agent: 'claude-code', status: 'working' })
+  mobile('history scroll opens each split-view chat at the tail through late message reflow', async (f) => {
+    const { page } = f
+    await page.setViewportSize({ width: 1060, height: 756 })
+    f.content = (q, data) => {
+      const tail = range(1, q.paneId === 'p' ? 28 : 32)
+      for (const m of tail.messages.slice(0, -1)) m.text += ' A sentence that wraps across several lines.'.repeat(6)
+      return { ...data, page: tail }
+    }
+    const gap = () => page.locator('.thread').evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)
+    for (const [name, last] of [['Other pane', 32], ['Remote access', 28], ['Other pane', 32]]) {
+      await page.getByText(name, { exact: true }).click()
+      await row(page, last).waitFor()
+      await frames(page)
+      assert.ok(await gap() < 2)
+      // Font metrics and inline previews can settle after the initial commit
+      // without changing the size of the viewport or causing a React render.
+      await page.locator('.thread .assistant').first().evaluate(el => { el.style.paddingBottom = '140px' })
+      await frames(page)
+      assert.ok(await gap() < 2, name + ' opened ' + await gap() + 'px above the latest message')
+    }
+    await page.setViewportSize({ width: 360, height: 764 })
+    await frames(page)
+    assert.ok(await gap() < 2)
+    await align(page.locator('.thread .assistant').nth(12))
+    await page.locator('.latest').waitFor()
+    await page.locator('.thread .assistant').last().evaluate(el => { el.style.paddingBottom = '160px' })
+    await frames(page)
+    assert.ok(await gap() > 160)
+    assert.deepEqual(cursors(f), [])
+  }, { snapshot: split })
+
   mobile('chat keeps Earlier messages enabled until keyboard activation', async f => {
     const { page } = f
     f.respond = () => ({ page: range(1, 19) })

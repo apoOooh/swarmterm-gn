@@ -80,7 +80,7 @@ function firstVisible(nodes: HTMLCollection, top: number) {
 
 function anchor(el: HTMLElement): Anchor | null {
   const top = el.getBoundingClientRect().top
-  const nodes = el.children
+  const nodes = el.querySelector('.thread-content')!.children
   for (let i = firstVisible(nodes, top); i < nodes.length; i++) {
     let node = nodes[i]
     if (!node.hasAttribute('data-message')) continue
@@ -112,6 +112,7 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
   state = { away: !!this.props.history.position.current }
   private origin?: { anchor: Anchor | null; away: boolean }
   private scroll = createRef<HTMLDivElement>()
+  private content = createRef<HTMLDivElement>()
   private lastTop = 0
   private width = 0
   private visible: Anchor | null = null
@@ -134,6 +135,9 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
     this.remember()
     this.resize = new ResizeObserver(this.resized)
     this.resize.observe(el)
+    // Late font, media and text reflow can change the transcript height
+    // without resizing the scrollport or triggering another React commit.
+    this.resize.observe(this.content.current!, { box: 'border-box' })
   }
   componentWillUnmount() {
     this.resize?.disconnect()
@@ -207,7 +211,7 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
   }
   private findAnchor({ key, item }: RowLocation) {
     const el = this.scroll.current!
-    const row = (id: string) => el.querySelector(':scope > [data-message="' + CSS.escape(id) + '"]')
+    const row = (id: string) => el.querySelector(':scope > .thread-content > [data-message="' + CSS.escape(id) + '"]')
     const match = item ? el.querySelector('[data-tool="' + CSS.escape(key) + '"]') : row(key)
     if (match) return match
     // A gap read can merge two groups; closed groups have no item DOM.
@@ -359,28 +363,30 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
             }
           }}
         >
-          {children ?? (
-            <>
-              {first?.older && (
-                <button className="earlier" disabled={!!pending || this.props.history.searching} onClick={() => this.earlier()}>
-                  Earlier messages
-                </button>
-              )}
-              {sections.some((s) => s.truncated) && <p>Some messages are unavailable.</p>}
-              {!outgoing && first?.found && !first.messages.length && !first.older && <p>No messages yet.</p>}
-              {!first && (!outgoing || delayed) && (absent ? <p>No messages yet.</p> : delayed ? <p role="alert">History unavailable. Check the conversation on your PC.</p>
-                : <p>Reading conversation…</p>)}
-              <ToolDetails.Provider value={this.currentTools()}>
-                <Messages sections={this.props.history.rows} agent={agent} pending={sections.length > 1 && !!pending}
-                  earlier={this.earlier} toggle={this.toggleTools} receipts={this.props.receipts} />
-              </ToolDetails.Provider>
-            </>
-          )}
-          {this.props.working && !error && !this.props.history.stale && (
-            <span className="working-bubble" role="status" aria-label="Working" title="Working">
-              <i /><i /><i />
-            </span>
-          )}
+          <div className="thread-content" ref={this.content}>
+            {children ?? (
+              <>
+                {first?.older && (
+                  <button className="earlier" disabled={!!pending || this.props.history.searching} onClick={() => this.earlier()}>
+                    Earlier messages
+                  </button>
+                )}
+                {sections.some((s) => s.truncated) && <p>Some messages are unavailable.</p>}
+                {!outgoing && first?.found && !first.messages.length && !first.older && <p>No messages yet.</p>}
+                {!first && (!outgoing || delayed) && (absent ? <p>No messages yet.</p> : delayed ? <p role="alert">History unavailable. Check the conversation on your PC.</p>
+                  : <p>Reading conversation…</p>)}
+                <ToolDetails.Provider value={this.currentTools()}>
+                  <Messages sections={this.props.history.rows} agent={agent} pending={sections.length > 1 && !!pending}
+                    earlier={this.earlier} toggle={this.toggleTools} receipts={this.props.receipts} />
+                </ToolDetails.Provider>
+              </>
+            )}
+            {this.props.working && !error && !this.props.history.stale && (
+              <span className="working-bubble" role="status" aria-label="Working" title="Working">
+                <i /><i /><i />
+              </span>
+            )}
+          </div>
         </div>
         {this.state.away && !this.props.history.searching && (
           <button className="latest" onClick={() => this.setState({ away: false })}>↓ Latest</button>

@@ -104,7 +104,7 @@ export function ChatSearch({ history, thread, agent }: {
     const messages = new Map(sections.flatMap(s=>s.messages.map(m=>[m.key,m] as const)))
     const found:Hit[]=[]
     const highlights = typeof Highlight === 'function' && CSS.highlights ? new Highlight() : undefined
-    const rows = [...root.querySelectorAll<HTMLElement>(':scope > [data-message]')].reverse()
+    const rows = [...root.querySelectorAll<HTMLElement>(':scope > .thread-content > [data-message]')].reverse()
     const totals={user:0,assistant:0}
     for (const row of rows) {
       const key = row.dataset.message!
