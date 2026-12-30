@@ -1,28 +1,22 @@
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useConfirmation } from './confirmation'
 import { installed } from './display'
 import { unsaved } from './unsaved'
-import { dismissUpdate, served, useUpdate } from './update'
+import { dismissUpdate, reachable, unreachable, useUpdate } from './update'
 
 /** Reloads on a tap only, and asks first if that would lose something. */
 export function ReloadButton({ label }: { label: string }) {
   const confirmation = useConfirmation<never>()
   const [problem, warn] = useState('')
-  const busy = useRef(false)
+  const [checking, check] = useState(false)
   async function reload(trigger: HTMLButtonElement) {
-    if (busy.current) return
-    busy.current = true
+    if (checking) return
+    check(true)
     warn('')
-    try {
-      // Without a connection a reload leaves an app window on an error page.
-      await served()
-    } catch {
-      warn('Cannot reach SwarmTerm. Check your connection.')
-      return
-    } finally {
-      busy.current = false
-    }
+    const found = await reachable()
+    check(false)
+    if (!found) return warn(unreachable)
     if (!unsaved()) return location.reload()
     confirmation.ask({
       trigger, title: 'Discard and reload?', target: 'SwarmTerm Remote',
@@ -33,18 +27,21 @@ export function ReloadButton({ label }: { label: string }) {
   }
   return <>
     {problem && <span role="alert">{problem}</span>}
-    <button onClick={e => void reload(e.currentTarget)}>{label}</button>
+    <button onClick={e => void reload(e.currentTarget)}>{checking ? 'Checking…' : label}</button>
     {confirmation.dialog && createPortal(confirmation.dialog, document.body)}
   </>
 }
 
 export function UpdateNotice() {
-  if (useUpdate() !== 'ready') return null
+  const ready = useUpdate() === 'ready'
+  // The empty region stays, so screen readers announce what appears in it.
   return (
-    <div role="status" className="resume-status">
-      <span>Update ready</span>
-      <ReloadButton label="Reload" />
-      <button aria-label="Dismiss update notice" onClick={dismissUpdate}>×</button>
+    <div role="status" className="update-status">
+      {ready && <div className="update-notice">
+        <span>Update ready</span>
+        <ReloadButton label="Reload" />
+        <button aria-label="Dismiss update notice" onClick={dismissUpdate}>×</button>
+      </div>}
     </div>
   )
 }

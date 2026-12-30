@@ -70,6 +70,9 @@ function store(kind: typeof fields[number], value: string) {
   return expires
 }
 
+/** Looks like a link from the PC. `openInvitation` decides whether it is a good one. */
+export const isPairingLink = (hash: string) => fields.some(field => hash.startsWith('#' + field + '='))
+
 type Entry = { invitation?: Invitation; problem?: string; auth?: 'start' | 'return' }
 
 export function openInvitation(hash: string): Entry {

@@ -32,6 +32,7 @@ import { PairingApproval } from './pairing-approval'
 import { draftIdentity } from './drafts'
 import { homeScreenApp } from './display'
 import { useUnsaved } from './unsaved'
+import { reachable, unreachable } from './update'
 import { useComposer } from './use-composer'
 import { RecentSessions } from './recent'
 import { useHistory } from './thread'
@@ -102,7 +103,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   })
   const busy = acting || sending
   const draft = messages.active.text
-  const unsent = !!(draft || messages.active.files?.length || messages.previous.length || messages.waiting.length)
+  const unsent = !!(draft || messages.active.quote || messages.active.files?.length || messages.previous.length || messages.waiting.length)
   useUnsaved(unsent || busy || !!pressing || !!pairingCode)
   const canChat = !!p && (p.history || (!w?.saved && supported(p.agent)))
   const readLive = !canChat || (live ?? !p?.history)
@@ -418,8 +419,9 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   }
   // An iPhone app cannot open a second window for this, and going to the
   // sign-in page unloads this one.
-  function signInHere(trigger: HTMLButtonElement) {
+  async function signInHere(trigger: HTMLButtonElement) {
     const go = () => location.assign('/auth/login')
+    if (!await reachable()) return notify(unreachable)
     if (!unsent) return go()
     confirmation.ask({
       trigger, title: 'Discard local drafts and sign in?', target: 'PC · ' + pc.slice(0, 8),
@@ -433,7 +435,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
       await navigator.clipboard.writeText(text)
       notify(name + ' copied.')
     } catch {
-      notify('Select the read-only text below and copy it manually.')
+      notify('Select the read-only text and copy it manually.')
     }
   }
   function cancelPairing() {
@@ -721,7 +723,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                 <button className="primary" onClick={() => takeOver.current()}>Use here</button>
               </>
             ) : problem === 'expired' && homeScreenApp() ? (
-              <button className="primary" onClick={e => signInHere(e.currentTarget)}>Sign in here</button>
+              <button className="primary" onClick={e => void signInHere(e.currentTarget)}>Sign in here</button>
             ) : problem === 'expired' && (
               <button className="primary"
                 onClick={() => {

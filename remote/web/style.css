@@ -9,6 +9,8 @@
   --accent: #83e2ba;
   --warn: #ffca80;
   --danger: #ffa8ac;
+  /* Whatever is first in the page keeps clear of the status bar. */
+  --inset-top: env(safe-area-inset-top);
   font: 16px/1.5 system-ui, sans-serif;
   background: var(--bg);
   color: var(--text);
@@ -48,7 +50,7 @@ header,
 }
 header {
   justify-content: space-between;
-  padding: max(10px, env(safe-area-inset-top)) 16px 10px;
+  padding: max(10px, var(--inset-top)) 16px 10px;
   border-bottom: 1px solid var(--edge);
 }
 .brand {
@@ -197,7 +199,7 @@ pre {
 }
 @media (max-width: 380px), (max-height: 520px) {
   header {
-    padding: max(4px, env(safe-area-inset-top)) 8px 4px;
+    padding: max(4px, var(--inset-top)) 8px 4px;
   }
   article {
     padding-inline: 12px;
@@ -352,7 +354,26 @@ pre {
   flex: none;
   max-height: 30dvh;
   overflow: auto;
-  padding-top: max(4px, env(safe-area-inset-top));
+  padding-top: max(4px, var(--inset-top));
+}
+.resume-status ~ *,
+.update-status:not(:empty) ~ * {
+  --inset-top: 0px;
+}
+.update-status[role='status'] {
+  display: block;
+  flex: none;
+  padding: 0;
+}
+.update-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+  padding: max(4px, var(--inset-top)) max(12px, env(safe-area-inset-right)) 4px max(12px, env(safe-area-inset-left));
+}
+.update-notice > :first-child {
+  flex: 1;
 }
 .resume-status small {
   display: block;

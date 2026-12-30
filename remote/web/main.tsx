@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, LogOut, Monitor, MonitorSmartphone, SquareTerminal } from 'lucide-react'
 import { keyProblem, listDevices, post, pairing, forget, pendingPair, storageAdvice, type Device } from './client'
 import {
-  beginPairing, clearInvitation, discardCredentials, invalidLink, openInvitation,
+  beginPairing, clearInvitation, discardCredentials, invalidLink, isPairingLink, openInvitation,
   setupStopped, takeRegistration, type Invitation,
 } from './invitation'
 import { ResumeProvider } from './resume-status'
@@ -14,7 +14,7 @@ import { Session } from './session'
 import { useConfirmation } from './confirmation'
 import { stopNotifications } from './push'
 import { UpdateNotice } from './reload'
-import { unsaved, useUnsaved } from './unsaved'
+import { useUnsaved } from './unsaved'
 import { valid } from '../../src/remote/channel'
 
 // Some mobile browsers resize only the visual viewport for the keyboard.
@@ -227,16 +227,17 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
       trail.visit(trail.current, true)
       if (posting) return warn('SwarmTerm was busy with another step. Scan the code again.')
       if (!pc) return follow(hash)
-      // Only a new window signs in again for the session that is open here.
-      if (hash === '#reauth') return
+      // Nothing else is worth a session. `#reauth` belongs in a new window,
+      // and the session still offers sign-in in this one.
+      if (!isPairingLink(hash)) return
       // The link stays in this closure. Opening it now would replace the
       // credentials of a pairing that the user may want to keep.
-      const loses = unsaved()
       scanned.cancel()
       scanned.ask({
-        title: 'Leave this session and use the scanned link?', target: 'PC · ' + pc.slice(0, 8), neutral: !loses,
-        detail: 'This disconnects the phone from the current PC.' +
-          (loses ? ' Unsent drafts, selected files and unfinished steps in this window are discarded.' : ''),
+        title: 'Leave this session and use the scanned link?', target: 'PC · ' + pc.slice(0, 8),
+        // Said every time: an open editor or form can hold work as well.
+        detail: 'This disconnects the phone from the current PC and discards unsent drafts, selected files ' +
+          'and unfinished steps in this window.',
         action: 'Use scanned link', dismiss: 'Stay here', accept: () => follow(hash),
       })
     }

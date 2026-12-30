@@ -38,6 +38,14 @@ const comeBack = (page, minutes = 6) => page.evaluate((ms) => {
   Date.now = now
 }, minutes * 60000)
 
+async function until(done) {
+  const end = Date.now() + 5000
+  while (!done()) {
+    assert.ok(Date.now() < end, 'Timed out')
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+}
+
 // A reload replaces the document and with it this mark.
 const mark = page => page.evaluate(() => { window.sameDocument = true })
 const same = page => page.evaluate(() => window.sameDocument === true)
@@ -55,9 +63,14 @@ export function registerPwa(mobile) {
     await draft(page, 'Keep this')
     await mark(page)
     const seen = await deploy(page, await nextBuild())
+    await page.evaluate(() => {
+      const real = window.fetch
+      window.pageReads = 0
+      window.fetch = (url, options) => { if (url === '/') window.pageReads++; return real(url, options) }
+    })
     const notice = page.getByRole('status').filter({ hasText: 'Update ready' })
     await comeBack(page, 4)
-    assert.equal(seen.reads, 0, 'At most one check in five minutes')
+    assert.equal(await page.evaluate(() => window.pageReads), 0, 'At most one check in five minutes')
     await comeBack(page)
     await notice.waitFor()
     assert.equal(await same(page), true)
@@ -69,11 +82,19 @@ export function registerPwa(mobile) {
     await button(page, 'Dismiss update notice').tap()
     await notice.waitFor({ state: 'detached' })
     // The version that was dismissed is not announced again, but stays in Settings.
+    const before = seen.reads
     await comeBack(page, 12)
-    await page.waitForTimeout(300)
+    await until(() => seen.reads > before)
+    await page.waitForTimeout(200)
     assert.equal(await notice.count(), 0)
     await button(page, 'Show session controls').tap()
     await button(page, 'Settings').tap()
+    await button(page, 'Reload app').tap()
+    // Leaving the question leaves Settings open.
+    await discard(page).waitFor()
+    await page.keyboard.press('Escape')
+    await discard(page).waitFor({ state: 'detached' })
+    assert.equal(await page.getByRole('dialog', { name: 'Settings' }).isVisible(), true)
     await button(page, 'Reload app').tap()
     await Promise.all([page.waitForEvent('load'), button(discard(page), 'Discard and reload').tap()])
     assert.equal(await same(page), false)
@@ -91,13 +112,74 @@ export function registerPwa(mobile) {
     for (const answer of answers) {
       const seen = await deploy(page, answer)
       await comeBack(page, minutes += 6)
-      const until = Date.now() + 5000
-      while (!seen.reads && Date.now() < until) await page.waitForTimeout(50)
-      assert.equal(seen.reads, 1)
+      await until(() => seen.reads === 1)
       await page.waitForTimeout(200)
       assert.equal(await page.getByText('Update ready').count(), 0)
       await page.unroute(origin + '/')
     }
+  })
+
+  mobile('reloading asks about anything that only this window holds', async (f) => {
+    const { page } = f
+    const settings = { revision: 'one', permissions: { titles: false, logs: false }, boot: undefined }
+    f.respond = (q) => q.op === 'settings.get' ? { settings } : {}
+    f.snapshot.settingsAvailable = true
+    await f.push(f.snapshot)
+    const reload = button(page, 'Reload app')
+    const asks = async () => {
+      await reload.tap()
+      await button(discard(page), 'Cancel').tap()
+      await discard(page).waitFor({ state: 'detached' })
+      assert.equal(await same(page), true)
+    }
+    await standalone(page)
+    await page.reload()
+    await mark(page)
+    await button(page, 'Settings').tap()
+    await page.getByText('Stream captured output').tap()
+    await asks()
+    await button(page, 'Discard edits').tap()
+    await button(page, 'Close settings').tap()
+
+    // Text typed for a CLI menu.
+    await page.getByText('Remote access', { exact: true }).click()
+    f.snapshot.workspaces[0].panes[1].menu = { id: 'm1', view: 'v1' }
+    await f.push(f.snapshot)
+    await button(page, 'Open menu').tap()
+    await button(page, 'Keyboard').tap()
+    await page.getByLabel('Text for the menu').fill('opus')
+    await button(page, 'Show session controls').tap()
+    await button(page, 'Settings').tap()
+    await asks()
+  })
+
+  mobile('with nothing to lose the notice reloads at once', async ({ page }) => {
+    await page.getByText('Remote access', { exact: true }).waitFor()
+    await mark(page)
+    await deploy(page, await nextBuild())
+    await comeBack(page)
+    await Promise.all([page.waitForEvent('load'), button(page, 'Reload').tap()])
+    assert.equal(await same(page), false)
+  })
+
+  mobile('an unfinished registration is asked about and keeps its own link', async (f) => {
+    const { page } = f
+    await standalone(page)
+    const setup = await f.scanSetup()
+    await button(page, 'Register this PC').waitFor()
+    await button(page, 'Settings').tap()
+    await button(page, 'Reload app').tap()
+    await button(discard(page), 'Cancel').tap()
+    await button(page, 'Close settings').tap()
+    // A scan while the gateway still registers this PC must not interfere.
+    const held = Promise.withResolvers()
+    await page.route('**/api/enroll', async (route) => { await held.promise; await route.fallback() })
+    await button(page, 'Register this PC').tap()
+    await page.evaluate((hash) => { location.hash = hash }, 'pair=' + random() + '.' + random())
+    await page.getByText('SwarmTerm was busy with another step. Scan the code again.').waitFor()
+    held.resolve()
+    await page.getByRole('heading', { name: 'Waiting for your PC' }).waitFor()
+    assert.deepEqual([setup.posts, setup.exposed], [1, false])
   })
 
   mobile('an installed window reloads from Settings, but not without a connection', async ({ page }) => {
@@ -130,7 +212,7 @@ export function registerPwa(mobile) {
       if ((r.url() + JSON.stringify(r.headers()) + (r.postData() ?? '')).includes(secret)) leaks.push('request')
     })
     page.on('console', (m) => { if (m.text().includes(secret)) leaks.push('console') })
-    const scan = () => page.evaluate((hash) => { location.hash = hash }, 'pair=' + target + '.' + secret)
+    const scan = (id = target) => page.evaluate((hash) => { location.hash = hash }, 'pair=' + id + '.' + secret)
     const stored = () => page.evaluate((secret) => ({
       text: document.documentElement.outerHTML.includes(secret), address: location.href,
       session: Object.values(sessionStorage).some(v => v.includes(secret)),
@@ -138,8 +220,16 @@ export function registerPwa(mobile) {
     }), secret)
     const dialog = page.getByRole('dialog', { name: 'Leave this session and use the scanned link?' })
 
+    // Nothing but a pairing link may end a session.
+    for (const hash of ['reauth', 'pairing', 'else=' + target]) {
+      await page.evaluate((hash) => { location.hash = hash }, hash)
+      await page.waitForFunction(() => !location.hash)
+    }
+    assert.equal(await dialog.count(), 0)
+    assert.equal(await same(page), true)
+
     await scan()
-    await dialog.getByText(/Unsent drafts/).waitFor()
+    await dialog.getByText(/discards unsent drafts/).waitFor()
     assert.deepEqual(await stored(), { text: false, address: origin + '/', session: false, local: false })
     await button(dialog, 'Stay here').tap()
     await dialog.waitFor({ state: 'detached' })
@@ -147,13 +237,15 @@ export function registerPwa(mobile) {
     assert.deepEqual(await stored(), { text: false, address: origin + '/', session: false, local: false })
     assert.equal(f.connections, 1)
 
-    await scan()
+    await scan(random())
     await dialog.waitFor()
     // A second scan replaces the first question.
     await scan()
+    await page.waitForFunction(() => !location.hash)
     await button(dialog, 'Use scanned link').tap()
     await page.getByRole('heading', { name: 'Waiting for your PC' }).waitFor()
     assert.deepEqual(await stored(), { text: false, address: origin + '/', session: true, local: false })
+    assert.ok(await page.evaluate((id) => sessionStorage.getItem('pair').startsWith(id + '.'), target))
     assert.equal(await same(page), true)
     await button(page, 'Cancel pairing').tap()
     assert.equal((await stored()).session, false)
@@ -178,6 +270,10 @@ export function registerPwa(mobile) {
     await button(page, 'Copy draft').tap()
     await page.getByText('Draft copied.').waitFor()
     assert.equal(await page.evaluate(() => window.copied), 'Copy me')
+    await deploy(page)
+    await button(page, 'Sign in here').tap()
+    await page.getByText('Cannot reach SwarmTerm. Check your connection.').waitFor()
+    await page.unroute(origin + '/')
     await button(page, 'Sign in here').tap()
     const dialog = page.getByRole('dialog', { name: 'Discard local drafts and sign in?' })
     await button(dialog, 'Cancel').tap()

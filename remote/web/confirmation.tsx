@@ -74,8 +74,9 @@ function ConfirmationDialog({ trigger, title, target, secondary, detail, action,
   return (
     <dialog className="remote-dialog confirmation" ref={dialog} aria-labelledby="confirm-title"
       aria-describedby={(question || command ? 'confirm-choice ' : '') + 'confirm-target confirm-detail'}
-      onCancel={(event) => { event.preventDefault(); finish(false) }}
-      onClose={() => finish(false)}
+      // React passes these on to a parent dialog, which would close as well.
+      onCancel={(event) => { event.preventDefault(); event.stopPropagation(); finish(false) }}
+      onClose={(event) => { event.stopPropagation(); finish(false) }}
       onClick={(event) => { if (event.target === event.currentTarget) finish(false) }}>
       <div className="confirm-content">
         <h2 id="confirm-title">

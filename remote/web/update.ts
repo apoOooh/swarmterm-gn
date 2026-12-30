@@ -14,13 +14,17 @@ function version(page: Document) {
 const running = version(document)
 
 /** The version that a reload would load. Fails for anything but this app's page. */
-export async function served() {
+async function served() {
   const response = await fetch('/', { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(6000) })
   if (!response.ok) throw Error()
   const found = version(new DOMParser().parseFromString(await response.text(), 'text/html'))
   if (running && !found) throw Error()
   return found
 }
+
+export const unreachable = 'Cannot reach SwarmTerm. Check your connection.'
+/** Ask before leaving the page: an app window without a connection ends on an error page. */
+export const reachable = () => served().then(() => true, () => false)
 
 let checked = Date.now()
 let checking = false
