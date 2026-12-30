@@ -108,7 +108,9 @@ export async function answerOwnershipDialog(
     }
     if (pinned !== undefined) {
       const session = deps.sessionId()
-      if (session !== carriedSessionId) return { kind: 'stopped', reason: 'session-changed', keys, seen: shownRev !== undefined }
+      if (session !== carriedSessionId && (session !== undefined || shownRev !== undefined)) {
+        return { kind: 'stopped', reason: 'session-changed', keys, seen: shownRev !== undefined }
+      }
       if (shownRev !== undefined && deps.inputRev() !== shownRev) return { kind: 'stopped', reason: 'user-key', keys, seen: true }
       const screen = deps.screen()
       const dialog = STEPS[step].read(screen)
@@ -121,6 +123,7 @@ export async function answerOwnershipDialog(
           return step === 0 ? { kind: 'stopped', reason: 'turn-ended', keys, seen } : { kind: 'answered', keys, consent: false }
         }
       } else {
+        if (session !== carriedSessionId) return { kind: 'stopped', reason: 'session-changed', keys, seen: true }
         if (shownRev === undefined && deps.inputRev() !== priorRev) {
           return { kind: 'stopped', reason: 'user-key', keys, seen: true }
         }

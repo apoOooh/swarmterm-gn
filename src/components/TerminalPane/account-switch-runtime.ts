@@ -23,7 +23,7 @@ import { useAccountPoolStore } from '@/store/account-pool-store'
 import { usePendingSwitchStore } from '@/store/pending-switch-store'
 import { useSubagentStore } from '@/store/subagent-store'
 import { useTerminalTitleStore } from '@/store/terminal-title-store'
-import { useTerminalTypingStore } from '@/store/terminal-typing-store'
+import { automationInputRevision, useTerminalTypingStore } from '@/store/terminal-typing-store'
 
 /**
  * App side of subscription switches (SWA-110): the stores, the session copy
@@ -84,7 +84,7 @@ export const accountSwitchDeps: SwitchDeps = {
   now: () => Date.now(),
   pane: (terminalId) => {
     const leaf = findPane(terminalId)
-    if (!leaf) return undefined
+    if (!leaf || leaf.unverifiedSession) return undefined
     return {
       leafId: leaf.id,
       agentId: leaf.agentId ?? DEFAULT_TEMPLATE_ID,
@@ -117,7 +117,11 @@ export const accountSwitchDeps: SwitchDeps = {
     const fromGeneration = getTerminalGeneration(p.terminalId)
     useAppStore.getState().setPaneAccount(p.leafId, p.to, carried)
     // Same opt-out as the resume thresholds: "ask" leaves every question to the user.
-    if (env !== undefined) void answerOwnership(p.terminalId, fromGeneration, p.sessionId, p.to)
+    // A login first discovered after the transfer cannot stand in for the
+    // recipient approved when the switch was requested.
+    if (env !== undefined && p.binding?.toIdentity) {
+      void answerOwnership(p.terminalId, fromGeneration, p.sessionId, p.to, p.binding.toIdentity)
+    }
   },
   targetOk: (p) => poolTargetCheck?.(p) ?? false,
   limited: (p) => poolLimitedCheck?.(p) ?? false,
@@ -152,21 +156,34 @@ export function setPoolTargetCheck(fn: ((p: PendingSwitch) => boolean) | undefin
   poolTargetCheck = fn
 }
 
-function answerOwnership(terminalId: string, fromGeneration: number | undefined, sessionId: string, accountId: string | undefined): Promise<void> {
+// A resume request and the old leaf's session id are not evidence of
+// what the new PTY opened. Only its own authenticated hook can tell us.
+const observingOwner = new Map<string, (spawn: string, session: string) => void>()
+
+function answerOwnership(terminalId: string, fromGeneration: number | undefined, sessionId: string, accountId: string | undefined, expected: string): Promise<void> {
+  let observed: { spawn: string; session: string } | undefined
+  const observe = (spawn: string, session: string): void => {
+    if (fromGeneration === undefined || getTerminalGeneration(terminalId) !== fromGeneration + 1) return
+    // A different session revokes approval even if the pane switches back.
+    if (!observed || observed.session === sessionId) observed = { spawn, session }
+  }
+  observingOwner.set(terminalId, observe)
   return answerOwnershipDialog(fromGeneration, sessionId, {
     generation: () => getTerminalGeneration(terminalId),
     spawnId: () => getTerminalSpawnId(terminalId),
     sessionId: () => {
       const leaf = findPane(terminalId)
-      return leaf?.sessionId ?? leaf?.resumeSessionId
+      if (observingOwner.get(terminalId) !== observe || !observed ||
+          observed.spawn !== getTerminalSpawnId(terminalId)) return undefined
+      return leaf?.sessionId === sessionId ? observed.session : leaf?.sessionId
     },
     busy: () => {
       const state = useAgentStateStore.getState().byId[terminalId]?.state
       return state === 'working' || state === 'blocked'
     },
-    inputRev: () => getKeyEventCount(terminalId),
+    inputRev: () => automationInputRevision(terminalId, getKeyEventCount(terminalId)),
     screen: () => readScreenText(terminalId, true),
-    recipientMatches: (target) => matchesClaudeRecipient(accountId, target),
+    recipientMatches: (target) => matchesClaudeRecipient(accountId, target, expected),
     live: async () => {
       if (!await isTerminalAgentAlive(terminalId).catch(() => false)) return false
       const leaf = findPane(terminalId)
@@ -177,6 +194,9 @@ function answerOwnership(terminalId: string, fromGeneration: number | undefined,
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     now: Date.now
   }).then((outcome) => devLog('account-switch.ownership', { terminalId, fromGeneration, ...outcome }))
+    .finally(() => {
+      if (observingOwner.get(terminalId) === observe) observingOwner.delete(terminalId)
+    })
 }
 
 /** Drops nobody needs to hear about: the pane is gone or already there. */
@@ -294,6 +314,14 @@ export function requestAccountSwitch(terminalId: string, to: string | undefined,
   const agentId = leaf.agentId ?? DEFAULT_TEMPLATE_ID
   const sessionId = leaf.sessionId ?? leaf.resumeSessionId
   const pending = store.byId[terminalId]
+  if (leaf.unverifiedSession) {
+    if (leaf.accountId === to) return
+    if (joinPoolId !== undefined) useAppStore.getState().setPanePool(leaf.id, undefined)
+    const reason = 'Wait for the running agent to report its current conversation before switching accounts.'
+    store.fail(terminalId, reason)
+    notify(terminalId, reason)
+    return
+  }
   if (!sessionId || (agentId !== 'claude-code' && agentId !== 'codex')) {
     if (leaf.accountId === to) return
     // A missing session can also mean the CLI has not yet reported a turn.
@@ -351,7 +379,7 @@ export function requestPoolSwitch(terminalId: string, to: string | undefined, co
   if (!leaf) return false
   const agentId = leaf.agentId ?? DEFAULT_TEMPLATE_ID
   const sessionId = leaf.sessionId ?? leaf.resumeSessionId
-  if (agentId !== 'claude-code' || !sessionId || !leaf.poolId) return false
+  if (leaf.unverifiedSession || agentId !== 'claude-code' || !sessionId || !leaf.poolId) return false
   const store = usePendingSwitchStore.getState()
   const pending = store.byId[terminalId]
   if (pending !== undefined && pending.source === 'user') return false
@@ -443,6 +471,7 @@ export function useAccountSwitchScheduler(): void {
     // Only a different session ends the old one's subagents (subagent-store).
     const unlistenSession = onAgentSession((e) => {
       if (e.spawnId === getTerminalSpawnId(e.terminalId) && getTerminalStatus(e.terminalId).kind === 'running') {
+        if (e.agentId === 'claude-code') observingOwner.get(e.terminalId)?.(e.spawnId, e.sessionId)
         useSubagentStore.getState().noteSession(e.terminalId, e.sessionId)
       }
     })
@@ -458,6 +487,7 @@ export function useAccountSwitchScheduler(): void {
       window.clearInterval(timer)
       unsubscribe()
       unsubscribeSubagents()
+      observingOwner.clear()
       void unlisten.then((fn) => fn())
       void unlistenSession.then((fn) => fn())
     }

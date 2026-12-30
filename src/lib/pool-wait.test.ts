@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AccountPool } from '@/tauri/accounts'
 import type { MemberInput, MemberLookup } from './account-pool'
+import { poolWaitKey } from './pool-wait-storage'
 import {
   ADOPT_SETTLE_MS,
   ADOPT_WINDOW_MS,
@@ -169,6 +170,14 @@ describe('adoptWaits (restart)', () => {
     expect(adoptWaits([wait], [copy], NOW, NOW)).toEqual({ adopt: [], drop: [] })
     expect(adoptWaits([wait], [copy, restored], NOW, NOW).adopt).toEqual([{ terminalId: 'live', entry: wait }])
     expect(adoptWaits([entry('s1')], [copy, restored], NOW, NOW).drop).toEqual(['s1'])
+  })
+
+  it('drops only a missing copy and ignores a competing unscoped legacy wait', () => {
+    const a = { ...entry('s1'), workspaceId: 'w', paneOwner: 'owner' }
+    const b = { ...a, paneOwner: 'other' }
+    const restored = leaf('live', 's1', { workspaceId: 'w', paneOwner: 'owner' })
+    const plan = adoptWaits([b, a, entry('s1')], [restored], NOW + ADOPT_WINDOW_MS, NOW)
+    expect(plan).toEqual({ adopt: [{ terminalId: 'live', entry: a }], drop: [poolWaitKey(b), 's1'] })
   })
 
   it('keeps a missing pane during the adopt window, drops it after', () => {

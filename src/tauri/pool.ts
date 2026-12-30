@@ -16,7 +16,7 @@ export interface PoolWrapupArm {
   cycleKey: string
 }
 
-export const poolWrapupArm = (arm: PoolWrapupArm): Promise<{ handoffDir: string }> => invoke('pool_wrapup_arm', { ...arm })
+export const poolWrapupArm = (arm: PoolWrapupArm): Promise<{ handoffDir: string }> => invoke('pool_wrapup_arm', { request: arm })
 
 /** The notice text for the prompt path, or `null` when the hook already
  *  delivered it (or the slot is gone): then nothing is written. */

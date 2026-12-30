@@ -3,6 +3,7 @@
 use super::{backup_root, shared_root, stamp, SHARE_LOCK};
 use crate::remote_catalog::{guard, guard_existing, open_plain, same_folder, walk, Candidates};
 use crate::sessions::{claude::encode_project_dir, is_uuid};
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
@@ -135,6 +136,7 @@ fn same_prefix(mut short: File, mut long: &File, mut len: u64) -> Result<bool, S
 
 struct Staged {
     temp: File,
+    src: PathBuf,
     dst: PathBuf,
     bytes: u64,
     prior: Option<u64>,
@@ -154,20 +156,20 @@ fn prior(dst: &Path, src: &File, len: u64) -> Result<Option<u64>, String> {
     }
 }
 
-fn stage(src: &Path, dst: &Path, transcript: bool) -> Result<Option<Staged>, String> {
+fn stage(src: &Path, dst: &Path, transcript: bool) -> Result<Staged, String> {
+    let _source_dir = guard(src.parent().ok_or(UNSAFE)?).ok_or(UNSAFE)?;
     let mut input = open_plain(src, false).ok_or(UNSAFE)?;
     let len = input.metadata().map_err(|_| UNSAFE)?.len();
     let parent = dst.parent().ok_or(UNSAFE)?;
     let _dirs = guard_existing(parent).ok_or(UNSAFE)?;
     let old = prior(dst, &input, len)?;
-    if old == Some(len) {
-        return Ok(None);
-    }
     // Companion files are immutable by name. A transcript alone can
     // extend an earlier copy. Never replace a different fork based on mtime.
-    if old.is_some() && !transcript {
+    if old.is_some_and(|n| n != len) && !transcript {
         return Err(CONFLICT.into());
     }
+    // Keep an independent snapshot even for identical files. Either copy
+    // could be edited in place while the user confirms the transfer.
     // Nothing goes into the destination profile before final approval,
     // including the session directory name. The OS reclaims this private
     // handle on process exit even if the application crashes mid-copy.
@@ -177,32 +179,108 @@ fn stage(src: &Path, dst: &Path, transcript: bool) -> Result<Option<Staged>, Str
     if bytes != len {
         return Err(CHANGED.into());
     }
-    Ok(Some(Staged {
+    Ok(Staged {
         temp,
+        src: src.to_owned(),
         dst: dst.to_owned(),
         bytes,
         prior: old,
-    }))
+    })
 }
 
-fn stage_tree(src: &Path, dst: &Path, pending: &mut Vec<Staged>) -> Result<(), String> {
-    let Some(_guard) = guard_existing(src).ok_or(UNSAFE)? else {
-        return Ok(());
-    };
-    for entry in fs::read_dir(src).map_err(|_| UNSAFE)? {
-        let entry = entry.map_err(|_| UNSAFE)?;
-        let target = dst.join(entry.file_name());
-        if entry.file_type().map_err(|_| UNSAFE)?.is_dir() {
-            stage_tree(&entry.path(), &target, pending)?;
-        } else if let Some(file) = stage(&entry.path(), &target, false)? {
-            pending.push(file);
+// Relative names and types, including empty directories. File contents
+// are pinned by the private snapshots above.
+type Manifest = BTreeMap<PathBuf, bool>;
+
+fn manifest(root: &Path) -> Result<Manifest, String> {
+    fn visit(root: &Path, dir: &Path, out: &mut Manifest) -> Result<(), String> {
+        let _dir = guard(dir).ok_or(UNSAFE)?;
+        out.insert(dir.strip_prefix(root).map_err(|_| UNSAFE)?.to_owned(), true);
+        for entry in fs::read_dir(dir).map_err(|_| UNSAFE)? {
+            let entry = entry.map_err(|_| UNSAFE)?;
+            let path = entry.path();
+            let kind = entry.file_type().map_err(|_| UNSAFE)?;
+            if kind.is_dir() {
+                visit(root, &path, out)?;
+            } else if kind.is_file() {
+                out.insert(
+                    path.strip_prefix(root).map_err(|_| UNSAFE)?.to_owned(),
+                    false,
+                );
+            } else {
+                return Err(UNSAFE.into());
+            }
         }
+        Ok(())
     }
-    Ok(())
+    let mut out = Manifest::new();
+    if let Some(_dir) = guard_existing(root).ok_or(UNSAFE)? {
+        visit(root, root, &mut out)?;
+    }
+    Ok(out)
+}
+
+struct Companions {
+    source: PathBuf,
+    target: PathBuf,
+    original: Manifest,
+    existing: Manifest,
+    files: Vec<Staged>,
+}
+
+impl Companions {
+    fn stage(source: PathBuf, target: PathBuf) -> Result<Self, String> {
+        let original = manifest(&source)?;
+        let existing = manifest(&target)?;
+        if existing
+            .iter()
+            .any(|(path, dir)| original.get(path) != Some(dir))
+        {
+            return Err(CONFLICT.into());
+        }
+        let mut files = Vec::new();
+        for (path, dir) in &original {
+            if !dir {
+                files.push(stage(&source.join(path), &target.join(path), false)?);
+            }
+        }
+        Ok(Self {
+            source,
+            target,
+            original,
+            existing,
+            files,
+        })
+    }
+
+    fn revalidate(&self) -> Result<(), String> {
+        if manifest(&self.source)? != self.original || manifest(&self.target)? != self.existing {
+            return Err(CHANGED.into());
+        }
+        self.files.iter().try_for_each(Staged::revalidate)
+    }
 }
 
 impl Staged {
+    fn revalidate(&self) -> Result<(), String> {
+        let _src = guard(self.src.parent().ok_or(UNSAFE)?).ok_or(UNSAFE)?;
+        let _dst = guard_existing(self.dst.parent().ok_or(UNSAFE)?).ok_or(UNSAFE)?;
+        let source = open_plain(&self.src, false).ok_or(UNSAFE)?;
+        if source.metadata().map_err(|_| CHANGED)?.len() != self.bytes
+            || !same_prefix(source, &self.temp, self.bytes)?
+        {
+            return Err(CHANGED.into());
+        }
+        if prior(&self.dst, &self.temp, self.bytes)? != self.prior {
+            return Err(CONFLICT.into());
+        }
+        Ok(())
+    }
+
     fn publish(mut self, codex: bool) -> Result<(), String> {
+        if self.prior == Some(self.bytes) {
+            return Ok(());
+        }
         let parent = self.dst.parent().ok_or(UNSAFE)?;
         let mut dirs = guard_existing(parent).ok_or(UNSAFE)?;
         if dirs.is_none() {
@@ -219,16 +297,20 @@ impl Staged {
         {
             return Err(CONFLICT.into());
         }
+        let publish = || {
+            if self.prior.is_none() {
+                out.persist_noclobber(&self.dst)
+            } else {
+                out.persist(&self.dst)
+            }
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        };
         if codex {
-            crate::account_status::mark_copied_rollout(&self.dst, self.bytes)?;
-        }
-        if self.prior.is_none() {
-            out.persist_noclobber(self.dst)
+            crate::account_status::publish_copied_rollout(&self.dst, self.bytes, publish)
         } else {
-            out.persist(self.dst)
+            publish()
         }
-        .map(|_| ())
-        .map_err(|e| e.to_string())
     }
 }
 
@@ -242,9 +324,20 @@ pub fn transfer<G>(
     cwd: &str,
     authorize: impl FnOnce() -> Result<G, String>,
 ) -> Result<bool, String> {
-    let _lock = SHARE_LOCK.lock().map_err(|e| e.to_string())?;
-    let shared = super::load().claude.then(shared_root).transpose()?;
-    transfer_at(agent_id, id, from, to, cwd, shared.as_deref(), authorize)
+    let staging = SHARE_LOCK.lock().map_err(|e| e.to_string())?;
+    let settings = super::load();
+    let shared = settings.claude.then(shared_root).transpose()?;
+    transfer_at(agent_id, id, from, to, cwd, shared.as_deref(), || {
+        // Profile enrollment holds STORE_LOCK before SHARE_LOCK. Never wait
+        // for the UI or the account store while holding the share lock.
+        drop(staging);
+        let approved = authorize()?;
+        let publishing = SHARE_LOCK.lock().map_err(|e| e.to_string())?;
+        if super::load() != settings {
+            return Err(CHANGED.into());
+        }
+        Ok((publishing, approved))
+    })
 }
 
 pub(super) fn transfer_at<G>(
@@ -275,42 +368,44 @@ pub(super) fn transfer_at<G>(
         return Err(INVALID.into());
     }
     let _source_dir = guard(src.parent().ok_or(UNSAFE)?).ok_or(UNSAFE)?;
-    let src_file = open_plain(&src, false).ok_or(UNSAFE)?;
-    let len = src_file.metadata().map_err(|_| UNSAFE)?.len();
     let dst = to_root.join(rel);
     if locate(&to_root, id, codex)?.is_some_and(|path| path != dst) {
         return Err(CONFLICT.into());
     }
     let transcript = stage(&src, &dst, true)?;
-    let snapshot = transcript.as_ref().map_or(&src_file, |t| &t.temp);
-    verify(snapshot, codex, id, cwd)?;
+    verify(&transcript.temp, codex, id, cwd)?;
     let mut companions = Vec::new();
-    if !codex {
-        stage_tree(
-            &src.with_extension(""),
-            &dst.with_extension(""),
-            &mut companions,
-        )?;
-        stage_tree(
-            &root(from, "file-history", shared)?.join(id),
-            &root(to, "file-history", shared)?.join(id),
-            &mut companions,
-        )?;
+    let history = || -> Result<_, String> {
+        Ok((
+            root(from, "file-history", shared)?,
+            root(to, "file-history", shared)?,
+        ))
+    };
+    let history_roots = (!codex).then(history).transpose()?;
+    if let Some((source, target)) = &history_roots {
+        companions.push(Companions::stage(
+            src.with_extension(""),
+            dst.with_extension(""),
+        )?);
+        companions.push(Companions::stage(source.join(id), target.join(id))?);
     }
     let _approved = authorize()?;
-    if src_file.metadata().map_err(|_| CHANGED)?.len() != len
-        || !same_prefix(open_plain(&src, false).ok_or(UNSAFE)?, snapshot, len)?
+    if root(from, sub, shared)? != from_root
+        || root(to, sub, shared)? != to_root
+        || (!codex).then(history).transpose()? != history_roots
         || locate(&from_root, id, codex)?.as_ref() != Some(&src)
     {
         return Err(CHANGED.into());
     }
     let _target_dir = guard_existing(dst.parent().ok_or(UNSAFE)?).ok_or(UNSAFE)?;
-    if locate(&to_root, id, codex)?.is_some_and(|path| path != dst)
-        || prior(&dst, snapshot, len)? != transcript.as_ref().map_or(Some(len), |t| t.prior)
-    {
+    if locate(&to_root, id, codex)?.is_some_and(|path| path != dst) {
         return Err(CONFLICT.into());
     }
-    if transcript.as_ref().is_some_and(|t| t.prior.is_some()) {
+    // Verify every tree before publishing the first file. A late conflict
+    // in file-history must not disclose a partial set of project results.
+    companions.iter().try_for_each(Companions::revalidate)?;
+    transcript.revalidate()?;
+    if transcript.prior.is_some_and(|n| n != transcript.bytes) {
         let backup = backup_root()
             .unwrap_or_else(|_| to.join("session-share-backups"))
             .join(stamp())
@@ -322,11 +417,9 @@ pub(super) fn transfer_at<G>(
         let _dir = guard(parent).ok_or(UNSAFE)?;
         fs::copy(&dst, &backup).map_err(|e| e.to_string())?;
     }
-    for file in companions {
+    for file in companions.into_iter().flat_map(|tree| tree.files) {
         file.publish(false)?;
     }
-    if let Some(file) = transcript {
-        file.publish(codex)?;
-    }
+    transcript.publish(codex)?;
     Ok(true)
 }

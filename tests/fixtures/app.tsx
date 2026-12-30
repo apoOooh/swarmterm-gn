@@ -63,6 +63,7 @@ mockIPC(async (command, raw) => {
   }
   if (command === 'list_agent_accounts') { counters.accountReads++; return accounts.map(account => ({ ...account })) }
   if (command === 'save_agent_account') { const input = args.account; const account = { ...input, id: input.id ?? crypto.randomUUID(), configDir: input.configDir ?? '/accounts/' + input.name }; const index = accounts.findIndex(a => a.id === account.id); if (index < 0) accounts.push(account); else accounts[index] = account; return account }
+  if (command === 'get_account_status') return { state: 'connected', identity: args.accountId ?? 'a'.repeat(64) }
   if (command === 'get_default_account_names') return { ...defaultNames }
   if (command === 'set_default_account_name') { const name = String(args.name ?? '').trim(); if (name) defaultNames[args.agentId] = name; else delete defaultNames[args.agentId]; return { ...defaultNames } }
   if (command === 'list_account_pools') return { pools: [], blocks: {} }
@@ -79,7 +80,11 @@ mockIPC(async (command, raw) => {
   }
   if (command === 'list_agent_sessions') { counters.sessionFolders.push(args.folder); return [] }
   // Fixture sessions never have a transcript on disk: nothing to carry.
-  if (command === 'transfer_agent_session') { counters.transfers.push(`${args.sessionId}:${args.fromAccountId ?? 'default'}->${args.toAccountId ?? 'default'}`); return false }
+  if (command === 'transfer_agent_session') {
+    const { sessionId, fromAccountId, toAccountId } = args.request
+    counters.transfers.push(`${sessionId}:${fromAccountId ?? 'default'}->${toAccountId ?? 'default'}`)
+    return false
+  }
   // Terminal host off: nothing survived, so saved workspaces open fresh (SWA-56).
   if (command === 'terminal_host_get_settings') return { enabled: !!upgrade }
   if (command === 'terminal_host_detached') return upgrade ? JSON.parse(upgrade) : []

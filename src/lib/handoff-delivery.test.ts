@@ -20,6 +20,7 @@ vi.mock('@/tauri/terminal', () => ({ isTerminalAgentAlive: vi.fn(async () => fal
 
 import { deliverHandoffBrief } from './handoff-delivery'
 import { useAgentStateStore } from '@/store/agent-state-store'
+import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 
 const ID = 't1'
 
@@ -106,15 +107,32 @@ describe('guarded pool messages', () => {
 
   it('pins paste and Enter to the same spawn and reads back the exact message', async () => {
     const cb = callbacks()
-    deliverHandoffBrief(ID, 1, 'brief', cb, async () => true, { pool: true })
+    const beforeWrite = vi.fn(() => true)
+    deliverHandoffBrief(ID, 1, 'brief', cb, async () => true, { pool: true, beforeWrite })
     await run(5000)
+    expect(beforeWrite).toHaveBeenCalledOnce()
+    expect(beforeWrite.mock.invocationCallOrder[0]).toBeLessThan(reg.writeTerminalChecked.mock.invocationCallOrder[0])
     expect(reg.writeTerminalChecked.mock.calls).toEqual([[ID, 's', '\x1b[200~brief\x1b[201~'], [ID, 's', '\r']])
     expect(reg.getRemoteInput).toHaveBeenCalledWith(ID, 'brief')
     expect(cb.delivered).toHaveBeenCalledOnce()
     expect(reg.submitTerminalPrompt).not.toHaveBeenCalled()
   })
 
-  it.each(['cancel', 'typing', 'restart', 'draft', 'session', 'blocked', 'dead'])('rechecks after claim during %s', async mode => {
+  it('does not consume a held wait and never writes when the final check refuses', async () => {
+    const cb = callbacks()
+    const beforeWrite = vi.fn(() => false)
+    reg.paneHasPromptDraft.mockReturnValue(true)
+    deliverHandoffBrief(ID, 1, 'brief', cb, async () => true, { pool: true, beforeWrite })
+    await run(5000)
+    expect(beforeWrite).not.toHaveBeenCalled()
+    reg.paneHasPromptDraft.mockReturnValue(false)
+    await run(5000)
+    expect(beforeWrite).toHaveBeenCalledOnce()
+    expect(reg.writeTerminalChecked).not.toHaveBeenCalled()
+    expect(cb.failed).toHaveBeenCalledOnce()
+  })
+
+  it.each(['cancel', 'typing', 'broadcast', 'restart', 'draft', 'session', 'blocked', 'dead'])('rechecks after claim during %s', async mode => {
     const cb = callbacks()
     let valid = true
     let alive = true
@@ -122,6 +140,7 @@ describe('guarded pool messages', () => {
       pool: true, valid: () => valid, beforePaste: async () => {
         if (mode === 'cancel') cancel()
         if (mode === 'typing') reg.getKeyEventCount.mockReturnValue(1)
+        if (mode === 'broadcast') useTerminalTypingStore.getState().noteInput(ID, '\x1b[B')
         if (mode === 'restart') reg.getTerminalSpawnId.mockReturnValue('s2')
         if (mode === 'draft') reg.paneHasPromptDraft.mockReturnValue(true)
         if (mode === 'session') valid = false
@@ -148,12 +167,13 @@ describe('guarded pool messages', () => {
     expect(cb.failed).toHaveBeenCalledOnce()
   })
 
-  it.each(['paste', 'submit', 'changed field', 'user key', 'cancel'])('never reports delivery after %s fails', async mode => {
+  it.each(['paste', 'submit', 'changed field', 'user key', 'broadcast', 'cancel'])('never reports delivery after %s fails', async mode => {
     const cb = callbacks()
     reg.writeTerminalChecked.mockImplementation(async (_id, _spawn, data) => {
       if (mode === 'paste' || (mode === 'submit' && data === '\r')) throw Error('rejected')
       if (mode === 'changed field') reg.getRemoteInput.mockReturnValue({ ...reg.getRemoteInput(ID), input: 'wait' })
       if (mode === 'user key') reg.getKeyEventCount.mockReturnValue(1)
+      if (mode === 'broadcast') useTerminalTypingStore.getState().noteInput(ID, '\r', true)
       if (mode === 'cancel') cancel()
     })
     const cancel = deliverHandoffBrief(ID, 1, 'brief', cb, async () => true, { pool: true })

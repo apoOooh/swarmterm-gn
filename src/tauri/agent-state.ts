@@ -70,6 +70,7 @@ export interface AgentContextEvent {
  * emits on change and never emits an empty sample.
  */
 export interface AgentUsageEvent {
+  identity: string
   terminalId: string
   spawnId: string
   fiveHour: { pct: number; resetsAt: number | null } | null
@@ -108,6 +109,7 @@ export function timeZoneCode(zone: string): number {
 }
 
 export interface AgentLimitEvent {
+  identity: string
   terminalId: string
   spawnId: string
   sessionId: string

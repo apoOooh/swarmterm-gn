@@ -40,7 +40,7 @@ import {
 import { LayoutPreview } from './LayoutPreview'
 import { RecentsDialog } from './RecentsDialog'
 import { SessionRow } from './SessionRow'
-import { carryResumePanes, retargetResumePanes, type SessionTargets } from '@/lib/session-transfer'
+import { bindResumeTransfers, carryResumePanes, retargetResumePanes, type SessionTargets } from '@/lib/session-transfer'
 import { transferAgentSession } from '@/tauri/sessions'
 import { useNotificationCenterStore } from '@/store/notification-center-store'
 import { SessionsDialog } from './SessionsDialog'
@@ -314,13 +314,20 @@ export function Welcome(): ReactElement {
       // provisioning. Never silently launch on Default if the choice vanished.
       const chosen = agentIds.flatMap(agent => agent && accountSelections[agent] ? [accountSelections[agent]] : [])
       const poolIds = [...new Set(chosen.flatMap(s => s.mode === 'pool' ? [s.poolId] : []))]
-      const explicit = poolIds.length > 0 || chosen.some(s => s.mode === 'fixed' && s.accountId)
+      let bindings: Awaited<ReturnType<typeof bindResumeTransfers>>
+      try {
+        bindings = await bindResumeTransfers(resumePanes, useAgentAccountsStore.getState)
+      } catch {
+        setSubmitError('A session login changed or could not be verified. Check your account choices.')
+        return
+      }
+      const explicit = bindings.size > 0 || poolIds.length > 0 || chosen.some(s => s.mode === 'fixed' && s.accountId)
       const snapshot = () => JSON.stringify(poolIds.map(id => useAccountPoolStore.getState().pools.find(p => p.id === id)))
       const original = snapshot()
       const valid = () => {
         if (!explicit) return true
         const current = useAgentAccountsStore.getState()
-        if (!current.error && original === snapshot() && poolIds.every(id => pickPoolStart(id)) &&
+        if (!current.error && [...bindings.values()].every(g => g.canCommit()) && original === snapshot() && poolIds.every(id => pickPoolStart(id)) &&
           chosen.every(s => s.mode !== 'fixed' || !s.accountId || current.accounts.some(a =>
             a.id === s.accountId && accounts.some(old => old.id === a.id && old.configDir === a.configDir)))) return true
         setSubmitError('A selected account or pool changed or is unavailable. Check your choices before creating the workspace.')
@@ -366,7 +373,7 @@ export function Welcome(): ReactElement {
       // Copy each session into its chosen subscription before the pane
       // resumes it there. A failed copy keeps that pane on its original
       // subscription (the conversation is never dropped) and says so.
-      const { panes: panesToResume, failed } = await carryResumePanes(resumePanes, transferAgentSession)
+      const { panes: panesToResume, failed } = await carryResumePanes(resumePanes, transferAgentSession, bindings)
       if (!valid()) return
       // Welcome closes once the workspace exists, so report in the bell.
       if (failed.length > 0) {

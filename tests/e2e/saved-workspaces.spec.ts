@@ -223,7 +223,7 @@ test('delayed session and usage events cannot attach to a new spawn or another p
     const leaves = () => f.useAppStore.getState().workspaces[0].layout.children.flatMap((n: any) => n.children)
     const claude = leaves().find((l: any) => l.agentId === 'claude-code')
     const codex = leaves().find((l: any) => l.agentId === 'codex')
-    const old = { terminalId: claude.terminalId, spawnId: 'old', atMs: Date.now() - 10 }
+    const old = { terminalId: claude.terminalId, identity: 'a'.repeat(64), spawnId: 'old', atMs: Date.now() - 10 }
     await f.emit('agent:session', { ...old, agentId: 'claude-code', sessionId: '99999999-2222-4333-8444-555555555555' })
     await f.emit('agent:usage', { ...old, spawnId: 'live-' + claude.terminalId, fiveHour: { pct: 89.5 } })
     await f.emit('agent:usage', { ...old, atMs: Date.now(), fiveHour: { pct: 98 } })

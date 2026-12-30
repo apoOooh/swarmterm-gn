@@ -500,19 +500,35 @@ pub fn set_block(
     app: &AppHandle,
     account_id: Option<&str>,
     until: Option<u64>,
+    expected_identity: Option<&str>,
 ) -> Result<(), String> {
     let _lock = accounts::STORE_LOCK.lock().map_err(|e| e.to_string())?;
     let profiles = accounts::read_unlocked(app)?;
     let path = store_path(app)?;
-    let now = now_ms();
-    let before = reconcile(&path, &profiles)?;
-    set_block_at(&path, &profiles, account_id, until, now)?;
+    set_bound_block(&path, &profiles, account_id, until, expected_identity)
+}
+
+fn set_bound_block(
+    path: &Path,
+    profiles: &[AgentAccount],
+    account_id: Option<&str>,
+    until: Option<u64>,
+    expected_identity: Option<&str>,
+) -> Result<(), String> {
+    let before = reconcile(path, profiles)?;
     let key = account_id.unwrap_or_default();
-    let mut bound = bindings(&path);
+    // Read under the profile lock and persist that exact binding. A login
+    // change during the write is then caught by the next reconciliation.
+    let identity = block_identity(profiles, key);
+    if expected_identity.is_some() && identity.as_deref() != expected_identity {
+        return Err("Account login changed".into());
+    }
+    set_block_at(path, profiles, account_id, until, now_ms())?;
+    let mut bound = bindings(path);
     bound.retain(|id, (expiry, _)| before.blocks.get(id) == Some(expiry));
     if let Some(until) = until {
         if until >= before.blocks.get(key).copied().unwrap_or_default() {
-            if let Some(identity) = block_identity(&profiles, key) {
+            if let Some(identity) = identity {
                 bound.insert(key.to_owned(), (until, identity));
             }
         }
@@ -665,6 +681,33 @@ mod tests {
         assert!(save_at(&path, &[], input(vec![None]), NOW).is_err());
         delete_at(&path, &pool.id, NOW).unwrap();
         assert_eq!(read(&path, NOW).unwrap().pools.len(), MAX_POOLS - 1);
+    }
+
+    #[test]
+    fn refuses_queued_blocks_and_clears_after_a_login_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let mut a = profile("claude-code");
+        a.config_dir = dir.path().to_string_lossy().into_owned();
+        let profiles = [a.clone()];
+        let config = dir.path().join(".claude.json");
+        fs::write(&config, br#"{"oauthAccount":{"accountUuid":"A"}}"#).unwrap();
+        let first = block_identity(&profiles, &a.id).unwrap();
+        fs::write(&config, br#"{"oauthAccount":{"accountUuid":"B"}}"#).unwrap();
+        let second = block_identity(&profiles, &a.id).unwrap();
+        let until = now_ms() + 60_000;
+        let apply = |time, identity: &str| {
+            set_bound_block(&path, &profiles, Some(&a.id), time, Some(identity))
+        };
+        assert!(apply(Some(until), &first).is_err());
+        assert!(read(&path, now_ms()).unwrap().blocks.is_empty());
+        apply(Some(until), &second).unwrap();
+        assert!(apply(None, &first).is_err());
+        assert_eq!(
+            reconcile(&path, &profiles).unwrap().blocks.get(&a.id),
+            Some(&until)
+        );
+        assert_eq!(bindings(&path).get(&a.id), Some(&(until, second)));
     }
 
     #[test]

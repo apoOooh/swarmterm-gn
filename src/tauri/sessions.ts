@@ -38,13 +38,13 @@ export const transferAgentSession = (
     try { allowed = guard ? guard.canCommit() : true } catch { /* withdraw approval */ }
     void invoke('confirm_session_transfer', { ticket, allowed }).catch(() => { /* native timeout */ })
   }
-  return invoke('transfer_agent_session', { agentId, sessionId, fromAccountId: fromAccountId ?? null,
-    toAccountId: toAccountId ?? null, approved, cwd, poolId: guard?.poolId, ready, joining: guard?.joining ?? false,
-    expectedPool: guard?.binding?.expectedPool, fromIdentity: guard?.binding?.fromIdentity, toIdentity: guard?.binding?.toIdentity })
+  return invoke('transfer_agent_session', { ready, request: { agentId, sessionId, fromAccountId: fromAccountId ?? null,
+    toAccountId: toAccountId ?? null, approved, cwd, poolId: guard?.poolId, joining: guard?.joining ?? false,
+    expectedPool: guard?.binding?.expectedPool, fromIdentity: guard?.binding?.fromIdentity, toIdentity: guard?.binding?.toIdentity } })
 }
 
-export const matchesClaudeRecipient = (accountId: string | undefined, target: string): Promise<boolean> =>
-  invoke('matches_claude_recipient', { accountId: accountId ?? null, target })
+export const matchesClaudeRecipient = (accountId: string | undefined, target: string, expected: string): Promise<boolean> =>
+  invoke('matches_claude_recipient', { accountId: accountId ?? null, target, expected })
 
 /** Lockstep with `src-tauri/src/sessions/share.rs::ShareSettings`. */
 export interface SessionShareSettings { claude: boolean; includeDefault: boolean }

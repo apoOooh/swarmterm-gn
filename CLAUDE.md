@@ -591,13 +591,14 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   owns the rotation phase `waiting-reset` (rules pure in `lib/pool-wait.ts`).
   `resumeAt` = earliest member reset + 60 s grace (none known = re-check every
   30 min); due is wall clock vs `resumeAt` on a 30 s tick plus
-  visibility/focus — never one long timer (sleep). Persisted by SESSION id in
-  `swarmterm.poolWaits` (`lib/pool-wait-storage.ts`, 8 days, deleted whenever
-  the pane leaves the phase) and re-adopted at start (`adoptWaits`; an
+  visibility/focus — never one long timer (sleep). Persisted by saved workspace, stable pane owner and session id in
+  `swarmterm.poolWaits` (`lib/pool-wait-storage.ts`, 8 days, legacy entries need a
+  unique match) and re-adopted at start (`adoptWaits`; an
   adopted pane acts only after its `agent:session` and idle, or 2 min idle
   for a reattached one). Due: a free other member → `waiting-idle` + `target`
   (SWA-114 switches); own account free → ONE fixed continue prompt via
-  `deliverHandoffBrief` (entry deleted first, so a restart cannot repeat it);
+  `deliverHandoffBrief` (keep the entry while held, remove immediately
+  before the first paste attempt so a restart cannot repeat it);
   the pane worked since `waitingSince` (Claude's own auto-continue) → no
   prompt; `whenExhausted: 'notify'` → notify only.
 - **Account pool switch (SWA-114).** `TerminalPane/pool-rotation-runtime.ts`

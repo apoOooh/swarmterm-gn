@@ -485,22 +485,41 @@ fn publish_context(app: &AppHandle, terminal_id: &str, pct: Option<f64>) {
     }
 }
 
+// Pin observations before emitting across IPC. Login changes need not
+// restart the CLI. Keep config IO off both the terminal lock and Tokio.
+async fn observed_login(profile: Option<std::path::PathBuf>) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = profile.or_else(|| crate::sessions::share::default_base("claude-code"))?;
+        Some(crate::account_status::profile_identity(
+            "claude-code",
+            &path,
+        ))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 /// Record one rate-limit sample for a pane and emit `agent:usage` on change.
 /// Same lock discipline as `publish_context`.
-fn publish_usage(
+async fn publish_usage(
     app: &AppHandle,
     terminal_id: &str,
     spawn_id: &str,
     profile: Option<std::path::PathBuf>,
     limits: rate_limits::RateLimits,
 ) {
+    let at_ms = crate::warroom::now_ms();
     let change = app
         .state::<AppState>()
         .rate_limit_usage
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .record(terminal_id, spawn_id, profile, limits);
+        .record(terminal_id, spawn_id, profile.clone(), limits);
     if let Some(limits) = change {
+        let Some(identity) = observed_login(profile).await else {
+            return;
+        };
         use tauri::Emitter;
         let _ = app.emit(
             "agent:usage",
@@ -508,7 +527,8 @@ fn publish_usage(
                 spawn_id: spawn_id.to_owned(),
                 terminal_id: terminal_id.to_owned(),
                 limits,
-                at_ms: crate::warroom::now_ms(),
+                identity,
+                at_ms,
             },
         );
     }
@@ -586,7 +606,8 @@ async fn status_handler(
             &spawn_id,
             profile,
             rate_limits::parse_query(query.as_deref()),
-        );
+        )
+        .await;
     }
     let connected = app
         .state::<AppState>()
@@ -788,17 +809,21 @@ async fn hook_handler(
                 && session.agent_id == "claude-code"
                 && matches!(body.signal, crate::hook::Signal::Idle)
         }) {
-            let _ = app.emit(
-                "agent:limit",
-                &crate::hook::limit::AgentLimitEvent {
-                    spawn_id: spawn_id.clone(),
-                    session_id: session.session_id.clone(),
-                    terminal_id: terminal_id.clone(),
-                    window: limit.window,
-                    reset: limit.reset,
-                    at_ms: crate::warroom::now_ms(),
-                },
-            );
+            let at_ms = crate::warroom::now_ms();
+            if let Some(identity) = observed_login(config_dir.clone()).await {
+                let _ = app.emit(
+                    "agent:limit",
+                    &crate::hook::limit::AgentLimitEvent {
+                        spawn_id: spawn_id.clone(),
+                        session_id: session.session_id.clone(),
+                        terminal_id: terminal_id.clone(),
+                        window: limit.window,
+                        reset: limit.reset,
+                        identity,
+                        at_ms,
+                    },
+                );
+            }
         }
         // A Stop names the session it belongs to but changes nothing about
         // which one the pane runs; only start and prompt capture it.

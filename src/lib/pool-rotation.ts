@@ -32,6 +32,8 @@ export interface PoolRotation {
   phaseAt: number
   /** Account the cycle started on. */
   fromAccount: MemberId
+  /** Pin a pending wait to the same login even if its folder is reused. */
+  fromIdentity?: string
   sessionId?: string
   spawnId?: string
   trigger?: RotationTrigger

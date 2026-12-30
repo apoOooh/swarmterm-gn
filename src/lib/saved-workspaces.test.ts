@@ -112,10 +112,20 @@ describe('saved workspace snapshots', () => {
     expect(a.resumeSessionId).toBeUndefined()
     expect(b.terminalId).toMatch(/^new-/)
   })
-  it('keeps the session of a reattached pane whose agent did not change', () => {
+  it('keeps a reattached session after the owner and session are verified', () => {
     const restored = fromSaved(saved(), () => crypto.randomUUID(), leaf =>
-      leaf.terminalId === 'ta' ? { terminalId: 'ta', agentId: 'codex', accountId: null, cwd: 'C:/project' } : undefined)
+      leaf.terminalId === 'ta' ? { terminalId: 'ta', agentId: 'codex', accountId: null, cwd: 'C:/project', sessionId: session, verifiedSession: true } : undefined)
     expect(collectLeaves(restored.layout)[0]).toMatchObject({ terminalId: 'ta', sessionId: session, resumeSessionId: session })
+  })
+  it.each([undefined, session])('never infers an unpooled live conversation from launch metadata %s', sessionId => {
+    const restored = fromSaved(saved(), () => crypto.randomUUID(), leaf =>
+      leaf.terminalId === 'ta' ? { terminalId: 'ta', agentId: 'codex', accountId: null, cwd: 'C:/project', sessionId } : undefined)
+    const [leaf] = collectLeaves(restored.layout)
+    expect(leaf.unverifiedSession).toBe(true)
+    expect(leaf.sessionId).toBeUndefined()
+    expect(leaf.resumeSessionId).toBeUndefined()
+    const snapshot = toSaved(restored, 'default', 1)!
+    expect(JSON.stringify(snapshot)).not.toContain('unverifiedSession')
   })
   it('keeps an explicitly selected resume session, but rejects shell injection', () => {
     const single = { ...workspace, layout: { type: 'leaf' as const, id: 'a', terminalId: 'ta', agentId: 'claude-code', resumeSessionId: session } }
@@ -159,8 +169,9 @@ it('only restores a pool on a surviving generation when its session was independ
       terminalId: 'ta', agentId: layout.agentId, accountId: 'a', cwd: layout.cwd, verifiedSession, sessionId
     })).layout
   )[0]
-  for (const leaf of [restore(false), restore(false, session)]) {
+  for (const leaf of [restore(false), restore(false, session), restore(true)]) {
     expect(leaf.accountId).toBe('a')
+    expect(leaf.unverifiedSession).toBe(true)
     expect(leaf.poolId).toBeUndefined()
     expect(leaf.sessionId).toBeUndefined()
   }

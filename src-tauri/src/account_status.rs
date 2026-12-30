@@ -395,9 +395,9 @@ pub fn parse_claude_oauth_usage(body: &[u8], at_ms: u64) -> Option<Usage> {
             Some(value) => {
                 let ms = parse_rfc3339_ms(value.as_str()?)?;
                 let window = if key == "five_hour" {
-                    5 * 3600_000
+                    5 * 3_600_000
                 } else {
-                    7 * 86400_000
+                    7 * 86_400_000
                 };
                 if ms > at_ms.saturating_add(window + 60_000) || ms < at_ms.saturating_sub(60_000) {
                     return None;
@@ -509,6 +509,48 @@ pub(crate) fn mark_copied_rollout(path: &Path, imported_bytes: u64) -> Result<()
     Ok(())
 }
 
+/// The boundary has to be in place before readers can see the new rollout.
+/// If the OS refuses the final rename, the old rollout still belongs to
+/// this account. Restore its exact boundary (including absence).
+pub(crate) fn publish_copied_rollout(
+    path: &Path,
+    imported_bytes: u64,
+    publish: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let marker = path.with_extension("swarmterm-import");
+    let previous = match fs::symlink_metadata(&marker) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Ok(meta) if meta.is_file() && meta.len() <= 20 => {
+            let file = crate::remote_catalog::open_plain(&marker, false)
+                .ok_or("Cannot read usage boundary")?;
+            let mut temp =
+                tempfile::NamedTempFile::new_in(path.parent().ok_or("Missing rollout directory")?)
+                    .map_err(|_| "Cannot save usage boundary")?;
+            let n = std::io::copy(&mut file.take(21), &mut temp)
+                .map_err(|_| "Cannot save usage boundary")?;
+            if n != meta.len() {
+                return Err("Usage boundary changed during transfer".into());
+            }
+            Some(temp)
+        }
+        _ => return Err("Cannot verify usage boundary".into()),
+    };
+    mark_copied_rollout(path, imported_bytes)?;
+    if let Err(error) = publish() {
+        let restored = match previous {
+            Some(temp) => temp.persist(marker).is_ok(),
+            None => fs::remove_file(marker).is_ok(),
+        };
+        if !restored {
+            return Err(
+                "Rollout replacement failed and the usage boundary could not be restored".into(),
+            );
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 pub(crate) fn local_tail(mut file: &fs::File, path: &Path) -> Option<String> {
     let marker = path.with_extension("swarmterm-import");
     let imported = match fs::symlink_metadata(&marker) {
@@ -574,7 +616,7 @@ fn newest_usage(home: &Path, since: u64, now: u64) -> Option<(Usage, Option<Stri
             }
         }
     }
-    files.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    files.sort_unstable_by_key(|row| std::cmp::Reverse(row.0));
     files
         .into_iter()
         .take(8)
@@ -624,7 +666,6 @@ pub(crate) fn credential_status(agent_id: &str, config_dir: &Path) -> AccountSta
 /// Local identifier for a login, independent of routine token refresh.
 /// Only the provider account id and folder contribute, never the token.
 pub(crate) fn profile_identity(agent_id: &str, config_dir: &Path) -> String {
-    use sha2::{Digest, Sha256};
     let (path, pointer) = if agent_id == "claude-code" {
         let config = if std::env::var("CLAUDE_CONFIG_DIR")
             .ok()
@@ -653,6 +694,13 @@ pub(crate) fn profile_identity(agent_id: &str, config_dir: &Path) -> String {
             let org = clean_label(v.pointer("/oauthAccount/organizationUuid"));
             Some(org.map_or_else(|| id.clone(), |org| format!("{id}\0{org}")))
         });
+    identity_for_login(config_dir, account)
+}
+
+/// Shared with the ownership dialog so the visible label and both login
+/// IDs can be checked against a single immutable read of Claude's config.
+pub(crate) fn identity_for_login(config_dir: &Path, account: Option<String>) -> String {
+    use sha2::{Digest, Sha256};
     let dir = config_dir
         .canonicalize()
         .unwrap_or_else(|_| config_dir.to_owned());

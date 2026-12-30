@@ -68,6 +68,7 @@ impl LimitHit {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentLimitEvent {
+    pub identity: String,
     pub spawn_id: String,
     pub session_id: String,
     pub terminal_id: String,

@@ -1,10 +1,9 @@
 /**
  * Persisted account pool reset waits (SWA-115). The rotation store is memory
  * only, but a wait must survive a restart or sleep ("after sleep/restart a
- * due wait resumes without asking", user decision 2026-12-11). Keyed by the
- * agent session id: the one pane identity that survives a restore (runtime
- * terminal ids are reallocated). Holds ids and times only — never prompts
- * or output.
+ * due wait resumes without asking", user decision 2026-12-11). Transfers
+ * preserve the agent session id, so use the saved workspace and stable
+ * leaf owner to distinguish its copies. Never store prompts or output.
  */
 import type { MemberId } from './pool-rotation'
 
@@ -21,6 +20,8 @@ export interface PoolWaitEntry {
   spawnId?: string
   poolId: string
   fromAccount: MemberId
+  /** Native folder digest, optionally followed by the account digest. */
+  fromIdentity?: string
   resumeAt: number
   waitingSince: number
   hardLimit: boolean
@@ -37,6 +38,14 @@ export interface PoolWaitEntry {
 }
 
 const HANDOFFS = new Set(['written', 'none', 'not-needed'])
+
+/** Unscoped keys are legacy waits. Adoption requires a single matching
+ *  pane and rewrites them with that pane's durable owner. */
+export function poolWaitKey(entry: Pick<PoolWaitEntry, 'sessionId' | 'workspaceId' | 'paneOwner'>): string {
+  return entry.paneOwner === undefined && entry.workspaceId === undefined
+    ? entry.sessionId
+    : JSON.stringify([entry.workspaceId ?? null, entry.paneOwner ?? null, entry.sessionId])
+}
 
 /** `sessions::is_uuid` in Rust: 8-4-4-4-12 hex, either case. */
 const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
@@ -104,6 +113,10 @@ function validEntry(v: unknown): PoolWaitEntry | undefined {
     hardLimit: o.hardLimit,
     mode: o.mode
   }
+  if (o.fromIdentity !== undefined) {
+    if (typeof o.fromIdentity !== 'string' || !/^[a-f0-9]{64}(?::[a-f0-9]{64})?$/.test(o.fromIdentity)) return undefined
+    entry.fromIdentity = o.fromIdentity
+  }
   if (typeof o.handoffDir === 'string' && validHandoffDir(o.handoffDir, o.sessionId)) entry.handoffDir = o.handoffDir
   for (const key of ['workspaceId', 'paneOwner', 'spawnId'] as const) {
     const value = o[key]
@@ -128,32 +141,40 @@ export function readPoolWaits(storage: PoolWaitStorage, now: number): Record<str
     return {}
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {}
-  const out: Record<string, PoolWaitEntry> = {}
+  const out: Record<string, PoolWaitEntry> = Object.create(null)
   for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
     const entry = validEntry(value)
-    if (entry === undefined || entry.sessionId !== key) continue
+    if (entry === undefined) continue
+    const scoped = poolWaitKey(entry)
+    if (key !== scoped && key !== entry.sessionId) continue
     if (now - entry.waitingSince > POOL_WAIT_MAX_AGE_MS) continue
     if (entry.suppressed && entry.resumeAt <= now) continue
-    out[key] = entry
+    // Older session-keyed entries may already have the scope fields.
+    // A newer scoped copy always wins over an older duplicate.
+    if (key === scoped || !out[scoped]) out[scoped] = entry
   }
   return out
 }
 
-function write(storage: PoolWaitStorage, all: Record<string, PoolWaitEntry>): void {
+function write(storage: PoolWaitStorage, all: Record<string, PoolWaitEntry>): boolean {
   try {
     storage.setItem(POOL_WAITS_STORAGE_KEY, JSON.stringify(all))
+    return true
   } catch {
     // Quota or a disabled storage: the wait still runs in memory.
+    return false
   }
 }
 
-export function savePoolWait(storage: PoolWaitStorage, entry: PoolWaitEntry, now: number): void {
-  write(storage, { ...readPoolWaits(storage, now), [entry.sessionId]: entry })
+export function savePoolWait(storage: PoolWaitStorage, entry: PoolWaitEntry, now: number, previous?: string): boolean {
+  const all = readPoolWaits(storage, now)
+  if (previous !== undefined) delete all[previous]
+  return write(storage, { ...all, [poolWaitKey(entry)]: entry })
 }
 
-export function deletePoolWait(storage: PoolWaitStorage, sessionId: string, now: number): void {
+export function deletePoolWait(storage: PoolWaitStorage, key: string, now: number): boolean {
   const all = readPoolWaits(storage, now)
-  if (!(sessionId in all)) return
-  delete all[sessionId]
-  write(storage, all)
+  if (!(key in all)) return true
+  delete all[key]
+  return write(storage, all)
 }

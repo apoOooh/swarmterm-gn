@@ -155,13 +155,15 @@ export function poolStartAccount(pool: AccountPool, lookup: MemberLookup, nowMs:
 export function poolMemberLookup(
   provider: AccountPool['provider'],
   accounts: readonly { id: string; agentId: string; aliasesDefault?: boolean }[],
-  statuses: Readonly<Record<string, { state: LoginState } | undefined>>,
+  statuses: Readonly<Record<string, { state: LoginState; identity?: string } | undefined>>,
   usage: Readonly<Record<string, AccountUsage | undefined>>,
   blocks: Readonly<Record<string, number | undefined>>
 ): MemberLookup {
   return member => {
     if (member !== null && !accounts.some(a => a.id === member && a.agentId === provider && !a.aliasesDefault)) return undefined
     const key = `${provider}:${member ?? ''}`
-    return { status: statuses[key]?.state, usage: usage[key], blockedUntil: blocks[blockKey(member)] }
+    const status = statuses[key]
+    const sample = usage[key]
+    return { status: status?.state, usage: sample?.identity === status?.identity ? sample : undefined, blockedUntil: blocks[blockKey(member)] }
   }
 }

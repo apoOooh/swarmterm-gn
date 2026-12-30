@@ -147,6 +147,15 @@ describe('poolMemberLookup', () => {
   const usage = { 'claude-code:a': sample(10, 10), 'claude-code:': sample(20, 20) }
   const lookup = poolMemberLookup('claude-code', accounts, { 'claude-code:a': { state: 'connected' } }, usage, { '': NOW + H })
 
+  it('checks a persisted usage binding against the current login before acting', () => {
+    const bound = { 'claude-code:a': { ...sample(99, 99), identity: 'first' } }
+    const get = (identity?: string) => poolMemberLookup('claude-code', accounts,
+      { 'claude-code:a': { state: 'connected', identity } }, bound, {})('a')?.usage
+    expect(get()).toBeUndefined()
+    expect(get('new')).toBeUndefined()
+    expect(get('first')).toBe(bound['claude-code:a'])
+  })
+
   it('reads status, usage and block per account key, the default included', () => {
     expect(lookup('a')).toEqual({ status: 'connected', usage: usage['claude-code:a'], blockedUntil: undefined })
     expect(lookup(null)).toEqual({ status: undefined, usage: usage['claude-code:'], blockedUntil: NOW + H })

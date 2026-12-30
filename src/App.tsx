@@ -1187,9 +1187,9 @@ export default function App({ onHydrated }: { onHydrated?: () => void | (() => v
       const leaf = eventLeaf(e.terminalId, 'claude-code', e.spawnId)
       if (!leaf) return
       const status = useAgentAccountsStore.getState().statuses[accountUsageKey('claude-code', leaf.accountId)]
-      if (status && status.state !== 'connected') return
+      if (!e.identity || (status && (status.state !== 'connected' || status.identity !== e.identity))) return
       useAccountUsageStore.getState().apply('claude-code', leaf.accountId, {
-        fiveHour: e.fiveHour, sevenDay: e.sevenDay, at: e.atMs, source: 'pane', identity: status?.identity
+        fiveHour: e.fiveHour, sevenDay: e.sevenDay, at: e.atMs, source: 'pane', identity: e.identity
       })
     })
     return () => void unlisten.then((fn) => fn())

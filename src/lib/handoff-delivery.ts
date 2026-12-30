@@ -24,7 +24,7 @@ import { HOLD_RECHECK_MS, SUBMIT_DELAY_MS } from '@/lib/war-room-delivery'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import { selectFocusedTerminalId, useAppStore } from '@/store/app-store'
 import { useTerminalActivityStore } from '@/store/terminal-activity-store'
-import { useTerminalTypingStore } from '@/store/terminal-typing-store'
+import { automationInputRevision, useTerminalTypingStore } from '@/store/terminal-typing-store'
 
 export interface HandoffDeliveryCallbacks {
   held: (reason: HoldReason | undefined) => void
@@ -42,6 +42,9 @@ export interface HandoffDeliveryOptions {
   pool?: boolean
   /** Revalidate pool membership, session and cycle after each async gap. */
   valid?: () => boolean
+  /** Last synchronous check before the first pool write. A false result
+   *  withholds the paste. A write begun after this point can be ambiguous. */
+  beforeWrite?: () => boolean
   /**
    * SWA-113: asked once, right before the paste, for the text to write
    * (the wrap-up notice is claimed from Rust at that moment, so the hook
@@ -98,7 +101,8 @@ export function deliverHandoffBrief(
   let timer: ReturnType<typeof setTimeout> | undefined
   let done = false
   const spawn = opts.pool ? getTerminalSpawnId(terminalId) : undefined
-  const keys = opts.pool ? getKeyEventCount(terminalId) : undefined
+  const inputRevision = () => automationInputRevision(terminalId, getKeyEventCount(terminalId))
+  const initialInput = opts.pool ? inputRevision() : undefined
   const deadline = Date.now() + 120_000
   let body = text
   let field: ReturnType<typeof getRemoteInput>
@@ -116,7 +120,7 @@ export function deliverHandoffBrief(
   const current = (): boolean =>
     sameProcess(terminalId, generation) && (opts.valid?.() ?? true) &&
     (!opts.pool || (generation !== undefined && !!spawn && spawn === getTerminalSpawnId(terminalId) &&
-      keys === getKeyEventCount(terminalId) && Date.now() < deadline))
+      initialInput === inputRevision() && Date.now() < deadline))
 
   // remoteInput returns 'message' only on an empty field or an exact
   // match for the supplied paste. A partial redraw, queue or dialog vetoes it.
@@ -254,8 +258,12 @@ export function deliverHandoffBrief(
         finish(() => cb.failed('Invalid pool message.'))
         return
       }
-      resetTerminalInputSegment(terminalId)
       try {
+        if (opts.beforeWrite && !opts.beforeWrite()) {
+          finish(() => cb.failed('The pending message could not be released for delivery.'))
+          return
+        }
+        resetTerminalInputSegment(terminalId)
         await writeTerminalChecked(terminalId, spawn, `\x1b[200~${body}\x1b[201~`)
       } catch (e) {
         finish(() => cb.failed(String(e)))

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { answerOwnershipDialog, type OwnershipAnswerDeps } from './account-ownership-answer'
 import { KEY_DOWN, KEY_ENTER, KEY_UP } from './account-ownership-dialog'
+import { automationInputRevision, useTerminalTypingStore } from '@/store/terminal-typing-store'
 
 const dialog = (cursor: number) =>
   [
@@ -129,6 +130,35 @@ describe('answerOwnershipDialog', () => {
       expect(await answerOwnershipDialog(1, 'carried', deps)).toMatchObject({ reason: 'dialog-changed' })
       expect(writes).toHaveLength(failAt)
     }
+  })
+
+  it.each(['\x1b[B', '\x1b[200~words\x1b[201~', '日本語'])('stops for broadcast, paste or IME during recipient checks %j', async data => {
+    const { deps, writes } = pane()
+    deps.inputRev = () => automationInputRevision('target', 0)
+    deps.recipientMatches = async () => {
+      useTerminalTypingStore.getState().noteInput('target', data)
+      return true
+    }
+    expect(await answerOwnershipDialog(1, 'carried', deps)).toMatchObject({ reason: 'user-key' })
+    expect(writes).toEqual([])
+  })
+
+  it('leaves the first dialog untouched if B became C before the first observation', async () => {
+    const { deps, writes } = pane()
+    const screen = deps.screen
+    deps.screen = () => screen().replaceAll('me (Org)', 'other (Other Org)')
+    expect(await answerOwnershipDialog(1, 'carried', deps)).toMatchObject({ reason: 'dialog-changed' })
+    expect(writes).toEqual([])
+  })
+
+  it('waits during startup and never treats a requested resume as proof of the opened session', async () => {
+    const unverified = pane()
+    unverified.deps.sessionId = () => undefined
+    expect(await answerOwnershipDialog(1, 'carried', unverified.deps)).toMatchObject({ reason: 'session-changed' })
+    expect(unverified.writes).toEqual([])
+    const verified = pane({ dialogAt: 6 })
+    verified.deps.sessionId = () => verified.deps.now() < 1600 ? undefined : 'carried'
+    expect(await answerOwnershipDialog(1, 'carried', verified.deps)).toMatchObject({ kind: 'answered' })
   })
 
   it('refuses another session even when the dialog is already visible or the cursor moved', async () => {

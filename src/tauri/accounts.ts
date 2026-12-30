@@ -48,5 +48,5 @@ export const saveAccountPool = ({ expected, ...pool }: SaveAccountPool): Promise
   invoke('save_account_pool', { expected: expected ?? null, pool: { ...pool, id: pool.id ?? null, threshold: pool.threshold ?? null, whenExhausted: pool.whenExhausted ?? null } })
 export const deleteAccountPool = (id: string, expected?: AccountPool): Promise<void> => invoke('delete_account_pool', { id, expected })
 /** `until` absent clears the block. */
-export const setAccountBlock = (accountId: string | undefined, until?: number): Promise<void> =>
-  invoke('set_account_block', { accountId: accountId ?? null, until: until ?? null })
+export const setAccountBlock = (accountId: string | undefined, until?: number, expectedIdentity?: string): Promise<void> =>
+  invoke('set_account_block', { accountId: accountId ?? null, until: until ?? null, expectedIdentity: expectedIdentity ?? null })

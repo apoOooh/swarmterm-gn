@@ -21,7 +21,7 @@ interface AccountPoolState {
   save: (pool: SaveAccountPool) => Promise<AccountPool>
   remove: (id: string) => Promise<void>
   /** `accountId` null/undefined = default profile; no `until` clears it. */
-  setBlock: (accountId: string | null | undefined, until?: number) => Promise<void>
+  setBlock: (accountId: string | null | undefined, until?: number, expectedIdentity?: string) => Promise<void>
   /** Login state is only read on demand; fetch the members never checked
    *  before a pick, so they are not ranked `unknown` for no reason. */
   refreshPoolStatuses: (poolId: string, force?: boolean) => Promise<void>
@@ -75,18 +75,25 @@ export const useAccountPoolStore = create<AccountPoolState>((set, get) => {
       set(s => ({ pools: s.pools.filter(p => p.id !== id) }))
       await reread()
     },
-    setBlock: (accountId, until) => {
+    setBlock: (accountId, until, expectedIdentity) => {
       const key = accountId ?? ''
+      const current = useAgentAccountsStore.getState().statuses[accountUsageKey('claude-code', accountId ?? undefined)]?.identity
+      if (current && expectedIdentity && current !== expectedIdentity) return Promise.reject(new Error('Account login changed'))
       if (until !== undefined) {
         const max = Math.max(get().blocks[key] ?? 0, until)
         reservations.set(key, max)
         set(s => ({ blocks: { ...s.blocks, [key]: max } }))
       }
       const write = async (): Promise<void> => {
-        await setAccountBlock(accountId ?? undefined, until)
-        revision++
-        if (writes.get(key) === request) reservations.delete(key)
-        await reread()
+        try {
+          await setAccountBlock(accountId ?? undefined, until, expectedIdentity ?? current)
+        } finally {
+          // A login change can reject a queued update. Reconcile even on
+          // failure so a provisional hold never sticks to the new account.
+          revision++
+          if (writes.get(key) === request) reservations.delete(key)
+          await reread()
+        }
       }
       const request: Promise<void> = (writes.get(key) ?? Promise.resolve()).then(write, write).finally(() => {
         if (writes.get(key) === request) {

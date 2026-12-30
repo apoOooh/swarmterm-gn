@@ -832,7 +832,7 @@ pub async fn list_agent_sessions(
 }
 
 #[tauri::command]
-pub fn confirm_session_transfer(
+pub async fn confirm_session_transfer(
     webview: tauri::Webview,
     ticket: String,
     allowed: bool,
@@ -841,19 +841,13 @@ pub fn confirm_session_transfer(
     crate::transfer_approval::confirm(&ticket, allowed)
 }
 
-/// Copy one session into another subscription's store so it can be resumed
-/// there (a fork; the source stays). `None` is the default profile.
-/// `false` when the session has no transcript yet, so nothing was copied.
-#[tauri::command]
-pub async fn transfer_agent_session(
-    ready: Channel<String>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TransferRequest {
     joining: bool,
     expected_pool: Option<crate::account_pools::AccountPool>,
     from_identity: Option<String>,
     to_identity: Option<String>,
-    webview: tauri::Webview,
-    app: AppHandle,
-    state: State<'_, AppState>,
     agent_id: String,
     session_id: String,
     from_account_id: Option<String>,
@@ -861,7 +855,32 @@ pub async fn transfer_agent_session(
     approved: Option<crate::sessions::share::TransferProfiles>,
     cwd: String,
     pool_id: Option<String>,
+}
+
+/// Copy one session into another subscription's store so it can be resumed
+/// there (a fork; the source stays). `None` is the default profile.
+/// `false` when the session has no transcript yet, so nothing was copied.
+#[tauri::command]
+pub async fn transfer_agent_session(
+    ready: Channel<String>,
+    webview: tauri::Webview,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: TransferRequest,
 ) -> Result<bool, String> {
+    let TransferRequest {
+        joining,
+        expected_pool,
+        from_identity,
+        to_identity,
+        agent_id,
+        session_id,
+        from_account_id,
+        to_account_id,
+        approved,
+        cwd,
+        pool_id,
+    } = request;
     files_main_only(&webview)?;
     if pool_id.is_some() {
         crate::pool_wrapup::pool_allowed(&state.admin_policy)?;
@@ -935,18 +954,14 @@ pub async fn matches_claude_recipient(
     webview: tauri::Webview,
     app: AppHandle,
     account_id: Option<String>,
+    expected: String,
     target: String,
 ) -> Result<bool, String> {
     files_main_only(&webview)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let path = if let Some(id) = account_id {
-            let Some(profile) = crate::accounts::list(&app)?
-                .into_iter()
-                .find(|a| a.agent_id == "claude-code" && a.id == id)
-            else {
-                return Ok(false);
-            };
-            std::path::PathBuf::from(profile.config_dir).join(".claude.json")
+        let dir = account_config_dir(&app, "claude-code", account_id.as_deref())?;
+        let path = if account_id.is_some() {
+            dir.join(".claude.json")
         } else {
             let cfg = std::env::var("CLAUDE_CONFIG_DIR").ok();
             let Some(home) = crate::sessions::home_dir() else {
@@ -954,7 +969,9 @@ pub async fn matches_claude_recipient(
             };
             crate::mcp::config::resolve_global_config_path(&home, cfg.as_deref())
         };
-        Ok(crate::sessions::share::matches_recipient(&path, &target))
+        Ok(crate::sessions::share::matches_recipient(
+            &path, &dir, &expected, &target,
+        ))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1938,11 +1955,17 @@ pub async fn set_account_block(
     state: State<'_, AppState>,
     account_id: Option<String>,
     until: Option<u64>,
+    expected_identity: Option<String>,
 ) -> Result<(), String> {
     files_main_only(&webview)?;
     state.admin_policy.check(crate::policy::Lock::AccountPool)?;
     tauri::async_runtime::spawn_blocking(move || {
-        crate::account_pools::set_block(&app, account_id.as_deref(), until)
+        crate::account_pools::set_block(
+            &app,
+            account_id.as_deref(),
+            until,
+            expected_identity.as_deref(),
+        )
     })
     .await
     .map_err(|_| "Account block update interrupted")?
@@ -1960,6 +1983,17 @@ fn live_claude_generation(state: &AppState, terminal_id: &str, spawn_id: &str) -
         .is_some_and(|t| t.spawn_id == spawn_id && t.agent_id.as_deref() == Some("claude-code"))
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArmRequest {
+    terminal_id: String,
+    spawn_id: String,
+    session_id: String,
+    cycle_key: String,
+    pool: crate::account_pools::AccountPool,
+    source: Option<String>,
+}
+
 /// SWA-113: arms the pane's wrap-up notice. Rust builds the handoff folder
 /// (`<local data>/handoffs/<session>`) itself — the renderer never sends a
 /// path — and runs the 14-day cleanup first (armed sessions are kept).
@@ -1967,13 +2001,16 @@ fn live_claude_generation(state: &AppState, terminal_id: &str, spawn_id: &str) -
 pub async fn pool_wrapup_arm(
     webview: tauri::Webview,
     app: AppHandle,
-    terminal_id: String,
-    spawn_id: String,
-    session_id: String,
-    cycle_key: String,
-    pool: crate::account_pools::AccountPool,
-    source: Option<String>,
+    request: ArmRequest,
 ) -> Result<crate::pool_wrapup::ArmResult, String> {
+    let ArmRequest {
+        terminal_id,
+        spawn_id,
+        session_id,
+        cycle_key,
+        pool,
+        source,
+    } = request;
     files_main_only(&webview)?;
     let state = app.state::<AppState>();
     crate::pool_wrapup::pool_allowed(&state.admin_policy)?;
@@ -2066,7 +2103,8 @@ pub async fn pool_wrapup_claim(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .claim(&terminal_id, &spawn_id, &session_id, &cycle_key);
-    Ok(slot.filter(|s| s.current(&app))
+    Ok(slot
+        .filter(|s| s.current(&app))
         .map(|s| crate::pool_wrapup::instruction(&s.dir)))
 }
 

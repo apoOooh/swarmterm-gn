@@ -146,6 +146,9 @@ export function readStoredUsage(storage: Storage, nowMs: number): Record<string,
     const sevenDay = usageWindow(s, 'sevenDay', nowMs)
     if (fiveHour || sevenDay) {
       const identity = typeof s.identity === 'string' && /^[a-f0-9]{64}(:[a-f0-9]{64})?$/.test(s.identity) ? s.identity : undefined
+      // A legacy reading has no proof that its profile still belongs to
+      // the same login. Wait for a new observation before using it.
+      if (!identity) continue
       const source = s.source === 'pane' || s.source === 'provider' || s.source === 'codex' ? s.source : undefined
       out[key] = { at: s.at, fiveHour, sevenDay, identity, source }
     }

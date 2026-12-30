@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { listAgentAccounts, saveAgentAccount, deleteAgentAccount, getAccountStatus, getDefaultAccountNames, setDefaultAccountName, type AccountStatus, type AgentAccount, type DefaultAccountNames, type SaveAgentAccount } from '@/tauri/accounts'
-import { accountUsageKey } from '@/lib/account-usage'
+import { accountUsageKey, type AccountUsage } from '@/lib/account-usage'
 import { useAccountUsageStore } from '@/store/account-usage-store'
 
 /** Login watch after the wizard opens a login pane: poll until connected. */
@@ -26,6 +26,10 @@ interface AccountsState {
   checkingStatus: (key: string) => boolean
   watchLogin: (agentId: AgentAccount['agentId'], accountId?: string) => void
 }
+function observedAt(sample: AccountUsage | undefined, window: 'fiveHour' | 'sevenDay'): number | undefined {
+  return sample?.[window] ? sample[window].sampledAt ?? sample.at : undefined
+}
+
 function sameNames(a: DefaultAccountNames, b: DefaultAccountNames): boolean {
   return a['claude-code'] === b['claude-code'] && a.codex === b.codex
 }
@@ -74,10 +78,17 @@ export const useAgentAccountsStore = create<AccountsState>((set, get) => {
         const oldIdentity = previous?.identity ?? usage.byAccount[key]?.identity
         const changed = oldIdentity && status.identity && oldIdentity !== status.identity
         if (changed || status.state !== 'connected') usage.forget(key)
-        // The provider request may have started before a pane observation.
-        // Its response timestamp cannot make that old reading fresher.
-        if (status.state === 'connected' && status.usage && before === usage.byAccount[key]) {
-          usage.apply(agentId, accountId, { ...status.usage, identity: status.identity, source: agentId === 'codex' ? 'codex' : 'provider' })
+        // A pane update overtakes only the windows it actually reported.
+        // A copied, retained window keeps its original observation time.
+        if (status.state === 'connected' && status.usage) {
+          const latest = usage.byAccount[key]
+          const untouched = (name: 'fiveHour' | 'sevenDay') =>
+            changed || observedAt(before, name) === observedAt(latest, name)
+          usage.apply(agentId, accountId, {
+            at: status.usage.at, identity: status.identity, source: agentId === 'codex' ? 'codex' : 'provider',
+            fiveHour: untouched('fiveHour') ? status.usage.fiveHour : undefined,
+            sevenDay: untouched('sevenDay') ? status.usage.sevenDay : undefined
+          })
         }
         // Never expose a second, possibly rejected copy of the usage value.
         set(s => ({ statuses: { ...s.statuses, [key]: { ...status, usage: undefined } } }))

@@ -447,8 +447,8 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
     if (!isValidSessionId(agentId, sessionId)) return s
     const ws = selectWorkspaceByTerminalId(s, terminalId)
     const leaf = ws && collectLeaves(ws.layout).find(l => l.terminalId === terminalId)
-    if (!ws || !leaf || leaf.agentId !== agentId || leaf.sessionId === sessionId) return s
-    return { workspaces: s.workspaces.map(w => w.id === ws.id ? { ...w, layout: updateLeaf(w.layout, leaf.id, { sessionId }) } : w) }
+    if (!ws || !leaf || leaf.agentId !== agentId || (!leaf.unverifiedSession && leaf.sessionId === sessionId)) return s
+    return { workspaces: s.workspaces.map(w => w.id === ws.id ? { ...w, layout: updateLeaf(w.layout, leaf.id, { sessionId, unverifiedSession: undefined }) } : w) }
   }),
 
   setWelcomeFolder: (path) => set({ welcomeFolder: path }),
@@ -795,7 +795,7 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
   setPaneAccount: (leafId, accountId, keepSession) => set(s => ({
     workspaces: s.workspaces.map(w => {
       const leaf = findLeaf(w.layout, leafId)
-      if (!leaf || leaf.accountId === accountId) return w
+      if (!leaf || leaf.unverifiedSession || leaf.accountId === accountId) return w
       const resumeSessionId = keepSession ? leaf.sessionId ?? leaf.resumeSessionId : undefined
       return { ...w, layout: updateLeaf(w.layout, leafId, { accountId, resumeSessionId, sessionId: undefined, continueSession: undefined, initialPrompt: undefined, startupCommand: undefined }) }
     })
@@ -850,6 +850,7 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
           initialPrompt: undefined,
           resumeSessionId: undefined,
           sessionId: undefined,
+          unverifiedSession: undefined,
           launchMode: undefined,
           continueSession: undefined
         })

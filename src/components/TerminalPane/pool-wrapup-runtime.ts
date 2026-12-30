@@ -1,5 +1,4 @@
 import { useEffect } from 'react'
-import { accountUsageKey } from '@/lib/account-usage'
 import { devLog } from '@/lib/dev-log'
 import { deliverHandoffBrief } from '@/lib/handoff-delivery'
 import { collectLeaves, type LeafNode } from '@/lib/layout-tree'
@@ -85,10 +84,10 @@ function verdictFor(pane: PooledPane, rotation: PoolRotation, nowMs: number): Ar
   if (!pool || pool.provider !== pane.agentId || !pool.members.includes(pane.account) ||
       rotation.poolId !== pane.poolId || usePendingSwitchStore.getState().byId[pane.terminalId] ||
       !livePoolProcess(pane.leaf, spawnId)) return null
+  const lookup = currentMemberLookup(pool)
   return armVerdict({
     pool, account: pane.account, agentId: pane.agentId, sessionId: pane.sessionId, spawnId, rotation,
-    usage: useAccountUsageStore.getState().byAccount[accountUsageKey(pool.provider, pane.account ?? undefined)],
-    lookup: currentMemberLookup(pool), nowMs
+    usage: lookup(pane.account)?.usage, lookup, nowMs
   })
 }
 

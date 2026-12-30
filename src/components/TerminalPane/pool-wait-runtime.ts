@@ -6,7 +6,7 @@ import { rotationAlerts, rotationEntry, rotationTitle, type RotationEvent } from
 import type { MemberId, PoolRotation } from '@/lib/pool-rotation'
 import { verifiedContinuePrompt } from '@/lib/pool-continue'
 import { RESET_GRACE_MS, UNKNOWN_RECHECK_MS, adoptWaits, decideOnDue, dueGate, isDue, waitEnd } from '@/lib/pool-wait'
-import { deletePoolWait, readPoolWaits, savePoolWait, type PoolWaitEntry } from '@/lib/pool-wait-storage'
+import { deletePoolWait, poolWaitKey, readPoolWaits, savePoolWait, type PoolWaitEntry } from '@/lib/pool-wait-storage'
 import { getTerminalGeneration, getTerminalSpawnId } from '@/lib/terminal-registry'
 import { canContinue, livePoolProcess, memberIdentity, nativeRetry, poolById, poolInventoryReady, suppressionEnd } from './pool-runtime-binding'
 import { onAgentSession } from '@/tauri/sessions'
@@ -22,7 +22,7 @@ import { useTerminalTitleStore } from '@/store/terminal-title-store'
 /**
  * Account pool reset wait (SWA-115): the runtime behind the rotation
  * phase `waiting-reset`. SWA-114 enters it when no member is free; this
- * computes the end, persists it by session id, and acts when the wall clock
+ * computes the end, persists it per pane and session, and acts when the wall clock
  * passes it. A 30 s tick plus visibility/focus checks — never one long
  * setTimeout, which a sleeping machine would fire late or not at all.
  *
@@ -82,7 +82,7 @@ export function startPoolWaitRuntime(): () => void {
   const ls = storage()
   /** Persisted waits from before this start, not yet matched to a pane. */
   const pending = new Map<string, PoolWaitEntry>(ls ? Object.entries(readPoolWaits(ls, startedAt)) : [])
-  /** terminalId → session id its wait is persisted under. */
+  /** terminalId → storage key for this pane's wait or suppression. */
   const persistedAs = new Map<string, string>()
   /** Adopted after a restart → adopted at (the due gate waits for the resumed session). */
   const adoptedAt = new Map<string, number>()
@@ -91,25 +91,31 @@ export function startPoolWaitRuntime(): () => void {
   /** Last time each pane started working; a wait skips its prompt if this is newer. */
   const lastWorkAt = new Map<string, number>()
   const inFlight = new Set<string>()
-  const deliveries = new Map<string, () => void>()
+  type Delivery = { cancel: () => void; valid: () => boolean; started: boolean }
+  const deliveries = new Map<string, Delivery>()
   /** Adoption re-enters a wait the user already heard about: no second "used up". */
   const quiet = new Set<string>()
+
+  const save = (terminalId: string, entry: PoolWaitEntry): void => {
+    if (!ls) return
+    const key = poolWaitKey(entry)
+    if (savePoolWait(ls, entry, Date.now(), persistedAs.get(terminalId))) persistedAs.set(terminalId, key)
+  }
 
   const persist = (terminalId: string, r: PoolRotation): void => {
     const leaf = findPane(terminalId)
     const sessionId = r.sessionId
     if (!ls || sessionId === undefined || r.resumeAt === undefined || !matchesWait(leaf, r)) return
     const now = Date.now()
-    const old = persistedAs.get(terminalId)
-    if (old !== undefined && old !== sessionId) deletePoolWait(ls, old, now)
     const handoffDir = usableHandoff(r)
-    savePoolWait(ls, {
+    save(terminalId, {
       sessionId,
       workspaceId: leaf.workspaceId,
       paneOwner: leaf.paneOwner,
       spawnId: r.spawnId ?? priorSpawn.get(terminalId),
       poolId: r.poolId,
       fromAccount: r.fromAccount,
+      fromIdentity: r.fromIdentity,
       resumeAt: r.resumeAt,
       waitingSince: r.waitingSince ?? now,
       hardLimit: r.trigger === 'hard-limit',
@@ -119,14 +125,14 @@ export function startPoolWaitRuntime(): () => void {
       noticeAt: r.noticeAt,
       ...(handoffDir !== undefined ? { handoffDir } : {}),
       ...(r.handoffs !== undefined ? { handoffs: r.handoffs } : {})
-    }, now)
-    persistedAs.set(terminalId, sessionId)
+    })
   }
 
-  const unpersist = (terminalId: string): void => {
-    const sessionId = persistedAs.get(terminalId)
+  const unpersist = (terminalId: string): boolean => {
+    const key = persistedAs.get(terminalId)
+    if (ls && key !== undefined && !deletePoolWait(ls, key, Date.now())) return false
     persistedAs.delete(terminalId)
-    if (ls && sessionId !== undefined) deletePoolWait(ls, sessionId, Date.now())
+    return true
   }
 
   const onEnter = (terminalId: string): void => {
@@ -136,6 +142,8 @@ export function startPoolWaitRuntime(): () => void {
     const pool = useAccountPoolStore.getState().pools.find((p) => p.id === r.poolId)
     const patch: Partial<PoolRotation> = {}
     const leaf = findPane(terminalId)
+    const identity = memberIdentity(r.fromAccount)
+    if (!r.fromIdentity && identity) patch.fromIdentity = identity
     if (!r.sessionId) patch.sessionId = leaf?.sessionId ?? leaf?.resumeSessionId
     if (!r.spawnId && !adoptedAt.has(terminalId)) patch.spawnId = getTerminalSpawnId(terminalId)
     if (r.waitingSince === undefined) patch.waitingSince = now
@@ -158,24 +166,33 @@ export function startPoolWaitRuntime(): () => void {
     unpersist(terminalId)
     adoptedAt.delete(terminalId)
     priorSpawn.delete(terminalId)
-    const cancel = deliveries.get(terminalId)
+    const delivery = deliveries.get(terminalId)
     deliveries.delete(terminalId)
-    cancel?.()
+    delivery?.cancel()
+  }
+
+  /** A paused rotation, scheduled native retry or new block before paste
+   *  leaves the wait intact. Once the first write starts, never re-arm it. */
+  const deferDelivery = (terminalId: string, delivery: Delivery): void => {
+    if (delivery.started || deliveries.get(terminalId) !== delivery) return
+    deliveries.delete(terminalId)
+    delivery.cancel()
+    const r = store.getState().get(terminalId)
+    if (!disposed && r?.phase === 'waiting-reset') persist(terminalId, r)
   }
 
   const suppress = (terminalId: string, r: PoolRotation, until: number): void => {
     const now = Date.now()
     store.getState().reset(terminalId)
     store.getState().patch(terminalId, { suppressedFor: r.fromAccount, suppressedUntil: until })
-    if (!ls || !r.sessionId || until <= now) return
     const leaf = findPane(terminalId)
-    savePoolWait(ls, {
+    if (!ls || !r.sessionId || until <= now || !matchesWait(leaf, r)) return
+    save(terminalId, {
       sessionId: r.sessionId, poolId: r.poolId, fromAccount: r.fromAccount,
-      workspaceId: leaf?.workspaceId, paneOwner: leaf?.paneOwner,
+      workspaceId: leaf.workspaceId, paneOwner: leaf.paneOwner, fromIdentity: r.fromIdentity,
       resumeAt: until, waitingSince: now, mode: 'notify', hardLimit: false,
       suppressed: true, cycleKey: r.cycleKey, paused: r.paused
-    }, now)
-    persistedAs.set(terminalId, r.sessionId)
+    })
   }
 
   const finishResume = (terminalId: string, e: RotationEvent, alert = true): void => {
@@ -192,7 +209,7 @@ export function startPoolWaitRuntime(): () => void {
     try {
       const first = store.getState().get(terminalId)
       if (first === undefined || first.paused || !poolInventoryReady()) return
-      const identity = memberIdentity(first.fromAccount)
+      const identity = first.fromIdentity ?? memberIdentity(first.fromAccount)
       // Login state is read on demand; a stale `expired` would hide a member.
       await useAccountPoolStore.getState().refreshPoolStatuses(first.poolId, true)
       const r = store.getState().get(terminalId)
@@ -208,7 +225,8 @@ export function startPoolWaitRuntime(): () => void {
       const spawnId = r.spawnId ?? getTerminalSpawnId(terminalId)
       if (!livePoolProcess(leaf, spawnId)) return
       const refreshed = memberIdentity(r.fromAccount)
-      if (identity && refreshed && identity !== refreshed) {
+      if (identity && !refreshed) return
+      if (identity && identity !== refreshed) {
         finishResume(terminalId, { kind: 'resume-failed', error: 'the login changed' })
         return
       }
@@ -224,7 +242,7 @@ export function startPoolWaitRuntime(): () => void {
         waitingSince: r.waitingSince ?? r.phaseAt
       })
       if (decision.kind === 'reschedule') {
-        store.getState().patch(terminalId, { resumeAt: decision.resumeAt })
+        store.getState().patch(terminalId, { resumeAt: decision.resumeAt, fromIdentity: refreshed })
         return
       }
       if (decision.kind === 'skip-working') {
@@ -239,7 +257,7 @@ export function startPoolWaitRuntime(): () => void {
       }
       if (nativeRetry(terminalId)) return
       if (decision.kind === 'switch') {
-        store.getState().setPhase(terminalId, 'waiting-idle', { target: decision.target, spawnId })
+        store.getState().setPhase(terminalId, 'waiting-idle', { target: decision.target, spawnId, fromIdentity: refreshed })
         return
       }
       const valid = (): boolean => {
@@ -252,19 +270,33 @@ export function startPoolWaitRuntime(): () => void {
       }
       const prompt = await verifiedContinuePrompt(r, 'reset')
       if (!valid()) return
-      // Remove before delivery so a restart cannot send a second prompt.
-      unpersist(terminalId)
       if (prompt === undefined) {
         finishResume(terminalId, { kind: 'resumed' }, false)
         return
       }
-      const cancel = deliverHandoffBrief(terminalId, getTerminalGeneration(terminalId), prompt, {
+      const delivery: Delivery = { cancel: () => {}, valid, started: false }
+      const active = (): boolean => deliveries.get(terminalId) === delivery && !disposed
+      deliveries.set(terminalId, delivery)
+      delivery.cancel = deliverHandoffBrief(terminalId, getTerminalGeneration(terminalId), prompt, {
         held: () => {},
-        delivered: () => finishResume(terminalId, { kind: 'resumed' }),
-        pasted: (reason) => finishResume(terminalId, { kind: 'resume-failed', error: `the prompt is in the input box, Enter was withheld: ${reason}` }),
-        failed: (error) => finishResume(terminalId, { kind: 'resume-failed', error })
-      }, undefined, { pool: true, valid })
-      if (store.getState().get(terminalId) === r) deliveries.set(terminalId, cancel)
+        delivered: () => { if (active()) finishResume(terminalId, { kind: 'resumed' }) },
+        pasted: (reason) => {
+          if (active()) finishResume(terminalId, { kind: 'resume-failed', error: `the prompt is in the input box, Enter was withheld: ${reason}` })
+        },
+        failed: (error) => {
+          if (!active()) return
+          if (!delivery.started && !valid()) deferDelivery(terminalId, delivery)
+          else finishResume(terminalId, { kind: 'resume-failed', error })
+        }
+      }, undefined, {
+        pool: true,
+        valid: () => active() && valid(),
+        beforeWrite: () => {
+          if (!active() || delivery.started || !valid() || !unpersist(terminalId)) return false
+          delivery.started = true
+          return true
+        }
+      })
     } catch {
       // A transient read failure must never be treated as a free account.
       // The next wake retries the original wait.
@@ -277,22 +309,26 @@ export function startPoolWaitRuntime(): () => void {
     if (pending.size === 0) return
     const now = Date.now()
     const plan = adoptWaits([...pending.values()], allLeaves(), now, startedAt)
-    for (const sessionId of plan.drop) {
-      pending.delete(sessionId)
-      if (ls) deletePoolWait(ls, sessionId, now)
+    for (const key of plan.drop) {
+      pending.delete(key)
+      if (ls) deletePoolWait(ls, key, now)
     }
     for (const { terminalId, entry } of plan.adopt) {
-      pending.delete(entry.sessionId)
+      const key = poolWaitKey(entry)
+      pending.delete(key)
       const s = store.getState()
       const r = s.ensure(terminalId, entry.poolId, entry.fromAccount, now)
       if (r.phase === 'waiting-reset') continue
       if (r.phase !== 'idle') {
         // The pane is already in another cycle: the stored wait is stale.
-        if (ls) deletePoolWait(ls, entry.sessionId, now)
+        if (ls) deletePoolWait(ls, key, now)
         continue
       }
+      // The first save replaces an unambiguous legacy record atomically.
+      persistedAs.set(terminalId, key)
       if (entry.suppressed) {
-        persistedAs.set(terminalId, entry.sessionId)
+        const leaf = findPane(terminalId)
+        if (leaf) save(terminalId, { ...entry, workspaceId: leaf.workspaceId, paneOwner: leaf.paneOwner })
         s.patch(terminalId, { suppressedFor: entry.fromAccount, suppressedUntil: entry.resumeAt,
           lastRotationCycle: entry.cycleKey, paused: entry.paused === true, sessionId: entry.sessionId })
         continue
@@ -307,6 +343,7 @@ export function startPoolWaitRuntime(): () => void {
         cycleKey: entry.cycleKey,
         lastRotationCycle: entry.cycleKey,
         fromAccount: entry.fromAccount,
+        fromIdentity: entry.fromIdentity,
         trigger: entry.hardLimit ? ('hard-limit' as const) : ('blocked' as const),
         resumeAt: entry.resumeAt,
         waitingSince: entry.waitingSince,
@@ -334,7 +371,13 @@ export function startPoolWaitRuntime(): () => void {
         store.getState().reset(terminalId)
         continue
       }
+      const delivery = deliveries.get(terminalId)
+      if (delivery && !delivery.started && !delivery.valid()) deferDelivery(terminalId, delivery)
       if (r.paused || inFlight.has(terminalId) || deliveries.has(terminalId)) continue
+      // Login metadata can arrive after the initial inventory or a legacy
+      // wait. Pin the first known value without rebinding a saved login.
+      const identity = memberIdentity(r.fromAccount)
+      if (!r.fromIdentity && identity) store.getState().patch(terminalId, { fromIdentity: identity })
       if (r.waitMode !== 'notify' && pool.whenExhausted === 'notify') {
         store.getState().patch(terminalId, { waitMode: 'notify' })
         continue
@@ -367,7 +410,11 @@ export function startPoolWaitRuntime(): () => void {
     if (cur.byId === prev.byId) return
     for (const [id, r] of Object.entries(cur.byId)) {
       if (r.phase === 'waiting-reset' && prev.byId[id]?.phase !== 'waiting-reset') onEnter(id)
-      else if (r.phase === 'waiting-reset' && prev.byId[id] !== r && !deliveries.has(id)) persist(id, r)
+      else if (r.phase === 'waiting-reset' && prev.byId[id] !== r) {
+        const delivery = deliveries.get(id)
+        if (delivery) deferDelivery(id, delivery)
+        else persist(id, r)
+      }
     }
     for (const [id, r] of Object.entries(prev.byId)) {
       if (r.phase === 'waiting-reset' && cur.byId[id]?.phase !== 'waiting-reset') onLeave(id)
@@ -397,7 +444,7 @@ export function startPoolWaitRuntime(): () => void {
     if (pending.size > 0) adoptPass()
   })
   const unsubPools = useAccountPoolStore.subscribe((cur, prev) => {
-    if (cur.loaded && (!prev.loaded || cur.pools !== prev.pools)) tick()
+    if (cur.loaded && (!prev.loaded || cur.pools !== prev.pools || (deliveries.size && cur.blocks !== prev.blocks))) tick()
   })
 
   let unlistenSession: (() => void) | undefined
@@ -448,7 +495,11 @@ export function startPoolWaitRuntime(): () => void {
     unsubApp()
     unsubPools()
     unlistenSession?.()
-    for (const cancel of deliveries.values()) cancel()
+    for (const [id, delivery] of deliveries) {
+      delivery.cancel()
+      // An in-memory remount must not schedule an ambiguous write again.
+      if (delivery.started && store.getState().get(id)?.phase === 'waiting-reset') store.getState().reset(id)
+    }
     deliveries.clear()
     store.getState().setHandlers({ cancelWait: undefined })
   }

@@ -11,6 +11,7 @@
 import type { AccountPool } from '@/tauri/accounts'
 import { memberAvailability, nextPoolAccount, type MemberLookup } from './account-pool'
 import type { MemberId, PoolRotation } from './pool-rotation'
+import { poolWaitKey } from './pool-wait-storage'
 
 /** After the reported reset, before the first attempt. */
 export const RESET_GRACE_MS = 60_000
@@ -124,7 +125,7 @@ export interface WaitLeaf {
 
 export interface AdoptPlan<E> {
   adopt: { terminalId: string; entry: E }[]
-  /** Session ids whose entries are dropped. */
+  /** Storage keys whose entries are dropped, scoped to a single pane. */
   drop: string[]
 }
 
@@ -147,16 +148,23 @@ export function adoptWaits<E extends { sessionId: string; poolId: string; fromAc
 ): AdoptPlan<E> {
   const plan: AdoptPlan<E> = { adopt: [], drop: [] }
   for (const entry of entries) {
-    if (done.has(entry.sessionId)) continue
+    const key = poolWaitKey(entry)
+    if (done.has(key)) continue
+    // A scoped record and an unbound legacy record for the same session
+    // cannot safely be assigned to one pane in either arrival order.
+    if (key === entry.sessionId && entries.some(e => e.sessionId === entry.sessionId && poolWaitKey(e) !== key)) {
+      plan.drop.push(key)
+      continue
+    }
     const matching = leaves.filter((l) => (l.sessionId ?? l.resumeSessionId) === entry.sessionId &&
       (!entry.workspaceId || entry.workspaceId === l.workspaceId) && (!entry.paneOwner || entry.paneOwner === l.paneOwner))
     const leaf = matching[0]
     if (leaf === undefined) {
-      if (now - startedAt >= ADOPT_WINDOW_MS) plan.drop.push(entry.sessionId)
+      if (now - startedAt >= ADOPT_WINDOW_MS) plan.drop.push(key)
       continue
     }
     if (matching.length !== 1 || leaf.agentId !== 'claude-code' || leaf.poolId !== entry.poolId ||
-      (entry.fromAccount !== undefined && (leaf.accountId ?? null) !== entry.fromAccount)) plan.drop.push(entry.sessionId)
+      (entry.fromAccount !== undefined && (leaf.accountId ?? null) !== entry.fromAccount)) plan.drop.push(key)
     else plan.adopt.push({ terminalId: leaf.terminalId, entry })
   }
   return plan

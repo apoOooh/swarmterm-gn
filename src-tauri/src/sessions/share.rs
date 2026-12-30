@@ -202,11 +202,13 @@ pub use transfer::transfer;
 
 /// Verify the visible destination in the profile's own Claude config.
 /// Never return or log login metadata. An unknown layout needs a human.
-pub fn matches_recipient(path: &Path, target: &str) -> bool {
+pub fn matches_recipient(path: &Path, dir: &Path, expected: &str, target: &str) -> bool {
     use std::io::Read;
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Login {
+        account_uuid: String,
+        organization_uuid: String,
         email_address: String,
         organization_name: String,
     }
@@ -233,10 +235,18 @@ pub fn matches_recipient(path: &Path, target: &str) -> bool {
         return false;
     };
     let Login {
+        account_uuid,
+        organization_uuid,
         email_address,
         organization_name,
     } = config.oauth_account;
-    email_address.contains('@')
+    super::is_uuid(&account_uuid)
+        && super::is_uuid(&organization_uuid)
+        && crate::account_status::identity_for_login(
+            dir,
+            Some(format!("{account_uuid}\0{organization_uuid}")),
+        ) == expected
+        && email_address.contains('@')
         && !email_address.contains(char::is_whitespace)
         && !organization_name.trim().is_empty()
         && !target.contains(char::is_control)
@@ -786,6 +796,24 @@ mod tests {
     }
 
     #[test]
+    fn transfer_releases_share_lock_before_requesting_store_approval() {
+        let root = tempfile::tempdir().unwrap();
+        let (a, b) = (root.path().join("a"), root.path().join("b"));
+        write(&a.join(format!("projects/C--x/{ID}.jsonl")), &claude());
+        let approved = super::transfer("claude-code", ID, &a, &b, "C:/x", || {
+            let start = std::time::Instant::now();
+            while super::SHARE_LOCK.try_lock().is_err() {
+                if start.elapsed() > std::time::Duration::from_secs(3) {
+                    return Err("authorization blocked by the share lock".into());
+                }
+                std::thread::yield_now();
+            }
+            Ok(())
+        });
+        assert_eq!(approved, Ok(true));
+    }
+
+    #[test]
     fn transfer_never_publishes_after_revocation_source_change_or_failed_sidecar() {
         let root = tempfile::tempdir().unwrap();
         let (a, b) = (root.path().join("a"), root.path().join("b"));
@@ -817,23 +845,122 @@ mod tests {
     }
 
     #[test]
+    fn transfer_rechecks_both_companion_trees_before_publishing_any_file() {
+        for action in [
+            "rewrite",
+            "append",
+            "add",
+            "remove",
+            "change-skipped-source",
+            "change-skipped-destination",
+            "new-conflict",
+            "add-destination",
+            "remove-destination",
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let (a, b) = (root.path().join("a"), root.path().join("b"));
+            let rel = format!("projects/C--x/{ID}.jsonl");
+            let first = format!("projects/C--x/{ID}/tool-results/1.txt");
+            let pending = format!("file-history/{ID}/later");
+            let identical = format!("file-history/{ID}/identical");
+            write(&a.join(&rel), &claude());
+            write(&a.join(&first), "first");
+            write(&a.join(&pending), "later");
+            write(&a.join(&identical), "same");
+            write(&b.join(&identical), "same");
+            let attempt = super::transfer("claude-code", ID, &a, &b, "C:/x", || {
+                match action {
+                    "rewrite" => write(&a.join(&pending), "other"),
+                    "append" => write(&a.join(&pending), "later+"),
+                    "add" => write(&a.join(format!("file-history/{ID}/new")), "new"),
+                    "remove" => fs::remove_file(a.join(&pending)).unwrap(),
+                    "change-skipped-source" => write(&a.join(&identical), "else"),
+                    "change-skipped-destination" => write(&b.join(&identical), "else"),
+                    "new-conflict" => write(&b.join(&pending), "other"),
+                    "add-destination" => write(&b.join(format!("file-history/{ID}/new")), "new"),
+                    "remove-destination" => fs::remove_file(b.join(&identical)).unwrap(),
+                    _ => unreachable!(),
+                }
+                Ok(())
+            });
+            assert!(attempt.is_err(), "{action}");
+            assert!(
+                !b.join(&first).exists(),
+                "partial publication after {action}"
+            );
+            assert!(!b.join(&rel).exists(), "{action}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_codex_replacement_restores_the_original_usage_boundary() {
+        for previous in [None, Some("7")] {
+            let root = tempfile::tempdir().unwrap();
+            let (a, b) = (root.path().join("a"), root.path().join("b"));
+            let rel = format!("sessions/2026/10/17/rollout-2026-10-17T10-00-00-{ID}.jsonl");
+            let prefix = format!(
+                "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{ID}\",\"cwd\":\"C:/x\"}}}}\n"
+            );
+            let dst = b.join(&rel);
+            let marker = dst.with_extension("swarmterm-import");
+            write(&a.join(&rel), &format!("{prefix}another-event\n"));
+            write(&dst, &prefix);
+            if let Some(size) = previous {
+                write(&marker, size);
+            }
+            // Windows read/write sharing without FILE_SHARE_DELETE. The
+            // prefix can be verified and backed up but cannot be replaced.
+            let held = crate::remote_catalog::open_plain(&dst, false).unwrap();
+            assert!(transfer("codex", ID, &a, &b).is_err());
+            assert_eq!(fs::read_to_string(&dst).unwrap(), prefix);
+            assert_eq!(fs::read_to_string(&marker).ok().as_deref(), previous);
+            let expected = if previous.is_some() {
+                &prefix[7..]
+            } else {
+                &prefix
+            };
+            assert_eq!(
+                crate::account_status::local_tail(&held, &dst).as_deref(),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
     fn transfer_only_accepts_a_known_login_and_organization() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join(".claude.json");
         let target = "a@example.test (Test Org)";
-        assert!(!matches_recipient(&path, target));
+        let matches =
+            |expected: &str, label: &str| matches_recipient(&path, root.path(), expected, label);
+        assert!(!matches("missing", target));
         write(
             &path,
             r#"{"oauthAccount":{"emailAddress":"a@example.test"}}"#,
         );
-        assert!(!matches_recipient(&path, target));
+        assert!(!matches("missing", target));
         write(
             &path,
             r#"{"oauthAccount":{"emailAddress":"a@example.test","organizationName":"Test Org"}}"#,
         );
-        assert!(matches_recipient(&path, target));
-        assert!(!matches_recipient(&path, "a@example.test (Other)"));
-        assert!(!matches_recipient(&path, "b@example.test (Test Org)"));
+        let identity = || crate::account_status::profile_identity("claude-code", root.path());
+        assert!(!matches(&identity(), target));
+        let configure =
+            |org: &str| {
+                write(&path, &serde_json::json!({"oauthAccount":{
+            "accountUuid": ID, "organizationUuid": org, "emailAddress": "a@example.test",
+            "organizationName": "Test Org"
+        }}).to_string())
+            };
+        configure("11111111-2222-4333-8444-555555555555");
+        let expected = identity();
+        assert!(matches(&expected, target));
+        assert!(!matches(&expected, "a@example.test (Other)"));
+        assert!(!matches(&expected, "b@example.test (Test Org)"));
+        configure("22222222-2222-4333-8444-555555555555");
+        assert!(!matches(&expected, target));
+        assert!(matches(&identity(), target));
     }
 
     #[test]

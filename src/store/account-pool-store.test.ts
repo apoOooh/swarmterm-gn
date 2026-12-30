@@ -36,8 +36,25 @@ it('mirrors the Rust file and rereads after every write', async () => {
   await store.remove('p')
   await store.setBlock(null, NOW + 5)
   expect(deleteAccountPool).toHaveBeenCalledWith('p', pool)
-  expect(setAccountBlock).toHaveBeenCalledWith(undefined, NOW + 5)
+  expect(setAccountBlock).toHaveBeenCalledWith(undefined, NOW + 5, undefined)
   expect(listAccountPools).toHaveBeenCalledTimes(4)
+})
+
+it('revokes an optimistic reservation after a native login mismatch', async () => {
+  vi.mocked(listAccountPools).mockResolvedValue({ pools: [pool], blocks: {} })
+  vi.mocked(setAccountBlock).mockRejectedValue(new Error('Account login changed'))
+  const task = useAccountPoolStore.getState().setBlock('a', NOW + 100, 'original')
+  expect(useAccountPoolStore.getState().blocks.a).toBe(NOW + 100)
+  await expect(task).rejects.toThrow('login changed')
+  expect(setAccountBlock).toHaveBeenCalledWith('a', NOW + 100, 'original')
+  expect(useAccountPoolStore.getState().blocks.a).toBeUndefined()
+})
+
+it('rejects a stale hard limit before touching the replacement login', async () => {
+  useAgentAccountsStore.setState({ statuses: { 'claude-code:a': { state: 'connected', identity: 'new' } } })
+  await expect(useAccountPoolStore.getState().setBlock('a', NOW + 100, 'old')).rejects.toThrow('login changed')
+  expect(setAccountBlock).not.toHaveBeenCalled()
+  expect(useAccountPoolStore.getState().blocks.a).toBeUndefined()
 })
 
 it('keeps the last state and reports a read error', async () => {

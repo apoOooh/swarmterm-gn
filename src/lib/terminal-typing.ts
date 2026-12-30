@@ -28,6 +28,18 @@ export function isBracketedPaste(data: string): boolean {
   return data.startsWith(PASTE_START) && data.endsWith(PASTE_END)
 }
 
+/** xterm sends protocol answers through the same callback as user input.
+ * Match complete reports only. Each belongs to the requesting PTY. */
+export function isTerminalQueryReply(data: string): boolean {
+  if (!data.startsWith('\x1b')) return false
+  // Device attributes, status, cursor, mode and window size.
+  return /^\x1b\[(?:\?1;2c|\?6c|>(?:0;276;0|85;95;0|83;40003;0)c|0n|\??\d+;\d+R|\??\d+;[0-4]\$y|[468];\d+;\d+t)$/.test(data) ||
+    // OSC palette, foreground, background and cursor colors.
+    /^\x1b\](?:1[012]|4;\d+);rgb:[\da-f]{4}\/[\da-f]{4}\/[\da-f]{4}\x1b\\$/i.test(data) ||
+    // DECRQSS status string replies.
+    /^\x1bP(?:0\$r|1\$r(?:[01]"q|61;1"p|\d+;\d+r|0m|[1-6] q))\x1b\\$/.test(data)
+}
+
 export function classifyInput(data: string): InputKind {
   if (data === '') return 'nav'
   // Bracketed paste is the one ESC-prefixed payload that CHANGES the line, and

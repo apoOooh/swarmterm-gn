@@ -65,15 +65,24 @@ describe('stored usage', () => {
     return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k), clear: () => m.clear(), key: () => null, length: 0 }
   }
 
+  it('drops legacy and malformed profile bindings before rotation sees their usage', () => {
+    const storage = memory()
+    storeUsage(storage, {
+      'claude-code:': { fiveHour: { pct: 99 }, at: 1 },
+      'codex:': { sevenDay: { pct: 100 }, at: 1, identity: 'bad' }
+    })
+    expect(readStoredUsage(storage, 2)).toEqual({})
+  })
+
   it('retains recent reset evidence on read for consistent availability', () => {
     const storage = memory()
     storeUsage(storage, {
-      'claude-code:': { fiveHour: { pct: 40, resetsAt: 2000 }, sevenDay: { pct: 9, resetsAt: 9000 }, at: 1 },
-      'codex:': { fiveHour: { pct: 1, resetsAt: 10 }, at: 1 }
+      'claude-code:': { identity: 'a'.repeat(64), fiveHour: { pct: 40, resetsAt: 2000 }, sevenDay: { pct: 9, resetsAt: 9000 }, at: 1 },
+      'codex:': { identity: 'b'.repeat(64), fiveHour: { pct: 1, resetsAt: 10 }, at: 1 }
     })
     expect(readStoredUsage(storage, 5_000_000)).toEqual({
-      'claude-code:': { fiveHour: { pct: 40, resetsAt: 2000 }, sevenDay: { pct: 9, resetsAt: 9000 }, at: 1 },
-      'codex:': { fiveHour: { pct: 1, resetsAt: 10 }, at: 1 }
+      'claude-code:': { identity: 'a'.repeat(64), fiveHour: { pct: 40, resetsAt: 2000 }, sevenDay: { pct: 9, resetsAt: 9000 }, at: 1 },
+      'codex:': { identity: 'b'.repeat(64), fiveHour: { pct: 1, resetsAt: 10 }, at: 1 }
     })
   })
 

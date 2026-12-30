@@ -148,10 +148,24 @@ export function fromSaved(saved: SavedWorkspace, uid: () => string, reattach?: (
     const accountId = live ? live.accountId ?? undefined : node.accountId
     const same = agentId === savedAgent && (!live || (live.accountId !== undefined &&
       accountId === node.accountId && live.cwd === node.cwd &&
-      (!node.poolId || live.verifiedSession === true) &&
       (!live.sessionId || live.sessionId === node.sessionId)))
-    const sessionId = same ? validSession(agentId, node.sessionId) : undefined
-    return { type: 'leaf', id: uid(), ...(validOwner(node.uploadOwner) ? { uploadOwner: node.uploadOwner } : {}), terminalId: live?.terminalId ?? uid(), agentId, accountId, ...(node.poolId && same && agentId === 'claude-code' ? { poolId: node.poolId } : {}), shellId: node.shellId, cwd: live?.cwd || node.cwd, launchMode: same ? node.launchMode : undefined, worktreeBranch: same ? node.worktreeBranch : undefined, ...(node.name ? { name: node.name } : {}), ...(node.icon ? { icon: node.icon } : {}), ...(node.color ? { color: node.color } : {}), ...(node.headerTint && node.color ? { headerTint: true } : {}), ...(sessionId ? { resumeSessionId: sessionId, sessionId } : {}) }
+    const savedSession = same ? validSession(agentId, node.sessionId) : undefined
+    // An ordinary detached host knows the requested startup session at
+    // most. Even an identical id cannot prove what a later /resume opened.
+    const unverified = live && (agentId === 'claude-code' || agentId === 'codex') &&
+      (!live.verifiedSession || !savedSession || live.sessionId !== savedSession)
+    const sessionId = unverified ? undefined : savedSession
+    return {
+      type: 'leaf', id: uid(), ...(validOwner(node.uploadOwner) ? { uploadOwner: node.uploadOwner } : {}),
+      terminalId: live?.terminalId ?? uid(), agentId, accountId,
+      ...(node.poolId && same && !unverified && agentId === 'claude-code' ? { poolId: node.poolId } : {}),
+      shellId: node.shellId, cwd: live?.cwd || node.cwd, launchMode: same ? node.launchMode : undefined,
+      worktreeBranch: same ? node.worktreeBranch : undefined, ...(node.name ? { name: node.name } : {}),
+      ...(node.icon ? { icon: node.icon } : {}), ...(node.color ? { color: node.color } : {}),
+      ...(node.headerTint && node.color ? { headerTint: true } : {}),
+      ...(unverified ? { unverifiedSession: true as const } : {}),
+      ...(sessionId ? { resumeSessionId: sessionId, sessionId } : {})
+    }
   }
   const layout = convert(saved.layout)
   return { id: uid(), savedId: saved.id, name: saved.name, cwd: saved.cwd, layout, focusedLeafId: collectLeaves(layout)[0].id, broadcastActive: false, broadcastLeafIds: [], worktreeMode: saved.worktreeMode, ...(saved.accountSelections ? { accountSelections: saved.accountSelections } : {}), ...(saved.normalBuildPriority ? { normalBuildPriority: true } : {}) }

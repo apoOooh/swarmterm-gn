@@ -17,7 +17,7 @@ it.each(['approved', 'cancelled', 'failed'] as const)('answers only the staged s
   request.mockImplementation(async (op, args) => {
     if (op === 'confirm_session_transfer') return undefined
     expect(op).toBe('transfer_agent_session')
-    expect(args).toMatchObject({ poolId: 'p', joining: false, expectedPool, fromIdentity: 'a1', toIdentity: 'b1',
+    expect((args as { request: unknown }).request).toMatchObject({ poolId: 'p', joining: false, expectedPool, fromIdentity: 'a1', toIdentity: 'b1',
       fromAccountId: 'a', toAccountId: 'b', agentId: 'claude-code', sessionId: 's', cwd: 'C:/project' })
     ready = true
     const channel = (args as { ready: { onmessage: (ticket: string) => void } }).ready

@@ -183,6 +183,7 @@ impl RateLimitUsage {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentUsageEvent {
+    pub identity: String,
     pub terminal_id: String,
     pub spawn_id: String,
     #[serde(flatten)]
@@ -314,6 +315,7 @@ mod tests {
     #[test]
     fn event_serialises_camel_case_flat() {
         let e = AgentUsageEvent {
+            identity: "login".into(),
             spawn_id: "s".into(),
             terminal_id: "t".into(),
             limits: RateLimits {
@@ -327,7 +329,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&e).unwrap(),
-            r#"{"terminalId":"t","spawnId":"s","fiveHour":{"pct":42.0,"resetsAt":9},"sevenDay":null,"atMs":1}"#
+            r#"{"identity":"login","terminalId":"t","spawnId":"s","fiveHour":{"pct":42.0,"resetsAt":9},"sevenDay":null,"atMs":1}"#
         );
     }
 }

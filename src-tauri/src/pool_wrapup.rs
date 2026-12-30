@@ -66,8 +66,8 @@ impl Slot {
             return false;
         }
         let duration = match parts.next() {
-            Some("five-hour") => 5 * 3600_000,
-            Some("seven-day") => 7 * 86400_000,
+            Some("five-hour") => 5 * 3_600_000,
+            Some("seven-day") => 7 * 86_400_000,
             _ => return false,
         };
         let Some(value) = parts.next() else {

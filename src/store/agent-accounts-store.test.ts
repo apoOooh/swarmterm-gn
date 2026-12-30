@@ -165,6 +165,25 @@ it('prevents a poll started before a pane reading from overwriting it', async ()
   expect(useAccountUsageStore.getState().byAccount['claude-code:b'].fiveHour?.pct).toBe(99)
 })
 
+it.each([
+  ['fiveHour', 'sevenDay'],
+  ['sevenDay', 'fiveHour']
+] as const)('a pane update to %s does not discard the outstanding %s poll', async (pane, other) => {
+  const accountId = 'both-' + pane
+  const key = 'claude-code:' + accountId
+  const apply = useAccountUsageStore.getState().apply
+  apply('claude-code', accountId, { at: 10, fiveHour: { pct: 10 }, sevenDay: { pct: 10 } })
+  vi.mocked(getAccountStatus).mockResolvedValue({ state: 'connected', usage: {
+    at: 100, [pane]: { pct: 1 }, [other]: { pct: 100 }
+  } })
+  const poll = useAgentAccountsStore.getState().refreshStatus('claude-code', accountId, true)
+  apply('claude-code', accountId, { at: 50, [pane]: { pct: 77 }, source: 'pane' })
+  await poll
+  expect(useAccountUsageStore.getState().byAccount[key]).toMatchObject({
+    at: 100, source: 'provider', [pane]: { pct: 77, source: 'pane', sampledAt: 50 }, [other]: { pct: 100 }
+  })
+})
+
 it('waits for changed credentials and drops usage on identity changes only', async () => {
   vi.useFakeTimers()
   try {

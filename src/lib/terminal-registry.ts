@@ -90,7 +90,7 @@ import type { BufferView } from '@/lib/agent-state/snapshot'
 import type { AgentHookSignal } from '@/tauri/agent-state'
 import { createFrameBatch } from '@/lib/frame-batch'
 import { agentNewlineFor } from '@/lib/agent-newline'
-import { createSubmitIntent } from '@/lib/terminal-typing'
+import { createSubmitIntent, isTerminalQueryReply } from '@/lib/terminal-typing'
 
 export type { TerminalStatus }
 
@@ -774,6 +774,13 @@ function getOrCreate(id: string): Entry {
       if (!shouldDropFocusReport(isAgent, entry?.ptyStartedAt, Date.now())) {
         void writeTerminal(id, data)
       }
+      return
+    }
+    // Device, cursor and color reports are for the querying PTY only.
+    // They neither change the user's draft nor cancel an ownership check.
+    if (isTerminalQueryReply(data)) {
+      submitIntent.take(data)
+      void writeTerminal(id, data)
       return
     }
     const state = useAppStore.getState()
@@ -1802,7 +1809,7 @@ export function respawnTerminal(id: string, config: AttachConfig): void {
   // held over from the dead pty would hold this pane's future deliveries
   // (dirty survives until the user types and submits, or clicks Deliver now)
   // for a line that no longer exists anywhere.
-  useTerminalTypingStore.getState().clearTyping(id)
+  useTerminalTypingStore.getState().clearTyping(id, 'respawn')
   // And to the OSC 133 state: a `running` left over from the dead pty would
   // turn the new shell's first `D;0` into a finished command.
   useShellMarkStore.getState().clear(id)
@@ -1870,10 +1877,7 @@ export function getTerminalGeneration(id: string): number | undefined {
   return entries.get(id)?.session.getGeneration()
 }
 
-/** Counts real keydown events in a pane. Unlike the typing store's
- *  `inputRev` it ignores xterm's own replies to terminal queries (cursor
- *  position, device attributes), which flow through `onData` too — a TUI
- *  redraw would otherwise look like the user typing. */
+/** Counts local keydowns, including shortcuts that produce no input bytes. */
 const lastKeyEventAt = new Map<string, number>()
 
 export function getKeyEventCount(id: string): number {
