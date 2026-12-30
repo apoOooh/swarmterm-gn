@@ -1074,7 +1074,8 @@ selected. In chat you can switch between both actions in the dialog.
    the workspace's account or pool for that agent. If neither is configured,
    the session can inherit the source pane's account when both panes use
    the same agent.
-3. Tap **Start session** or **Create workspace**. The PC starts it in the
+3. Tap **Start session** or **Create workspace**. If the button says
+   **Choose a workspace**, tap it to select one first. The PC starts it in the
    background without taking focus. Keep the dialog open until the PC
    confirms creation and the new pane appears. The phone opens that pane.
    A new session takes half of the pane with the most space on the PC.

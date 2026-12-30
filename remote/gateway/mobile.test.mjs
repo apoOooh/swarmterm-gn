@@ -744,7 +744,8 @@ mobile('new workspace requires an open source and accepts inventory before the r
   const source = dialog.getByLabel('Source workspace')
   assert.equal(await source.inputValue(), '')
   assert.equal(await source.locator('option[value="archive"]').count(), 0)
-  await disabled(dialog, 'Create workspace')
+  assert.ok(await button(dialog, 'Choose a workspace').isEnabled())
+  assert.equal(await button(dialog, 'Create workspace').count(), 0)
   await source.selectOption({ label: 'Server' })
   const name = dialog.getByLabel('Workspace name')
   await name.fill('C:\\private')
@@ -874,8 +875,37 @@ mobile('new session guards partial, parked, empty and saved-only workspaces', as
   await page.getByText(snapshot.note).waitFor()
   const dialog = page.getByRole('dialog')
   await button(page, 'New session').tap()
-  assert.equal(await dialog.getByLabel('Workspace', { exact: true }).inputValue(), '')
-  await disabled(dialog, 'Start session')
+  const picker = dialog.getByLabel('Workspace', { exact: true })
+  assert.equal(await picker.inputValue(), '')
+  // The footer leads back to the required field after scrolling to the accounts.
+  assert.equal(await button(dialog, 'Start session').count(), 0)
+  const size = page.viewportSize()
+  await page.setViewportSize({ width: 390, height: 420 })
+  // The dialog follows the visual viewport a moment after the resize.
+  await page.waitForFunction(() => {
+    const area = document.querySelector('.create-fields')
+    area.scrollTop = area.scrollHeight
+    return area.querySelector('select').getBoundingClientRect().bottom < area.getBoundingClientRect().top
+  })
+  const inView = () => picker.evaluate((el) => {
+    const field = el.getBoundingClientRect(), area = el.closest('.create-fields').getBoundingClientRect()
+    return field.top >= area.top && field.bottom <= area.bottom
+  })
+  // A browser may refuse to open the picker. The field must still be reachable.
+  const errors = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  await page.evaluate(() => {
+    window.pickerCalls = 0
+    HTMLSelectElement.prototype.showPicker = () => { window.pickerCalls++; throw new Error('refused') }
+  })
+  await button(dialog, 'Choose a workspace').tap()
+  assert.ok(await inView())
+  assert.equal(await page.evaluate(() => window.pickerCalls), 1)
+  assert.deepEqual(errors, [])
+  assert.ok(await picker.evaluate((el) => el === document.activeElement))
+  await picker.selectOption('w')
+  assert.ok(await button(dialog, 'Start session').isEnabled())
+  await page.setViewportSize(size)
   await button(dialog, 'Cancel').tap()
   delete snapshot.note
   client.panes.forEach((p) => { p.number = null })
