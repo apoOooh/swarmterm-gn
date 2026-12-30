@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { history } from './mobile-fixture.mjs'
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
@@ -30,6 +31,31 @@ async function selectedVisible(page, selector, text) {
 // Measurements use real nested controls, including the scrollable phone panel.
 // An element fitting the document can still extend beyond its own scrollport.
 export function registerLayout(mobile) {
+  mobile('layout keeps Settings version centered and title free of a focus ring', async ({ page }) => {
+    const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
+    await button(page, 'Settings').tap()
+    const heading = page.locator('.rs-head h2')
+    const label = page.locator('.rs-version')
+    assert.equal(await label.textContent(), 'Swarmterm v' + version)
+    for (const [width, height] of [[555, 814], [320, 640], [280, 540], [844, 390]]) {
+      await resize(page, width, height)
+      await page.locator('.rs-content').evaluate(el => { el.scrollTop = el.scrollHeight })
+      assert.equal(await heading.evaluate(el => getComputedStyle(el).outlineStyle), 'none')
+      assert.ok(await label.evaluate(el => {
+        const rect = el.getBoundingClientRect()
+        const frame = el.parentElement.getBoundingClientRect()
+        return Math.abs(rect.left + rect.right - frame.left - frame.right) < 2 &&
+          rect.top >= 0 && rect.bottom <= innerHeight && el.scrollWidth <= el.clientWidth + 1 &&
+          rect.left >= el.previousElementSibling.getBoundingClientRect().right &&
+          rect.right <= el.nextElementSibling.getBoundingClientRect().left
+      }))
+      if (process.env.REMOTE_HEADER_SHOTS) await page.screenshot({path: process.env.REMOTE_HEADER_SHOTS + '/' + width + '.png'})
+    }
+    await heading.focus()
+    await page.keyboard.press('Tab')
+    assert.ok(await button(page, 'Close settings').evaluate(el =>
+      document.activeElement === el && getComputedStyle(el).outlineStyle !== 'none'))
+  })
   mobile('layout restores keyboard focus after nested settings, search and manual key review', async f => {
     const { page } = f
     await open(page)

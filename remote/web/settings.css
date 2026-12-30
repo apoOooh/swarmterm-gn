@@ -55,8 +55,22 @@
   gap: 10px;
 }
 .rs-head {
-  padding: 10px 16px;
+  display: grid;
+  grid-template-columns: 1fr minmax(0, 42%) 1fr;
+  gap: 6px;
+  flex: none;
+  padding: 10px clamp(8px, 4vw, 16px);
   border-bottom: 1px solid #354050;
+}
+.rs-head button {
+  justify-self: end;
+}
+.rs-version {
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  text-wrap: balance;
 }
 .rs-head h2,
 .rs-card h3,
