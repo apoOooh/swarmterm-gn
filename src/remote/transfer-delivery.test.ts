@@ -89,6 +89,33 @@ describe('transfer delivery', () => {
         text: '"C:/Temp/swarmterm-phone-random/attachment.png"' }] })
     expect(rows.every(row => !row.matched)).toBe(true)
   })
+  it('merges a Codex image into its preview once, keeping the nearest transcript boundary', () => {
+    const handle = 'a'.repeat(64)
+    const receipt = { id: Symbol(), origin: 'pane:g1', key: 1, text: '', status: 'Sending' as const,
+      files: ['shot.PNG'], previews: [new File(['test'], 'shot.PNG')] }
+    const sent = reduceReceipts([receipt], { type: 'submitted', id: receipt.id, origin: receipt.origin,
+      after: 'anchor', started: 10000, imageHandle: handle })
+    const anchor = { role: 'assistant' as const, text: 'ready', key: 'anchor' }
+    const photo = { role: 'user' as const, key: 'photo', text: '[Image #1]', at: new Date(10100).toISOString(),
+      codexImage: true as const, imageReceipt: handle }
+    const page = { type: 'page' as const, origin: receipt.origin, messages: [anchor, photo] }
+    const rows = reduceReceipts(sent, page)
+    expect(rows[0]).toMatchObject({ status: 'In conversation', matched: 'photo', previews: receipt.previews })
+    const second = { ...sent[0], id: Symbol(), key: 2, imageHandle: 'b'.repeat(64) }
+    expect(reduceReceipts([...rows, second], page).map(r => r.matched)).toEqual(['photo', undefined])
+    for (const messages of [[photo, anchor], [photo], [anchor, photo, { ...photo, key: 'duplicate' }]])
+      expect(reduceReceipts(sent, { ...page, messages })[0].matched).toBeUndefined()
+    expect(reduceReceipts(sent, { ...page, origin: 'pane:g2' })[0].matched).toBeUndefined()
+    for (const patch of [
+      { codexImage: undefined, imageReceipt: undefined }, { imageReceipt: undefined },
+      { imageReceipt: 'b'.repeat(64) }, { codexImage: undefined }, { text: '[Image #2]' },
+      { text: 'caption [Image #1]' }, { at: new Date(0).toISOString() }, { role: 'assistant' as const },
+    ]) expect(reduceReceipts(sent, { ...page, messages: [anchor, { ...photo, ...patch }] })[0].matched).toBeUndefined()
+    for (const patch of [{ text: 'caption' }, { files: ['notes.txt'] }, { files: ['a.jpg', 'b.jpg'] },
+      { files: [], text: '[Image #1]' }, { after: undefined }, { imageHandle: undefined }])
+      expect(reduceReceipts([{ ...sent[0], ...patch }], page)[0].matched).toBeUndefined()
+    expect(reduceReceipts([...sent, { ...second, imageHandle: handle }], page).some(r => r.matched)).toBe(false)
+  })
   it('retires only the acknowledged queue and still matches a later transcript', () => {
     const item = { id: Symbol(), origin: 'pane', key: 1, text: 'one', status: 'Queued in CLI' as const,
       files: [], after: '', started: 1, queuedId: 'q1' }

@@ -3,6 +3,7 @@ import { FileTile } from './file-preview'
 import { useMemo, useReducer, useRef, useState } from 'react'
 import { Check, CheckCheck, Clock3, ListOrdered, CircleHelp } from 'lucide-react'
 import { sanitizePromptText } from '../../src/lib/prompt-sanitize'
+import { valid } from '../../src/remote/channel'
 import type { Message } from '../../src/remote/protocol'
 
 type Status = 'Uploading' | 'Sending' | 'Sent to pane' | 'Queued in CLI' | 'Delivery unknown' | 'In conversation'
@@ -18,10 +19,11 @@ type Receipt = {
   matched?: string
   started?: number
   after?: string
+  imageHandle?: string
 }
 type Action =
   | { type: 'start'; item: Receipt }
-  | { type: 'submitted'; id: symbol; origin: string; started: number; after?: string }
+  | { type: 'submitted'; id: symbol; origin: string; started: number; after?: string; imageHandle?: string }
   | { type: 'reply'; id: symbol; status?: Status; queuedId?: string }
   | { type: 'queues'; live: Map<string, string>; only?: symbol }
   | { type: 'stop'; unsent?: symbol }
@@ -54,8 +56,8 @@ export function reduceReceipts(rows: Receipt[], action: Action): Receipt[] {
       }
       return next
     }
-    case 'submitted': return rows.map(r => r.id !== action.id ? r
-      : { ...r, status: 'Sending', started: action.started, after: action.after })
+    case 'submitted': return rows.map(r => r.id !== action.id || r.origin !== action.origin ? r
+      : { ...r, status: 'Sending', started: action.started, after: action.after, imageHandle: action.imageHandle })
     case 'stop': return rows.filter(r => r.id !== action.unsent && r.status !== 'Uploading')
       .map(r => r.status === 'Sending' ? { ...r, status: 'Delivery unknown' } : r)
     case 'queues': {
@@ -86,6 +88,9 @@ export function reduceReceipts(rows: Receipt[], action: Action): Receipt[] {
         // Where identical sends straddle different transcript boundaries,
         // prefer the closest preceding one. Keep FIFO for equal boundaries.
         const text = normalize(message.text)
+        const image = message.codexImage || message.imageReceipt !== undefined
+        if (image && (!message.codexImage || message.text !== '[Image #1]' || !valid(message.imageReceipt) ||
+            action.messages.filter(m => m.imageReceipt === message.imageReceipt).length !== 1)) continue
         let hit: Receipt | undefined
         let closest = -2
         let ambiguous = false
@@ -94,7 +99,14 @@ export function reduceReceipts(rows: Receipt[], action: Action): Receipt[] {
           const anchor = r.after === '' ? -1 : positions.get(r.after ?? '')
           if (anchor === undefined ? !Number.isFinite(at) || at < r.started - 2000 : index <= anchor) continue
           const boundary = anchor ?? -1
-          if (boundary < closest || !matches(r, text)) continue
+          if (boundary < closest) continue
+          if (image) {
+            // Typed placeholders and ordinary PC pastes carry no matching
+            // consumed upload handle. Never infer identity by time alone.
+            if (anchor === undefined || !Number.isFinite(at) || at < r.started - 2000 ||
+                r.imageHandle !== message.imageReceipt || r.text.trim() || r.files.length !== 1 ||
+                !/\.(?:png|jpe?g|webp)$/i.test(r.files[0])) continue
+          } else if (!matches(r, text)) continue
           if (boundary === closest) {
             // Different uploads can have the same text and extensions.
             // FIFO would display the wrong photo if only the second was saved.

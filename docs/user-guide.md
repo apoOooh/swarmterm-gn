@@ -1351,6 +1351,10 @@ You can keep chatting until you open it.
 3. When **Send all** appears, review your choices before tapping it.
    This submits the whole set to the CLI.
 
+Custom answers must fit in the CLI field so the PC can verify the full
+text before pressing Enter. If asked, shorten the answer or widen the
+terminal on the PC. Your draft stays in the form while you edit it.
+
 If the question changes on the PC, choose again. If delivery is uncertain,
 check **Live output** before taking another action. Remote never
 automatically resends an answer. Permissions and sign-in retain their

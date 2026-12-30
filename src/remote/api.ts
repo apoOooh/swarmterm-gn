@@ -41,6 +41,7 @@ import {
   supported,
   validWorkspaceName,
   type LaunchAgent,
+  type Message,
   type Pane,
   type Request,
   type Response,
@@ -77,6 +78,7 @@ export function clearPeerCatalogs({ keepSavedChats = false } = {}) {
   clearForce()
   clearQueues()
   for (const target of targets.values()) {
+    delete target.image
     delete target.completedEffort
     delete target.usageCursor
     delete target.lastMediaProbe
@@ -121,6 +123,7 @@ function savedInventory(entries: SavedWorkspace[]) {
 // local and issue a new opaque handle whenever the observed target changes.
 type Target = {
   notice: string
+  image?: { handle: string; submitted: number; revision?: number; matched?: string; ambiguous?: boolean }
   usageCursor?: UsageCursor
   lastMediaProbe?: { paths: string; at: number }
   accountStamp?: AccountStamp
@@ -530,7 +533,25 @@ async function createSession(q: Request, active: () => boolean): Promise<Respons
 const treeReads: number[] = []
 const treeFields = new Set(['id', 'op', 'workspaceId', 'paneId', 'generation', 'action', 'branch', 'before'])
 
-export type Cursor = { version?: string; media?: string }
+// Codex converts pasted image paths into temporary files. Its numbered
+// placeholder alone cannot identify a phone upload. Bind a confirmed Enter
+// only to the unique new image row while the local input is untouched.
+const IMAGE_WINDOW = 60000
+function bindImage(target: Target, tid: string, messages: Message[]) {
+  const image = target.image
+  if (!image || image.ambiguous || image.revision !== typing().inputRev[tid]) return
+  const now = Date.now()
+  if (now < image.submitted || now - image.submitted > IMAGE_WINDOW) return
+  const candidates = messages.filter(m => m.role === 'user' && Date.parse(m.at ?? '') >= image.submitted)
+  if (candidates.length > 1) image.ambiguous = true
+  const first = candidates[0]
+  if (candidates.length !== 1 || !first.codexImage || first.text !== '[Image #1]' ||
+      Date.parse(first.at!) > now || (image.matched && image.matched !== first.key)) return
+  image.matched = first.key
+  first.imageReceipt = image.handle
+}
+
+export type Cursor = { version?: string; media?: string; image?: string }
 export async function execute(q: Request, active: () => boolean, cursor?: Cursor, watched?: Request): Promise<Response> {
   const { id, op, workspaceId, paneId, generation, text } = q
   if (!active() || typeof id !== 'string' || id.length > 80) fail()
@@ -816,9 +837,12 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     if (!supported(agent)) fail()
     // A detection can finish after the transcript was last written.
     const handles = item.panes[index].media?.map(m => m.id).join(',')
-    if (cursor && cursor.media !== handles) {
+    // The transcript can arrive before acceptance clears the field.
+    const image = targets.get(tid)?.image?.handle
+    if (cursor && (cursor.media !== handles || cursor.image !== image)) {
       delete cursor.version
       cursor.media = handles
+      cursor.image = image
     }
     const result = await thread(agent, sid, leaf.accountId, guard)
     const owner = targets.get(tid)
@@ -828,6 +852,8 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
       guard()
     }
     if (result.page) media.annotate(issued.generation, result.page.messages, tid, leaf.id, leaf.uploadOwner ?? leaf.id)
+    if (cursor && agent === 'codex' && owner && isRunning(leaf) && result.page?.found)
+      bindImage(owner, tid, result.page.messages)
     return { ...(sid === leaf.resumeSessionId ? resumed(result) : result), generation }
   }
   if (op === 'pane.read' && q.manual === true) {
@@ -896,6 +922,13 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     return honest(q, tid, () => finishDraft(q, { tid, spawn, generation: issued.generation, guard }))
   const destination: Destination = {
     tid, spawn, fileTarget, fileScope, uploadOwner: leaf.uploadOwner ?? leaf.id, current: guard,
+    imageAccepted: agent !== 'codex' ? undefined : (handle, submitted) => {
+      const owner = targets.get(tid)
+      if (!active() || !owner || owner.generation !== generation) return
+      const previous = owner.image
+      owner.image = { handle, submitted, revision: typing().inputRev[tid],
+        ambiguous: !!previous && !previous.matched && submitted - previous.submitted < IMAGE_WINDOW }
+    },
     sawChat: () => q.action === undefined || !!targets.get(tid)?.chat?.includes(q.action),
     consumeAnswer: since => {
       commit?.()

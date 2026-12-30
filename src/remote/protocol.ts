@@ -284,6 +284,7 @@ export type QuestionForm = {
   total?: number
   all?: boolean
   other?: boolean
+  answerArea?: { columns: number; rows: number }
   notes?: boolean
 }
 export type QuestionAnswer = { ids: string[]; text?: string }
@@ -367,6 +368,10 @@ export type Activity =
 export type Message = {
   role: 'assistant' | 'user' | 'tool'
   text: string
+  /** One embedded Codex image accompanied only by its numbered placeholder. */
+  codexImage?: true
+  /** A consumed, single-use upload handle bound to this live watch row. */
+  imageReceipt?: string
   at?: string
   key: string
   media?: { start: number; end: number; id: string; item?: MediaRef }[]

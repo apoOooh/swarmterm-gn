@@ -531,8 +531,10 @@ before submitting.
 
 Chat shows outgoing messages immediately. A clock marks a pending request,
 one check means the PC sent it to the pane, and two checks mean matching
-text appeared in the conversation. These are delivery indicators and do
-not imply the agent read or finished a task. A separate label shows when
+text or a confirmed Codex image appeared in the conversation. For a single
+image without a caption, the PC checks the new image record against the
+recent upload. An ambiguous match keeps one check. Neither indicator
+means the agent read or finished a task. A separate label shows when
 the CLI reports a queued message. A message held on the phone stays in
 the waiting list. An unknown delivery never triggers an automatic resend.
 The tab keeps up to 100 recent receipts in memory, scoped to each pane

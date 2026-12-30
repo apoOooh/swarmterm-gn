@@ -123,6 +123,7 @@ export interface Destination {
   fileTarget: FileTarget
   uploadOwner?: string
   fileScope: string
+  imageAccepted?: (handle: string, submitted: number) => void
   /** Did the phone see the ordinary chat, now or in a recent interval? A
    * message belongs to the conversation, not to one task of its agent. */
   sawChat: () => boolean
@@ -231,6 +232,7 @@ async function deliverMessage(q: Request, d: Destination): Promise<Response> {
   const canType = within(TYPE_MS)
   const canSubmit = within(WRITE_MS)
   const rev = typing().inputRev[tid]
+  let priorQueue = false
   let stamp: number | undefined
   let attempted: Reason | undefined
   function check(pasted?: string) {
@@ -248,6 +250,9 @@ async function deliverMessage(q: Request, d: Destination): Promise<Response> {
     const field = check()
     if (!field.empty) stopDelivery('draft')
     if (typedJustNow(tid)) stopDelivery('input')
+    // Queue markers are observable only while the field is empty. A PC
+    // image queued before our paste could become the next transcript row.
+    if (d.imageAccepted && q.attachments && getRemoteInput(tid)?.queue) priorQueue = true
   }
   const { body, suffix } = await messageBody(q, d, ready)
   await checkAlive(tid)
@@ -277,12 +282,18 @@ async function deliverMessage(q: Request, d: Destination): Promise<Response> {
     if (!holdsPaste(check(body), body)) stopDelivery('draft')
     if (!canSubmit()) stopDelivery('late')
     attempted = 'submitted'
+    const image = d.imageAccepted && !priorQueue && !q.text?.trim() && q.attachments?.length === 1 &&
+      /\.(?:png|jpe?g|webp)"$/i.test(body) ? q.attachments[0] : undefined
+    const submitted = Date.now()
     await writeTerminalChecked(tid, spawn, '\r')
     // Text typed on the PC right after our Enter is not ours.
     await accepted(tid, ({ composer }) => !!composer && !composer.empty &&
       (typing().inputRev[tid] === rev || holdsPaste(composer, body)), true)
     unconfirmed.delete(tid)
-    if (typing().inputRev[tid] === rev && typing().lastKeyAt[tid] === stamp) typing().clearTyping(tid)
+    if (typing().inputRev[tid] === rev && typing().lastKeyAt[tid] === stamp) {
+      typing().clearTyping(tid)
+      if (image) d.imageAccepted?.(image, submitted)
+    }
     return { id: q.id, note: SENT }
   } catch (error) {
     const reason = error instanceof DeliveryError ? error.reason : 'gone'

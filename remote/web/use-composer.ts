@@ -153,9 +153,10 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
 
     const id = Symbol()
     inFlight.current = id
+    let imageHandle: string | undefined
     const onSent = () => {
       submitted.current = id
-      if (!slash) record({ type: 'submitted', id, origin, started: Date.now() })
+      if (!slash) record({ type: 'submitted', id, origin, started: Date.now(), imageHandle })
     }
     dispatch({ type: 'send', id, item })
     if (!slash) record({ type: 'start', item: {
@@ -183,6 +184,8 @@ export function useComposer({ client, workspace, pane, selected, paused, notify,
       if (inFlight.current !== id) return
       const ready = uploading.current === valid && valid()
       uploading.current = undefined
+      if (pane.agent === 'codex' && !text.trim() && 'handles' in result && result.handles?.length === 1)
+        imageHandle = result.handles[0]
       response = !ready ? changed : 'handles' in result && result.handles
         ? await connection.request({ ...command, attachments: result.handles }, onSent)
         : { id: '', error: result.error }

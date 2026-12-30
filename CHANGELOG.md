@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Remote chat
+
+- Codex now accepts longer custom answers in narrow side questions. The
+  form checks how text wraps before sending and explains when to shorten
+  the answer or widen the terminal. Wrapped numbered lines stay part of the answer.
+- An image sent without a caption can now show two checks when Codex saves
+  it in the conversation. A typed image placeholder alone cannot confirm delivery.
+
 ## [1.37.6] - 2026-12-30
 
 Changes since the last published release, 1.37.4, including local build 1.37.5.

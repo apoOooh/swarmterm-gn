@@ -708,6 +708,7 @@ mod tests {
             truncated: false,
             older: Some("cursor".into()),
             messages: vec![crate::remote::pages::Message {
+                codex_image: false,
                 key: "key".into(),
                 activity: None,
                 content: thread::ThreadMessage {

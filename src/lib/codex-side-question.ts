@@ -42,13 +42,18 @@ export function codexSidePanel(rows: string[], action: number, screen: RemoteScr
       form: { mode: 'text', question, page, total, options } } }
   }
   let selected = -1
-  for (const r of body) {
+  let selectedRow = -1
+  for (const [index, r] of body.entries()) {
+    // Once Other is filled, numbered continuations are part of the answer.
+    // Check every continuation against the original paste below.
+    if (pasted !== undefined && selectedRow >= 0 && /^ {7,}\S/.test(r)) continue
     const row = optionRow.exec(r)
     if (row) {
       if (row[2] !== String(options.length + 1)) return
       if (row[1]) {
         if (selected !== -1) return
         selected = options.length
+        selectedRow = index
       }
       options.push({ id: row[2], label: row[3] })
     } else if (/^ {7,}\S/.test(r) && options.length)
@@ -57,7 +62,9 @@ export function codexSidePanel(rows: string[], action: number, screen: RemoteScr
   }
   const other = options.pop()
   if (!other || !options.length || selected < 0 || (pasted !== undefined ?
-    selected !== options.length || other.label !== pasted : !/^Other(?: \(write an answer\))?$/.test(other.label))) return
+    selected !== options.length || !matchesPastedRows([
+      optionRow.exec(body[selectedRow])![3], ...body.slice(selectedRow + 1).map(r => r.trim()),
+    ], pasted) : !/^Other(?: \(write an answer\))?$/.test(other.label))) return
   return { start: panelStart, step: { async: true, selected, anchor: footer, text: pasted,
     form: { mode: 'single', question, page, total, options, other: true } } }
 }

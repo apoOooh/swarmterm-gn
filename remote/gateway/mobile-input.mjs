@@ -67,6 +67,29 @@ export function registerInput(mobile) {
     assert.deepEqual(writes(f).map(q => q.answer), [{ ids: ['one'], text: 'Arrive early' }])
   })
 
+  mobile('question form validates custom answers against the live Codex pane before sending', async f => {
+    const { page } = f
+    await open(page)
+    await change(f, { ...menu, questionForm: {
+      mode: 'single', token: 'side', other: true, page: 1, total: 4, answerArea: { columns: 34, rows: 8 },
+      question: 'Which films qualify?', options: [{ id: '1', label: 'All winners' }],
+    } })
+    await page.getByRole('radio', { name: 'Write another answer' }).check()
+    const field = page.getByLabel('Your answer')
+    const sendAnswer = page.getByRole('button', { name: 'Send answer' })
+    await field.fill('x'.repeat(273))
+    await page.getByText(/Shorten this answer/).waitFor()
+    assert.ok(await sendAnswer.isDisabled())
+    assert.equal(await field.inputValue(), 'x'.repeat(273))
+    await field.fill(Array(9).fill('a'.repeat(20)).join(' '))
+    assert.ok(await sendAnswer.isDisabled())
+    const text = 'Compare acting and craft awards before selecting the films. '.repeat(3).trim()
+    await field.fill(text)
+    await sendAnswer.tap()
+    await f.untilRequest(rows => rows.some(q => q.op === 'question.submit'))
+    assert.deepEqual(f.requests.find(q => q.op === 'question.submit').answer, { ids: [], text })
+  })
+
   mobile('question form submits Claude tabs once and keeps draft and local queue separate', async f => {
     const { page } = f
     await changeInDirectory(f, 'claude-code')

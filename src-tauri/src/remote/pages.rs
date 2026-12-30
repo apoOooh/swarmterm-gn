@@ -45,6 +45,8 @@ impl Request<'_> {
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Message {
     pub key: String,
+    #[serde(rename = "codexImage", skip_serializing_if = "std::ops::Not::not")]
+    pub codex_image: bool,
     #[serde(flatten)]
     pub content: ThreadMessage,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -235,6 +237,7 @@ impl<'a> Pager<'a> {
         pos: Position,
         Row {
             content,
+            codex_image,
             mut activity,
             open,
         }: Row,
@@ -254,6 +257,9 @@ impl<'a> Pager<'a> {
         // Keep the content key independent of optional presentation metadata.
         // Charge {"key":"<64 hex>", ...}, one comma and the complete activity.
         let mut cost = bytes.len() + 74;
+        if codex_image {
+            cost += br#","codexImage":true"#.len();
+        }
         if let Some(value) = &activity {
             cost += br#","activity":"#.len() + serde_json::to_vec(value).ok()?.len();
         }
@@ -268,6 +274,7 @@ impl<'a> Pager<'a> {
         self.room -= cost;
         self.page.messages.push(Message {
             key: format!("{key:x}"),
+            codex_image,
             content,
             activity,
         });

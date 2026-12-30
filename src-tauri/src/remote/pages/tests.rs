@@ -9,6 +9,55 @@ const FIRST: &str = r#"{"type":"user","message":{"content":"first"}}"#;
 const LAST: &str = r#"{"type":"assistant","message":{"content":"last"}}"#;
 
 #[test]
+fn remote_codex_image_receipt_requires_one_visible_image_in_the_same_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("codex.jsonl");
+    let meta = json!({"type":"session_meta","payload":{"id":ID}});
+    let text = |s: &str| json!({"type":"input_text","text":s});
+    let label = text("[Image #1]");
+    let open = text("<image name=[Image #1] path=private.jpg>");
+    let close = text("</image>");
+    let image = json!({"type":"input_image","image_url":"data:image/jpeg;base64,cHJpdmF0ZQ=="});
+    for (blocks, expect) in [
+        (json!([open, image, close, label]), true),
+        (json!([image, label]), true),
+        (json!([label]), false),
+        (json!([open, close, label]), false),
+        (json!([image, image, label]), false),
+        (json!([image, text("caption"), label]), false),
+        (json!([image, text("[Image #2]")]), false),
+        (
+            json!([{"type":"input_image","image_url":"https://private"},label]),
+            false,
+        ),
+        (
+            json!([{"type":"input_image","isMeta":true,"image_url":"data:image/png;base64,eA=="},label]),
+            false,
+        ),
+    ] {
+        let line = json!({"type":"response_item","timestamp":AT,"payload":{
+            "type":"message","role":"user","content":blocks}});
+        fs::write(&path, format!("{meta}\n{line}")).unwrap();
+        let (_, page) = update(
+            Ok(Some(path.clone())),
+            "codex",
+            ID,
+            None,
+            Request::default(),
+        )
+        .unwrap();
+        let wire = serde_json::to_value(page.unwrap()).unwrap();
+        let rows = wire["messages"].as_array().unwrap();
+        assert_eq!(
+            rows.last().unwrap().get("codexImage"),
+            expect.then_some(&Value::Bool(true))
+        );
+        assert!(!wire.to_string().contains("private"));
+        assert!(!wire.to_string().contains("base64"));
+    }
+}
+
+#[test]
 fn remote_activity_claude_request_is_visible_but_the_desktop_reader_is_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("parent.jsonl");
