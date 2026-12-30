@@ -1,4 +1,6 @@
-type Terminal = Pick<import('@xterm/headless').Terminal, 'registerMarker' | 'buffer'>
+import { visibleLineText } from './terminal-screen'
+
+type Terminal = Pick<import('@xterm/headless').Terminal, 'registerMarker' | 'buffer' | 'cols'>
 type Marker = NonNullable<ReturnType<Terminal['registerMarker']>>
 const historyMarkers = new WeakMap<Terminal, Marker>()
 const liveMarkers = new WeakMap<Terminal, Marker[]>()
@@ -35,7 +37,7 @@ export function readBufferHistory(term: Terminal | undefined, offset: number) {
   let length = 0
   let start = end
   while (start && rows.length < 200) {
-    const row = buffer.getLine(start - 1)?.translateToString(true) ?? ''
+    const row = visibleLineText(buffer.getLine(start - 1), term.cols)
     if (length + row.length + 1 > 60000) break
     rows.push(row)
     length += row.length + 1

@@ -724,10 +724,13 @@ addresses, tokens, titles, paths or content.
 
 Optional and off until the user turns them on in a browser. The controls:
 
-- The PC sends the gateway one of two fixed words, `admin` or `waiting`. The
-  gateway sends the browser's push service a message without content. The fixed
-  text is part of the service worker, which picks it by its own scope. Server,
-  project, pane and agent names never leave the PC this way.
+- The PC sends the gateway `admin` or `waiting`. Waiting can carry a random
+  conversation reference that grants no command or read access. The gateway
+  can correlate waits for the same conversation. It encrypts the PC ID and
+  reference for the subscription using Web Push. The service sees a topic
+  derived from that reference. Names, commands and questions are excluded.
+  Only explicit opt-in permits a local IndexedDB lookup of previously seen
+  workspace and chat names for display on the lock screen.
 - The gateway sends only to browsers that the PC's registered owner
   subscribed for that PC, at most 20 subscriptions per PC, five messages at
   once and then one a minute per kind. While a phone shows the page
@@ -740,10 +743,14 @@ Optional and off until the user turns them on in a browser. The controls:
   origin, JSON and ownership checks as registering and revoking a PC.
 - The VAPID key is created once in the gateway's data volume, readable by its
   user only, and is never logged. With it and the stored endpoints someone
-  could send fake notifications, which can still only show the fixed texts. A damaged
+  could send fake notifications. The worker accepts only fixed-format identifiers. A damaged
   key turns notifications off, not remote control.
 - The service worker has no fetch handler and no cache. Its scope contains no
-  page. Tapping a notification focuses the open page or opens the start page.
+  page. A tap can route to a chat through a window message or a fragment
+  removed at startup. The paired connection must identify the target in its
+  inventory. No link can answer or approve a prompt. Explicit reload uses
+  a single-use tab storage entry for up to five minutes, excluding text and
+  action tokens.
 
 A subscription deliberately outlives the browser session. It gives no access:
 opening the page needs a valid sign-in and the pairing key. It ends when the
@@ -770,6 +777,18 @@ cannot send into the chat.
 Free-text answers stay bound to the exact question. Only a separate
 confirmed action submits a highlighted choice. A waiting reply authorizes
 no keys.
+
+The paired Chat client can request structured questions for the watched
+pane. The desktop reads labels and options from the current terminal.
+Claude's hook still reports only the shape. A form token binds one action
+to that view and controller. The desktop computes the navigation keys,
+checks each redraw and compares the selected values before committing.
+The supported Codex side prompt has a separate open action. Selecting
+options in the browser sends no input until explicit submission.
+An unexpected redraw or uncertain write stops delivery without automatic
+replay. A local key or CLI transition can race a checked write. Review
+Live output if the result cannot be confirmed. Question forms do not
+handle approval or login prompts.
 
 Unsent text in the message field can be sent or cleared from the phone
 (`src/remote/leftover.ts`). The phone names the exact text by an opaque
@@ -871,6 +890,11 @@ Failure reasons sent to the phone are fixed texts without paths or causes.
 A recent preview can continue only with its last issued older cursor.
 Every continuation rechecks the transcript and scope. Reading further
 does not extend resume authority.
+For **Resume in new pane**, the phone selects a workspace scan handle and
+an existing launch account handle. The desktop rechecks the transcript,
+active and detached sessions, original agent and profile, workspace and
+anchor generation before creating the split. The phone cannot supply a
+CLI session ID or launch command.
 The first QR can register a PC and request pairing. Protect it like a private
 link. Registration alone grants no pane access. A local user must approve
 the matching number before the PC releases inventory or accepts commands.

@@ -1,5 +1,13 @@
 # Native remote smoke test on Windows x64
 
+To focus on the Chat question flow, run
+`node remote/native/run.mjs src-tauri/target/debug/swarmterm.exe --questions`
+using the same build and runner setup described below. Repeat with `--host`.
+The paired phone answers two synthetic Codex questions, then a Claude
+single choice and multiple choice followed by review. The harness supplies
+the Claude question shape through the renderer's hook handler. Both fixtures
+check exact terminal input, the final receipt and preservation of a draft.
+
 For both Codex and Claude Code, the paired phone visits a child and
 grandchild recorded in the isolated profile. It checks read-only chat,
 breadcrumb navigation and restoration of the main composer.

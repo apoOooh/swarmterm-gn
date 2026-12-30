@@ -7,6 +7,7 @@
   --muted: #a0adbf;
   --edge: #2a333f;
   --accent: #83e2ba;
+  --field-focus: #609e90;
   --warn: #ffca80;
   --danger: #ffa8ac;
   /* Whatever is first in the page keeps clear of the status bar. */
@@ -129,6 +130,11 @@ summary {
   font-size: 14px;
   font-weight: 550;
   cursor: pointer;
+  /* The native touch flash can linger behind a newly opened sheet. */
+  -webkit-tap-highlight-color: transparent;
+}
+:is(button, summary):active:not(:disabled, [aria-disabled=true]) {
+  box-shadow: inset 0 0 0 100vmax #ffffff12;
 }
 button {
   display: inline-flex;
@@ -149,18 +155,39 @@ button.primary {
   color: var(--danger);
   background: transparent;
 }
-button:disabled {
+button:disabled, button[aria-disabled=true] {
   opacity: 0.5;
   cursor: default;
 }
 @media (hover: hover) {
-  :where(button, summary):hover:not(:disabled) {
+  :where(button, summary):hover:not(:disabled, [aria-disabled=true]) {
     border-color: var(--muted);
   }
 }
+/* Keep keyboard indicators inside adjacent targets and scrollports.
+   Inline links have no padding to accommodate an inset ring. */
 :focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline-offset: -3px;
+}
+a:focus-visible {
+  outline-offset: 1px;
+}
+input[type=checkbox]:focus-visible {
+  outline-offset: 3px;
+}
+button.primary:focus-visible {
+  outline-color: #0a2b20;
+}
+/* Text editors match :focus-visible even on touch. Trace their existing
+   border without drawing a second box around the text. */
+:where(input:not([type=checkbox],[type=radio]), textarea):focus {
+  outline: 1px solid var(--field-focus);
+  outline-offset: -1px;
+}
+/* Dialog titles are announcement targets, never interactive controls. */
+h2[tabindex="-1"]:focus {
+  outline: none;
 }
 pre {
   white-space: pre-wrap;
@@ -238,6 +265,9 @@ pre {
   display: block;
   padding-block: 10px;
 }
+.chat-panel > article > button + button {
+  margin-inline-start: 8px;
+}
 .unsent-draft {
   display: grid;
   gap: 6px;
@@ -270,6 +300,15 @@ pre {
 }
 .computers article {
   padding-top: clamp(20px, 6dvh, 60px);
+}
+.computer-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.computer-heading h1 {
+  margin: 0;
 }
 .computers header button {
   color: var(--muted);

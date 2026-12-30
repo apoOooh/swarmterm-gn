@@ -79,6 +79,7 @@ footer {
 }
 .thread .user small {
   color: var(--accent);
+  overflow-wrap: normal;
 }
 .output {
   margin: 0;
@@ -144,6 +145,7 @@ footer p {
   min-width: 0;
 }
 .waiting-message pre {
+  padding: 3px 4px;
   max-height: 3em;
   font: inherit;
   font-size: 14px;
@@ -170,7 +172,7 @@ footer p {
 .question pre {
   min-height: 28px;
   max-height: min(16rem, calc(var(--height, 100dvh) * 0.24));
-  padding-top: 5px;
+  padding: 5px;
 }
 /* Put the menu description above the keys instead of shrinking it to a few letters. */
 .question-actions {
@@ -197,6 +199,23 @@ footer p {
 }
 .question-actions.leftover small {
   color: var(--warn);
+}
+.input-context:has(.leftover + .question) {
+  /* Let the editor shrink first when two separate review actions
+     share the keyboard-reduced viewport. */
+  flex-shrink: .2;
+}
+.input-context > .question:not(:has(pre)) {
+  flex: none;
+}
+@media (max-width: 380px) {
+  /* Keep related actions on one row below their explanation. */
+  .question-actions:has(button:nth-of-type(2)) small {
+    flex-basis: 100%;
+  }
+  .question-actions:has(button:nth-of-type(2)) button {
+    flex-grow: 1;
+  }
 }
 /* Let the transcript keep a strip of space even when a notice or Latest
    uses part of the keyboard-reduced visual viewport. */
@@ -251,10 +270,6 @@ footer p {
   height: 100%;
   overflow: auto;
   overscroll-behavior: contain;
-}
-.composer textarea:focus {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
 }
 .composer button {
   flex: none;
@@ -476,7 +491,16 @@ footer p {
 .notice-text.stale-history::before { content: "◷ "; }
 .previous button { margin-block: 4px; }
 
-button.receipt-help { background: transparent; padding: 2px 6px; min-height: 28px; border: 0; white-space: normal; text-align: left; }
+button.receipt-help {
+  min-width: 44px;
+  margin-block: -6px 0;
+  padding: 2px 6px;
+  background: transparent;
+  border: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
 
 .working-bubble {
   display: flex;

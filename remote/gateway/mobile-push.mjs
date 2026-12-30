@@ -84,6 +84,32 @@ export function registerPush(mobile) {
     sent.push(new URL(url).pathname.split('/')[4])
     return new Response(null, { status: 201 })
   }
+  mobile('notification names are opt-in, local and cleared when disabled', async f => {
+    const { page } = f
+    const notice = '1'.repeat(64)
+    f.snapshot.workspaces[0].panes[1].notice = notice
+    await fakePush(page)
+    await page.getByText('Remote access', { exact: true }).waitFor()
+    await button(page, 'Settings').tap()
+    const card = page.locator('.rs-push')
+    await card.getByLabel('An agent waits for an answer').tap()
+    const details = card.getByLabel(/Save workspace and chat names/)
+    await details.waitFor()
+    assert.equal(await details.isChecked(), false)
+    const waitForName = expected => page.waitForFunction(({ notice, expected }) => new Promise(resolve => {
+      const db = indexedDB.open('remote-labels')
+      db.onsuccess = () => {
+        const row = db.result.transaction('labels').objectStore('labels').get(localStorage.getItem('pc'))
+        row.onsuccess = () => resolve(expected ? row.result?.[notice]?.includes('Remote access') : row.result === undefined)
+        db.result.close()
+      }
+    }), { notice, expected })
+    await details.tap()
+    await waitForName(true)
+    await details.tap()
+    await waitForName(false)
+  }, { pushRequest })
+
   mobile('notifications start off, and ask only on a tap', async ({ page }) => {
     await fakePush(page)
     await button(page, 'Settings').tap()

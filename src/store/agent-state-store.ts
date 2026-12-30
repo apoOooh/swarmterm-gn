@@ -23,6 +23,17 @@ export interface AgentStateStore {
   clear: (terminalId: string) => void
 }
 
+// A new question can arrive while the detector is still blocked. Keep
+// this edge separate so it doesn't reset the state's age or seen bit.
+const questions = new Set<(id: string) => void>()
+export function onAgentQuestion(listener: (id: string) => void) {
+  questions.add(listener)
+  return () => questions.delete(listener)
+}
+export function agentQuestion(id: string) {
+  for (const listener of questions) listener(id)
+}
+
 export const useAgentStateStore = create<AgentStateStore>((set) => ({
   byId: {},
 

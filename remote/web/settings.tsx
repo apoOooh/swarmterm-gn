@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Settings, X } from 'lucide-react'
+import { version } from '../../package.json'
 import { grants, type TaskAccess } from '../../src/remote/task-access'
 import type { Request, Response } from '../../src/remote/protocol'
 import type { Client } from './client'
@@ -218,9 +219,15 @@ function Sheet({ trigger, close }: { trigger: HTMLButtonElement; close: () => vo
   const client = useContext(SettingsPC)
   const ref = useDialog(trigger, 'h2')
   return (
-    <dialog ref={ref} className="remote-dialog rs-dialog" aria-label="Settings" onCancel={close}>
+    <dialog ref={ref} className="remote-dialog rs-dialog" aria-label="Settings"
+      onCancel={event => {
+        // A portal still bubbles through the underlying drawer or sheet.
+        event.stopPropagation()
+        close()
+      }}>
       <div className="rs-head">
         <h2 tabIndex={-1}>Settings</h2>
+        <span className="rs-version">Swarmterm v{version}</span>
         <button aria-label="Close settings" onClick={close}>
           <X size={20} />
         </button>

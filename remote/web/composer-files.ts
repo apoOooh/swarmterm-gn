@@ -2,9 +2,10 @@ import {
   ATTACHMENT_BYTES, ATTACHMENT_CHUNK_BYTES, ATTACHMENT_COUNT, ATTACHMENT_EXTENSIONS,
   notSent, type Pane, type PaneCommand, type Response,
 } from '../../src/remote/protocol'
+import { answering } from './drafts'
 
 export function allowsFiles(p?: Pane) {
-  if (!p?.files || !p.generation || p.question || p.phase === 'exited') return false
+  if (!p?.files || !p.generation || p.question || answering(p) || p.phase === 'exited') return false
   // The PC can see a regular composer even while the status reports a
   // background question or the agent has yet to report a status.
   if (p.input === 'message') return !p.menu

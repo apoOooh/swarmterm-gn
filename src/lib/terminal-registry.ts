@@ -1,4 +1,5 @@
 import { clippedDialog, liveBoundary, readBufferHistory } from './terminal-scrollback'
+import { readRemoteScreen, visibleLineText } from './terminal-screen'
 import { Terminal, type ILink, type ILinkHandler, type ITheme } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
@@ -77,13 +78,14 @@ import {
   type SuppressState
 } from '@/lib/terminal-input-client'
 import { AgentStateDetector, type DetectorDeps } from '@/lib/agent-state/detector'
-import { draftRow, promptBoxDraftText, promptBoxHasDraft, rowWidth, type DraftRow } from '@/lib/prompt-draft'
+import { draftRow, promptBoxDraftText, promptBoxHasDraft, type DraftRow } from '@/lib/prompt-draft'
 import { choiceFreeTextActive, choiceFreeTextFilled, type ChoiceQuestion } from '@/lib/choice-freetext'
-import { beforeDialog, heldScreen, isClaudeLoginCode, remoteInput, remoteMenu, screenModel, type RemoteInput, type RemoteScreen } from '@/lib/remote-input'
+import { beforeDialog, detectorMessageField, heldScreen, isClaudeLoginCode, remoteInput, remoteMenu, screenModel, type RemoteInput } from '@/lib/remote-input'
 import { nextChoice, nextRequest } from '@/lib/choice-hook'
+import { questionResult, questionScreen, type QuestionScreen, type SubmittedQuestion } from '@/lib/question-screen'
 import { manifestForAgent } from '@/lib/agent-state/manifests'
 import { acceptsAgentHooks, BLOCKED_FIELD_MS } from '@/lib/agent-state/hook-signal'
-import { useAgentStateStore } from '@/store/agent-state-store'
+import { agentQuestion, useAgentStateStore } from '@/store/agent-state-store'
 import type { BufferView } from '@/lib/agent-state/snapshot'
 import type { AgentHookSignal } from '@/tauri/agent-state'
 import { createFrameBatch } from '@/lib/frame-batch'
@@ -523,12 +525,15 @@ function refreshDetector(id: string, entry: Entry): void {
       return {
         rows: e.term.rows,
         length: buffer.length,
-        line: (i) => buffer.getLine(i)?.translateToString(true) ?? ''
+        line: (i) => visibleLineText(buffer.getLine(i), e.term.cols)
       }
     },
     isPaneWatched: () =>
       document.hasFocus() && selectFocusedTerminalId(useAppStore.getState()) === id,
-    messageFieldVisible: () => !!readRemoteInput(id)?.composer,
+    messageFieldVisible: () => {
+      const live = entries.get(id)
+      return !!live?.opened && !!live.config.agentId && detectorMessageField(live.config.agentId, readRemoteScreen(live.term, live.choice))
+    },
     publish: (state, opts) => {
       // SWA-107: a dialog shape lives only as long as the pane stays blocked.
       // Esc (no Stop hook) or any other way out ends it, so a later dialog
@@ -1136,7 +1141,7 @@ function getOrCreate(id: string): Entry {
   // prose that merely looks path-shaped never underlines itself.
   term.registerLinkProvider({
     provideLinks(y, callback) {
-      const lineText = term.buffer.active.getLine(y - 1)?.translateToString(true)
+      const lineText = visibleLineText(term.buffer.active.getLine(y - 1), term.cols)
       if (!lineText) return callback(undefined)
       const candidates = detectPathCandidates(lineText)
       // A listing row's bare Name becomes a candidate too; listingDir() below
@@ -1153,7 +1158,7 @@ function getOrCreate(id: string): Entry {
         if (above) return above
         const buffer = term.buffer.active
         above = []
-        for (let i = y - 2; i >= Math.max(0, y - 302); i--) above.push(buffer.getLine(i)?.translateToString(true) ?? '')
+        for (let i = y - 2; i >= Math.max(0, y - 302); i--) above.push(visibleLineText(buffer.getLine(i), term.cols))
         return above
       }
       let listing: string | null | undefined
@@ -1650,7 +1655,7 @@ export function paneHasPromptDraft(id: string): boolean {
   for (let y = start; y < end; y++) {
     const line = buffer.getLine(y)
     if (!line) continue
-    lines.push(draftRow(line, cell).text)
+    lines.push(draftRow(line, cell, entry.term.cols).text)
   }
   return promptBoxHasDraft(lines.join('\n'))
 }
@@ -1678,7 +1683,7 @@ function choiceScreenRows(entry: Entry | undefined): string[] | undefined {
   const end = buffer.length
   const rows: string[] = []
   for (let y = Math.max(0, end - entry.term.rows); y < end; y++) {
-    rows.push(buffer.getLine(y)?.translateToString(true) ?? '')
+    rows.push(visibleLineText(buffer.getLine(y), entry.term.cols))
   }
   return rows
 }
@@ -1700,7 +1705,7 @@ export function paneDraftText(id: string): string | undefined {
   for (let y = start; y < end; y++) {
     const line = buffer.getLine(y)
     if (!line) continue
-    rows.push(draftRow(line, cell))
+    rows.push(draftRow(line, cell, entry.term.cols))
   }
   return promptBoxDraftText(rows, entry.term.cols)
 }
@@ -1919,13 +1924,13 @@ export function promptCellsForTest(id: string, lines = 12): { row: string; cells
     const line = buffer.getLine(y)
     if (!line) continue
     let cells = ''
-    for (let x = 0; x < Math.min(line.length, 60); x++) {
+    for (let x = 0; x < Math.min(line.length, entry.term.cols, 60); x++) {
       line.getCell(x, cell)
       const ch = cell.getChars() || ' '
       const flags = `${cell.isDim() ? 'd' : ''}${cell.isInverse() ? 'i' : ''}${cell.isItalic() ? 't' : ''}${cell.isFgRGB() ? 'r' + cell.getFgColor().toString(16) : cell.isFgPalette() ? 'p' + cell.getFgColor() : ''}`
       cells += flags ? `[${ch}:${flags}]` : ch
     }
-    out.push({ row: line.translateToString(true), cells })
+    out.push({ row: visibleLineText(line, entry.term.cols), cells })
   }
   return out
 }
@@ -1965,7 +1970,7 @@ export function readScreenText(id: string, followLive = false): string {
   const buffer = entry.term.buffer.active
   const out: string[] = []
   const first = followLive ? buffer.baseY : buffer.viewportY
-  for (let y = first; y < first + entry.term.rows; y++) out.push(buffer.getLine(y)?.translateToString(true) ?? '')
+  for (let y = first; y < first + entry.term.rows; y++) out.push(visibleLineText(buffer.getLine(y), entry.term.cols))
   return out.join('\n').replace(/\s+$/, '')
 }
 
@@ -1978,13 +1983,14 @@ export function readScrollback(id: string, offset: number) {
 }
 
 export function readTerminalText(id: string, lines = 40): string {
-  const buffer = entries.get(id)?.term.buffer.active
-  if (!buffer) return ''
+  const term = entries.get(id)?.term
+  if (!term) return ''
+  const buffer = term.buffer.active
   const out: string[] = []
   // Up to the cursor row, not buffer.length: a fresh shell's prompt sits at the
   // top and everything below it is blank rows.
   const end = buffer.baseY + buffer.cursorY + 1
-  for (let y = Math.max(0, end - lines); y < end; y++) out.push(buffer.getLine(y)?.translateToString(true) ?? '')
+  for (let y = Math.max(0, end - lines); y < end; y++) out.push(visibleLineText(buffer.getLine(y), term.cols))
   return out.join('\n').replace(/\s+$/, '')
 }
 
@@ -2025,7 +2031,10 @@ export function noteAgentHook(id: string, signal: AgentHookSignal, choice?: Choi
   const e = entries.get(id)
   if (!e || !acceptsAgentHooks(e.detectorManifestId)) return
   e.choice = nextChoice(e.choice, signal, choice)
-  if (choice?.length) e.questions = (e.questions ?? 0) + 1
+  if (choice?.length) {
+    e.questions = (e.questions ?? 0) + 1
+    agentQuestion(id)
+  }
   e.requestedAt = nextRequest(e.requestedAt, signal, Date.now())
   if (signal === 'blocked') e.requested = true
   else if (signal === 'forget') e.requested = false
@@ -2220,12 +2229,6 @@ useAppearanceStore.subscribe((state, previous) => {
   void document.fonts.ready.then(() => refitAttachedTerminals())
 })
 
-function liveRows(entry: Entry): string[] {
-  const buffer = entry.term.buffer.active
-  return Array.from({ length: entry.term.rows }, (_, i) =>
-    buffer.getLine(buffer.baseY + i)?.translateToString(true) ?? '')
-}
-
 /**
  * Resolves once xterm has parsed all output received so far. xterm does that
  * on a page timer, up to a second late in a hidden window, so a check of the
@@ -2239,47 +2242,10 @@ export function terminalDrawn(id: string): Promise<void> {
   })
 }
 
-// A scrolled viewport must never make an old, empty composer look live.
-function remoteScreen(entry: Entry): RemoteScreen {
-  const buffer = entry.term.buffer.active
-  return {
-    rows: liveRows(entry), cols: entry.term.cols, cursor: buffer.cursorY, choice: entry.choice,
-    plain: i => {
-      const line = buffer.getLine(buffer.baseY + i)
-      return line ? draftRow(line, buffer.getNullCell()).text : ''
-    },
-    rowWidth: i => {
-      const line = buffer.getLine(buffer.baseY + i)
-      return line ? rowWidth(line, buffer.getNullCell()) : 0
-    },
-    typed: i => {
-      const line = buffer.getLine(buffer.baseY + i)
-      const cell = buffer.getNullCell()
-      let text = ''
-      for (let x = 0; line && x < line.length; x++) {
-        line.getCell(x, cell)
-        if (cell.getWidth()) text += (cell.isFgDefault() && cell.getChars()) || ' '
-      }
-      return text.trimEnd()
-    },
-    drawnCursor: i => {
-      const line = buffer.getLine(buffer.baseY + i)
-      const cell = buffer.getNullCell()
-      let found: number | undefined
-      for (let x = 0; line && x < line.length; x++) {
-        if (!line.getCell(x, cell)?.isInverse()) continue
-        if (found !== undefined) return undefined
-        found = x
-      }
-      return found
-    }
-  }
-}
-
 function readRemoteInput(id: string, pasted?: string): RemoteInput | undefined {
   const entry = entries.get(id)
   if (!entry?.opened || !entry.config.agentId) return
-  return remoteInput(entry.config.agentId, remoteScreen(entry), pasted)
+  return remoteInput(entry.config.agentId, readRemoteScreen(entry.term, entry.choice), pasted)
 }
 
 /** What the phone may enter right now, judged by the live screen. */
@@ -2293,13 +2259,25 @@ export function getRemoteQuestions(id: string): number {
   return entries.get(id)?.questions ?? 0
 }
 
+export function getQuestionScreen(id: string, pasted?: string): QuestionScreen | undefined {
+  const entry = entries.get(id)
+  const agent = entry?.config.agentId
+  if (!entry?.opened || !agent || (entry.requested && !entry.choice?.length)) return
+  return questionScreen(agent, readRemoteScreen(entry.term, entry.choice), pasted)
+}
+
+export function getQuestionResult(id: string, screen: QuestionScreen, labels: string[], batch?: SubmittedQuestion[]): boolean {
+  const entry = entries.get(id)
+  return !!entry?.opened && questionResult(readRemoteScreen(entry.term, entry.choice).rows, screen, labels, batch)
+}
+
 /** The live menu and status line for Remote. A pending permission hook always
  * wins over what the screen seems to show. */
 export function getRemoteScreen(id: string) {
   const entry = entries.get(id)
   const agent = entry?.config.agentId
   if (!entry?.opened || !agent) return
-  const screen = remoteScreen(entry)
+  const screen = readRemoteScreen(entry.term, entry.choice)
   const { rows } = screen
   const held = heldScreen(agent, screen, entry.requested)
   const fresh = entry.requestedAt !== undefined && Date.now() - entry.requestedAt < BLOCKED_FIELD_MS

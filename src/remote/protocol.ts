@@ -75,6 +75,7 @@ export type Request = {
     | 'session.list'
     | 'session.resume'
     | 'session.create'
+    | 'session.split'
     | 'thread.get'
     | 'tool.get'
     | 'agent.status'
@@ -86,12 +87,14 @@ export type Request = {
     | 'queue.steer'
     | 'draft.send'
     | 'draft.clear'
+    | 'question.open' | 'question.submit'
     | 'agent.answer'
     | 'agent.interrupt'
     | 'workspace.get'
     | 'pane.get'
     | 'session.get'
   workspaceId?: string
+  forSplit?: boolean
   recentId?: string
   paneId?: string
   generation?: string
@@ -99,6 +102,9 @@ export type Request = {
   /** pane.close must agree with the workspace consequence shown on the phone. */
   lastPane?: boolean
   slash?: string
+  forms?: true
+  formToken?: string
+  answer?: QuestionAnswer
   confirmed?: boolean
   manual?: true
   /** The open menu and the exact screen a choice was made on. */
@@ -168,7 +174,8 @@ export type PaneDraft = { id: string; own?: true; list?: true }
 /** A confirmed send can go to this pane without proof of its message field,
  * because the PC cannot read it or (`refused`) refused the last message.
  * `own`: the phone's text may be there already and only needs an Enter. */
-export type PaneAnyway = { id: string; own?: true; refused?: true }
+/** pinned lets the phone request a preview bound to this exact offer. */
+export type PaneAnyway = { id: string; pinned?: true; own?: true; refused?: true }
 export type Delivery = 'unsent' | 'left' | 'unknown' | 'sent'
 type DeliveryReply = Pick<Response, 'delivery' | 'error'> | string | undefined
 
@@ -260,7 +267,24 @@ export type LaunchAgent = {
   /** Claude Code only. Older desktops omit it. */
   pools?: LaunchPools
 }
+/** Current, complete question in the watched pane. IDs are local to this view. */
+export type QuestionForm = {
+  token: string
+  mode: 'opener' | 'single' | 'multiple' | 'text' | 'review'
+  question: string
+  options: { id: string; label: string; description?: string; checked?: boolean }[]
+  page?: number
+  total?: number
+  all?: boolean
+  other?: boolean
+  notes?: boolean
+}
+export type QuestionAnswer = { ids: string[]; text?: string }
+
 export type Pane = {
+  /** Navigation only. Never accepted as a command handle. */
+  notice?: string
+  questionForm?: QuestionForm
   agentTree?: true
   agentRevision?: number
   id: string
@@ -341,7 +365,7 @@ export type Message = {
   activity?: Activity
 }
 export type Page = { messages: Message[]; older?: string; truncated: boolean; found: boolean; /** Not written yet, rather than unavailable. */ absent?: boolean }
-export type Recent = { id: string; name: string; agent: string; updatedAtMs: number }
+export type Recent = { account?: string; id: string; name: string; agent: string; updatedAtMs: number }
 export type AgentNode = {
   id: string
   parent?: string
@@ -447,6 +471,8 @@ export type PaneCommand =
   | { op: 'pool.join'; agent: string; pool: string; poolRevision: string; accountRevision: string }
   | { op: 'pool.leave'; agent: string; accountRevision: string }
   | { op: 'pool.rotate'; agent: string; rotate: PoolRotate; account?: string; accountRevision: string }
+  | { op: 'question.open'; agent: string; formToken: string }
+  | { op: 'question.submit'; agent: string; formToken: string; confirmed: true; answer: QuestionAnswer }
   | { op: 'agent.answer'; text: string }
   | { op: 'prompt.send'; text: string; attachments?: string[]; anyway?: string; confirmed?: true }
   | { op: 'file.search'; text: string }
@@ -459,7 +485,7 @@ export type PaneCommand =
   | { op: 'draft.send'; anyway: string }
   | { op: 'agent.interrupt' | 'pane.close' | 'session.resume' }
   | ThreadRead
-  | { op: 'watch'; text: 'chat' | 'live' }
+  | { op: 'watch'; text: 'chat' | 'live'; forms?: true }
   | { op: 'session.create' | 'pane.create'; agent: string; account?: string }
 
 export function paneRequest(workspaceId: string, pane: Pane, command: PaneCommand) {

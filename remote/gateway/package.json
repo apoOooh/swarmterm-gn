@@ -10,7 +10,8 @@
     "start": "node server.mjs"
   },
   "dependencies": {
-    "ws": "^8.18.3",
-    "openid-client": "^6.8.1"
+    "openid-client": "^6.8.1",
+    "web-push": "^4.0.0",
+    "ws": "^8.18.3"
   }
 }

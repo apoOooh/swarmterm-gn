@@ -28,6 +28,13 @@ export function useDialog(trigger: HTMLButtonElement | undefined, initialFocus: 
       // Touch activation doesn't always put focus on the invoking button.
       const target = trigger?.isConnected || !fallback ? trigger : document.querySelector<HTMLElement>(fallback)
       target?.focus({ preventScroll: true })
+      // The same commit can withdraw the invoking button after this
+      // cleanup. Defer the fallback until its replacement has mounted.
+      if (fallback) queueMicrotask(() => {
+        if (document.activeElement === document.body && (!trigger?.isConnected || trigger.disabled)) {
+          document.querySelector<HTMLElement>(fallback)?.focus({ preventScroll: true })
+        }
+      })
     }
   }, [trigger, initialFocus, fallback])
   return ref

@@ -6,7 +6,7 @@
 .composer .file-picker {
   height: auto;
   z-index: 1;
-  max-height: min(22rem, var(--height, 100dvh) * 0.44);
+  max-height: min(22rem, max(178px, var(--height, 100dvh) * 0.44), var(--height, 100dvh) - 100px);
 }
 .file-picker button {
   flex-wrap: nowrap;
@@ -23,29 +23,42 @@
   background: #19332f;
 }
 .attachments {
-  display: flex;
+  /* Size the status and the files together. Each photo needs two
+     independent 44px targets even when a long filename is truncated. */
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(96px, 1fr);
   align-items: center;
   overflow-x: auto;
   gap: 6px;
-  padding: 4px 10px;
+  padding: 6px 12px;
   background: var(--panel);
   flex: none;
+}
+.attachments:has(> small) {
+  grid-template-columns: fit-content(32%);
 }
 .attachment-chip {
   display: flex;
   align-items: center;
+  gap: 4px;
+  min-width: 0;
+  container-type: inline-size;
 }
 .attachments button {
-  min-width: 0;
+  min-width: 44px;
   padding: 3px 6px;
 }
-.attachments button[aria-haspopup] { flex: 1; }
-.attachments button[aria-haspopup] + button { min-width: 44px; }
-.attachment-chip {
+.attachment-chip button:first-child {
+  flex: 1;
+}
+.attachment-chip button > span {
+  display: flex;
+}
+.attachment-chip button + button {
   flex: none;
-  min-width: 0;
-  max-width: 75%;
-  padding: 3px 8px;
+  width: 44px;
+  color: var(--accent);
 }
 .attachments bdi {
   overflow: hidden;
@@ -53,36 +66,37 @@
   white-space: nowrap;
 }
 .attachments small {
-  flex: none;
-  max-width: 55%;
+  min-width: 54px;
+  line-height: 1.3;
   color: var(--warn);
 }
+@media (max-width: 500px) {
+  .attachments:has(.attachment-chip:nth-of-type(3)) {
+    grid-template-columns: fit-content(28%) repeat(2, minmax(96px, 1fr));
+    grid-auto-flow: row;
+  }
+  .attachments:has(.attachment-chip:nth-of-type(3)) small {
+    grid-row: span 2;
+  }
+}
 .attachments [role='status'] {
+  display: block;
   padding: 0;
   background: transparent;
   color: var(--muted);
   font-size: 12px;
 }
-@media (max-width: 420px) {
+@media (max-width: 640px) {
   .attachments [role='status'] span {
     display: none;
   }
-  .attachments:has(.attachment-chip + .attachment-chip) [role='status'] {
-    width: 52px;
-    text-align: center;
-    line-height: 1.25;
-  }
-  .attachments:has(.attachment-chip + .attachment-chip) .attachment-chip {
-    max-width: calc(50% - 33px);
-    gap: 4px;
-    padding-inline: 5px;
-  }
-  .attachments:has(.attachment-chip + .attachment-chip) button[aria-haspopup] bdi {
+}
+@container (max-width: 154px) {
+  .attachment-chip button[aria-haspopup] bdi {
     display: none;
   }
-  .attachments:has(.attachment-chip + .attachment-chip) img {
-    width: 26px;
-    height: 26px;
+  .attachment-chip button[aria-haspopup] {
+    padding: 3px;
   }
 }
 .recovered-file {

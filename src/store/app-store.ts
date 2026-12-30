@@ -205,7 +205,7 @@ export interface AppActions {
    *  `at` is the pane to divide when it is not `leafId`, which then only
    *  decides the inherited account. */
   splitPane: (
-    leafId: string, direction: Direction, agentId?: string, workspaceId?: string, profile?: PaneAccount, at?: string
+    leafId: string, direction: Direction, agentId?: string, workspaceId?: string, profile?: PaneAccount, at?: string, resumeSessionId?: string
   ) => CreatedPane | undefined
   /** Account/agent handoff (SWA-22): split `leafId` into a new pane running
    *  `agentId` with `accountId` in `cwd`. The source pane is left untouched.
@@ -517,7 +517,7 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
 
   setDropTarget: (terminalId) => set({ dropTargetTerminalId: terminalId }),
 
-  splitPane: (leafId, direction, agentId, workspaceId, profile, at = leafId) => {
+  splitPane: (leafId, direction, agentId, workspaceId, profile, at = leafId, resumeSessionId) => {
     let created: CreatedPane | undefined
     set((s) =>
       mapActive(workspaceId ? { ...s, activeWorkspaceId: workspaceId } : s, (w) => {
@@ -533,6 +533,10 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
           useAgentAccountsStore.getState().accounts, source, pickPoolStart)
         if (pane.accountId) newLeaf.accountId = pane.accountId
         if (pane.poolId) newLeaf.poolId = pane.poolId
+        if (resumeSessionId) {
+          newLeaf.resumeSessionId = resumeSessionId
+          newLeaf.sessionId = resumeSessionId
+        }
         created = { workspaceId: w.id, paneId: newLeaf.id }
         return {
           ...w,

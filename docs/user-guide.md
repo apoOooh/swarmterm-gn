@@ -932,7 +932,10 @@ inside it.
 
 - **Update ready** appears when a new version has been deployed. An installed window
   has **Settings → App → Reload app** instead of the browser's reload button. Both
-  ask first if a draft or a selected file would be lost.
+  ask first if a draft or a selected file would be lost. The in-app reload returns
+  to the chat, Live output or directory underneath Settings after reconnecting.
+  If that conversation has changed, choose it again. Dialogs and unfinished
+  actions do not reopen.
 - Only one phone can be paired with a PC at a time, whether iPhone or Android.
 - Before you remove the app, choose **Manage access → Unpair browser** in the list of
   PCs for each PC, then **Sign out**. On Android the key and the sign-in are
@@ -957,8 +960,14 @@ The browser asks for permission when you turn on the first one. **Send test**
 sends a real notification. With several PCs, choose the PC first. Each
 browser has its own choice.
 
-A notification never says which project, pane or agent it is about. Tap it to
-open SwarmTerm Remote. You may have to sign in again. Apart from
+Tap **Agent needs input** to open the chat that raised the question. You may
+have to sign in again. A closed or replaced chat cannot be reopened this way.
+Updated PCs and phones show a short PC identifier by default. To see the last
+known workspace and chat names, enable **Save workspace and chat names** in
+Notifications. This saves names on the phone and can reveal them on the lock
+screen. A chat the phone has never seen shows only the PC identifier.
+Administrator requests, tests and older notifications open Remote without
+selecting a chat. Apart from
 **Send test**, nothing is sent while a phone is connected to the PC and shows the page, while the PC is offline, or
 before Windows sign-in. If you leave the page right after something came up and
 have not answered it, the notification still follows.
@@ -1114,12 +1123,18 @@ selected. In chat you can switch between both actions in the dialog.
    For **New workspace**, choose the open workspace whose folder to reuse
    and optionally give the new workspace a name. Use the PC to open your
    first workspace or choose a different folder.
-2. Choose an available agent (Claude Code or Codex), then **Default** or
+2. In **New session**, leave **Start fresh** selected for a blank chat.
+   To continue a conversation, choose **Resume existing**. Search by title,
+   check the CLI, account and time, select a row and tap **Resume in new pane**.
+   This opens the conversation with its original account in the chosen workspace
+   and leaves the other panes running. The same folder, profile, scan and
+   expiry limits as **Recent sessions** apply. Use **Refresh** if the list expires.
+3. For a fresh chat, choose an available agent (Claude Code or Codex), then **Default** or
    another eligible account. For a session, **Workspace setting** inherits
    the workspace's account or pool for that agent. If neither is configured,
    the session can inherit the source pane's account when both panes use
    the same agent.
-3. Tap **Start session** or **Create workspace**. If the button says
+4. Tap **Start session** or **Create workspace**. If the button says
    **Choose a workspace**, tap it to select one first. The PC starts it in the
    background without taking focus. Keep the dialog open until the PC
    confirms creation and the new pane appears. The phone opens that pane.
@@ -1278,9 +1293,34 @@ is in the way, the message stays in your field and the phone says why:
   pastes your message and presses Enter without checking the field. Text that
   is already there is sent with it. If your own text may be there already, the
   button is **Press Enter anyway** and nothing is pasted again.
+  The preview stays in place during routine refreshes. If the screen changes
+  and the confirmation closes, review the new screen before trying again.
+  After someone edits the text on the PC, check **Send PC draft** before
+  submitting. Avoid repeatedly tapping Send while a draft is visible.
 
 **Send anyway** does not appear while a menu, question or approval is open.
 Use **Close with Esc** or **Decline** first. A decision must close before a message can be sent.
+
+### Answer a question in Chat
+
+On a paired phone, open the live Claude Code or Codex conversation. When
+Codex shows a pending question alongside normal chat, tap **Open question**.
+You can keep chatting until you open it.
+
+1. Choose a radio button or check one or more options. Changing your
+   selection leaves the terminal alone. Where available, you can also
+   choose **Write another answer**, add notes or type an answer.
+2. Tap **Send answer**. Wait for the next question. The message editor
+   keeps its draft. Use **Wait for chat** to hold a separate message.
+3. When **Send all** appears, review your choices before tapping it.
+   This submits the whole set to the CLI.
+
+If the question changes on the PC, choose again. If delivery is uncertain,
+check **Live output** before taking another action. Remote never
+automatically resends an answer. Permissions and sign-in retain their
+existing controls. Use the keyboard controls if the question is clipped,
+your CLI uses a different layout, or the desktop has not been updated.
+Forms require the signed-in desktop and an updated Remote web app.
 
 When a pane **Needs input**, check the hint beside the message field.
 

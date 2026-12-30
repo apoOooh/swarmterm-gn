@@ -13,6 +13,20 @@ GN's automated browser tests are headless and mock native IPC. The following
 platform checks require an intentional desktop launch and disposable test files.
 Do not mark them passed from the in-memory fixture alone.
 
+## Remote Chat questions
+
+- [ ] In a paired Claude Code pane, keep a message draft and have the CLI
+      ask a single-choice question followed by a checkbox question. Choose
+      a non-default option, then two checkboxes. Verify no terminal activity
+      until Send, check the review and send all. Compare the received values
+      with the selections. The draft must remain unchanged.
+- [ ] In Codex, open a pending side question from Chat. Check that normal
+      chat works before opening it. Answer a multi-page picker and check
+      that only the final step submits all answers.
+- [ ] Change the selection on the PC and disconnect during delivery. No old
+      choice should be delivered to a new question. Verify Live output,
+      manual Answer, and the separate approval controls still work.
+
 ## Drag to split and snap layouts
 
 - [ ] Two panes on top, one full-width below; drag a top pane's header onto the

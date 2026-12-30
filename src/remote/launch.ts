@@ -63,6 +63,12 @@ export function launchOptions(): LaunchAgent[] {
   return options
 }
 
+// Only return a handle already offered for this agent and profile.
+export function recentAccount(agent: string, accountId?: string) {
+  return launchOptions().find(row => row.agent === agent)?.accounts
+    .find(row => handles.get(row.id)?.profile?.accountId === accountId)?.id
+}
+
 // Desktop splits deliberately fall back if an old workspace mentions a
 // deleted profile or pool. A phone explicitly requesting the workspace
 // policy must either get that policy or be asked to choose again.

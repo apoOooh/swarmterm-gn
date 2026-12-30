@@ -48,7 +48,7 @@ async function draw(rows: string[], cols: number, lines: number, cursor: number,
   const line = (i: number) => buffer.getLine(buffer.baseY + i)!
   return {
     rows: Array.from({ length: lines }, (_, i) => line(i).translateToString(true)), cols, cursor, choice,
-    plain: (i: number) => draftRow(line(i), buffer.getNullCell()).text,
+    plain: (i: number) => draftRow(line(i), buffer.getNullCell(), term.cols).text,
   } satisfies RemoteScreen
 }
 

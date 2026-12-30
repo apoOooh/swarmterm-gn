@@ -692,6 +692,39 @@ mobile('new session and workspace stay reachable on narrow phones, with the keyb
   assert.ok(f.requests.every((q) => q.op === 'watch'))
 }, { snapshot: launchInventory() })
 
+for (const [agent, account, label] of [['codex', 'c1', 'Personal'], ['claude-code', 'a1', 'Team']]) {
+  mobile('resume in new pane preserves the ' + agent + ' account and opens only the new chat', async f => {
+    const { page, snapshot } = f
+    f.respond = q => q.op === 'session.list' ? { recent: [
+      { ...recentItem('chosen'), agent, account },
+      { ...recentItem('other'), name: 'Another conversation', account: 'c0' },
+    ] } : history('Resumed chat', 'preview')
+    await button(page, 'New session in Server').tap()
+    const dialog = page.getByRole('dialog', { name: 'New session' })
+    await button(dialog, 'Resume existing').tap()
+    await dialog.getByLabel('Search recent sessions').fill('earlier')
+    assert.equal(await dialog.getByText('Another conversation').count(), 0)
+    const resume = button(dialog, 'Resume in new pane')
+    assert.ok(await resume.isDisabled())
+    await dialog.getByText(label, { exact: false }).tap()
+    const pending = delay(f, 'session.split')
+    await resume.tap()
+    const q = await pending()
+    assert.deepEqual(q, { id: q.id, op: 'session.split', workspaceId: 'server', paneId: 'api',
+      generation: 'api1', account, agent, recentId: 'chosen' })
+    assert.equal(requests(f, 'session.create').length, 0)
+    f.content = (watch, data) => {
+      assert.equal(watch.workspaceId + '/' + watch.paneId, 'server/new')
+      return { ...data, ...history('Resumed chat', 'preview') }
+    }
+    await f.push({ id: q.id, created: { workspaceId: 'server', paneId: 'new' } })
+    snapshot.workspaces[1].panes.push({ ...freshPane('new', agent), history: true })
+    await f.push(snapshot)
+    await dialog.waitFor({ state: 'hidden' })
+    await page.getByText('Resumed chat').waitFor()
+  }, { snapshot: launchInventory() })
+}
+
 mobile('new session uses the full workspace, skips parked panes and opens exactly the acknowledged pane', async (f) => {
   const { page, snapshot } = f
   const server = snapshot.workspaces[1]

@@ -7,7 +7,8 @@ import { create } from 'zustand'
 import { bootPulse } from '@/tauri/remote-boot'
 import { resyncBoot } from './boot-snapshot'
 import { channel, importSecret, MessageTooLarge, random, valid, type Channel } from './channel'
-import { clearPeerCatalogs, execute, type Cursor } from './api'
+import { clearQuestionForms } from './questions'
+import { clearPeerCatalogs, noticeFor, execute, type Cursor } from './api'
 import { hidden, later, sleep } from './clock'
 import { deliveryError, deliveryOutcome } from './delivery-error'
 import { isInput, logRefusal } from './input-log'
@@ -85,7 +86,7 @@ let retry = 1000
 let retryNow: (() => void) | undefined
 let probe: (() => void) | undefined
 let pushSocket: WebSocket | undefined
-let waitingForAnswer = false
+const waits = new Map<string, string | undefined>()
 let epoch = 0
 let peer = 0
 let approve: (() => void) | undefined
@@ -294,7 +295,7 @@ async function refused(version: number) {
 let removing: Promise<void> | undefined
 export function disable() {
   if (removing) return removing
-  waitingForAnswer = false
+  waits.clear()
   resetTaskAccess()
   patch({ taskAccess: undefined })
   device = undefined
@@ -324,7 +325,7 @@ async function removeCredentials() {
 }
 export async function revoke() {
   if (!device) return
-  waitingForAnswer = false
+  waits.clear()
   if (enrollment || state.getState().checkingRegistration) return disable()
   const unpaired = { id: device.id, token: device.token }
   resetTaskAccess()
@@ -369,28 +370,35 @@ export function wakeRemote() {
 if (typeof window !== 'undefined') window.addEventListener('online', wakeRemote)
 
 /**
- * Ask the gateway to notify the owner's phones. Only the kind leaves the PC.
- * Returns false, and does nothing, without a paired phone and a connected
- * gateway that supports it. The gateway limits the rate and stays silent
+ * Ask the gateway to notify the owner's phones. Only the kind and a random conversation reference leave the PC.
+ * Returns false when it cannot send. Paired PCs replay pending waits
+ * on reconnect. The gateway limits the rate and stays silent
  * while a phone shows the page.
  */
-export function notifyPhone(kind: PushKind) {
-  if (kind === 'waiting' && device?.secret) waitingForAnswer = true
-  if (!tellGateway('notify', kind)) return false
+export function notifyPhone(kind: PushKind, tid = '') {
+  let notice
+  if (kind === 'waiting' && device?.secret) {
+    try { notice = tid ? noticeFor(tid) : undefined } catch { /* Pane is retiring. */ }
+    waits.set(tid, notice)
+  }
+  if (!tellGateway('notify', kind, notice)) return false
   remoteLog('notify', { type: kind })
   return true
 }
-/** Nothing of this kind waits any more. The gateway then forgets a
- * notification it kept back while the phone showed the page. Never sends one. */
-export function settlePhone(kind: PushKind) {
-  if (kind === 'waiting') waitingForAnswer = false
-  tellGateway('settled', kind)
+/** Cancel a deferred alert for this conversation or an outstanding admin request. */
+export function settlePhone(kind: PushKind, tid = '') {
+  const notice = waits.get(tid)
+  if (kind === 'waiting') {
+    waits.delete(tid)
+    if (!notice && [...waits.values()].includes(undefined)) return
+  }
+  tellGateway('settled', kind, notice)
 }
 
 type PushKind = 'admin' | 'waiting'
-function tellGateway(kind: 'notify' | 'settled', type: PushKind) {
+function tellGateway(kind: 'notify' | 'settled', type: PushKind, notice?: string) {
   if (!device?.secret || !socket || socket !== pushSocket || socket.readyState !== 1) return false
-  socket.send(JSON.stringify({ kind, type }))
+  socket.send(JSON.stringify({ kind, type, notice }))
   return true
 }
 
@@ -515,6 +523,7 @@ function connect() {
   let requests = new Set<string>()
   let subscription = 0
   function watch(session: number, q: Request) {
+    clearQuestionForms()
     const revision = ++subscription
     const watching = () => active(session) && revision === subscription
     let cursor: Cursor = {}
@@ -546,7 +555,7 @@ function connect() {
       // An abandoned read can still return. Its result is out of date by then.
       const wanted = () => watching() && reading === mine
       try {
-        const data = await execute({ ...q, id: 'content', op: live ? 'pane.read' : 'thread.get' }, wanted, cursor)
+        const data = await execute({ workspaceId: q.workspaceId, paneId: q.paneId, generation: q.generation, id: 'content', op: live ? 'pane.read' : 'thread.get' }, wanted, cursor)
           .catch(() => undefined) // The target may have changed during the read. Keep inventory polling.
         if (data && (data.error || data.page || data.output !== undefined)) await publish(target, generation, data, wanted)
         failing.content = false
@@ -659,6 +668,8 @@ function connect() {
     if (requests.size >= requestHistory) requests.delete(requests.values().next().value!)
     requests.add(q.id)
     if (q.op === 'watch') {
+      if ((q.forms !== undefined && q.forms !== true) || q.formToken !== undefined || q.answer !== undefined)
+        return void reply(session, { id: q.id, error: 'Invalid watch request.' })
       if (q.account !== undefined || q.accountRevision !== undefined || q.branch !== undefined || q.before !== undefined || q.detail !== undefined || q.recentId !== undefined)
         return void reply(session, { id: q.id, error: 'Invalid watch request.' })
       watch(session, q)
@@ -672,7 +683,9 @@ function connect() {
     if (q.op === 'admin.answer' || q.op === 'admin.deny' || q.op === 'admin.end')
       return void adminReply(q, () => active(session)).then(answer => reply(session, answer))
     const lane = q.op === 'tasks.control' && ['list','summary','detail','command','tail','status','history'].includes(q.taskControl?.kind ?? '') ? 'tasks.get' : q.op
-    lanes.run(lane, permitted => execute(q, () => permitted() && active(session)),
+    const view = subscription
+    const question = q.op === 'question.open' || q.op === 'question.submit'
+    lanes.run(lane, permitted => execute(q, () => permitted() && active(session) && (!question || view === subscription)),
       (outcome, timing) => void reply(session, answer(q, outcome, timing)))
   }
   function answer(q: Request, outcome: Outcome<Response>, { waited, ran }: Timing): Response {
@@ -716,7 +729,7 @@ function connect() {
         // notification went into a socket that was already dead.
         if (pushSocket && newConnection) {
           void remindPhone()
-          if (waitingForAnswer) notifyPhone('waiting')
+          for (const notice of waits.values()) tellGateway('notify', 'waiting', notice)
         }
         if (enrollment || state.getState().checkingRegistration) {
           endEnrollment()

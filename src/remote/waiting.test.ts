@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 vi.mock('./desktop', () => ({ notifyPhone: vi.fn(), settlePhone: vi.fn() }))
-import { useAgentStateStore } from '@/store/agent-state-store'
+import { agentQuestion, useAgentStateStore } from '@/store/agent-state-store'
 import { WAITING_MS, watchWaiting } from './waiting'
 import type { AgentEngineState } from '@/lib/agent-state/types'
 
@@ -36,16 +36,32 @@ test('one wait notifies once, also in the pane left focused on the PC', () => {
   expect(notify).toHaveBeenCalledTimes(2)
 })
 
-test('the gateway hears once that nobody waits any more', () => {
+test('a follow-up question during a continuous wait gets a new grace period', () => {
+  publish('a', 'blocked')
+  vi.advanceTimersByTime(WAITING_MS)
+  agentQuestion('a')
+  expect(settle.mock.calls).toEqual([['a']])
+  vi.advanceTimersByTime(WAITING_MS - 1)
+  expect(notify).toHaveBeenCalledOnce()
+  vi.advanceTimersByTime(1)
+  expect(notify.mock.calls).toEqual([['a'], ['a']])
+  agentQuestion('a')
+  publish('a', 'idle')
+  vi.advanceTimersByTime(WAITING_MS)
+  expect(notify).toHaveBeenCalledTimes(2)
+})
+
+test('each waiting conversation settles independently', () => {
   publish('a', 'blocked')
   publish('b', 'blocked')
   publish('c', 'blocked')
   publish('c', 'working')
   vi.advanceTimersByTime(WAITING_MS)
   publish('a', 'working')
-  expect(settle).not.toHaveBeenCalled()
+  expect(notify.mock.calls).toEqual([['a'], ['b']])
+  expect(settle.mock.calls).toEqual([['a']])
   useAgentStateStore.getState().clear('b')
-  expect(settle).toHaveBeenCalledOnce()
+  expect(settle.mock.calls).toEqual([['a'], ['b']])
 })
 
 test('an answered question, a closed pane and a stopped watch stay silent', () => {

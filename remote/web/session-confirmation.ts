@@ -2,6 +2,7 @@ import type { Request, Workspace } from '../../src/remote/protocol'
 import { workspaceGeneration } from '../../src/remote/close'
 import { parseSlash } from '../../src/remote/slash'
 import { useConfirmation } from './confirmation'
+import { sendOffer } from './drafts'
 import type { ReadScreen } from './live-screen'
 
 type Command = Omit<Request, 'id'>
@@ -33,8 +34,14 @@ function matches(workspace: Workspace, command?: Command) {
     if (command?.op === 'slash.send' && p?.slash !== command.slash) return false
     if ((command?.op.startsWith('pool.') || command?.op === 'account.switch' || command?.op === 'account.cancel' || command?.op === 'account.force') &&
         (!p?.account || p.account.revision !== command.accountRevision || p.name !== pane?.name)) return false
-    if (command?.anyway !== undefined)
-      return !!pane && p?.agent === pane.agent && p.generation === pane.generation && p.anyway?.id === command.anyway
+    if (command?.anyway !== undefined) {
+      const offer = sendOffer(p)
+      // Action tokens, titles and status lines can churn between polls.
+      // Both the operation and the screen the user reviewed must still fit.
+      return !!pane && !!p && p.agent === pane.agent && p.generation === command.generation &&
+        !!offer && offer.id === command.anyway && offer.pinned === pane.anyway?.pinned &&
+        !!offer.own === (command.op === 'draft.send')
+    }
     // The text or screen itself is pinned. The agent's status may flap.
     const leftover = command?.op === 'draft.send' || command?.op === 'draft.clear'
     if (leftover || (command?.op === 'menu.key' && command.key === 'escape' && p?.menu?.held))
@@ -54,7 +61,7 @@ function matches(workspace: Workspace, command?: Command) {
   }
 }
 
-export function useSessionConfirmation(rows: Workspace[], perform: (command: Command) => void) {
+export function useSessionConfirmation(rows: Workspace[], perform: (command: Command) => void, notify: (message: string) => void) {
   const confirmation = useConfirmation<Workspace[]>()
 
   function resume(trigger: HTMLButtonElement, workspace: Workspace, name: string, accept: () => void, command?: Command) {
@@ -112,7 +119,8 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
       if (!screen) return
       const own = op === 'draft.send'
       confirmation.ask({
-        ...request, target, screen, title: own ? 'Press Enter anyway?' : 'Send anyway?',
+        ...request, target, screen, pinnedView: true, title: own ? 'Press Enter anyway?' : 'Send anyway?',
+        invalidated: () => notify('The pane changed. Review the screen before trying again.'),
         action: own ? 'Press Enter' : 'Send anyway', accept: submit ?? request.accept,
         detail: 'Check the screen. If a menu is open, cancel and close it first. ' +
           (own ? 'Your text was already pasted, so this only presses Enter.'
@@ -129,7 +137,7 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
       case 'menu.key':
         if (!screen) return
         if (submit && pane.menu?.held && command.key === 'enter') confirmation.ask({
-          ...request, target, screen, pinnedMenu: true, title: 'Send Enter?', action: 'Send Enter', accept: submit,
+          ...request, target, screen, pinnedView: true, title: 'Send Enter?', action: 'Send Enter', accept: submit,
           detail: 'This selects the highlighted answer. It can trust a folder or grant permissions.',
         })
         else if (submit && pane.menu?.held === 'request') confirmation.ask({
@@ -141,7 +149,7 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
           detail: 'Esc closes a menu. It can also decline a request or interrupt the agent. Check Live output first.',
         })
         else if (submit) confirmation.ask({
-          ...request, target, screen, pinnedMenu: true, command: command.text, title: 'Confirm this choice?', action: 'Send to menu', accept: submit,
+          ...request, target, screen, pinnedView: true, command: command.text, title: 'Confirm this choice?', action: 'Send to menu', accept: submit,
           detail: 'The highlighted entry answers a yes or no question or concerns permissions. ' +
             'It can let the agent do more without asking you.',
         })

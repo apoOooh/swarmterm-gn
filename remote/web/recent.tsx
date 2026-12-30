@@ -3,7 +3,7 @@ import { ResumeContext } from './resume-status'
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowLeft, ChevronRight, Eye, History, RefreshCw, Search, X } from 'lucide-react'
 import {
-  RECENT_SCAN_INTERVAL_MS, RECENT_TTL_MS, recentListRequest, recentRequest, recentToolRequest,
+  RECENT_TTL_MS, recentListRequest, recentRequest, recentToolRequest,
   type Pane, type Recent, type Workspace,
 } from '../../src/remote/protocol'
 import type { Client } from './client'
@@ -11,8 +11,8 @@ import { AgentIcon, agentName } from './agent'
 import { Thread, useHistory } from './thread'
 import type { useSessionConfirmation } from './session-confirmation'
 
-// The PC throttles scans across all workspaces, including after leaving this view.
-let nextScan = 0
+import { deferScan, scanDelay } from './recent-scan'
+
 const uncertain = 'Resume result unknown'
 const stale = 'Session unavailable. Refresh recent sessions and try again.'
 
@@ -62,15 +62,15 @@ export function RecentSessions({ client, workspace, destination, confirmResume, 
     setItems([])
     setNote('')
     warn('')
-    timer.current = window.setTimeout(scan, Math.max(0, Math.ceil(nextScan - performance.now())))
+    timer.current = window.setTimeout(scan, scanDelay())
   }
   async function scan() {
     if (!mounted.current) return
-    nextScan = performance.now() + RECENT_SCAN_INTERVAL_MS
+    deferScan()
     expires.current = Date.now() + RECENT_TTL_MS
     const r = await client.request({ ...recentListRequest(workspaceId), ...pane })
     // Count from receipt so network latency can't shorten the server's interval.
-    nextScan = performance.now() + RECENT_SCAN_INTERVAL_MS
+    deferScan()
     if (!mounted.current) return
     lock(false)
     if (r.error || !r.recent) warn('Could not load recent sessions. Wait a few seconds and refresh.')

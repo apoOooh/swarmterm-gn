@@ -1,11 +1,11 @@
-import { getRemoteInput, getTerminalSpawnId } from '@/lib/terminal-registry'
+import { getRemoteInput } from '@/lib/terminal-registry'
 import { holdsPaste } from '@/lib/remote-input'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 import { writeTerminalChecked } from '@/tauri/terminal'
 import { random } from './channel'
 import { sleep } from './clock'
 import {
-  accepted, checkAlive, claim, isSending, liveField, readField, requireDrawn, unconfirmed, within, WRITE_MS, type PaneTarget,
+  accepted, checkAlive, claim, isSending, liveField, pendingPaste, readField, requireDrawn, unconfirmed, within, WRITE_MS, type PaneTarget,
 } from './delivery'
 import { DeliveryError, stopDelivery } from './delivery-error'
 import type { PaneDraft, Request, Response } from './protocol'
@@ -21,17 +21,17 @@ const drafts = new Map<string, { key: string; id: string }>()
 export function paneDraft(tid: string, generation: string): PaneDraft | undefined {
   const known = liveField(tid)
   const field = isSending(tid) ? undefined : known ?? getRemoteInput(tid)?.list
-  const writing = typing().dirty[tid] && Date.now() - (typing().lastKeyAt[tid] ?? 0) < WRITING_MS && !unconfirmed.has(tid)
+  const paste = pendingPaste(tid)
+  const writing = typing().dirty[tid] && Date.now() - (typing().lastKeyAt[tid] ?? 0) < WRITING_MS && !paste
   if (field?.empty) unconfirmed.delete(tid)
   if (!field || field.empty || writing) {
     drafts.delete(tid)
     return
   }
-  const key = JSON.stringify([generation, field.text])
+  const key = JSON.stringify([generation, field.text, typing().inputRev[tid], typing().lastKeyAt[tid]])
   let draft = drafts.get(tid)
   if (draft?.key !== key) drafts.set(tid, draft = { key, id: random() })
-  const paste = unconfirmed.get(tid)
-  const own = !!paste && paste.spawn === getTerminalSpawnId(tid) && holdsPaste(field, paste.body)
+  const own = !!paste && holdsPaste(field, paste.body)
   return { id: draft.id, ...(own ? { own: true as const } : {}), ...(known ? {} : { list: true as const }) }
 }
 

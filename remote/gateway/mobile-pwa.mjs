@@ -115,6 +115,129 @@ function watchLeaks(page, secret) {
 }
 
 export function registerPwa(mobile) {
+  mobile('Reload app returns to the underlying chat once and rejects a replaced pane', async f => {
+    const { page } = f
+    await standalone(page)
+    await page.reload()
+    await page.getByText('Remote access', { exact: true }).tap()
+    const chat = page.getByText('All tests passed.')
+    const reload = async () => {
+      await chat.waitFor()
+      await button(page, 'Show session controls').tap()
+      await button(page, 'Settings').tap()
+      await Promise.all([page.waitForEvent('load'), button(page, 'Reload app').tap()])
+    }
+    await reload()
+    await chat.waitFor()
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('remote.return.v1')), null)
+    f.snapshot.workspaces[0].panes[1].generation = 'replacement'
+    await reload()
+    await page.getByText(/Session changed/).waitFor()
+    assert.equal(await chat.count(), 0)
+  })
+
+  mobile('Reload app stays on the PC list even with a remembered PC', async ({ page }) => {
+    await standalone(page)
+    await page.reload()
+    await page.locator('.connection-device').tap()
+    await page.getByText('Your computers').waitFor()
+    await button(page, 'Settings').tap()
+    await Promise.all([page.waitForEvent('load'), button(page, 'Reload app').tap()])
+    await page.getByText('Manage access').waitFor()
+    assert.equal(await page.locator('.connection-device').count(), 0)
+  })
+
+  mobile('Reload app preserves Live output underneath Settings', async ({ page }) => {
+    await standalone(page)
+    await page.reload()
+    await page.getByText('Remote access', { exact: true }).tap()
+    await page.getByText('All tests passed.').waitFor()
+    await button(page, 'Show session controls').tap()
+    await button(page, 'Live output').tap()
+    await page.getByText('12 passed', { exact: true }).first().waitFor()
+    await button(page, 'Show session controls').tap()
+    await button(page, 'Settings').tap()
+    await Promise.all([page.waitForEvent('load'), button(page, 'Reload app').tap()])
+    await page.getByText('12 passed', { exact: true }).first().waitFor()
+  })
+
+  mobile('Reload app restores the same saved conversation after access handles rotate', async f => {
+    const { page } = f
+    const saved = structuredClone(f.snapshot.workspaces[0])
+    saved.id = 'archive'
+    saved.saved = true
+    saved.name = 'Saved workspace'
+    saved.generation = 'permission1'
+    saved.panes = [{ id: 'snapshot-0', status: 'saved', name: 'Archived chat', agent: 'codex', history: true }]
+    f.snapshot.workspaces.push(saved)
+    await standalone(page)
+    await page.reload()
+    await button(page, 'Saved').tap()
+    await page.getByText('Archived chat', { exact: true }).tap()
+    await page.getByText('All tests passed.').waitFor()
+    await button(page, 'Show session controls').tap()
+    await button(page, 'Settings').tap()
+    saved.generation = 'permission2'
+    await Promise.all([page.waitForEvent('load'), button(page, 'Reload app').tap()])
+    await page.getByText('All tests passed.').waitFor()
+    assert.ok(f.requests.every(q => q.op === 'watch'))
+  })
+
+  mobile('input notification distinguishes identically named conversations in different workspaces', async f => {
+    const { page } = f
+    const pc = await page.evaluate(() => localStorage.getItem('pc'))
+    const notice = random()
+    const other = structuredClone(f.snapshot.workspaces[0])
+    other.id = 'second'
+    other.panes[1].notice = notice
+    other.panes[1].generation = 'other-process'
+    f.snapshot.workspaces.push(other)
+    f.content = (q, data) => {
+      if (q.workspaceId === 'second') data.page.messages[1].text = 'The second chat'
+      return data
+    }
+    await page.getByText('Remote access', { exact: true }).first().tap()
+    await page.getByText('All tests passed.').waitFor()
+    await page.evaluate(input => navigator.serviceWorker.dispatchEvent(
+      new MessageEvent('message', { origin: location.origin, data: { input } })), '#input=' + pc + '.' + notice)
+    await page.getByText('The second chat').waitFor()
+    assert.ok(f.requests.every(q => q.op === 'watch'))
+  })
+
+  mobile('input notification opens a specific chat on cold and warm starts and rejects stale links', async f => {
+    const { page } = f
+    const pc = await page.evaluate(() => localStorage.getItem('pc'))
+    const notice = random()
+    f.snapshot.workspaces[0].panes[1].notice = notice
+    const input = '#input=' + pc + '.' + notice
+    await page.goto('about:blank')
+    f.expired = true
+    await page.goto(origin + '/' + input)
+    const chat = page.getByText('All tests passed.')
+    await chat.waitFor()
+    assert.equal(page.url(), origin + '/')
+    await page.reload()
+    await page.getByText('Remote access', { exact: true }).waitFor()
+    const tap = hash => page.evaluate(input => navigator.serviceWorker.dispatchEvent(
+      new MessageEvent('message', { origin: location.origin, data: { input } })), hash)
+    await tap(input)
+    await chat.waitFor()
+    await page.getByLabel('Message codex').fill('keep this draft')
+    await button(page, 'Show session controls').tap()
+    await button(page, 'Settings').tap()
+    await tap(input)
+    await button(page, 'Stay here').tap()
+    await page.getByRole('dialog', { name: 'Settings' }).waitFor()
+    await tap(input)
+    await button(page, 'Open chat').tap()
+    await page.locator('dialog[open]').waitFor({ state: 'detached' })
+    assert.equal(await page.getByLabel('Message codex').inputValue(), 'keep this draft')
+    await page.getByLabel('Message codex').fill('')
+    await tap('#input=' + pc + '.' + random())
+    await page.getByText(/chat is no longer available/).waitFor()
+    assert.equal(await chat.count(), 0)
+    assert.equal(f.requests.some(q => q.op === 'prompt.send'), false)
+  })
   mobile('a new version is offered on return and a draft survives until confirmed', async ({ page }) => {
     await draft(page, 'Keep this')
     await mark(page)

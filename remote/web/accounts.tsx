@@ -76,8 +76,14 @@ export function PaneAccounts({ pane, options, busy, refresh, change, edit }: Pro
   const status = view.pending ? (view.pending.hold ? 'Queued · ' + switchReasons[view.pending.hold] : 'Queued') : view.failed ? 'Failed' : view.rotation?.status
   return (
     <>
-      <button className="pane-account" aria-haspopup="dialog" title="Change account or pool" disabled={busy}
-        onClick={e => { show(e.currentTarget); if (codex) refresh() }}>
+      {/* Keep the confirmation's return target focusable even when the
+          PC takes a while to apply a switch. Block activation until then. */}
+      <button className="pane-account" aria-haspopup="dialog" title="Change account or pool" aria-disabled={busy}
+        onClick={e => {
+          if (busy) return
+          show(e.currentTarget)
+          if (codex) refresh()
+        }}>
         {view.pooled ? <Repeat size={16} aria-label="Account pool" /> : <UserRound size={16} aria-hidden="true" />}
         <b>Account</b>
         <bdi>{pool && <span className="account-prefix">{pool.name} › </span>}{current.name}</bdi>

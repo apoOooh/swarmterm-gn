@@ -4,6 +4,7 @@ import type { Delivery } from './protocol'
 // command arguments, paths or terminal content and are never forwarded.
 // Preserve prefixes for phones predating the typed delivery outcome.
 const notices = {
+  questionUnverified: 'Could not confirm the answer. Selections may have changed. Check Live output before continuing.',
   busy: 'Not sent. Another delivery is in progress in this pane.',
   gone: 'Not sent. The pane changed or was closed. Reopen it and try again.',
   inactive: 'Not sent. The PC could not verify a running agent in this pane. If it has exited, start a new session.',
@@ -61,7 +62,7 @@ export function deliveryOutcome(error: unknown): Delivery {
   switch (code) {
     case 'pasted': case 'covered': case 'unproven': case 'unsubmitted':
       return 'left'
-    case 'key': case 'uncleared': case 'submitted': case 'unseen': case 'hidden':
+    case 'questionUnverified': case 'key': case 'uncleared': case 'submitted': case 'unseen': case 'hidden':
       return 'unknown'
     case 'busy': case 'gone': case 'inactive': case 'draft': case 'held': case 'unread':
     case 'composing': case 'input': case 'stale': case 'late': case 'invalid': case 'codexPrompt':

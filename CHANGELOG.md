@@ -2,26 +2,40 @@
 
 ## [Unreleased]
 
+## [1.37.4] - 2026-12-30
+
+Changes since the last published release, 1.36.8, including local builds 1.37.0 through 1.37.3.
+
+### Desktop and upgrades
+
+- Swarmterm now reopens the workspaces and panes you left open by default. Pins open first, followed by other workspaces in sidebar order. Swarmterm restores the active workspace and focused panes. Turn off **Settings → Workspaces → Restore previous session on startup** to open only pins.
+- Session restore keeps open layouts even beyond the usual 24 saved workspaces. Closing an unpinned workspace keeps it closed. Welcome waits for startup checks and explains when a workspace cannot reopen.
+- The remote Windows upgrade script now reopens unpinned workspaces and checks that surviving terminals actually reattached before accepting an upgrade.
+- Remote before sign-in checks the gateway’s desktop WebSocket connection without interrupting the active connection. Only pinned workspaces supply saved sessions for the pre-sign-in worker.
+- Admin requests: an agent can ask for a root session on a Linux server you have added under **Settings → Remote control**. You answer with the sudo password on the paired phone or on the PC, and end the session from either. Off by default. Standard edition only.
+
+### Remote chat
+
+- In **New session**, choose **Start fresh** or **Resume existing**. Search inactive Claude Code and Codex conversations for the workspace folder and its open profiles. Check the account and last activity, then **Resume in new pane** to keep the current chat open.
+- Answer supported Claude Code and Codex questions directly in Chat. Choose one or several options, enter text where supported, and work through follow-up questions and review screens. A normal chat draft stays separate. Live output and keyboard controls remain available for other prompts.
+- Resizing a terminal could leave hidden characters beyond the visible columns. Remote now reads the visible grid at any width, preventing false PC draft warnings and repeated refusals to send. **Send anyway** keeps the reviewed confirmation steady during polling and rechecks the target before delivery.
+- Touch and keyboard focus, spacing and scrolling are fixed across dialogs, menus, attachments, account pools and compact controls. Short screens keep fields and actions reachable. Choosing **Keep** after a pool deletion prompt no longer saves edits. Pending actions guard against duplicate taps.
+- Remote Live output keeps confirmations stable through status changes and brief screen refreshes. Use **Answer with keyboard** when a CLI screen is unfamiliar. Remote clears an uncertain delivery warning when the message appears in chat.
+- On narrow phones, the agent bar shows a compact count and gives the current agent name more room.
+- Remote keeps attachments, Send and Interrupt available in Chat and Live output when Codex has a pending side question but its message field is ready. Fixed overlapping controls on narrow phones and recognition of wrapped Codex status lines and warnings.
+
+### Phone app and notifications
+
+- **Reload app** and **Update ready** return to the underlying view, including the current chat or Live output. Remote checks the connection and warns about unsaved work. Settings shows the running Remote version at the top.
+- Sign-in recovery identifies every draft by pane and keeps quoted text with held messages.
+- Optional browser notifications alert you when an agent still needs input after about ten seconds or requests administrator access. Follow-up questions and separate conversations are tracked independently. Reconnecting can recover pending alerts. On iPhone, install Remote on the Home Screen first.
+- Tap **Agent needs input** to open the originating chat, including after sign-in. A closed or replaced chat cannot be selected by a matching name. Alerts show a short PC identifier by default. **Save workspace and chat names** stores the last known names on your phone and may show them on the lock screen.
 - Remote: SwarmTerm Remote can be installed as an app on Android and iPhone, with proper icons. **Settings → App** on the phone has an install button or the steps for your browser, and a note points there once after the first pairing. An installed window has **Settings → Reload app**, does not reload when you pull down and offers **Sign in here** on iPhone.
 - Remote: the page shows **Update ready** when a new version has been deployed. It never reloads by itself, and **Reload** asks first if a draft would be lost.
 - Remote: scanning a QR code while a PC is connected asks whether to leave that session, instead of telling you to open a new tab.
 - Remote: **Paste pairing link** in the list of PCs pairs a phone without scanning. The iPhone app needs it, because it keeps its pairing apart from Safari.
 - Remote: notification switches show as off when the browser or app no longer has the permission.
 - Remote: when no workspace is selected, the New session and New workspace dialogs show **Choose a workspace** instead of a disabled button. Tap it to jump to the workspace picker.
-
-## [1.37.1] - 2026-12-30
-
-Changes since the last published release, 1.36.8, including the local 1.37.0 build.
-
-- Swarmterm now reopens the workspaces and panes you left open by default. Pins open first, followed by other workspaces in sidebar order. Swarmterm restores the active workspace and focused panes. Turn off **Settings → Workspaces → Restore previous session on startup** to open only pins.
-- Session restore keeps open layouts even beyond the usual 24 saved workspaces. Closing an unpinned workspace keeps it closed. Welcome waits for startup checks and explains when a workspace cannot reopen.
-- The remote Windows upgrade script now reopens unpinned workspaces and checks that surviving terminals actually reattached before accepting an upgrade.
-- Remote before sign-in checks the gateway’s desktop WebSocket connection without interrupting the active connection. Only pinned workspaces supply saved sessions for the pre-sign-in worker.
-- Remote Live output keeps confirmations stable through status changes and brief screen refreshes. Use **Answer with keyboard** when a CLI screen is unfamiliar. Remote clears an uncertain delivery warning when the message appears in chat.
-- On narrow phones, the agent bar shows a compact count and gives the current agent name more room.
-- Remote keeps attachments, Send and Interrupt available in Chat and Live output when Codex has a pending side question but its message field is ready. Fixed overlapping controls on narrow phones and recognition of wrapped Codex status lines and warnings.
-- Admin requests: an agent can ask for a root session on a Linux server you have added under **Settings → Remote control**. You answer with the sudo password on the paired phone or on the PC, and end the session from either. Off by default. Standard edition only.
-- Optional push notifications for SwarmTerm Remote. In the phone's Settings, choose to hear when an agent waits for an answer or asks for administrator access. Off until you turn it on in that browser. The text is fixed and names no project, pane or agent. iPhone needs the page on the Home Screen.
 
 ## [1.36.8] - 2026-12-27
 

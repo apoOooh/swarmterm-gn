@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { history } from './mobile-fixture.mjs'
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
@@ -30,6 +31,133 @@ async function selectedVisible(page, selector, text) {
 // Measurements use real nested controls, including the scrollable phone panel.
 // An element fitting the document can still extend beyond its own scrollport.
 export function registerLayout(mobile) {
+  mobile('layout keeps Settings version centered and title free of a focus ring', async ({ page }) => {
+    const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
+    await button(page, 'Settings').tap()
+    const heading = page.locator('.rs-head h2')
+    const label = page.locator('.rs-version')
+    assert.equal(await label.textContent(), 'Swarmterm v' + version)
+    for (const [width, height] of [[555, 814], [320, 640], [280, 540], [844, 390]]) {
+      await resize(page, width, height)
+      await page.locator('.rs-content').evaluate(el => { el.scrollTop = el.scrollHeight })
+      assert.equal(await heading.evaluate(el => getComputedStyle(el).outlineStyle), 'none')
+      assert.ok(await label.evaluate(el => {
+        const rect = el.getBoundingClientRect()
+        const frame = el.parentElement.getBoundingClientRect()
+        return Math.abs(rect.left + rect.right - frame.left - frame.right) < 2 &&
+          rect.top >= 0 && rect.bottom <= innerHeight && el.scrollWidth <= el.clientWidth + 1 &&
+          rect.left >= el.previousElementSibling.getBoundingClientRect().right &&
+          rect.right <= el.nextElementSibling.getBoundingClientRect().left
+      }))
+      if (process.env.REMOTE_HEADER_SHOTS) await page.screenshot({path: process.env.REMOTE_HEADER_SHOTS + '/' + width + '.png'})
+    }
+    await heading.focus()
+    await page.keyboard.press('Tab')
+    assert.ok(await button(page, 'Close settings').evaluate(el =>
+      document.activeElement === el && getComputedStyle(el).outlineStyle !== 'none'))
+  })
+  mobile('layout restores keyboard focus after nested settings, search and manual key review', async f => {
+    const { page } = f
+    await open(page)
+    const focused = async item => assert.ok(await item.evaluate(el => el === document.activeElement))
+    const drawer = page.getByRole('dialog', { name: 'Switch panes' })
+    await button(page, 'Switch panes').press('Enter')
+    await button(drawer, 'Settings').press('Enter')
+    await button(page, 'Close settings').waitFor()
+    await page.keyboard.press('Escape')
+    await focused(button(drawer, 'Settings'))
+    await page.keyboard.press('Escape')
+    await focused(button(page, 'Switch panes'))
+    const more = button(page, 'More session actions')
+    await more.press('Enter')
+    const sheet = page.getByRole('dialog', { name: 'Session actions' })
+    await button(sheet, 'Settings').press('Enter')
+    await button(page, 'Close settings').waitFor()
+    await page.keyboard.press('Escape')
+    await focused(button(sheet, 'Settings'))
+    await button(page, 'Search in chat').press('Enter')
+    await focused(page.getByLabel('Search messages'))
+    await page.keyboard.press('Escape')
+    await focused(more)
+    f.respond = () => ({ output: 'Choose an option', manualView: 'menu1' })
+    await more.press('Enter')
+    await button(page, 'Answer').press('Enter')
+    const answer = page.getByRole('dialog', { name: 'Answer prompt' })
+    await answer.getByText('Choose an option').waitFor()
+    await button(answer, 'Enter').press('Enter')
+    await focused(button(answer, 'Cancel'))
+    await page.keyboard.press('Enter')
+    await focused(button(answer, 'Enter'))
+    assert.ok(!f.requests.some(q => q.op === 'menu.key'))
+  })
+
+  mobile('layout keeps photo and remove targets inside the strip across phone widths', async f => {
+    const { page, snapshot } = f
+    snapshot.workspaces[0].panes[1].files = true
+    await f.push(snapshot)
+    await open(page)
+    const png = await page.evaluate(() => document.createElement('canvas').toDataURL().split(',')[1])
+    await resize(page, 320, 360)
+    for (const count of [1, 2, 3, 4]) {
+      await button(page, 'Attachments and references').tap()
+      assert.ok(await page.locator('.file-picker').evaluate(el => el.scrollHeight <= el.clientHeight))
+      const chooser = page.waitForEvent('filechooser')
+      await button(page, 'Choose screenshot').tap()
+      await (await chooser).setFiles({
+        name: 'Screenshot_20261230_105214_Samsung Internet_' + count + '.png',
+        mimeType: 'image/png', buffer: Buffer.from(png, 'base64'),
+      })
+      const strip = page.locator('.attachments')
+      await page.waitForFunction(n => document.querySelectorAll('.attachments img')[n - 1]?.naturalWidth, count)
+      for (const width of [320, 390, 421, 555, 768]) {
+        await resize(page, width, 812)
+        const fit = await strip.evaluate(el => {
+          const box = el.getBoundingClientRect()
+          const buttons = [...el.querySelectorAll('button')].map(b => b.getBoundingClientRect())
+          return {
+            fits: el.scrollWidth <= el.clientWidth && buttons.every((r, i) =>
+              r.width >= 44 && r.height >= 44 && r.right <= box.right - 8 &&
+              r.left >= box.left + 8 && (!i || r.top >= buttons[i - 1].bottom + 3 ||
+                r.left >= buttons[i - 1].right + 3)),
+            count: buttons.length,
+          }
+        })
+        assert.deepEqual(fit, { fits: true, count: count * 2 }, width + 'px')
+      }
+    }
+  })
+
+  mobile('layout distinguishes compact draft focus, keyboard controls and touch', async f => {
+    const { page } = f
+    await open(page)
+    const editor = page.locator('.composer textarea')
+    const send = button(page, 'Send')
+    await editor.tap()
+    const draft = 'A long line of text in a draft. '.repeat(5) + '\nSecond line'
+    await editor.fill(draft)
+    assert.ok(await editor.evaluate(el => getComputedStyle(el).outlineWidth === '1px'))
+    await page.keyboard.press('Tab')
+    assert.ok(await button(page, 'Collapse editor').evaluate(el =>
+      el.matches(':focus-visible') && parseInt(getComputedStyle(el).outlineOffset) <= -2))
+    await button(page, 'Collapse editor').tap()
+    assert.ok(await editor.evaluate(el => {
+      const style = getComputedStyle(el)
+      return style.outlineStyle === 'none' && parseInt(style.lineHeight) === el.clientHeight &&
+        style.overflow === 'hidden'
+    }))
+    assert.equal(await editor.inputValue(), draft)
+    await editor.tap()
+    await send.tap()
+    await page.waitForFunction(() => !document.querySelector('.composer textarea').value)
+    assert.ok(await editor.evaluate(el => getComputedStyle(el).outlineStyle === 'none'))
+    await resize(page, 390, 428)
+    assert.ok(await editor.evaluate(el => {
+      const field = el.getBoundingClientRect()
+      const send = el.closest('footer').querySelector('.primary').getBoundingClientRect()
+      return field.height === 44 && field.top === send.top && send.left - field.right >= 4
+    }))
+  })
+
   mobile('layout marks an offline PC and distinguishes browser access from revocation at 320px', async ({ page }) => {
     await resize(page, 320, 640)
     await page.route('**/api/devices', route => route.fulfill({ json: [
@@ -136,6 +264,8 @@ export function registerLayout(mobile) {
     await selectedVisible(page, '#confirm-choice', selected)
     await resize(page, 480, 320)
     await selectedVisible(page, '#confirm-choice', selected)
+    assert.ok(await page.locator('#confirm-detail').evaluate(el =>
+      el.getBoundingClientRect().top + 16 <= el.closest('.confirm-content').getBoundingClientRect().bottom))
     assert.equal(await page.locator('#confirm-choice').textContent(), question)
     await button(page, 'Cancel').tap()
     assert.ok(!f.requests.some(q => q.op === 'agent.answer'))
@@ -265,8 +395,9 @@ export function registerLayout(mobile) {
     const { page, snapshot } = f
     await resize(page, 320, 680)
     const pane = snapshot.workspaces[0].panes[1]
+    pane.agent = 'claude-code'
     pane.account = { revision: 'r', current: 'a', canSwitch: true, pooled: true, pool: 'pool' }
-    snapshot.launch = [{ agent: 'codex', usageAvailable: true, accounts: [
+    snapshot.launch = [{ agent: 'claude-code', usageAvailable: true, accounts: [
       { id: 'a', name: 'Work', usage: { at: Date.now(), fiveHour: { pct: 32 }, sevenDay: { pct: 67 } } },
       { id: 'b', name: 'Personal' },
     ], pools: { keys: { a: 'ka', b: 'kb' }, pools: [
@@ -299,13 +430,46 @@ export function registerLayout(mobile) {
     await bar.getByText('Waiting for idle').waitFor()
     assert.ok(await fits())
     assert.match(await bar.innerText(), /Work/)
+    await bar.press('Enter')
+    await button(page, 'Close accounts').waitFor()
+    await page.keyboard.press('Escape')
+    await button(page, 'Close accounts').waitFor({ state: 'detached' })
+    assert.ok(await bar.evaluate(el => document.activeElement === el))
     await bar.tap()
     await button(page, 'Edit Rotation').tap()
     const keys = await page.locator('.pool-editor li').last().locator('button:has(svg)').evaluateAll(rows =>
       rows.map(row => row.getBoundingClientRect().toJSON()))
     assert.equal(keys.length, 3)
     assert.ok(keys.every(key => key.width >= 44 && key.height >= 44 && key.top === keys[0].top))
-    await button(page, 'Delete').tap()
+    for (const key of [undefined, 'Enter', 'Space']) {
+      const toggle = button(page, 'Delete')
+      const keep = button(page, 'Keep')
+      if (key) {
+        await toggle.press(key)
+        assert.ok(await keep.evaluate(el => document.activeElement === el))
+        await page.keyboard.press(key)
+        assert.ok(await toggle.evaluate(el => document.activeElement === el))
+      } else {
+        await toggle.tap()
+        await keep.tap()
+      }
+      await button(page, 'Save pool').waitFor()
+      assert.equal(await page.locator('.pool-actions [role=alert]').count(), 0)
+      assert.ok(!f.requests.some(q => q.op === 'pool.save' || q.op === 'pool.delete'))
+    }
+    const threshold = page.getByLabel(/Move on at percent/)
+    await threshold.fill('0')
+    await button(page, 'Save pool').tap()
+    await page.locator('.pool-actions [role=alert]').waitFor()
+    await resize(page, 740, 320)
+    await threshold.focus()
+    assert.ok(await threshold.evaluate(el => {
+      const rect = el.getBoundingClientRect()
+      return rect.bottom <= document.querySelector('.pool-actions').getBoundingClientRect().top + 1
+    }))
+    await resize(page, 320, 680)
+    await button(page, 'Delete').press('Enter')
+    assert.ok(await button(page, 'Keep').evaluate(el => document.activeElement === el))
     const confirm = await button(page, 'Delete pool').boundingBox()
     assert.ok(confirm.y >= 0 && confirm.y + confirm.height <= 680)
   })

@@ -1,7 +1,10 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest'
+import { Terminal } from '@xterm/headless'
+import { readRemoteScreen } from '@/lib/terminal-screen'
 import { useMediaStore } from '@/store/media-store'
 import { checkDetectedMedia, readRemoteImage, readRemoteMediaChunk } from '@/tauri/files'
 import { MEDIA_CHUNK_BYTES, MEDIA_SMALL_CHUNK_BYTES } from './protocol'
+import { questionScreen, questionResult } from '@/lib/question-screen'
 import { workspaceGeneration } from './close'
 import { useAppStore, type Workspace } from '@/store/app-store'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
@@ -200,6 +203,9 @@ vi.mock('@/lib/terminal-registry', () => ({
   getTerminalAccountId: () => mock.bound,
   getRemoteInput: (_: string, pasted?: string) => beforeDialog(liveInput(pasted), mock.requestedAt, Date.now()),
   getRemoteQuestions: () => mock.questions,
+  getQuestionScreen: (_: string, pasted?: string) => mock.view && questionScreen(mock.agent, mock.view, pasted),
+  getQuestionResult: (_: string, initial: Parameters<typeof questionResult>[1], labels: string[], batch?: { question: string; labels: string[] }[]) =>
+    !!mock.view && questionResult(mock.view.rows, initial, labels, batch),
   manualSelection: () => mock.menu?.view,
   readScreenText: mock.screen,
   outputBoundary: () => 99,
@@ -225,7 +231,7 @@ vi.mock('@/components/TerminalPane/account-switch-runtime', () => ({
 }))
 import { usePendingSwitchStore } from '@/store/pending-switch-store'
 import { useAccountUsageStore } from '@/store/account-usage-store'
-import { clearPeerCatalogs, execute } from './api'
+import { clearPeerCatalogs, execute, noticeFor } from './api'
 import { reason } from './reason'
 const request = {
   id: 'a',
@@ -239,9 +245,34 @@ async function currentPane() {
   const data = await execute({ id: 'list', op: 'workspace.list' }, () => true)
   return data.workspaces![0].panes[0]
 }
+test('notification references survive reconnect but never a replacement process', async () => {
+  const pane = await currentPane()
+  const notice = noticeFor('secret')
+  expect(notice).toMatch(/^[a-f0-9]{64}$/)
+  expect(notice).toBe(pane.notice)
+  expect(notice).not.toBe(pane.generation)
+  clearPeerCatalogs({ keepSavedChats: true })
+  expect((await currentPane()).notice).toBe(notice)
+  mock.generation = 'run2'
+  expect((await currentPane()).notice).not.toBe(notice)
+})
+
 async function generation() {
   return (await currentPane()).generation!
 }
+test('form commands reject foreign payloads, stale tokens and unnegotiated views', async () => {
+  const { generation, action } = await currentPane()
+  const command = {
+    ...request, text: undefined, op: 'question.submit' as const, generation, action, agent: mock.agent,
+    formToken: 'stale', confirmed: true, answer: { ids: ['1'] },
+  }
+  const { text: _text, ...valid } = command
+  for (const q of [valid, { ...valid, text: 'wrong' }, { ...valid, op: 'prompt.send' as const, text: 'wrong' },
+    { ...valid, op: 'question.open' as const }, { ...request, generation, forms: true as const }])
+    await expect(execute(q, () => true)).rejects.toThrow()
+  expect(mock.write).not.toHaveBeenCalled()
+})
+
 const stored = new Map<string, string>()
 beforeEach(async () => {
   stored.clear()
@@ -1566,6 +1597,44 @@ test.each([
   expect(mock.reset).not.toHaveBeenCalled()
 })
 
+test.each([false, true])('Codex checks only the visible 44 columns after a shrink, visible change = %s', async changed => {
+  const term = new Terminal({ allowProposedApi: true, cols: 80, rows: 24,
+    windowsPty: { backend: 'conpty', buildNumber: 26300 } })
+  const paint = (data: string) => new Promise<void>(resolve => term.write(data, resolve))
+  try {
+    // xterm keeps the old right edge of alternate-buffer rows. A multiline
+    // paste moves the prompt up to a row that used to contain output.
+    await paint('\x1b[?1049h\x1b[2;45Hold output\x1b[4;45Hold file name')
+    term.resize(44, 24)
+    const rule = '─'.repeat(44)
+    const footer = '\r\n' + rule + '\r\n  ? for shortcuts'
+    await paint('\x1b[4;1H' + rule + '\r\n› ' + footer + '\x1b[5;3H')
+    mock.view = readRemoteScreen(term)
+    const lines = ['Please check the proposed changes,', 'review the notes from the last run,',
+      'write a short summary of the changes,', 'then tell me which tests passed.']
+    const text = lines.join(' ')
+    mock.write.mockImplementationOnce(async () => {
+      await paint('\x1b[H' + rule + '\r\n› ' + lines.map(s => s.padEnd(42)).join('\r\n  ') + footer + '\x1b[5;35H')
+      if (changed) await paint('\x1b[2;44HX\x1b[5;35H')
+      mock.view = readRemoteScreen(term)
+    })
+    vi.useFakeTimers({ toFake: ['Date', 'performance'] })
+    vi.mocked(sleep).mockImplementation(async ms => { vi.advanceTimersByTime(ms) })
+    const send = execute({ ...request, text }, connected)
+    if (changed) await expect(send).rejects.toMatchObject({ reason: 'pasted', check: 'draft' })
+    else await send
+    const paste = '\x1b[200~' + text + '\x1b[201~'
+    expect(mock.write.mock.calls.map(call => call[2])).toEqual(changed ? [paste] : [paste, '\r'])
+    expect(mock.view.rows.join('\n')).not.toContain('old output')
+    expect(mock.view.plain(3)).not.toContain('old file name')
+  } finally {
+    vi.useRealTimers()
+    const { sleep: real } = await vi.importActual<typeof import('./clock')>('./clock')
+    vi.mocked(sleep).mockImplementation(real)
+    term.dispose()
+  }
+})
+
 test('working Codex ignores output and navigation before Send without relaxing guards across writes', async () => {
   mock.state = 'working'
   const action = (await currentPane()).action
@@ -1832,6 +1901,60 @@ async function blockedRequest(text = 'my answer') {
   const { action, generation } = await currentPane()
   return { ...request, action, generation, text }
 }
+
+test('a legacy highlighted answer cannot reopen as a form after reconnect before redraw', async () => {
+  mock.agent = 'claude-code'
+  mock.state = 'blocked'
+  mock.questions = 20
+  askClaude(1)
+  const { generation, action, question } = await currentPane()
+  const watch = { id: 'w', op: 'watch' as const, workspaceId: 'one', paneId: 'pane', generation, forms: true as const }
+  const read = async () => (await execute({ id: 'i', op: 'workspace.list' }, connected, undefined, watch))
+    .workspaces![0].panes[0].questionForm
+  expect(await read()).toBeDefined()
+  await execute({ ...request, op: 'agent.answer', generation, action, text: question }, connected)
+  clearPeerCatalogs()
+  expect(await read()).toBeUndefined()
+  mock.questions++
+  expect(await read()).toBeDefined()
+})
+
+test('only the selected Chat watch gets a form and can advance two pages in one blocked interval', async () => {
+  mock.state = 'blocked'
+  const draw = (page: number, slow = false) => show([
+    '  Question ' + page + '/2 (' + (3 - page) + ' unanswered)', page === 1 ? 'First route?' : 'Second route?', '',
+    (slow ? '    ' : '  › ') + '1. Fast  Direct.', (slow ? '  › ' : '    ') + '2. Slow  Includes stops.', '',
+    '  tab to add notes | enter to submit ' + (page === 1 ? 'answer' : 'all'),
+    '  ←/→ to navigate questions | esc to interrupt',
+  ])
+  draw(1)
+  const { generation, questionForm } = await currentPane()
+  expect(questionForm).toBeUndefined()
+  const watch = { id: 'watch', op: 'watch' as const, workspaceId: 'one', paneId: 'pane', generation, forms: true as const }
+  const read = async (target = watch) => (await execute({ id: 'inv', op: 'workspace.list' }, connected, undefined, target))
+    .workspaces![0].panes[0]
+  expect((await read({ ...watch, generation: 'old' })).questionForm).toBeUndefined()
+  mock.state = 'idle'
+  expect((await read()).questionForm).toBeUndefined()
+  mock.state = 'blocked'
+  const send = async (id: string) => {
+    const { action, questionForm } = await read()
+    expect(questionForm?.mode).toBe('single')
+    const q = { ...watch, id: 'pick', op: 'question.submit' as const, action, agent: mock.agent,
+      confirmed: true, formToken: questionForm!.token, answer: { ids: [id] } }
+    const { forms: _forms, ...payload } = q
+    await expect(execute({ ...payload, action: undefined }, connected)).rejects.toMatchObject({ reason: 'view' })
+    const reply = await execute(payload, connected)
+    await expect(execute(payload, connected)).rejects.toThrow()
+    return reply.note
+  }
+  mock.write.mockImplementationOnce(() => draw(1, true)).mockImplementationOnce(() => draw(2))
+    .mockImplementationOnce(() => show(['• Questions 2/2 answered', '  • First route?', '    answer: Slow',
+      '  • Second route?', '    answer: Fast']))
+  expect(await send('2')).toBe('Next question')
+  expect(await send('1')).toBe('Submitted')
+  expect(mock.write.mock.calls.map(call => call[2])).toEqual(['\x1b[B', '\r', '\r'])
+})
 
 function showSideQuestion(draft = '') {
   const rule = '─'.repeat(60)
@@ -2183,6 +2306,43 @@ afterEach(() => {
   clearPeerCatalogs()
   vi.restoreAllMocks()
 })
+test.each(['success', 'wrong account', 'changed pane', 'disconnected', 'expired', 'already open'])(
+  'resume in a new pane verifies the original profile and destination: %s', async reason => {
+    clock += 300000
+    vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    const sessionId = '01a50c20-b435-7012-a900-1a944890c006'
+    mock.account = mock.bound = 'private-id'
+    mock.listRecent.mockResolvedValue([{ ...recent, sessionId }])
+    mock.readRecent.mockResolvedValue(thread)
+    const [other, named] = await codexChoices()
+    const p = await currentPane()
+    const data = await execute({ ...list, forSplit: true }, connected)
+    const item = data.recent![0]
+    expect(item.account).toBe(named)
+    expect(JSON.stringify(data)).not.toContain(sessionId)
+    const q = { ...list, op: 'session.split' as const, agent: item.agent, recentId: item.id,
+      account: reason === 'wrong account' ? other : named, paneId: p.id, generation: p.generation }
+    let live = true
+    mock.detached.mockImplementationOnce(async () => {
+      if (reason === 'changed pane') mock.generation = 'run2'
+      if (reason === 'disconnected') live = false
+      if (reason === 'expired') clock += 300000
+      return reason === 'already open' ? [{ terminalId: 'other' }] : []
+    })
+    const created = { workspaceId: 'one', paneId: 'new' }
+    mock.split.mockReturnValue(created)
+    if (reason === 'success') {
+      expect(await execute(q, () => live)).toEqual({ id: q.id, created })
+      expect(mock.split).toHaveBeenCalledWith('pane', 'horizontal', 'codex', 'one', { accountId: 'private-id' }, 'pane', sessionId)
+      await expect(execute(q, connected)).rejects.toThrow()
+      expect(mock.split).toHaveBeenCalledOnce()
+    } else {
+      await expect(execute(q, () => live)).rejects.toThrow()
+      expect(mock.split).not.toHaveBeenCalled()
+    }
+    expect(mock.create).not.toHaveBeenCalled()
+  })
+
 async function listOne() {
   clock += 300000
   vi.spyOn(Date, 'now').mockImplementation(() => clock)
@@ -4333,7 +4493,7 @@ describe('a message is never blocked for good', () => {
   test('sends into a screen it cannot read after a confirmation, and names no menu', async () => {
     await expect(anyway()).rejects.toThrow('stale target')
     expect(await offered(700)).toBeUndefined()
-    expect(await offered()).toEqual({ id: expect.any(String) })
+    expect(await offered()).toEqual({ pinned: true, id: expect.any(String) })
     await expect(anyway({ anyway: undefined, confirmed: undefined })).rejects.toThrow('Not sent. The PC cannot read the message field')
     await expect(anyway({ confirmed: undefined })).rejects.toThrow('selection changed')
     await expect(anyway({ anyway: 'other' })).rejects.toThrow('selection changed')
@@ -4350,11 +4510,11 @@ describe('a message is never blocked for good', () => {
     mock.write.mockImplementationOnce(() => screen(text))
     await expect(execute({ ...request, generation: await generation(), text }, connected))
       .rejects.toThrow('Enter was not sent. The PC cannot read the message field')
-    expect(await offered()).toEqual({ id: expect.any(String), own: true })
+    expect(await offered()).toEqual({ pinned: true, id: expect.any(String), own: true })
     await expect(anyway({ op: 'prompt.send', text })).rejects.toThrow('selection changed')
     await expect(anyway()).rejects.toThrow('Delivery uncertain. The PC cannot read')
     // Still unreadable. The same text only gets another Enter.
-    expect(await offered()).toEqual({ id: expect.any(String) })
+    expect(await offered()).toEqual({ pinned: true, id: expect.any(String) })
     await expect(anyway()).rejects.toThrow('Delivery uncertain')
     expect(written()).toEqual([pasted, '\r', '\r'])
     await offered()
@@ -4407,6 +4567,78 @@ describe('a message is never blocked for good', () => {
     }
   })
 
+  test('a confirmation preview is read-only and bound to the exact offer and generation', async () => {
+    const offer = (await offered())!
+    const preview = { ...request, op: 'pane.read' as const, generation: await generation(),
+      text: undefined, manual: true as const, anyway: offer.id }
+    const result = await execute(preview, connected)
+    expect(result.output).toBe(mock.screen())
+    expect(result.manualView).toBeUndefined()
+    await expect(execute({ ...preview, manual: undefined }, connected)).rejects.toThrow()
+    await expect(execute({ ...preview, generation: 'previous' }, connected)).rejects.toThrow()
+    mock.screen.mockReturnValue('different')
+    await expect(execute(preview, connected)).rejects.toThrow()
+    expect(written()).toEqual([])
+  })
+
+  test('a working timer above a known empty composer can tick without moving the confirmation', async () => {
+    mock.agent = 'codex'
+    const draw = (seconds: number) => {
+      const rows = [(seconds % 2 ? '⠋' : '⠙') + ' Working (' + seconds + 's · esc to interrupt)', '› Explain this codebase', '', '? for shortcuts']
+      show(rows, 1)
+      mock.screen.mockReturnValue(rows.join('\n'))
+    }
+    draw(21)
+    mock.bracketed = false
+    await expect(execute({ ...request, generation: await generation(), text }, connected)).rejects.toThrow('safe paste')
+    const before = (await currentPane()).anyway
+    expect(before).toBeDefined()
+    draw(22)
+    expect((await currentPane()).anyway?.id).toBe(before?.id)
+    mock.screen.mockReturnValue('different')
+    expect((await currentPane()).anyway?.id).not.toBe(before?.id)
+  })
+
+  test('a new local input revision with identical screen text revokes confirmation', async () => {
+    const offer = (await offered())!
+    typing.getState().noteInput('secret', 'x')
+    await expect(anyway({ anyway: offer.id })).rejects.toThrow('selection changed')
+    expect(written()).toEqual([])
+  })
+
+  test.each(['keyboard', 'dictation'])('an edited suffix cannot inherit phone ownership after %s', async source => {
+    mock.stuck = true
+    field()
+    mock.write.mockImplementationOnce(() => screen(text))
+    await expect(execute({ ...request, generation: await generation(), text }, connected)).rejects.toThrow()
+    expect((await offered())?.own).toBe(true)
+    if (source === 'keyboard') typing.getState().noteInput('secret', '\x7f')
+    else typing.getState().markDraft('secret', Date.now())
+    field('please')
+    expect((await currentPane()).draft).toBeUndefined()
+    vi.advanceTimersByTime(4000)
+    const pane = await currentPane()
+    expect(pane.draft).toBeDefined()
+    expect(pane.draft?.own).toBeUndefined()
+    expect(pane.anyway).toBeUndefined()
+    expect(written()).toEqual([pasted])
+  })
+
+  test('a changed readable PC draft is never offered as a retry of the previous paste', async () => {
+    mock.stuck = true
+    field()
+    mock.write.mockImplementationOnce(() => screen(text))
+    await expect(execute({ ...request, generation: await generation(), text }, connected)).rejects.toThrow()
+    const old = (await offered())!
+    field('Different PC text')
+    const pane = await currentPane()
+    expect(pane.draft).toBeDefined()
+    expect(pane.draft?.own).toBeUndefined()
+    expect(pane.anyway).toBeUndefined()
+    await expect(anyway({ op: 'draft.send', anyway: old.id })).rejects.toThrow()
+    expect(written()).toEqual([pasted])
+  })
+
   test('refuses a changed view or a failed redraw before writing', async () => {
     await offered()
     mock.drawn.mockImplementationOnce(async () => { mock.screen.mockReturnValue('different') })
@@ -4428,7 +4660,7 @@ describe('a message is never blocked for good', () => {
     const send = { ...request, generation: await generation(), text: 'One\ntwo' }
     expect((await currentPane()).anyway).toBeUndefined()
     await expect(execute(send, connected)).rejects.toThrow(error)
-    expect((await currentPane()).anyway).toEqual({ id: expect.any(String), refused: true })
+    expect((await currentPane()).anyway).toEqual({ pinned: true, id: expect.any(String), refused: true })
     mock.write.mockImplementationOnce(() => {}).mockImplementationOnce(() => field())
     await anyway({ text: send.text })
     expect(written()).toEqual([mock.bracketed ? '\x1b[200~One\rtwo\x1b[201~' : 'One two', '\r'])

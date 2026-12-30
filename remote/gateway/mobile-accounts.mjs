@@ -301,6 +301,27 @@ export function registerAccounts(mobile) {
   const changes = f => f.requests.filter(q => /^pool\.|\.create$/.test(q.op)).map(({ id, ...q }) => q)
   const target = { workspaceId: 'w', paneId: 'p', generation: 'g1', agent: 'claude-code', accountRevision: 'r' }
 
+  mobile('pool approval preserves keyboard focus while the PC is busy and cannot replay', async f => {
+    const { page } = f
+    const delayed = Promise.withResolvers()
+    f.respond = q => q.op === 'pool.join' ? delayed.promise : {}
+    await openPools(f)
+    const bar = page.locator('.pane-account')
+    await bar.press('Enter')
+    await accountDialog(page).locator('.account-row').filter({ hasText: 'Rotation' }).press('Enter')
+    await button(page, 'Use pool').press('Enter')
+    await f.untilRequest(rows => rows.some(q => q.op === 'pool.join'))
+    assert.ok(await bar.isDisabled())
+    assert.ok(await bar.evaluate(el => document.activeElement === el))
+    await page.keyboard.press('Enter')
+    assert.equal(await accountDialog(page).count(), 0)
+    delayed.resolve({ note: 'Joined Rotation.' })
+    await page.getByText('Joined Rotation.', { exact: true }).waitFor()
+    assert.ok(await bar.isEnabled())
+    assert.ok(await bar.evaluate(el => document.activeElement === el))
+    assert.equal(changes(f).length, 1)
+  })
+
   mobile('account pools can be joined, steered and left from session actions at 320px', async f => {
     const { page } = f
     // Closing a dialog precedes encrypted delivery to the fixture.

@@ -1,5 +1,6 @@
 import {
-  getRemoteInput, getRemoteScreen, getTerminalDraftInfo, getTerminalSpawnId, getTerminalStatus, readScreenText,
+  getRemoteInput, getRemoteQuestions, getRemoteScreen, getTerminalDraftInfo, getTerminalSpawnId, getTerminalStatus,
+  manualSelection, readScreenText,
 } from '@/lib/terminal-registry'
 import { holdsPaste } from '@/lib/remote-input'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
@@ -7,7 +8,7 @@ import { writeTerminalChecked } from '@/tauri/terminal'
 import { random } from './channel'
 import { sleep } from './clock'
 import {
-  checkAlive, claim, isSending, liveField, markPaste, messageBody, ownField, requireDrawn, SENT, unconfirmed, within,
+  checkAlive, claim, isSending, liveField, markPaste, messageBody, pendingPaste, rememberPaste, requireDrawn, SENT, unconfirmed, within,
   WRITE_MS, type Destination,
 } from './delivery'
 import { DeliveryError, stopDelivery, type Reason } from './delivery-error'
@@ -29,8 +30,30 @@ const refusals = new Map<string, string>()
 /** Escape is a keypress, never evidence that a decision has closed. */
 function decisionOpen(tid: string) {
   const screen = getRemoteScreen(tid)
-  if (!screen || screen.requestedAt !== undefined || screen.menu) return true
+  if (!screen || screen.requestedAt !== undefined || screen.menu || screen.codeEntry) return true
+  const input = getRemoteInput(tid)
+  if (input?.input === 'answer' || input?.menu || input?.queue) return true
   return !!screen.held && (screen.held.kind !== 'other' || !!screen.held.quit)
+}
+
+// An elapsed-time tick above a positively identified message field does
+// not change the choice. Keep the entire prompt and every unknown screen
+// verbatim, including timer-like text inside a draft.
+function offerView(tid: string) {
+  const view = readScreenText(tid, true)
+  const input = getRemoteInput(tid)
+  if (input?.input !== 'message' || !input.composer?.empty) return view
+  const prompt = view.search(/^[ \t]*[›»❯][ \t\u00a0].*$/m)
+  if (prompt < 1) return view
+  return view.slice(0, prompt).replace(/^([ \t]*)[•⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Working \(\d+s( [·•] esc to interrupt\)[ \t]*)$/gm, '$1• Working (…$2') +
+    view.slice(prompt)
+}
+
+// Identical text can hide a changed cursor, selection or input mode.
+function offerKey(tid: string, generation: string, spawn: string, own: boolean) {
+  const info = getTerminalDraftInfo(tid)
+  return JSON.stringify([generation, spawn, own, typing().inputRev[tid], typing().lastKeyAt[tid],
+    info?.bracketed, info?.composing, getRemoteQuestions(tid), manualSelection(tid)])
 }
 
 export function paneForce(tid: string, generation: string, starting: boolean): PaneAnyway | undefined {
@@ -39,14 +62,21 @@ export function paneForce(tid: string, generation: string, starting: boolean): P
   const spawn = getTerminalSpawnId(tid)
   const field = liveField(tid)
   const refused = !!spawn && refusals.get(tid) === spawn
-  if ((field || starting) && !refused || getTerminalStatus(tid).kind !== 'running' || decisionOpen(tid)) {
+  if (!spawn || (field || starting) && !refused || getTerminalStatus(tid).kind !== 'running' || decisionOpen(tid)) {
     offers.delete(tid)
     return
   }
-  const paste = unconfirmed.get(tid)
-  const own = paste?.spawn === spawn && !paste?.entered && (!field || !!ownField(tid))
-  const key = JSON.stringify([generation, spawn, own])
-  const view = readScreenText(tid, true)
+  const paste = pendingPaste(tid)
+  // A readable draft that differs from our paste requires Send PC draft
+  // with explicit review. Never append to it or call it our own.
+  if (unconfirmed.get(tid)?.spawn === spawn && !field?.empty &&
+      (!paste || (field && !holdsPaste(field, paste.body)))) {
+    offers.delete(tid)
+    return
+  }
+  const own = paste?.spawn === spawn && !paste.entered && !field?.empty
+  const key = offerKey(tid, generation, spawn, own)
+  const view = offerView(tid)
   if (!view.trim()) {
     offers.delete(tid)
     return
@@ -55,7 +85,7 @@ export function paneForce(tid: string, generation: string, starting: boolean): P
   if (offer?.key !== key || offer.view !== view) offers.set(tid, offer = { key, view, id: random(), since: Date.now() })
   if (!refused && Date.now() - offer.since < UNREAD_MS) return
   if (own) offer.own = true
-  return { id: offer.id, ...(own ? { own } : {}), ...(field ? { refused: true as const } : {}) }
+  return { id: offer.id, pinned: true, ...(own ? { own } : {}), ...(field ? { refused: true as const } : {}) }
 }
 
 export function clearForce() {
@@ -89,7 +119,9 @@ export async function deliverForced(q: Request, d: Destination): Promise<Respons
     // After a paste the new queue alone cannot identify which text it took.
     if (getRemoteInput(tid)?.queue) stopDelivery(attempted ? 'submitted' : 'stale')
     if (decisionOpen(tid)) stopDelivery('held')
-    if (offers.get(tid) !== offer || (!attempted && readScreenText(tid, true) !== offer!.view)) stopDelivery('stale')
+    if (offers.get(tid) !== offer || getTerminalSpawnId(tid) !== spawn ||
+        (!attempted && (offerView(tid) !== offer!.view ||
+          offerKey(tid, q.generation ?? '', spawn, !!offer!.own) !== offer!.key))) stopDelivery('stale')
     if (getTerminalStatus(tid).kind !== 'running') stopDelivery('inactive')
     if (typing().inputRev[tid] !== rev || (stamp !== undefined && typing().lastKeyAt[tid] !== stamp)) stopDelivery('input')
     if (!inTime()) stopDelivery('late')
@@ -102,11 +134,13 @@ export async function deliverForced(q: Request, d: Destination): Promise<Respons
   }
   try {
     check()
-    const pending = unconfirmed.get(tid)
+    const pending = pendingPaste(tid)
     let body = pending?.body ?? ''
     if (offer.own) {
       await settle()
-      if (getRemoteInput(tid)?.composer?.empty) stopDelivery('stale')
+      const field = liveField(tid)
+      if (!pending || pending.spawn !== spawn || pending.entered ||
+          (field && !holdsPaste(field, pending.body))) stopDelivery('stale')
     } else {
       const next = await messageBody(q, d, check)
       body = next.body
@@ -117,7 +151,7 @@ export async function deliverForced(q: Request, d: Destination): Promise<Respons
         const [start, text, end] = getTerminalDraftInfo(tid)?.bracketed
           ? ['\x1b[200~', body, '\x1b[201~'] : ['', body.replace(/\r+/g, ' '), '']
         stamp = markPaste(tid)
-        unconfirmed.set(tid, { spawn, body })
+        rememberPaste(tid, spawn, body)
         attempted = 'pasted'
         await writeTerminalChecked(tid, spawn, start + text + next.suffix + end)
         const drawing = within(1500)
@@ -126,7 +160,7 @@ export async function deliverForced(q: Request, d: Destination): Promise<Respons
       }
     }
     attempted = 'submitted'
-    unconfirmed.set(tid, { spawn, body, entered: true })
+    rememberPaste(tid, spawn, body, true)
     await writeTerminalChecked(tid, spawn, '\r')
     const waiting = within(3000)
     do {
