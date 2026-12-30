@@ -123,7 +123,7 @@
   overscroll-behavior: contain;
 }
 .workspace-rail .workspace-directory {
-  padding-top: max(16px, env(safe-area-inset-top));
+  padding-top: max(16px, var(--inset-top));
 }
 /* Reserve space outside the scroller so the last row is always reachable. */
 .create-bar {

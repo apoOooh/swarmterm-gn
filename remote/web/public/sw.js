@@ -10,7 +10,9 @@ const [title, body] = texts[kind] ?? ['SwarmTerm Remote', 'Open SwarmTerm Remote
 
 self.addEventListener('install', () => self.skipWaiting())
 self.addEventListener('push', (event) => {
-  event.waitUntil(self.registration.showNotification(title, { body, tag: kind, renotify: kind === 'admin' }))
+  event.waitUntil(self.registration.showNotification(title, {
+    body, tag: kind, renotify: kind === 'admin', icon: '/icon-192.png', badge: '/badge-96.png',
+  }))
 })
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()

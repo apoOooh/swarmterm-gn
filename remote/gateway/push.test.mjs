@@ -437,6 +437,7 @@ test('the service worker shows a fixed text and opens only its own page', async 
   await waiting.fire('push')
   assert.deepEqual([admin, waiting].map(({ shown }) => [shown.length, shown[0].title, shown[0].tag]),
     [[1, 'Admin request', 'admin'], [1, 'Agent waiting', 'waiting']])
+  assert.deepEqual([admin.shown[0].icon, admin.shown[0].badge], ['/icon-192.png', '/badge-96.png'])
   assert.deepEqual(Object.keys(admin.handlers), ['install', 'push', 'notificationclick'])
   let closed = 0, focused = 0
   const click = { notification: { close: () => closed++ } }

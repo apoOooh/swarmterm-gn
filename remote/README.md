@@ -115,6 +115,7 @@ and [scoped coverage, browser and Windows checks](TESTING.md).
 | Phone | `remote/web/main.tsx` and `client.ts` handle sign-in, device selection, keys and transport. `use-pc-connection.ts` owns reconnects and pane subscriptions. `session.tsx` coordinates `directory.tsx`, `recent.tsx`, `chat.tsx` and the in-memory reducer in `drafts.ts`. |
 | Service | `remote/gateway/server.mjs` connects OIDC discovery to `auth.mjs` and the SQLite registry and WebSocket relay in `relay.mjs`. |
 | Notifications | `notifyPhone` in `src/remote/desktop.ts`, called by `waiting.ts`. `remote/gateway/push.mjs` stores subscriptions and sends. `remote/web/push.ts`, `notifications.tsx` and `public/sw.js` run in the browser. |
+| Installed app | `public/manifest.webmanifest` and the PNG icons (`npm run logo -- --remote`). `display.ts` tells windows and iPhone apart, `install.ts` and `install-card.tsx` offer the installation, `update.ts` and `reload.tsx` find and load a new version, `unsaved.ts` tracks work a reload would lose. `invitation.ts` checks scanned and pasted links, `paste-link.tsx` is the field. |
 
 ## Restricted rollout
 
@@ -243,6 +244,27 @@ current. The container needs outbound HTTPS to the push services listed in
 [PRIVACY.md](../PRIVACY.md#network-connections-made-by-the-application). Back up
 `vapid.pem` with the registry and keep the copy as protected as the registry. An
 older gateway leaves the table and file unused after a rollback.
+
+### Installed app
+
+The page can be installed from the browser. That needs only files in `web/dist/`:
+no gateway, vhost or Content Security Policy change, no new endpoint.
+
+- **Never change `id`, `scope` or `start_url`** in the manifest. Another `id` makes a
+  second app. `/auth/callback` and `/signed-out.html` must stay in the scope.
+- **No service worker for the page and no cache.** `sw.js` handles push only. Keep its
+  registrations under `/notify/`, without a `fetch` handler. A page worker would see
+  the URL fragment, which can hold a pairing secret, and could keep old code alive.
+- **An app window can stay open for days.** It compares the names of its script and
+  stylesheet with the deployed page when the user returns, and never reloads by
+  itself. New fields must stay optional in both directions for every release.
+- **iPhone keeps the app's storage apart from Safari.** A scanned link opens in Safari, so
+  the app takes a pasted one. It must come from the same origin and then passes the same
+  checks, time limits and approval on the PC as a scan. The field is emptied before the
+  text is looked at. Do not log the text or put it in an error.
+- **Deployment.** Replace `web/dist/` as a whole. Then check the content type of the
+  manifest and of every PNG, not only the status: unknown paths answer with the content
+  of `index.html`. Installed Android apps pick up a new name or icon late.
 
 ### Connection log
 

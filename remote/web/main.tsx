@@ -6,13 +6,18 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, LogOut, Monitor, MonitorSmartphone, SquareTerminal } from 'lucide-react'
 import { keyProblem, listDevices, post, pairing, forget, pendingPair, storageAdvice, type Device } from './client'
 import {
-  beginPairing, clearInvitation, discardCredentials, invalidLink, openInvitation,
+  beginPairing, clearInvitation, discardCredentials, invalidLink, isInvalid, isPairingLink, openInvitation,
   setupStopped, takeRegistration, type Invitation,
 } from './invitation'
 import { ResumeProvider } from './resume-status'
 import { Session } from './session'
 import { useConfirmation } from './confirmation'
+import { homeScreenApp } from './display'
+import { InstallFirst, InstallHint } from './install-card'
+import { PasteLink } from './paste-link'
 import { stopNotifications } from './push'
+import { UpdateNotice } from './reload'
+import { useUnsaved } from './unsaved'
 import { valid } from '../../src/remote/channel'
 
 // Some mobile browsers resize only the visual viewport for the keyboard.
@@ -38,12 +43,17 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
   const [pc, select] = useState('')
   const [invite, setInvite] = useState(invitation)
   const [loaded, show] = useState(false)
+  // The last step ended without a usable key, so the next one is a new link.
+  const [unpaired, needLink] = useState(!!problem)
   const [posting, lock] = useState<'register' | 'logout' | 'access'>()
   const confirmation = useConfirmation<Device[]>()
+  const scanned = useConfirmation<never>()
   const checked = useRef(false)
   const [expired, setExpired] = useState(false)
   const auto = useRef(!problem)
   const revision = useRef(0)
+
+  useUnsaved(!pc && !!(invite || posting))
 
   useTraversal(pc ? undefined : route => {
     auto.current = false
@@ -54,12 +64,14 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
   function cancel(message: string, cleanup = clearInvitation) {
     // Invalidate in-flight registration, key lookups and polls before removing the credentials.
     confirmation.cancel()
+    scanned.cancel()
     revision.current++
     auto.current = false
     if (trail.current.pc) trail.visit({})
     select('')
     setInvite(undefined)
     lock(undefined)
+    needLink(!!message)
     try {
       cleanup()
       warn(message)
@@ -152,15 +164,20 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
       if (attempt !== revision.current) return
       if (key && !(restoring && key.invite)) {
         warn('')
+        needLink(false)
         if (!restoring) trail.visit({ pc: id })
         select(id)
       } else {
         if (restoring) trail.visit({}, true)
-        warn('Open Settings → Remote control on the PC and scan its QR code.')
+        needLink(true)
+        warn(homeScreenApp()
+          ? 'This app is not paired with the PC. Open Settings → Remote control on the PC and paste its pairing link below.'
+          : 'Open Settings → Remote control on the PC and scan its QR code.')
       }
     } catch (error) {
       if (attempt !== revision.current) return
       if (restoring) trail.visit({}, true)
+      if (isInvalid(error)) needLink(true)
       warn(keyProblem(error))
     }
   }
@@ -199,27 +216,42 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
     })
   }
 
+  function follow(hash: string) {
+    cancel('')
+    try {
+      const next = openInvitation(hash)
+      if (next.auth === 'start') return signIn()
+      auto.current = !next.problem
+      warn(next.problem ?? '')
+      needLink(!!next.problem)
+      setInvite(next.invitation)
+    } catch {
+      warn(storageAdvice)
+    }
+  }
+
   useEffect(() => {
-    // A scanner can reuse an existing tab, where hash navigation does not reload the app.
+    // A scanner can reuse an existing tab or app window, where hash navigation does not reload the app.
     function scan() {
       const hash = location.hash
       if (!hash) return
       history.replaceState(history.state, '', '/')
       trail.visit(trail.current, true)
-      if (pc || posting) {
-        alert('Open the link in a new tab to keep your current session.')
-        return
-      }
-      cancel('')
-      try {
-        const next = openInvitation(hash)
-        if (next.auth === 'start') return signIn()
-        auto.current = !next.problem
-        warn(next.problem ?? '')
-        setInvite(next.invitation)
-      } catch {
-        warn(storageAdvice)
-      }
+      if (posting) return warn('SwarmTerm was busy with another step. Scan the code again.')
+      if (!pc) return follow(hash)
+      // Nothing else is worth a session. `#reauth` belongs in a new window,
+      // and the session still offers sign-in in this one.
+      if (!isPairingLink(hash)) return
+      // The link stays in this closure. Opening it now would replace the
+      // credentials of a pairing that the user may want to keep.
+      scanned.cancel()
+      scanned.ask({
+        title: 'Leave this session and use the scanned link?', target: 'PC · ' + pc.slice(0, 8),
+        // Said every time: an open editor or form can hold work as well.
+        detail: 'This disconnects the phone from the current PC and discards unsent drafts, selected files ' +
+          'and unfinished steps in this window.',
+        action: 'Use scanned link', dismiss: 'Stay here', accept: () => follow(hash),
+      })
     }
     window.addEventListener('hashchange', scan)
     return () => window.removeEventListener('hashchange', scan)
@@ -306,7 +338,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
       <button className="primary" onClick={signIn}>Sign in</button>
     </div>
   )
-  if (pc) return <Session key={pc} pc={pc} leave={cancel} />
+  if (pc) return <>{scanned.dialog}<Session key={pc} pc={pc} leave={cancel} /></>
   return (
     <section className="computers">
       {confirmation.dialog}
@@ -330,8 +362,9 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
             <MonitorSmartphone size={30} aria-hidden="true" />
             <h2>Waiting for your PC</h2>
             <p>Keep SwarmTerm running. When the pairing code appears, compare it and approve it on your PC.</p>
-            <p>If no code appears, check the PC’s connection or cancel and scan a new QR code.</p>
-            <button onClick={() => cancel('Pairing cancelled. Connect with a saved key or scan a new code.')}>
+            <p>If no code appears, check the PC’s connection or cancel and get a new QR code.</p>
+            <InstallFirst />
+            <button onClick={() => cancel('Pairing cancelled. Connect with a saved key or a new code.')}>
               Cancel pairing
             </button>
           </div>
@@ -341,6 +374,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
             <MonitorSmartphone size={30} aria-hidden="true" />
             <h2>Check the code on your PC</h2>
             <p>Only register your own PC. This code must match the one in Remote control settings.</p>
+            <InstallFirst />
             <b>{invite.code}</b>
             <div className="registration-actions">
               <button onClick={() => cancel('')}>Cancel</button>
@@ -354,7 +388,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
           <div className="empty-devices">
             <MonitorSmartphone size={30} aria-hidden="true" />
             <h2>Connect your first PC</h2>
-            <p>On your PC, open SwarmTerm → Settings → Remote control. Enable remote control and scan the QR code with this phone.</p>
+            <p>On your PC, open SwarmTerm → Settings → Remote control. Enable remote control{homeScreenApp() ? ' to see the QR code.' : ' and scan the QR code with this phone.'}</p>
           </div>
         )}
         {!invite && !posting && devices.map((d) => (
@@ -389,6 +423,11 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
             </details>
           </div>
         ))}
+        {/* A scanned link never opens in the Home Screen app, so there it is always at hand. */}
+        {loaded && !invite && !posting && (!devices.length || unpaired || homeScreenApp()) && <>
+          <InstallFirst />
+          <PasteLink open={follow} />
+        </>}
       </article>
     </section>
   )
@@ -417,7 +456,7 @@ function start() {
       return
     }
     trail.visit({})
-    createRoot(root).render(<ResumeProvider><Home invitation={invitation} problem={problem} /></ResumeProvider>)
+    createRoot(root).render(<ResumeProvider><UpdateNotice /><InstallHint /><Home invitation={invitation} problem={problem} /></ResumeProvider>)
   } catch {
     notice(storageAdvice)
   }

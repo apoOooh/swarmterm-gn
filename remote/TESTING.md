@@ -77,6 +77,13 @@ need a phone.
 push manager. No test contacts a push service. Real delivery, the permission
 prompt, a closed browser and a Home Screen page on iPhone need a phone.
 
+`pwa.test.mjs` serves the build with the headers of the vhost and asks Chromium
+whether the page can be installed. `mobile-pwa.mjs` covers the install card, reload
+and update, and pasted pairing links. The install prompt, the app window and
+iPhone's `navigator.standalone` are simulated. A real installation, Samsung
+Internet, copying a link with the iPhone camera, the separate storage on iPhone and
+the name shown on a notification need a phone.
+
 Browser tests cover the collapsed chat header, reference insertion,
 permission denial, file staging and interrupted uploads. `mobile-data.mjs`
 covers new sessions without a transcript, desktop previews, chunk sizes and

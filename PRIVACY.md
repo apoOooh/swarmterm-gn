@@ -1,6 +1,6 @@
 # Privacy policy
 
-Swarmterm GN, version 1.26.0 and later. Last updated 2026-12-24.
+Swarmterm GN, version 1.26.0 and later. Last updated 2026-12-30.
 
 Swarmterm GN is a desktop application you install and run on your own
 Windows computer. You can use the desktop locally without signing in to Rudelbruder.
@@ -28,6 +28,11 @@ Remote control is optional and requires a Rudelbruder account.
   address when you turn notifications off, sign out in that browser, revoke the phone
   or PC, or the vendor reports it as gone. Revoking the phone in a desktop version
   without notifications does not delete it, revoking the PC does.
+- If you install SwarmTerm Remote on the phone, your browser may have its vendor
+  build the app. Google or Samsung can then learn that this site was installed.
+  The app stores nothing beyond what the page stores in a browser. On Android removing it can
+  leave the pairing key and the sign-in in the browser. Choose **Unpair browser** and
+  **Sign out** first.
 - The paired browser can receive workspace and pane names, conversation history,
   session titles derived from CLI metadata or prompts, tool activity,
   subagent names and live screen text, including sensitive agent output.

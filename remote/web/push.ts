@@ -18,7 +18,9 @@ export function pushSupport(): 'ready' | 'blocked' | 'install' | 'unsupported' {
 }
 
 async function subscription(kind: Kind) {
-  const registration = await navigator.serviceWorker.getRegistration(scope(kind))
+  const found = await navigator.serviceWorker.getRegistration(scope(kind))
+  // Without one of ours the browser returns any registration with a wider scope.
+  const registration = found?.scope === new URL(scope(kind), location.href).href ? found : undefined
   return { registration, current: await registration?.pushManager.getSubscription() }
 }
 
@@ -32,8 +34,13 @@ export async function pushKey(): Promise<string | 'signed-out' | 'old-gateway'> 
 }
 
 export async function enabledKinds(pc: string) {
+  // An installed app can need a permission of its own. Without it nothing is
+  // shown, even if a subscription is left over from the browser.
+  if (Notification.permission !== 'granted') return []
   const on = await Promise.all(all.map(async kind => {
-    const { current } = await subscription(kind)
+    const { registration, current } = await subscription(kind)
+    // The browser itself may look for a new worker only once it shows a notification.
+    void registration?.update().catch(() => {})
     if (!current) return false
     const response = await send('push/status', { id: pc, kind, endpoint: current.endpoint }, 6000)
     if (!response.ok) throw Error()

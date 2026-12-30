@@ -26,7 +26,7 @@ the Corp edition, which has remote disabled and is installed per machine.
 | Quiet moment | Waits until no transient `swarmterm.exe` helpers (Claude/Codex hooks, status line) have run for 10 s. |
 | Install (≤ 2 attempts) | Stops every `swarmterm.exe` from the install folder and waits for the app's WebView2 processes. Renames the installed app and any task runner aside, so a hook started in between cannot lock the target. Runs the installer `/S` (without `/R`). Success requires exit 0, the exact new payload hashes and the new `DisplayVersion`. |
 | Verify | Starts the app through `explorer.exe`. The first link must appear within 75 s; otherwise the app is killed before the host's 120 s keep deadline, and the script rolls back. The same socket must then stay up for 60 s. At 180 s the recorded pane processes (pid plus start time) must not all be gone. The credential must still be present. For targets newer than 1.37.0 the renderer must also verify the open workspaces and original pane generations before confirmation. |
-| Confirm | Result `awaiting-confirmation`. The user reloads the phone tab and sends any message. Whoever receives it (the agent session the user talks to, or the user in any pane) creates `<run dir>\confirmed`. Only a file written after this point counts. Without one within 30 min the script rolls back. This is the end-to-end proof (phone → gateway → PC). |
+| Confirm | Result `awaiting-confirmation`. The user reloads the phone tab (in the installed app: **Settings → App → Reload app**) and sends any message. Whoever receives it (the agent session the user talks to, or the user in any pane) creates `<run dir>\confirmed`. Only a file written after this point counts. Without one within 30 min the script rolls back. This is the end-to-end proof (phone → gateway → PC). |
 | Rollback | Stops the app and restores files, shortcuts, registry and then the credential (restored when missing or different; a changed file is kept aside as `remote-control.bin.changed-*`). Starts the app; the link must come back within 10 min and one socket must stay up 20 s, with up to 2 app reconnects allowed. Otherwise it runs the old installer `/S` and checks the link again. If the gateway is down while the old build runs, it keeps that build and reports an outage. |
 
 Each run writes `upgrade.log` and `result.json` (written atomically) into
@@ -95,9 +95,10 @@ after upgrading to use the new [task runner](task-runner.md).
    For older targets, pin the workspace receiving confirmation before deploying.
 2. Brief the user, and wait for an explicit go:
    - check a second way in (RustDesk or similar), but note that it may run through the same server;
-   - copy any unsent text in the phone tab;
+   - copy any unsent text in the phone tab or app;
    - the PC is offline for about 1–3 minutes (longer if a rollback runs);
-   - after about 3 minutes, reload the remote page and send any message within 30 minutes, or
+   - after about 3 minutes, reload the remote page (in the installed app: **Settings → App →
+     Reload app**) and send any message within 30 minutes, or
      the upgrade rolls back.
 3. The agent that schedules the task stays idle until the result is `awaiting-confirmation`.
 

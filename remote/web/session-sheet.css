@@ -3,7 +3,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: max(6px, env(safe-area-inset-top)) 8px 6px;
+  padding: max(6px, var(--inset-top)) 8px 6px;
   border-bottom: 1px solid var(--edge);
   background: var(--panel);
 }
@@ -197,7 +197,7 @@
   overflow-wrap: anywhere;
 }
 .short-viewport .session-bar {
-  padding-block: env(safe-area-inset-top) 0;
+  padding-block: var(--inset-top) 0;
 }
 .composer:not(.expanded) {
   gap: 0;

@@ -7,9 +7,9 @@ const invalid = new Error('Invalid invitation')
 export const isInvalid = (error: unknown) => error === invalid
 
 export const invalidLink = 'Link expired or invalid. On your PC, open Settings → Remote control for a fresh link or QR code.'
-export const setupStopped = 'Pairing stopped. Choose Pair a phone in Remote control settings and scan the new code.'
+export const setupStopped = 'Pairing stopped. Choose Pair a phone in Remote control settings and use the new code.'
 const interruptedSetup =
-  'Setup interrupted. Check Remote control on the PC and scan its QR code, or connect to a saved PC.'
+  'Setup interrupted. Check Remote control on the PC and use its QR code, or connect to a saved PC.'
 
 // Only a comparison prefix or target PC ID reaches the UI. The tab holds the
 // two credentials across the SSO redirect, never localStorage or a query string.
@@ -68,6 +68,20 @@ function store(kind: typeof fields[number], value: string) {
   if (sessionStorage.getItem(kind) !== value || sessionStorage.getItem(expiresKey) !== String(expires))
     throw new DOMException('Storage unavailable')
   return expires
+}
+
+/** Looks like a link from the PC. `openInvitation` decides whether it is a good one. */
+export const isPairingLink = (hash: string) => fields.some(field => hash.startsWith('#' + field + '='))
+
+/** The part after `#` of a pasted link from this site. Like a scan, it still has to pass `openInvitation`. */
+export function pastedLink(text: string) {
+  try {
+    const { origin, pathname, search, username, password, hash } = new URL(text.trim())
+    if (origin !== location.origin || pathname !== '/' || search || username || password || !isPairingLink(hash)) return
+    return hash
+  } catch {
+    // Never pass the text on, not even in an error.
+  }
 }
 
 type Entry = { invitation?: Invitation; problem?: string; auth?: 'start' | 'return' }

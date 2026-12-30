@@ -1,4 +1,5 @@
 import { MonitorSmartphone } from 'lucide-react'
+import { InstallFirst } from './install-card'
 import './pairing-approval.css'
 
 export function PairingApproval({ code, cancel }: { code: string; cancel: () => void }) {
@@ -14,6 +15,7 @@ export function PairingApproval({ code, cancel }: { code: string; cancel: () => 
           Compare this code with the one in SwarmTerm on your PC.
           Choose <strong>Approve matching code</strong> only if they match.
         </p>
+        <InstallFirst />
         <button onClick={cancel}>Cancel pairing</button>
       </div>
     </article>

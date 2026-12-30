@@ -89,6 +89,18 @@
   font-size: 14px;
   margin: 6px 0 10px;
 }
+.rs-install :is(ul, ol) {
+  margin: 6px 0 10px;
+  padding-left: 20px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.rs-install li + li {
+  margin-top: 6px;
+}
+.rs-install b {
+  color: var(--text);
+}
 .rs-card label {
   min-height: 48px;
   font-size: 15px;
@@ -118,6 +130,13 @@
 }
 .rs-card [role='status']:empty {
   display: none;
+}
+/* This one stays, to take the focus and announce what appears in it. */
+.rs-card.rs-install [role='status'] {
+  display: block;
+}
+.rs-install [role='status']:not(:empty) {
+  margin: 6px 0 10px;
 }
 .rs-card [role='status'] {
   padding: 0;

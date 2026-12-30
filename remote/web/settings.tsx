@@ -5,7 +5,9 @@ import { grants, type TaskAccess } from '../../src/remote/task-access'
 import type { Request, Response } from '../../src/remote/protocol'
 import type { Client } from './client'
 import { useDialog } from './dialog'
+import { InstallCard } from './install-card'
 import { Notifications } from './notifications'
+import { useUnsaved } from './unsaved'
 import './settings.css'
 
 export const SettingsPC = createContext<Client | undefined>(undefined)
@@ -79,6 +81,7 @@ type Data = NonNullable<Response['settings']>
 function Desktop({ client }: { client: Client }) {
   const [data, set] = useState<Data>()
   const [draft, edit] = useState<TaskAccess>()
+  useUnsaved(!!draft)
   const [error, fail] = useState('')
   const [sending, send] = useState(false)
   const lock = useRef<'read'|'write'|undefined>(undefined)
@@ -224,6 +227,7 @@ function Sheet({ trigger, close }: { trigger: HTMLButtonElement; close: () => vo
       </div>
       <div className="rs-content">
         <Display />
+        <InstallCard />
         <Notifications />
         {client ? (
           <Desktop client={client} />

@@ -20,7 +20,8 @@ type Details = {
 }
 
 type Confirmation<T> = Details & {
-  trigger: HTMLButtonElement
+  /** Without one, the request did not come from a button in the page. */
+  trigger?: HTMLButtonElement
   stillValid?: (snapshot: T) => boolean
   accept: () => void
 }
@@ -41,7 +42,7 @@ export function useConfirmation<T>() {
     if (value === undefined || pending.current?.stillValid?.(value) === false) cancel()
   }
   function ask(request: Confirmation<T>) {
-    if (pending.current || request.trigger.disabled) return
+    if (pending.current || request.trigger?.disabled) return
     if (request.stillValid && (snapshot.current === undefined || !request.stillValid(snapshot.current))) return
     pending.current = request
     show(request)
@@ -49,14 +50,15 @@ export function useConfirmation<T>() {
   function finish(approved: boolean) {
     if (!shown || shown !== pending.current) return
     cancel()
-    if (approved && shown.trigger.isConnected && !shown.trigger.disabled) shown.accept()
+    const { trigger } = shown
+    if (approved && (!trigger || (trigger.isConnected && !trigger.disabled))) shown.accept()
   }
   return { ask, update, cancel, dialog: shown && <ConfirmationDialog {...shown} finish={finish} /> }
 }
 
 function ConfirmationDialog({ trigger, title, target, secondary, detail, action, dismiss, neutral,
   opensSession, screen, pinnedMenu, question, command, finish }: Details & {
-  trigger: HTMLButtonElement
+  trigger?: HTMLButtonElement
   finish: (approved: boolean) => void
 }) {
   const preview = useLiveScreen(screen, { pinnedMenu })
@@ -72,8 +74,9 @@ function ConfirmationDialog({ trigger, title, target, secondary, detail, action,
   return (
     <dialog className="remote-dialog confirmation" ref={dialog} aria-labelledby="confirm-title"
       aria-describedby={(question || command ? 'confirm-choice ' : '') + 'confirm-target confirm-detail'}
-      onCancel={(event) => { event.preventDefault(); finish(false) }}
-      onClose={() => finish(false)}
+      // React passes these on to a parent dialog, which would close as well.
+      onCancel={(event) => { event.preventDefault(); event.stopPropagation(); finish(false) }}
+      onClose={(event) => { event.stopPropagation(); finish(false) }}
       onClick={(event) => { if (event.target === event.currentTarget) finish(false) }}>
       <div className="confirm-content">
         <h2 id="confirm-title">

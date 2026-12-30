@@ -139,11 +139,11 @@ async function serve(route, host, state) {
     return deliver({ response })
   }
   const file = path === '/' ? '/index.html' : path
-  if (!/^\/(index\.html|manifest\.webmanifest|icon\.svg|assets\/[\w.-]+\.(js|css))$/.test(file))
+  if (!/^\/(index\.html|manifest\.webmanifest|icon\.svg|[\w-]+\.png|assets\/[\w.-]+\.(js|css))$/.test(file))
     return route.fulfill({ status: 404 })
   const body = await readFile(new URL('../web/dist' + file, import.meta.url))
   const types = { js: 'application/javascript', css: 'text/css', html: 'text/html',
-    svg: 'image/svg+xml', webmanifest: 'application/manifest+json' }
+    svg: 'image/svg+xml', png: 'image/png', webmanifest: 'application/manifest+json' }
   return deliver({ body, contentType: types[file.split('.').at(-1)] })
 }
 
@@ -266,6 +266,10 @@ export async function phone(t, browser, options = {}) {
   })
   const page = await context.newPage()
   const pair = (key) => page.goto(origin + '/#pair=' + id + '.' + key)
+  // The hint after a first pairing would cover part of every other test's page.
+  if (!options.installHint) await page.addInitScript(() => {
+    try { localStorage.setItem('swarmterm.install-hint.v1', '1') } catch { /* No storage */ }
+  })
   await options.beforePair?.(page)
   if (pairedWorker) {
     // Bootstrap a previously paired key on this isolated origin. The boot
@@ -289,17 +293,20 @@ export async function phone(t, browser, options = {}) {
       localStorage.setItem('pc', id)
     }, { id, secret })
     await page.goto(origin)
-  } else await pair(secret)
-  if (!options.beforePair) await page.getByText('Remote access', { exact: true }).waitFor()
+  } else if (options.unpaired) await page.goto(origin)
+  else await pair(secret)
+  if (!options.beforePair && !options.unpaired) await page.getByText('Remote access', { exact: true }).waitFor()
   return Object.assign(state, {
     page, retryPair: () => pair(random()),
-    scanSetup: () => scanSetup(page, state, host, handshake, report),
+    pairingLink: origin + '/#pair=' + id + '.' + secret,
+    scanSetup: (scan) => scanSetup(page, state, host, handshake, report, scan),
   })
 }
 
 // Keep the remembered PC online and register a different, initially offline
 // PC through the real gateway. The test controls when the new PC comes online.
-async function scanSetup(page, state, host, handshake, report) {
+// Without `scan` the page only opens, and the test brings in the link itself.
+async function scanSetup(page, state, host, handshake, report, scan = true) {
   await page.goto('about:blank')
   const pc = { id: random(), token: random() }
   const enroll = random(), secret = random()
@@ -338,7 +345,8 @@ async function scanSetup(page, state, host, handshake, report) {
     await route.fulfill({ response })
   })
   // Never include a private fragment in Playwright error output.
-  await page.goto(origin + '/#setup=' + enroll + '.' + secret, { waitUntil: 'domcontentloaded' }).catch(() => {
+  next.link = origin + '/#setup=' + enroll + '.' + secret
+  await page.goto(scan ? next.link : origin, { waitUntil: 'domcontentloaded' }).catch(() => {
     throw Error('Could not open the setup page')
   })
   return next

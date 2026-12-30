@@ -1,3 +1,4 @@
+import { discard, standalone } from './mobile-pwa.mjs'
 import assert from 'node:assert/strict'
 import { history, inventory } from './mobile-fixture.mjs'
 
@@ -356,6 +357,19 @@ export function registerTaskControl(mobile) {
     await page.keyboard.press('Enter')
     await button(page,'Move up').waitFor()
     assert.ok(!requests.some(q => q.taskControl?.kind === 'commit'))
+  }, paired())
+
+  mobile('reloading asks about a task name that is not saved', async ({ page }) => {
+    await standalone(page)
+    await page.reload()
+    await button(page,'Tasks').tap()
+    await page.locator('.tc-card').first().tap()
+    await button(page,'Rename here').tap()
+    await page.getByLabel('Local task name').fill('Review output')
+    await page.locator('.td-access summary').tap()
+    await page.locator('.td-access .rs-open').tap()
+    await button(page,'Reload app').tap()
+    await discard(page).waitFor()
   }, paired())
 
   mobile('task control refreshes at one second and keeps completed output after exit', async f => {

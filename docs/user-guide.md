@@ -899,6 +899,51 @@ If registration times out, enable remote control again. If the PC is already
 registered and the phone pairing expired, choose **Pair a phone** for a new
 code. You can also use this path after revoking an old phone.
 
+### Install SwarmTerm on the phone
+
+SwarmTerm Remote can sit on the Home Screen and open in a window of its own.
+**Settings → App** on the phone shows the steps for the browser you use. After
+the first pairing a note points there once.
+
+**Android.** The app is expected to share sign-in and pairing with the browser you
+install it from, so pair first or later.
+
+1. Open SwarmTerm Remote and go to **Settings → App**.
+2. Choose **Install app**. If the button is missing, use the browser's menu. In
+   Chrome choose **Install and create shortcut → Install**, or **Add to Home screen**. In
+   Samsung Internet look for **Add to Home screen**. The wording depends on the version.
+3. Open SwarmTerm from the Home Screen and close the browser tab. If the app says
+   that the PC is in use, choose **Use here**.
+
+**iPhone and iPad.** The app has storage of its own, so install it first and pair
+inside it.
+
+1. Open [SwarmTerm Remote](https://swarmterm.rudelbruder.de) in Safari. Tap
+   **Share → Add to Home Screen**. In some layouts **Share** is in the page menu.
+   Keep **Open as Web App** on and tap **Add**.
+2. Open SwarmTerm from the Home Screen and sign in there.
+3. On the PC show the QR code. For a PC that is not registered choose **Enable remote
+   control**, otherwise **Pair a phone**. If that button is missing, a phone is still
+   paired, perhaps Safari on this iPhone. Choose **Revoke phone** first.
+4. Copy the link of the QR code with the iPhone camera instead of opening it. Put it
+   into **Paste pairing link** in the app. The code expires after two or three
+   minutes. The link holds a secret: do not send it to anyone.
+5. Compare the codes and approve on the PC as described above.
+
+- **Update ready** appears when a new version has been deployed. An installed window
+  has **Settings → App → Reload app** instead of the browser's reload button. Both
+  ask first if a draft or a selected file would be lost.
+- Only one phone can be paired with a PC at a time, whether iPhone or Android.
+- Before you remove the app, choose **Manage access → Unpair browser** in the list of
+  PCs for each PC, then **Sign out**. On Android the key and the sign-in are
+  otherwise expected to stay in the browser.
+
+None of this has been tried on a phone yet, neither with Chrome and Samsung Internet
+nor on an iPhone. Automated tests only ask Chromium whether the page can be installed
+and simulate the prompt and the app window. In particular it is open whether the
+iPhone camera offers to copy the link, and whether notifications show the name and
+icon of SwarmTerm instead of the browser and the address.
+
 ### Get notifications on the phone
 
 On the phone open **Settings → Notifications** and turn on what you want:
@@ -920,10 +965,10 @@ have not answered it, the notification still follows.
 
 - **Blocked in this browser** means the browser refused permission. Allow
   notifications for the site in the browser or phone settings.
-- **iPhone and iPad** need iOS 16.4 or later and a Home Screen page: in
-  Safari choose **Share → Add to Home Screen** and open SwarmTerm from there.
-  That page keeps its own sign-in and pairing, separate from Safari.
-  Notifications work after signing in there, without pairing.
+- **iPhone and iPad** need iOS 16.4 or later and
+  [the installed app](#install-swarmterm-on-the-phone). It keeps its own sign-in
+  and pairing, separate from Safari. Notifications work after signing in there,
+  without pairing.
 - Notifications continue after your sign-in ends, so that they still arrive
   hours later. They stop when you turn them off, choose **Sign out** or
   **Unpair browser** in that browser, choose **Revoke phone** on the PC (for

@@ -26,6 +26,7 @@ import { registerTaskControl } from './mobile-task-control.mjs'
 import { registerTasks } from './mobile-tasks.mjs'
 import { registerAdmin } from './mobile-admin.mjs'
 import { registerPush } from './mobile-push.mjs'
+import { registerPwa } from './mobile-pwa.mjs'
 
 const engine = process.env.REMOTE_BROWSER ?? 'chromium'
 const browserType = [chromium, firefox, webkit].find((type) => type.name() === engine)
@@ -62,6 +63,7 @@ registerTasks(mobile)
 registerAdmin(mobile)
 registerTaskControl(mobile)
 registerPush(mobile)
+registerPwa(mobile)
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 const back = async page => {
@@ -1040,7 +1042,7 @@ async function requestApproval(f) {
   const setup = await setupPage(f)
   await button(page, 'Register this PC').tap()
   await page.getByRole('heading', { name: 'Waiting for your PC' }).waitFor()
-  await page.getByText(/cancel and scan a new QR code/).waitFor()
+  await page.getByText(/cancel and get a new QR code/).waitFor()
   assert.ok(await setup.offline, 'The remembered PC should still be online')
   assert.equal(f.connections, 1)
   assert.equal(setup.posts, 1)
@@ -1554,7 +1556,7 @@ mobile('first approval consumes the temporary QR even if saving the phone key fa
   await page.clock.fastForward(6000)
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
   await page.reload()
-  await page.getByText(/scan its QR code/).waitFor()
+  await page.getByText(/Setup interrupted.*use its QR code/).waitFor()
   assert.equal(f.connections, 1)
   assert.equal(f.requests.length, 0)
 }, {

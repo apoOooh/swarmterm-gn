@@ -9,6 +9,8 @@ export type Draft = {
   quote?: string
   files?: File[]
   origin?: string
+  /** The former `origin` of a recovered copy. Only a label, never a place to send to. */
+  from?: string
   text: string
   status: 'draft' | 'pending' | 'unknown' | 'sent' | 'unsent'
   uncertainId?: symbol
@@ -54,8 +56,8 @@ export function canRelease(item: Waiting, w: Workspace, p: Pane) {
   return !p.input && (p.status === 'idle' || (p.status === 'working' && !!p.action))
 }
 
-function recover({ text, pending }: Waiting): Draft {
-  return pending ? { text, pending, status: 'pending' } : { text, status: 'unsent' }
+function recover({ text, pending, origin: from }: Waiting): Draft {
+  return pending ? { text, from, pending, status: 'pending' } : { text, from, status: 'unsent' }
 }
 
 // Removing permission to auto-send never removes the copy in this tab.
@@ -93,7 +95,7 @@ export function drafts(state: State, action: Action): State {
         if (!d.origin) return d
         const pane = valid.get(d.origin)
         // Even a transient loss during a send must disarm a late hold acknowledgement.
-        return pane && (!d.pending || acceptsMessages(pane)) ? d : { ...d, origin: undefined }
+        return pane && (!d.pending || acceptsMessages(pane)) ? d : { ...d, origin: undefined, from: d.origin }
       }
       const current = retain(active)
       const saved = previous.map(retain)
@@ -146,7 +148,7 @@ export function drafts(state: State, action: Action): State {
       // Generation rotation may have moved this exact send into recovery.
       const resolve = (d: Draft): Draft => {
         if (d.pending !== action.id) return d
-        if (action.ok && action.waiting) return { text: d.text, status: 'unsent' }
+        if (action.ok && action.waiting) return { text: (d.quote ?? '') + d.text, from: d.origin ?? d.from, status: 'unsent' }
         if (action.ok && d.origin) return empty
         const status = action.ok ? 'sent' : !action.unsent ? 'unknown' : d.origin ? 'draft' : 'unsent'
         return { ...d, pending: undefined, ...(status === 'unknown' && { uncertainId: action.id }), status, ...(action.left ? { left: true as const } : {}) }
