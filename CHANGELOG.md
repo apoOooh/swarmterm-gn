@@ -2,15 +2,25 @@
 
 ## [Unreleased]
 
-- Hardened Claude Code account rotation and session transfers. Pending switches recheck the selected profile, pool and conversation. Pausing suspends queued moves. Unverified prompts and changed drafts require attention.
-- Reset waits now distinguish panes with copies of the same conversation. A restart preserves whether work already continued. A failed transfer on Windows rolls back newly copied companion files when they can still be safely identified.
-- Corrected account usage and reset tracking. Codex ignores imported usage and unrelated quota buckets. Remote shows all configured profiles and preserves the workspace account or pool choice. Stale pool edits are rejected, and locked installations leave the pool file alone.
+## [1.37.5] - 2026-12-30
+
+### Accounts and session transfers
+
+- Claude Code pool switches recheck the selected profiles, pool and live conversation before copying or restarting. Pausing holds queued moves. Drafts, typing and open questions prevent unattended switches.
+- Swarmterm verifies the selected login and organization before answering recognized Claude sharing prompts. If a conversation cannot be copied, the pane stays on its current account. A failed transfer on Windows rolls back newly copied companion files when they can still be safely identified.
+- Usage updates and limits follow the login that reported them. Late readings cannot overwrite newer windows. Changing login clears the old block. Codex ignores usage from imported sessions and unrelated quota buckets.
+- Reset waits distinguish panes with copies of the same conversation. They survive pauses and restarts, remember when work already resumed and respect Claude's own scheduled retry. Swarmterm checks the resumed conversation before sending a continuation.
+- Stale pool edits are rejected. Locked installations leave the pool file alone.
+
+### Remote
+
+- A Codex side question keeps its selection while the timer or output updates. Live output keeps Enter confirmation valid for the same choice. A changed question, option or highlighted answer requires a fresh review.
+- After standby, the installed app can sign back in through Rudelbruder and return to the same view after a confirmed idle timeout. Drafts and explicit sign-outs stay protected. Settings explains how phone links open.
+- Remote shows all configured profiles and preserves the workspace account or pool choice when opening a pane.
+
+### Security
 
 - Updated zbus to 5.19.2 and zvariant to 5.15.2 for RUSTSEC-2026-0724, RUSTSEC-2026-0740 and RUSTSEC-2026-0741. These D-Bus dependencies are absent from the Windows build.
-
-- After standby, the installed Remote app can sign back in through Rudelbruder and return to the same view after a confirmed idle timeout. Drafts and explicit sign-outs stay protected. Settings now explains how phone links open.
-
-- Remote keeps your selection in a Codex side question while the agent’s timer or output updates. Live output also keeps the Enter confirmation valid for the same choice. Changing the question, options or highlighted answer still requires a fresh review.
 
 ## [1.37.4] - 2026-12-30
 
