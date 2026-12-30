@@ -710,7 +710,9 @@ mobile('resume in new pane restores keyboard focus after a refused split', async
   await dialog.getByRole('button', { name: /Earlier project/ }).press('Enter')
   await button(dialog, 'Resume in new pane').press('Enter')
   await dialog.getByText('Session unavailable').waitFor()
-  assert.ok(await button(dialog, 'Refresh').evaluate(el => el === document.activeElement))
+  const focus = await button(dialog, 'Refresh').evaluate(el => el === document.activeElement ? 'Refresh'
+    : document.activeElement?.outerHTML.slice(0, 140))
+  assert.equal(focus, 'Refresh')
   assert.ok(await button(dialog, 'Resume in new pane').isDisabled())
 }, { snapshot: launchInventory() })
 
