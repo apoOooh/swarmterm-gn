@@ -910,8 +910,8 @@ install it from, so pair first or later.
 
 1. Open SwarmTerm Remote and go to **Settings → App**.
 2. Choose **Install app**. If the button is missing, use the browser's menu. In
-   Chrome choose **Install and create shortcut → Install**. In Samsung Internet look for
-   **Add to Home screen**. Its wording depends on the version.
+   Chrome choose **Install and create shortcut → Install**, or **Add to Home screen**. In
+   Samsung Internet look for **Add to Home screen**. The wording depends on the version.
 3. Open SwarmTerm from the Home Screen and close the browser tab. If the app says
    that the PC is in use, choose **Use here**.
 

@@ -40,7 +40,7 @@ export function InstallCard() {
       {state === 'menu' && <>
         <p>To install SwarmTerm on Android, open the browser’s menu:</p>
         <ul>
-          <li>Chrome: <b>Install and create shortcut</b>, then <b>Install</b>.</li>
+          <li>Chrome: <b>Install and create shortcut</b>, then <b>Install</b>, or <b>Add to Home screen</b>.</li>
           <li>Samsung Internet: <b>Add to Home screen</b>. The wording depends on the version.</li>
         </ul>
       </>}
