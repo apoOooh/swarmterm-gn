@@ -14,6 +14,7 @@
 
 ### Remote
 
+- Opening a chat keeps the latest message in view as its contents finish loading, including with the workspace sidebar open. Scrolling up still pauses automatic following.
 - A Codex side question keeps its selection while the timer or output updates. Live output keeps Enter confirmation valid for the same choice. A changed question, option or highlighted answer requires a fresh review.
 - After standby, the installed app can sign back in through Rudelbruder and return to the same view after a confirmed idle timeout. Drafts and explicit sign-outs stay protected. Settings explains how phone links open.
 - Remote shows all configured profiles and preserves the workspace account or pool choice when opening a pane.

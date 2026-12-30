@@ -46,7 +46,11 @@ footer {
   color: var(--accent);
 }
 .reply-armed::after { background: var(--accent); color: var(--panel); }
-.thread > div {
+.thread-content {
+  /* Include first and last row margins in the observed height. */
+  display: flow-root;
+}
+.thread-content > div {
   margin: 20px 0;
   white-space: pre-wrap;
 }
@@ -252,10 +256,10 @@ footer p {
 }
 /* Pausing live output inserts a separate row for Latest. Keep the
    focused history button and its padding visible above it. */
-.chat-panel .thread:has(> .earlier:focus) {
+.chat-panel .thread:has(> .thread-content > .earlier:focus) {
   min-height: 58px;
 }
-.chat-panel .thread:has(> .earlier:focus) ~ .input-context {
+.chat-panel .thread:has(> .thread-content > .earlier:focus) ~ .input-context {
   flex-shrink: 1;
 }
 .compact-viewport .chat-panel:has(.input-context + .composer.expanded) .thread {

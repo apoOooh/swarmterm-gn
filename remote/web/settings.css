@@ -4,7 +4,7 @@
 [data-reading='Larger'] .thread {
   font-size: 21px;
 }
-.compact-chat .thread > div {
+.compact-chat .thread-content > div {
   margin-block: 8px;
 }
 .less-motion *,
