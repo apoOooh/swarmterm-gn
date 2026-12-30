@@ -256,10 +256,10 @@ footer p {
 }
 /* Pausing live output inserts a separate row for Latest. Keep the
    focused history button and its padding visible above it. */
-.chat-panel .thread:has(> .thread-content > .earlier:focus) {
+.chat-panel .thread:has(.earlier:focus) {
   min-height: 58px;
 }
-.chat-panel .thread:has(> .thread-content > .earlier:focus) ~ .input-context {
+.chat-panel .thread:has(.earlier:focus) ~ .input-context {
   flex-shrink: 1;
 }
 .compact-viewport .chat-panel:has(.input-context + .composer.expanded) .thread {
