@@ -1335,8 +1335,10 @@ test('an idle survivor exposes only the last reported transcript for this proces
     expect(pane).toMatchObject({ history: true, historyPreview: true })
     expect(pane.agentTree).toBeUndefined()
     const q = { ...request, op: 'thread.get' as const, generation: pane.generation }
-    mock.read.mockResolvedValueOnce(['version', page])
-    expect((await execute(q, connected)).page).toEqual(page)
+    mock.read.mockResolvedValueOnce(['version', { ...page,
+      messages: [{ ...page.messages[0], activity: { kind: 'tool', action: 'call', detail: older } }] }])
+    const result = await execute(q, connected)
+    expect(result.page?.messages[0].activity).toEqual({ kind: 'tool', action: 'call' })
     expect(mock.read.mock.calls[0][1]).toBe('previous')
     await expect(execute({ ...q, op: 'agent.tree' }, connected)).rejects.toThrow()
     mock.bound = 'other'

@@ -810,6 +810,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
       }
       const result = await thread(agent, preview, leaf.accountId, checkPreview)
       checkPreview()
+      for (const row of result.page?.messages ?? []) if (row.activity?.kind === 'tool') delete row.activity.detail
       return { ...resumed(result), generation }
     }
     if (!supported(agent)) fail()
