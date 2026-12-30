@@ -38,14 +38,19 @@ export function PasteLink({ open }: { open: (hash: string) => void }) {
       <input ref={field} id={id} type="text" inputMode="url" autoComplete="off" autoCorrect="off" autoCapitalize="none"
         spellCheck={false} aria-describedby={id + 'help'}
         onPaste={event => {
+          const text = event.clipboardData.getData('text/plain') || event.clipboardData.getData('text/uri-list')
+          // Some keyboards expose the text only in the input event.
+          if (!text) return
           event.preventDefault()
-          take(event.clipboardData.getData('text'))
+          take(text)
         }}
         // A keyboard's own clipboard types the text instead of pasting it.
         onInput={event => {
           const { value } = event.currentTarget
           // While composing, `data` is the whole word so far.
-          const { data, isComposing } = event.nativeEvent as InputEvent
+          const { data, inputType, isComposing } = event.nativeEvent as InputEvent
+          // It can replace text of any length.
+          if (inputType === 'insertFromPaste' || inputType === 'insertFromDrop') return take(value)
           const inserted = isComposing ? 0 : data?.length ?? 0
           if (Math.max(inserted, value.length - length.current) > PASTED) take(value)
           else length.current = value.length

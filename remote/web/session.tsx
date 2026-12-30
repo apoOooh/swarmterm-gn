@@ -29,8 +29,9 @@ import { Directory, PaneState, paneStatusLabel, type DirectoryProps, useDirector
 import { SessionHeader, SessionSheet, AgentButton } from './session-header'
 import { recentScope, useSessionConfirmation } from './session-confirmation'
 import { PairingApproval } from './pairing-approval'
-import { draftIdentity } from './drafts'
+import { draftIdentity, type Draft } from './drafts'
 import { homeScreenApp } from './display'
+import { InstallFirst } from './install-card'
 import { useUnsaved } from './unsaved'
 import { unreachable, useReachable } from './update'
 import { useComposer } from './use-composer'
@@ -42,6 +43,9 @@ function onWidthChange(update: () => void) {
   wide.addEventListener('change', update)
   return () => wide.removeEventListener('change', update)
 }
+
+/** With the quote of a reply, as it would be sent. */
+const fullText = (d: Draft) => (d.quote ?? '') + d.text
 
 function findPane(rows: Workspace[], target?: string) {
   const w = rows.find((x) => x.panes.some((p) => x.id + '/' + p.id === target))
@@ -56,6 +60,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   const [inventory, setInventory] = useState<Pick<Response, 'workspaces' | 'launch' | 'note' | 'tasksAvailable' | 'taskControlAvailable' | 'settingsAvailable' | 'admin'>>()
   const rows = inventory?.workspaces ?? []
   const received = useRef<Workspace[]>(undefined)
+  // Outlives the inventory, to say which pane a draft belongs to while signed out.
+  const paneNames = useRef(new Map<string, string>())
   const [recent, browse] = useState<(Workspace & { destination?: Pane }) | 'expired'>()
   const [target, pick] = useState<string>()
   const [controls, showControls] = useState<HTMLButtonElement>()
@@ -142,6 +148,8 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     if (r.id === 'ready') confirmation.update()
     if (r.workspaces) {
       const rows = received.current = r.workspaces
+      paneNames.current = new Map(rows.flatMap(w => w.panes.map(p =>
+        [draftIdentity(w.id + '/' + p.id, p.generation), w.name + ' · ' + p.name] as const)))
       if (ref.current) mediaInventory(ref.current, rows)
       confirmation.update(rows)
       if ((chats.current.size || lastReading.current) &&
@@ -445,6 +453,11 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     leave('Pairing cancelled. Connect with a saved key or a new code.')
   }
   const recovered = messages.previous.filter((d) => !d.origin)
+  // Signing in unloads an iPhone app, so everything that is lost must be in view.
+  // Held messages are in `recovered` by then.
+  const lastChance = problem === 'expired' && homeScreenApp()
+  const kept = lastChance ? [messages.active, ...messages.previous.filter(d => d.origin)]
+    .filter(d => d.text || d.quote || d.files?.length) : []
   const directoryProps: DirectoryProps = {
     view: { ...directoryView, select: update => {
       const saved = typeof update === 'function' ? update(directoryView.saved) : update
@@ -668,9 +681,9 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                     m.status === 'sent' ? 'Sent to previous session' : 'Delivery unconfirmed'}
                 </summary>
                 {m.files?.map((file, i) => <RecoveredFile key={i} file={file} />)}
-                {m.text && <button onClick={() => void copy(m.text, 'Previous text')}>Copy text</button>}
+                {fullText(m) && <button onClick={() => void copy(fullText(m), 'Previous text')}>Copy text</button>}
                 <small>Read only</small>
-                <textarea aria-label="Previous message" readOnly value={m.text} onFocus={(e) => e.target.select()} />
+                <textarea aria-label="Previous message" readOnly value={fullText(m)} onFocus={(e) => e.target.select()} />
                 <button
                   disabled={busy}
                   aria-haspopup="dialog"
@@ -699,14 +712,31 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             {!connectionError && pendingPair(pc) && (
               <>
                 <p>If the code does not appear, cancel and get a fresh QR code.</p>
+                <InstallFirst />
                 <button onClick={cancelPairing}>Cancel pairing</button>
               </>
             )}
-            {(draft || messages.active.files?.length) ? (
+            {lastChance ? kept.length > 0 && (
+              <>
+                <p>Copy your unsent text before you sign in. Signing in here discards it, and selected files too.</p>
+                {kept.map((d, i) => {
+                  const pane = paneNames.current.get(d.origin ?? '') ?? 'Unknown pane'
+                  return (
+                    <div key={i} className="unsent-draft" role="group" aria-label={pane}>
+                      <small>{d.status === 'unknown' ? 'Delivery unconfirmed' : 'Unsent draft'} · {pane} · Read only</small>
+                      {d.files?.map((file, i) => <RecoveredFile key={i} file={file} />)}
+                      {fullText(d) && <>
+                        <textarea aria-label="Unsent draft" readOnly value={fullText(d)} onFocus={(e) => e.target.select()} />
+                        <button onClick={() => void copy(fullText(d), 'Draft')}>Copy draft</button>
+                      </>}
+                    </div>
+                  )
+                })}
+              </>
+            ) : (draft || messages.active.files?.length) ? (
               <>
                 <p>{connectionError
                   ? 'Copy your draft before pairing again.'
-                  : problem === 'expired' && homeScreenApp() ? 'Copy your draft before you sign in. Signing in here discards it.'
                   : problem === 'expired' ? 'Keep this tab open to retain your draft. Return here after signing in.'
                     : 'Your draft is kept in this tab.'}</p>
                 {messages.active.files?.map((file, i) => <RecoveredFile key={i} file={file} />)}
@@ -724,7 +754,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                 <p>Using this PC here will disconnect the other tab or phone.</p>
                 <button className="primary" onClick={() => takeOver.current()}>Use here</button>
               </>
-            ) : problem === 'expired' && homeScreenApp() ? (
+            ) : lastChance ? (
               <button className="primary" onClick={e => void signInHere(e.currentTarget)}>
                 {checking ? 'Checking…' : 'Sign in here'}
               </button>

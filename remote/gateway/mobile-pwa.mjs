@@ -91,11 +91,13 @@ async function fits(page, area) {
 }
 
 const field = page => page.getByLabel('Paste pairing link')
-const paste = (page, text) => field(page).evaluate((el, text) => {
+const paste = (page, text, type = 'text/plain') => field(page).evaluate((el, [text, type]) => {
   const clipboardData = new DataTransfer()
-  clipboardData.setData('text/plain', text)
-  el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
-}, text)
+  if (text) clipboardData.setData(type, text)
+  const event = new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true })
+  el.dispatchEvent(event)
+  return event.defaultPrevented
+}, [text, type])
 
 /** Collects every place where a secret turns up that is not the tab's own storage. */
 function watchLeaks(page, secret) {
@@ -266,6 +268,25 @@ export function registerPwa(mobile) {
     await page.getByText('Remote access', { exact: true }).waitFor()
   })
 
+  mobile('a dialog opened during the connection check is asked about', async ({ page }) => {
+    await page.getByText('Remote access', { exact: true }).waitFor()
+    await mark(page)
+    await deploy(page, await nextBuild())
+    await comeBack(page)
+    await button(page, 'Reload').waitFor()
+    const held = Promise.withResolvers()
+    await page.route(origin + '/', async (route) => {
+      if (!route.request().isNavigationRequest()) await held.promise
+      return route.fallback()
+    })
+    await button(page, 'Reload').tap()
+    await page.getByText('Checking…').waitFor()
+    await button(page, 'Settings').tap()
+    held.resolve()
+    await button(discard(page), 'Cancel').tap()
+    assert.equal(await same(page), true)
+  })
+
   mobile('a link scanned while connected asks before it leaves the session', async (f) => {
     const { page } = f
     await draft(page, 'Still here')
@@ -352,6 +373,36 @@ export function registerPwa(mobile) {
     assert.equal(f.expired, false)
   })
 
+  mobile('an iPhone app shows every draft that signing in would discard', async (f) => {
+    const { page } = f
+    await standalone(page, true)
+    await page.reload()
+    f.snapshot.workspaces[0].name = 'Workspace'
+    f.snapshot.workspaces[0].panes[1].files = true
+    await f.push(f.snapshot)
+    await draft(page, 'Parked text')
+    await button(page, 'Attachments and references').tap()
+    const choosing = page.waitForEvent('filechooser')
+    await button(page, 'Choose files').tap()
+    await (await choosing).setFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('synthetic') })
+    await button(page, 'Show session controls').tap()
+    await button(page, 'Back to workspaces').tap()
+    await page.getByText('Other pane', { exact: true }).click()
+    await button(page, 'Show session controls').waitFor()
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text) => { window.copied = text } } })
+    })
+    f.expired = true
+    f.disconnect()
+    await button(page, 'Sign in here').waitFor()
+    const parked = page.getByRole('group', { name: 'Workspace · Remote access' })
+    assert.equal(await parked.getByLabel('Unsent draft').inputValue(), 'Parked text')
+    await parked.getByText('notes.txt').waitFor()
+    await button(parked, 'Copy draft').tap()
+    await page.getByText('Draft copied.').waitFor()
+    assert.equal(await page.evaluate(() => window.copied), 'Parked text')
+  })
+
   mobile('pairing in an installed window asks to keep the key, and a refusal is fine', async ({ page }) => {
     await page.getByText('Remote access', { exact: true }).waitFor()
     assert.equal(await page.evaluate(() => window.persistCalls), 1)
@@ -430,6 +481,10 @@ export function registerPwa(mobile) {
     await page.reload()
     await page.getByText(/scan its QR code/).waitFor()
     await advice.waitFor()
+    await paste(page, origin + '/#pair=' + random() + '.' + random())
+    await page.getByRole('heading', { name: 'Waiting for your PC' }).waitFor()
+    await advice.waitFor()
+    await button(page, 'Cancel pairing').tap()
     await paste(page, origin + '/#setup=' + random() + '.' + random())
     await button(page, 'Register this PC').waitFor()
     await advice.waitFor()
@@ -439,6 +494,19 @@ export function registerPwa(mobile) {
     await page.getByText('This app is not paired with the PC.').waitFor()
     assert.equal(await advice.count(), 0)
   }, { unpaired: true })
+
+  mobile('Safari on iPhone still advises to install while the PC waits for approval', async (f) => {
+    const { page } = f
+    await iphone(page)
+    const setup = await f.scanSetup()
+    await button(page, 'Register this PC').tap()
+    await page.getByRole('heading', { name: 'Waiting for your PC' }).waitFor()
+    await setup.online()
+    await setup.approval.promise
+    await page.getByRole('heading', { name: 'Approve on your PC' }).waitFor()
+    await page.getByText('Install it before you pair.').waitFor()
+    await fits(page, page.locator('.pc-approval'))
+  })
 
   mobile('a key that cannot be read keeps the field, a damaged invitation brings it', async (f) => {
     const { page } = f
@@ -537,7 +605,7 @@ export function registerPwa(mobile) {
     for (const text of [
       'https://remote.invalid.example/' + pair, 'http://remote.invalid/' + pair, 'https://user@remote.invalid/' + pair,
       origin + '/other' + pair, origin + '/?next=1' + pair, origin + '/#reauth', origin + '/#other=' + secret,
-      'javascript:' + secret, secret, pair, '',
+      'javascript:' + secret, secret, pair,
     ]) {
       await paste(page, text)
       await refused.waitFor()
@@ -556,6 +624,18 @@ export function registerPwa(mobile) {
       await page.getByText('Link expired or invalid.').waitFor()
       assert.ok(await page.evaluate(() => ['setup', 'enroll', 'pair'].every(kind => sessionStorage.getItem(kind) === null)))
     }
+    // Without text in the event the browser's own paste follows, and only `input` has the link.
+    assert.equal(await paste(page, ''), false)
+    assert.equal(await refused.count(), 0)
+    await field(page).evaluate((el, text) => {
+      el.value = text
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }))
+    }, origin + '/other' + pair)
+    await refused.waitFor()
+    assert.equal(await field(page).inputValue(), '')
+    // A copied link can come as an address only.
+    assert.equal(await paste(page, origin + '/#pair=' + id, 'text/uri-list'), true)
+    await refused.waitFor({ state: 'detached' })
     // Typed text waits for the button. Text that a keyboard inserts at once does not.
     await field(page).pressSequentially('abc')
     assert.equal(await field(page).inputValue(), 'abc')
@@ -582,6 +662,13 @@ export function registerPwa(mobile) {
       el.dispatchEvent(new InputEvent('input', { bubbles: true, data: el.value }))
     })
     await refused.waitFor()
+    assert.equal(await field(page).inputValue(), '')
+    // So can a paste.
+    await field(page).pressSequentially('abc')
+    await field(page).evaluate((el) => {
+      el.value = 'xyz'
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }))
+    })
     assert.equal(await field(page).inputValue(), '')
     await field(page).fill('  ' + f.pairingLink + '\n')
     await page.getByText('Remote access', { exact: true }).waitFor()

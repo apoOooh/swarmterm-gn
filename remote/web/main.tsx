@@ -363,6 +363,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
             <h2>Waiting for your PC</h2>
             <p>Keep SwarmTerm running. When the pairing code appears, compare it and approve it on your PC.</p>
             <p>If no code appears, check the PC’s connection or cancel and get a new QR code.</p>
+            <InstallFirst />
             <button onClick={() => cancel('Pairing cancelled. Connect with a saved key or a new code.')}>
               Cancel pairing
             </button>

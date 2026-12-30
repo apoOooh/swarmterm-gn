@@ -4,6 +4,8 @@ import { useConfirmation } from './confirmation'
 import { unsaved } from './unsaved'
 import { dismissUpdate, unreachable, useReachable, useUpdate } from './update'
 
+const openDialogs = () => [...document.querySelectorAll('dialog[open]')]
+
 /** Reloads on a tap only, and asks first if that would lose something. */
 export function ReloadButton({ label }: { label: string }) {
   const confirmation = useConfirmation<never>()
@@ -12,8 +14,10 @@ export function ReloadButton({ label }: { label: string }) {
   async function reload(trigger: HTMLButtonElement) {
     if (checking) return
     warn('')
+    const before = openDialogs()
     if (!await reachable()) return warn(unreachable)
-    if (!unsaved()) return location.reload()
+    // Not every dialog marks its work as unsaved. One opened during the check may hold some.
+    if (!unsaved() && openDialogs().every(dialog => before.includes(dialog))) return location.reload()
     confirmation.ask({
       trigger, title: 'Discard and reload?', target: 'SwarmTerm Remote',
       detail: 'Reloading discards unsent drafts, selected files and unfinished steps in this window. ' +
