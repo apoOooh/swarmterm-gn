@@ -32,10 +32,23 @@ export function createAuth(origin, config, log = () => {}) {
   }
   function authenticate(req) {
     const user = sessions.get(cookie(req, '__Host-remote'))
-    if (user?.expires > Date.now()) return user
+    if (user?.owner && user.expires > Date.now()) return user
+  }
+  // Only an idle timeout can suggest a fresh login on wake. Keep no owner
+  // after expiry and never authenticate the marker. Logout and supersession
+  // set expires to zero and never qualify, even before the next sweep.
+  function idleExpired(req) {
+    const entry = sessions.get(cookie(req, '__Host-remote'))
+    const now = Date.now()
+    return !!entry && entry.expires > 0 && entry.expires <= now && now < entry.cap
   }
   const sweep = setInterval(() => {
-    for (const map of [sessions, flows]) for (const [id, v] of map) if (v.expires <= Date.now()) map.delete(id)
+    const now = Date.now()
+    for (const [id, user] of sessions) {
+      if (!user.expires || user.cap <= now) sessions.delete(id)
+      else if (user.owner && user.expires <= now) sessions.set(id, { expires: user.expires, cap: user.cap })
+    }
+    for (const [id, flow] of flows) if (flow.expires <= now) flows.delete(id)
   }, 30000).unref()
   async function login(req, res) {
     const url = new URL(req.url, origin)
@@ -132,7 +145,7 @@ export function createAuth(origin, config, log = () => {}) {
     }
   }
   return {
-    authenticate, renew, oidc: handleAuth, logout,
+    authenticate, idleExpired, renew, oidc: handleAuth, logout,
     onSuperseded(handler) { disconnect = handler },
     close: () => clearInterval(sweep),
   }

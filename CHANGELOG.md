@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- After standby, the installed Remote app can sign back in through Rudelbruder and return to the same view after a confirmed idle timeout. Drafts and explicit sign-outs stay protected. Settings now explains how phone links open.
+
 - Remote keeps your selection in a Codex side question while the agent’s timer or output updates. Live output also keeps the Enter confirmation valid for the same choice. Changing the question, options or highlighted answer still requires a fresh review.
 
 ## [1.37.4] - 2026-12-30
