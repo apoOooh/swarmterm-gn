@@ -44,7 +44,9 @@ export function PasteLink({ open }: { open: (hash: string) => void }) {
         // A keyboard's own clipboard types the text instead of pasting it.
         onInput={event => {
           const { value } = event.currentTarget
-          const inserted = (event.nativeEvent as InputEvent).data?.length ?? 0
+          // While composing, `data` is the whole word so far.
+          const { data, isComposing } = event.nativeEvent as InputEvent
+          const inserted = isComposing ? 0 : data?.length ?? 0
           if (Math.max(inserted, value.length - length.current) > PASTED) take(value)
           else length.current = value.length
         }} />

@@ -386,7 +386,10 @@ export function registerPwa(mobile) {
     await card.getByText('Install and create shortcut').waitFor()
 
     await offer(page, 'accepted')
+    const progress = card.getByRole('status')
+    assert.equal(await progress.evaluate(el => !el.textContent && getComputedStyle(el).display), 'block')
     await button(card, 'Install app').tap()
+    assert.equal(await progress.evaluate(el => document.activeElement === el), true)
     await card.getByText('Your device is adding SwarmTerm.').waitFor()
     await fits(page, card)
     await page.evaluate(() => dispatchEvent(new Event('appinstalled')))
@@ -436,6 +439,24 @@ export function registerPwa(mobile) {
     await page.getByText('This app is not paired with the PC.').waitFor()
     assert.equal(await advice.count(), 0)
   }, { unpaired: true })
+
+  mobile('a key that cannot be read keeps the field, a damaged invitation brings it', async (f) => {
+    const { page } = f
+    await page.getByTitle('Back to PCs').tap()
+    await button(page, 'Connect').waitFor()
+    assert.equal(await field(page).count(), 0)
+    await page.evaluate(() => sessionStorage.setItem('pair', 'damaged'))
+    await button(page, 'Connect').tap()
+    await page.getByText('Link expired or invalid.').waitFor()
+    await field(page).waitFor()
+    await page.evaluate(() => {
+      sessionStorage.removeItem('pair')
+      IDBObjectStore.prototype.get = () => { throw new DOMException('Denied') }
+    })
+    await button(page, 'Connect').tap()
+    await page.getByText('Link expired or invalid.').waitFor({ state: 'detached' })
+    assert.equal(await field(page).count(), 1)
+  })
 
   mobile('a paired browser shows no field for links, the iPhone app does', async ({ page }) => {
     await page.getByTitle('Back to PCs').tap()
@@ -543,6 +564,14 @@ export function registerPwa(mobile) {
     assert.equal(await field(page).inputValue(), '')
     assert.deepEqual(await leaks(), [])
     assert.equal(f.connections, 0)
+    // A word that is still being composed is not a paste.
+    await field(page).evaluate((el) => {
+      for (let i = 1; i <= 30; i++) {
+        el.value = 'c'.repeat(i)
+        el.dispatchEvent(new InputEvent('input', { bubbles: true, data: el.value, isComposing: true }))
+      }
+    })
+    assert.equal((await field(page).inputValue()).length, 30)
     // The new text can replace text of the same length.
     await field(page).evaluate((el) => {
       for (let i = 0; i < 150; i++) {

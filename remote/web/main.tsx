@@ -177,7 +177,7 @@ function Home({ invitation, problem }: { invitation?: Invitation; problem?: stri
     } catch (error) {
       if (attempt !== revision.current) return
       if (restoring) trail.visit({}, true)
-      needLink(isInvalid(error))
+      if (isInvalid(error)) needLink(true)
       warn(keyProblem(error))
     }
   }
