@@ -2,9 +2,10 @@
 
 ## [Unreleased]
 
-- Remote: SwarmTerm Remote is ready to be installed as an app on Android and iPhone, with proper icons. An installed window has **Settings → Reload app**, does not reload when you pull down and offers **Sign in here** on iPhone.
+- Remote: SwarmTerm Remote can be installed as an app on Android and iPhone, with proper icons. **Settings → App** on the phone has an install button or the steps for your browser, and a note points there once after the first pairing. An installed window has **Settings → Reload app**, does not reload when you pull down and offers **Sign in here** on iPhone.
 - Remote: the page shows **Update ready** when a new version has been deployed. It never reloads by itself, and **Reload** asks first if a draft would be lost.
 - Remote: scanning a QR code while a PC is connected asks whether to leave that session, instead of telling you to open a new tab.
+- Remote: **Paste pairing link** in the list of PCs pairs a phone without scanning. The iPhone app needs it, because it keeps its pairing apart from Safari.
 - Remote: notification switches show as off when the browser or app no longer has the permission.
 - Remote: when no workspace is selected, the New session and New workspace dialogs show **Choose a workspace** instead of a disabled button. Tap it to jump to the workspace picker.
 

@@ -730,3 +730,10 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   crash, a sign-out, an install or an upgrade the worker returns. After Quit
   it stays off until the next restart. The installer ships the worker file in
   the Standard edition only (`docs/remote-before-login.md`).
+- **SwarmTerm Remote as an installed app** (user, 2026-12-30). iPhone and Android
+  are both required. The icon stays the current `>_` sign, not the desktop logo.
+  One paired phone at a time is fine for now. Notifications should show the app's
+  name and icon, not the browser and the address, which only a phone can prove.
+  Defaults of the plan (lead): the name is "SwarmTerm". The install card is in Settings,
+  plus one dismissible hint after the first pairing. The page never opens an install
+  prompt by itself, has no service worker of its own and caches no part of the app.

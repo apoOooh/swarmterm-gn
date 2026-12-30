@@ -563,6 +563,14 @@ labels. Paths, command text, process IDs, history and approvals are omitted.
 Terminal screens and transcripts can still expose them. No task approval
 or control operation is available through this dashboard.
 
+The page can be installed as an app. This adds no endpoint, cookie or permission,
+and no service worker that could keep page code. The only new stored value is a mark
+that the install hint was shown. An iPhone app cannot
+receive a scanned link, so the PC list accepts a pasted one. Only this origin's start
+page counts, and the pasted link passes the same checks, expiry and approval on the
+PC as a scanned one. The secret is then on the phone's clipboard until something
+replaces it. It can be used once and expires after two or three minutes.
+
 ### Admin requests
 
 Opt-in root sessions on Linux servers of the user
