@@ -8,7 +8,7 @@ import { checkRelease } from './release-check.mjs'
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim()
 const common = git('rev-parse', '--path-format=absolute', '--git-common-dir')
 const state = join(common, 'swarm-ci')
-const files = ['local-ci.mjs', 'ci-jobs.mjs', 'release-check.mjs']
+const files = ['local-ci.mjs', 'ci-jobs.mjs', 'ci-cache.mjs', 'release-check.mjs']
 const read = path => readFileSync(path, 'utf8').replaceAll('\r\n', '\n')
 const hook = '#!/bin/sh\n# Swarmterm local CI\nexec node "$(git rev-parse --git-common-dir)/swarm-ci/local-ci.mjs" hook "$@"\n'
 const workflow = '28d023f9d57cc23209d93dc718ef94ab0d943a3a'

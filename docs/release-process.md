@@ -21,7 +21,13 @@ Releases are cut from **`main`**. Branches:
 
 Install once per clone from the repository root with `node scripts/local-ci.mjs install`.
 This shares one hook across linked worktrees and preserves unrelated hooks.
-After reviewing changes to the three gate modules, reinstall from the updated checkout.
+After reviewing changes to the gate modules, reinstall from the updated checkout.
+The Rust and installer jobs keep the shared compiler cache enabled. The gate sets
+`SCCACHE_IGNORE_SERVER_IO_ERROR=1` for these commands. If sccache still reports
+a compiler transport disconnect before tests run, the gate waits three seconds
+and retries that command once with the cache. A second disconnect uses the
+compiler directly for that command only. Compiler errors and failed tests still
+stop the gate. There is no need to restart the shared cache or change global settings.
 Use Node 24, PowerShell 7, authenticated GitHub CLI, Rust with the desktop
 build prerequisites, Gitleaks and Python with REUSE installed. Run local CI in a Swarmterm pane with
 `SWARMTERM_TASK_RUNNER` pointing to the bundled executable. Install the CI version of cargo-deny privately with
