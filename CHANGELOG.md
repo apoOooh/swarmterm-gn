@@ -2,28 +2,37 @@
 
 ## [Unreleased]
 
+## [1.37.6] - 2026-12-30
+
+Changes since the last published release, 1.37.4, including local build 1.37.5.
+
+### Remote chat and notifications
+
+- Remote can open a chat even when the browser blocks service worker access. Notification features still require browser support and permission.
 - Remote clears stale **Queued in CLI** labels when a queue drains or changes, including for image-only sends. Remote keeps unmatched uploads in chronological order when timestamps are available and avoids assigning a double checkmark to indistinguishable uploads.
 - Remote dismisses answered agent alerts and resolved administrator requests when the phone reconnects or wakes and the same desktop confirms they ended. Older notifications and requests the desktop can no longer verify, including after a desktop restart, stay visible.
 - Remote can show the last reported conversation after a desktop restart while an idle Codex or Claude pane reconnects. A label distinguishes saved history until the CLI confirms the active session. The preview requires the same process, account and folder and cannot authorize account switching. Existing panes need one fresh CLI session report after upgrading before a preview can be saved.
-- Local release checks retry a disconnected Rust compiler cache once after three seconds. A second disconnect bypasses the cache for that command only.
 - Remote aligns sent and saved checkmarks with the right edge of the message text while keeping the full tap target for delivery details.
 
-## [1.37.5] - 2026-12-30
+### Local release checks
+
+- If the Rust compiler cache disconnects, local checks wait three seconds and retry once. A second disconnect bypasses the cache for that command only.
 
 ### Accounts and session transfers
 
 - Claude Code pool switches recheck the selected profiles, pool and live conversation before copying or restarting. Pausing holds queued moves. Drafts, typing and open questions prevent unattended switches.
 - Swarmterm verifies the selected login and organization before answering recognized Claude sharing prompts. If a conversation cannot be copied, the pane stays on its current account. A failed transfer on Windows rolls back newly copied companion files when they can still be safely identified.
-- Usage updates and limits follow the login that reported them. Late readings cannot overwrite newer windows. Changing login clears the old block. Codex ignores usage from imported sessions and unrelated quota buckets.
-- Reset waits distinguish panes with copies of the same conversation. They survive pauses and restarts, remember when work already resumed and respect Claude's own scheduled retry. Swarmterm checks the resumed conversation before sending a continuation.
+- Usage updates and limits follow the login that reported them. The five-hour and seven-day budgets each show when that window was last checked. Late readings cannot overwrite newer windows. Changing login clears the old block. Codex ignores usage from imported sessions and unrelated quota buckets.
+- Reset waits distinguish panes with copies of the same conversation. They survive pauses and verified restarts, remember when work already resumed and respect Claude's own scheduled retry. If a surviving pane cannot verify its session, automatic switching and continuation stay off. Once the CLI confirms the session, you may need to rejoin the pool. Swarmterm checks the resumed conversation before sending a continuation.
+- Resuming a session from the welcome screen keeps the selected account through setup and asks you to review the choice if the login changes.
 - Stale pool edits are rejected. Locked installations leave the pool file alone.
 
 ### Remote
 
-- Opening a chat keeps the latest message in view as its contents finish loading, including with the workspace sidebar open. Scrolling up still pauses automatic following.
+- Opening a chat keeps the latest message in view as its contents finish loading, including with the workspace sidebar open. Scrolling up still pauses automatic following. The controls for loading earlier messages and Live output stay visible on compact screens.
 - A Codex side question keeps its selection while the timer or output updates. Live output keeps Enter confirmation valid for the same choice. A changed question, option or highlighted answer requires a fresh review.
 - After standby, the installed app can sign back in through Rudelbruder and return to the same view after a confirmed idle timeout. Drafts and explicit sign-outs stay protected. Settings explains how phone links open.
-- Remote shows all configured profiles and preserves the workspace account or pool choice when opening a pane.
+- Remote shows all configured profiles and preserves the workspace account or pool choice when opening a pane. Pools with unavailable members require review on the PC.
 - Clean Docker builds of the gateway now include the push notification module.
 
 ### Security
