@@ -84,7 +84,7 @@ describe('mobile refused drafts', () => {
     const refused = { type: 'result', id, ok: false, unsent: true } as const
     expect(drafts(pending, refused).active).toMatchObject({ text: 'Original', status: 'draft' })
     const moved = drafts(pending, { type: 'inventory', rows: inventory('second') })
-    expect(drafts(moved, refused).previous).toMatchObject([{ text: 'Original', status: 'unsent' }])
+    expect(drafts(moved, refused).previous).toMatchObject([{ text: 'Original', from: origin, status: 'unsent' }])
   })
 
   it('drops the copy once the text left on the PC was sent, and keeps it when it was cleared', () => {
@@ -147,7 +147,7 @@ describe('mobile waiting drafts', () => {
     const failed = drafts(manual, { type: 'result', id, ok: false })
     expect(failed.active).toMatchObject({ text: 'Different draft', status: 'unknown' })
     expect(failed.waiting).toEqual([])
-    expect(failed.previous).toEqual([{ text: 'Original', status: 'unsent' }])
+    expect(failed.previous).toEqual([{ text: 'Original', from: origin, status: 'unsent' }])
     expect(drafts(failed, { type: 'inventory', rows: inventory('first') })).toEqual(failed)
     // A refusal proves nothing was typed: the others may go on waiting.
     const refused = drafts(manual, { type: 'result', id, ok: false, unsent: true })
@@ -165,7 +165,7 @@ describe('mobile waiting drafts', () => {
       drafts(drafts(pending, { type: 'inventory', rows: [] }), ack),
     ]) {
       expect(state.waiting).toEqual([])
-      expect(state.previous).toContainEqual({ text: 'Original', status: 'unsent' })
+      expect(state.previous).toContainEqual({ text: 'Original', from: origin, status: 'unsent' })
       expect(drafts(state, { type: 'inventory', rows: inventory('first') }).waiting).toEqual([])
     }
     expect(drafts(newer, { type: 'stop' }).active).toEqual(newer.active)
@@ -177,7 +177,7 @@ describe('mobile waiting drafts', () => {
     expect(drafts(held, cancel)).toEqual(written)
     const cancelled = drafts(newer, cancel)
     expect(cancelled.active).toEqual(newer.active)
-    expect(cancelled.previous).toEqual([{ text: 'Original', status: 'unsent' }])
+    expect(cancelled.previous).toEqual([{ text: 'Original', from: origin, status: 'unsent' }])
     expect(drafts(cancelled, { type: 'send', id: Symbol(), item })).toEqual(cancelled)
     expect(drafts(cancelled, cancel)).toEqual(cancelled)
   })

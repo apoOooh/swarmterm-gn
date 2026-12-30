@@ -378,9 +378,12 @@ export function registerPwa(mobile) {
     await standalone(page, true)
     await page.reload()
     f.snapshot.workspaces[0].name = 'Workspace'
-    f.snapshot.workspaces[0].panes[1].files = true
+    const [other, remote] = f.snapshot.workspaces[0].panes
+    other.history = remote.files = true
+    f.respond = q => q.op === 'prompt.send' ? { waitingForInput: true } : {}
     await f.push(f.snapshot)
     await draft(page, 'Parked text')
+    await page.locator('.reply-to').last().tap()
     await button(page, 'Attachments and references').tap()
     const choosing = page.waitForEvent('filechooser')
     await button(page, 'Choose files').tap()
@@ -388,7 +391,15 @@ export function registerPwa(mobile) {
     await button(page, 'Show session controls').tap()
     await button(page, 'Back to workspaces').tap()
     await page.getByText('Other pane', { exact: true }).click()
-    await button(page, 'Show session controls').waitFor()
+    await page.getByText('All tests passed.').waitFor()
+    // One message is held for this pane, another is still being written.
+    Object.assign(other, { status: 'blocked', action: 'pick', input: 'wait', question: 'Approve changes?' })
+    await f.push(f.snapshot)
+    await page.getByText('Approve changes?').waitFor()
+    await page.getByLabel('Message codex').fill('Held text')
+    await button(page, 'Queue').click()
+    await page.getByRole('region', { name: 'Waiting messages' }).getByText('Held text').waitFor()
+    await page.getByLabel('Message codex').fill('Active text')
     await page.evaluate(() => {
       Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text) => { window.copied = text } } })
     })
@@ -396,11 +407,34 @@ export function registerPwa(mobile) {
     f.disconnect()
     await button(page, 'Sign in here').waitFor()
     const parked = page.getByRole('group', { name: 'Workspace · Remote access' })
-    assert.equal(await parked.getByLabel('Unsent draft').inputValue(), 'Parked text')
+    const text = await parked.getByLabel('Unsent draft').inputValue()
+    assert.match(text, /All tests passed\.[^]*Parked text$/, 'The quote of a reply is part of it')
     await parked.getByText('notes.txt').waitFor()
     await button(parked, 'Copy draft').tap()
     await page.getByText('Draft copied.').waitFor()
-    assert.equal(await page.evaluate(() => window.copied), 'Parked text')
+    assert.equal(await page.evaluate(() => window.copied), text)
+    const rest = page.getByRole('group', { name: 'Workspace · Other pane' })
+    assert.deepEqual(await rest.getByLabel('Unsent draft').evaluateAll(all => all.map(el => el.value)), ['Active text', 'Held text'])
+    await rest.getByText('Not sent · Previous message').waitFor()
+    assert.equal(await button(rest, 'Copy draft').count(), 2)
+  })
+
+  mobile('an iPhone app warns if only text of a closed pane is left', async (f) => {
+    const { page } = f
+    await standalone(page, true)
+    await page.reload()
+    f.snapshot.workspaces[0].name = 'Workspace'
+    await f.push(f.snapshot)
+    await draft(page, 'From a closed pane')
+    f.snapshot.workspaces[0].panes.pop()
+    await f.push(f.snapshot)
+    await page.getByText('Previous draft').waitFor()
+    f.expired = true
+    f.disconnect()
+    await page.getByText('Copy your unsent text before you sign in.').waitFor()
+    const group = page.getByRole('group', { name: 'Workspace · Remote access' })
+    assert.equal(await group.getByLabel('Unsent draft').inputValue(), 'From a closed pane')
+    await button(group, 'Copy draft').waitFor()
   })
 
   mobile('pairing in an installed window asks to keep the key, and a refusal is fine', async ({ page }) => {
@@ -634,7 +668,7 @@ export function registerPwa(mobile) {
     await refused.waitFor()
     assert.equal(await field(page).inputValue(), '')
     // A copied link can come as an address only.
-    assert.equal(await paste(page, origin + '/#pair=' + id, 'text/uri-list'), true)
+    assert.equal(await paste(page, '# Copied\r\n' + origin + '/#pair=' + id + '\r\n' + origin + '/\r\n', 'text/uri-list'), true)
     await refused.waitFor({ state: 'detached' })
     // Typed text waits for the button. Text that a keyboard inserts at once does not.
     await field(page).pressSequentially('abc')

@@ -5,6 +5,9 @@ import { pastedLink } from './invitation'
 // Nobody types this many characters at once.
 const PASTED = 20
 
+/** The first address of a `text/uri-list`, which can have comments and more lines. */
+const address = (list: string) => list.split(/\r?\n/).find(line => line && !line.startsWith('#')) ?? ''
+
 /**
  * For a window that no scanned link reaches, such as the Home Screen app on
  * iPhone. The link holds a secret: it never enters React state, and the field is
@@ -38,7 +41,7 @@ export function PasteLink({ open }: { open: (hash: string) => void }) {
       <input ref={field} id={id} type="text" inputMode="url" autoComplete="off" autoCorrect="off" autoCapitalize="none"
         spellCheck={false} aria-describedby={id + 'help'}
         onPaste={event => {
-          const text = event.clipboardData.getData('text/plain') || event.clipboardData.getData('text/uri-list')
+          const text = event.clipboardData.getData('text/plain') || address(event.clipboardData.getData('text/uri-list'))
           // Some keyboards expose the text only in the input event.
           if (!text) return
           event.preventDefault()

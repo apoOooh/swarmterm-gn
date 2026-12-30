@@ -47,6 +47,10 @@ function onWidthChange(update: () => void) {
 /** With the quote of a reply, as it would be sent. */
 const fullText = (d: Draft) => (d.quote ?? '') + d.text
 
+const previousLabel = ({ status }: Draft) => status === 'draft' ? 'Previous draft'
+  : status === 'unsent' ? 'Not sent · Previous message'
+  : status === 'sent' ? 'Sent to previous session' : 'Delivery unconfirmed'
+
 function findPane(rows: Workspace[], target?: string) {
   const w = rows.find((x) => x.panes.some((p) => x.id + '/' + p.id === target))
   return { w, p: w?.panes.find((x) => w.id + '/' + x.id === target) }
@@ -148,8 +152,9 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     if (r.id === 'ready') confirmation.update()
     if (r.workspaces) {
       const rows = received.current = r.workspaces
-      paneNames.current = new Map(rows.flatMap(w => w.panes.map(p =>
-        [draftIdentity(w.id + '/' + p.id, p.generation), w.name + ' · ' + p.name] as const)))
+      // Panes that are gone keep their name for the drafts recovered from them.
+      for (const w of rows) for (const p of w.panes)
+        paneNames.current.set(draftIdentity(w.id + '/' + p.id, p.generation), w.name + ' · ' + p.name)
       if (ref.current) mediaInventory(ref.current, rows)
       confirmation.update(rows)
       if ((chats.current.size || lastReading.current) &&
@@ -452,12 +457,11 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
     // Home clears this tab's invitation and disables automatic reconnect.
     leave('Pairing cancelled. Connect with a saved key or a new code.')
   }
-  const recovered = messages.previous.filter((d) => !d.origin)
   // Signing in unloads an iPhone app, so everything that is lost must be in view.
-  // Held messages are in `recovered` by then.
+  // The disconnect has already moved held messages to `previous`.
   const lastChance = problem === 'expired' && homeScreenApp()
-  const kept = lastChance ? [messages.active, ...messages.previous.filter(d => d.origin)]
-    .filter(d => d.text || d.quote || d.files?.length) : []
+  const kept = lastChance ? [messages.active, ...messages.previous].filter(d => d.text || d.quote || d.files?.length) : []
+  const recovered = lastChance ? [] : messages.previous.filter((d) => !d.origin)
   const directoryProps: DirectoryProps = {
     view: { ...directoryView, select: update => {
       const saved = typeof update === 'function' ? update(directoryView.saved) : update
@@ -676,9 +680,7 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
             {recovered.map((m, i) => (
               <details key={recovered.length - i}>
                 <summary>
-                  {m.status === 'draft' ? 'Previous draft' :
-                    m.status === 'unsent' ? 'Not sent · Previous message' :
-                    m.status === 'sent' ? 'Sent to previous session' : 'Delivery unconfirmed'}
+                  {previousLabel(m)}
                 </summary>
                 {m.files?.map((file, i) => <RecoveredFile key={i} file={file} />)}
                 {fullText(m) && <button onClick={() => void copy(fullText(m), 'Previous text')}>Copy text</button>}
@@ -720,10 +722,10 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
               <>
                 <p>Copy your unsent text before you sign in. Signing in here discards it, and selected files too.</p>
                 {kept.map((d, i) => {
-                  const pane = paneNames.current.get(d.origin ?? '') ?? 'Unknown pane'
+                  const pane = paneNames.current.get(d.origin ?? d.from ?? '') ?? 'Unknown pane'
                   return (
                     <div key={i} className="unsent-draft" role="group" aria-label={pane}>
-                      <small>{d.status === 'unknown' ? 'Delivery unconfirmed' : 'Unsent draft'} · {pane} · Read only</small>
+                      <small>{d.origin && d.status === 'draft' ? 'Unsent draft' : previousLabel(d)} · {pane} · Read only</small>
                       {d.files?.map((file, i) => <RecoveredFile key={i} file={file} />)}
                       {fullText(d) && <>
                         <textarea aria-label="Unsent draft" readOnly value={fullText(d)} onFocus={(e) => e.target.select()} />
