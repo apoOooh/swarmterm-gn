@@ -314,6 +314,14 @@ pushTest('a notification kept back is sent if the phone hides or leaves soon aft
   await f.settle(pc)
   assert.deepEqual(await visible(false), ['waiting'])
   await visible(true)
+  // An old settlement for this same chat cannot remove the next question.
+  const wait = random(), newer = random()
+  for (const token of [wait, newer, newer]) pc.send(JSON.stringify({ kind: 'notify', type: 'waiting', notice: first, wait: token }))
+  pc.send(JSON.stringify({ kind: 'settled', type: 'waiting', notice: first, wait }))
+  pc.send(JSON.stringify({ kind: 'settled', type: 'waiting', notice: first }))
+  await f.settle(pc)
+  assert.deepEqual(await visible(false), ['waiting'])
+  await visible(true)
   // Long enough on screen to have been seen.
   assert.deepEqual(await f.notify(pc, 'waiting'), [])
   now += 41000
@@ -435,6 +443,32 @@ pushTest('existing waiting subscriptions upgrade to encrypted per-chat notificat
   }
 })
 
+pushTest('waiting and admin wait tokens go only in encrypted payloads', async f => {
+  const { id, token } = await f.enroll()
+  const pc = await f.open('desktop', { id, token, paired: true })
+  const keys = { p256dh: createECDH('prime256v1').generateKeys().toString('base64url'), auth: randomBytes(16).toString('base64url') }
+  for (const type of ['waiting', 'admin']) {
+    await f.subscribe(id, type, type)
+    await f.http('push/status', { id, kind: type, endpoint: endpoint(type), keys })
+    const notice = random(), wait = random(), next = random()
+    for (const ref of [wait, wait, next, 'invalid']) pc.send(JSON.stringify({ kind: 'notify', type, notice, wait: ref }))
+    await f.settle(pc)
+    const sent = f.sent.splice(0)
+    assert.equal(sent.length, 3)
+    assert.equal(sent[0].headers.Topic, sent[1].headers.Topic)
+    assert.notEqual(sent[0].headers.Topic, sent[2].headers.Topic)
+    for (const { body, headers } of sent) {
+      assert.equal(headers['Content-Encoding'], 'aes128gcm')
+      assert.ok(body.length > 200)
+      for (const value of [id, wait, next, notice]) {
+        assert.ok(!body.includes(value))
+        assert.ok(!JSON.stringify(headers).includes(value.slice(0, 32)))
+        assert.ok(!JSON.stringify(f.events).includes(value))
+      }
+    }
+  }
+})
+
 test('the service worker shows a fixed text and opens only its own page', async () => {
   const source = readFileSync(new URL('../web/public/sw.js', import.meta.url), 'utf8')
   assert.doesNotMatch(source, /caches|importScripts|'fetch'/)
@@ -486,4 +520,23 @@ test('the service worker shows a fixed text and opens only its own page', async 
   await warm.fire('notificationclick', tap)
   assert.deepEqual(messages, [input])
   assert.deepEqual(warm.opened, [])
+  for (const kind of ['waiting', 'admin']) {
+    const signal = []
+    const live = worker(kind, [
+      { ...page('/signed-out.html'), postMessage: () => signal.push('wrong page') },
+      { ...page('/'), postMessage: m => signal.push([live.shown.length, m.checkWaits]) },
+    ])
+    const wait = random(), next = random()
+    for (const token of [wait, next]) await live.fire('push', { data: { json: () => ({ ...data, wait: token }) } })
+    assert.deepEqual(signal, [[1, data.pc], [2, data.pc]])
+    assert.deepEqual(live.shown.map(n => n.tag), [wait, next].map(token => kind + ':' + data.pc + ':' + token))
+    assert.deepEqual({ ...live.shown[0].data }, {
+      pc: data.pc, wait, ...(kind === 'waiting' && { notice: data.notice }),
+    })
+    assert.equal(live.shown[0].body.includes('open chat'), kind === 'waiting')
+    await live.fire('push', { data: { json: () => ({ pc: data.pc, wait: 'invalid' }) } })
+    assert.equal(live.shown.length, 3)
+    assert.equal(live.shown[2].tag, kind)
+    assert.equal(signal.length, 2)
+  }
 })

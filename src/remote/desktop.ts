@@ -16,7 +16,7 @@ import { isInput, logRefusal } from './input-log'
 import { createLanes, RUN_LIMIT_MS, type Outcome, type Refusal, type Timing } from './lanes'
 import { opName, remoteLog } from './log'
 import { reason } from './reason'
-import { type Request, type Response } from './protocol'
+import { MAX_NOTICE_CHECK, type NoticeCheck, type Request, type Response } from './protocol'
 import { setupNumber } from './setup'
 
 import { pairedTaskAccess, resetTaskAccess, validAccess, type TaskAccess } from './task-access'
@@ -87,7 +87,11 @@ let retry = 1000
 let retryNow: (() => void) | undefined
 let probe: (() => void) | undefined
 let pushSocket: WebSocket | undefined
-const waits = new Map<string, string | undefined>()
+type PushKind = NoticeCheck['kind']
+type Alert = { type: PushKind; wait: string; notice?: string }
+const waits = new Map<string, Alert>()
+const settled = new Map<string, PushKind>()
+let noticesRevision = 0
 let epoch = 0
 let peer = 0
 let approve: (() => void) | undefined
@@ -297,6 +301,7 @@ let removing: Promise<void> | undefined
 export function disable() {
   if (removing) return removing
   waits.clear()
+  settled.clear()
   resetTaskAccess()
   patch({ taskAccess: undefined })
   device = undefined
@@ -327,6 +332,7 @@ async function removeCredentials() {
 export async function revoke() {
   if (!device) return
   waits.clear()
+  settled.clear()
   if (enrollment || state.getState().checkingRegistration) return disable()
   const unpaired = { id: device.id, token: device.token }
   resetTaskAccess()
@@ -371,36 +377,59 @@ export function wakeRemote() {
 if (typeof window !== 'undefined') window.addEventListener('online', wakeRemote)
 
 /**
- * Ask the gateway to notify the owner's phones. Only the kind and a random conversation reference leave the PC.
+ * A conversation can ask again. Keep one random token per outstanding wait,
+ * including across gateway reconnects, separate from the chat link.
  * Returns false when it cannot send. Paired PCs replay pending waits
  * on reconnect. The gateway limits the rate and stays silent
  * while a phone shows the page.
  */
 export function notifyPhone(kind: PushKind, tid = '') {
-  let notice
-  if (kind === 'waiting' && device?.secret) {
-    try { notice = tid ? noticeFor(tid) : undefined } catch { /* Pane is retiring. */ }
-    waits.set(tid, notice)
+  if (!device?.secret) return false
+  const key = kind + ':' + tid
+  let alert = waits.get(key)
+  if (!alert) {
+    alert = { type: kind, wait: random() }
+    if (kind === 'waiting' && tid) {
+      try { alert.notice = noticeFor(tid) } catch { /* Pane is retiring. */ }
+    }
+    waits.set(key, alert)
+    noticesRevision++
   }
-  if (!tellGateway('notify', kind, notice)) return false
+  if (!tellGateway('notify', alert)) return false
   remoteLog('notify', { type: kind })
   return true
 }
 /** Cancel a deferred alert for this conversation or an outstanding admin request. */
 export function settlePhone(kind: PushKind, tid = '') {
-  const notice = waits.get(tid)
-  if (kind === 'waiting') {
-    waits.delete(tid)
-    if (!notice && [...waits.values()].includes(undefined)) return
-  }
-  tellGateway('settled', kind, notice)
+  const key = kind + ':' + tid
+  const alert = waits.get(key)
+  if (!alert) return
+  waits.delete(key)
+  // Only an explicit transition proves settlement. Leave unknown tokens
+  // alone after a restart or eviction, even if the pane is absent.
+  if (settled.size >= 1024) settled.delete(settled.keys().next().value!)
+  settled.set(alert.wait, kind)
+  noticesRevision++
+  tellGateway('settled', alert)
 }
 
-type PushKind = 'admin' | 'waiting'
-function tellGateway(kind: 'notify' | 'settled', type: PushKind, notice?: string) {
+function tellGateway(kind: 'notify' | 'settled', alert: Alert) {
   if (!device?.secret || !socket || socket !== pushSocket || socket.readyState !== 1) return false
-  socket.send(JSON.stringify({ kind, type, notice }))
+  socket.send(JSON.stringify({ kind, ...alert }))
   return true
+}
+
+function noticeReply(q: Request): Response {
+  const { id, checks } = q
+  if (q.op !== 'notices.check' || !checks || !device?.secret || checks.pc !== device.id ||
+      !Object.keys(q).every(key => ['op', 'id', 'checks'].includes(key)) ||
+      !Object.keys(checks).every(key => ['pc', 'kind', 'waits'].includes(key)) ||
+      (checks.kind !== 'waiting' && checks.kind !== 'admin') ||
+      !Array.isArray(checks.waits) || !checks.waits.length || checks.waits.length > MAX_NOTICE_CHECK ||
+      !checks.waits.every(valid) || new Set(checks.waits).size !== checks.waits.length)
+    return { id, error: 'Invalid notification check.' }
+  const { pc, kind, waits } = checks
+  return { id, settled: { pc, kind, waits: waits.filter(wait => settled.get(wait) === kind) } }
 }
 
 function connect() {
@@ -572,9 +601,9 @@ function connect() {
       try {
         const inventory = await execute({ id: 'inventory', op: 'workspace.list' }, watching, undefined, q)
         const admin = adminView()
-        const serialized = JSON.stringify([inventory, admin])
+        const serialized = JSON.stringify([inventory, admin, noticesRevision])
         if (serialized !== previous && watching()) {
-          await send(session, { ...inventory, desktopVersion, splitResumeAvailable: true, admin, tasksAvailable: true, settingsAvailable: true, taskControlAvailable: true, event: 'workspace.changed' })
+          await send(session, { ...inventory, desktopVersion, splitResumeAvailable: true, admin, noticesRevision, tasksAvailable: true, settingsAvailable: true, taskControlAvailable: true, event: 'workspace.changed' })
           previous = serialized
         }
         const w = inventory.workspaces?.find((x) => x.id === q.workspaceId)
@@ -668,6 +697,7 @@ function connect() {
     // the latest IDs only catches a phone that repeats itself.
     if (requests.size >= requestHistory) requests.delete(requests.values().next().value!)
     requests.add(q.id)
+    if (q.op === 'notices.check' || q.checks !== undefined) return void reply(session, noticeReply(q))
     if (q.op === 'watch') {
       if ((q.forms !== undefined && q.forms !== true) || q.formToken !== undefined || q.answer !== undefined)
         return void reply(session, { id: q.id, error: 'Invalid watch request.' })
@@ -730,7 +760,7 @@ function connect() {
         // notification went into a socket that was already dead.
         if (pushSocket && newConnection) {
           void remindPhone()
-          for (const notice of waits.values()) tellGateway('notify', 'waiting', notice)
+          for (const alert of waits.values()) if (alert.type === 'waiting') tellGateway('notify', alert)
         }
         if (enrollment || state.getState().checkingRegistration) {
           endEnrollment()

@@ -19,7 +19,7 @@ export async function fakePush(page) {
     }
     window.Notification = FakeNotification
     window.PushManager = class {}
-    Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: {
+    Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: Object.assign(new EventTarget(), {
       getRegistration: async (scope) => registrations.get(scope) ?? state.wider,
       async register(script, { scope }) {
         if (script !== '/sw.js') throw Error('Unexpected script')
@@ -44,7 +44,7 @@ export async function fakePush(page) {
         registrations.set(scope, registration)
         return registration
       },
-    } })
+    }) })
   })
   await page.reload()
 }
@@ -58,6 +58,39 @@ async function stayOnList(page) {
 }
 
 export function registerPush(mobile) {
+  mobile('chat opens when browser blocks service worker access', async ({ page }) => {
+    await page.addInitScript(() => Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true, get() { throw new DOMException('Denied', 'SecurityError') },
+    }))
+    await page.reload()
+    await page.getByText('Remote access', { exact: true }).tap()
+    await page.getByText('All tests passed.').waitFor()
+  })
+
+  mobile('a connected phone dismisses only the resolved wait when desktop state changes', async f => {
+    const { page } = f
+    await fakePush(page)
+    await page.getByText('Remote access', { exact: true }).waitFor()
+    const pc = f.pairingLink.split('#pair=')[1].split('.')[0]
+    const first = '1'.repeat(64), next = '2'.repeat(64)
+    await page.evaluate(async ({ pc, first, next }) => {
+      window.fakePush.permission = 'granted'
+      window.fakePush.closed = []
+      const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/notify/waiting/' })
+      reg.getNotifications = async () => [first, next].map(wait => ({
+        tag: 'waiting:' + pc + ':' + wait, data: { pc, wait },
+        close: () => window.fakePush.closed.push(wait),
+      }))
+    }, { pc, first, next })
+    const respond = f.respond
+    f.respond = q => q.op === 'notices.check'
+      ? { settled: { ...q.checks, waits: [first] } } : respond(q)
+    await f.push({ ...f.snapshot, noticesRevision: 1 })
+    await page.waitForFunction(() => window.fakePush.closed.length)
+    assert.deepEqual(await page.evaluate(() => window.fakePush.closed), [first])
+    assert.deepEqual(f.requests.find(q => q.op === 'notices.check').checks, { pc, kind: 'waiting', waits: [first, next] })
+  })
+
   mobile('Settings looks for a new worker in our own registrations only', async ({ page }) => {
     await fakePush(page)
     await page.evaluate(() => {

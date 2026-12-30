@@ -1,4 +1,4 @@
-import { createPrivateKey, createPublicKey, generateKeyPairSync, sign } from 'node:crypto'
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from 'node:crypto'
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 
 // Each kind has a service worker scope and so a push subscription of its own.
@@ -102,17 +102,19 @@ export function createPush({ db, origin, keyFile, log, request = fetch }) {
     const signature = sign('sha256', Buffer.from(token), { key, dsaEncoding: 'ieee-p1363' })
     return 'vapid t=' + token + '.' + signature.toString('base64url') + ', k=' + publicKey
   }
-  async function deliver({ endpoint, kind, device, notice, p256dh, auth }) {
+  async function deliver({ endpoint, kind, device, notice, wait, p256dh, auth }) {
     // Checked again, so that an edited or restored database cannot widen it.
     if (!validEndpoint(endpoint)) return 'refused'
     try {
       const headers = { Authorization: authorization(endpoint), TTL: String(TTL[kind]), Urgency: 'high', Topic: kind }
       let body
-      if (notice && p256dh && auth) {
-        body = encrypt(p256dh, auth, JSON.stringify({ pc: device, notice }), 'aes128gcm').cipherText
+      if ((notice || wait) && p256dh && auth) {
+        body = encrypt(p256dh, auth, JSON.stringify({ pc: device, notice, wait }), 'aes128gcm').cipherText
         headers['Content-Encoding'] = 'aes128gcm'
         headers['Content-Type'] = 'application/octet-stream'
-        headers.Topic = notice.slice(0, 32)
+        // A replay can replace only this same wait. The push provider sees
+        // an opaque topic, never the token used to check it with the PC.
+        headers.Topic = wait ? createHash('sha256').update(device + kind + wait).digest('base64url').slice(0, 32) : notice.slice(0, 32)
       }
       const response = await request(endpoint, {
         method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(SEND_MS),
@@ -141,9 +143,9 @@ export function createPush({ db, origin, keyFile, log, request = fetch }) {
   return {
     publicKey,
     /** To every browser its owner subscribed for this PC. */
-    async notify(device, owner, kind, notice) {
+    async notify(device, owner, kind, notice, wait) {
       const rows = db.prepare('SELECT endpoint,kind,device,p256dh,auth FROM push LEFT JOIN push_keys USING(endpoint) WHERE device=? AND owner=? AND kind=?')
-        .all(device, owner, kind).map(row => ({ ...row, notice }))
+        .all(device, owner, kind).map(row => ({ ...row, notice, wait }))
       if (!rows.length || !allowed(device + kind)) return
       await deliverAll(rows, device)
     },

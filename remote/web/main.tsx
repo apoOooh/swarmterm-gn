@@ -333,10 +333,12 @@ function Home({ invitation, problem, stayHome }: { stayHome?: boolean; invitatio
       })
     }
     window.addEventListener('hashchange', scan)
-    navigator.serviceWorker?.addEventListener?.('message', message)
+    let worker: ServiceWorkerContainer | undefined
+    try { worker = navigator.serviceWorker } catch { /* Site data blocked. */ }
+    worker?.addEventListener?.('message', message)
     return () => {
       window.removeEventListener('hashchange', scan)
-      navigator.serviceWorker?.removeEventListener?.('message', message)
+      worker?.removeEventListener?.('message', message)
     }
   }, [pc, posting, invite, expired])
 

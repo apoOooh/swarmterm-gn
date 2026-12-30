@@ -10,8 +10,8 @@ import type { Request, Response } from './protocol'
 export const useAdmin = create<{ admin?: AdminSnapshot }>(() => ({}))
 const current = () => useAdmin.getState().admin
 
-let notified: string | undefined
-let asking = false
+let asking: { id: string; ticket: string } | undefined
+let notified = false
 let reading: Promise<void> | undefined
 let again = false
 /** Rust owns the state. Events only say that it changed. */
@@ -26,17 +26,18 @@ export function refreshAdmin(): Promise<void> {
       // The Corp edition refuses. That is the same as switched off.
       const admin = await adminState().catch(() => undefined)
       useAdmin.setState({ admin })
+      // A failed read cannot establish that an earlier request is over.
+      if (!admin) continue
       // Without a ticket someone is answering it right now.
-      const waiting = admin?.request?.ticket ? admin.request.id : undefined
-      if (waiting && waiting !== notified) {
-        // Not sent while the gateway is away. `remindPhone` runs once it is back.
-        if (notifyPhone('admin')) {
-          notified = waiting
-          asking = true
-        }
-      } else if (!waiting && asking) {
-        asking = false
+      const request = admin.request
+      if (asking && (request?.id !== asking.id || request.ticket !== asking.ticket)) {
+        asking = undefined
+        notified = false
         settlePhone('admin')
+      }
+      if (request?.ticket && !notified) {
+        asking = { id: request.id, ticket: request.ticket }
+        notified = notifyPhone('admin')
       }
     } while (again)
   })().finally(() => { reading = undefined })
@@ -45,7 +46,7 @@ export function refreshAdmin(): Promise<void> {
 /** After every reconnect: the last notification may have been lost with the old
  * connection. A second one replaces the first on the phone. */
 export function remindPhone() {
-  notified = undefined
+  notified = false
   return refreshAdmin()
 }
 export async function startAdmin() {

@@ -1,5 +1,7 @@
 import { showNames } from './notification-labels'
-import { send } from './client'
+import { valid } from '../../src/remote/channel'
+import { MAX_NOTICE_CHECK } from '../../src/remote/protocol'
+import { send, type Client } from './client'
 
 // One service worker registration per kind, each with a push subscription of
 // its own. The scope also works for older PCs that send empty notifications.
@@ -18,11 +20,79 @@ export function pushSupport(): 'ready' | 'blocked' | 'install' | 'unsupported' {
   return (navigator as { standalone?: boolean }).standalone === false ? 'install' : 'unsupported'
 }
 
-async function subscription(kind: Kind) {
+async function registrationFor(kind: Kind) {
   const found = await navigator.serviceWorker.getRegistration(scope(kind))
   // Without one of ours the browser returns any registration with a wider scope.
-  const registration = found?.scope === new URL(scope(kind), location.href).href ? found : undefined
+  return found?.scope === new URL(scope(kind), location.href).href ? found : undefined
+}
+
+async function subscription(kind: Kind) {
+  const registration = await registrationFor(kind)
   return { registration, current: await registration?.pushManager.getSubscription() }
+}
+
+/** A worker can wake the page but cannot authorize dismissal. Only the same
+ * authenticated connection that advertised checks can do that. */
+export function watchNotices(pc: string, client: Pick<Client, 'request'>, current: () => boolean) {
+  let stopped = false
+  let checking = false
+  let again = false
+  const active = () => !stopped && current()
+  async function inspect(kind: Kind) {
+    const registration = await registrationFor(kind)
+    if (!active() || !registration?.getNotifications) return
+    const shown = new Map<string, Notification>()
+    for (const n of await registration.getNotifications()) {
+      const wait = n?.data?.wait
+      if (valid(wait) && n.data.pc === pc && n.tag === kind + ':' + pc + ':' + wait) shown.set(wait, n)
+    }
+    const tokens = [...shown.keys()]
+    for (let i = 0; i < tokens.length && active(); i += MAX_NOTICE_CHECK) {
+      const waits = tokens.slice(i, i + MAX_NOTICE_CHECK)
+      const { error, settled } = await client.request({ op: 'notices.check', checks: { pc, kind, waits } })
+      if (!active() || error !== undefined || settled?.pc !== pc || settled.kind !== kind || !Array.isArray(settled.waits) ||
+          settled.waits.length > waits.length || !settled.waits.every(wait => waits.includes(wait)) ||
+          new Set(settled.waits).size !== settled.waits.length) return
+      // Tags are unique per wait. Never look up a replacement by chat.
+      for (const wait of settled.waits) shown.get(wait)!.close()
+    }
+  }
+  async function check() {
+    if (!active() || !valid(pc) || !worker ||
+        typeof Notification === 'undefined' || Notification.permission !== 'granted') return
+    if (checking) {
+      again = true
+      return
+    }
+    checking = true
+    try {
+      do {
+        again = false
+        // Some browsers can show a notification but cannot list or close it.
+        await Promise.allSettled(all.map(inspect))
+      } while (again && active())
+    } finally { checking = false }
+  }
+  const wake = () => { if (document.visibilityState === 'visible') void check() }
+  const pushed = (e: MessageEvent) => { if (e.data?.checkWaits === pc) void check() }
+  let worker: ServiceWorkerContainer | undefined
+  try { worker = navigator.serviceWorker } catch { /* Site data blocked. */ }
+  worker?.addEventListener?.('message', pushed)
+  document.addEventListener('visibilitychange', wake)
+  window.addEventListener('pageshow', wake)
+  window.addEventListener('focus', wake)
+  window.addEventListener('online', wake)
+  return {
+    check,
+    stop() {
+      stopped = true
+      worker?.removeEventListener?.('message', pushed)
+      document.removeEventListener('visibilitychange', wake)
+      window.removeEventListener('pageshow', wake)
+      window.removeEventListener('focus', wake)
+      window.removeEventListener('online', wake)
+    },
+  }
 }
 
 /** The gateway's public key, or why there is none. */

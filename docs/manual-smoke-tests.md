@@ -969,6 +969,13 @@ start it again after every change; remove the key at the end:
 
 ## Remote control pilot
 
+- [ ] Enable both phone notifications on two paired PCs. With Remote in
+  the background, let two questions arrive in the same chat and answer
+  only the first at the PC. Open Remote on that PC and verify only the
+  first alert closes. Repeat for an admin request and a delayed push.
+  Keep an alert from the other PC and a test alert visible. Disconnect
+  during a check and confirm that a late reply closes nothing.
+
 - [ ] In paired Claude Code and Codex chats, compare account labels,
   5h and 7d usage, reset times and sample ages with the PC. Check a
   missing reading, cancel a confirmation, then queue a busy switch.

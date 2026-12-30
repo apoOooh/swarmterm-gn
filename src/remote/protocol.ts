@@ -34,7 +34,11 @@ export type MediaRef = {
 }
 export type MediaChunk = { mime: string; size: number; version: string; data: string }
 
+export type NoticeCheck = { pc: string; kind: 'waiting' | 'admin'; waits: string[] }
+export const MAX_NOTICE_CHECK = 64
+
 export type Request = {
+  checks?: NoticeCheck
   change?: 'enable' | 'disable' | 'check' | 'tasks'
   permissions?: import('./task-access').TaskAccess
   revision?: string
@@ -43,6 +47,7 @@ export type Request = {
   admin?: import('./admin-text').AdminCommand
   id: string
   op:
+    | 'notices.check'
     | 'settings.get' | 'settings.request' | 'settings.cancel'
     | 'tasks.get'
     | 'tasks.control'
@@ -409,6 +414,9 @@ export type RemoteTasks = {
 }
 
 export type Response = {
+  /** Presence advertises authenticated checks for displayed notifications. */
+  noticesRevision?: number
+  settled?: NoticeCheck
   desktopVersion?: string
   splitResumeAvailable?: boolean
   settingsAvailable?: boolean

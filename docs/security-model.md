@@ -724,13 +724,19 @@ addresses, tokens, titles, paths or content.
 
 Optional and off until the user turns them on in a browser. The controls:
 
-- The PC sends the gateway `admin` or `waiting`. Waiting can carry a random
-  conversation reference that grants no command or read access. The gateway
-  can correlate waits for the same conversation. It encrypts the PC ID and
-  reference for the subscription using Web Push. The service sees a topic
-  derived from that reference. Names, commands and questions are excluded.
+- The PC sends the gateway `admin` or `waiting` and a random token per wait.
+  A waiting chat can also carry a random conversation reference. The gateway
+  can correlate waits for the same conversation. It encrypts the PC ID,
+  token and optional reference for the subscription using Web Push. The
+  service sees a topic derived from this wait. Names, commands and questions
+  are excluded. Neither reference grants command or read access.
   Only explicit opt-in permits a local IndexedDB lookup of previously seen
   workspace and chat names for display on the lock screen.
+- The worker displays every push. The paired page can close a displayed
+  alert only after its current encrypted connection confirms that exact
+  PC, kind and wait token have settled. The PC retains the last 1,024
+  settlements in memory. An absent pane or a missing token proves nothing.
+  A second question in the same chat has its own token and notification tag.
 - The gateway sends only to browsers that the PC's registered owner
   subscribed for that PC, at most 20 subscriptions per PC, five messages at
   once and then one a minute per kind. While a phone shows the page
