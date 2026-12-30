@@ -1,3 +1,4 @@
+import { clearQuestionForms, deliverQuestion, forgetQuestion, legacyCommit, questionForm } from './questions'
 import { clearControls, taskControl } from './task-control'
 import { clearTaskSample, readTasks } from './tasks'
 import { useAppStore, visibleLeaves } from '@/store/app-store'
@@ -70,6 +71,7 @@ export function clearPeerCatalogs({ keepSavedChats = false } = {}) {
   clearTitles()
   clearCli()
   clearManualViews()
+  clearQuestionForms()
   clearDrafts()
   clearForce()
   clearQueues()
@@ -201,7 +203,10 @@ useAppStore.subscribe((next, prev) => {
         remaining.delete(pane.terminalId)
     }
   }
-  for (const tid of remaining) targets.delete(tid)
+  for (const tid of remaining) {
+    targets.delete(tid)
+    forgetQuestion(tid)
+  }
   for (const tid of removed) {
     answered.delete(tid)
     retiring.delete(tid)
@@ -379,6 +384,8 @@ function inventory(watching?: () => boolean, watched?: Request): Workspace[] {
             agentTree: (p.sessionId || p.resumeSessionId) && supported(p.agentId) ? true as const : undefined,
             history: !!(p.sessionId || p.resumeSessionId) && supported(p.agentId),
             ...current,
+            ...(running && selected && watched?.forms && watched.generation === current.generation
+              ? { questionForm: questionForm(tid, current.generation, current.action) } : {}),
             resumeHere: resumeHere(p, current.slash),
             draft,
             anyway: running && !cliQueue ? paneForce(p.terminalId, current.generation, why === 'starting') : undefined,
@@ -423,6 +430,10 @@ function inventoryReply(id: string, rows: Workspace[], launch?: LaunchAgent[]): 
   const enc = new TextEncoder()
   const size = (value: unknown) => enc.encode(JSON.stringify(value)).length
   let room = 720000 - size({ id, workspaces: [], launch })
+  // Never trade a workspace for the optional, watched-pane form.
+  if (rows.some(w => w.panes.some(p => p.questionForm)) && size(rows) > room) {
+    for (const w of rows) for (const p of w.panes) delete p.questionForm
+  }
   const workspaces = rows.filter(row => {
     const bytes = size(row) + 1
     if (bytes > room) return false
@@ -497,6 +508,14 @@ export type Cursor = { version?: string; media?: string }
 export async function execute(q: Request, active: () => boolean, cursor?: Cursor, watched?: Request): Promise<Response> {
   const { id, op, workspaceId, paneId, generation, text } = q
   if (!active() || typeof id !== 'string' || id.length > 80) fail()
+  const formAction = op === 'question.open' || op === 'question.submit'
+  if (q.forms !== undefined) fail()
+  if (formAction) {
+    const fields = ['id', 'op', 'workspaceId', 'paneId', 'generation', 'agent', 'action', 'formToken']
+    if (op === 'question.submit') fields.push('answer', 'confirmed')
+    if (Object.keys(q).some(k => !fields.includes(k)) || !workspaceId || !paneId || !generation ||
+        typeof q.formToken !== 'string' || !q.formToken || q.formToken.length > 128) fail()
+  } else if (q.formToken !== undefined || q.answer !== undefined) fail()
   if (op === 'tasks.control') {
     if (!q.taskControl || Object.keys(q).some(k => !['id','op','taskControl'].includes(k))) fail()
     const result = await taskControl(q.taskControl, active, () => app().workspaces.flatMap(w =>
@@ -527,7 +546,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   if (!poolChange && !creates && (q.pool !== undefined || q.poolRevision !== undefined)) fail()
   if ([q.members, q.threshold, q.whenExhausted].some(v => v !== undefined) || (!poolChange && q.rotate !== undefined)) fail()
   const finishing = op === 'draft.send' || op === 'draft.clear'
-  if (op !== 'slash.send' && (q.slash !== undefined || (q.confirmed !== undefined && op !== 'pane.resume' && op !== 'account.force' && op !== 'menu.key' && op !== 'queue.steer' && !finishing && q.anyway === undefined))) fail()
+  if (op !== 'slash.send' && (q.slash !== undefined || (q.confirmed !== undefined && op !== 'pane.resume' && op !== 'account.force' && op !== 'menu.key' && op !== 'queue.steer' && op !== 'question.submit' && !finishing && q.anyway === undefined))) fail()
   if (op !== 'queue.steer' && q.queue !== undefined) fail()
   if (!finishing && q.draft !== undefined) fail()
   if (q.anyway !== undefined && op !== 'prompt.send' && op !== 'draft.send' &&
@@ -808,6 +827,20 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   if (changing) return (poolChange ? changePool : switchAccount)(
     q, leaf, leaf.cwd ?? w.cwd, item.panes[index].account ?? fail(), guard, active)
   if (['slash.send', 'menu.key', 'command.list'].includes(op) && q.agent !== agent) fail()
+  if (formAction) {
+    if (q.agent !== agent || q.action !== issued.action) throw new DeliveryError('view')
+    return deliverQuestion(q, {
+      tid, spawn, generation: issued.generation, guard, current: guard,
+      consumeAnswer: () => {
+        const state = useAgentStateStore.getState().byId[tid]
+        if (state?.state === 'blocked')
+          answered.set(tid, { since: state.sinceMs, questions: getRemoteQuestions(tid) })
+      },
+    })
+  }
+  const legacy = op === 'agent.answer' || (op === 'prompt.send' && issued.input === 'answer')
+  if (op === 'menu.key' || legacy) clearQuestionForms()
+  const commit = legacy ? legacyCommit(tid, issued.generation) : undefined
   if (op === 'command.list') return { id, generation, ...commandList(agent, fileTarget, issued.generation, leaf.accountId) }
   if (op === 'queue.steer') return steerQueue(q, { tid, spawn, generation: issued.generation, guard })
   if (agent === 'claude-code' && ((op === 'menu.key' && q.key === 'enter') ||
@@ -819,7 +852,10 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   const destination: Destination = {
     tid, spawn, fileTarget, fileScope, uploadOwner: leaf.uploadOwner ?? leaf.id, current: guard,
     sawChat: () => q.action === undefined || !!targets.get(tid)?.chat?.includes(q.action),
-    consumeAnswer: since => answered.set(tid, { since, questions: getRemoteQuestions(tid) }),
+    consumeAnswer: since => {
+      commit?.()
+      answered.set(tid, { since, questions: getRemoteQuestions(tid) })
+    },
   }
   return honest(q, tid, async () => {
     if (q.anyway !== undefined) return deliverForced(q, destination)

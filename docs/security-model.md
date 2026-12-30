@@ -778,6 +778,18 @@ Free-text answers stay bound to the exact question. Only a separate
 confirmed action submits a highlighted choice. A waiting reply authorizes
 no keys.
 
+The paired Chat client can request structured questions for the watched
+pane. The desktop reads labels and options from the current terminal.
+Claude's hook still reports only the shape. A form token binds one action
+to that view and controller. The desktop computes the navigation keys,
+checks each redraw and compares the selected values before committing.
+The supported Codex side prompt has a separate open action. Selecting
+options in the browser sends no input until explicit submission.
+An unexpected redraw or uncertain write stops delivery without automatic
+replay. A local key or CLI transition can race a checked write. Review
+Live output if the result cannot be confirmed. Question forms do not
+handle approval or login prompts.
+
 Unsent text in the message field can be sent or cleared from the phone
 (`src/remote/leftover.ts`). The phone names the exact text by an opaque
 handle that changes with the text and the session. Text that did not come

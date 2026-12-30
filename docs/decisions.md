@@ -9,6 +9,10 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   of each phone view and exercise its focusable controls. Verify padding,
   touch targets and keyboard focus when opening and closing menus, resizing
   the screen and returning to the conversation after an action.
+- **Answer CLI questions in Remote Chat** (user). Keep Live output and
+  keyboard controls alongside a form for the active Claude Code or Codex
+  question. Choose one answer or check several where supported. Send each
+  step explicitly and follow the CLI through any final review.
 
 - **Keep Remote controls accessible** (user). A pending Codex side question
   must leave attachments, Send and Interrupt available when the regular

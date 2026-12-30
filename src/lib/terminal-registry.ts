@@ -80,8 +80,9 @@ import {
 import { AgentStateDetector, type DetectorDeps } from '@/lib/agent-state/detector'
 import { draftRow, promptBoxDraftText, promptBoxHasDraft, type DraftRow } from '@/lib/prompt-draft'
 import { choiceFreeTextActive, choiceFreeTextFilled, type ChoiceQuestion } from '@/lib/choice-freetext'
-import { beforeDialog, heldScreen, isClaudeLoginCode, remoteInput, remoteMenu, screenModel, type RemoteInput } from '@/lib/remote-input'
+import { beforeDialog, detectorMessageField, heldScreen, isClaudeLoginCode, remoteInput, remoteMenu, screenModel, type RemoteInput } from '@/lib/remote-input'
 import { nextChoice, nextRequest } from '@/lib/choice-hook'
+import { questionResult, questionScreen, type QuestionScreen, type SubmittedQuestion } from '@/lib/question-screen'
 import { manifestForAgent } from '@/lib/agent-state/manifests'
 import { acceptsAgentHooks, BLOCKED_FIELD_MS } from '@/lib/agent-state/hook-signal'
 import { agentQuestion, useAgentStateStore } from '@/store/agent-state-store'
@@ -529,7 +530,10 @@ function refreshDetector(id: string, entry: Entry): void {
     },
     isPaneWatched: () =>
       document.hasFocus() && selectFocusedTerminalId(useAppStore.getState()) === id,
-    messageFieldVisible: () => !!readRemoteInput(id)?.composer,
+    messageFieldVisible: () => {
+      const live = entries.get(id)
+      return !!live?.opened && !!live.config.agentId && detectorMessageField(live.config.agentId, readRemoteScreen(live.term, live.choice))
+    },
     publish: (state, opts) => {
       // SWA-107: a dialog shape lives only as long as the pane stays blocked.
       // Esc (no Stop hook) or any other way out ends it, so a later dialog
@@ -2253,6 +2257,18 @@ export function getRemoteInput(id: string, pasted?: string): RemoteInput | undef
 /** Grows with every question dialog the agent's hook reports. */
 export function getRemoteQuestions(id: string): number {
   return entries.get(id)?.questions ?? 0
+}
+
+export function getQuestionScreen(id: string, pasted?: string): QuestionScreen | undefined {
+  const entry = entries.get(id)
+  const agent = entry?.config.agentId
+  if (!entry?.opened || !agent || (entry.requested && !entry.choice?.length)) return
+  return questionScreen(agent, readRemoteScreen(entry.term, entry.choice), pasted)
+}
+
+export function getQuestionResult(id: string, screen: QuestionScreen, labels: string[], batch?: SubmittedQuestion[]): boolean {
+  const entry = entries.get(id)
+  return !!entry?.opened && questionResult(readRemoteScreen(entry.term, entry.choice).rows, screen, labels, batch)
 }
 
 /** The live menu and status line for Remote. A pending permission hook always

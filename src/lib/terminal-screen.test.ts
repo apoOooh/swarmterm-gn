@@ -21,6 +21,7 @@ test('moving the right edge never exposes hidden text, emphasis or cursor cells'
       expect(view.rowWidth!(0)).toBe(cols)
       expect(view.rows[1]).toBe('e\u0301')
       expect(view.drawnCursor!(1)).toBeUndefined()
+      expect(view.activeTab!(1)).toBeUndefined()
       const buffer = term.buffer.active
       expect(draftRow(buffer.getLine(1)!, buffer.getNullCell(), cols)).toEqual({ text: 'e\u0301', dim: false })
       expect(view.rows[2]).toBe('文' + ' '.repeat(Math.min(2, cols - 2)))

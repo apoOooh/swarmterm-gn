@@ -1,5 +1,6 @@
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 import { random } from './channel'
+import { legacyCommit } from './questions'
 import { manualSelection, getRemoteQuestions, getRemoteInput, getRemoteScreen, getTerminalDraftInfo, getTerminalStatus } from '@/lib/terminal-registry'
 import { writeTerminalChecked } from '@/tauri/terminal'
 import { openMenu, liveOutput } from './cli'
@@ -87,6 +88,8 @@ export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }
     try {
       manualViews.delete(tid)
       const quit = !manual && q.key === 'escape' && getRemoteScreen(tid)?.held?.quit
+      // A manual Enter can answer a form before the next Chat watch.
+      if (q.key === 'enter') legacyCommit(tid, generation)()
       await writeTerminalChecked(tid, spawn, quit ? 'q' : data)
     } catch {
       stopDelivery('key')

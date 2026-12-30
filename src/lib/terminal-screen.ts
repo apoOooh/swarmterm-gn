@@ -27,6 +27,19 @@ export function readRemoteScreen(term: Pick<Terminal, 'cols' | 'rows' | 'buffer'
   return {
     rows: Array.from({ length: rows }, (_, i) => visibleLineText(lineAt(i), cols)),
     cols, cursor: buffer.cursorY, choice,
+    activeTab: i => {
+      const line = lineAt(i)
+      if (!line) return
+      const cell = buffer.getNullCell()
+      let start = -1, end = -1
+      for (let x = 0; x < Math.min(line.length, cols); x++) {
+        if (!line.getCell(x, cell)?.isInverse()) continue
+        if (start === -1) start = x
+        else if (x !== end) return
+        end = x + 1
+      }
+      if (start >= 0) return line.translateToString(false, start, end).trimEnd()
+    },
     plain: i => {
       const line = lineAt(i)
       return line ? draftRow(line, buffer.getNullCell(), cols).text : ''

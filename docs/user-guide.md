@@ -1295,6 +1295,27 @@ is in the way, the message stays in your field and the phone says why:
 **Send anyway** does not appear while a menu, question or approval is open.
 Use **Close with Esc** or **Decline** first. A decision must close before a message can be sent.
 
+### Answer a question in Chat
+
+On a paired phone, open the live Claude Code or Codex conversation. When
+Codex shows a pending question alongside normal chat, tap **Open question**.
+You can keep chatting until you open it.
+
+1. Choose a radio button or check one or more options. Changing your
+   selection leaves the terminal alone. Where available, you can also
+   choose **Write another answer**, add notes or type an answer.
+2. Tap **Send answer**. Wait for the next question. The message editor
+   keeps its draft. Use **Wait for chat** to hold a separate message.
+3. When **Send all** appears, review your choices before tapping it.
+   This submits the whole set to the CLI.
+
+If the question changes on the PC, choose again. If delivery is uncertain,
+check **Live output** before taking another action. Remote never
+automatically resends an answer. Permissions and sign-in retain their
+existing controls. Use the keyboard controls if the question is clipped,
+your CLI uses a different layout, or the desktop has not been updated.
+Forms require the signed-in desktop and an updated Remote web app.
+
 When a pane **Needs input**, check the hint beside the message field.
 
 - **Send a text answer** submits a short reply to a recognized free-text
