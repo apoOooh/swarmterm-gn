@@ -1556,7 +1556,7 @@ mobile('first approval consumes the temporary QR even if saving the phone key fa
   await page.clock.fastForward(6000)
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
   await page.reload()
-  await page.getByText(/scan its QR code/).waitFor()
+  await page.getByText(/Setup interrupted.*use its QR code/).waitFor()
   assert.equal(f.connections, 1)
   assert.equal(f.requests.length, 0)
 }, {
