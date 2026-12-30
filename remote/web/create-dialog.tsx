@@ -15,6 +15,7 @@ import './create-dialog.css'
 
 type Props = {
   intent: CreateIntent
+  canResume: boolean
   client: Client
   rows: Workspace[]
   launch?: LaunchAgent[]
@@ -70,7 +71,7 @@ function Accounts({ usageAvailable, accounts, pools, session, value, select, bus
   )
 }
 
-export function CreateDialog({ intent, client, rows, launch, partial, current, close, open }: Props) {
+export function CreateDialog({ intent, canResume, client, rows, launch, partial, current, close, open }: Props) {
   const dialog = useDialog(intent.trigger, 'h2')
   const [op, setOp] = useState(intent.op)
   const session = op === 'session.create'
@@ -135,11 +136,17 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
     (launch && !agents.length ? 'No agents available. Check the agents on your PC.' : undefined)
   const badName = !session && !!name.trim() && !validWorkspaceName(name)
   const picker = useRef<HTMLSelectElement>(null)
+  const refreshList = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => {
+    // The disabled submit button releases keyboard focus during the request.
+    if (resume && response?.error && document.activeElement === document.body)
+      refreshList.current?.focus()
+  }, [resume, response])
   const invalidName = useRef<HTMLElement>(null)
   useLayoutEffect(() => {
     if (badName) invalidName.current?.scrollIntoView({ block: 'nearest' })
   }, [badName])
-  const disabled = (resume ? !picked || expired : account === null || !selected) ||
+  const disabled = (resume ? !canResume || !picked || expired : account === null || !selected) ||
     busy || !workspace || staleSource || staleAccount || !!problem || badName ||
     (session && !source?.generation) || (!session && !!launch && !account)
 
@@ -264,7 +271,7 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
               {badName && <small id="name-error" ref={invalidName} role="alert">Use a display name without paths or special characters.</small>}
             </label>
           )}
-          {session && launch && (
+          {session && launch && canResume && (
             <div className="create-agents" role="group" aria-label="Conversation">
               <button disabled={busy} aria-pressed={!resume} onClick={() => { resetList(); setResume(false) }}>Start fresh</button>
               <button disabled={busy} aria-pressed={resume} onClick={() => {
@@ -275,7 +282,7 @@ export function CreateDialog({ intent, client, rows, launch, partial, current, c
           {resume && workspace && (
             <div className="create-accounts" role="group" aria-label="Recent sessions">
               <div className="create-label">Recent sessions
-                <button disabled={busy || !scan} onClick={() => { resetList(); refresh(n => n + 1) }}>Refresh</button>
+                <button ref={refreshList} disabled={busy || !scan} onClick={() => { resetList(); refresh(n => n + 1) }}>Refresh</button>
               </div>
               {!scan ? <small role="status">Looking for sessions…</small>
                 : scan.error || !matches ? <small role="alert">Could not load sessions. Refresh to try again.</small>

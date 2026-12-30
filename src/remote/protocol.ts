@@ -406,6 +406,8 @@ export type RemoteTasks = {
 }
 
 export type Response = {
+  desktopVersion?: string
+  splitResumeAvailable?: boolean
   settingsAvailable?: boolean
   settings?: {
     revision: string

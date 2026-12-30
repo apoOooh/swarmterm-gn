@@ -3,6 +3,7 @@
 // dialog or approval takes the same few confirmed keys as in the desktop app.
 // A new session is one of the supervisor's launches in the folder of a
 // workspace the phone already sees (fresh.mjs).
+/* global BOOT_VERSION */
 import { Terminal } from '@xterm/headless'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { random } from '../../src/remote/channel.ts'
@@ -159,7 +160,8 @@ export function createPanes(panes, write, fresh, connected = () => true) {
   }
   function watch(q, active) {
     if (closed || !active()) return []
-    const frames = [{ id: 'inventory', event: 'workspace.changed', ...inventory() }]
+    const frames = [{ id: 'inventory', event: 'workspace.changed',
+      ...(typeof BOOT_VERSION === 'string' && { desktopVersion: BOOT_VERSION }), ...inventory() }]
     const p = target(q)
     if (p && q.text === 'live') frames.push({
       id: 'content', target: q.workspaceId + '/' + q.paneId, ...live(p),

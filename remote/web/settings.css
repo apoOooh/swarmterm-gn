@@ -66,6 +66,9 @@
   justify-self: end;
 }
 .rs-version {
+  display: grid;
+  gap: 2px;
+  overflow-wrap: anywhere;
   color: var(--muted);
   font-size: 13px;
   font-variant-numeric: tabular-nums;

@@ -605,6 +605,7 @@ mobile('new session on an older PC pins the selected generation and closes stale
 
 function launchInventory() {
   const snapshot = multiWorkspace()
+  snapshot.splitResumeAvailable = true
   snapshot.launch = [
     { agent: 'codex', accounts: [{ id: 'c0', name: 'Default' }, { id: 'c1', name: 'Personal' }] },
     { agent: 'claude-code', accounts: [{ id: 'a0', name: 'Default' }, { id: 'a1', name: 'Team' }] },
@@ -692,6 +693,27 @@ mobile('new session and workspace stay reachable on narrow phones, with the keyb
   assert.ok(f.requests.every((q) => q.op === 'watch'))
 }, { snapshot: launchInventory() })
 
+mobile('New session stays fresh on PCs without split resume support', async f => {
+  await button(f.page, 'New session in Server').tap()
+  await button(f.page, 'Start session').waitFor()
+  assert.equal(await button(f.page, 'Resume existing').count(), 0)
+  assert.equal(requests(f, 'session.list').length, 0)
+}, { snapshot: { ...launchInventory(), splitResumeAvailable: undefined } })
+
+mobile('resume in new pane restores keyboard focus after a refused split', async f => {
+  const { page } = f
+  f.respond = q => q.op === 'session.list'
+    ? { recent: [{ ...recentItem('chosen'), account: 'c0' }] } : { error: 'Session unavailable' }
+  await button(page, 'New session in Server').tap()
+  const dialog = page.getByRole('dialog', { name: 'New session' })
+  await button(dialog, 'Resume existing').press('Enter')
+  await dialog.getByRole('button', { name: /Earlier project/ }).press('Enter')
+  await button(dialog, 'Resume in new pane').press('Enter')
+  await dialog.getByText('Session unavailable').waitFor()
+  assert.ok(await button(dialog, 'Refresh').evaluate(el => el === document.activeElement))
+  assert.ok(await button(dialog, 'Resume in new pane').isDisabled())
+}, { snapshot: launchInventory() })
+
 for (const [agent, account, label] of [['codex', 'c1', 'Personal'], ['claude-code', 'a1', 'Team']]) {
   mobile('resume in new pane preserves the ' + agent + ' account and opens only the new chat', async f => {
     const { page, snapshot } = f
@@ -702,6 +724,12 @@ for (const [agent, account, label] of [['codex', 'c1', 'Personal'], ['claude-cod
     await button(page, 'New session in Server').tap()
     const dialog = page.getByRole('dialog', { name: 'New session' })
     await button(dialog, 'Resume existing').tap()
+    assert.equal(await dialog.locator('.workspace-picker').evaluate(el => getComputedStyle(el).opacity), '1')
+    assert.ok(await dialog.evaluate(el => {
+      const mode = el.querySelector('.create-agents').getBoundingClientRect()
+      const refresh = el.querySelector('.create-accounts .create-label button').getBoundingClientRect()
+      return refresh.top >= mode.bottom + 4
+    }))
     await dialog.getByLabel('Search recent sessions').fill('earlier')
     assert.equal(await dialog.getByText('Another conversation').count(), 0)
     const resume = button(dialog, 'Resume in new pane')
