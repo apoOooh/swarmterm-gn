@@ -1,5 +1,6 @@
 import { random, channel, importSecret, valid, type Channel } from '../../src/remote/channel'
 import type { Request, Response } from '../../src/remote/protocol'
+import { recipients } from './push-subscription'
 import { setupNumber } from '../../src/remote/setup'
 import {
   clearInvitation, consumeInvitation, discardCredentials, invalidLink, isInvalid, pendingCredentials, setupStopped,
@@ -219,11 +220,19 @@ export class Client {
             if (this.beats && lastClose) ws.send(JSON.stringify({ kind: 'closed', ...lastClose, attempts }))
             lastClose = undefined
             if (msg.push === true) {
-              // The gateway sends no notification while the page is in view.
+              let revision = 0
               this.showing = () => {
-                if (ws.readyState === 1) ws.send(JSON.stringify({ kind: 'visible', visible: document.visibilityState === 'visible' }))
+                const visible = document.visibilityState === 'visible'
+                const current = ++revision
+                const report = (recipients?: string[]) => {
+                  if (!this.closed && current === revision && ws.readyState === 1)
+                    ws.send(JSON.stringify({ kind: 'visible', visible, recipients }))
+                }
+                if (!visible || msg.alerts !== 1) report()
+                else void recipients().then(report, () => report([]))
               }
               document.addEventListener('visibilitychange', this.showing)
+              window.addEventListener('push-changed', this.showing)
               this.showing()
             }
             this.alive()
@@ -363,7 +372,10 @@ export class Client {
     clearTimeout(this.timeout)
     clearTimeout(this.beat)
     this.closed = true
-    if (this.showing) document.removeEventListener('visibilitychange', this.showing)
+    if (this.showing) {
+      document.removeEventListener('visibilitychange', this.showing)
+      window.removeEventListener('push-changed', this.showing)
+    }
     this.socket.close()
     // An empty reply ID tells interrupted tool reads to retry after reconnect.
     for (const { settle, sent } of this.requests.values()) {

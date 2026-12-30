@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Remote settings
+
+- General and Notifications now have separate tabs. Adjust app text with a
+  slider or step buttons. Chat and the workspace list can follow the app
+  or use independent sizes. Existing larger chat sizes carry over.
+- Choose which questions, approvals and other input requests reach each
+  phone. Opt into usage warnings, limit resets, account health and Claude
+  Code pool events. Warning thresholds do not change automatic switching.
+- Open the affected chat or review account usage from an alert. Updated
+  visible browsers suppress their own notifications while other devices
+  can still receive them.
+
 ### Remote chat
 
 - Codex now accepts longer custom answers in narrow side questions. The

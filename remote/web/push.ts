@@ -1,34 +1,15 @@
-import { showNames } from './notification-labels'
+import { all, registrationFor, subscription, scope, type Kind } from './push-subscription'
+import { clearFilters, parsePolicy, type Policies, type Policy } from './notification-policy'
+import { showAccountNames, showNames } from './notification-labels'
 import { valid } from '../../src/remote/channel'
 import { MAX_NOTICE_CHECK } from '../../src/remote/protocol'
 import { send, type Client } from './client'
-
-// One service worker registration per kind, each with a push subscription of
-// its own. The scope also works for older PCs that send empty notifications.
-export const kinds = {
-  waiting: 'An agent waits for an answer',
-  admin: 'An agent asks for administrator access',
-}
-export type Kind = keyof typeof kinds
-const all = Object.keys(kinds) as Kind[]
-const scope = (kind: Kind) => '/notify/' + kind + '/'
 
 /** `install`: Safari on iPhone and iPad has push only for Home Screen pages. */
 export function pushSupport(): 'ready' | 'blocked' | 'install' | 'unsupported' {
   if ('serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window)
     return Notification.permission === 'denied' ? 'blocked' : 'ready'
   return (navigator as { standalone?: boolean }).standalone === false ? 'install' : 'unsupported'
-}
-
-async function registrationFor(kind: Kind) {
-  const found = await navigator.serviceWorker.getRegistration(scope(kind))
-  // Without one of ours the browser returns any registration with a wider scope.
-  return found?.scope === new URL(scope(kind), location.href).href ? found : undefined
-}
-
-async function subscription(kind: Kind) {
-  const registration = await registrationFor(kind)
-  return { registration, current: await registration?.pushManager.getSubscription() }
 }
 
 /** A worker can wake the page but cannot authorize dismissal. Only the same
@@ -44,7 +25,11 @@ export function watchNotices(pc: string, client: Pick<Client, 'request'>, curren
     const shown = new Map<string, Notification>()
     for (const n of await registration.getNotifications()) {
       const wait = n?.data?.wait
-      if (valid(wait) && n.data.pc === pc && n.tag === kind + ':' + pc + ':' + wait) shown.set(wait, n)
+      if (!valid(wait) || n.data.pc !== pc) continue
+      const { account, window } = n.data
+      const quota = kind === 'account' && valid(account) && (window === 'five' || window === 'week') &&
+        n.tag === 'account:' + pc + ':' + account + ':' + window
+      if (quota || n.tag === kind + ':' + pc + ':' + wait) shown.set(wait, n)
     }
     const tokens = [...shown.keys()]
     for (let i = 0; i < tokens.length && active(); i += MAX_NOTICE_CHECK) {
@@ -53,8 +38,16 @@ export function watchNotices(pc: string, client: Pick<Client, 'request'>, curren
       if (!active() || error !== undefined || settled?.pc !== pc || settled.kind !== kind || !Array.isArray(settled.waits) ||
           settled.waits.length > waits.length || !settled.waits.every(wait => waits.includes(wait)) ||
           new Set(settled.waits).size !== settled.waits.length) return
-      // Tags are unique per wait. Never look up a replacement by chat.
-      for (const wait of settled.waits) shown.get(wait)!.close()
+      // A newer quota alert can reuse a tag while this check is in flight.
+      // Re-read and compare its exact wait token before touching that card.
+      for (const wait of settled.waits) {
+        const original = shown.get(wait)!
+        if (kind === 'account' && original.data.window) {
+          const cards = await registration.getNotifications({ tag: original.tag })
+          if (!active()) return
+          cards.find(n => n.tag === original.tag && n.data?.pc === pc && n.data?.wait === wait)?.close()
+        } else original.close()
+      }
     }
   }
   async function check() {
@@ -95,30 +88,33 @@ export function watchNotices(pc: string, client: Pick<Client, 'request'>, curren
   }
 }
 
-/** The gateway's public key, or why there is none. */
-export async function pushKey(): Promise<string | 'signed-out' | 'old-gateway'> {
+export async function pushKey(): Promise<{ key: string; advanced: boolean } | 'signed-out' | 'old-gateway'> {
   const response = await fetch('/api/push', { cache: 'no-store', signal: AbortSignal.timeout(6000) })
   if (response.status === 401) return 'signed-out'
   if (response.status === 403 || response.status === 404) return 'old-gateway'
   if (!response.ok) throw Error()
-  return (await response.json()).key
+  const { key, alerts } = await response.json()
+  if (!key || typeof key !== 'string') throw Error()
+  return { key, advanced: alerts === 1 }
 }
 
-export async function enabledKinds(pc: string) {
-  // An installed app can need a permission of its own. Without it nothing is
-  // shown, even if a subscription is left over from the browser.
-  if (Notification.permission !== 'granted') return []
-  const on = await Promise.all(all.map(async kind => {
+export async function enabledKinds(pc: string, advanced = true): Promise<Policies> {
+  const on: Policies = {}
+  if (Notification.permission !== 'granted') return on
+  await Promise.all(all.map(async kind => {
+    if (!advanced && kind === 'account') return
     const { registration, current } = await subscription(kind)
-    // The browser itself may look for a new worker only once it shows a notification.
     void registration?.update().catch(() => {})
-    if (!current) return false
+    if (!current) return
     const response = await send('push/status', { id: pc, kind, endpoint: current.endpoint, keys: current.toJSON?.().keys }, 6000)
     if (!response.ok) throw Error()
-    return (await response.json()).on === true
+    const { on: enabled, policy } = await response.json()
+    if (enabled === true) on[kind] = parsePolicy(kind, policy)
   }))
-  return all.filter((_, i) => on[i])
+  return on
 }
+
+export class CapacityError extends Error {}
 
 const bytes = (key: string) => Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))
 function sameKey(current: PushSubscription, key: Uint8Array) {
@@ -139,9 +135,9 @@ function activated(registration: ServiceWorkerRegistration) {
 }
 
 /** Call from a tap. Returns false if the browser refused permission. */
-export async function turnOn(kind: Kind, pc: string, gatewayKey: string) {
+export async function turnOn(kind: Kind, pc: string, gatewayKey: string, policy?: Policy) {
   // Nothing may be awaited before this, or Safari no longer sees the tap.
-  if (await Notification.requestPermission() !== 'granted') return false
+  if (Notification.permission !== 'granted' && await Notification.requestPermission() !== 'granted') return false
   const registration = await navigator.serviceWorker.register('/sw.js', { scope: scope(kind), updateViaCache: 'none' })
   await activated(registration)
   const key = bytes(gatewayKey)
@@ -152,7 +148,9 @@ export async function turnOn(kind: Kind, pc: string, gatewayKey: string) {
     current = null
   }
   current ??= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })
-  const response = await send('push/subscribe', { id: pc, kind, endpoint: current.endpoint, keys: current.toJSON?.().keys })
+  window.dispatchEvent(new Event('push-changed'))
+  const response = await send('push/subscribe', { id: pc, kind, endpoint: current.endpoint, keys: current.toJSON?.().keys, policy })
+  if (response.status === 409) throw new CapacityError()
   if (!response.ok) throw Error()
   return true
 }
@@ -162,6 +160,7 @@ export async function turnOn(kind: Kind, pc: string, gatewayKey: string) {
  * confirm. Other PCs then lose this browser too and show their switch as off.
  */
 export async function turnOff(kind: Kind, pc?: string, force = !pc) {
+  if (kind === 'account') await showAccountNames(pc, false).catch(() => {})
   if (kind === 'waiting') await showNames(pc, false).catch(() => {})
   const { registration, current } = await subscription(kind)
   if (!current) return
@@ -173,10 +172,12 @@ export async function turnOff(kind: Kind, pc?: string, force = !pc) {
   // The push service refuses the endpoint from now on, even if the gateway did not hear of it.
   await current.unsubscribe()
   await registration?.unregister()
+  window.dispatchEvent(new Event('push-changed'))
 }
 
 /** Before signing out or unpairing. Never fails and never takes long. */
 export async function stopNotifications(pc?: string) {
+  clearFilters(pc)
   if (!('serviceWorker' in navigator)) return
   await Promise.race([
     Promise.allSettled(all.map(kind => turnOff(kind, pc, true))),

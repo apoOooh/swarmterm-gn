@@ -286,7 +286,8 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
         aria-haspopup={command && command.confirm ? 'dialog' : undefined}
         onClick={e => send(e.currentTarget)}
       >
-        {hold ? 'Wait for chat' : deferCompact || queue ? 'Queue' : retry ? 'Retry' : <ArrowUp size={21} aria-hidden="true" />}
+        {hold ? <span>Wait<span className="hold-suffix"> for chat</span></span>
+          : deferCompact || queue ? 'Queue' : retry ? 'Retry' : <ArrowUp size={21} aria-hidden="true" />}
       </button>
     </footer>
   )

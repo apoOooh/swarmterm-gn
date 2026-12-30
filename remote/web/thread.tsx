@@ -7,6 +7,7 @@ import { Messages } from './messages'
 import { anonymousResult, timeline, toggleRun } from './activity'
 import type { ToggleTools } from './activity-rows'
 import { ToolDetails, useToolDetails } from './tool-details'
+import { preserveReadingPosition } from './text-layout'
 
 type RowLocation = { key: string; item: boolean }
 
@@ -117,6 +118,7 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
   private width = 0
   private visible: Anchor | null = null
   private resize?: ResizeObserver
+  private stopReading?: () => void
   private touch?: number
   private toggled?: HTMLDetailsElement
   // The row the reader just opened, until its content has arrived.
@@ -138,9 +140,20 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
     // Late font, media and text reflow can change the transcript height
     // without resizing the scrollport or triggering another React commit.
     this.resize.observe(this.content.current!, { box: 'border-box' })
+    this.stopReading = preserveReadingPosition(() => {
+      // Changing text size can rewrap every row without changing clientWidth.
+      // Anchor to the actual row, including a tool inside an expanded run.
+      const visible = this.state.away || this.props.history.searching ? anchor(el) : null
+      return () => {
+        if (visible) this.restore(visible, true)
+        this.follow()
+        this.remember()
+      }
+    })
   }
   componentWillUnmount() {
     this.resize?.disconnect()
+    this.stopReading?.()
   }
   getSnapshotBeforeUpdate(previous: Props) {
     if (!previous.history.searching && this.props.history.searching) {
@@ -160,7 +173,7 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
     if (previous.history.searching && !this.props.history.searching && this.origin) {
       const {anchor: prior,away}=this.origin
       this.origin=undefined
-      if(away && prior) this.restore(prior)
+      if(away && prior) this.restore(prior, true)
       else {el.scrollTop=el.scrollHeight;this.lastTop=el.scrollTop}
       if (away!==this.state.away) this.setState({away})
       else this.remember()

@@ -1,6 +1,6 @@
 .account-list h3 {
   margin: 4px 0 0;
-  font-size: 14px;
+  font-size: var(--text-14);
   color: var(--muted);
 }
 .pool-row {
@@ -17,7 +17,7 @@
 }
 .account-row .pool-members {
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--text-13);
   font-weight: 400;
 }
 .pool-state {
@@ -27,7 +27,7 @@
 .pool-state p,
 .pool-editor p {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--text-14);
 }
 .pool-buttons {
   display: grid;
@@ -83,7 +83,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 6px;
-  font-size: 14px;
+  font-size: var(--text-14);
 }
 .pool-editor :is(input:not([type='checkbox']), select) {
   width: 100%;
@@ -93,7 +93,7 @@
   border-radius: 10px;
   background: var(--raised);
   color: var(--text);
-  font-size: 16px;
+  font-size: max(16px, var(--text-base));
 }
 .pool-editor ol {
   display: grid;

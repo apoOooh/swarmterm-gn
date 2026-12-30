@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 're
 import { ArrowLeft, ChevronDown, ChevronUp, List, Search, X } from 'lucide-react'
 import type { useHistory } from './thread'
 import { agentName } from './agent'
+import { preserveReadingPosition } from './text-layout'
 import './chat-search.css'
 
 type Author = 'all' | 'assistant' | 'user'
@@ -150,17 +151,34 @@ export function ChatSearch({ history, thread, agent }: {
       current.priority=2
       CSS.highlights.set('chat-current',current)
     } else row?.classList.add('search-current')
-    const rect=range.getBoundingClientRect()
-    const scroller=range.startContainer.parentElement?.closest<HTMLElement>('pre,.table-scroll')
-    if(scroller) {
+    const revealColumn = () => {
+      const scroller=range.startContainer.parentElement?.closest<HTMLElement>('pre,.table-scroll')
+      if (!scroller) return
+      const rect=range.getBoundingClientRect()
       const area=scroller.getBoundingClientRect()
       if(rect.left<area.left || rect.right>area.right) scroller.scrollLeft+=rect.left-area.left-16
     }
+    revealColumn()
     if(lastJump.current!==active.id) {
-      root.scrollTop+=rect.top-root.getBoundingClientRect().top-root.clientHeight*.42
+      root.scrollTop+=range.getBoundingClientRect().top-root.getBoundingClientRect().top-root.clientHeight*.42
       lastJump.current=active.id
     }
+    // A hit can be many lines into its message. Keep the highlighted text
+    // in view when changing size, unless the reader already scrolled past.
+    const stop = preserveReadingPosition(() => {
+      const rect = range.getBoundingClientRect()
+      const bounds = root.getBoundingClientRect()
+      if (rect.bottom <= bounds.top || rect.top >= bounds.bottom) return
+      const offset = rect.top - bounds.top
+      return () => {
+        revealColumn()
+        const after = range.getBoundingClientRect()
+        const height = Math.max(0, root.clientHeight - after.height)
+        root.scrollTop += after.top - root.getBoundingClientRect().top - Math.min(Math.max(0, offset), height)
+      }
+    })
     return ()=>{
+      stop()
       CSS.highlights?.delete('chat-current')
       row?.classList.remove('search-current')
     }

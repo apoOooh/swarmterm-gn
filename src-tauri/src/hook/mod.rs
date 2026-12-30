@@ -704,6 +704,14 @@ pub struct AgentSubagentEvent {
     pub at_ms: u64,
 }
 
+/// Only the provider's error class may leave the hook, never its raw detail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AccountIssue {
+    Login,
+    Billing,
+}
+
 /// Body of `POST /hook`: a state enum, optional session identity and turn
 /// mark, never conversation content — unknown fields are a 4xx. Session
 /// metadata is validated against the live PTY.
@@ -730,6 +738,8 @@ pub struct HookBody {
     /// SWA-114: a subscription window ran out (`limit::limit_from_input`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<limit::LimitHit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_issue: Option<AccountIssue>,
     /// SWA-113: identity of a main-session Claude `PostToolUse`, used ONLY
     /// to hand out an armed wrap-up notice. Kept apart from `session`, which
     /// stays `None` on PostToolUse: `agent:session`, the SWA-88 `tool_ran`
@@ -952,6 +962,21 @@ pub fn hook_body(
         cwd,
         choice,
         limit,
+        account_issue: match (
+            agent_id,
+            input.hook_event_name.as_str(),
+            input.error.as_deref(),
+        ) {
+            ("claude-code", "StopFailure", Some("billing_error")) if input.agent_id.is_none() => {
+                Some(AccountIssue::Billing)
+            }
+            ("claude-code", "StopFailure", Some("authentication_failed"))
+                if input.agent_id.is_none() =>
+            {
+                Some(AccountIssue::Login)
+            }
+            _ => None,
+        },
         tool_session,
     })
 }
@@ -1403,6 +1428,7 @@ mod tests {
             cwd: None,
             choice: None,
             limit: None,
+            account_issue: None,
             tool_session: None,
             session_start: false,
         };
@@ -1483,6 +1509,7 @@ mod tests {
                 cwd: cwd_from_input(&i),
                 choice: None,
                 limit: None,
+                account_issue: None,
                 tool_session: None,
                 session_start: false,
             };
@@ -1585,6 +1612,7 @@ mod tests {
             cwd: None,
             choice: None,
             limit: None,
+            account_issue: None,
             tool_session: None,
             session_start: false,
         })
@@ -1730,6 +1758,25 @@ mod tests {
             serde_json::to_string(&ev).unwrap(),
             "{\"terminalId\":\"t1\",\"signal\":\"blocked\",\"atMs\":1,\"choice\":[{\"options\":2,\"multiSelect\":false}]}"
         );
+    }
+
+    #[test]
+    fn only_structured_main_session_account_failures_reach_the_app() {
+        for (error, expected) in [
+            ("billing_error", Some(AccountIssue::Billing)),
+            ("authentication_failed", Some(AccountIssue::Login)),
+            ("server_error", None),
+        ] {
+            let raw = serde_json::json!({"hook_event_name":"StopFailure","session_id":"0b6f3b4e-3f0a-4c55-9a0e-2a5d7c1e9f10",
+                "error": error, "error_details":"private"});
+            let mut input: HookInput = serde_json::from_value(raw).unwrap();
+            let body = hook_body("claude-code", &input, Some("7".into())).unwrap();
+            assert_eq!(body.account_issue, expected);
+            assert!(!serde_json::to_string(&body).unwrap().contains("private"));
+            input.agent_id = Some(serde::de::IgnoredAny);
+            assert!(hook_body("claude-code", &input, Some("7".into()))
+                .is_none_or(|b| b.account_issue.is_none()));
+        }
     }
 
     #[test]

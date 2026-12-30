@@ -14,7 +14,7 @@
   gap: 8px;
   align-items: flex-start;
   margin: 0 0 10px;
-  font-size: 17px;
+  font-size: var(--text-17);
   overflow-wrap: anywhere;
 }
 .admin-card svg,
@@ -27,7 +27,7 @@
   grid-template-columns: auto minmax(0, 1fr);
   gap: 4px 12px;
   margin: 0 0 10px;
-  font-size: 14px;
+  font-size: var(--text-14);
 }
 .admin-card dt {
   color: var(--muted);
@@ -53,7 +53,7 @@
   width: 100%;
   min-height: 44px;
   margin-top: 4px;
-  font-size: 16px;
+  font-size: max(16px, var(--text-base));
 }
 .admin-actions {
   display: flex;
@@ -70,7 +70,7 @@
   padding: 4px var(--gutter);
   border-bottom: 1px solid var(--edge);
   background: var(--raised);
-  font-size: 14px;
+  font-size: var(--text-14);
 }
 .admin-session span,
 .admin-notice span {

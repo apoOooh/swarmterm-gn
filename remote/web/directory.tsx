@@ -10,6 +10,7 @@ import { sessionUnavailable, type CreateIntent } from './create'
 import { draftIdentity, type Draft } from './drafts'
 import './navigator.css'
 import { Tasks, type TaskAccess } from './tasks'
+import { preserveReadingPosition } from './text-layout'
 
 export type DirectoryProps = {
   switchOnly?: boolean
@@ -41,7 +42,7 @@ export function useDirectoryView(initialSaved = false) {
   const [normal, setNormal] = useState<string[]>([])
   const [matches, setMatches] = useState<string[]>([])
   const collapsed = filter.trim() ? matches : normal
-  const scroll = useRef(0)
+  const scroll = useRef<DirectoryPosition>({ top: 0 })
   function search(value: string) {
     setFilter(value)
     // Show matches even when the workspace was collapsed before searching.
@@ -129,7 +130,8 @@ function newFiles(count: number) {
   return count === 1 ? '1 new file' : count + ' new files'
 }
 
-function PaneRow({ unread, pane, position, draft, current, busy, open }: {
+function PaneRow({ target, unread, pane, position, draft, current, busy, open }: {
+  target: string
   pane: Pane
   unread: number
   position?: string
@@ -141,7 +143,7 @@ function PaneRow({ unread, pane, position, draft, current, busy, open }: {
   const readOnly = !supported(pane.agent)
   const showState = !readOnly || pane.status !== 'unknown'
   return (
-    <button className="row" disabled={busy} aria-current={current || undefined} onClick={open}>
+    <button className="row" data-directory-key={'pane-' + target} disabled={busy} aria-current={current || undefined} onClick={open}>
       <AgentIcon agent={pane.agent} />
       <span className="pane-label">
         <span>{pane.name}</span>
@@ -189,6 +191,31 @@ export function Directory(props: DirectoryProps) {
   )
 }
 
+type DirectoryPosition = { top: number; key?: string; offset?: number }
+
+function directoryPosition(el: HTMLElement): DirectoryPosition {
+  const top = el.scrollTop
+  if (!top) return { top }
+  const bounds = el.getBoundingClientRect()
+  for (const row of el.querySelectorAll<HTMLElement>('[data-directory-key]')) {
+    const rect = row.getBoundingClientRect()
+    if (rect.bottom > bounds.top && rect.top < bounds.bottom) {
+      return { top, key: row.dataset.directoryKey, offset: rect.top - bounds.top }
+    }
+  }
+  return { top }
+}
+
+function restoreDirectory(el: HTMLElement, saved: DirectoryPosition) {
+  const row = saved.key && el.querySelector('[data-directory-key="' + CSS.escape(saved.key) + '"]')
+  if (!row || saved.offset === undefined) {
+    el.scrollTop = saved.top
+    return
+  }
+  const rect = row.getBoundingClientRect()
+  el.scrollTop += rect.top - el.getBoundingClientRect().top - Math.max(saved.offset, Math.min(0, 24 - rect.height))
+}
+
 export function WorkspaceList({
   unread, rows, note, previous, expired, busy, view, current, navigate, browse, create, act, switchOnly, tasks,
 }: DirectoryProps) {
@@ -219,9 +246,18 @@ export function WorkspaceList({
 
   // The wide rail and the full overview have different row heights.
   useLayoutEffect(() => {
-    if (!loaded) return
-    if (list.current && !current) list.current.scrollTop = scroll.current
-    if (current) list.current?.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' })
+    const el = list.current
+    if (!loaded || !el) return
+    if (current) el.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' })
+    else restoreDirectory(el, scroll.current)
+    const stop = preserveReadingPosition(() => {
+      const saved = directoryPosition(el)
+      return () => restoreDirectory(el, saved)
+    })
+    return () => {
+      stop()
+      if (!current) scroll.current = directoryPosition(el)
+    }
   }, [current, scroll, loaded])
 
   useLayoutEffect(() => {
@@ -243,7 +279,6 @@ export function WorkspaceList({
     <article
       className="workspace-directory"
       ref={list}
-      onScroll={(e) => { if (!current) scroll.current = e.currentTarget.scrollTop }}
     >
       <div className="workspace-heading">
         <h1>Workspaces</h1>
@@ -309,7 +344,7 @@ export function WorkspaceList({
           const reason = sessionUnavailable(workspace)
           return (
             <div key={id} className="card" data-current={here || undefined} data-saved={saved || undefined}>
-              <div className="workspace-head">
+              <div className="workspace-head" data-directory-key={'workspace-' + id}>
                 <h2 aria-label={name}>
                   <button aria-label={name} aria-description={panes.length === 1 ? '1 pane' : panes.length + ' panes'}
                     aria-expanded={expanded} onClick={() => toggle([id])}>
@@ -347,7 +382,7 @@ export function WorkspaceList({
               {needsInput && <span className="collapsed-alert">Needs input</span>}
               {expanded && panes.map((pane) => {
                 const target = id + '/' + pane.id
-                return <PaneRow unread={saved ? 0 : unread(id, pane)} key={pane.id} pane={pane} position={panePosition(workspace, pane)}
+                return <PaneRow target={target} unread={saved ? 0 : unread(id, pane)} key={pane.id} pane={pane} position={panePosition(workspace, pane)}
                   busy={busy} current={current === target}
                   draft={drafts.has(draftIdentity(target, pane.generation))} open={() => openPane(target)} />
               })}

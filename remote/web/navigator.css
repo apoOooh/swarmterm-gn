@@ -63,12 +63,12 @@
 .connection-device {
   gap: 7px;
   padding: 0 6px;
-  font-size: 13px;
+  font-size: var(--text-13);
   font-weight: 500;
   color: var(--muted);
 }
 .pc-id {
-  font: 13px ui-monospace, Consolas, monospace;
+  font: var(--text-13) ui-monospace, Consolas, monospace;
 }
 .connection-device [data-connection],
 .pane-state {
@@ -76,7 +76,7 @@
   align-items: center;
   gap: 6px;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: var(--text-12);
   font-weight: 550;
   color: var(--muted);
 }
@@ -95,7 +95,7 @@
 .pane-activity {
   display: grid;
   justify-items: end;
-  font-size: 12px;
+  font-size: var(--text-12);
   font-variant-numeric: tabular-nums;
   color: #c8c4ff;
 }
@@ -143,7 +143,7 @@
   max-width: 236px;
   gap: 7px;
   padding-inline: 5px;
-  font-size: 15px;
+  font-size: var(--text-15);
   font-weight: 650;
   letter-spacing: -0.015em;
   border-radius: 12px;
@@ -169,7 +169,7 @@
   }
   .create-bar button {
     gap: 5px;
-    font-size: 14px;
+    font-size: var(--text-14);
   }
 }
 .create-hint {
@@ -180,7 +180,7 @@
 .workspace-directory .card > p {
   margin: 0;
   padding: 0 14px 14px;
-  font-size: 14px;
+  font-size: var(--text-14);
 }
 .directory-tools[hidden],
 .workspace-heading button span,
@@ -208,6 +208,7 @@
 .workspace-heading {
   gap: 6px;
   margin-bottom: 14px;
+  flex-wrap: wrap;
 }
 .workspace-heading h1 {
   margin: 0;
@@ -224,7 +225,7 @@
   margin-left: auto;
   white-space: nowrap;
   color: var(--muted);
-  font-size: 14px;
+  font-size: var(--text-14);
   font-variant-numeric: tabular-nums;
 }
 .directory-tools {
@@ -241,6 +242,9 @@
 }
 .workspace-scope button {
   flex: 1;
+  min-width: 0;
+  flex-wrap: wrap;
+  row-gap: 0;
   padding: 0 12px;
   color: var(--muted);
   background: transparent;
@@ -254,7 +258,7 @@
   min-width: 22px;
   border-radius: 6px;
   background: #ffffff10;
-  font: 550 12px/21px system-ui, sans-serif;
+  font: 550 var(--text-12)/1.75 system-ui, sans-serif;
   text-align: center;
   padding-inline: 5px;
 }
@@ -368,7 +372,7 @@
   padding: 10px 6px;
   text-align: left;
   background: none;
-  font-size: 16px;
+  font-size: var(--text-base);
   font-weight: 650;
   letter-spacing: -0.02em;
   line-height: 1.3;
@@ -419,13 +423,13 @@
   gap: 6px;
 }
 .workspace-actions button {
-  font-size: 13px;
+  font-size: var(--text-13);
   padding-inline: 6px;
 }
 .collapsed-alert {
   display: block;
   padding: 0 14px 12px 61px;
-  font-size: 13px;
+  font-size: var(--text-13);
 }
 
 /* Keep the title, agent and status on a single touch target. */
@@ -440,6 +444,7 @@
   border-top: 1px solid var(--edge);
   border-radius: 0;
   text-align: left;
+  overflow-wrap: anywhere;
 }
 .workspace-directory .row:last-child {
   border-radius: 0 0 14px 14px;
@@ -471,22 +476,30 @@
   flex: 1;
   min-width: 0;
   gap: 2px;
-  font-size: 15px;
+  font-size: var(--text-15);
   font-weight: 550;
   line-height: 1.35;
 }
 .pane-description {
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--text-13);
   font-weight: 450;
 }
 .pane-description strong {
   margin-left: 8px;
-  font-size: 12px;
+  font-size: var(--text-12);
 }
 .pane-arrow {
   color: var(--muted);
   flex: none;
+}
+@container (max-width: 380px) {
+  .workspace-scope button { padding-inline: 4px; }
+  .workspace-directory .row > :is(.pane-state, .pane-activity) {
+    white-space: normal;
+    max-width: 40%;
+  }
+  .workspace-directory .pane-activity .pane-state { white-space: normal; }
 }
 @container (max-width: 340px) {
   .workspace-directory .row {
@@ -522,7 +535,7 @@
 }
 @container (max-width: 190px) {
   .workspace-head h2 button {
-    font-size: 14px;
+    font-size: var(--text-14);
   }
 }
 @container (max-width: 170px) {
@@ -572,7 +585,7 @@
 }
 .workspace-head .restore-workspace {
   color: var(--accent);
-  font-size: 14px;
+  font-size: var(--text-14);
   min-height: 44px;
 }
 @container workspace-card (max-width: 425px) {

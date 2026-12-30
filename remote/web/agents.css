@@ -52,7 +52,7 @@
   font-weight: 600;
 }
 .agent-readonly {
-  font-size: 13px;
+  font-size: var(--text-13);
   color: var(--muted);
   margin-inline: auto;
   padding-block: 8px;
@@ -69,7 +69,7 @@
   min-width: 44px;
   border-radius: 24px;
   color: var(--accent);
-  font-size: 13px;
+  font-size: var(--text-13);
   gap: 6px;
   background: #19363a;
   border: 1px solid #326065;
@@ -81,7 +81,7 @@
 }
 .agent-heading h2 {
   margin: 0 auto 0 0;
-  font-size: 18px;
+  font-size: var(--text-18);
 }
 .agent-heading button {
   width: 44px;
@@ -114,7 +114,7 @@
 .agent-rows small {
   display: block;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--text-13);
   font-variant-numeric: tabular-nums;
 }
 .agent-rows [data-state=running] {

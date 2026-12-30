@@ -34,7 +34,7 @@ export type MediaRef = {
 }
 export type MediaChunk = { mime: string; size: number; version: string; data: string }
 
-export type NoticeCheck = { pc: string; kind: 'waiting' | 'admin'; waits: string[] }
+export type NoticeCheck = { pc: string; kind: 'waiting' | 'admin' | 'account'; waits: string[] }
 export const MAX_NOTICE_CHECK = 64
 
 export type Request = {
@@ -420,7 +420,9 @@ export type RemoteTasks = {
 
 export type Response = {
   /** Presence advertises authenticated checks for displayed notifications. */
+  adminWait?: string
   noticesRevision?: number
+  alertAccounts?: { id: string; name: string; agent: string; usage?: RemoteUsage }[]
   settled?: NoticeCheck
   desktopVersion?: string
   splitResumeAvailable?: boolean

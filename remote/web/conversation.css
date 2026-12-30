@@ -41,7 +41,7 @@ footer {
   width: 38px;
   border-radius: 50%;
   text-align: center;
-  font: 24px/38px sans-serif;
+  font: calc(var(--text-base) * 24 / 16)/38px sans-serif;
   background: var(--panel);
   color: var(--accent);
 }
@@ -73,23 +73,21 @@ footer {
 }
 .thread small {
   margin-bottom: 4px;
+  flex-wrap: wrap;
+  row-gap: 4px;
   color: var(--text);
   font-weight: 650;
 }
 .message-time {
   display: none;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--text-12);
   font-weight: 400;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .chat-timestamps .thread .message-time {
   display: inline;
-}
-.chat-timestamps .thread small:has(> .message-time) {
-  flex-wrap: wrap;
-  row-gap: 4px;
 }
 .thread .agent-icon {
   width: 26px;
@@ -125,7 +123,7 @@ footer,
 }
 footer p {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--text-14);
 }
 /* The PC can send a long question and the user can queue several messages.
    Both must scroll independently without pushing Send behind the keyboard. */
@@ -167,7 +165,7 @@ footer p {
   padding: 3px 4px;
   max-height: calc(2lh + 6px);
   font: inherit;
-  font-size: 14px;
+  font-size: var(--text-14);
 }
 .waiting-message pre:focus-visible,
 .question pre:focus-visible {
@@ -181,7 +179,7 @@ footer p {
 .input-context button {
   min-width: 44px;
   flex: none;
-  font-size: 13px;
+  font-size: var(--text-13);
   line-height: 1.25;
   padding: 4px 8px;
 }
@@ -215,7 +213,7 @@ footer p {
   line-height: 1.3;
 }
 .question-actions:has(button) small {
-  font-size: 12px;
+  font-size: var(--text-12);
 }
 .question button {
   max-width: 54%;
@@ -306,6 +304,10 @@ footer p {
 .composer button {
   flex: none;
 }
+.composer .primary:not([aria-label=Send]) {
+  padding-block: 4px;
+  line-height: 1.35;
+}
 .composer-tools {
   display: contents;
 }
@@ -334,7 +336,7 @@ footer p {
 .recent-label {
   min-width: 0;
   flex: 1;
-  font-size: 16px;
+  font-size: var(--text-base);
 }
 .recent-label small {
   display: block;
@@ -349,6 +351,11 @@ footer p {
   footer {
     padding-inline: 10px;
   }
+}
+@media (max-width: 380px) {
+  /* At large text sizes, leave room for the draft between the file and
+     command buttons and the action. Its accessible name stays complete. */
+  .composer .hold-suffix { display: none; }
 }
 .compact-viewport .composer {
   padding-block: 4px max(4px, env(safe-area-inset-bottom));
@@ -400,7 +407,7 @@ footer p {
 }
 .short-viewport .notice-text,
 .short-viewport .notice-text [role='status'] {
-  font-size: 13px;
+  font-size: var(--text-13);
   line-height: 1.2;
 }
 .collapse-editor {
@@ -461,7 +468,7 @@ footer p {
   width: 44px;
   padding: 0;
   color: var(--accent);
-  font: bold 20px monospace;
+  font: bold calc(var(--text-base) * 20 / 16) monospace;
 }
 .slash-options {
   position: absolute;
@@ -491,11 +498,11 @@ footer p {
 }
 .slash-options code {
   color: var(--accent);
-  font-size: 15px;
+  font-size: var(--text-15);
 }
 .slash-options span {
   color: var(--muted);
-  font-size: 14px;
+  font-size: var(--text-14);
 }
 .thread .receipt {
   display: inline-flex;
@@ -503,6 +510,8 @@ footer p {
   gap: 5px;
   margin-left: auto;
   font-weight: 500;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .thread .receipt[aria-label='Delivery unknown'],
@@ -589,11 +598,11 @@ button.receipt-help[aria-expanded='false'] {
   background: var(--panel);
   border-left: 3px solid var(--accent);
   padding: 7px 10px 7px 14px;
-  font-size: 13px;
+  font-size: var(--text-13);
   line-height: 1.4;
 }
 .reply-preview > div { min-width: 0; }
 .reply-preview b, .reply-preview span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .reply-preview b { color: var(--accent); }
 .reply-preview span { color: var(--muted); }
-.thread small button.reply-to:has(span) { width: auto; padding-inline: 8px; gap: 5px; font-size: 12px; color: var(--accent); }
+.thread small button.reply-to:has(span) { width: auto; padding-inline: 8px; gap: 5px; font-size: var(--text-12); color: var(--accent); }

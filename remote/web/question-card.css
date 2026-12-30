@@ -33,7 +33,7 @@
 }
 .question-progress {
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--text-13);
   margin-bottom: 5px;
 }
 .question-progress strong {
@@ -64,7 +64,7 @@
   padding: 8px 10px;
   min-height: 46px;
   background: var(--raised);
-  font-size: 15px;
+  font-size: var(--text-15);
   line-height: 1.35;
   border-radius: 10px;
   border: 1px solid var(--edge);
@@ -90,6 +90,6 @@
   padding: 6px 12px;
   border-top: 1px solid var(--edge);
 }
-.question-footer button { flex: 0 1 auto; }
+.question-footer button { flex: 0 1 auto; overflow-wrap: anywhere; }
 .question-footer .primary { min-width: 46%; }
 .question-footer button:first-child { background: transparent; color: var(--muted); }

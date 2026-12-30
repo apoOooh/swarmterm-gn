@@ -21,7 +21,12 @@ Remote control is optional and requires a Rudelbruder account.
   credentials. The phone retains its non-exportable pairing key in IndexedDB
   until you forget the phone or clear site data. Pairing links contain a secret.
 - If you turn on notifications on the phone, the gateway stores the push address
-  and subscription encryption information, PC ID, account, kind and time.
+  and subscription encryption information, PC ID, owner, kind, event filters,
+  usage thresholds, opaque profile exclusions and time. For delivery, the
+  gateway can see request categories and, when an account subscription is
+  active, account event types, an opaque per-pairing account reference and
+  usage percentages at threshold crossings. It can correlate these events.
+  It sees hashes of push endpoints to suppress alerts on the visible browser.
   The gateway sees a random token for each question or admin request and
   an optional random chat reference. It encrypts them and the PC ID for the
   browser. Google, Mozilla, Apple or Microsoft see delivery timing, the gateway
@@ -30,7 +35,7 @@ Remote control is optional and requires a Rudelbruder account.
   browser checks tokens with the PC over its encrypted connection. The PC
   remembers up to 1,024 finished requests by token and kind in memory.
   Names and question text are excluded. If you opt in, your phone stores
-  workspace and chat names locally for notifications, including on the lock
+  workspace, chat or account names locally for notifications, including on the lock
   screen. Turn off that option to remove the saved names. The gateway deletes the
   address when you turn notifications off, sign out in that browser, revoke the phone
   or PC, or the vendor reports it as gone. Revoking the phone in a desktop version
@@ -269,7 +274,7 @@ The table lists connections the application opens. See the remote control disclo
 |---|---|---|
 | Outbound WSS to swarmterm.rudelbruder.de and browser SSO through auth.rudelbruder.de | When remote control is enabled. With [Remote before sign-in](docs/remote-before-login.md) also after a restart, before sign-in | Off |
 | SSH through your installed `plink.exe` to a server you added. The sudo password you type on the phone passes the gateway only inside the end-to-end encrypted channel. It is not stored on the phone, the gateway or the PC. | When you read a host key in Settings, and when you answer an agent's admin request | Off (`src-tauri/src/admin/`) |
-| From the gateway to `fcm.googleapis.com`, `updates.push.services.mozilla.com`, `*.push.apple.com` or `*.notify.windows.com`, whichever your phone's browser uses. A push message can carry an encrypted PC ID, random wait token and chat reference (`remote/gateway/push.mjs`) | When an agent waits for an answer or asks for administrator access and no phone shows the page, or when you tap Send test | Off until you turn on notifications in that browser |
+| From the gateway to `fcm.googleapis.com`, `updates.push.services.mozilla.com`, `*.push.apple.com` or `*.notify.windows.com`, whichever your phone's browser uses. A push message can carry an encrypted PC ID, random wait token, event category, usage percentage, opaque account ID and chat reference (`remote/gateway/push.mjs`) | For subscribed input, administrator or account events while away, or when you tap Send test | Off until you turn on notifications in that browser |
 | The installed `claude` or `codex` CLI, started without a prompt to list its commands, skills and models. The CLI may contact its own provider with the pane's account. The paired phone receives names and descriptions, no account data. | When you open the slash command list or the model picker on a paired phone | Off until remote control is enabled (`src-tauri/src/remote_commands.rs`) |
 | Local MCP server on `127.0.0.1` (random port). Panes and their agents connect to it with a per-pane token. It is not reachable from other computers. | While the app runs unless an administrator sets `DisableMcp` | On by default (`src-tauri/src/mcp/mod.rs`) |
 | Status line and hook commands call the same local server on `127.0.0.1`. The Claude hook sends lifecycle names and ids, a length + hash of each prompt and of the last reply, and, after a tool call, the agent's working folder plus the path of an image or video it read or wrote, and, when Claude opens a choice dialog, how many options each question has and whether it is multi-select (never file content, commands, prompt text or question and option texts). The app keeps the folder in memory only. | When an agent CLI runs them | On (`src-tauri/src/statusline/probe.rs`, `src-tauri/src/hook/post.rs`, `src-tauri/src/hook/mod.rs`) |

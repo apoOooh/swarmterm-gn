@@ -88,7 +88,24 @@ let retryNow: (() => void) | undefined
 let probe: (() => void) | undefined
 let pushSocket: WebSocket | undefined
 type PushKind = NoticeCheck['kind']
-type Alert = { type: PushKind; wait: string; notice?: string }
+export type AlertDetail = { event: string; account?: string; from?: number; to?: number }
+type Alert = { type: PushKind; wait: string; notice?: string } & Partial<AlertDetail>
+let advancedSocket: WebSocket | undefined
+let accountSocket: WebSocket | undefined
+let catalog: ((rows: NonNullable<Response['launch']>) => Promise<Response['alertAccounts']>) | undefined
+let replayBlockers: (() => void) | undefined
+export function registerAlertCatalog(read: NonNullable<typeof catalog>, replay: () => void) {
+  catalog = read
+  replayBlockers = replay
+}
+export function replayAccount(slot: string) {
+  const alert = waits.get('account:' + slot)
+  // A replay of an unresolved hard limit is not a new threshold crossing.
+  if (alert) tellGateway('notify', { ...alert, from: undefined, to: undefined })
+}
+export function alertPairing() {
+  return device?.secret && !state.getState().paused ? device.secret : undefined
+}
 const waits = new Map<string, Alert>()
 const settled = new Map<string, PushKind>()
 let noticesRevision = 0
@@ -383,14 +400,14 @@ if (typeof window !== 'undefined') window.addEventListener('online', wakeRemote)
  * on reconnect. The gateway limits the rate and stays silent
  * while a phone shows the page.
  */
-export function notifyPhone(kind: PushKind, tid = '') {
+export function notifyPhone(kind: PushKind, tid = '', detail?: AlertDetail, pane = tid) {
   if (!device?.secret) return false
   const key = kind + ':' + tid
   let alert = waits.get(key)
   if (!alert) {
-    alert = { type: kind, wait: random() }
-    if (kind === 'waiting' && tid) {
-      try { alert.notice = noticeFor(tid) } catch { /* Pane is retiring. */ }
+    alert = { type: kind, wait: random(), ...detail }
+    if ((kind === 'waiting' || kind === 'account') && pane) {
+      try { alert.notice = noticeFor(pane) } catch { /* Pane is retiring. */ }
     }
     waits.set(key, alert)
     noticesRevision++
@@ -415,6 +432,7 @@ export function settlePhone(kind: PushKind, tid = '') {
 
 function tellGateway(kind: 'notify' | 'settled', alert: Alert) {
   if (!device?.secret || !socket || socket !== pushSocket || socket.readyState !== 1) return false
+  if (alert.type === 'account' && accountSocket !== socket) return false
   socket.send(JSON.stringify({ kind, ...alert }))
   return true
 }
@@ -424,7 +442,7 @@ function noticeReply(q: Request): Response {
   if (q.op !== 'notices.check' || !checks || !device?.secret || checks.pc !== device.id ||
       !Object.keys(q).every(key => ['op', 'id', 'checks'].includes(key)) ||
       !Object.keys(checks).every(key => ['pc', 'kind', 'waits'].includes(key)) ||
-      (checks.kind !== 'waiting' && checks.kind !== 'admin') ||
+      (checks.kind !== 'waiting' && checks.kind !== 'admin' && checks.kind !== 'account') ||
       !Array.isArray(checks.waits) || !checks.waits.length || checks.waits.length > MAX_NOTICE_CHECK ||
       !checks.waits.every(valid) || new Set(checks.waits).size !== checks.waits.length)
     return { id, error: 'Invalid notification check.' }
@@ -601,6 +619,13 @@ function connect() {
       try {
         const inventory = await execute({ id: 'inventory', op: 'workspace.list' }, watching, undefined, q)
         const admin = adminView()
+        if (admin?.request) inventory.adminWait = waits.get('admin:')?.wait
+        if (advancedSocket === ws && catalog && inventory.launch) {
+          const accounts = await catalog(inventory.launch).catch(() => undefined)
+          // Never displace a workspace with optional settings data.
+          if (accounts && new TextEncoder().encode(JSON.stringify([inventory, accounts])).length < 724000)
+            inventory.alertAccounts = accounts
+        }
         const serialized = JSON.stringify([inventory, admin, noticesRevision])
         if (serialized !== previous && watching()) {
           await send(session, { ...inventory, desktopVersion, splitResumeAvailable: true, admin, noticesRevision, tasksAvailable: true, settingsAvailable: true, taskControlAvailable: true, event: 'workspace.changed' })
@@ -755,12 +780,15 @@ function connect() {
         // An older gateway would pass the frame on to the phone, which drops the connection.
         const newConnection = pushSocket !== ws
         pushSocket = msg.push === true ? ws : undefined
+        advancedSocket = msg.alerts === 1 ? pushSocket : undefined
+        accountSocket = msg.accounts === true ? advancedSocket : undefined
         remoteLog('online', { beats, connect_ms: Date.now() - started })
         // A request may have come in while the gateway was away, or its
         // notification went into a socket that was already dead.
         if (pushSocket && newConnection) {
           void remindPhone()
           for (const alert of waits.values()) if (alert.type === 'waiting') tellGateway('notify', alert)
+          replayBlockers?.()
         }
         if (enrollment || state.getState().checkingRegistration) {
           endEnrollment()
@@ -769,6 +797,9 @@ function connect() {
           void save(d).catch(() => device === d ? disable() : undefined)
         }
         patch({ status: 'Online', code: '', signInNotice: '', checkingRegistration: false })
+      } else if (msg.kind === 'accountAlerts' && advancedSocket === ws) {
+        accountSocket = msg.enabled === true ? ws : undefined
+        if (!accountSocket) for (const [key, alert] of waits) if (alert.type === 'account') waits.delete(key)
       } else if (msg.kind === 'left' || msg.kind === 'joined') {
         if (msg.kind === 'joined' && handshake) return restart('pairing_replaced')
         resetPeer(msg.kind === 'joined')

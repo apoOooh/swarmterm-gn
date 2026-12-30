@@ -96,7 +96,7 @@
   align-items: center;
   justify-content: space-between;
   padding-left: 14px;
-  font: 600 13px ui-monospace, monospace;
+  font: 600 var(--text-13) ui-monospace, monospace;
   color: var(--muted);
   border-bottom: 1px solid var(--edge);
 }

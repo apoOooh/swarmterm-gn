@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createECDH, randomBytes, createPublicKey, verify } from 'node:crypto'
+import { createECDH, createHash, randomBytes, createPublicKey, verify } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
@@ -236,15 +236,188 @@ pushTest('subscriptions end by switch, sign-out, revoke, unpairing on the PC and
   assert.equal((await f.http('push/status', { id, kind: 'waiting', endpoint: endpoint('two') })).status, 404)
 })
 
-pushTest('an endpoint has one owner and one kind, and the oldest rows make room', async (f) => {
+pushTest('an endpoint has one owner and kind, capacity rejects new endpoints without evicting others', async (f) => {
   const { id, token } = await f.enroll()
   await f.subscribe(id, 'admin', 'one')
   await f.subscribe(id, 'waiting', 'one')
   assert.equal(await f.on(id, 'admin', 'one'), false)
-  for (let i = 0; i < PUSH_LIMIT; i++) await f.subscribe(id, 'waiting', 'n' + i)
-  assert.equal(await f.on(id, 'waiting', 'one'), false)
+  for (let i = 1; i < PUSH_LIMIT; i++) assert.equal(await f.subscribe(id, 'waiting', 'n' + i), 200)
+  assert.equal(await f.subscribe(id, 'waiting', 'overflow'), 409)
+  assert.equal(await f.on(id, 'waiting', 'one'), true)
+  assert.equal(await f.subscribe(id, 'waiting', 'one'), 200)
   const pc = await f.open('desktop', { id, token })
   assert.equal((await f.notify(pc, 'waiting')).length, PUSH_LIMIT)
+})
+
+const browserKeys = () => ({
+  p256dh: createECDH('prime256v1').generateKeys().toString('base64url'),
+  auth: randomBytes(16).toString('base64url'),
+})
+async function sendAlert(f, pc, type, data = {}) {
+  pc.send(JSON.stringify({ kind: 'notify', type, wait: random(), ...data }))
+  await f.settle(pc)
+  return f.sent.splice(0)
+}
+
+pushTest('filters require a valid owner, bounded policy and encryption for account alerts', async f => {
+  const { id } = await f.enroll()
+  assert.equal((await (await f.http('push')).json()).alerts, 1)
+  const sub = { id, kind: 'account', endpoint: endpoint('device'), keys: browserKeys() }
+  const policy = { events: ['fiveWarn', 'weekWarn', 'fiveLimit', 'failed'], five: [70, 90], week: [95],
+    excluded: Array.from({ length: 16 }, () => random()) }
+  const save = async (data, owner) => (await f.http('push/subscribe', { ...sub, ...data }, owner)).status
+  const status = async () => (await f.http('push/status', sub)).json()
+  assert.equal(await save({ policy }, 'b'), 404)
+  assert.equal(await save({ policy }), 200)
+  assert.deepEqual(await status(), { on: true, policy })
+  for (const invalid of [null, undefined, [], {}, { events: ['unknown'] }, { events: ['question'] },
+    { events: ['login', 'login'] }, { ...policy, ignored: true }, { ...policy, week: [100] },
+    { ...policy, five: [81] }, { ...policy, excluded: [...policy.excluded, random()] },
+    { ...policy, excluded: ['name'] }, { ...policy, five: '50' }])
+    assert.equal(await save({ policy: invalid }), 400)
+  assert.equal(await save({ policy, keys: undefined }), 400)
+  assert.equal(await save({ policy, keys: { auth: 'invalid' } }), 400)
+  assert.equal(await save({ policy: { events: ['question'], week: [] }, kind: 'waiting' }), 400)
+  assert.equal(await save({ policy, kind: 'admin' }), 400)
+  assert.deepEqual(await status(), { on: true, policy })
+  assert.equal((await f.http('push/unsubscribe', sub)).status, 200)
+  assert.deepEqual(await status(), { on: false })
+  assert.equal(await f.subscribe(id, 'waiting', 'device'), 200)
+  assert.deepEqual(await (await f.http('push/status', { ...sub, kind: 'waiting' })).json(), { on: true })
+})
+
+pushTest('account consent is announced only while at least one active subscription exists', async f => {
+  const d = await f.enroll()
+  const pc = await f.open('desktop', d)
+  const sub = { id:d.id, kind:'account', endpoint:endpoint('consent'), keys:browserKeys(), policy:{events:['login']} }
+  assert.equal(pc.frames[0].accounts, undefined)
+  assert.equal((await f.http('push/subscribe', sub)).status, 200)
+  await f.settle(pc)
+  assert.ok(pc.frames.some(m => m.kind === 'accountAlerts' && m.enabled === true))
+  assert.equal((await f.http('push/unsubscribe', sub)).status, 200)
+  await f.settle(pc)
+  assert.ok(pc.frames.some(m => m.kind === 'accountAlerts' && m.enabled === false))
+})
+
+pushTest('each phone gets one encrypted alert per matching crossing, without names in payload or logs', async f => {
+  const first = await f.enroll(), other = await f.enroll()
+  const pc = await f.open('desktop', first)
+  const account = random()
+  const save = async (name, policy, id = first.id) => {
+    const sub = { id, kind: 'account', endpoint: endpoint(name), keys: browserKeys(), policy }
+    assert.equal((await f.http('push/subscribe', sub)).status, 200)
+  }
+  await save('phone', { events: ['fiveWarn', 'fiveLimit', 'failed'], five: [75, 80] })
+  await save('tablet', { events: ['fiveWarn', 'weekWarn', 'weekLimit'], five: [85], week: [95] })
+  await save('filtered', { events: ['fiveWarn', 'weekWarn', 'fiveLimit', 'failed'], five: [80], excluded: [account] })
+  await save('muted', { events: [] })
+  await save('elsewhere', { events: ['fiveWarn'], five: [70] }, other.id)
+  const alert = async (event, data = {}) => {
+    const sent = await sendAlert(f, pc, 'account', { account, event, ...data })
+    for (const { body, headers } of sent) {
+      assert.equal(headers['Content-Encoding'], 'aes128gcm')
+      assert.equal(headers.TTL, '600')
+      assert.ok(body.length > 200 && body.length < 640)
+      assert.ok(!body.includes(account))
+      assert.ok(!JSON.stringify(headers).includes(account))
+    }
+    return sent.map(row => row.url.split('/').at(-1)).sort()
+  }
+  assert.deepEqual(await alert('fiveWarn', { from: 55, to: 84, private: 'omit'.repeat(500) }), ['phone'])
+  assert.deepEqual(await alert('fiveWarn', { from: 80, to: 85 }), ['tablet'])
+  assert.deepEqual(await alert('fiveWarn', { from: 85, to: 90 }), [])
+  assert.deepEqual(await alert('weekWarn', { from: 94, to: 95 }), ['tablet'])
+  assert.deepEqual(await alert('fiveLimit'), ['phone'])
+  assert.deepEqual(await alert('fiveLimit', { from: 60, to: 100 }), ['phone', 'tablet'])
+  assert.deepEqual(await alert('weekLimit'), ['tablet'])
+  assert.deepEqual(await alert('failed'), ['phone'])
+  assert.deepEqual(await alert('failed', { account: random() }), ['filtered', 'phone'])
+  for (const bad of [{ event: 'other' }, { wait: undefined }, { account: 'mail' }, { account: undefined },
+    { from: -1 }, { to: 101 }, { from: '0' }, { to: 80.1 }, { to: 0 }])
+    assert.deepEqual(await alert('fiveWarn', { from: 0, to: 95, ...bad }), [])
+  assert.doesNotMatch(JSON.stringify(f.events), /omit|fiveWarn|weekLimit|fcm\.|mail/)
+  assert.ok(!JSON.stringify(f.events).includes(account))
+})
+
+pushTest('waiting filters are per PC, with unclassified input and legacy waiting preserved', async f => {
+  const first = await f.enroll(), other = await f.enroll()
+  const pc = await f.open('desktop', first), pc2 = await f.open('desktop', other)
+  const sub = { id: first.id, kind: 'waiting', endpoint: endpoint('one') }
+  for (const [id, events] of [[first.id, ['question', 'plan']], [other.id, ['other', 'permission']]])
+    assert.equal((await f.http('push/subscribe', { ...sub, id, policy: { events } })).status, 200)
+  await f.subscribe(first.id, 'waiting', 'legacy')
+  const recipients = async (actor, event) => (await sendAlert(f, actor, 'waiting', { event }))
+    .map(row => row.url.split('/').at(-1)).sort()
+  assert.deepEqual(await recipients(pc, 'plan'), ['legacy', 'one'])
+  assert.deepEqual(await recipients(pc, 'continue'), ['legacy'])
+  assert.deepEqual(await recipients(pc, undefined), ['legacy'])
+  assert.deepEqual(await recipients(pc, 'failed'), [])
+  assert.deepEqual(await recipients(pc2, 'plan'), [])
+  assert.deepEqual(await recipients(pc2, 'permission'), ['one'])
+  assert.deepEqual(await recipients(pc2, undefined), ['one'])
+})
+
+pushTest('a visible phone holds only its own blockers and settlement prevents replay', async f => {
+  const device = await f.enroll()
+  const pc = await f.open('desktop', device)
+  for (const name of ['phone', 'tablet']) {
+    const sub = { id: device.id, kind: 'account', endpoint: endpoint(name), keys: browserKeys(),
+      policy: { events: ['failed', 'switched', 'login', 'fiveWarn'] } }
+    assert.equal((await f.http('push/subscribe', sub)).status, 200)
+  }
+  const phone = await f.open('browser', { id: device.id, beats: true })
+  const recipients = [createHash('sha256').update(endpoint('phone')).digest('hex')]
+  async function visible(value) {
+    phone.send(JSON.stringify({ kind: 'visible', visible: value, recipients }))
+    await f.settle(phone)
+    return f.sent.splice(0).map(row => row.url)
+  }
+  const wait = random()
+  assert.deepEqual(await sendAlert(f, pc, 'account', { wait, event: 'failed' }), [])
+  assert.deepEqual(await visible(true), [endpoint('tablet')])
+  assert.deepEqual(await visible(true), [])
+  pc.send(JSON.stringify({ kind: 'settled', type: 'account', wait }))
+  await f.settle(pc)
+  assert.deepEqual(await visible(false), [])
+  assert.deepEqual(await visible(true), [])
+  const crossing = await sendAlert(f, pc, 'account', {event:'fiveLimit', from:80, to:100, account:random()})
+  assert.deepEqual(crossing.map(row => row.url), [endpoint('tablet')])
+  for (const event of ['switched', 'login']) {
+    const sent = await sendAlert(f, pc, 'account', { event })
+    assert.deepEqual(sent.map(row => row.url), [endpoint('tablet')])
+  }
+  assert.deepEqual(await visible(false), [endpoint('phone')])
+  assert.deepEqual(await visible(false), [])
+})
+
+pushTest('muted account alerts and routine updates cannot consume the action-required budget', async f => {
+  const device = await f.enroll()
+  const pc = await f.open('desktop', device)
+  const sub = { id: device.id, kind: 'account', endpoint: endpoint('phone'), keys: browserKeys(),
+    policy: { events: ['failed', 'fresh'] } }
+  assert.equal((await f.http('push/subscribe', sub)).status, 200)
+  const count = async event => {
+    let total = 0
+    for (let i = 0; i < 12; i++) total += (await sendAlert(f, pc, 'account', { event })).length
+    return total
+  }
+  assert.equal(await count('login'), 0)
+  assert.equal(await count('fresh'), 10)
+  assert.equal(await count('failed'), 10)
+})
+
+pushTest('muting a recipient while a notification waits cancels that delivery', async f => {
+  const device = await f.enroll()
+  const pc = await f.open('desktop', device)
+  const phone = await f.open('browser', { id: device.id, beats: true })
+  const sub = { id: device.id, kind: 'waiting', endpoint: endpoint('phone') }
+  const update = events => f.http('push/subscribe', { ...sub, policy: { events } })
+  assert.equal((await update(['plan'])).status, 200)
+  assert.deepEqual(await sendAlert(f, pc, 'waiting', { event: 'plan' }), [])
+  assert.equal((await update(['question'])).status, 200)
+  phone.send(JSON.stringify({ kind: 'visible', visible: false }))
+  await f.settle(phone)
+  assert.deepEqual(f.sent, [])
 })
 
 pushTest('a PC cannot flood its phones, and one kind does not use up the other', async (f) => {
@@ -264,7 +437,7 @@ pushTest('nothing is sent while a phone shows the page', async (f) => {
   const pc = await f.open('desktop', { id, token })
   assert.equal(pc.frames[0].push, true)
   const phone = await f.open('browser', { id, beats: true })
-  assert.deepEqual(phone.frames, [{ kind: 'joined', beats: true, push: true }])
+  assert.deepEqual(phone.frames, [{ kind: 'joined', beats: true, push: true, alerts: 1 }])
   assert.deepEqual(await f.notify(pc, 'waiting'), [])
   pc.send('{"kind":"settled","type":"waiting"}')
   await f.settle(pc)
@@ -490,6 +663,31 @@ test('the service worker shows a fixed text and opens only its own page', async 
     }
     return { fire, shown, opened, handlers }
   }
+  const account = worker('account')
+  const event = { pc: random(), wait: random(), event: 'fiveWarn', account: random(), to: 93, text: 'private' }
+  await account.fire('push', { data: { json: () => event } })
+  assert.equal(account.shown[0].title, 'Five-hour usage warning')
+  assert.match(account.shown[0].body, /^93% used/)
+  assert.equal(JSON.stringify(account.shown).includes('private'), false)
+  assert.equal(account.shown[0].tag, 'account:' + event.pc + ':' + event.account + ':five')
+  await account.fire('notificationclick', { notification: { close() {}, data: account.shown[0].data } })
+  assert.deepEqual(account.opened, ['/#account=' + event.pc + ':' + event.account])
+  const routed = []
+  const active = worker('account', [{ url: origin + '/', focus: async () => {},
+    postMessage: (m, ports) => m.input ? routed.push(m.input)
+      : ports[0].postMessage(m.checkAccount === event.pc ? 'matching' : false) }])
+  await active.fire('notificationclick', { notification: { close() {}, data: account.shown[0].data } })
+  assert.deepEqual(routed, ['#account=' + event.pc + ':' + event.account])
+  const pane = random()
+  await account.fire('push', { data: { json: () => ({ ...event, event: 'continueFailed', notice: pane }) } })
+  await account.fire('notificationclick', { notification: { close() {}, data: account.shown[1].data } })
+  assert.equal(account.opened[1], '/#input=' + event.pc + '.' + pane)
+  const replacement = random()
+  await account.fire('push', { data: { json: () => ({ ...event, event: 'fiveLimit', wait: replacement }) } })
+  await account.fire('push', { data: { json: () => ({ ...event, event: 'weekLimit', wait: random() }) } })
+  assert.equal(account.shown[2].tag, account.shown[0].tag)
+  assert.equal(account.shown[2].data.wait, replacement)
+  assert.notEqual(account.shown[3].tag, account.shown[0].tag)
   const admin = worker('admin'), waiting = worker('waiting')
   await admin.fire('push', { data: { text: () => 'ignored' } })
   await waiting.fire('push')
@@ -501,6 +699,10 @@ test('the service worker shows a fixed text and opens only its own page', async 
   const click = { notification: { close: () => closed++ } }
   await admin.fire('notificationclick', click)
   assert.deepEqual(admin.opened, ['/'])
+  const request = { pc: random(), wait: random() }
+  await admin.fire('push', { data: { json: () => request } })
+  await admin.fire('notificationclick', { notification: { close() {}, data: admin.shown[1].data } })
+  assert.equal(admin.opened[1], '/#admin=' + request.pc + ':' + request.wait)
   const page = (path) => ({ url: origin + path, focus: async () => void focused++ })
   const open = worker('admin', [page('/signed-out.html'), page('/')])
   await open.fire('notificationclick', click)

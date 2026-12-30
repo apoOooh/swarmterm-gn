@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { watchNotices, type Kind } from '../../remote/web/push'
+import { watchNotices } from '../../remote/web/push'
+import type { Kind } from '../../remote/web/push-subscription'
 import { random } from './channel'
 import { MAX_NOTICE_CHECK, type Request, type Response } from './protocol'
 
@@ -17,7 +18,7 @@ function browser() {
       getNotifications: async () => list[path.split('/')[2] as Kind],
     })),
   })
-  const list = { admin: [] as unknown[], waiting: [] as unknown[] }
+  const list: Record<Kind, unknown[]> = { admin: [], waiting: [], account: [] }
   const page = new EventTarget()
   vi.stubGlobal('navigator', { serviceWorker })
   vi.stubGlobal('location', { href: 'https://remote.test/' })

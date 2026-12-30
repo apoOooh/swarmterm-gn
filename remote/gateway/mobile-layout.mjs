@@ -94,7 +94,7 @@ export function registerLayout(mobile) {
     assert.deepEqual(await label.locator('span').allTextContents(), ['Web v' + version, 'Desktop unknown'])
     for (const [width, height] of [[555, 814], [320, 640], [280, 540], [844, 390]]) {
       await resize(page, width, height)
-      await page.locator('.rs-content').evaluate(el => { el.scrollTop = el.scrollHeight })
+      await page.getByRole('tabpanel', { name: 'General' }).evaluate(el => { el.scrollTop = el.scrollHeight })
       assert.equal(await heading.evaluate(el => getComputedStyle(el).outlineStyle), 'none')
       assert.ok(await label.evaluate(el => {
         const rect = el.getBoundingClientRect()

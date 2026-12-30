@@ -39,7 +39,7 @@
 .draw-editor button[aria-pressed=true] { border-color: var(--accent); color: var(--accent); background: #71edbf1f; }
 .draw-editor button span { width: 26px; height: 26px; border-radius: 50%; border: 1px solid #ffffff55; }
 .draw-editor .draw-apply { margin-left: auto; padding: 0 14px; color: var(--bg); background: var(--accent); font-weight: bold; }
-.draw-editor label { min-height: 44px; padding-inline: 14px; font-size: 14px; gap: 12px; }
+.draw-editor label { min-height: 44px; padding-inline: 14px; font-size: var(--text-14); gap: 12px; }
 .draw-editor label span { min-width: 66px; }
 .draw-editor input[type=range] { flex: 1; width: 0; min-width: 0; height: 42px; accent-color: var(--accent); padding: 0; }
 .draw-stage {
@@ -81,7 +81,7 @@
 /* Share spare space after measuring each label so Draw leaves room for Actual size. */
 .media-tools:has(button:nth-child(3)) button {
   flex: 1 1 max-content;
-  font-size: 14px;
+  font-size: var(--text-14);
   gap: 4px;
 }
 @media (max-width: 460px) {

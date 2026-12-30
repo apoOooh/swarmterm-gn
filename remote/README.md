@@ -173,7 +173,7 @@ earlier behavior, so gateway, phone page and desktop can be updated in any order
 | `online` and `joined` with `beats` | The gateway answers `{"kind":"ping"}` with `pong` and sends its own pings to the PC every five seconds. |
 | `pong` with `quiet` | Milliseconds since the PC's own code last answered. The phone warns above 20 seconds. |
 | `online` and `joined` with `push` | The gateway can send notifications. Only then the PC sends `notify` and the phone `visible`. |
-| PC `notify` with `type` | `admin` or `waiting`, a random `wait` per request and optionally a chat reference (`notice`). |
+| PC `notify` with `type` | `admin`, `waiting` or `account`, a random `wait` per request and optionally a chat reference (`notice`). |
 | PC `settled` with `type` | Drops the deferred alert for that exact `wait`. Older PCs identify a chat or kind only. |
 | PC hello `paired: false` | No phone is paired. The gateway deletes the PC's push subscriptions. |
 | Phone `visible` | Whether the page is in view. A phone that never says counts as in view. |
@@ -213,14 +213,23 @@ A subscription abandons a read after 30 seconds and tries again 30 seconds later
 The gateway ignores control frames it does not know, from the PC and from phones
 with `beats`.
 
-A `notify` that arrives while a phone has the page in view is kept back. The
-gateway sends it if that phone hides or leaves within 40 seconds, because a phone
-that lost its network counts as in view for up to 35.
+A visible phone suppresses its own informational pushes. When it leaves,
+the gateway can release unresolved requests for that recipient. It holds
+tokenized input requests for up to an hour, other tokenized requests for
+five minutes and legacy untokenized alerts for 40 seconds.
 
 ### Notifications
 
-A browser registers `public/sw.js` once per kind, under `/notify/admin/` and
-`/notify/waiting/`, and gets one push subscription for each. Test pushes and
+A browser registers `public/sw.js` once per kind, under `/notify/admin/`,
+`/notify/waiting/` and `/notify/account/`, and gets one push subscription
+for each. Version 1 of the alerts extension advertises `alerts: 1`.
+The gateway stores per-browser policies in `push_policy` and applies them
+before delivery. Waiting subscriptions without a policy receive all input
+requests. Account subscriptions require an explicit policy and encryption
+keys. The PC uses the gateway's account subscription signal to gate account
+frames. Filters, event types, threshold crossings and opaque profile
+handles are visible to the gateway. Visible clients send endpoint hashes
+so another browser can still receive alerts. Test pushes and
 subscriptions without encryption keys use an empty payload. The gateway
 uses subscription keys (`p256dh`, `auth`) from subscribe or authenticated
 status to encrypt `{pc,wait}` for Web Push. A waiting chat may also include a
@@ -244,10 +253,10 @@ No cancellation push is sent.
 
 | Request | Meaning |
 | --- | --- |
-| `GET /api/push` | The VAPID public key as `key`. Older gateways answer 403. |
-| `POST /api/push/subscribe` | `id` (PC), `kind` and `endpoint`. The oldest of more than 20 per PC is removed. |
+| `GET /api/push` | The VAPID public key as `key` and `alerts: 1` for per-event filters. Gateways without push answer 403. |
+| `POST /api/push/subscribe` | `id` (PC), `kind` and `endpoint`. At most 30 per PC. A new endpoint over capacity gets 409. |
 | `POST /api/push/unsubscribe` | `endpoint` and `id`. Without `id` for every PC. Returns as `left` how many PCs still use the endpoint. |
-| `POST /api/push/status` | Same fields as subscribe. Returns `on`. Does not extend the session. |
+| `POST /api/push/status` | Same fields as subscribe. Returns `on` and any saved `policy`. Does not extend the session. |
 | `POST /api/push/test` | Same fields. Sends one push to this browser. 502 if the push service refused it, 429 above the limit. |
 
 Subscriptions are in the table `push` of `remote.sqlite`. The VAPID key is
