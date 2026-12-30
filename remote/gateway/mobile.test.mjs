@@ -883,12 +883,16 @@ mobile('new session guards partial, parked, empty and saved-only workspaces', as
   assert.equal(await button(dialog, 'Start session').count(), 0)
   const size = page.viewportSize()
   await page.setViewportSize({ width: 390, height: 420 })
-  await dialog.locator('.create-fields').evaluate((el) => { el.scrollTop = el.scrollHeight })
+  // The dialog follows the visual viewport a moment after the resize.
+  await page.waitForFunction(() => {
+    const area = document.querySelector('.create-fields')
+    area.scrollTop = area.scrollHeight
+    return area.querySelector('select').getBoundingClientRect().bottom < area.getBoundingClientRect().top
+  })
   const inView = () => picker.evaluate((el) => {
     const field = el.getBoundingClientRect(), area = el.closest('.create-fields').getBoundingClientRect()
     return field.top >= area.top && field.bottom <= area.bottom
   })
-  assert.equal(await inView(), false)
   // A browser may refuse to open the picker. The field must still be reachable.
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
