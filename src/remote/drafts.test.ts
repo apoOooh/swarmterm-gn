@@ -155,6 +155,16 @@ describe('mobile waiting drafts', () => {
     expect(drafts(manual, { type: 'result', id, ok: false, unsent: true, left: true }).waiting).toEqual([])
   })
 
+  it('keeps the quote when a message is held after its pane has changed', () => {
+    const send = Symbol()
+    const actions: Parameters<typeof drafts>[1][] = [
+      { type: 'quote', origin, quote: '> Quoted\n' }, { type: 'edit', origin, text: 'Reply' }, { type: 'send', id: send },
+      { type: 'inventory', rows: inventory('second') },
+      { type: 'result', id: send, ok: true, waiting: { key: 1, agent: 'codex', action: '' } },
+    ]
+    expect(actions.reduce(drafts, initialDrafts).previous)
+      .toEqual([{ text: '> Quoted\nReply', from: origin, status: 'unsent' }])
+  })
   it('recovers unsent copies across disconnect, navigation, removal and replacement, including a late hold', () => {
     for (const state of [
       drafts(newer, { type: 'stop' }),

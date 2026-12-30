@@ -148,7 +148,7 @@ export function drafts(state: State, action: Action): State {
       // Generation rotation may have moved this exact send into recovery.
       const resolve = (d: Draft): Draft => {
         if (d.pending !== action.id) return d
-        if (action.ok && action.waiting) return { text: d.text, from: d.origin ?? d.from, status: 'unsent' }
+        if (action.ok && action.waiting) return { text: (d.quote ?? '') + d.text, from: d.origin ?? d.from, status: 'unsent' }
         if (action.ok && d.origin) return empty
         const status = action.ok ? 'sent' : !action.unsent ? 'unknown' : d.origin ? 'draft' : 'unsent'
         return { ...d, pending: undefined, ...(status === 'unknown' && { uncertainId: action.id }), status, ...(action.left ? { left: true as const } : {}) }
