@@ -728,7 +728,7 @@ mod tests {
         fs::create_dir_all(&b).unwrap();
         link_profile(&a, &shared, &backups).unwrap();
         link_profile(&b, &shared, &backups).unwrap();
-        // Fresh session: no transcript yet, so the pane must start fresh.
+        // No transcript yet. Report that nothing was copied so the pane stays put.
         assert_eq!(transfer("claude-code", ID, &a, &b), Ok(false));
         write(
             &a.join("projects/C--x").join(format!("{ID}.jsonl")),

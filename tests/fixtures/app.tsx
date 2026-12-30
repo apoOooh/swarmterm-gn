@@ -79,11 +79,11 @@ mockIPC(async (command, raw) => {
     mcpWrites.push({ ...args }); configured[args.entryId] = 'configured'; return
   }
   if (command === 'list_agent_sessions') { counters.sessionFolders.push(args.folder); return [] }
-  // Fixture sessions never have a transcript on disk: nothing to carry.
+  // Tests opt into a successful copy by naming a transcript.
   if (command === 'transfer_agent_session') {
     const { sessionId, fromAccountId, toAccountId } = args.request
     counters.transfers.push(`${sessionId}:${fromAccountId ?? 'default'}->${toAccountId ?? 'default'}`)
-    return false
+    return (window as any).fixture.transcript === sessionId
   }
   // Terminal host off: nothing survived, so saved workspaces open fresh (SWA-56).
   if (command === 'terminal_host_get_settings') return { enabled: !!upgrade }
@@ -142,6 +142,7 @@ mockIPC(async (command, raw) => {
   counters.unknown.push(command)
 }, { shouldMockEvents: true })
 const { useAppStore } = await import('../../src/store/app-store')
+const { usePendingSwitchStore } = await import('../../src/store/pending-switch-store')
 const { useAgentAccountsStore } = await import('../../src/store/agent-accounts-store')
 const { useDocumentStore } = await import('../../src/store/document-store')
 const { useExplorerStore } = await import('../../src/store/explorer-store')
@@ -160,7 +161,7 @@ function output(id: string, text: string, replay?: { cols: number; rows: number 
   const frame = new Uint8Array([...body, ...header, header.length & 255, header.length >> 8, replay ? 1 : 0])
   ;(terminals.get(id)!.channel as { onmessage: (raw: ArrayBuffer) => void }).onmessage(frame.buffer)
 }
-Object.assign(window, { fixture: { output, sizes, counters, tasks, admin, accounts, mcpConfigurations, mcpWrites, files, missingSessions, unavailableAgents, unavailableAccountDirs, emit, useAppStore, useAgentAccountsStore, useDocumentStore, useExplorerStore, useAppearanceStore,
+Object.assign(window, { fixture: { output, sizes, counters, tasks, admin, accounts, mcpConfigurations, mcpWrites, files, missingSessions, unavailableAgents, unavailableAccountDirs, emit, useAppStore, usePendingSwitchStore, useAgentAccountsStore, useDocumentStore, useExplorerStore, useAppearanceStore,
   change: async (path: string, content: string) => { const e = files[path]; e.content = content; e.version!++; await changes(path.startsWith('/worktree/') ? 'worktree' : 'project', [path]) },
   setNativeFiles: (paths: string[]) => { nativeFiles = paths }, textClipboard: () => textClipboard } })
 const { default: App } = await import('../../src/App')
