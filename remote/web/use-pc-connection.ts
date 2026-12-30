@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import type { Response, paneTarget } from '../../src/remote/protocol'
+import { keepStorage } from './display'
+import { offerInstall } from './install'
 import {
   Client, keyProblem, KeyUnread, listDevices, noAnswer, pairing, pcOffline, pcReconnected, pendingPair, sessionExpired, type Recovery,
 } from './client'
@@ -106,6 +108,7 @@ export function usePcConnection(pc: string, ref: RefObject<Client | null>, callb
         setConnectionError(problem)
         return
       }
+      let pairs = !!key.invite
       const client = ref.current = new Client(
         pc,
         key,
@@ -125,6 +128,12 @@ export function usePcConnection(pc: string, ref: RefObject<Client | null>, callb
             setConnectionError('')
             setReady(true)
             events.current.notify('')
+            // The first `ready` after an invitation: the new key is stored.
+            if (pairs) {
+              pairs = false
+              void keepStorage()
+              offerInstall()
+            }
           }
           events.current.receive(r)
         },
