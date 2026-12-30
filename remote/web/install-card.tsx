@@ -1,5 +1,5 @@
 import { useRef } from 'react'
-import { appleBrowser } from './display'
+import { appleBrowser, homeScreenApp } from './display'
 import { dismissHint, install, useHint, useInstall } from './install'
 import { ReloadButton } from './reload'
 import { useUpdate } from './update'
@@ -13,6 +13,13 @@ export function InstallCard() {
     <div className="rs-card rs-install">
       <h3>App</h3>
       {state === 'app' && <p>Installed.{!update && ' Reload to get the latest version.'}</p>}
+      {state === 'app' && /Android/i.test(navigator.userAgent) && (
+        <p>Links opening in the browser? In Android Settings, open <b>Apps → SwarmTerm → Open by default</b>
+          {' '}and enable <b>Open supported links</b> if available.</p>
+      )}
+      {state === 'app' && homeScreenApp() && (
+        <p>Links from other apps can open in the browser. For pairing, copy the link and use <b>Paste pairing link</b> in the app.</p>
+      )}
       {/* Always there, so screen readers announce what appears in it. */}
       <div role="status" ref={progress} tabIndex={-1}>
         {state === 'added' ? 'Installed. Open SwarmTerm from the Home Screen and close this tab.'

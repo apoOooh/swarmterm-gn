@@ -440,7 +440,7 @@ const closures: Record<number, [string, Recovery]> = {
 export type Device = { id: string; online: boolean; seen: number }
 
 /** The request can hang after a network switch, so it always has a deadline. */
-export async function listDevices(signal?: AbortSignal): Promise<{ status?: number; devices?: Device[] }> {
+export async function listDevices(signal?: AbortSignal): Promise<{ status?: number; devices?: Device[]; idleExpired?: boolean }> {
   const stop = new AbortController()
   const abort = () => stop.abort()
   signal?.addEventListener('abort', abort, { once: true })
@@ -448,7 +448,8 @@ export async function listDevices(signal?: AbortSignal): Promise<{ status?: numb
   try {
     const response = await fetch('/api/devices', { cache: 'no-store', signal: stop.signal })
     const rows = response.ok ? await response.json() : undefined
-    return { status: response.status, devices: Array.isArray(rows) ? rows : undefined }
+    return { status: response.status, devices: Array.isArray(rows) ? rows : undefined,
+      idleExpired: response.status === 401 && response.headers.get('X-Swarmterm-Session') === 'idle' }
   } catch {
     return {}
   } finally {

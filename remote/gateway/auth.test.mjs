@@ -53,7 +53,7 @@ async function start({
     })
   }
   const events = []
-  const { authenticate, renew, logout, oidc: login, close } = createAuth(origin, config, (event) => events.push(event))
+  const { authenticate, idleExpired, renew, logout, oidc: login, close } = createAuth(origin, config, (event) => events.push(event))
   const response = {
     writeHead(status, headers) {
       this.status = status
@@ -80,7 +80,7 @@ async function start({
     challenges.set(next.get('code_challenge'), next)
     return next.get('state')
   }
-  return { cookie, logout, begin, callback, authenticate, renew, events, requests, response, close }
+  return { cookie, logout, begin, callback, authenticate, idleExpired, renew, events, requests, response, close }
 }
 
 async function expectFailure(result, response) {
@@ -134,6 +134,24 @@ for (const lifetime of [60, 86400]) {
     assert.equal(authenticate(req), undefined)
   })
 }
+
+test('an idle timeout can prompt fresh SSO but cannot restore access or bypass the cap', async t => {
+  const { authenticate, idleExpired, req } = await signedIn(t)
+  assert.equal(idleExpired(req), false)
+  t.mock.timers.tick(IDLE_MS + 1)
+  assert.equal(authenticate(req), undefined)
+  assert.equal(idleExpired(req), true)
+  assert.equal(idleExpired({ headers: {} }), false)
+  t.mock.timers.tick(CAP_MS)
+  assert.equal(idleExpired(req), false)
+})
+
+test('explicit logout cannot trigger automatic sign-in after standby', async t => {
+  const { authenticate, idleExpired, logout, req } = await signedIn(t)
+  logout(req, authenticate(req))
+  t.mock.timers.tick(IDLE_MS)
+  assert.equal(idleExpired(req), false)
+})
 
 test('a live socket keeps its session for at most twelve hours after sign-in', async (t) => {
   const { authenticate, renew, req } = await signedIn(t)

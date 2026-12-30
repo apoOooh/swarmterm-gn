@@ -61,7 +61,7 @@ export function sparse(log) {
  * `pushKey` is the file of the VAPID key and `pushRequest` replaces `fetch` in tests.
  */
 export function gateway({
-  origin, filename, authenticate, oidc, logout, onSuperseded, renew = () => {}, log = () => {}, pushKey, pushRequest,
+  origin, filename, authenticate, idleExpired, oidc, logout, onSuperseded, renew = () => {}, log = () => {}, pushKey, pushRequest,
 }) {
   const db = new DatabaseSync(filename)
   db.exec(
@@ -120,7 +120,11 @@ export function gateway({
       if (req.url === '/health') return respond(200)
       if (req.url.startsWith('/auth/')) return await oidc(req, res)
       const user = authenticate(req)
-      if (!user) return respond(401)
+      if (!user) {
+        if (req.method === 'GET' && req.url === '/api/devices' && idleExpired?.(req))
+          res.setHeader('X-Swarmterm-Session', 'idle')
+        return respond(401)
+      }
       if (req.method === 'GET' && req.url === '/api/devices') {
         return respond(
           200,

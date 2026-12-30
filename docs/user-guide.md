@@ -902,6 +902,13 @@ code. You can also use this path after revoking an old phone.
 ### Install SwarmTerm on the phone
 
 SwarmTerm Remote can sit on the Home Screen and open in a window of its own.
+
+After an hour without activity the Remote session expires. When you return to
+the installed app, it can start a fresh Rudelbruder sign-in and return to the
+same view if the gateway confirms an idle timeout within the 12-hour limit.
+If Rudelbruder still recognizes you, you may never see a password prompt.
+With unsent drafts or unfinished work, the app leaves sign-in up to you.
+Explicit sign-out never triggers this recovery.
 **Settings → App** on the phone shows the steps for the browser you use. After
 the first pairing a note points there once.
 
@@ -914,6 +921,10 @@ install it from, so pair first or later.
    Samsung Internet look for **Add to Home screen**. The wording depends on the version.
 3. Open SwarmTerm from the Home Screen and close the browser tab. If the app says
    that the PC is in use, choose **Use here**.
+
+Android can open links for this site in the installed app. If they go to the
+browser, check **Settings → Apps → SwarmTerm → Open by default → Open supported links**.
+The wording varies by phone. A browser shortcut alone cannot claim links.
 
 **iPhone and iPad.** The app has storage of its own, so install it first and pair
 inside it.

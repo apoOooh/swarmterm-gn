@@ -127,7 +127,7 @@ async function serve(route, host, state) {
       state.hold = false
       await new Promise((resolve) => setTimeout(resolve, 4000))
     }
-    if (state.expired) return deliver({ status: 401 })
+    if (state.expired) return deliver({ status: 401, headers: state.idleExpired ? { 'X-Swarmterm-Session': 'idle' } : {} })
     const response = await route.fetch({ url: 'http://' + host + path, maxRedirects: 0 })
     await state.listed?.(response)
     return deliver({ response })
