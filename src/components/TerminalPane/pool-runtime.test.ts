@@ -421,6 +421,21 @@ describe('pool wait runtime', () => {
     expect(io.deliver).toHaveBeenCalledTimes(2)
   })
 
+  it.each(['getItem', 'setItem'] as const)('withholds the paste when storage %s fails at release', async method => {
+    restoreWait()
+    await flush()
+    const attempt = delivery()
+    const broken = vi.spyOn(window.localStorage, method).mockImplementation(() => { throw Error('unavailable') })
+    try {
+      expect(attempt.options.beforeWrite?.()).toBe(false)
+    } finally { broken.mockRestore() }
+    expect(savedWait()?.hardLimit).toBe(true)
+    expect(attempt.cancel).toHaveBeenCalledOnce()
+    await wake()
+    expect(delivery(1).options.beforeWrite?.()).toBe(true)
+    expect(saved()).toEqual({})
+  })
+
   it.each(['failure', 'remount'])('does not replay an ambiguous write after %s', async reason => {
     restoreWait()
     await flush()

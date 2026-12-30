@@ -134,9 +134,21 @@ function validEntry(v: unknown): PoolWaitEntry | undefined {
 
 /** Tolerant: an invalid entry is dropped alone, a broken blob reads as empty. */
 export function readPoolWaits(storage: PoolWaitStorage, now: number): Record<string, PoolWaitEntry> {
+  return storedWaits(storage, now) ?? {}
+}
+
+/** I/O failure is different from an empty store. Never overwrite another
+ * pane's wait or release a pending paste after an unsuccessful read. */
+function storedWaits(storage: PoolWaitStorage, now: number): Record<string, PoolWaitEntry> | undefined {
+  let raw: string | null
+  try {
+    raw = storage.getItem(POOL_WAITS_STORAGE_KEY)
+  } catch {
+    return undefined
+  }
   let parsed: unknown
   try {
-    parsed = JSON.parse(storage.getItem(POOL_WAITS_STORAGE_KEY) ?? '{}')
+    parsed = JSON.parse(raw ?? '{}')
   } catch {
     return {}
   }
@@ -167,13 +179,15 @@ function write(storage: PoolWaitStorage, all: Record<string, PoolWaitEntry>): bo
 }
 
 export function savePoolWait(storage: PoolWaitStorage, entry: PoolWaitEntry, now: number, previous?: string): boolean {
-  const all = readPoolWaits(storage, now)
+  const all = storedWaits(storage, now)
+  if (!all) return false
   if (previous !== undefined) delete all[previous]
   return write(storage, { ...all, [poolWaitKey(entry)]: entry })
 }
 
 export function deletePoolWait(storage: PoolWaitStorage, key: string, now: number): boolean {
-  const all = readPoolWaits(storage, now)
+  const all = storedWaits(storage, now)
+  if (!all) return false
   if (!(key in all)) return true
   delete all[key]
   return write(storage, all)

@@ -292,7 +292,11 @@ export function startPoolWaitRuntime(): () => void {
         pool: true,
         valid: () => active() && valid(),
         beforeWrite: () => {
-          if (!active() || delivery.started || !valid() || !unpersist(terminalId)) return false
+          if (!active() || delivery.started || !valid()) return false
+          if (!unpersist(terminalId)) {
+            deferDelivery(terminalId, delivery)
+            return false
+          }
           delivery.started = true
           return true
         }
