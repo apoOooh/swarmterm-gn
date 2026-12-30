@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 
 // An installed window can stay open for days and has no reload control. Look
 // for a new version when the user returns, but never load it unasked.
@@ -23,8 +23,17 @@ async function served() {
 }
 
 export const unreachable = 'Cannot reach SwarmTerm. Check your connection.'
-/** Ask before leaving the page: an app window without a connection ends on an error page. */
-export const reachable = () => served().then(() => true, () => false)
+/** Probe before leaving the page: an app window without a connection ends on an error page. */
+export function useReachable() {
+  const [checking, check] = useState(false)
+  async function reachable() {
+    check(true)
+    const found = await served().then(() => true, () => false)
+    check(false)
+    return found
+  }
+  return { checking, reachable }
+}
 
 let checked = Date.now()
 let checking = false

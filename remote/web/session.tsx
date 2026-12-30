@@ -32,7 +32,7 @@ import { PairingApproval } from './pairing-approval'
 import { draftIdentity } from './drafts'
 import { homeScreenApp } from './display'
 import { useUnsaved } from './unsaved'
-import { reachable, unreachable } from './update'
+import { unreachable, useReachable } from './update'
 import { useComposer } from './use-composer'
 import { RecentSessions } from './recent'
 import { useHistory } from './thread'
@@ -419,8 +419,10 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
   }
   // An iPhone app cannot open a second window for this, and going to the
   // sign-in page unloads this one.
+  const { checking, reachable } = useReachable()
   async function signInHere(trigger: HTMLButtonElement) {
     const go = () => location.assign('/auth/login')
+    if (checking) return
     if (!await reachable()) return notify(unreachable)
     if (!unsent) return go()
     confirmation.ask({
@@ -723,7 +725,9 @@ export function Session({ pc, leave }: { pc: string; leave: (message: string) =>
                 <button className="primary" onClick={() => takeOver.current()}>Use here</button>
               </>
             ) : problem === 'expired' && homeScreenApp() ? (
-              <button className="primary" onClick={e => void signInHere(e.currentTarget)}>Sign in here</button>
+              <button className="primary" onClick={e => void signInHere(e.currentTarget)}>
+                {checking ? 'Checking…' : 'Sign in here'}
+              </button>
             ) : problem === 'expired' && (
               <button className="primary"
                 onClick={() => {

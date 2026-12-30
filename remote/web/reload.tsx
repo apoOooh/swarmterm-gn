@@ -3,20 +3,17 @@ import { createPortal } from 'react-dom'
 import { useConfirmation } from './confirmation'
 import { installed } from './display'
 import { unsaved } from './unsaved'
-import { dismissUpdate, reachable, unreachable, useUpdate } from './update'
+import { dismissUpdate, unreachable, useReachable, useUpdate } from './update'
 
 /** Reloads on a tap only, and asks first if that would lose something. */
 export function ReloadButton({ label }: { label: string }) {
   const confirmation = useConfirmation<never>()
   const [problem, warn] = useState('')
-  const [checking, check] = useState(false)
+  const { checking, reachable } = useReachable()
   async function reload(trigger: HTMLButtonElement) {
     if (checking) return
-    check(true)
     warn('')
-    const found = await reachable()
-    check(false)
-    if (!found) return warn(unreachable)
+    if (!await reachable()) return warn(unreachable)
     if (!unsaved()) return location.reload()
     confirmation.ask({
       trigger, title: 'Discard and reload?', target: 'SwarmTerm Remote',

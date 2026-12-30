@@ -4,7 +4,7 @@ import { random } from './relay.mjs'
 
 const origin = 'https://remote.invalid'
 const button = (page, name) => page.getByRole('button', { name, exact: true })
-const discard = page => page.getByRole('dialog', { name: 'Discard and reload?' })
+export const discard = page => page.getByRole('dialog', { name: 'Discard and reload?' })
 
 async function draft(page, text) {
   await page.getByText('Remote access', { exact: true }).click()
@@ -51,7 +51,7 @@ const mark = page => page.evaluate(() => { window.sameDocument = true })
 const same = page => page.evaluate(() => window.sameDocument === true)
 
 /** The browser reports a window without controls. `ios` is a Home Screen app on iPhone. */
-const standalone = (page, ios) => page.addInitScript((ios) => {
+export const standalone = (page, ios) => page.addInitScript((ios) => {
   if (ios) return Object.defineProperty(navigator, 'standalone', { value: true })
   const real = window.matchMedia.bind(window)
   window.matchMedia = (query) => query === '(display-mode: standalone)'
@@ -151,6 +151,18 @@ export function registerPwa(mobile) {
     await button(page, 'Show session controls').tap()
     await button(page, 'Settings').tap()
     await asks()
+  })
+
+  mobile('reloading asks about a reply without text', async ({ page }) => {
+    await standalone(page)
+    await page.reload()
+    await page.getByText('Remote access', { exact: true }).click()
+    await page.locator('.reply-to').last().tap()
+    await button(page, 'Cancel reply').waitFor()
+    await button(page, 'Show session controls').tap()
+    await button(page, 'Settings').tap()
+    await button(page, 'Reload app').tap()
+    await discard(page).waitFor()
   })
 
   mobile('with nothing to lose the notice reloads at once', async ({ page }) => {
