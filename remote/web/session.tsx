@@ -9,7 +9,7 @@ import { mediaInventory } from './media-read'
 import type { Reading } from './live-output'
 import { remember } from './return'
 import { showsNames, updateNames } from './notification-labels'
-import { enabledKinds, pushSupport } from './push'
+import { enabledKinds, pushSupport, watchNotices } from './push'
 import { pruneReadings, readingKey, trail, useTraversal, type Route } from './navigation'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronLeft, ChevronRight, Ellipsis, Keyboard, MessagesSquare, Search } from 'lucide-react'
@@ -61,6 +61,12 @@ function findPane(rows: Workspace[], target?: string) {
 
 export function Session({ pc, leave, incoming }: { incoming?: { notice: string }; pc: string; leave: (message: string) => void }) {
   const ref = useRef<Client | null>(null)
+  const noticeChecks = useRef<(ReturnType<typeof watchNotices> & { client: Client; revision: number }) | undefined>(undefined)
+  const stopChecks = useCallback(() => {
+    noticeChecks.current?.stop()
+    noticeChecks.current = undefined
+  }, [])
+  useEffect(() => stopChecks, [pc, stopChecks])
   const refresh = useCallback(() => { void ref.current?.request({ op: 'account.refresh' }) }, [])
   const { ready, connectionError, problem, pcQuiet, takeOver, pairingCode, fallback, showFallback } =
     usePcConnection(pc, ref, { receive, disconnected, resetContent, notify: message => notify(message) })
@@ -179,7 +185,20 @@ export function Session({ pc, leave, incoming }: { incoming?: { notice: string }
   }
   function receive(r: Response) {
     if (r.id === 'ready') confirmation.update()
+    if (r.id === 'awake') void noticeChecks.current?.check()
     if (r.workspaces) {
+      const client = ref.current
+      const revision = r.noticesRevision
+      if (client && revision !== undefined && Number.isSafeInteger(revision)) {
+        if (noticeChecks.current?.client !== client) {
+          stopChecks()
+          noticeChecks.current = { client, revision: -1, ...watchNotices(pc, client, () => ref.current === client) }
+        }
+        if (noticeChecks.current.revision !== revision) {
+          noticeChecks.current.revision = revision
+          void noticeChecks.current.check()
+        }
+      }
       const rows = received.current = r.workspaces
       // Panes that are gone keep their name for the drafts recovered from them.
       for (const w of rows) for (const p of w.panes)
@@ -240,6 +259,7 @@ export function Session({ pc, leave, incoming }: { incoming?: { notice: string }
     }
   }
   function disconnected(recovery: Recovery) {
+    stopChecks()
     chats.current.clear()
     lastReading.current = undefined
     setBookmark({})

@@ -991,6 +991,12 @@ selecting a chat. Apart from
 before Windows sign-in. If you leave the page right after something came up and
 have not answered it, the notification still follows.
 
+After you answer a question or an admin request, Remote can remove its
+notification from the phone. Open Remote and connect to that PC to catch up
+if the app was closed. Newer questions, other PCs and test alerts stay in
+place. You may still need to dismiss an alert yourself if the browser lacks
+this feature, the PC has restarted or the alert came from an older version.
+
 - **Blocked in this browser** means the browser refused permission. Allow
   notifications for the site in the browser or phone settings.
 - **iPhone and iPad** need iOS 16.4 or later and

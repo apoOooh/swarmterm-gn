@@ -71,6 +71,9 @@ test('a new request is pushed once, and later if the gateway was away', async ()
   native.state = snapshot({ request: { ...request, id: 'push-2' } })
   await refreshAdmin()
   expect(native.pushes).toEqual(['admin', 'admin'])
+  expect(native.settled).toEqual(['admin'])
+  native.state = snapshot()
+  await refreshAdmin()
 })
 
 test('after a reconnect a request that still waits is pushed again, and an answered one is settled', async () => {
@@ -92,6 +95,22 @@ test('after a reconnect a request that still waits is pushed again, and an answe
   await remindPhone()
   expect(native.pushes).toHaveLength(2)
   expect(native.settled).toHaveLength(1)
+})
+
+test('a failed admin read cannot confirm an answer, and a replacement ticket starts a new wait', async () => {
+  native.settled = []
+  native.pushes = []
+  native.state = snapshot({ request })
+  await refreshAdmin()
+  native.state = undefined
+  await refreshAdmin()
+  expect(native.settled).toEqual([])
+  native.state = snapshot({ request: { ...request, ticket: 'another' } })
+  await refreshAdmin()
+  expect(native.settled).toEqual(['admin'])
+  expect(native.pushes).toEqual(['admin', 'admin'])
+  native.state = snapshot()
+  await refreshAdmin()
 })
 
 test('the phone sees no native IDs, and an answer uses its handle up', async () => {
