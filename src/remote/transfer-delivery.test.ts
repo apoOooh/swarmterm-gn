@@ -81,6 +81,23 @@ describe('transfer delivery', () => {
         text: '"C:/Temp/swarmterm-phone-a/attachment.txt" "C:/Temp/swarmterm-phone-b/attachment.png"' }] })
     expect(rows.map(row => row.matched)).toEqual([undefined, 'new'])
   })
+  it('does not claim either image when two uploads fit the same transcript row', () => {
+    const item = { id: Symbol(), origin: 'pane', key: 1, text: '', status: 'Sent to pane' as const,
+      files: ['one.png'], after: '', started: 1 }
+    const rows = reduceReceipts([item, { ...item, id: Symbol(), key: 2, files: ['two.png'] }],
+      { type: 'page', origin: 'pane', messages: [{ role: 'user', key: 'new',
+        text: '"C:/Temp/swarmterm-phone-random/attachment.png"' }] })
+    expect(rows.every(row => !row.matched)).toBe(true)
+  })
+  it('retires only the acknowledged queue and still matches a later transcript', () => {
+    const item = { id: Symbol(), origin: 'pane', key: 1, text: 'one', status: 'Queued in CLI' as const,
+      files: [], after: '', started: 1, queuedId: 'q1' }
+    const rows = reduceReceipts([item, { ...item, id: Symbol(), key: 2, text: 'two', queuedId: 'q2' }],
+      { type: 'queues', live: new Map([['pane', 'q2']]) })
+    expect(rows.map(row => row.status)).toEqual(['Sent to pane', 'Queued in CLI'])
+    expect(reduceReceipts(rows, { type: 'page', origin: 'pane',
+      messages: [{ role: 'user', text: 'one', key: 'new' }] })[0].status).toBe('In conversation')
+  })
   it('evicts old attachment bytes without losing receipts or breaking the newest set', () => {
     const file = { name: 'shot.png', size: 8 * 1024 * 1024 } as File
     const item = { id: Symbol(), origin: 'pane', key: 1, text: '', status: 'Uploading' as const,

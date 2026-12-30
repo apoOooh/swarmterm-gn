@@ -6,6 +6,7 @@ import { holdsPaste } from '@/lib/remote-input'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 import { writeTerminalChecked } from '@/tauri/terminal'
 import { random } from './channel'
+import { paneQueue } from './cli-queue'
 import { sleep } from './clock'
 import {
   checkAlive, claim, isSending, liveField, markPaste, messageBody, pendingPaste, rememberPaste, requireDrawn, SENT, unconfirmed, within,
@@ -202,7 +203,10 @@ export async function honest(q: Request, tid: string, run: () => Promise<Respons
     if (message && !reply.waitingForInput) refusals.delete(tid)
     if (submitting && !reply.waitingForInput && !reply.error) {
       const queued = getRemoteInput(tid)?.queue
-      if (queued && queued.view !== previous) return { ...reply, queued: true, note: 'Queued in the CLI.' }
+      if (queued && queued.view !== previous) return {
+        ...reply, queued: true, queuedId: q.generation ? paneQueue(tid, q.generation)?.id : undefined,
+        note: 'Queued in the CLI.',
+      }
     }
     return reply
   } catch (error) {

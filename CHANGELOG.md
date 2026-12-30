@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Remote clears stale **Queued in CLI** labels when a queue drains or changes, including for image-only sends. Remote keeps unmatched uploads in chronological order when timestamps are available and avoids assigning a double checkmark to indistinguishable uploads.
 - Remote dismisses answered agent alerts and resolved administrator requests when the phone reconnects or wakes and the same desktop confirms they ended. Older notifications and requests the desktop can no longer verify, including after a desktop restart, stay visible.
 - Remote can show the last reported conversation after a desktop restart while an idle Codex or Claude pane reconnects. A label distinguishes saved history until the CLI confirms the active session. The preview requires the same process, account and folder and cannot authorize account switching. Existing panes need one fresh CLI session report after upgrading before a preview can be saved.
 - Local release checks retry a disconnected Rust compiler cache once after three seconds. A second disconnect bypasses the cache for that command only.

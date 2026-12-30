@@ -400,6 +400,33 @@ export function registerFiles(mobile) {
     assert.deepEqual(writes(f), [])
   }, supported())
 
+  mobile('an image-only receipt leaves the CLI queue without a matching transcript or resend', async f => {
+    const { page } = f
+    const field = await open(f)
+    const pane = f.snapshot.workspaces[0].panes[1]
+    await pasteImage(field)
+    f.respond = q => q.op === 'attachment.upload' ? { handle: 'image' } : { queued: true, queuedId: 'original' }
+    await button(page, 'Send').tap()
+    const thread = page.locator('.thread')
+    await thread.getByLabel('Queued in CLI').waitFor()
+    pane.cliQueue = { id: 'original', count: 1 }
+    await f.push(f.snapshot)
+    await page.getByText('1 queued in the CLI').waitFor()
+    await thread.getByLabel('Queued in CLI').waitFor()
+    delete pane.cliQueue
+    await f.push(f.snapshot)
+    await thread.getByLabel('Sent to pane').waitFor()
+    assert.equal(await thread.getByLabel('In conversation').count(), 0)
+    assert.equal(await thread.getByLabel('Queued in CLI').count(), 0)
+    await f.push({ id: 'content', target: 'w/p', generation: 'g1', page: {
+      found: true, messages: [{ role: 'assistant', text: 'A later reply', key: 'later', at: new Date(Date.now() + 60000).toISOString() }],
+    } })
+    await thread.getByText('A later reply').waitFor()
+    const content = await thread.innerText()
+    assert.ok(content.includes('You') && content.indexOf('You') < content.indexOf('A later reply'))
+    assert.deepEqual(writes(f).map(q => q.op), ['attachment.upload', 'prompt.send'])
+  }, supported())
+
   mobile('file composer keeps Codex interrupt, attachments and Send reachable in a narrow chat', async f => {
     const { page } = f
     const field = await open(f)

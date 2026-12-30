@@ -3498,6 +3498,7 @@ test.each(['claude-code', 'codex'])('CLI queue %s acknowledges the cleared field
   const reply = await execute({ ...request, text: 'First request', action, generation }, connected)
   expect(reply).toMatchObject({ queued: true })
   const pane = await currentPane()
+  expect(reply.queuedId).toBe(pane.cliQueue?.id)
   expect(pane.cliQueue?.steer).toBe(true)
   expect(pane.anyway).toBeUndefined()
   expect(JSON.stringify(pane)).not.toContain('First request')
