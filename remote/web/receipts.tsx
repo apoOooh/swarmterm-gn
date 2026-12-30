@@ -1,3 +1,4 @@
+import { MessageTime } from './message-time'
 import { FileTile } from './file-preview'
 import { useMemo, useReducer, useRef, useState } from 'react'
 import { Check, CheckCheck, Clock3, ListOrdered, CircleHelp } from 'lucide-react'
@@ -141,7 +142,7 @@ export function SentFiles({ row }: { row: Receipts[number] }) {
 export function Outgoing({ receipts }: { receipts: Receipts }) {
   return receipts.map(r => !r.matched && (
     <div key={r.key} className="user" data-message={'outgoing-' + r.key}>
-      <small>You <ReceiptMark status={r.status} /></small>
+      <small>You <MessageTime at={r.started} /><ReceiptMark status={r.status} /></small>
       <SentFiles row={r} />
     </div>
   ))

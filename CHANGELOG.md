@@ -17,6 +17,7 @@ Changes since the last published release, 1.36.8, including local builds 1.37.0 
 
 ### Remote chat
 
+- Optional chat timestamps show local time beside **You** and the agent’s name. Turn on **Settings → This browser → Show message timestamps**. The setting is off by default.
 - In **New session**, choose **Start fresh** or **Resume existing**. Search inactive Claude Code and Codex conversations for the workspace folder and its open profiles. Check the account and last activity, then **Resume in new pane** to keep the current chat open. Requires an updated desktop after Windows sign-in. The PC checks for already-open conversations and revalidates the original account before launch.
 - Answer supported Claude Code and Codex questions directly in Chat. Choose one or several options, enter text where supported, and work through follow-up questions and review screens. Use **Wait for chat** to hold a separate draft and **Send all** to confirm supported multi-step answers. A changed question requires a new selection. Remote never automatically retries an uncertain answer. Live output and keyboard controls remain available for other prompts.
 - Resizing a terminal could leave hidden characters beyond the visible columns. Remote now reads the visible grid at any width, preventing false PC draft warnings and repeated refusals to send. **Send anyway** keeps the reviewed confirmation steady during polling and rechecks the target before delivery.

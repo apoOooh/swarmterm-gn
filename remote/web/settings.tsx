@@ -13,13 +13,14 @@ import './settings.css'
 
 export const SettingsPC = createContext<{ client?: Client; version?: string } | undefined>(undefined)
 const key = 'swarmterm.display.v1'
-const defaults = { size: 'Default', compact: false, motion: false, nowrap: false }
+const defaults = { size: 'Default', compact: false, timestamps: false, motion: false, nowrap: false }
 let prefs = { ...defaults }
 try {
   const v = JSON.parse(localStorage.getItem(key) || '{}')
   prefs = {
     size: ['Default', 'Large', 'Larger'].includes(v.size) ? v.size : 'Default',
     compact: v.compact === true,
+    timestamps: v.timestamps === true,
     motion: v.motion === true,
     nowrap: v.nowrap === true,
   }
@@ -30,6 +31,7 @@ function apply() {
   const root = document.documentElement
   root.dataset.reading = prefs.size
   root.classList.toggle('compact-chat', prefs.compact)
+  root.classList.toggle('chat-timestamps', prefs.timestamps)
   root.classList.toggle('less-motion', prefs.motion)
   root.classList.toggle('nowrap-live', prefs.nowrap)
 }
@@ -63,6 +65,7 @@ function Display() {
       {(
         [
           ['compact', 'Compact chat spacing'],
+          ['timestamps', 'Show message timestamps'],
           ['motion', 'Reduce motion'],
           ['nowrap', 'Scroll long live lines horizontally'],
         ] as const

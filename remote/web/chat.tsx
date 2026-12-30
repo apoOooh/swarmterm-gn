@@ -161,8 +161,7 @@ function Composer({ pane, composer, busy, act, commands }: ComposerProps) {
   const command = slash && available && parseSlash(agent, draft)
   const deferCompact = working && agent === 'codex' && draft === '/compact' && !!command
   const hold = answering(pane)
-  const placeholder = working ? 'Steer ' + agentName(agent)
-    : interruptible && !expanded ? 'Message' : 'Message ' + agentName(agent)
+  const placeholder = (working ? 'Steer' : 'Message') + (expanded ? ' ' + agentName(agent) : '')
   const queue = !files?.length && !slash && status === 'blocked' && pane.input === 'wait'
   const listing = expanded && slash && supported(agent)
   const { catalog, loading, load } = commands
