@@ -2007,14 +2007,17 @@ export function getTerminalCwd(id: string): string | undefined {
   return entries.get(id)?.cwd || undefined
 }
 
-/** The profile configured for the current agent, absent for its default. */
+/** The owner of the actual PTY. The next launch configuration can change
+ * independently on remount. A live Default account is explicitly undefined. */
 export function getTerminalAccountId(id: string): string | undefined {
-  return entries.get(id)?.config.accountId
+  const entry = entries.get(id)
+  return (entry?.session.getSpawnOwner() ?? entry?.config)?.accountId
 }
 
 /** The agent template id this terminal was spawned with, if any. */
 export function getTerminalAgentId(id: string): string | undefined {
-  return entries.get(id)?.config.agentId
+  const entry = entries.get(id)
+  return (entry?.session.getSpawnOwner() ?? entry?.config)?.agentId
 }
 
 /**

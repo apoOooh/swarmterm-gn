@@ -128,6 +128,11 @@ describe('decideOnDue', () => {
 })
 
 describe('waitEnd', () => {
+  it('wakes for the previously left member if it resets first, ignoring skipped members', () => {
+    const lookup = lookupOf({ a: full(NOW + 900_000), b: full(NOW + 100_000), c: full(NOW + 40_000) })
+    expect(waitEnd(pool(['a', 'b', 'c']), 'a', lookup, NOW, { skipped: ['c'], leftAccounts: ['b'] }))
+      .toEqual({ resumeAt: NOW + 100_000 + RESET_GRACE_MS, known: true })
+  })
   it('ends at the earliest reset of any member, own included', () => {
     expect(waitEnd(pool(['a', 'b']), 'a', lookupOf({ a: full(NOW + 100_000), b: full(NOW + 900_000) }), NOW)).toEqual({ resumeAt: NOW + 100_000 + RESET_GRACE_MS, known: true })
   })
@@ -148,6 +153,22 @@ describe('adoptWaits (restart)', () => {
   it('also matches the resume session id', () => {
     const plan = adoptWaits([entry('s1')], [{ terminalId: 't1', agentId: 'claude-code', poolId: 'p1', resumeSessionId: 's1' }], NOW, NOW)
     expect(plan.adopt).toHaveLength(1)
+  })
+
+  it('never adopts a stale resume id over the actual session or a different account', () => {
+    const wait = { ...entry('s1'), fromAccount: 'a' }
+    const other = leaf('t1', 's2', { resumeSessionId: 's1', accountId: 'a' })
+    expect(adoptWaits([wait], [other], NOW, NOW).adopt).toEqual([])
+    expect(adoptWaits([wait], [leaf('t1', 's1', { accountId: 'b' })], NOW, NOW).adopt).toEqual([])
+  })
+
+  it('adopts only the original saved pane, leaving older ambiguous entries unused', () => {
+    const wait = { ...entry('s1'), workspaceId: 'w', paneOwner: 'owner' }
+    const restored = leaf('live', 's1', { workspaceId: 'w', paneOwner: 'owner' })
+    const copy = leaf('copy', 's1', { workspaceId: 'other', paneOwner: 'duplicate' })
+    expect(adoptWaits([wait], [copy], NOW, NOW)).toEqual({ adopt: [], drop: [] })
+    expect(adoptWaits([wait], [copy, restored], NOW, NOW).adopt).toEqual([{ terminalId: 'live', entry: wait }])
+    expect(adoptWaits([entry('s1')], [copy, restored], NOW, NOW).drop).toEqual(['s1'])
   })
 
   it('keeps a missing pane during the adopt window, drops it after', () => {
@@ -176,7 +197,8 @@ describe('dueGate (missed reset)', () => {
   })
   it('lets a reattached pane (no new session event) through after the settle time', () => {
     expect(dueGate({ adopted: true, sessionSeen: false, agentState: 'idle', adoptedForMs: ADOPT_SETTLE_MS - 1 })).toBe(false)
-    expect(dueGate({ adopted: true, sessionSeen: false, agentState: 'idle', adoptedForMs: ADOPT_SETTLE_MS })).toBe(true)
+    expect(dueGate({ adopted: true, sessionSeen: false, agentState: 'idle', adoptedForMs: ADOPT_SETTLE_MS })).toBe(false)
+    expect(dueGate({ adopted: true, sessionSeen: false, sameProcess: true, agentState: 'idle', adoptedForMs: ADOPT_SETTLE_MS })).toBe(true)
   })
 })
 

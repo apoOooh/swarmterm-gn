@@ -139,11 +139,13 @@ pub fn read(path: &Path, now: u64) -> Result<PoolStore, String> {
     if store.blocks.keys().any(|k| !valid_block_key(k)) {
         return Err("Invalid account pool file".into());
     }
-    store.blocks.retain(|_, until| *until > now);
+    store
+        .blocks
+        .retain(|_, until| *until > now && *until <= now.saturating_add(MAX_BLOCK_AHEAD_MS));
     Ok(store)
 }
 
-fn write(path: &Path, store: &PoolStore) -> Result<(), String> {
+fn write(path: &Path, store: &impl Serialize) -> Result<(), String> {
     let parent = path.parent().ok_or("Invalid account pool path")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("json.tmp");
@@ -165,6 +167,12 @@ fn check_members(pool: &AccountPool, profiles: &[AgentAccount]) -> Result<(), St
         return Err("A pool needs at least one account".into());
     }
     for id in pool.members.iter().flatten() {
+        if profiles
+            .iter()
+            .any(|p| &p.id == id && accounts::aliases_default(p))
+        {
+            return Err("This profile uses the default account folder. Choose Default.".into());
+        }
         if !profiles
             .iter()
             .any(|p| &p.id == id && p.agent_id == pool.provider)
@@ -228,6 +236,51 @@ pub fn delete_at(path: &Path, id: &str, now: u64) -> Result<(), String> {
     write(path, &store)
 }
 
+// The pool file denies unknown fields in older releases. Keep the optional
+// login bindings alongside it, paired with the exact block expiry. A missing
+// or stale binding cannot release a block.
+type BlockBindings = BTreeMap<String, (u64, String)>;
+
+fn bindings(path: &Path) -> BlockBindings {
+    let file = path.with_extension("bindings.json");
+    fs::metadata(&file)
+        .ok()
+        .filter(|m| m.is_file() && m.len() <= MAX_BYTES as u64)
+        .and_then(|_| fs::read(file).ok())
+        .and_then(|raw| serde_json::from_slice(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn block_identity(profiles: &[AgentAccount], key: &str) -> Option<String> {
+    let dir = if key.is_empty() {
+        crate::sessions::share::default_base("claude-code")?
+    } else {
+        PathBuf::from(&profiles.iter().find(|p| p.id == key)?.config_dir)
+    };
+    Some(crate::account_status::profile_identity("claude-code", &dir))
+}
+
+fn same_login(old: &str, new: &str) -> bool {
+    // When the provider id is temporarily unavailable, continue holding
+    // the same folder. A credential rewrite is routine during token renewal.
+    match (old.split_once(':'), new.split_once(':')) {
+        (Some((folder, _)), None) => folder == new,
+        (None, Some((folder, _))) => folder == old,
+        _ => old == new,
+    }
+}
+
+fn reconcile_bindings(path: &Path, profiles: &[AgentAccount], store: &mut PoolStore) {
+    let old = bindings(path);
+    store.blocks.retain(|key, until| {
+        let Some((expiry, login)) = old.get(key) else {
+            return true;
+        };
+        *expiry != *until
+            || block_identity(profiles, key).is_none_or(|current| same_login(login, &current))
+    });
+}
+
 /// Sets (`until` = Some) or clears the block of one account. `account_id`
 /// `None` = the default profile.
 pub fn set_block_at(
@@ -246,7 +299,7 @@ pub fn set_block_at(
         }
     }
     if let Some(until) = until {
-        if until <= now || until > now + MAX_BLOCK_AHEAD_MS {
+        if until <= now || until > now.saturating_add(MAX_BLOCK_AHEAD_MS) {
             return Err("Invalid block time".into());
         }
     }
@@ -254,7 +307,11 @@ pub fn set_block_at(
     let key = account_id.unwrap_or_default().to_owned();
     match until {
         Some(until) => {
-            store.blocks.insert(key, until);
+            store
+                .blocks
+                .entry(key)
+                .and_modify(|old| *old = (*old).max(until))
+                .or_insert(until);
         }
         None => {
             if store.blocks.remove(&key).is_none() {
@@ -273,6 +330,10 @@ pub fn remove_account_at(path: &Path, id: &str, now: u64) -> Result<(), String> 
         return Ok(());
     }
     let mut store = read(path, now)?;
+    let mut bound = bindings(path);
+    if bound.remove(id).is_some() {
+        write(&path.with_extension("bindings.json"), &bound)?;
+    }
     let target = Some(id.to_owned());
     let mut changed = store.blocks.remove(id).is_some();
     for pool in &mut store.pools {
@@ -298,20 +359,141 @@ pub fn visible(store: PoolStore, locked: bool) -> PoolStore {
     }
 }
 
-pub fn list(app: &AppHandle) -> Result<PoolStore, String> {
-    let _lock = accounts::STORE_LOCK.lock().map_err(|e| e.to_string())?;
-    read(&store_path(app)?, now_ms())
+// A locked build leaves the file untouched. Reconcile deleted profiles on
+// the next unlocked read. Never substitute Default for an unavailable member.
+fn reconcile(path: &Path, profiles: &[AgentAccount]) -> Result<PoolStore, String> {
+    let mut store = read(path, now_ms())?;
+    let known = |id: &str| {
+        profiles
+            .iter()
+            .any(|a| a.id == id && a.agent_id == "claude-code")
+    };
+    let before = store.clone();
+    store.blocks.retain(|id, _| id.is_empty() || known(id));
+    reconcile_bindings(path, profiles, &mut store);
+    for pool in &mut store.pools {
+        pool.members.retain(|id| id.as_deref().is_none_or(known));
+    }
+    if before != store {
+        write(path, &store)?;
+    }
+    // A changed default directory may make an old named profile an alias.
+    // Hide it from rotation without rewriting its persisted membership.
+    for pool in &mut store.pools {
+        pool.members.retain(|id| {
+            !profiles
+                .iter()
+                .any(|a| Some(&a.id) == id.as_ref() && accounts::aliases_default(a))
+        });
+    }
+    Ok(store)
 }
 
-pub fn save(app: &AppHandle, input: PoolInput) -> Result<AccountPool, String> {
+fn check_edit(
+    store: &PoolStore,
+    id: Option<&str>,
+    expected: Option<&AccountPool>,
+) -> Result<(), String> {
+    match (id, expected) {
+        (None, None) => Ok(()),
+        (Some(id), Some(pool)) if pool.id == id && store.pools.contains(pool) => Ok(()),
+        _ => Err("The pool changed. Reopen it before making changes.".into()),
+    }
+}
+
+fn member_can_poll(
+    store: &PoolStore,
+    profiles: &[AgentAccount],
+    account: Option<&str>,
+    dir: &Path,
+) -> bool {
+    if let Some(id) = account {
+        if !profiles.iter().any(|a| {
+            a.id == id
+                && a.agent_id == "claude-code"
+                && Path::new(&a.config_dir) == dir
+                && !accounts::aliases_default(a)
+        }) {
+            return false;
+        }
+    }
+    store.pools.iter().any(|p| {
+        p.provider == "claude-code" && p.members.iter().any(|member| member.as_deref() == account)
+    })
+}
+
+/// Check membership and the resolved directory in one local snapshot.
+/// The caller performs network I/O only after the lock is released.
+pub(crate) fn polling_allowed(
+    app: &AppHandle,
+    account: Option<&str>,
+    dir: &Path,
+) -> Result<bool, String> {
     let _lock = accounts::STORE_LOCK.lock().map_err(|e| e.to_string())?;
     let profiles = accounts::read_unlocked(app)?;
-    save_at(&store_path(app)?, &profiles, input, now_ms())
+    let store = read(&store_path(app)?, now_ms())?;
+    Ok(member_can_poll(&store, &profiles, account, dir))
 }
 
-pub fn delete(app: &AppHandle, id: &str) -> Result<(), String> {
+pub fn list(app: &AppHandle) -> Result<PoolStore, String> {
     let _lock = accounts::STORE_LOCK.lock().map_err(|e| e.to_string())?;
-    delete_at(&store_path(app)?, id, now_ms())
+    list_unlocked(app, &accounts::read_unlocked(app)?)
+}
+
+/// A tool hook can beat the renderer's disarm after a pool edit. Read
+/// the committed file under the same lock as the editor, only for an
+/// otherwise matching slot. Do not fetch provider data on the hook path.
+pub(crate) fn wrapup_current(app: &AppHandle, pool: &AccountPool, source: &Option<String>) -> bool {
+    let Ok(_lock) = accounts::STORE_LOCK.lock() else {
+        return false;
+    };
+    store_path(app)
+        .and_then(|path| read(&path, now_ms()))
+        .is_ok_and(|store| wrapup_matches(&store, pool, source))
+}
+
+fn wrapup_matches(store: &PoolStore, pool: &AccountPool, source: &Option<String>) -> bool {
+    let blocked = |id: &Option<String>| store.blocks.contains_key(id.as_deref().unwrap_or(""));
+    pool.provider == "claude-code"
+        && store.pools.contains(pool)
+        && pool.members.contains(source)
+        && !blocked(source)
+        && pool.members.iter().any(|m| m != source && !blocked(m))
+}
+
+/// Caller holds accounts::STORE_LOCK for the complete operation.
+pub(crate) fn list_unlocked(
+    app: &AppHandle,
+    profiles: &[AgentAccount],
+) -> Result<PoolStore, String> {
+    reconcile(&store_path(app)?, profiles)
+}
+
+pub fn save(
+    app: &AppHandle,
+    input: PoolInput,
+    expected: Option<AccountPool>,
+) -> Result<AccountPool, String> {
+    let _lock = accounts::STORE_LOCK.lock().map_err(|e| e.to_string())?;
+    let profiles = accounts::read_unlocked(app)?;
+    let path = store_path(app)?;
+    check_edit(
+        &reconcile(&path, &profiles)?,
+        input.id.as_deref(),
+        expected.as_ref(),
+    )?;
+    save_at(&path, &profiles, input, now_ms())
+}
+
+pub fn delete(app: &AppHandle, id: &str, expected: AccountPool) -> Result<(), String> {
+    let _lock = accounts::STORE_LOCK.lock().map_err(|e| e.to_string())?;
+    let path = store_path(app)?;
+    check_edit(
+        &reconcile(&path, &accounts::read_unlocked(app)?)?,
+        Some(id),
+        Some(&expected),
+    )?;
+    delete_at(&path, id, now_ms())
 }
 
 pub fn set_block(
@@ -321,7 +503,23 @@ pub fn set_block(
 ) -> Result<(), String> {
     let _lock = accounts::STORE_LOCK.lock().map_err(|e| e.to_string())?;
     let profiles = accounts::read_unlocked(app)?;
-    set_block_at(&store_path(app)?, &profiles, account_id, until, now_ms())
+    let path = store_path(app)?;
+    let now = now_ms();
+    let before = reconcile(&path, &profiles)?;
+    set_block_at(&path, &profiles, account_id, until, now)?;
+    let key = account_id.unwrap_or_default();
+    let mut bound = bindings(&path);
+    bound.retain(|id, (expiry, _)| before.blocks.get(id) == Some(expiry));
+    if let Some(until) = until {
+        if until >= before.blocks.get(key).copied().unwrap_or_default() {
+            if let Some(identity) = block_identity(&profiles, key) {
+                bound.insert(key.to_owned(), (until, identity));
+            }
+        }
+    } else {
+        bound.remove(key);
+    }
+    write(&path.with_extension("bindings.json"), &bound)
 }
 
 #[cfg(test)]
@@ -348,6 +546,32 @@ mod tests {
             threshold: None,
             when_exhausted: None,
         }
+    }
+
+    #[test]
+    fn account_pools_wrapup_requires_the_original_source_and_unblocked_destination() {
+        let target = Some("b".to_string());
+        let pool = AccountPool {
+            id: "p".into(),
+            name: "test".into(),
+            provider: "claude-code".into(),
+            members: vec![None, target.clone()],
+            threshold: 80,
+            when_exhausted: "resume".into(),
+        };
+        let mut store = PoolStore {
+            pools: vec![pool.clone()],
+            ..Default::default()
+        };
+        assert!(wrapup_matches(&store, &pool, &None));
+        assert!(!wrapup_matches(&store, &pool, &Some("other".into())));
+        store.blocks.insert("b".into(), NOW);
+        assert!(!wrapup_matches(&store, &pool, &None));
+        store.blocks.clear();
+        store.pools[0].threshold = 99;
+        assert!(!wrapup_matches(&store, &pool, &None));
+        store.pools.clear();
+        assert!(!wrapup_matches(&store, &pool, &target));
     }
 
     #[test]
@@ -444,6 +668,53 @@ mod tests {
     }
 
     #[test]
+    fn holds_through_token_refresh_but_releases_on_changed_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let mut a = profile("claude-code");
+        a.config_dir = dir.path().to_string_lossy().into_owned();
+        let profiles = [a.clone()];
+        let config = dir.path().join(".claude.json");
+        fs::write(&config, br#"{"oauthAccount":{"accountUuid":"A"}}"#).unwrap();
+        let until = now_ms() + 60_000;
+        set_block_at(&path, &profiles, Some(&a.id), Some(until), now_ms()).unwrap();
+        let bound = BlockBindings::from([(
+            a.id.clone(),
+            (until, block_identity(&profiles, &a.id).unwrap()),
+        )]);
+        write(&path.with_extension("bindings.json"), &bound).unwrap();
+        fs::write(&config, b"{}").unwrap();
+        assert_eq!(
+            reconcile(&path, &profiles).unwrap().blocks.get(&a.id),
+            Some(&until)
+        );
+        fs::write(&config, br#"{"oauthAccount":{"accountUuid":"B"}}"#).unwrap();
+        assert!(reconcile(&path, &profiles).unwrap().blocks.is_empty());
+    }
+
+    #[test]
+    fn polling_needs_a_current_member_and_its_own_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let a = profile("claude-code");
+        let profiles = [a.clone()];
+        let folder = Path::new(&a.config_dir);
+        let saved = save_at(&path, &profiles, input(vec![Some(a.id.clone())]), NOW).unwrap();
+        let store = read(&path, NOW).unwrap();
+        assert!(member_can_poll(&store, &profiles, Some(&a.id), folder));
+        assert!(!member_can_poll(&store, &profiles, None, folder));
+        assert!(!member_can_poll(&store, &[], Some(&a.id), folder));
+        assert!(!member_can_poll(&store, &profiles, Some(&a.id), dir.path()));
+        delete_at(&path, &saved.id, NOW).unwrap();
+        assert!(!member_can_poll(
+            &read(&path, NOW).unwrap(),
+            &profiles,
+            Some(&a.id),
+            folder
+        ));
+    }
+
+    #[test]
     fn blocks_are_bounded_and_expire() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE_NAME);
@@ -468,12 +739,19 @@ mod tests {
         .is_err());
         set_block_at(&path, &profiles, Some(&a.id), Some(NOW + 1000), NOW).unwrap();
         set_block_at(&path, &profiles, None, Some(NOW + 5000), NOW).unwrap();
+        set_block_at(&path, &profiles, None, Some(NOW + 100), NOW).unwrap();
         let store = read(&path, NOW).unwrap();
         assert_eq!(store.blocks.get(&a.id), Some(&(NOW + 1000)));
         assert_eq!(store.blocks.get(""), Some(&(NOW + 5000)));
         let later = read(&path, NOW + 2000).unwrap();
         assert!(!later.blocks.contains_key(&a.id));
         set_block_at(&path, &profiles, None, None, NOW).unwrap();
+        assert!(!read(&path, NOW).unwrap().blocks.contains_key(""));
+        let mut tampered = store;
+        tampered
+            .blocks
+            .insert(String::new(), NOW + MAX_BLOCK_AHEAD_MS + 1);
+        write(&path, &tampered).unwrap();
         assert!(!read(&path, NOW).unwrap().blocks.contains_key(""));
     }
 
@@ -525,8 +803,31 @@ mod tests {
             now_ms(),
         )
         .unwrap();
-        accounts::delete_at(&accounts_path, &account.id).unwrap();
+        let before = fs::read(&pools).unwrap();
+        accounts::delete_at(&accounts_path, &account.id, true).unwrap();
+        assert_eq!(fs::read(&pools).unwrap(), before);
+        assert_eq!(reconcile(&pools, &[]).unwrap().pools[0].members, vec![None]);
         assert_eq!(read(&pools, now_ms()).unwrap().pools[0].members, vec![None]);
+    }
+
+    #[test]
+    fn reject_stale_edits_and_default_aliases() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let mut alias = profile("claude-code");
+        alias.config_dir = crate::sessions::share::default_base("claude-code")
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let draft = input(vec![Some(alias.id.clone())]);
+        assert!(save_at(&path, &[alias], draft, NOW).is_err());
+        let pool = save_at(&path, &[], input(vec![None]), NOW).unwrap();
+        let store = read(&path, NOW).unwrap();
+        let mut stale = pool.clone();
+        stale.threshold -= 1;
+        assert!(check_edit(&store, Some(&pool.id), Some(&pool)).is_ok());
+        assert!(check_edit(&store, Some(&pool.id), Some(&stale)).is_err());
+        assert!(check_edit(&PoolStore::default(), Some(&pool.id), Some(&pool)).is_err());
     }
 
     #[test]

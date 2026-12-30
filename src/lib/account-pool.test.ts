@@ -23,9 +23,9 @@ describe('memberAvailability', () => {
   })
 
   it('both windows full: unavailable until the later reset', () => {
-    const r = memberAvailability({ status: 'connected', usage: sample(99, 99, NOW + 5 * H, NOW + 3 * H) }, 90, NOW)
+    const r = memberAvailability({ status: 'connected', usage: sample(99, 99, NOW + 4 * H, NOW + 3 * H) }, 90, NOW)
     expect(r.state).toBe('unavailable')
-    expect(r.until).toBe(sec(NOW + 5 * H) * 1000)
+    expect(r.until).toBe(sec(NOW + 4 * H) * 1000)
     expect(r.reasons).toEqual(['five-hour', 'seven-day'])
   })
 
@@ -35,7 +35,7 @@ describe('memberAvailability', () => {
   })
 
   it('an old sample stays valid until its reset', () => {
-    const usage = { ...sample(50, 50), at: NOW - 40 * H }
+    const usage = { ...sample(50, 50, NOW + H), at: NOW - 4 * H }
     expect(memberAvailability({ status: 'connected', usage }, 90, NOW).state).toBe('available')
   })
 

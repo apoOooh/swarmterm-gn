@@ -39,6 +39,7 @@ export const onAgentHook = (handler: (e: AgentHookEvent) => void): Promise<Unlis
  */
 export interface AgentSubagentEvent {
   terminalId: string
+  spawnId: string
   edge: 'start' | 'stop'
   atMs: number
 }
@@ -70,6 +71,7 @@ export interface AgentContextEvent {
  */
 export interface AgentUsageEvent {
   terminalId: string
+  spawnId: string
   fiveHour: { pct: number; resetsAt: number | null } | null
   sevenDay: { pct: number; resetsAt: number | null } | null
   atMs: number
@@ -95,10 +97,20 @@ export interface LimitReset {
   day?: number
   hour: number
   minute: number
+  timeZoneCode?: number
+}
+
+/** Numeric comparison only. Keep the error text inside the CLI hook. */
+export function timeZoneCode(zone: string): number {
+  let hash = 2166136261
+  for (const c of zone.toLowerCase()) hash = Math.imul(hash ^ c.charCodeAt(0), 16777619) >>> 0
+  return hash
 }
 
 export interface AgentLimitEvent {
   terminalId: string
+  spawnId: string
+  sessionId: string
   window: LimitWindow
   reset?: LimitReset
   atMs: number

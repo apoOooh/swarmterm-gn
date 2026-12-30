@@ -119,8 +119,8 @@ export async function changePool(
   const to = picked.profile?.accountId
   const move = remoteSwitch(leaf, to, () => poolHas(poolId, to ?? null) &&
     useAppStore.getState().workspaces.some(w => findLeaf(w.layout, leaf.id)?.poolId === poolId))
-  if (!setPanePool(leaf.id, poolId).joined) fail()
-  move()
+  if (!setPanePool(leaf.id, poolId, to ?? null).joined) fail()
+  move(poolId)
   return { id }
 }
 
@@ -143,7 +143,9 @@ function approval(leaf: LeafNode, to: string | undefined, allowed: () => boolean
 
 function remoteSwitch(leaf: LeafNode, to: string | undefined, allowed: () => boolean) {
   const remote = approval(leaf, to, allowed)
-  return () => requestAccountSwitch(leaf.terminalId, to, remote)
+  return (poolId?: string) => poolId === undefined
+    ? requestAccountSwitch(leaf.terminalId, to, remote)
+    : requestAccountSwitch(leaf.terminalId, to, remote, poolId)
 }
 
 export async function switchAccount(

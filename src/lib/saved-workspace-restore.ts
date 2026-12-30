@@ -16,18 +16,18 @@ export function prepareSavedWorkspace(saved: SavedWorkspace, inspection: SavedWo
     const next = { ...node }
     if (!status) throw new Error('Could not verify the saved workspace. Please try again.')
     if (next.accountId && status.accountAvailable === false) {
-      delete next.accountId; delete next.sessionId
+      delete next.accountId; delete next.sessionId; delete next.poolId
       warnings.push('A saved account is no longer available; its agent starts fresh with the default account.')
     }
     if (!status.directoryAvailable) {
-      next.cwd = saved.cwd; delete next.worktreeBranch; delete next.sessionId
+      next.cwd = saved.cwd; delete next.worktreeBranch; delete next.sessionId; delete next.poolId
       warnings.push('A missing pane folder was replaced by the working folder; its agent starts fresh.')
     } else if (next.sessionId && !status.sessionAvailable) {
-      delete next.sessionId
+      delete next.sessionId; delete next.poolId
       warnings.push('A saved session is no longer available; its agent starts fresh.')
     }
     if (templateById(next.agentId).id !== next.agentId || agents[next.agentId] === false) {
-      next.agentId = 'terminal'; delete next.accountId; delete next.sessionId; delete next.launchMode
+      next.agentId = 'terminal'; delete next.accountId; delete next.sessionId; delete next.launchMode; delete next.poolId
       warnings.push('An unavailable agent was replaced by a plain terminal.')
     }
     if (next.shellId !== 'default' && shells[next.shellId] === false) {

@@ -14,16 +14,26 @@ export const POOL_WAIT_MAX_AGE_MS = 8 * 24 * 60 * 60_000
 
 export interface PoolWaitEntry {
   sessionId: string
+  /** Saved workspace and stable leaf owner, never the runtime terminal id. */
+  workspaceId?: string
+  paneOwner?: string
+  /** Process proof for a surviving host that will not emit a new session hook. */
+  spawnId?: string
   poolId: string
   fromAccount: MemberId
   resumeAt: number
   waitingSince: number
   hardLimit: boolean
   handoffDir?: string
+  noticeAt?: number
   /** The rotation's handoffs mark: `not-needed` = the pane had no open work,
    *  so resuming on the same account sends no prompt. */
   handoffs?: 'written' | 'none' | 'not-needed'
   mode: 'resume' | 'notify'
+  paused?: boolean
+  cycleKey?: string
+  /** A completed notify-only or cancelled wait never schedules a prompt. */
+  suppressed?: boolean
 }
 
 const HANDOFFS = new Set(['written', 'none', 'not-needed'])
@@ -95,7 +105,17 @@ function validEntry(v: unknown): PoolWaitEntry | undefined {
     mode: o.mode
   }
   if (typeof o.handoffDir === 'string' && validHandoffDir(o.handoffDir, o.sessionId)) entry.handoffDir = o.handoffDir
+  for (const key of ['workspaceId', 'paneOwner', 'spawnId'] as const) {
+    const value = o[key]
+    if (value === undefined) continue
+    if (typeof value !== 'string' || value.length === 0 || value.length > 256) return undefined
+    entry[key] = value
+  }
+  if (num(o.noticeAt) && o.noticeAt > 0 && o.noticeAt <= o.waitingSince) entry.noticeAt = o.noticeAt
   if (typeof o.handoffs === 'string' && HANDOFFS.has(o.handoffs)) entry.handoffs = o.handoffs as PoolWaitEntry['handoffs']
+  if (o.paused === true) entry.paused = true
+  if (o.suppressed === true) entry.suppressed = true
+  if (typeof o.cycleKey === 'string' && o.cycleKey.length <= 512) entry.cycleKey = o.cycleKey
   return entry
 }
 
@@ -113,6 +133,7 @@ export function readPoolWaits(storage: PoolWaitStorage, now: number): Record<str
     const entry = validEntry(value)
     if (entry === undefined || entry.sessionId !== key) continue
     if (now - entry.waitingSince > POOL_WAIT_MAX_AGE_MS) continue
+    if (entry.suppressed && entry.resumeAt <= now) continue
     out[key] = entry
   }
   return out

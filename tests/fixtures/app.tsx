@@ -54,7 +54,7 @@ mockIPC(async (command, raw) => {
     sessionStorage.setItem('fixture-restored', JSON.stringify(args))
     return
   }
-  if (command === 'create_terminal') { counters.created++; counters.spawns.push({ ...args.options, terminalId: args.id }); terminals.set(args.id, { cwd: args.options.cwd, channel: args.onData }); return { ok: true, pid: counters.created, shell: '/bin/bash', ...(upgrade && { spawnId: 'live-' + args.id }) } }
+  if (command === 'create_terminal') { counters.created++; counters.spawns.push({ ...args.options, terminalId: args.id }); terminals.set(args.id, { cwd: args.options.cwd, channel: args.onData }); return { ok: true, pid: counters.created, shell: '/bin/bash', spawnId: 'live-' + args.id } }
   if (command === 'inspect_saved_workspace') {
     if (new URLSearchParams(location.search).has('pauseInspection')) {
       await new Promise<void>(resolve => { (window as any).fixture.finishInspection = resolve })

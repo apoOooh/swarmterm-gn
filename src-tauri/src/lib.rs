@@ -25,6 +25,7 @@ mod json_style;
 mod links;
 mod marked_media;
 mod mcp;
+mod transfer_approval;
 mod upgrade_restore;
 // Public so `main.rs` can reach `--mcp-stdio` without booting Tauri.
 mod first_run;
@@ -410,6 +411,7 @@ pub fn run() {
             commands::set_account_block,
             commands::pool_wrapup_arm,
             commands::pool_wrapup_claim,
+            commands::pool_handoffs_current,
             commands::pool_wrapup_disarm,
             commands::get_account_status,
             commands::configure_account_mcp,
@@ -419,6 +421,8 @@ pub fn run() {
             commands::list_agent_sessions,
             commands::read_agent_thread,
             commands::transfer_agent_session,
+            commands::confirm_session_transfer,
+            commands::matches_claude_recipient,
             commands::get_session_share,
             commands::set_session_share,
             commands::inspect_saved_workspace,

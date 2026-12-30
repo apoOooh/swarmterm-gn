@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { continuePromptFor } from './pool-continue'
+import { continuePromptFor, verifiedContinuePrompt } from './pool-continue'
 
 describe('continuePromptFor', () => {
+  it('only directs the agent to independently verified files from this notice', async () => {
+    const r = { trigger: 'threshold' as const, handoffs: 'written' as const, sessionId: 's', noticeAt: 12, handoffDir: 'C:/h/s' }
+    const verify = async (s: string, at: number) => s === 's' && at === 12 ? r.handoffDir : null
+    expect(await verifiedContinuePrompt(r, 'moved', verify)).toContain('Read the handoff files')
+    for (const change of [{ noticeAt: undefined }, { sessionId: 'other' }, { handoffDir: 'D:/wrong' }]) {
+      expect(await verifiedContinuePrompt({ ...r, ...change }, 'reset', verify)).toContain('Check the state')
+    }
+    expect(await verifiedContinuePrompt(r, 'moved', async () => { throw Error('ipc') })).toContain('Check the state')
+  })
+
   it('points at the handoff files when they were written', () => {
     expect(continuePromptFor({ trigger: 'threshold', handoffs: 'written', handoffDir: 'C:/h/x' })).toBe(
       'Swarmterm moved this session to another account because the previous one reached its usage limit. Read the handoff files in `C:/h/x`, then continue the work.'

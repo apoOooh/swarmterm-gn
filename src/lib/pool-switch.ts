@@ -20,7 +20,7 @@ import type { AgentEngineState } from '@/lib/agent-state/types'
 import { SWITCH_IDLE_DWELL_MS } from '@/lib/account-switch'
 import type { MemberState, NextAccount } from '@/lib/account-pool'
 import { cycleKeyFor, type MemberId, type PoolRotation, type RotationTrigger } from '@/lib/pool-rotation'
-import type { LimitReset, LimitWindow } from '@/tauri/agent-state'
+import { timeZoneCode, type LimitReset, type LimitWindow } from '@/tauri/agent-state'
 
 const HOUR = 3_600_000
 const DAY = 24 * HOUR
@@ -36,28 +36,39 @@ export const SESSION_WAIT_MS = 120_000
 
 /**
  * Epoch ms the limit lifts. The printed hint is in the local clock: the
- * next local occurrence of that time (with a date: of that date, rolling to
- * next year once it passed); else the usage sample's reset for that window;
- * else a whole window from now. Capped at `MAX_BLOCK_MS`.
+ * next plausible local occurrence of that time. A rounded minute can
+ * straddle now, so prefer a precise usage reset over rolling it a day/year.
+ * A hint from another time zone, or an invalid calendar date, falls back
+ * to the usage reset or a whole window from now. Capped at `MAX_BLOCK_MS`.
  */
 export function resolveLimitReset(reset: LimitReset | undefined, window: LimitWindow, usageResetsAtSec: number | null | undefined, now: number): number {
   const cap = now + MAX_BLOCK_MS
-  let until: number | undefined
-  if (reset !== undefined) {
+  const usage = usageResetsAtSec && usageResetsAtSec * 1000 > now ? usageResetsAtSec * 1000 : undefined
+  // A verified, precise boundary wins over a rounded local clock, including
+  // during the repeated hour at the end of daylight saving time.
+  if (usage && usage <= now + WINDOW_MS[window] + 60_000) return usage
+  if (reset !== undefined && (reset.timeZoneCode === undefined ||
+      reset.timeZoneCode === timeZoneCode(Intl.DateTimeFormat().resolvedOptions().timeZone)) &&
+      (reset.month === undefined) === (reset.day === undefined) &&
+      Number.isInteger(reset.hour) && reset.hour >= 0 && reset.hour < 24 &&
+      Number.isInteger(reset.minute) && reset.minute >= 0 && reset.minute < 60) {
     const at = new Date(now)
-    if (reset.month !== undefined && reset.day !== undefined) {
-      let t = new Date(at.getFullYear(), reset.month - 1, reset.day, reset.hour, reset.minute).getTime()
-      if (t <= now) t = new Date(at.getFullYear() + 1, reset.month - 1, reset.day, reset.hour, reset.minute).getTime()
-      until = t
-    } else {
-      let t = new Date(at.getFullYear(), at.getMonth(), at.getDate(), reset.hour, reset.minute).getTime()
-      // Date arithmetic, not +24 h: a DST change in between must not shift the clock time.
-      if (t <= now) t = new Date(at.getFullYear(), at.getMonth(), at.getDate() + 1, reset.hour, reset.minute).getTime()
-      until = t
+    const dated = reset.month !== undefined && reset.day !== undefined
+    const occurrence = (offset: number): number => {
+      const date = dated
+        ? new Date(at.getFullYear() + offset, reset.month! - 1, reset.day!, reset.hour, reset.minute)
+        : new Date(at.getFullYear(), at.getMonth(), at.getDate() + offset, reset.hour, reset.minute)
+      if (dated && (date.getMonth() + 1 !== reset.month || date.getDate() !== reset.day)) return NaN
+      return date.getHours() === reset.hour && date.getMinutes() === reset.minute ? date.getTime() : NaN
+    }
+    const first = occurrence(0)
+    if (first <= now && now < first + 60_000) return first + 60_000
+    const candidate = first > now ? first : occurrence(1)
+    if (candidate > now && candidate <= now + WINDOW_MS[window] + HOUR) {
+      return candidate
     }
   }
-  if (until === undefined && usageResetsAtSec && usageResetsAtSec * 1000 > now) until = usageResetsAtSec * 1000
-  return Math.min(until ?? now + WINDOW_MS[window], cap)
+  return Math.min(usage ?? now + WINDOW_MS[window], cap)
 }
 
 /** cycleKey of a hard limit / block: same shape as the threshold key. The
@@ -102,6 +113,7 @@ export type RotationAction =
   | { kind: 'deliver' }
   /** switching: no session hook in time, reset without a prompt. */
   | { kind: 'timeout'; resumed: boolean }
+  | { kind: 'notice-timeout' }
   /** The cycle already rotated once: end it without a second rotation. */
   | { kind: 'reset' }
 
@@ -210,6 +222,7 @@ export function decideRotation(s: RotationSnapshot): RotationAction {
   if (r.noticeAt !== undefined) {
     // The turn the notice started must be over: an idle stamped after it.
     if (settledIdle(s) && (s.agentSinceMs as number) > r.noticeAt) return startCycle(s, r.trigger ?? 'threshold', r.cycleKey, noticeHandoffs(r))
+    if (settledIdle(s) && now - r.noticeAt >= NOTICE_FALLBACK_MS) return { kind: 'notice-timeout' }
     return { kind: 'none' }
   }
   if (settledIdle(s) && now - r.phaseAt > NOTICE_FALLBACK_MS) return startCycle(s, r.trigger ?? 'threshold', r.cycleKey, 'none')
@@ -239,7 +252,9 @@ export function decideHardLimit(s: RotationSnapshot, untilMs: number): RotationA
  */
 export function decideSwitchNow(s: RotationSnapshot): RotationAction {
   const { r } = s
-  if (s.agentState === 'working' || s.agentState === 'blocked' || s.pendingUser) return { kind: 'none' }
+  // The queued transfer gate waits for idle. Silently ignoring the request
+  // here would lose a confirmed phone or desktop action on a busy pane.
+  if (s.pendingUser) return { kind: 'none' }
   if (r.phase === 'switching' || r.phase === 'waiting-idle' || s.next.account === undefined) return { kind: 'none' }
   const handoffs = r.phase === 'preparing' && r.noticeAt !== undefined ? noticeHandoffs(r) : 'not-needed'
   return startCycle(s, 'manual', r.phase === 'preparing' ? r.cycleKey : undefined, handoffs)
@@ -260,7 +275,7 @@ export function afterTargetUnavailable(s: Pick<RotationSnapshot, 'r' | 'now' | '
  *  it shuts down. */
 export function sessionResumed(r: PoolRotation | undefined, generation: number | undefined): boolean {
   if (r === undefined || r.phase !== 'switching' || r.resumedAt !== undefined || generation === undefined) return false
-  return r.fromGeneration === undefined || generation > r.fromGeneration
+  return r.fromGeneration !== undefined && generation === r.fromGeneration + 1
 }
 
 /**
@@ -280,8 +295,8 @@ export function suppressionLifts(
   return r.suppressedUntil !== undefined && c.now >= r.suppressedUntil && !blockLive
 }
 
-/** Members to forget from `leftAccounts`: back to `available` means their
- *  window reset, so they are fair targets again. */
+/** After the known reasons expire, a partially sampled account is a
+ *  fallback again. An idle account may never receive a complete sample. */
 export function pruneLeftAccounts(left: readonly MemberId[], stateOf: (m: MemberId) => MemberState | undefined): MemberId[] {
-  return left.filter((m) => stateOf(m) !== 'available')
+  return left.filter((m) => stateOf(m) === 'unavailable')
 }

@@ -698,6 +698,7 @@ pub struct AgentHookEvent {
 #[serde(rename_all = "camelCase")]
 pub struct AgentSubagentEvent {
     pub terminal_id: String,
+    pub spawn_id: String,
     /// `start` | `stop`.
     pub edge: &'static str,
     pub at_ms: u64,
@@ -749,6 +750,7 @@ pub struct SessionMetadata {
 #[serde(rename_all = "camelCase")]
 pub struct AgentSessionEvent {
     pub terminal_id: String,
+    pub spawn_id: String,
     pub agent_id: String,
     pub session_id: String,
     pub at_ms: u64,
@@ -1214,6 +1216,7 @@ mod tests {
             Some("11111111-2222-4333-8444-555555555555")
         );
         let json = serde_json::to_string(&AgentSessionEvent {
+            spawn_id: "s".into(),
             terminal_id: "t".into(),
             agent_id: "codex".into(),
             session_id: input.session_id.unwrap(),
@@ -1222,7 +1225,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             json,
-            r#"{"terminalId":"t","agentId":"codex","sessionId":"11111111-2222-4333-8444-555555555555","atMs":42}"#
+            r#"{"terminalId":"t","spawnId":"s","agentId":"codex","sessionId":"11111111-2222-4333-8444-555555555555","atMs":42}"#
         );
     }
 

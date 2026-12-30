@@ -12,9 +12,13 @@
  * and right before paste and before Enter the agent process itself must be
  * proven alive (`isTerminalAgentAlive`), independent of the screen detector.
  */
-import { deliverPromptToTerminal, getTerminalGeneration, getTerminalStatus, submitTerminalPrompt } from '@/lib/terminal-registry'
+import {
+  deliverPromptToTerminal, getKeyEventCount, getRemoteInput, getTerminalDraftInfo,
+  getTerminalGeneration, getTerminalSpawnId, getTerminalStatus, paneHasPromptDraft,
+  resetTerminalInputSegment, submitTerminalPrompt
+} from '@/lib/terminal-registry'
 import { submitBlocker } from '@/lib/handoff-flow'
-import { isTerminalAgentAlive } from '@/tauri/terminal'
+import { isTerminalAgentAlive, writeTerminalChecked } from '@/tauri/terminal'
 import { NUDGE_IDLE_MS, deliveryHoldReason, type HoldReason } from '@/lib/war-room-nudge'
 import { HOLD_RECHECK_MS, SUBMIT_DELAY_MS } from '@/lib/war-room-delivery'
 import { useAgentStateStore } from '@/store/agent-state-store'
@@ -33,6 +37,11 @@ export interface HandoffDeliveryCallbacks {
 }
 
 export interface HandoffDeliveryOptions {
+  /** Automatic pool messages require a proven, empty CLI message field,
+   * exact readback and acknowledged writes pinned to the same spawn. */
+  pool?: boolean
+  /** Revalidate pool membership, session and cycle after each async gap. */
+  valid?: () => boolean
   /**
    * SWA-113: asked once, right before the paste, for the text to write
    * (the wrap-up notice is claimed from Rust at that moment, so the hook
@@ -88,6 +97,12 @@ export function deliverHandoffBrief(
 ): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined
   let done = false
+  const spawn = opts.pool ? getTerminalSpawnId(terminalId) : undefined
+  const keys = opts.pool ? getKeyEventCount(terminalId) : undefined
+  const deadline = Date.now() + 120_000
+  let body = text
+  let field: ReturnType<typeof getRemoteInput>
+  let redrawUntil = 0
   // A freshly started CLI prints its banner first; wait for sustained output
   // quiet like a War Room nudge so the paste does not land mid-boot.
   let quietSince: number | undefined
@@ -98,10 +113,28 @@ export function deliverHandoffBrief(
     fn()
   }
 
-  /** Synchronous gates; returns false when the attempt ended. */
+  const current = (): boolean =>
+    sameProcess(terminalId, generation) && (opts.valid?.() ?? true) &&
+    (!opts.pool || (generation !== undefined && !!spawn && spawn === getTerminalSpawnId(terminalId) &&
+      keys === getKeyEventCount(terminalId) && Date.now() < deadline))
+
+  // remoteInput returns 'message' only on an empty field or an exact
+  // match for the supplied paste. A partial redraw, queue or dialog vetoes it.
+  const messageField = (pasted?: string) => {
+    const info = getTerminalDraftInfo(terminalId)
+    if (!info?.bracketed || info.composing) return
+    const screen = getRemoteInput(terminalId, pasted)
+    if (screen?.input !== 'message' || screen.menu || screen.queue ||
+        screen.composer?.empty !== (pasted === undefined)) return
+    if (field && (field.context !== screen.context || field.cols !== screen.cols)) return
+    if (pasted === undefined && paneHasPromptDraft(terminalId)) return
+    return screen
+  }
+
   const stillValid = (): boolean => {
-    if (!sameProcess(terminalId, generation)) {
-      finish(() => cb.failed('The new pane stopped or restarted; the brief was not sent.'))
+    if (done) return false
+    if (!current()) {
+      finish(() => cb.failed('The pane changed or timed out. Nothing was sent.'))
       return false
     }
     // Never paste into a plain shell: without an agent the brief's lines run as commands.
@@ -115,8 +148,10 @@ export function deliverHandoffBrief(
 
   const submit = async (): Promise<void> => {
     timer = undefined
+    if (done) return
     // Enter into a bare shell would run the pasted brief: prove the agent again.
     const alive = await probeSafely(probe, terminalId)
+    if (done) return
     // Re-check everything the paste was gated on: the user may have typed
     // into the pasted prompt, or a permission prompt may have appeared —
     // Enter would then submit their text or approve the prompt.
@@ -129,12 +164,29 @@ export function deliverHandoffBrief(
           agent: agentState(terminalId)
         })
       : 'the agent in the new pane is no longer running'
-    if (blocker !== null) {
-      cb.pasted(blocker)
+    if (blocker !== null || !current()) {
+      finish(() => cb.pasted(blocker ?? 'The pane changed after the paste.'))
       return
     }
-    submitTerminalPrompt(terminalId)
-    cb.delivered(Date.now())
+    if (opts.pool && spawn) {
+      if (!messageField(body)) {
+        // Only wait through an unchanged empty field. Never follow a
+        // changed draft or a dialog, even if it later disappears.
+        if (Date.now() < redrawUntil && messageField()) {
+          timer = setTimeout(() => void submit(), 100)
+          return
+        }
+        finish(() => cb.pasted('Could not verify the pasted message in the agent input.'))
+        return
+      }
+      try {
+        await writeTerminalChecked(terminalId, spawn, '\r')
+      } catch (e) {
+        finish(() => cb.pasted(String(e)))
+        return
+      }
+    } else submitTerminalPrompt(terminalId)
+    finish(() => cb.delivered(Date.now()))
   }
 
   const check = async (): Promise<void> => {
@@ -146,7 +198,8 @@ export function deliverHandoffBrief(
     const now = Date.now()
     if (useTerminalActivityStore.getState().active[terminalId]) quietSince = undefined
     else quietSince ??= now
-    if (reason !== null || quietSince === undefined || now - quietSince < NUDGE_IDLE_MS) {
+    if (reason !== null || quietSince === undefined || now - quietSince < NUDGE_IDLE_MS ||
+        (opts.pool && !messageField())) {
       timer = setTimeout(() => void check(), HOLD_RECHECK_MS)
       return
     }
@@ -165,29 +218,52 @@ export function deliverHandoffBrief(
       timer = setTimeout(() => void check(), HOLD_RECHECK_MS)
       return
     }
-    // From here on there is no going back: the body is written exactly once.
-    done = true
-    let body = text
+    if (opts.pool) {
+      field = messageField()
+      if (!field) {
+        finish(() => cb.failed('The agent input is no longer empty.'))
+        return
+      }
+    }
     if (opts.beforePaste !== undefined) {
       let claimed: string | null
       try {
         claimed = await opts.beforePaste()
       } catch (e) {
-        cb.failed(String(e))
+        finish(() => cb.failed(String(e)))
         return
       }
       if (claimed === null) {
-        cb.skipped?.()
+        finish(() => cb.skipped?.())
         return
       }
-      // The claim round-trip may have outlived the pane's generation.
-      if (!sameProcess(terminalId, generation)) {
-        cb.failed('The pane stopped or restarted; nothing was sent.')
+      if (!stillValid()) return
+      const alive = await probeSafely(probe, terminalId)
+      if (!stillValid()) return
+      if (!alive || holdReason(terminalId) !== null || useTerminalActivityStore.getState().active[terminalId] ||
+          (opts.pool && !messageField())) {
+        finish(() => cb.failed('The pane changed while claiming the message. Nothing was sent.'))
         return
       }
       body = claimed
     }
-    deliverPromptToTerminal(terminalId, body)
+    if (opts.pool && spawn) {
+      // Pool messages are fixed single lines. Reject control characters
+      // (including ESC and line breaks in a path) before framing.
+      if (!body.trim() || /[\x00-\x1f\x7f-\x9f]/.test(body)) {
+        finish(() => cb.failed('Invalid pool message.'))
+        return
+      }
+      resetTerminalInputSegment(terminalId)
+      try {
+        await writeTerminalChecked(terminalId, spawn, `\x1b[200~${body}\x1b[201~`)
+      } catch (e) {
+        finish(() => cb.failed(String(e)))
+        return
+      }
+      if (done) return
+      redrawUntil = Date.now() + 2500
+    } else deliverPromptToTerminal(terminalId, body)
     timer = setTimeout(() => void submit(), SUBMIT_DELAY_MS)
   }
 

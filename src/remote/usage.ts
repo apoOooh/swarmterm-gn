@@ -10,20 +10,32 @@ import type { LaunchAgent, RemoteUsage } from './protocol'
 
 function sample(agent: string, accountId: string | undefined, now: number): RemoteUsage | undefined {
   if (accountId !== undefined && !profileDirectory(agent, accountId)) return
-  const raw = useAccountUsageStore.getState().byAccount[accountUsageKey(agent, accountId)]
+  const key = accountUsageKey(agent, accountId)
+  const { statuses, error } = useAgentAccountsStore.getState()
+  if (error || (statuses[key] && statuses[key].state !== 'connected')) return
+  const raw = useAccountUsageStore.getState().byAccount[key]
+  if (agent === 'codex' && statuses[key]?.plan === 'API key') return
+  if (raw?.identity && statuses[key]?.identity && raw.identity !== statuses[key].identity) return
   if (!raw || !Number.isSafeInteger(raw.at) || raw.at <= 0 || raw.at > now) return
   const live = dropExpiredWindows(raw, now)
   // Rebuild every field. The store can contain older localStorage payloads.
   function window(w: UsageWindow | null | undefined, hours: number) {
     if (!w) return
     const { resetsAt, pct } = w
+    if (!Number.isFinite(pct) || pct < 0 || pct > 100) return
     if (resetsAt == null) return { pct }
     if (Number.isFinite(resetsAt) && resetsAt * 1000 > now && resetsAt * 1000 <= raw.at + hours * 3600000 + 60000)
       return { pct, resetsAt }
   }
   const fiveHour = window(live?.fiveHour, 5)
   const sevenDay = window(live?.sevenDay, 168)
-  if (fiveHour || sevenDay) return { at: raw.at, fiveHour, sevenDay }
+  // A single age label covers both windows in older clients. Never label
+  // a retained weekly observation as fresh after a five-hour-only update.
+  if (fiveHour || sevenDay) return {
+    at: Math.min(fiveHour ? live?.fiveHour?.sampledAt ?? raw.at : raw.at,
+      sevenDay ? live?.sevenDay?.sampledAt ?? raw.at : raw.at),
+    fiveHour, sevenDay,
+  }
 }
 
 export function usageCatalog(options: LaunchAgent[]): LaunchAgent[] {
@@ -51,12 +63,18 @@ export async function watchUsage(cursor: UsageCursor, tid: string, session: stri
     if (!started) return
     profile = observeProfile('codex', account)
     const directory = profileDirectory('codex', account)
+    const key = accountUsageKey('codex', account)
+    const status = () => useAgentAccountsStore.getState().statuses[key]
+    const before = status()
     const update = await remoteCodexUsage(session, account, directory === cursor.directory ? cursor.version : undefined)
     if (!update || !current() || (profile && !profile.current())) return
-    const [version, sample] = update
+    const [version, sample, identity] = update
+    const after = status()
+    if (!identity || before !== after || (after && (after.state !== 'connected' || after.plan === 'API key' ||
+      (after.identity && after.identity !== identity)))) return
     const cached = useAccountUsageStore.getState().byAccount[accountUsageKey('codex', account)]
     if (sample && sample.at >= started && sample.at <= Date.now() && sample.at !== cached?.at) {
-      useAccountUsageStore.getState().apply('codex', account, sample)
+      useAccountUsageStore.getState().apply('codex', account, { ...sample, identity })
     }
     cursor.version = version
     cursor.directory = directory

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { initialRotation, type PoolRotation } from './pool-rotation'
+import { timeZoneCode } from '@/tauri/agent-state'
 import {
   isLimitedSwitch,
   MAX_BLOCK_MS,
@@ -40,14 +41,37 @@ describe('resolveLimitReset', () => {
     expect(resolveLimitReset({ month: 1, day: 2, hour: 9, minute: 0 }, 'weekly', undefined, nye)).toBe(local(2027, 1, 2, 9))
   })
 
+  it('does not roll the current reset minute forward a day or year', () => {
+    const now = local(2026, 12, 11, 15, 10) + 20_000
+    const known = now + 25_000
+    expect(resolveLimitReset({ hour: 15, minute: 10 }, 'five-hour', known / 1000, now)).toBe(known)
+    expect(resolveLimitReset({ month: 12, day: 11, hour: 15, minute: 10 }, 'weekly', known / 1000, now)).toBe(known)
+  })
+
+  it('rejects normalized calendar mistakes and mismatched printed time zones', () => {
+    const now = local(2026, 2, 28, 12)
+    const known = now + 90_000
+    const here = timeZoneCode(Intl.DateTimeFormat().resolvedOptions().timeZone)
+    expect(resolveLimitReset({ hour: 13, minute: 0, timeZoneCode: here }, 'weekly', null, now)).toBe(local(2026, 2, 28, 13))
+    expect(resolveLimitReset({ hour: 13, minute: 0 }, 'weekly', known / 1000, now)).toBe(known)
+    for (const reset of [
+      { month: 2, day: 30, hour: 13, minute: 0 },
+      { month: 2, hour: 13, minute: 0 },
+      { hour: 24, minute: 0 },
+      { hour: 13, minute: 0, timeZoneCode: (here + 1) >>> 0 }
+    ]) expect(resolveLimitReset(reset, 'weekly', null, now)).toBe(now + 7 * 86_400_000)
+  })
+
   it('falls back to the usage reset, then a whole window, capped at 8 days', () => {
     const now = local(2026, 12, 11, 10)
     expect(resolveLimitReset(undefined, 'five-hour', now / 1000 + 600, now)).toBe(now + 600_000)
     // A past usage reset is no answer.
     expect(resolveLimitReset(undefined, 'five-hour', now / 1000 - 600, now)).toBe(now + 5 * 3_600_000)
     expect(resolveLimitReset(undefined, 'weekly', null, now)).toBe(now + 7 * 86_400_000)
-    // A hint a year away (a wrong date) is capped.
-    expect(resolveLimitReset({ month: 12, day: 10, hour: 9, minute: 0 }, 'weekly', undefined, now)).toBe(now + MAX_BLOCK_MS)
+    // An implausible date or a clock outside the window falls back to reliable usage.
+    expect(resolveLimitReset({ month: 12, day: 10, hour: 9, minute: 0 }, 'weekly', now / 1000 + 300, now)).toBe(now + 300_000)
+    expect(resolveLimitReset({ hour: 9, minute: 59 }, 'five-hour', now / 1000 + 300, now)).toBe(now + 300_000)
+    expect(resolveLimitReset(undefined, 'weekly', now / 1000 + 10 * 86_400, now)).toBe(now + MAX_BLOCK_MS)
   })
 })
 
@@ -97,6 +121,11 @@ describe('decideRotation', () => {
       kind: 'wait-reset',
       patch: { trigger: 'threshold', handoffs: 'none', cycleKey: 'k', lastRotationCycle: 'k', target: undefined, waitingSince: NOW, waitMode: 'notify' }
     })
+  })
+
+  it('ends a preparation if the notice never starts a turn, without starting another', () => {
+    expect(decideRotation(snap({ phase: 'preparing', noticeAt: NOW - NOTICE_FALLBACK_MS - 1 },
+      { agentSinceMs: NOW - NOTICE_FALLBACK_MS - 1000 }))).toEqual({ kind: 'notice-timeout' })
   })
 
   it('rotates once per cycle and never while paused or after a user pick', () => {
@@ -246,8 +275,8 @@ describe('decideSwitchNow', () => {
   })
 
   it('never interrupts a turn and needs a free member', () => {
-    expect(decideSwitchNow(snap({}, { agentState: 'working' }))).toEqual({ kind: 'none' })
-    expect(decideSwitchNow(snap({}, { agentState: 'blocked' }))).toEqual({ kind: 'none' })
+    expect(decideSwitchNow(snap({}, { agentState: 'working' }))).toMatchObject({ kind: 'queue', target: 'b' })
+    expect(decideSwitchNow(snap({}, { agentState: 'blocked' }))).toMatchObject({ kind: 'queue', target: 'b' })
     expect(decideSwitchNow(snap({}, { next: { account: undefined } }))).toEqual({ kind: 'none' })
     expect(decideSwitchNow(snap({ phase: 'waiting-idle', target: 'b' }))).toEqual({ kind: 'none' })
     expect(decideSwitchNow(snap({ phase: 'waiting-reset' }))).toMatchObject({ kind: 'queue', target: 'b' })
@@ -299,6 +328,8 @@ describe('sessionResumed', () => {
   it('counts only a newer pty generation, once', () => {
     expect(sessionResumed(switching, 4)).toBe(false)
     expect(sessionResumed(switching, 5)).toBe(true)
+    expect(sessionResumed(switching, 6)).toBe(false)
+    expect(sessionResumed({ ...switching, fromGeneration: undefined }, 5)).toBe(false)
     expect(sessionResumed({ ...switching, resumedAt: 1 }, 6)).toBe(false)
     expect(sessionResumed(switching, undefined)).toBe(false)
     expect(sessionResumed({ ...switching, phase: 'idle' }, 5)).toBe(false)
@@ -307,9 +338,9 @@ describe('sessionResumed', () => {
 })
 
 describe('pruneLeftAccounts', () => {
-  it('forgets members that are available again, keeps the rest', () => {
+  it('forgets members whose block expired even if only partial usage is available', () => {
     const states: Record<string, 'available' | 'unknown' | 'unavailable'> = { a: 'available', b: 'unavailable', '': 'unknown' }
-    expect(pruneLeftAccounts(['a', 'b', null], (m) => states[m ?? ''])).toEqual(['b', null])
+    expect(pruneLeftAccounts(['a', 'b', null], (m) => states[m ?? ''])).toEqual(['b'])
   })
 })
 

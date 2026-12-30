@@ -44,19 +44,81 @@ const MAX_CYCLE_KEY: usize = 256;
 /// for, so a respawn or a new conversation never receives a stale notice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Slot {
+    pub pool: crate::account_pools::AccountPool,
+    pub source: Option<String>,
     pub spawn_id: String,
     pub session_id: String,
     pub cycle_key: String,
     pub dir: String,
 }
 
+impl Slot {
+    pub fn current(&self, app: &tauri::AppHandle) -> bool {
+        crate::account_pools::wrapup_current(app, &self.pool, &self.source)
+            && self.unexpired(crate::warroom::now_ms())
+    }
+
+    /// Threshold cycle keys encode the source and either an epoch-second
+    /// reset or the observation time for a window without a known reset.
+    fn unexpired(&self, now: u64) -> bool {
+        let mut parts = self.cycle_key.split('|');
+        if parts.next() != Some(self.source.as_deref().unwrap_or("")) {
+            return false;
+        }
+        let duration = match parts.next() {
+            Some("five-hour") => 5 * 3600_000,
+            Some("seven-day") => 7 * 86400_000,
+            _ => return false,
+        };
+        let Some(value) = parts.next() else {
+            return false;
+        };
+        if parts.next().is_some() {
+            return false;
+        }
+        if let Some(start) = value.strip_prefix("none:") {
+            start
+                .parse::<u64>()
+                .is_ok_and(|at| at <= now && now < at.saturating_add(duration))
+        } else {
+            value
+                .parse::<u64>()
+                .is_ok_and(|at| at.saturating_mul(1000) > now)
+        }
+    }
+}
+
 /// Armed notices per terminal id (`AppState.wrap_up`). Memory only.
 #[derive(Debug, Default)]
 pub struct WrapUps {
     slots: HashMap<String, Slot>,
+    pending: HashMap<String, uuid::Uuid>,
 }
 
 impl WrapUps {
+    /// Folder preparation runs on a worker. Cancellation must invalidate
+    /// its result as well as an already visible slot.
+    pub fn begin_arm(&mut self, terminal_id: &str) -> uuid::Uuid {
+        let token = uuid::Uuid::new_v4();
+        self.slots.remove(terminal_id);
+        self.pending.insert(terminal_id.to_owned(), token);
+        token
+    }
+
+    pub fn finish_arm(
+        &mut self,
+        terminal_id: &str,
+        token: uuid::Uuid,
+        slot: Slot,
+    ) -> Result<(), String> {
+        if self.pending.get(terminal_id) != Some(&token) {
+            return Err("Wrap-up cancelled".into());
+        }
+        self.pending.remove(terminal_id);
+        self.arm(terminal_id, slot);
+        Ok(())
+    }
+
     /// Arms (or re-arms) the pane's notice; a newer arm replaces an older one.
     pub fn arm(&mut self, terminal_id: &str, slot: Slot) {
         self.slots.insert(terminal_id.to_owned(), slot);
@@ -77,21 +139,29 @@ impl WrapUps {
         self.slots.remove(terminal_id)
     }
 
-    /// Prompt path: the full notice text, if the slot is still there for this
+    /// Prompt path: the pending notice, if the slot is still there for this
     /// generation and cycle. `None` = the hook already delivered it (or the
     /// pane moved on): the renderer then writes nothing.
-    pub fn claim(&mut self, terminal_id: &str, spawn_id: &str, cycle_key: &str) -> Option<String> {
+    pub fn claim(
+        &mut self,
+        terminal_id: &str,
+        spawn_id: &str,
+        session_id: &str,
+        cycle_key: &str,
+    ) -> Option<Slot> {
         let slot = self.slots.get(terminal_id)?;
-        if slot.spawn_id != spawn_id || slot.cycle_key != cycle_key {
+        if slot.spawn_id != spawn_id || slot.session_id != session_id || slot.cycle_key != cycle_key
+        {
             return None;
         }
-        self.slots.remove(terminal_id).map(|s| instruction(&s.dir))
+        self.slots.remove(terminal_id)
     }
 
     /// Renderer gave up (pane left the pool, cycle cancelled), or the PTY
     /// died (`kill_terminal` and `read_loop`, like the War Room auto-leave).
     /// Idempotent.
     pub fn forget(&mut self, terminal_id: &str) {
+        self.pending.remove(terminal_id);
         self.slots.remove(terminal_id);
     }
 
@@ -112,6 +182,8 @@ pub fn valid_cycle_key(key: &str) -> bool {
 #[serde(rename_all = "camelCase")]
 pub struct PoolWrapupEvent {
     pub terminal_id: String,
+    pub spawn_id: String,
+    pub session_id: String,
     pub cycle_key: String,
     pub via: &'static str,
     pub at_ms: u64,
@@ -196,6 +268,34 @@ pub fn prepare_dir(root: &Path, session_id: &str) -> Result<PathBuf, String> {
     // whose time cannot be set only loses that protection.
     let _ = set_dir_mtime(&dir, SystemTime::now());
     Ok(dir)
+}
+
+/// A notice requests files but does not prove they exist. Never direct
+/// the next agent into a missing, mixed-age, empty or redirected folder.
+pub fn current_handoffs(root: &Path, session: &str, notice_ms: u64) -> Option<String> {
+    if !crate::sessions::is_uuid(session) {
+        return None;
+    }
+    let dir = root.join(session);
+    let _guard = crate::remote_catalog::guard(&dir)?;
+    let notice = SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(notice_ms))?;
+    let now = SystemTime::now();
+    if now.duration_since(notice).ok()? > KEEP_FOR {
+        return None;
+    }
+    let mut any = false;
+    for entry in std::fs::read_dir(&dir).ok()? {
+        let file = crate::remote_catalog::open_plain(&entry.ok()?.path(), false)?;
+        let meta = file.metadata().ok()?;
+        let modified = meta.modified().ok()?;
+        if meta.len() == 0 || modified <= notice || modified > now {
+            return None;
+        }
+        any = true;
+    }
+    let display = crate::files::path::display(&dir);
+    deliverable_dir(&display, session).ok()?;
+    any.then_some(display)
 }
 
 /// Sets a folder's own modification time. Windows opens directories only
@@ -404,10 +504,15 @@ pub fn take_for_hook(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take_for_hook(terminal_id, &spawn_id, &ts.session_id)?;
+    if !slot.current(app) {
+        return None;
+    }
     let _ = app.emit(
         "pool:wrapup",
         &PoolWrapupEvent {
             terminal_id: terminal_id.to_owned(),
+            spawn_id: slot.spawn_id,
+            session_id: slot.session_id,
             cycle_key: slot.cycle_key,
             via: "hook",
             at_ms: crate::warroom::now_ms(),
@@ -445,11 +550,30 @@ mod tests {
 
     fn slot(spawn: &str, session: &str, cycle: &str) -> Slot {
         Slot {
+            pool: crate::account_pools::AccountPool {
+                id: "p".into(),
+                name: "test".into(),
+                provider: "claude-code".into(),
+                members: vec![None, Some("other".into())],
+                threshold: 90,
+                when_exhausted: "resume".into(),
+            },
+            source: None,
             spawn_id: spawn.into(),
             session_id: session.into(),
             cycle_key: cycle.into(),
             dir: format!(r"C:\data\handoffs\{session}"),
         }
+    }
+
+    #[test]
+    fn pool_wrapup_hook_rejects_stale_threshold_cycles() {
+        let now = 2_000_000_000;
+        assert!(slot("g", S1, "|five-hour|2000001").unexpired(now));
+        assert!(!slot("g", S1, "|five-hour|2000000").unexpired(now));
+        assert!(!slot("g", S1, "other|five-hour|2000001").unexpired(now));
+        assert!(slot("g", S1, "|seven-day|none:1999000000").unexpired(now));
+        assert!(!slot("g", S1, "|seven-day|none:1000000000").unexpired(now));
     }
 
     #[test]
@@ -475,6 +599,46 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn pool_wrapup_current_files_must_all_be_new_plain_and_nonempty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join(HANDOFFS);
+        let folder = prepare_dir(&root, S1).unwrap();
+        let now = crate::warroom::now_ms();
+        let check = || current_handoffs(&root, S1, now - 60_000);
+        assert_eq!(check(), None);
+        let path = folder.join("note");
+        std::fs::write(&path, "completed step").unwrap();
+        assert!(check().is_some());
+        assert_eq!(current_handoffs(&root, S1, now + 60_000), None);
+        let old = folder.join("old");
+        std::fs::write(&old, "").unwrap();
+        assert_eq!(check(), None);
+        std::fs::write(&old, "previous handoff").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(120))
+            .unwrap();
+        assert_eq!(check(), None);
+    }
+
+    #[test]
+    fn pool_wrapup_cancellation_revokes_pending_and_replaced_arms() {
+        let mut w = WrapUps::default();
+        let old = w.begin_arm("t");
+        w.forget("t");
+        assert!(w.finish_arm("t", old, slot("g1", S1, "c")).is_err());
+        let replaced = w.begin_arm("t");
+        let current = w.begin_arm("t");
+        assert!(w.finish_arm("t", replaced, slot("g1", S1, "c")).is_err());
+        assert_eq!(w.take_for_hook("t", "g1", S1), None);
+        w.finish_arm("t", current, slot("g1", S2, "c")).unwrap();
+        assert!(w.take_for_hook("t", "g1", S2).is_some());
+    }
+
+    #[test]
     fn pool_wrapup_slot_is_taken_once_by_the_hook() {
         let mut w = WrapUps::default();
         w.arm("t", slot("g1", S1, "c"));
@@ -482,18 +646,18 @@ mod tests {
         assert_eq!(got.dir, format!(r"C:\data\handoffs\{S1}"));
         assert_eq!(w.take_for_hook("t", "g1", S1), None);
         // The prompt path loses the race: nothing to paste.
-        assert_eq!(w.claim("t", "g1", "c"), None);
+        assert_eq!(w.claim("t", "g1", S1, "c"), None);
     }
 
     #[test]
     fn pool_wrapup_claim_wins_the_race_and_carries_the_full_text() {
         let mut w = WrapUps::default();
         w.arm("t", slot("g1", S1, "c"));
-        let text = w.claim("t", "g1", "c").unwrap();
+        let text = instruction(&w.claim("t", "g1", S1, "c").unwrap().dir);
         assert!(text.starts_with("Swarmterm: this account is close to its usage limit."));
         assert!(text.contains(&format!(r"`C:\data\handoffs\{S1}`")));
         assert!(!text.contains("{dir}"));
-        assert_eq!(w.claim("t", "g1", "c"), None);
+        assert_eq!(w.claim("t", "g1", S1, "c"), None);
         assert_eq!(w.take_for_hook("t", "g1", S1), None);
     }
 
@@ -504,8 +668,9 @@ mod tests {
         assert_eq!(w.take_for_hook("t", "g2", S1), None);
         assert_eq!(w.take_for_hook("t", "g1", S2), None);
         assert_eq!(w.take_for_hook("other", "g1", S1), None);
-        assert_eq!(w.claim("t", "g2", "c"), None);
-        assert_eq!(w.claim("t", "g1", "other-cycle"), None);
+        assert_eq!(w.claim("t", "g2", S1, "c"), None);
+        assert_eq!(w.claim("t", "g1", S2, "c"), None);
+        assert_eq!(w.claim("t", "g1", S1, "other-cycle"), None);
         assert!(w.take_for_hook("t", "g1", S1).is_some());
     }
 

@@ -42,6 +42,7 @@ import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { inspectSavedWorkspace } from '@/tauri/sessions'
 import { jumpToAttention } from '@/lib/attention-jump'
 import { collectLeaves, findLeaf } from '@/lib/layout-tree'
+import { accountUsageKey } from '@/lib/account-usage'
 import { runningClaudeAccounts } from '@/lib/pool-usage-poll'
 import { templateById } from '@/lib/templates'
 import { isMacPlatform, isWindowsPlatform } from '@/lib/platform'
@@ -63,6 +64,9 @@ import {
   disposeOrphanTerminals,
   focusTerminal,
   getTerminalAgentId,
+  getTerminalAccountId,
+  getTerminalSpawnId,
+  getTerminalStatus,
   getTerminalCwd,
   getTerminalGeneration,
   isAnyTerminalFocused,
@@ -213,6 +217,16 @@ const PaneIdentityDialog = lazy(() =>
   import('@/components/TerminalPane/PaneIdentityDialog').then((m) => ({ default: m.PaneIdentityDialog }))
 )
 
+// A terminal id survives account switches. During a respawn the assigned
+// profile may already have changed while the old PTY is still exiting.
+function eventLeaf(terminalId: string, agentId: string, spawnId: string) {
+  if (!spawnId || getTerminalStatus(terminalId).kind !== 'running' ||
+      getTerminalSpawnId(terminalId) !== spawnId || getTerminalAgentId(terminalId) !== agentId) return
+  const ws = selectWorkspaceByTerminalId(useAppStore.getState(), terminalId)
+  const leaf = ws && collectLeaves(ws.layout).find(l => l.terminalId === terminalId)
+  return leaf?.agentId === agentId && leaf.accountId === getTerminalAccountId(terminalId) ? leaf : undefined
+}
+
 export default function App({ onHydrated }: { onHydrated?: () => void | (() => void) } = {}): ReactElement {
   const macroRunning = useRef(false)
   useEffect(() => wireSavedWorkspaces(), [])
@@ -220,6 +234,7 @@ export default function App({ onHydrated }: { onHydrated?: () => void | (() => v
   useEffect(() => onHydrated?.(), [onHydrated])
   useEffect(() => {
     const listener = onAgentSession(e => {
+      if (!eventLeaf(e.terminalId, e.agentId, e.spawnId)) return
       useAppStore.getState().recordPaneSession(e.terminalId, e.agentId, e.sessionId)
       // The handoff's readiness proof: the target CLI itself reported in for
       // this pane (Rust matched spawn + agent); tagged with the live generation.
@@ -439,7 +454,9 @@ export default function App({ onHydrated }: { onHydrated?: () => void | (() => v
     void usePolicyStore.getState().load().then((policy) => {
       if (cancelled || policy.disableAccountPool) return
       stop = startPoolUsagePoll(() =>
-        runningClaudeAccounts(useAppStore.getState().workspaces.flatMap(ws => collectLeaves(ws.layout))))
+        runningClaudeAccounts(useAppStore.getState().workspaces.flatMap(ws => collectLeaves(ws.layout))
+          .filter(l => getTerminalStatus(l.terminalId).kind === 'running' && getTerminalAgentId(l.terminalId) === 'claude-code' &&
+            getTerminalAccountId(l.terminalId) === l.accountId)))
     }).catch((err) => console.warn('[pool-usage] not started:', err))
     return () => {
       cancelled = true
@@ -1167,11 +1184,13 @@ export default function App({ onHydrated }: { onHydrated?: () => void | (() => v
   // accountId once, here. Only Claude Code reports them.
   useEffect(() => {
     const unlisten = onAgentUsage((e) => {
-      const state = useAppStore.getState()
-      const ws = selectWorkspaceByTerminalId(state, e.terminalId)
-      const leaf = ws && collectLeaves(ws.layout).find((l) => l.terminalId === e.terminalId)
+      const leaf = eventLeaf(e.terminalId, 'claude-code', e.spawnId)
       if (!leaf) return
-      useAccountUsageStore.getState().apply('claude-code', leaf.accountId, { fiveHour: e.fiveHour, sevenDay: e.sevenDay, at: e.atMs })
+      const status = useAgentAccountsStore.getState().statuses[accountUsageKey('claude-code', leaf.accountId)]
+      if (status && status.state !== 'connected') return
+      useAccountUsageStore.getState().apply('claude-code', leaf.accountId, {
+        fiveHour: e.fiveHour, sevenDay: e.sevenDay, at: e.atMs, source: 'pane', identity: status?.identity
+      })
     })
     return () => void unlisten.then((fn) => fn())
   }, [])

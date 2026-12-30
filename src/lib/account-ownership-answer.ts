@@ -4,7 +4,7 @@ import {
   readOwnershipDialog,
   readShareConsent,
   shareConsentKey,
-  type OwnershipDialog
+  type TransferDialog
 } from '@/lib/account-ownership-dialog'
 
 /**
@@ -28,12 +28,15 @@ import {
  * (busy, then not), and before the first answer it ends when the pane moves
  * to another session (`/resume` of a conversation a third account started
  * would otherwise be copied and shared without the user choosing it). After
- * the first answer the copy itself gives the pane a new session id, so the
- * share question is still answered then.
+ * a change of session id the renderer cannot prove that the CLI is still
+ * asking about this copy. Leave that confirmation to the user.
  */
 export interface OwnershipAnswerDeps {
   generation: () => number | undefined
   spawnId: () => string | undefined
+  live: () => Promise<boolean>
+  /** Exact login and organization from the selected profile. */
+  recipientMatches: (target: string) => Promise<boolean>
   /** The pane's current session id, as the hooks report it. */
   sessionId: () => string | undefined
   /** The agent works on a turn or waits for an answer. */
@@ -52,7 +55,7 @@ export const CONSENT_WAIT_MS = 15_000
 
 /** The dialogs in the order they come: "belongs to another account", then
  *  (other organization only) "Copy this session to …?". */
-const STEPS: readonly { read: (screen: string) => OwnershipDialog | null; key: (d: OwnershipDialog) => string | null }[] = [
+const STEPS: readonly { read: (screen: string) => TransferDialog | null; key: (d: TransferDialog) => string | null }[] = [
   { read: readOwnershipDialog, key: ownershipKey },
   { read: readShareConsent, key: shareConsentKey }
 ]
@@ -63,7 +66,7 @@ export type OwnershipAnswer =
   /** Why it gave up, for the dev log: no reason ever writes a key. */
   | {
       kind: 'stopped'
-      reason: 'pane-gone' | 'respawned' | 'user-key' | 'cursor-below' | 'too-many-keys' | 'write-failed' | 'turn-ended' | 'session-changed'
+      reason: 'pane-gone' | 'respawned' | 'user-key' | 'cursor-below' | 'too-many-keys' | 'write-failed' | 'turn-ended' | 'session-changed' | 'dialog-changed'
       keys: number
       seen: boolean
     }
@@ -81,55 +84,81 @@ export async function answerOwnershipDialog(
   let pinned: { generation: number; spawnId: string } | undefined
   let step = 0
   let sawBusy = false
-  // Keystroke count when the current step's dialog was first seen.
+  // Keep the baseline across both dialogs. A key between them cancels consent.
   let shownRev: number | undefined
+  let priorRev = deps.inputRev()
+  let recipient: string | undefined
+  let lastSelection: number | undefined
   let firstDoneAt: number | undefined
   let keys = 0
   while (deps.now() - start < OWNERSHIP_WATCH_MS) {
     if (firstDoneAt !== undefined && deps.now() - firstDoneAt > CONSENT_WAIT_MS) return { kind: 'answered', keys, consent: false }
     const generation = deps.generation()
     if (generation === undefined) return { kind: 'stopped', reason: 'pane-gone', keys, seen: shownRev !== undefined }
-    if (generation !== fromGeneration) {
+    if (fromGeneration === undefined || (generation !== fromGeneration && generation !== fromGeneration + 1)) {
+      return { kind: 'stopped', reason: 'respawned', keys, seen: shownRev !== undefined }
+    }
+    if (generation !== fromGeneration || pinned !== undefined) {
       if (pinned === undefined) {
         const spawnId = deps.spawnId()
         if (spawnId !== undefined) pinned = { generation, spawnId }
-      } else if (generation !== pinned.generation) {
+      } else if (generation !== pinned.generation || deps.spawnId() !== pinned.spawnId) {
         return { kind: 'stopped', reason: 'respawned', keys, seen: shownRev !== undefined }
       }
     }
     if (pinned !== undefined) {
-      const dialog = STEPS[step].read(deps.screen())
+      const session = deps.sessionId()
+      if (session !== carriedSessionId) return { kind: 'stopped', reason: 'session-changed', keys, seen: shownRev !== undefined }
+      if (shownRev !== undefined && deps.inputRev() !== shownRev) return { kind: 'stopped', reason: 'user-key', keys, seen: true }
+      const screen = deps.screen()
+      const dialog = STEPS[step].read(screen)
       if (dialog === null) {
         const seen = shownRev !== undefined
-        if (step === 0) {
-          const session = deps.sessionId()
-          if (session !== undefined && session !== carriedSessionId) return { kind: 'stopped', reason: 'session-changed', keys, seen }
-        }
+        if (step === 0 && seen) return { kind: 'stopped', reason: 'dialog-changed', keys, seen }
         // A turn ran to its end without the dialog: the CLI never asks later.
         if (deps.busy()) sawBusy = true
         else if (sawBusy) {
           return step === 0 ? { kind: 'stopped', reason: 'turn-ended', keys, seen } : { kind: 'answered', keys, consent: false }
         }
       } else {
-        if (shownRev === undefined) shownRev = deps.inputRev()
-        else if (deps.inputRev() !== shownRev) return { kind: 'stopped', reason: 'user-key', keys, seen: true }
+        if (shownRev === undefined && deps.inputRev() !== priorRev) {
+          return { kind: 'stopped', reason: 'user-key', keys, seen: true }
+        }
+        shownRev ??= deps.inputRev()
+        recipient ??= dialog.target
+        if (recipient !== dialog.target || shownRev === undefined) return { kind: 'stopped', reason: 'dialog-changed', keys, seen: true }
+        // Never repeat an arrow while the CLI is still drawing its response.
+        if (lastSelection === dialog.selected) {
+          await deps.sleep(POLL_MS)
+          continue
+        }
+        const expected = lastSelection === undefined ? (step === 0 ? 0 : 1) : lastSelection + (step === 0 ? 1 : -1)
+        if (dialog.selected !== expected) return { kind: 'stopped', reason: 'dialog-changed', keys, seen: true }
         const key = STEPS[step].key(dialog)
         if (key === null) return { kind: 'stopped', reason: 'cursor-below', keys, seen: true }
         if (keys >= MAX_KEYS) return { kind: 'stopped', reason: 'too-many-keys', keys, seen: true }
         try {
+          if (!await deps.recipientMatches(recipient)) return { kind: 'stopped', reason: 'dialog-changed', keys, seen: true }
+          if (!await deps.live()) return { kind: 'stopped', reason: 'pane-gone', keys, seen: true }
+          if (deps.generation() !== pinned.generation || deps.spawnId() !== pinned.spawnId) return { kind: 'stopped', reason: 'respawned', keys, seen: true }
+          if (deps.inputRev() !== shownRev) return { kind: 'stopped', reason: 'user-key', keys, seen: true }
+          if (deps.sessionId() !== session) return { kind: 'stopped', reason: 'session-changed', keys, seen: true }
+          if (deps.screen() !== screen) return { kind: 'stopped', reason: 'dialog-changed', keys, seen: true }
           await deps.write(pinned.spawnId, key)
         } catch {
           return { kind: 'stopped', reason: 'write-failed', keys, seen: true }
         }
         keys++
+        lastSelection = dialog.selected
         if (key === KEY_ENTER) {
           if (step === STEPS.length - 1) return { kind: 'answered', keys, consent: true }
           step++
-          shownRev = undefined
+          lastSelection = undefined
           firstDoneAt = deps.now()
         }
       }
     }
+    if (pinned && shownRev === undefined) priorRev = deps.inputRev()
     await deps.sleep(POLL_MS)
   }
   return { kind: 'not-shown' }

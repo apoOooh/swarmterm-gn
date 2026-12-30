@@ -1,3 +1,4 @@
+import { useAccountUsageStore } from './account-usage-store'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { deleteAgentAccount, getAccountStatus, getDefaultAccountNames, listAgentAccounts, saveAgentAccount, setDefaultAccountName, type AgentAccount } from '@/tauri/accounts'
 import { useAgentAccountsStore } from './agent-accounts-store'
@@ -18,6 +19,17 @@ beforeEach(() => {
   vi.resetAllMocks()
   vi.mocked(getDefaultAccountNames).mockResolvedValue({})
   useAgentAccountsStore.setState({ accounts: [], error: null, defaultNames: {} })
+})
+
+it('distinguishes an unresolved first read from an empty inventory', async () => {
+  const pending = deferred<AgentAccount[]>()
+  vi.mocked(listAgentAccounts).mockReturnValueOnce(pending.promise)
+  const { refresh, isRefreshing } = useAgentAccountsStore.getState()
+  const started = refresh()
+  expect(isRefreshing()).toBe(true)
+  pending.resolve([])
+  await started
+  expect(isRefreshing()).toBe(false)
 })
 
 it('renames the default profile and rereads the stored labels', async () => {
@@ -131,4 +143,55 @@ it('stops watching a login once its profile is gone', async () => {
     await vi.advanceTimersByTimeAsync(30_000)
     expect(getAccountStatus).toHaveBeenCalledTimes(1)
   } finally { vi.useRealTimers() }
+})
+
+it('never revives a signed-out profile from a late poll', async () => {
+  const poll = deferred<{ state: 'connected'; usage: { at: number; fiveHour: { pct: number } } }>()
+  vi.mocked(getAccountStatus).mockReturnValueOnce(poll.promise).mockResolvedValue({ state: 'loggedOut' })
+  const refresh = useAgentAccountsStore.getState().refreshStatus
+  const older = refresh('claude-code', undefined, true)
+  await refresh('claude-code')
+  poll.resolve({ state: 'connected', usage: { at: 15, fiveHour: { pct: 1 } } })
+  await older
+  expect(useAgentAccountsStore.getState().statuses['claude-code:'].state).toBe('loggedOut')
+  expect(useAccountUsageStore.getState().byAccount['claude-code:']).toBeUndefined()
+})
+
+it('prevents a poll started before a pane reading from overwriting it', async () => {
+  vi.mocked(getAccountStatus).mockResolvedValue({ state: 'connected', usage: { at: 100, fiveHour: { pct: 1 } } })
+  const poll = useAgentAccountsStore.getState().refreshStatus('claude-code', 'b', true)
+  useAccountUsageStore.getState().apply('claude-code', 'b', { at: 50, fiveHour: { pct: 99 } })
+  await poll
+  expect(useAccountUsageStore.getState().byAccount['claude-code:b'].fiveHour?.pct).toBe(99)
+})
+
+it('waits for changed credentials and drops usage on identity changes only', async () => {
+  vi.useFakeTimers()
+  try {
+    const old = { state: 'connected' as const, identity: 'old', revision: '1' }
+    useAgentAccountsStore.setState({ statuses: { 'claude-code:': old } })
+    useAccountUsageStore.setState({ byAccount: { 'claude-code:': { at: Date.now(), fiveHour: { pct: 95 } } } })
+    vi.mocked(getAccountStatus).mockResolvedValueOnce(old).mockResolvedValue({ ...old, revision: '2', identity: 'new' })
+    useAgentAccountsStore.getState().watchLogin('claude-code')
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(useAccountUsageStore.getState().byAccount['claude-code:'].fiveHour?.pct).toBe(95)
+    await vi.advanceTimersByTimeAsync(9000)
+    expect(getAccountStatus).toHaveBeenCalledTimes(2)
+    expect(useAccountUsageStore.getState().byAccount['claude-code:']).toBeUndefined()
+  } finally { vi.useRealTimers() }
+})
+
+it('discards deleted profiles and pending observations even on a failed metadata reread', async () => {
+  const key = 'codex:' + account.id
+  useAgentAccountsStore.setState({ accounts: [account], statuses: { [key]: { state: 'connected' } } })
+  useAccountUsageStore.setState({ byAccount: { [key]: { at: Date.now(), fiveHour: { pct: 95 } } } })
+  const pending = deferred<{ state: 'connected' }>()
+  vi.mocked(getAccountStatus).mockReturnValueOnce(pending.promise)
+  vi.mocked(listAgentAccounts).mockRejectedValue(new Error('unreadable'))
+  const check = useAgentAccountsStore.getState().refreshStatus('codex', account.id)
+  await useAgentAccountsStore.getState().remove(account.id)
+  pending.resolve({ state: 'connected' })
+  await check
+  expect(useAgentAccountsStore.getState().statuses[key]).toBeUndefined()
+  expect(useAccountUsageStore.getState().byAccount[key]).toBeUndefined()
 })

@@ -19,6 +19,7 @@ import {
   type PaneFacts,
   type PendingSwitch,
   type TransferProfiles,
+  type TransferGuard,
   type SwitchHold,
   type SwitchSnapshot,
   waiveHolds
@@ -31,7 +32,10 @@ export interface SwitchDeps {
   /** Is `p` still the switch queued for its pane? A pick during the copy
    *  cancels or replaces it, and then this attempt must not apply. */
   current: (p: PendingSwitch) => boolean
-  transfer: (agentId: string, sessionId: string, from: string | undefined, to: string | undefined, approved?: TransferProfiles) => Promise<boolean>
+  bindingValid?: (p: PendingSwitch) => boolean
+  /** Detect a whole intervening turn even when both endpoint snapshots are idle. */
+  revision?: (terminalId: string) => number | string | undefined
+  transfer: (agentId: string, sessionId: string, from: string | undefined, to: string | undefined, approved?: TransferProfiles, cwd?: string, guard?: TransferGuard) => Promise<boolean>
   /** Rebind the pane to `p.to`; `carried` = the session exists there now. */
   apply: (p: PendingSwitch, carried: boolean) => void
   /** SWA-114: is a pool switch's target still usable? Asked in both gates,
@@ -58,22 +62,26 @@ function gate(p: PendingSwitch, deps: SwitchDeps): SwitchOutcome | null {
   if (!deps.current(p)) return { kind: 'stale' }
   const reason = invalidates(p, deps.pane(p.terminalId))
   if (reason !== null) return { kind: 'dropped', reason }
+  if (deps.bindingValid && !deps.bindingValid(p)) return { kind: 'dropped', reason: 'target-unavailable' }
   if (p.remote && !p.remote.authorized()) return { kind: 'dropped', reason: 'target-unavailable' }
-  if (p.source === 'pool' && deps.targetOk !== undefined && !deps.targetOk(p)) return { kind: 'dropped', reason: 'target-unavailable' }
+  if ((p.source === 'pool' || p.joinPoolId !== undefined) && deps.targetOk !== undefined && !deps.targetOk(p)) return { kind: 'dropped', reason: 'target-unavailable' }
   const now = deps.now()
   const limited = p.source === 'pool' && deps.limited !== undefined && deps.limited(p)
   const snapshot = deps.snapshot(p.terminalId)
+  if ((p.source === 'pool' || p.joinPoolId !== undefined) &&
+      (snapshot.agentState === undefined || snapshot.agentState === 'unknown')) return { kind: 'held', hold: 'settling' }
   // Consent to one specific loss never overrides typing, a new turn,
   // another hold or the requirement that the pane is mounted.
   const allowed = p.source === 'user' && p.remote?.allowHold
   const raw = allowed === 'subagents' ? { ...snapshot, subagents: 0 }
     : allowed === 'draft' ? { ...snapshot, draft: false } : snapshot
   const waitedMs = now - p.queuedAt
-  const hold = switchHold(waiveHolds(raw, { force: p.force === true, limited, waitedMs }), now)
+  const force = p.force?.valid() ? p.force.hold : undefined
+  const hold = switchHold(waiveHolds(raw, { force, limited, waitedMs }), now)
   if (limited && waitedMs >= LIMITED_HOLD_MAX_MS && deps.boundWaived !== undefined) {
     // Did the bound change the verdict? Compare with the waiver minus the bound.
     // The callback names the released hold; another (a draft) may still hold.
-    const inBound = switchHold(waiveHolds(raw, { force: p.force === true, limited, waitedMs: 0 }), now)
+    const inBound = switchHold(waiveHolds(raw, { force, limited, waitedMs: 0 }), now)
     if (inBound !== null && inBound !== hold) deps.boundWaived(p, inBound)
   }
   return hold === null ? null : { kind: 'held', hold }
@@ -82,17 +90,25 @@ function gate(p: PendingSwitch, deps: SwitchDeps): SwitchOutcome | null {
 export async function runSwitch(p: PendingSwitch, deps: SwitchDeps): Promise<SwitchOutcome> {
   const before = gate(p, deps)
   if (before !== null) return before
+  const revision = deps.revision?.(p.terminalId)
+  let revoked: SwitchOutcome | undefined
+  const canCommit = (): boolean => {
+    revoked = gate(p, deps) ?? (deps.revision?.(p.terminalId) !== revision ? { kind: 'held', hold: 'settling' } : undefined)
+    return !revoked
+  }
   let carried: boolean
   try {
-    carried = p.remote
-      ? await deps.transfer(p.agentId, p.sessionId, p.from, p.to, p.remote.profiles)
-      : await deps.transfer(p.agentId, p.sessionId, p.from, p.to)
+    carried = await deps.transfer(p.agentId, p.sessionId, p.from, p.to, p.remote?.profiles ?? p.binding?.profiles, p.cwd, {
+      poolId: p.joinPoolId ?? p.poolId, canCommit, joining: p.joinPoolId !== undefined, binding: p.binding,
+    })
   } catch (error) {
-    return { kind: 'failed', error: String(error) }
+    return revoked ?? { kind: 'failed', error: String(error) }
   }
+  if (revoked) return revoked
   const after = gate(p, deps)
   if (after !== null) return after
-  if (p.remote && !carried) return { kind: 'failed', error: 'Conversation unavailable. The pane was left unchanged.' }
+  if (!carried) return { kind: 'failed', error: 'Conversation unavailable. The pane was left unchanged.' }
+  if (deps.revision?.(p.terminalId) !== revision) return { kind: 'held', hold: 'settling' }
   deps.apply(p, carried)
   return { kind: 'switched' }
 }

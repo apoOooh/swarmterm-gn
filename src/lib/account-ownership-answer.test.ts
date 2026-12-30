@@ -16,7 +16,7 @@ const dialog = (cursor: number) =>
 const consentScreen = (cursor: number) =>
   [
     'Copy this session to me (Org)?',
-    'Continuing this conversation in a new account shares its history',
+    "Continuing this conversation in a new account shares its history, including the files that Claude read, with that account. Its organization's admins may be able to read it.",
     `${cursor === 0 ? '❯ ' : '  '}Continue`,
     `${cursor === 1 ? '❯ ' : '  '}Go Back`,
     'enter to confirm · esc to cancel'
@@ -39,6 +39,8 @@ function pane(opts: { respawnAt?: number; showDialog?: boolean; dialogAt?: numbe
     },
     generation: () => (opts.regenAt !== undefined && polls >= opts.regenAt ? 3 : polls >= (opts.respawnAt ?? 2) ? 2 : 1),
     spawnId: () => 'spawn-2',
+    live: async () => true,
+    recipientMatches: async target => target === 'me (Org)',
     sessionId: () => (opts.sessionAt !== undefined && polls >= opts.sessionAt ? 'other' : 'carried'),
     busy: () => opts.busy !== undefined && polls >= opts.busy[0] && polls < opts.busy[1],
     inputRev: () => (opts.typeAt !== undefined && polls >= opts.typeAt ? 8 : 7),
@@ -91,6 +93,9 @@ describe('answerOwnershipDialog', () => {
   })
 
   it('stops when the user presses a key in the open dialog or the pane respawns again', async () => {
+    const first = pane({ typeAt: 2 })
+    expect(await answerOwnershipDialog(1, 'carried', first.deps)).toMatchObject({ reason: 'user-key' })
+    expect(first.writes).toEqual([])
     const typed = pane({ typeAt: 3 })
     expect(await answerOwnershipDialog(1, 'carried', typed.deps)).toMatchObject({ kind: 'stopped', reason: 'user-key' })
     expect(typed.writes).not.toContain(KEY_ENTER)
@@ -111,9 +116,52 @@ describe('answerOwnershipDialog', () => {
     expect(writes).toEqual([])
   })
 
-  it('keeps answering the share question although the copy made a new session id', async () => {
-    const { deps } = pane({ consent: true, sessionAt: 4 })
-    expect(await answerOwnershipDialog(1, 'carried', deps)).toEqual({ kind: 'answered', keys: 5, consent: true })
+  it('leaves the share question for the user when the session id changes', async () => {
+    const { deps, writes } = pane({ consent: true, sessionAt: 5 })
+    expect(await answerOwnershipDialog(1, 'carried', deps)).toMatchObject({ reason: 'session-changed' })
+    expect(writes).toEqual([KEY_DOWN, KEY_DOWN, KEY_ENTER])
+  })
+
+  it('requires confirmation of the login and organization before each answer', async () => {
+    for (const failAt of [0, 2, 4]) {
+      const { deps, writes } = pane({ consent: true })
+      deps.recipientMatches = async () => writes.length !== failAt
+      expect(await answerOwnershipDialog(1, 'carried', deps)).toMatchObject({ reason: 'dialog-changed' })
+      expect(writes).toHaveLength(failAt)
+    }
+  })
+
+  it('refuses another session even when the dialog is already visible or the cursor moved', async () => {
+    for (const sessionAt of [2, 4]) {
+      const { deps, writes } = pane({ sessionAt, consent: true })
+      expect(await answerOwnershipDialog(1, 'carried', deps)).toMatchObject({ reason: 'session-changed' })
+      expect(writes).not.toContain(KEY_ENTER)
+    }
+  })
+
+  it('only watches the requested restart and a live agent', async () => {
+    const { deps, writes } = pane({ regenAt: 2 })
+    expect(await answerOwnershipDialog(1, 'carried', deps)).toMatchObject({ reason: 'respawned' })
+    expect(writes).toEqual([])
+    const gone = pane()
+    await answerOwnershipDialog(1, 'carried', { ...gone.deps, live: async () => false })
+    expect(gone.writes).toEqual([])
+  })
+
+  it('rejects intervening input, an unexpected share recipient and a redraw during the liveness check', async () => {
+    const typed = pane({ consent: true, typeAt: 5 })
+    expect(await answerOwnershipDialog(1, 'carried', typed.deps)).toMatchObject({ reason: 'user-key' })
+    expect(typed.writes).toEqual([KEY_DOWN, KEY_DOWN, KEY_ENTER])
+    const other = pane({ consent: true })
+    await answerOwnershipDialog(1, 'carried', { ...other.deps, screen: () => other.deps.screen().replace('session to me', 'session to B') })
+    expect(other.writes).toEqual([KEY_DOWN, KEY_DOWN, KEY_ENTER])
+    const stale = pane()
+    let redraw = false
+    await answerOwnershipDialog(1, 'carried', {
+      ...stale.deps, screen: () => redraw ? '❯ draft' : stale.deps.screen(),
+      live: async () => { redraw = true; return true }
+    })
+    expect(stale.writes).toEqual([])
   })
 
   it('gives up quietly when the dialog never shows', async () => {

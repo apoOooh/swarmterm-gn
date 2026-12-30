@@ -37,7 +37,8 @@ import { isValidSessionId } from '@/lib/resume-command'
 import { sanitizePaneName } from '@/lib/pane-address'
 import { sanitizePaneIdentity, type PaneIdentity } from '@/lib/pane-identity'
 import { splitPaneAccount, type AccountSelection, type PaneAccount } from '@/lib/agent-accounts'
-import { pickPoolStart, useAccountPoolStore } from '@/store/account-pool-store'
+import { currentMemberLookup, pickPoolStart, useAccountPoolStore } from '@/store/account-pool-store'
+import { nextPoolAccount } from '@/lib/account-pool'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { usePendingSwitchStore } from '@/store/pending-switch-store'
 
@@ -255,7 +256,7 @@ export interface AppActions {
    * (`joined: false`) for an unknown pool, one without an existing member,
    * or a pane that is not Claude Code.
    */
-  setPanePool: (leafId: string, poolId: string | undefined) => PanePoolResult
+  setPanePool: (leafId: string, poolId: string | undefined, expectedTarget?: string | null) => PanePoolResult
   setPaneCwd: (leafId: string, cwd: string | undefined) => void
   setPaneLaunchMode: (leafId: string, modeId: string) => void
   /** Pin the mode a pane spawned under without respawning it (no-op when set). */
@@ -803,27 +804,31 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
   // Reaches every workspace like setPaneAccount: a pool pick may come from
   // a pane menu while another workspace is active only in theory, but the
   // runtimes look panes up everywhere, so this must too.
-  setPanePool: (leafId, poolId) => {
+  setPanePool: (leafId, poolId, expectedTarget) => {
     // findLeaf answers null, not undefined: a `!== undefined` check here took
     // the first workspace's miss and refused every pane outside it.
     const leaf = get().workspaces.map(w => findLeaf(w.layout, leafId)).find(l => l !== null)
     if (!leaf) return { joined: false }
+    const pending = usePendingSwitchStore.getState()
+    const queued = pending.byId[leaf.terminalId]
     let result: PanePoolResult = { joined: true }
     if (poolId !== undefined) {
-      const pool = useAccountPoolStore.getState().pools.find(p => p.id === poolId)
+      const { pools, loaded } = useAccountPoolStore.getState()
+      if (!loaded || (queued?.source === 'user' && !queued.joinPoolId)) return { joined: false }
+      const pool = pools.find(p => p.id === poolId)
       if (!pool || (leaf.agentId ?? DEFAULT_TEMPLATE_ID) !== pool.provider) return { joined: false }
       if (!pool.members.includes(leaf.accountId ?? null)) {
-        const start = pickPoolStart(poolId)
-        if (!start) return { joined: false }
-        result = { joined: true, switchTo: start }
-      }
+        // The exhausted fallback is for new panes. Never copy a live chat to it.
+        const start = nextPoolAccount(pool, leaf.accountId ?? null, currentMemberLookup(pool), Date.now())
+        if (start.account === undefined || (expectedTarget !== undefined && start.account !== expectedTarget)) return { joined: false }
+        result = { joined: true, switchTo: { accountId: start.account ?? undefined } }
+      } else if (expectedTarget !== undefined) return { joined: false }
     }
     if (leaf.poolId === poolId) return result
     // A queued POOL move belongs to the pool the pane is leaving: drop it now,
     // not at the next wrap-up tick, or the runner could still apply it in
     // between. A user's own pick stays (theirs always wins).
-    const pending = usePendingSwitchStore.getState()
-    if (leaf.poolId !== undefined && pending.byId[leaf.terminalId]?.source === 'pool') pending.drop(leaf.terminalId)
+    if (leaf.poolId !== undefined && (queued?.source === 'pool' || queued?.joinPoolId)) pending.drop(leaf.terminalId)
     set(s => ({
       workspaces: s.workspaces.map(w =>
         findLeaf(w.layout, leafId) ? { ...w, layout: updateLeaf(w.layout, leafId, { poolId }) } : w)

@@ -5,18 +5,21 @@ import { readResumeAfterSwitch, resumeEnv } from '@/lib/account-switch-prefs'
 import { collectLeaves } from '@/lib/layout-tree'
 import { runningSubagents } from '@/lib/subagent-count'
 import { DEFAULT_TEMPLATE_ID } from '@/lib/templates'
-import { getKeyEventCount, getTerminalGeneration, getTerminalSpawnId, isTerminalMounted, paneHasPromptDraft, readScreenText } from '@/lib/terminal-registry'
+import { getKeyEventCount, getRemoteInput, getRemoteScreen, getTerminalAccountId, getTerminalAgentId, getTerminalGeneration, getTerminalSpawnId, getTerminalStatus, isTerminalMounted, paneHasPromptDraft, readScreenText } from '@/lib/terminal-registry'
 import { answerOwnershipDialog } from '@/lib/account-ownership-answer'
 import { devLog } from '@/lib/dev-log'
 import { poolLog } from '@/tauri/diagnostics'
 import { poolErrorClass } from '@/lib/pool-log'
 import { HOLD_RECHECK_MS } from '@/lib/war-room-delivery'
-import { onAgentSession, transferAgentSession } from '@/tauri/sessions'
-import { writeTerminalChecked } from '@/tauri/terminal'
+import { matchesClaudeRecipient, onAgentSession, transferAgentSession } from '@/tauri/sessions'
+import { isTerminalAgentAlive, writeTerminalChecked } from '@/tauri/terminal'
 import { onAgentSubagent } from '@/tauri/agent-state'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import { selectFocusedTerminalId, useAppStore } from '@/store/app-store'
 import { useNotificationCenterStore } from '@/store/notification-center-store'
+import { accountUsageKey } from '@/lib/account-usage'
+import { useAgentAccountsStore } from '@/store/agent-accounts-store'
+import { useAccountPoolStore } from '@/store/account-pool-store'
 import { usePendingSwitchStore } from '@/store/pending-switch-store'
 import { useSubagentStore } from '@/store/subagent-store'
 import { useTerminalTitleStore } from '@/store/terminal-title-store'
@@ -32,7 +35,7 @@ import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 function findPane(terminalId: string) {
   for (const w of useAppStore.getState().workspaces) {
     const leaf = collectLeaves(w.layout).find((l) => l.terminalId === terminalId)
-    if (leaf) return leaf
+    if (leaf) return { ...leaf, cwd: leaf.cwd ?? w.cwd }
   }
   return undefined
 }
@@ -40,13 +43,17 @@ function findPane(terminalId: string) {
 function snapshot(terminalId: string): SwitchSnapshot {
   const typing = useTerminalTypingStore.getState()
   const agent = useAgentStateStore.getState().byId[terminalId]
+  const input = getRemoteInput(terminalId)
+  const screen = getRemoteScreen(terminalId)
   return {
+    dialog: !!(input?.input === 'answer' || input?.menu || screen?.requestedAt !== undefined || screen?.held || screen?.menu || screen?.codeEntry),
+    liveComposer: !!input?.composer?.empty && !input.queue && input.input === 'message',
     agentState: agent?.state,
     agentSinceMs: agent?.sinceMs,
     focused: selectFocusedTerminalId(useAppStore.getState()) === terminalId,
     lastKeyAt: typing.lastKeyAt[terminalId],
     dirty: typing.dirty[terminalId] ?? false,
-    draft: paneHasPromptDraft(terminalId),
+    draft: !!input?.queue || input?.composer?.empty === false || paneHasPromptDraft(terminalId),
     subagents: runningSubagents(useSubagentStore.getState().byId[terminalId], getTerminalGeneration(terminalId), Date.now()),
     mounted: isTerminalMounted(terminalId)
   }
@@ -61,6 +68,18 @@ const notify = (terminalId: string, title: string): void =>
     at: Date.now()
   })
 
+function switchBinding(agent: string, from?: string, to?: string, poolId?: string) {
+  const { accounts, statuses } = useAgentAccountsStore.getState()
+  const directory = (id?: string) => id === undefined ? null :
+    accounts.find(a => a.id === id && a.agentId === agent)?.configDir ?? null
+  return {
+    profiles: { from: directory(from), to: directory(to) },
+    expectedPool: poolId ? useAccountPoolStore.getState().pools.find(p => p.id === poolId) : undefined,
+    fromIdentity: statuses[accountUsageKey(agent, from)]?.identity,
+    toIdentity: statuses[accountUsageKey(agent, to)]?.identity,
+  }
+}
+
 export const accountSwitchDeps: SwitchDeps = {
   now: () => Date.now(),
   pane: (terminalId) => {
@@ -71,11 +90,24 @@ export const accountSwitchDeps: SwitchDeps = {
       agentId: leaf.agentId ?? DEFAULT_TEMPLATE_ID,
       sessionId: leaf.sessionId ?? leaf.resumeSessionId,
       accountId: leaf.accountId,
+      cwd: leaf.cwd,
+      spawnId: getTerminalSpawnId(terminalId),
       generation: getTerminalGeneration(terminalId)
     }
   },
   snapshot,
+  revision: (id) => JSON.stringify([useAgentStateStore.getState().byId[id]?.sinceMs, useTerminalTypingStore.getState().inputRev[id]]),
   current: (p) => usePendingSwitchStore.getState().byId[p.terminalId] === p,
+  bindingValid: p => {
+    const expected = p.binding
+    if (!expected || useAgentAccountsStore.getState().error !== null) return false
+    const id = p.joinPoolId ?? p.poolId
+    const current = switchBinding(p.agentId, p.from, p.to, id)
+    return (!id || (!!expected.expectedPool && JSON.stringify(current.expectedPool) === JSON.stringify(expected.expectedPool))) &&
+      current.profiles.from === expected.profiles?.from && current.profiles.to === expected.profiles?.to &&
+      (!expected.fromIdentity || current.fromIdentity === expected.fromIdentity) &&
+      (!expected.toIdentity || current.toIdentity === expected.toIdentity)
+  },
   transfer: transferAgentSession,
   apply: (p, carried) => {
     // The env must be in place before the leaf changes: the pane's respawn
@@ -85,9 +117,9 @@ export const accountSwitchDeps: SwitchDeps = {
     const fromGeneration = getTerminalGeneration(p.terminalId)
     useAppStore.getState().setPaneAccount(p.leafId, p.to, carried)
     // Same opt-out as the resume thresholds: "ask" leaves every question to the user.
-    if (env !== undefined) void answerOwnership(p.terminalId, fromGeneration, p.sessionId)
+    if (env !== undefined) void answerOwnership(p.terminalId, fromGeneration, p.sessionId, p.to)
   },
-  targetOk: (p) => poolTargetCheck?.(p) ?? true,
+  targetOk: (p) => poolTargetCheck?.(p) ?? false,
   limited: (p) => poolLimitedCheck?.(p) ?? false,
   boundWaived: (p, hold) => {
     if (boundLogged.has(p)) return
@@ -113,14 +145,14 @@ export function setPoolLimitedCheck(fn: ((p: PendingSwitch) => boolean) | undefi
 const boundLogged = new WeakSet<PendingSwitch>()
 
 /** SWA-114: the pool rotation runtime decides whether a pool target is
- *  still usable (it owns the pool lookup); unset = always. */
+ *  still usable (it owns the pool lookup); fail closed while unmounted. */
 let poolTargetCheck: ((p: PendingSwitch) => boolean) | undefined
 
 export function setPoolTargetCheck(fn: ((p: PendingSwitch) => boolean) | undefined): void {
   poolTargetCheck = fn
 }
 
-function answerOwnership(terminalId: string, fromGeneration: number | undefined, sessionId: string): Promise<void> {
+function answerOwnership(terminalId: string, fromGeneration: number | undefined, sessionId: string, accountId: string | undefined): Promise<void> {
   return answerOwnershipDialog(fromGeneration, sessionId, {
     generation: () => getTerminalGeneration(terminalId),
     spawnId: () => getTerminalSpawnId(terminalId),
@@ -133,7 +165,14 @@ function answerOwnership(terminalId: string, fromGeneration: number | undefined,
       return state === 'working' || state === 'blocked'
     },
     inputRev: () => getKeyEventCount(terminalId),
-    screen: () => readScreenText(terminalId),
+    screen: () => readScreenText(terminalId, true),
+    recipientMatches: (target) => matchesClaudeRecipient(accountId, target),
+    live: async () => {
+      if (!await isTerminalAgentAlive(terminalId).catch(() => false)) return false
+      const leaf = findPane(terminalId)
+      return leaf?.agentId === 'claude-code' && leaf.accountId === accountId && getTerminalStatus(terminalId).kind === 'running' &&
+        getTerminalAgentId(terminalId) === leaf.agentId && getTerminalAccountId(terminalId) === accountId
+    },
     write: (spawnId, data) => writeTerminalChecked(terminalId, spawnId, data),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     now: Date.now
@@ -165,6 +204,11 @@ export function setPoolSwitchObserver(fn: PoolSwitchObserver | undefined): void 
   poolObserver = fn
 }
 
+function abandonJoin(p: PendingSwitch): void {
+  if (p.joinPoolId !== undefined && findPane(p.terminalId)?.poolId === p.joinPoolId)
+    useAppStore.getState().setPanePool(p.leafId, undefined)
+}
+
 function settle(p: PendingSwitch, outcome: SwitchOutcome): void {
   const store = usePendingSwitchStore.getState()
   // A pick during the copy replaced or cancelled this switch: its outcome is stale.
@@ -186,10 +230,12 @@ function settle(p: PendingSwitch, outcome: SwitchOutcome): void {
       return
     case 'dropped':
       store.drop(p.terminalId)
+      if (outcome.reason !== 'done') abandonJoin(p)
       if (!QUIET_DROPS.has(outcome.reason)) notify(p.terminalId, `Queued subscription switch cancelled: ${DROP_COPY[outcome.reason]}.`)
       return
     case 'failed':
       store.fail(p.terminalId, outcome.error)
+      abandonJoin(p)
       notify(p.terminalId, `Could not move the session to the other subscription: ${outcome.error}`)
       return
     case 'stale':
@@ -241,7 +287,7 @@ export function tickAccountSwitches(): void {
  * (plain shells, agents without resumable sessions, a fresh pane) just
  * restart on the new subscription, as before.
  */
-export function requestAccountSwitch(terminalId: string, to: string | undefined, remote?: PendingSwitch['remote']): void {
+export function requestAccountSwitch(terminalId: string, to: string | undefined, remote?: PendingSwitch['remote'], joinPoolId?: string): void {
   const leaf = findPane(terminalId)
   if (!leaf) return
   const store = usePendingSwitchStore.getState()
@@ -249,6 +295,16 @@ export function requestAccountSwitch(terminalId: string, to: string | undefined,
   const sessionId = leaf.sessionId ?? leaf.resumeSessionId
   const pending = store.byId[terminalId]
   if (!sessionId || (agentId !== 'claude-code' && agentId !== 'codex')) {
+    if (leaf.accountId === to) return
+    // A missing session can also mean the CLI has not yet reported a turn.
+    // Do not restart underneath a question, draft, or active user input.
+    if (remote || joinPoolId !== undefined || switchHold(snapshot(terminalId), Date.now()) !== null) {
+      if (joinPoolId !== undefined) useAppStore.getState().setPanePool(leaf.id, undefined)
+      const reason = 'Wait for the pane to be idle with an empty input or start a conversation before switching.'
+      store.fail(terminalId, reason)
+      notify(terminalId, reason)
+      return
+    }
     if (pending) store.drop(terminalId)
     store.dismissError(terminalId)
     store.setRespawnEnv(terminalId, undefined)
@@ -272,6 +328,10 @@ export function requestAccountSwitch(terminalId: string, to: string | undefined,
       from: leaf.accountId,
       to,
       source: 'user',
+      binding: switchBinding(agentId, leaf.accountId, to, joinPoolId),
+      joinPoolId,
+      cwd: leaf.cwd,
+      spawnId: getTerminalSpawnId(terminalId),
       remote,
       queuedAt: Date.now()
     },
@@ -291,7 +351,7 @@ export function requestPoolSwitch(terminalId: string, to: string | undefined, co
   if (!leaf) return false
   const agentId = leaf.agentId ?? DEFAULT_TEMPLATE_ID
   const sessionId = leaf.sessionId ?? leaf.resumeSessionId
-  if (agentId !== 'claude-code' || !sessionId) return false
+  if (agentId !== 'claude-code' || !sessionId || !leaf.poolId) return false
   const store = usePendingSwitchStore.getState()
   const pending = store.byId[terminalId]
   if (pending !== undefined && pending.source === 'user') return false
@@ -306,6 +366,10 @@ export function requestPoolSwitch(terminalId: string, to: string | undefined, co
       from: leaf.accountId,
       to,
       source: 'pool',
+      binding: switchBinding(agentId, leaf.accountId, to, leaf.poolId),
+      poolId: leaf.poolId,
+      cwd: leaf.cwd,
+      spawnId: getTerminalSpawnId(terminalId),
       continuePrompt,
       queuedAt: Date.now()
     },
@@ -324,6 +388,7 @@ export function cancelAccountSwitch(terminalId: string): void {
   const store = usePendingSwitchStore.getState()
   const p = store.byId[terminalId]
   store.drop(terminalId)
+  if (p) abandonJoin(p)
   if (p?.source === 'pool') {
     poolLog(terminalId, 'dropped', { reason: 'cancelled' })
     poolObserver?.(p, { kind: 'dropped', reason: 'cancelled' })
@@ -333,11 +398,17 @@ export function cancelAccountSwitch(terminalId: string): void {
 /** "Switch now" on a subagent or draft hold: the user accepts that running
  *  subagents end and unsent text is lost, or knows the hold is stale (a
  *  SubagentStop that never came, a hint read as a draft). */
-export function switchNowForced(terminalId: string): void {
+export function switchNowForced(terminalId: string, hold: 'draft' | 'typing' | 'subagents', expected: PendingSwitch | undefined): void {
   const store = usePendingSwitchStore.getState()
   const p = store.byId[terminalId]
-  if (p === undefined) return
-  store.queue({ ...p, force: true }, store.hold[terminalId] ?? null)
+  if (p === undefined || p !== expected || store.hold[terminalId] !== hold || switchHold(snapshot(terminalId), Date.now()) !== hold) return
+  const revision = () => {
+    const typing = useTerminalTypingStore.getState()
+    return JSON.stringify([typing.inputRev[terminalId], typing.lastKeyAt[terminalId], getKeyEventCount(terminalId),
+      useAgentStateStore.getState().byId[terminalId]?.sinceMs, useSubagentStore.getState().byId[terminalId]])
+  }
+  const accepted = revision()
+  store.queue({ ...p, force: { hold, valid: () => revision() === accepted } }, hold)
   tickAccountSwitches()
 }
 
@@ -359,7 +430,7 @@ export function useAccountSwitchScheduler(): void {
   useEffect(() => {
     const unlisten = onAgentSubagent((e) => {
       const generation = getTerminalGeneration(e.terminalId)
-      if (generation === undefined) return
+      if (generation === undefined || e.spawnId !== getTerminalSpawnId(e.terminalId) || getTerminalStatus(e.terminalId).kind !== 'running') return
       useSubagentStore.getState().note(e.terminalId, { generation, edge: e.edge }, e.atMs)
     })
     // Release a queued pick as soon as the last agent stops or the pane
@@ -370,7 +441,11 @@ export function useAccountSwitchScheduler(): void {
       }
     })
     // Only a different session ends the old one's subagents (subagent-store).
-    const unlistenSession = onAgentSession((e) => useSubagentStore.getState().noteSession(e.terminalId, e.sessionId))
+    const unlistenSession = onAgentSession((e) => {
+      if (e.spawnId === getTerminalSpawnId(e.terminalId) && getTerminalStatus(e.terminalId).kind === 'running') {
+        useSubagentStore.getState().noteSession(e.terminalId, e.sessionId)
+      }
+    })
     const timer = window.setInterval(tickAccountSwitches, HOLD_RECHECK_MS)
     // Only state changes of panes with a queued switch re-run the gate (it
     // reads the screen for a draft); everything else waits for the timer.

@@ -40,14 +40,14 @@ pub enum LoginState {
     LoggedOut,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageWindow {
-    pub pct: u8,
+    pub pct: f64,
     pub resets_at: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Usage {
     pub five_hour: Option<UsageWindow>,
@@ -56,24 +56,49 @@ pub struct Usage {
     pub at: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountStatus {
     pub state: LoginState,
     pub plan: Option<String>,
     pub email: Option<String>,
     pub usage: Option<Usage>,
+    #[serde(flatten)]
+    pub metadata: ProfileMetadata,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileMetadata {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage_error: Option<&'static str>,
 }
 
 const MAX_CREDENTIAL_BYTES: u64 = 256 * 1024;
 const ROLLOUT_TAIL_BYTES: u64 = 512 * 1024;
 
 fn read_small(path: &Path) -> Option<Vec<u8>> {
+    read_bounded(path, MAX_CREDENTIAL_BYTES)
+}
+
+fn read_bounded(path: &Path, max: u64) -> Option<Vec<u8>> {
     let meta = fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > MAX_CREDENTIAL_BYTES {
+    if !meta.is_file() || meta.len() > max {
         return None;
     }
-    fs::read(path).ok()
+    let mut raw = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(max + 1)
+        .read_to_end(&mut raw)
+        .ok()?;
+    (raw.len() as u64 <= max).then_some(raw)
 }
 
 fn clean_label(value: Option<&Value>) -> Option<String> {
@@ -88,6 +113,7 @@ pub fn parse_claude_credentials(raw: &[u8], now_ms: u64) -> AccountStatus {
         plan: None,
         email: None,
         usage: None,
+        metadata: ProfileMetadata::default(),
     };
     let Ok(json) = serde_json::from_slice::<Value>(raw) else {
         return logged_out;
@@ -119,6 +145,7 @@ pub fn parse_claude_credentials(raw: &[u8], now_ms: u64) -> AccountStatus {
         plan: clean_label(oauth.get("subscriptionType")),
         email: None,
         usage: None,
+        metadata: ProfileMetadata::default(),
     }
 }
 
@@ -157,6 +184,7 @@ pub fn parse_codex_auth(raw: &[u8]) -> AccountStatus {
         plan: None,
         email: None,
         usage: None,
+        metadata: ProfileMetadata::default(),
     };
     let Ok(json) = serde_json::from_slice::<Value>(raw) else {
         return logged_out;
@@ -181,6 +209,7 @@ pub fn parse_codex_auth(raw: &[u8]) -> AccountStatus {
             plan: clean_label(auth.and_then(|a| a.get("chatgpt_plan_type"))),
             email: clean_label(claims.get("email")),
             usage: None,
+            metadata: ProfileMetadata::default(),
         };
     }
     let api_key = json
@@ -193,6 +222,7 @@ pub fn parse_codex_auth(raw: &[u8]) -> AccountStatus {
             plan: Some("API key".into()),
             email: None,
             usage: None,
+            metadata: ProfileMetadata::default(),
         };
     }
     logged_out
@@ -205,7 +235,7 @@ fn window(v: Option<&Value>) -> Option<UsageWindow> {
         return None;
     }
     Some(UsageWindow {
-        pct: pct.round() as u8,
+        pct,
         resets_at: v.get("resets_at").and_then(Value::as_u64),
     })
 }
@@ -214,7 +244,13 @@ fn window(v: Option<&Value>) -> Option<UsageWindow> {
 /// usage endpoint `+00:00` with microseconds. Anything else yields `None`.
 pub(crate) fn parse_rfc3339_ms(s: &str) -> Option<u64> {
     let b = s.as_bytes();
-    if b.len() < 20 || b[4] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' {
+    if b.len() < 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+    {
         return None;
     }
     let digits = |t: &str| {
@@ -223,6 +259,17 @@ pub(crate) fn parse_rfc3339_ms(s: &str) -> Option<u64> {
     let num = |r: std::ops::Range<usize>| digits(s.get(r)?);
     let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
     let (hh, mm, ss) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let last = match m {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => return None,
+    };
+    if !(1..=last).contains(&d) || hh >= 24 || mm >= 60 || ss >= 60 {
+        return None;
+    }
     let rest = s.get(19..)?;
     let (frac, offset_s) = if let Some(frac) = rest.strip_suffix('Z') {
         (frac, 0)
@@ -233,7 +280,11 @@ pub(crate) fn parse_rfc3339_ms(s: &str) -> Option<u64> {
             return None;
         }
         let part = |r: std::ops::Range<usize>| digits(std::str::from_utf8(&tz[r]).ok()?);
-        let secs = part(1..3)? * 3600 + part(4..6)? * 60;
+        let (hours, minutes) = (part(1..3)?, part(4..6)?);
+        if hours >= 24 || minutes >= 60 {
+            return None;
+        }
+        let secs = hours * 3600 + minutes * 60;
         (frac, if tz[0] == b'-' { -secs } else { secs })
     };
     let ms = match frac.strip_prefix('.') {
@@ -275,6 +326,11 @@ pub fn parse_codex_rollout_tail(text: &str) -> Option<(Usage, Option<String>)> {
         else {
             continue;
         };
+        // Older versions omit limit_id. A named secondary bucket can
+        // have exactly the same durations as the main Codex quota.
+        if !limits["limit_id"].is_null() && limits["limit_id"] != "codex" {
+            continue;
+        }
         let mut five = None;
         let mut seven = None;
         for key in ["primary", "secondary"] {
@@ -318,7 +374,7 @@ fn claude_access_token(raw: &[u8], now_ms: u64) -> Option<String> {
     let fresh = oauth
         .get("expiresAt")
         .and_then(Value::as_u64)
-        .is_none_or(|t| t > now_ms + 60_000);
+        .is_some_and(|t| t > now_ms.saturating_add(60_000));
     // Header-safe characters only; anything else is not a token we send.
     (fresh && !token.is_empty() && token.bytes().all(|c| c.is_ascii_graphic()))
         .then(|| token.to_owned())
@@ -334,14 +390,22 @@ pub fn parse_claude_oauth_usage(body: &[u8], at_ms: u64) -> Option<Usage> {
         if !pct.is_finite() || !(0.0..=100.0).contains(&pct) {
             return None;
         }
-        Some(UsageWindow {
-            pct: pct.round() as u8,
-            resets_at: w
-                .get("resets_at")
-                .and_then(Value::as_str)
-                .and_then(parse_rfc3339_ms)
-                .map(|ms| ms / 1000),
-        })
+        let resets_at = match w.get("resets_at") {
+            Some(Value::Null) | None => None,
+            Some(value) => {
+                let ms = parse_rfc3339_ms(value.as_str()?)?;
+                let window = if key == "five_hour" {
+                    5 * 3600_000
+                } else {
+                    7 * 86400_000
+                };
+                if ms > at_ms.saturating_add(window + 60_000) || ms < at_ms.saturating_sub(60_000) {
+                    return None;
+                }
+                Some(ms / 1000)
+            }
+        };
+        Some(UsageWindow { pct, resets_at })
     };
     let (five_hour, seven_day) = (window("five_hour"), window("seven_day"));
     (five_hour.is_some() || seven_day.is_some()).then_some(Usage {
@@ -387,72 +451,150 @@ fn usage_request(client: &reqwest::Client, token: &str) -> Option<reqwest::Reque
         .ok()
 }
 
-/// Live 5 h / 7 d usage of one Claude profile, or `None` on any failure
-/// (no fresh token, network, HTTP status, body). Errors are not logged:
-/// they could echo request details, and unknown is the honest result.
-pub async fn fetch_claude_usage(config_dir: PathBuf) -> Option<Usage> {
+/// Only fixed error categories cross IPC. Never format a request error
+/// because it may include sensitive information.
+pub async fn fetch_claude_usage(
+    config_dir: PathBuf,
+    metadata: &mut ProfileMetadata,
+) -> Result<Usage, &'static str> {
     let token = tauri::async_runtime::spawn_blocking(move || {
         read_small(&config_dir.join(".credentials.json"))
             .and_then(|raw| claude_access_token(&raw, now_ms()))
     })
     .await
-    .ok()??;
-    let client = usage_client()?;
-    let response = client.execute(usage_request(&client, &token)?).await.ok()?;
+    .ok()
+    .flatten()
+    .ok_or("credentials")?;
+    let client = usage_client().ok_or("client")?;
+    let request = usage_request(&client, &token).ok_or("request")?;
     drop(token);
+    let at = now_ms();
+    let mut response = client.execute(request).await.map_err(|_| "network")?;
     if !response.status().is_success() {
-        return None;
+        metadata.retry_after_ms = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+            .map(|s| s.min(86400) * 1000);
+        return Err(
+            if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                "throttled"
+            } else {
+                "http"
+            },
+        );
     }
-    let body = response.bytes().await.ok()?;
-    if body.len() as u64 > MAX_CREDENTIAL_BYTES {
-        return None;
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "network")? {
+        if body.len().saturating_add(chunk.len()) as u64 > MAX_CREDENTIAL_BYTES {
+            return Err("size");
+        }
+        body.extend_from_slice(&chunk);
     }
-    parse_claude_oauth_usage(&body, now_ms())
+    parse_claude_oauth_usage(&body, at).ok_or("empty")
 }
 
-/// Newest `rollout-*.jsonl` under `sessions/YYYY/MM/DD`, walking the date
-/// folders newest-first so a long history is not scanned.
-fn newest_rollout(codex_home: &Path) -> Option<PathBuf> {
-    let sorted_dirs = |dir: &Path| -> Vec<PathBuf> {
-        let mut v: Vec<PathBuf> = fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_dir())
-            .collect();
-        v.sort();
-        v.reverse();
-        v
+// Keep the rollout byte-for-byte resumable. Only events appended beyond the
+// imported prefix can say anything about this profile's own subscription.
+pub(crate) fn mark_copied_rollout(path: &Path, imported_bytes: u64) -> Result<(), String> {
+    use std::io::Write;
+    let marker = path.with_extension("swarmterm-import");
+    let mut temp =
+        tempfile::NamedTempFile::new_in(path.parent().ok_or("Missing rollout directory")?)
+            .map_err(|_| "Cannot stage usage boundary")?;
+    write!(temp, "{imported_bytes}").map_err(|_| "Cannot record usage boundary")?;
+    temp.persist(marker)
+        .map_err(|_| "Cannot publish usage boundary")?;
+    Ok(())
+}
+
+pub(crate) fn local_tail(mut file: &fs::File, path: &Path) -> Option<String> {
+    let marker = path.with_extension("swarmterm-import");
+    let imported = match fs::symlink_metadata(&marker) {
+        Ok(meta) if meta.is_file() && meta.len() <= 20 => {
+            fs::read_to_string(marker).ok()?.parse::<u64>().ok()?
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        _ => return None,
     };
-    for year in sorted_dirs(&codex_home.join("sessions")) {
-        for month in sorted_dirs(&year) {
-            for day in sorted_dirs(&month) {
-                let newest = fs::read_dir(&day)
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .filter(|e| e.file_name().to_string_lossy().ends_with(".jsonl"))
-                    .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
-                    .max_by_key(|(t, _)| *t);
-                if let Some((_, path)) = newest {
-                    return Some(path);
-                }
+    let len = file.metadata().ok()?.len();
+    let start = len.saturating_sub(ROLLOUT_TAIL_BYTES).max(imported);
+    if start >= len {
+        return None;
+    }
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::new();
+    file.take(len - start).read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+// A resumed session stays in its original date folder. Rank by the server
+// event time across recently written rollouts, skipping empty new sessions.
+// Cap transcript reads to eight tails and avoid following directory links.
+fn newest_usage(home: &Path, since: u64, now: u64) -> Option<(Usage, Option<String>)> {
+    let mut dirs = vec![home.join("sessions")];
+    for width in [4, 2, 2] {
+        dirs = dirs
+            .into_iter()
+            .flat_map(|dir| fs::read_dir(dir).into_iter().flatten().flatten())
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|s| s.len() == width && s.bytes().all(|b| b.is_ascii_digit()))
+            })
+            .map(|e| e.path())
+            .collect();
+    }
+    let mut files = Vec::new();
+    for dir in dirs {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let Some(name) = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|s| s.strip_prefix("rollout-"))
+                .and_then(|s| s.strip_suffix(".jsonl"))
+            else {
+                continue;
+            };
+            let Some(id) = name
+                .get(name.len().saturating_sub(36)..)
+                .filter(|id| crate::sessions::is_uuid(id))
+            else {
+                continue;
+            };
+            let Ok(meta) = entry.metadata() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            if let Ok(time) = meta.modified() {
+                files.push((time, id.to_owned(), path));
             }
         }
     }
-    None
-}
-
-fn read_tail(path: &Path) -> Option<String> {
-    let mut file = fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    let start = len.saturating_sub(ROLLOUT_TAIL_BYTES);
-    file.seek(SeekFrom::Start(start)).ok()?;
-    let mut buf = Vec::new();
-    file.take(ROLLOUT_TAIL_BYTES).read_to_end(&mut buf).ok()?;
-    // The cut may land mid-line or mid-codepoint; the parser skips bad lines.
-    Some(String::from_utf8_lossy(&buf).into_owned())
+    files.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    files
+        .into_iter()
+        .take(8)
+        .filter_map(|(_, id, path)| {
+            let file = fs::File::open(&path).ok()?;
+            if !crate::sessions::codex::rollout_matches(&file, &id) {
+                return None;
+            }
+            let (usage, plan) = parse_codex_rollout_tail(&local_tail(&file, &path)?)?;
+            let created = file
+                .metadata()
+                .ok()?
+                .created()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_millis() as u64;
+            (usage.at >= since.max(created) && usage.at <= now).then_some((usage, plan))
+        })
+        .max_by_key(|(usage, _)| usage.at)
 }
 
 fn now_ms() -> u64 {
@@ -475,18 +617,77 @@ pub(crate) fn credential_status(agent_id: &str, config_dir: &Path) -> AccountSta
         plan: None,
         email: None,
         usage: None,
+        metadata: ProfileMetadata::default(),
     })
+}
+
+/// Local identifier for a login, independent of routine token refresh.
+/// Only the provider account id and folder contribute, never the token.
+pub(crate) fn profile_identity(agent_id: &str, config_dir: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let (path, pointer) = if agent_id == "claude-code" {
+        let config = if std::env::var("CLAUDE_CONFIG_DIR")
+            .ok()
+            .is_none_or(|s| s.trim().is_empty())
+            && dirs::home_dir().is_some_and(|home| home.join(".claude") == config_dir)
+        {
+            config_dir.with_extension("json")
+        } else {
+            config_dir.join(".claude.json")
+        };
+        (config, "/oauthAccount/accountUuid")
+    } else {
+        (config_dir.join("auth.json"), "/tokens/account_id")
+    };
+    // Claude's configuration also stores project history and can be
+    // substantially larger than its separate credential file.
+    let max = if agent_id == "claude-code" {
+        8 * 1024 * 1024
+    } else {
+        MAX_CREDENTIAL_BYTES
+    };
+    let account = read_bounded(&path, max)
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .and_then(|v| {
+            let id = clean_label(v.pointer(pointer))?;
+            let org = clean_label(v.pointer("/oauthAccount/organizationUuid"));
+            Some(org.map_or_else(|| id.clone(), |org| format!("{id}\0{org}")))
+        });
+    let dir = config_dir
+        .canonicalize()
+        .unwrap_or_else(|_| config_dir.to_owned());
+    let hash = |v: &[u8]| format!("{:x}", Sha256::digest(v));
+    let folder = hash(dir.as_os_str().as_encoded_bytes());
+    account
+        .map(|id| format!("{folder}:{}", hash(id.as_bytes())))
+        .unwrap_or(folder)
 }
 
 /// Status for one profile folder. `config_dir` is the resolved folder
 /// (profile dir, or the default `~/.claude` / `~/.codex`).
 pub fn read_status(agent_id: &str, config_dir: &Path) -> AccountStatus {
     let mut status = credential_status(agent_id, config_dir);
-    if agent_id != "claude-code" && status.state != LoginState::LoggedOut {
-        if let Some((usage, plan)) = newest_rollout(config_dir)
-            .and_then(|p| read_tail(&p))
-            .and_then(|t| parse_codex_rollout_tail(&t))
-        {
+    status.metadata.identity = Some(profile_identity(agent_id, config_dir));
+    let file = if agent_id == "claude-code" {
+        ".credentials.json"
+    } else {
+        "auth.json"
+    };
+    status.metadata.revision = fs::metadata(config_dir.join(file))
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos().to_string());
+    if agent_id == "codex"
+        && status.state == LoginState::Connected
+        && status.plan.as_deref() != Some("API key")
+    {
+        let since = fs::metadata(config_dir.join("auth.json"))
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64);
+        if let Some((usage, plan)) = since.and_then(|ts| newest_usage(config_dir, ts, now_ms())) {
             status.usage = Some(usage);
             status.plan = status.plan.or(plan);
         }
@@ -664,14 +865,14 @@ mod tests {
         assert_eq!(
             usage.five_hour,
             Some(UsageWindow {
-                pct: 89,
+                pct: 89.0,
                 resets_at: None
             })
         );
         assert_eq!(
             usage.seven_day,
             Some(UsageWindow {
-                pct: 35,
+                pct: 35.0,
                 resets_at: Some(9)
             })
         );
@@ -681,18 +882,37 @@ mod tests {
     }
 
     #[test]
-    fn newest_rollout_walks_date_folders() {
+    fn resumed_codex_usage_excludes_imported_prefix_and_secondary_buckets() {
         let dir = tempfile::tempdir().unwrap();
-        for d in ["2026/09/30", "2026/10/12"] {
-            let p = dir.path().join("sessions").join(d);
-            fs::create_dir_all(&p).unwrap();
-            fs::write(p.join("rollout-x.jsonl"), d).unwrap();
-        }
-        let found = newest_rollout(dir.path()).unwrap();
-        assert!(found
-            .to_string_lossy()
-            .replace('\\', "/")
-            .contains("2026/10/12"));
+        let id = "018f3b2a-7c1d-4e0a-9b2f-1a2b3c4d5e6f";
+        let header = serde_json::json!({"type":"session_meta","payload":{"id":id}});
+        let line = |minute: u8, bucket: &str| {
+            serde_json::json!({
+                "timestamp":format!("2099-01-01T00:{minute:02}:00Z"),"type":"event_msg",
+                "payload":{"type":"token_count","rate_limits":{"limit_id":bucket,"primary":{"used_percent":minute,"window_minutes":300}}}
+            })
+        };
+        let make = |day: &str, minute: u8| {
+            let folder = dir.path().join("sessions/2026/12").join(day);
+            fs::create_dir_all(&folder).unwrap();
+            let path = folder.join(format!("rollout-x-{id}.jsonl"));
+            fs::write(&path, format!("{header}\n{}\n", line(minute, "codex"))).unwrap();
+            path
+        };
+        let old = make("01", 50);
+        mark_copied_rollout(&old, fs::metadata(&old).unwrap().len()).unwrap();
+        assert!(newest_usage(dir.path(), 0, u64::MAX).is_none());
+        let mut data = fs::read_to_string(&old).unwrap();
+        data.push_str(&format!(
+            "{}\n{}\n",
+            line(42, "codex"),
+            line(45, "codex_other")
+        ));
+        fs::write(&old, data).unwrap();
+        make("02", 21);
+        let usage = newest_usage(dir.path(), 0, u64::MAX).unwrap().0;
+        assert_eq!(usage.at, parse_rfc3339_ms("2099-01-01T00:42:00Z").unwrap());
+        assert!(newest_usage(dir.path(), usage.at + 1, u64::MAX).is_none());
     }
 
     #[test]
@@ -715,6 +935,58 @@ mod tests {
     }
 
     #[test]
+    fn rejects_invalid_instants_and_impossible_resets() {
+        for s in [
+            "2026-02-29T15:00:00Z",
+            "2024-02-31T12:00:00Z",
+            "2026-04-31T12:00:00Z",
+            "2024-02-29T27:88:99Z",
+            "2024-02-29T00:00:00+24:60",
+            "2026-02X01T01:00:00Z",
+        ] {
+            assert_eq!(parse_rfc3339_ms(s), None);
+        }
+        assert!(parse_rfc3339_ms("2024-02-29T12:00:00Z").is_some());
+        let usage = br#"{"five_hour":{"utilization":89.5,"resets_at":"2030-01-01T00:00:00Z"}}"#;
+        assert!(parse_claude_oauth_usage(usage, 0).is_none());
+    }
+
+    #[test]
+    fn identity_distinguishes_organizations_in_large_claude_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let login = |org| {
+            let config = serde_json::json!({"oauthAccount":{"accountUuid":"A","organizationUuid":org},
+                "history": "x".repeat(MAX_CREDENTIAL_BYTES as usize)});
+            fs::write(dir.path().join(".claude.json"), config.to_string()).unwrap();
+            profile_identity("claude-code", dir.path())
+        };
+        assert_ne!(login("one"), login("two"));
+    }
+
+    #[test]
+    fn identity_distinguishes_folders_and_logins_without_exposing_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join(".claude.json");
+        fs::write(&config, br#"{"oauthAccount":{"accountUuid":"example-a"}}"#).unwrap();
+        let a = profile_identity("claude-code", dir.path());
+        assert!(!a.contains("example"));
+        fs::write(
+            dir.path().join(".credentials.json"),
+            br#"{"claudeAiOauth":{"refreshToken":"refresh"}}"#,
+        )
+        .unwrap();
+        let status = read_status("claude-code", dir.path());
+        assert_eq!(status.metadata.identity.as_ref(), Some(&a));
+        assert!(!serde_json::to_string(&status).unwrap().contains("refresh"));
+        fs::write(&config, br#"{"oauthAccount":{"accountUuid":"example-b"}}"#).unwrap();
+        assert_ne!(profile_identity("claude-code", dir.path()), a);
+        assert_ne!(
+            profile_identity("claude-code", &dir.path().join("another")),
+            a
+        );
+    }
+
+    #[test]
     fn claude_oauth_usage_reads_both_windows() {
         let body = serde_json::json!({
             "five_hour": { "utilization": 91.4, "resets_at": "1970-01-01T05:00:00.5+00:00" },
@@ -724,14 +996,14 @@ mod tests {
         assert_eq!(
             u.five_hour,
             Some(UsageWindow {
-                pct: 91,
+                pct: 91.4,
                 resets_at: Some(18_000)
             })
         );
         assert_eq!(
             u.seven_day,
             Some(UsageWindow {
-                pct: 12,
+                pct: 12.0,
                 resets_at: None
             })
         );
@@ -764,5 +1036,16 @@ mod tests {
         let bad = r#"{"claudeAiOauth":{"accessToken":"a b"}}"#;
         assert_eq!(claude_access_token(bad.as_bytes(), 0), None);
         assert_eq!(claude_access_token(b"{}", 0), None);
+        assert_eq!(
+            claude_access_token(br#"{"claudeAiOauth":{"accessToken":"x"}}"#, 0),
+            None
+        );
+        assert_eq!(
+            claude_access_token(
+                br#"{"claudeAiOauth":{"accessToken":"x","expiresAt":"later"}}"#,
+                0
+            ),
+            None
+        );
     }
 }

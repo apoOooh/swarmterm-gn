@@ -22,7 +22,8 @@ describe('retargetResumePanes', () => {
 describe('carryResumePanes', () => {
   it('copies moved panes, leaves the rest, and keeps a failed copy on its original subscription', async () => {
     const calls: string[] = []
-    const transfer = async (_a: string, id: string, from?: string, to?: string): Promise<boolean> => {
+    const transfer = async (_a: string, id: string, from?: string, to?: string, _approved?: undefined, cwd?: string): Promise<boolean> => {
+      expect(cwd).toBe('C:/w')
       calls.push(`${id}:${from ?? 'default'}->${to ?? 'default'}`)
       if (id === 'bad') throw new Error('disk full')
       return true

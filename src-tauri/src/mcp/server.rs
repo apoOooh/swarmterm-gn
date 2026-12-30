@@ -487,24 +487,57 @@ fn publish_context(app: &AppHandle, terminal_id: &str, pct: Option<f64>) {
 
 /// Record one rate-limit sample for a pane and emit `agent:usage` on change.
 /// Same lock discipline as `publish_context`.
-fn publish_usage(app: &AppHandle, terminal_id: &str, limits: rate_limits::RateLimits) {
+fn publish_usage(
+    app: &AppHandle,
+    terminal_id: &str,
+    spawn_id: &str,
+    profile: Option<std::path::PathBuf>,
+    limits: rate_limits::RateLimits,
+) {
     let change = app
         .state::<AppState>()
         .rate_limit_usage
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .record(terminal_id, limits);
+        .record(terminal_id, spawn_id, profile, limits);
     if let Some(limits) = change {
         use tauri::Emitter;
         let _ = app.emit(
             "agent:usage",
             &AgentUsageEvent {
+                spawn_id: spawn_id.to_owned(),
                 terminal_id: terminal_id.to_owned(),
                 limits,
                 at_ms: crate::warroom::now_ms(),
             },
         );
     }
+}
+
+/// Match a settled secret to its exact PTY, even when a respawn has
+/// already reused the public terminal id. Never nest the two locks.
+fn caller_spawn(app: &AppHandle, headers: &HeaderMap, id: &str) -> Option<String> {
+    let token = auth::bearer(bearer_header(headers));
+    app.state::<AppState>()
+        .with_session_tokens(|t| t.generation(token, id))
+}
+
+#[cfg(test)]
+#[test]
+fn usage_only_does_not_clear_context() {
+    assert!(!reports_context(Some("rl5=42&rl5r=9")));
+    assert!(!reports_context(Some("rl7=0")));
+    assert!(reports_context(Some("ctx=30&rl5=42")));
+    assert!(reports_context(None));
+}
+
+fn reports_context(query: Option<&str>) -> bool {
+    let Some(q) = query else { return true };
+    let has = |key| {
+        q.split('&')
+            .any(|kv| kv.split_once('=').is_some_and(|(k, _)| k == key))
+    };
+    has("ctx") || !(has("rl5") || has("rl7"))
 }
 
 /// `GET /status` — the status line's only backend call. Loopback-only (the
@@ -520,16 +553,41 @@ async fn status_handler(
     let Some(terminal_id) = live_caller(&app, &headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    publish_context(
-        &app,
-        &terminal_id,
-        context_usage::parse_ctx_query(query.as_deref()),
-    );
-    publish_usage(
-        &app,
-        &terminal_id,
-        rate_limits::parse_query(query.as_deref()),
-    );
+    let Some(spawn_id) = caller_spawn(&app, &headers, &terminal_id) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let claude = app
+        .state::<AppState>()
+        .terminals
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&terminal_id)
+        .filter(|t| t.spawn_id == spawn_id)
+        .map(|t| {
+            (
+                t.agent_id.as_deref() == Some("claude-code"),
+                t.profile_dir.clone(),
+            )
+        });
+    let Some((claude, profile)) = claude else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    if reports_context(query.as_deref()) {
+        publish_context(
+            &app,
+            &terminal_id,
+            context_usage::parse_ctx_query(query.as_deref()),
+        );
+    }
+    if claude {
+        publish_usage(
+            &app,
+            &terminal_id,
+            &spawn_id,
+            profile,
+            rate_limits::parse_query(query.as_deref()),
+        );
+    }
     let connected = app
         .state::<AppState>()
         .mcp_clients
@@ -660,6 +718,9 @@ async fn hook_handler(
         return StatusCode::UNAUTHORIZED.into_response();
     };
     use tauri::Emitter;
+    let Some(caller_spawn_id) = caller_spawn(&app, &headers, &terminal_id) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
     if body.turn.as_ref().is_some_and(|t| !t.is_valid()) {
         return StatusCode::BAD_REQUEST.into_response();
     }
@@ -708,7 +769,10 @@ async fn hook_handler(
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             terminals
                 .get(&terminal_id)
-                .filter(|t| session.matches(&t.spawn_id, t.agent_id.as_deref()))
+                .filter(|t| {
+                    t.spawn_id == caller_spawn_id
+                        && session.matches(&t.spawn_id, t.agent_id.as_deref())
+                })
                 .map(|t| (t.spawn_id.clone(), t.profile_dir.clone()))
         };
         let Some((spawn_id, config_dir)) = matched else {
@@ -727,6 +791,8 @@ async fn hook_handler(
             let _ = app.emit(
                 "agent:limit",
                 &crate::hook::limit::AgentLimitEvent {
+                    spawn_id: spawn_id.clone(),
+                    session_id: session.session_id.clone(),
                     terminal_id: terminal_id.clone(),
                     window: limit.window,
                     reset: limit.reset,
@@ -740,6 +806,7 @@ async fn hook_handler(
             let _ = app.emit(
                 "agent:session",
                 &crate::hook::AgentSessionEvent {
+                    spawn_id: spawn_id.clone(),
                     terminal_id: terminal_id.clone(),
                     agent_id: session.agent_id.clone(),
                     session_id: session.session_id.clone(),
@@ -800,13 +867,16 @@ async fn hook_handler(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&terminal_id)
-            .is_some_and(|t| t.agent_id.as_deref() == Some("claude-code"));
+            .is_some_and(|t| {
+                t.spawn_id == caller_spawn_id && t.agent_id.as_deref() == Some("claude-code")
+            });
         if !claude_pane {
             return StatusCode::NO_CONTENT.into_response();
         }
         let _ = app.emit(
             "agent:subagent",
             &crate::hook::AgentSubagentEvent {
+                spawn_id: caller_spawn_id,
                 terminal_id: terminal_id.clone(),
                 edge,
                 at_ms: crate::warroom::now_ms(),

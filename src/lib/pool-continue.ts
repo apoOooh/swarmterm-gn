@@ -6,6 +6,7 @@
  * open work just runs on the new account until the user types.
  */
 import type { PoolRotation } from '@/lib/pool-rotation'
+import { poolHandoffsCurrent } from '@/tauri/pool'
 
 const MOVED = 'Swarmterm moved this session to another account because the previous one reached its usage limit.'
 const RESET = 'The usage limit of this account has reset.'
@@ -25,4 +26,18 @@ export function continuePromptFor(r: Pick<PoolRotation, 'trigger' | 'handoffs' |
       : 'Check the state of your last step first, then continue.'
   )
   return parts.join(' ')
+}
+
+/** A sent notice is only a request. Validate the actual files and their
+ * session directory before pointing a continuation at them. An old saved
+ * wait without a notice time takes the ordinary last-step fallback. */
+export async function verifiedContinuePrompt(
+  r: Pick<PoolRotation, 'trigger' | 'handoffs' | 'handoffDir' | 'sessionId' | 'noticeAt'>,
+  after: 'moved' | 'reset',
+  verify = poolHandoffsCurrent
+): Promise<string | undefined> {
+  if (r.handoffs !== 'written') return continuePromptFor(r, after)
+  const actual = r.sessionId && r.noticeAt && r.handoffDir
+    ? await verify(r.sessionId, r.noticeAt).catch(() => null) : null
+  return continuePromptFor(actual && actual === r.handoffDir ? r : { ...r, handoffs: 'none' }, after)
 }

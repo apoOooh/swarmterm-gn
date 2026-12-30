@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import type { AccountPool } from '@/tauri/accounts'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 
 /**
@@ -7,6 +8,8 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
  * names the pane, its generation, session and cycle.
  */
 export interface PoolWrapupArm {
+  pool: AccountPool
+  source: string | null
   terminalId: string
   spawnId: string
   sessionId: string
@@ -17,14 +20,19 @@ export const poolWrapupArm = (arm: PoolWrapupArm): Promise<{ handoffDir: string 
 
 /** The notice text for the prompt path, or `null` when the hook already
  *  delivered it (or the slot is gone): then nothing is written. */
-export const poolWrapupClaim = (terminalId: string, spawnId: string, cycleKey: string): Promise<string | null> =>
-  invoke('pool_wrapup_claim', { terminalId, spawnId, cycleKey })
+export const poolWrapupClaim = (terminalId: string, spawnId: string, sessionId: string, cycleKey: string): Promise<string | null> =>
+  invoke('pool_wrapup_claim', { terminalId, spawnId, sessionId, cycleKey })
+
+export const poolHandoffsCurrent = (sessionId: string, noticeMs: number): Promise<string | null> =>
+  invoke('pool_handoffs_current', { sessionId, noticeMs })
 
 export const poolWrapupDisarm = (terminalId: string): Promise<void> => invoke('pool_wrapup_disarm', { terminalId })
 
 /** Lockstep with `pool_wrapup::PoolWrapupEvent` (serde camelCase). */
 export interface PoolWrapupEvent {
   terminalId: string
+  spawnId: string
+  sessionId: string
   cycleKey: string
   via: 'hook'
   atMs: number

@@ -1485,7 +1485,13 @@ pub async fn terminal_host_detached(app: AppHandle) -> Vec<detached::DetachedPan
     tauri::async_runtime::spawn_blocking(move || {
         let hub = app.state::<HostHub>();
         hub.wait_booted();
-        let list = hub.detached.lock().unwrap().list();
+        let mut list = hub.detached.lock().unwrap().list();
+        if !list.is_empty() {
+            let profiles = crate::accounts::list(&app).unwrap_or_default();
+            for pane in &mut list {
+                pane.for_renderer(&profiles);
+            }
+        }
         list
     })
     .await

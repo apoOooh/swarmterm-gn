@@ -17,7 +17,7 @@ async function createFour(page: Page) {
     const f = (window as any).fixture
     const leaves = (n: any): any[] => n.type === 'leaf' ? [n] : n.children.flatMap(leaves)
     const panes = leaves(f.useAppStore.getState().workspaces[0].layout)
-    for (let i = 0; i < panes.length; i++) await f.emit('agent:session', { terminalId: panes[i].terminalId, agentId: panes[i].agentId, sessionId: ids[i], atMs: Date.now() })
+    for (let i = 0; i < panes.length; i++) await f.emit('agent:session', { terminalId: panes[i].terminalId, agentId: panes[i].agentId, spawnId: 'live-' + panes[i].terminalId, sessionId: ids[i], atMs: Date.now() })
   }, sessionIds)
   await expect.poll(() => page.evaluate(() => (window as any).fixture.useAppStore.getState().workspaces[0].layout.children.flatMap((n: any) => n.children).filter((n: any) => n.sessionId).length)).toBe(4)
 }
@@ -214,4 +214,24 @@ test('deployment reattaches both same-name workspaces even with ordinary session
   await page.reload()
   await page.waitForFunction(() => !!(window as any).fixture)
   await expect.poll(tabs).toEqual([['pinned', true]])
+})
+
+test('delayed session and usage events cannot attach to a new spawn or another provider', async ({ page }) => {
+  await createFour(page)
+  const result = await page.evaluate(async () => {
+    const f = (window as any).fixture
+    const leaves = () => f.useAppStore.getState().workspaces[0].layout.children.flatMap((n: any) => n.children)
+    const claude = leaves().find((l: any) => l.agentId === 'claude-code')
+    const codex = leaves().find((l: any) => l.agentId === 'codex')
+    const old = { terminalId: claude.terminalId, spawnId: 'old', atMs: Date.now() - 10 }
+    await f.emit('agent:session', { ...old, agentId: 'claude-code', sessionId: '99999999-2222-4333-8444-555555555555' })
+    await f.emit('agent:usage', { ...old, spawnId: 'live-' + claude.terminalId, fiveHour: { pct: 89.5 } })
+    await f.emit('agent:usage', { ...old, atMs: Date.now(), fiveHour: { pct: 98 } })
+    await f.emit('agent:usage', { terminalId: codex.terminalId, spawnId: 'live-' + codex.terminalId, atMs: Date.now(), fiveHour: { pct: 99 } })
+    return {
+      usage: JSON.parse(localStorage.getItem('swarmterm.accountUsage') ?? '{}')['claude-code:']?.fiveHour?.pct,
+      unchanged: leaves().find((l: any) => l.terminalId === claude.terminalId).sessionId === claude.sessionId
+    }
+  })
+  expect(result).toEqual({ usage: 89.5, unchanged: true })
 })

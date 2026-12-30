@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Hardened Claude Code account rotation and session transfers. Pending switches recheck the selected profile, pool and conversation. Pausing suspends queued moves. Unverified prompts and changed drafts require attention.
+- Corrected account usage and reset tracking. Codex ignores imported usage and unrelated quota buckets. Remote shows all configured profiles and preserves the workspace account or pool choice. Stale pool edits are rejected, and locked installations leave the pool file alone.
+
 - Updated the D-Bus dependency zbus to 5.19.2 for RUSTSEC-2026-0724 and RUSTSEC-2026-0740. The affected dependency is absent from the Windows build.
 
 - After standby, the installed Remote app can sign back in through Rudelbruder and return to the same view after a confirmed idle timeout. Drafts and explicit sign-outs stay protected. Settings now explains how phone links open.
