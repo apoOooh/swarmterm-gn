@@ -58,9 +58,15 @@ export function registerHistory(mobile) {
       await frames(page)
       assert.ok(await gap() < 2, name + ' opened ' + await gap() + 'px above the latest message')
     }
-    await page.setViewportSize({ width: 360, height: 764 })
-    await frames(page)
-    assert.ok(await gap() < 2)
+    for (const [width, height] of [[320, 568], [844, 390], [768, 1024], [1440, 900], [360, 764]]) {
+      await page.setViewportSize({ width, height })
+      await frames(page)
+      await page.locator('.thread .assistant').first().evaluate(el => {
+        el.style.paddingBottom = (parseFloat(el.style.paddingBottom) + 60) + 'px'
+      })
+      await frames(page)
+      assert.ok(await gap() < 2, width + '×' + height + ' lost the tail')
+    }
     await align(page.locator('.thread .assistant').nth(12))
     await page.locator('.latest').waitFor()
     await page.locator('.thread .assistant').last().evaluate(el => { el.style.paddingBottom = '160px' })
